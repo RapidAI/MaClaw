@@ -65,7 +65,7 @@ var materialUploadID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`)
 // materialStageTTL drops a staged part nobody finished.
 const materialStageTTL = time.Hour
 
-// One mutex per upload id. A 200 MB desktop put must not block every other
+// One mutex per upload id. One large desktop put must not block every other
 // user's chunk append, and two chunks of the same id must not interleave.
 var (
 	materialLockMu sync.Mutex
@@ -104,8 +104,8 @@ func (s *Service) UploadMaterialChunk(ctx context.Context, tenantID, userID, bot
 	if name == "" {
 		return nil, fmt.Errorf("%w: file name is invalid", ErrInvalidInput)
 	}
-	if chunk.Total <= 0 || chunk.Total > desktop.UploadMax {
-		return nil, fmt.Errorf("%w: file must be 1 byte to %d MB", ErrInvalidInput, desktop.UploadMax>>20)
+	if chunk.Total <= 0 {
+		return nil, fmt.Errorf("%w: file must be 1 byte or more", ErrInvalidInput)
 	}
 	if len(chunk.Data) > desktop.UploadChunkMax || chunk.Offset < 0 || chunk.Offset+int64(len(chunk.Data)) > chunk.Total {
 		return nil, fmt.Errorf("%w: chunk is out of range", ErrInvalidInput)
@@ -123,6 +123,10 @@ func (s *Service) UploadMaterialChunk(ctx context.Context, tenantID, userID, bot
 	// then calling UploadFile would wake the owner's desktop.
 	if botNone(bot) {
 		return nil, ErrNoDesktop
+	}
+	maxMB := materialUploadMaxMBFor(rec, userID)
+	if chunk.Total > maxMB<<20 {
+		return nil, fmt.Errorf("%w: file must be 1 byte to %d MB", ErrInvalidInput, maxMB)
 	}
 	var peers []desktop.MaterialPeer
 	for i, other := range rec.Bots {

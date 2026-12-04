@@ -973,6 +973,9 @@ export interface DesktopBotMessage {
     // A delegate that still needs the button on this thread. Claiming happens
     // on that click, not when the note is shown.
     crossNoteId?: string;
+    // The person's answer to a held delegate's 允许/拒绝 buttons. Set once
+    // either is clicked; the buttons hide and the row is a receipt.
+    crossDecision?: 'approved' | 'rejected';
     // Bot-to-bot traffic received from another bot: shown as one compact line.
     feed?: BotFeedMeta;
     // Small faces beside 「已发消息给 N 个 MBot」.
@@ -1728,11 +1731,21 @@ function desktopBotLocalConfirm(text: string): DesktopBotConfirm {
     return 'confirm';
 }
 
+// desktopBotDestructiveObject pairs a wipe/delete verb with the object that
+// makes it consequential. Without the object the verb is almost always an
+// in-app instruction — a calculator test must press the Clear key
+// ("C 清空回 0") and a keyboard test must press delete — and gating those
+// held every calculator-test delegate (2026-12-05, SciCalc).
+const DESKTOP_BOT_DESTRUCTIVE_OBJECT = /(删除|刪除|清空|清除).{0,8}(数据|資料|资料|文件|档案|檔案|素材|目录|目錄|文件夹|文件夾|缓存|緩存|记录|記錄|数据库|資料庫|账户|帳戶|账号|帳號|照片|视频|影片|联系人|聯絡人|配置|订单|訂單|全部|所有)|(数据|資料|资料|文件|档案|檔案|素材|目录|目錄|文件夹|文件夾|缓存|緩存|记录|記錄|数据库|資料庫|账户|帳戶|账号|帳號|照片|视频|影片|联系人|聯絡人|配置).{0,6}(删除|刪除|清空|清除)/;
+const DESKTOP_BOT_DESTRUCTIVE_OBJECT_EN = /\b(delete|wipe|erase|remove)\b[^.\n]{0,40}\b(files?|data|folder|directory|account|records?|database|tables?|everything|photos?|videos?|contacts?|workspace)\b|\b(files?|data|folder|directory|account|records?|database|tables?|everything|photos?|videos?|contacts?|workspace)\b[^.\n]{0,30}\b(deleted?|wiped?|erased?|removed?)\b/;
+
 export function desktopBotDestructive(text: string): boolean {
     const value = text || '';
-    if (/安装|卸载|刪除|删除|付款|支付|代发|代發|清空/.test(value)) return true;
+    if (/安装|卸载|付款|支付|代发|代發/.test(value)) return true;
+    if (DESKTOP_BOT_DESTRUCTIVE_OBJECT.test(value)) return true;
     const lower = value.toLowerCase();
-    if (lower.includes('uninstall') || lower.includes('wipe') || lower.includes('delete')) return true;
+    if (lower.includes('uninstall')) return true;
+    if (DESKTOP_BOT_DESTRUCTIVE_OBJECT_EN.test(lower)) return true;
     return DESKTOP_BOT_INSTALL_WORD.test(lower);
 }
 

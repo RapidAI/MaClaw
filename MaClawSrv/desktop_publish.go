@@ -207,6 +207,14 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 			r.UnconfirmedListChecked = false
 		})
 	}
+	// The browser reads the picture files through the picker inside its own
+	// desktop. On a container/remote desktop that filesystem is not this
+	// process's: host-side stat/decode would refuse every real file
+	// (bot_09cb98669853b948 2026-12-05). Existence inside the container is
+	// the probe above; corruption surfaces at the upload.
+	if desktopHubClientFromEnv() != nil {
+		spec.RemoteFiles = true
+	}
 	return desktopPublishExecute(scope, spec, site, expUsed, func(spec browser.PublishSpec) (*browser.PublishReport, error) {
 		return browser.RunPublish(session.PublishDriver(), spec)
 	})

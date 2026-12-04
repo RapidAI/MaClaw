@@ -108,6 +108,47 @@ func PostBotCrossStartHandler(svc *botmgmt.Service, identity botAuthenticator) h
 	}
 }
 
+// PostBotCrossApproveHandler POST /api/v1/bots/{id}/cross-notes/{noteID}/approve
+// is the person's 允许 on a held delegate; PostBotCrossRejectHandler .../reject
+// is the 拒绝. After approving, Hub's own dispatcher runs the order, so the
+// work does not depend on the confirming GUI staying open.
+func PostBotCrossApproveHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return botCrossDecideHandler(svc, identity, true)
+}
+
+// PostBotCrossRejectHandler POST /api/v1/bots/{id}/cross-notes/{noteID}/reject
+func PostBotCrossRejectHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return botCrossDecideHandler(svc, identity, false)
+}
+
+func botCrossDecideHandler(svc *botmgmt.Service, identity botAuthenticator, approve bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var note botmgmt.BotCrossNote
+		var err error
+		if approve {
+			note, err = svc.ApproveBotCrossNote(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("noteID"))
+		} else {
+			note, err = svc.RejectBotCrossNote(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("noteID"))
+		}
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":          note.ID,
+			"approved_at": note.ApprovedAt,
+			"rejected_at": note.RejectedAt,
+		})
+	}
+}
+
 // PostBotCrossRunHandler POST /api/v1/bots/{id}/cross-notes/{noteID}/run
 func PostBotCrossRunHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

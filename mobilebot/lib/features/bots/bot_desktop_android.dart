@@ -38,6 +38,9 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
   bool _pending = false;
   bool _stale = false;
   Uint8List? _frame;
+  // The token of the picture in hand. It goes back with the next poll, so
+  // a screen that did not change is not sent again.
+  String _frameToken = '';
   int _frameWidth = 0;
   int _frameHeight = 0;
   Offset? _dragStart;
@@ -71,14 +74,31 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
     _timer?.cancel();
     _timer = Timer(_pollInterval, _poll);
     try {
-      final data = await widget.api.desktopFrame(widget.botId);
+      final data = await widget.api.desktopFrame(
+        widget.botId,
+        frameToken: _frameToken,
+      );
       if (!mounted) return;
       final state = syncText(data['desktop_state']);
       final base64 = syncText(data['image_base64']);
-      if (state != 'running' || base64.isEmpty) {
+      if (state != 'running') {
         // asleep keeps the parent's wake pane; an empty body is an unknown
         // state, not a picture to swap in.
         if (mounted) setState(() => _stale = true);
+        return;
+      }
+      // The device says the screen stopped refreshing. The picture stays
+      // — it is the last thing the device showed — but it is not live.
+      final frameState = syncText(data['frame_state']);
+      if (base64.isEmpty) {
+        // The screen did not move: the picture in hand is the current one,
+        // so nothing is missing and the note goes away. Any other empty
+        // answer is an unknown state — and the device's word about a
+        // stopped screen still wins.
+        final unchanged = data['unchanged'] == true;
+        if (mounted) {
+          setState(() => _stale = !(unchanged && frameState != 'stale'));
+        }
         return;
       }
       final bytes = base64Decode(base64);
@@ -88,12 +108,15 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
       }
       if (mounted) {
         setState(() {
-          _stale = false;
+          _stale = frameState == 'stale';
           _frame = bytes;
           _frameWidth = syncIntOr(data['width'], 0);
           _frameHeight = syncIntOr(data['height'], 0);
         });
       }
+      // The token of the picture now in hand goes back with the next poll.
+      final token = syncText(data['frame_token']);
+      if (token.isNotEmpty) _frameToken = token;
     } on Object {
       if (mounted) setState(() => _stale = true);
     } finally {

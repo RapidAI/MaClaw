@@ -733,12 +733,15 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	desktopUser := desktopUserForBot(userID, rec.Bots[index])
 	isolated := botIsolated(rec.Bots[index])
 	continues, explicit := desktopContinuation(ctx, action, content)
-		// A hand-back press ends the takeover: the explicit return action or the
-		// button label typed by the client. A context-marked post is the automatic
-		// resume replaying that press — it must not yank the keyboard back when
-		// the person grabbed the screen again, so it parks instead.
-		_, autoResume := ctx.Value(desktopContinuationKey{}).(bool)
-		handBackPress := continues && !autoResume
+	// A hand-back press ends the takeover: the explicit return action or the
+	// button label typed by the client. A context-marked post is the automatic
+	// resume replaying that press — it must not yank the keyboard back when
+	// the person grabbed the screen again, so it parks instead.
+	_, autoResume := ctx.Value(desktopContinuationKey{}).(bool)
+	handBackPress := continues && !autoResume
+	paymentContinuationDuplicate := false
+	paymentEpisodeClaimed := false
+	paymentContinuationPosted := false
 	if admit && !desktopReplay(ctx) && continues {
 		joined, ok, release := s.joinDesktopContinue(tenantID, userID, desktopUser, botID, clientMessageID, explicit)
 		if ok {
@@ -760,7 +763,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			traceBot(botID, "continue_joined", nil, "run", joined.RunID, "settled", traceYes(joined.Settled))
 			return joined, nil
 		}
-		defer func() { release(outAdmission, outErr) }()
+		defer func() {
+			if paymentContinuationDuplicate {
+				release(BotAdmission{}, errDesktopPaymentContinuationDuplicate)
+				return
+			}
+			release(outAdmission, outErr)
+		}()
 	}
 	traceBot(botID, "post_begin", nil,
 		"tenant", tenantID,
@@ -828,13 +837,6 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		}
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
-	if handBackPress {
-		if err := s.endDesktopTakeover(ctx, tenantID, desktopUser, rec.Bots[index]); err != nil {
-			return BotAdmission{}, err
-		}
-		s.releaseDesktopKeyboard(tenantID, desktopUser, botID, clientMessageID)
-		defer s.drainDesktopQueue(tenantID, userID, botID)
-	}
 	var intakeAck, intakeKind, intakePhase string
 	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
 	button := strings.TrimSpace(phase) == "execute"
@@ -1045,8 +1047,54 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	step = time.Now()
 	capErr := s.ensureBotCapabilities(ctx, tenantID, userID)
 	traceBot(botID, "capabilities", capErr, "dur_ms", traceMS(time.Since(step)))
+	if admit && continues {
+		claim, claimErr := s.claimDesktopPaymentHandBack(ctx, tenantID, userID, &fresh, &token, instancePath, clientMessageID)
+		switch {
+		case claimErr == nil:
+			if claim.Episode {
+				// Only a verifying episode is a live duplicate. A terminal
+				// episode never expires from the desktop ledger, and nodes
+				// upgrade independently of Hub: treating one as a duplicate
+				// would swallow every later non-payment hand-back on that
+				// desktop (a login, a captcha) forever.
+				if !claim.Claimed && claim.State == "verifying" {
+					paymentContinuationDuplicate = true
+					traceBot(botID, "payment_handback_duplicate", nil, "state", claim.State)
+					return desktopContinueReply(clientMessageID, DesktopContinueJoinedLine), nil
+				}
+				paymentEpisodeClaimed = true
+				defer func() {
+					if !paymentContinuationPosted {
+						releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+						defer cancel()
+						s.releaseDesktopPaymentHandBackClaim(releaseCtx, tenantID, userID, &fresh, &token, instancePath, clientMessageID)
+					}
+				}()
+				traceBot(botID, "payment_handback_claimed", nil, "state", claim.State)
+			}
+		case errors.Is(claimErr, ErrSrvNotFound):
+			// A pre-fix node MaClawSrv does not have the endpoint. It cannot
+			// have the new episode either, so the old continuation path remains
+			// correct for that node until it is upgraded.
+			traceBot(botID, "payment_handback_claim_unsupported", claimErr)
+		default:
+			if admission, stopErr, stop := s.failAdmit(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, desktopUser, instanceID, opened, continues, claimErr); stop {
+				return admission, stopErr
+			}
+		}
+	}
+	if handBackPress {
+		if err := s.endDesktopTakeover(ctx, tenantID, desktopUser, rec.Bots[index]); err != nil {
+			return BotAdmission{}, err
+		}
+		s.releaseDesktopKeyboard(tenantID, desktopUser, botID, clientMessageID)
+		defer s.drainDesktopQueue(tenantID, userID, botID)
+	}
 	path := instancePath + "/messages"
 	messageMeta := map[string]string{"bot_id": rec.Bots[index].ID}
+	if paymentEpisodeClaimed {
+		messageMeta["payment_handback_claim"] = strings.TrimSpace(clientMessageID)
+	}
 	if intakeCommitmentID != "" {
 		messageMeta["commitment_id"] = intakeCommitmentID
 	}
@@ -1082,10 +1130,17 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	for name, value := range desktopSecretBag(ctx) {
 		messageMeta[desktopbot.SecretMetaPrefix+name] = value
 	}
-	if strings.HasPrefix(clientMessageID, "xwake-") {
-		// MaClawSrv words a mailbox wake as a turn the person did not send:
-		// it must not echo the teammate report already in the feed.
+	if hubWakeKey(clientMessageID) {
+		// MaClawSrv words a mailbox wake as a turn the person did not send
+		// in the 1:1 chat. A group-room wake is still that kind of turn, and
+		// bot_room tells the reply lead the person is waiting in the room.
 		messageMeta["bot_wake"] = "1"
+		if strings.HasPrefix(strings.TrimSpace(clientMessageID), "xroom-") {
+			messageMeta["bot_room"] = "1"
+			if id := singleRoomID(content); id != "" {
+				messageMeta["bot_room_id"] = id
+			}
+		}
 	}
 	for k, v := range botStyleMeta(&rec, rec.Bots[index].ID) {
 		messageMeta[k] = v
@@ -1106,6 +1161,9 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		postCtx = preferAsync(ctx)
 	}
 	callErr := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, messageBody, &payload)
+	if callErr == nil {
+		paymentContinuationPosted = true
+	}
 	// MaClaw checks readiness before it opens the desktop or starts the
 	// agent, so this 400 did not run the command. A wiped model config is
 	// the case the skip cannot see; push it once more and send the same
@@ -1123,6 +1181,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		}
 	}
 	if callErr == nil {
+		paymentContinuationPosted = true
 		s.clearOwnerLLMRepairNote(ctx, tenantID, userID)
 	}
 	traceBot(botID, "post_message", callErr,
@@ -2804,10 +2863,19 @@ func desktopSessionKey(botID, clientMessageID string) string {
 	return botID
 }
 
-// hubStartedTurn reports a turn Hub started itself (a delegate or a mailbox
-// wake) rather than one the person sent from the chat.
+// hubWakeKey is a mailbox wake Hub started: teammate mail (xwake-) or the
+// person speaking in a group room (xroom-).
+func hubWakeKey(id string) bool {
+	id = strings.TrimSpace(id)
+	return strings.HasPrefix(id, "xwake-") || strings.HasPrefix(id, "xroom-")
+}
+
+// hubStartedTurn reports a turn Hub started itself (a delegate, a teammate
+// mailbox wake, or a group-room reply) rather than one the person sent
+// from the 1:1 chat.
 func hubStartedTurn(clientMessageID string) bool {
-	return strings.HasPrefix(clientMessageID, "xdel-") || strings.HasPrefix(clientMessageID, "xwake-")
+	id := strings.TrimSpace(clientMessageID)
+	return strings.HasPrefix(id, "xdel-") || hubWakeKey(id)
 }
 
 // setDesktopTurnLocked records the owning turn of a desktop's hold or taken

@@ -42,10 +42,16 @@ func desktopPersonPresent(ctx context.Context, scope agentruntime.Scope) (bool, 
 	yield, _ := out["yield"].(bool)
 	takeover, _ := out["takeover"].(bool)
 	// "viewer" (owner has the page open but is not operating) must not pause.
-	switch {
-	case takeover:
+	// The protective takeover of a payment handoff must not pause the
+	// verification owner either: once the episode is verifying, that takeover
+	// has outlived its reason, and treating it as hands on the desktop locks
+	// the verifier out exactly when the person walked away after paying
+	// (JD bot2 2026-12-05: three takeover_pause flip-flops inside one
+	// verification). Real hands are still honored through the input lease.
+	if takeover && !desktopPaymentVerificationOpen(scope) {
 		return true, "takeover"
-	case yield || lease == "human":
+	}
+	if yield || lease == "human" {
 		return true, "input"
 	}
 	return false, ""

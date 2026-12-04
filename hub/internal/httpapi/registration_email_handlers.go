@@ -55,7 +55,11 @@ func RegistrationEmailSendCodeHandler(identity *auth.IdentityService, mailer *ma
 		emailLog := registrationEmailLogIdentity(email)
 		domainLog := registrationEmailDomainLog(email)
 		tenantHint := strings.TrimSpace(req.TenantID)
-		log.Printf("[onboarding-email] send_code_begin email=%s domain=%s tenant_hint=%s", emailLog, domainLog, tenantHint)
+		invitePresent := 0
+		if strings.TrimSpace(req.InvitationCode) != "" {
+			invitePresent = 1
+		}
+		log.Printf("[onboarding-email] send_code_begin email=%s domain=%s tenant_hint=%s invite=%d", emailLog, domainLog, tenantHint, invitePresent)
 		if !looksLikeRegistrationContactEmail(email) {
 			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s code=INVALID_EMAIL elapsed=%s", emailLog, domainLog, time.Since(startedAt))
 			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
@@ -72,6 +76,15 @@ func RegistrationEmailSendCodeHandler(identity *auth.IdentityService, mailer *ma
 				return
 			}
 			tenantSource = "resolve"
+		}
+		if aligned, source, alignErr := registrationTenantAlignedToInvitation(auth.WithTenant(r.Context(), tenantID), identity, tenantID, email, req.InvitationCode); alignErr != nil {
+			status, code := registrationEmailEnrollmentValidationError(alignErr)
+			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s tenant_id=%s tenant_source=%s code=%s invite=%d err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, code, invitePresent, alignErr, time.Since(startedAt))
+			writeError(w, status, code, alignErr.Error())
+			return
+		} else if source != "" {
+			tenantID = aligned
+			tenantSource = source
 		}
 		authMethod := registrationAuthMethodEmail
 		if system != nil {
@@ -91,7 +104,7 @@ func RegistrationEmailSendCodeHandler(identity *auth.IdentityService, mailer *ma
 		ctx := auth.WithTenant(r.Context(), tenantID)
 		if err := identity.ValidateEmailEnrollmentWithInvitation(ctx, email, req.InvitationCode); err != nil {
 			status, code := registrationEmailEnrollmentValidationError(err)
-			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s tenant_id=%s tenant_source=%s method=%s code=%s err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, authMethod, code, err, time.Since(startedAt))
+			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s tenant_id=%s tenant_source=%s method=%s code=%s invite=%d err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, authMethod, code, invitePresent, err, time.Since(startedAt))
 			writeError(w, status, code, err.Error())
 			return
 		}
@@ -151,7 +164,11 @@ func RegistrationEmailVerifyAndStartHandler(identity *auth.IdentityService, invS
 		domainLog := registrationEmailDomainLog(email)
 		tenantHint := strings.TrimSpace(req.TenantID)
 		clientID := strings.TrimSpace(req.ClientID)
-		log.Printf("[onboarding-email] verify_begin email=%s domain=%s tenant_hint=%s client_id=%s machine_name=%q", emailLog, domainLog, tenantHint, clientID, strings.TrimSpace(req.MachineName))
+		invitePresent := 0
+		if strings.TrimSpace(req.InvitationCode) != "" {
+			invitePresent = 1
+		}
+		log.Printf("[onboarding-email] verify_begin email=%s domain=%s tenant_hint=%s client_id=%s machine_name=%q invite=%d", emailLog, domainLog, tenantHint, clientID, strings.TrimSpace(req.MachineName), invitePresent)
 		if !looksLikeRegistrationContactEmail(email) {
 			log.Printf("[onboarding-email] verify_rejected email=%s domain=%s code=INVALID_EMAIL elapsed=%s", emailLog, domainLog, time.Since(startedAt))
 			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
@@ -168,6 +185,15 @@ func RegistrationEmailVerifyAndStartHandler(identity *auth.IdentityService, invS
 				return
 			}
 			tenantSource = "resolve"
+		}
+		if aligned, source, alignErr := registrationTenantAlignedToInvitation(auth.WithTenant(r.Context(), tenantID), identity, tenantID, email, req.InvitationCode); alignErr != nil {
+			status, code := registrationEmailEnrollmentValidationError(alignErr)
+			log.Printf("[onboarding-email] verify_rejected email=%s domain=%s tenant_id=%s tenant_source=%s code=%s invite=%d err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, code, invitePresent, alignErr, time.Since(startedAt))
+			writeError(w, status, code, alignErr.Error())
+			return
+		} else if source != "" {
+			tenantID = aligned
+			tenantSource = source
 		}
 		authMethod := registrationAuthMethodEmail
 		if system != nil {
@@ -264,6 +290,13 @@ func RegistrationEmailStartWithInvitationHandler(identity *auth.IdentityService,
 				return
 			}
 		}
+		if aligned, _, alignErr := registrationTenantAlignedToInvitation(auth.WithTenant(r.Context(), tenantID), identity, tenantID, email, req.InvitationCode); alignErr != nil {
+			status, code := registrationEmailEnrollmentValidationError(alignErr)
+			writeError(w, status, code, alignErr.Error())
+			return
+		} else if aligned != tenantID {
+			tenantID = aligned
+		}
 		cfg, err := loadRegistrationAuthConfigForTenant(r, system, tenantID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "REGISTRATION_AUTH_LOAD_FAILED", err.Error())
@@ -322,9 +355,30 @@ func registrationEmailEnrollmentValidationError(err error) (int, string) {
 		return http.StatusForbidden, "TENANT_INACTIVE"
 	case errors.Is(err, auth.ErrRoutedToAnotherHub):
 		return http.StatusConflict, "EMAIL_ROUTED_TO_ANOTHER_HUB"
+	case errors.Is(err, auth.ErrInvalidInvitationCode):
+		return http.StatusBadRequest, "INVALID_INVITATION_CODE"
 	default:
 		return http.StatusInternalServerError, "EMAIL_VALIDATION_FAILED"
 	}
+}
+
+// registrationTenantAlignedToInvitation moves a registration onto the tenant
+// that issued the invitation when this hub can honor the code. An unknown
+// code leaves the caller's tenant unchanged; validation then reports the code
+// instead of the domain allowlist.
+func registrationTenantAlignedToInvitation(ctx context.Context, identity *auth.IdentityService, tenantID, email, code string) (string, string, error) {
+	if identity == nil || strings.TrimSpace(code) == "" {
+		return tenantID, "", nil
+	}
+	placed, admitted, err := identity.ResolveInvitationPlacement(ctx, tenantID, code, email)
+	if err != nil {
+		return tenantID, "", err
+	}
+	placed = strings.TrimSpace(placed)
+	if !admitted || placed == "" || placed == tenantID {
+		return tenantID, "", nil
+	}
+	return placed, "invitation", nil
 }
 
 func withEmailVerifiedEnrollment(ctx context.Context, tenantID string) context.Context {

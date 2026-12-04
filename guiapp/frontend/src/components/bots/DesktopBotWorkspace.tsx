@@ -3,7 +3,7 @@ import { DesktopBotOptionChips } from './DesktopBotOptionChips';
 import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
 import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
-import { materialTooLarge, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
+import { MATERIAL_MAX_BYTES, materialLimitBytes, materialTooLarge, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
 import { Z } from '../ui/zIndex';
 import { useDialog } from '../CustomDialog';
@@ -61,6 +61,7 @@ import {
     ReprioritizeDesktopBotCommitment,
     AppendDesktopBotSupplement,
     UploadDesktopBotMaterialChunk,
+    GetBotUploadLimit,
     DeleteDesktopBot,
     DeleteDesktopBotSchedule,
     GetDesktopBotScreen,
@@ -80,6 +81,10 @@ import {
     GetMaclawLLMProviders,
     ArmDesktopBotCrossRun,
     ClaimDesktopBotCrossStart,
+    ApproveDesktopBotCrossNote,
+    RejectDesktopBotCrossNote,
+    GetBotControlMode,
+    SetBotControlMode,
     ListDesktopBots,
     ListDesktopNodes,
     ListDesktopBotSchedules,
@@ -222,6 +227,7 @@ import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation'
 import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
+import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
 import { BotArtifactTable, BotFileArtifactCard } from './BotFileArtifactCard';
 import { artifactFileSizes, collectBotArtifacts, ensureSaidFilePath, saveDesktopDeliveredFile, type BotArtifactRow } from './botFileArtifacts';
@@ -1789,6 +1795,7 @@ ${command}`,
             settingsTabLocal: 'This computer',
             settingsTabTools: 'MCP & skills',
             settingsTabVoice: 'Voice',
+            settingsTabPermission: 'Permissions',
             pcTitle: 'Cloud computer',
             pcIntranetTitle: 'Intranet desktop',
             pcIntranetShared: 'This is the intranet desktopd you installed under Desktops. MBots created on this machine use it. Cloud MBots stay on the cloud computer. Restarting or resetting affects only the MBots on this machine.',
@@ -2127,6 +2134,7 @@ ${command}`,
             settingsTabLocal: '本地訪問',
             settingsTabTools: 'MCP 與技能',
             settingsTabVoice: '語音',
+            settingsTabPermission: '權限',
             pcTitle: '雲端電腦',
             pcIntranetTitle: '內網桌面',
             pcIntranetShared: '這是你在「桌面」裡安裝的內網桌面。在這台機器上建立的 MBot 使用它，雲端 MBot 仍在雲端電腦。重新啟動或重設只影響這台機器上的 MBot。',
@@ -2463,6 +2471,7 @@ ${command}`,
         settingsTabLocal: '本地访问',
         settingsTabTools: 'MCP 与技能',
         settingsTabVoice: '语音',
+        settingsTabPermission: '权限',
         pcTitle: '云电脑',
         pcIntranetTitle: '内网桌面',
         pcIntranetShared: '这是你在「桌面」里安装的内网桌面。在这台机器上创建的 MBot 使用它，云端 MBot 仍在云电脑。重启或重置只影响这台机器上的 MBot。',
@@ -3528,6 +3537,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (consumeBotCapabilityReturn()) setToolsOpen(true);
     }, []);
     const [voiceOpen, setVoiceOpen] = useState(false);
+    const [permissionOpen, setPermissionOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);
     const [netSaving, setNetSaving] = useState(false);
@@ -3552,7 +3562,20 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // WebView quota pressure, but it must never erase a bubble this client just
     // put on screen. When this client has not loaded a bot yet, storage is the fallback.
     const transcriptForBot = (owner: string, botId: string) => messagesByBotRef.current[botId] ?? messagesForBot(owner, botId);
-    const [command, setCommand] = useState('');
+    // Each bot keeps its own unsent draft. Switching chats must not carry
+    // the text, and coming back shows what was left there.
+    const [commandByBot, setCommandByBot] = useState<Record<string, string>>({});
+    const commandByBotRef = useRef(commandByBot);
+    const writeCommand = (botId: string, next: string) => {
+        if (!botId) return;
+        const current = commandByBotRef.current;
+        if ((current[botId] || '') === next) return;
+        const copy = { ...current };
+        if (next) copy[botId] = next;
+        else delete copy[botId];
+        commandByBotRef.current = copy;
+        setCommandByBot(copy);
+    };
     const [listNotice, setListNotice] = useState('');
     const [askingByBot, setAskingByBot] = useState<Record<string, string>>({});
     // understandingByBot: the first reply is still being written past its
@@ -3686,6 +3709,19 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // Files waiting to go with the next message, per bot. Each uploads to the
     // bot's ~/素材/<bot>/ folder as soon as it is attached.
     const [materialsByBot, setMaterialsByBot] = useState<Record<string, MaterialItem[]>>({});
+    // The team's material upload limit. The Hub stores it; a Hub that predates
+    // the setting (or a failed read) keeps the 200 MB fallback the Hub itself
+    // enforces. Mirrored in a ref so the attach callback reads the latest value.
+    const [materialMaxBytes, setMaterialMaxBytes] = useState(MATERIAL_MAX_BYTES);
+    const materialMaxBytesRef = useRef(MATERIAL_MAX_BYTES);
+    materialMaxBytesRef.current = materialMaxBytes;
+    useEffect(() => {
+        let live = true;
+        GetBotUploadLimit()
+            .then(mb => { if (live) setMaterialMaxBytes(materialLimitBytes(mb)); })
+            .catch(() => { /* older hub: keep the 200 MB fallback */ });
+        return () => { live = false; };
+    }, [userId]);
     // A removed chip stops its upload. The id is recorded before the chip
     // leaves the list, so a late reply cannot put the chip back.
     const materialStop = useRef<Set<string>>(new Set());
@@ -3701,13 +3737,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         for (const file of files) {
             const id = materialUploadId();
             const item: MaterialItem = { id, name: file.name || 'file', size: file.size, sent: 0, status: 'uploading' };
-            if (materialTooLarge(file.size) || file.size <= 0) {
+            if (materialTooLarge(file.size, materialMaxBytesRef.current) || file.size <= 0) {
                 item.status = 'error';
                 item.error = file.size <= 0 ? 'empty' : 'too_large';
             }
             setMaterialsByBot(current => ({ ...current, [botId]: [...(current[botId] || []), item] }));
             if (item.status === 'error') continue;
-            void uploadMaterial(file, botId, async (bot, uploadId, name, offset, total, data) => await UploadDesktopBotMaterialChunk(bot, uploadId, name, offset, total, data), sent => patchMaterial(botId, id, { sent }), id, undefined, () => !materialStop.current.has(id))
+            void uploadMaterial(file, botId, async (bot, uploadId, name, offset, total, data) => await UploadDesktopBotMaterialChunk(bot, uploadId, name, offset, total, data), sent => patchMaterial(botId, id, { sent }), id, undefined, () => !materialStop.current.has(id), materialMaxBytesRef.current)
                 .then(path => {
                     if (materialStop.current.has(id)) return;
                     patchMaterial(botId, id, { status: 'done', path, sent: file.size });
@@ -5745,7 +5781,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         updateMessagesByBot({});
         setPersonaByBot(personasForUser(userId));
         setOnboardingByBot({});
-        setCommand('');
+        commandByBotRef.current = {};
+        setCommandByBot({});
         setDesktopPanels({});
         setSectionByBot({});
         setLiveDesktop({});
@@ -6867,6 +6904,18 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     };
 
     const switchSettingsTab = (tab: BotSettingsTab) => {
+        if (tab === 'permission') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setPermissionOpen(true);
+            return;
+        }
+        setPermissionOpen(false);
         if (tab === 'voice') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -6917,7 +6966,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission };
 
     const submitNetwork = async (mode: DesktopProxyModeValue) => {
         if (netSaving) return;
@@ -7191,6 +7240,28 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const title = desktopBotControlText(named) ? '' : named || runId;
             return [{ runId, title, waiting: item?.waiting_for_user === true }];
         });
+    };
+    // The one job the person could be continuing, as Hub sees it, and the
+    // step it is on. This window only knows the runs it started, so its own
+    // list cannot say which job they mean. No answer means "not sure": the
+    // server's decision writes that line instead, because the server has the
+    // conversation and knows which job it resumes.
+    const soleHubRunningJob = async (botId: string): Promise<{ job: string; step: string } | null> => {
+        const rows = await withinBudget(ListDesktopBotActiveRuns(botId) as Promise<DesktopBotActiveRunRow[] | null>, 800);
+        if (!rows) return null;
+        const jobs = rows.filter(row => {
+            if (!row || row.stale) return false;
+            // An open commitment can be picked back up at any status, so it
+            // counts as a job the words could mean.
+            if (String(row.commitment_id || '').trim()) return true;
+            const status = String(row.status || '').trim();
+            return status === 'running' || status === 'in_progress' || status === 'verifying';
+        });
+        if (jobs.length !== 1) return null;
+        const job = oneLine(stripConfirmedOrderLead(String(jobs[0]?.task || ''))).slice(0, 120);
+        if (!job || desktopBotControlText(job)) return null;
+        const step = oneLine(String(jobs[0]?.step || jobs[0]?.next_step || '')).slice(0, 80);
+        return { job, step };
     };
     // Take the queue out before any await. A reading that settles during the
     // lookup must not start the next order. Nothing is restored until we know
@@ -7717,10 +7788,23 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 kind: 'accept', message: content, lang, persona: personaForBot(ownerId, botId),
                 goal: str(u.goal, u.Goal), instruction,
             };
+            // 继续 is not a new job. Its line names the job that is being
+            // picked back up, in that job's own words, so the person can
+            // tell the bot knows what it is continuing. The work card is
+            // left out: it would only repeat 继续.
+            const continuingAckCtx = (job: string, step?: string): DesktopBotAckContext => ({
+                ...acceptAckCtx, kind: 'continuing', goal: '', instruction: '',
+                running_task: job, status: step ? { current_step: step } : undefined,
+                recent: recentChat(ownerId, botId),
+            });
             // A message sent while another run of this bot is live is first
             // decided (fold into it, change it, stop it, or a separate job);
             // its one first line then says which (rule 3), so the ordinary
             // accept line is held back until that decision.
+            // Hub's list is asked while the local probe is still in flight:
+            // both answers are needed before the line can be written, and the
+            // order must not wait for two round trips one after the other.
+            const hubSoleJob = isBareContinue(content) ? soleHubRunningJob(botId).catch(() => null) : null;
             let liveRuns: Array<{ run_id?: string; task_text?: string; waiting_for_user?: boolean }> = [];
             try {
                 sendDiag('probe_begin');
@@ -7733,6 +7817,26 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 liveRuns = [];
             }
             const foldCandidates = liveRuns.filter(item => item && !item.waiting_for_user && String(item.run_id || '').trim() !== '');
+            // The job this window knows about, newest first. It is what the
+            // line for a new order names as the work already under way.
+            const runningTask = String(foldCandidates[0]?.task_text || '');
+            // Exactly one job means there is nothing to guess: the line can
+            // name it. Zero or several means nobody can tell which one they
+            // mean, and a name here would be a guess. Hub's list is the only
+            // one that knows every job: this window sees the runs it started.
+            // Two jobs here are two jobs on Hub as well, so that case needs
+            // no second round trip.
+            const soleRunning = hubSoleJob && foldCandidates.length <= 1 ? await hubSoleJob : null;
+            // A bare 继续 is not a new order. Its line names the job that is
+            // being picked back up. When nobody can name exactly one job it
+            // stays quiet and the server's decision writes that line instead:
+            // the server has the conversation and knows which job it resumes,
+            // so the sentence and the work agree.
+            const continueFirstLine = (bot: string, anchor: string): boolean => {
+                if (!isBareContinue(content)) return false;
+                if (soleRunning) postLaterAck(bot, anchor, continuingAckCtx(soleRunning.job, soleRunning.step), undefined);
+                return true;
+            };
             // The reading already failed (model down or unparseable): the
             // fold check uses the same models, so it would only hold the
             // person's words back. Send them as their own job.
@@ -7798,20 +7902,21 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (deferFirst) {
                 // The fold check found no run to join: this is a separate
                 // job, and its first line says so.
-                const running = String(foldCandidates[0]?.task_text || '');
                 if (sentence && sentence !== content.trim()) {
                     ackSaid = true;
                     commit(botId, putAckLine(transcriptForBot(ownerId, botId), sentence, options.length >= 2 ? options : undefined, assistantMessage.id));
                     endUnderstanding();
-                } else {
-                    postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, kind: 'accept', running_task: running || undefined, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
+                } else if (!continueFirstLine(botId, assistantMessage.id)) {
+                    postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, kind: 'accept', running_task: runningTask || undefined, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
                 }
             } else if (desktopAckOwedOnDispatch({ sentence, verbatim, phase: sendPhase || phase, earlyAckPosted })) {
                 // A new job that had no line yet: one sentence above the wait
                 // bubble (2026-11-03 21:05: a second task mid-run got only
                 // "正在一点点推进" and no reply). The stock line is that
                 // sentence only when the model writes nothing.
-                postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
+                if (!continueFirstLine(botId, assistantMessage.id)) {
+                    postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
+                }
             }
             {
                 // From here the order is MaClawSrv's. A restart before this
@@ -8202,11 +8307,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 const fromChoice = kind === 'notify' ? 'none' : desktopBotNoteConfirm({ confirm: (note as { confirm?: unknown }).confirm, order, text });
                 const line = kind === 'notify'
                     ? `跟 ${name} 说了一声：${botFeedSummary(text) || text}`
-                    : fromChoice === 'install'
-                        ? `交给 ${name} 了。装软件还是得你在他那边点一下。`
-                        : fromChoice === 'confirm'
-                            ? `交给 ${name} 了。这一步还是得你在他那边点一下。`
-                            : `交给 ${name} 了，他现在去做。`;
+                    : fromChoice === 'confirm'
+                        ? `交给 ${name} 了。这一步要你在他那边点「允许」才会做。`
+                        : `交给 ${name} 了，他现在去做。`;
                 appendDesktopBotReport(userId, from, { content: line, failed: false, requestId: `${id}:from`, chat: true });
                 markDesktopBotNotice(userId, `${id}:from`);
                 show(from);
@@ -8214,7 +8317,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (!target || !known.has(target) || desktopBotNoticeSeen(userId, `${id}:target`)) continue;
             const body = order || text;
             const choice = kind === 'delegate' ? desktopBotNoteConfirm({ confirm: (note as { confirm?: unknown }).confirm, order: body, text: body }) : 'none';
-            if (choice === 'install' || choice === 'confirm') {
+            // A note the person already answered is a receipt, not a second
+            // pair of buttons: it renders like any other started order.
+            const decided = String((note as { approved_at?: unknown }).approved_at || '') !== '' || String((note as { rejected_at?: unknown }).rejected_at || '') !== '';
+            if ((choice === 'install' || choice === 'confirm') && !decided) {
                 appendDesktopBotReport(userId, target, {
                     content: desktopBotCrossVisibleText(kind, text, order),
                     failed: false,
@@ -8439,7 +8545,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (!selected) return;
         if (!preset && secretOpenRef.current) return;
         const botId = selected.id;
-        const content = (preset ?? command).trim();
+        const content = (preset ?? (commandByBotRef.current[botId] || '')).trim();
         if (!content) return;
         const forced = continueIn
             ? { session: continueIn }
@@ -8455,14 +8561,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         // A choice keeps the label. The stop list and the reading do not see it.
         if (literal) verbatim = true;
         if (!literal && !preset && isDesktopBotClearCommand(content)) {
-            setCommand('');
+            writeCommand(botId, '');
             noteDesktopBotCleared(userId, botId);
             commit(botId, clearedBotMessages(transcriptForBot(userId, botId)));
             return;
         }
         // Typing the old approval sentence is not an approval and not a task.
         if (!literal && content === CONFIRM_COMMAND) {
-            if (!preset) setCommand('');
+            if (!preset) writeCommand(botId, '');
             sayTypedConfirm(botId);
             return;
         }
@@ -8473,12 +8579,33 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const explicit = phase === 'plan' || phase === 'execute';
         const turnPhase = phaseFor(content, explicit ? phase : undefined);
         startTask(botId, content, turnPhase, 'now', verbatim, prepared, literal, continueSession, explicit ? phase : '', askRun);
-        if (!preset) setCommand('');
+        if (!preset) writeCommand(botId, '');
     };
 
     const markAskResolved = (botId: string, messageId: string) => {
         const stored = transcriptForBot(userId, botId);
         commit(botId, stored.map(item => item.id === messageId ? { ...item, askResolved: true } : item));
+    };
+
+    // The person's answer to a held delegate. The decision is stamped on
+    // the row only after Hub accepts it: marking earlier would let the
+    // auto-continue scan fire its claim before the approve lands, lose the
+    // race (claimed=false), and never retry — continuedPlanRef is marked
+    // before the first attempt.
+    const decideCrossDelegate = (botId: string, messageId: string, noteId: string, approve: boolean) => {
+        const mark = (decision?: 'approved' | 'rejected') => {
+            const stored = transcriptForBot(userId, botId);
+            commit(botId, stored.map(item => item.id === messageId ? { ...item, crossDecision: decision } : item));
+        };
+        void (async () => {
+            try {
+                if (approve) await ApproveDesktopBotCrossNote(botId, noteId);
+                else await RejectDesktopBotCrossNote(botId, noteId);
+                mark(approve ? 'approved' : 'rejected');
+            } catch {
+                // No mark: the buttons stay, the person can retry.
+            }
+        })();
     };
 
     // The onboarding card is local chrome, not a server ask: answering it just
@@ -8742,6 +8869,20 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // button waits for that line. An older job that is already
             // running does not: confirming this plan starts beside it.
             if (item.phase === 'plan' && !item.failed && desktopTaskStep(userRequestBefore(messages, i), item) === 'arrange') {
+                // A person-gated delegate (the server's confirm/install
+                // choice) never continues on its own: the 允许/拒绝 buttons
+                // on the row are the only way through. Auto-continuing it
+                // made the gate hollow — held delegates ran with nobody
+                // ever confirming anything (2026-12-05, SciCalc).
+                // Install orders are not gated at all: installing inside the
+                // receiver bot's own cloud desktop is the workflow itself
+                // (2026-12-04 decision). Only payment/deletion waits — and
+                // only until the person taps 允许: an approved row continues
+                // through the normal claim path, which is immediate and also
+                // covers a restart where Hub's dispatch somehow missed it.
+                // The claim is atomic, so a Hub-dispatched note simply
+                // answers claimed=false and nothing runs twice.
+                if (item.crossNoteId && item.confirm === 'confirm' && item.crossDecision !== 'approved') continue;
                 // A row already continued stays continued — skipping it here
                 // is what lets an older held delegate surface next when a
                 // backlog of them piled up (2026-12-04: three held delegates
@@ -9322,7 +9463,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
                                 const body = beats[beats.length - 1];
                                 const structured = message.role === 'assistant' && !message.failed && botMessageIsStructured(body);
-                                const feedLine = message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
+                                const gatedDelegate = !!(message.crossNoteId && message.confirm === 'confirm');
+                                const feedLine = !gatedDelegate && message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
                                     ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
                                     : null;
                                 if (feedLine) return (
@@ -9423,7 +9565,30 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                             onOther={typed => { void pickDesktopBotOption(message.id, typed, typed, true); }}
                                         />
                                     ) : null}
-                                    {/* No confirm button: an arranged plan continues on its own (runArrangedPlan). */}
+                                    {/* No confirm button: an arranged plan continues on its own (runArrangedPlan).
+                                        A person-gated cross-bot delegate is the exception — it waits for
+                                        the explicit 允许/拒绝 here. */}
+                                    {message.role === 'assistant' && !message.pending && message.crossNoteId && message.confirm === 'confirm' ? (
+                                        <div className="desktop-bot-chat__choices" data-testid="desktop-bot-cross-decision">
+                                            {!message.crossDecision ? (
+                                                <span className="desktop-bot-chat__cross-hint">{lang.startsWith('zh') ? '这一步涉及付款或删除，等你决定：' : 'This step involves payment or deletion — your call:'}</span>
+                                            ) : null}
+                                            {message.crossDecision ? (
+                                                <span className="desktop-bot-chat__cross-decision">{message.crossDecision === 'approved' ? (lang.startsWith('zh') ? '已允许，交由 MBot 执行。' : 'Allowed.') : (lang.startsWith('zh') ? '已拒绝。' : 'Rejected.')}</span>
+                                            ) : (
+                                                <>
+                                                    <button type="button" data-testid="desktop-bot-cross-approve" onClick={() => decideCrossDelegate(selected.id, message.id, message.crossNoteId || '', true)}>
+                                                        <span className="desktop-bot-chat__choice-key" aria-hidden="true">✓</span>
+                                                        <span>{lang.startsWith('zh') ? '允许' : 'Allow'}</span>
+                                                    </button>
+                                                    <button type="button" data-testid="desktop-bot-cross-reject" onClick={() => decideCrossDelegate(selected.id, message.id, message.crossNoteId || '', false)}>
+                                                        <span className="desktop-bot-chat__choice-key" aria-hidden="true">✕</span>
+                                                        <span>{lang.startsWith('zh') ? '拒绝' : 'Reject'}</span>
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    ) : null}
                                     {message.askUser?.options && message.askUser.options.length > 0 && !message.askResolved && !message.userControl ? (
                                         <DesktopBotInquiryCard
                                             question={message.askUser.question}
@@ -9536,16 +9701,18 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             userId={userId}
                             botId={selected.id}
                             lang={lang}
-                            value={command}
-                            onChange={setCommand}
+                            value={commandByBot[selected.id] || ''}
+                            onChange={next => writeCommand(selected.id, next)}
+                            onLeaveBotDraft={writeCommand}
                             onSubmit={() => {
                                 if (secretOpenRef.current) return;
                                 const pending = materialsByBot[selected.id] || [];
                                 if (pending.some(item => item.status === 'uploading' || item.status === 'error')) return;
                                 const paths = pending.filter(item => item.status === 'done' && item.path).map(item => item.path as string);
                                 if (paths.length === 0) { void send(); return; }
-                                const content = withMaterials(command, paths, lang);
-                                setCommand('');
+                                const draft = commandByBotRef.current[selected.id] || '';
+                                const content = withMaterials(draft, paths, lang);
+                                writeCommand(selected.id, '');
                                 setMaterialsByBot(current => ({
                                     ...current,
                                     [selected.id]: (current[selected.id] || []).filter(item => item.status !== 'done'),
@@ -9562,6 +9729,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     lang={lang}
                                     disabled={!!secretForSelected}
                                     allowAttach={!selectedNoComputer}
+                                    maxBytes={materialMaxBytes}
                                     onAttach={files => attachMaterials(selected.id, files)}
                                     onRemove={id => {
                                         materialStop.current.add(id);
@@ -10355,6 +10523,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     lang={lang}
                     tabs={<BotSettingsTabs active="voice" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setVoiceOpen(false)}
+                />
+            ) : null}
+            {permissionOpen ? (
+                <BotPermissionSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="permission" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setPermissionOpen(false)}
+                    onUploadLimitSaved={mb => setMaterialMaxBytes(materialLimitBytes(mb))}
                 />
             ) : null}
             {pcOpen && pcState ? (

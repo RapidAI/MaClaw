@@ -742,6 +742,22 @@ func desktopRecoveryFinishPublish(scope agentruntime.Scope, rep *browser.Publish
 		return
 	}
 	close(att.stop)
+	if err != nil && rep != nil && rep.Stuck == "spec" {
+		// Nothing was filled or posted: the publish never ran, so the
+		// goal's strategy ledger must not learn from it. A spec/validation
+		// refusal is deterministic input feedback — the fix is in the
+		// inputs, not in any publish parameter — and hypothesis-testing
+		// the parameter space for it is a ritual that also forbids the
+		// one correct action (bot_69d5c5e3c6da6b21 2026-12-04: a missing
+		// picture file escalated into StateTrial, where republishing
+		// after fixing the file was refused as "the strategy that
+		// already failed" — a deadlock the model cannot complete).
+		desktopRecovery().Abandon(att.sk, att.goal, att.lease.ID)
+		att.verdict = recovery.Verdict{Evidence: "[recovery] the refusal came before anything was filled or posted: no attempt was counted and no strategy was marked failed. Once the inputs are fixed, publish again — the same parameters are allowed"}
+		att.finished = true
+		log.Printf("[recovery] goal=%s spec/validation refusal recorded as nothing-done (no escalation)", att.goal)
+		return
+	}
 	facts := map[string]float64{}
 	state, trial := "", false
 	if rep != nil {

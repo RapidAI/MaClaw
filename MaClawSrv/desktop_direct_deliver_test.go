@@ -257,7 +257,7 @@ func TestResumedScheduleReplyRefusesTheBytesAlreadyDelivered(t *testing.T) {
 	desktopScheduleDeliverFile = ""
 	desktopScheduleDeliverMu.Unlock()
 	ctx, _ = withDesktopShotSlot(ctx)
-	if _, err := deliverHeldBytes(ctx, scope, "北京天气报告.pdf", "application/pdf", same, ""); err == nil || !strings.Contains(err.Error(), "重新生成") {
+	if _, err := deliverHeldBytes(ctx, scope, "北京天气报告.pdf", "application/pdf", same, "", ""); err == nil || !strings.Contains(err.Error(), "重新生成") {
 		t.Fatalf("reply err=%v", err)
 	}
 }

@@ -234,6 +234,136 @@ func TestAcceptanceExtendedKeyFlag(t *testing.T) {
 	}
 }
 
+func TestAcceptanceWaitsUntilTheWindowPumps(t *testing.T) {
+	lockAcceptanceHooks(t)
+	exe := `C:\build\snake.exe`
+	looks := 0
+	acceptanceInspectOwned = func(pid int, controls bool) (uintptr, desktopObservation, error) {
+		if pid != 42 || controls {
+			t.Fatalf("inspect pid=%d controls=%v", pid, controls)
+		}
+		looks++
+		if looks < 3 {
+			return 0, desktopObservation{}, errAcceptanceNoWindow
+		}
+		return 7, desktopObservation{Image: exe}, nil
+	}
+	pumps := 0
+	acceptanceWindowPumpsHook = func(hwnd uintptr) bool {
+		if hwnd != 7 {
+			t.Fatalf("pump hwnd %d", hwnd)
+		}
+		pumps++
+		return pumps >= 2
+	}
+	if err := acceptanceWaitOwnedWindow(context.Background(), 42, exe); err != nil {
+		t.Fatal(err)
+	}
+	if looks != 4 || pumps != 2 {
+		t.Fatalf("looks=%d pumps=%d", looks, pumps)
+	}
+
+	acceptanceInspectOwned = func(int, bool) (uintptr, desktopObservation, error) {
+		return 7, desktopObservation{Image: exe}, nil
+	}
+	acceptanceWindowPumpsHook = func(uintptr) bool { return false }
+	if err := acceptanceWaitOwnedWindow(context.Background(), 42, exe); !errors.Is(err, errAcceptanceHung) {
+		t.Fatalf("hung: %v", err)
+	}
+
+	acceptanceInspectOwned = func(int, bool) (uintptr, desktopObservation, error) {
+		return 9, desktopObservation{Image: `C:\other\helper.exe`}, nil
+	}
+	acceptanceWindowPumpsHook = func(uintptr) bool {
+		t.Fatal("a different executable is not probed")
+		return true
+	}
+	err := acceptanceWaitOwnedWindow(context.Background(), 42, exe)
+	if err == nil || errors.Is(err, errAcceptanceHung) || !strings.Contains(err.Error(), "没有等到该进程的可见窗口") {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func TestAcceptanceOwnedWindowRank(t *testing.T) {
+	if acceptanceOwnedWindowEligible(true, false, false, 0) || acceptanceOwnedWindowEligible(false, false, false, 10) {
+		t.Fatal("a hidden or empty window is not a key target")
+	}
+	if acceptanceOwnedWindowEligible(true, true, false, 10) || acceptanceOwnedWindowEligible(true, false, true, 10) {
+		t.Fatal("a cloaked or hung window is not a key target")
+	}
+	tiny := acceptanceOwnedRank{frame: true, area: 100}
+	large := acceptanceOwnedRank{frame: false, area: 10000}
+	if !acceptancePreferOwnedWindow(false, acceptanceOwnedRank{}, large) {
+		t.Fatal("a tool window is kept when the process has no frame")
+	}
+	if acceptancePreferOwnedWindow(true, large, tiny) {
+		t.Fatal("a tiny helper frame does not hide a much larger window")
+	}
+	if !acceptancePreferOwnedWindow(true, tiny, large) {
+		t.Fatal("a much larger window replaces a tiny helper frame")
+	}
+	// 32×32 is the smallest frame that can beat a shadow, and only while
+	// the shadow is at most four times that area.
+	floor := acceptanceOwnedRank{frame: true, area: 32 * 32}
+	quarter := acceptanceOwnedRank{frame: false, area: 32 * 32 * 4}
+	over := acceptanceOwnedRank{frame: false, area: 32*32*4 + 1}
+	if !acceptancePreferOwnedWindow(true, quarter, floor) || acceptancePreferOwnedWindow(true, floor, quarter) {
+		t.Fatal("a 32×32 frame replaces a window four times its area, and that window does not replace the frame")
+	}
+	if acceptancePreferOwnedWindow(true, over, floor) || !acceptancePreferOwnedWindow(true, floor, over) {
+		t.Fatal("a 32×32 frame does not replace a window larger than four times its area")
+	}
+	// 400×436 is the snake window from the report. 408×444 is a slightly larger shadow.
+	frame := acceptanceOwnedRank{frame: true, area: 400 * 436}
+	shadow := acceptanceOwnedRank{frame: false, area: 408 * 444}
+	if !acceptancePreferOwnedWindow(true, shadow, frame) {
+		t.Fatal("a real frame replaces a slightly larger shadow")
+	}
+	if acceptancePreferOwnedWindow(true, frame, shadow) {
+		t.Fatal("a shadow must not replace that frame")
+	}
+	bigger := acceptanceOwnedRank{frame: true, area: frame.area + 1}
+	if !acceptancePreferOwnedWindow(true, frame, bigger) {
+		t.Fatal("a larger frame replaces a smaller one")
+	}
+	if acceptancePreferOwnedWindow(true, bigger, frame) || acceptancePreferOwnedWindow(true, frame, frame) {
+		t.Fatal("an equal or smaller frame keeps the earlier window")
+	}
+}
+
+func TestAcceptanceClaimedWindow(t *testing.T) {
+	lockAcceptanceHooks(t)
+	obs := desktopObservation{windowID: 7}
+	if !acceptanceClaimedWindow(obs, 7) {
+		t.Fatal("foreground must be the window just activated")
+	}
+	if acceptanceClaimedWindow(obs, 8) || acceptanceClaimedWindow(desktopObservation{}, 7) {
+		t.Fatal("another window of the same process is not the activated window")
+	}
+	acceptanceReadForeground = func() (desktopObservation, bool) {
+		return desktopObservation{}, true
+	}
+	if !acceptanceClaimedWindow(desktopObservation{}, 7) {
+		t.Fatal("a test foreground hook does not record a window id")
+	}
+}
+
+func TestAcceptanceClaimedProcess(t *testing.T) {
+	lockAcceptanceHooks(t)
+	if acceptanceClaimedProcess(desktopObservation{processID: 42}, 42) != true {
+		t.Fatal("foreground process must be the process this session started")
+	}
+	if acceptanceClaimedProcess(desktopObservation{processID: 7}, 42) || acceptanceClaimedProcess(desktopObservation{}, 42) {
+		t.Fatal("another process with the same executable path is not the started process")
+	}
+	acceptanceReadForeground = func() (desktopObservation, bool) {
+		return desktopObservation{}, true
+	}
+	if !acceptanceClaimedProcess(desktopObservation{}, 42) {
+		t.Fatal("a test foreground hook does not record a process id")
+	}
+}
+
 func TestAcceptanceDesktopDrivesTheOwnedWindowWhenForegroundIsEmpty(t *testing.T) {
 	lockAcceptanceHooks(t)
 	exe := `C:\build\snake.exe`

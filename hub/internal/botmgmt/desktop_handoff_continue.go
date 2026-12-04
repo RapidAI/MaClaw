@@ -2,6 +2,8 @@ package botmgmt
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -76,6 +78,46 @@ func desktopContinuation(ctx context.Context, action, content string) (continues
 
 func desktopContinueText(content string) bool {
 	return desktop.IsReturnControlMessage(content)
+}
+
+var errDesktopPaymentContinuationDuplicate = errors.New("payment hand-back continuation already claimed by another signal")
+
+type desktopPaymentHandBackClaim struct {
+	Episode bool   `json:"episode"`
+	Claimed bool   `json:"claimed"`
+	State   string `json:"state"`
+}
+
+// releaseDesktopPaymentHandBackClaim withdraws an unadopted pre-claim after
+// the continuation post failed before MaClawSrv accepted it. The srv-side
+// guard keeps this safe when the post in fact started: an adopted episode is
+// not released, and a not-yet-started run reclaims the restored awaiting
+// episode through its explicit hand-back path.
+func (s *Service) releaseDesktopPaymentHandBackClaim(ctx context.Context, tenantID, userID string, rec *record, token *string, instancePath, claim string) {
+	if strings.TrimSpace(claim) == "" {
+		return
+	}
+	var out desktopPaymentHandBackClaim
+	_ = s.authAsOwner(ctx, tenantID, userID, rec, token, http.MethodPost, instancePath+"/desktop/payment-handback", map[string]any{
+		"claim":   strings.TrimSpace(claim),
+		"release": true,
+	}, &out)
+}
+
+// claimDesktopPaymentHandBack asks MaClawSrv to atomically move the desktop's
+// payment episode from awaiting_user to verifying before this continuation is
+// posted. The transition itself is the cross-run fan-in token: Hub's per-key
+// replay and handoff-sequence join cannot see a typed/inference hand-back that
+// already won inside MaClawSrv, but the episode can.
+func (s *Service) claimDesktopPaymentHandBack(ctx context.Context, tenantID, userID string, rec *record, token *string, instancePath, claim string) (desktopPaymentHandBackClaim, error) {
+	var out desktopPaymentHandBackClaim
+	if strings.TrimSpace(claim) == "" {
+		return out, nil
+	}
+	err := s.authAsOwner(ctx, tenantID, userID, rec, token, http.MethodPost, instancePath+"/desktop/payment-handback", map[string]any{
+		"claim": strings.TrimSpace(claim),
+	}, &out)
+	return out, err
 }
 
 func desktopContinueBotKey(tenantID, userID, botID string) string {

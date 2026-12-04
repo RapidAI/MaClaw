@@ -133,6 +133,13 @@ func TestSendRemoteRegistrationEmailIncludesTenantAndAcceptsDefaultTenantRespons
 	if gotEmail != "invited@gmail.com" || gotTenant != "tenant_default" || !sawInvite || gotInvite != "5074T25PAI" {
 		t.Fatalf("request email=%q tenant=%q invite=%q present=%t", gotEmail, gotTenant, gotInvite, sawInvite)
 	}
+	_, err = (&App{}).SendRemoteRegistrationEmail(hub.URL, "invited@gmail.com", "tenant_default", " 4hnscv94by ")
+	if err != nil {
+		t.Fatalf("SendRemoteRegistrationEmail() lowercase invitation error = %v", err)
+	}
+	if gotInvite != "4HNSCV94BY" {
+		t.Fatalf("invitation code = %q, want uppercase", gotInvite)
+	}
 	if !result.OK {
 		t.Fatalf("result = %#v", result)
 	}

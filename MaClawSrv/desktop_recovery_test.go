@@ -774,3 +774,50 @@ func TestDesktopRecSanitizePublishExpectDropsImpossiblePublished(t *testing.T) {
 		t.Fatalf("dropped %v", dropped)
 	}
 }
+
+// A publish refused at validation (missing input file, nothing filled or
+// posted) must not enter the publish-strategy failure ledger: re-issuing the
+// same call after fixing the inputs is the one correct action, and counting
+// the refusal as a failed strategy escalates the goal into trial state where
+// exactly that retry is forbidden — the bot_69d5c5e3c6da6b21 deadlock.
+func TestRecoverySpecValidationRefusalDoesNotEscalate(t *testing.T) {
+	recoveryTestEnv(t)
+	d := recChrome(t)
+	srv, _ := recCaretServer(t)
+	operateDesktopFunc = recPublishOp(srv, d)
+	rid := recRunID("run-recov-spec")
+	req := recoveryTurn("tenant-rec", "alice-spec", rid, "发一篇带图文章")
+	args := map[string]any{
+		"action": "publish", "title": "测试标题", "body": "正文 [[img:1]]",
+		"files":      []any{filepath.Join(t.TempDir(), "does-not-exist.png")},
+		"editor_url": srv.URL + "/md",
+	}
+	out, err := invoke(t, req, args)
+	if err == nil || !strings.Contains(out+err.Error(), "picture file 1") {
+		t.Fatalf("first call should validation-fail: out=%s err=%v", out, err)
+	}
+	// The identical retry must be admitted (and validation-fail again fast),
+	// never refused by recovery as a repeated failed strategy.
+	out2, err2 := invoke(t, req, args)
+	combined := out2
+	if err2 != nil {
+		combined += " " + err2.Error()
+	}
+	if strings.Contains(combined, "recovery:") || strings.Contains(combined, "RECOVERY") {
+		t.Fatalf("same-strategy retry after input fix must not be recovery-refused: %s", combined)
+	}
+	if !strings.Contains(combined, "picture file 1") {
+		t.Fatalf("retry should reach validation again, got: %s", combined)
+	}
+	if !strings.Contains(combined, "no attempt was counted") {
+		t.Fatalf("receipt should reassure the retry is allowed, got: %s", combined)
+	}
+	// The goal ledger holds no escalation: nothing was ever posted.
+	eng := desktopRecovery()
+	goal, _ := eng.Store.Goals(recovery.ScopeKey("tenant-rec", "alice-spec"), "", 24*time.Hour, time.Now())
+	for _, g := range goal {
+		if g.State != "" && g.State != "active" {
+			t.Fatalf("goal escalated to %s over a validation refusal", g.State)
+		}
+	}
+}

@@ -421,13 +421,20 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 			// wait), so the retry goes in as a freshly encoded JPEG. A file
 			// that does not even decode is corrupt — stop here and name it
 			// instead of burning the second wait.
-			if publishImageDecodableExt(p.spec.Files[k]) {
+			if !p.spec.RemoteFiles && publishImageDecodableExt(p.spec.Files[k]) {
 				if _, derr := decodePublishImage(p.spec.Files[k]); derr != nil {
 					kept()
 					return strings.Join(notes, "; "), fmt.Errorf("picture %d of %d was not stored by the site (%v), and its file %s does not decode (%v) — it is corrupt or incomplete; re-download or fix it and publish again; %d of %d picture(s) are in the editor; nothing was submitted", k+1, files, err, p.spec.Files[k], derr, len(links), files)
 				}
 			}
-			re, rerr := reencodePublishJPEG(p.spec.Files[k])
+			// Remote files are bytes in the browser's own filesystem: this
+			// process can neither decode nor re-encode them, so the retry
+			// re-pastes the same path (the cleared input fires the change
+			// event again, so the paste is real).
+			re, rerr := "", error(nil)
+			if !p.spec.RemoteFiles {
+				re, rerr = reencodePublishJPEG(p.spec.Files[k])
+			}
 			if rerr == nil && re != "" {
 				p.spec.Files[k] = re
 				if _, lerr := p.loadPicker(); lerr == nil {

@@ -19,12 +19,15 @@ const (
 	mcpDirtyNoteText        = "既有改动、来源未证实"
 	mcpStateRetention       = 7 * 24 * time.Hour
 
-	mcpCodeTaskNotFound    = "task_not_found"
-	mcpCodeTaskExpired     = "task_expired"
-	mcpCodeRunNotFound     = "run_not_found"
-	mcpCodeRequestConflict = "request_payload_conflict"
-	mcpCodeStatusConflict  = "status_version_conflict"
-	mcpCodeArtifactStale   = "artifact_stale"
+	mcpCodeTaskNotFound       = "task_not_found"
+	mcpCodeTaskExpired        = "task_expired"
+	mcpCodeRunNotFound        = "run_not_found"
+	mcpCodeRequestConflict    = "request_payload_conflict"
+	mcpCodeStatusConflict     = "status_version_conflict"
+	mcpCodeArtifactStale      = "artifact_stale"
+	mcpCodeWorkingDirRequired = "working_dir_required"
+	mcpCodeStepNotFound       = "step_not_found"
+	mcpCodeRequestFailed      = "request_failed"
 
 	mcpRequestStateAccepted  = "accepted"
 	mcpRequestStateRunning   = "running"
@@ -64,26 +67,71 @@ func mcpErr(code, msg, taskID, runID string) error {
 	return &mcpCallError{Code: code, Msg: msg, TaskID: taskID, RunID: runID}
 }
 
+// mcpFailureDocument is the only tool-error body. Callers parse ok and
+// error.code; they do not match the sentence.
+func mcpFailureDocument(code, msg, taskID, runID string) map[string]any {
+	if strings.TrimSpace(code) == "" {
+		code = mcpCodeRequestFailed
+	}
+	errObj := map[string]any{
+		"code":    code,
+		"message": msg,
+	}
+	if strings.TrimSpace(taskID) != "" {
+		errObj["task_id"] = taskID
+	}
+	if strings.TrimSpace(runID) != "" {
+		errObj["run_id"] = runID
+	}
+	return map[string]any{
+		"ok":    false,
+		"error": errObj,
+	}
+}
+
 func mcpToolFail(err error) map[string]any {
 	if err == nil {
 		return mcpToolError("")
 	}
 	var coded *mcpCallError
 	if errors.As(err, &coded) && coded != nil {
-		body := map[string]any{
-			"error":   coded.Msg,
-			"code":    coded.Code,
-			"message": coded.Msg,
-		}
-		if strings.TrimSpace(coded.TaskID) != "" {
-			body["task_id"] = coded.TaskID
-		}
-		if strings.TrimSpace(coded.RunID) != "" {
-			body["run_id"] = coded.RunID
-		}
-		return mcpToolText(body, true)
+		return mcpToolText(mcpFailureDocument(coded.Code, coded.Msg, coded.TaskID, coded.RunID), true)
+	}
+	// A few paths still return a plain sentence. The wire code has to match
+	// the sentence, or callers that switched to error.code miss the case.
+	if code, ok := mcpPlainFailureCode(err.Error()); ok {
+		return mcpToolText(mcpFailureDocument(code, err.Error(), "", ""), true)
 	}
 	return mcpToolError(err.Error())
+}
+
+func mcpPlainFailureCode(msg string) (string, bool) {
+	switch msg {
+	case "没有找到这个任务":
+		return mcpCodeTaskNotFound, true
+	case "没有这一轮执行":
+		return mcpCodeRunNotFound, true
+	}
+	if strings.HasPrefix(msg, "没有步骤 ") {
+		return mcpCodeStepNotFound, true
+	}
+	return "", false
+}
+
+// mcpAsNotFound keeps a plain "没有找到这个任务" on the coded envelope.
+// remoteControlKnownTask speaks in a sentence; the MCP caller needs the code.
+func mcpAsNotFound(err error, path, runID string) error {
+	if err == nil {
+		return nil
+	}
+	var coded *mcpCallError
+	if errors.As(err, &coded) {
+		return err
+	}
+	if err.Error() == "没有找到这个任务" {
+		return mcpErr(mcpCodeTaskNotFound, err.Error(), path, runID)
+	}
+	return err
 }
 
 type mcpCallOptKey struct{}
@@ -549,6 +597,43 @@ func mcpDeriveRequestState(req *mcpClientRequest, task *mcpTaskView) string {
 		return mcpRequestStateAccepted
 	}
 	return mcpRequestStateRunning
+}
+
+// mcpDryRunTask refuses a path this desktop does not already know.
+// The preview must not invent an idle task for it.
+func (a *App) mcpDryRunTask(path string, current mcpTaskView, known bool) (mcpTaskView, bool, error) {
+	if known {
+		return current, true, nil
+	}
+	if !a.mcpTaskKnown(path) {
+		return mcpTaskView{}, false, mcpErr(mcpCodeTaskNotFound, "没有找到这个任务", path, "")
+	}
+	return a.mcpTaskViewFromStore(path), true, nil
+}
+
+// mcpDryRunSteps checks the requested steps against the task before a preview.
+// An empty step list cannot prove the ids exist, so it is not a success.
+func mcpDryRunSteps(path string, steps []mcpStepView, ids []string) error {
+	if len(steps) == 0 {
+		return mcpErr(mcpCodeStepNotFound, "没有步骤 "+strings.Join(ids, "、"), path, "")
+	}
+	rej := mcpRetryRejectedBySteps(steps, ids)
+	if rej == nil {
+		return nil
+	}
+	return mcpStepRejection(path, rej)
+}
+
+// mcpStepRejection keeps a missing step on step_not_found. Other refusals
+// (already passed, not retryable) stay plain sentences.
+func mcpStepRejection(path string, rej error) error {
+	if rej == nil {
+		return nil
+	}
+	if strings.HasPrefix(rej.Error(), "没有步骤 ") {
+		return mcpErr(mcpCodeStepNotFound, rej.Error(), path, "")
+	}
+	return rej
 }
 
 func (a *App) mcpDryRunView(path string, current mcpTaskView, known bool) (mcpTaskView, error) {

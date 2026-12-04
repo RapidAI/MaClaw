@@ -104,14 +104,43 @@ const browserPageFlagsCollectJS = cashierPageDetectJS + `
   const paymentFailed = !orderSuccess && (/支付失败|付款失败|payment failed/i.test(orderText) || (!multiOrder && /订单已取消|交易已取消|交易关闭/i.test(orderText)));
   const qrLogin = /扫码登录|扫描二维码|扫一扫登录|请用.{0,8}扫码|scan (the )?qr code|qr code to (log in|sign in)/i.test(fullText);
   const signedInChrome = /退出登录|已登录/.test(fullText) || orderSuccess;
-  const phoneEntry = anySelector('input[type=tel], input[autocomplete="tel"], input[name*="phone" i], input[name*="mobile" i], input[id*="phone" i], input[id*="mobile" i]');
+  // A login form the page only carries in the DOM (hidden markup embedded
+  // for a modal nobody opened — CSDN article pages ship one logged in or
+  // not) is not typeable: nothing can be typed into an invisible field, so
+  // it is no wall either. bot_a6fdb830497769d3 2026-12-04 paused a run for
+  // a login nobody needed behind exactly this.
+  function __visInput(sel) {
+    function vis(el) {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) return false;
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+          let st = null;
+          try { st = getComputedStyle(n); } catch (e) { return false; }
+          if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+        }
+        return true;
+      } catch (e) { return false; }
+    }
+    function scan(d) {
+      let els = [];
+      try { els = queryAllDeep(d, sel); } catch (e) {}
+      for (const el of els) { if (vis(el)) return true; }
+      for (const f of queryIframes(d)) {
+        try { if (f.contentDocument && scan(f.contentDocument)) return true; } catch (e) {}
+      }
+      return false;
+    }
+    return scan(document);
+  }
+  const phoneEntry = __visInput('input[type=tel], input[autocomplete="tel"], input[name*="phone" i], input[name*="mobile" i], input[id*="phone" i], input[id*="mobile" i]');
   // The first screen of a sign-in is often only an email or mobile field
   // (Amazon "Sign in or create account"). A password field is not required.
   // A homepage that merely links to sign-in is not this page.
-  const accountEntry = anySelector('input[type="email"], input[autocomplete="username"], input[autocomplete="email"], input[name*="email" i], input[id*="email" i]');
+  const accountEntry = __visInput('input[type="email"], input[autocomplete="username"], input[autocomplete="email"], input[name*="email" i], input[id*="email" i]');
   const signInPage = /sign in or create|sign in to|log in to|enter mobile number or email|手机号或邮箱|请登录|登录或注册|密码登录|账号登录/.test(lower);
   const loginURL = /\/signin\b|\/signup\b|\/login\b|passport\./i.test(String(location.href || ''));
-  const typeableLogin = (anySelector('input[type=password]') && /login|sign in|登录|密码/.test(lower)) || (phoneEntry && /登录|login|sign in|手机/.test(lower)) || (accountEntry && signInPage) || (loginURL && /sign in|log in|登录|create account|邮箱|email|手机号/.test(lower));
+  const typeableLogin = (__visInput('input[type=password]') && /login|sign in|登录|密码/.test(lower)) || (phoneEntry && /登录|login|sign in|手机/.test(lower)) || (accountEntry && signInPage) || (loginURL && /sign in|log in|登录|create account|邮箱|email|手机号/.test(lower));
   let blockingNotice = '';
   try { blockingNotice = ` + blockingNoticeFnJS + `().join(' | '); } catch (e) {}
   let frequencyNotice = '';

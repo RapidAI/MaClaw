@@ -3,6 +3,7 @@ package botmgmt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -127,4 +128,96 @@ func TestParallelDispatchSkipsOnlyTheBusyBot(t *testing.T) {
 	mu.Unlock()
 	svc.kickDispatch("tenant-a", "alice")
 	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 && got[1] == "bot_a" })
+}
+
+func TestPeerAssignmentReportsReturnToDelegatingBot(t *testing.T) {
+	svc := assignFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_a", BotCrossNote{Target: "B", Text: "整理 APK 测试结果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, target := range []string{"", "main", "主", "bot_main"} {
+		r, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_b", BotCrossNote{Target: target, State: "progress", Text: fmt.Sprintf("进度 %d", i), ReplyTo: d.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Target != "bot_a" {
+			t.Fatalf("target %q report target = %q, want bot_a", target, r.Target)
+		}
+	}
+	mainBox, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range mainBox {
+		if n.From == "bot_b" {
+			t.Fatalf("peer assignment report leaked into main mailbox: %#v", n)
+		}
+	}
+}
+
+func TestPeerAssignmentRunEndReportsToDelegatingBot(t *testing.T) {
+	svc := assignFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_a", BotCrossNote{Target: "B", Text: "整理文件"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_b", d.ID); err != nil || !claimed {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	if _, err := svc.NoteBotCrossRun(ctx, "tenant-a", "alice", "bot_b", d.ID, "run_peer_end"); err != nil {
+		t.Fatal(err)
+	}
+	svc.reportDelegateRunEnd("tenant-a", "alice", "bot_b", "run_peer_end", "succeeded", Reply{Text: "整理好了", TaskOutcome: "done"}, nil)
+	box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "bot_a", nil, false)
+	if err != nil || len(box) != 1 {
+		t.Fatalf("bot_a mailbox = %#v %v", box, err)
+	}
+	if box[0].Target != "bot_a" || box[0].ReplyTo != d.ID || box[0].Topic != "done" {
+		t.Fatalf("run-end report = %#v", box[0])
+	}
+	mainBox, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range mainBox {
+		if n.From == "bot_b" {
+			t.Fatalf("peer run-end report leaked into main mailbox: %#v", n)
+		}
+	}
+}
+
+func TestPeerAssignmentReportInfersDelegateAndRouterFromRun(t *testing.T) {
+	svc := assignFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_a", BotCrossNote{Target: "B", Text: "整理文件"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_b", d.ID); err != nil || !claimed {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	if _, err := svc.NoteBotCrossRun(ctx, "tenant-a", "alice", "bot_b", d.ID, "run_peer_infer"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_b", BotCrossNote{State: "blocked", Text: "少一个输入", RunID: "run_peer_infer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Target != "bot_a" || r.ReplyTo != d.ID {
+		t.Fatalf("inferred report = %#v, want target bot_a reply_to %s", r, d.ID)
+	}
+}
+
+func TestOwningDelegatePrefersAnswerToCausation(t *testing.T) {
+	delegate := BotCrossNote{ID: "note_delegate", Kind: "delegate"}
+	question := BotCrossNote{ID: "note_question", ReplyTo: delegate.ID}
+	decoy := BotCrossNote{ID: "note_decoy", Kind: "delegate"}
+	report := BotCrossNote{AnswerTo: question.ID, ReplyTo: decoy.ID}
+	got := owningDelegate([]BotCrossNote{delegate, question, decoy}, report)
+	if got == nil || got.ID != delegate.ID {
+		t.Fatalf("owningDelegate = %#v, want %s", got, delegate.ID)
+	}
 }

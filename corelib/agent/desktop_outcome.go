@@ -40,10 +40,31 @@ const DesktopOutcomeEvidenceOmission = "…[核对时略去中间]"
 const desktopOutcomeJudgeSystem = "你只判断这一步的结果是否已经满足用户要求。只回复一个 JSON 对象 {\"ok\":true或false,\"gap\":\"...\"}。\n" +
 	"ok 为 true 只在给出的工具结果或附上的桌面截图本身显示要求已经达成。\n" +
 	"工具报错或画面与要求不符时 ok 为 false。只有要求出现在这台桌面的画面上时，才以截图为准：桌面截图与桌面工具文字不一致时采用截图。要求必须由这台桌面的画面证明时，没有可看的截图，并且用户消息也没有把最后一条桌面结果里的 screen_vision 标成这次截到的画面，ok 为 false；但 ssh 输出、网页读数、对话答复或 bot_generate_pdf 的 Delivered/PDF 校验已经足以证明对应结果时，不因为没有桌面截图判 false。看不到图片时，用户消息写明这次判断带着当前截图，或写明最后一条桌面工具结果里的 screen_vision 是这次截到的画面，那段读数才是这一屏：它列出本地 OCR 和 OmniParser 读到的文字和控件。用它确认这是不是用户要的那一屏。更早一条桌面结果里的 screen_vision 不是现在的画面。用户消息写明没有当前截图、且没有把最后一条读数标成这次截到的画面时，那些读数是更早的画面。没有这段读数、也没有可看的截图时，不能把画面算成已经达成。命令打印出来的正文就是该命令的输出，桌面截图不能把这段正文说成缺失或被截断。工具结果里的「" + DesktopOutcomeEvidenceOmission + "」是核对篇幅删掉的，不是命令漏打了这一段，不要据此说输出不完整。ssh 的输出单独判断远程命令：输出写明已经达成时，没有桌面截图也可以 ok 为 true，桌面截图也不能把它判成未达成。\n" +
-	"用户消息附上的回复正文只说明回复里写了什么：要求只是在对话里回答问题、给建议或写一段话给用户看，回复正文已经答到时 ok 为 true，不需要截图；要求涉及桌面、网页、文件或发送时，回复正文不能当作已经做成的证据。\n" +
+	"用户消息附上的回复正文只说明回复里写了什么：要求只是在对话里回答问题、给建议或写一段话给用户看，回复正文已经答到时 ok 为 true，不需要截图；要求涉及桌面、网页、文件或发送时，回复正文不能当作已经做成的证据。用户要求把已有文件放到另一台机器、桌面或指定路径时，工具结果写明落地路径即算完成；不要因为没有把原文件用 deliver 再发回聊天而判未完成。对这份原文件，工具结果写 NOT ATTACHED 是没有重复发回，不是缺交付。\n" +
 	"web_search 和 web_fetch 的结果证明查到或读到的来源内容，但不证明文件已经生成或交付。bot_generate_pdf 的 Delivered 结果证明该 PDF 已由服务器生成并交给用户，不需要桌面截图证明这次交付。该结果里的「Server-checked PDF first-page text:」是服务器校验链路从交付的 PDF 第一页提取的文本，是对附件内容的直接校验：它与用户要求相符时，可以把对应 PDF 交付判为达成；它缺失或不足以证明正文时，只能说明缺少这部分证据。send_to_user 的结果证明这段文字已发给用户，不证明文件或桌面效果。\n" +
 	"例外：最后一条桌面结果是浏览器页面本身的读数（script ok: url … 或 probed page …）且要求是网页上的结果时，这段读数就是当前页面，不需要截图。\n" +
 	"gap 用一句中文说明还缺什么。不要写步骤，不要声称已经完成。"
+
+// steerUnsaidRoom turns a hard stop into the say-only continuation when a
+// group room still has no action=say. Other turns, and a room whose two
+// looks are already spent, keep the original stop. The ending sentence is
+// not posted into the room.
+func steerUnsaidRoom(cb LoopCallbacks, conversation []interface{}, history []ConversationEntry, userText, text string, shot *ToolModelImage, iteration, maxIter int) ([]interface{}, []ConversationEntry, bool) {
+	say, ok := cb.(DesktopRoomSayGate)
+	if !ok || !say.DesktopRoomSayStillMissing() || iteration+1 >= maxIter {
+		return conversation, history, false
+	}
+	_, nudge, cont, _ := gateDesktopReply(cb, userText, text, history, shot, true)
+	if !cont {
+		return conversation, history, false
+	}
+	conversation = append(conversation, map[string]interface{}{
+		"role":    "user",
+		"content": nudge,
+	})
+	history = append(history, HostUserEntry(nudge))
+	return conversation, history, true
+}
 
 // gateDesktopReply is the last rewrite before a reply leaves the loop.
 // room is false when this exit cannot take another model round.

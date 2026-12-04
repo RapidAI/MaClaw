@@ -1868,7 +1868,7 @@ func (f *fakeMCPTasks) mcpCreateTask(ctx context.Context, args mcpCreateArgs) (m
 
 func (f *fakeMCPTasks) mcpGetTask(ctx context.Context, projectPath, runID string) (mcpTaskView, error) {
 	if strings.TrimSpace(projectPath) == "" {
-		return mcpTaskView{}, errFakeMCPMissing
+		return mcpTaskView{}, mcpErr(mcpCodeTaskNotFound, "没有找到这个任务", "", "")
 	}
 	return mcpTaskView{ProjectPath: projectPath, Status: mcpStatusIdle}, nil
 }
@@ -1979,7 +1979,9 @@ func TestInboundMCPProtocolAuthOriginAndTools(t *testing.T) {
 		t.Fatalf("recorded command %q", sentCommand)
 	}
 	unknown := mcpPost(t, endpoint, "mck_testkey", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}`, "")
-	if !strings.Contains(unknown.Body, `"isError":true`) || strings.Contains(unknown.Body, `"error":{"code"`) {
+	// The coded envelope lives inside the tool text. The JSON-RPC body itself
+	// stays a result, so the raw object `"error":{"code"` is not present.
+	if !strings.Contains(unknown.Body, `"isError":true`) || !strings.Contains(unknown.Body, `\"code\":\"request_failed\"`) || !strings.Contains(unknown.Body, "未知工具") || strings.Contains(unknown.Body, `"error":{"code"`) {
 		t.Fatalf("unknown tool %s", unknown.Body)
 	}
 	models := mcpPost(t, endpoint, "mck_testkey", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_models"}}`, "")

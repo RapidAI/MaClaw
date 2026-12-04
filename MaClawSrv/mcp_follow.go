@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,6 +21,12 @@ import (
 const mcpFollowMustNote = "This call started or changed work on this MCP server. Before this turn ends, call this same server's own read or status tool, named in the list above. That result says the current state and the next operation. Follow it. Do not end the turn on the call that only started the work. The same rule applies to every MCP server."
 
 const mcpFollowOnceNote = "Tools on this MCP server are listed above. If the call above started or changed work, call this same server's read or status tool next and follow what it returns. If the call above already read the state, follow that result and do not call again only because of this note. The same rule applies to every MCP server."
+
+// Field notes point at server_tools. The prose notes say "the list above",
+// which is only true when the tool list is text in front of the sentence.
+const mcpFollowMustFieldNote = "This call started or changed work on this MCP server. Before this turn ends, call this same server's own read or status tool: a server_tools entry with read_only true. That result says the current state and the next operation. Follow it. Do not end the turn on the call that only started the work. The same rule applies to every MCP server."
+
+const mcpFollowOnceFieldNote = "This server's tools are the server_tools field. If the call started or changed work, call an entry with read_only true next and follow what it returns. If the call already read the state, follow that result and do not call again only because of this note. The same rule applies to every MCP server."
 
 const (
 	mcpFollowNone = ""
@@ -132,9 +140,101 @@ func localTaskFollowTools() []mcpToolFact {
 	}
 }
 
-func localTaskFollowText(tool string) string {
-	tools := localTaskFollowTools()
-	return mcpFollowAppendix(tools, mcpFollowDecision(tool, tools))
+// attachMCPFollow keeps a JSON result as one object. The tool list and the
+// follow sentence are fields on that object. A non-JSON result still gets
+// the prose appendix. An ok:false envelope is left alone.
+func attachMCPFollow(body, tool string, tools []mcpToolFact) string {
+	body = strings.TrimSpace(body)
+	kind := mcpFollowDecision(tool, tools)
+	if kind == mcpFollowNone {
+		return body
+	}
+	note := mcpFollowOnceFieldNote
+	if kind == mcpFollowMust {
+		note = mcpFollowMustFieldNote
+	}
+	if obj, ok := mcpResultObject(body); ok {
+		if mcpObjectIsFailure(obj) {
+			return body
+		}
+		obj["server_tools"] = mcpFollowToolObjects(tools)
+		obj["follow"] = note
+		raw, err := mcpMarshalObject(obj)
+		if err != nil {
+			return joinCapabilityResult(body, mcpFollowAppendix(tools, kind))
+		}
+		return raw
+	}
+	return joinCapabilityResult(body, mcpFollowAppendix(tools, kind))
+}
+
+func mcpMarshalObject(obj map[string]any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(obj); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(buf.String()), nil
+}
+
+func mcpResultObject(body string) (map[string]any, bool) {
+	body = strings.TrimSpace(body)
+	if body == "" || body[0] != '{' {
+		return nil, false
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(body), &obj) != nil || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func mcpObjectIsFailure(obj map[string]any) bool {
+	value, exists := obj["ok"]
+	if !exists {
+		return false
+	}
+	ok, isBool := value.(bool)
+	return isBool && !ok
+}
+
+func mcpFollowToolObjects(tools []mcpToolFact) []map[string]any {
+	total := 0
+	for _, tool := range tools {
+		if strings.TrimSpace(tool.Name) != "" {
+			total++
+		}
+	}
+	out := make([]map[string]any, 0, len(tools))
+	n := 0
+	for _, tool := range tools {
+		name := strings.TrimSpace(tool.Name)
+		if name == "" {
+			continue
+		}
+		if n == 40 {
+			out = append(out, map[string]any{
+				"name":        "…",
+				"description": fmt.Sprintf("%d more", total-n),
+			})
+			break
+		}
+		n++
+		item := map[string]any{"name": name}
+		desc := strings.Join(strings.Fields(tool.Description), " ")
+		if utf8.RuneCountInString(desc) > 180 {
+			desc = string([]rune(desc)[:180])
+		}
+		if desc != "" {
+			item["description"] = desc
+		}
+		if tool.ReadOnly != nil {
+			item["read_only"] = *tool.ReadOnly
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // desktopMCPFacts loads one server's tools. Tests replace it. A failed or
@@ -258,15 +358,26 @@ func (ov *desktopCapabilityOverlay) claimFollow(serverID string) bool {
 
 func joinCapabilityResult(body, note string) string {
 	note = strings.TrimSpace(note)
+	trimmed := strings.TrimSpace(body)
 	if note == "" {
 		return trimCapabilityResult(body)
+	}
+	// A JSON object stays one object. The rendered note is a field, not a
+	// tail the caller has to slice off. An ok:false envelope is not decorated.
+	if obj, ok := mcpResultObject(trimmed); ok {
+		if mcpObjectIsFailure(obj) {
+			return trimmed
+		}
+		obj["follow"] = note
+		if raw, err := mcpMarshalObject(obj); err == nil {
+			return raw
+		}
 	}
 	const sep = "\n\n"
 	budget := desktopCapabilityResultRunes - utf8.RuneCountInString(note) - len(sep)
 	if budget < 256 {
 		budget = 256
 	}
-	trimmed := strings.TrimSpace(body)
 	if utf8.RuneCountInString(trimmed) > budget {
 		trimmed = string([]rune(trimmed)[:budget]) + "\n…truncated"
 	}

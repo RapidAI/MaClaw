@@ -87,6 +87,77 @@ func TestDesktopSayPostsAndSkipsRepeat(t *testing.T) {
 	}
 }
 
+func roomWakeReq(run, roomID string) agentruntime.TurnRequest {
+	req := assignReq(run)
+	in := req.Input.(agentservice.ExecuteRequest)
+	in.Instance.Metadata["hub_bot"] = "1"
+	in.Message.Metadata = map[string]string{"bot_wake": "1", "bot_room": "1"}
+	if roomID != "" {
+		in.Message.Metadata["bot_room_id"] = roomID
+	}
+	req.Input = in
+	return req
+}
+
+func TestDesktopSayFillsTheSingleRoomAndRefusesAMissingOne(t *testing.T) {
+	var got []map[string]any
+	desktopRemoteAssign = func(_ context.Context, path string, body map[string]any) (map[string]any, error) {
+		got = append(got, body)
+		return map[string]any{"id": "s"}, nil
+	}
+	defer func() { desktopRemoteAssign = nil }()
+	out, err := desktopSay(context.Background(), roomWakeReq("room-missing", ""), map[string]any{"message": "你好"})
+	if err != nil || !strings.Contains(out, "NOT SENT") || !strings.Contains(out, "action=say") || len(got) != 0 {
+		t.Fatalf("missing = %q %v calls=%d", out, err, len(got))
+	}
+	out, err = desktopSay(context.Background(), roomWakeReq("room-fill", "room_a"), map[string]any{"message": "你好"})
+	if err != nil || !strings.HasPrefix(out, "SAID to the person: ") || len(got) != 1 || got[0]["room"] != "room_a" {
+		t.Fatalf("fill = %q %v %#v", out, err, got)
+	}
+	out, err = desktopSay(context.Background(), roomWakeReq("room-explicit", "room_a"), map[string]any{"message": "在的", "room": "room_b"})
+	if err != nil || len(got) != 2 || got[1]["room"] != "room_b" {
+		t.Fatalf("explicit = %q %v %#v", out, err, got)
+	}
+}
+
+func TestRoomFinishWaitsUntilSayLands(t *testing.T) {
+	req := roomWakeReq("room-finish", "room_a")
+	out, err := desktopRuntimeModule{}.invokeDesktopTool(context.Background(), req, desktopToolName, map[string]any{
+		"action": "finish", "outcome": "done", "text": "你好",
+	})
+	if err != nil || !strings.Contains(out, "NOT SENT") || !strings.Contains(out, "action=say") {
+		t.Fatalf("finish before say = %q %v", out, err)
+	}
+	if sentence, ok := desktopFinishSentence("room-finish"); ok || sentence != "" {
+		t.Fatalf("stored finish %q", sentence)
+	}
+	desktopRemoteAssign = func(_ context.Context, path string, body map[string]any) (map[string]any, error) {
+		if path != "/api/v1/desktop-services/say" || body["room"] != "room_a" {
+			t.Fatalf("say body %#v", body)
+		}
+		return map[string]any{"id": "s"}, nil
+	}
+	defer func() { desktopRemoteAssign = nil }()
+	if out, err := desktopSay(context.Background(), req, map[string]any{"message": "你好"}); err != nil || !strings.HasPrefix(out, "SAID to the person: ") {
+		t.Fatalf("say = %q %v", out, err)
+	}
+	if msg, blocked := desktopRoomFinishBlocked(req); blocked || msg != "" {
+		t.Fatalf("still blocked %q", msg)
+	}
+}
+
+func TestDesktopNotifyRefusesARoomWake(t *testing.T) {
+	desktopRemoteNotify = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		t.Fatalf("notify posted %#v", body)
+		return nil, nil
+	}
+	defer func() { desktopRemoteNotify = nil }()
+	out, err := desktopNotifyMain(context.Background(), roomWakeReq("room-notify", "room_a"), map[string]any{"kind": "info", "message": "你好"})
+	if err != nil || !strings.Contains(out, "NOT SENT") || !strings.Contains(out, "action=say") {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
 func TestDesktopSayInRoomReportsAlreadyAnswered(t *testing.T) {
 	desktopRemoteAssign = func(_ context.Context, path string, body map[string]any) (map[string]any, error) {
 		if body["room"] != "room_1" {

@@ -49,8 +49,12 @@ var workerSayPhrase = regexp.MustCompile(`(?i)[^。.;；\n]*(action\s*=\s*say|de
 
 // workerBrief strips "tell the person directly" wording from a delegate
 // brief and states the worker's channel.
-func workerBrief(body, assignmentID string) string {
+func workerBrief(body, assignmentID, router string) string {
 	body = strings.TrimSpace(workerSayPhrase.ReplaceAllString(body, ""))
 	body = strings.TrimRight(strings.TrimSpace(body), "，,")
-	return body + "\n\n（你是这件事的执行者：不要用 action=say，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + "（state=completed / blocked / waiting_human）交回派活的 MBot，由它告诉主人。）"
+	target := ""
+	if router = strings.TrimSpace(router); router != "" {
+		target = " target=" + router
+	}
+	return body + "\n\n（你是这件事的执行者：不要用 action=say，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + target + " （state=completed / blocked / waiting_human）交回派活的 MBot，由它告诉主人。）"
 }

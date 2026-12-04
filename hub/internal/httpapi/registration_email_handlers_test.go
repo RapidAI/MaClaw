@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,6 +283,84 @@ func TestRegistrationEmailInvitationSkipsRestrictedDomain(t *testing.T) {
 	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), tenantID, codes[0].Code)
 	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
 		t.Fatalf("invitation was not consumed by enrollment: %+v err=%v", used, err)
+	}
+}
+
+func TestRegistrationEmailUnknownInvitationIsNotADomainRejection(t *testing.T) {
+	const hint = "tenant_invite_hint"
+	const home = "tenant_invite_home"
+	const email = "placed-http@gmail.com"
+	_, st, _ := newPreservationTestIdentity(t)
+	for _, tenantID := range []string{hint, home} {
+		if err := st.Tenants.Create(context.Background(), &store.Tenant{
+			ID:               tenantID,
+			Slug:             tenantID,
+			Name:             tenantID,
+			Status:           "active",
+			PrimaryDomain:    tenantID + ".example",
+			SettingsJSON:     `{"email_domains":["callpro.mn"],"allow_user_registration":true,"restrict_email_domains":true}`,
+			CreatedByAdminID: "test",
+			CreatedAt:        time.Now().UTC(),
+			UpdatedAt:        time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("create %s: %v", tenantID, err)
+		}
+	}
+	invites := invitation.NewService(st.InvitationCodes, st.System)
+	identity := auth.NewIdentityService(
+		st.Users, st.Enrollments, st.EmailBlocks, st.Machines,
+		st.ViewerTokens, st.LoginTokens, st.System,
+		invites, "open", true, nil, "http://127.0.0.1:9399",
+	)
+	identity.SetTenantRepository(st.Tenants)
+	codes, err := invites.GenerateCodesForTenant(context.Background(), home, 2, 0, false)
+	if err != nil || len(codes) != 2 {
+		t.Fatalf("generate invitation codes: codes=%v err=%v", codes, err)
+	}
+
+	bad := httptest.NewRequest(http.MethodPost, "/api/enroll/email/send-code", bytes.NewBufferString(`{"email":"`+email+`","tenant_id":"`+hint+`","invitation_code":"not-a-code"}`))
+	badRec := httptest.NewRecorder()
+	RegistrationEmailSendCodeHandler(identity, nil).ServeHTTP(badRec, bad)
+	if badRec.Code != http.StatusBadRequest || !bytes.Contains(badRec.Body.Bytes(), []byte("INVALID_INVITATION_CODE")) || bytes.Contains(badRec.Body.Bytes(), []byte("EMAIL_DOMAIN_NOT_ALLOWED")) {
+		t.Fatalf("unknown code status=%d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	lower := strings.ToLower(codes[0].Code)
+	send := httptest.NewRequest(http.MethodPost, "/api/enroll/email/send-code", bytes.NewBufferString(`{"email":"`+email+`","tenant_id":"`+hint+`","invitation_code":"`+lower+`"}`))
+	sendRec := httptest.NewRecorder()
+	RegistrationEmailSendCodeHandler(identity, nil).ServeHTTP(sendRec, send)
+	if sendRec.Code != http.StatusServiceUnavailable || !bytes.Contains(sendRec.Body.Bytes(), []byte("MAIL_NOT_CONFIGURED")) {
+		t.Fatalf("lowercase code status=%d body=%s", sendRec.Code, sendRec.Body.String())
+	}
+	unused, err := st.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || unused == nil || unused.Status != "unused" {
+		t.Fatalf("send consumed the invitation: %+v err=%v", unused, err)
+	}
+
+	key := "enroll:" + email
+	deleteVerifyCode(home, key)
+	if !storeVerifyCode(home, key, "123456") {
+		t.Fatal("store verification code on the code tenant")
+	}
+	t.Cleanup(func() { deleteVerifyCode(home, key) })
+	verifyBody := `{"email":"` + email + `","tenant_id":"` + hint + `","verify_code":"123456","invitation_code":"` + lower + `","machine_name":"office-pc","platform":"windows","client_id":"cid-invite-home"}`
+	verify := httptest.NewRequest(http.MethodPost, "/api/enroll/email/verify-and-start", bytes.NewBufferString(verifyBody))
+	verifyRec := httptest.NewRecorder()
+	RegistrationEmailVerifyAndStartHandler(identity, invites, nil).ServeHTTP(verifyRec, verify)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify status=%d body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	user, err := identity.UsersRepo().GetByTenantEmail(context.Background(), home, email)
+	if err != nil || user == nil {
+		t.Fatalf("user was not enrolled on the code tenant: %+v err=%v", user, err)
+	}
+	hintUser, err := identity.UsersRepo().GetByTenantEmail(context.Background(), hint, email)
+	if err != nil || hintUser != nil {
+		t.Fatalf("hint tenant user = %+v err=%v", hintUser, err)
+	}
+	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
+		t.Fatalf("invitation was not consumed: %+v err=%v", used, err)
 	}
 }
 

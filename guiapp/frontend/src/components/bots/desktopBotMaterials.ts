@@ -5,9 +5,25 @@ import { localizeText } from '../../i18n';
 // desktop; the message then carries a [素材] list of those paths so the
 // reading and the worker know to use them.
 
+// MATERIAL_MAX_BYTES is the fallback for a Hub that predates the team upload
+// limit setting: that Hub refuses anything above 200 MB, so the client must
+// not offer more.
 export const MATERIAL_MAX_BYTES = 200 * 1024 * 1024;
+// The team setting is expressed in MB and bounded on the Hub; these mirror
+// desktop.UploadMinMB / desktop.UploadDefaultMB.
+export const MATERIAL_MIN_MB = 200;
+export const MATERIAL_HARD_MAX_MB = 1024;
+export const MATERIAL_HARD_MAX_BYTES = MATERIAL_HARD_MAX_MB * 1024 * 1024;
 export const MATERIAL_CHUNK_BYTES = 4 * 1024 * 1024;
 const BLOCK_HEAD = '[素材]';
+
+// materialLimitBytes turns the Hub's MB value into the byte cap this client
+// enforces, clamped to the supported range.
+export function materialLimitBytes(maxMB: number): number {
+    const mb = Math.round(Number(maxMB));
+    if (!Number.isFinite(mb) || mb < MATERIAL_MIN_MB) return MATERIAL_MAX_BYTES;
+    return Math.min(mb, MATERIAL_HARD_MAX_MB) * 1024 * 1024;
+}
 
 export type MaterialStatus = 'uploading' | 'done' | 'error';
 
@@ -48,8 +64,8 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
     return new Uint8Array(await new Response(blob).arrayBuffer());
 }
 
-export function materialTooLarge(size: number): boolean {
-    return size > MATERIAL_MAX_BYTES;
+export function materialTooLarge(size: number, maxBytes = MATERIAL_MAX_BYTES): boolean {
+    return size > maxBytes;
 }
 
 // uploadMaterial sends one file chunk by chunk and reports bytes sent after
@@ -64,10 +80,11 @@ export async function uploadMaterial(
     uploadId = materialUploadId(),
     chunkBytes = MATERIAL_CHUNK_BYTES,
     alive?: () => boolean,
+    maxBytes = MATERIAL_MAX_BYTES,
 ): Promise<string> {
     const total = file.size;
     if (total <= 0) throw new Error('empty');
-    if (materialTooLarge(total)) throw new Error('too_large');
+    if (materialTooLarge(total, maxBytes)) throw new Error('too_large');
     let offset = 0;
     let stalls = 0;
     while (offset < total) {
@@ -144,6 +161,10 @@ export function materialFileName(path: string): string {
 }
 
 export function formatMaterialSize(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) {
+        const gb = bytes / (1024 * 1024 * 1024);
+        return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+    }
     if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
     if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
     return `${bytes} B`;

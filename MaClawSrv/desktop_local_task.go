@@ -36,14 +36,19 @@ const localTaskPrompt = "local_task creates and follows programming tasks on the
 	"Never tell the person you have no MCP client, no graphical environment, or no access to the MaClaw GUI: through local_task you ARE that MCP client, and a program with a graphical window is built as a coding_dev task on the person's own computer, which has the display. Your real capabilities are the tools of this turn, not a text-only self-image; when a request mentions MCP, the MaClaw GUI, or the development environment on the person's computer, use local_task instead of declining. " +
 	"The call rides the app's outbound connection to Hub. It works from the public server and from an intranet MaclawSrv; do not dial the computer's MCP address or open a tunnel to its port. " +
 	"The app must be signed in to this Hub, and the person must turn MCP on in the app for task tools (local_knowledge_search is read-only and works without that switch). If it is offline, say so. " +
-	"tool=knowledge_search answers questions from the local knowledge base AND the owner's long-term memory already saved on that computer (machine addresses, login paths, past session facts); use it before asking the person for facts their desktop may already know. mode coding_dev with working_dir is a task in a folder on that computer. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started. " +
+	"tool=knowledge_search answers questions from the local knowledge base AND the owner's long-term memory already saved on that computer (machine addresses, login paths, past session facts); use it before asking the person for facts their desktop may already know. mode coding_dev requires working_dir and is a task in a folder on that computer; a missing directory is refused and is not replaced with the home directory. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started. " +
 	"This server is self-describing. A call that starts or changes work returns this server's own tools. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. When the work outlasts this turn, register bot_schedule so a later run keeps watching it and reports. The same rule applies to every MCP server. " +
 	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer — knowledge base entries and long-term memory alike — are one local_knowledge_search call away. " +
 	"local_data_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search; an unanswerable number must not be mixed into local_knowledge_search."
 
+// localTaskNoDesktopPrompt is appended only for a bot created without a cloud
+// desktop: local_task is then its only development surface. A desktop bot
+// keeps its own desktop/repo tools and does not need this instruction.
+const localTaskNoDesktopPrompt = "When this turn has no cloud desktop (no desktop tool), a request to develop, build, write, or fix a program, game, app, or website is development work on that computer: create it with local_task instead of replying with code, a plan, or a refusal. A snippet or a one-off answer can still be answered in the chat. Creating the task is not a file write or a command on this desktop, so do it even on a short turn. Use location=cloud with mode=coding_dev when the work should keep running without that computer; a local coding_dev needs working_dir and a missing directory is refused, so ask for a folder or use location=cloud when none is known. "
+
 var localTaskToolNames = []string{
 	"list_models", "knowledge_search", "data_ontology_ask", "create_task", "get_task", "list_tasks", "send_command",
-	"stop_task", "get_request", "retry_steps", "read_log",
+	"stop_task", "cancel_task", "get_request", "retry_steps", "read_log",
 }
 
 func localTaskAvailable(request agentruntime.TurnRequest) bool {
@@ -75,6 +80,8 @@ func (localRelayModule) ContributePrompt(_ context.Context, request agentruntime
 	if hostOff {
 		// The settings row is off. Do not teach this turn to call the host.
 		prompt = "The person's built-in MaClaw MCP host is turned off in MBot settings. Do not offer it and do not say it was removed. local_knowledge_search still reads that computer's knowledge base."
+	} else if desktopTurnHasNoDesktop(request) {
+		prompt += localTaskNoDesktopPrompt
 	}
 	if localRelayAvailable(request) {
 		prompt += localComputerRelayPrompt(hostOff)
@@ -99,9 +106,10 @@ func localTaskTool() agentruntime.ToolDefinition {
 		Description: "Create and follow programming tasks on the person's own MaClaw app (the computer where that app is open). " +
 			"This calls that app's MCP tools over the app's outbound connection to Hub. It works when this bot runs on the public server and when MaclawSrv is installed on the person's intranet: never dial the computer's MCP address, and do not open a tunnel to its port. Loopback, a private IP, and a firewall do not matter. " +
 			"The app must be signed in to the same Hub, and the person must turn the MCP service on in the app. If the app is offline or MCP is off, the result says so and nothing is created. " +
-			"tool=create_task starts a task. location=local is that computer. location=cloud creates a cloud agent (chat or coding_dev) and does not take grant_id, cloud_workspace_id, provider, or model. cloud_workspace_id is only the working directory of a chat task on that computer, not a location and not a cloud agent. location=remote_device with grant_id creates the task on an authorized computer; mode is chat or coding_dev, and working_dir is a folder on that computer. Omit location and a grant_id means remote_device, otherwise local. mode=coding_dev with working_dir is a programming task in a folder on that computer. mode=remote_coding_dev with ssh_host, ssh_user and remote_work_dir is a programming task on a machine that computer can reach by SSH. mode=chat is a conversation. prompt is the instruction. Omit mode when a working_dir is set and location is local and it is treated as a programming task. Do not pass provider or model for a remote device or a cloud agent. " +
-			"The call returns project_path and run_id as soon as the task has started, even when wait is set. A call that starts or changes work also returns this server's own tools. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. A task still running when you finish needs a bot_schedule timer so a later run keeps checking and reports. A timed-out call may still have started the work: call this same server's read or status tool before starting another. The same rule applies to every MCP server. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. needs_confirmation is an approval you can give with send_command when the work is what the person already asked for. tool=stop_task stops the current round. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. " +
+			"tool=create_task starts a task. location=local is that computer. location=cloud creates a cloud agent (chat or coding_dev) and does not take grant_id, cloud_workspace_id, provider, or model. cloud_workspace_id is only the working directory of a chat task on that computer, not a location and not a cloud agent. location=remote_device with grant_id creates the task on an authorized computer; mode is chat or coding_dev, and working_dir is a folder on that computer. Omit location and a grant_id means remote_device, otherwise local. mode=coding_dev with working_dir is a programming task in a folder on that computer. A local coding_dev without working_dir is refused and does not fall back to the home directory. mode=remote_coding_dev with ssh_host, ssh_user and remote_work_dir is a programming task on a machine that computer can reach by SSH. mode=chat is a conversation. prompt is the instruction. Omit mode when a working_dir is set and location is local and it is treated as a programming task. Do not pass provider or model for a remote device or a cloud agent. " +
+			"The call returns project_path and run_id as soon as the task has started, even when wait is set. A call that starts or changes work also returns this server's own tools, as fields on a JSON result. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. A task still running when you finish needs a bot_schedule timer so a later run keeps checking and reports. A timed-out call may still have started the work: call this same server's read or status tool before starting another. The same rule applies to every MCP server. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. needs_confirmation is an approval you can give with send_command when the work is what the person already asked for. tool=stop_task stops the current round. tool=cancel_task is that same stop. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. dry_run confirms the task, and for retry_steps the named steps, before it returns a preview. " +
 			"Pass client_request_id on create_task so a retry does not create a second task. " +
+			"A bot with no desktop tool does its development work through this tool: a request to develop, build, write, or fix a program, game, app, or website is create_task with mode=coding_dev (or location=cloud with mode=coding_dev to keep running without that computer), not a chat answer. A snippet or a one-off answer can still be answered in the chat. A local coding_dev needs working_dir; ask for a folder or use location=cloud when none is known. " +
 			"Use this when the work should run on the person's computer or on a machine only that computer can reach. Work that belongs in this cloud desktop stays on the desktop and repo tools.",
 		Parameters: map[string]any{
 			"type": "object",
@@ -119,11 +127,11 @@ func localTaskTool() agentruntime.ToolDefinition {
 				"limit":                   map[string]any{"type": "integer", "description": "knowledge_search: maximum results. Default 8, maximum 50."},
 				"name":                    map[string]any{"type": "string", "description": "create_task: task name. Empty uses the first line of prompt."},
 				"prompt":                  map[string]any{"type": "string", "description": "create_task: what to do. Empty creates the task and does not start it. send_command: the follow-up text."},
-				"mode":                    map[string]any{"type": "string", "description": "create_task: chat, coding_dev, or remote_coding_dev. A cloud agent accepts chat or coding_dev. A remote device accepts chat or coding_dev."},
+				"mode":                    map[string]any{"type": "string", "description": "create_task: chat, coding_dev, or remote_coding_dev. A local coding_dev must include working_dir. A cloud agent accepts chat or coding_dev. A remote device accepts chat or coding_dev."},
 				"location":                map[string]any{"type": "string", "description": "create_task: local, cloud, or remote_device. cloud is a cloud agent. Omit to infer remote_device from grant_id, otherwise local. cloud_workspace_id does not select a location."},
 				"cloud_workspace_id":      map[string]any{"type": "string", "description": "create_task: working directory of a chat task on that computer, as a cloud workspace id. Not a location. Do not pass it with location=cloud."},
 				"grant_id":                map[string]any{"type": "string", "description": "create_task: remote-control grant id. Required when location is remote_device. A cloud agent opens its own grant."},
-				"working_dir":             map[string]any{"type": "string", "description": "create_task: absolute folder on the person's computer for a local programming task. For a remote device, a folder on that computer."},
+				"working_dir":             map[string]any{"type": "string", "description": "create_task: absolute folder on the person's computer for a local programming task. A local coding_dev must set it; a missing directory is refused and is not replaced with the home directory. For a remote device, a folder on that computer."},
 				"remote_work_dir":         map[string]any{"type": "string", "description": "create_task: remote directory for remote_coding_dev."},
 				"ssh_host":                map[string]any{"type": "string", "description": "create_task: SSH host for a remote programming task."},
 				"ssh_user":                map[string]any{"type": "string", "description": "create_task: SSH user."},
@@ -140,7 +148,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 				"step_ids":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "retry_steps: step ids such as T5, 5, or 步骤 5. A get_task steps list keeps failed, unfinished, and blocked steps. A JSON array string is accepted."},
 				"cursor":                  map[string]any{"type": "integer", "description": "read_log: next_cursor from the previous page. Omit on the first page."},
 				"expected_status_version": map[string]any{"type": "integer", "description": "send_command or retry_steps: status_version from get_task. A mismatch does not run."},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "send_command or retry_steps: check only. The round does not start."},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "send_command or retry_steps: preview only, and do not start the round. send_command confirms the task; a missing task is task_not_found. retry_steps also confirms the named steps; a missing step, or an empty step list, is step_not_found."},
 			},
 		},
 	}
@@ -1193,9 +1201,6 @@ func localTaskCatalog() string {
 	var b strings.Builder
 	b.WriteString("MCP tools on this computer:\n")
 	for _, tool := range localTaskFollowTools() {
-		if tool.Name == "cancel_task" {
-			continue
-		}
 		fmt.Fprintf(&b, "- %s: %s\n", tool.Name, tool.Description)
 	}
 	return b.String()
@@ -1245,10 +1250,7 @@ func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload 
 		return "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
 	}
 	text := localTaskRedact(strings.TrimSpace(reply.Text), secrets)
-	if extra := localTaskFollowText(tool); extra != "" {
-		text = strings.TrimSpace(text + "\n\n" + extra)
-	}
-	return text, nil
+	return attachMCPFollow(text, tool, localTaskFollowTools()), nil
 }
 
 // localTaskUnanswered tells the model a mutating call may have started

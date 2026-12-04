@@ -558,7 +558,7 @@ func TestLocalRelayLANCopySchemaAndPrompt(t *testing.T) {
 			t.Fatalf("schema missing %s", key)
 		}
 	}
-	if !strings.Contains(tool.Description, "prefer lan_copy") || !strings.Contains(tool.Description, "bytes never enter") {
+	if !strings.Contains(tool.Description, "prefer lan_copy") || !strings.Contains(tool.Description, "bytes never enter") || !strings.Contains(tool.Description, "not a chat artifact") {
 		t.Fatalf("prompt does not teach the LAN-first rule:\n%s", tool.Description)
 	}
 }

@@ -1,9 +1,30 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MATERIAL_MAX_BYTES, filesFromTransfer, materialsBlock, splitMaterials, uploadMaterial, withMaterials } from './desktopBotMaterials';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, filesFromTransfer, materialLimitBytes, materialsBlock, splitMaterials, uploadMaterial, withMaterials } from './desktopBotMaterials';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
+
+const iconLookups = vi.hoisted(() => [] as string[]);
+
+vi.mock('../ai/attachmentFileTypeIcon', () => ({
+    fileTypeIconCacheKey: (filePath: string) => {
+        const name = filePath.split(/[\\/]/).pop() || filePath;
+        const dot = name.lastIndexOf('.');
+        return dot < 0 ? name.toLowerCase() : name.slice(dot).toLowerCase();
+    },
+    loadFileTypeIcon: (filePath: string) => {
+        iconLookups.push(filePath);
+        return Promise.resolve(
+            filePath.toLowerCase().endsWith('.pdf') ? '' : 'data:image/png;base64,AAAA',
+        );
+    },
+    resolvedFileTypeIcons: new Map<string, string>(),
+    attachmentKindLabel: (fileName: string) => {
+        const raw = (fileName.match(/\.([^./\\]+)$/)?.[1] || '').trim();
+        return raw ? raw.slice(0, 4).toUpperCase() : 'FILE';
+    },
+}));
 
 function fakeFile(bytes: number[], name: string) {
     const data = new Uint8Array(bytes);
@@ -36,6 +57,21 @@ describe('uploadMaterial', () => {
         const failing = vi.fn(async () => { throw new Error('MaClawSrv 不可达'); });
         await expect(uploadMaterial(fakeFile([1], 'a'), 'bot', failing, () => undefined)).rejects.toThrow('不可达');
         expect(failing).toHaveBeenCalledTimes(3);
+    });
+
+    it('uses the team limit when one is configured', async () => {
+        // The same 1 GB file is refused at the 200 MB fallback but accepted
+        // once the team raises the cap.
+        const upload = vi.fn(async () => ({ done: true, path: '~/素材/助手/v.mp4' }));
+        const big = { name: 'v.mp4', size: MATERIAL_HARD_MAX_BYTES, slice: () => fakeFile([1], 'x') } as unknown as Blob & { name: string };
+        await expect(uploadMaterial(big, 'bot', upload, () => undefined)).rejects.toThrow('too_large');
+        await expect(uploadMaterial(big, 'bot', upload, () => undefined, undefined, MATERIAL_HARD_MAX_BYTES, undefined, MATERIAL_HARD_MAX_BYTES)).resolves.toBe('~/素材/助手/v.mp4');
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(materialLimitBytes(1024)).toBe(MATERIAL_HARD_MAX_BYTES);
+        expect(materialLimitBytes(512)).toBe(512 * 1024 * 1024);
+        // A missing or out-of-range value falls back to the 200 MB Hub default.
+        expect(materialLimitBytes(0)).toBe(MATERIAL_MAX_BYTES);
+        expect(materialLimitBytes(5000)).toBe(MATERIAL_HARD_MAX_BYTES);
     });
 
     it('resumes from the server offset and stops when the chip is gone', async () => {
@@ -89,25 +125,38 @@ describe('materials block', () => {
 });
 
 describe('DesktopBotMaterialStrip', () => {
-    afterEach(cleanup);
-    it('shows progress, errors and done files, and attaches picked files', () => {
+    afterEach(() => {
+        iconLookups.length = 0;
+        cleanup();
+    });
+    it('shows progress, errors and done files, and attaches picked files', async () => {
         const onAttach = vi.fn();
         const onRemove = vi.fn();
         render(<DesktopBotMaterialStrip lang="zh" onAttach={onAttach} onRemove={onRemove} items={[
             { id: '1', name: 'a.png', size: 100, sent: 50, status: 'uploading' },
             { id: '2', name: 'b.mp4', size: 300 * 1024 * 1024, sent: 0, status: 'error', error: 'too_large' },
             { id: '3', name: 'c.pdf', size: 2048, sent: 2048, status: 'done', path: '~/素材/x/c.pdf' },
+            { id: '4', name: 'D:\\clips\\录屏2026.mov', size: 10, sent: 10, status: 'done', path: '~/素材/x/录屏2026.mov' },
         ]} />);
         const items = screen.getAllByTestId('desktop-bot-material');
         expect(screen.getByRole('list', { name: '已附加文件' })).toBeTruthy();
+        expect(items[0].textContent).toContain('a.png');
         expect(items[0].textContent).toContain('50%');
-        expect(items[0].querySelector('.desktop-bot-materials__badge')?.textContent).toBe('PNG');
+        await waitFor(() => expect(items[0].querySelector('[data-testid="desktop-bot-material-icon"]')?.getAttribute('src')).toBe('data:image/png;base64,AAAA'));
+        expect(items[1].textContent).toContain('b.mp4');
         expect(items[1].textContent).toContain('超过 200 MB');
-        expect(items[2].textContent).toContain('2 KB');
+        expect(items[2].textContent).toContain('c.pdf');
+        expect(items[2].textContent).not.toContain('~/素材');
         expect(items[2].querySelector('.desktop-bot-materials__meta')?.className).toContain('is-quiet');
         expect(items[0].querySelector('.desktop-bot-materials__meta')?.className).not.toContain('is-quiet');
-        expect(items[2].getAttribute('title')).toContain('2 KB');
-        expect(items[2].querySelector('.desktop-bot-materials__badge')?.textContent).toBe('PDF');
+        expect(items[2].getAttribute('title')).toBe('c.pdf · 2 KB');
+        await waitFor(() => expect(items[2].querySelector('.desktop-bot-materials__badge')?.textContent).toBe('PDF'));
+        expect(items[3].textContent).toContain('录屏2026.mov');
+        expect(items[3].textContent).not.toContain('D:\\clips');
+        expect(items[3].textContent).not.toContain('~/素材');
+        await waitFor(() => expect(iconLookups).toContain('D:\\clips\\录屏2026.mov'));
+        expect(iconLookups).not.toContain('~/素材/x/录屏2026.mov');
+        expect(iconLookups).toContain('a.png');
         const attach = screen.getByTestId('desktop-bot-attach');
         expect(attach.className).not.toContain('desktop-bot-chat__action');
         expect(attach.querySelector('svg')).toBeTruthy();
@@ -117,8 +166,13 @@ describe('DesktopBotMaterialStrip', () => {
         fireEvent.change(screen.getByTestId('desktop-bot-attach-input'), { target: { files: [file] } });
         expect(onAttach).toHaveBeenCalledWith([file]);
     });
-    it('renders sent file chips by name', () => {
-        render(<DesktopBotMaterialChips paths={['~/素材/x/封面.png']} />);
+    it('names the configured limit on a too-large chip', () => {
+        render(<DesktopBotMaterialStrip lang="zh" maxBytes={MATERIAL_HARD_MAX_BYTES} onAttach={vi.fn()} onRemove={vi.fn()} items={[
+            { id: '1', name: 'v.mp4', size: 2 * MATERIAL_HARD_MAX_BYTES, sent: 0, status: 'error', error: 'too_large' },
+        ]} />);
+        expect(screen.getByTestId('desktop-bot-material').textContent).toContain('超过 1 GB');
+    });
+    it('renders sent file chips by name', () => {        render(<DesktopBotMaterialChips paths={['~/素材/x/封面.png']} />);
         expect(screen.getByTestId('desktop-bot-message-materials').textContent).toContain('封面.png');
     });
     it('keeps the paperclip as a wash icon and parks chips on their own row', () => {
@@ -136,7 +190,11 @@ describe('DesktopBotMaterialStrip', () => {
         expect(css).toMatch(/\.desktop-bot-chat__form textarea\s*\{[^}]*min-width:\s*0/);
         expect(css).toMatch(/\.desktop-bot-materials__strip\s*\{[^}]*flex:\s*1 0 100%/);
         expect(css).toMatch(/\.desktop-bot-materials__strip\s*\{[^}]*max-height:\s*120px/);
-        expect(css).toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__name\s*,[\s\S]*?clip:\s*rect/);
+        expect(css).toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__name\s*\{[^}]*flex:\s*1 1 auto/);
+        expect(css).toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__name\s*\{[^}]*max-width:\s*220px/);
+        expect(css).toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__meta\s*\{[^}]*flex-shrink:\s*0/);
+        expect(css).toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__meta\.is-quiet\s*\{[^}]*clip:\s*rect/);
+        expect(css).not.toMatch(/\.desktop-bot-materials__strip \.desktop-bot-materials__name\s*,/);
     });
     it('omits the chip row when nothing is attached', () => {
         render(<DesktopBotMaterialStrip lang="zh" onAttach={vi.fn()} onRemove={vi.fn()} items={[]} />);

@@ -514,6 +514,18 @@ type DesktopBotDesktopFrame struct {
 	Height          int    `json:"height,omitempty"`
 	ImageBase64     string `json:"image_base64,omitempty"`
 	MIME            string `json:"mime,omitempty"`
+	// FrameState is the device's own word about the picture: live, stale,
+	// or unavailable. An empty value is an older Hub that does not say.
+	FrameState string `json:"frame_state,omitempty"`
+	// FrameToken identifies the picture the viewer holds. The next poll
+	// sends it back, and a screen that did not change is not sent again.
+	FrameToken string `json:"frame_token,omitempty"`
+	// AgeMS is how old the picture is. A picture that is old because the
+	// screen never changes is not a failed refresh.
+	AgeMS int64 `json:"age_ms,omitempty"`
+	// Unchanged is true when the device answered without the picture
+	// because the viewer already holds it.
+	Unchanged bool `json:"unchanged,omitempty"`
 }
 
 // DesktopBotAndroidInput injects one human touch (tap/swipe/text/key) into a
@@ -679,13 +691,20 @@ func simNumber(v any) int {
 	}
 }
 
-func (a *App) DesktopBotDesktopFrame(botID string) (*DesktopBotDesktopFrame, error) {
+func (a *App) DesktopBotDesktopFrame(botID string, frameToken string) (*DesktopBotDesktopFrame, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
 		return nil, fmt.Errorf("bot id is required")
 	}
 	var out DesktopBotDesktopFrame
-	if err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/frame", map[string]any{}, &out, 30*time.Second); err != nil {
+	// The token is the picture the viewer holds. A screen that did not
+	// change is answered without the bytes, so a still phone costs a few
+	// hundred bytes per poll instead of a whole picture.
+	body := map[string]any{}
+	if token := strings.TrimSpace(frameToken); token != "" {
+		body["frame_token"] = token
+	}
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/frame", body, &out, 30*time.Second); err != nil {
 		return nil, err
 	}
 	if out.State == "" && out.ImageBase64 == "" {

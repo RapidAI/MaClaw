@@ -68,6 +68,232 @@ func TestFinishOnlyToolSurvivesPromptPinning(t *testing.T) {
 	}
 }
 
+type roomSayGateCallbacks struct {
+	finishGateCallbacks
+	sayArmed bool
+	missing  bool
+}
+
+func (g *roomSayGateCallbacks) DesktopRoomSayArmed() (bool, string) {
+	if !g.sayArmed {
+		return false, ""
+	}
+	return true, "desktop"
+}
+func (g *roomSayGateCallbacks) ArmDesktopRoomSayStep()           { g.sayArmed = true }
+func (g *roomSayGateCallbacks) ClearDesktopRoomSayStep()         { g.sayArmed = false }
+func (g *roomSayGateCallbacks) DesktopRoomSayStillMissing() bool { return g.missing }
+func (g *roomSayGateCallbacks) ReviewDesktopOutcome(string, string, []ConversationEntry, *ToolModelImage) DesktopOutcomeDecision {
+	if !g.missing {
+		return DesktopOutcomeDecision{}
+	}
+	g.sayArmed = true
+	return DesktopOutcomeDecision{Continue: true, Message: "call action=say"}
+}
+func (g *roomSayGateCallbacks) ExecuteToolStructured(name, args string) ToolExecutionResult {
+	g.calls = append(g.calls, name+" "+args)
+	if strings.Contains(args, `"action":"say"`) {
+		g.missing = false
+	}
+	return ToolExecutionResult{Result: "said", Outcome: ToolExecutionOutcomeOK}
+}
+
+func TestSayOnlyStepRejectsOtherActions(t *testing.T) {
+	cb := &roomSayGateCallbacks{sayArmed: true, missing: true}
+	if result, rejected := authorizeLoopTool(cb, "bash", `{}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("bash during say step result=%+v rejected=%v", result, rejected)
+	}
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"finish"}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("finish during say step result=%+v rejected=%v", result, rejected)
+	}
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"say","message":"你好"}`); rejected {
+		t.Fatalf("say itself rejected: %+v", result)
+	}
+}
+
+func TestSayOnlyStepStaysArmedWhenTheRoomMissesIt(t *testing.T) {
+	cb := &roomSayGateCallbacks{sayArmed: true, missing: true}
+	clearDesktopRoomSayAfterRun(cb, "desktop", `{"action":"say","message":"你好"}`)
+	if !cb.sayArmed {
+		t.Fatal("cleared while the room still has no say")
+	}
+	cb.missing = false
+	clearDesktopRoomSayAfterRun(cb, "desktop", `{"action":"bash"}`)
+	if !cb.sayArmed {
+		t.Fatal("a non-say call cleared the room step")
+	}
+	clearDesktopRoomSayAfterRun(cb, "desktop", `{"action":"say","message":"你好"}`)
+	if cb.sayArmed {
+		t.Fatal("stayed armed after the say landed")
+	}
+}
+
+func TestRoomSayContinuationOffersOnlySay(t *testing.T) {
+	var enums []string
+	var toolCounts []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Tools []map[string]interface{} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		toolCounts = append(toolCounts, len(payload.Tools))
+		enum := ""
+		if len(payload.Tools) == 1 {
+			fn, _ := payload.Tools[0]["function"].(map[string]interface{})
+			params, _ := fn["parameters"].(map[string]interface{})
+			props, _ := params["properties"].(map[string]interface{})
+			action, _ := props["action"].(map[string]interface{})
+			encoded, _ := json.Marshal(action["enum"])
+			enum = string(encoded)
+		}
+		enums = append(enums, enum)
+		switch len(enums) {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"你好"},"finish_reason":"stop"}]}`)
+		case 2:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-say","type":"function","function":{"name":"desktop","arguments":"{\"action\":\"say\",\"message\":\"你好呀\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		default:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"说完了"},"finish_reason":"stop"}]}`)
+		}
+	}))
+	defer server.Close()
+	desktop := tooldef.BuildToolDef("desktop", "desktop", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action":  map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "say", "finish"}},
+			"message": map[string]interface{}{"type": "string"},
+		},
+	})
+	cb := &roomSayGateCallbacks{
+		finishGateCallbacks: finishGateCallbacks{mockCallbacks: mockCallbacks{
+			config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test"},
+			maxIter:   6,
+			sysPrompt: "sys",
+			tools:     []map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})},
+		}},
+		missing: true,
+	}
+	result := RunLoop(cb, "你好呀", nil, server.Client())
+	if result.Error != "" || result.Text != "说完了" {
+		t.Fatalf("result=%+v", result)
+	}
+	if len(enums) < 3 || enums[0] == `["say"]` || enums[1] != `["say"]` || enums[2] == `["say"]` {
+		t.Fatalf("enums %#v toolCounts %#v", enums, toolCounts)
+	}
+	if toolCounts[1] != 1 {
+		t.Fatalf("say step offered %d tools", toolCounts[1])
+	}
+	if len(cb.calls) != 1 || !strings.Contains(cb.calls[0], "say") {
+		t.Fatalf("calls %#v", cb.calls)
+	}
+	if cb.sayArmed || cb.missing {
+		t.Fatalf("say step still armed=%v missing=%v", cb.sayArmed, cb.missing)
+	}
+}
+
+func TestSayOnlyToolDropsTheDesktopManual(t *testing.T) {
+	desktop := tooldef.BuildToolDef("desktop", "Never say. Operate the desktop and screenshot. the final result is your final reply.", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action":  map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "say", "finish"}},
+			"message": map[string]interface{}{"type": "string", "description": "notify_main: one sentence."},
+			"room":    map[string]interface{}{"type": "string", "description": "Empty speaks to the person directly."},
+		},
+	})
+	got := sayOnlyTools([]map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})}, "desktop")
+	if len(got) != 1 {
+		t.Fatalf("tools = %d", len(got))
+	}
+	fn, _ := got[0]["function"].(map[string]interface{})
+	desc, _ := fn["description"].(string)
+	if strings.Contains(strings.ToLower(desc), "never say") || !strings.Contains(desc, "action=say") {
+		t.Fatalf("description = %q", desc)
+	}
+	params, _ := fn["parameters"].(map[string]interface{})
+	props, _ := params["properties"].(map[string]interface{})
+	message, _ := props["message"].(map[string]interface{})
+	if strings.Contains(fmt.Sprint(message["description"]), "notify_main") {
+		t.Fatalf("message description = %#v", message["description"])
+	}
+}
+
+func TestRoomSayArmsOnTheLastStep(t *testing.T) {
+	var enums []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Tools []map[string]interface{} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		enum := ""
+		if len(payload.Tools) == 1 {
+			fn, _ := payload.Tools[0]["function"].(map[string]interface{})
+			params, _ := fn["parameters"].(map[string]interface{})
+			props, _ := params["properties"].(map[string]interface{})
+			action, _ := props["action"].(map[string]interface{})
+			encoded, _ := json.Marshal(action["enum"])
+			enum = string(encoded)
+		}
+		enums = append(enums, enum)
+		switch len(enums) {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-shot","type":"function","function":{"name":"desktop","arguments":"{\"action\":\"bash\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		default:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-say","type":"function","function":{"name":"desktop","arguments":"{\"action\":\"say\",\"message\":\"你好呀\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		}
+	}))
+	defer server.Close()
+	desktop := tooldef.BuildToolDef("desktop", "Never say. Operate the desktop.", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action":  map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "say", "finish"}},
+			"message": map[string]interface{}{"type": "string"},
+		},
+	})
+	cb := &roomSayGateCallbacks{
+		finishGateCallbacks: finishGateCallbacks{mockCallbacks: mockCallbacks{
+			config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test"},
+			maxIter:   2,
+			sysPrompt: "sys",
+			tools:     []map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})},
+		}},
+		missing: true,
+	}
+	RunLoop(cb, "你好呀", nil, server.Client())
+	if len(enums) < 2 || enums[0] == `["say"]` || enums[1] != `["say"]` {
+		t.Fatalf("enums %#v", enums)
+	}
+	said := false
+	for _, call := range cb.calls {
+		if strings.Contains(call, `"action":"say"`) {
+			said = true
+		}
+	}
+	if !said || cb.missing {
+		t.Fatalf("said=%v missing=%v calls %#v", said, cb.missing, cb.calls)
+	}
+}
+
+func TestUnsaidRoomSteersOffAHardStop(t *testing.T) {
+	cb := &roomSayGateCallbacks{missing: true}
+	conv, hist, steered := steerUnsaidRoom(cb, nil, nil, "你好呀", "你好", nil, 0, 4)
+	if !steered || !cb.sayArmed || len(conv) != 1 || len(hist) != 1 {
+		t.Fatalf("steered=%v armed=%v conv=%d hist=%d", steered, cb.sayArmed, len(conv), len(hist))
+	}
+	cb.missing = false
+	cb.sayArmed = false
+	if _, _, steered := steerUnsaidRoom(cb, nil, nil, "你好呀", "你好", nil, 0, 4); steered {
+		t.Fatal("steered after the say landed")
+	}
+	plain := &finishGateCallbacks{}
+	if _, _, steered := steerUnsaidRoom(plain, nil, nil, "你好呀", "你好", nil, 0, 4); steered {
+		t.Fatal("a turn with no room gate was steered")
+	}
+}
+
 func TestFinishOnlyStepRejectsOtherToolsAtExecution(t *testing.T) {
 	cb := &finishGateCallbacks{}
 	cb.armed = true

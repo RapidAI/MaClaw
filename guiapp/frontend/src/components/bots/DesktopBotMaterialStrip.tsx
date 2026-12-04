@@ -1,58 +1,98 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
-import { formatMaterialSize, materialFileName, type MaterialItem } from './desktopBotMaterials';
+import { attachmentKindLabel, fileTypeIconCacheKey, loadFileTypeIcon, resolvedFileTypeIcons } from '../ai/attachmentFileTypeIcon';
+import { formatMaterialSize, materialFileName, MATERIAL_MAX_BYTES, type MaterialItem } from './desktopBotMaterials';
 
-function words(lang: string) {
+function words(lang: string, maxBytes: number) {
+    const size = formatMaterialSize(maxBytes);
     return {
         attach: localizeText(lang, 'Attach files', '添加素材'),
         attached: localizeText(lang, 'Attached files', '已附加文件'),
         remove: localizeText(lang, 'Remove', '移除'),
-        tooLarge: localizeText(lang, 'Over 200 MB', '超过 200 MB'),
+        // The limit is the team's configured one, so the chip names the real
+        // number instead of a hardcoded 200 MB.
+        tooLarge: localizeText(lang, 'Over ${size}', '超过 ${size}').split('${size}').join(size),
         failed: localizeText(lang, 'Upload failed', '上传失败'),
     };
 }
 
-function materialKindLabel(name: string): string {
-    const raw = (name.match(/\.([^./\\]+)$/)?.[1] || '').trim();
-    if (!raw) return 'FILE';
-    return raw.slice(0, 4).toUpperCase();
+function materialBaseName(item: Pick<MaterialItem, 'name' | 'path'>): string {
+    const fromName = (item.name || '').split(/[\\/]/).pop()?.trim() || '';
+    if (fromName) return fromName;
+    return (item.path || '').split(/[\\/]/).pop()?.trim() || '';
 }
 
-export function materialErrorText(code: string | undefined, lang: string): string {
-    const w = words(lang);
+// The shell resolves an association from the extension, and an exe, shortcut,
+// or icon file from the path itself. Keep the path the picker stored in
+// `name`; the chip still shows only the last segment.
+function materialIconSource(item: Pick<MaterialItem, 'name' | 'path'>): string {
+    const name = (item.name || '').trim();
+    if (name) return name;
+    return (item.path || '').trim();
+}
+
+function MaterialTypeIcon({ filePath }: { filePath: string }) {
+    const cacheKey = fileTypeIconCacheKey(filePath);
+    const [iconURL, setIconURL] = useState<string | null>(() => resolvedFileTypeIcons.get(cacheKey) ?? null);
+    useEffect(() => {
+        let active = true;
+        const known = resolvedFileTypeIcons.get(cacheKey);
+        if (known) {
+            setIconURL(known);
+            return;
+        }
+        setIconURL(null);
+        void loadFileTypeIcon(filePath).then(url => {
+            if (active) setIconURL(url);
+        });
+        return () => { active = false; };
+    }, [cacheKey, filePath]);
+    if (iconURL) {
+        return <img className="desktop-bot-materials__icon" data-testid="desktop-bot-material-icon" src={iconURL} alt="" draggable={false} />;
+    }
+    const label = attachmentKindLabel(filePath, '');
+    if (iconURL === null) {
+        return <span className="desktop-bot-materials__badge" aria-hidden="true" />;
+    }
+    return <span className={`desktop-bot-materials__badge${label.length > 3 ? ' is-long' : ''}`} aria-hidden="true">{label}</span>;
+}
+
+export function materialErrorText(code: string | undefined, lang: string, maxBytes = MATERIAL_MAX_BYTES): string {
+    const w = words(lang, maxBytes);
     return code === 'too_large' ? w.tooLarge : w.failed;
 }
 
 // The attach button and the files waiting to go with the next message.
-export function DesktopBotMaterialStrip({ items, lang, disabled, allowAttach = true, onAttach, onRemove }: {
+export function DesktopBotMaterialStrip({ items, lang, disabled, allowAttach = true, maxBytes = MATERIAL_MAX_BYTES, onAttach, onRemove }: {
     items: MaterialItem[];
     lang: string;
     disabled?: boolean;
     allowAttach?: boolean;
+    maxBytes?: number;
     onAttach: (files: File[]) => void;
     onRemove: (id: string) => void;
 }) {
     const input = useRef<HTMLInputElement>(null);
-    const w = words(lang);
+    const w = words(lang, maxBytes);
     return (
         <div className="desktop-bot-materials" data-testid="desktop-bot-materials">
             {items.length > 0 && (
                 <div className="desktop-bot-materials__strip" role="list" aria-label={w.attached}>
                     {items.map(item => {
-                        const kind = materialKindLabel(item.name);
+                        const fileName = materialBaseName(item);
+                        const iconSource = materialIconSource(item);
                         const sizeLabel = formatMaterialSize(item.size);
                         const meta = item.status === 'uploading'
                             ? `${item.size > 0 ? Math.floor((item.sent / item.size) * 100) : 0}%`
                             : item.status === 'error'
-                                ? materialErrorText(item.error, lang)
+                                ? materialErrorText(item.error, lang, maxBytes)
                                 : sizeLabel;
-                        const titled = item.path || item.name;
                         return (
-                            <span key={item.id} className={`desktop-bot-materials__item is-${item.status}`} role="listitem" data-testid="desktop-bot-material" title={item.status === 'done' ? `${titled} · ${sizeLabel}` : titled}>
-                                <span className={`desktop-bot-materials__badge${kind.length > 3 ? ' is-long' : ''}`} aria-hidden="true">{kind}</span>
-                                <span className="desktop-bot-materials__name">{item.name}</span>
+                            <span key={item.id} className={`desktop-bot-materials__item is-${item.status}`} role="listitem" data-testid="desktop-bot-material" title={item.status === 'uploading' ? fileName : `${fileName} · ${sizeLabel}`}>
+                                <MaterialTypeIcon filePath={iconSource} />
+                                <span className="desktop-bot-materials__name">{fileName}</span>
                                 <span className={`desktop-bot-materials__meta${item.status === 'done' ? ' is-quiet' : ''}`}>{meta}</span>
-                                <button type="button" className="desktop-bot-materials__remove" data-testid="desktop-bot-material-remove" aria-label={`${w.remove} ${item.name}`} title={`${w.remove} ${item.name}`} onClick={() => onRemove(item.id)}>×</button>
+                                <button type="button" className="desktop-bot-materials__remove" data-testid="desktop-bot-material-remove" aria-label={`${w.remove} ${fileName}`} title={`${w.remove} ${fileName}`} onClick={() => onRemove(item.id)}>×</button>
                             </span>
                         );
                     })}

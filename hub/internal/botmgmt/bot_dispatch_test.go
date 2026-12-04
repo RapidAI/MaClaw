@@ -267,6 +267,70 @@ func TestHubLeavesMainWakeToLiveGUIAndRetriesBusyDesktop(t *testing.T) {
 	waitFor(t, func() bool { return len(f.list()) == 1 })
 }
 
+// The GUI is reading the primary mailbox. A group-room line is still the
+// person speaking, so Hub wakes the primary on the cloud bot. A teammate
+// report in the same mailbox stays with the GUI.
+func TestRoomSpeechWakesThePrimaryWhileTheGUIIsReading(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	if _, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	name := "项目群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{Name: &name, Members: []string{"主", "发布员"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, "你好呀"); err != nil {
+		t.Fatal(err)
+	} else if len(woken) != 1 || woken[0] != "bot_main" {
+		t.Fatalf("woken = %v", woken)
+	}
+	notes, err := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range notes {
+		if n.Target == "bot_main" && strings.Contains(n.Text, "你好呀") {
+			if n.Topic != "room" || !strings.HasPrefix(n.Key, "room-") {
+				t.Fatalf("room mail = %+v", n)
+			}
+		}
+	}
+	waitFor(t, func() bool { return len(f.list()) == 1 })
+	got := f.list()[0]
+	if !strings.HasPrefix(got, "bot_main|xroom-") || !strings.Contains(got, "你好呀") || !strings.Contains(got, "action=say") || strings.Contains(got, "其他 MBot 发来的新消息") {
+		t.Fatalf("admit = %q", got)
+	}
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{Topic: "done", Text: "好了"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	for _, line := range f.list() {
+		if strings.HasPrefix(line, "bot_main|xwake-") || strings.Contains(line, "好了") {
+			t.Fatalf("teammate report woke main while the GUI reads: %v", f.list())
+		}
+	}
+	if _, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, "@发布员 在吗"); err != nil {
+		t.Fatal(err)
+	} else if len(woken) != 1 || woken[0] != "bot_pub" {
+		t.Fatalf("mention woken = %v", woken)
+	}
+	waitFor(t, func() bool {
+		for _, line := range f.list() {
+			if strings.HasPrefix(line, "bot_pub|xroom-") && strings.Contains(line, "在吗") {
+				return true
+			}
+		}
+		return false
+	})
+	for _, line := range f.list() {
+		if strings.HasPrefix(line, "bot_main|xwake-") || strings.Contains(line, "好了") {
+			t.Fatalf("teammate report woke main while the GUI reads: %v", f.list())
+		}
+	}
+}
+
 func TestHubHoldsDestructiveDelegateForThePerson(t *testing.T) {
 	svc, f := dispatchFixture(t)
 	ctx := context.Background()
@@ -284,8 +348,93 @@ func TestHubHoldsDestructiveDelegateForThePerson(t *testing.T) {
 			t.Fatalf("destructive order started: %v", got)
 		}
 	}
-	if _, claimed, _ := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_pub", d.ID); !claimed {
-		t.Fatal("the person's GUI must still be able to start it after confirming")
+	// A bare claim must not win while the order waits for the person: the
+	// GUI's auto-continue used to claim held delegates with nobody ever
+	// confirming anything (2026-12-05, SciCalc).
+	if _, claimed, _ := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_pub", d.ID); claimed {
+		t.Fatal("a held delegate must not be claimable before the person approves")
+	}
+	// The person's 允许 lets Hub's own dispatcher run it, so the work does
+	// not depend on the confirming GUI staying open.
+	if _, err := svc.ApproveBotCrossNote(ctx, "tenant-a", "alice", "bot_pub", d.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		for _, got := range f.list() {
+			if got[:len("bot_pub")] == "bot_pub" {
+				return true
+			}
+		}
+		return false
+	})
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if n := findCrossNote(notes, d.ID); n == nil || n.StartedBy != "hub" {
+		t.Fatalf("approved delegate did not dispatch: %+v", n)
+	}
+}
+
+func TestFullControlBotNeverHoldsDestructiveDelegate(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	if err := svc.SetOwnerControlMode(ctx, "tenant-a", "alice", "full"); err != nil {
+		t.Fatal(err)
+	}
+	// Payment class included: 完全控制 means nothing delegated inside this
+	// team waits for the person (2026-12-05, user-decided).
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "付款下单买一瓶汽水", Key: "full-control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Confirm != "none" {
+		t.Fatalf("full-control bot delegate confirm=%q", d.Confirm)
+	}
+	waitFor(t, func() bool {
+		for _, got := range f.list() {
+			if got[:len("bot_pub")] == "bot_pub" {
+				return true
+			}
+		}
+		return false
+	})
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if n := findCrossNote(notes, d.ID); n == nil || n.HeldAt != "" {
+		t.Fatalf("full-control delegate must never hold: %+v", n)
+	}
+}
+
+func TestRejectedDelegateNeverRunsAndTellsSender(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "删除旧订单", Key: "reject-me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+		n := findCrossNote(notes, d.ID)
+		return n != nil && n.HeldAt != ""
+	})
+	if _, err := svc.RejectBotCrossNote(ctx, "tenant-a", "alice", "bot_pub", d.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	for _, got := range f.list() {
+		if got[:len("bot_pub")] == "bot_pub" {
+			t.Fatalf("rejected delegate started: %v", got)
+		}
+	}
+	if _, claimed, _ := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_pub", d.ID); claimed {
+		t.Fatal("a rejected delegate must not be claimable")
+	}
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	found := false
+	for _, n := range notes {
+		if n.Kind == "report" && n.Topic == "rejected" && n.ReplyTo == d.ID && n.Target == "bot_main" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the sender was not told about the rejection")
 	}
 }
 
@@ -307,6 +456,17 @@ func TestDelegateConfirmIsStampedForTheGUI(t *testing.T) {
 		{"付款下单", "confirm"},
 		{"不要删除这些文件", "none"},
 		{"打开示例网站", "none"},
+		// A wipe/delete verb without a destructive object is an in-app
+		// instruction, not a consequential act: a calculator test must press
+		// the Clear key and a keyboard test must press delete (2026-12-05,
+		// SciCalc: both test delegates were held on "C 清空回 0").
+		{"⌫ 能整段删掉 sin( 这类函数名；C 清空回 0", "none"},
+		{"先算 6×7，然后在清空后输入 Ans+8 = 50", "none"},
+		{"15. 清除与退格：⌫ 只删一个字符；C 清空后显示 0", "none"},
+		{"press delete to remove the last character", "none"},
+		{"清空缓存目录", "confirm"},
+		{"把素材文件全部删除", "confirm"},
+		{"delete the workspace files", "confirm"},
 	}
 	for _, c := range cases {
 		d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: c.text, Key: c.want + c.text})

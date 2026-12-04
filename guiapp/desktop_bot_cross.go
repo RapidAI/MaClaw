@@ -318,6 +318,12 @@ type DesktopBotCrossNote struct {
 	// Confirm is the server's decision for a delegate: install, confirm, or
 	// none. Empty means an older Hub, and the page keeps its previous check.
 	Confirm string `json:"confirm,omitempty"`
+	// HeldAt means Hub left this delegate for the person to confirm.
+	// ApprovedAt/RejectedAt are the person's answer; the row renders the
+	// 允许/拒绝 buttons only while held with neither set.
+	HeldAt     string `json:"held_at,omitempty"`
+	ApprovedAt string `json:"approved_at,omitempty"`
+	RejectedAt string `json:"rejected_at,omitempty"`
 }
 
 // DesktopBotMailFile is one file on a Hub message.

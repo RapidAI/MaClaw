@@ -92,7 +92,7 @@ func desktopCapabilityPrompt(request agentruntime.TurnRequest) string {
 	}
 	return "This account's MCP servers and skills, shared by every bot of this user: " + catalog + " " +
 		"Follow a skill after action=cap_skill. action=cap_mcp with only mcp_server lists that server's tools. Call one with mcp_tool and mcp_arguments. " +
-		"Through cap_mcp you ARE an MCP client of each of these servers; never say you have no MCP client or cannot reach one. " +
+		"Through cap_mcp you ARE an MCP client of each of these servers; do not claim you have no MCP client or cannot reach one. " +
 		"Every MCP server is self-describing: a call that starts or changes work is followed through that same server's own read or status tools, whose result names the state and the next operation. The call that started the work also names that server's own tools. Drive that loop yourself — confirm, continue, or retry as the state says — instead of handing the next step back to the person. When the work outlasts this turn, register bot_schedule with an instruction that names the server, the query, and how to report, so a later run keeps watching it. " +
 		"action=cap_search with query= finds MCP servers and skills the same way the main agent does. action=cap_install with cap_kind=mcp|skill and spec= adds one you define, or with skill_id= or mcp_id=, source=, and install_ref= when the search row prints one, installs that result. Use the install line from the search result as the call. Either way it shows in the person's MBot settings and can be used right away. action=cap_remove removes one. When the person asks for a capability you do not have, search and install it instead of declining. "
 }

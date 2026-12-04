@@ -118,6 +118,7 @@ func (s *HTTPServer) registerUserAPIRoutes() {
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/bootstrap", s.withPrincipal(s.handleGetInstanceBootstrap))
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/messages", s.withPrincipal(s.handleSendMessage))
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/secret-fill", s.withPrincipal(s.handleDesktopSecretFill))
+	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/desktop/payment-handback", s.withPrincipal(s.handleDesktopPaymentHandBack))
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/sessions", s.withPrincipal(s.handleListSessions))
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/bot-threads", s.withPrincipal(s.handleListBotThreads))
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/bot-threads/route", s.withPrincipal(s.handleRouteBotMessage))

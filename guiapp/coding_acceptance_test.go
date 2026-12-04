@@ -38,6 +38,18 @@ func lockAcceptanceHooks(t *testing.T) {
 	prevClick := acceptanceDesktopClickHook
 	prevOwned := acceptanceObserveOwned
 	prevActivate := acceptanceActivateOwned
+	prevInspect := acceptanceInspectOwned
+	prevPump := acceptanceWindowPumpsHook
+	prevForeignLaunch := acceptanceForeignLaunchHook
+	prevForeignWindows := acceptanceForeignWindowsHook
+	prevForeignAnswers := acceptanceForeignAnswersHook
+	prevForeignActivate := acceptanceForeignActivateHook
+	prevForeignForeground := acceptanceForeignForegroundHook
+	prevForeignConfirm := acceptanceForeignConfirmHook
+	prevForeignControls := acceptanceForeignControlsHook
+	prevForeignKey := acceptanceForeignKeyHook
+	prevForeignClick := acceptanceForeignClickHook
+	prevForeignDisplay := acceptanceForeignDisplayHook
 	prevCU := acceptanceComputerUseForTest
 	prevReconnect := acceptanceSSHReconnect
 	prevEnabled := acceptanceEnabledForTest
@@ -69,6 +81,18 @@ func lockAcceptanceHooks(t *testing.T) {
 		acceptanceDesktopClickHook = prevClick
 		acceptanceObserveOwned = prevOwned
 		acceptanceActivateOwned = prevActivate
+		acceptanceInspectOwned = prevInspect
+		acceptanceWindowPumpsHook = prevPump
+		acceptanceForeignLaunchHook = prevForeignLaunch
+		acceptanceForeignWindowsHook = prevForeignWindows
+		acceptanceForeignAnswersHook = prevForeignAnswers
+		acceptanceForeignActivateHook = prevForeignActivate
+		acceptanceForeignForegroundHook = prevForeignForeground
+		acceptanceForeignConfirmHook = prevForeignConfirm
+		acceptanceForeignControlsHook = prevForeignControls
+		acceptanceForeignKeyHook = prevForeignKey
+		acceptanceForeignClickHook = prevForeignClick
+		acceptanceForeignDisplayHook = prevForeignDisplay
 		acceptanceComputerUseForTest = prevCU
 		acceptanceSSHReconnect = prevReconnect
 		acceptanceEnabledForTest = prevEnabled
@@ -1186,6 +1210,18 @@ func (f *fakeAcceptancePage) Click(snapshotID, ref, selector string) (*browser.B
 func (f *fakeAcceptancePage) Press(key string) (*browser.BrowserActionResult, error) {
 	f.presses = append(f.presses, key)
 	return f.actionResult(f.actionStatus, f.actionDetail, f.actionDisplay, f.actionResultURL), nil
+}
+
+func TestAcceptanceDesktopHungStartDoesNotSend(t *testing.T) {
+	lockAcceptanceHooks(t)
+	desk := &scriptedDesktop{startErr: errAcceptanceHung}
+	acc := runDesktopAcceptance(context.Background(), desk, `C:\build\snake.exe`, t.TempDir(), nil, nil)
+	if desk.startCount != 1 || len(desk.keys) != 0 || len(desk.clicks) != 0 {
+		t.Fatalf("start=%d keys=%v clicks=%v", desk.startCount, desk.keys, desk.clicks)
+	}
+	if acc.Status != acceptanceStatusPlatformBlocked || acc.Reason != "观察窗口失败：窗口没有响应。没有发送键鼠。" {
+		t.Fatalf("%+v", acc)
+	}
 }
 
 func TestAcceptanceDesktopDrive(t *testing.T) {

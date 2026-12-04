@@ -62,14 +62,21 @@ func desktopLongJobDeadline(j *desktopLongJob) time.Time {
 	return time.Time{}
 }
 
-// desktopLongJobPastDeadline: the job's estimated end is after its own
-// time limit, not yet told.
-func desktopLongJobPastDeadline(j *desktopLongJob) bool {
-	if j == nil || j.DeadlineSaid || j.EstimateEnd.IsZero() {
+func desktopLongJobDeadlineRisk(j *desktopLongJob) bool {
+	if j == nil || j.EstimateEnd.IsZero() {
 		return false
 	}
 	dl := desktopLongJobDeadline(j)
 	return !dl.IsZero() && j.EstimateEnd.After(dl)
+}
+
+// desktopLongJobPastDeadline: the job's estimated end is after its own
+// time limit, not yet surfaced for a check.
+func desktopLongJobPastDeadline(j *desktopLongJob) bool {
+	if j == nil || j.DeadlineSaid {
+		return false
+	}
+	return desktopLongJobDeadlineRisk(j)
 }
 
 var desktopLongJobInnerRcRe = regexp.MustCompile(`(?i)(?:^|[\s\[(,;])([a-z][a-z0-9_.-]{0,40}?(?:_rc|_exit|_status|_exit_code|exit_code))\s*[=:]\s*(-?[0-9]{1,3})\b`)
@@ -158,6 +165,16 @@ func desktopLongJobKilledNote(j *desktopLongJob) string {
 	return why
 }
 
+func desktopLongJobKilledUserNote(j *desktopLongJob) string {
+	if desktopLongJobKilledNote(j) == "" {
+		return ""
+	}
+	if desktopLongJobLooksRemote(j.Command) {
+		return "远程机器上的任务可能还在运行，需要核实"
+	}
+	return "不是任务本身失败"
+}
+
 var desktopLongJobRemoteRe = regexp.MustCompile(`(?:^|[\s;&|('"/])(?:ssh|sshpass|rsh|mosh|kubectl\s+exec|docker\s+exec)(?:\s|'|"|$)`)
 
 func desktopLongJobLooksRemote(cmd string) bool {
@@ -185,9 +202,9 @@ func desktopLongJobAgeText(d time.Duration) string {
 func desktopLongJobRanFor(d time.Duration) string {
 	t := desktopLongJobAgeText(d)
 	if strings.HasPrefix(t, "不到") {
-		return t
+		return "运行" + t
 	}
-	return "已 " + t
+	return "已运行 " + t
 }
 
 var (

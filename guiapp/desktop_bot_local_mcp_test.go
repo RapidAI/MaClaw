@@ -75,11 +75,12 @@ func TestMCPCallHostToolCreatesALocalProgrammingTask(t *testing.T) {
 		t.Fatalf("browser: %v", err)
 	}
 	catalog, err := mcpCallHostTool(ctx, api, "", "")
-	if err != nil || !strings.Contains(catalog, "create_task") || strings.Contains(catalog, "browser_test") {
+	if err != nil || !strings.Contains(catalog, "create_task") || !strings.Contains(catalog, "cancel_task") || strings.Contains(catalog, "browser_test") {
 		t.Fatalf("catalog %q err=%v", catalog, err)
 	}
-	if _, err := mcpCallHostTool(ctx, api, "get_task", `{}`); err == nil || !strings.Contains(err.Error(), "没有找到这个任务") {
-		t.Fatalf("missing task: %v", err)
+	missing, err := mcpCallHostTool(ctx, api, "get_task", `{}`)
+	if err != nil || !strings.Contains(missing, `"ok":false`) || !strings.Contains(missing, `"error":{"code":"task_not_found"`) || !strings.Contains(missing, "没有找到这个任务") {
+		t.Fatalf("missing task: %s %v", missing, err)
 	}
 }
 

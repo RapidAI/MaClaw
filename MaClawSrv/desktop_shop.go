@@ -343,6 +343,16 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 	// proof — in run_f5062af3 it wandered 60+ rounds and re-bought. Say the
 	// verdict in the result itself.
 	if episode, ok := desktopPaymentEpisodeFor(scope); ok && episode.ContinuationRun != "" && episode.ContinuationRun == strings.TrimSpace(scope.RunID) {
+		// The scope line rides every owner readback, not only the residual
+		// payment-flag path: the confusion that listed the whole order
+		// history (2026-12-05) happened on the order-list page, where no
+		// payment flag ever fires. Without a mechanical line between "this
+		// purchase" and history, the model compiles everything it can see.
+		scopeNote := "VERIFY_SCOPE: 汇报只含本次这一笔订单；不得罗列购物车内容、其它历史订单或候选商品——订单列表页上的其它订单看一眼就够，不要抄进汇报。"
+		if !episode.CreatedAt.IsZero() {
+			scopeNote += "本次支付发起时间约为 " + episode.CreatedAt.Local().Format("2006-01-02 15:04") + "；下单时间明显早于此的订单一定不是本次订单。"
+		}
+		text += "\n" + scopeNote
 		switch episode.State {
 		case desktopPaymentSucceeded:
 			text += "\nPAYMENT_VERIFIED: this desktop's payment episode is mechanically closed as succeeded. Verification is done — report the order details you have and finish. Do not search or buy again."

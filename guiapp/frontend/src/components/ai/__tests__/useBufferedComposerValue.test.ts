@@ -91,6 +91,33 @@ describe('useBufferedComposerValue', () => {
         expect(commit.mock.calls.map(c => c[0])).toEqual(['draft你好']);
     });
 
+    it('drops an uncommitted composition when the scope changes and ignores that session', async () => {
+        const commit = vi.fn();
+        const view = renderHook(
+            ({ value, scope }: { value: string; scope: string }) => useBufferedComposerValue(value, commit, scope),
+            { initialProps: { value: 'draft', scope: 'bot_1' } },
+        );
+        act(() => view.result.current.onCompositionStart(compositionEvent('draft')));
+        act(() => view.result.current.onChange(changeEvent('draft你', true)));
+        expect(view.result.current.value).toBe('draft你');
+        act(() => view.rerender({ value: '', scope: 'bot_2' }));
+        expect(view.result.current.isComposing).toBe(false);
+        expect(view.result.current.value).toBe('');
+        expect(view.result.current.takeAbandonedComposition()).toBe('draft你');
+        expect(view.result.current.takeAbandonedComposition()).toBe('draft你');
+        act(() => view.rerender({ value: 'x', scope: 'bot_3' }));
+        expect(view.result.current.takeAbandonedComposition()).toBeNull();
+        act(() => view.result.current.onCompositionEnd(compositionEvent('draft你')));
+        act(() => view.result.current.onChange(changeEvent('draft你')));
+        expect(commit).not.toHaveBeenCalled();
+        await act(async () => {
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        });
+        act(() => view.result.current.onChange(changeEvent('新')));
+        expect(commit.mock.calls.map(call => call[0])).toEqual(['新']);
+        expect(view.result.current.value).toBe('x');
+    });
+
     it('commits the latest text after a WebView2-style early compositionend', () => {
         const { result, commit } = setup();
         act(() => result.current.onCompositionStart(compositionEvent('')));

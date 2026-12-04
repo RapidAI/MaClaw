@@ -565,7 +565,7 @@ func (s *Service) expireNodeQueue(tenantID, userID, botID string) {
 			item.Surface = desktopQueueSurfaceNeedsUser
 		}
 		changed = true
-		if id := strings.TrimSpace(item.ClientMessageID); strings.HasPrefix(id, "xdel-") || strings.HasPrefix(id, "xwake-") {
+		if id := strings.TrimSpace(item.ClientMessageID); hubStartedTurn(id) {
 			stalled = append(stalled, *item)
 		}
 	}
@@ -814,9 +814,10 @@ func (s *Service) queueItemCurrent(key string, item *desktopQueueItem) bool {
 }
 
 func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenantID, userID, botID, nodeID, clientMessageID, content, phase, continueSession string, continuation bool) (BotAdmission, bool) {
-	// A delegate or a mailbox wake uses an xdel-/xwake- key. Those turns wait
-	// on the same node queue as a person's message; the dispatch claim stays
-	// until the queue actually starts the run.
+	// A delegate, a teammate wake, or a group-room reply uses an
+	// xdel-/xwake-/xroom- key. Those turns wait on the same node queue as a
+	// person's message; the dispatch claim stays until the queue actually
+	// starts the run.
 	if !admit || strings.TrimSpace(nodeID) == "" || desktopReplay(ctx) || desktopQueueSuppressed(ctx) {
 		return BotAdmission{}, false
 	}
@@ -1029,11 +1030,12 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		noteID := strings.TrimPrefix(item.ClientMessageID, "xdel-")
 		s.markDelegateRun(tenantID, userID, botID, noteID, firstNonEmptyString(admission.RunID, item.ClientMessageID))
 	}
-	if strings.HasPrefix(item.ClientMessageID, "xwake-") {
-		// A node wait refunded its slot while it sat in the queue. Count
-		// it now, when the turn starts. A busy-desktop wake already took
-		// its slot at pick time.
-		if item.WaitKind == desktopQueueWaitNode {
+	if hubWakeKey(item.ClientMessageID) {
+		// A node wait refunded its teammate-wake slot while it sat in the
+		// queue. Count it now, when the turn starts. A group-room reply
+		// never took a slot. A busy-desktop teammate wake already took its
+		// slot at pick time.
+		if strings.HasPrefix(strings.TrimSpace(item.ClientMessageID), "xwake-") && item.WaitKind == desktopQueueWaitNode {
 			s.takeWake(tenantID, userID, botID)
 		}
 		if runID := strings.TrimSpace(admission.RunID); runID != "" {
@@ -1060,7 +1062,7 @@ func (s *Service) finishHubStartedNodeWait(tenantID, userID, botID, clientID str
 		}
 		runID := s.markDelegateRun(tenantID, userID, botID, noteID, clientID)
 		s.reportDelegateRunEnd(tenantID, userID, botID, runID, "failed", Reply{Text: nodeOfflineOutcome}, ErrNodeOffline)
-	case strings.HasPrefix(clientID, "xwake-"):
+	case hubWakeKey(clientID):
 		s.undoDispatchMark(tenantID, userID, dispatchJob{kind: "wake", noteIDs: ids})
 	}
 }
@@ -1093,7 +1095,7 @@ func queueNoteIDs(item *desktopQueueItem) []string {
 		return append([]string(nil), item.NoteIDs...)
 	}
 	id := strings.TrimSpace(item.ClientMessageID)
-	for _, prefix := range []string{"xdel-", "xwake-"} {
+	for _, prefix := range []string{"xdel-", "xwake-", "xroom-"} {
 		if strings.HasPrefix(id, prefix) {
 			return []string{strings.TrimPrefix(id, prefix)}
 		}

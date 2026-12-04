@@ -17,6 +17,9 @@ func TestParentClientSessionKey(t *testing.T) {
 	if got := parentClientSessionKey("bot_p#xwake-2"); got != "bot_p" {
 		t.Fatalf("wake = %q", got)
 	}
+	if got := parentClientSessionKey("bot_p#xroom-3"); got != "bot_p" {
+		t.Fatalf("room = %q", got)
+	}
 	if got := parentClientSessionKey("bot_p"); got != "" {
 		t.Fatalf("main = %q", got)
 	}

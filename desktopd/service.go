@@ -74,10 +74,16 @@ type Service struct {
 	// defaultRunBinaryBytes. Screencap must use this: RunHost is text, and
 	// defaultRunBinary merges stderr then TrimSpace, which corrupts a PNG.
 	RunHostBytes func(ctx context.Context, args ...string) ([]byte, string, error)
-	// adbSerialMu guards adbSerials. One mutex per adb serial keeps a GUI
+	// adbSerialMu guards adbSerials. One gate per adb serial keeps a GUI
 	// screencap from overlapping a Computer Use screencap on that device.
 	adbSerialMu sync.Mutex
-	adbSerials  map[string]*sync.Mutex
+	adbSerials  map[string]*adbSerialGate
+	// redroidFrames holds the newest picture of each redroid display a
+	// viewer asked for. The frame route serves this cached picture and
+	// refreshes it behind the request, so a poll does not wait for a
+	// screencap that costs more than the poll interval.
+	redroidFrameMu sync.Mutex
+	redroidFrames  map[string]*redroidFrameStore
 	// FDroidCacheDir holds the verified official F-Droid APK. Empty uses
 	// "data". The APK is never committed; a cache hit is hashed again.
 	FDroidCacheDir string

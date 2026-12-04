@@ -169,6 +169,12 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 	}
 	runKey := inst.ID + "|" + firstNonEmptyString(strings.TrimSpace(request.Scope.RunID), strings.TrimSpace(request.Scope.SessionID))
 	room := strings.TrimSpace(desktopArg(args, "room"))
+	if room == "" && desktopRoomWake(request) {
+		room = strings.TrimSpace(desktopMessageMeta(request)["bot_room_id"])
+	}
+	if desktopRoomWake(request) && room == "" {
+		return "NOT SENT room_required: the person is waiting in the group room. Call action=say again with room set to the room id and message set to your reply. An empty room is not shown in the group.", nil
+	}
 	// Hub only refuses near-identical text, so a reworded repeat of the same
 	// result got through (seen live: one assignment, three says). The run is
 	// the assignment's unit of work: it gets one say, plus one marked update.
@@ -197,6 +203,7 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 	} else {
 		err = fmt.Errorf("Hub is not configured on this server")
 	}
+	noteRoom := room != ""
 	if err != nil && strings.Contains(err.Error(), "WORKER_SAY") {
 		// This run works an assignment for a router bot; only the router
 		// speaks to the person.
@@ -209,9 +216,15 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 			desktopSayRuns.undo(runKey+"|"+room, time.Now())
 		}
 		if strings.Contains(err.Error(), "ALREADY_SAID") || strings.Contains(err.Error(), "409") {
+			if noteRoom {
+				desktopNoteRoomSaid(request.Scope.RunID)
+			}
 			return "SKIPPED already_said: another bot already told the person this. Stay silent on it.", nil
 		}
 		return "", fmt.Errorf("say failed: %v", err)
+	}
+	if noteRoom {
+		desktopNoteRoomSaid(request.Scope.RunID)
 	}
 	if dup, _ := out["duplicate"].(bool); dup {
 		return "SKIPPED duplicate: you already said this.", nil
@@ -224,6 +237,36 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 		return "SAID already_answered_by=" + strings.Join(names, ",") + ": others had already replied in this room; do not add more unless it is new.", nil
 	}
 	return desktopSaidResult(text), nil
+}
+
+// desktopRoomSaidRuns records a run whose action=say reached a group room.
+// The outcome gate reads it so a prose ending cannot close the turn first.
+var desktopRoomSaidRuns sync.Map
+
+func desktopNoteRoomSaid(runID string) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	desktopRoomSaidRuns.Store(runID, struct{}{})
+}
+
+func desktopRoomSayMissing(runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false
+	}
+	_, ok := desktopRoomSaidRuns.Load(runID)
+	return !ok
+}
+
+// desktopRoomFinishBlocked refuses action=finish until the room has a say.
+// The finish sentence is not posted to the group transcript.
+func desktopRoomFinishBlocked(request agentruntime.TurnRequest) (string, bool) {
+	if !desktopRoomWake(request) || !desktopRoomSayMissing(strings.TrimSpace(request.Scope.RunID)) {
+		return "", false
+	}
+	return "NOT SENT room_say: the group room still has no reply from you. Call action=say before finish. room is the room id, message is your reply. finish text is not shown in the room.", true
 }
 
 // desktopSaidResult echoes what reached the person. A bare "SAID" left the

@@ -491,6 +491,24 @@ type DesktopFinishGate interface {
 	ClearDesktopFinishStep()
 }
 
+// DesktopRoomSayGate is a group-room host. A turn that stops before
+// action=say gets a continuation that can call only that action. The
+// first steps of the turn stay unrestricted, so a real task can still
+// use the desktop and then say the result. The last model step is also
+// say-only when the room is still empty, so a run that never stops
+// still writes into the room before the iteration cap.
+type DesktopRoomSayGate interface {
+	// DesktopRoomSayArmed reports the forced step and the tool that must be called.
+	DesktopRoomSayArmed() (bool, string)
+	// ArmDesktopRoomSayStep limits the next model step to action=say.
+	ArmDesktopRoomSayStep()
+	// ClearDesktopRoomSayStep ends that step once the say has reached the room.
+	ClearDesktopRoomSayStep()
+	// DesktopRoomSayStillMissing is true until action=say has reached the room.
+	// A refused say keeps the forced step.
+	DesktopRoomSayStillMissing() bool
+}
+
 // DesktopFinishDeclarer reports that a desktop turn declared action=finish
 // inside a tool call. finish is a declaration, not a mid-run note: the
 // declaring batch still completes, then the turn ends on the declared
@@ -528,6 +546,14 @@ func toolSurfaceInvocationPolicyForRequest(cb LoopCallbacks, cfg corelib.MaclawL
 	}
 	if gate, ok := cb.(DesktopFinishGate); ok {
 		if armed, name := gate.DesktopFinishArmed(); armed && name != "" && policy.Envelope != ToolSurfaceEnvelopeAnthropic {
+			policy.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceSpecific, Name: name}
+			policy.ParallelToolCalls = ToolSurfaceOptionalBool{Present: true, Value: false}
+		}
+	}
+	if say, ok := cb.(DesktopRoomSayGate); ok {
+		if armed, name := say.DesktopRoomSayArmed(); armed && name != "" && policy.Envelope != ToolSurfaceEnvelopeAnthropic {
+			// A room that still has no say wins over a finish-only step:
+			// finish text is not posted to the group transcript.
 			policy.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceSpecific, Name: name}
 			policy.ParallelToolCalls = ToolSurfaceOptionalBool{Present: true, Value: false}
 		}
@@ -2114,6 +2140,15 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			}
 			maxIter += extra
 		}
+		// A group room that still has no action=say gets that call on the
+		// last model step. Earlier steps stay unrestricted. The ending
+		// sentence is not posted, so spending the cap on screenshots would
+		// leave the room empty.
+		if say, ok := cb.(DesktopRoomSayGate); ok && iteration > 0 && iteration+1 >= maxIter && say.DesktopRoomSayStillMissing() {
+			if armed, _ := say.DesktopRoomSayArmed(); !armed {
+				say.ArmDesktopRoomSayStep()
+			}
+		}
 		iterationStreamed.Reset()
 		if cb.ShouldStop() {
 			return finish(LoopResult{Error: "cancelled", Iterations: iteration, ToolCalls: totalToolCalls})
@@ -3593,6 +3628,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 							exitText = routedWorkVisible(exitText, facts, "", totalToolCalls)
 						}
 						disposeSurface(ToolSurfaceResponseSettled)
+						if nextConv, nextHist, steered := steerUnsaidRoom(cb, conversation, historyDelta, userText, exitText, latestShot, iteration, maxIter); steered {
+							conversation, historyDelta = nextConv, nextHist
+							continue
+						}
 						return finish(LoopResult{
 							Text:       exitText,
 							Error:      exitText,
@@ -4172,6 +4211,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			}
 			if exitText != "" {
 				disposeSurface(ToolSurfaceResponseSettled)
+				if nextConv, nextHist, steered := steerUnsaidRoom(cb, conversation, historyDelta, userText, exitText, latestShot, iteration, maxIter); steered {
+					conversation, historyDelta = nextConv, nextHist
+					continue
+				}
 				return finish(LoopResult{
 					Text:       exitText,
 					Error:      exitText,
@@ -4955,6 +4998,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					text = strings.TrimSpace(StripThinkingTags(content))
 				}
 				disposeSurface(ToolSurfaceToolBatchSettled)
+				// finish text is not posted to a group room. An unsaid room
+				// gets the say-only step before this declaration ends the turn.
+				if nextConv, nextHist, steered := steerUnsaidRoom(cb, conversation, historyDelta, userText, text, latestShot, iteration, maxIter); steered {
+					conversation, historyDelta = nextConv, nextHist
+					continue
+				}
 				return finish(LoopResult{Text: text, Iterations: iteration + 1, ToolCalls: totalToolCalls})
 			}
 		}
@@ -5144,6 +5193,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				text := "相同参数已经执行成功，停止重复。要改结果，请换参数。"
 				if ImmutableToolResultRead(name) {
 					text = "同一页结果已经返回，停止重复读取。"
+				}
+				if nextConv, nextHist, steered := steerUnsaidRoom(cb, conversation, historyDelta, userText, text, latestShot, iteration, maxIter); steered {
+					conversation, historyDelta = nextConv, nextHist
+					continue
 				}
 				return finish(LoopResult{
 					Text:       text,
@@ -6575,6 +6628,16 @@ func canonicalCallArgs(raw string) (string, bool) {
 
 func authorizeLoopTool(cb LoopCallbacks, name, argsJSON string) (ToolExecutionResult, bool) {
 	dualEval := resolveDualEvalDecision(cb, name, argsJSON)
+	if say, ok := cb.(DesktopRoomSayGate); ok {
+		if armed, sayTool := say.DesktopRoomSayArmed(); armed && sayTool != "" {
+			if strings.TrimSpace(name) != strings.TrimSpace(sayTool) || desktopCalledAction(argsJSON) != "say" {
+				return ToolExecutionResult{
+					Result:  "Error: this step may only call " + strings.TrimSpace(sayTool) + " with action=say",
+					Outcome: ToolExecutionOutcomeError,
+				}, true
+			}
+		}
+	}
 	if gate, ok := cb.(DesktopFinishGate); ok {
 		if armed, finishTool := gate.DesktopFinishArmed(); armed && finishTool != "" {
 			if strings.TrimSpace(name) != strings.TrimSpace(finishTool) || desktopCalledAction(argsJSON) != "finish" {
@@ -6845,6 +6908,11 @@ func buildToolsForModelRequest(cb LoopCallbacks, userText string, iteration int)
 			tools = finishOnlyTools(tools, name)
 		}
 	}
+	if say, ok := cb.(DesktopRoomSayGate); ok {
+		if armed, name := say.DesktopRoomSayArmed(); armed {
+			tools = sayOnlyTools(tools, name)
+		}
+	}
 	// The host directory is written inside BuildTools, before this filter and
 	// pin. Give it the slice that will actually be sent.
 	if sync, ok := cb.(renderedToolDirectory); ok {
@@ -6880,6 +6948,54 @@ func finishOnlyTools(tools []map[string]interface{}, name string) []map[string]i
 		}
 		if params != nil {
 			params["required"] = []interface{}{"action", "outcome"}
+		}
+		return []map[string]interface{}{clone}
+	}
+	return nil
+}
+
+// roomSayOnlyDescription is the only instruction on the forced say step.
+// The desktop tool's own text still says to screenshot, finish, and in
+// places "never say". Cloning that text onto the one tool this step may
+// call makes the model write an ending line the room does not show.
+const roomSayOnlyDescription = "Post this turn's reply into the group room. Call action=say once. room is the room id in the person's message. message is your own short first-person reply. The room shows only this call. Ending text is not posted. Do not call any other action."
+
+// sayOnlyTools keeps one tool and limits its action enum to say.
+// The room continuation cannot open the desktop, notify a teammate, or finish.
+func sayOnlyTools(tools []map[string]interface{}, name string) []map[string]interface{} {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	for _, tool := range tools {
+		if tooldef.Name(tool) != name {
+			continue
+		}
+		raw, err := json.Marshal(tool)
+		if err != nil {
+			return nil
+		}
+		var clone map[string]interface{}
+		if json.Unmarshal(raw, &clone) != nil {
+			return nil
+		}
+		fn, _ := clone["function"].(map[string]interface{})
+		params, _ := fn["parameters"].(map[string]interface{})
+		props, _ := params["properties"].(map[string]interface{})
+		if action, _ := props["action"].(map[string]interface{}); action != nil {
+			action["enum"] = []interface{}{"say"}
+		}
+		if params != nil {
+			params["required"] = []interface{}{"action", "message"}
+		}
+		if fn != nil {
+			fn["description"] = roomSayOnlyDescription
+		}
+		if message, _ := props["message"].(map[string]interface{}); message != nil {
+			message["description"] = "Your short first-person reply. The room shows only this text."
+		}
+		if room, _ := props["room"].(map[string]interface{}); room != nil {
+			room["description"] = "Room id from the person's message. The group transcript shows only this call."
 		}
 		return []map[string]interface{}{clone}
 	}
@@ -6922,7 +7038,10 @@ func executeAuthorizedLoopToolCallWithContext(cb LoopCallbacks, name, argsJSON, 
 	if blockedResult, blocked := ApplyCommitGate(cb, name, argsJSON); blocked {
 		return blockedResult
 	}
-	defer func() { clearDesktopFinishAfterRun(cb, name, argsJSON) }()
+	defer func() {
+		clearDesktopRoomSayAfterRun(cb, name, argsJSON)
+		clearDesktopFinishAfterRun(cb, name, argsJSON)
+	}()
 	// Phase 2 dispatcher consultation comes first: a host that registers
 	// handlers owns those names outright. handled=false falls through to
 	// the legacy executor chain unchanged.
@@ -6973,6 +7092,26 @@ func executeAuthorizedLoopToolCallWithContext(cb LoopCallbacks, name, argsJSON, 
 	text := cb.ExecuteTool(name, argsJSON)
 	outcome := classifyToolResult(text)
 	return ToolExecutionResult{Result: text, Outcome: executionOutcomeFromToolOutcome(outcome.kind)}
+}
+
+// clearDesktopRoomSayAfterRun drops the say-only restriction once action=say
+// has reached the room. A refused say leaves the restriction in place.
+func clearDesktopRoomSayAfterRun(cb LoopCallbacks, name, argsJSON string) {
+	say, ok := cb.(DesktopRoomSayGate)
+	if !ok {
+		return
+	}
+	armed, tool := say.DesktopRoomSayArmed()
+	if !armed || strings.TrimSpace(tool) == "" || strings.TrimSpace(tool) != strings.TrimSpace(name) {
+		return
+	}
+	if desktopCalledAction(argsJSON) != "say" {
+		return
+	}
+	if say.DesktopRoomSayStillMissing() {
+		return
+	}
+	say.ClearDesktopRoomSayStep()
 }
 
 // clearDesktopFinishAfterRun drops the finish-only restriction once the

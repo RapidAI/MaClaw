@@ -124,7 +124,7 @@ export const mnInline: Record<string, string> = {
     'Clear conversation': 'Яриаг цэвэрлэх',
     'Attached files': 'Хавсаргасан файлууд',
     'Attach files': 'Файл хавсаргах',
-    'Over 200 MB': '200 MB-аас их',
+    'Over ${size}': '${size}-аас их',
     'Upload failed': 'Байршуулалт амжилтгүй',
     'On it': 'Хийж байна',
     'Already on it.': 'Аль хэдийн хийж байна.',

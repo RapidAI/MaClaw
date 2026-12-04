@@ -634,14 +634,14 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 	}
 	want := strings.TrimSpace(fmt.Sprint(request["orientation"]))
 	if want == "" || want == "<nil>" {
-		return s.redroidScreenAnswer(ctx, view, request)
+		return s.redroidScreenAnswer(ctx, spec, view, request)
 	}
 	orient, err := desktop.NormalizeRedroidOrientation(view.Kind, want)
 	if err != nil {
 		return nil, true, err
 	}
 	if orient == view.Orientation {
-		return s.redroidScreenAnswer(ctx, view, request)
+		return s.redroidScreenAnswer(ctx, spec, view, request)
 	}
 	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
 		TenantID: spec.TenantID, DesktopUser: desktopUser,
@@ -663,7 +663,7 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 	}
 	s.rememberRedroidDisplay(spec, resolved)
 	view, _ = s.redroidDisplayOf(spec.TenantID, desktopUser)
-	return s.redroidScreenAnswer(ctx, view, request)
+	return s.redroidScreenAnswer(ctx, spec, view, request)
 }
 
 // redroidScreenAnswer is the op=screen answer for one redroid display. A
@@ -671,29 +671,37 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 // phone or tablet has no browser page, so it polls this instead. A failed
 // capture is the caller's error even though the device facts are known —
 // the viewer must not keep showing a stale frame as if it were live.
-func (s *Service) redroidScreenAnswer(ctx context.Context, view redroidDisplay, request map[string]any) (map[string]any, bool, error) {
+func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redroidDisplay, request map[string]any) (map[string]any, bool, error) {
 	result := s.redroidScreenResult(view)
 	capture, _ := request["capture"].(bool)
 	if !capture {
 		return result, true, nil
 	}
-	png, err := s.captureRedroidScreen(ctx, view.ADBPort)
-	if err != nil {
-		return nil, true, err
-	}
 	quality, err := redroidViewerJPEGQualityOf(request)
 	if err != nil {
 		return nil, true, err
 	}
-	// A 1920×1200 tablet PNG is too large to poll as a live view. The
-	// viewer frame is a medium JPEG; the raw PNG check stays in the
-	// capture so a bad screencap never becomes a picture.
-	frame, err := redroidViewerJPEG(png, quality)
+	// The picture comes from the device cache: the first poll of an
+	// unwatched screen waits for one capture, every later poll is
+	// answered at once and the next capture runs behind it.
+	frame, err := s.redroidViewerFrame(ctx, spec, view, quality)
 	if err != nil {
 		return nil, true, err
 	}
 	result["mime"] = "image/jpeg"
-	result["image_base64"] = base64.StdEncoding.EncodeToString(frame)
+	result["frame_state"] = redroidFrameState(frame)
+	result["frame_token"] = frame.token
+	result["captured_at_ms"] = frame.at.UnixMilli()
+	result["age_ms"] = time.Since(frame.at).Milliseconds()
+	result["capture_ms"] = frame.capture.Milliseconds()
+	// The viewer holds the picture of the token it sent and the screen
+	// did not change. The bytes are not sent again: a still screen
+	// costs a few hundred bytes per poll instead of a whole picture.
+	if token, _ := request["frame_token"].(string); token != "" && token == frame.token {
+		result["unchanged"] = true
+		return result, true, nil
+	}
+	result["image_base64"] = base64.StdEncoding.EncodeToString(frame.jpeg)
 	return result, true, nil
 }
 
@@ -771,6 +779,14 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 	}
 	if _, err := s.hostCommand(ctx, adbArgs...); err != nil {
 		return nil, true, err
+	}
+	// A person touched the device. The picture is wanted right away, so
+	// the still-screen backoff of the frame refresh is forgotten.
+	if store := s.redroidFrameStoreFor(
+		redroidDisplayKey(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID)),
+		view.ADBPort,
+	); store != nil {
+		store.markActive()
 	}
 	return map[string]any{"ok": true, "desktop_type": view.DesktopType, "action": strings.TrimSpace(action)}, true, nil
 }
@@ -933,6 +949,20 @@ func (s *Service) pushRedroidCameraFrame(ctx context.Context, container string, 
 }
 
 func (s *Service) captureRedroidScreen(ctx context.Context, hostPort int) ([]byte, error) {
+	return s.captureRedroidScreenAs(ctx, hostPort, false)
+}
+
+// captureRedroidScreenAs is one screencap of a device. Every capture is
+// bounded: a hung adb must not hold the device lock, and the viewer with
+// it, for the whole request. A background capture waits behind a person or
+// a Computer Use shot instead of taking the device from them.
+func (s *Service) captureRedroidScreenAs(ctx context.Context, hostPort int, background bool) ([]byte, error) {
+	// A nil context is replaced here, before the lock and before the
+	// timeout: both need a real context, and context.WithTimeout panics
+	// on a nil parent.
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if hostPort <= 0 {
 		return nil, fmt.Errorf("%w: android adb port is missing", ErrInvalid)
 	}
@@ -940,11 +970,21 @@ func (s *Service) captureRedroidScreen(ctx context.Context, hostPort int) ([]byt
 	// One screencap at a time per serial. The GUI poll and a Computer Use
 	// shot both land here; overlapping exec-out on one adb device splits
 	// the PNG.
-	unlock, err := s.lockADBSerial(ctx, serial)
+	unlock, err := s.lockADBSerialAs(ctx, serial, background)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	// A background capture is bounded short: it must not hold the
+	// device, and the viewer with it, for the whole request. A capture
+	// a person or the bot's own work waits for gets the generous bound,
+	// because a loaded host needs seconds for a screencap.
+	timeout := redroidInteractiveCaptureTimeout
+	if background {
+		timeout = redroidCaptureTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	raw, stderr, err := s.hostCommandBytes(ctx, desktop.RedroidScreencapArgs(hostPort)...)
 	if err != nil {
 		return nil, err
@@ -1078,6 +1118,14 @@ func (s *Service) hostCommandBytes(ctx context.Context, args ...string) ([]byte,
 // and Computer Use screenshots share the serial, so they must not exec-out
 // screencap at the same time. A different serial is not blocked.
 func (s *Service) lockADBSerial(ctx context.Context, serial string) (func(), error) {
+	return s.lockADBSerialAs(ctx, serial, false)
+}
+
+// lockADBSerialAs serializes host adb work for one device. A background
+// capture (the frame refresh behind a viewer poll) waits while an
+// interactive request is queued: the picture is worth a moment of delay,
+// a tap is not.
+func (s *Service) lockADBSerialAs(ctx context.Context, serial string, background bool) (func(), error) {
 	serial = strings.TrimSpace(serial)
 	if serial == "" {
 		return nil, fmt.Errorf("%w: android adb serial is missing", ErrInvalid)
@@ -1093,16 +1141,75 @@ func (s *Service) lockADBSerial(ctx context.Context, serial string) (func(), err
 	}
 	s.adbSerialMu.Lock()
 	if s.adbSerials == nil {
-		s.adbSerials = map[string]*sync.Mutex{}
+		s.adbSerials = map[string]*adbSerialGate{}
 	}
-	lock := s.adbSerials[serial]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		s.adbSerials[serial] = lock
+	gate := s.adbSerials[serial]
+	if gate == nil {
+		gate = &adbSerialGate{}
+		s.adbSerials[serial] = gate
 	}
 	s.adbSerialMu.Unlock()
-	if err := lockMutexContext(ctx, lock); err != nil {
+	if err := gate.acquire(ctx, background); err != nil {
 		return nil, err
 	}
-	return lock.Unlock, nil
+	return gate.release, nil
+}
+
+// adbGatePoll is how often a waiter looks at the gate again.
+const adbGatePoll = 5 * time.Millisecond
+
+// adbSerialGate serializes the adb work of one device. The GUI frame poll,
+// the background frame refresh and a Computer Use shot share the serial, so
+// they must not exec-out screencap at the same time. A background waiter
+// never takes the device while an interactive request is queued.
+type adbSerialGate struct {
+	mu          sync.Mutex
+	held        bool
+	interactive int
+	background  int
+}
+
+// acquire takes the device and returns the release func. A background
+// waiter waits while an interactive request is queued; an interactive
+// waiter takes the device as soon as it is free.
+func (g *adbSerialGate) acquire(ctx context.Context, background bool) error {
+	g.mu.Lock()
+	if background {
+		g.background++
+	} else {
+		g.interactive++
+	}
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		if background {
+			g.background--
+		} else {
+			g.interactive--
+		}
+		g.mu.Unlock()
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Lock()
+		if !g.held && (!background || g.interactive == 0) {
+			g.held = true
+			g.mu.Unlock()
+			return nil
+		}
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(adbGatePoll):
+		}
+	}
+}
+
+func (g *adbSerialGate) release() {
+	g.mu.Lock()
+	g.held = false
+	g.mu.Unlock()
 }

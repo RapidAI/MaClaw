@@ -1796,6 +1796,31 @@ func acceptancePathKey(path string) string {
 	return path
 }
 
+// acceptancePosixSameImage matches a built path to the path the kernel
+// reports for that process. Relative paths, ".." segments, and a symlink
+// to the same file are one executable.
+func acceptancePosixSameImage(got, want string) bool {
+	got = acceptancePosixPath(got)
+	want = acceptancePosixPath(want)
+	return got != "" && got == want
+}
+
+func acceptancePosixPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(resolved)
+}
+
 func pathWithin(root, path string) bool {
 	root = strings.TrimSpace(root)
 	path = strings.TrimSpace(path)

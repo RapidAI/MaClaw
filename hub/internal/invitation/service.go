@@ -559,21 +559,59 @@ func (s *Service) pushInvitationUse(code, email string) {
 // bound to the same address admits a repeat enrollment. Sending a verification
 // code must not burn the invitation.
 func (s *Service) AdmitsEmailForTenant(ctx context.Context, tenantID, code, email string) (bool, error) {
-	code = strings.TrimSpace(code)
-	if s == nil || s.repo == nil || code == "" {
-		return false, nil
+	_, admitted, err := s.PlacementForEmail(ctx, tenantID, code, email)
+	return admitted, err
+}
+
+// PlacementForEmail reports the tenant a code places email on. Lookup is
+// case-insensitive. A code issued to another tenant on this hub still admits:
+// the code is the placement, and a stale or empty tenant hint must not turn
+// it into a domain rejection. The check does not consume the code.
+func (s *Service) PlacementForEmail(ctx context.Context, tenantID, code, email string) (string, bool, error) {
+	item, err := s.findInvitationCode(ctx, tenantID, code)
+	if err != nil || item == nil || !invitationCodeAdmitsEmail(item, email) {
+		return "", false, err
 	}
-	item, err := s.repo.GetByTenantCode(ctx, tenantID, code)
-	if err != nil {
-		return false, err
+	placed := strings.TrimSpace(item.TenantID)
+	if placed == "" {
+		placed = strings.TrimSpace(tenantID)
 	}
+	if placed == "" {
+		placed = store.DefaultTenantID
+	}
+	return placed, true, nil
+}
+
+func invitationCodeAdmitsEmail(item *store.InvitationCode, email string) bool {
 	if item == nil {
-		return false, nil
+		return false
 	}
 	if item.Status == "unused" {
-		return true, nil
+		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(item.UsedByEmail), strings.TrimSpace(email)), nil
+	return strings.EqualFold(strings.TrimSpace(item.UsedByEmail), strings.TrimSpace(email))
+}
+
+func normalizeInvitationCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+// findInvitationCode prefers the requested tenant, then the same code anywhere
+// on this hub. Codes are generated in uppercase; the query is normalized so a
+// lowercase client still hits the stored row.
+func (s *Service) findInvitationCode(ctx context.Context, tenantID, code string) (*store.InvitationCode, error) {
+	code = normalizeInvitationCode(code)
+	if s == nil || s.repo == nil || code == "" {
+		return nil, nil
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID != "" {
+		item, err := s.repo.GetByTenantCode(ctx, tenantID, code)
+		if err != nil || item != nil {
+			return item, err
+		}
+	}
+	return s.repo.GetByCode(ctx, code)
 }
 
 // ValidateAndConsume validates that the code exists and is unused, then marks it used.
@@ -582,16 +620,13 @@ func (s *Service) ValidateAndConsume(ctx context.Context, code string, email str
 }
 
 func (s *Service) ValidateAndConsumeForTenant(ctx context.Context, tenantID string, code string, email string) error {
-	code = strings.TrimSpace(code)
+	code = normalizeInvitationCode(code)
 	if code == "" {
 		return ErrInvalidInvitationCode
 	}
 
-	item, err := s.repo.GetByTenantCode(ctx, tenantID, code)
-	if err != nil {
-		return ErrInvalidInvitationCode
-	}
-	if item == nil {
+	item, err := s.findInvitationCode(ctx, tenantID, code)
+	if err != nil || item == nil {
 		return ErrInvalidInvitationCode
 	}
 
@@ -611,12 +646,12 @@ func (s *Service) ValidateAndConsumeForTenant(ctx context.Context, tenantID stri
 		}
 		return err
 	}
-	s.invalidateVIPLookup(tenantID, email)
+	s.invalidateVIPLookup(item.TenantID, email)
 
 	// Notify HubCenter that this code has been consumed — mark the bound email
 	// on the routing record (preserves it for admin lookup and re-enrollment).
 	if s.syncer != nil {
-		go s.pushInvitationUse(code, email)
+		go s.pushInvitationUse(item.Code, email)
 	}
 
 	return nil

@@ -429,6 +429,7 @@ func TestCanceledPaymentEpisodeReachesPromptWithoutOtherLedgerEntries(t *testing
 		t.Fatalf("canceled payment state missing from prompt: %q", prompt)
 	}
 }
+
 // shop_submit is the deterministic final commit: the gate must hold it for
 // the person's confirmation exactly like a manual click on 提交订单, and let
 // it through once that confirmation is recorded — regression coverage for the
@@ -539,7 +540,7 @@ func TestProactivePaymentHoldFiresOnJDOrderPayPage(t *testing.T) {
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
-			URL: "https://trade.jd.com/shopping/order/getOrderInfo.action",
+			URL:     "https://trade.jd.com/shopping/order/getOrderInfo.action",
 			Context: "商品结算\n收货人信息 张三 北京海淀区上地街道 上地东路\n红牛饮料 500ml\n应付总额 ¥34.50\n立即支付",
 		}
 	}
@@ -566,7 +567,7 @@ func TestProactivePaymentHoldIgnoresOrderListPage(t *testing.T) {
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
-			URL: "https://order.jd.com/center/list.action",
+			URL:     "https://order.jd.com/center/list.action",
 			Context: "我的订单\n订单号:12345678901 红牛饮料 应付 ¥34.50 去支付\n订单号:98765432109 面包 应付 ¥10.00 去支付",
 		}
 	}
@@ -595,7 +596,7 @@ func TestProactiveReviewDwellEscalatesToTypedConfirmation(t *testing.T) {
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
-			URL: "https://trade.jd.com/shopping/order/getOrderInfo.action",
+			URL:     "https://trade.jd.com/shopping/order/getOrderInfo.action",
 			Context: "商品结算\n收货人信息 张三 北京海淀区上地街道\n红牛饮料\n应付总额 ¥34.50\n提交订单",
 		}
 	}
@@ -637,11 +638,11 @@ func TestProactiveReviewDwellResetsOffReviewPage(t *testing.T) {
 		browser.ClearRunCart("run-proactive-reset")
 	})
 	review := browser.CheckoutPage{
-		URL: "https://trade.jd.com/shopping/order/getOrderInfo.action",
+		URL:     "https://trade.jd.com/shopping/order/getOrderInfo.action",
 		Context: "商品结算\n收货人信息 张三 北京海淀区上地街道\n红牛饮料\n应付总额 ¥34.50\n提交订单",
 	}
 	cart := browser.CheckoutPage{
-		URL: "https://cart.jd.com/cart.action",
+		URL:     "https://cart.jd.com/cart.action",
 		Context: "购物车\n红牛饮料\n去结算 (1)",
 	}
 	page := review
@@ -682,7 +683,7 @@ func TestCheckoutGateShopSubmitOnPayVerbPageIsTakeover(t *testing.T) {
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
-			URL: "https://trade.jd.com/shopping/order/getOrderInfo.action",
+			URL:     "https://trade.jd.com/shopping/order/getOrderInfo.action",
 			Context: "商品结算\n收货人信息 张三 北京海淀区上地街道\n红牛饮料 500ml\n应付总额 ¥34.50\n立即支付",
 		}
 	}
@@ -920,5 +921,37 @@ func writePaymentEpisodeAged(t *testing.T, scope agentruntime.Scope, episode des
 	}
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A verification continuation that still sees the cashier must not be turned
+// back into a payment handoff. The page is the evidence surface it is meant
+// to read; a commit attempt is refused as verification misuse, and the
+// episode stays verifying instead of being rewritten to awaiting_user.
+func TestCheckoutPauseDoesNotReRaisePaymentDuringVerification(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopLedgerRunKeys.Delete("run-verify-gate")
+	})
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-verify-gate", InstanceID: "inst-verify-gate"}
+	desktopStorePaymentEpisode(scope, desktopPaymentEpisode{
+		State:           desktopPaymentVerifying,
+		UserStep:        desktopPaymentStepManual,
+		OriginRunID:     "run-origin-gate",
+		ContinuationRun: scope.RunID,
+	})
+	text, err := desktopCheckoutPause(scope, desktopCheckoutApproval{Takeover: true})
+	if err == nil || !strings.Contains(err.Error(), "核验") {
+		t.Fatalf("verification commit was not refused as verification misuse: text=%q err=%v", text, err)
+	}
+	if strings.Contains(text, "ASK_USER") || strings.Contains(text, "人类接管") {
+		t.Fatalf("verification re-raised a payment takeover: %q", text)
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != scope.RunID {
+		t.Fatalf("verification episode rewritten by the residual cashier: %#v", episode)
 	}
 }

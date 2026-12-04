@@ -228,7 +228,7 @@ func localComputerTool() agentruntime.ToolDefinition {
 			"action=lan_copy host= user= remote_path= copies one file directly from a machine on the person's own network to their computer (port= default 22, password= or private_key=, local_folder= optional). The bytes never enter this cloud desktop or Hub, so when both the source machine and the destination are on that computer's LAN — for example copying from a home Mac/Linux machine to the person's Windows computer — prefer lan_copy over tunnel+download or cloud upload/download. Use tunnel+download only as fallback when lan_copy fails. " +
 			"action=tunnel_open host= port= makes 127.0.0.1:<port> in this desktop reach that host on their network, so ssh/scp/rsync/curl work normally (e.g. ssh -p <port> user@127.0.0.1). action=socks_open starts a SOCKS5 proxy for many hosts. action=tunnel_list, tunnel_close id=. " +
 			"With Ask (the default) the person approves new folders and hosts on their computer, so a call may wait; with Full access it does not wait and you can write files and reach local resources directly. A refusal or timeout is final for that request: tell them, do not retry silently. " +
-			"Report exactly what the result says (saved path, size); if the app is offline, say so and continue what you can without it.",
+			"Report exactly what the result says (saved path, size). A file placed on another machine is not a chat artifact: do not deliver that same file back. If the app is offline, say so and continue what you can without it.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

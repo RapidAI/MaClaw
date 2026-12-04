@@ -188,6 +188,26 @@ const pageReadyExpr = `(() => {
   });
   const frame = (re) => frames.some(f => f.visible && re.test(f.src));
   const has = (sel) => { try { return document.querySelector(sel) !== null; } catch (e) { return false; } };
+  // A login form is a wall when the password field is on screen. Content
+  // pages routinely embed the whole login markup in the DOM hidden (CSDN
+  // article pages do, logged in or not — bot_a6fdb830497769d3 2026-12-04:
+  // a fully interactive article page, n=50, was classed login_form and the
+  // run paused for a login nobody needed); hidden markup is not a wall.
+  const pwVisible = (() => {
+    try {
+      for (const el of document.querySelectorAll('input[type=password]')) {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) continue;
+        let vis = true;
+        for (let x = el; x && x.nodeType === 1; x = x.parentElement) {
+          const s = getComputedStyle(x);
+          if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) { vis = false; break; }
+        }
+        if (vis) return true;
+      }
+    } catch (e) {}
+    return false;
+  })();
   let challenge = '';
   const cloudflare = frame(/challenges\.cloudflare\.com/) || has('script[src*="/cdn-cgi/challenge-platform/"]');
   const cloudflarePage = has('script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/chl_page/"]');
@@ -205,7 +225,7 @@ const pageReadyExpr = `(() => {
   }
   if (!wall && frame(/captcha-delivery\.com/)) { wall = 'captcha'; challenge = 'datadome'; }
   if (!wall && /安全验证|请完成验证|人机验证|滑动验证|拖动滑块|captcha|are you a robot|verify you are human/i.test(head)) { wall = 'captcha'; challenge = 'generic'; }
-  else if (!wall && document.querySelector('input[type=password]') && /登录|注册|sign ?in|log ?in/i.test(head + ' ' + document.title)) wall = 'login_form';
+  else if (!wall && pwVisible && /登录|注册|sign ?in|log ?in/i.test(head + ' ' + document.title)) wall = 'login_form';
   return JSON.stringify({rs: document.readyState, n, url: location.href, title: document.title || '', tl: body.length, wall, challenge, ct: document.contentType || ''});
 })()`
 

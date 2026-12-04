@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
@@ -233,6 +234,113 @@ func userOwnsDesktopNode(ctx context.Context, pool *desktoppool.Pool, reg *edgen
 		}
 	}
 	return errors.New("这个节点的桌面服务还没有登记，不能创建需要电脑的 Bot")
+}
+
+// GetBotControlModeHandler GET /api/v1/bots/control-mode reads the team's
+// 完全控制/询问 switch; PutBotControlModeHandler PUT same path writes it.
+// The switch is team-wide — one toggle in the MBot settings, not per bot.
+func GetBotControlModeHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		mode, err := svc.OwnerControlMode(r.Context(), principal.TenantID, principal.UserID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"control_mode": mode})
+	}
+}
+
+// PutBotControlModeHandler PUT /api/v1/bots/control-mode {"control_mode":"full"|"ask"}
+func PutBotControlModeHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			ControlMode string `json:"control_mode"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			return
+		}
+		if err := svc.SetOwnerControlMode(r.Context(), principal.TenantID, principal.UserID, in.ControlMode); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		mode, _ := svc.OwnerControlMode(r.Context(), principal.TenantID, principal.UserID)
+		writeJSON(w, http.StatusOK, map[string]any{"control_mode": mode})
+	}
+}
+
+// GetBotUploadLimitHandler GET /api/v1/bots/upload-limit reads the team-wide
+// largest material file (MB) a person may attach to a bot message;
+// PutBotUploadLimitHandler PUT same path writes it. Team-wide like the
+// control-mode switch, not per bot: one value in the MBot settings.
+func GetBotUploadLimitHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		mb, err := svc.MaterialUploadMaxMB(r.Context(), principal.TenantID, principal.UserID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeBotUploadLimit(w, mb)
+	}
+}
+
+// PutBotUploadLimitHandler PUT /api/v1/bots/upload-limit {"max_mb":1024}
+func PutBotUploadLimitHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			MaxMB int64 `json:"max_mb"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			return
+		}
+		if err := svc.SetMaterialUploadMaxMB(r.Context(), principal.TenantID, principal.UserID, in.MaxMB); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		mb, err := svc.MaterialUploadMaxMB(r.Context(), principal.TenantID, principal.UserID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeBotUploadLimit(w, mb)
+	}
+}
+
+func writeBotUploadLimit(w http.ResponseWriter, mb int64) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max_mb":       mb,
+		"min_mb":       desktop.UploadMinMB,
+		"hard_max_mb":  desktop.UploadDefaultMB,
+	})
 }
 
 // PatchBotUserHandler PATCH /api/v1/bots/{id}

@@ -5535,6 +5535,30 @@ export function ArmDesktopBotCrossRun(arg1, arg2) {
   return window['go']['main']['App']['ArmDesktopBotCrossRun'](arg1, arg2);
 }
 
+export function GetBotControlMode() {
+  return window['go']['main']['App']['GetBotControlMode']();
+}
+
+export function SetBotControlMode(arg1) {
+  return window['go']['main']['App']['SetBotControlMode'](arg1);
+}
+
+export function GetBotUploadLimit() {
+  return window['go']['main']['App']['GetBotUploadLimit']();
+}
+
+export function SetBotUploadLimit(arg1) {
+  return window['go']['main']['App']['SetBotUploadLimit'](arg1);
+}
+
+export function ApproveDesktopBotCrossNote(arg1, arg2) {
+  return window['go']['main']['App']['ApproveDesktopBotCrossNote'](arg1, arg2);
+}
+
+export function RejectDesktopBotCrossNote(arg1, arg2) {
+  return window['go']['main']['App']['RejectDesktopBotCrossNote'](arg1, arg2);
+}
+
 export function CreateDesktopBot(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CreateDesktopBot'](arg1, arg2, arg3, arg4);
 }
@@ -6827,8 +6851,8 @@ export function FetchAndroidQRScreen(arg1) {
   return window['go']['main']['App']['FetchAndroidQRScreen'](arg1);
 }
 
-export function DesktopBotDesktopFrame(arg1) {
-  return window['go']['main']['App']['DesktopBotDesktopFrame'](arg1);
+export function DesktopBotDesktopFrame(arg1, arg2) {
+  return window['go']['main']['App']['DesktopBotDesktopFrame'](arg1, arg2);
 }
 
 export function DesktopBotAndroidInput(arg1, arg2) {

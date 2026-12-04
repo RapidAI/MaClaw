@@ -139,6 +139,40 @@ func TestMultiBotReplyLoopGuardAndRunEvents(t *testing.T) {
 	}
 }
 
+func TestMultiBotRoomMailStaysForTheCloudBot(t *testing.T) {
+	base, _ := newTestMultiBot(t)
+	base.close()
+	hub := &noteFakeHub{fakeMBHub: base.hub.(*fakeMBHub)}
+	wakes := make(chan MultiBotWake, 4)
+	mb := newMultiBot(hub, t.TempDir(), func(name string, data ...interface{}) {
+		if name == "multibot-wake" {
+			wakes <- data[0].(MultiBotWake)
+		}
+	})
+	ctx := context.Background()
+	_ = mb.refresh(ctx, true)
+	hub.items = []DesktopBotCrossNote{
+		{ID: "room_new", Kind: "report", From: "human", Target: "bot_1", Topic: "room", Text: "[群聊 / room r1 「项目群」] 用户说 / the person said: 你好呀"},
+		{ID: "room_old", Kind: "report", From: "human", Target: "bot_1", Topic: "task", Text: "[群聊 / room r1 「项目群」] 用户说 / the person said: 早上好"},
+		{ID: "team", Kind: "report", From: "bot_2", Target: "bot_1", Topic: "done", Text: "导出好了"},
+	}
+	mb.pollReports(ctx)
+	mb.pollReports(ctx)
+	w := waitWake(t, wakes)
+	if !strings.Contains(w.Prompt, "导出好了") || strings.Contains(w.Prompt, "你好呀") || strings.Contains(w.Prompt, "群聊") || strings.Contains(w.Prompt, "早上好") {
+		t.Fatalf("prompt = %s", w.Prompt)
+	}
+	hub.nmu.Lock()
+	defer hub.nmu.Unlock()
+	acked := map[string]string{}
+	for _, n := range hub.items {
+		acked[n.ID] = n.AckedAt
+	}
+	if acked["room_new"] != "" || acked["room_old"] != "" || acked["team"] == "" {
+		t.Fatalf("acks = %#v", acked)
+	}
+}
+
 func TestMultiBotMailboxAcksAfterHandoffAndSendGoesToHub(t *testing.T) {
 	base, _ := newTestMultiBot(t)
 	base.close()

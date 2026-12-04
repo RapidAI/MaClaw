@@ -147,6 +147,9 @@ func autoDeliverReplyFiles(ctx context.Context, scope agentruntime.Scope, msg *a
 	var failures []error
 	for _, filePath := range paths {
 		name := path.Base(filePath)
+		if _, skip := desktopSkipInboundDeliver(ctx, scope, name, filePath, nil, false); skip {
+			continue
+		}
 		if replyAlreadyHasFile(msg, name) {
 			continue
 		}
@@ -178,6 +181,9 @@ func autoDeliverReplyFiles(ctx context.Context, scope agentruntime.Scope, msg *a
 				continue
 			}
 			failures = append(failures, desktopReplyFailure(desktopOutputUnreadable, filePath, err))
+			continue
+		}
+		if _, skip := desktopSkipInboundBytes(ctx, scope, filePath, raw, true); skip {
 			continue
 		}
 		if len(raw) > desktopDeliverLargeMax {

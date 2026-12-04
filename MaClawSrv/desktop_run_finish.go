@@ -305,6 +305,57 @@ func desktopStripLeadingCompletion(s string) string {
 	return rest
 }
 
+// desktopStripRepeatedReport truncates a report whose tail restarts the
+// whole text. Small models looping over a long scraped context repeat the
+// summary verbatim — the 2026-12-05 JD verification ended with the entire
+// cart-and-order summary twice in one bubble. The restart line is the
+// report's own first non-empty line reappearing at a line boundary in the
+// back half; everything from there on is the loop, not new information.
+// A legitimate report never restarts with its own opening line.
+func desktopStripRepeatedReport(text string) string {
+	lines := strings.Split(text, "\n")
+	first := ""
+	for _, l := range lines {
+		if t := strings.TrimSpace(l); t != "" {
+			first = t
+			break
+		}
+	}
+	if first == "" || len(first) < 4 {
+		return text
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != first {
+			continue
+		}
+		// Require real repetition depth: the next non-empty line must also
+		// match the report's second non-empty line, so a coincidental single
+		// echoed line (a closing "购物成功。") is not mistaken for a loop.
+		second := ""
+		rest := lines[i+1:]
+		for _, l := range lines[1:] {
+			if t := strings.TrimSpace(l); t != "" && t != first {
+				second = t
+				break
+			}
+		}
+		if second == "" {
+			return strings.TrimSpace(strings.Join(lines[:i], "\n"))
+		}
+		for _, l := range rest {
+			t := strings.TrimSpace(l)
+			if t == "" {
+				continue
+			}
+			if t == second {
+				return strings.TrimSpace(strings.Join(lines[:i], "\n"))
+			}
+			break
+		}
+	}
+	return text
+}
+
 // desktopSelectUserReport chooses the text deliverable carried by this run.
 // finish.text is authoritative because the desktop contract defines it as
 // person-facing. When the model wrote only a bare completion there but its
@@ -312,10 +363,10 @@ func desktopStripLeadingCompletion(s string) string {
 // the receipt devolve to a contentless success claim.
 func desktopSelectUserReport(finishText, assistantText string) string {
 	if text := desktopUserReportText(finishText); text != "" && !desktopGenericCompletionText(text) {
-		return desktopStripLeadingCompletion(text)
+		return desktopStripRepeatedReport(desktopStripLeadingCompletion(text))
 	}
 	if text := desktopUserReportText(assistantText); text != "" && !desktopGenericCompletionText(text) {
-		return desktopStripLeadingCompletion(text)
+		return desktopStripRepeatedReport(desktopStripLeadingCompletion(text))
 	}
 	return ""
 }

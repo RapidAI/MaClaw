@@ -143,6 +143,26 @@ describe('DesktopBotAndroidScreen', () => {
         expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('bmV4dA==');
     });
 
+    it('shows the stale chip when the reads fail even though the device said live', async () => {
+        vi.useFakeTimers();
+        // The device said the screen was live. Losing the reads is still a
+        // broken picture, so the chip still comes on after the usual two
+        // misses: the device's word is about the screen, not about the link.
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ frame_state: 'live', frame_token: 'tok-1' }))
+            .mockRejectedValueOnce(new Error('down'))
+            .mockRejectedValueOnce(new Error('down again'))
+            .mockResolvedValueOnce(frame({ frame_state: 'live', frame_token: 'tok-1' }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+    });
+
     it('shows the fetching placeholder while no frame has arrived', () => {
         vi.mocked(DesktopBotDesktopFrame).mockReturnValue(new Promise(() => undefined));
         render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
@@ -314,6 +334,43 @@ describe('DesktopBotAndroidScreen', () => {
             expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'tap', x: 24, y: 44 });
         } finally {
             release(frame());
+            rectSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('sends the token of the held picture while the finger is down', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ image_base64: 'Zmlyc3Q=', frame_token: 'tok-1' }))
+            .mockResolvedValueOnce(frame({ image_base64: 'c2Vjb25k', frame_token: 'tok-2' }))
+            .mockResolvedValue(frame({ image_base64: 'dGhpcmQ=', frame_token: 'tok-3' }));
+        const rectSpy = vi.spyOn(HTMLImageElement.prototype, 'getBoundingClientRect').mockReturnValue({
+            width: 540, height: 1200, left: 0, top: 0, right: 540, bottom: 1200, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        try {
+            render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 10, clientY: 20 });
+
+            // The second picture arrives while the finger is down: it is held
+            // back, not painted.
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+            expect(img.getAttribute('src')).toContain('Zmlyc3Q=');
+
+            // The next poll asks for the picture the device holds now, which
+            // is the held one. The token of the picture that was on screen
+            // before the press would make the device send the whole frame
+            // again on every tick of the drag.
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+            const calls = vi.mocked(DesktopBotDesktopFrame).mock.calls;
+            expect(calls.length).toBeGreaterThanOrEqual(3);
+            expect(calls[0][1]).toBe('');
+            expect(calls[1][1]).toBe('tok-1');
+            expect(calls[2][1]).toBe('tok-2');
+        } finally {
             rectSpy.mockRestore();
             vi.useRealTimers();
         }
@@ -821,5 +878,87 @@ describe('DesktopBotAndroidScreen', () => {
         expect(screen.queryByTestId('desktop-bot-android-key-back')).toBeNull();
         expect(screen.queryByTestId('desktop-bot-android-key-home')).toBeNull();
         expect(screen.getByText('Screenshot only; this simctl cannot inject gestures.')).toBeTruthy();
+    });
+
+    it('sends the token of the picture it holds', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame({ frame_token: 'tok-1' }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const calls = vi.mocked(DesktopBotDesktopFrame).mock.calls;
+        expect(calls[0][0]).toBe('bot_1');
+        expect(calls[0][1]).toBe('');
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS * 2); });
+        const last = vi.mocked(DesktopBotDesktopFrame).mock.calls[vi.mocked(DesktopBotDesktopFrame).mock.calls.length - 1];
+        expect(last[0]).toBe('bot_1');
+        expect(last[1]).toBe('tok-1');
+    });
+
+    it('keeps the picture when the screen did not change', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ frame_token: 'tok-1' }))
+            .mockResolvedValue(frame({ image_base64: '', unchanged: true, frame_token: 'tok-1' }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const img = screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement;
+        expect(img.src).toContain('aGVsbG8=');
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS * 2); });
+        // The screen did not move: the picture stays and nothing is missing.
+        expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('aGVsbG8=');
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+    });
+
+    it('shows the stale chip when the device says the screen stopped refreshing', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ frame_token: 'tok-1' }))
+            .mockResolvedValue(frame({ frame_state: 'stale', frame_token: 'tok-1' }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS * 2); });
+        expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy();
+    });
+
+    it('keeps the picture fresh while the device says the screen is live', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+        // The device is the authority about its own picture. A poll that
+        // takes longer than the local budget is the phone refreshing, so
+        // the chip must stay away even though the local clock ran out.
+        let release: (value: FrameAwait) => void = () => undefined;
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ frame_state: 'live', frame_token: 'tok-1' }))
+            .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(vi.mocked(DesktopBotDesktopFrame)).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_SLOW_MS * 2); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        release(frame({ image_base64: '', unchanged: true, frame_state: 'live', frame_token: 'tok-1' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+    });
+
+    it('does not show the stale chip while a slow device is still answering', async () => {
+        vi.useFakeTimers();
+        // A screencap of a phone costs about half a second, so a read that
+        // takes longer than the poll interval is the normal case. The
+        // picture is old, not broken.
+        expect(ANDROID_FRAME_SLOW_MS).toBeGreaterThan(1000);
+        let release: (value: FrameAwait) => void = () => undefined;
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame())
+            .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        release(frame({ image_base64: 'bmV4dA==' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('bmV4dA==');
     });
 });

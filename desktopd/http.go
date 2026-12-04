@@ -356,7 +356,9 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		writeOp(w, text, err)
 	})
 	// Binary upload of one material file. Identity and path ride in the
-	// query; the body is the raw bytes (Content-Length required).
+	// query; the body is the raw bytes (Content-Length required). The server's
+	// five-minute read/write deadlines are too short for a large video, so the
+	// handler extends them for this request by the size-based budget.
 	mux.HandleFunc("POST /v1/desktops/upload", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
@@ -364,15 +366,19 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		}
 		q := r.URL.Query()
 		tenantID, userID := q.Get("tenant_id"), q.Get("user_id")
-		if r.ContentLength < 0 || r.ContentLength > desktop.UploadMax {
+		if r.ContentLength < 0 || r.ContentLength > desktop.UploadHardMax {
 			writeOp(w, "", fmt.Errorf("%w: file size is missing or too large", ErrInvalid))
 			return
 		}
+		deadline := time.Now().Add(desktop.UploadBudget(r.ContentLength))
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(deadline)
+		_ = controller.SetWriteDeadline(deadline)
 		if err := svc.EnsureTools(r.Context(), Spec{TenantID: tenantID, UserID: userID}); err != nil {
 			writeServiceErr(w, err)
 			return
 		}
-		body := http.MaxBytesReader(w, r.Body, desktop.UploadMax)
+		body := http.MaxBytesReader(w, r.Body, desktop.UploadHardMax)
 		text, err := svc.UploadFile(r.Context(), tenantID, userID, q.Get("path"), body, r.ContentLength)
 		writeOp(w, text, err)
 	})

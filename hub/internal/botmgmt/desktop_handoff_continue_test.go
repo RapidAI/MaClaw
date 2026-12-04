@@ -2,7 +2,9 @@ package botmgmt
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -622,5 +624,138 @@ func TestDesktopContinuationOnlyMatchesHandoffSentences(t *testing.T) {
 		if !desktopContinueText(text) {
 			t.Fatalf("%q is a handoff continuation", text)
 		}
+	}
+}
+
+type desktopPaymentClaimSrv struct {
+	mu       sync.Mutex
+	state    string
+	claims   []string
+	messages []string
+}
+
+func (s *desktopPaymentClaimSrv) handler(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+		_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs/"):
+		_, _ = w.Write([]byte(`{"id":"run_payment","status":"running"}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/instances/"):
+		writeInstanceSettings(w, r)
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/instances/"):
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/desktop/payment-handback"):
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Claim string `json:"claim"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		s.mu.Lock()
+		s.claims = append(s.claims, body.Claim)
+		claimed := false
+		if s.state == "awaiting_user" {
+			s.state = "verifying"
+			claimed = true
+		}
+		state := s.state
+		s.mu.Unlock()
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"episode":true,"claimed":%t,"state":%q}`, claimed, state)))
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+		raw, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.messages = append(s.messages, string(raw))
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_payment","status":"running"}}`))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func newPaymentClaimService(t *testing.T, srv *httptest.Server) *Service {
+	t.Helper()
+	return newTurnKeyService(t, srv, Bot{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated})
+}
+
+// The button continuation is spawned only after it wins the episode's
+// awaiting_user→verifying transition. The immutable client turn key is the
+// claim and is carried into the run metadata so the runtime can bind that
+// pre-claimed episode to the run that actually starts.
+func TestDesktopPaymentContinuationClaimsEpisodeBeforePosting(t *testing.T) {
+	srvSvc := &desktopPaymentClaimSrv{state: "awaiting_user"}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newPaymentClaimService(t, srv)
+	svc.noteDesktopHeld("tenant-a", desktop.BotDesktopUser("alice", "bot_alice"), "bot_alice", "turn-payment")
+
+	adm, err := svc.AdmitDesktopMessageAct(context.Background(), "tenant-a", "alice", "bot_alice", "完成，继续", "execute", "turn-pay-button", "", "return")
+	if err != nil || !adm.Accepted {
+		t.Fatalf("continuation admission = %+v %v", adm, err)
+	}
+	srvSvc.mu.Lock()
+	defer srvSvc.mu.Unlock()
+	if len(srvSvc.claims) != 1 || srvSvc.claims[0] != "turn-pay-button" {
+		t.Fatalf("payment episode claims = %#v", srvSvc.claims)
+	}
+	if len(srvSvc.messages) != 1 {
+		t.Fatalf("message posts = %#v", srvSvc.messages)
+	}
+	if !strings.Contains(srvSvc.messages[0], `"payment_handback_claim":"turn-pay-button"`) {
+		t.Fatalf("continuation did not carry its episode claim: %s", srvSvc.messages[0])
+	}
+}
+
+// Cross-run fan-in: a typed/inference hand-back may already have moved the
+// desktop-scoped episode to verifying while Hub has no continuation mark for
+// it. When the button signal arrives afterwards it must lose at the episode
+// transition and no second verification run may be spawned.
+func TestDesktopPaymentContinuationDropsWhenEpisodeAlreadyVerifying(t *testing.T) {
+	srvSvc := &desktopPaymentClaimSrv{state: "verifying"}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newPaymentClaimService(t, srv)
+	svc.noteDesktopHeld("tenant-a", desktop.BotDesktopUser("alice", "bot_alice"), "bot_alice", "turn-payment")
+
+	adm, err := svc.AdmitDesktopMessageAct(context.Background(), "tenant-a", "alice", "bot_alice", "完成，继续", "execute", "turn-pay-late-button", "", "return")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adm.Accepted || !adm.Settled || !adm.Joined || adm.RunID != "" {
+		t.Fatalf("late duplicate continuation = %+v", adm)
+	}
+	srvSvc.mu.Lock()
+	defer srvSvc.mu.Unlock()
+	if len(srvSvc.claims) != 1 || srvSvc.claims[0] != "turn-pay-late-button" {
+		t.Fatalf("payment episode claims = %#v", srvSvc.claims)
+	}
+	if len(srvSvc.messages) != 0 {
+		t.Fatalf("duplicate continuation spawned runs: %#v", srvSvc.messages)
+	}
+}
+
+// A terminal payment episode is history, not an active hand-back. After one
+// payment verification finishes, the same desktop still sees ordinary
+// handoffs (a login, a captcha) whose continuations have nothing to do with
+// the purchase. The terminal episode never expires, so a node whose
+// MaClawSrv still reports it as present must not swallow those
+// continuations: only an actually verifying episode is a duplicate.
+func TestDesktopPaymentContinuationProceedsWhenEpisodeIsTerminal(t *testing.T) {
+	srvSvc := &desktopPaymentClaimSrv{state: "succeeded"}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newPaymentClaimService(t, srv)
+	svc.noteDesktopHeld("tenant-a", desktop.BotDesktopUser("alice", "bot_alice"), "bot_alice", "turn-login")
+
+	adm, err := svc.AdmitDesktopMessageAct(context.Background(), "tenant-a", "alice", "bot_alice", "验证完成，继续", "execute", "turn-login-handback", "", "return")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adm.Joined {
+		t.Fatalf("a login hand-back was swallowed as a payment duplicate: %+v", adm)
+	}
+	srvSvc.mu.Lock()
+	defer srvSvc.mu.Unlock()
+	if len(srvSvc.messages) != 1 {
+		t.Fatalf("the hand-back continuation never posted: %#v", srvSvc.messages)
 	}
 }

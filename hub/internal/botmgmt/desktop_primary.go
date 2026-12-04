@@ -76,6 +76,12 @@ type BotCrossNote struct {
 	// HeldAt is set when Hub left it for the person to confirm.
 	StartedBy string `json:"started_by,omitempty"`
 	HeldAt    string `json:"held_at,omitempty"`
+	// ApprovedAt is set when the person explicitly allowed a held delegate
+	// (the GUI's 允许 button); a held note may be claimed only after it.
+	// RejectedAt is the person's 拒绝: the delegate never runs, and Hub
+	// tells the sender once.
+	ApprovedAt string `json:"approved_at,omitempty"`
+	RejectedAt string `json:"rejected_at,omitempty"`
 	// Files are bytes a bot shared with this message mid-run (bot_mail_files.go);
 	// the receiver fetches them right away instead of waiting for the run end.
 	Files []BotMailFile `json:"files,omitempty"`
@@ -306,7 +312,11 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 		}
 		proto.apply(&note)
 		if kind == "delegate" {
-			note.Confirm = noteConfirm(firstNonEmptyString(note.Order, note.Text))
+			if botFullControl(rec, userID, target) {
+				note.Confirm = "none"
+			} else {
+				note.Confirm = noteConfirm(firstNonEmptyString(note.Order, note.Text))
+			}
 			note.Reviewer = assignmentReviewer(rec, userID, fromBotID, target, firstNonEmptyString(note.Order, note.Text), in.Reviewer)
 		}
 		rec.CrossNotes = append(rec.CrossNotes, note)
@@ -374,18 +384,48 @@ const (
 )
 
 // "task" is a work order for a local bot (Hub cannot start a run for it).
-var reportTopics = map[string]bool{"task": true, "done": true, "blocked": true, "progress": true, "question": true, "artifact": true, "info": true, "reply": true}
+var reportTopics = map[string]bool{"task": true, "done": true, "blocked": true, "progress": true, "question": true, "artifact": true, "info": true, "reply": true, "rejected": true}
 
 // reportLocked appends a bot-originated report. Any bot of the account may
-// report to the primary (target empty, "main" or "primary") or to a peer.
+// report to the primary or to a peer. A report that belongs to a delegate
+// defaults to that delegate's sender — the worker reports to the bot that
+// routed the work, while the main bot organizes/reviews instead of relaying.
 // It is a message, not control: it never admits a run.
 func (s *Service) reportLocked(rec *record, userID, fromBotID string, in BotCrossNote) (BotCrossNote, bool, error) {
+	return s.reportLockedRouting(rec, userID, fromBotID, in, false)
+}
+
+// reportLockedPreservingTarget is for Hub-generated control mail whose target
+// is deliberate (notably peer review); worker-assignment routing must not
+// rewrite it as a legacy report-to-main.
+func (s *Service) reportLockedPreservingTarget(rec *record, userID, fromBotID string, in BotCrossNote) (BotCrossNote, bool, error) {
+	return s.reportLockedRouting(rec, userID, fromBotID, in, true)
+}
+
+func (s *Service) reportLockedRouting(rec *record, userID, fromBotID string, in BotCrossNote, preserveTarget bool) (BotCrossNote, bool, error) {
 	if !participantOwned(*rec, userID, fromBotID) {
 		return BotCrossNote{}, false, ErrNotFound
+	}
+	topic := strings.ToLower(strings.TrimSpace(in.Topic))
+	if !reportTopics[topic] {
+		if stateTopic, ok := reportStates[strings.ToLower(strings.TrimSpace(in.State))]; assignmentsEnabled() && ok {
+			topic = stateTopic
+		} else {
+			topic = "info"
+		}
+	}
+	if topic != "reply" && topic != "info" && strings.TrimSpace(in.ReplyTo) == "" && strings.TrimSpace(in.ParentID) == "" && strings.TrimSpace(in.AnswerTo) == "" {
+		// A teammate that reports during a delegated run but forgets
+		// reply_to still reports on that assignment; otherwise its question
+		// never reaches the assignment and the run-end "done" closes it.
+		in.ReplyTo = delegateForRun(rec.CrossNotes, userID, fromBotID, in.RunID)
 	}
 	target := strings.TrimSpace(in.Target)
 	switch strings.ToLower(target) {
 	case "", "main", "primary":
+		// "main" is the legacy/default spelling. Start from the primary, then
+		// let the assignment router below claim reports that belong to a peer
+		// delegate.
 		target = primaryBotID(*rec, userID)
 	default:
 		id, rerr := resolveParticipantErr(*rec, userID, target)
@@ -394,12 +434,16 @@ func (s *Service) reportLocked(rec *record, userID, fromBotID string, in BotCros
 		}
 		target = id
 	}
+	// A worker that belongs to a peer delegate reports to the bot that sent
+	// that delegate, even when older client-side wording made it spell the
+	// primary explicitly ("main", "primary", or the primary bot's own name).
+	// Explicit peer targets are still respected, and Hub control mail can opt
+	// out through preserveTarget.
+	if router := assignmentReportRouter(*rec, userID, fromBotID, in); router != "" && !preserveTarget && target == primaryBotID(*rec, userID) {
+		target = router
+	}
 	if target == "" || target == fromBotID || !participantOwned(*rec, userID, target) {
 		return BotCrossNote{}, false, ErrNoSuchBot
-	}
-	topic := strings.ToLower(strings.TrimSpace(in.Topic))
-	if !reportTopics[topic] {
-		topic = "info"
 	}
 	text := strings.TrimSpace(in.Text)
 	if r := []rune(text); len(r) > reportTextMax {
@@ -418,12 +462,6 @@ func (s *Service) reportLocked(rec *record, userID, fromBotID string, in BotCros
 		out := *prior
 		out.Duplicate = true
 		return out, false, nil
-	}
-	if topic != "reply" && topic != "info" && strings.TrimSpace(in.ReplyTo) == "" && strings.TrimSpace(in.ParentID) == "" && strings.TrimSpace(in.AnswerTo) == "" {
-		// A teammate that reports during a delegated run but forgets
-		// reply_to still reports on that assignment; otherwise its question
-		// never reaches the assignment and the run-end "done" closes it.
-		in.ReplyTo = delegateForRun(rec.CrossNotes, userID, fromBotID, in.RunID)
 	}
 	proto, err := assignmentProtocol(rec.CrossNotes, in)
 	if err != nil {
@@ -473,6 +511,21 @@ func (s *Service) reportLocked(rec *record, userID, fromBotID string, in BotCros
 	rec.CrossNotes = capCrossNotes(rec.CrossNotes, *rec, userID)
 	s.requestPeerReviewLocked(rec, userID, note)
 	return note, true, nil
+}
+
+// assignmentReportRouter names the bot that owns the delegate this report
+// belongs to. It is empty for ordinary account-level mail or when that owner
+// no longer exists; the caller then falls back to the primary bot.
+func assignmentReportRouter(rec record, userID, fromBotID string, in BotCrossNote) string {
+	d := owningDelegate(rec.CrossNotes, in)
+	if d == nil || d.Target != fromBotID {
+		return ""
+	}
+	router := strings.TrimSpace(d.From)
+	if router == "" || router == fromBotID || !participantOwned(rec, userID, router) {
+		return ""
+	}
+	return router
 }
 
 // PostBotReportFromInstance is the MaClawSrv side of a report: a desktop
@@ -561,6 +614,16 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 		s.mu.Unlock()
 		return BotCrossNote{}, false, ErrNotFound
 	}
+	// A person-gated order is claimable only after the person's explicit
+	// approve. The gate is meaningless otherwise: the GUI's auto-continue
+	// used to claim held delegates with nobody ever confirming anything
+	// (2026-12-05, SciCalc: two held delegates ran anyway while the feed
+	// kept asking the person to confirm).
+	if note.RejectedAt != "" || (note.HeldAt != "" && note.ApprovedAt == "") {
+		out := *note
+		s.mu.Unlock()
+		return out, false, nil
+	}
 	now := s.now()
 	// Hub's dispatcher started it (bot_dispatch.go): the client only views.
 	if strings.TrimSpace(note.RunID) != "" || note.StartedBy == "hub" || crossClaimFresh(note.StartedAt, now) {
@@ -621,6 +684,70 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 		s.mu.Unlock()
 	}
 	return claimed, true, nil
+}
+
+// decideBotCrossNote is the person's explicit answer to a held delegate.
+// approve lets it run — Hub's dispatcher picks it up itself, so the work
+// does not depend on the confirming GUI staying open; reject shelves it for
+// good and tells the sender once. Both are no-ops on a note that is not
+// actually waiting for the person.
+func (s *Service) decideBotCrossNote(ctx context.Context, tenantID, userID, botID, noteID string, approve bool) (BotCrossNote, error) {
+	if s == nil {
+		return BotCrossNote{}, ErrSettingsUnavailable
+	}
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	noteID = strings.TrimSpace(noteID)
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		s.mu.Unlock()
+		return BotCrossNote{}, err
+	}
+	note := findCrossNote(rec.CrossNotes, noteID)
+	if note == nil || note.Owner != userID || note.Kind != "delegate" || note.Target != botID {
+		s.mu.Unlock()
+		return BotCrossNote{}, ErrNotFound
+	}
+	stamp := s.now().UTC().Format(time.RFC3339)
+	if approve {
+		if note.ApprovedAt == "" {
+			note.ApprovedAt = stamp
+		}
+	} else if note.RejectedAt == "" && strings.TrimSpace(note.RunID) == "" {
+		note.RejectedAt = stamp
+		body := strings.TrimSpace(firstNonEmptyString(note.Order, note.Text))
+		// The sender reads this on its next natural wake. It is born woken
+		// for the same reason the held report is: waking the sender with it
+		// only makes the bot meta-work the rejection into a fresh delegate.
+		// topic=rejected maps to the terminal failed state in
+		// assignmentReportState, so the read model and the dispatcher's
+		// resultFor both treat the delegate as finished — not just shelved.
+		reply, _, _ := s.reportLocked(&rec, userID, note.Target, BotCrossNote{Target: note.From, Topic: "rejected", Text: "主人拒绝了这件委派，不用再跟进，也不要换个说法重新派：" + body, ReplyTo: note.ID, Key: "rejected-" + note.ID})
+		if stored := findCrossNote(rec.CrossNotes, reply.ID); stored != nil && stored.WokenAt == "" {
+			stored.WokenAt = stamp
+		}
+	}
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		s.mu.Unlock()
+		return BotCrossNote{}, err
+	}
+	out := *note
+	s.mu.Unlock()
+	if approve {
+		s.kickDispatch(tenantID, userID)
+	}
+	return out, nil
+}
+
+// ApproveBotCrossNote is the person's 允许 on a held delegate.
+func (s *Service) ApproveBotCrossNote(ctx context.Context, tenantID, userID, botID, noteID string) (BotCrossNote, error) {
+	return s.decideBotCrossNote(ctx, tenantID, userID, botID, noteID, true)
+}
+
+// RejectBotCrossNote is the person's 拒绝 on a held delegate.
+func (s *Service) RejectBotCrossNote(ctx context.Context, tenantID, userID, botID, noteID string) (BotCrossNote, error) {
+	return s.decideBotCrossNote(ctx, tenantID, userID, botID, noteID, false)
 }
 
 // clearBotCrossClaim releases a GUI claim when file preparation failed before
@@ -700,8 +827,23 @@ func findCrossNote(notes []BotCrossNote, id string) *BotCrossNote {
 
 func resultFor(notes []BotCrossNote, delegateID string) *BotCrossNote {
 	for i := range notes {
-		if notes[i].Kind == "result" && notes[i].ReplyTo == delegateID {
-			return &notes[i]
+		n := &notes[i]
+		if n.ReplyTo != delegateID && n.ParentID != delegateID {
+			continue
+		}
+		if n.Kind == "result" {
+			return n
+		}
+		if n.Kind != "report" {
+			continue
+		}
+		// Modern workers close an assignment with a terminal report rather
+		// than the legacy kind=result note. Treating only kind=result as final
+		// left completed workers trapped in worker mode: every later say was
+		// still refused as if the assignment were open.
+		switch assignmentReportState(*n) {
+		case "completed", "failed":
+			return n
 		}
 	}
 	return nil
@@ -899,9 +1041,9 @@ func (s *Service) ReportDelegateRunEnd(tenantID, userID, botID, runID, status st
 }
 
 // reportDelegateRunEnd is Hub's own "teammate finished" message: when a run
-// that the primary delegated (a delegate note carries its run id) ends, Hub
-// puts a done/blocked report in the primary's mailbox. It runs on Hub's run
-// watcher, so it does not need any GUI to be open.
+// started for a delegate note ends, Hub puts a done/blocked report in the
+// delegating bot's mailbox. It runs on Hub's run watcher, so it does not need
+// any GUI to be open.
 func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status string, reply Reply, runErr error) {
 	if s == nil || strings.TrimSpace(runID) == "" {
 		return
@@ -915,10 +1057,6 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 		return
 	}
 	userID = strings.TrimSpace(userID)
-	primary := primaryBotID(rec, userID)
-	if primary == "" || primary == botID {
-		return
-	}
 	delegate := ""
 	for _, n := range rec.CrossNotes {
 		if n.Owner == userID && n.Kind == "delegate" && n.Target == botID && n.RunID == runID {
@@ -964,7 +1102,7 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 			arts = append(arts, name)
 		}
 	}
-	note, changed, err := s.reportLocked(&rec, userID, botID, BotCrossNote{Target: primary, Topic: topic, Text: text, Artifacts: arts, RunID: runID, ReplyTo: delegate})
+	note, changed, err := s.reportLocked(&rec, userID, botID, BotCrossNote{Topic: topic, Text: text, Artifacts: arts, RunID: runID, ReplyTo: delegate})
 	if err != nil || !changed || note.ID == "" {
 		return
 	}

@@ -62,14 +62,21 @@ func decodePublishImage(path string) (image.Image, error) {
 // the publish starts. A file that does not decode is named so the caller
 // can re-download or fix it instead of discovering it minutes into the
 // upload.
-func validatePublishImageFiles(files []string) error {
+func validatePublishImageFiles(files []string, remote bool) error {
+	if remote {
+		// The files live in the browser's own filesystem; a host stat would
+		// look at the wrong machine and refuse every real file. Existence
+		// is the desktop probe's job (it checks inside the container), and
+		// a corrupt file surfaces at the upload's stall/failure detection.
+		return nil
+	}
 	for i, path := range files {
 		if !publishImageDecodableExt(path) {
 			continue
 		}
 		info, err := os.Stat(path)
 		if err != nil {
-			return fmt.Errorf("picture file %d (%s) cannot be read: %v", i+1, path, err)
+			return fmt.Errorf("picture file %d (%s) cannot be read: %v — the file is missing or unreadable; verify the path exists (ls it) and regenerate or re-download the picture first — do not retry publishing until the file is actually there", i+1, path, err)
 		}
 		if info.Size() == 0 {
 			return fmt.Errorf("picture file %d (%s) is empty", i+1, path)

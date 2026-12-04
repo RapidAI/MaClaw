@@ -610,6 +610,9 @@ func TestD111QuietLogCheckIsABotTurn(t *testing.T) {
 	if !strings.Contains(p, "只读命令") || !strings.Contains(p, "action=job_status") {
 		t.Fatalf("prompt: %s", p)
 	}
+	if !strings.Contains(p, "命令里的 timeout/时限只是你判断风险的内部线索") || strings.Contains(p, "按实测速度会超过命令自带时限、或出错时，才告诉这个人") {
+		t.Fatalf("prompt should keep timeout as an internal signal: %s", p)
+	}
 }
 
 func TestD111InnerStepFailureIsNotDone(t *testing.T) {
@@ -648,12 +651,12 @@ func TestLongJobNoticeSummarizesNoisyLog(t *testing.T) {
 			"ALL_DONE\n1\n",
 	}
 	got := desktopLongJobNoticeText(done, longJobResume)
-	for _, bad := range []string{"Illegal byte", "下面是最后的输出", "\n0\n", "27m0s"} {
+	for _, bad := range []string{"Illegal byte", "下面是最后的输出", "\n0\n", "27m0s", "8a1d3a8f"} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("noisy %q in %q", bad, got)
 		}
 	}
-	for _, want := range []string{"已结束", "8a1d3a8f", "27 分钟", "15:18 查看", "验证准确率 0.9335", "验证 F1 0.9461", "验证精确率 0.9408", "验证召回率 0.9515", "验证损失 0.1824", "第 1 轮", "脚本已跑完", "能改进就继续"} {
+	for _, want := range []string{"已结束", "27 分钟", "15:18 查看", "验证准确率 0.9335", "验证 F1 0.9461", "验证精确率 0.9408", "验证召回率 0.9515", "验证损失 0.1824", "第 1 轮", "脚本已跑完", "能改进就继续"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
@@ -725,14 +728,23 @@ func TestD111CommandTimeLimit(t *testing.T) {
 		}
 	}
 	now := time.Date(2026, 11, 11, 23, 50, 0, 0, time.Local)
-	j := &desktopLongJob{Command: "timeout 7200 rsh x", Status: "running", Alive: true, Started: now.Add(-time.Hour), EstimateEnd: now.Add(3 * time.Hour), NextCheck: now.Add(-time.Second), LastTail: "step 250/1206 loss=0.33", ReportedMetrics: desktopRunProgressLines("step 250/1206 loss=0.33")}
+	j := &desktopLongJob{Command: "timeout 7200 rsh x", Status: "running", Alive: true, SessionID: "s1", Started: now.Add(-time.Hour), EstimateEnd: now.Add(3 * time.Hour), NextCheck: now.Add(-time.Second), LastTail: "step 250/1206 loss=0.33", ReportedMetrics: desktopRunProgressLines("step 250/1206 loss=0.33")}
 	desktopLongJobNow = func() time.Time { return now }
 	t.Cleanup(func() { desktopLongJobNow = time.Now })
 	if !strings.Contains(desktopLongJobView(j), "会超过时限") {
 		t.Fatalf("view: %s", desktopLongJobView(j))
 	}
-	if d := desktopLongJobDecide(j, "running", "", time.Time{}); d != longJobNotice {
-		t.Fatalf("past own limit: %s", d)
+	notice := desktopLongJobNoticeText(j, longJobNotice)
+	for _, bad := range []string{"会超过时限", "会被强制结束", "命令自带时限", "2h0m0s"} {
+		if strings.Contains(notice, bad) {
+			t.Fatalf("deadline implementation detail %q in user notice %q", bad, notice)
+		}
+	}
+	if d := desktopLongJobDecide(j, "running", "", time.Time{}); d != longJobCheck {
+		t.Fatalf("past own limit should be an internal check: %s", d)
+	}
+	if p := desktopLongJobWatchPrompt(j, longJobCheck); !strings.Contains(p, "分清它只是本地包装或 ssh 连接的超时") {
+		t.Fatalf("deadline check prompt lacks the internal investigation: %s", p)
 	}
 	j.DeadlineSaid = true
 	if d := desktopLongJobDecide(j, "running", "", time.Time{}); d != longJobSilent {
@@ -748,7 +760,7 @@ func TestD111WatchTurnReplyIsDelivered(t *testing.T) {
 	oldSay, oldGet := desktopLongJobSayFunc, desktopLongJobRunGetter
 	t.Cleanup(func() { desktopLongJobSayFunc, desktopLongJobRunGetter = oldSay, oldGet })
 	desktopLongJobSayFunc = func(ctx context.Context, body map[string]any) error { sent = append(sent, body); return nil }
-	reply := "训练变慢：24.6→5 样本/秒，会超过 00:50 的时限。"
+	reply := "训练变慢：24.6→5 样本/秒，可能来不及完成；我会继续盯着。"
 	calls := 0
 	desktopLongJobRunGetter = func(ctx context.Context, p agentservice.Principal, inst, sess, run string) (agentservice.RunStatus, string, error) {
 		calls++
@@ -785,8 +797,14 @@ func TestD112TimeoutKillIsNotATaskFailure(t *testing.T) {
 	if !strings.Contains(n, "timeout") || !strings.Contains(n, "另一台机器") {
 		t.Fatalf("note %q", n)
 	}
-	if got := desktopLongJobNoticeText(j, longJobResume); !strings.Contains(got, "被外部结束") {
+	got := desktopLongJobNoticeText(j, longJobResume)
+	if !strings.Contains(got, "被外部结束") {
 		t.Fatalf("notice %q", got)
+	}
+	for _, bad := range []string{"timeout", "退出码 124", "命令自带"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("kill implementation detail %q in user notice %q", bad, got)
+		}
 	}
 	if !strings.Contains(desktopLongJobView(j), "说明: ") {
 		t.Fatal("view lacks note")

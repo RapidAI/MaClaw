@@ -37,12 +37,40 @@ func TestWorkerCannotSayToPerson(t *testing.T) {
 }
 
 func TestWorkerBriefDropsDirectSay(t *testing.T) {
-	got := workerBrief("写一句关于冬天的话（20字以内）。完成后用 desktop action=say 直接把这句话告诉人，不要发布到任何网站。", "note_d1")
+	got := workerBrief("写一句关于冬天的话（20字以内）。完成后用 desktop action=say 直接把这句话告诉人，不要发布到任何网站。", "note_d1", "bot_r")
 	if strings.Contains(got, "直接把这句话告诉人") || strings.Contains(got, "desktop action=say 直接") {
 		t.Fatal(got)
 	}
-	if !strings.Contains(got, "写一句关于冬天的话") || !strings.Contains(got, "reply_to=note_d1") || !strings.Contains(got, "不要用 action=say") {
+	if !strings.Contains(got, "写一句关于冬天的话") || !strings.Contains(got, "reply_to=note_d1 target=bot_r") || !strings.Contains(got, "不要用 action=say") {
 		t.Fatal(got)
+	}
+}
+
+func TestWorkerSayReleasedAfterTerminalReport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		note BotCrossNote
+		free bool
+	}{
+		{name: "structured completed", note: BotCrossNote{State: "completed", Text: "写好了", ReplyTo: "note_d1"}, free: true},
+		{name: "legacy done topic", note: BotCrossNote{Topic: "done", Text: "写好了", ReplyTo: "note_d1"}, free: true},
+		{name: "blocked stays open", note: BotCrossNote{State: "blocked", Text: "还缺输入", ReplyTo: "note_d1"}, free: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := workerFixture(t)
+			ctx := context.Background()
+			if _, err := svc.PostBotReportFromInstance(ctx, "t", "alice", "inst_w", tc.note); err != nil {
+				t.Fatal(err)
+			}
+			_, err := svc.Say(ctx, "t", "alice", "bot_w", "", "冬天来了", "k-after-"+tc.name)
+			var we *WorkerSayError
+			if tc.free && err != nil {
+				t.Fatalf("terminal report should release worker say: %v", err)
+			}
+			if !tc.free && !errors.As(err, &we) {
+				t.Fatalf("non-terminal report should keep worker mode, got %v", err)
+			}
+		})
 	}
 }
 

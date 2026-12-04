@@ -1173,7 +1173,7 @@ func (p *Pool) UploadFile(ctx context.Context, tenantID, userID, filePath string
 	if err != nil || !strings.HasPrefix(resolved, desktop.MaterialsRoot+"/") {
 		return "", fmt.Errorf("%w: upload path is invalid", ErrInvalidInput)
 	}
-	if size < 0 || size > desktop.UploadMax {
+	if size < 0 || size > desktop.UploadHardMax {
 		return "", fmt.Errorf("%w: file is too large", ErrInvalidInput)
 	}
 	if err := p.ensureOp(ctx, tenantID, userID, WakeFile); err != nil {
@@ -1194,7 +1194,9 @@ func (p *Pool) UploadFile(ctx context.Context, tenantID, userID, filePath string
 	req.ContentLength = size
 	req.Header.Set("Authorization", "Bearer "+server.AccessToken)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	client := &http.Client{Timeout: 10 * time.Minute}
+	// The desktop put is synchronous: size it by the body so a 1 GB video is
+	// not cut at the ten-minute mark of a fixed deadline.
+	client := &http.Client{Timeout: desktop.UploadBudget(size)}
 	if strings.TrimSpace(server.NodeID) != "" {
 		// The tunnel client times out at two minutes. Keep the upload
 		// deadline and reuse only its dialer.

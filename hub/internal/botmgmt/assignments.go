@@ -8,16 +8,18 @@ import (
 	"time"
 )
 
-// Assignments: the main bot's delegate notes read as work items, with a
-// structured report protocol, causation and the main bot's review.
+// Assignments: delegate notes read as work items, with a structured report
+// protocol, causation and review. Any teammate may hand out work; the main
+// bot organizes and reviews or acts as the reviewer fallback.
 //
 //   - A report carries state (progress, completed, blocked, waiting_human,
 //     failed), expects_reply (a question; the sender ends its turn) and
 //     answer_to (the question it answers).
 //   - Every bot message records root, parent and hop; a chain deeper than
 //     assignmentHopLimit is refused, so bots cannot talk in circles.
-//   - Only the main bot hands out work (PostBotCrossTalk) and only it
-//     accepts or returns a result (ReviewAssignment).
+//   - A delegate's worker reports back to the bot that handed out the work;
+//     the main bot or a named teammate accepts or returns the result
+//     (ReviewAssignment).
 //
 // MACLAW_ASSIGNMENTS=off keeps the notes exactly as before.
 
@@ -43,6 +45,31 @@ func assignmentsEnabled() bool {
 func ReportTopicForState(state string) (string, bool) {
 	t, ok := reportStates[strings.ToLower(strings.TrimSpace(state))]
 	return t, ok
+}
+
+// assignmentReportState is the structured state of one report, with the
+// legacy topic-only spellings folded in. Keep this in one place: the read
+// model and the worker-channel terminal test must agree about what closes
+// an assignment.
+func assignmentReportState(n BotCrossNote) string {
+	if st := strings.ToLower(strings.TrimSpace(n.State)); st != "" {
+		return st
+	}
+	switch n.Topic {
+	case "done":
+		return "completed"
+	case "rejected":
+		// The person refused the delegate: terminally failed, never blocked.
+		return "failed"
+	case "blocked":
+		if strings.HasPrefix(n.Text, "失败") {
+			return "failed"
+		}
+		return "blocked"
+	case "question":
+		return "waiting_human"
+	}
+	return ""
 }
 
 type noteProtocol struct {
@@ -143,20 +170,7 @@ func assignmentsOf(notes []BotCrossNote, userID string) []Assignment {
 			for _, f := range n.Files {
 				a.ArtifactRefs = append(a.ArtifactRefs, "file:"+f.SHA+"/"+f.Name)
 			}
-			st := n.State
-			if st == "" {
-				switch n.Topic {
-				case "done":
-					st = "completed"
-				case "blocked":
-					st = "blocked"
-					if strings.HasPrefix(n.Text, "失败") {
-						st = "failed"
-					}
-				case "question":
-					st = "waiting_human"
-				}
-			}
+			st := assignmentReportState(n)
 			if n.ExpectsReply {
 				a.OpenQuestion = n.ID
 				for _, m := range notes {

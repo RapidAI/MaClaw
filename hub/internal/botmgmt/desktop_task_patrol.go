@@ -51,6 +51,7 @@ func (s *Service) patrolDesktopTasksOnce() {
 	}
 	type snap struct {
 		tenant, user, bot, run, status, activity, where, next, open, text, attention string
+		ask                                                                          string
 		handoff                                                                      bool
 		started, finished                                                            time.Time
 		done, delivered                                                              bool
@@ -75,6 +76,7 @@ func (s *Service) patrolDesktopTasksOnce() {
 			status: st.status, activity: st.activity,
 			where: st.progressWhere, next: st.progressNext, open: st.progressOpen,
 			text: strings.TrimSpace(st.reply.Text), attention: strings.TrimSpace(st.reply.AttentionReason),
+			ask:     strings.TrimSpace(st.reply.AskUserQuestion),
 			handoff: st.reply.Handoff, started: st.started, finished: st.finished,
 			done: st.done, delivered: st.delivered,
 			err: errString(st.err),
@@ -110,7 +112,14 @@ func (s *Service) patrolDesktopTasksOnce() {
 			reason = "stalled"
 		case it.done && !it.delivered && strings.TrimSpace(it.text) == "" && it.err == "" && !it.handoff && it.attention == "":
 			reason = "no_receipt"
-		case it.done && (it.handoff || it.attention != ""):
+		case it.done && (it.handoff || it.attention != "") && it.text == "" && it.ask == "":
+			// A handoff/attention reply that already speaks to the person (its
+			// question or text IS the run's answer in the conversation) needs no
+			// second, differently-worded router note: the note lags by up to a
+			// patrol tick, so it lands after the person has read the question —
+			// often after they already acted — and reads as a repeated ask
+			// (payment_confirm doubling, 2026-12-05). The patrol note stays only
+			// for a silent raise, where it is the safety net.
 			reason = "attention"
 		case it.done && it.err != "" && strings.TrimSpace(it.text) == "":
 			reason = "failed"

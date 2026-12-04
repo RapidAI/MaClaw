@@ -41,16 +41,17 @@ func (m *memInvitationCodeRepo) GetByID(_ context.Context, id string) (*store.In
 
 func (m *memInvitationCodeRepo) GetByCode(_ context.Context, code string) (*store.InvitationCode, error) {
 	for _, c := range m.codes {
-		if c.Code == code {
+		if strings.EqualFold(c.Code, code) {
 			return c, nil
 		}
 	}
-	return nil, errors.New("not found")
+	// Match the SQLite repository: a missing code is not an error.
+	return nil, nil
 }
 
 func (m *memInvitationCodeRepo) GetByTenantCode(ctx context.Context, tenantID, code string) (*store.InvitationCode, error) {
 	for _, c := range m.codes {
-		if c.TenantID == tenantID && c.Code == code {
+		if c.TenantID == tenantID && strings.EqualFold(c.Code, code) {
 			return c, nil
 		}
 	}
@@ -482,6 +483,34 @@ func TestAdmitsEmailForTenantDoesNotConsume(t *testing.T) {
 	admits, err = svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, "  ", "person@gmail.com")
 	if err != nil || admits {
 		t.Fatalf("blank code admits=%v err=%v", admits, err)
+	}
+}
+
+func TestInvitationCodeLookupIgnoresCaseAndTenantHint(t *testing.T) {
+	repo := &memInvitationCodeRepo{}
+	svc := NewService(repo, newMemSettingsRepo())
+	ctx := context.Background()
+	codes, err := svc.GenerateCodesForTenant(ctx, "tenant_home", 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate: %v", err)
+	}
+	code := codes[0].Code
+	lower := strings.ToLower(code)
+
+	placed, admitted, err := svc.PlacementForEmail(ctx, "tenant_other", "  "+lower+"  ", "person@gmail.com")
+	if err != nil || !admitted || placed != "tenant_home" {
+		t.Fatalf("placement tenant=%q admitted=%v err=%v", placed, admitted, err)
+	}
+	item, err := repo.GetByTenantCode(ctx, "tenant_home", code)
+	if err != nil || item == nil || item.Status != "unused" {
+		t.Fatalf("placement consumed the code: %+v err=%v", item, err)
+	}
+	if err := svc.ValidateAndConsumeForTenant(ctx, "tenant_other", lower, "person@gmail.com"); err != nil {
+		t.Fatalf("consume with a foreign tenant hint: %v", err)
+	}
+	item, err = repo.GetByTenantCode(ctx, "tenant_home", code)
+	if err != nil || item == nil || item.Status != "used" || item.UsedByEmail != "person@gmail.com" {
+		t.Fatalf("consumed row = %+v err=%v", item, err)
 	}
 }
 

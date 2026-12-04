@@ -16,8 +16,9 @@ const parentHistoryMaxMessages = 16
 const parentHistoryMaxRunes = 8000
 
 // parentClientSessionKey is the bot's main conversation for a Hub task
-// thread ("bot#t-…", "bot#xdel-…", "bot#xwake-…"). Other client keys are
-// left alone, including those that happen to contain a colon or hash.
+// thread ("bot#t-…", "bot#xdel-…", "bot#xwake-…", "bot#xroom-…"). Other
+// client keys are left alone, including those that happen to contain a
+// colon or hash.
 func parentClientSessionKey(key string) string {
 	key = strings.TrimSpace(key)
 	i := strings.Index(key, "#")
@@ -25,7 +26,7 @@ func parentClientSessionKey(key string) string {
 		return ""
 	}
 	rest := key[i+1:]
-	if strings.HasPrefix(rest, "t-") || strings.HasPrefix(rest, "xdel-") || strings.HasPrefix(rest, "xwake-") {
+	if strings.HasPrefix(rest, "t-") || strings.HasPrefix(rest, "xdel-") || strings.HasPrefix(rest, "xwake-") || strings.HasPrefix(rest, "xroom-") {
 		return key[:i]
 	}
 	return ""

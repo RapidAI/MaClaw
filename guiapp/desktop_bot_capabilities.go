@@ -718,7 +718,7 @@ func mcpCallHostTool(ctx context.Context, api mcpTaskAPI, toolName, argsJSON str
 	}
 	canonical, ok := mcpHostRelayTool(toolName)
 	if !ok {
-		return "", fmt.Errorf("this computer's MCP service does not expose %s to a bot. Use list_models, knowledge_search, data_ontology_readiness, data_ontology_search_terms, data_ontology_get_term, data_ontology_check_answerable, data_ontology_ask, create_task, get_task, list_tasks, send_command, stop_task, get_request, retry_steps, or read_log", strings.TrimSpace(toolName))
+		return "", fmt.Errorf("this computer's MCP service does not expose %s to a bot. Use list_models, knowledge_search, data_ontology_readiness, data_ontology_search_terms, data_ontology_get_term, data_ontology_check_answerable, data_ontology_ask, create_task, get_task, list_tasks, send_command, stop_task, cancel_task, get_request, retry_steps, or read_log", strings.TrimSpace(toolName))
 	}
 	if canonical == "" {
 		return mcpHostRelayCatalog(), nil
@@ -769,6 +769,11 @@ func mcpHostRelayFailure(result any) error {
 		if path, _ := parsed["project_path"].(string); strings.TrimSpace(path) != "" {
 			return nil
 		}
+		// A coded envelope stays the tool result. Turning it into a Go
+		// error prefixes "Error: runtime tool …" and drops ok and code.
+		if mcpRelayFailureIsEnvelope(parsed) {
+			return nil
+		}
 		if msg, _ := parsed["error"].(string); strings.TrimSpace(msg) != "" {
 			return errors.New(strings.TrimSpace(msg))
 		}
@@ -779,10 +784,27 @@ func mcpHostRelayFailure(result any) error {
 	return errors.New(text)
 }
 
+func mcpRelayFailureIsEnvelope(parsed map[string]any) bool {
+	okVal, exists := parsed["ok"]
+	if !exists {
+		return false
+	}
+	ok, isBool := okVal.(bool)
+	if !isBool || ok {
+		return false
+	}
+	errObj, _ := parsed["error"].(map[string]any)
+	if errObj == nil {
+		return false
+	}
+	code, _ := errObj["code"].(string)
+	return strings.TrimSpace(code) != ""
+}
+
 func mcpHostRelayCatalog() string {
 	var b strings.Builder
 	b.WriteString("MCP tools on this computer:\n")
-	for _, name := range []string{"list_models", "knowledge_search", "data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term", "data_ontology_check_answerable", "data_ontology_ask", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "get_request", "retry_steps", "read_log"} {
+	for _, name := range []string{"list_models", "knowledge_search", "data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term", "data_ontology_check_answerable", "data_ontology_ask", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "cancel_task", "get_request", "retry_steps", "read_log"} {
 		fmt.Fprintf(&b, "- %s\n", name)
 	}
 	return b.String()

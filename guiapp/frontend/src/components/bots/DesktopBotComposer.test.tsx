@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DesktopBotComposer } from './DesktopBotComposer';
@@ -44,6 +44,28 @@ function Harness({ userId = 'alice', botId = 'bot_1', disabled = false }: { user
 
 function input(): HTMLTextAreaElement {
     return screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement;
+}
+
+function SplitHarness() {
+    const [botId, setBotId] = useState('bot_1');
+    const [drafts, setDrafts] = useState<Record<string, string>>({});
+    return (
+        <>
+            <button type="button" data-testid="switch-bot" onClick={() => setBotId(current => current === 'bot_1' ? 'bot_2' : 'bot_1')}>{botId}</button>
+            <DesktopBotComposer
+                userId="alice"
+                botId={botId}
+                lang="zh-Hans"
+                value={drafts[botId] || ''}
+                onChange={next => setDrafts(current => ({ ...current, [botId]: next }))}
+                onLeaveBotDraft={(id, draft) => setDrafts(current => ({ ...current, [id]: draft }))}
+                onSubmit={() => undefined}
+                placeholder="给 值班 发消息"
+                ariaLabel="给 值班 发消息"
+                sendLabel="发送"
+            />
+        </>
+    );
 }
 
 function typeAndSend(text: string) {
@@ -159,6 +181,108 @@ describe('DesktopBotComposer', () => {
         await waitFor(() => expect(input().value).toBe('打开示例网站'));
         view.rerender(<Harness botId="bot_2" />);
         await waitFor(() => expect(input().value).toBe('草稿'));
+    });
+
+    it('keeps an unsent draft on the bot that typed it', async () => {
+        render(<SplitHarness />);
+        fireEvent.change(input(), { target: { value: '只给第一个' } });
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe(''));
+        fireEvent.change(input(), { target: { value: '第二个自己的' } });
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('只给第一个'));
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('第二个自己的'));
+    });
+
+    it('puts a history walk back on the bot that started it', async () => {
+        render(<SplitHarness />);
+        fireEvent.change(input(), { target: { value: '先记一条' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        fireEvent.change(input(), { target: { value: '没发出的草稿' } });
+        input().setSelectionRange(6, 6);
+        fireEvent.keyDown(input(), { key: 'ArrowUp' });
+        await waitFor(() => expect(input().value).toBe('先记一条'));
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe(''));
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('没发出的草稿'));
+    });
+
+    it('keeps an uncommitted composition on the bot that was composing', async () => {
+        render(<SplitHarness />);
+        fireEvent.compositionStart(input());
+        fireEvent.change(input(), { target: { value: '还没上屏' } });
+        expect(input().value).toBe('还没上屏');
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        // A handoff switches bots without a blur, so the native session can
+        // still end after the field already belongs to the next bot.
+        input().value = '还没上屏';
+        fireEvent.compositionEnd(input());
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('还没上屏'));
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe(''));
+    });
+
+    it('keeps that composition when StrictMode runs the switch effect twice', async () => {
+        render(<StrictMode><SplitHarness /></StrictMode>);
+        fireEvent.compositionStart(input());
+        fireEvent.change(input(), { target: { value: '还没上屏' } });
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        input().value = '还没上屏';
+        fireEvent.compositionEnd(input());
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('还没上屏'));
+    });
+
+    it('keeps the pre-walk draft when an IME session has not changed the recalled line', async () => {
+        render(<SplitHarness />);
+        fireEvent.change(input(), { target: { value: '先记一条' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        fireEvent.change(input(), { target: { value: '没发出的草稿' } });
+        input().setSelectionRange(6, 6);
+        fireEvent.keyDown(input(), { key: 'ArrowUp' });
+        await waitFor(() => expect(input().value).toBe('先记一条'));
+        fireEvent.compositionStart(input());
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        input().value = '先记一条';
+        fireEvent.compositionEnd(input());
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('没发出的草稿'));
+    });
+
+    it('keeps an IME edit of a recalled line on the bot that made it', async () => {
+        render(<SplitHarness />);
+        fireEvent.change(input(), { target: { value: '先记一条' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        fireEvent.change(input(), { target: { value: '没发出的草稿' } });
+        input().setSelectionRange(6, 6);
+        fireEvent.keyDown(input(), { key: 'ArrowUp' });
+        await waitFor(() => expect(input().value).toBe('先记一条'));
+        fireEvent.compositionStart(input());
+        fireEvent.change(input(), { target: { value: '先记一条你' } });
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe(''));
+        input().value = '先记一条你';
+        fireEvent.compositionEnd(input());
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('先记一条你'));
+    });
+
+    it('keeps an edit of a recalled line on the bot that made it', async () => {
+        render(<SplitHarness />);
+        fireEvent.change(input(), { target: { value: '先记一条' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        fireEvent.change(input(), { target: { value: '没发出的草稿' } });
+        input().setSelectionRange(6, 6);
+        fireEvent.keyDown(input(), { key: 'ArrowUp' });
+        await waitFor(() => expect(input().value).toBe('先记一条'));
+        fireEvent.change(input(), { target: { value: '先记一条，改过' } });
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe(''));
+        fireEvent.click(screen.getByTestId('switch-bot'));
+        await waitFor(() => expect(input().value).toBe('先记一条，改过'));
     });
 
     it('accepts a pasted file that only the clipboard item list carries', () => {

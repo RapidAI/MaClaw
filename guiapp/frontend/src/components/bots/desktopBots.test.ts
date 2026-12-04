@@ -156,7 +156,11 @@ describe('desktop bots', () => {
         expect(desktopBotNoteConfirm({ confirm: 'none', order: '安装一个pdf阅读器' })).toBe('none');
         expect(desktopBotNoteConfirm({ confirm: 'install', text: '打开页面' })).toBe('install');
         expect(desktopBotNoteConfirm({ order: '安装一个pdf阅读器' })).toBe('install');
-        expect(desktopBotNoteConfirm({ text: '删除旧草稿' })).toBe('confirm');
+        expect(desktopBotNoteConfirm({ text: '删除旧订单' })).toBe('confirm');
+        // A verb without a destructive object is an in-app instruction, not
+        // a wipe: the calculator test must press the Clear key.
+        expect(desktopBotNoteConfirm({ text: 'C 清空回 0，在清空后输入 Ans+8' })).toBe('none');
+        expect(desktopBotNoteConfirm({ text: '删除旧草稿' })).toBe('none');
     });
 
     it('keeps one confirmation when the arrangement follows the reading', () => {

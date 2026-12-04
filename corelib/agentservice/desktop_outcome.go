@@ -29,7 +29,32 @@ const desktopOutcomeSupportEvidenceRunes = 4000
 // still missing. A login or verification handoff is the person's step.
 const desktopOutcomeContinueMax = 2
 
+// desktopRoomSayNudge is the one correction when a group-room turn stops
+// on prose. The ending sentence is not posted to the room.
+const desktopRoomSayNudge = "[系统] 群里还看不到你的回复。调用 action=say：room 用消息里的房间 id，message 是你自己的回复。你刚写的这段文字不会出现在群里。不要开桌面，不要用 notify_main。"
+
+// reviewUnsaidRoom keeps a group-room turn open until action=say lands.
+// Each look arms a say-only step. Two looks, then the draft stands.
+// A nil ledger does not wedge the turn.
+func (c *coreAgentCallbacks) reviewUnsaidRoom() agent.DesktopOutcomeDecision {
+	if DesktopRoomSayMissing == nil || !DesktopRoomSayMissing(c.runID) {
+		c.roomSayOnly = false
+		return agent.DesktopOutcomeDecision{}
+	}
+	if c.desktopOutcomeIdleContinues >= desktopOutcomeContinueMax {
+		c.roomSayOnly = false
+		return agent.DesktopOutcomeDecision{}
+	}
+	c.desktopOutcomeIdleContinues++
+	c.roomSayOnly = true
+	log.Printf("[desktop-outcome] room say missing continues=%d", c.desktopOutcomeIdleContinues)
+	return agent.DesktopOutcomeDecision{Continue: true, Message: desktopRoomSayNudge}
+}
+
 func (c *coreAgentCallbacks) ReviewDesktopOutcome(userText, draft string, history []agent.ConversationEntry, image *agent.ToolModelImage) agent.DesktopOutcomeDecision {
+	if c != nil && strings.TrimSpace(c.messageMetadata["bot_room"]) == "1" {
+		return c.reviewUnsaidRoom()
+	}
 	if c == nil || strings.TrimSpace(c.messageMetadata["bot_phase"]) != "execute" ||
 		!c.botUsesContainer() {
 		// The check verifies work on this bot's desktop. A bot with no

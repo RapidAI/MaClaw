@@ -5,6 +5,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -16,12 +17,49 @@ import (
 // of one person shares that person's container and Linux user.
 const (
 	MaterialsRoot = ContainerHome + "/素材"
-	// UploadMax is the largest single material file.
+	// UploadMax is the largest single material file other desktop transfer
+	// paths (bot-to-bot delegates, remote task attachments) accept. A team
+	// may raise the person-to-bot material limit above it, up to UploadHardMax.
 	UploadMax = 200 << 20
+	// UploadHardMax is the protocol ceiling of one desktop upload. The team's
+	// material limit is clamped to [UploadMinMB, UploadDefaultMB] and this is
+	// what the transport layers (desktoppool, desktopd) accept.
+	UploadHardMax = 1 << 30
+	// UploadMinMB and UploadDefaultMB bound the team-wide material upload
+	// setting. A team with no stored value gets UploadDefaultMB (1 GB).
+	UploadMinMB     = UploadMax >> 20
+	UploadDefaultMB = UploadHardMax >> 20
 	// UploadChunkMax is the largest decoded chunk one upload call carries.
 	UploadChunkMax  = 4 << 20
 	materialNameMax = 120
 )
+
+// UploadBudget is how long one material put may take: ten minutes of slack
+// plus one second per megabyte (a 1 MB/s floor), capped at an hour. It is
+// shared by the GUI's last chunk, the Hub's desktop put, and desktopd's HTTP
+// deadlines so a 1 GB upload is never cut by a fixed ten-minute window.
+func UploadBudget(size int64) time.Duration {
+	budget := 10*time.Minute + time.Duration(size>>20)*time.Second
+	if budget > time.Hour {
+		budget = time.Hour
+	}
+	return budget
+}
+
+// ClampUploadMB keeps a stored or requested team limit inside the supported
+// range. A zero or negative value is the default.
+func ClampUploadMB(mb int64) int64 {
+	if mb <= 0 {
+		return UploadDefaultMB
+	}
+	if mb < UploadMinMB {
+		return UploadMinMB
+	}
+	if mb > UploadDefaultMB {
+		return UploadDefaultMB
+	}
+	return mb
+}
 
 // SafeMaterialName turns a display name into one path element: no
 // separators, control characters, colons or leading dots, at most 120 runes.

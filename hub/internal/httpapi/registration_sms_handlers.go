@@ -32,10 +32,11 @@ const registrationSMSDailyUsageKey = "registration_sms_daily_usage"
 var registrationSMSDailyUsageMu sync.Mutex
 
 type RegistrationSMSSendCodeRequest struct {
-	PhoneNumber  string `json:"phone_number"`
-	TenantID     string `json:"tenant_id,omitempty"`
-	MachineID    string `json:"machine_id,omitempty"`
-	MachineToken string `json:"machine_token,omitempty"`
+	PhoneNumber    string `json:"phone_number"`
+	TenantID       string `json:"tenant_id,omitempty"`
+	InvitationCode string `json:"invitation_code,omitempty"`
+	MachineID      string `json:"machine_id,omitempty"`
+	MachineToken   string `json:"machine_token,omitempty"`
 }
 
 type RegistrationSMSVerifyAndStartRequest struct {
@@ -93,6 +94,15 @@ func registrationSMSSendCodeHandler(identity *auth.IdentityService, system store
 			}
 			tenantID = principal.TenantID
 			currentUser = user
+		}
+		if !hasMachine {
+			aligned, alignErr := alignRegistrationSMSTenantToInvitation(r.Context(), identity, tenantID, req.PhoneNumber, req.InvitationCode)
+			if alignErr != nil {
+				writeRegistrationSMSInvitationAlignError(w, req.PhoneNumber, alignErr)
+				log.Printf("[onboarding-sms] send_code_rejected phone=%s tenant_id=%s code=INVITATION_ALIGN err=%v elapsed=%s", phoneLog, tenantID, alignErr, time.Since(startedAt))
+				return
+			}
+			tenantID = aligned
 		}
 		cfg, err := loadRegistrationAuthConfigForTenant(r, system, tenantID)
 		if err != nil {
@@ -220,6 +230,15 @@ func registrationSMSVerifyAndStartHandler(identity *auth.IdentityService, system
 			currentPrincipal = principal
 			currentUser = user
 			tenantID = principal.TenantID
+		}
+		if !hasMachine {
+			aligned, alignErr := alignRegistrationSMSTenantToInvitation(r.Context(), identity, tenantID, req.PhoneNumber, req.InvitationCode)
+			if alignErr != nil {
+				writeRegistrationSMSInvitationAlignError(w, req.PhoneNumber, alignErr)
+				log.Printf("[onboarding-sms] verify_rejected phone=%s tenant_id=%s code=INVITATION_ALIGN err=%v elapsed=%s", phoneLog, tenantID, alignErr, time.Since(startedAt))
+				return
+			}
+			tenantID = aligned
 		}
 		cfg, err := loadRegistrationAuthConfigForTenant(r, system, tenantID)
 		if err != nil {
@@ -390,6 +409,37 @@ func lookupPhoneIdentityUser(ctx context.Context, identity *auth.IdentityService
 
 func loadRegistrationAuthConfigForTenant(r *http.Request, system store.SystemSettingsRepository, tenantID string) (RegistrationAuthConfig, error) {
 	return loadRegistrationAuthConfig(r, ScopedSystemSettingsForTenant(tenantID, system))
+}
+
+// alignRegistrationSMSTenantToInvitation applies an invitation code's tenant
+// before phone-registration policy and the existing-user lookup. Call only
+// for the unauthenticated registration path. An unknown code does not move
+// the tenant. An unusable phone number is returned so the caller can reject
+// it before consulting another tenant's policy.
+func alignRegistrationSMSTenantToInvitation(ctx context.Context, identity *auth.IdentityService, tenantID, phoneNumber, code string) (string, error) {
+	if identity == nil || strings.TrimSpace(code) == "" {
+		return tenantID, nil
+	}
+	phoneIdentity, err := phoneRegistrationIdentity(normalizePhoneNumber(phoneNumber))
+	if err != nil {
+		return "", err
+	}
+	aligned, _, err := registrationTenantAlignedToInvitation(auth.WithTenant(ctx, tenantID), identity, tenantID, phoneIdentity, code)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(aligned) == "" {
+		return tenantID, nil
+	}
+	return aligned, nil
+}
+
+func writeRegistrationSMSInvitationAlignError(w http.ResponseWriter, phoneNumber string, err error) {
+	if _, phoneErr := phoneRegistrationIdentity(normalizePhoneNumber(phoneNumber)); phoneErr != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_PHONE_NUMBER", phoneErr.Error())
+		return
+	}
+	writeEnrollmentStartError(w, err, nil)
 }
 
 func tenantIDForSMSRegistration(r *http.Request, requestTenantID string) string {

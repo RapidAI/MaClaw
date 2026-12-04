@@ -2768,13 +2768,25 @@ export function FetchDesktopBotMailFile(arg1:string,arg2:string):Promise<{name:s
 
 export function PullDesktopBotCrossNotes():Promise<Array<{id:string,owner?:string,from?:string,target?:string,kind?:string,text?:string,order?:string,created_at?:string,started_at?:string,run_id?:string,reply_to?:string,confirm?:string}>>;
 
-export function PullDesktopBotFeed(arg1:Array<string>,arg2:boolean):Promise<Array<{id:string,owner?:string,from?:string,target?:string,kind?:string,topic?:string,text?:string,order?:string,created_at?:string,run_id?:string,started_by?:string,wake_run_id?:string,woken_at?:string,shown_at?:string,files?:Array<{name?:string,path?:string,url?:string,size?:number}>}>>;
+export function PullDesktopBotFeed(arg1:Array<string>,arg2:boolean):Promise<Array<{id:string,owner?:string,from?:string,target?:string,kind?:string,topic?:string,text?:string,order?:string,created_at?:string,run_id?:string,started_by?:string,wake_run_id?:string,woken_at?:string,shown_at?:string,confirm?:string,held_at?:string,approved_at?:string,rejected_at?:string,files?:Array<{name?:string,path?:string,url?:string,size?:number}>}>>;
 
 export function GetDesktopBotRunOutput(arg1:string,arg2:string):Promise<{status:string,text:string,error?:string,done:boolean}>;
 
 export function ClaimDesktopBotCrossStart(arg1:string,arg2:string):Promise<{claimed:boolean,id?:string,from?:string,target?:string,kind?:string,text?:string,order?:string,started_at?:string,run_id?:string}>;
 
 export function ArmDesktopBotCrossRun(arg1:string,arg2:string):Promise<void>;
+
+export function GetBotControlMode():Promise<string>;
+
+export function SetBotControlMode(arg1:string):Promise<string>;
+
+export function GetBotUploadLimit():Promise<number>;
+
+export function SetBotUploadLimit(arg1:number):Promise<number>;
+
+export function ApproveDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;
+
+export function RejectDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;
 
 export function CreateDesktopBot(arg1:string,arg2:string,arg3:string,arg4:string):Promise<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string}>;
 
@@ -3398,7 +3410,7 @@ export function SubmitAndroidQRFrame(arg1:string,arg2:string):Promise<void>;
 export function FetchAndroidQRScreen(arg1:string):Promise<{cancelled?:boolean,source?:string,frame_jpeg?:string,image_base64?:string,mime?:string,ImageBase64?:string}>;
 export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,desktop_type?:string,code?:string}>;
 export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,desktop_type?:string,code?:string}>;
-export function DesktopBotDesktopFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
+export function DesktopBotDesktopFrame(arg1:string,arg2:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string,frame_state?:string,frame_token?:string,age_ms?:number,unchanged?:boolean}>;
 export function DesktopBotAndroidInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
 export function DesktopBotIOSSimulatorFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
 export function DesktopBotIOSSimulatorInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;

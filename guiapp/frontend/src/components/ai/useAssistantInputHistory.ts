@@ -150,6 +150,26 @@ export function useAssistantInputHistory({
         return true;
     }, [applyInputAttachments, applyInputValue, draftAttachments, draftBeforeHistory, historyIndex]);
 
+    // Drop the ↑↓ walk without writing the recalled line into the field.
+    // The returned string is what the field should keep ("" is a real empty
+    // draft). An edit of the recalled line is that text. An unmodified
+    // preview returns the draft from before the walk. null means the field
+    // was not browsing history.
+    const releaseHistoryDraft = useCallback((): string | null => {
+        if (historyIndex < 0) return null;
+        const recalled = submittedPrompts[historyIndex] ?? "";
+        const edited = Object.prototype.hasOwnProperty.call(historyEdits, historyIndex)
+            ? historyEdits[historyIndex]
+            : null;
+        const draft = edited !== null && edited !== recalled ? edited : (draftBeforeHistory ?? "");
+        setHistoryIndex(-1);
+        setHistoryEdits({});
+        setHistoryAttachmentEdits({});
+        setDraftBeforeHistory(null);
+        setDraftAttachments(null);
+        return draft;
+    }, [draftBeforeHistory, historyEdits, historyIndex, submittedPrompts]);
+
     const acceptHistoryText = useCallback((text: string) => {
         if (!applyInputAttachments) return;
         const pending = findNewestHistoryAttachments(submittedPrompts, submittedPromptAttachments, text);
@@ -160,5 +180,5 @@ export function useAssistantInputHistory({
         }
     }, [applyInputAttachments, historyIndex, showHistoryAttachments, submittedPromptAttachments, submittedPrompts]);
 
-    return { acceptHistoryText, exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, rememberHistoryEdit, resetHistoryBrowsing };
+    return { acceptHistoryText, exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, releaseHistoryDraft, rememberHistoryEdit, resetHistoryBrowsing };
 }

@@ -17,8 +17,11 @@ import (
 //     tries the same note afterwards loses the claim and only shows the run.
 //   - A report that lands in an idle server-side bot's mailbox starts a
 //     turn of that bot, so it reads and answers the mail now instead of on
-//     its next run. The main bot's mail is left to its GUI while a GUI is
-//     polling it; with no GUI the main bot's server-side twin is woken.
+//     its next run. The main bot's teammate mail is left to its GUI while a
+//     GUI is polling it; with no GUI the main bot's server-side twin is woken.
+//     Group-room speech is the exception: the person is waiting in the room,
+//     so Hub wakes that bot, the primary included, even while the GUI is
+//     reading the mailbox.
 //   - One run per shared desktop (isolated bots have their own). The account
 //     primary/router is never blocked by a worker's run, so new jobs can be
 //     routed while a publish continues. A busy desktop retries later and
@@ -224,22 +227,36 @@ func dispatchDestructive(text string) bool {
 // order says 安装, and a re-signed APK cannot install over the old
 // signature without uninstall). Payment, deletion and wipe stay gated:
 // money is real, and file deletion can reach synced material.
+// dispatchDestructiveObject pairs a wipe/delete verb with the object that
+// makes it consequential: data, files, records, accounts. Without the object
+// the verb is almost always an in-app instruction — a calculator test must
+// press the Clear key ("C 清空回 0", "在清空后输入 Ans+8"), a keyboard test
+// must press delete — and gating those held every APK test delegate of a
+// testing team (2026-12-05, SciCalc: two delegates held, zero of them about
+// wiping anything).
+var dispatchDestructiveObject = regexp.MustCompile(`(删除|刪除|清空|清除).{0,8}(数据|資料|资料|文件|档案|檔案|素材|目录|目錄|文件夹|文件夾|缓存|緩存|记录|記錄|数据库|資料庫|账户|帳戶|账号|帳號|照片|视频|影片|联系人|聯絡人|配置|订单|訂單|全部|所有)|(数据|資料|资料|文件|档案|檔案|素材|目录|目錄|文件夹|文件夾|缓存|緩存|记录|記錄|数据库|資料庫|账户|帳戶|账号|帳號|照片|视频|影片|联系人|聯絡人|配置).{0,6}(删除|刪除|清空|清除)`)
+
+var dispatchDestructiveObjectEn = regexp.MustCompile(`\b(delete|wipe|erase|remove)\b[^.。\n]{0,40}\b(files?|data|folder|directory|account|records?|database|tables?|everything|photos?|videos?|contacts?|workspace)\b|\b(files?|data|folder|directory|account|records?|database|tables?|everything|photos?|videos?|contacts?|workspace)\b[^.。\n]{0,30}\b(deleted?|wiped?|erased?|removed?)\b`)
+
 func dispatchNonInstallDestructive(text string) bool {
 	text = dispatchNegated.ReplaceAllString(text, " ")
 	// Uninstalling the tested app is exempt for the same reason installing
 	// is: a re-signed APK cannot even install over the old signature without
 	// it (INSTALL_FAILED_UPDATE_INCOMPATIBLE), so adb uninstall + install is
-	// one workflow act inside the receiver's own cloud desktop. Payment,
-	// deletion and wipe stay gated — money is real wherever it is spent, and
-	// file deletion can reach synced material, unlike an app package the
-	// environment can simply reinstall.
-	for _, w := range []string{"刪除", "删除", "付款", "支付", "代发", "代發", "清空"} {
+	// one workflow act inside the receiver's own cloud desktop. Payment
+	// stays gated — money is real wherever it is spent. Deletion and wipe
+	// stay gated only with a destructive object: file deletion can reach
+	// synced material, unlike an app package the environment can simply
+	// reinstall, but pressing Clear in a calculator test wipes nothing.
+	for _, w := range []string{"付款", "支付", "代发", "代發"} {
 		if strings.Contains(text, w) {
 			return true
 		}
 	}
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "wipe") || strings.Contains(lower, "delete")
+	if dispatchDestructiveObject.MatchString(text) {
+		return true
+	}
+	return dispatchDestructiveObjectEn.MatchString(strings.ToLower(text))
 }
 
 // noteConfirm is the server's choice for a delegated order. The GUI renders
@@ -263,6 +280,25 @@ func dispatchInstall(text string) bool {
 }
 
 const dispatchWakePrompt = "你的 Hub 信箱里有其他 MBot 发来的新消息（见说明里的 Messages），它们的报告主人已经在动态里看到了。需要回复队友就用 action=notify_main kind=reply，还要别的 MBot 干活就用 action=delegate；主人的任务还没完成就接着做完。只是确认、致谢或收尾的消息不用回复。最后给主人的话只说新增的东西，没有就一句话结束，不要描述信箱或工具回执。/ New messages from teammate MBots are in your Hub mailbox; the person already sees their reports. Reply with notify_main kind=reply or hand work on with delegate, finish the person's task if it is not done, and do not reply to acknowledgements. Tell the person only what is new, else one short sentence; never describe the mailbox or tool receipts."
+
+// roomWakeLead is the turn text for a group-room message. The words are the
+// person's, and the room shows only action=say. It must not reuse the
+// teammate-mailbox prompt: that one tells the bot the person did not speak.
+const roomWakeLead = "主人在群聊里说了话。这是主人自己说的，不是队友的报告，主人正在等你在群里回答。群里只能看到 action=say 写进去的话，你在本轮结尾写的文字不会出现在群里。对下面每一条调用一次 action=say：room 用消息里的房间 id，message 是你自己的回复（第一人称，简短，像同事说话）。不要用 notify_main 代替，不要复述这条说明。没有要补充的就不要调用 say。\n"
+
+func roomWakeContent(notes []BotCrossNote) string {
+	var sb strings.Builder
+	sb.WriteString(roomWakeLead)
+	for _, n := range notes {
+		text := strings.TrimSpace(n.Text)
+		if text == "" {
+			continue
+		}
+		sb.WriteByte('\n')
+		sb.WriteString(text)
+	}
+	return sb.String()
+}
 
 // dispatchOnce runs at most one job. It reports true when the desktop was
 // busy and the pass must be retried.
@@ -439,7 +475,8 @@ func (s *Service) undoDispatchMark(tenantID, userID string, job dispatchJob) {
 }
 
 // pickDispatchJob chooses and marks the next job under s.mu: the oldest
-// unstarted delegate first, then a wake for a bot with unread mail.
+// unstarted delegate first, then a group-room reply, then a wake for a bot
+// with unread teammate mail.
 func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool) (dispatchJob, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -478,7 +515,7 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 	}()
 	for i := range rec.CrossNotes {
 		n := &rec.CrossNotes[i]
-		if n.Owner != userID || n.Kind != "delegate" || n.RunID != "" || resultFor(rec.CrossNotes, n.ID) != nil {
+		if n.Owner != userID || n.Kind != "delegate" || n.RunID != "" || n.RejectedAt != "" || resultFor(rec.CrossNotes, n.ID) != nil {
 			continue
 		}
 		// Any claim (Hub's or a GUI's) is left alone while its admit may
@@ -493,7 +530,13 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		if body == "" {
 			continue
 		}
-		if dispatchNonInstallDestructive(body) {
+		// The team-wide control mode decides the gate: 完全控制 means no
+		// delegate waits for the person, payment class included (2026-12-05,
+		// user-decided; one switch per MBot team, not per bot). An approved
+		// hold is the person's explicit yes and dispatches like any other
+		// order.
+		gated := dispatchNonInstallDestructive(body) && !botFullControl(rec, userID, n.Target)
+		if gated && n.ApprovedAt == "" {
 			if n.HeldAt != "" {
 				continue
 			}
@@ -512,7 +555,7 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		}
 		n.StartedAt, n.StartedBy = stamp, "hub"
 		changed = true
-		body = workerBrief(body, n.ID)
+		body = workerBrief(body, n.ID, n.From)
 		var target Bot
 		for _, bot := range rec.Bots {
 			if bot.ID == n.Target && bot.OwnerUserID == userID {
@@ -522,11 +565,42 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		}
 		return dispatchJob{kind: "delegate", botID: n.Target, noteIDs: []string{n.ID}, content: body, key: "xdel-" + n.ID, targetBot: target, note: *n}, true
 	}
-	// Wakes: one per bot with unread, not yet woken mail.
+	// Room speech is the person talking. It wakes even the account primary
+	// while a GUI is reading that mailbox, and it does not spend the
+	// teammate wake budget: these notes do not loop back into the mailbox.
+	roomByBot := map[string][]int{}
+	roomOrder := []string{}
+	for i, n := range rec.CrossNotes {
+		if n.Owner != userID || !roomMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) {
+			continue
+		}
+		if age, err := time.Parse(time.RFC3339, n.CreatedAt); err == nil && now.Sub(age) > dispatchMaxAge {
+			continue
+		}
+		if _, ok := roomByBot[n.Target]; !ok {
+			roomOrder = append(roomOrder, n.Target)
+		}
+		roomByBot[n.Target] = append(roomByBot[n.Target], i)
+	}
+	for _, bot := range roomOrder {
+		if skip[bot] {
+			continue
+		}
+		ids := []string{}
+		notes := []BotCrossNote{}
+		for _, i := range roomByBot[bot] {
+			rec.CrossNotes[i].WokenAt = stamp
+			ids = append(ids, rec.CrossNotes[i].ID)
+			notes = append(notes, rec.CrossNotes[i])
+		}
+		changed = true
+		return dispatchJob{kind: "wake", botID: bot, noteIDs: ids, content: roomWakeContent(notes), key: "xroom-" + ids[0]}, true
+	}
+	// Teammate wakes: one per bot with unread, not yet woken mail.
 	byBot := map[string][]int{}
 	order := []string{}
 	for i, n := range rec.CrossNotes {
-		if n.Owner != userID || !mailboxKinds[n.Kind] || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) {
+		if n.Owner != userID || !mailboxKinds[n.Kind] || roomMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) {
 			continue
 		}
 		if age, err := time.Parse(time.RFC3339, n.CreatedAt); err == nil && now.Sub(age) > dispatchMaxAge {

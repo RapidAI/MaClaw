@@ -160,7 +160,7 @@ type RemoteSMSSendResult struct {
 func (a *App) SendRemoteRegistrationEmail(hubURL string, email string, tenantID string, invitationCode string) (RemoteRegistrationContactResult, error) {
 	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
 	email = strings.TrimSpace(strings.ToLower(email))
-	invitationCode = strings.TrimSpace(invitationCode)
+	invitationCode = strings.ToUpper(strings.TrimSpace(invitationCode))
 	if hubURL == "" {
 		return RemoteRegistrationContactResult{}, fmt.Errorf("hub URL is required")
 	}
@@ -1678,8 +1678,8 @@ func (a *App) ActivateRemoteSMS(hubURL string, phoneNumber string, verifyCode st
 	if strings.TrimSpace(tenantID) != "" {
 		body["tenant_id"] = strings.TrimSpace(tenantID)
 	}
-	if strings.TrimSpace(invitationCode) != "" {
-		body["invitation_code"] = strings.TrimSpace(invitationCode)
+	if code := strings.ToUpper(strings.TrimSpace(invitationCode)); code != "" {
+		body["invitation_code"] = code
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

@@ -49,6 +49,15 @@ func TestDesktopOutcomeJudgeKeepsCommandTextApartFromTheScreen(t *testing.T) {
 	if !strings.Contains(desktopOutcomeJudgeSystem, "bot_generate_pdf 的 Delivered 结果证明") || !strings.Contains(desktopOutcomeJudgeSystem, "Server-checked PDF first-page text") {
 		t.Fatal("bot PDF delivery rules dropped")
 	}
+	if !strings.Contains(desktopOutcomeJudgeSystem, "不要因为没有把原文件用 deliver 再发回聊天而判未完成") {
+		t.Fatal("placing an existing file on another machine still requires a chat artifact")
+	}
+	if !strings.Contains(desktopDeliverablesSystem, "那不是要发回聊天的文件") || !strings.Contains(desktopDeliverablesSystem, "[素材] 列出的是用户已经附上的原件") {
+		t.Fatal("deliverable extraction still treats a placement as a chat file")
+	}
+	if !strings.Contains(desktopOutcomeJudgeSystem, "NOT ATTACHED 是没有重复发回") {
+		t.Fatal("a refused echo of the original file still counts as missing")
+	}
 }
 
 func TestDesktopOutcomeUserContentExplainsSupportEvidence(t *testing.T) {

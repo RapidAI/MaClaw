@@ -13,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
+	"github.com/RapidAI/CodeClaw/hub/internal/invitation"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/mail"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -302,6 +303,89 @@ func TestRegistrationSMSVerifyAndStartAllowsDesktopPhoneFlowWhenTenantUsesMixedR
 	}
 	if provider.checkReq.PhoneNumber != "19900001111" || provider.checkReq.VerifyCode != "303246" {
 		t.Fatalf("unexpected SMS verification request: %+v", provider.checkReq)
+	}
+}
+
+func TestRegistrationSMSInvitationPlacesPhoneOnTheCodeTenant(t *testing.T) {
+	const hint = "tenant_sms_invite_hint"
+	const home = "tenant_sms_invite_home"
+	const phone = "19900004444"
+	const phoneIdentity = "phone:" + phone
+	_, st, _ := newPreservationTestIdentity(t)
+	now := time.Now().UTC()
+	for _, tenantID := range []string{hint, home} {
+		if err := st.Tenants.Create(context.Background(), &store.Tenant{
+			ID:               tenantID,
+			Slug:             tenantID,
+			Name:             tenantID,
+			Status:           "active",
+			PrimaryDomain:    tenantID + ".example",
+			CreatedByAdminID: "test",
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}); err != nil {
+			t.Fatalf("create %s: %v", tenantID, err)
+		}
+	}
+	invites := invitation.NewService(st.InvitationCodes, st.System)
+	identity := auth.NewIdentityService(
+		st.Users, st.Enrollments, st.EmailBlocks, st.Machines,
+		st.ViewerTokens, st.LoginTokens, st.System,
+		invites, "open", true, nil, "http://127.0.0.1:9399",
+	)
+	identity.SetTenantRepository(st.Tenants)
+	saveRegistrationSMSCredentialsForEmailMode(t, st.System, hint)
+	saveRegistrationSMSCredentialsForMixedMode(t, st.System, home)
+	codes, err := invites.GenerateCodesForTenant(context.Background(), home, 1, 0, false)
+	if err != nil || len(codes) != 1 || codes[0].Code == "" {
+		t.Fatalf("generate invitation code: codes=%v err=%v", codes, err)
+	}
+	lower := strings.ToLower(codes[0].Code)
+	provider := &fakeRegistrationSMSProvider{checkPass: true}
+	handlerFactory := func(RegistrationAuthConfig) registrationSMSProvider { return provider }
+
+	badPhone := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/verify-and-start", bytes.NewBufferString(`{"phone_number":"12","verify_code":"303246","tenant_id":"`+hint+`","invitation_code":"`+lower+`","machine_name":"MaClaw","platform":"windows"}`))
+	badPhoneRec := httptest.NewRecorder()
+	RegistrationSMSVerifyAndStartHandler(identity, st.System, handlerFactory).ServeHTTP(badPhoneRec, badPhone)
+	if badPhoneRec.Code != http.StatusBadRequest || !strings.Contains(badPhoneRec.Body.String(), "INVALID_PHONE_NUMBER") {
+		t.Fatalf("invalid phone status=%d body=%s", badPhoneRec.Code, badPhoneRec.Body.String())
+	}
+
+	unknown := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/send-code", bytes.NewBufferString(`{"phone_number":"`+phone+`","tenant_id":"`+hint+`","invitation_code":"not-a-code"}`))
+	unknownRec := httptest.NewRecorder()
+	RegistrationSMSSendCodeHandler(identity, st.System, handlerFactory).ServeHTTP(unknownRec, unknown)
+	if unknownRec.Code != http.StatusBadRequest || !strings.Contains(unknownRec.Body.String(), "PHONE_REGISTRATION_DISABLED") {
+		t.Fatalf("unknown code status=%d body=%s", unknownRec.Code, unknownRec.Body.String())
+	}
+
+	send := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/send-code", bytes.NewBufferString(`{"phone_number":"`+phone+`","tenant_id":"`+hint+`","invitation_code":"`+lower+`"}`))
+	sendRec := httptest.NewRecorder()
+	RegistrationSMSSendCodeHandler(identity, st.System, handlerFactory).ServeHTTP(sendRec, send)
+	if sendRec.Code != http.StatusOK || !strings.Contains(sendRec.Body.String(), `"tenant_id":"`+home+`"`) {
+		t.Fatalf("send status=%d body=%s", sendRec.Code, sendRec.Body.String())
+	}
+	unused, err := st.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || unused == nil || unused.Status != "unused" {
+		t.Fatalf("send consumed the invitation: %+v err=%v", unused, err)
+	}
+
+	verify := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/verify-and-start", bytes.NewBufferString(`{"phone_number":"`+phone+`","verify_code":"303246","tenant_id":"`+hint+`","invitation_code":"`+lower+`","machine_name":"MaClaw","platform":"windows","client_id":"cid-sms-invite"}`))
+	verifyRec := httptest.NewRecorder()
+	RegistrationSMSVerifyAndStartHandler(identity, st.System, handlerFactory).ServeHTTP(verifyRec, verify)
+	if verifyRec.Code != http.StatusOK || !strings.Contains(verifyRec.Body.String(), `"tenant_id":"`+home+`"`) {
+		t.Fatalf("verify status=%d body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	user, err := identity.UsersRepo().GetByTenantEmail(context.Background(), home, phoneIdentity)
+	if err != nil || user == nil || user.Email != phoneIdentity {
+		t.Fatalf("phone user on code tenant = %+v err=%v", user, err)
+	}
+	hintUser, err := identity.UsersRepo().GetByTenantEmail(context.Background(), hint, phoneIdentity)
+	if err != nil || hintUser != nil {
+		t.Fatalf("hint tenant user = %+v err=%v", hintUser, err)
+	}
+	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != phoneIdentity {
+		t.Fatalf("invitation was not consumed by the phone identity: %+v err=%v", used, err)
 	}
 }
 

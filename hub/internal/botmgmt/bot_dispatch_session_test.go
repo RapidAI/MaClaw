@@ -7,7 +7,8 @@ func TestHubStartedTurnsRunInTheirOwnSession(t *testing.T) {
 		t.Fatalf("person's turn left the bot conversation: %q", got)
 	}
 	del, wake := desktopSessionKey("bot_a", "xdel-note_1"), desktopSessionKey("bot_a", "xwake-bot_a-3")
-	if del == "bot_a" || wake == "bot_a" || del == wake {
-		t.Fatalf("Hub turns share a session: %q %q", del, wake)
+	room := desktopSessionKey("bot_a", "xroom-note_9")
+	if del == "bot_a" || wake == "bot_a" || room == "bot_a" || del == wake || room == wake {
+		t.Fatalf("Hub turns share a session: %q %q %q", del, wake, room)
 	}
 }

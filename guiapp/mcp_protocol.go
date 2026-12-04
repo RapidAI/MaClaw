@@ -399,8 +399,8 @@ func mcpToolDefinitions() []map[string]any {
 				"location":           str("local、cloud 或 remote_device。别名：本地、本机、云端、云端agent、cloud_agent、远程设备、device、machine。省略时带 grant_id 视为远程设备，否则是 local。cloud_workspace_id 不能用来推断位置。"),
 				"cloud_workspace_id": str("本机会话的工作目录，填写云端工作区 id。不是位置，location 为 cloud 时不要传。别名 cloudWorkspaceId、workspace_id。"),
 				"grant_id":           str("远程设备的远控授权 id。location 为 remote_device 时必填。云端 agent 自己打开授权，不要传。别名 grantId。"),
-				"mode":               str("本机：chat、coding_dev 或 remote_coding_dev。云端 agent 是 chat 或 coding_dev。远程设备是 chat 或 coding_dev。省略时只有本机工作目录算 coding_dev；带了 SSH 字段算 remote_coding_dev；带了 cloud_workspace_id 按会话处理。远程别名还有 remote_coding、remote_programming、remote_code、remote。"),
-				"working_dir":        str("本机编程任务的绝对路径。SSH 远程编程里它是远端目录的别名。远程设备上它是对方电脑的目录。云端工作区用 cloud_workspace_id，不要写在这里。别名 workingDir、work_dir。"),
+				"mode":               str("本机：chat、coding_dev 或 remote_coding_dev。云端 agent 是 chat 或 coding_dev。远程设备是 chat 或 coding_dev。省略时只有本机工作目录算 coding_dev；带了 SSH 字段算 remote_coding_dev；带了 cloud_workspace_id 按会话处理。显式 coding_dev 必须带 working_dir。远程别名还有 remote_coding、remote_programming、remote_code、remote。"),
+				"working_dir":        str("本机编程任务的绝对路径。本机 coding_dev 必须填写；缺了会拒绝，不会改用主目录。SSH 远程编程里它是远端目录的别名。远程设备上它是对方电脑的目录。云端工作区用 cloud_workspace_id，不要写在这里。别名 workingDir、work_dir。"),
 				"remote_work_dir":    str("远程编程任务的远端工作目录。别名 remoteWorkDir、ssh_work_dir。"),
 				"ssh_host":           str("远程编程任务的 SSH 主机。别名 sshHost。"),
 				"ssh_user":           str("远程编程任务的 SSH 用户。别名 sshUser。"),
@@ -430,7 +430,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "send_command",
-			"description": "向一个已有任务发送任意命令或后续内容。斜杠命令、确认按钮和自由回答都原样进入该任务。返回这一轮的 run_id 和 status_version。新一轮的 steps 只属于这一轮，上一轮用 get_task 的 run_id 查询。编程计划用 /plan approve、/plan skip、/plan reject。确认卡、未完成项、会话恢复、授权和安全确认用该任务 commands 里的原文，并且必须带上这次 get_task 返回的 confirmation_id。编号不匹配或已经用过会拒绝，也不会沿用上一轮确认。普通命令在任务 running 时会拒绝；commands 里的授权和安全确认可以在 running 时发送，当前这轮会继续。可以带 client_request_id，同一个编号不会把指令再执行一次。返回已接受不代表执行完成。wait 默认 false。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不启动、不改状态，也不占用 client_request_id。可选 dry_run：只预检版本和同一工作目录上的其他任务，有未提交改动时注明「既有改动、来源未证实」，不启动执行。用户停止之后仍可以显式发送；自动恢复不会进行。每个命令是单独一轮，返回的 run_id 是这一轮的会话标识。status 为 running 时结果还没出来，outcome 会写明这一点，text 不带上一轮的回答。结束后用 get_task 传入这个 run_id，或用 get_request 查询；status、outcome、commands、confirmation_id 都属于这一轮。看到终态后再发下一条命令。可选 provider 和 model，规则与 create_task 相同：指定 model 时必须同时指定 provider。只写入这次新开的一轮，上一轮保持原样。任务还在 running 时，这两个参数和命令一起拒绝。授权或安全确认这种续跑当前轮的命令若带了模型参数，会拒绝并说明续跑当前轮不能同时改模型，确认编号不消耗。dry_run 会在预检里写将要使用的服务商和模型，不保存、不启动。",
+			"description": "向一个已有任务发送任意命令或后续内容。斜杠命令、确认按钮和自由回答都原样进入该任务。返回这一轮的 run_id 和 status_version。新一轮的 steps 只属于这一轮，上一轮用 get_task 的 run_id 查询。编程计划用 /plan approve、/plan skip、/plan reject。确认卡、未完成项、会话恢复、授权和安全确认用该任务 commands 里的原文，并且必须带上这次 get_task 返回的 confirmation_id。编号不匹配或已经用过会拒绝，也不会沿用上一轮确认。普通命令在任务 running 时会拒绝；commands 里的授权和安全确认可以在 running 时发送，当前这轮会继续。可以带 client_request_id，同一个编号不会把指令再执行一次。返回已接受不代表执行完成。wait 默认 false。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不启动、不改状态，也不占用 client_request_id。可选 dry_run：先确认任务存在，再预检版本和同一工作目录上的其他任务。没有这个任务时 code 是 task_not_found，不会返回成功预演。有未提交改动时注明「既有改动、来源未证实」，不启动执行。用户停止之后仍可以显式发送；自动恢复不会进行。每个命令是单独一轮，返回的 run_id 是这一轮的会话标识。status 为 running 时结果还没出来，outcome 会写明这一点，text 不带上一轮的回答。结束后用 get_task 传入这个 run_id，或用 get_request 查询；status、outcome、commands、confirmation_id 都属于这一轮。看到终态后再发下一条命令。可选 provider 和 model，规则与 create_task 相同：指定 model 时必须同时指定 provider。只写入这次新开的一轮，上一轮保持原样。任务还在 running 时，这两个参数和命令一起拒绝。授权或安全确认这种续跑当前轮的命令若带了模型参数，会拒绝并说明续跑当前轮不能同时改模型，确认编号不消耗。dry_run 会在预检里写将要使用的服务商和模型，不保存、不启动。",
 			"inputSchema": object(map[string]any{
 				"project_path":            str("任务的 project_path。"),
 				"command":                 str("要发回的原文。别名 text、prompt、message。"),
@@ -438,7 +438,7 @@ func mcpToolDefinitions() []map[string]any {
 				"client_request_id":       str("调用方自己的唯一请求编号。超时后用 get_request 查询。"),
 				"wait":                    map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。0 也是一个版本，只要字段出现就会比较。别名 expectedStatusVersion。"},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时只预检，不启动。别名 dryRun。"},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认任务存在再预检，不启动。任务不存在时 code 是 task_not_found，不会返回成功预演。别名 dryRun。"},
 				"provider":                str("下一轮使用的服务商 id 或名称。省略时沿用这一轮已经记下的服务商。指定 model 时必填。"),
 				"model":                   str("该服务商下的模型 id。省略时沿用这一轮已经记下的模型。"),
 			}, []string{"project_path", "command"}),
@@ -492,7 +492,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "retry_steps",
-			"description": "按步骤编号重试失败或未完成的步骤。已通过的步骤保留结果，不会重跑整份任务。step_ids 接受 T5、5 或「步骤 5」。任务还在运行时会拒绝。当前有确认编号时必须带上这次的 confirmation_id，编号不匹配不会消耗它。可以带 client_request_id，受理前同一个编号可以再试。可选 expected_status_version：不一致时 code 是 status_version_conflict，不启动，也不占用 client_request_id。可选 dry_run：只预检，不要求编码检查点，也不启动。",
+			"description": "按步骤编号重试失败或未完成的步骤。已通过的步骤保留结果，不会重跑整份任务。step_ids 接受 T5、5 或「步骤 5」。任务还在运行时会拒绝。当前有确认编号时必须带上这次的 confirmation_id，编号不匹配不会消耗它。可以带 client_request_id，受理前同一个编号可以再试。可选 expected_status_version：不一致时 code 是 status_version_conflict，不启动，也不占用 client_request_id。可选 dry_run：先确认任务和步骤都存在，再预检，不要求编码检查点，也不启动。没有这个任务时 code 是 task_not_found，没有这个步骤时 code 是 step_not_found。",
 			"inputSchema": object(map[string]any{
 				"project_path":            str("任务的 project_path。"),
 				"step_ids":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "要重试的步骤编号。也可以传一条用逗号分隔的字符串。"},
@@ -500,7 +500,7 @@ func mcpToolDefinitions() []map[string]any {
 				"client_request_id":       str("调用方自己的唯一请求编号。超时后用 get_request 查询。"),
 				"wait":                    map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。别名 expectedStatusVersion。"},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时只预检，不启动。别名 dryRun。"},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认对象存在再预检，不启动。任务不存在时 code 是 task_not_found，步骤不存在时 code 是 step_not_found。别名 dryRun。"},
 			}, []string{"project_path", "step_ids"}),
 		},
 		{
@@ -877,7 +877,7 @@ func mcpToolText(payload any, isError bool) map[string]any {
 }
 
 func mcpToolError(message string) map[string]any {
-	return mcpToolText(map[string]string{"error": message}, true)
+	return mcpToolText(mcpFailureDocument(mcpCodeRequestFailed, message, "", ""), true)
 }
 
 func (h *mcpHTTP) writeResult(w http.ResponseWriter, r *http.Request, id json.RawMessage, result any, rpcErr *mcpRPCError) {

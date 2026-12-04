@@ -363,14 +363,21 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 			writeJSON(w, http.StatusOK, body)
 			return
 		}
-		out, err := pool.Ctl(ctx, principal.TenantID, desktopUser, "", map[string]any{
+		ctlRequest := map[string]any{
 			"op":      desktop.CtlScreen,
 			"capture": true,
 			// desktopd encodes the viewer frame as JPEG quality 70–80.
 			// The mime field on the ctl answer is what this route returns.
 			"format":  "jpeg",
 			"quality": 75,
-		})
+		}
+		// The viewer sends the token of the picture it holds. A screen that
+		// did not change is answered without the picture, so a still phone
+		// costs a few hundred bytes per poll instead of a whole picture.
+		if token := desktopFrameTokenOf(r); token != "" {
+			ctlRequest["frame_token"] = token
+		}
+		out, err := pool.Ctl(ctx, principal.TenantID, desktopUser, "", ctlRequest)
 		if err != nil {
 			// The container was up but the frame read failed. A typed
 			// asleep beats a 5xx: the screen may have just gone down, and
@@ -391,6 +398,26 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 		body["desktop_state"] = botmgmt.DesktopStateRunning
 		writeJSON(w, http.StatusOK, body)
 	}
+}
+
+// desktopFrameTokenOf reads the frame token from the request body. The body
+// is optional: a client that does not know the token sends nothing and
+// gets every picture, and a body that is not JSON is not an error.
+func desktopFrameTokenOf(r *http.Request) string {
+	if r == nil || r.Body == nil {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return ""
+	}
+	var body struct {
+		FrameToken string `json:"frame_token"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(body.FrameToken)
 }
 
 // desktopFrameResponseLimit is how many bytes Hub will read back for one

@@ -63,6 +63,27 @@ func desktopPaymentEpisodeAbandoned(episode desktopPaymentEpisode, now time.Time
 	return !now.Before(episode.UpdatedAt.Add(desktopPaymentEpisodeAbandonAfter))
 }
 
+// desktopPaymentHandBackClaimTTL is the lease of a hub pre-claim. The
+// continuation binds its run within seconds of being posted, so an unadopted
+// claim older than this means the winning continuation never started (a
+// crash or restart between the post and the run, or a release that never
+// arrived). The claim then lapses instead of holding the episode hostage
+// until the two-hour episode abandonment: the next hand-back signal may
+// claim again, and a recovery turn may adopt the verification.
+const desktopPaymentHandBackClaimTTL = 3 * time.Minute
+
+// desktopPaymentHandBackClaimExpired reports a pre-claimed verification that
+// no run ever bound. An adopted claim (ContinuationRun set) is not covered:
+// the owning run may legitimately verify for minutes, and recovery from its
+// crash is the adoption path, not a fresh claim.
+func desktopPaymentHandBackClaimExpired(episode desktopPaymentEpisode, now time.Time) bool {
+	return episode.State == desktopPaymentVerifying &&
+		episode.HandBackClaim != "" &&
+		episode.ContinuationRun == "" &&
+		!episode.UpdatedAt.IsZero() &&
+		!now.Before(episode.UpdatedAt.Add(desktopPaymentHandBackClaimTTL))
+}
+
 type desktopPaymentUserStep string
 
 const (
@@ -81,6 +102,7 @@ type desktopPaymentEpisode struct {
 	OriginRunID     string                     `json:"origin_run_id,omitempty"`
 	ContinuationRun string                     `json:"continuation_run_id,omitempty"`
 	Confirmation    string                     `json:"confirmation,omitempty"`
+	HandBackClaim   string                     `json:"handback_claim,omitempty"`
 	ApprovalHash    string                     `json:"approval_hash,omitempty"`
 	ApprovalID      string                     `json:"approval_id,omitempty"`
 	Evidence        string                     `json:"evidence,omitempty"`
@@ -211,7 +233,6 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 	defer desktopPaymentEpisodeMu.Unlock()
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	runID := strings.TrimSpace(scope.RunID)
-	evidence := ""
 	if ok {
 		switch episode.State {
 		case desktopPaymentAwaitingUser:
@@ -219,13 +240,10 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 				return
 			}
 		case desktopPaymentVerifying:
-			// The payment never completed: the page still asks for the
-			// money. Verification has no evidence to protect, and leaving
-			// the episode verifying would make the hand-back inference
-			// treat the person's SECOND return as a chat answer — the
-			// verification would never move forward and the person would
-			// be asked to pay again by a run that cannot see why.
-			evidence = episode.Evidence
+			// Verifying is already the post-hand-back state. Residual cashier
+			// chrome is the evidence surface verification must read, not proof
+			// that the payment step has to be handed back again.
+			return
 		default:
 			// A terminal episode is history. It is not rewritten here.
 			return
@@ -235,7 +253,6 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 		State:       desktopPaymentAwaitingUser,
 		UserStep:    desktopPaymentStepManual,
 		OriginRunID: runID,
-		Evidence:    evidence,
 	})
 }
 
@@ -372,26 +389,160 @@ func desktopMarkPaymentRecheck(scope agentruntime.Scope) bool {
 	return true
 }
 
-// desktopMarkPaymentHandBack is the explicit user-confirmed transition. It is
-// caused by the hand-back action itself, not inferred from the current page.
-func desktopMarkPaymentHandBack(scope agentruntime.Scope) {
+// desktopMarkPaymentHandBack is the awaiting_user → verifying transition and
+// therefore the episode-level single-flight token for hand-back signals. It
+// returns true only for the run that owns the transition. A signal that finds
+// the episode already owned by a different verification run is a duplicate:
+// callers must not end a takeover or spawn another continuation for it.
+func desktopMarkPaymentHandBack(scope agentruntime.Scope) bool {
 	desktopPaymentEpisodeMu.Lock()
 	defer desktopPaymentEpisodeMu.Unlock()
 	episode, ok := desktopPaymentEpisodeFor(scope)
-	if !ok || episode.State != desktopPaymentAwaitingUser {
-		return
+	runID := strings.TrimSpace(scope.RunID)
+	if !ok || runID == "" {
+		return false
+	}
+	if episode.State != desktopPaymentAwaitingUser {
+		return episode.State == desktopPaymentVerifying && episode.ContinuationRun == runID
 	}
 	episode.State = desktopPaymentVerifying
-	episode.ContinuationRun = strings.TrimSpace(scope.RunID)
+	episode.ContinuationRun = runID
+	episode.HandBackClaim = ""
 	episode.Confirmation = "desktop hand-back"
 	episode.Evidence = ""
 	// Verification is the same business transaction in a new runtime run. It
 	// inherits the order/payment commitment so an order-success page is owned
 	// evidence and the finish path can mechanically summarize what was bought.
-	if episode.ContinuationRun != "" {
-		browser.NoteRunCheckoutCommit(episode.ContinuationRun)
-	}
+	browser.NoteRunCheckoutCommit(episode.ContinuationRun)
 	desktopStorePaymentEpisode(scope, episode)
+	return true
+}
+
+// desktopRewindPaymentHandBack undoes a hand-back transition owned by this
+// run when the physical takeover-end that had to follow it failed before any
+// verification work ran. It is not a second lifecycle transition available to
+// callers generally: only the owning run, before evidence/closure, may rewind
+// so the next action can retry the hand-back cleanly.
+func desktopRewindPaymentHandBack(scope agentruntime.Scope) bool {
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return false
+	}
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != runID || episode.Evidence != "" {
+		return false
+	}
+	episode.State = desktopPaymentAwaitingUser
+	episode.ContinuationRun = ""
+	episode.HandBackClaim = ""
+	episode.Confirmation = ""
+	browser.ClearRunCheckoutCommit(runID)
+	desktopStorePaymentEpisode(scope, episode)
+	return true
+}
+
+// desktopPaymentEpisodeActive reports the non-terminal part of the payment
+// lifecycle. It is intentionally narrower than episode existence: terminal
+// history must not block an unrelated login/captcha hand-back on the same
+// desktop.
+func desktopPaymentEpisodeActive(scope agentruntime.Scope) bool {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	return ok && (episode.State == desktopPaymentAwaitingUser || episode.State == desktopPaymentVerifying)
+}
+
+// desktopClaimPaymentHandBack atomically claims the awaiting_user → verifying
+// transition before a hand-back continuation is spawned. The claim is keyed by
+// the continuation's stable client message id, so retrying the same hub action
+// is idempotent while a different hand-back fan-in path loses. Because the
+// transition itself is the token, a typed-chat/inference hand-back that got
+// there first also defeats later button/supervisor claims.
+func desktopClaimPaymentHandBack(scope agentruntime.Scope, claim string) (claimed bool, episodeExists bool) {
+	claim = strings.TrimSpace(claim)
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		return false, false
+	}
+	if claim == "" {
+		return false, true
+	}
+	switch episode.State {
+	case desktopPaymentAwaitingUser:
+		episode.State = desktopPaymentVerifying
+		episode.ContinuationRun = ""
+		episode.HandBackClaim = claim
+		episode.Confirmation = "desktop hand-back"
+		episode.Evidence = ""
+		desktopStorePaymentEpisode(scope, episode)
+		return true, true
+	case desktopPaymentVerifying:
+		if desktopPaymentHandBackClaimExpired(episode, time.Now()) {
+			episode.HandBackClaim = claim
+			episode.Confirmation = "desktop hand-back"
+			episode.Evidence = ""
+			desktopStorePaymentEpisode(scope, episode)
+			return true, true
+		}
+		return episode.HandBackClaim != "" && episode.HandBackClaim == claim, true
+	default:
+		// Terminal history is not an active hand-back episode: it never
+		// expires from the ledger, so treating it as one would swallow every
+		// later non-payment hand-back on this desktop (a login, a captcha)
+		// as a payment duplicate forever.
+		return false, false
+	}
+}
+
+// desktopReleasePaymentHandBackClaim rolls back a pre-claim whose continuation
+// never reached MaClawSrv. It is deliberately narrow: once any run has adopted
+// the episode the claim is no longer Hub's to withdraw.
+func desktopReleasePaymentHandBackClaim(scope agentruntime.Scope, claim string) bool {
+	claim = strings.TrimSpace(claim)
+	if claim == "" {
+		return false
+	}
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.HandBackClaim != claim || episode.ContinuationRun != "" {
+		return false
+	}
+	episode.State = desktopPaymentAwaitingUser
+	episode.HandBackClaim = ""
+	episode.Confirmation = ""
+	desktopStorePaymentEpisode(scope, episode)
+	return true
+}
+
+// desktopAdoptPaymentHandBackClaim binds a pre-claimed verification episode to
+// the runtime run that actually started. The hub claims the transition before
+// spawning because that is the only point where duplicate fan-in can be
+// refused; the run then adopts ownership through the same immutable claim key.
+func desktopAdoptPaymentHandBackClaim(scope agentruntime.Scope, claim string) bool {
+	claim = strings.TrimSpace(claim)
+	runID := strings.TrimSpace(scope.RunID)
+	if claim == "" || runID == "" {
+		return false
+	}
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.HandBackClaim != claim {
+		return false
+	}
+	if episode.ContinuationRun == runID {
+		return true
+	}
+	if episode.ContinuationRun != "" {
+		return false
+	}
+	episode.ContinuationRun = runID
+	browser.NoteRunCheckoutCommit(runID)
+	desktopStorePaymentEpisode(scope, episode)
+	return true
 }
 
 // desktopMarkPaymentCommitAuthorized is the typed-confirmation path: the
@@ -407,10 +558,10 @@ func desktopMarkPaymentCommitAuthorized(scope agentruntime.Scope) {
 		episode = desktopPaymentEpisode{State: desktopPaymentAwaitingUser, OriginRunID: runID}
 	}
 	if episode.State == desktopPaymentVerifying {
-		if episode.ContinuationRun == runID {
-			return
-		}
-		episode = desktopPaymentEpisode{State: desktopPaymentAwaitingUser, OriginRunID: runID}
+		// Verification is already the post-confirmation/hand-back state. A
+		// late typed amount answer from another fan-in path is stale control
+		// input, not a new business transaction, and must not seize ownership.
+		return
 	}
 	episode.State = desktopPaymentVerifying
 	episode.ContinuationRun = runID
@@ -431,6 +582,12 @@ func desktopAdoptPaymentVerification(scope agentruntime.Scope) bool {
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	runID := strings.TrimSpace(scope.RunID)
 	if !ok || episode.State != desktopPaymentVerifying || runID == "" || episode.ContinuationRun == runID {
+		return false
+	}
+	// A hub pre-claim is an ownership fence until the claimed run binds itself
+	// to the episode. A racing duplicate continuation must not adopt the
+	// episode merely because prompt construction runs before the winner.
+	if episode.HandBackClaim != "" && episode.ContinuationRun == "" && !desktopPaymentHandBackClaimExpired(episode, time.Now()) {
 		return false
 	}
 	episode.ContinuationRun = runID
@@ -518,6 +675,12 @@ func desktopClosePaymentEpisode(scope agentruntime.Scope, state desktopPaymentEp
 	episode.State = state
 	episode.Evidence = evidence
 	desktopStorePaymentEpisode(scope, episode)
+	// The episode is terminal: the handoff scene (protective takeover,
+	// banner, keepalive wait) has outlived its reason. End it here from the
+	// episode's own authority rather than relying on the hand-back control
+	// chain alone — that chain is point-in-time and lossy, and a scene left
+	// standing reads as "still waiting for you" after everything is done.
+	desktopReleasePaymentHandoffScene(scope)
 }
 
 // desktopObservePaymentReadback is the typed evidence channel for

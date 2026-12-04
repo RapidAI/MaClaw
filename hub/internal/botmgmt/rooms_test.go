@@ -61,6 +61,20 @@ func TestRoomAttentionMentionsAndAlreadyAnswered(t *testing.T) {
 	}
 }
 
+func TestSingleRoomIDKeepsOneRoomAndDropsTwo(t *testing.T) {
+	one := "[群聊 / room room_a 「项目群」] 用户说 / the person said: 你好呀\n回复用 action=say room=room_a。"
+	if got := singleRoomID(one + "\n" + one); got != "room_a" {
+		t.Fatalf("same room = %q", got)
+	}
+	two := one + "\n[群聊 / room room_b 「另一个」] 用户说 / the person said: 在吗"
+	if got := singleRoomID(two); got != "" {
+		t.Fatalf("two rooms = %q", got)
+	}
+	if got := singleRoomID("没有房间标记"); got != "" {
+		t.Fatalf("none = %q", got)
+	}
+}
+
 func TestRoomsKillSwitchAndValidation(t *testing.T) {
 	svc := assignFixture(t)
 	ctx := context.Background()

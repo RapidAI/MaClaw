@@ -461,6 +461,11 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 	}
 	createMode := ""
 	if mode == taskCodingDevTag {
+		// CreateTaskWithMode would otherwise use the desktop's current
+		// directory, which is often the home directory.
+		if workDir == "" {
+			return mcpTaskView{}, mcpErr(mcpCodeWorkingDirRequired, "本机编程任务必须给出 working_dir，不能默认到主目录", "", "")
+		}
 		createMode = taskCodingDevTag
 	}
 	created := a.CreateTaskWithMode(name, workDir, createMode)
@@ -1430,6 +1435,14 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 	if opts.HasExpected || opts.DryRun {
 		a.mcpLoadDurable()
 		current, known := a.mcpViewFromRegistry(registryPath)
+		if opts.DryRun {
+			// A missing task is not an idle preview.
+			var resolveErr error
+			current, known, resolveErr = a.mcpDryRunTask(registryPath, current, known)
+			if resolveErr != nil {
+				return mcpTaskView{}, resolveErr
+			}
+		}
 		if err := mcpRejectStaleVersion(registryPath, current, known, opts); err != nil {
 			return mcpTaskView{}, err
 		}
@@ -1520,7 +1533,7 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 	}
 	path, err := a.remoteControlKnownTask(projectPath)
 	if err != nil && !inRegistry {
-		return mcpTaskView{}, err
+		return mcpTaskView{}, mcpAsNotFound(err, registryPath, "")
 	}
 	if path == "" {
 		path = registryPath
@@ -1588,6 +1601,16 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 	if opts.HasExpected || opts.DryRun {
 		a.mcpLoadDurable()
 		current, known := a.mcpViewFromRegistry(path)
+		if opts.DryRun {
+			var resolveErr error
+			current, known, resolveErr = a.mcpDryRunTask(path, current, known)
+			if resolveErr != nil {
+				return mcpTaskView{}, resolveErr
+			}
+			if stepErr := mcpDryRunSteps(path, current.Steps, ids); stepErr != nil {
+				return mcpTaskView{}, stepErr
+			}
+		}
 		if err := mcpRejectStaleVersion(path, current, known, opts); err != nil {
 			return mcpTaskView{}, err
 		}
@@ -1626,20 +1649,17 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 		return mcpTaskView{}, err
 	}
 	if inRegistry {
-		if rej := mcpRetryRejectedBySteps(reg.Steps, ids); rej != nil {
+		if rej := mcpStepRejection(path, mcpRetryRejectedBySteps(reg.Steps, ids)); rej != nil {
 			err = rej
 			return mcpTaskView{}, err
 		}
-	}
-	handler := a.mcpReadyIMHandler()
-	if handler == nil {
-		err = errors.New("还没有可续跑的编码检查点")
-		return mcpTaskView{}, err
-	}
-	if !inRegistry {
+	} else {
+		// A path this desktop does not know is task_not_found. Saying the
+		// coding checkpoint is missing would hide that, and the envelope
+		// keeps the path the caller sent.
 		known, knownErr := a.remoteControlKnownTask(projectPath)
 		if knownErr != nil {
-			err = knownErr
+			err = mcpAsNotFound(knownErr, path, "")
 			return mcpTaskView{}, err
 		}
 		path = known
@@ -1647,6 +1667,11 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 		if strings.TrimSpace(reg.Mode) == "" {
 			reg.Mode = taskCodingDevTag
 		}
+	}
+	handler := a.mcpReadyIMHandler()
+	if handler == nil {
+		err = errors.New("还没有可续跑的编码检查点")
+		return mcpTaskView{}, err
 	}
 	userID := projectSessionOwnerID(path)
 	if userID == "" || userID == desktopUserID {
@@ -1656,7 +1681,9 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 	ready := false
 	if cp, ok := handler.loadCodingExecCheckpoint(userID); ok {
 		if _, selErr := codingExecSelectRetrySteps(cp.Tasks, cp.Results, ids); selErr != nil {
-			err = selErr
+			// "没有步骤" is the same miss the registry reports, so the envelope
+			// keeps the path. A passed step or a missing checkpoint stays plain.
+			err = mcpStepRejection(path, selErr)
 			return mcpTaskView{}, err
 		}
 		ready = true
@@ -1665,7 +1692,7 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 		mem := handler.getStickyCodingWorkbenchMemory(userID)
 		if len(mem.StepStatuses) > 0 {
 			if _, selErr := codingPlanSelectNamedSteps(mem, ids); selErr != nil {
-				err = selErr
+				err = mcpStepRejection(path, selErr)
 				return mcpTaskView{}, err
 			}
 			ready = true
@@ -1813,7 +1840,7 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 	path, err := a.remoteControlKnownTask(projectPath)
 	_, inRegistry := a.mcpViewFromRegistry(registryPath)
 	if err != nil && !inRegistry {
-		return mcpTaskView{}, err
+		return mcpTaskView{}, mcpAsNotFound(err, registryPath, "")
 	}
 	if path == "" {
 		path = registryPath

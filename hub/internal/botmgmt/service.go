@@ -201,6 +201,20 @@ type record struct {
 	// keeps new bots on the owner's one screen. It does not change existing
 	// bots or other owners.
 	OwnerDesktopModeDefaults map[string]string `json:"owner_desktop_mode_defaults,omitempty"`
+	// OwnerControlMode is the team-wide permission gate of that owner's
+	// whole MBot team, keyed by hub user id — one switch in the MBot
+	// settings, not per bot (2026-12-05, user-decided). Empty or "ask"
+	// means consequential delegates (payment, object-bearing deletion)
+	// wait for the person's explicit approve; "full" (完全控制) means no
+	// bot-to-bot delegate of this team is person-gated, payment class
+	// included: the bots act inside their own cloud desktops, which is no
+	// threat to the person.
+	OwnerControlMode map[string]string `json:"owner_control_mode,omitempty"`
+	// OwnerMaterialUploadMaxMB is the team-wide largest single material file
+	// a person may attach to a bot message, keyed by hub user id. Absent
+	// means desktop.UploadDefaultMB (1 GB); a stored value is clamped to
+	// [desktop.UploadMinMB, desktop.UploadDefaultMB] on read.
+	OwnerMaterialUploadMaxMB map[string]int64 `json:"owner_material_upload_max_mb,omitempty"`
 	// PrimaryBot maps a hub user id to that account's one primary bot id.
 	// Empty means the client-visible primary is the earliest CreatedAt.
 	PrimaryBot map[string]string `json:"primary_bot,omitempty"`

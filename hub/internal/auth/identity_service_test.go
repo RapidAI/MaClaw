@@ -2222,6 +2222,65 @@ func TestInvitationCodeSkipsTenantEmailDomainAndForeignRoute(t *testing.T) {
 	}
 }
 
+func TestInvitationCodeHonorsItsTenantAndRejectsAnUnknownCode(t *testing.T) {
+	const email = "placed@gmail.com"
+	const home = "tenant_code_home"
+	svc, deps, invitationSvc, routes, ctx := newDomainRestrictedIdentity(t, "open")
+	now := time.Now().UTC()
+	if err := deps.store.Tenants.Create(context.Background(), &store.Tenant{
+		ID:               home,
+		Slug:             "tenant-code-home",
+		Name:             "Code Home",
+		Status:           "active",
+		PrimaryDomain:    "callpro.mn",
+		SettingsJSON:     `{"email_domains":["callpro.mn"],"allow_user_registration":true,"restrict_email_domains":true}`,
+		CreatedByAdminID: "test",
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("create home tenant: %v", err)
+	}
+	codes, err := invitationSvc.GenerateCodesForTenant(context.Background(), home, 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate codes: %v", err)
+	}
+	lower := strings.ToLower(codes[0].Code)
+
+	if err := svc.ValidateEmailEnrollmentWithInvitation(ctx, email, lower); err != nil {
+		t.Fatalf("lowercase code issued to another tenant: %v", err)
+	}
+	peeked, err := deps.store.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || peeked == nil || peeked.Status != "unused" {
+		t.Fatalf("peek consumed the code: %+v err=%v", peeked, err)
+	}
+	if err := svc.ValidateEmailEnrollmentWithInvitation(ctx, "stranger@gmail.com", "not-a-code"); !errors.Is(err, ErrInvalidInvitationCode) {
+		t.Fatalf("unknown code error = %v, want ErrInvalidInvitationCode", err)
+	}
+
+	result, err := svc.StartEnrollment(ctx, email, "office-pc", "windows", "", " "+lower+" ")
+	if err != nil {
+		t.Fatalf("StartEnrollment: %v", err)
+	}
+	if result == nil || result.TenantID != home || result.Status != "approved" {
+		t.Fatalf("result = %+v", result)
+	}
+	user, err := deps.store.Users.GetByTenantEmail(context.Background(), home, email)
+	if err != nil || user == nil {
+		t.Fatalf("user was not created on the code tenant: %+v err=%v", user, err)
+	}
+	hintUser, err := deps.store.Users.GetByTenantEmail(ctx, "tenant_invite_domain", email)
+	if err != nil || hintUser != nil {
+		t.Fatalf("hint tenant user = %+v err=%v", hintUser, err)
+	}
+	used, err := deps.store.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
+		t.Fatalf("invitation was not consumed on its own tenant: %+v err=%v", used, err)
+	}
+	if routes.allowCalls != 0 {
+		t.Fatalf("invitation placement consulted the foreign route check %d times", routes.allowCalls)
+	}
+}
+
 func TestApproveEnrollmentInvitedAddressSkipsDomainAndForeignRoute(t *testing.T) {
 	const email = "approval-invite@gmail.com"
 	svc, deps, invitationSvc, routes, ctx := newDomainRestrictedIdentity(t, "approval")

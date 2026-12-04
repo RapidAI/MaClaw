@@ -36,7 +36,7 @@ func writeTestPNG(t *testing.T, path string, transparent bool) {
 func TestValidatePublishImageFilesAcceptsGoodPNG(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "ok.png")
 	writeTestPNG(t, p, false)
-	if err := validatePublishImageFiles([]string{p}); err != nil {
+	if err := validatePublishImageFiles([]string{p}, false); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -48,7 +48,7 @@ func TestValidatePublishImageFilesNamesTruncatedPNG(t *testing.T) {
 	if err := os.WriteFile(p, data[:len(data)/2], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := validatePublishImageFiles([]string{p})
+	err := validatePublishImageFiles([]string{p}, false)
 	if err == nil || !strings.Contains(err.Error(), "picture file 1") || !strings.Contains(err.Error(), "corrupt or incomplete") {
 		t.Fatalf("err=%v", err)
 	}
@@ -56,14 +56,14 @@ func TestValidatePublishImageFilesNamesTruncatedPNG(t *testing.T) {
 
 func TestValidatePublishImageFilesMissingAndEmpty(t *testing.T) {
 	dir := t.TempDir()
-	if err := validatePublishImageFiles([]string{filepath.Join(dir, "gone.png")}); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+	if err := validatePublishImageFiles([]string{filepath.Join(dir, "gone.png")}, false); err == nil || !strings.Contains(err.Error(), "cannot be read") {
 		t.Fatalf("missing err=%v", err)
 	}
 	empty := filepath.Join(dir, "empty.jpg")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := validatePublishImageFiles([]string{empty}); err == nil || !strings.Contains(err.Error(), "empty") {
+	if err := validatePublishImageFiles([]string{empty}, false); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("empty err=%v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestValidatePublishImageFilesSkipsUnknownExtensions(t *testing.T) {
 	if err := os.WriteFile(p, []byte("not even xml"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := validatePublishImageFiles([]string{p}); err != nil {
+	if err := validatePublishImageFiles([]string{p}, false); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -178,7 +178,7 @@ func writeTestGIF(t *testing.T, path string, frames int) []byte {
 func TestValidatePublishImageFilesAcceptsMultiFrameGIF(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "anim.gif")
 	writeTestGIF(t, p, 3)
-	if err := validatePublishImageFiles([]string{p}); err != nil {
+	if err := validatePublishImageFiles([]string{p}, false); err != nil {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestValidatePublishImageFilesNamesTruncatedMultiFrameGIF(t *testing.T) {
 	if err := os.WriteFile(p, data[:len(data)-2], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := validatePublishImageFiles([]string{p}); err == nil || !strings.Contains(err.Error(), "corrupt or incomplete") {
+	if err := validatePublishImageFiles([]string{p}, false); err == nil || !strings.Contains(err.Error(), "corrupt or incomplete") {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -216,5 +216,17 @@ func TestReencodePublishJPEGNeverCollidesAcrossSources(t *testing.T) {
 	}
 	if out1 == out2 {
 		t.Fatalf("colliding re-encode outputs: %s", out1)
+	}
+}
+
+// On a remote/container desktop the files are bytes of the browser's own
+// filesystem: host-side validation must not even look at them, or every
+// real file is refused (bot_09cb98669853b948 2026-12-05: files existed in
+// the container's shared volumes while the host paths did not, and every
+// publish died here).
+func TestValidatePublishImageFilesSkipsRemoteFiles(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "container-only.png")
+	if err := validatePublishImageFiles([]string{missing}, true); err != nil {
+		t.Fatalf("remote files must not be host-validated: %v", err)
 	}
 }

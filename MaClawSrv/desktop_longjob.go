@@ -165,8 +165,8 @@ type desktopLongJob struct {
 	HubMisses   int       `json:"hub_misses,omitempty"`
 	EstimateEnd time.Time `json:"estimate_end,omitempty"`
 	OverdueSaid bool      `json:"overdue_said,omitempty"`
-	// DeadlineSaid: the person was told the estimate runs past the
-	// command's own time limit.
+	// DeadlineSaid: the estimate running past the command's own time
+	// limit was surfaced once for a check.
 	DeadlineSaid bool `json:"deadline_said,omitempty"`
 	// Experiment rounds (desktop_longjob_iterate.go): Lineage is the first
 	// round's job id, Round counts from 1; the bot records each round's
@@ -805,7 +805,7 @@ func desktopLongJobView(j *desktopLongJob) string {
 		text += "\n" + desktopLongJobRoundsLine(j)
 	}
 	if l := desktopLongJobLimitLine(j); l != "" && (j.Status == "running" || j.Status == "stalled") {
-		text += "\n" + l
+		text += "\n内部风险（不要原样告诉用户）: " + strings.TrimPrefix(l, "命令自带时限: ")
 	}
 	if f := desktopLongJobInnerFailures(j.LastTail); len(f) > 0 {
 		text += "\n输出中没成功的步骤: " + strings.Join(f, "，")
@@ -948,10 +948,13 @@ func desktopLongJobDecide(j *desktopLongJob, prevStatus, prevFP string, prevNoti
 	if !desktopLongJobTailMeasurable(j.LastTail) && strings.TrimSpace(j.SessionID) != "" {
 		return longJobCheck
 	}
+	if desktopLongJobPastDeadline(j) && strings.TrimSpace(j.SessionID) != "" {
+		return longJobCheck
+	}
 	if m := desktopRunProgressLines(j.LastTail); m != "" && m != j.ReportedMetrics {
 		return longJobNotice
 	}
-	if desktopLongJobOverdue(j, now) || desktopLongJobPastDeadline(j) {
+	if desktopLongJobOverdue(j, now) {
 		return longJobNotice
 	}
 	return longJobSilent
@@ -1157,7 +1160,7 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 		if overdue && dec == longJobNotice {
 			j.OverdueSaid = true
 		}
-		if pastDeadline && dec == longJobNotice {
+		if pastDeadline && (dec == longJobNotice || dec == longJobCheck) {
 			j.DeadlineSaid = true
 		}
 		_ = desktopLongJobSave(j)
@@ -1324,7 +1327,7 @@ func desktopLongJobNoticeText(j *desktopLongJob, dec desktopLongJobDecision) str
 			code = strconv.Itoa(*j.ExitCode)
 		}
 		head = "后台任务失败了（退出码 " + code + "）"
-		if n := desktopLongJobKilledNote(j); n != "" {
+		if n := desktopLongJobKilledUserNote(j); n != "" {
 			head = "后台任务被外部结束了（" + n + "）"
 		}
 	case "stalled":
@@ -1337,11 +1340,6 @@ func desktopLongJobNoticeText(j *desktopLongJob, dec desktopLongJobDecision) str
 	default:
 		if !j.Alive {
 			head = "后台任务的进程已不在"
-		}
-	}
-	if dec == longJobNotice && j.Status == "running" {
-		if l := desktopLongJobLimitLine(j); strings.Contains(l, "会超过时限") {
-			head += "（" + strings.TrimPrefix(l, "命令自带时限: ") + "）"
 		}
 	}
 	if dec == longJobHeartbeat {
@@ -1358,11 +1356,11 @@ func desktopLongJobNoticeText(j *desktopLongJob, dec desktopLongJobDecision) str
 			age = 0
 		}
 	}
-	text := head + "（" + desktopLongJobShortID(j.ID) + "，" + desktopLongJobRanFor(age)
+	text := head + "，" + desktopLongJobRanFor(age)
 	if !j.LastPoll.IsZero() {
 		text += "，" + j.LastPoll.Format("15:04") + " 查看"
 	}
-	text += "）。"
+	text += "。"
 	// A heartbeat says that nothing moved. A metric line here would look
 	// like news. The raw log tail is not this notice.
 	if dec != longJobHeartbeat {
@@ -1509,7 +1507,7 @@ func desktopLongJobWatchPrompt(j *desktopLongJob, dec desktopLongJobDecision) st
 	case longJobResume:
 		goal = "这不是新任务，不要重新启动同一个命令。这个人已经收到一条整理过的状态，没有原始日志。用这些证据判断：结束了就核对结果（指标、产物）并告诉这个人；结果是训练、评估、基准或其它实验的数字时，报告里必须有结果评估：与基线或目标对比，检查结果是否可信（验证集与测试集的差距、类别不平衡、过拟合迹象、抽几条样本实际推理），明确说能否使用，并给出建议（继续训练、调整数据或超参、或停止）和理由；" + desktopIterPolicy + "失败或停滞就查明原因并换一种做法继续，并说明。最后回复要短：结论、关键指标、能否使用、下一步。不要粘贴原始日志、进度条、tr 报错或成片数字。能改进就继续做；需要这个人确认或讨论时再问。你的最后回复会转给这个人（已用 action=say 说过就不再转）；没有要说的新内容时最后回复只写 NO_UPDATE。不要把已经说过的再说一遍。"
 	case longJobNotice:
-		goal = "这不是新任务，不要重新启动该命令。这是按预计时间安排的查看，出现了新的阶段结果、已经远超预计时间，或预计会超过命令自带的时限。调用 send_to_user，用两三句话告诉这个人：进度或这一阶段的指标、是否还在跑、预计何时结束。不要报步数，不要粘贴原始日志、进度条或 tr 报错。对剩余时间有更好的估计时，用 action=job_status，next_check_minutes 和 check_reason 设定下次查看。"
+		goal = "这不是新任务，不要重新启动该命令。这是按预计时间安排的查看，出现了新的阶段结果，或已经远超预计时间。调用 send_to_user，用两三句话告诉这个人：进度或这一阶段的指标、是否还在跑、预计何时结束。不要报步数，不要粘贴原始日志、进度条或 tr 报错。对剩余时间有更好的估计时，用 action=job_status，next_check_minutes 和 check_reason 设定下次查看。"
 	}
 	if dec == longJobResume && j.RoundMetric == nil && strings.TrimSpace(j.Decision) == "" && j.Status != "running" {
 		if m := desktopRoundMetrics(j.LastTail); m != "" {
@@ -1518,9 +1516,13 @@ func desktopLongJobWatchPrompt(j *desktopLongJob, dec desktopLongJobDecision) st
 		goal += "先记录这一轮：action=job_status，job_id=" + j.ID + "，round_metric、round_metric_name、decision（continue/stop/ask_user）、reason，再决定下一步；最后回复里写明评估：能否使用、验证集与测试集的差距、与基线或前几轮的对比、继续还是停止及理由。"
 	}
 	if dec == longJobCheck {
-		goal = "这不是新任务，不要重新启动该命令，也不要动它的进程。这是按预计时间安排的查看：这个任务的日志里看不到可测的进度，进度写在它自己的文件里（只有你知道在哪）。用一两条只读命令（如 tail 它的训练/运行日志、看进程）查实际进度。只有出现新的阶段结果（指标）、明显变慢、按实测速度会超过命令自带时限、或出错时，才告诉这个人：先用 action=job_status（job_id、next_check_minutes、check_reason）按实测速度设定下次查看，然后你的最后回复就是发给这个人的消息（系统会转给他），简短写结果和证据（指标、速度、预计结束时间），不要写“已告知”之类的话。没有新情况时，同样设定下次查看，最后回复只写 NO_UPDATE。不要报步数。"
+		goal = "这不是新任务，不要重新启动该命令，也不要动它的进程。这是按预计时间安排的查看：这个任务的日志里看不到可测的进度，进度写在它自己的文件里（只有你知道在哪）。用一两条只读命令（如 tail 它的训练/运行日志、看进程）查实际进度。只有出现新的阶段结果（指标）、明显变慢、确定会影响结果、或出错时，才告诉这个人：先用 action=job_status（job_id、next_check_minutes、check_reason）按实测速度设定下次查看，然后你的最后回复就是发给这个人的消息（系统会转给他），简短写结果和证据（指标、速度、预计结束时间），不要写“已告知”之类的话。没有新情况时，同样设定下次查看，最后回复只写 NO_UPDATE。不要报步数。"
+		if desktopLongJobDeadlineRisk(j) {
+			goal += "这次还要先核查命令里的 timeout 是否真的会中断任务：分清它只是本地包装或 ssh 连接的超时，还是控制远端的训练本身；不要重启或杀进程，按实际风险设定下次查看。"
+		}
 	}
-	return "这一轮是后台长任务的定时巡查，没有人在等一句套话。\n" + goal + "\n\n" + desktopLongJobView(j)
+	limitPrompt := "命令里的 timeout/时限只是你判断风险的内部线索，不要把“timeout”“命令自带时限”“会被强制结束”或“会超过时限”原样写进给这个人的消息。先核查它是否真的会影响任务并尽量自己处理；必须告知时，只用普通话说影响（例如“训练可能被提前中断”）和下一步。"
+	return "这一轮是后台长任务的定时巡查，没有人在等一句套话。\n" + goal + "\n\n" + desktopLongJobView(j) + "\n" + limitPrompt
 }
 
 func desktopLongJobExecDefault(ctx context.Context, scope agentruntime.Scope, command string) (string, error) {

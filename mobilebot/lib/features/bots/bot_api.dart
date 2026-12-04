@@ -527,11 +527,22 @@ class BotApi {
   /// `POST .../desktop/frame` — one screencap of a phone/tablet bot's
   /// redroid screen for the frame viewer. It never starts the container:
   /// an asleep screen answers its typed state.
-  Future<Map<String, dynamic>> desktopFrame(String botId) async {
+  ///
+  /// [frameToken] is the token of the picture the caller holds. The device
+  /// then answers a screen that did not change without the picture, so a
+  /// still phone costs a few hundred bytes per poll instead of a whole
+  /// picture.
+  Future<Map<String, dynamic>> desktopFrame(
+    String botId, {
+    String frameToken = '',
+  }) async {
+    final token = frameToken.trim();
     final data = await _client.guard(
       () => _client.dio.post<Map<String, dynamic>>(
         _botPath(botId, '/desktop/frame'),
-        data: const <String, dynamic>{},
+        data: token.isEmpty
+            ? const <String, dynamic>{}
+            : <String, dynamic>{'frame_token': token},
         options: _client.opts(headers: _machineHeaders),
       ),
     );

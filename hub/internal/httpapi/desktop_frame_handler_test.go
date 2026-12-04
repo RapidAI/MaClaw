@@ -439,3 +439,120 @@ func TestDesktopFrameLogErrDropsSecrets(t *testing.T) {
 	}
 	_ = botlog.Host("http://hub.example")
 }
+
+// The viewer sends the token of the picture it holds. The token must
+// reach desktopd, and a screen that did not change must come back without
+// the picture. A client that knows nothing about the token (the mobile
+// app) sends no body and still gets every picture.
+func TestDesktopFrameForwardsTheFrameToken(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "running",
+		ctlBody: map[string]any{
+			"ok": true, "mime": "image/jpeg", "unchanged": true, "frame_token": "tok-1",
+			"frame_state": "live", "width": 1080, "height": 2400,
+		},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/frame",
+		strings.NewReader(`{"frame_token":"tok-1"}`))
+	req.SetPathValue("id", "bot_phone")
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotDesktopFrameHandler(pool, bots, authn).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+
+	outer := fake.lastCtl()
+	if outer == nil {
+		t.Fatal("desktopd saw no ctl call")
+	}
+	ctl, _ := outer["request"].(map[string]any)
+	if ctl == nil {
+		t.Fatalf("forwarded body has no request: %#v", outer)
+	}
+	if ctl["frame_token"] != "tok-1" {
+		t.Fatalf("the frame token did not reach desktopd: %#v", ctl)
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["unchanged"] != true {
+		t.Fatalf("the unchanged answer did not reach the viewer: %#v", out)
+	}
+	if _, exists := out["image_base64"]; exists {
+		t.Fatalf("an unchanged screen was sent again: %#v", out)
+	}
+	if out["frame_state"] != "live" {
+		t.Fatalf("frame_state %#v", out["frame_state"])
+	}
+
+	// A client that sends no body still gets the picture.
+	fake.ctlBody = map[string]any{
+		"ok": true, "mime": "image/jpeg", "image_base64": "aGVsbG8=", "frame_token": "tok-2",
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/frame", nil)
+	req2.SetPathValue("id", "bot_phone")
+	req2.Header.Set("Authorization", "Bearer viewer-token")
+	rec2 := httptest.NewRecorder()
+	PostBotDesktopFrameHandler(pool, bots, authn).ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec2.Code, rec2.Body.String())
+	}
+	outer2 := fake.lastCtl()
+	ctl2, _ := outer2["request"].(map[string]any)
+	if _, exists := ctl2["frame_token"]; exists {
+		t.Fatalf("a body-less request sent a frame token: %#v", ctl2)
+	}
+	var out2 map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &out2); err != nil {
+		t.Fatal(err)
+	}
+	if picture, _ := out2["image_base64"].(string); picture == "" {
+		t.Fatalf("a body-less request got no picture: %#v", out2)
+	}
+}
+
+// The router returns its mux unchanged and registers the frame route
+// plainly, so nothing may drain the body before the handler reads it. This
+// posts through a mux registered the same way.
+func TestDesktopFrameTokenSurvivesTheMux(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "running",
+		ctlBody: map[string]any{
+			"ok": true, "mime": "image/jpeg", "unchanged": true, "frame_token": "tok-9",
+			"frame_state": "live", "width": 1080, "height": 2400,
+		},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/frame", PostBotDesktopFrameHandler(pool, bots, authn))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/frame",
+		strings.NewReader(`{"frame_token":"tok-9"}`))
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	outer := fake.lastCtl()
+	if outer == nil {
+		t.Fatal("desktopd saw no ctl call")
+	}
+	ctl, _ := outer["request"].(map[string]any)
+	if ctl == nil {
+		t.Fatalf("forwarded body has no request: %#v", outer)
+	}
+	if ctl["frame_token"] != "tok-9" {
+		t.Fatalf("the frame token did not reach desktopd through the mux: %#v", ctl)
+	}
+}

@@ -4031,10 +4031,12 @@ func (r *invitationCodeRepo) GetByTenantCode(ctx context.Context, tenantID, code
 }
 
 func (r *invitationCodeRepo) getByCode(ctx context.Context, tenantID, code string) (*store.InvitationCode, error) {
-	where := `code = ?`
+	// Codes are issued in uppercase. Match case-insensitively so a client that
+	// forwards the code as typed still finds the row.
+	where := `UPPER(code) = UPPER(?)`
 	args := []any{code}
 	if tenantID != "" {
-		where = `tenant_id = ? AND code = ?`
+		where = `tenant_id = ? AND UPPER(code) = UPPER(?)`
 		args = []any{tenantID, code}
 	}
 	row := r.readDB.QueryRowContext(

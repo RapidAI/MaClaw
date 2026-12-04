@@ -24,6 +24,7 @@ func init() {
 	agentservice.RememberDesktopOutputContract = noteParsedDeliverableContract
 	agentservice.BeginDesktopDeliverableExtraction = noteDesktopExtractionPending
 	agentservice.DesktopFinishSentence = desktopFinishSentence
+	agentservice.DesktopRoomSayMissing = desktopRoomSayMissing
 	agentservice.DesktopTurnNeedsFinish = func(runID string) bool {
 		if desktopDeclaredOutcome(runID) != "" {
 			return false

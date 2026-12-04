@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 )
 
@@ -1404,6 +1405,10 @@ func TestLocalTaskHidesBuiltinHostWhenTurnedOff(t *testing.T) {
 	turn := localTaskTurn("execute")
 	in := turn.Input.(agentservice.ExecuteRequest)
 	in.Config = corelib.AppConfig{DesktopBotCapabilities: raw}
+	// A no-desktop bot must still not get the development guidance when the
+	// person turned the built-in host off: the host-off prompt replaces it.
+	in.Instance.Metadata["hub_bot_desktop"] = desktop.BotDesktopModeNone
+	in.Message.Metadata["bot_desktop"] = desktop.BotDesktopModeNone
 	turn.Input = in
 
 	prompt, err := localRelayModule{}.ContributePrompt(context.Background(), turn)
@@ -1464,12 +1469,71 @@ func TestLocalTaskHidesBuiltinHostWhenTurnedOff(t *testing.T) {
 
 func TestLocalTaskToolDescriptionTeachesTheDriveLoop(t *testing.T) {
 	desc := localTaskTool().Description
-	for _, want := range []string{"this same server's read or status tool", "bot_schedule", "needs_confirmation is an approval you can give", "The same rule applies to every MCP server"} {
+	for _, want := range []string{"this same server's read or status tool", "bot_schedule", "needs_confirmation is an approval you can give", "The same rule applies to every MCP server", "cancel_task", "home directory"} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("tool description missing %q", want)
 		}
 	}
 	if strings.Contains(desc, "without one get_task") {
 		t.Fatal("tool description names one server's next call")
+	}
+	props, _ := localTaskTool().Parameters["properties"].(map[string]any)
+	dry, _ := props["dry_run"].(map[string]any)
+	dryText, _ := dry["description"].(string)
+	if !strings.Contains(dryText, "send_command confirms the task") || !strings.Contains(dryText, "retry_steps also confirms the named steps") || strings.Contains(dryText, "any named steps") {
+		t.Fatalf("dry_run schema %s", dryText)
+	}
+}
+
+func TestLocalTaskRoutesDevelopmentWithoutADesktop(t *testing.T) {
+	prev := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = prev })
+	turn := localTaskTurn("execute")
+	in := turn.Input.(agentservice.ExecuteRequest)
+	in.Instance.Metadata["hub_bot_desktop"] = desktop.BotDesktopModeNone
+	in.Message.Metadata["bot_desktop"] = desktop.BotDesktopModeNone
+	turn.Input = in
+	prompt, err := localRelayModule{}.ContributePrompt(context.Background(), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"no cloud desktop",
+		"develop, build, write, or fix a program, game, app, or website",
+		"instead of replying with code, a plan, or a refusal",
+		"A snippet or a one-off answer can still be answered in the chat",
+		"Creating the task is not a file write or a command on this desktop",
+		"ask for a folder or use location=cloud when none is known",
+		"location=cloud with mode=coding_dev",
+		"local coding_dev needs working_dir",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q: %s", want, prompt)
+		}
+	}
+	desc := localTaskTool().Description
+	for _, want := range []string{
+		"bot with no desktop tool does its development work through this tool",
+		"A snippet or a one-off answer can still be answered in the chat",
+		"ask for a folder or use location=cloud when none is known",
+		"location=cloud with mode=coding_dev",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("tool description missing %q", want)
+		}
+	}
+}
+
+func TestLocalTaskNoDesktopGuidanceStaysOffDesktopBots(t *testing.T) {
+	prev := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = prev })
+	prompt, err := localRelayModule{}.ContributePrompt(context.Background(), localTaskTurn("execute"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "no cloud desktop") {
+		t.Fatalf("desktop bot got the no-desktop development instruction: %s", prompt)
 	}
 }

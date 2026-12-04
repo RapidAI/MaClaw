@@ -191,6 +191,8 @@ export interface BotFeedTranscriptMessage {
     chat?: boolean;
     crossNoteId?: string;
     workOrder?: string;
+    confirm?: string;
+    crossDecision?: string;
 }
 
 export type BotTranscriptRenderItem<T extends BotFeedTranscriptMessage> =
@@ -210,7 +212,13 @@ export function groupBotFeedTranscript<T extends BotFeedTranscriptMessage>(messa
     };
     for (const message of messages) {
         if (message.pending) continue;
-        const line = message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
+        // A person-gated delegate is a question to the person, not feed
+        // noise: folding it into the compact inter-bot stream hid the
+        // 允许/拒绝 buttons entirely (the feed line has no actions), so the
+        // gate asked for confirmation nothing could ever give. It renders
+        // as a full bubble with the decision controls instead.
+        const gated = message.crossNoteId && message.confirm === 'confirm';
+        const line = !gated && message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
             ? botFeedLineOf(message.content || '', self, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
             : null;
         if (line && botFeedLineIsInterBot(line)) {

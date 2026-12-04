@@ -1760,6 +1760,13 @@
     width: 100%;
 }
 
+/* Same reason as the shot rule above: the diagram is a percentage of the
+   bubble, and a shrink-wrapped column would collapse it to the replaced
+   element's 300px default — about half the chat width. */
+.desktop-bot-chat__entry--assistant:has(.amd-figure) {
+    width: 100%;
+}
+
 .desktop-bot-chat__entry:has(.desktop-bot-chat__choices) {
     width: min(520px, 92%);
     background: var(--theme-surface, #fff);
@@ -2261,6 +2268,18 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+}
+
+.desktop-bot-chat__cross-hint {
+    font-size: 12px;
+    color: var(--theme-text-secondary, #667085);
+    padding: 0 2px;
+}
+
+.desktop-bot-chat__cross-decision {
+    font-size: 13px;
+    color: var(--theme-text-secondary, #667085);
+    padding: 4px 2px;
 }
 
 .desktop-bot-chat__choices button {
@@ -4123,7 +4142,20 @@
     white-space: nowrap;
 }
 
-.desktop-bot-materials__strip .desktop-bot-materials__name,
+.desktop-bot-materials__icon {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    object-fit: contain;
+    display: block;
+}
+
+.desktop-bot-materials__strip .desktop-bot-materials__name {
+    flex: 1 1 auto;
+    min-width: 6ch;
+    max-width: 220px;
+}
+
 .desktop-bot-materials__strip .desktop-bot-materials__meta.is-quiet {
     position: absolute;
     width: 1px;
@@ -4142,6 +4174,7 @@
 }
 
 .desktop-bot-materials__strip .desktop-bot-materials__meta {
+    flex-shrink: 0;
     min-width: 0;
     padding-right: 2px;
     overflow: hidden;
@@ -4655,6 +4688,34 @@ button.desktop-bot-feed__file {
     margin: 0;
     font-size: 12px;
     line-height: 1.55;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 上传上限：数字输入 + MB 单位 + 保存按钮，跟在「权限」页的设置行右缘。 */
+.bot-upload-limit__control {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.bot-upload-limit__input {
+    width: 88px;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--theme-border, #d0d5dd);
+    border-radius: 8px;
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #101828);
+    font-size: 0.875rem;
+}
+
+.bot-upload-limit__input:disabled {
+    opacity: 0.6;
+}
+
+.bot-upload-limit__unit {
+    font-size: 12px;
     color: var(--theme-text-muted, #667085);
 }
 

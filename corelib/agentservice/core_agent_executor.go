@@ -559,6 +559,7 @@ type coreAgentCallbacks struct {
 	runtimeRequest           ExecuteRequest
 	runID                    string // req.RunID, set for every run (EarlyStop)
 	finishOnly               bool   // the next model step may call only finish
+	roomSayOnly              bool   // a group-room continuation may call only say
 	enableVerificationProbes bool
 
 	// Host-injected scheduled-task tool (MaClawSrv scheduler).
@@ -2527,6 +2528,36 @@ func (c *coreAgentCallbacks) DesktopFinishArmed() (bool, string) {
 	return true, "desktop"
 }
 
+func (c *coreAgentCallbacks) DesktopRoomSayArmed() (bool, string) {
+	if c == nil || !c.roomSayOnly {
+		return false, ""
+	}
+	return true, "desktop"
+}
+
+func (c *coreAgentCallbacks) ClearDesktopRoomSayStep() {
+	if c != nil {
+		c.roomSayOnly = false
+	}
+}
+
+func (c *coreAgentCallbacks) ArmDesktopRoomSayStep() {
+	if c == nil || strings.TrimSpace(c.messageMetadata["bot_room"]) != "1" {
+		return
+	}
+	c.roomSayOnly = true
+}
+
+func (c *coreAgentCallbacks) DesktopRoomSayStillMissing() bool {
+	if c == nil || strings.TrimSpace(c.messageMetadata["bot_room"]) != "1" {
+		return false
+	}
+	if DesktopRoomSayMissing == nil || strings.TrimSpace(c.runID) == "" {
+		return false
+	}
+	return DesktopRoomSayMissing(c.runID)
+}
+
 func (c *coreAgentCallbacks) BuildTools(userText string) []map[string]interface{} {
 	if c.onlineHelpEmployee() {
 		return c.onlineHelpToolDefinitions()
@@ -3201,6 +3232,13 @@ func (c *coreAgentCallbacks) IsToolAllowedForPromptProfile(name string, profile 
 	// One number from a confirmed metric on the person's computer. Same
 	// light-turn admit as the knowledge search: hub bot and bound module only.
 	if c != nil && strings.TrimSpace(name) == "local_data_ask" && c.hubBotInstance() && c.runtimeToolExposed(name) {
+		return true
+	}
+	// local_task is the only development surface of a Hub bot without a cloud
+	// desktop. A short "开发一个游戏" turn is still that work: keep the module
+	// tool in view, or the bot can only answer with code or a plan. Hub bot and
+	// bound module only, like the knowledge search.
+	if c != nil && strings.TrimSpace(name) == "local_task" && c.hubBotInstance() && c.runtimeToolExposed(name) {
 		return true
 	}
 	if c != nil && strings.TrimSpace(name) == "ssh" && c.botUsesContainer() && c.canUseSSH() {

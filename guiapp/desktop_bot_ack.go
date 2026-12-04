@@ -77,7 +77,7 @@ kind greet: they sent a short greeting, thanks or "nothing"; answer it briefly a
 kind stopped: they asked you to stop and it has stopped; say so plainly, naming the job if given.
 kind idle: they asked you to stop but nothing was running; say so plainly.
 kind pause: they asked you to hold; say you paused and ask whether to stop it entirely or only change what it contains.
-kind continuing: they said continue (or similar) while that same job is already running again; say you are already continuing it, naming the job and the current step if given. Do not say you will do it later.
+kind continuing: they said continue (or similar) while the job named under job already running is still going; say you are picking it back up, naming that job in a few words and, when the current step is given, where it stands. Use the words of that job, never a position in a list (that one, this task). Never answer with a bare 好的/收到, and never say you will do it later.
 kind status_notice: describe the state given under status in one natural sentence, for example a takeover, a hand-back or why a run stopped; give a next step only when it helps.
 kind error: something they asked for did not work; status.stop_reason is the raw cause. Say in plain words what did not happen and what they can do, without error codes, ids, hostnames or the raw wording.
 kind interrupted: the job under status.last_task ended before it finished; say which job and, briefly, why (status.stop_reason), and offer to pick it up again.
@@ -220,7 +220,10 @@ var desktopBotLateReplyBudget = 45 * time.Second
 
 func desktopBotFirstReplyKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "accept", "supplement", "change", "parallel", "files":
+	case "accept", "supplement", "change", "parallel", "files", "continuing":
+		// continuing is a first reply too: it is the line the person reads
+		// right after saying 继续, so it races the models like the others and
+		// must not wait for the ordered attempts.
 		return true
 	}
 	return false

@@ -86,6 +86,9 @@ func deliverDesktopLargeAt(ctx context.Context, scope agentruntime.Scope, resolv
 }
 
 func deliverDesktopLargeAtItem(ctx context.Context, scope agentruntime.Scope, resolved, name string, inlineMax int, itemID string) (string, error) {
+	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, resolved, nil, false); skip {
+		return text, nil
+	}
 	q := desktopShellQuote(resolved)
 	storeAt := inlineMax
 	if strings.HasSuffix(strings.ToLower(name), ".pdf") && storeAt < desktopDeliverLargeMax {

@@ -84,6 +84,36 @@ func TestDesktopInboxTextReadsAndAcksHubMailbox(t *testing.T) {
 	}
 }
 
+func TestDesktopInboxTextFramesRoomSpeechAsThePerson(t *testing.T) {
+	useTempMultibotState(t)
+	var acked []string
+	desktopRemoteInbox = func(_ context.Context, body map[string]any) ([]map[string]any, error) {
+		if body["ack"] != nil {
+			acked, _ = body["ack"].([]string)
+			return nil, nil
+		}
+		return []map[string]any{
+			{"id": "room_1", "from": "human", "kind": "report", "topic": "room", "text": "[群聊 / room room_1 「项目群」] 用户说 / the person said: 你好呀\n回复用 action=say room=room_1。"},
+			{"id": "note_9", "from": "bot_main", "kind": "report", "topic": "reply", "text": "用第一个标题"},
+		}, nil
+	}
+	defer func() { desktopRemoteInbox = nil }()
+	inst := agentservice.Instance{ID: "inst_room", Metadata: map[string]string{"hub_user_id": "alice"}}
+	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
+	text := desktopInboxText(context.Background(), req)
+	roomAt := strings.Index(text, "The person spoke in a group room")
+	teamAt := strings.Index(text, "Messages other bots")
+	if roomAt < 0 || teamAt < 0 || roomAt > teamAt || !strings.Contains(text, "你好呀") || !strings.Contains(text, "action=say") || !strings.Contains(text, "用第一个标题") || !strings.Contains(text, "kind=reply") {
+		t.Fatalf("text = %q", text)
+	}
+	if strings.Contains(text[:teamAt], "Answer one with action=notify_main") {
+		t.Fatalf("room framed as teammate mail: %q", text[:teamAt])
+	}
+	if len(acked) != 2 || acked[0] != "room_1" || acked[1] != "note_9" {
+		t.Fatalf("ack = %#v", acked)
+	}
+}
+
 func TestDesktopNotifyCapAndKeySurviveRestart(t *testing.T) {
 	path := useTempMultibotState(t)
 	var keys []string

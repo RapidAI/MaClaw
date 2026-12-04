@@ -547,6 +547,115 @@ func (s *Service) DesktopUserForBot(tenantID, userID, botID string) string {
 	return resolved
 }
 
+// botFullControl reports whether work delegated inside this owner's team
+// skips the person's approve-first gate. The switch is team-wide — one
+// toggle in the MBot settings, not per bot (2026-12-05, user-decided).
+// The botID argument stays in the signature of the call sites because the
+// gate guards what happens inside the target bot's desktop; the decision
+// itself is the owner's.
+func botFullControl(rec record, ownerUserID, _ string) bool {
+	return strings.EqualFold(strings.TrimSpace(rec.OwnerControlMode[strings.TrimSpace(ownerUserID)]), "full")
+}
+
+// OwnerControlMode reads the team-wide 完全控制/询问 switch for the GUI.
+func (s *Service) OwnerControlMode(ctx context.Context, tenantID, ownerUserID string) (string, error) {
+	if s == nil {
+		return "", ErrSettingsUnavailable
+	}
+	rec, err := s.loadForUser(ctx, tenantID, ownerUserID)
+	if err != nil {
+		return "", err
+	}
+	mode := strings.ToLower(strings.TrimSpace(rec.OwnerControlMode[strings.TrimSpace(ownerUserID)]))
+	if mode != "full" {
+		mode = "ask"
+	}
+	return mode, nil
+}
+
+// SetOwnerControlMode flips the team-wide 完全控制/询问 switch from the
+// MBot settings. mode is "full" or "ask" (empty is ask).
+func (s *Service) SetOwnerControlMode(ctx context.Context, tenantID, ownerUserID, mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "ask"
+	}
+	if mode != "full" && mode != "ask" {
+		return fmt.Errorf("%w: control mode must be full or ask", ErrInvalidInput)
+	}
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
+		return fmt.Errorf("%w: user is required", ErrInvalidInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if rec.OwnerControlMode == nil {
+		rec.OwnerControlMode = map[string]string{}
+	}
+	rec.OwnerControlMode[ownerUserID] = mode
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		return err
+	}
+	// A held backlog releases itself on the next dispatch pass now that the
+	// gate is off; kicking makes that happen now instead of on the next note.
+	if mode == "full" {
+		s.kickDispatch(tenantID, ownerUserID)
+	}
+	return nil
+}
+
+// MaterialUploadMaxMB reads the team-wide largest material file (in MB) the
+// GUI and Hub accept for one bot message. A missing value is the 1 GB
+// default; a stored value outside the supported range is clamped.
+func (s *Service) MaterialUploadMaxMB(ctx context.Context, tenantID, ownerUserID string) (int64, error) {
+	if s == nil {
+		return 0, ErrSettingsUnavailable
+	}
+	rec, err := s.loadForUser(ctx, tenantID, ownerUserID)
+	if err != nil {
+		return 0, err
+	}
+	return materialUploadMaxMBFor(rec, strings.TrimSpace(ownerUserID)), nil
+}
+
+// SetMaterialUploadMaxMB writes the team-wide material upload limit from the
+// MBot settings. The value must be inside the supported range; it is not
+// silently clamped here so the caller sees a bad input.
+func (s *Service) SetMaterialUploadMaxMB(ctx context.Context, tenantID, ownerUserID string, mb int64) error {
+	if mb < desktop.UploadMinMB || mb > desktop.UploadDefaultMB {
+		return fmt.Errorf("%w: upload limit must be %d to %d MB", ErrInvalidInput, desktop.UploadMinMB, desktop.UploadDefaultMB)
+	}
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
+		return fmt.Errorf("%w: user is required", ErrInvalidInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if rec.OwnerMaterialUploadMaxMB == nil {
+		rec.OwnerMaterialUploadMaxMB = map[string]int64{}
+	}
+	rec.OwnerMaterialUploadMaxMB[ownerUserID] = mb
+	return s.save(ctx, tenantID, rec)
+}
+
+// materialUploadMaxMBFor is the effective limit of one owner's bots. It is
+// also used by UploadMaterialChunk before staging a material file.
+func materialUploadMaxMBFor(rec record, ownerUserID string) int64 {
+	mb := rec.OwnerMaterialUploadMaxMB[strings.TrimSpace(ownerUserID)]
+	if mb <= 0 {
+		return desktop.UploadDefaultMB
+	}
+	return desktop.ClampUploadMB(mb)
+}
+
 // SetOwnerDesktopModeDefault sets the desktop_mode new bots of one owner
 // start with. "shared" is stored so it stays distinct from a missing key.
 // Existing bots keep theirs.

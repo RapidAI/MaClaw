@@ -50,7 +50,12 @@ func (p *publishRun) repair(missing []int) (string, error) {
 		if k < 0 || k >= len(p.spec.Files) || swapped[k] {
 			continue
 		}
-		if re, err := reencodePublishJPEG(p.spec.Files[k]); err == nil && re != "" {
+		// Remote files cannot be re-encoded here (the bytes are the
+		// browser's, not this process's); re-pasting the same path still
+		// re-fires the picker's change event.
+		if p.spec.RemoteFiles {
+			swapped[k] = true
+		} else if re, err := reencodePublishJPEG(p.spec.Files[k]); err == nil && re != "" {
 			p.spec.Files[k] = re
 			swapped[k] = true
 		}

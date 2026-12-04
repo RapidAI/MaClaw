@@ -133,8 +133,8 @@ func (c *EnrollmentClient) ResolveHubs(ctx context.Context, email string, invita
 	if phone := normalizeResolvePhoneNumber(email); phone != "" {
 		payload["phone_number"] = phone
 	}
-	if strings.TrimSpace(invitationCode) != "" {
-		payload["invitation_code"] = strings.TrimSpace(invitationCode)
+	if code := strings.ToUpper(strings.TrimSpace(invitationCode)); code != "" {
+		payload["invitation_code"] = code
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -284,8 +284,8 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, cfg EnrollConfig) (*Enrol
 		heartbeat = 5
 	}
 	body["heartbeat_interval_sec"] = heartbeat
-	if cfg.InvitationCode != "" {
-		body["invitation_code"] = cfg.InvitationCode
+	if code := strings.ToUpper(strings.TrimSpace(cfg.InvitationCode)); code != "" {
+		body["invitation_code"] = code
 	}
 	if cfg.Mobile != "" {
 		body["mobile"] = strings.TrimSpace(cfg.Mobile)

@@ -226,7 +226,7 @@ func TestWatchFollowSaysTheStructuredSummaryNotTheLog(t *testing.T) {
 	if !strings.Contains(got, "做成了") || !strings.Contains(got, "F1") {
 		t.Fatalf("summary %q", got)
 	}
-	plain := "训练变慢，会超过时限。"
+	plain := "训练变慢，可能来不及完成。"
 	if kept := desktopLongJobDeliveredOutcome("run_no_steps_follow", agentservice.Message{Content: plain}); kept != plain {
 		t.Fatalf("a reply with no structured finish was replaced: %q", kept)
 	}

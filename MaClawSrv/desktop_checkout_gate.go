@@ -545,6 +545,9 @@ func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutAppr
 		return "", errDesktopCheckoutUnattended
 	}
 	if approval.Takeover {
+		if episode, ok := desktopPaymentEpisodeFor(scope); ok && episode.State == desktopPaymentVerifying {
+			return "", errDesktopCheckoutVerification
+		}
 		// Money movement is the person's own step: hand the desktop over with
 		// the takeover button, exactly like the payment_confirm page-flag
 		// path, instead of asking for a typed confirmation the bot would spend
@@ -555,7 +558,7 @@ func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutAppr
 		// mere chat answer and never moves verification forward.
 		desktopBeginManualPaymentEpisode(scope)
 		noteDesktopPageNeed(scope, "page flags: payment_confirm")
-		noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID, scope.RunID)
+		noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm", scope.RunID)
 		noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm", scope.RunID)
 		noteDesktopResume(scope)
 		desktopNoteRunBlocker(scope.RunID, "payment_confirm")
@@ -597,6 +600,7 @@ var errDesktopCheckoutApprovalUnavailable = checkoutErr("支付确认票据生�
 
 var errDesktopCheckoutUnattended = checkoutErr("这次是自动任务，没有人在对话里确认下单或付款。")
 var errDesktopCheckoutCanceled = checkoutErr("用户已经明确取消这笔支付。不要继续提交订单或付款，直接报告已取消。")
+var errDesktopCheckoutVerification = checkoutErr("这笔支付已经进入核验阶段：不要再点击支付/提交订单，也不要重新发起接管；请读取订单页或 action=shop_readback 核验结果。")
 var errDesktopCheckoutComposite = checkoutErr("已在下单/支付前停下：支付提交必须是一个可核验的单步动作。请把脚本或批量步骤拆开，先完成其他页面修改并用 action=shop_readback 重新核对，然后调用一次 action=shop_submit 提交——不要 probe、不要 click、不要 script 提交控件。")
 
 // desktopCompositeCheckoutRefusal refuses a payment commit hidden inside a

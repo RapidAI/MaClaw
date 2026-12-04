@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // DesktopBotMaterialUpload is Hub's answer to one material chunk. Path
@@ -41,10 +43,16 @@ func (a *App) UploadDesktopBotMaterialChunk(botID, uploadID, name string, offset
 	}
 	body := map[string]any{"upload_id": uploadID, "name": name, "offset": offset, "total": total, "data": data}
 	var out DesktopBotMaterialUpload
-	// The last chunk waits for the whole file to reach the desktop.
+	// The last chunk waits for the whole file to reach the desktop. Size that
+	// wait by the file so a 1 GB video is not cut by the fixed ten minutes;
+	// the small intermediate chunks keep a short deadline.
+	timeout := 10 * time.Minute
+	if total > 0 && offset+int64(len(data)) >= total {
+		timeout = desktop.UploadBudget(total) + 2*time.Minute
+	}
 	// A 409 still names the bytes Hub already has. Return that struct so the
 	// page can resume; a thrown error would drop the body.
-	status, err := a.desktopBotExchange(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/files", body, &out, 10*time.Minute, nil)
+	status, err := a.desktopBotExchange(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/files", body, &out, timeout, nil)
 	if status == http.StatusConflict && out.UploadID != "" {
 		return &out, nil
 	}

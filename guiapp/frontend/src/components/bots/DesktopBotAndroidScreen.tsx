@@ -46,13 +46,16 @@ export const ANDROID_FRAME_POLL_MS = 250;
 // One is inside the 2–3 miss bar; three would hold a dead picture too long.
 export const ANDROID_FRAME_MISS_BEFORE_STALE = 2;
 
-// A healthy adb screencap lasts about one poll (the interval is that budget;
-// shortening it piles full PNGs onto adb and the GUI). The picture is stale
-// when the bytes on screen were last confirmed more than three polls ago: a
-// hung screencap (client timeout 30s) still in flight, or a window that
-// stopped polling while it was hidden. A capture that merely used its budget
-// is still fresh, and a short alt-tab is too.
-export const ANDROID_FRAME_SLOW_MS = ANDROID_FRAME_POLL_MS * 3;
+// The picture is stale when the bytes on screen were last confirmed longer
+// ago than this. It is NOT three polls: the device behind the route takes
+// its own time (a screencap of a phone costs about half a second) and the
+// picture that arrives is already a moment old, so a poll that used its
+// whole budget is the normal case, not a failure. The chip therefore means
+// "nothing new for five seconds": a hung screencap (client timeout 30s)
+// still in flight, or a window that stopped polling while it was hidden.
+// The device reports the same thing itself (frame_state), and this budget
+// is the fallback for a Hub that does not.
+export const ANDROID_FRAME_SLOW_MS = 5000;
 
 // simctl screenshot times out at 12s and commonly takes longer than three
 // Android polls. The iOS lane keeps the same 250ms cadence (never faster)
@@ -98,7 +101,22 @@ function shownFrameSize(img: { naturalWidth: number; naturalHeight: number }, re
     return { w: reported.width, h: reported.height };
 }
 
-type FrameSource = (botId: string) => Promise<{ desktop_state?: string; image_base64?: string; mime?: string; device_name?: string; width?: number; height?: number }>;
+type FrameSource = (botId: string, frameToken?: string) => Promise<{
+    desktop_state?: string;
+    image_base64?: string;
+    mime?: string;
+    device_name?: string;
+    width?: number;
+    height?: number;
+    // frame_state is the device's word about the picture: live, stale, or
+    // unavailable. frame_token identifies the picture the viewer holds.
+    frame_state?: string;
+    frame_token?: string;
+    age_ms?: number;
+    // unchanged means the device answered without the picture because the
+    // screen did not change since the last one.
+    unchanged?: boolean;
+}>;
 type InputSource = (botId: string, input: Record<string, unknown>) => Promise<unknown>;
 
 type Props = {
@@ -126,7 +144,7 @@ type PointerSample = DevicePoint & FrameSize & { pointerId: number; clientX: num
 // A screencap that arrived while a finger was down. Painting it immediately
 // changes the letterbox under that finger, so the lift is mapped with the
 // press's pixel size onto a different bitmap.
-type HeldFrame = { url: string; b64: string; size: string; info: FrameInfo };
+type HeldFrame = { url: string; b64: string; size: string; info: FrameInfo; token: string };
 
 function AndroidExpandIcon() {
     return (
@@ -166,6 +184,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // document is hidden, so the in-flight timer never starts for that gap;
     // this clock is what ages the picture across it.
     const shownAtRef = useRef(0);
+    // The token of the picture in hand. It goes back with the next poll so
+    // a screen that did not change is not sent again.
+    const tokenRef = useRef('');
+    // Whether the device reports the state of its own picture (frame_state).
+    // Once it does, the device is the authority: a poll that takes seconds
+    // is the phone refreshing, not a broken screen, so the local clock must
+    // not call a working picture stale.
+    const deviceSaysRef = useRef(false);
     const heldRef = useRef<HeldFrame | null>(null);
     const genRef = useRef(0);
     const missRef = useRef(0);
@@ -182,6 +208,8 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         shownRef.current = '';
         shownSizeRef.current = '';
         shownAtRef.current = 0;
+        tokenRef.current = '';
+        deviceSaysRef.current = false;
         missRef.current = 0;
         heldRef.current = null;
         pressRef.current = null;
@@ -204,6 +232,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         shownRef.current = held.b64;
         shownSizeRef.current = held.size;
         shownAtRef.current = Date.now();
+        tokenRef.current = held.token;
         setStale(false);
         setFrame(held.url);
         setInfo(held.info);
@@ -272,7 +301,12 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             // so a bot switch or unmount cannot mark the next picture stale.
             window.clearTimeout(slow);
             slow = 0;
-            if (shownRef.current) {
+            // Arm only while a bitmap is up, and only while the device does
+            // not report the state of its own picture. A device that says
+            // "live" is the authority about its picture: the poll below may
+            // take seconds because the phone is refreshing, and the local
+            // clock would call that working screen stale.
+            if (shownRef.current && !deviceSaysRef.current) {
                 // Hidden ticks return above, so this runs on the first look
                 // after polling stopped. A picture already older than a
                 // healthy capture is stale before the next PNG arrives.
@@ -284,16 +318,40 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 }, staleMs);
             }
             try {
-                const out = await readFrame(botId);
+                const out = await readFrame(botId, tokenRef.current);
                 if (!alive || gen !== genRef.current) return;
-                if (String(out?.desktop_state || '') !== 'running' || !out?.image_base64) {
+                // The device's own word about the picture. It is asked once
+                // and remembered: the local clock is only the fallback for a
+                // Hub that does not say.
+                if (String(out?.frame_state || '') !== '') deviceSaysRef.current = true;
+                if (String(out?.desktop_state || '') !== 'running') {
                     // asleep keeps the workspace's sleep card; an empty body
                     // is an unknown state, not a picture to swap in. Either
                     // still counts as a miss so one bad answer cannot flash.
                     noteMiss();
                     return;
                 }
+                if (String(out?.frame_state || '') === 'stale') {
+                    // The device says the screen stopped refreshing. The
+                    // last picture stays; the chip says it is not live.
+                    setStale(true);
+                    return;
+                }
+                if (!out?.image_base64) {
+                    if (out?.unchanged) {
+                        // The screen did not move. The picture in hand is
+                        // the current one, so the clock moves and nothing
+                        // is missing.
+                        missRef.current = 0;
+                        shownAtRef.current = Date.now();
+                        setStale(prev => (prev ? false : prev));
+                        return;
+                    }
+                    noteMiss();
+                    return;
+                }
                 const b64 = String(out.image_base64);
+                const token = String(out.frame_token || '');
                 const size = `${Number(out.width || 0)}x${Number(out.height || 0)}|${String(out.device_name || '')}`;
                 const held = heldRef.current;
                 const sameAsHeld = held != null && held.b64 === b64 && held.size === size;
@@ -322,7 +380,15 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     height: Number(out.height || 0),
                 };
                 if (pressRef.current) {
-                    heldRef.current = { url, b64, size, info: nextInfo };
+                    heldRef.current = { url, b64, size, info: nextInfo, token };
+                    // The token of the held picture goes back with the next
+                    // poll even while the finger is down: these are the bytes
+                    // the device last gave, so a screen that did not change
+                    // is answered without them. Keeping the token of the
+                    // older picture on screen would ask the device for a
+                    // picture it already sent, and every tick of a drag
+                    // would pull a whole JPEG again.
+                    tokenRef.current = token;
                     // The bitmap stays put until the finger lifts, but these
                     // bytes were confirmed. The stale clock is the last frame
                     // we actually got, same as a still screen that is not
@@ -336,6 +402,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 shownRef.current = b64;
                 shownSizeRef.current = size;
                 shownAtRef.current = Date.now();
+                tokenRef.current = token;
                 setStale(false);
                 setFrame(url);
                 setInfo(nextInfo);

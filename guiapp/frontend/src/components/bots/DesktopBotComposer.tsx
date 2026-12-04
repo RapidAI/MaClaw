@@ -23,6 +23,10 @@ interface DesktopBotComposerProps {
     onChange: (next: string) => void;
     onSubmit: () => void;
     disabled?: boolean;
+    /** Unsent text belongs to one bot. When the open bot changes during an
+     *  ↑↓ history walk, the text that bot should keep is handed back here
+     *  and is not written into the bot now on screen. */
+    onLeaveBotDraft?: (botId: string, draft: string) => void;
     placeholder: string;
     ariaLabel: string;
     sendLabel: string;
@@ -60,6 +64,7 @@ export function DesktopBotComposer({
     onChange,
     onSubmit,
     disabled = false,
+    onLeaveBotDraft,
     placeholder,
     ariaLabel,
     sendLabel,
@@ -74,21 +79,38 @@ export function DesktopBotComposer({
     const textComposition = useTextCompositionGuard();
     const [history, setHistory] = useState<string[]>(() => botInputHistory(userId));
     const seenScope = useRef({ userId, botId });
+    // Committed text of the bot still on screen. The value prop already belongs
+    // to the next bot when the leave effect runs, so the effect reads this.
+    // Updated only while the owner is unchanged; a switch must not overwrite it
+    // with the next bot's draft before that read.
+    const committedRef = useRef(value);
+    if (seenScope.current.userId === userId && seenScope.current.botId === botId) {
+        committedRef.current = value;
+    }
+    const valueRef = useRef(value);
+    valueRef.current = value;
     const exitHistoryRef = useRef<() => boolean>(() => false);
     const listboxDomId = useId();
     const historyListboxId = `desktop-bot-input-history-${listboxDomId}`;
 
+    // A history recall moves the caret on the next frame. Switching bots
+    // before that frame must not focus this field or place the caret with
+    // the previous bot's line.
+    const applyEpoch = useRef(0);
     const applyInputValue = useCallback((next: string) => {
         onChange(next);
+        const epoch = ++applyEpoch.current;
         requestAnimationFrame(() => {
+            if (epoch !== applyEpoch.current) return;
             const el = inputRef.current;
             if (!el) return;
             el.focus();
-            el.setSelectionRange(next.length, next.length);
+            const caret = Math.min(next.length, el.value.length);
+            el.setSelectionRange(caret, caret);
         });
     }, [onChange]);
 
-    const { exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, rememberHistoryEdit, resetHistoryBrowsing } = useAssistantInputHistory({
+    const { exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, releaseHistoryDraft, rememberHistoryEdit, resetHistoryBrowsing } = useAssistantInputHistory({
         applyInputValue,
         inputRef,
         inputValue: value,
@@ -98,19 +120,47 @@ export function DesktopBotComposer({
     const buffered = useBufferedComposerValue(value, useCallback((next: string) => {
         rememberHistoryEdit(next);
         onChange(next);
-    }, [onChange, rememberHistoryEdit]));
+    }, [onChange, rememberHistoryEdit]), `${userId}\0${botId}`);
+    const takeAbandonedRef = useRef(buffered.takeAbandonedComposition);
+    takeAbandonedRef.current = buffered.takeAbandonedComposition;
     exitHistoryRef.current = exitHistoryBrowsing;
+    const releaseHistoryDraftRef = useRef(releaseHistoryDraft);
+    releaseHistoryDraftRef.current = releaseHistoryDraft;
+    const onLeaveBotDraftRef = useRef(onLeaveBotDraft);
+    onLeaveBotDraftRef.current = onLeaveBotDraft;
     // Mount already read this account. A later account loads its own cache.
-    // Switching bots leaves the ↑↓ walk and puts back the draft from before it,
-    // so the recalled line is not stuck in the other bot's box.
+    // Switching bots leaves the ↑↓ walk. With onLeaveBotDraft, the text that
+    // bot should keep goes back to the bot being left. Otherwise it is
+    // written into the shared field so a recalled line is not stuck there.
     useEffect(() => {
         const prev = seenScope.current;
         const userChanged = prev.userId !== userId;
         const botChanged = prev.botId !== botId;
         seenScope.current = { userId, botId };
         if (!userChanged && !botChanged) return;
+        applyEpoch.current += 1;
         if (userChanged) setHistory(botInputHistory(userId));
-        if (!exitHistoryRef.current()) resetHistoryBrowsing();
+        const leave = onLeaveBotDraftRef.current;
+        // An IME composition that has not committed still belongs to the bot
+        // being left. A handoff can switch bots without blurring the field, so
+        // compositionend would otherwise write that text onto the new bot.
+        // The buffer already dropped the mirror; blur ends the native session.
+        // Opening the IME copies the whole field into that mirror. If the text
+        // is still the committed line, a history preview was not edited, and
+        // the draft from before the walk comes back.
+        const prevCommitted = committedRef.current;
+        const abandoned = takeAbandonedRef.current();
+        const draft = releaseHistoryDraftRef.current();
+        if (leave) {
+            if (abandoned !== null && abandoned !== prevCommitted) leave(prev.botId, abandoned);
+            else if (draft !== null) leave(prev.botId, draft);
+            else if (abandoned !== null) leave(prev.botId, abandoned);
+            if (abandoned !== null) inputRef.current?.blur();
+        } else {
+            if (abandoned !== null) inputRef.current?.blur();
+            if (!exitHistoryRef.current()) resetHistoryBrowsing();
+        }
+        committedRef.current = valueRef.current;
     }, [botId, resetHistoryBrowsing, userId]);
 
     const applyAutocompleteValue = useCallback((next: string) => {

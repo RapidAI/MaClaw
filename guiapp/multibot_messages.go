@@ -172,9 +172,20 @@ func firstNonEmptyMB(v ...string) string {
 	return ""
 }
 
+// desktopRoomMailNote is the person's group-room line sitting in the
+// primary mailbox. The cloud bot answers it with action=say. This GUI must
+// not ack it and must not wake the local main bot: acking it is what kept
+// Hub from starting that reply while the app was open.
+func desktopRoomMailNote(n DesktopBotCrossNote) bool {
+	if strings.EqualFold(strings.TrimSpace(n.Topic), "room") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(n.Text), "[群聊")
+}
+
 // pollReports reads the primary's Hub mailbox: it acks what the previous
 // read handed over, then delivers whatever is still unacked (the backlog
-// after a restart included).
+// after a restart included). Group-room notes are left unacked.
 func (mb *multiBot) pollReports(ctx context.Context) {
 	h := mb.hubNotes()
 	if h == nil {
@@ -195,6 +206,9 @@ func (mb *multiBot) pollReports(ctx context.Context) {
 		relay = r
 	}
 	for _, n := range notes {
+		if desktopRoomMailNote(n) {
+			continue
+		}
 		taken := true
 		if n.From != relay {
 			arts := append(append([]string(nil), n.Artifacts...), mb.fetchMailFiles(ctx, n)...)

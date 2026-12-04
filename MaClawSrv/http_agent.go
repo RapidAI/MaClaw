@@ -307,6 +307,7 @@ func (s *HTTPServer) handleSendMessage(w http.ResponseWriter, r *http.Request, p
 	defer releaseDesktop()
 	allowMessageResponseWrite(w)
 	shotCtx, shot := withDesktopShotSlot(r.Context())
+	desktopArmInboundTurn(shotCtx, shot, in.Content, agentruntime.Scope{TenantID: desktopTenantID, UserID: desktopUserID, InstanceID: shotID}, !noDesktop)
 	sess, run, msg, err := s.svc.SendMessage(shotCtx, p, shotID, in)
 	imageCount := 0
 	fileCount := 0
@@ -552,7 +553,7 @@ func (s *HTTPServer) handlePostMessage(w http.ResponseWriter, r *http.Request, p
 	defer releaseDesktop()
 	allowMessageResponseWrite(w)
 	shotCtx, shot := withDesktopShotSlot(r.Context())
-	noteDesktopRequest(shot, in.Content)
+	desktopArmInboundTurn(shotCtx, shot, in.Content, agentruntime.Scope{TenantID: desktopTenantID, UserID: desktopUserID, InstanceID: shotID}, !noDesktop)
 	run, msg, err := s.svc.PostMessage(shotCtx, p, shotID, r.PathValue("sessionId"), in)
 	if err == nil && !noDesktop {
 		dropUnaskedDesktopShot(shot, in.Content, msg)
@@ -629,9 +630,11 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 		}
 		next, slot := withDesktopShotSlot(ctx)
 		shot = slot
+		text := ""
 		if len(request) > 0 {
-			noteDesktopRequest(slot, request[0])
+			text = request[0]
 		}
+		desktopArmInboundTurn(next, slot, text, agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID}, !noDesktop)
 		botlog.Write(botID, "srv.desktop_prepare", nil, "instance", instanceID)
 		return next
 	}

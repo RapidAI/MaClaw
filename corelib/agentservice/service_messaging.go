@@ -34,6 +34,10 @@ var DesktopTurnNeedsFinish func(runID string) bool
 // the turn on it once the declaring batch is committed.
 var DesktopFinishSentence func(runID string) (string, bool)
 
+// DesktopRoomSayMissing reports a group-room turn that has not posted
+// action=say. Nil leaves the turn alone. MaClawSrv sets it from the say ledger.
+var DesktopRoomSayMissing func(runID string) bool
+
 func (s *Service) SendMessage(ctx context.Context, p Principal, instanceID string, in SendMessageInput) (*Session, *Run, *Message, error) {
 	if err := s.beginRequest(); err != nil {
 		return nil, nil, nil, err

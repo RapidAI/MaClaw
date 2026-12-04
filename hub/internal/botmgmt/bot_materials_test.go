@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
@@ -132,7 +133,7 @@ func TestUploadMaterialOwnerOnlyAndFolderFallback(t *testing.T) {
 	for _, bad := range []MaterialChunk{
 		{UploadID: "short", Name: "a", Total: 1, Data: []byte("a")},
 		{UploadID: "up-12345678", Name: "..", Total: 1, Data: []byte("a")},
-		{UploadID: "up-12345678", Name: "a", Total: 201 << 20, Data: []byte("a")},
+		{UploadID: "up-12345678", Name: "a", Total: desktop.UploadHardMax + 1, Data: []byte("a")},
 		{UploadID: "up-12345678", Name: "a", Total: 1, Data: []byte("ab")},
 	} {
 		if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", bad); !errors.Is(err, ErrInvalidInput) {
@@ -264,4 +265,51 @@ func TestMaterialUploadsDoNotShareOneLock(t *testing.T) {
 		t.Fatal("second upload blocked behind the first")
 	}
 	close(release)
+}
+
+func TestMaterialUploadLimitIsTeamWide(t *testing.T) {
+	// No stored value: the 1 GB team default accepts a 300 MB file even
+	// though other desktop transfer paths keep the 200 MB default.
+	svc, _ := materialService(t, []Bot{{ID: "bot_a", Name: "助手", OwnerUserID: "alice"}})
+	ctx := context.Background()
+	up, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
+		UploadID: "up-default1", Name: "a.txt", Offset: 0, Total: 300 << 20, Data: []byte("a"),
+	})
+	if err != nil || up.Done || up.Received != 1 {
+		t.Fatalf("default limit %+v %v", up, err)
+	}
+	if mb, err := svc.MaterialUploadMaxMB(ctx, "t1", "alice"); err != nil || mb != desktop.UploadDefaultMB {
+		t.Fatalf("default read %d %v", mb, err)
+	}
+	// A stored 200 MB limit refuses 201 MB.
+	if err := svc.SetMaterialUploadMaxMB(ctx, "t1", "alice", desktop.UploadMinMB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
+		UploadID: "up-limit1", Name: "b.txt", Offset: 0, Total: 201 << 20, Data: []byte("a"),
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("low limit accepted: %v", err)
+	}
+	// The setting is per owner.
+	if mb, err := svc.MaterialUploadMaxMB(ctx, "t1", "bob"); err != nil || mb != desktop.UploadDefaultMB {
+		t.Fatalf("other owner limit %d %v", mb, err)
+	}
+	// Out-of-range values are rejected, not silently clamped.
+	for _, bad := range []int64{0, 1, desktop.UploadMinMB - 1, desktop.UploadDefaultMB + 1} {
+		if err := svc.SetMaterialUploadMaxMB(ctx, "t1", "alice", bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("limit %d accepted: %v", bad, err)
+		}
+	}
+	// A hand-edited record above the hard ceiling clamps on read.
+	rec, err := svc.load(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.OwnerMaterialUploadMaxMB["alice"] = 5000
+	if err := svc.save(ctx, "t1", rec); err != nil {
+		t.Fatal(err)
+	}
+	if mb, err := svc.MaterialUploadMaxMB(ctx, "t1", "alice"); err != nil || mb != desktop.UploadDefaultMB {
+		t.Fatalf("clamped read %d %v", mb, err)
+	}
 }

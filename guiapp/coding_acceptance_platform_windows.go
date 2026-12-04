@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,6 @@ import (
 	"unsafe"
 
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
-	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 	"golang.org/x/sys/windows"
 )
@@ -60,6 +60,7 @@ func platformAcceptanceListens(project string) []acceptanceListen {
 type realDesktopSession struct {
 	exe     string
 	cleanup func()
+	claimed uintptr
 }
 
 func (s *realDesktopSession) Start(ctx context.Context, exe, dir string) (int, func(), error) {
@@ -112,22 +113,70 @@ func (s *realDesktopSession) Start(ctx context.Context, exe, dir string) (int, f
 			_ = windows.CloseHandle(proc)
 		})
 	}
+	if err := acceptanceWaitOwnedWindow(ctx, pid, exe); err != nil {
+		kill()
+		return 0, nil, err
+	}
+	return pid, kill, nil
+}
+
+// acceptanceWaitOwnedWindow waits until the started process has a visible
+// window of this executable and that window's thread dispatches messages.
+// CreateWindow returns before the message loop runs. SendInput and a
+// caption read both wait on that loop, so a visible window is not enough.
+// The wait stays inside acceptanceAttachWindow. A window that never
+// answers is errAcceptanceHung.
+func acceptanceWaitOwnedWindow(ctx context.Context, pid int, exe string) error {
 	deadline := acceptanceNow().Add(acceptanceAttachWindow)
+	sawWindow := false
 	for {
-		obs, ok := acceptanceObservePID(pid)
-		if ok && acceptanceSameImage(obs.Image, exe) {
-			return pid, kill, nil
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if ctx.Err() != nil {
-			kill()
-			return 0, nil, ctx.Err()
+		inspect := acceptanceInspectOwned
+		if inspect == nil {
+			inspect = acceptanceInspectProcessWindow
+		}
+		hwnd, obs, err := inspect(pid, false)
+		ready := err == nil && hwnd != 0 && acceptanceSameImage(obs.Image, exe)
+		if ready || errors.Is(err, errAcceptanceHung) {
+			sawWindow = true
+		}
+		if ready && acceptanceWindowPumps(hwnd) {
+			return nil
 		}
 		if !acceptanceNow().Before(deadline) {
-			kill()
-			return 0, nil, errors.New("没有等到该进程的可见窗口")
+			if sawWindow {
+				return errAcceptanceHung
+			}
+			return errors.New("没有等到该进程的可见窗口")
 		}
 		acceptanceWait(50 * time.Millisecond)
 	}
+}
+
+// acceptanceWindowPumps reports whether the window thread dispatched one
+// WM_NULL. The probe is bounded, and a test hook is the only caller under
+// go test.
+func acceptanceWindowPumps(hwnd uintptr) bool {
+	if acceptanceWindowPumpsHook != nil {
+		return acceptanceWindowPumpsHook(hwnd)
+	}
+	if hwnd == 0 || testing.Testing() {
+		return false
+	}
+	var result uintptr
+	r, _, _ := acceptanceSendMessageTimeout.Call(
+		hwnd,
+		acceptanceWMNull,
+		0,
+		0,
+		acceptanceSMTOAbortIfHung,
+		uintptr(acceptancePumpWaitMS),
+		uintptr(unsafe.Pointer(&result)),
+	)
+	runtime.KeepAlive(&result)
+	return r != 0
 }
 
 func (s *realDesktopSession) Observe(ctx context.Context, pid int) (desktopObservation, error) {
@@ -143,24 +192,16 @@ func (s *realDesktopSession) Observe(ctx context.Context, pid int) (desktopObser
 		}
 		return obs, nil
 	}
-	_, obs, ok := acceptanceInspectProcessWindow(pid, true)
-	if !ok {
-		return desktopObservation{}, errors.New("没有可见窗口")
+	_, obs, err := acceptanceInspectProcessWindow(pid, true)
+	if err != nil {
+		return desktopObservation{}, err
 	}
 	return obs, nil
 }
 
 func (s *realDesktopSession) Click(ctx context.Context, pid, x, y int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.claimOwned(ctx, pid); err != nil {
-		return err
-	}
-	// One foreground read authorizes the point. A later read could be a
-	// different window whose rectangle still contains the coordinate.
-	obs, ok := s.foreground()
-	if err := acceptanceDesktopAuthorize(obs, ok, s.exe, ""); err != nil {
+	obs, err := s.authorizeClaimed(ctx, pid, "")
+	if err != nil {
 		return err
 	}
 	if why := acceptanceClickOutside(obs, x, y); why != "" {
@@ -169,10 +210,105 @@ func (s *realDesktopSession) Click(ctx context.Context, pid, x, y int) error {
 	return acceptanceSendDesktopClick(x, y)
 }
 
+// authorizeClaimed activates the started process window, then reads the
+// foreground once. That read is the send authority. A later read must not
+// authorize a different window whose rectangle still contains the point.
+// The process id on that read must be the process this session started,
+// and the window must be the one just activated. Caption collection runs
+// inside the read and can take long enough for focus to move, so the
+// foreground is checked again immediately before the caller sends input.
+func (s *realDesktopSession) authorizeClaimed(ctx context.Context, pid int, key string) (desktopObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return desktopObservation{}, err
+	}
+	if err := s.claimOwned(ctx, pid); err != nil {
+		return desktopObservation{}, err
+	}
+	obs, ok := s.foreground()
+	if obs.unresponsive {
+		return desktopObservation{}, &acceptanceDesktopDriveFault{
+			detail: "observe_failed",
+			reason: "观察窗口失败：窗口没有响应。没有发送键鼠。",
+		}
+	}
+	if err := acceptanceDesktopAuthorize(obs, ok, s.exe, key); err != nil {
+		return desktopObservation{}, err
+	}
+	if !acceptanceClaimedProcess(obs, pid) {
+		return desktopObservation{}, &acceptanceDesktopDriveFault{
+			detail: "image_mismatch",
+			reason: "前台映像路径与刚构建的程序不一致，没有点击也没有按键。",
+		}
+	}
+	if !acceptanceClaimedWindow(obs, s.claimed) {
+		return desktopObservation{}, &acceptanceDesktopDriveFault{
+			detail: "image_mismatch",
+			reason: "前台窗口不是刚激活的那个，没有点击也没有按键。",
+		}
+	}
+	return acceptanceConfirmForegroundStill(obs)
+}
+
+// acceptanceConfirmForegroundStill refuses when focus left the window the
+// authorizing read named. It does not adopt whatever is in front now.
+// A test foreground hook never calls GetForegroundWindow.
+func acceptanceConfirmForegroundStill(obs desktopObservation) (desktopObservation, error) {
+	if acceptanceReadForeground != nil {
+		return obs, nil
+	}
+	live := acceptanceLiveForegroundHWND()
+	if !acceptanceClaimedWindow(obs, live) {
+		return desktopObservation{}, &acceptanceDesktopDriveFault{
+			detail: "image_mismatch",
+			reason: "前台窗口不是刚激活的那个，没有点击也没有按键。",
+		}
+	}
+	return acceptanceRefreshOwnedRect(obs, live), nil
+}
+
+func acceptanceLiveForegroundHWND() uintptr {
+	hwnd, _, _ := acceptanceGetForegroundWindow.Call()
+	return hwnd
+}
+
+// acceptanceRefreshOwnedRect replaces the click rectangle with the one the
+// window has at send time. The caption walk can outlast a move or resize.
+func acceptanceRefreshOwnedRect(obs desktopObservation, hwnd uintptr) desktopObservation {
+	left, top, right, bottom, ok := acceptanceWindowRect(hwnd)
+	if !ok {
+		return obs
+	}
+	obs.Left, obs.Top, obs.Right, obs.Bottom = left, top, right, bottom
+	obs.HasBounds = right > left && bottom > top
+	obs.Covers = acceptanceRectCovers(left, top, right, bottom)
+	return obs
+}
+
+// acceptanceClaimedWindow reports whether this foreground read is the
+// top-level window claimOwned just activated. A test hook does not record
+// a window id.
+func acceptanceClaimedWindow(obs desktopObservation, hwnd uintptr) bool {
+	if acceptanceReadForeground != nil {
+		return true
+	}
+	return hwnd != 0 && obs.windowID == hwnd
+}
+
+// acceptanceClaimedProcess reports whether this foreground read belongs to
+// the process the session started. A test hook supplies the observation and
+// does not record a process id.
+func acceptanceClaimedProcess(obs desktopObservation, pid int) bool {
+	if acceptanceReadForeground != nil {
+		return true
+	}
+	return pid > 0 && obs.processID == pid
+}
+
 // claimOwned makes the started process's window the foreground. SendInput
 // is delivered to the foreground window, and the authorizing read runs
 // after this returns.
 func (s *realDesktopSession) claimOwned(ctx context.Context, pid int) error {
+	s.claimed = 0
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -182,26 +318,32 @@ func (s *realDesktopSession) claimOwned(ctx context.Context, pid int) error {
 	if testing.Testing() {
 		return nil
 	}
-	return acceptanceClaimProcessWindow(pid)
+	hwnd, err := acceptanceClaimProcessWindow(pid)
+	if err != nil {
+		return err
+	}
+	s.claimed = hwnd
+	return nil
 }
 
-func acceptanceClaimProcessWindow(pid int) error {
-	hwnd, _, ok := acceptanceInspectProcessWindow(pid, false)
-	if !ok || hwnd == 0 {
-		log.Printf("[coding-acceptance] desktop pid=%d has no visible window", pid)
-		return &acceptanceDesktopDriveFault{
-			detail: "observe_failed",
-			reason: "观察窗口失败：没有可见窗口。没有发送键鼠。",
+func acceptanceClaimProcessWindow(pid int) (uintptr, error) {
+	hwnd, _, err := acceptanceInspectProcessWindow(pid, false)
+	if err != nil || hwnd == 0 {
+		log.Printf("[coding-acceptance] desktop pid=%d window: %v", pid, err)
+		reason := "观察窗口失败：没有可见窗口。没有发送键鼠。"
+		if errors.Is(err, errAcceptanceHung) {
+			reason = "观察窗口失败：窗口没有响应。没有发送键鼠。"
 		}
+		return 0, &acceptanceDesktopDriveFault{detail: "observe_failed", reason: reason}
 	}
 	if err := accessibility.ActivateWindow(uint64(hwnd)); err != nil {
 		log.Printf("[coding-acceptance] desktop pid=%d focus: %v", pid, err)
-		return &acceptanceDesktopDriveFault{
+		return 0, &acceptanceDesktopDriveFault{
 			detail: "focus_failed",
 			reason: acceptanceReasonNotForeground,
 		}
 	}
-	return nil
+	return hwnd, nil
 }
 
 func (s *realDesktopSession) foreground() (desktopObservation, bool) {
@@ -236,33 +378,8 @@ func acceptanceSendDesktopKey(key string) error {
 }
 
 func (s *realDesktopSession) allowInput(ctx context.Context, pid int, key string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.claimOwned(ctx, pid); err != nil {
-		return err
-	}
-	obs, ok := s.foreground()
-	return acceptanceDesktopAuthorize(obs, ok, s.exe, key)
-}
-
-func registerAcceptanceComputerUse(exe string) func() {
-	owner := "coding-acceptance:" + acceptancePathKey(exe)
-	cfg := computeruse.DefaultConfig()
-	cfg.TargetApps = nil
-	cfg.MaxSteps = computeruse.DefaultConfig().MaxSteps
-	sess := computeruse.NewSession(cfg)
-	globalComputerUse.mu.Lock()
-	if globalComputerUse.sessions == nil {
-		globalComputerUse.sessions = map[string]*computeruse.Session{}
-	}
-	globalComputerUse.sessions[owner] = sess
-	globalComputerUse.mu.Unlock()
-	return func() {
-		globalComputerUse.mu.Lock()
-		delete(globalComputerUse.sessions, owner)
-		globalComputerUse.mu.Unlock()
-	}
+	_, err := s.authorizeClaimed(ctx, pid, key)
+	return err
 }
 
 type acceptanceListenRow struct {
@@ -387,109 +504,259 @@ func acceptanceProcessImage(pid uint32) (string, bool) {
 }
 
 var (
-	acceptanceUser32              = windows.NewLazySystemDLL("user32.dll")
-	acceptanceEnumWindows         = acceptanceUser32.NewProc("EnumWindows")
-	acceptanceGetWindowThreadPID  = acceptanceUser32.NewProc("GetWindowThreadProcessId")
-	acceptanceIsWindowVisible     = acceptanceUser32.NewProc("IsWindowVisible")
-	acceptanceGetWindowText       = acceptanceUser32.NewProc("GetWindowTextW")
-	acceptanceGetClassName        = acceptanceUser32.NewProc("GetClassNameW")
-	acceptanceGetWindowRect       = acceptanceUser32.NewProc("GetWindowRect")
-	acceptanceGetSystemMetrics    = acceptanceUser32.NewProc("GetSystemMetrics")
-	acceptanceGetForegroundWindow = acceptanceUser32.NewProc("GetForegroundWindow")
-	acceptanceEnumChildWindows    = acceptanceUser32.NewProc("EnumChildWindows")
-	acceptanceGetGUIThreadInfo    = acceptanceUser32.NewProc("GetGUIThreadInfo")
-	acceptanceGetWindowLong       = acceptanceUser32.NewProc("GetWindowLongW")
-	acceptanceWindowEnumMu        sync.Mutex
-	acceptanceChildLabelsSlot     []string
-	acceptanceSawPasswordEdit     bool
-	acceptanceChildEnumCB         = windows.NewCallback(acceptanceCollectChildLabel)
+	acceptanceUser32                = windows.NewLazySystemDLL("user32.dll")
+	acceptanceEnumWindows           = acceptanceUser32.NewProc("EnumWindows")
+	acceptanceGetWindowThreadPID    = acceptanceUser32.NewProc("GetWindowThreadProcessId")
+	acceptanceIsWindowVisible       = acceptanceUser32.NewProc("IsWindowVisible")
+	acceptanceSendMessageTimeout    = acceptanceUser32.NewProc("SendMessageTimeoutW")
+	acceptanceInternalGetWindowText = acceptanceUser32.NewProc("InternalGetWindowText")
+	acceptanceGetClassName          = acceptanceUser32.NewProc("GetClassNameW")
+	acceptanceGetWindowRect         = acceptanceUser32.NewProc("GetWindowRect")
+	acceptanceGetSystemMetrics      = acceptanceUser32.NewProc("GetSystemMetrics")
+	acceptanceGetForegroundWindow   = acceptanceUser32.NewProc("GetForegroundWindow")
+	acceptanceEnumChildWindows      = acceptanceUser32.NewProc("EnumChildWindows")
+	acceptanceGetGUIThreadInfo      = acceptanceUser32.NewProc("GetGUIThreadInfo")
+	acceptanceGetWindowLong         = acceptanceUser32.NewProc("GetWindowLongW")
+	acceptanceIsHungAppWindow       = acceptanceUser32.NewProc("IsHungAppWindow")
+	acceptanceDwm                   = windows.NewLazySystemDLL("dwmapi.dll")
+	acceptanceDwmGetWindowAttribute = acceptanceDwm.NewProc("DwmGetWindowAttribute")
+	acceptanceWindowEnumMu          sync.Mutex
+	acceptanceChildLabelsSlot       []string
+	acceptanceSawPasswordEdit       bool
+	acceptanceChildCaptionHung      bool
+	acceptanceChildEnumCB           = windows.NewCallback(acceptanceCollectChildLabel)
 	// NewCallback pins a thunk for the process lifetime. The window wait calls
 	// EnumWindows every 50ms, so this one callback is reused.
 	acceptanceEnumWindowsCB = windows.NewCallback(acceptanceEnumTopWindow)
 )
 
-const acceptanceESPassword = 0x0020
+const (
+	acceptanceESPassword      = 0x0020
+	acceptanceWSExToolWindow  = 0x00000080
+	acceptanceWSExNoActivate  = 0x08000000
+	acceptanceWMNull          = 0x0000
+	acceptanceWMGetText       = 0x000D
+	acceptanceSMTOAbortIfHung = 0x0002
+	acceptanceCaptionWaitMS   = 500
+	acceptancePumpWaitMS      = 50
+	// acceptanceGWLExStyle is GWL_EXSTYLE (-20). A signed conversion to
+	// uintptr does not compile.
+	acceptanceGWLExStyle = ^uintptr(19)
+	acceptanceDWMCloaked = 14
+)
+
+var errAcceptanceNoWindow = errors.New("没有可见窗口")
 
 type acceptanceWinScan struct {
-	pid   int
-	hwnd  uintptr
-	tid   uintptr
-	area  int
-	obs   desktopObservation
-	found bool
+	pid     int
+	hwnd    uintptr
+	tid     uintptr
+	area    int
+	frame   bool
+	obs     desktopObservation
+	found   bool
+	sawHung bool
 }
 
 func acceptanceEnumTopWindow(hwnd, lparam uintptr) uintptr {
 	target := (*acceptanceWinScan)(unsafe.Pointer(lparam))
 	var winPID uint32
 	tid, _, _ := acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
+	runtime.KeepAlive(&winPID)
 	if int(winPID) != target.pid {
 		return 1
 	}
+	// Geometry and style only. GetWindowText sends WM_GETTEXT and would
+	// stall this callback, and the attach poll, on a thread that is not
+	// pumping messages yet. Hidden windows return before the hung and
+	// cloak queries; a hung or empty window returns before the cloak query.
 	vis, _, _ := acceptanceIsWindowVisible.Call(hwnd)
 	if vis == 0 {
 		return 1
 	}
-	left, top, right, bottom, okRect := acceptanceWindowRect(hwnd)
-	area := 0
-	if okRect && right > left && bottom > top {
-		area = (right - left) * (bottom - top)
+	left, top, right, bottom, area := acceptanceWindowArea(hwnd)
+	hung := acceptanceWindowHung(hwnd)
+	if hung && area > 0 {
+		target.sawHung = true
 	}
-	// Keep the largest frame. A later window of the same size stays behind
-	// the topmost one already recorded.
-	if target.found && area <= target.area {
+	if hung || area <= 0 || acceptanceWindowCloaked(hwnd) {
 		return 1
 	}
-	title := acceptanceWindowText(acceptanceGetWindowText, hwnd, 512)
-	class := acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
+	next := acceptanceOwnedRank{frame: acceptanceWindowIsFrame(hwnd), area: area}
+	best := acceptanceOwnedRank{frame: target.frame, area: target.area}
+	if !acceptancePreferOwnedWindow(target.found, best, next) {
+		return 1
+	}
 	target.hwnd = hwnd
 	target.tid = tid
 	target.area = area
+	target.frame = next.frame
 	target.obs = desktopObservation{
-		Title:  title,
-		Class:  class,
-		Covers: acceptanceWindowCovers(hwnd),
-	}
-	if okRect {
-		target.obs.Left, target.obs.Top, target.obs.Right, target.obs.Bottom = left, top, right, bottom
-		target.obs.HasBounds = area > 0
+		HasBounds: true,
+		Left:      left,
+		Top:       top,
+		Right:     right,
+		Bottom:    bottom,
 	}
 	target.found = true
 	return 1
 }
 
 func acceptanceObservePID(pid int) (desktopObservation, bool) {
-	_, obs, ok := acceptanceInspectProcessWindow(pid, false)
-	return obs, ok
+	_, obs, err := acceptanceInspectProcessWindow(pid, false)
+	return obs, err == nil
 }
 
 // acceptanceInspectProcessWindow finds the visible top-level window of pid.
-// controls also reads that window's child captions and keyboard focus, which
-// asks the window's thread and stays off the attach poll.
-func acceptanceInspectProcessWindow(pid int, controls bool) (uintptr, desktopObservation, bool) {
+// controls also reads that window's caption, child captions, and keyboard
+// focus. Those asks go to the window's thread and stay off the attach poll.
+func acceptanceInspectProcessWindow(pid int, controls bool) (uintptr, desktopObservation, error) {
 	acceptanceWindowEnumMu.Lock()
 	defer acceptanceWindowEnumMu.Unlock()
 	scan := &acceptanceWinScan{pid: pid}
 	acceptanceEnumWindows.Call(acceptanceEnumWindowsCB, uintptr(unsafe.Pointer(scan)))
 	if !scan.found || scan.hwnd == 0 {
-		return 0, desktopObservation{}, false
+		if scan.sawHung {
+			return 0, desktopObservation{}, errAcceptanceHung
+		}
+		return 0, desktopObservation{}, errAcceptanceNoWindow
 	}
-	if image, ok := acceptanceProcessImage(uint32(pid)); ok {
-		scan.obs.Image = image
+	if acceptanceWindowHung(scan.hwnd) {
+		return 0, desktopObservation{}, errAcceptanceHung
 	}
-	if controls {
-		labels, password := acceptanceChildLabels(scan.hwnd)
-		focused, focusPassword := acceptanceFocusedText(scan.tid)
-		scan.obs.Labels = labels
-		scan.obs.Focused = focused
-		scan.obs.PasswordEdit = password || focusPassword
+	obs, ok := acceptanceDescribeOwnedWindow(scan.hwnd, scan.tid, scan.obs, controls)
+	if !ok {
+		return 0, desktopObservation{}, errAcceptanceHung
 	}
-	return scan.hwnd, scan.obs, true
+	if image, okImage := acceptanceProcessImage(uint32(pid)); okImage {
+		obs.Image = image
+	}
+	return scan.hwnd, obs, nil
+}
+
+func acceptanceWindowArea(hwnd uintptr) (left, top, right, bottom, area int) {
+	left, top, right, bottom, ok := acceptanceWindowRect(hwnd)
+	if !ok || right <= left || bottom <= top {
+		return left, top, right, bottom, 0
+	}
+	return left, top, right, bottom, (right - left) * (bottom - top)
+}
+
+func acceptanceWindowHung(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := acceptanceIsHungAppWindow.Call(hwnd)
+	return r != 0
+}
+
+func acceptanceWindowCloaked(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var cloaked int32
+	r, _, _ := acceptanceDwmGetWindowAttribute.Call(hwnd, acceptanceDWMCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
+	runtime.KeepAlive(&cloaked)
+	if r != 0 {
+		return false
+	}
+	return cloaked != 0
+}
+
+func acceptanceWindowIsFrame(hwnd uintptr) bool {
+	ex, _, _ := acceptanceGetWindowLong.Call(hwnd, acceptanceGWLExStyle)
+	return ex&acceptanceWSExToolWindow == 0 && ex&acceptanceWSExNoActivate == 0
+}
+
+// acceptanceDescribeOwnedWindow reads the caption after the window has been
+// chosen. Class and the screen-coverage flag do not send a window message.
+func acceptanceDescribeOwnedWindow(hwnd, tid uintptr, obs desktopObservation, controls bool) (desktopObservation, bool) {
+	if hwnd == 0 || acceptanceWindowHung(hwnd) {
+		return desktopObservation{}, false
+	}
+	obs.Class = acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
+	obs.Covers = acceptanceRectCovers(obs.Left, obs.Top, obs.Right, obs.Bottom)
+	if !controls {
+		return obs, true
+	}
+	title, answered := acceptanceWindowCaption(hwnd, 512)
+	if !answered {
+		return desktopObservation{}, false
+	}
+	obs.Title = title
+	labels, password, hung := acceptanceChildLabels(hwnd)
+	if hung {
+		return desktopObservation{}, false
+	}
+	focused, focusPassword, hung := acceptanceFocusedText(tid)
+	if hung {
+		return desktopObservation{}, false
+	}
+	obs.Labels = labels
+	obs.Focused = focused
+	obs.PasswordEdit = password || focusPassword
+	return obs, true
+}
+
+// acceptanceWindowCaption reads WM_GETTEXT with a bounded wait. GetWindowText
+// waits on the window thread with no timeout, so a game that has not entered
+// its message loop would stall the whole acceptance turn.
+func acceptanceWindowCaption(hwnd uintptr, n int) (string, bool) {
+	if hwnd == 0 || n <= 1 {
+		return "", false
+	}
+	// Text already stored on the window does not need a cross-thread
+	// message. Owner-draw controls keep that storage empty and still
+	// answer WM_GETTEXT, so an empty internal read falls through.
+	if text, ok := acceptanceInternalCaption(hwnd, n); ok {
+		return text, true
+	}
+	buf := make([]uint16, n)
+	var copied uintptr
+	r, _, _ := acceptanceSendMessageTimeout.Call(
+		hwnd,
+		acceptanceWMGetText,
+		uintptr(n),
+		uintptr(unsafe.Pointer(&buf[0])),
+		acceptanceSMTOAbortIfHung,
+		acceptanceCaptionWaitMS,
+		uintptr(unsafe.Pointer(&copied)),
+	)
+	runtime.KeepAlive(buf)
+	runtime.KeepAlive(&copied)
+	if r == 0 {
+		return "", false
+	}
+	if copied == 0 {
+		return "", true
+	}
+	if copied > uintptr(n) {
+		copied = uintptr(n)
+	}
+	return windows.UTF16ToString(buf[:copied]), true
+}
+
+func acceptanceInternalCaption(hwnd uintptr, n int) (string, bool) {
+	if acceptanceInternalGetWindowText.Find() != nil {
+		return "", false
+	}
+	buf := make([]uint16, n)
+	got, _, _ := acceptanceInternalGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(n))
+	runtime.KeepAlive(buf)
+	if got == 0 || int(got) >= n {
+		return "", false
+	}
+	text := windows.UTF16ToString(buf[:got])
+	if strings.TrimSpace(text) == "" {
+		return "", false
+	}
+	return text, true
 }
 
 func acceptanceWindowText(proc *windows.LazyProc, hwnd uintptr, n int) string {
 	buf := make([]uint16, n)
 	got, _, _ := proc.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(n))
+	runtime.KeepAlive(buf)
 	if got == 0 {
 		return ""
 	}
@@ -499,19 +766,19 @@ func acceptanceWindowText(proc *windows.LazyProc, hwnd uintptr, n int) string {
 func acceptanceWindowRect(hwnd uintptr) (left, top, right, bottom int, ok bool) {
 	var rect [4]int32
 	r, _, _ := acceptanceGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect[0])))
+	runtime.KeepAlive(&rect)
 	if r == 0 {
 		return 0, 0, 0, 0, false
 	}
 	return int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]), true
 }
 
-func acceptanceWindowCovers(hwnd uintptr) bool {
-	left, top, right, bottom, ok := acceptanceWindowRect(hwnd)
-	if !ok {
-		return false
-	}
+func acceptanceRectCovers(left, top, right, bottom int) bool {
 	width := right - left
 	height := bottom - top
+	if width <= 0 || height <= 0 {
+		return false
+	}
 	cx, _, _ := acceptanceGetSystemMetrics.Call(0)
 	cy, _, _ := acceptanceGetSystemMetrics.Call(1)
 	if cx == 0 || cy == 0 {
@@ -544,24 +811,39 @@ func acceptanceForegroundObservation() (desktopObservation, bool) {
 	if hwnd == 0 {
 		return desktopObservation{}, false
 	}
+	if acceptanceWindowHung(hwnd) {
+		return desktopObservation{unresponsive: true}, false
+	}
 	var winPID uint32
 	tid, _, _ := acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
-	title := acceptanceWindowText(acceptanceGetWindowText, hwnd, 512)
+	runtime.KeepAlive(&winPID)
+	title, answered := acceptanceWindowCaption(hwnd, 512)
+	if !answered {
+		return desktopObservation{unresponsive: true}, false
+	}
 	class := acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
-	labels, passwordEdit := acceptanceChildLabels(hwnd)
-	focused, focusPassword := acceptanceFocusedText(tid)
+	labels, passwordEdit, childHung := acceptanceChildLabels(hwnd)
+	if childHung {
+		return desktopObservation{unresponsive: true}, false
+	}
+	focused, focusPassword, focusHung := acceptanceFocusedText(tid)
+	if focusHung {
+		return desktopObservation{unresponsive: true}, false
+	}
 	obs := desktopObservation{
 		Title:        title,
 		Class:        class,
-		Covers:       acceptanceWindowCovers(hwnd),
 		Labels:       labels,
 		Focused:      focused,
 		PasswordEdit: passwordEdit || focusPassword,
+		windowID:     hwnd,
 	}
 	if left, top, right, bottom, okRect := acceptanceWindowRect(hwnd); okRect {
 		obs.Left, obs.Top, obs.Right, obs.Bottom = left, top, right, bottom
 		obs.HasBounds = right > left && bottom > top
+		obs.Covers = acceptanceRectCovers(left, top, right, bottom)
 	}
+	obs.processID = int(winPID)
 	if image, ok := acceptanceProcessImage(winPID); ok {
 		obs.Image = image
 	}
@@ -572,6 +854,9 @@ func acceptanceForegroundObservation() (desktopObservation, bool) {
 }
 
 func acceptanceCollectChildLabel(hwnd, _ uintptr) uintptr {
+	if acceptanceChildCaptionHung {
+		return 0
+	}
 	if acceptanceHWNDPasswordEdit(hwnd) {
 		acceptanceSawPasswordEdit = true
 		return 1
@@ -579,7 +864,12 @@ func acceptanceCollectChildLabel(hwnd, _ uintptr) uintptr {
 	if len(acceptanceChildLabelsSlot) >= 40 {
 		return 1
 	}
-	text := strings.TrimSpace(acceptanceWindowText(acceptanceGetWindowText, hwnd, 128))
+	text, answered := acceptanceWindowCaption(hwnd, 128)
+	if !answered {
+		acceptanceChildCaptionHung = true
+		return 0
+	}
+	text = strings.TrimSpace(text)
 	if text == "" || len([]rune(text)) > 80 {
 		return 1
 	}
@@ -587,30 +877,38 @@ func acceptanceCollectChildLabel(hwnd, _ uintptr) uintptr {
 	return 1
 }
 
-func acceptanceChildLabels(hwnd uintptr) ([]string, bool) {
+func acceptanceChildLabels(hwnd uintptr) ([]string, bool, bool) {
 	acceptanceChildLabelsSlot = nil
 	acceptanceSawPasswordEdit = false
+	acceptanceChildCaptionHung = false
 	acceptanceEnumChildWindows.Call(hwnd, acceptanceChildEnumCB, 0)
 	out := append([]string(nil), acceptanceChildLabelsSlot...)
 	saw := acceptanceSawPasswordEdit
+	hung := acceptanceChildCaptionHung
 	acceptanceChildLabelsSlot = nil
 	acceptanceSawPasswordEdit = false
-	return out, saw
+	acceptanceChildCaptionHung = false
+	return out, saw, hung
 }
 
-func acceptanceFocusedText(thread uintptr) (string, bool) {
+func acceptanceFocusedText(thread uintptr) (string, bool, bool) {
 	if thread == 0 {
-		return "", false
+		return "", false, false
 	}
 	info := acceptanceGUIThreadInfo{CbSize: uint32(unsafe.Sizeof(acceptanceGUIThreadInfo{}))}
 	r, _, _ := acceptanceGetGUIThreadInfo.Call(thread, uintptr(unsafe.Pointer(&info)))
+	runtime.KeepAlive(&info)
 	if r == 0 || info.HwndFocus == 0 {
-		return "", false
+		return "", false, false
 	}
 	if acceptanceHWNDPasswordEdit(info.HwndFocus) {
-		return "", true
+		return "", true, false
 	}
-	return strings.TrimSpace(acceptanceWindowText(acceptanceGetWindowText, info.HwndFocus, 128)), false
+	text, answered := acceptanceWindowCaption(info.HwndFocus, 128)
+	if !answered {
+		return "", false, true
+	}
+	return strings.TrimSpace(text), false, false
 }
 
 // acceptancePasswordEditClass reports an edit control whose style is the

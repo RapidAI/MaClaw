@@ -93,9 +93,10 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 		Description: description +
 			desktopReplyLead(request) +
 			"When the user asked for a file, action=deliver. A file already on this desktop, including a pdf, uses path, and the chat receives that file. name and content send the supplied text under that name. A name ending in .docx is a Word file built from that text. Say that it is attached to this message, or say what failed. Do not ask the user to choose a delivery method or to save the file themselves. Do not refuse a file because of its type. Any size is delivered as is (a large file reaches the person as a download from the server, up to 2 GB); never shrink or re-render a file to get it delivered. Check a generated document by its text and size (pdftotext, ls -l), not by opening it on screen or taking screenshots, unless the person asked about how it looks. " +
+			desktopInboundDeliverHint +
 			"Do not paste the document into the chat, and do not tell the user to copy it into Word. " +
 			desktopReplyCard(request) +
-			"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Never say the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. A page that already says payment/order success or waiting for shipment is a finished purchase state, not a login or verification wall: never hand it back for login again. Before finishing a purchase, call shop_readback on the payment-success or order page and report a compact Markdown table with order id, payment/fulfillment status, delivery address exactly as shown, item title/quantity/price rows, and total. If the page does not show a field, write 未显示 instead of inventing it. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
+			"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Do not claim the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. A page that already says payment/order success or waiting for shipment is a finished purchase state, not a login or verification wall: never hand it back for login again. Before finishing a purchase, call shop_readback on the payment-success or order page and report a compact Markdown table with order id, payment/fulfillment status, delivery address exactly as shown, item title/quantity/price rows, and total. If the page does not show a field, write 未显示 instead of inventing it. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
 			desktopTeamPrompt(request) +
 			"Other users cannot see this desktop. " +
 			"For web pages use the browser inside that desktop: action=probe once, then action=script. " +
@@ -131,7 +132,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			desktopAXFirstPrompt() +
 			"Rich-text editors (Zhihu, WeChat, Xiaohongshu, Draft.js/ProseMirror boxes): script- or DOM-set text and synthetic paste are often ignored. Click inside the editor first, put the text on the clipboard with clipboard_set, then paste with a real key event (app_run steps [click{x,y}, key{key:\"ctrl+v\"}] or paste{text}), then check that the text shows and that the publish (发布) button is enabled. If the same method fails twice, switch to another method instead of retrying it. " +
 			"When a site needs a login, password, 2FA/SMS code, or a captcha, do not type it and do not try to get past it. Stop and tell the person what to do on this desktop; the keyboard is handed to them, and you resume when they are done. Do not tell them to press 交还. A control you cannot find is usually under a site popup or overlay, so press Escape or click its close/我知道了 and probe again. Typing # or @ (hashtags, topics, mentions) opens a dropdown that covers buttons: choose the entry from it or press Escape / click a blank area before locating the next button. After a hand back or a slow step, never navigate to or reload the page you were filling: probe the current page and continue from what is already there. " +
-			"action=notify_main with kind and message tells the account's main bot (or target, another bot) something mid-task: a milestone (progress), a question, being blocked, a file ready (artifact, with paths), or done. It does not end your turn and does not wait for an answer; keep working. Use it sparingly: at most a few per task, never to acknowledge. action=check_inbox reads new messages other bots left for you on Hub (answers to your question, new instructions); messages that arrived before this turn are already in the instructions. action=delegate with target (a teammate bot's name) and message hands a task to that bot; any of the owner's bots can delegate to a teammate, not just the main bot — delegate directly instead of asking the main bot to relay. Hub starts it and its result comes back to your mailbox. For delegate, message is the complete execution order and brief is one short human-facing line (always include it); the person sees only that brief unless they open the collaboration details. When the task needs files from this desktop, list them in paths: they travel with the order and Hub copies them onto the teammate's own desktop; never tell a teammate to open a path on your desktop. A delegate or notify_main message is an internal brief between bots, never shown raw in the conversation: make message detailed and self-contained (goal, context, the specifics it needs, what counts as done, what to report back). To have a teammate talk to the person, brief it on what to get across; it speaks to them in its own voice." + desktopAssignmentToolHint(),
+			"action=notify_main with kind and message tells the account's main bot (or target, another bot) something mid-task: a milestone (progress), a question, being blocked, a file ready (artifact, with paths), or done. It does not end your turn and does not wait for an answer; keep working. Use it sparingly: at most a few per task, never to acknowledge. action=check_inbox reads new messages other bots left for you on Hub (answers to your question, new instructions); messages that arrived before this turn are already in the instructions. action=delegate with target (a teammate bot's name) and message hands a task to that bot; any of the owner's bots can delegate to a teammate, not just the main bot — delegate directly instead of asking the main bot to relay. Hub starts it and its result comes back to your mailbox. For delegate, message is the complete execution order and brief is one short human-facing line (always include it); the person sees only that brief unless they open the collaboration details. When the task needs files from this desktop, list them in paths: they travel with the order and Hub copies them onto the teammate's own desktop; never tell a teammate to open a path on your desktop. A delegate or notify_main message is an internal brief between bots, never shown raw in the conversation: make message detailed and self-contained (goal, context, the specifics it needs, what counts as done, what to report back). To have a teammate talk to the person, brief it on what to get across; it speaks to them in its own voice." + desktopRoomSpeechHint(request),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -143,7 +144,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"paths":              map[string]any{"type": "array", "description": "notify_main/delegate: desktop file paths you hand over. For delegate they are copied onto the teammate's own desktop.", "items": map[string]any{"type": "string"}},
 				"reply_to":           map[string]any{"type": "string", "description": "notify_main/report: id of the message (or assignment) you answer."},
 				"state":              map[string]any{"type": "string", "description": "report: progress, completed, blocked, failed, waiting_human, or needs_login (the site wants the person to sign in).", "enum": []string{"progress", "completed", "blocked", "failed", "waiting_human", "needs_login"}},
-				"room":               map[string]any{"type": "string", "description": "say: room id to speak in; empty speaks to the person directly."},
+				"room":               map[string]any{"type": "string", "description": "say: room id to speak in. Empty speaks to the person directly. On a group-room turn, an empty room uses this turn's room id when the message names exactly one room. The group transcript shows only this call."},
 				"expects_reply":      map[string]any{"type": "boolean", "description": "report: true when you need an answer; then end the turn."},
 				"answer_to":          map[string]any{"type": "string", "description": "report: id of the question you answer."},
 				"assignment_id":      map[string]any{"type": "string", "description": "accept_result/return_result: the assignment id from list_assignments."},
@@ -352,6 +353,9 @@ func (m desktopRuntimeModule) InvokeTool(ctx context.Context, request agentrunti
 func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agentruntime.TurnRequest, name string, args map[string]any) (string, error) {
 	if strings.TrimSpace(name) != desktopToolName {
 		return "", fmt.Errorf("unknown desktop tool %s", name)
+	}
+	if msg, blocked := desktopRoomFinishBlocked(request); blocked && strings.EqualFold(strings.TrimSpace(desktopArg(args, "action")), "finish") {
+		return msg, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -719,6 +723,8 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		"The computer wakes by itself when a step needs it. Never ask the person to start, wake, or confirm starting the desktop. " +
 		desktopCapabilityPrompt(request)
 	if scope, _, err := desktopScopeForTurn(request); err == nil {
+		_, handBackMeta := desktopTurnMessage(request)
+		desktopAdoptPaymentHandBackClaim(scope, desktopPaymentHandBackClaimToken(handBackMeta))
 		desktopAdoptPaymentVerification(scope)
 		// A cancellation is turn-control input, so it must transition before
 		// prompt construction even if the model never invokes the desktop tool.
@@ -752,10 +758,11 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 	return prompt +
 		desktopReplyLead(request) +
 		"When the user asked for a file, action=deliver. A file already on this desktop, including a pdf, uses path, and the chat receives that file. name and content send the supplied text under that name. A name ending in .docx is a Word file built from that text. Say that it is attached to this message, or say what failed. Do not ask the user to choose a delivery method or to save the file themselves. Do not refuse a file because of its type. Any size is delivered as is (a large file reaches the person as a download from the server, up to 2 GB); never shrink or re-render a file to get it delivered. Check a generated document by its text and size (pdftotext, ls -l), not by opening it on screen or taking screenshots, unless the person asked about how it looks. " +
+		desktopInboundDeliverHint +
 		"Do not paste the document into the chat, and do not tell the user to copy it into Word. " +
 		desktopReplyCard(request) +
 		"When this phase is already execute, wording left in that order such as 本回合不要, 只说明, 等你点头, 确认后, or 下一轮 is leftover arrangement wording, so carry out the actions and do not ask for confirmation again. " +
-		"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Never say the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
+		"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Do not claim the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
 		"The person and this agent share that desktop's browser window, so a login or verification finished by the person stays in this browser. " +
 		"A window that only shows a network error is not that session when another page has already loaded. " +
 		"app_list, probe, and screenshot list every open browser page, including tabs that are not in front. probe reads only the attached page. " +
@@ -774,7 +781,8 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		desktopDocumentPrompt +
 		"To install software, action=install with packages set to Debian package names. That runs apt-get update and apt-get install -y in this desktop container. " +
 		"Do not claim the screen changed until the tool result shows the new page or window. " +
-		"Never tell the person that you followed a system rule, a proxy setting, or a URL-tool policy. That is not part of the result.", nil
+		"Never tell the person that you followed a system rule, a proxy setting, or a URL-tool policy. That is not part of the result." +
+		desktopRoomPromptCloser(request), nil
 }
 
 // desktopDocumentPrompt steers Office/document tasks to the fast, reliable
@@ -1636,6 +1644,33 @@ func desktopAnnotateOrderEvidence(scope agentruntime.Scope, text string) string 
 	return strings.TrimSpace(text) + "\n" + note
 }
 
+// desktopPaymentVerificationNote is the verification owner's scoped briefing.
+// Without a scope the model dropped onto the order-list page reads every
+// order it can see and reports them all — the 2026-12-05 JD summary listed
+// the whole order history (even an address row as a ¥28.91 "item") before
+// the real order. The episode's creation time is the mechanical line
+// between "this purchase" and history, and a terminal episode already
+// carries the mechanical verdict, which turns verification from open
+// exploration into a short confirmation.
+func desktopPaymentVerificationNote(scope agentruntime.Scope) string {
+	note := "PAYMENT_VERIFICATION: 用户已经确认支付并交还桌面；当前 continuation 的职责是核验这次支付episode的结果，不是继续购物。残留的 payment_confirm 页面标记不得再次交还同一支付步骤。读取订单页/shop_readback，机械核对订单号、商品明细、数量、收货地址、实付金额和支付/发货状态；然后明确汇报购物成功或失败。只有出现明确的新支付提交动作时才创建新的支付确认episode。" +
+		"汇报只含本次这一笔订单：不得罗列购物车内容、其它历史订单或候选商品；订单列表页上的其它订单不是本次任务的结果，看一眼就够，不要抄进汇报。"
+	if episode, ok := desktopPaymentEpisodeFor(scope); ok {
+		if !episode.CreatedAt.IsZero() {
+			note += "本次支付发起时间约为 " + episode.CreatedAt.Local().Format("2006-01-02 15:04") + "；只有下单时间在此之后一两分钟内的订单才可能是本次订单，更早的一定不是。"
+		}
+		switch episode.State {
+		case desktopPaymentSucceeded:
+			note += "机械证据已经确认本次支付成功（" + strings.TrimSpace(episode.Evidence) + "）；你的任务是打开订单详情核对订单号、商品、金额、地址并简要汇报这一笔，不需要翻遍订单列表。"
+		case desktopPaymentFailed:
+			note += "机械证据已经确认本次支付失败（" + strings.TrimSpace(episode.Evidence) + "）；核对后如实汇报失败，不要重新发起支付。"
+		case desktopPaymentUnverified:
+			note += "之前的核验未能确认支付结果；这次请直接打开本次订单的详情页核对。"
+		}
+	}
+	return note
+}
+
 // finishDesktopActionPhase hands the desktop to a person only during execution.
 // A plan probe that sees a login wall returns the observation and does not
 // record a handoff or the login question.
@@ -1649,7 +1684,7 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 		return text, err
 	}
 	if reason == "payment_confirm" && desktopPaymentVerificationOpen(scope) {
-		return strings.TrimSpace(text + "\nPAYMENT_VERIFICATION: 用户已经确认支付并交还桌面；当前 continuation 的职责是核验这次支付episode的结果，不是继续购物。残留的 payment_confirm 页面标记不得再次交还同一支付步骤。等待或刷新后读取订单页/shop_readback，机械核对订单号、商品明细、数量、收货地址、实付金额和支付/发货状态；然后明确汇报购物成功或失败。只有出现明确的新支付提交动作时才创建新的支付确认episode。"), err
+		return strings.TrimSpace(text + "\n" + desktopPaymentVerificationNote(scope)), err
 	}
 	if reason == "login_wall" || reason == "mfa" {
 		desktopNoteRunBlocker(scope.RunID, reason)
@@ -1675,7 +1710,7 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	if desktopUnattended(scope.InstanceID) {
 		return strings.TrimSpace(text + "\n这次是自动任务，没有人在桌面旁完成登录或验证。"), fmt.Errorf("desktop needs a person")
 	}
-	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID, scope.RunID)
+	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
 	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
 	noteDesktopResume(scope)
 	question := desktopLoginQuestion
@@ -1899,7 +1934,7 @@ func noteDesktopReplyHandoff(tenantID, userID, instanceID, text string, runID ..
 	if reason == "" {
 		return
 	}
-	noteDesktopHandoff(tenantID, userID, instanceID, desktopFlagRunID(runID))
+	noteDesktopHandoffReason(tenantID, userID, instanceID, reason, desktopFlagRunID(runID))
 	noteDesktopAttention(tenantID, userID, instanceID, reason, desktopFlagRunID(runID))
 	noteDesktopResume(agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID})
 }
@@ -2008,15 +2043,31 @@ func desktopWakeTurn(request agentruntime.TurnRequest) bool {
 	return strings.TrimSpace(desktopMessageMeta(request)["bot_wake"]) == "1"
 }
 
+// desktopRoomWake is a group-room turn. bot_wake stays set too, so the
+// desktop-outcome judge still skips the screenshot loop; the reply lead
+// must not use the teammate "do not acknowledge" sentence.
+func desktopRoomWake(request agentruntime.TurnRequest) bool {
+	return strings.TrimSpace(desktopMessageMeta(request)["bot_room"]) == "1"
+}
+
 // desktopReplyLead says what the turn's final text is. The GUI computer
 // helper returns three numbered conclusion lines and a 文件： line that
 // desktopbot.CollapseHelperReport parses. A Hub bot's text is shown to the
 // person as is; that helper format made every Hub reply a report
 // ("- **任务 id**…", "文件路径：暂无") and made wake turns describe the
 // mailbox instead of the work.
+// desktopRoomReplyLead replaces the person-facing lead on a group-room turn.
+// The generic lead says the ending sentence is shown to the person, and the
+// desktop manual later says the final result is that sentence. The room
+// shows neither: only action=say is posted there.
+const desktopRoomReplyLead = "The person is waiting in a group room. Call action=say once before any other tool: room is the room id in the message, message is your short first-person reply. That call is the only text the room shows. The sentence you end this turn with is not posted. Do not use notify_main, do not describe the mailbox, and do not open the desktop or take a screenshot for a greeting. If the person asked for work, do the work, then action=say the result into the same room. "
+
 func desktopReplyLead(request agentruntime.TurnRequest) string {
 	if !desktopHubBotTurn(request) {
 		return "Carry out the arrangement. Return three conclusion lines and one file path. Do not write the person's chat reply. "
+	}
+	if desktopRoomWake(request) {
+		return desktopRoomReplyLead
 	}
 	lead := "Carry out the request. The text you end this turn with is shown to the person as your message. " +
 		"Lead with the result itself: the answer, the content they asked for, or what failed and what they can do next. " +
@@ -2030,6 +2081,31 @@ func desktopReplyLead(request agentruntime.TurnRequest) string {
 			"If the person's task still needs work, do it or hand it on. Speak only to add something: a problem in the result, a next step you started, or one answer combining several teammates' results. Otherwise end with one short sentence. "
 	}
 	return lead
+}
+
+// desktopRoomPromptCloser is the last speech rule on a group-room turn.
+// The desktop manual and the say hint both come after the reply lead, and
+// both tell the model that the ending sentence is the reply.
+func desktopRoomPromptCloser(request agentruntime.TurnRequest) string {
+	if !desktopRoomWake(request) {
+		return ""
+	}
+	return " Group room, last rule: call action=say before you end. The room shows only that call. Ending text is not in the room. Do not use notify_main in its place. A greeting needs no desktop and no screenshot."
+}
+
+// desktopRoomSpeechHint keeps the assignment hint, and on a room turn
+// removes the sentence that says the ending text is the reply.
+func desktopRoomSpeechHint(request agentruntime.TurnRequest) string {
+	hint := desktopAssignmentToolHint()
+	if !desktopRoomWake(request) {
+		return hint
+	}
+	hint = strings.ReplaceAll(hint, "the final result is your final reply.", "on a group-room turn the room shows only action=say, so that call is the result.")
+	// The assignment rule says a worker must never say. In a group room that
+	// sentence hides the only call the transcript shows, so the model writes
+	// an ending line and the room stays empty.
+	hint = strings.ReplaceAll(hint, "Only a router speaks: when you are working an assignment another bot gave you, never say; report to that bot instead.", "On a group-room turn you speak with action=say into that room, including while an assignment is open. report and notify_main are not shown in the room.")
+	return hint + desktopRoomPromptCloser(request)
 }
 
 // desktopReplyShape is how a finished reply reads (Daniel 11-12, rules 4-6):
@@ -2578,6 +2654,13 @@ func desktopShotBrowser(binding *desktopBinding, addr string) *browser.BrowserAg
 var desktopKeepLoggedInDocument = browser.KeepLoggedInDocument
 
 func followDesktopAfterPerson(scope agentruntime.Scope, session *browser.BrowserAgentSession) {
+	// A browser attach is real desktop work: the handoff wait's premise —
+	// nothing touches the desktop while the person is away — no longer
+	// holds, so the keepalive stand-down happens here, not at a turn
+	// settle. An unrelated run settling on this desktop (a longjob
+	// watcher's take-and-drop) must never end the wait; it says nothing
+	// about the person. A wait nobody answers is bounded by the TTL.
+	clearDesktopHandoffWait(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID))
 	resumed := consumeDesktopResume(scope)
 	// The first attach consumes the resume flag. A later attach in the same
 	// continuation, after the CDP connection drops, must still refuse to
@@ -4037,6 +4120,13 @@ type desktopShotSlot struct {
 	request string
 	// shotMissing says why a requested picture is not on the reply.
 	shotMissing string
+	// measures caches size and hash of files compared with this turn's
+	// attachments, so a later deliver does not stat them again.
+	// origins is the attachment as it was at the start of the turn. A later
+	// overwrite or move must not replace that identity.
+	measures     map[string]desktopMeasuredFile
+	origins      map[string]desktopMeasuredFile
+	originsReady bool
 }
 
 type desktopShotSlotKey struct{}
@@ -4202,14 +4292,19 @@ func deliverDesktopDocument(ctx context.Context, scope agentruntime.Scope, args 
 	if err != nil {
 		return "", err
 	}
-	return deliverHeldBytes(ctx, scope, name, mime, raw, itemID)
+	return deliverHeldBytes(ctx, scope, name, mime, raw, itemID, "")
 }
 
 // deliverHeldBytes sends bytes that are already in hand. A timer firing has
 // no reply slot and uses its own message. A turn continued after a restart
 // does have a slot, and that path used to skip the identical-bytes check, so
 // the resumed weather turn handed over the same PDF again.
-func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime string, raw []byte, itemID string) (string, error) {
+// filePath is set when those bytes were read from a desktop file. The path
+// is the file; name is only the download label.
+func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime string, raw []byte, itemID, filePath string) (string, error) {
+	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, filePath, raw, true); skip {
+		return text, nil
+	}
 	if err := desktopRefuseBlankPDF(name, raw); err != nil {
 		return "", err
 	}
@@ -4331,6 +4426,9 @@ func deliverDesktopPath(ctx context.Context, scope agentruntime.Scope, filePath,
 	if name == "" {
 		name = path.Base(resolved)
 	}
+	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, resolved, nil, false); skip {
+		return text, nil
+	}
 	name, err = desktopDeliverName(name)
 	if err != nil {
 		return "", err
@@ -4363,7 +4461,7 @@ func deliverDesktopPath(ctx context.Context, scope agentruntime.Scope, filePath,
 		}
 		return "", fmt.Errorf("desktop file could not be read")
 	}
-	return deliverHeldBytes(ctx, scope, name, desktopDeliverMIME(name), raw, itemID)
+	return deliverHeldBytes(ctx, scope, name, desktopDeliverMIME(name), raw, itemID, resolved)
 }
 
 // deliverLargeOnItsOwn sends a file the reply cannot carry, when the bytes
@@ -4386,6 +4484,9 @@ func deliverLargeOnItsOwnItem(ctx context.Context, scope agentruntime.Scope, res
 // person's app saves the file in this bot's folder. The cloud path is not
 // what they open.
 func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name string, raw []byte, itemID string) (string, error) {
+	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, "", raw, true); skip {
+		return text, nil
+	}
 	if err := desktopRefuseRepeatScheduleFile(ctx, scope, name, raw); err != nil {
 		return "", err
 	}

@@ -640,7 +640,7 @@ const materialPublishTimeout = 60 * time.Second
 
 // UploadFile streams one material file of size bytes into the user's desktop
 // container through the supervisor's file write, which creates the folder.
-// Unlike WriteFile it is binary and bounded by desktop.UploadMax.
+// Unlike WriteFile it is binary and bounded by desktop.UploadHardMax.
 //
 // The running image's file write truncates the path it is given before the
 // body arrives, and it has no rename operation. A fifth supervisor argument
@@ -665,14 +665,14 @@ func (s *Service) UploadFile(ctx context.Context, tenantID, userID, filePath str
 	if err != nil || !strings.HasPrefix(partial, desktop.MaterialsRoot+"/") {
 		return "", fmt.Errorf("%w: path is too long", ErrInvalid)
 	}
-	if size < 0 || size > desktop.UploadMax {
+	if size < 0 || size > desktop.UploadHardMax {
 		return "", fmt.Errorf("%w: file is too large", ErrInvalid)
 	}
 	spec, err := normalize(Spec{TenantID: tenantID, UserID: userID})
 	if err != nil {
 		return "", err
 	}
-	counted := &countingReader{r: io.LimitReader(body, desktop.UploadMax+1)}
+	counted := &countingReader{r: io.LimitReader(body, desktop.UploadHardMax+1)}
 	var container string
 	var onDesktop bool
 	err = s.withUserFileContext(ctx, spec.TenantID, spec.UserID, filePath, func() error {

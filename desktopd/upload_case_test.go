@@ -54,7 +54,7 @@ func TestUploadFileStreamsBytesUnderMaterials(t *testing.T) {
 	if _, err := svc.UploadFile(context.Background(), "tenant", "alice", "~/.ssh/authorized_keys", bytes.NewReader(payload), int64(len(payload))); err == nil || len(calls) != committed {
 		t.Fatal("upload outside materials accepted")
 	}
-	if _, err := svc.UploadFile(context.Background(), "tenant", "alice", "~/素材/a/b.bin", bytes.NewReader(payload), desktop.UploadMax+1); err == nil || len(calls) != committed {
+	if _, err := svc.UploadFile(context.Background(), "tenant", "alice", "~/素材/a/b.bin", bytes.NewReader(payload), desktop.UploadHardMax+1); err == nil || len(calls) != committed {
 		t.Fatal("oversize accepted")
 	}
 	if _, err := svc.UploadFile(context.Background(), "tenant", "alice", "~/素材/a.partial", bytes.NewReader(payload), int64(len(payload))); err == nil || len(calls) != committed {

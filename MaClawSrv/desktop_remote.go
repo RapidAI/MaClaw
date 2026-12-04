@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -1017,13 +1018,66 @@ func noteDesktopHold(tenantID, userID, instanceID string) {
 	desktopRunsMu.Unlock()
 }
 
+// noteDesktopHandoff marks the takeover without naming why. Production
+// handoff paths call noteDesktopHandoffReason: the reason decides the
+// supervisor's takeover class (a payment handoff holds the screen for the
+// payment ceiling), and only a reasoned handoff begins the supervisor
+// takeover that protects the display.
 func noteDesktopHandoff(tenantID, userID, instanceID string, runID ...string) {
+	noteDesktopHandoffReason(tenantID, userID, instanceID, "", runID...)
+}
+
+func noteDesktopHandoffReason(tenantID, userID, instanceID, reason string, runID ...string) {
 	key := desktopHandoffKey(tenantID, userID, instanceID)
 	desktopHandoff.Store(key, true)
 	desktopHandoffRun.Store(key, desktopFlagRunID(runID))
 	desktopHandoffAt.Store(key, time.Now())
+	// The wait state is tracked apart from the reply flag: the flag is
+	// consumed into the settling turn's reply seconds after the handoff is
+	// raised, while the person may act on the desktop hours later. The
+	// keepalive reads this map, not the flag (2026-12-04: iterating the
+	// flag meant the loop ran over an empty map for the whole wait and the
+	// display idle-stopped at the 10 minute line).
+	// The first handoff of one wait starts the TTL clock; re-raising the
+	// same wait does not stretch it.
+	desktopHandoffWaiting.LoadOrStore(key, time.Now())
+	desktopHandoffWaitReason.Store(key, strings.TrimSpace(reason))
 	noteDesktopHold(tenantID, userID, instanceID)
 	notifyDesktopHeld(tenantID, userID, instanceID)
+	beginDesktopHandoffTakeover(tenantID, userID, instanceID, reason)
+}
+
+// beginDesktopHandoffTakeover marks the bot's display taken over inside the
+// desktop supervisor for every handoff, not only the request_takeover tool.
+// The mark is the display's real protection while the person is away: the
+// per-display watcher never idle-stops a taken-over screen and neither
+// eviction path picks it. Without it the only protection was traffic, a
+// paused run makes none, and the watcher stopped the payment page's display
+// at the 10 minute idle line (2026-12-04: the person came back to a browser
+// reloaded onto the shop homepage, the order page gone). The reason decides
+// the supervisor's takeover class — a payment reason holds the screen for
+// the payment ceiling, so the attention class is what must be passed, not a
+// paraphrase. Best-effort: a failed ctl call must not eat the handoff; the
+// keepalive is the second layer underneath.
+func beginDesktopHandoffTakeover(tenantID, userID, instanceID, reason string) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		// The unreasoned compatibility path does not begin the supervisor
+		// takeover: every production handoff names its reason, and a
+		// reasonless one is a test wiring the flags directly.
+		return
+	}
+	scope := agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID}
+	if !desktopIsolatedBot(scope) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if _, err := desktopCtlCall(ctx, scope, "", map[string]any{"op": desktop.CtlTakeoverBegin, "reason": reason}); err != nil {
+		log.Printf("[handoff] takeover begin failed user=%s instance=%s reason=%q: %v", userID, instanceID, reason, err)
+		return
+	}
+	desktopHandoffTakeoverOK.Store(desktopHandoffKey(tenantID, userID, instanceID), true)
 }
 
 func notifyDesktopHeld(tenantID, userID, instanceID string) {
@@ -1124,6 +1178,13 @@ func takeDesktopHandoff(tenantID, userID, instanceID string, runID ...string) bo
 		}
 		return false
 	}
+	// The reply carrying this handoff is what truly opens the person's
+	// wait. Re-assert it here: a model that keeps driving the browser after
+	// raising the handoff (against its instruction) attaches again and
+	// clears the wait mid-turn, and without this the reply would ask the
+	// person to act on a scene nothing protects. The first handoff's clock
+	// stands when the entry survived; a cleared one restarts at the reply.
+	desktopHandoffWaiting.LoadOrStore(key, time.Now())
 	return true
 }
 

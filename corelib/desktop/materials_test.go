@@ -3,6 +3,7 @@ package desktop
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSafeMaterialName(t *testing.T) {
@@ -79,5 +80,29 @@ func TestMaterialPath(t *testing.T) {
 	}
 	if _, err := MaterialPath("", "x"); err == nil {
 		t.Fatal("empty folder accepted")
+	}
+}
+
+func TestUploadBoundsAndBudget(t *testing.T) {
+	if UploadMinMB != 200 || UploadDefaultMB != 1024 || UploadHardMax != 1<<30 {
+		t.Fatalf("bounds min=%d default=%d hard=%d", UploadMinMB, UploadDefaultMB, UploadHardMax)
+	}
+	if UploadMinMB<<20 != UploadMax {
+		t.Fatalf("min %d MB no longer matches UploadMax %d", UploadMinMB, UploadMax)
+	}
+	if ClampUploadMB(0) != UploadDefaultMB || ClampUploadMB(-1) != UploadDefaultMB {
+		t.Fatal("missing value did not fall back to the default")
+	}
+	if ClampUploadMB(1) != UploadMinMB || ClampUploadMB(5000) != UploadDefaultMB || ClampUploadMB(512) != 512 {
+		t.Fatal("clamp out of range")
+	}
+	if got := UploadBudget(1 << 20); got != 10*time.Minute+time.Second {
+		t.Fatalf("1 MB budget %v", got)
+	}
+	if got := UploadBudget(UploadHardMax); got <= 10*time.Minute || got > time.Hour {
+		t.Fatalf("1 GB budget %v", got)
+	}
+	if got := UploadBudget(int64(100) << 30); got != time.Hour {
+		t.Fatalf("budget not capped: %v", got)
 	}
 }

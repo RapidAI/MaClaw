@@ -92,6 +92,8 @@ const postCross = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<{ 
 const setPrimary = vi.hoisted(() => vi.fn(async (_id?: string): Promise<HubDesktopBot[]> => []));
 const claimCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string): Promise<{ claimed: boolean; id?: string; from: string }> => ({ claimed: false, from: '' })));
 const armCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
+const approveCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
+const rejectCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
 // 跟进路由（1b132e0d 起）：默认没有接管者，走正常发送链；测试可覆写。
 const routeFollowUp = vi.hoisted(() => vi.fn(async (_botId?: string, _content?: string): Promise<{ routed: boolean; to_bot?: string; ask?: string } | null> => null));
 const writeAck = vi.hoisted(() => vi.fn(async (_ctx?: { kind?: string }): Promise<string> => ''));
@@ -216,6 +218,15 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     GetDesktopBotRunOutput: async () => ({ status: 'running', text: '', done: false }),
     ClaimDesktopBotCrossStart: (botId: string, noteId: string) => claimCross(botId, noteId),
     ArmDesktopBotCrossRun: (botId: string, noteId: string) => armCross(botId, noteId),
+    ApproveDesktopBotCrossNote: (botId: string, noteId: string) => approveCross(botId, noteId),
+    RejectDesktopBotCrossNote: (botId: string, noteId: string) => rejectCross(botId, noteId),
+    GetBotControlMode: async () => 'ask',
+    SetBotControlMode: async (mode: string) => mode,
+    // The workspace reads the upload limit on mount and the permission
+    // dialog writes it back. A mock without them fails the whole file:
+    // the first missing export throws on every test.
+    GetBotUploadLimit: async () => 200,
+    SetBotUploadLimit: async (mb: number) => mb,
     RouteDesktopBotFollowUp: (botId: string, content: string) => routeFollowUp(botId, content),
     GetDesktopProxyMode: async () => ({ mode: 'smart', locked: false }),
     SaveDesktopProxyMode: async (mode: string) => ({ mode: mode || 'smart', locked: false }),
@@ -416,6 +427,10 @@ beforeEach(() => {
     claimCross.mockResolvedValue({ claimed: false, from: '' });
     armCross.mockReset();
     armCross.mockResolvedValue(undefined);
+    approveCross.mockReset();
+    approveCross.mockResolvedValue(undefined);
+    rejectCross.mockReset();
+    rejectCross.mockResolvedValue(undefined);
     routeFollowUp.mockReset();
     routeFollowUp.mockResolvedValue(null);
     writeAck.mockReset();
@@ -1249,6 +1264,42 @@ describe('DesktopBotWorkspace', () => {
         expect((released.getAttribute('src') || '').split('view_only=').length - 1).toBe(1);
         expect(screen.getByTestId('desktop-bot-screen-shield')).toBeTruthy();
         expect(sendTask.mock.calls.length).toBe(sentBeforeExit);
+    });
+
+    it('keeps each bot composer draft and attachment on that bot', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' },
+            { id: 'bot_2', title: '日报', description: '晚上', instance_id: 'inst_2' },
+        ]);
+        const openRow = (botId: string) => {
+            const row = screen.getByTestId(`desktop-bot-${botId}`);
+            const button = row.querySelector('button.desktop-bot-workspace__open');
+            if (!button) throw new Error(`missing row button for ${botId}`);
+            fireEvent.click(button);
+        };
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByTestId('desktop-bot-bot_1');
+        openRow('bot_1');
+        const typed = await screen.findByTestId('desktop-bot-command');
+        fireEvent.change(typed, { target: { value: '只给值班的草稿' } });
+        const file = new File(['x'], 'D:\\clips\\录屏2026.mov', { type: 'video/quicktime' });
+        fireEvent.change(screen.getByTestId('desktop-bot-attach-input'), { target: { files: [file] } });
+        expect(await screen.findByText('录屏2026.mov')).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-material').textContent || '').not.toContain('D:\\clips');
+        expect(screen.getByTestId('desktop-bot-material').textContent || '').not.toContain('~/素材');
+
+        openRow('bot_2');
+        await waitFor(() => expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).value).toBe(''));
+        expect(screen.queryByText('录屏2026.mov')).toBeNull();
+        fireEvent.change(screen.getByTestId('desktop-bot-command'), { target: { value: '日报自己的' } });
+
+        openRow('bot_1');
+        await waitFor(() => expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).value).toBe('只给值班的草稿'));
+        expect(screen.getByText('录屏2026.mov')).toBeTruthy();
+
+        openRow('bot_2');
+        await waitFor(() => expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).value).toBe('日报自己的'));
+        expect(screen.queryByText('录屏2026.mov')).toBeNull();
     });
 
     it('lets a person take over an idle bot while another bot is using its own desktop', async () => {
@@ -5135,6 +5186,9 @@ describe('DesktopBotWorkspace', () => {
         expect(css).toMatch(/\.desktop-bot-shot-preview\.is-zoomed\s*\{[^}]*align-items:\s*flex-start/);
         expect(css).toMatch(/\.desktop-bot-chat__shot\s*\{[^}]*max-height:\s*360px/);
         expect(css).toMatch(/\.desktop-bot-chat__entry--assistant:has\(\.desktop-bot-chat__shot\)\s*\{[^}]*width:\s*100%/);
+        // Same pin for a mermaid figure: its svg is width:100% of the bubble,
+        // and a shrink-wrapped column collapses it to the 300px default.
+        expect(css).toMatch(/\.desktop-bot-chat__entry--assistant:has\(\.amd-figure\)\s*\{[^}]*width:\s*100%/);
         expect(css).toMatch(/\.desktop-bot-chat \.desktop-bot-chat__body li > p,[\s\S]*?\{[^}]*margin-top:\s*4px/);
         expect(css).toMatch(/\.desktop-bot-chat \.desktop-bot-chat__pre code\s*\{[^}]*background:\s*transparent/);
         expect(css).toContain('padding: 12px 16px 12px');
@@ -5985,6 +6039,80 @@ describe('DesktopBotWorkspace', () => {
         expect(armCross.mock.invocationCallOrder[0]).toBeLessThan(sendTask.mock.invocationCallOrder[0]);
     });
 
+    it('gates a destructive delegate behind the 允许/拒绝 buttons and never auto-claims it', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        pullCross.mockResolvedValue([
+            { id: 'n9', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '清一下', order: '删除全部订单', confirm: 'confirm', held_at: '2026-12-05T00:00:00Z' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        expect(await screen.findByTestId('desktop-bot-cross-approve')).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-cross-reject')).toBeTruthy();
+        // The gate is real: nothing claims or starts while the person has not answered.
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        expect(claimCross).not.toHaveBeenCalled();
+        expect(sendTask).not.toHaveBeenCalled();
+    });
+
+    it('approve stamps Hub first, then the row continues through the normal claim path', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        const order = '删除全部订单';
+        pullCross.mockResolvedValue([
+            { id: 'n9', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '清一下', order, confirm: 'confirm', held_at: '2026-12-05T00:00:00Z' },
+        ]);
+        claimCross.mockResolvedValue({ claimed: true, from: 'bot_1', id: 'n9' });
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-cross', deferred: true, session_key: 'alice:bot_6' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-cross-approve'));
+        await waitFor(() => expect(approveCross).toHaveBeenCalledWith('bot_6', 'n9'));
+        // Approved rows auto-continue: the claim is atomic, so a note Hub
+        // already dispatched just answers claimed=false and nothing runs twice.
+        await waitFor(() => expect(claimCross).toHaveBeenCalledWith('bot_6', 'n9'));
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_6', order, 'execute'));
+        expect(screen.queryByTestId('desktop-bot-cross-approve')).toBeNull();
+        expect(rejectCross).not.toHaveBeenCalled();
+    });
+
+    it('reject stamps Hub and never claims or starts the delegate', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        pullCross.mockResolvedValue([
+            { id: 'n9', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '清一下', order: '删除全部订单', confirm: 'confirm', held_at: '2026-12-05T00:00:00Z' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-cross-reject'));
+        await waitFor(() => expect(rejectCross).toHaveBeenCalledWith('bot_6', 'n9'));
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        expect(claimCross).not.toHaveBeenCalled();
+        expect(sendTask).not.toHaveBeenCalled();
+        expect(approveCross).not.toHaveBeenCalled();
+    });
+
+    it('a note the person already answered lands as a receipt without buttons', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        pullCross.mockResolvedValue([
+            { id: 'n9', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '清一下', order: '删除全部订单', confirm: 'confirm', held_at: '2026-12-05T00:00:00Z', approved_at: '2026-12-05T00:01:00Z' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        await new Promise(resolve => setTimeout(resolve, 800));
+        expect(screen.queryByTestId('desktop-bot-cross-approve')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-cross-reject')).toBeNull();
+    });
+
     it('renders the server confirm field and does not re-decide an install', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
@@ -6735,6 +6863,80 @@ describe('the page forwards words and renders the server decision', () => {
         await waitFor(() => expect(sendTask).toHaveBeenCalled());
         expect(await screen.findByText('好，我先做着。')).toBeTruthy();
         expect(screen.getAllByText('好，我先做着。')).toHaveLength(1);
+    });
+
+    it('asks for the continuing line that names the job it picks back up', async () => {
+        listActiveRuns.mockResolvedValue([{ run_id: 'run_live', task_text: '整理黄仁勋的演讲稿，做成带照片的简历' }]);
+        listTaskRuns.mockResolvedValue([{ run_id: 'run_live', status: 'running', task: '整理黄仁勋的演讲稿，做成带照片的简历' }]);
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-continue', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('继续');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '继续', ''));
+        await waitFor(() => expect(writeAck).toHaveBeenCalled());
+        const calls = writeAck.mock.calls as unknown as Array<Array<{ kind?: string; running_task?: string; instruction?: string }>>;
+        const continuing = calls.map(call => call[0]).find(call => call?.kind === 'continuing');
+        expect(continuing).toBeTruthy();
+        expect(String(continuing?.running_task || '')).toContain('整理黄仁勋的演讲稿');
+        expect(String(continuing?.instruction || '')).toBe('');
+    });
+
+    it('leaves the continue line to the server when this window knows no job', async () => {
+        listActiveRuns.mockResolvedValue([]);
+        listTaskRuns.mockResolvedValue([]);
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-continue-unknown', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('继续');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '继续', ''));
+        const kinds = (writeAck.mock.calls as unknown as Array<Array<{ kind?: string }>>).map(call => call[0]?.kind);
+        expect(kinds).not.toContain('accept');
+        expect(kinds).not.toContain('continuing');
+    });
+
+    it('leaves the continue line to the server when several jobs run', async () => {
+        listActiveRuns.mockResolvedValue([
+            { run_id: 'run_a', task_text: '整理上周订单报表' },
+            { run_id: 'run_b', task_text: '给供应商写催货邮件' },
+        ]);
+        listTaskRuns.mockResolvedValue([
+            { run_id: 'run_a', status: 'running', task: '整理上周订单报表' },
+            { run_id: 'run_b', status: 'running', task: '给供应商写催货邮件' },
+        ]);
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-continue-many', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('继续');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '继续', ''));
+        const kinds = (writeAck.mock.calls as unknown as Array<Array<{ kind?: string }>>).map(call => call[0]?.kind);
+        expect(kinds).not.toContain('accept');
+        expect(kinds).not.toContain('continuing');
+    });
+
+    it('leaves the continue line to the server when Hub has a job this window never started', async () => {
+        listActiveRuns.mockResolvedValue([{ run_id: 'run_mine', task_text: '整理上周订单报表' }]);
+        listTaskRuns.mockResolvedValue([
+            { run_id: 'run_mine', status: 'running', task: '整理上周订单报表' },
+            { run_id: 'run_other', status: 'running', task: '给供应商写催货邮件' },
+        ]);
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-continue-elsewhere', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('继续');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '继续', ''));
+        const kinds = (writeAck.mock.calls as unknown as Array<Array<{ kind?: string }>>).map(call => call[0]?.kind);
+        expect(kinds).not.toContain('accept');
+        expect(kinds).not.toContain('continuing');
+    });
+
+    it('shows the server line for a continue this window could not name', async () => {
+        listActiveRuns.mockResolvedValue([]);
+        listTaskRuns.mockResolvedValue([]);
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-continue-deferred', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('继续');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '继续', ''));
+        intake({ bot_id: 'bot_1', request_id: 'desktop-bot-continue-deferred', kind: 'continue', ack: '简历还在整理，我把剩下的照片补上。', queued: false, held: false });
+        expect(await screen.findByText('简历还在整理，我把剩下的照片补上。')).toBeTruthy();
+        const kinds = (writeAck.mock.calls as unknown as Array<Array<{ kind?: string }>>).map(call => call[0]?.kind);
+        expect(kinds).not.toContain('accept');
+        expect(kinds).not.toContain('continuing');
     });
 
     it('shows the model sentence and not the stock line ahead of it', async () => {

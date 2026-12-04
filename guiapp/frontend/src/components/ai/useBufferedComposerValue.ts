@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ChangeEvent, type CompositionEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CompositionEvent } from "react";
 
 type ComposerTarget = HTMLTextAreaElement | HTMLInputElement;
 
@@ -10,6 +10,8 @@ export interface BufferedComposerValue {
     onChange: (event: ChangeEvent<ComposerTarget>) => void;
     onCompositionStart: (event: CompositionEvent<ComposerTarget>) => void;
     onCompositionEnd: (event: CompositionEvent<ComposerTarget>) => void;
+    /** Uncommitted composition dropped by the latest scope change. null if that change had none. */
+    takeAbandonedComposition: () => string | null;
 }
 
 /**
@@ -30,13 +32,49 @@ export interface BufferedComposerValue {
 export function useBufferedComposerValue(
     value: string,
     commit: (next: string) => void,
+    // A reused field passes the owner of the text (the bot composer passes
+    // account + bot). Changing it drops an uncommitted composition without
+    // committing: that text belongs to the previous owner. Callers read it
+    // from takeAbandonedComposition. The same turn's compositionend and its
+    // trailing input are ignored; a later keystroke commits normally.
+    scope = "",
 ): BufferedComposerValue {
     const [compositionValue, setCompositionValue] = useState<string | null>(null);
+    const [scopeSeen, setScopeSeen] = useState(scope);
     const composingRef = useRef(false);
     const commitRef = useRef(commit);
     commitRef.current = commit;
+    const abandonedRef = useRef<string | null>(null);
+    // Late compositionend after a scope change still carries the previous
+    // owner's text. Ignore that session until the next frame.
+    const ignoreAbandonedRef = useRef(false);
+    if (scope !== scopeSeen) {
+        setScopeSeen(scope);
+        // Kept until the next scope change so a StrictMode effect replay
+        // writes the same text again. Clearing it on read let the replay
+        // fall through to the pre-walk draft and drop the composition.
+        if (compositionValue !== null) {
+            abandonedRef.current = compositionValue;
+            ignoreAbandonedRef.current = true;
+            composingRef.current = false;
+            setCompositionValue(null);
+        } else {
+            abandonedRef.current = null;
+        }
+    }
+
+    useEffect(() => {
+        if (!ignoreAbandonedRef.current) return;
+        const frame = requestAnimationFrame(() => {
+            ignoreAbandonedRef.current = false;
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [scopeSeen]);
+
+    const takeAbandonedComposition = useCallback((): string | null => abandonedRef.current, []);
 
     const onChange = useCallback((event: ChangeEvent<ComposerTarget>) => {
+        if (ignoreAbandonedRef.current) return;
         const inputComposing = (event.nativeEvent as InputEvent).isComposing;
         if (composingRef.current) {
             if (inputComposing !== false) {
@@ -66,6 +104,11 @@ export function useBufferedComposerValue(
     }, []);
 
     const onCompositionEnd = useCallback((event: CompositionEvent<ComposerTarget>) => {
+        if (ignoreAbandonedRef.current) {
+            composingRef.current = false;
+            setCompositionValue(null);
+            return;
+        }
         composingRef.current = false;
         setCompositionValue(null);
         // WebView2 may dispatch this before the final committed DOM and its
@@ -80,5 +123,6 @@ export function useBufferedComposerValue(
         onChange,
         onCompositionStart,
         onCompositionEnd,
+        takeAbandonedComposition,
     };
 }

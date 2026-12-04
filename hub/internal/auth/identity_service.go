@@ -61,6 +61,13 @@ type invitationEmailAdmission interface {
 	AdmitsEmailForTenant(ctx context.Context, tenantID, code, email string) (bool, error)
 }
 
+// invitationPlacement is optional. When a validator implements it, a code this
+// hub can honor places the address on the code's own tenant. A stale or empty
+// tenant hint must not hide the code. The check does not consume the code.
+type invitationPlacement interface {
+	PlacementForEmail(ctx context.Context, tenantID, code, email string) (placedTenant string, admitted bool, err error)
+}
+
 // LoginNotifier sends login confirmation links to bound IM channels.
 type LoginNotifier interface {
 	BroadcastLoginLink(ctx context.Context, email, confirmURL string) []string
@@ -155,13 +162,34 @@ func (s *IdentityService) ValidateEmailEnrollment(ctx context.Context, email str
 // ValidateEmailEnrollmentWithInvitation is ValidateEmailEnrollment for a client
 // that already holds an invitation code. A code this hub can honor skips the
 // tenant email-domain allowlist and any pre-existing email route: the code is
-// an explicit placement onto this hub. The code is not consumed here.
+// an explicit placement onto the code's tenant. The code is not consumed here.
+// A non-empty code this hub cannot honor is ErrInvalidInvitationCode for a new
+// address. It is not reported as a domain rejection. Lookup runs after that
+// placement, so an existing account on the code's tenant still receives a
+// login code. A code that does not admit leaves the requested tenant in place
+// so an account there can still sign in.
 func (s *IdentityService) ValidateEmailEnrollmentWithInvitation(ctx context.Context, email, invitationCode string) error {
 	email = normalizeEmail(email)
 	if email == "" {
 		return ErrInvalidEmail
 	}
 	tenantID := tenantIDFromContext(ctx)
+	code := strings.TrimSpace(invitationCode)
+	admitted := false
+	if code != "" {
+		placed, ok, err := s.invitationPlacement(ctx, tenantID, code, email)
+		if err != nil {
+			return err
+		}
+		admitted = ok
+		if ok {
+			placed = strings.TrimSpace(placed)
+			if placed != "" && placed != tenantID {
+				tenantID = placed
+				ctx = WithTenant(ctx, placed)
+			}
+		}
+	}
 	if err := s.ensureTenantActive(ctx, tenantID); err != nil {
 		return err
 	}
@@ -175,17 +203,42 @@ func (s *IdentityService) ValidateEmailEnrollmentWithInvitation(ctx context.Cont
 	if user != nil {
 		return nil
 	}
-	admitted, err := s.invitationAdmitsEmail(ctx, tenantID, invitationCode, email)
-	if err != nil {
-		return err
-	}
-	if admitted {
+	if code != "" {
+		if !admitted {
+			return ErrInvalidInvitationCode
+		}
 		return nil
 	}
 	if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
 		return err
 	}
 	return s.ensureUserRouteAllowed(ctx, email)
+}
+
+// ResolveInvitationPlacement reports the tenant a non-empty invitation code
+// places email on. admitted is false when the code is unknown or bound to
+// another address. Callers keep their own tenant when admitted is false or
+// the placed tenant is empty. The check does not consume the code.
+func (s *IdentityService) ResolveInvitationPlacement(ctx context.Context, tenantID, code, email string) (string, bool, error) {
+	return s.invitationPlacement(ctx, tenantID, code, normalizeEmail(email))
+}
+
+func (s *IdentityService) invitationPlacement(ctx context.Context, tenantID, code, email string) (string, bool, error) {
+	if s == nil || s.invitationSvc == nil || strings.TrimSpace(code) == "" {
+		return "", false, nil
+	}
+	if placer, ok := s.invitationSvc.(invitationPlacement); ok {
+		return placer.PlacementForEmail(ctx, tenantID, code, email)
+	}
+	admitted, err := s.invitationAdmitsEmail(ctx, tenantID, code, email)
+	if err != nil || !admitted {
+		return "", false, err
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		tenantID = store.DefaultTenantID
+	}
+	return tenantID, true, nil
 }
 
 func (s *IdentityService) invitationAdmitsEmail(ctx context.Context, tenantID, code, email string) (bool, error) {
@@ -197,6 +250,21 @@ func (s *IdentityService) invitationAdmitsEmail(ctx context.Context, tenantID, c
 		return false, nil
 	}
 	return admitter.AdmitsEmailForTenant(ctx, tenantID, code, email)
+}
+
+// placeInvitationTenant moves enrollment onto the code's tenant when this hub
+// can honor the code. A code that does not admit leaves the request tenant in
+// place so an existing account there can still sign in.
+func (s *IdentityService) placeInvitationTenant(ctx context.Context, tenantID, code, email string) (context.Context, string, error) {
+	placed, admitted, err := s.invitationPlacement(ctx, tenantID, code, email)
+	if err != nil || !admitted {
+		return ctx, tenantID, err
+	}
+	placed = strings.TrimSpace(placed)
+	if placed == "" || placed == tenantID {
+		return ctx, tenantID, nil
+	}
+	return WithTenant(ctx, placed), placed, nil
 }
 
 func (s *IdentityService) emailBoundToInvitation(ctx context.Context, tenantID, email string) (bool, error) {
@@ -518,6 +586,13 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 	}
 	if err := rejectReservedSystemAccount(email); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(invitationCode) != "" {
+		var placeErr error
+		ctx, tenantID, placeErr = s.placeInvitationTenant(ctx, tenantID, invitationCode, email)
+		if placeErr != nil {
+			return nil, placeErr
+		}
 	}
 	if err := s.ensureTenantActive(ctx, tenantID); err != nil {
 		return nil, err

@@ -30,6 +30,15 @@ type PublishDriver interface {
 // PublishSpec is everything the model supplies; no exploration.
 type PublishSpec struct {
 	Files          []string
+	// RemoteFiles: the files live in the browser's own filesystem (a remote
+	// or container desktop) which this process cannot stat or decode — the
+	// browser reads them through the picker, not through the host. Host-side
+	// validation would stat the wrong filesystem and refuse every real file
+	// (bot_09cb98669853b948 2026-12-05: files existed in the shared desktop
+	// volumes, yet every publish died at validation; on a container desktop
+	// existence is the desktop probe's job and corruption surfaces at the
+	// upload, not here).
+	RemoteFiles    bool
 	UploadSelector string
 	UploadTrigger  string // visible text of the upload button when no file input exists yet
 	// LazyUpload: the site's verified experience or profile says it keeps
@@ -279,7 +288,7 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 		p.rep.Stuck = "spec"
 		return p.rep, fmt.Errorf("publish not started: %s", why)
 	}
-	if err := validatePublishImageFiles(spec.Files); err != nil {
+	if err := validatePublishImageFiles(spec.Files, spec.RemoteFiles); err != nil {
 		p.rep.State = PublishNotSubmitted
 		p.rep.Stuck = "spec"
 		return p.rep, fmt.Errorf("publish not started: %v (nothing was filled or posted)", err)

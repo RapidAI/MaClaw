@@ -16,6 +16,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	cllm "github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 func TestInboundMCPDurableRestartDoesNotRerun(t *testing.T) {
@@ -662,9 +663,142 @@ func TestInboundMCPDryRunDoesNotStart(t *testing.T) {
 	if err != nil || stored.Status != mcpStatusCompleted || stored.RunID != "run-1" {
 		t.Fatalf("stored %+v err=%v", stored, err)
 	}
-	preview, err := app.mcpRetrySteps(ctx, "p", []string{"T1"}, "", "req-retry-dry", false)
+	if _, err := app.mcpRetrySteps(ctx, "p", []string{"T1"}, "", "req-retry-dry", false); err == nil || !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("retry dry without steps %v", err)
+	}
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: "steps", Status: mcpStatusFailed, RequestID: "mcp-steps", RunID: "run-steps", StatusVersion: 2,
+		Steps: []mcpStepView{{ID: "T1", Status: mcpStepFailed, Error: "boom", Retryable: true}},
+	})
+	preview, err := app.mcpRetrySteps(ctx, "steps", []string{"T1"}, "", "req-retry-dry", false)
 	if err != nil || !preview.DryRun {
 		t.Fatalf("retry dry %+v err=%v", preview, err)
+	}
+	if _, err := app.mcpRetrySteps(ctx, "steps", []string{"T9"}, "", "req-retry-missing", false); err == nil || !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("missing step %v", err)
+	}
+}
+
+func TestMCPCodingDevRequiresWorkingDir(t *testing.T) {
+	for _, mode := range []string{"coding_dev", "coding", "code", "programming", "Coding_Dev"} {
+		_, err := (&App{}).mcpCreateTask(context.Background(), mcpCreateArgs{Name: "探针", Prompt: "hi", Mode: mode})
+		if err == nil || !mcpCodeIs(err, mcpCodeWorkingDirRequired) || !strings.Contains(err.Error(), "working_dir") {
+			t.Fatalf("mode %s missing dir %v", mode, err)
+		}
+	}
+}
+
+func TestMCPRetryMissingTaskKeepsThePath(t *testing.T) {
+	// An empty store answers "not found" without opening the desktop's real
+	// memory files. ensureMemoryStore returns as soon as memoryStore is set.
+	app := &App{memoryStore: &memory.Store{}}
+	want := normalizeProjectSessionPath(`D:\no\such`)
+	if want == "" {
+		t.Fatal("path collapsed")
+	}
+	_, err := app.mcpRetrySteps(context.Background(), `D:\no\such`, []string{"T1"}, "", "", false)
+	if !mcpCodeIs(err, mcpCodeTaskNotFound) {
+		t.Fatalf("code %v", err)
+	}
+	var coded *mcpCallError
+	if !errors.As(err, &coded) || coded == nil || coded.TaskID != want {
+		t.Fatalf("task id %#v want %s", coded, want)
+	}
+	text := mcpToolResultText(mcpToolFail(err))
+	var doc map[string]any
+	if json.Unmarshal([]byte(text), &doc) != nil {
+		t.Fatalf("wire %s", text)
+	}
+	errObj, _ := doc["error"].(map[string]any)
+	if doc["ok"] != false || errObj["code"] != mcpCodeTaskNotFound || errObj["task_id"] != want {
+		t.Fatalf("wire %#v", doc)
+	}
+}
+
+func TestMCPRetryMissingCheckpointStepKeepsThePath(t *testing.T) {
+	// Empty registry steps defer to the checkpoint. The checkpoint is stored
+	// in memory, so the test never writes the desktop's checkpoint files.
+	path := normalizeProjectSessionPath(t.TempDir())
+	if path == "" {
+		t.Fatal("path collapsed")
+	}
+	userID := projectSessionOwnerID(path)
+	checkpoint := &IMMessageHandler{}
+	checkpoint.codingExecCheckpoint.Store(userID, codingExecCheckpoint{
+		Tasks:   []*v2.TaskItem{{Index: 1, Title: "one"}},
+		Results: []v2.TaskRunResult{{TaskIndex: 1, Status: v2.TaskPassed}},
+	})
+	app := &App{imHandler: checkpoint}
+	app.mcpStoreRun(&mcpRunRecord{ProjectPath: path, Status: mcpStatusFailed, Mode: taskCodingDevTag})
+	_, err := app.mcpRetrySteps(context.Background(), path, []string{"T9"}, "", "", false)
+	if !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("checkpoint code %v", err)
+	}
+	var coded *mcpCallError
+	if !errors.As(err, &coded) || coded == nil || coded.TaskID != path {
+		t.Fatalf("checkpoint task id %#v want %s", coded, path)
+	}
+	text := mcpToolResultText(mcpToolFail(err))
+	var doc map[string]any
+	if json.Unmarshal([]byte(text), &doc) != nil {
+		t.Fatalf("checkpoint wire %s", text)
+	}
+	errObj, _ := doc["error"].(map[string]any)
+	if doc["ok"] != false || errObj["code"] != mcpCodeStepNotFound || errObj["task_id"] != path {
+		t.Fatalf("checkpoint wire %#v", doc)
+	}
+	_, err = app.mcpRetrySteps(context.Background(), path, []string{"T1"}, "", "", false)
+	if err == nil || mcpCodeIs(err, mcpCodeStepNotFound) || !strings.Contains(err.Error(), "已经通过") {
+		t.Fatalf("passed step %v", err)
+	}
+
+	plan := &IMMessageHandler{}
+	plan.stickyCodingWorkbenchMemory.Store(stickyCodingMemoryKey(userID), stickyCodingWorkbenchMemory{
+		StepStatuses: []codingWorkbenchStepStatus{{Index: 1, Title: "one", Status: codingStepFailed, Summary: "boom"}},
+	})
+	planApp := &App{imHandler: plan}
+	planApp.mcpStoreRun(&mcpRunRecord{ProjectPath: path, Status: mcpStatusFailed, Mode: taskCodingDevTag})
+	_, err = planApp.mcpRetrySteps(context.Background(), path, []string{"T9"}, "", "", false)
+	if !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("plan code %v", err)
+	}
+	coded = nil
+	if !errors.As(err, &coded) || coded == nil || coded.TaskID != path {
+		t.Fatalf("plan task id %#v want %s", coded, path)
+	}
+}
+
+func TestMCPPlainNotFoundKeepsTheCode(t *testing.T) {
+	missing := mcpToolResultText(mcpToolFail(errors.New("没有找到这个任务")))
+	if !strings.Contains(missing, `"ok":false`) || !strings.Contains(missing, `"code":"task_not_found"`) {
+		t.Fatalf("missing %s", missing)
+	}
+	step := mcpToolResultText(mcpToolFail(fmt.Errorf("没有步骤 T9")))
+	if !strings.Contains(step, `"code":"step_not_found"`) || strings.Contains(step, `"code":"request_failed"`) {
+		t.Fatalf("step %s", step)
+	}
+	other := mcpToolResultText(mcpToolFail(errors.New("命令不能为空")))
+	if !strings.Contains(other, `"code":"request_failed"`) {
+		t.Fatalf("other %s", other)
+	}
+}
+
+func TestMCPDryRunRejectsAMissingTaskAndStep(t *testing.T) {
+	app := &App{}
+	ctx := mcpContextWithOpts(context.Background(), mcpCallOpts{DryRun: true})
+	if _, err := app.mcpSendCommand(ctx, `D:\no\such`, "继续", "", "", false); err == nil || !mcpCodeIs(err, mcpCodeTaskNotFound) {
+		t.Fatalf("send %v", err)
+	}
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: "p", Status: mcpStatusFailed, RunID: "run-1", StatusVersion: 2,
+		Steps: []mcpStepView{{ID: "T1", Status: mcpStepFailed, Error: "boom", Retryable: true}},
+	})
+	if _, err := app.mcpRetrySteps(ctx, "p", []string{"T9"}, "", "", false); err == nil || !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("step %v", err)
+	}
+	preview, err := app.mcpRetrySteps(ctx, "p", []string{"T1"}, "", "", false)
+	if err != nil || !preview.DryRun {
+		t.Fatalf("known step %+v %v", preview, err)
 	}
 }
 
@@ -815,7 +949,7 @@ func TestInboundMCPProtocolOptionalArgs(t *testing.T) {
 		t.Fatal(rpcErr.Message)
 	}
 	text, isError := mcpResultText(t, result)
-	if !isError || !strings.Contains(text, `"code":"run_not_found"`) || !strings.Contains(text, "没有这一轮执行") || !strings.Contains(text, `"task_id":"p"`) || !strings.Contains(text, `"run_id":"run-x"`) {
+	if !isError || !strings.Contains(text, `"ok":false`) || !strings.Contains(text, `"error":{"code":"run_not_found"`) || !strings.Contains(text, `"code":"run_not_found"`) || !strings.Contains(text, "没有这一轮执行") || !strings.Contains(text, `"task_id":"p"`) || !strings.Contains(text, `"run_id":"run-x"`) {
 		t.Fatalf("coded tool error %s", text)
 	}
 	for _, def := range mcpToolDefinitions() {

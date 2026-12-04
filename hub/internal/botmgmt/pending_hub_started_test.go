@@ -18,7 +18,7 @@ func TestPendingDeliveriesSkipHubStartedTurns(t *testing.T) {
 		svc.desktopAdmits = map[string]*desktopAdmitState{}
 	}
 	now := svc.now()
-	for run, key := range map[string]string{"run_chat": "turn-1", "run_del": "xdel-note_1", "run_wake": "xwake-note_2"} {
+	for run, key := range map[string]string{"run_chat": "turn-1", "run_del": "xdel-note_1", "run_wake": "xwake-note_2", "run_room": "xroom-note_3"} {
 		svc.desktopAdmits[desktopAdmitKey("tenant-a", "alice", "bot_alice", run)] = &desktopAdmitState{
 			done: true, finished: now.Add(-time.Second), status: "succeeded", userID: "alice", botID: "bot_alice",
 			runID: run, clientMessageID: key, mediaFetched: true, reply: Reply{Text: "done " + run},

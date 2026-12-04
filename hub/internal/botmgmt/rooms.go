@@ -299,6 +299,57 @@ func roomMentions(rec record, userID string, r *BotRoom, text string) map[string
 	return out
 }
 
+// roomMailNote is a mailbox item that carries the person's own words from a
+// group room. Topic "room" is what PostRoomMessage writes now. Older notes
+// kept topic "task" and are recognized by the room- key or the "[群聊" lead,
+// so a GUI that already stored them is not the only reader that can tell.
+func roomMailNote(n BotCrossNote) bool {
+	if !mailboxKinds[n.Kind] {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(n.Topic), "room") {
+		return true
+	}
+	if strings.HasPrefix(strings.TrimSpace(n.Key), "room-") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(n.Text), "[群聊")
+}
+
+// roomSpeechMark is the prefix PostRoomMessage writes before the room id.
+// A wake that names two different rooms must not guess which one to fill.
+const roomSpeechMark = "[群聊 / room "
+
+// singleRoomID returns the room id when content names exactly one.
+// Repeated mentions of that same id still count as one.
+func singleRoomID(content string) string {
+	var only string
+	rest := content
+	for {
+		i := strings.Index(rest, roomSpeechMark)
+		if i < 0 {
+			return only
+		}
+		rest = rest[i+len(roomSpeechMark):]
+		id, after, found := strings.Cut(rest, " ")
+		if !found {
+			return only
+		}
+		rest = after
+		id = strings.TrimSpace(id)
+		if id == "" || strings.ContainsAny(id, "「」[]\n\r") {
+			continue
+		}
+		if only == "" {
+			only = id
+			continue
+		}
+		if only != id {
+			return ""
+		}
+	}
+}
+
 // PostRoomMessage is the person writing in a room. It returns the stored
 // message and the bots woken to hear it.
 func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID, text string) (BotCrossNote, []string, error) {
@@ -363,7 +414,7 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 			body += "\n同时听到的还有 / also hearing this: " + strings.Join(namesOf(rec, userID, woken, m), ", ") + "。只说自己独有的内容；别人已经回答的不要重复，没有新内容就保持沉默。"
 		}
 		body += "\n回复用 action=say room=" + r.ID + "。"
-		rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{ID: newCrossNoteID(), Owner: userID, From: "human", Target: m, Kind: "report", Topic: "task", Text: body, ReplyTo: msg.ID, Key: "room-" + msg.ID + "-" + m, CreatedAt: now})
+		rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{ID: newCrossNoteID(), Owner: userID, From: "human", Target: m, Kind: "report", Topic: "room", Text: body, ReplyTo: msg.ID, Key: "room-" + msg.ID + "-" + m, CreatedAt: now})
 	}
 	rec.CrossNotes = capCrossNotes(rec.CrossNotes, rec, userID)
 	err = s.save(ctx, tenantID, rec)

@@ -80,6 +80,115 @@ func TestHelpGitRetryClassification(t *testing.T) {
 	if helpCloneNeedsFullFallback(errors.New("fatal: invalid sparse-checkout settings\nerror: could not fetch blob 0123abcd")) {
 		t.Fatal("a sparse-expansion network drop asked for a full clone")
 	}
+	truncated := errors.New("error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: the remote end hung up unexpectedly\nfatal: early EOF\nfatal: index-pack failed")
+	if !helpGitTransferTruncated(truncated) {
+		t.Fatal("curl 18 was not treated as a truncated pack")
+	}
+	if helpGitTransferTruncated(errors.New("fatal: Authentication failed for 'https://github.com/x/y.git/'")) {
+		t.Fatal("an authentication failure was treated as a truncated pack")
+	}
+	if !helpMirrorPathExcluded("build") || !helpMirrorPathExcluded("build/app.bin") || helpMirrorPathExcluded("src") || helpMirrorPathExcluded("src/build") {
+		t.Fatal("build exclusion matched the wrong paths")
+	}
+}
+
+func TestHelpMaterializePathsSkipsBuildAndSplits(t *testing.T) {
+	restoreHelpSeams(t)
+	var got []string
+	err := materializeHelpPaths(context.Background(), "HEAD",
+		func(spec string) ([]string, error) {
+			switch spec {
+			case "HEAD":
+				return []string{"hello.txt", "src", "build", "big"}, nil
+			case "HEAD:big":
+				return []string{"a", "b"}, nil
+			default:
+				return nil, errors.New("not a tree")
+			}
+		},
+		func(rev, path string) error {
+			got = append(got, path)
+			if path == "big" {
+				return errors.New("error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: early EOF\nfatal: index-pack failed")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "hello.txt,src,big,big/a,big/b" {
+		t.Fatalf("fetches = %v", got)
+	}
+}
+
+func TestHelpMaterializeFileRetriesTruncation(t *testing.T) {
+	restoreHelpSeams(t)
+	n := 0
+	err := materializeHelpPaths(context.Background(), "HEAD",
+		func(spec string) ([]string, error) {
+			if spec == "HEAD" {
+				return []string{"hello.txt"}, nil
+			}
+			return nil, errors.New("not a tree")
+		},
+		func(rev, path string) error {
+			n++
+			if n < 3 {
+				return errors.New("fatal: early EOF")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("tries = %d", n)
+	}
+}
+
+func TestHelpMaterializePermanentErrorDoesNotSplit(t *testing.T) {
+	restoreHelpSeams(t)
+	n := 0
+	err := materializeHelpPaths(context.Background(), "HEAD",
+		func(spec string) ([]string, error) {
+			if spec == "HEAD" {
+				return []string{"src"}, nil
+			}
+			return []string{"a", "b"}, nil
+		},
+		func(rev, path string) error {
+			n++
+			return errors.New("fatal: Authentication failed for 'https://github.com/x/y.git/'")
+		},
+	)
+	if err == nil || n != 1 {
+		t.Fatalf("err=%v tries=%d", err, n)
+	}
+}
+
+func TestHelpMaterializeSplitStopsAtDepth(t *testing.T) {
+	restoreHelpSeams(t)
+	calls := 0
+	err := materializeHelpPaths(context.Background(), "HEAD",
+		func(spec string) ([]string, error) {
+			return []string{"a", "b"}, nil
+		},
+		func(rev, path string) error {
+			calls++
+			if calls > 10000 {
+				t.Fatal("runaway split")
+			}
+			return errors.New("fatal: early EOF")
+		},
+	)
+	if err == nil {
+		t.Fatal("expected the depth cap to stop the split")
+	}
+	if calls > 5000 {
+		t.Fatalf("too many fetches: %d", calls)
+	}
 }
 
 func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
@@ -99,7 +208,7 @@ func TestHelpSourceGitArgsDisableHooks(t *testing.T) {
 	if len(args) < 5 || args[0] != "-c" || args[1] != "core.hooksPath="+os.DevNull {
 		t.Fatalf("git args = %#v", args)
 	}
-	if args[2] != "-c" || args[3] != "credential.helper=" || args[4] != "-c" || args[5] != "core.longpaths=true" || args[6] != "-c" || args[7] != "core.autocrlf=false" || args[8] != "status" {
+	if args[2] != "-c" || args[3] != "credential.helper=" || args[4] != "-c" || args[5] != "core.longpaths=true" || args[6] != "-c" || args[7] != "core.autocrlf=false" || args[8] != "-c" || args[9] != "submodule.recurse=false" || args[10] != "status" {
 		t.Fatalf("git args = %#v", args)
 	}
 }
@@ -874,6 +983,7 @@ func assertHelpGitObserved(t *testing.T, observed [][]string, token string) {
 		t.Fatal("git was not invoked")
 	}
 	sawClone := false
+	sawFilter := false
 	for _, args := range observed {
 		if len(args) < 2 || args[0] != "-c" || args[1] != "core.hooksPath="+os.DevNull {
 			t.Fatalf("git invocation missing hooks prefix: %#v", args)
@@ -889,13 +999,29 @@ func assertHelpGitObserved(t *testing.T, observed [][]string, token string) {
 		}
 		if helpGitSubcommand(args) == "clone" {
 			sawClone = true
-			if !containsArg(args, "--depth") || !containsArg(args, "1") {
-				t.Fatalf("clone was not shallow: %#v", args)
+			if !containsArg(args, "--depth") || !containsArg(args, "1") || !containsArg(args, "--no-checkout") {
+				t.Fatalf("clone was not a metadata-only shallow clone: %#v", args)
+			}
+			if containsArg(args, "--filter=blob:none") {
+				sawFilter = true
+			}
+			if !containsArg(args, "http.postBuffer="+helpHTTPPostBuffer) {
+				t.Fatalf("clone missing postBuffer: %#v", args)
+			}
+		}
+		if helpGitSubcommand(args) == "checkout" {
+			for _, arg := range args {
+				if arg == "build" || arg == "build/app.bin" {
+					t.Fatalf("checkout requested the excluded build output: %#v", args)
+				}
 			}
 		}
 	}
 	if !sawClone {
 		t.Fatalf("no clone invocation: %#v", observed)
+	}
+	if !sawFilter {
+		t.Fatalf("no clone requested a partial clone: %#v", observed)
 	}
 }
 

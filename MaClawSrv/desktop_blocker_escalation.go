@@ -201,7 +201,7 @@ func desktopPersonBlockerScope(runID string, msg agentservice.Message) (agentrun
 // id is passed on purpose: a flag belongs to the run that asked for it, and
 // the reply that carries it has to be that run's reply.
 func desktopPersonBlockerHandoff(scope agentruntime.Scope, pb desktopPersonBlocker) {
-	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID, scope.RunID)
+	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, pb.Class, scope.RunID)
 	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, pb.Class, scope.RunID)
 	noteDesktopResume(scope)
 	desktopNoteRunBlocker(scope.RunID, pb.Class)

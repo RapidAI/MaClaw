@@ -26,17 +26,38 @@ type desktopObservation struct {
 	Focused   string
 	FocusKind string
 	Covers    bool
-	// HasBounds is the foreground window rectangle in screen pixels.
+	// HasBounds is the window rectangle in screen pixels.
 	// A click outside it is not sent. Right and Bottom are exclusive.
 	HasBounds bool
 	Left      int
 	Top       int
 	Right     int
 	Bottom    int
+	// processID is the process that owns the window, recorded by the
+	// production foreground read in the same call as the rest of this
+	// observation. Zero means that read did not record one.
+	processID int
+	// windowID is that same read's top-level window. Input is sent only
+	// when it is the window just activated.
+	windowID uintptr
+	// unresponsive means a bounded caption read got no answer.
+	unresponsive bool
 	// PasswordEdit is a real password control (ES_PASSWORD), not a caption.
 	// The observation does not copy that control's text.
 	PasswordEdit bool
 }
+
+// errAcceptanceHung means the started program has a window whose thread
+// did not answer a bounded message. Keys are not sent to a thread that is
+// not dispatching them.
+var errAcceptanceHung = errors.New("窗口没有响应")
+
+// acceptanceInspectOwned and acceptanceWindowPumpsHook replace the window
+// lookup and the message-loop probe in tests. Production leaves both nil.
+var (
+	acceptanceInspectOwned    func(pid int, controls bool) (uintptr, desktopObservation, error)
+	acceptanceWindowPumpsHook func(hwnd uintptr) bool
+)
 
 // desktopAcceptanceSession drives one window program. Tests install a fake.
 // Production sends input only after the image path matches the built exe.
@@ -119,6 +140,28 @@ func sessionForDesktopAcceptance() (desktopAcceptanceSession, string) {
 		return nil, acceptanceReasonTestNoDesktop
 	}
 	return platformDesktopAcceptanceSession()
+}
+
+// registerAcceptanceComputerUse marks this executable as the desktop
+// acceptance driver holds the Computer Use session lock. The session is
+// not asked to observe or to choose a key.
+func registerAcceptanceComputerUse(exe string) func() {
+	owner := "coding-acceptance:" + acceptancePathKey(exe)
+	cfg := computeruse.DefaultConfig()
+	cfg.TargetApps = nil
+	cfg.MaxSteps = computeruse.DefaultConfig().MaxSteps
+	sess := computeruse.NewSession(cfg)
+	globalComputerUse.mu.Lock()
+	if globalComputerUse.sessions == nil {
+		globalComputerUse.sessions = map[string]*computeruse.Session{}
+	}
+	globalComputerUse.sessions[owner] = sess
+	globalComputerUse.mu.Unlock()
+	return func() {
+		globalComputerUse.mu.Lock()
+		delete(globalComputerUse.sessions, owner)
+		globalComputerUse.mu.Unlock()
+	}
 }
 
 func sessionForBrowserAcceptance(listen acceptanceListen) (acceptanceBrowserSession, string) {
@@ -206,6 +249,21 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 	}
 	pid, nextKill, err := sess.Start(ctx, exe, dir)
 	acc.Attempts = 1
+	if err != nil && ctx.Err() != nil {
+		acc.Status = acceptanceStatusCancelled
+		acc.Reason = acceptanceReasonCancelled
+		return acc
+	}
+	if errors.Is(err, errAcceptanceHung) {
+		acc.Status = acceptanceStatusPlatformBlocked
+		acc.Reason = "观察窗口失败：窗口没有响应。没有发送键鼠。"
+		return acc
+	}
+	if reason, blocked := acceptanceForeignStartReason(err); blocked {
+		acc.Status = acceptanceStatusPlatformBlocked
+		acc.Reason = reason
+		return acc
+	}
 	if err != nil || pid == 0 {
 		acc.Status = acceptanceStatusPlatformBlocked
 		acc.Reason = "CreateProcess 失败。没有发送键鼠。"
@@ -232,6 +290,12 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 			return acc
 		}
 		obs, obsErr := sess.Observe(ctx, pid)
+		if ctx.Err() != nil {
+			acc.Status = acceptanceStatusCancelled
+			acc.Reason = acceptanceReasonCancelled
+			acc.Checks = append(acc.Checks, failedAcceptanceCheck(check, "cancelled"))
+			return acc
+		}
 		if obsErr != nil {
 			acc.Checks = append(acc.Checks, failedAcceptanceCheck(check, "observe_failed"))
 			acc.Reason = "观察窗口失败：" + obsErr.Error() + "。没有发送键鼠。"
@@ -290,6 +354,13 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 				break
 			}
 			if err := sess.Click(ctx, pid, *check.ClickX, *check.ClickY); err != nil {
+				if ctx.Err() != nil {
+					result.Detail = "cancelled"
+					acc.Checks = append(acc.Checks, result)
+					acc.Status = acceptanceStatusCancelled
+					acc.Reason = acceptanceReasonCancelled
+					return acc
+				}
 				result.Detail, acc.Reason = acceptanceDesktopDriveError(err, "click_failed")
 				acc.Checks = append(acc.Checks, result)
 				passed = false
@@ -318,6 +389,13 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 			break
 		}
 		if err := sess.Key(ctx, pid, key); err != nil {
+			if ctx.Err() != nil {
+				result.Detail = "cancelled"
+				acc.Checks = append(acc.Checks, result)
+				acc.Status = acceptanceStatusCancelled
+				acc.Reason = acceptanceReasonCancelled
+				return acc
+			}
 			result.Detail, acc.Reason = acceptanceDesktopDriveError(err, "key_failed")
 			acc.Checks = append(acc.Checks, result)
 			passed = false
@@ -350,14 +428,18 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 	return acc
 }
 
-// acceptanceDesktopAfterAction re-reads the foreground window after a click
-// or key. A pay wall or a different image that appears because of that
-// action does not pass, and no further input is sent.
+// acceptanceDesktopAfterAction re-reads the started process window after a
+// click or key. A pay wall or a different image on that window does not
+// pass, and no further input is sent. The next click or key claims the
+// foreground again before anything is delivered.
 func acceptanceDesktopAfterAction(ctx context.Context, sess desktopAcceptanceSession, pid int, exe, key string) (string, string) {
 	if ctx.Err() != nil {
 		return "cancelled", acceptanceReasonCancelled
 	}
 	obs, err := sess.Observe(ctx, pid)
+	if ctx.Err() != nil {
+		return "cancelled", acceptanceReasonCancelled
+	}
 	if err != nil {
 		return "observe_failed", "观察窗口失败：" + err.Error() + "。没有继续发送键鼠。"
 	}
@@ -435,13 +517,15 @@ func acceptanceClickOutside(obs desktopObservation, x, y int) string {
 }
 
 func acceptanceSameImage(got, want string) bool {
-	if strings.TrimSpace(got) == "" || strings.TrimSpace(want) == "" {
+	got = strings.TrimSpace(got)
+	want = strings.TrimSpace(want)
+	if got == "" || want == "" {
 		return false
 	}
 	if runtime.GOOS == "windows" {
 		return acceptancePathKey(got) == acceptancePathKey(want)
 	}
-	return got == want
+	return acceptancePosixSameImage(got, want)
 }
 
 func acceptanceWindowIsMaClaw(obs desktopObservation) bool {

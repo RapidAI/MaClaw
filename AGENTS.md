@@ -1076,9 +1076,11 @@
   envelope like file reads) — task tools stay gated.
 - Light prompt profile: runtime module tools are hidden on light turns unless
   excepted in `coreAgentCallbacks.IsToolAllowedForPromptProfile`;
-  `local_knowledge_search` has such an exception (hub bot + module bound only).
-  Any new bot runtime tool that short messages legitimately need must be added
-  there or short user questions will silently lose the capability.
+  `local_knowledge_search` and `local_data_ask` (both read-only), and
+  `local_task` (the development surface of a bot without a cloud desktop),
+  have such exceptions (hub bot + module bound only). Any new bot runtime tool
+  that short messages legitimately need must be added there or short user
+  questions will silently lose the capability.
 - Server-side bot knowledge needs no relay: MaClawSrv wires
   `executor.SetKnowledgeStore(knowledgeMgr.AgentStore())` and bots run with the
   owner principal, so per-owner and access-service shared scopes are already
@@ -1135,6 +1137,17 @@ Decisions:
 - LAN machine <-> MaClaw GUI machine file transfer: MUST use the LAN directly,
   never hairpin bytes through the cloud (a Mac-mini-to-Windows copy currently
   crosses the internet twice: tunnel up, file-store down).
+- Assignment report routing (implemented 2026-12-04): a worker reports to
+  the bot that sent its delegate, not automatically to the primary. Empty,
+  "main"/"primary", and even an explicit primary target are normalized to
+  that delegating bot for the delegate's worker; explicit peer targets stay
+  untouched, and Hub control mail uses reportLockedPreservingTarget when its
+  target is deliberate. A terminal state/topic report (completed/failed or
+  legacy done) is the assignment result for worker-channel purposes too;
+  resultFor must not look only for legacy kind=result, or a finished worker
+  stays trapped in no-say worker mode. Automatic peer review must ignore
+  negated wording ("未发布过", "do not publish") and prefers a non-primary
+  teammate as reviewer, using the main bot only as fallback.
 
 Existing base (verified):
 - `notify_main` (MaClawSrv/desktop_notify.go) already supports target=<peer
@@ -2721,18 +2734,63 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   with no "resume after" lines, plus desktop actions hitting the 90s hard
   step timeout — the timeout was the pause, not the page probe.
 
-## Handoff scene preservation (v12805/v12806, 2026-12-03)
+## Handoff scene preservation (v12805/v12806, 2026-12-03; reworked 2026-12-04)
 
 - Desktop sleep destroys the exact page a handoff asks the person to act on:
   a paused run produces no activity, so after BOT_BUSY_SECONDS the display is
-  evictable and the desktopd reaper eventually stops the container (JD bot7:
-  the order-payment page was gone when the person returned).
-- `desktop_handoff_keepalive.go`: while a handoff is pending, maclawsrv takes
-  one screenshot per 90s per desktop user — a screenshot refreshes the
-  desktopd host idle stamp, so the reaper skips the container. TTL-bounded:
-  default 120min, after which the desktop sleeps normally. Timestamps live in
-  the parallel `desktopHandoffAt` map (the boolean value semantics of
-  `desktopHandoff` stay untouched).
+  evictable, the per-display watcher idle-stops it at BOT_IDLE_SECONDS
+  (600s), and the desktopd reaper eventually stops the container (JD bot7:
+  the order-payment page was gone when the person returned; 2026-12-04: same
+  failure at the 10 minute watcher line even though the keepalive existed).
+- The supervisor takeover is the primary protection, and EVERY reasoned
+  handoff begins it: `noteDesktopHandoffReason` (the funnel all production
+  handoff paths use) fires best-effort `CtlTakeoverBegin` for isolated bots
+  with the attention class as the reason — "payment_confirm" classifies into
+  the 2h payment ceiling, login/captcha classes into 6h. While takeover.json
+  stands, the watcher never idle-stops the display and neither eviction path
+  picks it. Before this only the request_takeover tool began one, so payment
+  handoffs were naked. Hand-back ends it through the pre-existing machinery
+  (hub `endDesktopTakeover` on the button, maclawsrv `desktop_handback_turn`
+  on inference). The unreasoned compatibility form `noteDesktopHandoff` wires
+  flags only — tests use it.
+- `desktop_handoff_keepalive.go` is the second layer underneath: while a
+  handoff is pending, maclawsrv takes per 90s per desktop user one
+  screenshot, refreshing desktopd's host stamp — what the container reaper
+  reads. The display's own activity file (what the per-display watcher reads
+  before idle-stopping) is deliberately NOT touched: the only ctl that
+  refreshes it, a non-watch `bot_state`, pops the one-shot auto-handback
+  signal and would eat the person's return. Instead the loop retries the
+  takeover begin for any wait whose first begin never landed (a desktopd
+  hiccup at raise time leaves the display naked) — once only, never after a
+  success, because a takeover that ends afterwards ended for the person
+  coming back or the auto hand-back, and re-beginning would fight the
+  hand-back and stretch the walk-away expiry clock. TTL-bounded:
+  default 120min. The loop reads
+  `desktopHandoffWaiting`, NOT the `desktopHandoff` flag — the flag is
+  consumed into the settling turn's reply seconds after the raise, so
+  iterating it meant the loop ran over an empty map for the entire wait
+  (the v12805 defect that made the mechanism a no-op in production).
+- Wait lifecycle: set at the raise (`LoadOrStore` — the first handoff's
+  clock is the wait's clock), re-asserted by `takeDesktopHandoff` when the
+  carrying reply settles (a model that keeps driving the browser after
+  raising attaches again and clears the premature entry mid-turn), cleared
+  in `followDesktopAfterPerson` — a browser attach IS real desktop activity,
+  which contradicts the wait's premise — and never on turn settles: an
+  unrelated run ending on the same desktop (a longjob watcher's
+  take-and-drop) must not clear it, or the scene dies while the person is
+  still away. Expired entries are deleted in the loop so the map cannot
+  grow for the process lifetime.
+- Inference hand-back (`desktop_handback_turn.go`) had to grow up with the
+  takeover: before, `desktopBotYield == nil` was the proof the person no
+  longer holds the display; with every payment handoff now opening a
+  takeover, that check is permanently blocked and the continuation would
+  bounce off 用户正在接管 until the 2h ceiling. The discriminator the yield
+  check really stood for is input recency: a non-protocol continuation turn
+  plus human_input_age outside the 20s yield window ends the takeover and
+  moves the episode to verification (`desktopHandBackIdleTakeover`); input
+  inside the window is a mid-payment pause and keeps the screen the
+  person's. Explicit paths (完成继续 button, typed confirmation, hub
+  hand-back) are unchanged.
 - The TTL is operator-configurable: hub admin MBot settings
   `desktop_keepalive_minutes` (PATCH /api/admin/bots/settings, input in
   hub/web/admin bot-tab.js next to 默认电脑数) → hub pushes to maclawsrv

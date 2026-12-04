@@ -13,10 +13,19 @@ class _FakeDesktopApi extends BotApi {
   Map<String, dynamic> frame = const {};
   Object? frameError;
   final List<Map<String, dynamic>> inputs = [];
+  // Answers in order; every poll after them gets [frame].
+  List<Map<String, dynamic>> frames = [];
+  // The token every poll carried, in order.
+  final List<String> frameTokens = [];
 
   @override
-  Future<Map<String, dynamic>> desktopFrame(String botId) async {
+  Future<Map<String, dynamic>> desktopFrame(
+    String botId, {
+    String frameToken = '',
+  }) async {
+    frameTokens.add(frameToken);
     if (frameError != null) throw frameError!;
+    if (frames.isNotEmpty) return frames.removeAt(0);
     return frame;
   }
 
@@ -133,5 +142,93 @@ void main() {
     expect(tap['action'], 'tap');
     expect(tap['x'], 540);
     expect(tap['y'], 600);
+  });
+
+  testWidgets('a stale screen keeps the picture but says it is not live', (
+    tester,
+  ) async {
+    final api = _FakeDesktopApi()
+      ..frame = {
+        'desktop_state': 'running',
+        'desktop_type': 'android_phone',
+        'width': 1080,
+        'height': 2400,
+        'mime': 'image/png',
+        'image_base64': _png1x1,
+        'frame_state': 'stale',
+      };
+    await tester.pumpWidget(l10nApp(child: _body(api)));
+    await tester.pumpAndSettle();
+    // The picture is the last thing the device showed; the note says it
+    // is not live any more.
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('画面暂时刷新不了，稍候重试'), findsOneWidget);
+  });
+
+  testWidgets('sends the token of the picture it holds', (tester) async {
+    final api = _FakeDesktopApi()
+      ..frames = [
+        {
+          'desktop_state': 'running',
+          'desktop_type': 'android_phone',
+          'width': 1080,
+          'height': 2400,
+          'mime': 'image/png',
+          'image_base64': _png1x1,
+          'frame_token': 'tok-1',
+        },
+        {
+          'desktop_state': 'running',
+          'desktop_type': 'android_phone',
+          'unchanged': true,
+          'frame_token': 'tok-1',
+        },
+      ];
+    await tester.pumpWidget(l10nApp(child: _body(api)));
+    await tester.pump();
+    // The first poll holds no picture yet, so it carries no token.
+    expect(api.frameTokens, isNotEmpty);
+    expect(api.frameTokens.first, '');
+    expect(find.byType(Image), findsOneWidget);
+    // The next poll carries the token of the picture in hand.
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump();
+    expect(api.frameTokens.length, greaterThanOrEqualTo(2));
+    expect(api.frameTokens[1], 'tok-1');
+    // The screen did not move: the picture stays and the note stays away.
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('画面暂时刷新不了，稍候重试'), findsNothing);
+  });
+
+  testWidgets('a stopped screen keeps the note even when nothing changed', (
+    tester,
+  ) async {
+    final api = _FakeDesktopApi()
+      ..frames = [
+        {
+          'desktop_state': 'running',
+          'desktop_type': 'android_phone',
+          'width': 1080,
+          'height': 2400,
+          'mime': 'image/png',
+          'image_base64': _png1x1,
+          'frame_token': 'tok-1',
+        },
+        {
+          'desktop_state': 'running',
+          'desktop_type': 'android_phone',
+          'unchanged': true,
+          'frame_state': 'stale',
+          'frame_token': 'tok-1',
+        },
+      ];
+    await tester.pumpWidget(l10nApp(child: _body(api)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump();
+    // The device says the screen stopped refreshing: the picture stays,
+    // but the note says it is not live any more.
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('画面暂时刷新不了，稍候重试'), findsOneWidget);
   });
 }

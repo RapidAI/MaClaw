@@ -149,6 +149,16 @@ template sets.
   them in its own words. When `told` is unusable, the job is **sent at once**
   and the GUI calls `WriteDesktopBotAck` (kind `accept`) in the background;
   the line is placed above the working bubble when it arrives.
+- **继续 while that job is already going.** When Hub reports exactly
+  one job running, the line is written as kind `continuing` with that job's
+  own text and the recent chat, so it names the job it is picking back up
+  instead of taking a new order. The work card is left out: it would only
+  repeat 继续. When Hub reports no job, or several, this window writes no
+  line of its own: the server's intake decision has the conversation and
+  knows which job it resumes, so that sentence names the work that
+  actually continues. With several jobs running and the words not saying
+  which one, the intake asks instead of picking, and a bare 继续 never
+  starts a new job.
 - **Files added to a running job.** The supplement is delivered first (Hub
   receipt `收到。`/`Got it.` is a placeholder), then `WriteDesktopBotAck`
   (kind `supplement`, with the running task text and file names) replaces it.

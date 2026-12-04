@@ -133,6 +133,33 @@ func TestBotKeepsLocalKnowledgeSearchOnLightTurnsOnlyWhenModuleIsBound(t *testin
 	}
 }
 
+func TestBotKeepsLocalTaskOnLightTurnsOnlyWhenModuleIsBound(t *testing.T) {
+	bot := &coreAgentCallbacks{
+		instance:           Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},
+		runtimeToolInvoker: stubRuntimeInvoker{},
+		runtimeTools:       []agentruntime.ToolDefinition{{Name: "local_task"}},
+	}
+	if !bot.IsToolAllowedForPromptProfile("local_task", agent.PromptProfileLight) {
+		t.Fatal("light bot turn lost the local task tool")
+	}
+	bot.lastPromptProfile = agent.PromptProfileLight
+	seen := map[string]bool{}
+	for _, def := range bot.BuildTools("开发一个游戏") {
+		seen[tooldef.Name(def)] = true
+	}
+	if !seen["local_task"] {
+		t.Fatalf("light development turn lost local_task: %#v", seen)
+	}
+	bot.runtimeTools = nil
+	if bot.IsToolAllowedForPromptProfile("local_task", agent.PromptProfileLight) {
+		t.Fatal("advertised local task without a runtime handler")
+	}
+	employee := &coreAgentCallbacks{runtimeTools: []agentruntime.ToolDefinition{{Name: "local_task"}}}
+	if employee.IsToolAllowedForPromptProfile("local_task", agent.PromptProfileLight) {
+		t.Fatal("a digital employee gained the bot's local task tool")
+	}
+}
+
 func TestBotModeKeepsContainerToolsAndDropsHostSystem(t *testing.T) {
 	bot := &coreAgentCallbacks{
 		runtimeRequest: ExecuteRequest{Instance: Instance{Metadata: map[string]string{"hub_bot": "1"}}},

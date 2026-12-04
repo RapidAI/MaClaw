@@ -36,9 +36,59 @@ const desktopHandoffKeepaliveEvery = 90 * time.Second
 // untouched for every other reader.
 var desktopHandoffAt sync.Map // handoff key -> time.Time
 
+// desktopHandoffWaiting is the wait state the keepalive actually reads. The
+// desktopHandoff flag cannot carry it: the settling turn consumes the flag
+// into its reply seconds after the handoff is raised, so for the whole
+// window in which the person is away from the machine — exactly the window
+// the keepalive exists for — the flag map is empty (2026-12-04: a payment
+// handoff waited ~10 minutes, not one keepalive shot fired, and the
+// display's watcher idle-stopped it with the order page on screen).
+// desktopHandoffWaiting is set when the handoff is raised, survives the
+// reply, and is re-asserted by the settle whose reply carries the handoff.
+// It ends in followDesktopAfterPerson — a browser attach is real desktop
+// work, which contradicts the wait's premise — and never on turn settles:
+// an unrelated run ending on the same desktop (a longjob watcher's
+// take-and-drop) says nothing about the person, and under-clearing destroys
+// the scene the keepalive exists to protect. A wait nobody ever answers is
+// bounded by the TTL.
+var desktopHandoffWaiting sync.Map // handoff key -> time.Time of the wait's first handoff
+
+// desktopHandoffWaitReason is the handoff's attention class, kept so the
+// keepalive's takeover retry classifies exactly like the first attempt.
+// desktopHandoffTakeoverOK records a successful supervisor takeover begin.
+// The retry never fires after one success: a takeover that ended afterwards
+// ended because the person came back (or the auto hand-back fired), and
+// re-beginning it would fight the hand-back.
+var desktopHandoffWaitReason sync.Map // handoff key -> reason string
+var desktopHandoffTakeoverOK sync.Map // handoff key -> bool
+
+func desktopHandoffTakeoverBegan(key string) bool {
+	v, _ := desktopHandoffTakeoverOK.Load(key)
+	ok, _ := v.(bool)
+	return ok
+}
+
+func desktopHandoffReasonLoad(key string) string {
+	v, _ := desktopHandoffWaitReason.Load(key)
+	reason, _ := v.(string)
+	return reason
+}
+
+// clearDesktopHandoffWait drops every per-wait record. The end of a wait
+// is a browser attach (followDesktopAfterPerson) or the TTL expiring in
+// the keepalive loop.
+func clearDesktopHandoffWait(key string) {
+	desktopHandoffWaiting.Delete(key)
+	desktopHandoffWaitReason.Delete(key)
+	desktopHandoffTakeoverOK.Delete(key)
+}
+
 // desktopHandoffKeepaliveShot is a var so tests observe the calls.
 var desktopHandoffKeepaliveShot = func(ctx context.Context, tenantID, userID, instanceID string) {
-	scope := agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID, RunID: "handoff-keepalive"}
+	// The run id keys the round wake cache: one shared id for every user
+	// would hand the first user's cached endpoint to the second user's
+	// shot, refreshing the wrong display while the waiting one sleeps.
+	scope := agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID, RunID: "handoff-keepalive\x00" + tenantID + "\x00" + userID}
 	key, err := desktopUserKey(scope)
 	if err != nil || key == "" {
 		return
@@ -55,6 +105,12 @@ var desktopHandoffKeepaliveShot = func(ctx context.Context, tenantID, userID, in
 	case desktopHubClientFromEnv() != nil:
 		_, _, _ = desktopHubClientFromEnv().screenshotWith(shotCtx, tenantID, userID, endpoint.Display, "", desktop.ShotOptions{})
 	}
+	// The X11 screenshot refreshes desktopd's host stamp — what the
+	// container reaper reads. The display's own activity file is out of
+	// reach without side effects (a non-watch bot_state pops the one-shot
+	// auto-handback), so the per-display watcher's idle stop is not fought
+	// here but prevented: the takeover retry in the keepalive loop keeps
+	// takeover.json in place, and a taken-over screen is never idle-stopped.
 }
 
 func startDesktopHandoffKeepalive(ctx context.Context) {
@@ -78,7 +134,7 @@ func startDesktopHandoffKeepalive(ctx context.Context) {
 func desktopHandoffKeepaliveOnce(ctx context.Context) {
 	now := time.Now()
 	seen := map[string]bool{}
-	desktopHandoff.Range(func(k, v any) bool {
+	desktopHandoffWaiting.Range(func(k, v any) bool {
 		key, _ := k.(string)
 		parts := strings.SplitN(key, "\x00", 3)
 		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
@@ -88,11 +144,44 @@ func desktopHandoffKeepaliveOnce(ctx context.Context) {
 		if ttl <= 0 {
 			return true // keepalive disabled for this tenant
 		}
-		if at, ok := desktopHandoffAt.Load(key); ok {
-			if t, yes := at.(time.Time); yes && now.Sub(t) > ttl {
-				log.Printf("[handoff-keepalive] expired tenant=%s user=%s age=%dm — desktop left to the reaper", parts[0], parts[1], int(now.Sub(t).Minutes()))
+		if t, yes := v.(time.Time); yes && now.Sub(t) > ttl {
+			log.Printf("[handoff-keepalive] expired tenant=%s user=%s age=%dm — desktop left to the reaper", parts[0], parts[1], int(now.Sub(t).Minutes()))
+			// An expired wait never fires again; keeping it would only grow
+			// the map for the rest of the process lifetime.
+			clearDesktopHandoffWait(key)
+			return true
+		}
+		inst := ""
+		if len(parts) == 3 {
+			inst = parts[2]
+		}
+		// Reconcile the episode's authority over the scene: a payment wait
+		// whose episode is already terminal (scan evidence closed it, the
+		// person canceled, abandonment expired it) must not keep the
+		// takeover and banner standing — the scene left up reads as "still
+		// waiting for you" and pulls the person back in for nothing
+		// (2026-12-05, JD bot2). The episode close releases the scene on
+		// its own; this loop is the reconciler for every path the close
+		// did not cover, firing at most one keepalive tick late.
+		if strings.HasPrefix(desktopHandoffReasonLoad(key), "payment") {
+			scope := agentruntime.Scope{TenantID: parts[0], UserID: parts[1], InstanceID: inst}
+			if episode, ok := desktopPaymentEpisodeFor(scope); ok &&
+				episode.State != desktopPaymentAwaitingUser && episode.State != desktopPaymentVerifying {
+				log.Printf("[handoff-keepalive] releasing stale payment scene tenant=%s user=%s state=%s", parts[0], parts[1], episode.State)
+				desktopReleasePaymentHandoffScene(scope)
 				return true
 			}
+		}
+		// A takeover begin that failed at raise time (a desktopd hiccup)
+		// leaves the display naked: the watcher idle-stops it ten minutes
+		// later and the very page the person was asked to use is gone. The
+		// begin is retried here until it lands once — never after one
+		// success, because a takeover that ends afterwards ended for the
+		// person coming back or the auto hand-back, and re-beginning would
+		// fight the hand-back and stretch the walk-away expiry clock. This
+		// runs per waiting entry, ahead of the per-owner shot dedup.
+		if !desktopHandoffTakeoverBegan(key) {
+			beginDesktopHandoffTakeover(parts[0], parts[1], inst, desktopHandoffReasonLoad(key))
 		}
 		owner := parts[0] + "\x00" + parts[1]
 		if seen[owner] {
