@@ -118,6 +118,120 @@ func TestWireLocalRelaySSHProjectsAndClosesPort22Forward(t *testing.T) {
 	}
 }
 
+// A SOCKS proxy resolves every host on the computer that serves it, so
+// the grant stays on one computer. A computer the caller named wins over
+// the newest one that is online.
+// A status answer always lists the computers that are online, even when
+// the caller named one that is asleep: the caller needs that list to pick
+// another computer, so failing here would strand the bot.
+func TestLocalRelayStatusListsComputersWhenTheNamedOneIsOffline(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	h := PostLocalRelayHandler(nil)
+
+	key := localRelayKey("t1", "u1")
+	home := t.TempDir()
+	agent := &localrelay.Agent{Home: home, Load: func() localrelay.Settings {
+		s := localrelay.DefaultSettings(home)
+		s.Permission = localrelay.PermissionFull
+		return s
+	}}
+	hubSide, guiSide := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go agent.ServeGUI(ctx, guiSide)
+	go localRelay.Attach(ctx, key, "m-online", hubSide)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if on, _, _ := localRelay.Online(key); on {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("link did not come up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	out := postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "status", "machine": "m-asleep",
+	})
+	if out["ok"] != true {
+		t.Fatalf("status with a sleeping computer: %v", out)
+	}
+	machines, _ := out["machines"].([]any)
+	if len(machines) != 1 || machines[0] != "m-online" {
+		t.Fatalf("machines = %v, want the computer that is online", out["machines"])
+	}
+	if out["machine_error"] == nil {
+		t.Fatalf("status did not say why the named computer did not answer: %v", out)
+	}
+}
+
+func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	h := PostLocalRelayHandler(nil)
+
+	key := localRelayKey("t1", "u1")
+	attach := func(machine string) {
+		home := t.TempDir()
+		agent := &localrelay.Agent{
+			Home: home,
+			Load: func() localrelay.Settings {
+				s := localrelay.DefaultSettings(home)
+				s.Permission = localrelay.PermissionFull
+				return s
+			},
+		}
+		hubSide, guiSide := net.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go agent.ServeGUI(ctx, guiSide)
+		go localRelay.Attach(ctx, key, machine, hubSide)
+	}
+	attach("m-old")
+	attach("m-new")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if on, _, _ := localRelay.Online(key); on {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("link did not come up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	out := postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "grant_socks", "machine": "m-old",
+	})
+	if out["ok"] != true {
+		t.Fatalf("grant_socks: %v", out)
+	}
+	grants := localRelay.List(key, "bot-a")
+	if len(grants) != 1 || grants[0].Machine != "m-old" {
+		t.Fatalf("named socks grant = %+v, want it bound to m-old", grants)
+	}
+
+	out = postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "grant_socks",
+	})
+	if out["ok"] != true {
+		t.Fatalf("grant_socks without a name: %v", out)
+	}
+	grants = localRelay.List(key, "bot-a")
+	if len(grants) != 2 {
+		t.Fatalf("grants = %+v, want two", grants)
+	}
+	if grants[1].Machine != "m-new" {
+		t.Fatalf("unnamed socks grant = %+v, want it bound to the newest computer", grants[1])
+	}
+}
+
 func TestLocalRelayHandlerRoutesLanCopy(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
 	old := localRelay

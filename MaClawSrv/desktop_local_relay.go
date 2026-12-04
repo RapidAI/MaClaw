@@ -89,30 +89,37 @@ func localRelayBashCtx(ctx context.Context) context.Context {
 }
 
 type localRelayReply struct {
-	OK        bool                `json:"ok"`
-	Code      string              `json:"code"`
-	Error     string              `json:"error"`
-	Online    bool                `json:"online"`
-	Machine   string              `json:"machine"`
-	BotName   string              `json:"bot_name"`
-	Summary   *localrelay.Summary `json:"summary"`
-	Path      string              `json:"path"`
-	Entries   []localrelay.Entry  `json:"entries"`
-	Truncated bool                `json:"truncated"`
-	ID        string              `json:"id"`
-	Token     string              `json:"token"`
-	LocalPath string              `json:"local_path"`
-	Folder    string              `json:"folder"`
-	Name      string              `json:"name"`
-	Size      int64               `json:"size"`
-	MaxBytes  int64               `json:"max_bytes"`
-	Addr      string              `json:"addr"`
-	Kind      string              `json:"kind"`
-	Text      string              `json:"text"`
-	IdleMin   int                 `json:"idle_minutes"`
-	Closed    bool                `json:"closed"`
-	Grants    []localrelay.Grant  `json:"grants"`
-	State     string              `json:"state"`
+	OK      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Error   string `json:"error"`
+	Online  bool   `json:"online"`
+	Machine string `json:"machine"`
+	// Machines are the person's computers that are online right now,
+	// newest first. A bot that must work on one of them names it.
+	Machines []string `json:"machines"`
+	// MachineError says why the computer the caller named did not answer.
+	// The list of online computers is still there, so the caller can pick
+	// another one.
+	MachineError string              `json:"machine_error"`
+	BotName      string              `json:"bot_name"`
+	Summary      *localrelay.Summary `json:"summary"`
+	Path         string              `json:"path"`
+	Entries      []localrelay.Entry  `json:"entries"`
+	Truncated    bool                `json:"truncated"`
+	ID           string              `json:"id"`
+	Token        string              `json:"token"`
+	LocalPath    string              `json:"local_path"`
+	Folder       string              `json:"folder"`
+	Name         string              `json:"name"`
+	Size         int64               `json:"size"`
+	MaxBytes     int64               `json:"max_bytes"`
+	Addr         string              `json:"addr"`
+	Kind         string              `json:"kind"`
+	Text         string              `json:"text"`
+	IdleMin      int                 `json:"idle_minutes"`
+	Closed       bool                `json:"closed"`
+	Grants       []localrelay.Grant  `json:"grants"`
+	State        string              `json:"state"`
 }
 
 func localRelayPostHub(ctx context.Context, body map[string]any) (localRelayReply, error) {
@@ -213,7 +220,9 @@ func localComputerTool() agentruntime.ToolDefinition {
 		Name: localRelayToolName,
 		Description: "Reach the person's OWN computer (where their MaClaw app runs) and the network it sits on, relayed through that app. " +
 			"Use it when the person mentions a file on their computer, wants a result saved to their computer, or wants you to work on a machine in their office/home network (an intranet GPU server, a NAS, a lab web page) that this cloud desktop cannot reach directly. " +
-			"action=status first: whether the app is connected, which folders are allowed, size limit. action=list path= lists a folder (empty path lists the allowed folders). " +
+			"action=status first: whether the app is connected, which folders are allowed, size limit, and which of the person's computers are online. " +
+			"The person may have several computers online; pass machine=<id> (from action=status) when the work must happen on one of them, for example the computer that sits on the network with the machine you want to reach. " +
+			"action=list path= lists a folder (empty path lists the allowed folders). " +
 			"action=upload local_path= copies one file from their computer into this cloud desktop (remote_path= optional; default is this run's project folder). " +
 			"action=download remote_path= copies one file from this cloud desktop to their computer (local_folder= optional, default their MaClaw/<bot> folder; an existing file is never overwritten, a new name is chosen). Folders: zip/tar them first. " +
 			"action=lan_copy host= user= remote_path= copies one file directly from a machine on the person's own network to their computer (port= default 22, password= or private_key=, local_folder= optional). The bytes never enter this cloud desktop or Hub, so when both the source machine and the destination are on that computer's LAN — for example copying from a home Mac/Linux machine to the person's Windows computer — prefer lan_copy over tunnel+download or cloud upload/download. Use tunnel+download only as fallback when lan_copy fails. " +
@@ -237,6 +246,7 @@ func localComputerTool() agentruntime.ToolDefinition {
 				"key_passphrase":       map[string]any{"type": "string", "description": "lan_copy: optional passphrase for private_key."},
 				"host_key_fingerprint": map[string]any{"type": "string", "description": "lan_copy: optional SHA256 host-key fingerprint to pin the SSH server."},
 				"local_port":           map[string]any{"type": "integer", "description": "tunnel_open/socks_open: port to listen on in this desktop (default: a free one)."},
+				"machine":              map[string]any{"type": "string", "description": "which of the person's computers to use; empty = the newest one that is online. action=status lists them."},
 				"id":                   map[string]any{"type": "string", "description": "transfer_status/tunnel_close: the id from an earlier result."},
 			},
 			"required": []string{"action"},
@@ -290,10 +300,33 @@ func localRelayBase(scope agentruntime.Scope, op string) map[string]any {
 	}
 }
 
+// localRelayMachineKey carries the computer the caller named. The person
+// may have several computers online; a bot that needs one of them (the one
+// that can reach an intranet host, the one with the file) names it, and
+// that computer answers the request.
+type localRelayMachineKey struct{}
+
+func withLocalRelayMachine(ctx context.Context, machine string) context.Context {
+	if strings.TrimSpace(machine) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, localRelayMachineKey{}, strings.TrimSpace(machine))
+}
+
+func localRelayMachine(ctx context.Context) string {
+	machine, _ := ctx.Value(localRelayMachineKey{}).(string)
+	return machine
+}
+
 func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, extra map[string]any) (localRelayReply, error) {
 	body := localRelayBase(scope, op)
 	for k, v := range extra {
 		body[k] = v
+	}
+	// The named computer travels with every call of this turn, so one
+	// action picks the computer and the rest of the turn stays on it.
+	if machine := localRelayMachine(ctx); machine != "" {
+		body["machine"] = machine
 	}
 	reply, err := localRelayPost(ctx, body)
 	if err != nil {
@@ -384,6 +417,9 @@ func localRelayProtectedLocalPath(p string) string {
 }
 
 func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) (string, error) {
+	// The computer the caller named travels with every call of this turn,
+	// so one action picks the computer and the rest of the turn stays on it.
+	ctx = withLocalRelayMachine(ctx, desktopArg(args, "machine"))
 	switch action {
 	case "status":
 		return localRelayStatus(ctx, scope)
@@ -455,6 +491,13 @@ func localRelayStatus(ctx context.Context, scope agentruntime.Scope) (string, er
 		}
 	} else {
 		b.WriteString(".\n")
+	}
+	if strings.TrimSpace(r.MachineError) != "" {
+		fmt.Fprintf(&b, "%s\n", strings.TrimSpace(r.MachineError))
+	}
+	if len(r.Machines) > 0 {
+		fmt.Fprintf(&b, "Computers online (newest first): %s\n", strings.Join(r.Machines, ", "))
+		b.WriteString("Pass machine=<id> to work on one of them when the person has more than one computer online.\n")
 	}
 	if len(r.Grants) > 0 {
 		b.WriteString(localRelayGrantLines(r.Grants))

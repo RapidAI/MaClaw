@@ -191,16 +191,22 @@ func (b *Broker) Online(key string) (bool, string, time.Time) {
 }
 
 // Machines lists the computers of one person that are online right now,
-// newest first.
+// newest first. A computer that reconnected appears once: the caller picks
+// a computer by id, so a repeat would only make the list harder to read.
 func (b *Broker) Machines(key string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []string
+	seen := map[string]bool{}
 	list := b.links[key]
 	for i := len(list) - 1; i >= 0; i-- {
 		if list[i].sess == nil || list[i].sess.IsClosed() {
 			continue
 		}
+		if seen[list[i].machine] {
+			continue
+		}
+		seen[list[i].machine] = true
 		out = append(out, list[i].machine)
 	}
 	return out
@@ -215,10 +221,13 @@ func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, R
 	return b.OpenOn(ctx, key, "", req)
 }
 
-// OpenOn is Open on a named computer. That computer's link is tried first,
-// so the bytes of one grant follow the approval that granted them. The
-// person's other computers are tried when this one cannot serve the
-// request.
+// OpenOn is Open on a named computer. A computer the caller named is
+// authoritative: it serves the request or nobody does. Another computer of
+// the same person holds other files and reaches other hosts, so answering
+// in its place would silently move the work (a tunnel to 192.168.1.155 on
+// another network may reach a different machine with that address). This
+// is also what Grant.Machine promises: the bytes follow the approval that
+// granted them.
 func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (net.Conn, Response, error) {
 	if machine == "" {
 		// The caller may name the computer in the request itself.
@@ -228,8 +237,11 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 	if len(links) == 0 {
 		return nil, Response{}, ErrOffline
 	}
-	candidates := b.candidates(links, machine, req)
+	candidates := b.candidates(links, machine)
 	if len(candidates) == 0 {
+		if machine != "" {
+			return nil, Response{}, &Err{Code: CodeOffline, Message: "the computer named in this request (" + machine + ") is not online right now; ask for status to see which computers are online"}
+		}
 		// The computer that approved this is gone.
 		return nil, Response{}, ErrOffline
 	}
@@ -252,7 +264,7 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 			// not have had one either.
 			return nil, resp, err
 		}
-		if !tryAnotherLink(err, req) {
+		if !tryAnotherLink(err, req, machine) {
 			return nil, resp, err
 		}
 		last = err
@@ -267,22 +279,19 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 }
 
 // candidates are the links that may serve this request, best first.
-func (b *Broker) candidates(links []*hubLink, machine string, req Request) []*hubLink {
+func (b *Broker) candidates(links []*hubLink, machine string) []*hubLink {
 	if machine == "" {
 		return links
 	}
-	if opCarriesMachineFiles(req.Op) {
-		// The bytes belong to one computer of this person. Another one
-		// holds other files, so only the computer that owns them may
-		// answer.
-		for _, l := range links {
-			if l.machine == machine {
-				return []*hubLink{l}
-			}
+	// The caller named one computer: it answers or nobody does. The
+	// newest of that computer's links serves the request, so a reconnect
+	// does not hide it.
+	for _, l := range links {
+		if l.machine == machine {
+			return []*hubLink{l}
 		}
-		return nil
 	}
-	return linkOrder(links, machine)
+	return nil
 }
 
 // opCarriesMachineFiles reports whether the bytes of this op come from or go
@@ -357,29 +366,6 @@ func (b *Broker) liveLinks(key string) []*hubLink {
 	return out
 }
 
-// linkOrder returns the links to try: the named computer first, then the
-// rest newest first.
-func linkOrder(links []*hubLink, machine string) []*hubLink {
-	if machine == "" || len(links) < 2 {
-		return links
-	}
-	out := make([]*hubLink, 0, len(links))
-	for _, l := range links {
-		if l.machine == machine {
-			out = append(out, l)
-		}
-	}
-	if len(out) == 0 {
-		return links
-	}
-	for _, l := range links {
-		if l.machine != machine {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 // linkError marks a failure of the link itself instead of an answer of the
 // computer, so that another of the person's computers may be tried.
 type linkError struct{ err error }
@@ -394,8 +380,12 @@ func (e *linkError) Unwrap() error { return e.err }
 // switch, a host it cannot reach, or a question nobody answered on it. A
 // refusal by the person is never tried elsewhere, and neither is a request
 // that was not understood. The bytes of a file are never taken from another
-// computer of the same person: it holds other files.
-func tryAnotherLink(err error, req Request) bool {
+// computer of the same person: it holds other files. A computer the caller
+// named is never replaced by another one: the request belongs to it.
+func tryAnotherLink(err error, req Request, machine string) bool {
+	if machine != "" {
+		return false
+	}
 	if opCarriesMachineFiles(req.Op) {
 		return false
 	}

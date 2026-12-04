@@ -367,6 +367,22 @@ func (a *Agent) startLanPull(ctx context.Context, decision NetDecision, req Requ
 	return pull, nil
 }
 
+// lanCopyBuffer is the size of one read/write step of a LAN copy. The
+// default of io.Copy is 32 KB, so a 1.5 GB file needs about 50,000 reads
+// from the SSH channel and 50,000 writes to disk; a larger buffer cuts
+// both to a few thousand without changing what is transferred.
+const lanCopyBuffer = 256 << 10
+
+// copyStream moves at most limit bytes from src to dst in steps of bufSize.
+// It is the whole data path of a LAN copy, so the step size can be measured
+// against a real transfer instead of guessed.
+func copyStream(dst io.Writer, src io.Reader, limit int64, bufSize int) (int64, error) {
+	if bufSize <= 0 {
+		bufSize = lanCopyBuffer
+	}
+	return io.CopyBuffer(dst, io.LimitReader(src, limit), make([]byte, bufSize))
+}
+
 func copyLanPull(p *lanPull, w io.Writer, maxBytes int64, progress func(int64)) (int64, error) {
 	if p.mode == "scp" {
 		if _, err := p.stdin.Write([]byte{0}); err != nil {
@@ -382,7 +398,7 @@ func copyLanPull(p *lanPull, w io.Writer, maxBytes int64, progress func(int64)) 
 	if maxBytes > 0 && (limit > maxBytes || p.mode != "scp") {
 		limit = maxBytes + 1
 	}
-	_, err := io.Copy(pw, io.LimitReader(p.stdout, limit))
+	_, err := copyStream(pw, p.stdout, limit, lanCopyBuffer)
 	if err != nil {
 		return done, err
 	}

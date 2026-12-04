@@ -258,6 +258,51 @@ func TestLocalRelayStatusFullAccessDoesNotAsk(t *testing.T) {
 	}
 }
 
+// The bot may name the computer of the person that should serve the
+// request. The name travels with the call, so the server answers on that
+// computer instead of the newest one online.
+func TestLocalRelayMachineArgumentIsPosted(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	var got map[string]any
+	localRelayPost = func(_ context.Context, body map[string]any) (localRelayReply, error) {
+		got = body
+		return localRelayReply{OK: true, State: "done", Name: "report.txt", Size: 123}, nil
+	}
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-lan"}
+	if _, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{
+		"host": "192.168.1.155", "user": "znsoft", "password": "secret",
+		"remote_path": "/Users/znsoft/Desktop/report.txt", "machine": "m_47f5d71d0cb9b98a",
+	}); err != nil {
+		t.Fatalf("lan_copy: %v", err)
+	}
+	if got["machine"] != "m_47f5d71d0cb9b98a" {
+		t.Fatalf("machine = %v, want the named computer", got["machine"])
+	}
+}
+
+// The status answer lists the computers that are online, so the bot can
+// pick one instead of guessing.
+func TestLocalRelayStatusListsOnlineComputers(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		return localRelayReply{OK: true, Online: true, Machine: "m_bbbdab4208867267",
+			Machines: []string{"m_bbbdab4208867267", "m_47f5d71d0cb9b98a"},
+			Summary:  &localrelay.Summary{FilesEnabled: true, Permission: localrelay.PermissionFull, MaxTransferMB: 2048}}, nil
+	}
+	text, err := localRelayStatus(context.Background(), agentruntime.Scope{})
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !strings.Contains(text, "m_bbbdab4208867267") || !strings.Contains(text, "m_47f5d71d0cb9b98a") {
+		t.Fatalf("status does not list the online computers: %s", text)
+	}
+	if !strings.Contains(text, "machine=") {
+		t.Fatalf("status does not say how to pick one: %s", text)
+	}
+}
+
 func TestLocalRelayListFullAccessDoesNotMarkFoldersReadOnly(t *testing.T) {
 	prev := localRelayPost
 	t.Cleanup(func() { localRelayPost = prev })

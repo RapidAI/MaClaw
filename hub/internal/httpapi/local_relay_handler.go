@@ -185,19 +185,20 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 		base := localrelay.Request{BotID: botID, BotName: botName, RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote), Machine: strings.TrimSpace(in.Machine)}
 		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Minute)
 		defer cancel()
-		ping := func() (*localrelay.Summary, error) {
+		ping := func() (*localrelay.Summary, string, error) {
 			req := base
 			req.Op = localrelay.OpPing
 			pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
 			defer pcancel()
 			resp, err := localRelay.Call(pctx, key, req)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
-			if resp.Summary == nil {
-				return &localrelay.Summary{}, nil
+			sum := resp.Summary
+			if sum == nil {
+				sum = &localrelay.Summary{}
 			}
-			return resp.Summary, nil
+			return sum, resp.Machine, nil
 		}
 		switch strings.TrimSpace(in.Op) {
 		case "status":
@@ -209,12 +210,22 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			if online {
 				out["machine"] = machine
 				out["since"] = since.Format(time.RFC3339)
-				sum, err := ping()
-				if err != nil {
+				sum, served, err := ping()
+				switch {
+				case err == nil:
+					out["summary"] = sum
+					if served != "" {
+						out["machine"] = served
+					}
+				case strings.TrimSpace(in.Machine) == "":
 					writeRelayFailure(w, err)
 					return
+				default:
+					// The computer the caller named is offline. The list
+					// above still answers, so the caller can pick one that
+					// is online instead of being told to ask again.
+					out["machine_error"] = err.Error()
 				}
-				out["summary"] = sum
 			}
 			out["grants"] = localRelay.List(key, botID)
 			writeJSON(w, http.StatusOK, out)
@@ -239,7 +250,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size})
 		case "grant_to_local":
-			sum, err := ping()
+			sum, _, err := ping()
 			if err != nil {
 				writeRelayFailure(w, err)
 				return
@@ -279,7 +290,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			out := map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": m.Size}
 			writeJSON(w, http.StatusOK, out)
 		case "grant_forward", "grant_socks":
-			sum, err := ping()
+			sum, _, err := ping()
 			if err != nil {
 				writeRelayFailure(w, err)
 				return
@@ -300,6 +311,17 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				}
 				g.Kind, g.Host, g.Port, addr = localrelay.KindForward, req.Host, req.Port, resp.Addr
 				g.Machine = resp.Machine
+			} else {
+				// A SOCKS proxy resolves every host on the computer that
+				// serves it. It stays on that computer instead of following
+				// whoever answers next, so the network it reaches does not
+				// change under the bot's feet. A computer the caller named
+				// wins over the newest one online.
+				machine := strings.TrimSpace(in.Machine)
+				if machine == "" {
+					_, machine, _ = localRelay.Online(key)
+				}
+				g.Machine = machine
 			}
 			g = localRelay.Mint(g)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)})

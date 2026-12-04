@@ -147,7 +147,7 @@ func FetchToFolder(ctx context.Context, fetch Fetcher, folder string, spec Fetch
 			return "", &Err{Code: CodeFailed, Message: err.Error()}
 		}
 		w := &progressWriter{w: f, done: &done, progress: progress}
-		_, cerr := io.Copy(w, io.LimitReader(resp.Body, spec.Size-done))
+		_, cerr := copyStream(w, resp.Body, spec.Size-done, lanCopyBuffer)
 		resp.Body.Close()
 		if cerr != nil {
 			lastErr = cerr
