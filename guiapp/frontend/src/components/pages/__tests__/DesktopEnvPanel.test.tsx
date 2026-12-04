@@ -34,4 +34,42 @@ describe('desktop environment panel', () => {
         fireEvent.click(screen.getByTestId('desktop-env-enabled'));
         await waitFor(() => expect((window as unknown as { go: { main: { App: { SetDesktopEnvEnabled: ReturnType<typeof vi.fn> } } } }).go.main.App.SetDesktopEnvEnabled).toHaveBeenCalledWith(true, 'https://other.example', 'aabbccddeeff0011'));
     });
+
+    it('shows why the iOS Simulator target is unavailable', async () => {
+        const app = (window as unknown as { go: { main: { App: { GetDesktopEnvStatus: ReturnType<typeof vi.fn> } } } }).go.main.App;
+        app.GetDesktopEnvStatus.mockResolvedValue({
+            enabled: true,
+            status: 'online',
+            mode: 'queue',
+            simulator_ok: false,
+            simulator_reason: 'iOS Simulator is only available on macOS',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('iOS Simulator is only available on macOS');
+    });
+
+    it('shows the missing tools hint without calling simctl', async () => {
+        const app = (window as unknown as { go: { main: { App: { GetDesktopEnvStatus: ReturnType<typeof vi.fn> } } } }).go.main.App;
+        app.GetDesktopEnvStatus.mockResolvedValue({
+            enabled: false,
+            status: 'offline',
+            os: 'darwin',
+            simulator_ok: false,
+            simulator_reason: 'Xcode command line tools are missing (xcrun simctl)',
+        });
+        render(<DesktopEnvPanel lang="en" onBack={() => undefined} />);
+        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('xcrun simctl');
+    });
+
+    it('translates a missing booted simulator for Chinese', async () => {
+        const app = (window as unknown as { go: { main: { App: { GetDesktopEnvStatus: ReturnType<typeof vi.fn> } } } }).go.main.App;
+        app.GetDesktopEnvStatus.mockResolvedValue({
+            enabled: true,
+            status: 'online',
+            simulator_ok: false,
+            simulator_reason: 'no booted iOS Simulator; start one in Simulator.app',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('没有已启动的 iOS 模拟器');
+    });
 });

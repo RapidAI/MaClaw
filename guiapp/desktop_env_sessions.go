@@ -130,39 +130,6 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 	return attach, hold, true, nil
 }
 
-func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
-	if s == nil || s.lock == nil {
-		return desktopenv.Hold{}, false
-	}
-	hold, released := s.lock.Release(botID)
-	if released && s.sessions != nil {
-		s.sessions.release(hold.Session)
-	}
-	return hold, released
-}
-
-func (s *desktopEnvService) releaseAll() []desktopenv.Hold {
-	if s == nil || s.lock == nil {
-		return nil
-	}
-	holds := s.lock.ReleaseAll()
-	if s.sessions != nil {
-		s.sessions.clear()
-	}
-	return holds
-}
-
-func desktopEnvGap(policy desktopenv.PlatformPolicy, seated bool, mode, reason string) string {
-	if strings.TrimSpace(reason) != "" && mode == attachModeQueued {
-		return reason
-	}
-	if !policy.ParallelSessions() {
-		return "this edition queues on one interactive session"
-	}
-	_ = seated
-	return ""
-}
-
 func (b *desktopSessionBook) remember(session osSession) {
 	if b == nil || session.ID == "" {
 		return

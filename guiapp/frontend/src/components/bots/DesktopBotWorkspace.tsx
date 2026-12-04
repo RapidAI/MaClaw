@@ -114,8 +114,9 @@ import {
     ShowItemInFolder,
     SetDesktopBotControl,
     GetDesktopEnvStatus,
-    DesktopBotIOSSimulatorFrame,
+    DesktopBotIOSSimulatorFrameFor,
     DesktopBotIOSSimulatorInput,
+    DesktopBotIOSSimulatorRelease,
     WatchDesktopBot,
     WakeDesktopBot,
 } from '../../../wailsjs/go/main/App';
@@ -126,8 +127,8 @@ import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, s
 import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
 import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
 import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
+import { DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
-import { DesktopBotAndroidScreen } from './DesktopBotAndroidScreen';
 import { wakeFailureReason } from './desktopWake';
 import { subscribeTeammateWakeReplies, takeTeammateWakeReplies } from './teammateWakeInbox';
 import {
@@ -4207,22 +4208,76 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // and the picture is a polled screencap, not the noVNC stage.
     const selectedAndroid = isAndroidDesktopType(selected?.desktopType);
     const [iosSimReason, setIosSimReason] = useState('');
+    const [iosSimGesture, setIosSimGesture] = useState(false);
+    const [iosSimUDID, setIosSimUDID] = useState('');
+    const [iosSimDevices, setIosSimDevices] = useState<Array<{ udid: string; name: string; runtime?: string }>>([]);
+    const iosSimBotRef = useRef('');
+    const iosSimUDIDRef = useRef('');
+    iosSimUDIDRef.current = iosSimUDID;
     useEffect(() => {
-        if (screenPickNow !== 'ios-simulator') return;
+        if (screenPickNow !== 'ios-simulator') {
+            const held = iosSimBotRef.current;
+            iosSimBotRef.current = '';
+            iosSimUDIDRef.current = '';
+            setIosSimUDID('');
+            if (held) void DesktopBotIOSSimulatorRelease(held).catch(() => undefined);
+            return;
+        }
+        if (!selected?.id) return;
+        iosSimBotRef.current = selected.id;
         let alive = true;
         void GetDesktopEnvStatus().then(status => {
             if (!alive) return;
-            const reason = String(status?.sim_reason || '');
+            const devices = Array.isArray(status?.simulator_devices) ? status.simulator_devices : [];
+            setIosSimDevices(devices);
+            const reason = String(status?.sim_reason || status?.simulator_reason || '');
+            const gesture = status?.sim_gesture === true || status?.simulator_gesture === true;
+            const kept = iosSimUDIDRef.current;
+            const chosen = devices.length === 1
+                ? devices[0].udid
+                : (devices.some(item => item.udid === kept) ? kept : '');
+            setIosSimUDID(chosen);
+            setIosSimGesture(gesture);
             if (status?.os && status.os !== 'darwin') {
                 setIosSimReason(reason || 'iOS Simulator is a macOS-only desktop environment target.');
+                setIosSimGesture(false);
                 return;
             }
-            setIosSimReason(status?.sim_ready ? '' : (reason || 'iOS Simulator is not ready. Install Xcode and boot a device.'));
+            if (devices.length > 1 && !chosen) {
+                setIosSimReason(reason || 'choose a booted iOS Simulator');
+                return;
+            }
+            if (devices.length > 1 && !gesture) {
+                setIosSimReason(reason || 'Screenshot only; this simctl cannot inject gestures.');
+                return;
+            }
+            if (devices.length > 1) {
+                setIosSimReason('');
+                return;
+            }
+            if (!status?.sim_ready) {
+                setIosSimReason(reason || 'iOS Simulator is not ready. Install Xcode and boot a device.');
+                setIosSimGesture(false);
+                return;
+            }
+            if (!gesture) {
+                setIosSimReason(reason || 'Screenshot only; this simctl cannot inject gestures.');
+                return;
+            }
+            setIosSimReason('');
         }).catch(err => {
             if (alive) setIosSimReason(err instanceof Error ? err.message : String(err));
         });
         return () => { alive = false; };
-    }, [screenPickNow]);
+    }, [screenPickNow, selected?.id]);
+    useEffect(() => {
+        return () => {
+            const held = iosSimBotRef.current;
+            iosSimBotRef.current = '';
+            if (held) void DesktopBotIOSSimulatorRelease(held).catch(() => undefined);
+        };
+    }, []);
+    const iosSimCanControl = iosSimGesture && !!iosSimUDID && (iosSimDevices.length <= 1 || iosSimDevices.some(item => item.udid === iosSimUDID));
     const selectedDeviceTab = desktopDeviceTabOf(selected?.desktopType);
     const deviceTabLabel = deviceWordOf(selected, text);
     // The workspace lede names the device the MBots live on. When every bot
@@ -9857,11 +9912,38 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     ) : null}
                                 </div>
                             ) : screenPickNow === 'ios-simulator' && selected ? (
+                                <>
+                                {iosSimDevices.length > 1 ? (
+                                    <label className="desktop-screen-switch__error" data-testid="desktop-ios-sim-picker">
+                                        iOS Simulator
+                                        <select
+                                            value={iosSimUDID}
+                                            onChange={event => {
+                                                const next = event.target.value;
+                                                iosSimUDIDRef.current = next;
+                                                setIosSimUDID(next);
+                                                setIosSimReason(next ? (iosSimGesture ? '' : 'Screenshot only; this simctl cannot inject gestures.') : 'choose a booted iOS Simulator');
+                                            }}
+                                        >
+                                            <option value="">choose a booted iOS Simulator</option>
+                                            {iosSimDevices.map(device => (
+                                                <option key={device.udid} value={device.udid}>{device.name}{device.runtime ? ` (${device.runtime})` : ''}</option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                ) : null}
                                 <DesktopBotAndroidScreen
                                     botId={selected.id}
-                                    reason={iosSimReason}
-                                    loadFrame={DesktopBotIOSSimulatorFrame}
-                                    sendInput={DesktopBotIOSSimulatorInput}
+                                    reason={iosSimCanControl ? '' : iosSimReason}
+                                    inputEnabled={iosSimCanControl}
+                                    pollMs={IOS_SIM_FRAME_POLL_MS}
+                                    staleMs={IOS_SIM_FRAME_SLOW_MS}
+                                    loadFrame={iosSimUDID
+                                        ? (id => DesktopBotIOSSimulatorFrameFor(id, iosSimUDID))
+                                        : (async () => ({ desktop_state: 'not_ready' }))}
+                                    sendInput={iosSimCanControl
+                                        ? ((id, input) => DesktopBotIOSSimulatorInput(id, { ...input, udid: iosSimUDID }))
+                                        : undefined}
                                     labels={{
                                         fetching: text.androidFetching,
                                         stale: text.androidStale,
@@ -9875,6 +9957,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         restore: text.restoreScreen,
                                     }}
                                 />
+                                </>
                             ) : selectedAndroid ? (
                                 <DesktopBotAndroidScreen
                                     botId={selected.id}

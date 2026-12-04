@@ -45,6 +45,12 @@ type PlatformPolicy struct {
 	InteractiveSessions int
 }
 
+// independentSession is a target that does not share the OS console, such as
+// a booted iOS Simulator. It must not block or be blocked by a host desktop.
+func independentSession(user string) bool {
+	return strings.TrimSpace(user) == "ios-simulator"
+}
+
 // ParallelSessions reports whether bots of one account may run on different
 // system users at the same time. Windows Home, and any host with a single
 // foreground session, queues. Windows Pro/Enterprise, macOS, and Linux
@@ -194,12 +200,12 @@ func (l *Locker) acquire(account, user, session, botID string, waitOnly bool) (H
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// A refused launch only waits on its own key. The account queue would
+// A refused launch only waits on its own key. The account queue would
 	// promote that bot into a hold when the console frees, which blocks the
-	// user who can actually attach.
-	if !waitOnly && !l.policy.ParallelSessions() {
+	// user who can actually attach. A booted iOS Simulator is not that queue.
+	if !waitOnly && !l.policy.ParallelSessions() && !independentSession(user) {
 		for _, hold := range l.holds {
-			if hold.Account == account && hold.BotID != botID {
+			if hold.Account == account && hold.BotID != botID && !independentSession(hold.User) {
 				l.enqueueAccountLocked(Waiter{BotID: botID, Account: account, User: user, Session: session, Since: l.now()})
 				return Hold{}, false, nil
 			}
@@ -417,6 +423,25 @@ func (l *Locker) Holder(account, user, session string) (Hold, bool) {
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	hold, ok := l.holds[key]
+	return hold, ok
+}
+
+// BotHold is the interactive session this bot currently holds, if any.
+func (l *Locker) BotHold(botID string) (Hold, bool) {
+	if l == nil {
+		return Hold{}, false
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return Hold{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key, ok := l.byBot[botID]
+	if !ok {
+		return Hold{}, false
+	}
 	hold, ok := l.holds[key]
 	return hold, ok
 }

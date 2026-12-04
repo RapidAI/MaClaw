@@ -3404,6 +3404,14 @@ export function DesktopBotIOSSimulatorFrame(arg1:string):Promise<{desktop_state?
 export function DesktopBotIOSSimulatorInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
 export function GetDesktopEnvStatus():Promise<{enabled:boolean,status:string,hub_url?:string,default_hub?:string,account?:string,node_id?:string,online:boolean,occupied:boolean,holder?:string,queue:number,mode:string,os:string,edition?:string,sessions:number,error?:string,frame_url?:string,gap?:string,session_user?:string,session_id?:string,attach_mode?:string,queue_reason?:string,sim_ready:boolean,sim_reason?:string}>;
 
+export function DesktopBotIOSSimulatorFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
+
+export function DesktopBotIOSSimulatorFrameFor(arg1:string,arg2:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
+
+export function DesktopBotIOSSimulatorInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
+
+export function DesktopBotIOSSimulatorRelease(arg1:string):Promise<boolean>;
+
 export function GetDesktopBotScreen(arg1:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,attention_reason?:string,desktop_mode:string}>;
 
 export function HandBackDesktopBot(arg1:string):Promise<{handed_back:boolean,accepted?:boolean,run_id?:string,status?:string,client_message_id?:string,joined?:boolean,reply?:{text:string,send_to_user?:string}}>;

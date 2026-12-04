@@ -534,6 +534,16 @@ func (a *App) DesktopBotAndroidInput(botID string, input map[string]any) (map[st
 // Android tablet frame. It does not start a device and does not capture a
 // physical iPhone. A missing tool, runtime, or booted device is a reason.
 func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame, error) {
+	return a.desktopBotIOSSimulatorFrame(botID, "")
+}
+
+// DesktopBotIOSSimulatorFrameFor is the same screenshot for one chosen UDID.
+// An empty udid keeps the single-device automatic choice.
+func (a *App) DesktopBotIOSSimulatorFrameFor(botID, udid string) (*DesktopBotDesktopFrame, error) {
+	return a.desktopBotIOSSimulatorFrame(botID, udid)
+}
+
+func (a *App) desktopBotIOSSimulatorFrame(botID, udid string) (*DesktopBotDesktopFrame, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
 		return nil, fmt.Errorf("bot id is required")
@@ -542,13 +552,13 @@ func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame
 	if svc == nil {
 		return &DesktopBotDesktopFrame{State: "unavailable"}, fmt.Errorf("desktop environment is unavailable")
 	}
-	sim := svc.refreshSimCheck()
+	sim := svc.simCheckFor(udid)
 	out := &DesktopBotDesktopFrame{
 		State:       "unavailable",
-		DesktopType: iosSimTarget,
+		DesktopType: iosSimTargetKind,
 		DeviceName:  sim.Name,
 	}
-	if !sim.Ready {
+	if !sim.Available {
 		out.State = "not_ready"
 		if sim.Reason != "" {
 			return out, fmt.Errorf("%s", sim.Reason)
@@ -559,7 +569,7 @@ func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame
 	if _, granted, err := svc.holdSimulator(account, botID, sim.UDID); err != nil {
 		return out, err
 	} else if !granted {
-		holder, _ := svc.lock.Holder(account, "simulator", "ios-sim:"+sim.UDID)
+		holder, _ := svc.lock.Holder(account, iosSimSessionUser, iosSimSessionID(sim.UDID))
 		out.State = "occupied"
 		return out, fmt.Errorf("iOS Simulator is already held by %s", holder.BotID)
 	}
@@ -590,12 +600,15 @@ func (a *App) DesktopBotIOSSimulatorInput(botID string, input map[string]any) (m
 	if svc == nil {
 		return nil, fmt.Errorf("desktop environment is unavailable")
 	}
-	sim := svc.refreshSimCheck()
-	if !sim.Ready {
+	sim := svc.simCheckFor(simUDIDOf(input))
+	if !sim.Available {
 		if sim.Reason != "" {
 			return nil, fmt.Errorf("%s", sim.Reason)
 		}
 		return nil, fmt.Errorf("iOS Simulator is not ready")
+	}
+	if !sim.Gesture {
+		return nil, fmt.Errorf("%s", simulatorNote(sim))
 	}
 	account := svc.account()
 	holder, held, err := svc.holdSimulator(account, botID, sim.UDID)
@@ -614,13 +627,38 @@ func (a *App) DesktopBotIOSSimulatorInput(botID string, input map[string]any) (m
 		if err != nil {
 			return nil, err
 		}
-	default:
+	case "tap", "click", "":
 		err := tapIOSSimulator(ctx, svc.simRunner(), sim.UDID, simNumber(input["x"]), simNumber(input["y"]))
 		if err != nil {
 			return nil, err
 		}
+	default:
+		return nil, fmt.Errorf("unsupported ios simulator input %q", strings.TrimSpace(action))
 	}
 	return map[string]any{"ok": true, "udid": sim.UDID}, nil
+}
+
+// DesktopBotIOSSimulatorRelease drops this bot's simulator hold when the
+// computer tab leaves that target. A host-desktop hold is not released here.
+func (a *App) DesktopBotIOSSimulatorRelease(botID string) (bool, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return false, fmt.Errorf("bot id is required")
+	}
+	svc := a.desktopEnv()
+	if svc == nil {
+		return false, fmt.Errorf("desktop environment is unavailable")
+	}
+	_, released := svc.releaseSimulator(botID)
+	return released, nil
+}
+
+func simUDIDOf(input map[string]any) string {
+	if input == nil {
+		return ""
+	}
+	raw, _ := input["udid"].(string)
+	return strings.TrimSpace(raw)
 }
 
 func simNumber(v any) int {

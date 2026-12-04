@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, DesktopBotAndroidScreen } from './DesktopBotAndroidScreen';
+import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -810,5 +810,16 @@ describe('DesktopBotAndroidScreen', () => {
         expect(screen.queryByTestId('desktop-bot-android-frame')).toBeNull();
         expect(screen.queryByTestId('desktop-bot-android-loading')).toBeNull();
         expect((screen.getByTestId('desktop-bot-android-take-control') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('screenshot-only iOS hides takeover and Android keys', () => {
+        expect(IOS_SIM_FRAME_POLL_MS).toBeGreaterThanOrEqual(ANDROID_FRAME_POLL_MS);
+        expect(IOS_SIM_FRAME_SLOW_MS).toBeGreaterThanOrEqual(12000);
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} inputEnabled={false} reason="Screenshot only; this simctl cannot inject gestures." pollMs={IOS_SIM_FRAME_POLL_MS} staleMs={IOS_SIM_FRAME_SLOW_MS} />);
+        expect(screen.queryByTestId('desktop-bot-android-take-control')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-android-key-back')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-android-key-home')).toBeNull();
+        expect(screen.getByText('Screenshot only; this simctl cannot inject gestures.')).toBeTruthy();
     });
 });

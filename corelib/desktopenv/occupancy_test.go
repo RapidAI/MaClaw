@@ -95,6 +95,26 @@ func TestPromoteSkipsWaiterWhoAlreadyHoldsAnotherSession(t *testing.T) {
 	}
 }
 
+func TestIOSSimulatorDoesNotShareTheConsoleQueue(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	sim, granted, err := lock.Acquire("alice", "ios-simulator", "sim:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "bot-a")
+	if err != nil || !granted || sim.BotID != "bot-a" {
+		t.Fatalf("simulator hold %+v granted %v err %v", sim, granted, err)
+	}
+	host, hostGranted, err := lock.Acquire("alice", "console", "seat", "host-bot")
+	if err != nil || !hostGranted || host.BotID != "host-bot" {
+		t.Fatalf("host hold %+v granted %v err %v", host, hostGranted, err)
+	}
+	if holder, ok := lock.Holder("alice", "ios-simulator", sim.Session); !ok || holder.BotID != "bot-a" {
+		t.Fatalf("simulator displaced %+v %v", holder, ok)
+	}
+	lock.Release("host-bot")
+	busy, _, err := lock.Acquire("alice", "console", "other", "bot-a")
+	if err != ErrSessionBusy || busy.BotID != "" {
+		t.Fatalf("same bot second seat %+v err %v", busy, err)
+	}
+}
+
 func TestReleaseAllClearsHoldsAndQueue(t *testing.T) {
 	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	_, _, _ = lock.Acquire("alice", "console", "seat-1", "bot-1")
