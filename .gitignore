@@ -130,6 +130,9 @@ hub/cmd/hub/hub.exe
 build/maclawsrv-*
 build/maclaw-hub*
 MaClawSrv/MaClawSrv
+# `go build -o MaClawSrv.exe ./MaClawSrv` collapses onto the source DIRECTORY
+# on a case-insensitive filesystem, so the binary lands here (147MB observed).
+MaClawSrv/*.exe
 maclaw-image-*.tar.gz
 
 # YOLO model weights (large binary files)
