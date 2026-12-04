@@ -9938,8 +9938,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     inputEnabled={iosSimCanControl}
                                     pollMs={IOS_SIM_FRAME_POLL_MS}
                                     staleMs={IOS_SIM_FRAME_SLOW_MS}
-                                    loadFrame={iosSimUDID ? (id => DesktopBotIOSSimulatorFrameFor(id, iosSimUDID)) : undefined}
-                                    sendInput={(id, input) => DesktopBotIOSSimulatorInput(id, { ...input, udid: iosSimUDID })}
+                                    loadFrame={iosSimUDID
+                                        ? (id => DesktopBotIOSSimulatorFrameFor(id, iosSimUDID))
+                                        : (async () => ({ desktop_state: 'not_ready' }))}
+                                    sendInput={iosSimCanControl
+                                        ? ((id, input) => DesktopBotIOSSimulatorInput(id, { ...input, udid: iosSimUDID }))
+                                        : undefined}
                                     labels={{
                                         fetching: text.androidFetching,
                                         stale: text.androidStale,
