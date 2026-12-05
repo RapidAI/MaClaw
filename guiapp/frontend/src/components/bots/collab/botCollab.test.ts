@@ -106,6 +106,61 @@ describe('placeChatSays', () => {
         const kept = placeChatSays(other, 'b', false, messages);
         expect(kept.trailing.map(item => item.id)).toEqual(['n2', 'n3']);
     });
+    it('drops a say whose text the bubble already shows, whatever its key', () => {
+        // 2026-12-05: the failure line 「这一步没能做成…」 was both the
+        // delivery bubble (quoted under 「登录 macmini…」) and the headered
+        // say. The bubble body carries the quote above the same sentence,
+        // so containment — not equality — is the test.
+        const bubbleAt = Date.parse('2026-12-05T08:15:30Z');
+        const messages = [
+            { id: `m-${bubbleAt.toString(36)}-x`, role: 'assistant', content: '「登录 macmini（ssh znsoft@home.rapidai.tech …）」\n这一步没能做成。你告诉我卡在哪一步，我再继续。' },
+        ];
+        const dup = [
+            { id: 'n1', kind: 'say', target: 'human', from: 'b', text: '这一步没能做成。你告诉我卡在哪一步，我再继续。', created_at: '2026-12-05T08:16:00Z' },
+            { id: 'n2', kind: 'say', target: 'human', from: 'b', text: '训练集已经换完了，新一轮在跑。', created_at: '2026-12-05T08:17:00Z' },
+        ] as SaidItem[];
+        const placed = placeChatSays(dup, 'b', false, messages);
+        expect(placed.trailing.map(item => item.id)).toEqual(['n2']);
+        // A short text never dedups by containment — too many false hits.
+        const shortDup = [
+            { id: 'n3', kind: 'say', target: 'human', from: 'b', text: '没能做成', created_at: '2026-12-05T08:18:00Z' },
+        ] as SaidItem[];
+        expect(placeChatSays(shortDup, 'b', false, messages).trailing.map(item => item.id)).toEqual(['n3']);
+    });
+    it('keeps a repeated status line said again hours later', () => {
+        // The containment dedup catches one event arriving over two channels,
+        // not the same words spoken at a new time: "还在跑" every hour is a
+        // fresh update each time.
+        const bubbleAt = Date.parse('2026-12-05T08:15:30Z');
+        const messages = [
+            { id: `m-${bubbleAt.toString(36)}-x`, role: 'assistant', content: '训练还在跑，已完成 60%，我会继续盯着。' },
+        ];
+        const repeat = [
+            { id: 'n1', kind: 'say', target: 'human', from: 'b', text: '训练还在跑，已完成 60%，我会继续盯着。', created_at: '2026-12-05T11:40:00Z' },
+        ] as SaidItem[];
+        expect(placeChatSays(repeat, 'b', false, messages).trailing.map(item => item.id)).toEqual(['n1']);
+    });
+    it('never dedups a say against the person’s own message', () => {
+        const bubbleAt = Date.parse('2026-12-05T08:15:30Z');
+        const messages = [
+            { id: `m-${bubbleAt.toString(36)}-x`, role: 'user', content: '帮我盯着训练跑完，loss 卡住就停下来告诉我。' },
+        ];
+        const echo = [
+            { id: 'n1', kind: 'say', target: 'human', from: 'b', text: '帮我盯着训练跑完，loss 卡住就停下来告诉我。', created_at: '2026-12-05T08:16:00Z' },
+        ] as SaidItem[];
+        expect(placeChatSays(echo, 'b', false, messages).trailing.map(item => item.id)).toEqual(['n1']);
+    });
+    it('drops a file-only say whose file the transcript already carries', () => {
+        const messages = [
+            { id: 'm-mx7a4rkq-dpi51e', role: 'assistant', content: '做好了。', files: [{ name: 'ensemble.py' }] },
+        ];
+        const dup = [
+            { id: 'n1', kind: 'say', target: 'human', from: 'b', text: '文件：ensemble.py（5 KB）', created_at: '2026-12-05T08:17:00Z', files: [{ name: 'ensemble.py' }] },
+            { id: 'n2', kind: 'say', target: 'human', from: 'b', text: '文件：report.md（2 KB）', created_at: '2026-12-05T08:18:00Z', files: [{ name: 'report.md' }] },
+        ] as SaidItem[];
+        const placed = placeChatSays(dup, 'b', false, messages as never);
+        expect(placed.trailing.map(item => item.id)).toEqual(['n2']);
+    });
 });
 
 describe('live step in the header', () => {

@@ -120,7 +120,9 @@ describe('BotSaidInline files', () => {
             loadFile={async () => { throw new Error('no'); }}
         />);
         expect(await screen.findByTestId('bot-said-file-n3-snake-desktop.png')).toBeTruthy();
-        expect(screen.getByText(/文件：snake-desktop.png/)).toBeTruthy();
+        // The fallback chip already names the file, so the 「文件：…」 label
+        // bubble is redundant even when the picture never loads (2026-12-05).
+        expect(screen.queryByText(/文件：snake-desktop.png/)).toBeNull();
     });
     it('keeps a non-image payload named like a picture as a file chip', () => {
         expect(saidFileIsImage({ name: 'report.png', mime: 'application/pdf' })).toBe(false);

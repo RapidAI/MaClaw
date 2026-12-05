@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BotFileArtifactCard } from '../BotFileArtifactCard';
 import { visibleDesktopText } from '../desktopHandoff';
 import { BotMessageBody, botMessageIsStructured } from '../botMessageBody';
-import { botName, type BotRef, type SaidItem } from './botCollab';
+import { botName, saidTextIsFileLabelOnly, type BotRef, type SaidItem } from './botCollab';
 
 // Bytes of one file on a said note. The chat fetches them to preview a picture.
 export type SaidFileBytes = { mime?: string; MIME?: string; data?: string };
@@ -54,16 +54,6 @@ export function saidPictureSource(name: string, file: SaidFileBytes | null | und
     return `data:${mime};base64,${data}`;
 }
 
-// "文件：snake-desktop.png（181 KB）" is the label the sender puts on a
-// file-only message. Once the picture is on screen that line is noise.
-export function saidTextIsOnlyFileLabel(text: string, files: { name: string }[]): boolean {
-    const t = text.trim();
-    if (!t) return true;
-    return files.some(file => {
-        const name = file.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(`^(?:文件|截图)：${name}(?:（[^）]*）|\\([^)]*\\))?$`).test(t);
-    });
-}
 
 // SaidFileChip opens one file a server-started turn said with its message
 // (Hub keeps the bytes on the said note). A failure shows on the chip.
@@ -148,11 +138,12 @@ function SaidPicture({ noteId, name, loadFile, onOpenShot, openLabel, onReady, o
     );
 }
 
-function SaidEntry({ item, bots, lookOf, lang, onOpenFile, ensureFile, loadFile, onOpenShot, openLabel }: {
+function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFile, loadFile, onOpenShot, openLabel }: {
     item: SaidItem;
     bots: BotRef[];
     lookOf: (bot: { id: string; title: string }) => BotAppearance;
     lang: string;
+    selfId?: string;
     onOpenFile?: (noteId: string, name: string) => Promise<void>;
     ensureFile?: (botId: string, noteId: string, name: string) => Promise<string>;
     loadFile?: (noteId: string, name: string) => Promise<SaidFileBytes | null | undefined>;
@@ -169,22 +160,32 @@ function SaidEntry({ item, bots, lookOf, lang, onOpenFile, ensureFile, loadFile,
     const onFail = useCallback((name: string) => {
         setFailed(prev => (prev[name] ? prev : { ...prev, [name]: true }));
     }, []);
-    // The "文件：" line stays until the picture is actually on screen, so a
+    // The "文件：" line stays until the file is actually on screen, so a
     // slow fetch does not leave an empty gap under the name.
-    const pictureShown = pictures.length > 0 && pictures.every(file => ready[file.name] && !failed[file.name]);
     const saidText = visibleDesktopText(item.text || '', lang);
-    const hideLabel = pictureShown && files.every(saidFileIsImage) && saidTextIsOnlyFileLabel(saidText, pictures);
+    // The 「文件：name（5 KB）」 label line is noise once the file itself is on
+    // screen — as a picture, as an artifact-card row, or even as the fallback
+    // chip. Documents always render in the card, so the label of a document
+    // say is redundant the moment it arrives (2026-12-05: ensemble.py showed
+    // as the label bubble and again as the 产出物 card right under it).
+    const everyFileShown = files.length > 0 && files.every(file => {
+        if (!saidFileIsImage(file)) return true;
+        return ready[file.name] || failed[file.name];
+    });
+    const hideLabel = everyFileShown && saidTextIsFileLabelOnly(saidText, files.map(file => file.name));
     const bot = bots.find(b => b.id === item.from) || { id: item.from, title: item.from };
     const chips = files.filter(file => !pictures.some(picture => picture.name === file.name) || failed[file.name]);
     const documents = chips.filter(file => !saidFileIsImage(file));
     const failedPictures = chips.filter(file => saidFileIsImage(file));
     return (
         <div className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant bot-said" data-message-role="said" data-testid={`bot-said-${item.id}`}>
-            <span className="bot-said__who">
-                <BotAvatar className="desktop-bot-chat__notice-avatar" title={bot.title} {...lookOf(bot)} />
-                {botName(bots, item.from, lang)}
-                {item.created_at ? <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time> : null}
-            </span>
+            {item.from !== selfId ? (
+                <span className="bot-said__who">
+                    <BotAvatar className="desktop-bot-chat__notice-avatar" title={bot.title} {...lookOf(bot)} />
+                    {botName(bots, item.from, lang)}
+                    {item.created_at ? <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time> : null}
+                </span>
+            ) : null}
             {!hideLabel && saidText ? (
                 botMessageIsStructured(saidText)
                     ? <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant"><BotMessageBody text={saidText} /></div>
@@ -215,11 +216,16 @@ function SaidEntry({ item, bots, lookOf, lang, onOpenFile, ensureFile, loadFile,
 }
 
 /** Messages bots said to the person directly, shown in the chat with the speaker's name and avatar. */
-export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', onOpenFile, ensureFile, loadFile, onOpenShot, openLabel = '查看图片' }: {
+export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', selfId = '', onOpenFile, ensureFile, loadFile, onOpenShot, openLabel = '查看图片' }: {
     items: SaidItem[];
     bots: BotRef[];
     lookOf: (bot: { id: string; title: string }) => BotAppearance;
     lang?: string;
+    // selfId is the bot this chat belongs to. Its own says need no name and
+    // avatar — the whole window already says who is speaking (2026-12-05).
+    // A teammate's say landing in the primary bot's chat keeps the header:
+    // there it is real attribution.
+    selfId?: string;
     onOpenFile?: (noteId: string, name: string) => Promise<void>;
     ensureFile?: (botId: string, noteId: string, name: string) => Promise<string>;
     loadFile?: (noteId: string, name: string) => Promise<SaidFileBytes | null | undefined>;
@@ -231,14 +237,16 @@ export function BotSaidInline({ items, bots, lookOf, lang = 'zh-Hans', onOpenFil
         <>
             {items.map(item => item.message_kind === 'process' ? (
                 <div key={item.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant bot-said" data-message-role="said" data-message-kind="process" data-testid={`bot-said-${item.id}`}>
-                    <span className="bot-said__who">
-                        <BotAvatar className="desktop-bot-chat__notice-avatar" title={(bots.find(b => b.id === item.from) || { title: item.from }).title} {...lookOf(bots.find(b => b.id === item.from) || { id: item.from, title: item.from })} />
-                        {botName(bots, item.from, lang)}
-                    </span>
+                    {item.from !== selfId ? (
+                        <span className="bot-said__who">
+                            <BotAvatar className="desktop-bot-chat__notice-avatar" title={(bots.find(b => b.id === item.from) || { title: item.from }).title} {...lookOf(bots.find(b => b.id === item.from) || { id: item.from, title: item.from })} />
+                            {botName(bots, item.from, lang)}
+                        </span>
+                    ) : null}
                     <DesktopBotProcessNote id={item.id} text={item.text} lang={lang} />
                 </div>
             ) : (
-                <SaidEntry key={item.id} item={item} bots={bots} lookOf={lookOf} lang={lang} onOpenFile={onOpenFile} ensureFile={ensureFile} loadFile={loadFile} onOpenShot={onOpenShot} openLabel={openLabel} />
+                <SaidEntry key={item.id} item={item} bots={bots} lookOf={lookOf} lang={lang} selfId={selfId} onOpenFile={onOpenFile} ensureFile={ensureFile} loadFile={loadFile} onOpenShot={onOpenShot} openLabel={openLabel} />
             ))}
         </>
     );

@@ -9745,7 +9745,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     ) : null}
                                 </div>
                                 {collab.features.say && placedSays.after.get(message.id)?.length ? (
-                                    <BotSaidInline items={placedSays.after.get(message.id) || []} bots={bots} lookOf={lookOf} lang={lang} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
+                                    <BotSaidInline items={placedSays.after.get(message.id) || []} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
                                 ) : null}
                                 </Fragment>
                                 </BotChipContext.Provider>
@@ -9757,7 +9757,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 </p>
                             ) : null}
                             {collab.features.say ? (
-                                <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
+                                <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
                             ) : null}
                             </div>
                             </BotChipContext.Provider>

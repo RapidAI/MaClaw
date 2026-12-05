@@ -190,6 +190,30 @@ function hearsSay(from: string, botId: string, isPrimary: boolean, own: Set<stri
     return !own.has(from);
 }
 
+// normalizeSaidDupe collapses whitespace and drops the quote brackets a
+// delivery bubble wraps the original request in, so the same sentence
+// compares equal however it was framed.
+function normalizeSaidDupe(text: string): string {
+    return text.replace(/[「」\s]+/g, '');
+}
+
+function saidBaseName(path: string): string {
+    const clean = String(path || '').trim().split('\\').join('/');
+    return clean.slice(clean.lastIndexOf('/') + 1).trim();
+}
+
+// saidTextIsFileLabelOnly reports whether the text is nothing but the
+// 「文件：name（size）」 label lines for these files — the line the artifact
+// card already says with an open button.
+export function saidTextIsFileLabelOnly(text: string, names: string[]): boolean {
+    const t = text.trim();
+    if (!t) return true;
+    return names.some(name => {
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`^(?:附上)?(?:文件|截图)[:：]\\s*${escaped}(?:（[^）]*）|\\([^)]*\\))?$`).test(t);
+    });
+}
+
 /** Time a GUI message id (m-<base36 ms>-…) was made, or 0. */
 export function messageIdTime(id: string | undefined): number {
     const m = /^m-([0-9a-z]+)-/.exec(String(id || ''));
@@ -218,15 +242,55 @@ function routineReask(text: string): boolean {
  * A run-result say whose run already has a transcript row is left out too:
  * it is the same result the bubble shows, repeated (papers 2026-12-03).
  */
-export function placeChatSays(items: SaidItem[], botId: string, isPrimary: boolean, messages: Array<{ id: string; role: string; content?: string; runId?: string }>, ownChats?: string[], liveBots?: string[]): PlacedSays {
+export function placeChatSays(items: SaidItem[], botId: string, isPrimary: boolean, messages: Array<{ id: string; role: string; content?: string; runId?: string; files?: Array<{ name?: string }>; localPaths?: string[] }>, ownChats?: string[], liveBots?: string[]): PlacedSays {
     const after = new Map<string, SaidItem[]>();
     const trailing: SaidItem[] = [];
     const shownRuns = new Set(messages.map(message => (message.runId || '').trim()).filter(Boolean));
+    // Normalized bodies of what the transcript already shows. A say whose
+    // whole text is already inside a bubble is the same news twice — the
+    // delivery bubble quotes the task above the identical answer, so key or
+    // no key, run id or no run id, it would read as a repeat (2026-12-05:
+    // the failure line 「这一步没能做成…」 showed as the bubble and again as
+    // the headered say).
+    // Containment is judged only against assistant bubbles close in time.
+    // The duplicate this catches is one event arriving over two channels —
+    // the delivery and the safeguard say land minutes apart. The same words
+    // said again hours later are a fresh update ("still running, 60%"), and
+    // swallowing them would silence every repeated status line after its
+    // first appearance. A user message never makes a say redundant either.
+    const shownText = messages
+        .filter(message => message.role === 'assistant')
+        .map(message => ({ text: normalizeSaidDupe(String(message.content || '')), at: messageIdTime(message.id) }))
+        .filter(message => message.text);
+    // File names the transcript already carries (delivery artifacts, sent
+    // materials). A say that only labels a file the person can already see
+    // is noise.
+    const shownFiles = new Set(
+        messages.flatMap(message => [
+            ...(message.files || []).map(file => String(file?.name || '').trim()),
+            ...(message.localPaths || []).map(path => saidBaseName(path)),
+        ]).filter(Boolean),
+    );
     const mine = saidForChat(items, botId, isPrimary, 0, ownChats, liveBots)
         .filter(say => {
             const key = String((say as { key?: string }).key || '');
-            if (!key.startsWith('run-result:')) return true;
-            return !shownRuns.has(key.slice('run-result:'.length).trim());
+            if (key.startsWith('run-result:') && shownRuns.has(key.slice('run-result:'.length).trim())) return false;
+            const text = normalizeSaidDupe(String(say.text || ''));
+            if (text.length >= 12) {
+                const sayAt = Date.parse(String(say.created_at || '')) || 0;
+                const duped = shownText.some(shown => {
+                    if (!shown.text.includes(text)) return false;
+                    // Without a clock on either side, keep the say: a missed
+                    // dedup shows one repeat, a wrong dedup hides information.
+                    // Timed rows must be within fifteen minutes of the say.
+                    if (!shown.at || !sayAt) return false;
+                    return Math.abs(shown.at - sayAt) <= 15 * 60 * 1000;
+                });
+                if (duped) return false;
+            }
+            const names = (say.files || []).map(file => String(file?.name || '').trim()).filter(Boolean);
+            if (names.length && names.every(name => shownFiles.has(name)) && saidTextIsFileLabelOnly(String(say.text || ''), names)) return false;
+            return true;
         })
         .slice()
         .sort((a, b) => Date.parse(String(a.created_at || '')) - Date.parse(String(b.created_at || '')));
