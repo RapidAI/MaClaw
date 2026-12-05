@@ -115,9 +115,14 @@ type redroidH264Unit struct {
 // units.
 //
 // A NAL is one header byte plus its payload, and the stream separates them
-// with a three or four byte start code. An access unit starts at every VCL
-// NAL (type 1 or 5): the parameter sets and the SEI in front of a picture
-// belong to that frame, not to the previous one.
+// with a three or four byte start code. One picture is not always one NAL:
+// x264 writes a picture as several slices when it encodes with slice
+// threading, and every slice is a NAL of its own. A viewer needs a whole
+// picture, so the slices of one picture are put back together here.
+//
+// The parameter sets and the SEI in front of a picture belong to that
+// picture, not to the previous one, so they wait in pending until the
+// picture they belong to starts.
 type redroidH264Splitter struct {
 	buf    []byte
 	cur    []byte
@@ -126,6 +131,10 @@ type redroidH264Splitter struct {
 	curSPS bool
 	sps    []byte
 	pps    []byte
+	// pending holds the parameter sets and the SEI that arrived in front
+	// of a picture. They belong to the picture that follows.
+	pending    []byte
+	pendingSPS bool
 }
 
 // feed appends encoder bytes and returns the access units that are now
@@ -159,23 +168,52 @@ func (s *redroidH264Splitter) absorb(nal []byte) []redroidH264Unit {
 	case 8: // PPS
 		s.pps = append([]byte(nil), nal...)
 	}
-	if s.hasPic {
-		// The previous unit holds a picture, so this NAL starts the next
-		// one.
-		units = append(units, s.flush())
+	if kind != 1 && kind != 5 {
+		// A parameter set or an SEI belongs to the picture that follows,
+		// so it waits for it.
+		if kind == 7 {
+			s.pendingSPS = true
+		}
+		s.pending = append(s.pending, redroidH264StartCode...)
+		s.pending = append(s.pending, nal...)
+		return nil
 	}
-	switch kind {
-	case 7:
-		s.curSPS = true
-	case 5:
-		s.curKey = true
+	if !s.hasPic || redroidH264SliceStartsPicture(nal) {
+		// The slice begins a picture, so the picture before it is
+		// complete.
+		if s.hasPic {
+			units = append(units, s.flush())
+		}
+		s.cur = append([]byte(nil), s.pending...)
+		s.pending = nil
+		s.curSPS = s.pendingSPS
+		s.pendingSPS = false
+		s.curKey = kind == 5
+		s.hasPic = true
 	}
 	s.cur = append(s.cur, redroidH264StartCode...)
 	s.cur = append(s.cur, nal...)
-	if kind == 1 || kind == 5 {
-		s.hasPic = true
-	}
 	return units
+}
+
+// redroidH264SliceStartsPicture says whether a slice NAL is the first slice
+// of its picture.
+//
+// The slice header starts with first_mb_in_slice, the macroblock the slice
+// begins at, and it is the first ue(v) of the header. A ue(v) of zero is
+// the single bit 1, and every other value starts with a zero bit. The
+// first bit of the slice header therefore tells a picture apart from a
+// slice that only continues one.
+//
+// The slice header starts right after the NAL header byte, and that byte
+// is never an emulation prevention byte: those stand in for a zero inside
+// a pair of zeros, so they cannot come first. Reading the bit needs no
+// unescaping.
+func redroidH264SliceStartsPicture(nal []byte) bool {
+	if len(nal) < 2 {
+		return true
+	}
+	return nal[1]&0x80 != 0
 }
 
 // flush ends the current access unit.

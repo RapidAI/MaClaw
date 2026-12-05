@@ -95,6 +95,80 @@ func TestRedroidH264SplitterPutsTheParameterSetsInFrontOfEveryKeyFrame(t *testin
 	}
 }
 
+// A picture that the encoder wrote as several slices is one access unit.
+// The viewer decodes a message as a whole picture: a message that holds
+// only a slice shows the part of the screen that slice covers and leaves
+// the rest of the picture stale.
+func TestRedroidH264SplitterKeepsTheSlicesOfOnePictureTogether(t *testing.T) {
+	var out []byte
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xAA)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80)
+	// The first slice of a picture starts at the first macroblock, so the
+	// first bit of the slice header is 1.
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10)
+	// The slices that follow start at a macroblock of their own, so the
+	// first bit of the slice header is 0.
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x00, 0x84, 0x00, 0x20)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x00, 0x84, 0x00, 0x30)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x00, 0x84, 0x00, 0x40)
+	// A delta picture of two slices.
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x41, 0x88, 0x00, 0x50)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x41, 0x00, 0x00, 0x60)
+
+	splitter := &redroidH264Splitter{}
+	units := splitter.feed(out)
+	units = append(units, splitter.close()...)
+	if len(units) != 2 {
+		t.Fatalf("got %d units, want 2", len(units))
+	}
+	if !units[0].Key || units[1].Key {
+		t.Fatalf("key flags %v %v", units[0].Key, units[1].Key)
+	}
+	if !bytes.Contains(units[0].Data, []byte{0x67, 0x42, 0xC0, 0x1F}) {
+		t.Fatalf("the key picture has no parameter set: %x", units[0].Data)
+	}
+	for _, slice := range [][]byte{
+		{0x65, 0x88, 0x84, 0x00, 0x10},
+		{0x65, 0x00, 0x84, 0x00, 0x20},
+		{0x65, 0x00, 0x84, 0x00, 0x30},
+		{0x65, 0x00, 0x84, 0x00, 0x40},
+	} {
+		if !bytes.Contains(units[0].Data, slice) {
+			t.Fatalf("the key picture lost a slice %x: %x", slice, units[0].Data)
+		}
+	}
+	if bytes.Contains(units[1].Data, []byte{0x67}) {
+		t.Fatalf("the delta carries a parameter set: %x", units[1].Data)
+	}
+	if !bytes.Contains(units[1].Data, []byte{0x41, 0x88, 0x00, 0x50}) ||
+		!bytes.Contains(units[1].Data, []byte{0x41, 0x00, 0x00, 0x60}) {
+		t.Fatalf("the delta lost a slice: %x", units[1].Data)
+	}
+}
+
+// A slice whose payload holds an emulation prevention byte stays a slice of
+// the picture it belongs to: the byte stands in for a zero inside a pair of
+// zeros, so it never comes first and never moves the picture boundary.
+func TestRedroidH264SplitterReadsASliceWithAnEmulationPreventionByte(t *testing.T) {
+	var out []byte
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x00, 0x00, 0x03, 0x70)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x41, 0x88, 0x00, 0x50)
+
+	splitter := &redroidH264Splitter{}
+	units := splitter.feed(out)
+	units = append(units, splitter.close()...)
+	if len(units) != 2 {
+		t.Fatalf("got %d units, want 2", len(units))
+	}
+	if !bytes.Contains(units[0].Data, []byte{0x65, 0x00, 0x00, 0x03, 0x70}) {
+		t.Fatalf("the key picture lost the slice: %x", units[0].Data)
+	}
+	if !units[0].Key || units[1].Key {
+		t.Fatalf("key flags %v %v", units[0].Key, units[1].Key)
+	}
+}
+
 // The binary envelope is the one the player reads: u32 header length, u32
 // payload length, the JSON header, then the Annex B bytes.
 func TestRedroidH264MessageLayout(t *testing.T) {
