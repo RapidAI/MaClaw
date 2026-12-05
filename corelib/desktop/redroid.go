@@ -286,6 +286,11 @@ type RedroidResolved struct {
 	// they must describe the natural orientation, not the requested one.
 	BootWidth  int
 	BootHeight int
+	// Network is the Docker network. Empty keeps today's default bridge
+	// and does not pass --network. UsernsHost is phase 3 and stays false
+	// in phase 1: redroid is not given --userns=host yet.
+	Network    string
+	UsernsHost bool
 }
 
 // NormalizeRedroidSpec validates a redroid spec and derives every field the
@@ -390,16 +395,27 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 		"--label", RedroidADBPortLabel + "=" + strconv.Itoa(r.ADBPort),
 		"--volume", r.Volume + ":/data",
 		"--publish", bind + ":" + strconv.Itoa(r.ADBPort) + ":" + strconv.Itoa(RedroidADBContainerPort) + "/tcp",
-		r.Spec.Image,
-		"androidboot.redroid_width=" + strconv.Itoa(r.BootWidth),
-		"androidboot.redroid_height=" + strconv.Itoa(r.BootHeight),
-		"androidboot.redroid_dpi=" + strconv.Itoa(r.Profile.DPI),
+	}
+	if netName := strings.TrimSpace(r.Network); netName != "" {
+		args = append(args,
+			"--network", netName,
+			"--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
+			"--sysctl", "net.ipv6.conf.default.disable_ipv6=1",
+		)
+	}
+	if r.UsernsHost {
+		args = append(args, "--userns", "host")
+	}
+	args = append(args, r.Spec.Image,
+		"androidboot.redroid_width="+strconv.Itoa(r.BootWidth),
+		"androidboot.redroid_height="+strconv.Itoa(r.BootHeight),
+		"androidboot.redroid_dpi="+strconv.Itoa(r.Profile.DPI),
 		"androidboot.redroid_fps=30",
 		"androidboot.redroid_gpu_mode=guest",
 		// redroid exposes this device as the front camera. A QR scan frame
 		// written there is what an Android app's camera scanner reads.
 		"androidboot.redroid_virtual_camera=1",
-	}
+	)
 	return args, nil
 }
 
