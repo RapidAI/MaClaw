@@ -128,6 +128,15 @@ func TestRedroidH264MessageLayout(t *testing.T) {
 func TestRedroidH264FFmpegArgs(t *testing.T) {
 	args := redroidH264FFmpegArgs(1080, 2400, 540, 1200, redroidH264FPS)
 	joined := strings.Join(args, " ")
+	// The runner passes the program name. An extra one in the arguments
+	// is read by ffmpeg as the name of the output file, and it stops
+	// before it reads a frame.
+	if args[0] == "ffmpeg" {
+		t.Fatalf("the arguments carry the program name: %s", joined)
+	}
+	if !strings.HasPrefix(joined, "-hide_banner") {
+		t.Fatalf("the arguments do not start with an option: %s", joined)
+	}
 	for _, want := range []string{
 		"-f rawvideo", "-pix_fmt rgba", "-s 1080x2400", "-i pipe:0",
 		"scale=540:1200,format=yuv420p", "-c:v libx264", "-profile:v baseline",

@@ -283,8 +283,12 @@ func redroidH264FFmpegArgs(width, height, outWidth, outHeight, fps int) []string
 	if outHeight <= 0 || outHeight > height {
 		outHeight = height
 	}
+	// The program name is not part of the arguments: the runner puts it
+	// there. An extra "ffmpeg" in the arguments is read by ffmpeg as the
+	// name of the output file, and it stops with "Unable to find a
+	// suitable output format for 'ffmpeg'" before it reads a frame.
 	return []string{
-		"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "rawvideo", "-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", width, height),
 		"-r", strconv.Itoa(fps),
