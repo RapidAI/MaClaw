@@ -91,6 +91,11 @@ func goalContinuationDisplayTitle(text string) string {
 			return "分解目标"
 		}
 		return capGoalPromptRunes("分解目标："+objective, 80)
+	case "verify":
+		if objective == "" {
+			return "核验修复"
+		}
+		return capGoalPromptRunes("核验修复："+objective, 80)
 	case "execute":
 		if objective == "" {
 			return "执行目标"
@@ -154,6 +159,11 @@ func goalContinuationPhase(text string) string {
 	// An execute prompt quotes the current step. That step can repeat the
 	// planning sentence. The phase tag wins, or the turn is treated as
 	// read-only and the implementation never starts.
+	// The verify phase is not the execute phase: every step is done and
+	// the host is waiting for the model to fix what the host measured.
+	if strings.HasPrefix(trimmed, "[系统续接][verify]") {
+		return "verify"
+	}
 	if strings.HasPrefix(trimmed, "[系统续接][execute]") {
 		return "execute"
 	}
@@ -196,6 +206,13 @@ func goalContinuationPhaseSection(text string) string {
 本轮是已有目标的规划，不是改文件任务。用户消息是宿主写的阶段合同。
 只调用 goal(action="plan", understanding, steps, acceptance_criteria)。
 不要修改文件，不要运行实现，不要调用 complete。步骤或验收标准为空时不要调用 plan。
+
+`
+	case "verify":
+		return `## 宿主目标阶段
+本轮是宿主核验未通过后的修复轮。宿主已经自己跑过验证命令，用户消息里 <verifier_gaps> 列出的验收标准没有通过实测。
+按 <verifier_gaps> 逐条做真实修复（改文件、跑命令），修完调用 goal(action="complete", summary)。
+所有步骤都已完成，不要调用 goal(action="step")，也不要改写验收标准原文：总结里要逐条提到它们。
 
 `
 	case "execute":
@@ -1739,7 +1756,35 @@ func buildContinuationDisplayText(g *goal.Goal) string {
 	}
 	var b strings.Builder
 	b.WriteString("目标清单")
-	if g.EffectivePhase() == goal.PhasePlan || len(g.Steps) == 0 {
+	if g.EffectivePhase() == goal.PhaseVerify {
+		for _, step := range g.Steps {
+			mark := "○"
+			switch step.Status {
+			case goal.StepDone:
+				mark = "✓"
+			case goal.StepFailed:
+				mark = "×"
+			case goal.StepProgress:
+				mark = "→"
+			}
+			b.WriteString(fmt.Sprintf("\n%s %d. %s", mark, step.Index, step.Title))
+		}
+		b.WriteString("\n正在核验验收标准（宿主实测未通过）")
+		if g.Verification != nil {
+			shown := 0
+			for _, gap := range g.Verification.Gaps {
+				text := sanitizeGoalVerifyText(gap)
+				if text == "" {
+					continue
+				}
+				b.WriteString("\n× " + text)
+				shown++
+				if shown >= 3 {
+					break
+				}
+			}
+		}
+	} else if g.EffectivePhase() == goal.PhasePlan || len(g.Steps) == 0 {
 		objective := strings.TrimSpace(g.Objective)
 		if objective == "" {
 			objective = "当前目标"
@@ -1781,10 +1826,14 @@ func (e *GoalContinuationEngine) buildContinuationPrompt(g *goal.Goal) string {
 	if g == nil {
 		return "[系统续接][plan] 当前没有可推进的目标。"
 	}
-	if g.EffectivePhase() == goal.PhasePlan {
+	switch g.EffectivePhase() {
+	case goal.PhasePlan:
 		return buildGoalPlanPrompt(g)
+	case goal.PhaseVerify:
+		return buildGoalVerifyPrompt(g)
+	default:
+		return buildGoalExecutePrompt(g)
 	}
-	return buildGoalExecutePrompt(g)
 }
 
 func buildGoalPlanCorrectionPrompt(g *goal.Goal) string {
@@ -1796,6 +1845,9 @@ func buildGoalPlanCorrectionPrompt(g *goal.Goal) string {
 	b.WriteString(fmt.Sprintf("[系统续接][plan] 上一轮没有把分解写入目标。本轮只补交规划，不要实现，不要问用户。\n\n目标：%s\n\n", objective))
 	b.WriteString("立刻调用 goal(action=\"plan\", understanding=\"...\", steps=[{\"title\":\"...\",\"detail\":\"...\"}], acceptance_criteria=[\"...\"]).\n")
 	b.WriteString("steps 必须是对象数组本身，不要把它写成 JSON 字符串。步骤和验收标准都必须非空。不要修改文件，不要运行实现，不要调用 complete。")
+	// The way out of a refused verification plan: the steps and the criteria
+	// are what the goal needs, the check is optional.
+	b.WriteString("如果上一轮是因为 verification_plan 的命令被宿主拒绝才没有提交计划，这次可以只提交 steps 与 acceptance_criteria，不声明 verification_plan。")
 	return b.String()
 }
 
@@ -1824,7 +1876,9 @@ func buildGoalPlanPrompt(g *goal.Goal) string {
 	b.WriteString("1. 用你自己的话复述任务，确认你理解要交付的结果。\n")
 	b.WriteString("2. 把任务分解成有序、可独立执行的步骤。\n")
 	b.WriteString("3. 写出可以核对的验收标准。\n")
-	b.WriteString("4. 调用 goal(action=\"plan\", understanding=\"...\", steps=[{\"title\":\"...\",\"detail\":\"...\"}], acceptance_criteria=[\"...\"]). steps 传对象数组本身，不要写成 JSON 字符串。\n\n")
+	b.WriteString("4. 为能用命令核验的验收标准写出 verification_plan=[{\"criterion\":\"验收标准原文\",\"command\":\"宿主执行的命令\"}]。宿主会自己执行并读退出码；命令不通过，目标不会结束。\n")
+	b.WriteString("   命令必须是宿主机能在项目目录里直接执行的非破坏性核验命令：不要用 ssh/scp/sftp/rsync，不要用 mysql/psql/sqlcmd，不要写浏览器自动化或批量结束浏览器进程，不要递归删除或用 shell 直接改写文件（cp/mv/touch/mkdir/重定向），Windows 上不要用 bash 专有语法。被安全策略拒绝的命令会让整份计划作废重交。\n")
+	b.WriteString("5. 调用 goal(action=\"plan\", understanding=\"...\", steps=[{\"title\":\"...\",\"detail\":\"...\"}], acceptance_criteria=[\"...\"], verification_plan=[...]). steps 传对象数组本身，不要写成 JSON 字符串。\n\n")
 	b.WriteString("禁止修改文件、运行实现或调用 complete。步骤或验收标准为空时不要调用 plan。")
 	return b.String()
 }
@@ -2118,6 +2172,9 @@ func goalContinuationContractHoldPrompt(exp goalContinuationExpect) string {
 	if exp.phase == goal.PhasePlan {
 		marker = "[系统续接][plan]"
 	}
+	if exp.phase == goal.PhaseVerify {
+		marker = "[系统续接][verify]"
+	}
 	section := strings.TrimSpace(goalContinuationPhaseSection(marker))
 	if section == "" {
 		return ""
@@ -2136,6 +2193,11 @@ func goalContinuationContractMet(exp goalContinuationExpect, g *goal.Goal) bool 
 		return len(g.Steps) > 0
 	case goal.PhaseExecute:
 		return continuationMissedReport(exp, g) == ""
+	case goal.PhaseVerify:
+		// The verify contract is met only when the goal left the verifying
+		// phase. A goal that is still verifying failed the measurement again,
+		// so the turn did not deliver.
+		return g.EffectivePhase() != goal.PhaseVerify
 	default:
 		return false
 	}
@@ -2291,6 +2353,7 @@ func goalCompletionReport(g *goal.Goal, summary string) string {
 	if g == nil {
 		return report
 	}
+	// The shared report already carries the host's measurement.
 	if g.TokenBudget > 0 {
 		report += fmt.Sprintf("\nToken 使用: %d / %d", g.TokensUsed, g.TokenBudget)
 	}

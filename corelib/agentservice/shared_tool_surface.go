@@ -196,7 +196,18 @@ func (c *coreAgentCallbacks) executeSharedHostTool(name string, args map[string]
 	case "mailbox_configure":
 		return toolTextResult(c.configureMailbox(args)), true
 	case "goal":
-		out := agent.ToolGoal(c.goals, args)
+		// The goal tool shares the desktop's verifying kernel: the completion
+		// gate, the verifying phase and the closeout line live in corelib/goal
+		// and corelib/agent. The cloud runs the declared checks through its
+		// reviewed host shell, so a check that fails keeps the goal open here
+		// too, and a command this host refuses is refused at plan time as
+		// well. A host that cannot run commands grades the goal on the
+		// deliverable alone, exactly as before.
+		host := agent.GoalHost{}
+		if h := c.cloudGoalVerificationHostFor(); h != nil {
+			host = agent.GoalHost{Runner: h, Policy: h.RejectVerificationCommand}
+		}
+		out := agent.ToolGoalWithHost(c.goals, host, args)
 		return agentruntime.GoalToolExecutionResult(out), true
 	case "delegate_task":
 		return c.executeDelegateTask(args), true

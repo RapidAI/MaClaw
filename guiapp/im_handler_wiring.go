@@ -68,6 +68,10 @@ type IMMessageHandler struct {
 	// a new LoopContext, so the loop-scoped discovery bind is already gone.
 	// The approval hint tells the model the function is listed on this turn.
 	discoveredMCPContinuation sync.Map
+	// contextWindowBreakdown keeps the latest input split + cache-hit sample
+	// per session for the composer's context-capacity card. It stores
+	// estimates only; emitContextWindowUsage attaches the current sample.
+	contextWindowBreakdown contextWindowBreakdownStore
 
 	// --- Extracted App dependencies (agent-unification Phase 1) ---
 	// These fields are wired from App at construction time (GUI) or from

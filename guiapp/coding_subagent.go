@@ -3384,6 +3384,15 @@ func (s *CodingSubAgent) goalPhaseDeliveredFor(phase string) bool {
 		case goalPhaseReceiptStepDone, goalPhaseReceiptComplete, goalPhaseReceiptFail:
 			return true
 		}
+	case "verify":
+		// A verifying turn is never delivered by its own goal call. The
+		// receipt records which goal call the model made; whether the host
+		// accepted that call is a separate question, and reading the
+		// receipt as delivery would let a turn that merely tried to
+		// complete pass for a delivered phase. The phase's real delivery
+		// is the goal leaving the verifying phase, which
+		// goalTurnDeliveryIncomplete already checks.
+		return false
 	}
 	return false
 }
@@ -20348,14 +20357,26 @@ func buildCodingGoalToolDefinition() map[string]interface{} {
 						},
 					},
 					"acceptance_criteria": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Verifiable completion conditions (plan)"},
-					"index":               map[string]interface{}{"type": "integer", "description": "Host goal step number for this turn (本轮只能提交步骤 N). Not a todo_write item number. Omit it to use the current step."},
-					"status":              map[string]interface{}{"type": "string", "enum": []string{"progress", "done", "failed"}, "description": "progress keeps this step current; done closes it; failed ends the goal. Omit it and the report stays progress."},
-					"result":              map[string]interface{}{"type": "string", "description": "Step result (step)"},
-					"summary":             map[string]interface{}{"type": "string", "description": "Completion summary that quotes each acceptance criterion (complete)"},
-					"reason":              map[string]interface{}{"type": "string", "description": "Failure reason (fail)"},
-					"token_budget":        map[string]interface{}{"type": "integer", "description": "Optional token budget (create)"},
-					"max_turns":           map[string]interface{}{"type": "integer", "description": "Optional max continuation turns (create)"},
-					"project_path":        map[string]interface{}{"type": "string", "description": "Optional project path metadata (create)"},
+					"verification_plan": map[string]interface{}{
+						"type":        "array",
+						"description": "Optional host-run verification commands (plan). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code.",
+						"items": map[string]interface{}{
+							"type": "object",
+							"properties": map[string]interface{}{
+								"criterion": map[string]interface{}{"type": "string", "description": "The acceptance criterion this command verifies. Must match one acceptance_criteria entry exactly."},
+								"command":   map[string]interface{}{"type": "string", "description": "A non-destructive measurement command the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
+							},
+							"required": []string{"criterion", "command"},
+						},
+					},
+					"index":        map[string]interface{}{"type": "integer", "description": "Host goal step number for this turn (本轮只能提交步骤 N). Not a todo_write item number. Omit it to use the current step."},
+					"status":       map[string]interface{}{"type": "string", "enum": []string{"progress", "done", "failed"}, "description": "progress keeps this step current; done closes it; failed ends the goal. Omit it and the report stays progress."},
+					"result":       map[string]interface{}{"type": "string", "description": "Step result (step)"},
+					"summary":      map[string]interface{}{"type": "string", "description": "Completion summary that quotes each acceptance criterion (complete)"},
+					"reason":       map[string]interface{}{"type": "string", "description": "Failure reason (fail)"},
+					"token_budget": map[string]interface{}{"type": "integer", "description": "Optional token budget (create)"},
+					"max_turns":    map[string]interface{}{"type": "integer", "description": "Optional max continuation turns (create)"},
+					"project_path": map[string]interface{}{"type": "string", "description": "Optional project path metadata (create)"},
 				},
 				"required": []string{"action"},
 			},

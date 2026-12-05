@@ -763,6 +763,24 @@ type codingSubAgentHooks struct {
 	replanRevision *atomic.Int64
 }
 
+// OnLoopInputBreakdown records the outbound request's estimated input split
+// for the owner's context-capacity card.
+func (c *codingSubAgentCallbacks) OnLoopInputBreakdown(b agent.LoopInputBreakdown) {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return
+	}
+	c.subagent.handler.noteContextWindowBreakdown(codingSubAgentOwnerUserID(c.subagent.loopCtx), b)
+}
+
+// OnLLMUsageDetail receives the full provider round before OnLLMUsage so the
+// capacity card carries this request's prompt-cache hit rate.
+func (c *codingSubAgentCallbacks) OnLLMUsageDetail(round agent.TurnUsage) {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return
+	}
+	c.subagent.handler.noteContextWindowCacheRate(codingSubAgentOwnerUserID(c.subagent.loopCtx), round)
+}
+
 // OnLLMUsage records the provider prompt size for the next compaction decision
 // and for the context-window meter. The session total stays a sum; this path
 // only publishes the latest prompt.

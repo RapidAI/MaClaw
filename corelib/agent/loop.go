@@ -1545,6 +1545,14 @@ type LLMUsageRecorder interface {
 	OnLLMUsage(model string, inputTokens, outputTokens int)
 }
 
+// LLMUsageDetailReporter is an optional richer companion to LLMUsageRecorder:
+// it hands over the full per-round TurnUsage (including cached tokens) right
+// before OnLLMUsage fires, so hosts can report a prompt-cache hit rate for
+// the same request without re-deriving the provider payload.
+type LLMUsageDetailReporter interface {
+	OnLLMUsageDetail(round TurnUsage)
+}
+
 // ContextWindowUsageReporter receives the actual outbound conversation and tool
 // definitions immediately before each request. estimated distinguishes this
 // host-side estimate from provider-reported usage returned after the response.
@@ -2315,6 +2323,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 							if model == "" {
 								model = usage.Model
 							}
+							if detail, ok := rec.(LLMUsageDetailReporter); ok {
+								detail.OnLLMUsageDetail(round)
+							}
 							rec.OnLLMUsage(model, round.InputTokens, round.OutputTokens)
 						}
 					}
@@ -2682,10 +2693,14 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		// Request-local renderers may remove legacy entries or mint governed
 		// aliases, so sampling before this line reports a ghost surface and makes
 		// routing/cost telemetry disagree with the model's actual definitions.
-		observeLoopInputBreakdown(cb, reqConversation, tools)
+		inputBreakdown := observeLoopInputBreakdown(cb, reqConversation, tools)
 		if reporter, ok := cb.(ContextWindowUsageReporter); ok {
+			// The fill reuses the breakdown's per-definition tool estimate so
+			// the published buckets sum to the fill exactly — a second
+			// whole-list marshal would differ by its JSON separators and show
+			// up as a phantom 其他 row on the capacity card.
 			reporter.ReportContextWindowUsage(
-				EstimateConversationTokens(reqConversation)+EstimateToolsTokens(tools),
+				EstimateConversationTokens(reqConversation)+inputBreakdown.ToolDefinitionTokens,
 				aggCFG.EffectiveContextTokens(),
 				true,
 			)
@@ -3322,6 +3337,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				model := aggCFG.Model
 				if model == "" {
 					model = usage.Model
+				}
+				if detail, ok := rec.(LLMUsageDetailReporter); ok {
+					detail.OnLLMUsageDetail(round)
 				}
 				rec.OnLLMUsage(model, round.InputTokens, round.OutputTokens)
 			}

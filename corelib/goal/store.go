@@ -374,6 +374,16 @@ func (s *Store) ReleaseForContinue(userID, goalID string) bool {
 // SavePlan records the planning turn and switches the goal to execution.
 // The goal_id must match. Steps and criteria are copied.
 func (s *Store) SavePlan(userID, goalID, understanding string, steps []Step, criteria []string) error {
+	return s.SavePlanWithVerification(userID, goalID, understanding, steps, criteria, nil)
+}
+
+// SavePlanWithVerification records the planning turn together with the
+// declared verification plan: one host-run command per acceptance criterion.
+//
+// A check whose criterion is not one of the acceptance criteria is refused.
+// A check the host could never run would be dead weight the model believes in,
+// so the plan must name a criterion the goal actually has.
+func (s *Store) SavePlanWithVerification(userID, goalID, understanding string, steps []Step, criteria []string, checks []VerificationCheck) error {
 	understanding = strings.TrimSpace(understanding)
 	steps, err := normalizeSteps(steps)
 	if err != nil {
@@ -385,6 +395,29 @@ func (s *Store) SavePlan(userID, goalID, understanding string, steps []Step, cri
 	}
 	if len(criteria) == 0 {
 		return fmt.Errorf("acceptance criteria cannot be empty")
+	}
+	known := map[string]bool{}
+	for _, criterion := range criteria {
+		known[criterion] = true
+	}
+	kept := make([]VerificationCheck, 0, len(checks))
+	seen := map[string]bool{}
+	for _, check := range checks {
+		name := strings.TrimSpace(check.Criterion)
+		command := strings.TrimSpace(check.Command)
+		if name == "" || command == "" {
+			continue
+		}
+		if !known[name] {
+			return fmt.Errorf("verification_plan criterion is not one of the acceptance criteria: %s", name)
+		}
+		if seen[name] {
+			// Keep the first, the same way the parser does. The grader reads
+			// one check per criterion, and two would grade it ambiguously.
+			continue
+		}
+		seen[name] = true
+		kept = append(kept, VerificationCheck{Criterion: name, Command: command})
 	}
 
 	s.mu.Lock()
@@ -401,11 +434,82 @@ func (s *Store) SavePlan(userID, goalID, understanding string, steps []Step, cri
 	g.Steps = steps
 	g.AcceptanceCriteria = append([]string(nil), criteria...)
 	g.Phase = PhaseExecute
+	// A new plan replaces the old measurement. The gaps and facts of the
+	// previous plan described a plan that no longer exists, and reporting
+	// them beside the new one would be a lie. The round counter survives: a
+	// re-plan must not buy the goal more verifying rounds than the cap
+	// allows.
+	rounds := 0
+	if g.Verification != nil {
+		rounds = g.Verification.Rounds
+	}
+	g.Verification = &Verification{Rounds: rounds, Plan: kept}
 	touchGoalClock(g, s.nextWriteStamp())
 	bumpGoalText(g)
 	bumpGoalState(g)
 	s.releaseAndPersist(userID, g)
 	return nil
+}
+
+// SaveVerification records the verifying-phase state: the facts the host
+// measured, the gaps the assessment found, and how many rounds have run.
+func (s *Store) SaveVerification(userID, goalID string, v *Verification) error {
+	if v == nil {
+		return fmt.Errorf("verification record cannot be empty")
+	}
+	s.mu.Lock()
+	g := s.goals[userID]
+	if g == nil || g.GoalID != goalID {
+		s.mu.Unlock()
+		return fmt.Errorf("goal not found")
+	}
+	if g.IsTerminal() {
+		s.mu.Unlock()
+		return fmt.Errorf("goal is terminal")
+	}
+	// The verification plan belongs to the plan turn, not to the outcome
+	// record. A caller that only reports the measurement keeps the plan the
+	// plan turn declared.
+	if len(v.Plan) == 0 && g.Verification != nil {
+		v = cloneVerification(v)
+		v.Plan = append([]VerificationCheck(nil), g.Verification.Plan...)
+	}
+	g.Verification = cloneVerification(v)
+	touchGoalClock(g, s.nextWriteStamp())
+	bumpGoalState(g)
+	snap := cloneGoal(g)
+	var data []byte
+	if s.db == nil {
+		// The JSON fallback carries the whole goal, verification record
+		// included. Without this the record would live in memory only and
+		// vanish on restart.
+		data = s.marshalLocked(g)
+	}
+	s.mu.Unlock()
+	if s.db != nil {
+		if err := s.upsertGoalVerification(snap); err != nil {
+			return err
+		}
+		return nil
+	}
+	s.persistBytes(userID, data)
+	return nil
+}
+
+// SetPhase moves the goal between the plan, execute, and verify phases. A
+// terminal goal keeps the phase it reached.
+func (s *Store) SetPhase(userID, goalID string, phase Phase) bool {
+	s.mu.Lock()
+	g := s.goals[userID]
+	if g == nil || g.GoalID != goalID || g.IsTerminal() {
+		s.mu.Unlock()
+		return false
+	}
+	g.Phase = phase
+	touchGoalClock(g, s.nextWriteStamp())
+	bumpGoalState(g)
+	s.releaseAndPersistState(userID, g)
+	return true
 }
 
 // UpdateStep records the outcome of one step. Index is 1-based.

@@ -24,6 +24,10 @@ type Phase string
 const (
 	PhasePlan    Phase = "plan"
 	PhaseExecute Phase = "execute"
+	// PhaseVerify is the verifying phase: every step is done, the model
+	// asked to complete, and the host measured that some acceptance criteria
+	// did not hold. The goal stays active and the next turn fixes the gap.
+	PhaseVerify Phase = "verify"
 )
 
 // StepStatus is the lifecycle of one decomposed step.
@@ -116,10 +120,15 @@ type Goal struct {
 	ProjectPath        string   `json:"project_path,omitempty"`
 
 	// Plan is filled by the first continuation turn. PhasePlan forbids
-	// implementation; PhaseExecute runs one pending step at a time.
+	// implementation; PhaseExecute runs one pending step at a time;
+	// PhaseVerify is the host-measured completion check.
 	Understanding string `json:"understanding,omitempty"`
 	Steps         []Step `json:"steps,omitempty"`
 	Phase         Phase  `json:"phase,omitempty"`
+
+	// Verification holds the verifying-phase record: the declared plan, the
+	// facts the host measured, and the gaps the last assessment found.
+	Verification *Verification `json:"verification,omitempty"`
 
 	// Continuation control
 	ConsecutiveNoToolTurns int `json:"consecutive_no_tool_turns"`

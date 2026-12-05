@@ -4,7 +4,29 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/goal"
 )
+
+// TestGoalToolSharedRefusalsStayFailures pins the refusal wording the
+// goal kernel owns.
+//
+// The model reads the outcome of the tool call. A refusal that classified as
+// a success would let the model move on while the goal was still open: it
+// would believe the goal was completed, replaced, or still verifying.
+func TestGoalToolSharedRefusalsStayFailures(t *testing.T) {
+	for _, refusal := range []string{
+		goal.GoalReplacedMessage("完成"),
+		goal.GoalReplacedMessage("标记失败"),
+		goal.VerifyPhaseStepRefusal,
+	} {
+		if !GoalToolReportedFailure(refusal) {
+			t.Fatalf("a refusal must read as a failure: %q", refusal)
+		}
+		if got := GoalToolExecutionResult(refusal); got.Outcome != agent.ToolExecutionOutcomeError {
+			t.Fatalf("outcome = %s for %q", got.Outcome, refusal)
+		}
+	}
+}
 
 func TestGoalToolReportedFailureIgnoresPlanProse(t *testing.T) {
 	plan := "计划已保存\n理解: 上一轮执行失败，日志里有 error: unavailable，只是被复核。\n"

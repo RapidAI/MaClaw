@@ -19,6 +19,7 @@ export type GoalBarSnapshot = {
 export type GoalBarLabel =
     | "planning"
     | "executing"
+    | "verifying"
     | "waiting"
     | "paused"
     | "paused-notool"
@@ -124,7 +125,9 @@ export function goalBarView(input: GoalBarSnapshot | null | undefined): GoalBarV
         label = "waiting";
     } else if (status === "active") {
         const phase = goalText(input.phase).toLowerCase();
-        label = phase === "execute" ? "executing" : "planning";
+        // The verifying phase is not the plan phase: the host is measuring
+        // the acceptance criteria, not splitting the task.
+        label = phase === "execute" ? "executing" : phase === "verify" ? "verifying" : "planning";
     } else if (status === "budget_limited") {
         label = "budget";
         reason = firstLine(summary);

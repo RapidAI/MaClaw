@@ -55,7 +55,11 @@ func TestRunLoopReportsOutboundContextBeforeProviderResponse(t *testing.T) {
 	if cb.max != 8000 {
 		t.Fatalf("context max = %d, want 8000", cb.max)
 	}
-	if minimum := EstimateToolsTokens(tools); cb.used < minimum {
+	// The outbound fill reuses the input breakdown's per-definition tool
+	// estimate, so the floor is the same estimate — whole-list
+	// EstimateToolsTokens carries JSON separator overhead and sits slightly
+	// above it. The intent is unchanged: tool definitions must be counted.
+	if minimum := EstimateLoopInputBreakdown(nil, tools).ToolDefinitionTokens; cb.used < minimum {
 		t.Fatalf("usage %d excludes tool definitions (%d)", cb.used, minimum)
 	}
 }

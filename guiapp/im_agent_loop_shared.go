@@ -2605,9 +2605,22 @@ func sharedLoopUserFacingText(text string) string {
 }
 
 func (c *sharedAgentLoopCallbacks) OnLoopInputBreakdown(b agent.LoopInputBreakdown) {
-	if c != nil {
-		c.inputBreakdown = b
+	if c == nil {
+		return
 	}
+	c.inputBreakdown = b
+	if c.handler != nil {
+		c.handler.noteContextWindowBreakdown(c.userID, b)
+	}
+}
+
+// OnLLMUsageDetail receives the full provider round before OnLLMUsage so the
+// capacity card carries this request's prompt-cache hit rate.
+func (c *sharedAgentLoopCallbacks) OnLLMUsageDetail(round agent.TurnUsage) {
+	if c == nil || c.handler == nil {
+		return
+	}
+	c.handler.noteContextWindowCacheRate(c.userID, round)
 }
 
 func (c *sharedAgentLoopCallbacks) LoadWorkingState() *agent.WorkingState {

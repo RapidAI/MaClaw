@@ -201,11 +201,21 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 		return refusal
 	}
 
+	// The model asked to complete; the host measures whether the acceptance
+	// criteria actually hold. A criterion the host could not confirm sends the
+	// goal back into the verifying phase instead of closing it on the model's
+	// own word.
+	decision := h.runGoalVerification(g, summary)
+	if !decision.Complete {
+		return h.enterGoalVerifyPhase(userID, g, decision)
+	}
+	h.recordGoalVerificationPassed(userID, g, decision)
+
 	// A concurrent cancel/clear can remove the row between the read above and
 	// this write. Do not retire the checklist or report completion for a goal
 	// that no longer exists.
 	if !store.UpdateStatus(userID, g.GoalID, goal.StatusComplete, summary) {
-		return "错误: 目标已被取消或替换，无法完成。"
+		return goal.GoalReplacedMessage("完成")
 	}
 	h.cancelGoalContinuation(userID)
 	// Clear the checklist on the handler that owns this tool call. The
@@ -255,7 +265,27 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 	if len(criteria) == 0 {
 		criteria = goal.ParseStringList(args["acceptance_criteria"])
 	}
-	if err := store.SavePlan(userID, g.GoalID, understanding, steps, criteria); err != nil {
+	// The verification plan is optional: a goal without one is graded on the
+	// deliverable alone, a goal with one is graded on what the host measured.
+	checks, err := goal.ParseVerificationPlan(args["verification_plan"])
+	if err != nil {
+		return "错误: " + err.Error()
+	}
+	// A declared check the host would refuse would be silently voided at the
+	// end of the work: the goal would close on the deliverable alone while
+	// the model believed it had been measured. The planning turn is the
+	// cheapest place to say so, and no verification round is spent on it.
+	//
+	// The whole plan is refused, steps and criteria included, so the message
+	// says so and names the way out: a command the host can run, or no
+	// verification plan at all. A half-saved plan would leave the goal
+	// without steps and without a way to say what went wrong.
+	if err := goal.ValidateVerificationPlan(checks, goalVerificationCommandRejection); err != nil {
+		return "错误: " + err.Error() +
+			"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请重新提交 goal(action=\"plan\")：" +
+			"换一条宿主能执行的验证命令，或者不声明 verification_plan、只提交 steps 与 acceptance_criteria。"
+	}
+	if err := store.SavePlanWithVerification(userID, g.GoalID, understanding, steps, criteria, checks); err != nil {
 		return "错误: " + err.Error()
 	}
 	updated := store.Get(userID)
@@ -275,6 +305,9 @@ func (h *IMMessageHandler) goalStepForUser(userID string, args map[string]interf
 	}
 	if g.IsTerminal() {
 		return fmt.Sprintf("错误: 目标已处于终态（%s）", g.Status)
+	}
+	if g.EffectivePhase() == goal.PhaseVerify {
+		return goal.VerifyPhaseStepRefusal
 	}
 	if g.EffectivePhase() != goal.PhaseExecute {
 		return "错误: 目标仍在规划阶段，请先调用 goal(action=\"plan\")"
@@ -355,7 +388,13 @@ func (h *IMMessageHandler) goalFailForUser(userID string, args map[string]interf
 		reason = "目标无法完成"
 	}
 
-	store.UpdateStatus(userID, g.GoalID, goal.StatusFailed, reason)
+	// The store refuses a stale update: the goal was cancelled or replaced
+	// while the host was working on it. Retiring the continuation of a goal
+	// that is still running would stop a live target, and the failure notice
+	// would describe a goal the store never closed.
+	if !store.UpdateStatus(userID, g.GoalID, goal.StatusFailed, reason) {
+		return goal.GoalReplacedMessage("标记失败")
+	}
 	h.cancelGoalContinuation(userID)
 
 	// Notify frontend of terminal state
@@ -427,6 +466,9 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 		for _, c := range g.AcceptanceCriteria {
 			b.WriteString(fmt.Sprintf("  • %s\n", c))
 		}
+	}
+	if report := goal.FormatVerificationReport(g); report != "" {
+		b.WriteString(report)
 	}
 	if g.Summary != "" {
 		b.WriteString(fmt.Sprintf("备注: %s\n", g.Summary))

@@ -266,6 +266,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     const labels: Record<typeof view.label, string> = {
         planning: tr("Planning", "分解中", "分解中"),
         executing: tr("Running", "进行中", "進行中"),
+        verifying: tr("Verifying", "核验中", "核驗中"),
         waiting: tr("Waiting", "等待回复", "等待回覆"),
         paused: tr("Goal stalled", "已暂停", "已暫停"),
         "paused-notool": tr("Goal stalled", "已暂停", "已暫停"),

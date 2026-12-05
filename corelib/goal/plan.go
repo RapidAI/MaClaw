@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/verify"
 )
 
 func cloneGoal(g *Goal) *Goal {
@@ -18,7 +20,49 @@ func cloneGoal(g *Goal) *Goal {
 		cp.Steps = make([]Step, len(g.Steps))
 		copy(cp.Steps, g.Steps)
 	}
+	cp.Verification = cloneVerification(g.Verification)
 	return &cp
+}
+
+// cloneVerification copies the verifying-phase record so a snapshot cannot be
+// mutated through the store's own pointer.
+func cloneVerification(v *Verification) *Verification {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	cp.Gaps = append([]string(nil), v.Gaps...)
+	cp.Unverified = append([]string(nil), v.Unverified...)
+	cp.Facts = append([]verify.Fact(nil), v.Facts...)
+	cp.Plan = append([]VerificationCheck(nil), v.Plan...)
+	cp.Coverage = append([]verify.Coverage(nil), v.Coverage...)
+	return &cp
+}
+
+// VerifyPhaseStepRefusal is what a host says when the model reports a step
+// while the goal is in the verifying phase.
+//
+// In that phase every step is done and the host is waiting for the model to
+// fix what the host measured. A step report would reopen a closed step and
+// break the invariant the verifying phase rests on: the goal could no longer
+// complete, and the model would be told its own step was unfinished. Every
+// host refuses it with the same words, so the rule does not depend on which
+// host the model happens to be talking to.
+const VerifyPhaseStepRefusal = "错误: 目标已进入宿主核验阶段，请先修复核验未通过的验收标准，再调用 goal(action=\"complete\")"
+
+// GoalReplacedMessage is what a host says when the store refused a status
+// update because the goal was cancelled or replaced underneath it.
+//
+// The store's stale-update protection is the last line against a host that
+// reports an outcome the store never accepted. Without this the model would
+// read "目标已完成" for a goal that is still running, and the next turn
+// would try to complete a goal that no longer exists.
+func GoalReplacedMessage(action string) string {
+	action = strings.TrimSpace(action)
+	if action == "" {
+		return "错误: 目标已被取消或替换，该操作未生效。"
+	}
+	return "错误: 目标已被取消或替换，无法" + action + "。"
 }
 
 // EffectivePhase treats a legacy goal with no phase as planning until steps exist.
@@ -31,6 +75,8 @@ func (g *Goal) EffectivePhase() Phase {
 		return PhaseExecute
 	case PhasePlan:
 		return PhasePlan
+	case PhaseVerify:
+		return PhaseVerify
 	default:
 		if len(g.Steps) > 0 {
 			return PhaseExecute
@@ -188,6 +234,11 @@ func FormatCompletionReport(g *Goal, summary string) string {
 		}
 	}
 	b.WriteString("总结: " + strings.TrimSpace(summary))
+	// The closeout says what the host measured. Both hosts show it, so a
+	// goal closed on the deliverable alone is never silent about it.
+	if summary := FormatVerificationSummary(g); summary != "" {
+		b.WriteString("\n" + summary)
+	}
 	return b.String()
 }
 

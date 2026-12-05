@@ -7062,6 +7062,24 @@ func remoteKnowledgeSnippet(r knowledge.SearchResult) string {
 	return text
 }
 
+// OnLoopInputBreakdown records the outbound request's estimated input split
+// for the owner's context-capacity card.
+func (c *remoteCodingCallbacks) OnLoopInputBreakdown(b agent.LoopInputBreakdown) {
+	if c == nil || c.agent == nil || c.agent.handler == nil {
+		return
+	}
+	c.agent.handler.noteContextWindowBreakdown(codingSubAgentOwnerUserID(c.agent.loopCtx), b)
+}
+
+// OnLLMUsageDetail receives the full provider round before OnLLMUsage so the
+// capacity card carries this request's prompt-cache hit rate.
+func (c *remoteCodingCallbacks) OnLLMUsageDetail(round agent.TurnUsage) {
+	if c == nil || c.agent == nil || c.agent.handler == nil {
+		return
+	}
+	c.agent.handler.noteContextWindowCacheRate(codingSubAgentOwnerUserID(c.agent.loopCtx), round)
+}
+
 func (c *remoteCodingCallbacks) OnLLMUsage(model string, inputTokens, outputTokens int) {
 	if c == nil || c.compactor == nil {
 		return

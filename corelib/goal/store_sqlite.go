@@ -124,6 +124,19 @@ CREATE TABLE IF NOT EXISTS goal_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS goal_verifications (
+    user_id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT '',
+    rounds INTEGER NOT NULL DEFAULT 0,
+    scope TEXT NOT NULL DEFAULT '',
+    gaps_json TEXT NOT NULL DEFAULT '[]',
+    unverified_json TEXT NOT NULL DEFAULT '[]',
+    facts_json TEXT NOT NULL DEFAULT '[]',
+    plan_json TEXT NOT NULL DEFAULT '[]',
+    coverage_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
 `
 
 func (s *Store) loadFromDB() {
@@ -146,6 +159,87 @@ func (s *Store) loadFromDB() {
 	if err := rows.Err(); err != nil {
 		fmt.Printf("[goal] load: %v\n", err)
 	}
+	s.loadGoalVerifications()
+}
+
+// loadGoalVerifications attaches the verifying-phase records to their goals.
+// A record for a goal that is no longer current is ignored: it belongs to a
+// goal id this user already replaced.
+func (s *Store) loadGoalVerifications() {
+	if s == nil || s.db == nil {
+		return
+	}
+	rows, err := s.db.Query(`SELECT user_id, goal_id, state, rounds, scope,
+		gaps_json, unverified_json, facts_json, plan_json, coverage_json FROM goal_verifications`)
+	if err != nil {
+		fmt.Printf("[goal] load verifications: %v\n", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID, goalID, state, scope string
+		var rounds int
+		var gaps, unverified, facts, plan, coverage string
+		if err := rows.Scan(&userID, &goalID, &state, &rounds, &scope,
+			&gaps, &unverified, &facts, &plan, &coverage); err != nil {
+			fmt.Printf("[goal] load verifications: %v\n", err)
+			continue
+		}
+		g := s.goals[userID]
+		if g == nil || g.GoalID != goalID {
+			continue
+		}
+		record := &Verification{State: VerifyState(state), Rounds: rounds, Scope: scope}
+		if gaps != "" && gaps != "null" {
+			_ = json.Unmarshal([]byte(gaps), &record.Gaps)
+		}
+		if unverified != "" && unverified != "null" {
+			_ = json.Unmarshal([]byte(unverified), &record.Unverified)
+		}
+		if facts != "" && facts != "null" {
+			_ = json.Unmarshal([]byte(facts), &record.Facts)
+		}
+		if plan != "" && plan != "null" {
+			_ = json.Unmarshal([]byte(plan), &record.Plan)
+		}
+		if coverage != "" && coverage != "null" {
+			_ = json.Unmarshal([]byte(coverage), &record.Coverage)
+		}
+		g.Verification = record
+	}
+}
+
+// upsertGoalVerification writes the verifying-phase record. It is a separate
+// table because the record changes on its own schedule: the goals row is
+// written in text and state groups, and a verification write must not roll
+// back a newer plan or a newer usage counter.
+func (s *Store) upsertGoalVerification(g *Goal) error {
+	if s == nil || s.db == nil || g == nil || g.Verification == nil {
+		return nil
+	}
+	if strings.TrimSpace(g.UserID) == "" || strings.TrimSpace(g.GoalID) == "" {
+		return nil
+	}
+	v := g.Verification
+	gaps, _ := json.Marshal(v.Gaps)
+	unverified, _ := json.Marshal(v.Unverified)
+	facts, _ := json.Marshal(v.Facts)
+	plan, _ := json.Marshal(v.Plan)
+	coverage, _ := json.Marshal(v.Coverage)
+	_, err := s.db.Exec(`INSERT INTO goal_verifications(
+		user_id, goal_id, state, rounds, scope,
+		gaps_json, unverified_json, facts_json, plan_json, coverage_json, updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(user_id) DO UPDATE SET
+		goal_id=excluded.goal_id, state=excluded.state, rounds=excluded.rounds,
+		scope=excluded.scope, gaps_json=excluded.gaps_json,
+		unverified_json=excluded.unverified_json, facts_json=excluded.facts_json,
+		plan_json=excluded.plan_json, coverage_json=excluded.coverage_json,
+		updated_at=excluded.updated_at`,
+		g.UserID, g.GoalID, string(v.State), v.Rounds, v.Scope,
+		string(gaps), string(unverified), string(facts), string(plan), string(coverage),
+		formatGoalTime(g.UpdatedAt))
+	return err
 }
 
 type goalRow interface {
@@ -287,7 +381,15 @@ func (s *Store) persistGoalSnapshot(g *Goal) error {
 	if textErr != nil {
 		return textErr
 	}
-	return stateErr
+	if stateErr != nil {
+		return stateErr
+	}
+	// The verifying-phase record rides along with the plan write. It lives in
+	// its own table, so it never rolls back the counters above.
+	if err := s.upsertGoalVerification(g); err != nil {
+		return err
+	}
+	return nil
 }
 
 // commitGoalSnapshot commits both column groups before the caller takes the
@@ -413,6 +515,9 @@ func (s *Store) deleteGoal(userID string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`DELETE FROM goals WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM goal_verifications WHERE user_id=?`, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

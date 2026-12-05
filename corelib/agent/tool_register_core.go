@@ -505,8 +505,20 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"token_budget":        map[string]string{"type": "integer", "description": "Token budget limit (optional, 0=unlimited)"},
 			"max_turns":           map[string]string{"type": "integer", "description": "Max continuation turns (optional). Omit it and the goal runs until it finishes, fails, or the user stops it."},
 			"acceptance_criteria": map[string]interface{}{"type": "array", "description": "Verifiable completion conditions (required for plan)", "items": map[string]string{"type": "string"}},
-			"summary":             map[string]string{"type": "string", "description": "Completion summary (for complete action). Must mention each acceptance criterion."},
-			"reason":              map[string]string{"type": "string", "description": "Failure reason (for fail action)"},
+			"verification_plan": map[string]interface{}{
+				"type":        "array",
+				"description": "Optional host-run verification commands (plan). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code, so a command that fails keeps the goal open.",
+				"items": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"criterion": map[string]string{"type": "string", "description": "The acceptance criterion this command verifies. Must match one acceptance_criteria entry exactly."},
+						"command":   map[string]string{"type": "string", "description": "A non-destructive measurement command the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
+					},
+					"required": []string{"criterion", "command"},
+				},
+			},
+			"summary": map[string]string{"type": "string", "description": "Completion summary (for complete action). Must mention each acceptance criterion."},
+			"reason":  map[string]string{"type": "string", "description": "Failure reason (for fail action)"},
 		},
 		Required: []string{"action"},
 		Handler:  func(args map[string]interface{}) string { return ToolGoal(deps.GoalStore, args) },

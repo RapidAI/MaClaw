@@ -2461,6 +2461,24 @@ type AIAssistantStreamEvent struct {
 	ContextUsedTokens     int  `json:"context_used_tokens,omitempty"`
 	ContextMaxTokens      int  `json:"context_max_tokens,omitempty"`
 	ContextUsageEstimated bool `json:"context_usage_estimated,omitempty"`
+	// ContextBreakdown is the host's estimated split of the same outbound
+	// request by content class. The buckets need not sum to
+	// ContextUsedTokens (the provider tokenizer decides that number); the UI
+	// shows the gap as 其他. Nil keeps the card totals-only.
+	ContextBreakdown *AIAssistantContextBreakdown `json:"context_breakdown,omitempty"`
+	// ContextCacheHitRate is cached/total input of the latest provider sample
+	// (0..1). Zero means no provider sample reported a cached leg yet.
+	ContextCacheHitRate float64 `json:"context_cache_hit_rate,omitempty"`
+}
+
+// AIAssistantContextBreakdown carries the context-capacity card's bucket
+// estimates for one outbound model request. All values are estimated tokens.
+type AIAssistantContextBreakdown struct {
+	SystemPromptTokens int `json:"system_prompt_tokens,omitempty"`
+	MessagesTokens     int `json:"messages_tokens,omitempty"`
+	BuiltinToolTokens  int `json:"builtin_tool_tokens,omitempty"`
+	MCPToolTokens      int `json:"mcp_tool_tokens,omitempty"`
+	SkillToolTokens    int `json:"skill_tool_tokens,omitempty"`
 }
 
 // assistantTokenCoalesceWindow merges a same-lane token run onto one Wails

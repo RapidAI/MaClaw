@@ -8279,6 +8279,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         maxTokens={contextMaxTokens}
                         mutedColor={t.promptColor}
                         estimated={contextUsageEstimated}
+                        breakdown={liveContextUsage?.breakdown}
+                        cacheHitRate={liveContextUsage?.cacheHitRate}
                     />
                 )}
                 {goalChecklistFloatActive ? (

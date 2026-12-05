@@ -136,12 +136,20 @@ func (h *IMMessageHandler) emitContextWindowUsage(userID string, usedTokens, max
 	if usedTokens < 0 {
 		usedTokens = 0
 	}
-	h.app.emitAIAssistantStreamEvent("ai-assistant-context-usage", AIAssistantStreamEvent{
+	event := AIAssistantStreamEvent{
 		SessionKey:            userID,
 		ContextUsedTokens:     usedTokens,
 		ContextMaxTokens:      maxTokens,
 		ContextUsageEstimated: estimated,
-	})
+	}
+	// The capacity card rides every usage event: the latest recorded estimate
+	// split and the running cache-hit mean of this session, not necessarily
+	// this request's.
+	if sample := h.contextWindowBreakdown.latest(userID); sample != nil {
+		event.ContextBreakdown = contextBreakdownForEvent(sample.Breakdown)
+		event.ContextCacheHitRate = sample.cacheHitRate()
+	}
+	h.app.emitAIAssistantStreamEvent("ai-assistant-context-usage", event)
 }
 
 func (h *IMMessageHandler) recordStickyCodingRoute(userID, model, source, task, reason string) {

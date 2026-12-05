@@ -3,7 +3,22 @@ import { EventsOn } from "../../../wailsjs/runtime";
 import { normalizeAssistantSessionKey } from "./aiAssistantPanelSessionUtils";
 import { parseWailsEventObject } from "./codingTaskMode";
 
-export type ContextWindowUsage = { used: number; max: number; estimated?: boolean };
+/** Estimated split of one outbound model request by content class. */
+export type ContextWindowBreakdown = {
+    systemPrompt: number;
+    messages: number;
+    toolsBuiltin: number;
+    toolsMCP: number;
+    toolsSkill: number;
+};
+
+export type ContextWindowUsage = {
+    used: number;
+    max: number;
+    estimated?: boolean;
+    breakdown?: ContextWindowBreakdown;
+    cacheHitRate?: number;
+};
 
 /** Clear one session's live sample. Status fallback can then show the reset state. */
 export function removeContextWindowUsageForSession(
@@ -15,6 +30,29 @@ export function removeContextWindowUsageForSession(
     const next = { ...usageBySession };
     delete next[key];
     return next;
+}
+
+function parseBreakdown(raw: unknown): ContextWindowBreakdown | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const rec = raw as Record<string, unknown>;
+    const num = (key: string): number => {
+        const value = Number(rec[key]);
+        return Number.isFinite(value) && value > 0 ? value : 0;
+    };
+    const breakdown: ContextWindowBreakdown = {
+        systemPrompt: num("system_prompt_tokens"),
+        messages: num("messages_tokens"),
+        toolsBuiltin: num("builtin_tool_tokens"),
+        toolsMCP: num("mcp_tool_tokens"),
+        toolsSkill: num("skill_tool_tokens"),
+    };
+    // An all-zero split means the host had no observation yet — treat as absent
+    // so the card does not paint six 0% rows.
+    if (
+        breakdown.systemPrompt + breakdown.messages + breakdown.toolsBuiltin +
+        breakdown.toolsMCP + breakdown.toolsSkill <= 0
+    ) return undefined;
+    return breakdown;
 }
 
 export function useContextWindowUsage(): {
@@ -30,7 +68,12 @@ export function useContextWindowUsage(): {
             if (!sessionKey || max <= 0) return;
             const used = Math.max(0, Number(event.context_used_tokens) || 0);
             const estimated = event.context_usage_estimated === true;
-            setUsageBySession(prev => ({ ...prev, [sessionKey]: { used, max, estimated } }));
+            const rate = Number(event.context_cache_hit_rate);
+            const next: ContextWindowUsage = { used, max, estimated };
+            const breakdown = parseBreakdown(event.context_breakdown);
+            if (breakdown) next.breakdown = breakdown;
+            if (Number.isFinite(rate) && rate > 0) next.cacheHitRate = Math.min(1, rate);
+            setUsageBySession(prev => ({ ...prev, [sessionKey]: next }));
         });
         return () => { if (typeof off === "function") off(); };
     }, []);

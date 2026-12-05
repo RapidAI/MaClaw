@@ -212,3 +212,35 @@ func TestReviewedHostShellAppliesEveryLocalShellGuard(t *testing.T) {
 		})
 	}
 }
+
+// TestReviewedHostShellFailureReceiptStatesTheExitStatusOnce keeps the failure
+// receipt readable.
+//
+// The exit code is the measurement the verifying phase grades on, so it must
+// stay out of the command output: folding it in there made the receipt say
+// "exit status 3" twice, once as output and once as the appended status.
+func TestReviewedHostShellFailureReceiptStatesTheExitStatusOnce(t *testing.T) {
+	principal := Principal{TenantID: "t", UserID: "u"}
+	cb := &coreAgentCallbacks{
+		principal: principal, workspace: t.TempDir(),
+		allowLocalBash: true, localBashTrustedSingleUser: true,
+		localBashTenantID: "t", localBashUserID: "u",
+	}
+	out, exitCode, ran, err := cb.ExecuteReviewedHostShellCommand(context.Background(), principal, "exit 3", 10*time.Second)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !ran || exitCode != 3 {
+		t.Fatalf("a failing command must be measured: ran=%v exit=%d out=%q", ran, exitCode, out)
+	}
+	if out != "" {
+		t.Fatalf("the exit code is the measurement, not the output: %q", out)
+	}
+	receipt, err := cb.ExecuteReviewedHostShell(context.Background(), principal, "exit 3", 10*time.Second)
+	if err == nil {
+		t.Fatalf("a failing command must be an error, not a receipt: %q", receipt)
+	}
+	if strings.Count(err.Error(), "exit status") != 1 {
+		t.Fatalf("the receipt must state the exit status once: %q", err.Error())
+	}
+}

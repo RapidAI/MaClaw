@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -20,6 +21,38 @@ import (
 // multi-user isolation. This mirrors how ToolTask uses a single shared
 // task.Store without user scoping in TUI.
 func ToolGoal(store *goal.Store, args map[string]interface{}) string {
+	return ToolGoalWithHost(store, GoalHost{}, args)
+}
+
+// GoalHost is the host seam for the goal tool.
+//
+// Runner measures the declared verification commands; Policy says which
+// commands this host will not run at all. A host with neither grades the
+// goal on the deliverable alone, which is what the tool did before the
+// verifying phase existed.
+type GoalHost struct {
+	// Runner runs the declared verification commands and reports the exit
+	// code the host observed. Nil means the host cannot measure.
+	Runner goal.CommandRunner
+	// Policy reports why the host will not run a command, or "" when it may
+	// run. Nil means the host has no command rule.
+	Policy goal.CommandPolicy
+}
+
+// ToolGoalWithRunner is ToolGoal plus the host's ability to run the goal's
+// declared verification commands.
+//
+// Without a runner the goal is graded on the deliverable alone. With one the
+// host measures the acceptance criteria itself before the goal may close, so
+// a declared check that fails keeps the goal open instead of being taken on
+// the model's word.
+func ToolGoalWithRunner(store *goal.Store, runner goal.CommandRunner, args map[string]interface{}) string {
+	return ToolGoalWithHost(store, GoalHost{Runner: runner}, args)
+}
+
+// ToolGoalWithHost is the goal tool wired to one host: it runs the declared
+// verification commands and refuses a declared check this host will not run.
+func ToolGoalWithHost(store *goal.Store, host GoalHost, args map[string]interface{}) string {
 	if store == nil {
 		return "目标管理器未初始化"
 	}
@@ -30,11 +63,11 @@ func ToolGoal(store *goal.Store, args map[string]interface{}) string {
 	case "create":
 		return toolGoalCreate(store, args)
 	case "plan":
-		return toolGoalPlan(store, args)
+		return toolGoalPlan(store, args, host.Policy)
 	case "step":
 		return toolGoalStep(store, args)
 	case "complete":
-		return toolGoalComplete(store, args)
+		return toolGoalComplete(store, host.Runner, args)
 	case "fail":
 		return toolGoalFail(store, args)
 	case "get":
@@ -76,7 +109,7 @@ func toolGoalCreate(store *goal.Store, args map[string]interface{}) string {
 	return b.String()
 }
 
-func toolGoalComplete(store *goal.Store, args map[string]interface{}) string {
+func toolGoalComplete(store *goal.Store, runner goal.CommandRunner, args map[string]interface{}) string {
 	g := store.Get("default")
 	if g == nil {
 		return "当前没有活跃目标。"
@@ -89,15 +122,39 @@ func toolGoalComplete(store *goal.Store, args map[string]interface{}) string {
 	if refusal := goal.CompletionRefusal(g, summary); refusal != "" {
 		return refusal
 	}
-	store.UpdateStatus("default", g.GoalID, goal.StatusComplete, summary)
+	// The model asked to complete; the host measures whether the acceptance
+	// criteria actually hold before the goal may close. The measurement runs
+	// inside the tool call, so it is bounded: a command that never returns
+	// must not hang the turn. The budget is the shared one, so this host
+	// gives a plan exactly the time every other host gives it.
+	var plan []goal.VerificationCheck
+	if g.Verification != nil {
+		plan = g.Verification.Plan
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), goal.VerificationTotalTimeout(plan))
+	defer cancel()
+	decision := goal.VerifyWithRunner(ctx, g, summary, runner)
+	if !decision.Complete {
+		outcome := goal.EnterVerifyPhase(store, "default", g, decision)
+		return outcome.Message
+	}
+	goal.RecordVerificationPassed(store, "default", g, decision)
+	// The store refuses a stale update: the goal was cancelled or replaced
+	// while the host was measuring it. Reporting the completion anyway
+	// would tell the model the goal is done when the store never accepted
+	// it, and the closeout row would then describe whatever goal happens
+	// to be in the store now -- possibly a different one.
+	if !store.UpdateStatus("default", g.GoalID, goal.StatusComplete, summary) {
+		return goal.GoalReplacedMessage("完成")
+	}
 	updated := store.Get("default")
-	if updated == nil {
+	if updated == nil || updated.GoalID != g.GoalID {
 		updated = g
 	}
 	return goal.FormatCompletionReport(updated, summary)
 }
 
-func toolGoalPlan(store *goal.Store, args map[string]interface{}) string {
+func toolGoalPlan(store *goal.Store, args map[string]interface{}, policy goal.CommandPolicy) string {
 	g := store.Get("default")
 	if g == nil {
 		return "错误: 当前没有活跃目标"
@@ -114,7 +171,21 @@ func toolGoalPlan(store *goal.Store, args map[string]interface{}) string {
 	if len(criteria) == 0 {
 		criteria = goal.ParseStringList(args["acceptance_criteria"])
 	}
-	if err := store.SavePlan("default", g.GoalID, understanding, steps, criteria); err != nil {
+	// The verification plan is optional: a goal without one is graded on the
+	// deliverable alone, a goal with one is graded on what the host measured.
+	checks, err := goal.ParseVerificationPlan(args["verification_plan"])
+	if err != nil {
+		return "错误: " + err.Error()
+	}
+	// A declared check this host will not run must not be stored as if it
+	// would: the model would believe the work was verified, and the host
+	// would never measure it.
+	if err := goal.ValidateVerificationPlan(checks, policy); err != nil {
+		return "错误: " + err.Error() +
+			"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请重新提交 goal(action=\"plan\")：" +
+			"换一条宿主能执行的验证命令，或者不声明 verification_plan、只提交 steps 与 acceptance_criteria。"
+	}
+	if err := store.SavePlanWithVerification("default", g.GoalID, understanding, steps, criteria, checks); err != nil {
 		return "错误: " + err.Error()
 	}
 	updated := store.Get("default")
@@ -128,6 +199,12 @@ func toolGoalStep(store *goal.Store, args map[string]interface{}) string {
 	}
 	if g.IsTerminal() {
 		return fmt.Sprintf("错误: 目标已处于终态（%s）", g.Status)
+	}
+	if g.EffectivePhase() == goal.PhaseVerify {
+		// Every step is done in the verifying phase: the host measured the
+		// acceptance criteria and is waiting for a fix. A step report would
+		// reopen a closed step, and the goal could then no longer complete.
+		return goal.VerifyPhaseStepRefusal
 	}
 	index, indexOK := goal.IndexArg(args, "index")
 	statusRaw, _ := args["status"].(string)
@@ -213,7 +290,12 @@ func toolGoalFail(store *goal.Store, args map[string]interface{}) string {
 	if reason == "" {
 		reason = "目标无法完成"
 	}
-	store.UpdateStatus("default", g.GoalID, goal.StatusFailed, reason)
+	// Same stale-update protection as the completion path: a goal the store
+	// would not close is not a failed goal, and saying so would retire a
+	// target that is still running.
+	if !store.UpdateStatus("default", g.GoalID, goal.StatusFailed, reason) {
+		return goal.GoalReplacedMessage("标记失败")
+	}
 	return fmt.Sprintf("目标失败: %s\n原因: %s", g.Objective, reason)
 }
 
@@ -228,6 +310,9 @@ func toolGoalGet(store *goal.Store) string {
 		b.WriteString(fmt.Sprintf("Token: %d/%d\n", g.TokensUsed, g.TokenBudget))
 	}
 	b.WriteString(fmt.Sprintf("轮次: %s | 耗时: %ds", goal.FormatTurnCount(g.TurnsUsed, g.MaxTurns), g.TimeUsedSeconds))
+	if report := goal.FormatVerificationReport(g); report != "" {
+		b.WriteString("\n" + report)
+	}
 	if g.Summary != "" {
 		b.WriteString(fmt.Sprintf("\n备注: %s", g.Summary))
 	}

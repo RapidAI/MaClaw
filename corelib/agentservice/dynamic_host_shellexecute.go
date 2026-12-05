@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -179,30 +181,54 @@ func reviewedHostIntArg(raw interface{}) (int, bool) {
 }
 
 func (c *coreAgentCallbacks) ExecuteReviewedHostShell(ctx context.Context, principal Principal, command string, timeout time.Duration) (string, error) {
-	if c == nil || strings.TrimSpace(c.workspace) == "" || !c.canUseLocalBash() {
+	out, exitCode, ran, err := c.ExecuteReviewedHostShellCommand(ctx, principal, command, timeout)
+	if err != nil {
+		return "", err
+	}
+	if !ran {
 		return "", fmt.Errorf("host_shell_unavailable")
+	}
+	if exitCode != 0 {
+		// The command ran and failed. The old shape of this result is kept:
+		// the output with the exit status appended, or the bare error when
+		// the command printed nothing.
+		status := "exit status " + strconv.Itoa(exitCode)
+		if out == "" {
+			return "", fmt.Errorf("%s", status)
+		}
+		return fmt.Sprintf("%s\n%s", out, status), nil
+	}
+	if out == "" {
+		out = "exit 0"
+	}
+	return out, nil
+}
+
+// ExecuteReviewedHostShellCommand runs a command on this host and reports
+// what the host measured.
+//
+// ran tells the caller whether the command actually started. A command that
+// never ran is an absence; a command that ran and exited non-zero is a
+// measurement. The exit code is the host's own observation, and it must not
+// be folded into an error string: the verifying phase grades on it, and a
+// failed check is exactly the thing it has to see.
+func (c *coreAgentCallbacks) ExecuteReviewedHostShellCommand(ctx context.Context, principal Principal, command string, timeout time.Duration) (string, int, bool, error) {
+	if c == nil || strings.TrimSpace(c.workspace) == "" || !c.canUseLocalBash() {
+		return "", -1, false, fmt.Errorf("host_shell_unavailable")
 	}
 	if strings.TrimSpace(principal.TenantID) != strings.TrimSpace(c.principal.TenantID) ||
 		strings.TrimSpace(principal.UserID) != strings.TrimSpace(c.principal.UserID) {
-		return "", fmt.Errorf("host_shell_principal_mismatch")
+		return "", -1, false, fmt.Errorf("host_shell_principal_mismatch")
 	}
 	command = strings.TrimSpace(command)
 	if command == "" {
-		return "", fmt.Errorf("host_shell_command_required")
+		return "", -1, false, fmt.Errorf("host_shell_command_required")
 	}
 	// Same boundary as the GUI trusted shell adapter: a managed local shell
 	// grant must not carry remote execution or browser control, both of which
 	// have their own trusted adapters on this host.
-	for _, guard := range []func(string) (string, bool){
-		coretool.RejectRawSSHCommand,
-		coretool.RejectShellDatabaseCLI,
-		coretool.RejectBroadBrowserKillCommand,
-		coretool.RejectBrowserSideEffectHTTPCommand,
-		coretool.RejectShellBrowserAutomationCommand,
-	} {
-		if rejection, rejected := guard(command); rejected {
-			return "", fmt.Errorf("%s", rejection)
-		}
+	if rejection, rejected := coretool.RejectShellCommandOutsideHostCapability(command); rejected {
+		return "", -1, false, fmt.Errorf("%s", rejection)
 	}
 	if timeout <= 0 {
 		timeout = reviewedHostShellDefaultTimeout
@@ -231,16 +257,22 @@ func (c *coreAgentCallbacks) ExecuteReviewedHostShell(ctx context.Context, princ
 	err := cmd.Run()
 	out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	if runCtx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("host_shell_timeout")
+		return "", -1, false, fmt.Errorf("host_shell_timeout")
 	}
 	if err != nil {
-		if out == "" {
-			return "", err
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			// The command ran and exited non-zero.
+			// The exit code IS the measurement, so nothing is folded into
+			// the output here: err.Error() would be "exit status N", and
+			// the caller that renders the receipt appends the same status
+			// again. A silent failure keeps an empty output, exactly as
+			// it did before the exit code became observable.
+			exitCode := exitErr.ExitCode()
+			return out, exitCode, true, nil
 		}
-		return fmt.Sprintf("%s\n%s", out, err.Error()), nil
+		// The command never started.
+		return "", -1, false, err
 	}
-	if out == "" {
-		out = "exit 0"
-	}
-	return out, nil
+	return out, 0, true, nil
 }

@@ -18,6 +18,13 @@ describe("goalBarView", () => {
         expect(view.turns).toBe("2/50");
     });
 
+    it("shows the verifying phase as its own label", () => {
+        const view = goalBarView({ ...base, status: "active", phase: "verify" });
+        expect(view.visible).toBe(true);
+        expect(view.running).toBe(true);
+        expect(view.label).toBe("verifying");
+    });
+
     it("shows continue after every non-success stop", () => {
         expect(goalBarView({ ...base, status: "paused", summary: "Auto-paused: no tool calls" }).label).toBe("paused-notool");
         expect(goalBarView({ ...base, status: "paused", summary: "SSH 会话还没有连上" }).label).toBe("paused-remote");
