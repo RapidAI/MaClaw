@@ -6,6 +6,15 @@ import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs
 vi.mock('../../../wailsjs/go/main/App', () => ({
     DesktopBotDesktopFrame: vi.fn(),
     DesktopBotAndroidInput: vi.fn(async () => ({ ok: true })),
+    LogFrontendDiagnostic: vi.fn(async () => undefined),
+}));
+
+// The player is mocked so the test decides when the stream gives up. The
+// button stands for the player reporting a stream that stays silent.
+vi.mock('./DesktopBotH264Player', () => ({
+    DesktopBotH264Player: ({ onStreamFailed }: { onStreamFailed?: (vnc: string) => void }) => (
+        <button type="button" data-testid="desktop-bot-h264-player" onClick={() => onStreamFailed?.('')} />
+    ),
 }));
 
 const labels = {
@@ -1054,5 +1063,47 @@ describe('DesktopBotAndroidScreen', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(0); });
         expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
         expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('bmV4dA==');
+    });
+});
+
+// The H.264 stream carries the picture. The device must not be captured a
+// second time: the stream already reads it, and two captures on one adb
+// device split the picture.
+describe('android screen with an H.264 stream', () => {
+    it('shows the stream and stops polling the frame route', async () => {
+        (DesktopBotDesktopFrame as unknown as ReturnType<typeof vi.fn>).mockClear();
+        render(
+            <DesktopBotAndroidScreen
+                botId="bot_1"
+                labels={labels}
+                streamURL="https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1"
+            />,
+        );
+        await waitFor(() => { expect(screen.getByTestId('desktop-bot-android-stream')).toBeTruthy(); });
+        expect(screen.queryByTestId('desktop-bot-android-frame')).toBeNull();
+        expect(DesktopBotDesktopFrame).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the frame route when the stream gives up', async () => {
+        vi.useFakeTimers();
+        (DesktopBotDesktopFrame as unknown as ReturnType<typeof vi.fn>).mockClear();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(
+            <DesktopBotAndroidScreen
+                botId="bot_1"
+                labels={labels}
+                streamURL="https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1"
+            />,
+        );
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.getByTestId('desktop-bot-h264-player')).toBeTruthy();
+        // The stream is up, so the device is not captured a second time.
+        expect(DesktopBotDesktopFrame).not.toHaveBeenCalled();
+        // The stream reports that it stays silent: the frame route takes
+        // the picture over.
+        await act(async () => { fireEvent.click(screen.getByTestId('desktop-bot-h264-player')); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+        expect(DesktopBotDesktopFrame).toHaveBeenCalled();
     });
 });

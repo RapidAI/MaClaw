@@ -7080,6 +7080,18 @@ button.desktop-bot-feed__file {
     object-fit: contain;
 }
 
+/* The H.264 stream of the device. The box keeps the device's aspect, so
+   the picture is not stretched and a touch lands where it looks like it
+   lands. */
+.desktop-bot-android__stream {
+    position: relative;
+    width: 100%;
+    max-width: min(70vw, 460px);
+    max-height: min(64vh, 560px);
+    line-height: 0;
+    touch-action: none;
+}
+
 .desktop-bot-android__loading {
     display: flex;
     align-items: center;

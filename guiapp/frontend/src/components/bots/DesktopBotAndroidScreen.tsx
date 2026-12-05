@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame, DesktopBotIOSSimulatorFrame, DesktopBotIOSSimulatorInput } from '../../../wailsjs/go/main/App';
+import { DesktopBotH264Player } from './DesktopBotH264Player';
 
 // DesktopBotAndroidScreen is the 电脑-tab viewer of a phone or tablet bot.
 // A redroid container has no browser page to stream (no noVNC, no h264), so
@@ -45,6 +46,12 @@ export type AndroidScreenLabels = {
 // Faster than the old 1500ms PNG poll. 250ms is the DES-11 live-view pace:
 // a 1920×1200 tablet JPEG can refresh without looking like a slideshow.
 export const ANDROID_FRAME_POLL_MS = 250;
+
+// ANDROID_STREAM_SILENT_MS is how long the H.264 stream may stay quiet
+// before the frame route takes over. The device is captured in about a
+// fifth of a second and the encoder writes its first picture right away,
+// so a stream that painted nothing in eight seconds is not going to.
+export const ANDROID_STREAM_SILENT_MS = 8000;
 
 // Two failed reads in a row, matching the workspace watch (watchMisses < 2).
 // One is inside the 2–3 miss bar; three would hold a dead picture too long.
@@ -177,6 +184,10 @@ type Props = {
     inputEnabled?: boolean;
     pollMs?: number;
     staleMs?: number;
+    // streamURL is the device's H.264 stream. When it is up the picture is
+    // the video and the frame route is not polled: the device would be
+    // captured twice, and the two would fight for the same adb device.
+    streamURL?: string;
 };
 
 type FrameInfo = {
@@ -209,7 +220,7 @@ function AndroidRestoreIcon() {
     );
 }
 
-export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason, inputEnabled = true, pollMs = ANDROID_FRAME_POLL_MS, staleMs = ANDROID_FRAME_SLOW_MS }: Props) {
+export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason, inputEnabled = true, pollMs = ANDROID_FRAME_POLL_MS, staleMs = ANDROID_FRAME_SLOW_MS, streamURL = '' }: Props) {
     const readFrame = loadFrame || DesktopBotDesktopFrame;
     const writeInput = sendInput || DesktopBotAndroidInput;
     const canControl = inputEnabled && !!writeInput;
@@ -220,6 +231,16 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     if (!canControl && controlling) setControlling(false);
     const [expanded, setExpanded] = useState(false);
     const imgRef = useRef<HTMLImageElement | null>(null);
+    // The H.264 stream of this device. A stream that keeps failing is not
+    // the picture: the polled frame route is the fallback, so the viewer
+    // still sees the device.
+    const [streamBroken, setStreamBroken] = useState(false);
+    const activeStream = streamURL && !streamBroken ? streamURL : '';
+    // The poll effect must not restart for the stream, so the flag lives
+    // in a ref.
+    const streamOnRef = useRef('');
+    streamOnRef.current = activeStream;
+    const streamRef = useRef<HTMLDivElement | null>(null);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const expandRef = useRef<HTMLButtonElement | null>(null);
     const restoreRef = useRef<HTMLButtonElement | null>(null);
@@ -365,6 +386,10 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             setStale(true);
         };
         const tick = async () => {
+            // The video stream carries the picture. Polling the device
+            // again would capture it a second time and fight the stream
+            // for the same adb device.
+            if (streamOnRef.current) return;
             if (pending || document.hidden) return;
             pending = true;
             // Arm only while a bitmap is up. The timer lives on this effect
@@ -577,11 +602,19 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // enlarged phone has wide bars, and dropping that swipe would eat the
     // gesture the person just finished. size is fixed for the whole gesture
     // so a decode finishing between press and release cannot mix two spaces.
-    const devicePoint = (ev: { clientX: number; clientY: number }, clamp: boolean, size: FrameSize): DevicePoint | null => {
+    // The coordinate space of the device: the bitmap's own pixels while
+    // the picture is polled, the size the stream reports otherwise.
+    const surfaceSize = (): FrameSize => {
         const img = imgRef.current;
+        if (img) return shownFrameSize(img, info);
+        return { w: info.width, h: info.height };
+    };
+
+    const devicePoint = (ev: { clientX: number; clientY: number }, clamp: boolean, size: FrameSize): DevicePoint | null => {
+        const surface = (imgRef.current || streamRef.current) as HTMLElement | null;
         const { w, h } = size;
-        if (!img || w <= 0 || h <= 0) return null;
-        const rect = img.getBoundingClientRect();
+        if (!surface || w <= 0 || h <= 0) return null;
+        const rect = surface.getBoundingClientRect();
         const scale = Math.min(rect.width / w, rect.height / h);
         if (scale <= 0) return null;
         const drawnW = w * scale;
@@ -717,7 +750,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         send({ action: 'key', code }, true);
     };
 
-    const onPointerDown = (ev: React.PointerEvent<HTMLImageElement>) => {
+    const onPointerDown = (ev: React.PointerEvent<HTMLElement>) => {
         // button 0 is the primary button and every touch. A right-click is
         // not a tap on the phone.
         if (!controlling || !ev.isPrimary || ev.button !== 0) return;
@@ -725,8 +758,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         // keyboard with it, so the next key the person types goes to the
         // device.
         focusKeyboard();
-        const img = imgRef.current;
-        const size = img ? shownFrameSize(img, info) : { w: 0, h: 0 };
+        const size = surfaceSize();
         const point = devicePoint(ev, false, size);
         // A miss on the black bars starts nothing. It must not clear a
         // press that is already down: that would drop the hold without
@@ -743,7 +775,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         }
     };
 
-    const onPointerUp = (ev: React.PointerEvent<HTMLImageElement>) => {
+    const onPointerUp = (ev: React.PointerEvent<HTMLElement>) => {
         // Controlling is not checked again. The press was admitted while it
         // was on; 仅观看 clears that press itself. A lift that still finds
         // it has to finish, or the picture keeps holding.
@@ -764,6 +796,27 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             }
         }
     };
+
+    // The device size comes from the stream's hello: the picture is not a
+    // bitmap any more, so its natural size is not the adb coordinate
+    // space.
+    const onStreamHello = (info: { deviceWidth?: number; deviceHeight?: number; deviceName?: string }) => {
+        const w = info.deviceWidth || 0;
+        const h = info.deviceHeight || 0;
+        const name = info.deviceName || '';
+        if (!w || !h) return;
+        setInfo(current => (
+            current.width === w && current.height === h && (!name || current.deviceName === name)
+                ? current
+                : { width: w, height: h, deviceName: name || current.deviceName }
+        ));
+    };
+
+    // The stream box keeps the device's aspect, so the picture is not
+    // stretched and a touch lands where it looks like it lands.
+    const streamStyle = info.width > 0 && info.height > 0
+        ? { aspectRatio: `${info.width} / ${info.height}` }
+        : undefined;
 
     const fitButton = expanded ? (
         <button
@@ -794,41 +847,85 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     return (
         <div ref={rootRef} className={'desktop-bot-android' + (expanded ? ' is-expanded' : '')} data-testid="desktop-bot-android-screen">
             <div className="desktop-bot-android__stage">
-                {frame ? (
+                {activeStream || frame ? (
                     <div className={'desktop-bot-android__picture' + (stale ? ' is-stale' : '')}>
-                        <img
-                            ref={imgRef}
-                            className={'desktop-bot-android__frame' + (controlling ? ' is-controlling' : '')}
-                            data-testid="desktop-bot-android-frame"
-                            src={frame}
-                            alt={labels.deviceFallback}
-                            onPointerDown={onPointerDown}
-                            onPointerUp={onPointerUp}
-                            onPointerCancel={ev => {
-                                finishPress(ev.pointerId);
-                            }}
-                            onPointerLeave={ev => {
-                                // A drag that captured the pointer keeps going
-                                // off the bitmap and clamps at the edge. Without
-                                // capture the lift lands on another element and
-                                // this press would hold the picture forever.
-                                const press = pressRef.current;
-                                if (!press || press.pointerId !== ev.pointerId) return;
-                                const target = ev.currentTarget;
-                                if (typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(ev.pointerId)) return;
-                                finishPress(ev.pointerId);
-                            }}
-                            onLostPointerCapture={ev => {
-                                finishPress(ev.pointerId);
-                            }}
-                            onContextMenu={ev => {
-                                // Watch mode is a picture. While controlling, the
-                                // bitmap is a touch surface: the browser image
-                                // menu cancels the gesture that is still down.
-                                if (controlling) ev.preventDefault();
-                            }}
-                            draggable={false}
-                        />
+                        {activeStream ? (
+                            <div
+                                ref={streamRef}
+                                className="desktop-bot-android__stream"
+                                style={streamStyle}
+                                data-testid="desktop-bot-android-stream"
+                                onPointerDown={onPointerDown}
+                                onPointerUp={onPointerUp}
+                                onPointerCancel={ev => {
+                                    finishPress(ev.pointerId);
+                                }}
+                                onPointerLeave={ev => {
+                                    // A drag that captured the pointer keeps going
+                                    // off the picture and clamps at the edge.
+                                    const press = pressRef.current;
+                                    if (!press || press.pointerId !== ev.pointerId) return;
+                                    const target = ev.currentTarget;
+                                    if (typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(ev.pointerId)) return;
+                                    finishPress(ev.pointerId);
+                                }}
+                                onLostPointerCapture={ev => {
+                                    finishPress(ev.pointerId);
+                                }}
+                                onContextMenu={ev => {
+                                    // Watch mode is a picture. While controlling,
+                                    // the picture is a touch surface: the browser
+                                    // menu cancels the gesture that is still down.
+                                    if (controlling) ev.preventDefault();
+                                }}
+                            >
+                                <DesktopBotH264Player
+                                    url={activeStream}
+                                    streamWidth={0}
+                                    onHello={onStreamHello}
+                                    onStreamFailed={() => { setStreamBroken(true); }}
+                                    // A phone has no noVNC page to fall back to:
+                                    // the frame route is the fallback, and it is
+                                    // only worth taking when the stream stays
+                                    // silent.
+                                    silentFallbackMs={ANDROID_STREAM_SILENT_MS}
+                                />
+                            </div>
+                        ) : (
+                            <img
+                                ref={imgRef}
+                                className={'desktop-bot-android__frame' + (controlling ? ' is-controlling' : '')}
+                                data-testid="desktop-bot-android-frame"
+                                src={frame}
+                                alt={labels.deviceFallback}
+                                onPointerDown={onPointerDown}
+                                onPointerUp={onPointerUp}
+                                onPointerCancel={ev => {
+                                    finishPress(ev.pointerId);
+                                }}
+                                onPointerLeave={ev => {
+                                    // A drag that captured the pointer keeps going
+                                    // off the bitmap and clamps at the edge. Without
+                                    // capture the lift lands on another element and
+                                    // this press would hold the picture forever.
+                                    const press = pressRef.current;
+                                    if (!press || press.pointerId !== ev.pointerId) return;
+                                    const target = ev.currentTarget;
+                                    if (typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(ev.pointerId)) return;
+                                    finishPress(ev.pointerId);
+                                }}
+                                onLostPointerCapture={ev => {
+                                    finishPress(ev.pointerId);
+                                }}
+                                onContextMenu={ev => {
+                                    // Watch mode is a picture. While controlling, the
+                                    // bitmap is a touch surface: the browser image
+                                    // menu cancels the gesture that is still down.
+                                    if (controlling) ev.preventDefault();
+                                }}
+                                draggable={false}
+                            />
+                        )}
                         {fitButton}
                         {canControl && controlling ? (
                             <input
