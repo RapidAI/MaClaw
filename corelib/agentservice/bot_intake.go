@@ -1252,6 +1252,11 @@ func intakeAskStartSentence(ack, told string) string {
 // not a user question: those facts are observed or decided in the run. A
 // genuine question is copied into both visible fields so neither Hub nor a
 // client can show only the receipt half.
+//
+// An unsettled spec is the one exception: the work is not ready and only the
+// person can settle it, so it stays a question even when the sentence the
+// model wrote is a statement. The contract is that unsettled work never
+// starts a run.
 func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 	if out.Kind != "ask" {
 		return out
@@ -1261,6 +1266,16 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 		question = intakeQuestionWithoutRuntimeDefaults(question)
 		out.Ack = question
 		out.Told = question
+		return out
+	}
+	if out.Spec {
+		ask := specGapQuestion(specGapOpen(out.Instruction))
+		out.Kind = "ask"
+		out.Pace = "ask"
+		out.Phase = "plan"
+		out.Ack = ask
+		out.Told = ask
+		out.Reason = "spec still open"
 		return out
 	}
 	reason := "ask was not a question"
