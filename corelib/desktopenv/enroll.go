@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// maxLiveCodes bounds how many unused codes one book holds. A caller that
+// keeps asking for codes must not grow the book without limit.
+const maxLiveCodes = 64
+
 var (
 	ErrCodeInvalid  = errors.New("enrollment code is invalid")
 	ErrCodeExpired  = errors.New("enrollment code has expired")
@@ -28,8 +32,12 @@ type Code struct {
 	// machine that registered a computer for somebody else keeps the right to
 	// remove that computer again.
 	IssuedBy string
-	Until    time.Time
-	Spent    bool
+	// DeviceKind names the computer this code registers: "macos" for a Mac's
+	// own screen, "ios_simulator" for a simulator on it. Empty is the plain
+	// screen of whatever machine registers.
+	DeviceKind string
+	Until      time.Time
+	Spent      bool
 }
 
 // CodeBook issues and spends account-bound codes. Hub keeps the book;
@@ -63,6 +71,12 @@ func (b *CodeBook) Issue(account string) (Code, error) {
 // two differ when one account registers a computer for another account: the
 // code stays bound to the owner, and the requester keeps the trail.
 func (b *CodeBook) IssueBy(account, issuedBy string) (Code, error) {
+	return b.IssueForDevice(account, issuedBy, "")
+}
+
+// IssueForDevice returns a code for one computer. The device rides on the
+// code so the enroll cannot register it as another computer.
+func (b *CodeBook) IssueForDevice(account, issuedBy, deviceKind string) (Code, error) {
 	if b == nil {
 		return Code{}, ErrCodeInvalid
 	}
@@ -77,17 +91,51 @@ func (b *CodeBook) IssueBy(account, issuedBy string) (Code, error) {
 	plain := strings.ToUpper(hex.EncodeToString(buf[:]))
 	b.mu.Lock()
 	issued := Code{
-		Code:     plain,
-		Account:  account,
-		IssuedBy: strings.TrimSpace(issuedBy),
-		Until:    b.now().Add(CodeTTL),
+		Code:       plain,
+		Account:    account,
+		IssuedBy:   strings.TrimSpace(issuedBy),
+		DeviceKind: strings.TrimSpace(deviceKind),
+		Until:      b.now().Add(CodeTTL),
 	}
 	stored := issued
 	stored.Code = ""
 	b.sweepLocked()
+	if len(b.codes) >= maxLiveCodes {
+		b.mu.Unlock()
+		return Code{}, errors.New("too many unused registration codes, try again later")
+	}
 	b.codes[hashCode(plain)] = stored
 	b.mu.Unlock()
 	return issued, nil
+}
+
+// Peek returns the code a plain text names without spending it. The
+// enroll checks the device kind before it spends, so a code that was issued
+// for another computer stays usable for its own.
+func (b *CodeBook) Peek(plain string) (Code, error) {
+	if b == nil {
+		return Code{}, ErrCodeInvalid
+	}
+	plain = normalizeCode(plain)
+	if plain == "" {
+		return Code{}, ErrCodeRequired
+	}
+	if !validCodeShape(plain) {
+		return Code{}, ErrCodeInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	item, ok := b.codes[hashCode(plain)]
+	if !ok {
+		return Code{}, ErrCodeInvalid
+	}
+	if item.Spent {
+		return Code{}, ErrCodeUsed
+	}
+	if !b.now().Before(item.Until) {
+		return Code{}, ErrCodeExpired
+	}
+	return item, nil
 }
 
 // Spend checks account binding, expiry, and one-time use. The code is spent

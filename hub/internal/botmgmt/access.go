@@ -2254,12 +2254,14 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	if computerChoice != nil {
 		computerNodeID = strings.TrimSpace(*computerChoice)
 	}
-	// A desktop bot's node is its computer, not only the srv that runs the
-	// agent. A srv-only node (for example one whose desktopd install was
-	// refused because the machine is too small) must not accept one. When the
-	// node came from the owner's automatic pin, fall back to the cloud
-	// computer instead of manufacturing a bot that can never open a screen;
-	// an explicit node choice is refused so the person can pick another node.
+	// A desktop bot's node is the srv that runs the agent, so it must be a
+	// node with a desktop service of its own. A srv-only node (for example
+	// one whose desktopd install was refused because the machine is too small)
+	// must not accept one. When the node came from the owner's automatic pin,
+	// fall back to the cloud computer instead of manufacturing a bot that can
+	// never open a screen; an explicit node choice is refused so the person
+	// can pick another node. The computer the bot drives is a separate choice
+	// (computerNodeID) and is not checked here.
 	if mode != desktop.BotDesktopModeNone && nodeID != "" {
 		available := false
 		if s.LanDesktopAvailable != nil {

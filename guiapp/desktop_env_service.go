@@ -21,23 +21,23 @@ const desktopEnvStateFile = "desktop-env.json"
 
 // DesktopEnvStatus is what the tools page shows. It never includes a secret.
 type DesktopEnvStatus struct {
-	Enabled    bool   `json:"enabled"`
-	Status     string `json:"status"`
-	HubURL     string `json:"hub_url,omitempty"`
-	DefaultHub string `json:"default_hub,omitempty"`
-	Account    string `json:"account,omitempty"`
-	NodeID     string `json:"node_id,omitempty"`
-	Online     bool   `json:"online"`
-	Occupied   bool   `json:"occupied"`
-	Holder     string `json:"holder,omitempty"`
-	Queue      int    `json:"queue"`
-	Mode       string `json:"mode"`
-	OS         string `json:"os"`
-	Edition    string `json:"edition,omitempty"`
-	Sessions   int    `json:"sessions"`
-	Error      string `json:"error,omitempty"`
-	FrameURL   string `json:"frame_url,omitempty"`
-	Gap        string `json:"gap,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Status      string `json:"status"`
+	HubURL      string `json:"hub_url,omitempty"`
+	DefaultHub  string `json:"default_hub,omitempty"`
+	Account     string `json:"account,omitempty"`
+	NodeID      string `json:"node_id,omitempty"`
+	Online      bool   `json:"online"`
+	Occupied    bool   `json:"occupied"`
+	Holder      string `json:"holder,omitempty"`
+	Queue       int    `json:"queue"`
+	Mode        string `json:"mode"`
+	OS          string `json:"os"`
+	Edition     string `json:"edition,omitempty"`
+	Sessions    int    `json:"sessions"`
+	Error       string `json:"error,omitempty"`
+	FrameURL    string `json:"frame_url,omitempty"`
+	Gap         string `json:"gap,omitempty"`
 	SessionUser string `json:"session_user,omitempty"`
 	SessionID   string `json:"session_id,omitempty"`
 	AttachMode  string `json:"attach_mode,omitempty"`
@@ -59,8 +59,8 @@ type DesktopEnvStatus struct {
 	// exist but are not running; inspect never boots them.
 	SimulatorDevices  []DesktopEnvSimDevice `json:"simulator_devices,omitempty"`
 	SimulatorShutdown []string              `json:"simulator_shutdown,omitempty"`
-	SimGesture       bool                  `json:"sim_gesture"`
-	SimulatorGesture bool                  `json:"simulator_gesture"`
+	SimGesture        bool                  `json:"sim_gesture"`
+	SimulatorGesture  bool                  `json:"simulator_gesture"`
 	// ClaimAccount is the account the last registration named.
 	ClaimAccount string `json:"claim_account,omitempty"`
 	// VerifyRequired is true when the hub asked for a verification code
@@ -70,6 +70,19 @@ type DesktopEnvStatus struct {
 	VerifySentTo string `json:"verify_sent_to,omitempty"`
 	// MachineName is the name this computer carries on the hub.
 	MachineName string `json:"machine_name,omitempty"`
+	// AuthRequired is true when a bot waits for the person on this
+	// computer to authorize something it cannot do by itself.
+	AuthRequired bool `json:"auth_required,omitempty"`
+	// AuthRequestID identifies that request.
+	AuthRequestID string `json:"auth_request_id,omitempty"`
+	// AuthTitle is the headline the person reads.
+	AuthTitle string `json:"auth_title,omitempty"`
+	// AuthReason is the reason the bot gave.
+	AuthReason string `json:"auth_reason,omitempty"`
+	// AuthDevice is the computer the request arrived on.
+	AuthDevice string `json:"auth_device,omitempty"`
+	// AuthRequestedAt is when the request arrived.
+	AuthRequestedAt string `json:"auth_requested_at,omitempty"`
 	// Devices lists every computer this process registered. One entry is
 	// one node on the hub.
 	Devices []DesktopEnvDevice `json:"devices,omitempty"`
@@ -108,14 +121,14 @@ type desktopEnvPrefs struct {
 // process can register several computers: each has its own credentials,
 // its own local port and its own hub tunnel.
 type desktopEnvService struct {
-	app      *App
-	mu       sync.Mutex
+	app *App
+	mu  sync.Mutex
 	// ln is the listener the iOS Simulator code builds its viewer URLs
 	// from. It follows the simulator computer when one is registered and
 	// the primary computer otherwise; device code reads its own address
 	// from the device.
-	ln      net.Listener
-	devices map[string]*desktopEnvDevice
+	ln       net.Listener
+	devices  map[string]*desktopEnvDevice
 	lock     *desktopenv.Locker
 	sessions *desktopSessionBook
 	policy   desktopenv.PlatformPolicy
@@ -129,8 +142,14 @@ type desktopEnvService struct {
 	since    time.Time
 	// machineName is this computer's name on the hub.
 	machineName string
+	// hostGOOS is the platform of this machine. It is a seam for the tests.
+	hostGOOS string
 	// claim is the registration that waits for a verification code.
 	claim desktopEnvClaimState
+	// authMu guards authRequests.
+	authMu sync.Mutex
+	// authRequests are the authorizations bots asked the person for.
+	authRequests map[string]*desktopEnvAuthRequest
 }
 
 func (a *App) desktopEnv() *desktopEnvService {
@@ -216,6 +235,20 @@ func (a *App) VerifyDesktopEnvRegistration(code string) (DesktopEnvStatus, error
 	return svc.snapshot(), nil
 }
 
+// ResolveDesktopEnvAuth answers an authorization a bot asked the person
+// on this computer for. The person does the privileged action
+// themselves; the GUI only carries the answer back to the bot.
+func (a *App) ResolveDesktopEnvAuth(requestID string, granted bool) (DesktopEnvStatus, error) {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{}, errors.New("desktop environment is unavailable")
+	}
+	if err := svc.resolveAuthRequest(requestID, granted); err != nil {
+		return svc.snapshot(), err
+	}
+	return svc.snapshot(), nil
+}
+
 func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	if s == nil {
 		return DesktopEnvStatus{Status: desktopenv.StatusOffline}
@@ -260,44 +293,52 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	}
 	s.mu.Unlock()
 	out := DesktopEnvStatus{
-		Enabled:    enabled,
-		Status:     status,
-		HubURL:     hub,
-		DefaultHub: s.defaultHub(),
-		Account:    account,
-		NodeID:     primaryNode,
-		Online:     online,
-		Occupied:   s.lock.Occupied(),
-		Holder:     holder.BotID,
-		Queue:      s.lock.QueueDepth(account, session.User, session.ID),
-		Mode:       s.policy.Mode(),
-		OS:         s.policy.OS,
-		Edition:    s.policy.Edition,
-		Sessions:   s.policy.InteractiveSessions,
-		Error:            errText,
-		Gap:              desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
-		SessionUser:      seat.User,
-		SessionID:        seat.ID,
-		AttachMode:       mode,
-		QueueReason:      reason,
-		Simulator:        sim.Name,
-		SimUDID:          sim.UDID,
-		SimReady:         sim.Available,
-		SimReason:        simulatorNote(sim),
-		SimulatorOK:      sim.Available,
-		SimulatorUDID:    sim.UDID,
-		SimulatorName:    sim.Name,
-		SimulatorRuntime: sim.Runtime,
-		SimulatorReason:  simulatorNote(sim),
-		SimulatorGesture: sim.Gesture,
-		SimulatorDevices: simDevicesJSON(sim.Devices),
+		Enabled:           enabled,
+		Status:            status,
+		HubURL:            hub,
+		DefaultHub:        s.defaultHub(),
+		Account:           account,
+		NodeID:            primaryNode,
+		Online:            online,
+		Occupied:          s.lock.Occupied(),
+		Holder:            holder.BotID,
+		Queue:             s.lock.QueueDepth(account, session.User, session.ID),
+		Mode:              s.policy.Mode(),
+		OS:                s.policy.OS,
+		Edition:           s.policy.Edition,
+		Sessions:          s.policy.InteractiveSessions,
+		Error:             errText,
+		Gap:               desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
+		SessionUser:       seat.User,
+		SessionID:         seat.ID,
+		AttachMode:        mode,
+		QueueReason:       reason,
+		Simulator:         sim.Name,
+		SimUDID:           sim.UDID,
+		SimReady:          sim.Available,
+		SimReason:         simulatorNote(sim),
+		SimulatorOK:       sim.Available,
+		SimulatorUDID:     sim.UDID,
+		SimulatorName:     sim.Name,
+		SimulatorRuntime:  sim.Runtime,
+		SimulatorReason:   simulatorNote(sim),
+		SimulatorGesture:  sim.Gesture,
+		SimulatorDevices:  simDevicesJSON(sim.Devices),
 		SimulatorShutdown: sim.Shutdown,
-		SimGesture:       sim.Gesture,
-		ClaimAccount:     claim.Account,
-		VerifyRequired:   claim.Pending,
-		VerifySentTo:     claim.SentTo,
-		MachineName:      s.machineNameOf(),
-		Devices:          devices,
+		SimGesture:        sim.Gesture,
+		ClaimAccount:      claim.Account,
+		VerifyRequired:    claim.Pending,
+		VerifySentTo:      claim.SentTo,
+		MachineName:       s.machineNameOf(),
+		Devices:           devices,
+	}
+	if req := s.pendingAuthRequest(); req != nil {
+		out.AuthRequired = true
+		out.AuthRequestID = req.ID
+		out.AuthTitle = req.Title
+		out.AuthReason = req.Reason
+		out.AuthDevice = req.Device
+		out.AuthRequestedAt = req.CreatedAt.Format(time.RFC3339)
 	}
 	if online {
 		out.Status = desktopenv.StatusOnline

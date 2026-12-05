@@ -5,7 +5,6 @@ import { localizeText } from '../../i18n';
 import { BotMailboxPermissionList, GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotMailboxPermission, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
 import { MATERIAL_SETTING_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
 import { openSettingsTab } from '../../utils/settingsNavigation';
-import { BotIMSettingsSection } from './BotIMSettingsSection';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -112,6 +111,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     const [uploadDraft, setUploadDraft] = useState('');
     const [uploadBusy, setUploadBusy] = useState(false);
     const [uploadNotice, setUploadNotice] = useState('');
+    const [uploadNoticeTone, setUploadNoticeTone] = useState<'error' | 'ok'>('error');
     const [mailboxLoading, setMailboxLoading] = useState(true);
     const [mailboxRows, setMailboxRows] = useState<MailboxPermissionRow[]>([]);
     const [mailboxNotice, setMailboxNotice] = useState('');
@@ -195,6 +195,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     const saveUpload = async () => {
         const value = Number(uploadDraft.trim());
         if (!Number.isInteger(value) || value < MATERIAL_MIN_MB || value > MATERIAL_SETTING_MAX_MB) {
+            setUploadNoticeTone('error');
             setUploadNotice(w.uploadInvalid);
             return;
         }
@@ -204,9 +205,11 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
             const saved = Math.round(await SetBotUploadLimit(value));
             setUploadMB(saved);
             setUploadDraft(String(saved));
+            setUploadNoticeTone('ok');
             setUploadNotice(w.uploadSaved);
             onUploadLimitSaved?.(saved);
         } catch (error) {
+            setUploadNoticeTone('error');
             setUploadNotice(error instanceof Error ? error.message : String(error));
         } finally {
             setUploadBusy(false);
@@ -250,7 +253,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                                     </div>
                                 </div>
                             ) : null}
-                            {notice ? <p className="bot-llm-dialog__subhint" data-testid="bot-permission-notice">{notice}</p> : null}
+                            {notice ? <p className="bot-llm-dialog__notice" data-testid="bot-permission-notice" role="status">{notice}</p> : null}
                         </>
                     )}
                     <h4 className="bot-llm-dialog__section">{w.mailboxTitle}</h4>
@@ -295,16 +298,15 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                                 <button type="button" className="btn-secondary" data-testid="bot-mailbox-add" disabled={mailboxBusy} onClick={openEmailSettings}>{w.mailboxAdd}</button>
                             </div>
                             <p className="bot-llm-dialog__subhint">{w.mailboxOAuthHint}</p>
-                            {mailboxNotice ? <p className="bot-llm-dialog__subhint" data-testid="bot-mailbox-notice">{mailboxNotice}</p> : null}
+                            {mailboxNotice ? <p className="bot-llm-dialog__notice" data-testid="bot-mailbox-notice" role="status">{mailboxNotice}</p> : null}
                         </>
                     )}
-                    <BotIMSettingsSection lang={lang} active />
                     <h4 className="bot-llm-dialog__section">{w.uploadTitle}</h4>
                     <p className="bot-llm-dialog__hint">{w.uploadHint}</p>
                     {uploadLoading ? <p className="bot-llm-dialog__subhint" data-testid="bot-upload-limit-loading">{w.loading}</p> : uploadMB === null ? (
                         <>
                             <p className="bot-llm-dialog__subhint" data-testid="bot-upload-limit-unavailable">{w.uploadUnavailable}</p>
-                            {uploadNotice ? <p className="bot-llm-dialog__subhint" data-testid="bot-upload-limit-notice">{uploadNotice}</p> : null}
+                            {uploadNotice ? <p className={uploadNoticeTone === 'ok' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} data-testid="bot-upload-limit-notice" role="status">{uploadNotice}</p> : null}
                         </>
                     ) : (
                         <>
@@ -338,7 +340,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                                     </button>
                                 </div>
                             </div>
-                            {uploadNotice ? <p className="bot-llm-dialog__subhint" data-testid="bot-upload-limit-notice">{uploadNotice}</p> : null}
+                            {uploadNotice ? <p className={uploadNoticeTone === 'ok' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} data-testid="bot-upload-limit-notice" role="status">{uploadNotice}</p> : null}
                         </>
                     )}
                 </div>

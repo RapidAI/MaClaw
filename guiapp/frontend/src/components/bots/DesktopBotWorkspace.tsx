@@ -50,8 +50,10 @@ import {
     LogFrontendDiagnostic,
     CreateDesktopBot,
     CreateDesktopBotWithComputer,
+    CreateDesktopBotWithComputerChoice,
     CreateDesktopBotWithKind,
     GetDesktopBotQuota,
+    GetDesktopEnvComputers,
     CancelDesktopBotRun,
     CancelDesktopBotCommitment,
     CancelDesktopBotQueueItem,
@@ -228,6 +230,7 @@ import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
+import { BotIMSettingsDialog } from './BotIMSettingsDialog';
 import { BotSearchEngineSettingsDialog } from './BotSearchEngineSettingsDialog';
 import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
 import { BotArtifactTable, BotFileArtifactCard } from './BotFileArtifactCard';
@@ -1567,6 +1570,11 @@ function copy(lang: string) {
             serverLegend: 'Which computer',
             serverMissing: 'Choose a local computer',
             desktopTypeLegend: 'Desktop type',
+            computerScreenLegend: 'Which computer shows the screen',
+            computerScreenCloud: 'Cloud computer',
+            computerScreenMissing: 'This computer is no longer listed',
+            iosSimulatorLabel: 'iOS Simulator',
+            macComputerLabel: 'macOS',
             linuxDesktop: 'Linux remote desktop',
             androidTablet: 'Android tablet',
             androidPhone: 'Android phone',
@@ -1805,6 +1813,7 @@ ${command}`,
             settingsTabTools: 'MCP & skills',
             settingsTabVoice: 'Voice',
             settingsTabPermission: 'Permissions',
+            settingsTabIM: 'IM',
             settingsTabSearch: 'Search',
             pcTitle: 'Cloud computer',
             pcIntranetTitle: 'Intranet desktop',
@@ -1917,6 +1926,11 @@ ${command}`,
             serverLegend: '用哪台電腦',
             serverMissing: '請選擇一台本地電腦',
             desktopTypeLegend: '桌面類型',
+            computerScreenLegend: '畫面來自哪台電腦',
+            computerScreenCloud: '雲端電腦',
+            computerScreenMissing: '這台電腦已經不在列表裡',
+            iosSimulatorLabel: 'iOS 模擬器',
+            macComputerLabel: 'macOS',
             linuxDesktop: 'Linux 遠端桌面',
             androidTablet: 'Android 平板',
             androidPhone: 'Android 手機',
@@ -2153,6 +2167,7 @@ ${command}`,
             settingsTabTools: 'MCP 與技能',
             settingsTabVoice: '語音',
             settingsTabPermission: '權限',
+            settingsTabIM: 'IM',
             settingsTabSearch: '搜尋引擎',
             pcTitle: '雲端電腦',
             pcIntranetTitle: '內網桌面',
@@ -2263,6 +2278,11 @@ ${command}`,
         serverLegend: '用哪台电脑',
         serverMissing: '请选择一台本地电脑',
         desktopTypeLegend: '桌面类型',
+        computerScreenLegend: '画面来自哪台电脑',
+        computerScreenCloud: '云端电脑',
+        computerScreenMissing: '这台电脑已经不在列表里',
+        iosSimulatorLabel: 'iOS 模拟器',
+        macComputerLabel: 'macOS',
         linuxDesktop: 'Linux 远程桌面',
         androidTablet: 'Android 平板',
         androidPhone: 'Android 手机',
@@ -2499,6 +2519,7 @@ ${command}`,
         settingsTabTools: 'MCP 与技能',
         settingsTabVoice: '语音',
         settingsTabPermission: '权限',
+        settingsTabIM: 'IM',
         settingsTabSearch: '搜索引擎',
         pcTitle: '云电脑',
         pcIntranetTitle: '内网桌面',
@@ -3400,6 +3421,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [createQuota, setCreateQuota] = useState<{ limit: number | null; used: number; cloud: boolean | null } | null>(null);
     const [createServers, setCreateServers] = useState<{ id: string; label: string }[]>([]);
     const [createServer, setCreateServer] = useState('');
+    // The computers this account owns: the screens a bot can drive.
+    const [createComputers, setCreateComputers] = useState<{ id: string; label: string; deviceKind?: string; online?: boolean }[]>([]);
     const createQuotaGen = useRef(0);
     const [looks, setLooks] = useState<Record<string, BotAppearance>>(() => appearancesForUser(userId));
     const lookOf = (bot: { id: string; title: string }): BotAppearance => looks[bot.id] || defaultAppearance(bot.title);
@@ -3566,6 +3589,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     }, []);
     const [voiceOpen, setVoiceOpen] = useState(false);
     const [permissionOpen, setPermissionOpen] = useState(false);
+    const [imOpen, setImOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);
@@ -6704,6 +6728,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setCreateQuota(null);
         setCreateServers([]);
         setCreateServer('');
+        setCreateComputers([]);
         setCreateOpen(true);
         const quotaGen = createQuotaGen.current + 1;
         createQuotaGen.current = quotaGen;
@@ -6727,6 +6752,30 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 setCreateServer('');
             }
         });
+        // The computers this account owns: the user picks the one the new bot
+        // drives. The agent still runs on a server.
+        void GetDesktopEnvComputers().then(list => {
+            if (quotaGen !== createQuotaGen.current) return;
+            const choices: { id: string; label: string; deviceKind?: string; online?: boolean }[] = [];
+            const seen = new Set<string>();
+            for (const item of Array.isArray(list) ? list : []) {
+                const id = (item?.node_id || '').trim();
+                if (!id || seen.has(id)) continue;
+                seen.add(id);
+                const kind = (item?.device_kind || '').trim();
+                const name = (item?.name || '').trim() || id;
+                const kindLabel = kind === 'ios_simulator' ? text.iosSimulatorLabel : kind === 'macos' ? text.macComputerLabel : '';
+                choices.push({
+                    id,
+                    label: kindLabel ? `${name} · ${kindLabel}` : name,
+                    deviceKind: kind || undefined,
+                    online: item?.online !== false,
+                });
+            }
+            setCreateComputers(choices);
+        }).catch(() => {
+            if (quotaGen === createQuotaGen.current) setCreateComputers([]);
+        });
         void GetDesktopBotQuota().then(quota => {
             if (quotaGen !== createQuotaGen.current) return;
             const limit = quota?.limit;
@@ -6741,7 +6790,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         });
     };
 
-    const submitCreate = async (title: string, description: string, look: BotAppearance, needsComputer = true, nodeID?: string, desktopType?: string) => {
+    const submitCreate = async (title: string, description: string, look: BotAppearance, needsComputer = true, nodeID?: string, desktopType?: string, computerNodeID?: string) => {
         if (createSaving) return;
         const gen = loadGen.current;
         setListNotice('');
@@ -6753,7 +6802,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // No server argument means the list has not offered a choice, so a
             // computer bot follows the computer already in use. A chosen id,
             // or an explicit empty id, is that bot's own server.
-            if (needsComputer && nodeID === undefined && !desktopType) {
+            if (computerNodeID) {
+                // The user picked one of their own computers: the agent runs
+                // on the server (empty is the cloud srv), the screen comes
+                // from that computer.
+                created = await CreateDesktopBotWithComputerChoice(title, desc, look.color, look.shape, needsComputer, nodeID || '', computerNodeID, desktopType || '');
+            } else if (needsComputer && nodeID === undefined && !desktopType) {
                 created = await CreateDesktopBot(title, desc, look.color, look.shape);
             } else if (desktopType && desktopType !== 'linux') {
                 created = await CreateDesktopBotWithKind(title, desc, look.color, look.shape, needsComputer, nodeID || '', desktopType);
@@ -6911,6 +6965,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setVoiceOpen(false);
         setToolsOpen(false);
         setDesktopOpen(false);
+        setImOpen(false);
         setLlmNotice('');
         try {
             const [current, rawProviders, nodes] = await Promise.all([
@@ -6948,6 +7003,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const gen = loadGen.current;
         setVoiceOpen(false);
         setDesktopOpen(false);
+        setImOpen(false);
         setNetNotice('');
         try {
             const current = await GetDesktopProxyMode();
@@ -6969,6 +7025,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const gen = loadGen.current;
         setVoiceOpen(false);
         setDesktopOpen(false);
+        setImOpen(false);
         setPcNotice('');
         setPcBusy(null);
         try {
@@ -7021,6 +7078,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             setToolsOpen(false);
             setVoiceOpen(false);
             setPermissionOpen(false);
+            setImOpen(false);
             setSearchOpen(true);
             return;
         }
@@ -7033,10 +7091,23 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             setLocalOpen(false);
             setToolsOpen(false);
             setVoiceOpen(false);
+            setImOpen(false);
             setPermissionOpen(true);
             return;
         }
         setPermissionOpen(false);
+        setImOpen(false);
+        if (tab === 'im') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setImOpen(true);
+            return;
+        }
         if (tab === 'voice') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -7087,7 +7158,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission, search: text.settingsTabSearch };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch };
 
     const submitNetwork = async (mode: DesktopProxyModeValue) => {
         if (netSaving) return;
@@ -10538,10 +10609,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             ],
                             desktopType: 'linux',
                             desktopTypeLegend: text.desktopTypeLegend,
+                            computers: createComputers,
+                            computerLegend: text.computerScreenLegend,
+                            computerCloudLabel: text.computerScreenCloud,
                         };
                     })()}
                     onClose={() => setCreateOpen(false)}
-                    onSubmit={(title, description, look, needsComputer, server, desktopType) => { void submitCreate(title, description, look, needsComputer !== false, server, desktopType); }}
+                    onSubmit={(title, description, look, needsComputer, server, desktopType, computerNodeID) => { void submitCreate(title, description, look, needsComputer !== false, server, desktopType, computerNodeID); }}
                 />
             ) : null}
             {roomsOpen && collab.features.rooms ? <BotRoomsDialog bots={bots} lang={lang} onClose={() => setRoomsOpen(false)} /> : null}
@@ -10682,6 +10756,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         materialMaxBytesRef.current = bytes;
                         setMaterialMaxBytes(bytes);
                     }}
+                />
+            ) : null}
+            {imOpen ? (
+                <BotIMSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="im" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setImOpen(false)}
                 />
             ) : null}
             {searchOpen ? (

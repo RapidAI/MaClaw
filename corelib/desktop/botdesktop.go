@@ -69,6 +69,18 @@ func NormalizeDeviceKind(kind string) string {
 	}
 }
 
+// ValidDeviceKind reports whether kind names a device the Hub knows. The
+// empty kind is the machine's own screen: it is a valid device, not an
+// unknown one.
+func ValidDeviceKind(kind string) bool {
+	switch strings.TrimSpace(strings.ToLower(kind)) {
+	case "", BotDeviceKindMacOS, BotDeviceKindIOSSimulator:
+		return true
+	default:
+		return false
+	}
+}
+
 // DeviceKindName is the label a user reads for one device kind.
 func DeviceKindName(kind string) string {
 	switch NormalizeDeviceKind(kind) {

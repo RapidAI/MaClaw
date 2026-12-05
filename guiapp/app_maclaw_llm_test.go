@@ -1367,11 +1367,32 @@ func TestFetchProviderModelsMiniMaxCodeUsesLiveRoster(t *testing.T) {
 	if got.attempts != 1 {
 		t.Fatalf("attempts = %d, want the live roster cached", got.attempts)
 	}
-	if len(items) < 4 || items[0].ID != "MiniMax-M3.1-Flash" || items[0].Name != "Flash" || items[1].ID != "MiniMax-M3" {
+	if len(items) != 3 || items[0].ID != "MiniMax-M3.1-Flash" || items[0].Name != "Flash" || items[1].ID != "MiniMax-M3" {
 		t.Fatalf("live roster = %+v", items)
 	}
-	if items[2].ID != minimaxcode.DefaultModel || items[3].ID != "MiniMax-M2.7-highspeed" {
+	if items[2].ID != minimaxcode.DefaultModel {
 		t.Fatalf("preset was not kept behind the live roster: %+v", items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeReadsTheOfficialSnapshot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"1.0","ttlSeconds":300,"providers":[{"providerId":"minimax","config":{"name":"MiniMax","npm":"@ai-sdk/anthropic","models":{"MiniMax-M3":{"name":"M3"},"MiniMax-M3.1-Flash":{"name":"M3.1-Flash"},"MiniMax-M4":{"name":"M4"}},"model_order":["MiniMax-M4","MiniMax-M3.1-Flash","MiniMax-M3"],"whitelist":["MiniMax-M4","MiniMax-M3","MiniMax-M3.1-Flash"]}}]}`))
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if got.path != "/mavis/api/v1/models" {
+		t.Fatalf("path = %q, want the catalog beside /llm", got.path)
+	}
+	if len(items) != 3 || items[0].ID != "MiniMax-M4" || items[0].Name != "M4" || items[1].ID != "MiniMax-M3.1-Flash" || items[2].ID != "MiniMax-M3" {
+		t.Fatalf("snapshot roster = %+v", items)
 	}
 }
 

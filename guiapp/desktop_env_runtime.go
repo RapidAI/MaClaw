@@ -86,7 +86,7 @@ func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) err
 		s.setError(err)
 		return err
 	}
-	if err := s.claimAndEnroll(ctx, hub, s.account(), s.defaultDevices()); err != nil {
+	if err := s.claimAndEnroll(ctx, hub, s.registrationAccount(""), s.defaultDevices()); err != nil {
 		s.setError(err)
 		return err
 	}
@@ -203,7 +203,8 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		"version":      "gui-desktopd",
 		"has_desktopd": true,
 		"name":         name,
-		"device":       kind,
+		// The device kind must match the kind the code was issued for.
+		"device": s.hubDeviceKind(kind),
 	}
 	var out edgelink.Credentials
 	if err := s.postJSON(ctx, hub+"/api/v1/edge/desktop-env/enroll", body, &out); err != nil {
@@ -214,6 +215,16 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 	}
 	out.HubURL = hub
 	dev := s.device(kind)
+	s.mu.Lock()
+	previous := dev.state.Creds
+	s.mu.Unlock()
+	if previous.NodeID != "" && strings.EqualFold(previous.HubURL, hub) {
+		// One computer is one node. A second enrollment of the same
+		// computer replaces the old node instead of leaving it behind.
+		if err := s.unregister(ctx, previous.HubURL, previous.NodeID, previous.NodeSecret); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	dev.state = desktopEnvDeviceState{
 		Device:    kind,
@@ -679,6 +690,8 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
 	op, _ := in.Request["op"].(string)
 	switch op {
+	case desktop.CtlAuthRequired:
+		s.handleAuthRequired(w, r, in.Request)
 	case "takeover_begin", "input_grant":
 		writeDesktopJSON(w, map[string]any{"ok": true, "input_granted": true})
 	case "takeover_end":
@@ -686,6 +699,75 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeDesktopJSON(w, map[string]any{"ok": true, "op": op})
 	}
+}
+
+// handleAuthRequired answers a bot that asks the person on this computer
+// for an authorization it cannot give itself: an administrator prompt, a
+// UAC prompt. The request waits in the panel for the person, and the bot
+// waits here for the answer. A person who is not there does not hold the
+// bot forever: the request stays open, and the answer comes when they
+// answer it.
+func (s *desktopEnvService) handleAuthRequired(w http.ResponseWriter, r *http.Request, request map[string]any) {
+	botID := desktopEnvAuthText(request, "bot_id")
+	if botID == "" {
+		botID = s.authBotID()
+	}
+	title := desktopEnvAuthText(request, "title")
+	reason := desktopEnvAuthText(request, "reason")
+	if reason == "" {
+		reason = desktopEnvAuthText(request, "message")
+	}
+	device := ""
+	if dev := s.deviceOf(r); dev != nil {
+		device = dev.kind
+	}
+	req := s.beginAuthRequest(botID, title, reason, device)
+	if req == nil {
+		writeDesktopJSON(w, map[string]any{"ok": false, "error": "the desktop environment is unavailable"})
+		return
+	}
+	granted, answered := s.waitAuthRequest(req, desktopEnvAuthWait)
+	if !answered {
+		// The person is not here yet. The request stays open, so the bot
+		// may ask again and get the same request id back.
+		writeDesktopJSON(w, map[string]any{
+			"ok":         true,
+			"authorized": false,
+			"pending":    true,
+			"state":      desktopEnvAuthPending,
+			"request_id": req.ID,
+		})
+		return
+	}
+	if !granted {
+		writeDesktopJSON(w, map[string]any{
+			"ok":         false,
+			"authorized": false,
+			"state":      desktopEnvAuthDenied,
+			"request_id": req.ID,
+			"error":      "the person on this computer declined the authorization",
+		})
+		return
+	}
+	writeDesktopJSON(w, map[string]any{
+		"ok":         true,
+		"authorized": true,
+		"state":      desktopEnvAuthGranted,
+		"request_id": req.ID,
+	})
+}
+
+// authBotID is the bot that holds this computer now. A control request
+// that names no bot belongs to the bot that is on the screen.
+func (s *desktopEnvService) authBotID() string {
+	if s == nil || s.lock == nil {
+		return ""
+	}
+	holder, held := s.lock.Holder(s.account(), "", "")
+	if !held {
+		holder, _ = s.lock.HolderOf()
+	}
+	return holder.BotID
 }
 
 type frameTicket struct {

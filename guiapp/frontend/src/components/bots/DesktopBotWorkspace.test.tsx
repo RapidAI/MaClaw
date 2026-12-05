@@ -41,6 +41,8 @@ const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_al
 const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
 const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, nodes: [] as Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; active?: boolean; node_id?: string; with_srv?: boolean; desktopd_url?: string; desktopd_addr?: string; desktopd_port?: number; online?: boolean }> })));
 const createBot = vi.hoisted(() => vi.fn(async (name: string, description: string, _nodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
+const createBotChoice = vi.hoisted(() => vi.fn(async (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, _nodeID?: string, _computerNodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
+const listEnvComputers = vi.hoisted(() => vi.fn(async () => [] as Array<{ node_id: string; name?: string; device_kind?: string; online?: boolean }>));
 const setAppearance = vi.hoisted(() => vi.fn(async (_botId?: string, _color?: string, _shape?: string): Promise<{ color?: string; shape?: string }> => ({})));
 const renameBot = vi.hoisted(() => vi.fn(async (_id: string, _name: string, _description: string) => undefined));
 const deleteBot = vi.hoisted(() => vi.fn(async (_id: string) => undefined));
@@ -166,6 +168,8 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     GetDesktopBotQuota: async () => ({ limit: null, used: 0 }),
     CreateDesktopBot: (name: string, description: string) => createBot(name, description),
     CreateDesktopBotWithComputer: (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, nodeID?: string) => createBot(name, description, nodeID),
+    CreateDesktopBotWithComputerChoice: (name: string, description: string, color?: string, shape?: string, needs?: boolean, nodeID?: string, computerNodeID?: string) => createBotChoice(name, description, color, shape, needs, nodeID, computerNodeID),
+    GetDesktopEnvComputers: () => listEnvComputers(),
     SetDesktopBotAppearance: (botId: string, color: string, shape: string) => setAppearance(botId, color, shape),
     GetDesktopBotStyle: vi.fn(),
     SaveDesktopBotStyle: vi.fn(),
@@ -407,6 +411,10 @@ beforeEach(() => {
     vi.stubGlobal('WebSocket', FakeDesktopWebSocket);
     setAppearance.mockReset();
     setAppearance.mockResolvedValue({});
+    createBotChoice.mockReset();
+    createBotChoice.mockImplementation(async (name: string, description: string) => ({ id: 'bot_1', title: name, description, instance_id: '' }));
+    listEnvComputers.mockReset();
+    listEnvComputers.mockResolvedValue([]);
     getDesktopComputer.mockReset();
     getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0 });
     resetDesktopComputer.mockReset();
@@ -4981,6 +4989,29 @@ describe('DesktopBotWorkspace', () => {
         expect((screen.getByTestId('bot-create-place-cloud') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-create-place-local'));
         expect(screen.getByTestId('bot-create-local-only').textContent).toBe('znsoft@192.168.1.50');
+    });
+
+    it('creates the bot on one of the own computers of the account', async () => {
+        listEnvComputers.mockResolvedValue([
+            { node_id: 'node_mac', name: 'MyMac', device_kind: 'macos', online: true },
+            { node_id: 'node_sim', name: 'MyMac', device_kind: 'ios_simulator', online: true },
+        ]);
+        createBotChoice.mockImplementation(async (name: string, description: string) => ({
+            id: 'bot_pc',
+            title: name,
+            description,
+            instance_id: 'inst_pc',
+        }));
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByTestId('desktop-bot-create'));
+        const dialog = await screen.findByTestId('bot-create-dialog');
+        const own = await within(dialog).findByTestId('bot-create-computer-node_sim');
+        expect(own).toBeTruthy();
+        expect(within(dialog).getByTestId('bot-create-computer-node_mac')).toBeTruthy();
+        fireEvent.click(own);
+        fireEvent.click(within(dialog).getByTestId('bot-edit-save'));
+        await waitFor(() => expect(createBotChoice).toHaveBeenCalled());
+        expect(createBotChoice.mock.calls[0]?.[6]).toBe('node_sim');
     });
 
     it('sends a new bot look that the hub list has not returned, then the color chosen while that copy is out', async () => {

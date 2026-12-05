@@ -50,14 +50,40 @@ func (s *desktopEnvService) register(ctx context.Context, hubURL, account string
 	if err != nil {
 		return err
 	}
-	account = strings.TrimSpace(account)
-	if account == "" {
-		account = s.account()
-	}
+	account = s.registrationAccount(account)
 	if account == "" {
 		return errors.New("this GUI is not signed in to a MaClaw account")
 	}
 	return s.claimAndEnroll(ctx, hub, account, kinds)
+}
+
+// registrationAccount is the account a registration names. The hub reads an
+// email address or a phone number. The panel pre-fills the signed-in
+// account, and that account is named by its own address when the account id
+// is not one.
+func (s *desktopEnvService) registrationAccount(typed string) string {
+	typed = strings.TrimSpace(typed)
+	if typed == "" {
+		typed = strings.TrimSpace(s.account())
+	}
+	if typed != "" && typed == strings.TrimSpace(s.account()) {
+		if email := s.accountEmail(); email != "" {
+			return email
+		}
+	}
+	return typed
+}
+
+// accountEmail is the address this GUI signed in with.
+func (s *desktopEnvService) accountEmail() string {
+	if s == nil || s.app == nil {
+		return ""
+	}
+	cfg, err := s.app.LoadConfig()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.RemoteEmail)
 }
 
 // registrationHub is the hub a registration goes to. Only the hub this GUI
@@ -135,7 +161,9 @@ func (s *desktopEnvService) claimAndEnroll(ctx context.Context, hub, account str
 		return nil
 	}
 	s.mu.Lock()
-	s.claim = desktopEnvClaimState{}
+	// The registration is done: the account stays visible, the code
+	// request does not.
+	s.claim = desktopEnvClaimState{Account: firstNonEmpty(claim.Account, account)}
 	s.mu.Unlock()
 	return s.enrollDevices(ctx, hub, firstNonEmpty(claim.Account, account), claim.Codes, kinds)
 }
@@ -148,7 +176,9 @@ func (s *desktopEnvService) requestClaim(ctx context.Context, account string, ki
 	if s == nil || s.app == nil {
 		return out, errors.New("this GUI is not signed in to a MaClaw account")
 	}
-	body := map[string]any{"account": account, "devices": kinds}
+	// The hub reads an empty device list as "this machine's own screen"
+	// and issues that code under an empty key.
+	body := map[string]any{"account": account, "devices": desktopEnvClaimDevices(s.hostPlatform(), kinds)}
 	if err := s.app.desktopBotCall(ctx, http.MethodPost, "/api/v1/bots/desktop-env/claim", body, &out, 30*time.Second); err != nil {
 		return out, desktopEnvClaimError(err)
 	}
@@ -173,7 +203,7 @@ func (s *desktopEnvService) verifyRegistration(ctx context.Context, code string)
 		return err
 	}
 	s.mu.Lock()
-	s.claim = desktopEnvClaimState{}
+	s.claim = desktopEnvClaimState{Account: firstNonEmpty(claim.Account, pending.Account)}
 	s.mu.Unlock()
 	return s.enrollDevices(ctx, pending.Hub, firstNonEmpty(claim.Account, pending.Account), claim.Codes, pending.Devices)
 }
@@ -185,7 +215,7 @@ func (s *desktopEnvService) verifyClaim(ctx context.Context, account, code strin
 	if s == nil || s.app == nil {
 		return out, errors.New("this GUI is not signed in to a MaClaw account")
 	}
-	body := map[string]any{"account": account, "code": code, "devices": kinds}
+	body := map[string]any{"account": account, "code": code, "devices": desktopEnvClaimDevices(s.hostPlatform(), kinds)}
 	if err := s.app.desktopBotCall(ctx, http.MethodPost, "/api/v1/bots/desktop-env/claim/verify", body, &out, 30*time.Second); err != nil {
 		return out, desktopEnvClaimError(err)
 	}
@@ -193,10 +223,12 @@ func (s *desktopEnvService) verifyClaim(ctx context.Context, account, code strin
 }
 
 // enrollDevices spends one enrollment code per computer. Every computer
-// becomes its own node on the hub.
+// uses the code the hub issued for its own device kind; a code is one-time
+// and never serves another computer.
 func (s *desktopEnvService) enrollDevices(ctx context.Context, hub, account string, codes map[string]string, kinds []string) error {
 	for _, kind := range kinds {
-		code := strings.TrimSpace(codes[kind])
+		hubKind := s.hubDeviceKind(kind)
+		code := strings.TrimSpace(codes[hubKind])
 		if code == "" {
 			return fmt.Errorf("the hub issued no enrollment code for %s", kind)
 		}

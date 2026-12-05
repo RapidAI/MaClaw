@@ -52,11 +52,13 @@ const (
 	Audience = "agent-backend"
 
 	// DefaultModel is the managed coding model used before a catalog fetch.
-	DefaultModel = "MiniMax-M2.7"
-	// ContextLength is the M2.7 window. M3 is larger; the combobox does not
-	// change the provider window per model, so the preset stays at the
-	// smaller safe value.
-	ContextLength = 200000
+	// It is the head of the delivered catalog order, so a row that never
+	// fetched still starts on a model the service currently offers.
+	DefaultModel = "MiniMax-M4"
+	// ContextLength is the window of DefaultModel. The other catalog models
+	// are larger; the combobox does not change the provider window per model,
+	// so the preset stays at the smaller safe value.
+	ContextLength = 400000
 
 	deviceGrant          = "urn:ietf:params:oauth:grant-type:device_code"
 	defaultPollInterval  = 5
@@ -103,8 +105,12 @@ func Global() Profile {
 // Models is the preset catalog. GET {messages-base}/v1/models is not routed
 // (503 direct_route_not_configured). ModelsEndpoint is the catalog beside
 // /llm; callers keep this list when that route does not answer.
+//
+// The list mirrors the delivered catalog and its order, so a route that is
+// down still offers the models the service currently lists instead of a
+// roster that has already been retired.
 func Models() []string {
-	return []string{"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M3"}
+	return []string{"MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"}
 }
 
 // ProfileByName returns the built-in site for a provider label.

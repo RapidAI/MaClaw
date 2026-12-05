@@ -107,6 +107,61 @@ func desktopEnvDeviceKind(kind string) string {
 	return kind
 }
 
+// hostPlatform is the platform of this machine. It is a seam for the tests.
+func (s *desktopEnvService) hostPlatform() string {
+	if s == nil {
+		return runtime.GOOS
+	}
+	s.mu.Lock()
+	goos := s.hostGOOS
+	s.mu.Unlock()
+	if goos == "" {
+		return runtime.GOOS
+	}
+	return goos
+}
+
+// hubDeviceKind is the device kind the hub knows one computer by. The own
+// screen of a machine that is not a Mac carries no kind: the hub reads an
+// empty device kind as "this machine's own screen".
+func (s *desktopEnvService) hubDeviceKind(kind string) string {
+	return desktopEnvHubKind(s.hostPlatform(), kind)
+}
+
+// desktopEnvClaimDevices are the device kinds the hub issues enrollment
+// codes for. A computer without a kind is the empty list the hub reads as
+// "this machine's own screen"; its code comes back under an empty key.
+func desktopEnvClaimDevices(goos string, kinds []string) []string {
+	out := []string{}
+	for _, kind := range kinds {
+		hubKind := desktopEnvHubKind(goos, kind)
+		if hubKind == "" {
+			continue
+		}
+		seen := false
+		for _, item := range out {
+			if item == hubKind {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, hubKind)
+		}
+	}
+	return out
+}
+
+// desktopEnvHubKind is the hub device kind of a computer kind on a machine
+// with this platform: the own screen of a machine that is not a Mac has no
+// kind.
+func desktopEnvHubKind(goos, kind string) string {
+	if desktopEnvDeviceKind(kind) == desktopEnvDeviceMacOS && goos != "darwin" {
+		return ""
+	}
+	return desktopEnvDeviceKind(kind)
+}
+
 // desktopEnvRequestTarget reads the target a session request names. An empty
 // target means "whatever this computer is".
 func desktopEnvRequestTarget(raw string) string {

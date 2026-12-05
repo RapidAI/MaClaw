@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { tailText } from '../../i18n/mnTail';
+
+type DesktopEnvDevice = {
+    device?: string;
+    node_id?: string;
+    name?: string;
+    online?: boolean;
+    active?: boolean;
+    simulator?: string;
+};
 
 type DesktopEnvStatus = {
     enabled?: boolean;
@@ -33,7 +42,39 @@ type DesktopEnvStatus = {
     simulator_gesture?: boolean;
     simulator_devices?: Array<{ udid?: string; name?: string; runtime?: string }>;
     simulator_shutdown?: string[];
+    claim_account?: string;
+    verify_required?: boolean;
+    verify_sent_to?: string;
+    machine_name?: string;
+    devices?: DesktopEnvDevice[];
+    auth_required?: boolean;
+    auth_request_id?: string;
+    auth_title?: string;
+    auth_reason?: string;
+    auth_device?: string;
+    auth_requested_at?: string;
 };
+
+/* The desktop environment registers itself as a private computer of one
+ * account, the way a private bot registers: the hub issues the enrollment
+ * code. The code is only needed for a hub this GUI cannot claim on. */
+const DESKTOP_ENV_MACOS = 'macos';
+const DESKTOP_ENV_IOS_SIMULATOR = 'ios_simulator';
+
+function deviceKindLabel(lang: string, kind: string, os?: string): string {
+    switch (kind) {
+        case DESKTOP_ENV_IOS_SIMULATOR:
+            return tailText(lang, 'iOS Simulator', 'iOS 模拟器');
+        case DESKTOP_ENV_MACOS:
+            /* Only a Mac names its own screen "macOS"; everywhere else the
+             * hub knows this computer without a device kind. */
+            return os === 'darwin'
+                ? tailText(lang, 'macOS computer', 'macOS 电脑')
+                : tailText(lang, 'This computer', '本机屏幕');
+        default:
+            return kind || '—';
+    }
+}
 
 function simulatorLine(lang: string, status: DesktopEnvStatus): string {
     const devices = status.simulator_devices || [];
@@ -96,9 +137,10 @@ function desktopEnvGapText(lang: string, raw: string): string {
 }
 
 /* The backend reports enroll/service failures as fixed English sentences
- * (corelib/desktopenv/enroll.go, desktop_env_runtime.go). Translate the known
- * ones for the panel; unknown text passes through untouched. */
-function desktopEnvErrorText(lang: string, raw: string): string {
+ * (corelib/desktopenv/enroll.go, desktop_env_runtime.go,
+ * desktop_env_claim.go). Translate the known ones for the panel; unknown
+ * text passes through untouched. */
+function desktopEnvErrorText(lang: string, raw: string, os?: string): string {
     switch ((raw || '').trim()) {
         case '':
             return '';
@@ -114,14 +156,52 @@ function desktopEnvErrorText(lang: string, raw: string): string {
             return tailText(lang, 'The enrollment code has already been used.', '注册码已被使用。');
         case 'enrollment code is bound to another account':
             return tailText(lang, 'The enrollment code is bound to another account.', '注册码绑定在其他帐号上。');
+        case 'this account is not on this hub':
+            return tailText(lang, 'This account is not on this hub.', '该账号不在此 Hub 上。');
+        case 'this hub cannot send a verification code':
+            return tailText(lang, 'This hub cannot send a verification code.', '此 Hub 没有配置邮件/短信验证。');
+        case 'too many registration attempts; try again later':
+            return tailText(lang, 'Too many registration attempts; try again later.', '注册请求过于频繁，请稍后再试。');
+        case 'the hub refused this registration':
+            return tailText(lang, 'The hub refused this registration.', 'Hub 拒绝了这次注册。');
+        case 'this hub cannot issue a registration code; paste an enrollment code instead':
+            return tailText(lang, 'This hub cannot issue a registration code; paste an enrollment code instead.', '此 Hub 无法自动换取注册码，请粘贴注册码。');
+        case 'the verification code is required':
+            return tailText(lang, 'The verification code is required.', '请输入验证码。');
+        case 'there is no registration waiting for a verification code':
+            return tailText(lang, 'There is no registration waiting for a verification code.', '没有等待验证码的注册。');
+        case 'this machine has no booted iOS Simulator':
+            return tailText(lang, 'This machine has no booted iOS Simulator.', '这台机器没有已启动的 iOS 模拟器。');
+        case 'this registration code is for another computer':
+            return tailText(lang, 'This registration code is for another computer.', '这个注册码属于另一台电脑。');
         default:
-            return raw;
+            return desktopEnvTargetErrorText(lang, raw, os);
     }
+}
+
+/* A computer serves one device. The refusal names both sides so the
+ * operator knows which computer was asked. */
+function desktopEnvTargetErrorText(lang: string, raw: string, os?: string): string {
+    const trimmed = (raw || '').trim();
+    if (!trimmed.startsWith('this computer serves ')) {
+        return raw;
+    }
+    const rest = trimmed.slice('this computer serves '.length);
+    const [serves, notServes] = rest.split(', not ');
+    if (!notServes) {
+        return raw;
+    }
+    const servesLabel = deviceKindLabel(lang, serves === 'host' ? DESKTOP_ENV_MACOS : serves, os);
+    const notLabel = deviceKindLabel(lang, notServes, os);
+    return tailText(lang, `This computer serves ${servesLabel}, not ${notLabel}.`, `这台电脑只提供 ${servesLabel}，不提供 ${notLabel}。`);
 }
 
 type DesktopEnvApp = {
     GetDesktopEnvStatus?: () => Promise<DesktopEnvStatus>;
     SetDesktopEnvEnabled?: (enabled: boolean, hubURL: string, code: string) => Promise<DesktopEnvStatus>;
+    RegisterDesktopEnv?: (hubURL: string, account: string, devices: string[]) => Promise<DesktopEnvStatus>;
+    VerifyDesktopEnvRegistration?: (code: string) => Promise<DesktopEnvStatus>;
+    ResolveDesktopEnvAuth?: (requestID: string, granted: boolean) => Promise<DesktopEnvStatus>;
 };
 
 function desktopEnvApp(): DesktopEnvApp | null {
@@ -142,10 +222,20 @@ function statusLabel(lang: string, status: DesktopEnvStatus): string {
     }
 }
 
+function sameHubAddress(left: string, right: string): boolean {
+    const a = (left || '').trim().replace(/\/+$/, '').toLowerCase();
+    const b = (right || '').trim().replace(/\/+$/, '').toLowerCase();
+    return a !== '' && a === b;
+}
+
 export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => void }) {
     const [status, setStatus] = useState<DesktopEnvStatus>({ status: 'offline', mode: 'queue' });
     const [hub, setHub] = useState('');
+    const [account, setAccount] = useState('');
     const [code, setCode] = useState('');
+    const [verifyCode, setVerifyCode] = useState('');
+    const [wantMacOS, setWantMacOS] = useState(true);
+    const [wantSimulator, setWantSimulator] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
 
@@ -155,30 +245,99 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
         const next = await app.GetDesktopEnvStatus();
         setStatus(next || { status: 'offline' });
         setHub((current) => current || next?.hub_url || next?.default_hub || '');
+        setAccount((current) => current || next?.account || '');
     }, []);
 
     useEffect(() => {
         void refresh().catch((err) => setError(err instanceof Error ? err.message : String(err)));
     }, [refresh]);
 
-    const toggle = async (enabled: boolean) => {
-        const app = desktopEnvApp();
-        if (!app?.SetDesktopEnvEnabled) {
-            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
-            return;
-        }
+    /* A bot asks for an authorization while the person works. The panel
+     * polls so the request shows up without a manual refresh. */
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            void refresh().catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [refresh]);
+
+    /* The simulator is a computer of its own. It can only be picked on a
+     * Mac with a booted simulator. */
+    const simulatorReady = status.os === 'darwin' && Boolean(status.simulator_ok);
+    const selectedDevices = useMemo(() => {
+        const out: string[] = [];
+        if (wantMacOS) out.push(DESKTOP_ENV_MACOS);
+        if (wantSimulator && simulatorReady) out.push(DESKTOP_ENV_IOS_SIMULATOR);
+        return out;
+    }, [wantMacOS, wantSimulator, simulatorReady]);
+
+    /* Only the hub this GUI is registered with can issue a registration
+     * code. Another hub needs a pasted enrollment code. */
+    const crossHub = !sameHubAddress(hub, status.default_hub || '');
+
+    const run = async (action: () => Promise<DesktopEnvStatus | undefined>, fallback: DesktopEnvStatus) => {
         setBusy(true);
         setError('');
         try {
-            const next = await app.SetDesktopEnvEnabled(enabled, hub.trim(), enabled ? code.trim() : '');
-            setStatus(next || { status: enabled ? 'online' : 'offline' });
-            if (!enabled) setCode('');
+            const next = await action();
+            setStatus(next || fallback);
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
             await refresh().catch(() => undefined);
         } finally {
             setBusy(false);
         }
+    };
+
+    const register = async () => {
+        const app = desktopEnvApp();
+        if (crossHub) {
+            const setEnabled = app?.SetDesktopEnvEnabled;
+            if (!setEnabled) {
+                setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+                return;
+            }
+            await run(() => setEnabled(true, hub.trim(), code.trim()), { status: 'online' });
+            return;
+        }
+        const registerDevices = app?.RegisterDesktopEnv;
+        if (!registerDevices) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        await run(() => registerDevices(hub.trim(), account.trim(), selectedDevices), { status: 'online' });
+    };
+
+    const unregister = async () => {
+        const setEnabled = desktopEnvApp()?.SetDesktopEnvEnabled;
+        if (!setEnabled) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        await run(() => setEnabled(false, hub.trim(), ''), { status: 'offline' });
+        setCode('');
+        setVerifyCode('');
+    };
+
+    const verify = async () => {
+        const verifyRegistration = desktopEnvApp()?.VerifyDesktopEnvRegistration;
+        if (!verifyRegistration) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        await run(() => verifyRegistration(verifyCode.trim()), { status: 'online' });
+        setVerifyCode('');
+    };
+
+    /* The person does the privileged action themselves; the GUI only
+     * carries the answer back to the bot. */
+    const resolveAuth = async (requestID: string, granted: boolean) => {
+        const resolve = desktopEnvApp()?.ResolveDesktopEnvAuth;
+        if (!resolve) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        await run(() => resolve(requestID, granted), { status: 'online' });
     };
 
     const enabled = Boolean(status.enabled);
@@ -191,7 +350,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
      * single alert banner instead of stacking two identical bars. */
     const alerts = Array.from(new Set(
         [error, status.error || '']
-            .map((raw) => desktopEnvErrorText(lang, raw).trim())
+            .map((raw) => desktopEnvErrorText(lang, raw, status.os).trim())
             .filter(Boolean),
     ));
 
@@ -240,30 +399,68 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     </div>
                 </div>
             ) : null}
+            {status.auth_required && status.auth_request_id ? (
+                <section className="utilities-deploy-card utilities-devenv-card" data-testid="desktop-env-auth">
+                    <div className="utilities-devenv-card__head">
+                        <div className="utilities-devenv-card__head-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="4" y="10.5" width="16" height="10" rx="2" />
+                                <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5" />
+                            </svg>
+                        </div>
+                        <h3 className="utilities-deploy-card__title">{tailText(lang, 'Authorization requested', '需要人工授权')}</h3>
+                    </div>
+                    <p className="utilities-page__subtitle" data-testid="desktop-env-auth-title">
+                        {status.auth_title || tailText(lang, 'The bot asks for your authorization.', '机器人请求你的授权。')}
+                    </p>
+                    {status.auth_reason ? (
+                        <p className="utilities-page__subtitle" data-testid="desktop-env-auth-reason">{status.auth_reason}</p>
+                    ) : null}
+                    <p className="utilities-page__subtitle">
+                        {tailText(
+                            lang,
+                            'Do the privileged action yourself (answer the administrator or UAC prompt), then confirm. The bot never sees your password.',
+                            '请你自己完成提权操作（管理员或 UAC 弹窗），然后点确认。密码不会经过机器人。',
+                        )}
+                    </p>
+                    <div className="utilities-actions">
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--primary"
+                            data-testid="desktop-env-auth-grant"
+                            disabled={busy}
+                            onClick={() => { void resolveAuth(status.auth_request_id || '', true); }}
+                        >
+                            {tailText(lang, 'I have authorized it', '我已完成授权')}
+                        </button>
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--ghost"
+                            data-testid="desktop-env-auth-deny"
+                            disabled={busy}
+                            onClick={() => { void resolveAuth(status.auth_request_id || '', false); }}
+                        >
+                            {tailText(lang, 'Decline', '拒绝')}
+                        </button>
+                    </div>
+                </section>
+            ) : null}
             <section className="utilities-deploy-card utilities-devenv-card">
                 <div className="utilities-devenv-card__head">
-                    <div className="utilities-deploy-card__head-icon" aria-hidden="true">
+                    <div className="utilities-devenv-card__head-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                             <path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z" />
                         </svg>
                     </div>
-                    <h3 className="utilities-deploy-card__title">{tailText(lang, 'Enable desktop environment', '启用桌面环境服务')}</h3>
-                    <button
-                        type="button"
-                        role="switch"
-                        className={`utilities-devenv-switch${enabled ? ' is-on' : ''}`}
-                        aria-checked={enabled}
-                        data-testid="desktop-env-enabled"
-                        disabled={busy}
-                        onClick={() => { void toggle(!enabled); }}
-                    >
-                        <span className="utilities-devenv-switch__track" aria-hidden="true">
-                            <span className="utilities-devenv-switch__knob" />
-                        </span>
-                        <span className="utilities-devenv-switch__label">{enabled ? tailText(lang, 'On', '已开启') : tailText(lang, 'Off', '已关闭')}</span>
-                    </button>
+                    <h3 className="utilities-deploy-card__title">{tailText(lang, 'Register with Hub', '注册到 Hub')}</h3>
                 </div>
-                <p className="utilities-page__subtitle">{tailText(lang, 'Turning it off unregisters this computer and releases the session.', '关闭后取消注册并释放占用。')}</p>
+                <p className="utilities-page__subtitle">
+                    {tailText(
+                        lang,
+                        'This computer registers as a private computer of one account, the way a private bot registers. Unregistering removes every computer and releases the session.',
+                        '这台电脑像私有 Bot 一样注册成某个帐号的私有电脑。取消注册会移除所有电脑并释放会话。',
+                    )}
+                </p>
                 <div className="utilities-devenv-grid">
                     <label className="utilities-field utilities-devenv-field">
                         <span>{tailText(lang, 'Hub address', 'Hub 地址')}</span>
@@ -275,46 +472,133 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                             onChange={(event) => setHub(event.target.value)}
                         />
                     </label>
-                    {!enabled ? (
+                    <label className="utilities-field utilities-devenv-field">
+                        <span>{tailText(lang, 'Account', '使用者 id')}</span>
+                        <input
+                            className="utilities-input"
+                            data-testid="desktop-env-account"
+                            value={account}
+                            autoComplete="off"
+                            placeholder={status.account || 'name@example.com'}
+                            onChange={(event) => setAccount(event.target.value)}
+                        />
+                    </label>
+                </div>
+                <div className="utilities-devenv-rows">
+                    <div className="utilities-devenv-row" data-testid="desktop-env-devices-picker">
+                        <span className="utilities-devenv-row__label">{tailText(lang, 'Computers', '电脑')}</span>
+                        <span className="utilities-devenv-row__value">
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    data-testid="desktop-env-device-macos"
+                                    checked={wantMacOS}
+                                    disabled={busy}
+                                    onChange={(event) => setWantMacOS(event.target.checked)}
+                                />
+                                {tailText(lang, 'This Mac', 'macOS 本机')}
+                            </label>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    data-testid="desktop-env-device-ios"
+                                    checked={wantSimulator && simulatorReady}
+                                    disabled={busy || !simulatorReady}
+                                    onChange={(event) => setWantSimulator(event.target.checked)}
+                                />
+                                {tailText(lang, 'iOS Simulator', 'iOS 模拟器')}
+                            </label>
+                        </span>
+                    </div>
+                </div>
+                {crossHub ? (
+                    <>
+                        <div className="utilities-devenv-grid">
+                            <label className="utilities-field utilities-devenv-field">
+                                <span>{tailText(lang, 'Enroll code', '注册码')}</span>
+                                <input
+                                    className="utilities-input utilities-devenv-code"
+                                    data-testid="desktop-env-code"
+                                    value={code}
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    placeholder="AABBCCDDEEFF0011"
+                                    onChange={(event) => setCode(event.target.value)}
+                                />
+                            </label>
+                        </div>
+                        <div className="utilities-devenv-note" data-testid="desktop-env-code-hint">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10" />
+                                <path d="M12 16v-4M12 8h.01" />
+                            </svg>
+                            <p>
+                                {tailText(
+                                    lang,
+                                    'This hub is not the one this GUI is registered with, so the code cannot be fetched for you. Paste the one-time code of that hub; it is bound to the account, valid for 3 hours, spent on the first attempt.',
+                                    '这个 Hub 不是本 GUI 注册的 Hub，无法自动换取注册码。请粘贴它的一次性注册码：绑定帐号、3 小时有效、第一次使用即作废。',
+                                )}
+                            </p>
+                        </div>
+                    </>
+                ) : null}
+                {status.verify_required ? (
+                    <div className="utilities-devenv-grid" data-testid="desktop-env-verify">
                         <label className="utilities-field utilities-devenv-field">
-                            <span>{tailText(lang, 'Enroll code', '注册码')}</span>
+                            <span>{tailText(lang, 'Verification code', '验证码')}</span>
                             <input
                                 className="utilities-input utilities-devenv-code"
-                                data-testid="desktop-env-code"
-                                value={code}
+                                data-testid="desktop-env-verify-code"
+                                value={verifyCode}
                                 autoComplete="off"
-                                spellCheck={false}
-                                placeholder="AABBCCDDEEFF0011"
-                                onChange={(event) => setCode(event.target.value)}
-                                onKeyDown={(event) => {
-                                    if (event.key === 'Enter' && !busy) {
-                                        event.preventDefault();
-                                        void toggle(true);
-                                    }
-                                }}
+                                inputMode="numeric"
+                                placeholder="123456"
+                                onChange={(event) => setVerifyCode(event.target.value)}
                             />
                         </label>
-                    ) : null}
-                </div>
-                {!enabled ? (
-                    <div className="utilities-devenv-note" data-testid="desktop-env-code-hint">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <circle cx="12" cy="12" r="10" />
-                            <path d="M12 16v-4M12 8h.01" />
-                        </svg>
-                        <p>
-                            {tailText(
-                                lang,
-                                'Same one-time code as a private bot install: bound to this account, valid for 3 hours, spent on the first attempt.',
-                                '与私有 Bot 安装相同：绑定本帐号、3 小时有效、第一次使用即作废。',
-                            )}
-                        </p>
+                        <div className="utilities-field utilities-devenv-field">
+                            <span>{tailText(lang, 'Sent to', '发送到')}</span>
+                            <p className="utilities-page__subtitle" data-testid="desktop-env-verify-sent-to">{status.verify_sent_to || '—'}</p>
+                        </div>
                     </div>
                 ) : null}
+                <div className="utilities-actions">
+                    <button
+                        type="button"
+                        className="utilities-btn utilities-btn--primary"
+                        data-testid="desktop-env-register"
+                        disabled={busy}
+                        onClick={() => { void register(); }}
+                    >
+                        {tailText(lang, 'Register with Hub', '注册到 Hub')}
+                    </button>
+                    {enabled ? (
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--ghost"
+                            data-testid="desktop-env-unregister"
+                            disabled={busy}
+                            onClick={() => { void unregister(); }}
+                        >
+                            {tailText(lang, 'Unregister', '取消注册')}
+                        </button>
+                    ) : null}
+                    {status.verify_required ? (
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--primary"
+                            data-testid="desktop-env-verify-submit"
+                            disabled={busy}
+                            onClick={() => { void verify(); }}
+                        >
+                            {tailText(lang, 'Finish registration', '完成注册')}
+                        </button>
+                    ) : null}
+                </div>
             </section>
             <section className="utilities-deploy-card utilities-devenv-card" data-testid="desktop-env-status">
                 <div className="utilities-devenv-card__head">
-                    <div className="utilities-deploy-card__head-icon" aria-hidden="true">
+                    <div className="utilities-devenv-card__head-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                             <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
                         </svg>
@@ -352,6 +636,18 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                             <span className="utilities-devenv-row__label">{tailText(lang, 'Note', '说明')}</span>
                             <span className="utilities-devenv-row__value">{desktopEnvGapText(lang, status.gap)}</span>
                         </div>
+                    </div>
+                ) : null}
+                {status.devices && status.devices.length ? (
+                    <div className="utilities-devenv-rows" data-testid="desktop-env-devices">
+                        {status.devices.map((dev) => (
+                            <div className="utilities-devenv-row" key={dev.device || dev.node_id || 'device'}>
+                                <span className="utilities-devenv-row__label">{deviceKindLabel(lang, dev.device || '', status.os)}</span>
+                                <span className="utilities-devenv-row__value" data-testid={`desktop-env-device-${dev.device || 'device'}`}>
+                                    {dev.name || dev.node_id || '—'}
+                                </span>
+                            </div>
+                        ))}
                     </div>
                 ) : null}
                 <div className="utilities-devenv-rows">

@@ -25,9 +25,9 @@ export function normalizeDesktopProxyMode(raw: string | undefined | null): Deskt
     return 'smart';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'permission' | 'search';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'permission' | 'im' | 'search';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; permission?: string; search?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; permission?: string; im?: string; search?: string };
 
 function ModelTabIcon() {
     return (
@@ -106,6 +106,15 @@ function PermissionTabIcon() {
     );
 }
 
+function IMTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M13.8 7.2c0 3-2.6 5.4-5.8 5.4-.8 0-1.6-.1-2.3-.4L2.2 13.4l1.2-2.7A5.2 5.2 0 0 1 2.2 7.2c0-3 2.6-5.4 5.8-5.4s5.8 2.4 5.8 5.4z" />
+            <path d="M5.4 7.2h.1M8 7.2h.1M10.6 7.2h.1" />
+        </svg>
+    );
+}
+
 function SearchTabIcon() {
     return (
         <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -132,6 +141,7 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
         ...(labels.tools ? [{ id: 'tools' as BotSettingsTab, icon: <ToolsTabIcon /> }] : []),
         ...(labels.voice ? [{ id: 'voice' as BotSettingsTab, icon: <VoiceTabIcon /> }] : []),
         ...(labels.permission ? [{ id: 'permission' as BotSettingsTab, icon: <PermissionTabIcon /> }] : []),
+        ...(labels.im ? [{ id: 'im' as BotSettingsTab, icon: <IMTabIcon /> }] : []),
     ];
 
     // A tablist is one stop in the tab order; arrow keys move between its tabs.

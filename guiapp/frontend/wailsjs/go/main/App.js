@@ -5630,6 +5630,9 @@ export function CreateDesktopBotWithComputer(arg1, arg2, arg3, arg4, arg5, arg6)
 export function CreateDesktopBotWithKind(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['main']['App']['CreateDesktopBotWithKind'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
+export function CreateDesktopBotWithComputerChoice(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
+  return window['go']['main']['App']['CreateDesktopBotWithComputerChoice'](arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
+}
 
 export function RenameDesktopBot(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['RenameDesktopBot'](arg1, arg2, arg3, arg4, arg5);
@@ -6933,6 +6936,21 @@ export function DesktopBotIOSSimulatorInput(arg1, arg2) {
 
 export function GetDesktopEnvStatus() {
   return window['go']['main']['App']['GetDesktopEnvStatus']();
+}
+export function SetDesktopEnvEnabled(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetDesktopEnvEnabled'](arg1, arg2, arg3);
+}
+export function RegisterDesktopEnv(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RegisterDesktopEnv'](arg1, arg2, arg3);
+}
+export function VerifyDesktopEnvRegistration(arg1) {
+  return window['go']['main']['App']['VerifyDesktopEnvRegistration'](arg1);
+}
+export function GetDesktopEnvComputers() {
+  return window['go']['main']['App']['GetDesktopEnvComputers']();
+}
+export function ResolveDesktopEnvAuth(arg1, arg2) {
+  return window['go']['main']['App']['ResolveDesktopEnvAuth'](arg1, arg2);
 }
 
 export function DesktopBotIOSSimulatorRelease(arg1) {

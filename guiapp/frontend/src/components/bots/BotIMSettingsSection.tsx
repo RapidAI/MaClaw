@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { localizeText } from '../../i18n';
 import { BotIMSettings, PollBotIMQQBotQRLogin, PollBotIMWeixinQRLogin, SetBotIMSettings, StartBotIMQQBotQRLogin, StartBotIMWeixinQRLogin } from '../../../wailsjs/go/main/App';
@@ -65,6 +65,8 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [notice, setNotice] = useState('');
+    const [noticeTone, setNoticeTone] = useState<'error' | 'ok'>('error');
+    const [unbindArmed, setUnbindArmed] = useState(false);
     const [view, setView] = useState<View | null>(null);
     const [draft, setDraft] = useState<Record<string, any>>({});
     const [qrToken, setQrToken] = useState('');
@@ -73,6 +75,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const [qrMessage, setQrMessage] = useState('');
     const [qrStarting, setQrStarting] = useState(false);
     const qrRun = useRef(0);
+    const pillsRef = useRef<HTMLDivElement | null>(null);
 
     const applyView = (next: View | null) => {
         setView(next);
@@ -92,6 +95,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             const next = await BotIMSettings() as View;
             applyView(next);
         } catch (error) {
+            setNoticeTone('error');
             setNotice(errorText(error));
         } finally {
             setLoading(false);
@@ -157,6 +161,26 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         lansenger: 'Lansenger',
         weixin: L('WeChat', '微信', '微信'),
     };
+
+    // Switching platform disarms a pending unbind — the confirm row belongs to
+    // the channel it was armed on.
+    const pickPlatform = (next: Platform) => {
+        setPlatform(next);
+        setUnbindArmed(false);
+    };
+
+    // ARIA tabs pattern for the platform pills: one Tab stop, arrows flip the
+    // channel and move focus (same contract as the capability dialog's rail).
+    const onPillsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        const index = platformOrder.indexOf(platform);
+        const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+        const next = platformOrder[(index + step + platformOrder.length) % platformOrder.length];
+        if (next === platform) return;
+        pickPlatform(next);
+        pillsRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[platformOrder.indexOf(next)]?.focus();
+    };
     const rawStatus = statusText(status[platform]);
     const field = (key: string) => draft[key] ?? '';
     const setField = (key: string, value: any) => {
@@ -167,6 +191,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const save = async () => {
         setSaving(true);
         setNotice('');
+        setUnbindArmed(false);
         try {
             const patch: Record<string, any> = {};
             for (const key of platformKeys[platform]) {
@@ -175,8 +200,10 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             }
             const next = await SetBotIMSettings(patch) as View;
             applyView(next);
+            setNoticeTone('ok');
             setNotice(L('IM binding saved.', 'IM 绑定已保存。', 'IM 綁定已儲存。'));
         } catch (error) {
+            setNoticeTone('error');
             setNotice(errorText(error));
         } finally {
             setSaving(false);
@@ -185,7 +212,6 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
 
     const clearBinding = async () => {
         if (!configured[platform]) return;
-        if (!window.confirm(L('Unbind this channel and delete its saved cloud credential?', '要解绑此通道并删除云端保存的凭据吗？', '要解綁此通道並刪除雲端儲存的憑據嗎？'))) return;
         setSaving(true);
         setNotice('');
         try {
@@ -193,10 +219,13 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             for (const key of platformClearKeys[platform]) patch[key] = null;
             const next = await SetBotIMSettings(patch) as View;
             applyView(next);
+            setNoticeTone('ok');
             setNotice(L('IM channel unbound.', 'IM 通道已解绑。', 'IM 通道已解綁。'));
         } catch (error) {
+            setNoticeTone('error');
             setNotice(errorText(error));
         } finally {
+            setUnbindArmed(false);
             setSaving(false);
         }
     };
@@ -281,9 +310,9 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             </p>
             {loading ? <p className="bot-llm-dialog__subhint">{L('Loading…', '加载中…', '載入中…')}</p> : (
                 <>
-                    <div className="bot-im-tabs" role="tablist" aria-label={L('IM channels', 'IM 通道', 'IM 通道')}>
+                    <div className="bot-im-tabs" role="tablist" aria-label={L('IM channels', 'IM 通道', 'IM 通道')} ref={pillsRef} onKeyDown={onPillsKeyDown}>
                         {platformOrder.map(item => (
-                            <button key={item} type="button" role="tab" aria-selected={platform === item} data-active={platform === item} className="bot-im-tab" onClick={() => setPlatform(item)}>
+                            <button key={item} type="button" role="tab" aria-selected={platform === item} tabIndex={platform === item ? 0 : -1} data-active={platform === item} className="bot-im-tab" onClick={() => pickPlatform(item)}>
                                 {platformNames[item]}
                                 {configured[item] ? <span className="bot-im-tab__dot" aria-label={L('credential saved', '凭据已保存', '憑據已儲存')} /> : null}
                             </button>
@@ -359,17 +388,29 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                         <button type="button" className="btn-primary" disabled={saving} data-testid="bot-im-save" onClick={() => { void save(); }}>
                             {saving ? L('Saving…', '保存中…', '儲存中…') : L('Save IM binding', '保存 IM 绑定', '儲存 IM 綁定')}
                         </button>
-                        {configured[platform] ? (
-                            <button type="button" className="btn-secondary" disabled={saving || qrStarting} data-testid="bot-im-unbind" onClick={() => { void clearBinding(); }}>
+                        {configured[platform] && !unbindArmed ? (
+                            // Two-step unbind: the first click only arms the row, so a
+                            // stray click cannot wipe the cloud credential.
+                            <button type="button" className="btn-secondary" disabled={saving || qrStarting} data-testid="bot-im-unbind" onClick={() => setUnbindArmed(true)}>
                                 {L('Unbind', '解绑', '解綁')}
                             </button>
+                        ) : null}
+                        {configured[platform] && unbindArmed ? (
+                            <>
+                                <button type="button" className="btn-danger" disabled={saving} data-testid="bot-im-unbind-confirm" onClick={() => { void clearBinding(); }}>
+                                    {L('Confirm unbind', '确认解绑', '確認解綁')}
+                                </button>
+                                <button type="button" className="btn-secondary" disabled={saving} data-testid="bot-im-unbind-cancel" onClick={() => setUnbindArmed(false)}>
+                                    {L('Cancel', '取消', '取消')}
+                                </button>
+                            </>
                         ) : null}
                         <button type="button" className="btn-secondary" disabled={saving} onClick={() => { setLoading(true); void load(); }}>
                             {L('Refresh status', '刷新状态', '重新整理狀態')}
                         </button>
                     </div>
                     {view?.warning ? <p className="bot-llm-dialog__subhint">{view.warning}</p> : null}
-                    {notice ? <p className="bot-llm-dialog__subhint" data-testid="bot-im-notice">{notice}</p> : null}
+                    {notice ? <p className={noticeTone === 'ok' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} data-testid="bot-im-notice" role="status">{notice}</p> : null}
                 </>
             )}
         </section>

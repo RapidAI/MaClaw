@@ -75,6 +75,42 @@ func TestParseModelRosterKeepsMiniMaxIDs(t *testing.T) {
 	}
 }
 
+func TestParseModelRosterReadsTheOfficialSnapshot(t *testing.T) {
+	body := []byte(`{"version":"1.0","ttlSeconds":300,"providers":[{"providerId":"minimax","config":{"name":"MiniMax","npm":"@ai-sdk/anthropic","models":{"MiniMax-M3":{"name":"M3"},"MiniMax-M3.1-Flash":{"name":"M3.1-Flash"},"MiniMax-M4":{"name":"M4"}},"model_order":["MiniMax-M4","MiniMax-M3.1-Flash","MiniMax-M3"],"whitelist":["MiniMax-M4","MiniMax-M3","MiniMax-M3.1-Flash"]}}]}`)
+	models, err := parseModelRoster(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 3 {
+		t.Fatalf("models = %#v", models)
+	}
+	if models[0].ID != "MiniMax-M4" || models[0].Name != "M4" || models[1].ID != "MiniMax-M3.1-Flash" || models[1].Name != "M3.1-Flash" || models[2].ID != "MiniMax-M3" || models[2].Name != "M3" {
+		t.Fatalf("models = %#v", models)
+	}
+}
+
+func TestParseModelRosterKeepsAShortSnapshotID(t *testing.T) {
+	body := []byte(`{"providers":[{"providerId":"minimax","config":{"models":{"M4":{"name":"M4"},"MiniMax-M4":{"name":"MiniMax-M4"}},"model_order":["M4","MiniMax-M4"]}}]}`)
+	models, err := parseModelRoster(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "M4" || models[1].ID != "MiniMax-M4" {
+		t.Fatalf("models = %#v", models)
+	}
+}
+
+func TestParseModelRosterSortsTheIDsTheOrderDoesNotMention(t *testing.T) {
+	body := []byte(`{"providers":[{"providerId":"minimax","config":{"models":{"MiniMax-M3":{},"MiniMax-M2.7":{},"MiniMax-M4":{}},"model_order":["MiniMax-M4"]}}]}`)
+	models, err := parseModelRoster(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 3 || models[0].ID != "MiniMax-M4" || models[1].ID != "MiniMax-M2.7" || models[2].ID != "MiniMax-M3" {
+		t.Fatalf("models = %#v", models)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

@@ -33,6 +33,17 @@ export type BotDesktopTypeChoice = {
     label: string;
 };
 
+/** One computer the user owns: the screen a bot drives. A machine that has
+ * no MaClawSrv of its own — a GUI desktop environment machine — is one of
+ * these too. */
+export type BotOwnComputerChoice = {
+    id: string;
+    label: string;
+    /** "macos" or "ios_simulator". Empty is a container node. */
+    deviceKind?: string;
+    online?: boolean;
+};
+
 /** Create-only: whether this bot should use a computer, plus the quota line. */
 export type BotComputerChoice = {
     label: string;
@@ -62,6 +73,14 @@ export type BotComputerChoice = {
     desktopType?: string;
     /** Legend for the desktop-kind radios. */
     desktopTypeLegend?: string;
+    /** Computers the user owns. Empty hides the picker. */
+    computers?: BotOwnComputerChoice[];
+    /** Initially selected own computer. Empty is the cloud computer. */
+    computerNodeID?: string;
+    /** Legend for the own-computer radios. */
+    computerLegend?: string;
+    /** The cloud computer as a screen choice. */
+    computerCloudLabel?: string;
 
 };
 
@@ -83,7 +102,7 @@ type BotEditDialogProps = {
     notice: string;
     saving: boolean;
     onClose: () => void;
-    onSubmit: (title: string, description: string, look: BotAppearance, needsComputer?: boolean, serverID?: string, desktopType?: string) => void;
+    onSubmit: (title: string, description: string, look: BotAppearance, needsComputer?: boolean, serverID?: string, desktopType?: string, computerNodeID?: string) => void;
     initialAppearance?: BotAppearance;
     /** Returns true when the name is already used by another bot. */
     isNameTaken?: (title: string) => boolean;
@@ -116,6 +135,9 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     const openingChoice = initialComputerChoice(computer);
     const [place, setPlace] = useState<'cloud' | 'local'>(openingChoice.place);
     const [server, setServer] = useState(openingChoice.server);
+    // The computer this bot drives. Empty is the cloud computer; a value is
+    // one of the caller's own machines.
+    const [computerNodeID, setComputerNodeID] = useState(() => (computer?.computerNodeID || '').trim());
     const desktopTypes = computer?.desktopTypes ?? [];
     const [desktopType, setDesktopType] = useState(() => {
         const offered = desktopTypes.map(item => item.id);
@@ -177,7 +199,8 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
         // pick does not apply, so the kind goes out with an empty server.
         if (needsComputer && androidDesktop) {
             setChoiceError('');
-            onSubmit(title.trim(), description.trim(), { color, shape }, true, '', desktopType);
+            // An Android bot drives its own container: it has no own computer.
+            onSubmit(title.trim(), description.trim(), { color, shape }, true, '', desktopType, '');
             return;
         }
         if (needsComputer && servers.length > 0) {
@@ -195,11 +218,11 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                 }
             }
             setChoiceError('');
-            onSubmit(title.trim(), description.trim(), { color, shape }, true, picked, desktopType || undefined);
+            onSubmit(title.trim(), description.trim(), { color, shape }, true, picked, desktopType || undefined, computerNodeID);
             return;
         }
         if (computer) {
-            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer, undefined, needsComputer ? (desktopType || undefined) : undefined);
+            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer, undefined, needsComputer ? (desktopType || undefined) : undefined, computerNodeID);
             return;
         }
         onSubmit(title.trim(), description.trim(), { color, shape });
@@ -373,7 +396,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                             {computer.cloudAvailable === false && computer.cloudHint ? <p className="bot-edit-dialog__quota" data-testid="bot-create-cloud-hint">{computer.cloudHint}</p> : null}
                             {/* 开关打开后的具体配置（桌面类型 / 用哪台电脑）收进同一块
                                 软底子面板，层级跟随开关，视觉上不再和标题挤在一起。 */}
-                            {needsComputer && ((desktopTypes.length > 0) || (!!computer.servers && computer.servers.length > 0)) ? (
+                            {needsComputer && ((desktopTypes.length > 0) || (!!computer.servers && computer.servers.length > 0) || (!!computer.computers && computer.computers.length > 0)) ? (
                             <div className="bot-edit-dialog__config">
                             {desktopTypes.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-desktop-types">
@@ -450,6 +473,39 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                         </div>
                                     ) : null}
                                     {choiceError ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-create-server-missing">{choiceError}</p> : null}
+                                </div>
+                            ) : null}
+                            {!androidDesktop && computer.computers && computer.computers.length > 0 ? (
+                                <div className="bot-edit-dialog__servers" data-testid="bot-create-computers">
+                                    <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.computerLegend || 'Computer'}>
+                                        <span className="form-label bot-edit-dialog__label">{computer.computerLegend || 'Computer'}</span>
+                                        <div className="bot-edit-dialog__cards">
+                                            <label className="bot-edit-dialog__computer bot-edit-dialog__card">
+                                                <input
+                                                    type="radio"
+                                                    name="bot-create-computer"
+                                                    data-testid="bot-create-computer-cloud"
+                                                    checked={computerNodeID === ''}
+                                                    disabled={saving}
+                                                    onChange={() => { choiceTouched.current = true; setChoiceError(''); setComputerNodeID(''); }}
+                                                />
+                                                <span>{computer.computerCloudLabel || 'Cloud computer'}</span>
+                                            </label>
+                                            {computer.computers.map(item => (
+                                                <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
+                                                    <input
+                                                        type="radio"
+                                                        name="bot-create-computer"
+                                                        data-testid={`bot-create-computer-${item.id}`}
+                                                        checked={computerNodeID === item.id}
+                                                        disabled={saving}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setComputerNodeID(item.id); }}
+                                                    />
+                                                    <span>{item.label}</span>
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </div>
                                 </div>
                             ) : null}
                             </div>

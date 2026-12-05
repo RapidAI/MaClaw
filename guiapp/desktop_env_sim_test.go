@@ -12,6 +12,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
+	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 )
 
 const iosSimTestUDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
@@ -91,14 +92,16 @@ func TestIOSSimulatorOccupancyScreenshotAndGesture(t *testing.T) {
 			return []byte("ok"), nil
 		}
 	}
-	svc.token = "desk-token"
 	svc.mu.Unlock()
 
-	if err := svc.listen(); err != nil {
+	// The simulator is a computer of its own: it has its own port and
+	// serves the simulator alone.
+	dev := desktopEnvTestDevice(t, svc, iosSimTargetKind, "desk-token", edgelink.Credentials{})
+	if err := svc.listenDevice(dev); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.stopListen)
-	addr := svc.ln.Addr().String()
+	t.Cleanup(func() { svc.stopDeviceListen(dev) })
+	addr := dev.addr()
 
 	missing := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": "alice", "bot_id": "bot-a", "target": "ios_simulator"})
 	if missing["desktop_state"] != "running" || missing["desktop_type"] != iosSimTargetKind || missing["holder"] != "bot-a" {

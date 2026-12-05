@@ -2,15 +2,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 
-const { getMode, setMode, getLimit, setLimit, listMailbox, setMailbox, getIM, setIM } = vi.hoisted(() => ({
+const { getMode, setMode, getLimit, setLimit, listMailbox, setMailbox } = vi.hoisted(() => ({
     getMode: vi.fn(),
     setMode: vi.fn(),
     getLimit: vi.fn(),
     setLimit: vi.fn(),
     listMailbox: vi.fn(),
     setMailbox: vi.fn(),
-    getIM: vi.fn(),
-    setIM: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -18,16 +16,10 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SetBotControlMode: (mode: string) => setMode(mode),
     GetBotUploadLimit: () => getLimit(),
     SetBotUploadLimit: (mb: number) => setLimit(mb),
-    // The mailbox and cloud IM sections read their state through the Hub.
-    // Without these the dialog cannot render them.
+    // The mailbox section reads its state through the Hub. Without this the
+    // dialog cannot render it.
     BotMailboxPermissionList: () => listMailbox(),
     SetBotMailboxPermission: (id: string, granted: boolean) => setMailbox(id, granted),
-    BotIMSettings: () => getIM(),
-    SetBotIMSettings: (patch: Record<string, unknown>) => setIM(patch),
-    StartBotIMWeixinQRLogin: vi.fn(async () => ({})),
-    PollBotIMWeixinQRLogin: vi.fn(async () => ({})),
-    StartBotIMQQBotQRLogin: vi.fn(async () => ({})),
-    PollBotIMQQBotQRLogin: vi.fn(async () => ({})),
 }));
 
 beforeEach(() => {
@@ -37,16 +29,12 @@ beforeEach(() => {
     setLimit.mockReset();
     listMailbox.mockReset();
     setMailbox.mockReset();
-    getIM.mockReset();
-    setIM.mockReset();
     getMode.mockResolvedValue('ask');
     setMode.mockImplementation(async (mode: string) => mode);
     getLimit.mockResolvedValue(1024);
     setLimit.mockImplementation(async (mb: number) => mb);
     listMailbox.mockResolvedValue([]);
     setMailbox.mockResolvedValue(undefined);
-    getIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
-    setIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
 });
 
 describe('BotPermissionSettingsDialog', () => {
@@ -76,5 +64,11 @@ describe('BotPermissionSettingsDialog', () => {
         render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
         expect(await screen.findByTestId('bot-upload-limit-unavailable')).toBeTruthy();
         expect(screen.queryByTestId('bot-upload-limit-input')).toBeNull();
+    });
+
+    it('no longer hosts the IM binding section (it moved to its own IM tab)', async () => {
+        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        await screen.findByTestId('bot-upload-limit-input');
+        expect(screen.queryByTestId('bot-im-settings')).toBeNull();
     });
 });

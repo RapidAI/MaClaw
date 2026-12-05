@@ -147,6 +147,10 @@ type hubSelfDesktopNode struct {
 	DesktopdAddr string `json:"desktopd_addr"`
 	DesktopdPort int    `json:"desktopd_port"`
 	DesktopdURL  string `json:"desktopd_url"`
+	// DeviceKind names what the node drives: "macos" for the console of a
+	// GUI machine, "ios_simulator" for the simulator on it. Empty is a
+	// container node.
+	DeviceKind string `json:"device_kind"`
 }
 
 type hubSelfDesktopView struct {

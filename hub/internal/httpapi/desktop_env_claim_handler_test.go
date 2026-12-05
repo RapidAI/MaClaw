@@ -241,7 +241,7 @@ func TestDesktopEnvClaimForAnotherAccountNeedsTheCode(t *testing.T) {
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("wrong code status=%d body=%s", bad.Code, bad.Body.String())
 	}
-	code := regexp.MustCompile(`d{6}`).FindString(mailer.body)
+	code := regexp.MustCompile(`\d{6}`).FindString(mailer.body)
 	if code == "" {
 		t.Fatalf("no verification code in %q", mailer.body)
 	}
@@ -283,15 +283,17 @@ func TestDesktopEnvEnrollDoesNotCreateCodeBooksForUnknownTenants(t *testing.T) {
 }
 
 func TestDesktopEnvClaimRateLimitStopsTheFlood(t *testing.T) {
+	// The limiter is process wide, so this case uses its own requester.
+	const requester = "u-rate-limit-case"
 	for i := 0; i < desktopEnvClaimRateMax; i++ {
-		if !desktopEnvClaimRateAllow("tenant-a", "u-requester") {
+		if !desktopEnvClaimRateAllow("tenant-rate", requester) {
 			t.Fatalf("request %d was refused too early", i)
 		}
 	}
-	if desktopEnvClaimRateAllow("tenant-a", "u-requester") {
+	if desktopEnvClaimRateAllow("tenant-rate", requester) {
 		t.Fatal("the rate limit did not kick in")
 	}
-	if !desktopEnvClaimRateAllow("tenant-a", "u-other") {
+	if !desktopEnvClaimRateAllow("tenant-rate", "u-other") {
 		t.Fatal("the limit must be per requester")
 	}
 }

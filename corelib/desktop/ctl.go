@@ -20,11 +20,19 @@ const (
 	CtlStatus       = "status"
 	CtlA11yProbe    = "a11y_probe"
 	CtlA11yAct      = "a11y_act"
+
+	// CtlAuthRequired is a bot asking the person on the other side of the
+	// screen for an authorization it cannot give itself: an administrator
+	// password prompt on macOS, a UAC prompt on Windows. The desktop shows
+	// the request, the person answers it in their own session, and the bot
+	// continues. The secret never passes through the bot, and the desktop
+	// never types it.
+	CtlAuthRequired = "auth_required"
 )
 
 // CtlOps lists every operation; CtlReadOnlyOps the ones that change nothing.
 var (
-	CtlOps         = []string{CtlClipboardGet, CtlClipboardSet, CtlWindows, CtlWindow, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe, CtlA11yAct}
+	CtlOps         = []string{CtlClipboardGet, CtlClipboardSet, CtlWindows, CtlWindow, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe, CtlA11yAct, CtlAuthRequired}
 	CtlReadOnlyOps = []string{CtlClipboardGet, CtlWindows, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe}
 )
 

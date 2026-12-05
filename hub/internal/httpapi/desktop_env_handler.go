@@ -125,6 +125,23 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "registration code is not valid")
 			return
 		}
+		// One code is one computer: a code issued for the iOS simulator
+		// cannot register the Mac's own screen under that name. The code is
+		// looked at before it is spent, so a mismatch does not burn it.
+		peeked, peekErr := book.Peek(in.Code)
+		if peekErr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(peekErr, desktopenv.ErrCodeUsed) || errors.Is(peekErr, desktopenv.ErrCodeExpired) {
+				status = http.StatusConflict
+			}
+			writeError(w, status, "DESKTOP_ENV_ENROLL", peekErr.Error())
+			return
+		}
+		device := desktopEnvDeviceKind(in.Device)
+		if device != peeked.DeviceKind {
+			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "this registration code is for another computer")
+			return
+		}
 		spent, err := book.Spend(in.Code, account)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -137,7 +154,7 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		// The code was issued to the account that will own the computer. The
 		// requester is the machine that asked for it, which is another
 		// account when somebody registers a computer for somebody else.
-		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, desktopEnvDeviceKind(in.Device))
+		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, device)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
 			return

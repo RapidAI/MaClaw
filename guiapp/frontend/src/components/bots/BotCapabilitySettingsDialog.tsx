@@ -357,13 +357,15 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                         <div className="custom-dialog__heading">
                             <h3 id={titleId} className="custom-dialog__title">{heading}</h3>
                         </div>
-                        <button type="button" className="modal-close" aria-label={w.close} disabled={busy} onClick={onClose}>×</button>
+                        <button type="button" className="btn-close custom-dialog__close" aria-label={w.close} disabled={busy} onClick={onClose}>
+                            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.2 3.2 10.8 10.8M10.8 3.2 3.2 10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+                        </button>
                     </div>
                     {tabs}
                 </div>
-                <div className="custom-dialog__body bot-llm-dialog__body">
+                <div className="modal-body custom-dialog__body bot-llm-dialog__body">
                     <p className="bot-llm-dialog__hint">{w.hint}</p>
-                    {notice ? <p className="bot-llm-dialog__hint" data-testid="bot-capability-notice" role="status">{notice}</p> : null}
+                    {notice ? <p className="bot-llm-dialog__notice" data-testid="bot-capability-notice" role="status">{notice}</p> : null}
                     {!page ? <p className="bot-llm-dialog__hint">{w.loading}</p> : null}
                     <div className="bot-cap__layout">
                         <div className="bot-cap__rail" ref={railRef} role="tablist" aria-orientation="vertical" aria-label={w.title} onKeyDown={onRailKeyDown}>

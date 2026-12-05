@@ -14,6 +14,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
+	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 )
 
 func TestDesktopEnvDisableClearsCredentialsAndReleases(t *testing.T) {
@@ -36,11 +37,10 @@ func TestDesktopEnvDisableClearsCredentialsAndReleases(t *testing.T) {
 	svc := app.desktopEnv()
 	svc.mu.Lock()
 	svc.prefs.Enabled = true
-	svc.creds.NodeID = "node-1"
-	svc.creds.NodeSecret = "secret-value"
-	svc.creds.HubURL = hub.URL
-	svc.token = "desk-token"
 	svc.mu.Unlock()
+	desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{
+		NodeID: "node-1", NodeSecret: "secret-value", HubURL: hub.URL,
+	})
 	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
 		t.Fatal(err)
 	}
@@ -107,10 +107,7 @@ func TestDesktopEnvStatusHidesSecrets(t *testing.T) {
 		RemoteUserID: "alice",
 	}}
 	svc := app.desktopEnv()
-	svc.mu.Lock()
-	svc.token = "should-not-leak"
-	svc.creds.NodeSecret = "also-hidden"
-	svc.mu.Unlock()
+	desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "should-not-leak", edgelink.Credentials{NodeSecret: "also-hidden"})
 	raw, err := json.Marshal(svc.snapshot())
 	if err != nil {
 		t.Fatal(err)
@@ -165,14 +162,12 @@ func TestDesktopEnvSessionSplitsBotAndReleases(t *testing.T) {
 		RemoteUserID: "alice",
 	}}
 	svc := app.desktopEnv()
-	svc.mu.Lock()
-	svc.token = "desk-token"
-	svc.mu.Unlock()
-	if err := svc.listen(); err != nil {
+	dev := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
+	if err := svc.listenDevice(dev); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.stopListen)
-	addr := svc.ln.Addr().String()
+	t.Cleanup(func() { svc.stopDeviceListen(dev) })
+	addr := dev.addr()
 	userA := desktop.BotDesktopUser("alice", "bot-a")
 	userB := desktop.BotDesktopUser("alice", "bot-b")
 
@@ -209,14 +204,12 @@ func TestDesktopEnvFrameTicketFollowsHolder(t *testing.T) {
 		RemoteUserID: "alice",
 	}}
 	svc := app.desktopEnv()
-	svc.mu.Lock()
-	svc.token = "desk-token"
-	svc.mu.Unlock()
-	if err := svc.listen(); err != nil {
+	dev := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
+	if err := svc.listenDevice(dev); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.stopListen)
-	addr := svc.ln.Addr().String()
+	t.Cleanup(func() { svc.stopDeviceListen(dev) })
+	addr := dev.addr()
 	opened := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": "alice"})
 	if opened["holder"] != "viewer" {
 		t.Fatalf("owner session %+v", opened)

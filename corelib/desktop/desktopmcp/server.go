@@ -342,6 +342,8 @@ var tools = []tool{
 	{Name: "desktop_screen_info", ReadOnly: true, Description: "Screen resolution, pointer position, the scale of the last screenshot, the device (Linux computer desktop, Android tablet, or phone), and the current orientation (landscape or portrait). After a rotation, call again; the answer is the new orientation.", Schema: obj(map[string]any{})},
 	{Name: "desktop_wait", ReadOnly: true, Description: "Wait until the screen changes (for=change) or a window whose title contains `title` appears (for=window; gone=true waits for it to close). timeout seconds, max 60.",
 		Schema: obj(map[string]any{"for": map[string]any{"type": "string", "enum": []string{"change", "window"}}, "title": prop("string", ""), "gone": prop("boolean", ""), "timeout": prop("number", "")})},
+	{Name: "desktop_request_authorization", Control: true, Description: "Ask the person on the other side of the screen for an authorization you cannot give yourself: an administrator prompt, a UAC prompt. The person answers on their own machine and no password ever travels through the bot. The answer is {authorized:true}, {authorized:false,state:\"denied\"}, or {pending:true,request_id} when nobody answered yet — ask again with the same request_id to read the answer later.",
+		Schema: obj(map[string]any{"reason": prop("string", "What has to be authorized, in one sentence."), "title": prop("string", "Short headline the person reads.")}, "reason")},
 	{Name: "desktop_app_open", Control: true, Description: "Start a GUI program in a window (not a shell), e.g. mousepad, thunar, xfce4-terminal.", Schema: obj(map[string]any{"program": prop("string", "Program name or absolute path."), "args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "program")},
 	{Name: "desktop_file_read", ReadOnly: true, Description: "Read a text file in the desktop container (e.g. ~/Desktop/a.txt).", Schema: obj(map[string]any{"path": prop("string", "")}, "path")},
 	{Name: "desktop_file_list", ReadOnly: true, Description: "List a directory in the desktop container.", Schema: obj(map[string]any{"path": prop("string", "")}, "path")},
@@ -535,10 +537,11 @@ func (s *Server) run(ctx context.Context, id Identity, name string, args map[str
 		}
 		result := map[string]any{"content": content}
 		return result, runErr
-	case "desktop_app_probe", "desktop_clipboard_get", "desktop_clipboard_set", "desktop_windows", "desktop_window", "desktop_screen_info", "desktop_wait":
+	case "desktop_app_probe", "desktop_clipboard_get", "desktop_clipboard_set", "desktop_windows", "desktop_window", "desktop_screen_info", "desktop_wait", "desktop_request_authorization":
 		action := map[string]string{
 			"desktop_app_probe": "app_probe", "desktop_clipboard_get": "clipboard_get", "desktop_clipboard_set": "clipboard_set",
 			"desktop_windows": "window_list", "desktop_window": "window", "desktop_screen_info": "screen_info", "desktop_wait": "wait",
+			"desktop_request_authorization": "request_authorization",
 		}[name]
 		request, err := computeruse.CtlRequest(action, args, shotFrame)
 		if err != nil {

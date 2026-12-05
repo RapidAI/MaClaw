@@ -4963,6 +4963,7 @@ button.desktop-bot-feed__file {
 
 /* 失败原因按错误横幅呈现；租户锁定的说明是中性提示，不共用这套配色。 */
 .bot-llm-dialog__notice,
+.bot-llm-dialog__notice--ok,
 .bot-llm-dialog__note {
     margin: 2px 0 0;
     padding: 9px 12px;
@@ -4975,6 +4976,13 @@ button.desktop-bot-feed__file {
     border: 1px solid color-mix(in srgb, var(--theme-danger, #d92d20) 26%, transparent);
     background: var(--theme-danger-bg, rgba(229, 72, 77, 0.06));
     color: var(--theme-danger, #d92d20);
+}
+
+/* 保存/绑定成功的横幅变体：与 notice 同形状，用电脑页签 done 的绿色系。 */
+.bot-llm-dialog__notice--ok {
+    border-color: color-mix(in srgb, var(--theme-success, #11813a) 28%, transparent);
+    background: var(--theme-success-bg, rgba(22, 163, 74, 0.07));
+    color: var(--theme-success, #11813a);
 }
 
 .bot-llm-dialog__note {
@@ -7400,29 +7408,43 @@ button.desktop-bot-feed__file {
   margin: 10px 0 12px;
 }
 
+/* 平台 pill 与主体页签同一语言：subtle 描边、选中时 primary 混色洗底。 */
 .bot-im-tab {
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.28));
+  border: 1px solid var(--theme-border-subtle, #e2e9f3);
   background: transparent;
-  color: inherit;
+  color: var(--theme-text-secondary, #46586f);
   border-radius: 999px;
   padding: 5px 11px;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  transition: border-color var(--transition-fast, 120ms ease), background var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-im-tab:hover {
+  border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 38%, var(--theme-border-subtle, #e2e9f3));
 }
 
 .bot-im-tab[data-active="true"] {
-  border-color: var(--accent-color, #4f8cff);
-  background: color-mix(in srgb, var(--accent-color, #4f8cff) 12%, transparent);
+  border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 52%, transparent);
+  background: color-mix(in srgb, var(--theme-primary, #2f6fbc) 6%, var(--theme-surface, #fff));
+  color: var(--theme-primary, #2f6fbc);
+  font-weight: 600;
+}
+
+.bot-im-tab:focus-visible {
+  outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
+  outline-offset: 2px;
 }
 
 .bot-im-tab__dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #22a06b;
+  background: var(--theme-success, #11813a);
 }
 
 .bot-im-heading {
@@ -7434,12 +7456,14 @@ button.desktop-bot-feed__file {
   border-radius: 999px;
   padding: 4px 9px;
   font-size: 12px;
-  background: rgba(127, 127, 127, 0.14);
+  font-weight: 500;
+  color: var(--theme-text-secondary, #546479);
+  background: var(--theme-control-well, rgba(127, 127, 127, 0.14));
 }
 
 .bot-im-status--ok {
-  color: #14855a;
-  background: rgba(34, 160, 107, 0.13);
+  color: var(--theme-success, #11813a);
+  background: var(--theme-success-bg, rgba(34, 160, 107, 0.13));
 }
 
 .bot-im-form {
@@ -7464,17 +7488,24 @@ button.desktop-bot-feed__file {
 .bot-im-field input {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.32));
+  border: 1px solid var(--theme-border-subtle, #e2e9f3);
   border-radius: 8px;
-  background: var(--input-bg, transparent);
-  color: inherit;
+  background: var(--theme-surface, #fff);
+  color: var(--theme-text-primary, #101828);
   padding: 8px 10px;
+  transition: border-color var(--transition-fast, 120ms ease);
+}
+
+.bot-im-field input:focus {
+  border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 52%, transparent);
+  outline: none;
 }
 
 .bot-im-field input[readonly] {
   opacity: 0.72;
 }
 
+/* 动作行读作弹窗页脚：上边线 + 与 custom-dialog__footer 同节奏的留白。 */
 .bot-im-weixin-actions,
 .bot-im-actions {
   grid-column: 1 / -1;
@@ -7484,12 +7515,31 @@ button.desktop-bot-feed__file {
   flex-wrap: wrap;
 }
 
+.bot-im-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+}
+
 .bot-im-qr {
   grid-column: 1 / -1;
   width: max-content;
   padding: 10px;
   border-radius: 12px;
   background: white;
+}
+
+[data-ai-theme='dark'] .bot-im-tab {
+  color: var(--theme-text-secondary, #c9c9c9);
+}
+
+[data-ai-theme='dark'] .bot-im-tab[data-active='true'] {
+  background: color-mix(in srgb, var(--theme-primary, #6ea8e8) 14%, var(--theme-control-well, #1c1c1c));
+  color: var(--theme-text-primary, #ffffff);
+}
+
+[data-ai-theme='dark'] .bot-im-field input {
+  background: var(--theme-control-well, #1c1c1c);
 }
 
 @media (max-width: 680px) {

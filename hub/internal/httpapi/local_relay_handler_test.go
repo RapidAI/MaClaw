@@ -193,18 +193,26 @@ func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 		go agent.ServeGUI(ctx, guiSide)
 		go localRelay.Attach(ctx, key, machine, hubSide)
 	}
-	attach("m-old")
-	attach("m-new")
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if on, _, _ := localRelay.Online(key); on {
-			break
+	// The broker answers on the newest link and keeps the links in attach
+	// order, so one computer at a time has to come up before the next one
+	// attaches. Attaching both at once left the order to the scheduler: the
+	// newest computer was sometimes the old one and the grant landed on it.
+	waitFor := func(want int) {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if got := len(localRelay.Machines(key)); got >= want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("link did not come up: %v", localRelay.Machines(key))
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("link did not come up")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
+	attach("m-old")
+	waitFor(1)
+	attach("m-new")
+	waitFor(2)
 
 	out := postRelay(t, h, map[string]any{
 		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "grant_socks", "machine": "m-old",

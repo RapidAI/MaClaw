@@ -7629,15 +7629,24 @@ def takeover_expire_if_idle(key, now=None):
     # one is for someone who opened the screen and walked off. Ending a login
     # that soon stops the display before they arrive, and the next look
     # attaches to that stopped screen.
-    login = login_takeover(str(data.get("reason") or ""))
-    if login and takeover_login_done(key, data, now):
+    # Payment is decided first: a checkout page usually says both ("登录京东
+    # 并支付", "支付需要输入验证码"), and the payment ceiling is the long one
+    # (2 h) so the bot does not take the screen back while a person pays. The
+    # login probe must not end a payment takeover either: a cashier without a
+    # password box looks "through" the moment the captcha is solved.
+    reason = str(data.get("reason") or "")
+    payment = payment_takeover(reason)
+    login = login_takeover(reason)
+    if login and not payment and takeover_login_done(key, data, now):
         return True
     try:
         limit = int(data.get("idle_seconds") if data.get("idle_seconds") is not None else takeover_idle_limit())
     except (TypeError, ValueError):
         limit = takeover_idle_limit()
-    if login or payment_takeover(str(data.get("reason") or "")):
-        limit = LOGIN_TAKEOVER_IDLE_SECONDS if login else PAYMENT_TAKEOVER_IDLE_SECONDS
+    if payment:
+        limit = PAYMENT_TAKEOVER_IDLE_SECONDS
+    elif login:
+        limit = LOGIN_TAKEOVER_IDLE_SECONDS
     if limit <= 0:
         return False
     try:
@@ -7651,7 +7660,7 @@ def takeover_expire_if_idle(key, now=None):
         pass
     expires = int(last + limit)
     if now < expires:
-        if takeover_login_done(key, data, now):
+        if login and not payment and takeover_login_done(key, data, now):
             return True
         if data.get("expires_at") != expires:
             data["expires_at"] = expires

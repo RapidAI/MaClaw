@@ -30,7 +30,7 @@ describe('create bot computer choice', () => {
         );
         expect(screen.getByTestId('bot-create-quota').textContent).toBe('已用 1 / 3');
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, undefined, undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, undefined, undefined, '');
     });
 
     it('sends no computer when the switch is turned off', () => {
@@ -49,7 +49,7 @@ describe('create bot computer choice', () => {
         );
         fireEvent.click(screen.getByTestId('bot-create-needs-computer'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
     });
 
     it('keeps the switch off when the quota is already used up', () => {
@@ -70,7 +70,7 @@ describe('create bot computer choice', () => {
         expect(box.checked).toBe(false);
         expect(box.disabled).toBe(true);
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
     });
 
     it('lets the new bot pick one of the local servers', () => {
@@ -101,13 +101,13 @@ describe('create bot computer choice', () => {
         expect((screen.getByTestId('bot-create-server-dn_a') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-create-server-dn_b'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_b', undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_b', undefined, '');
         fireEvent.click(screen.getByTestId('bot-create-place-cloud'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined);
+        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined, '');
         fireEvent.click(screen.getByTestId('bot-create-needs-computer'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined);
+        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
     });
 
     it('selects the cloud computer when the suggested server is not listed', () => {
@@ -134,12 +134,12 @@ describe('create bot computer choice', () => {
         );
         expect((screen.getByTestId('bot-create-place-cloud') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined, '');
         fireEvent.click(screen.getByTestId('bot-create-place-local'));
         expect(screen.getByTestId('bot-create-local-only').textContent).toBe('znsoft@192.168.1.49');
         expect(screen.queryByTestId('bot-create-server-dn_a')).toBeNull();
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_a', undefined);
+        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_a', undefined, '');
     });
 
     it('does not create a cloud bot when the chosen local server disappeared', () => {
@@ -193,7 +193,7 @@ describe('create bot computer choice', () => {
         expect(screen.getByTestId('bot-create-server-missing').textContent).toBe('请选择一台本地电脑');
         fireEvent.click(screen.getByTestId('bot-create-server-dn_c'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_c', undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_c', undefined, '');
     });
 
     it('shows the unavailable line instead of the switch when no computer is bound', () => {
@@ -214,7 +214,37 @@ describe('create bot computer choice', () => {
         expect(screen.queryByTestId('bot-create-needs-computer')).toBeNull();
         expect(screen.queryByTestId('bot-create-quota')).toBeNull();
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined);
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
+    });
+
+    it('lets the new bot pick one of the own computers', () => {
+        const onSubmit = vi.fn();
+        render(
+            <BotEditDialog
+                initialTitle="Bot 1"
+                initialDescription=""
+                labels={labels}
+                notice=""
+                saving={false}
+                onClose={() => {}}
+                onSubmit={onSubmit}
+                computer={{
+                    label: '这个 bot 需要电脑',
+                    quota: '',
+                    locked: false,
+                    computers: [
+                        { id: 'node_mac', label: 'MyMac · macOS' },
+                        { id: 'node_sim', label: 'MyMac · iOS 模拟器' },
+                    ],
+                    computerLegend: '画面来自哪台电脑',
+                    computerCloudLabel: '云端电脑',
+                }}
+            />,
+        );
+        expect((screen.getByTestId('bot-create-computer-cloud') as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(screen.getByTestId('bot-create-computer-node_sim'));
+        fireEvent.click(screen.getByTestId('bot-edit-save'));
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, undefined, undefined, 'node_sim');
     });
 
     it('does not ask about a computer while editing', () => {

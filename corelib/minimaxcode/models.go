@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 )
 
@@ -165,6 +166,13 @@ func rosterHTTPClient(base *http.Client) *http.Client {
 }
 
 func parseModelRoster(body []byte) ([]CatalogModel, error) {
+	// The catalog answers with the official snapshot shape, where the models
+	// are a map keyed by id. The older shape (a list of nodes under a
+	// top-level array) is still answered by some deployments, so the snapshot
+	// is read first and the list shape stays the fallback.
+	if models := parseSnapshotRoster(body); len(models) > 0 {
+		return models, nil
+	}
 	var root any
 	if err := json.Unmarshal(body, &root); err != nil {
 		return nil, err
@@ -274,4 +282,118 @@ func firstString(payload map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// snapshotCatalog is the official catalog snapshot. The models are keyed by
+// id, so the roster cannot be read as a list of nodes.
+type snapshotCatalog struct {
+	Providers []struct {
+		ProviderID string `json:"providerId"`
+		Config     struct {
+			Models     map[string]snapshotModel `json:"models"`
+			ModelOrder []string                 `json:"model_order"`
+		} `json:"config"`
+	} `json:"providers"`
+}
+
+// snapshotModel is one entry of the snapshot's models map. Only the display
+// name is read; the rest of the entry describes the model to the runtime.
+type snapshotModel struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+}
+
+// parseSnapshotRoster reads the official snapshot shape. The delivery order
+// is the snapshot's model_order; the ids it does not mention follow in
+// alphabetical order, so the list does not change between two fetches.
+//
+// The snapshot's whitelist is not applied a second time. The server already
+// narrows the models map to what it offers, and filtering the delivered map
+// again is how a model the service did offer would go missing from the
+// picker once more.
+func parseSnapshotRoster(body []byte) []CatalogModel {
+	var root snapshotCatalog
+	if err := json.Unmarshal(body, &root); err != nil {
+		return nil
+	}
+	out := make([]CatalogModel, 0, len(root.Providers))
+	seen := make(map[string]struct{}, len(root.Providers))
+	for _, provider := range root.Providers {
+		if len(provider.Config.Models) == 0 {
+			continue
+		}
+		for _, id := range snapshotModelIDs(provider.Config.Models, provider.Config.ModelOrder) {
+			key := strings.ToLower(id)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, CatalogModel{ID: id, Name: snapshotModelName(provider.Config.Models[id], id)})
+		}
+	}
+	return out
+}
+
+// snapshotModelIDs lists the snapshot's model ids: the delivery order first,
+// then the remaining ids alphabetically.
+func snapshotModelIDs(models map[string]snapshotModel, order []string) []string {
+	ids := make([]string, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for _, id := range order {
+		trimmed := strings.TrimSpace(id)
+		if !snapshotModelID(trimmed) {
+			continue
+		}
+		if _, ok := models[trimmed]; !ok {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		ids = append(ids, trimmed)
+	}
+	rest := make([]string, 0, len(models))
+	for id := range models {
+		if !snapshotModelID(id) {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		rest = append(rest, id)
+	}
+	sort.Strings(rest)
+	return append(ids, rest...)
+}
+
+// snapshotModelID accepts an id from the snapshot's map keys. The catalog is
+// MiniMax's own, so the id only has to look like an id: the roster's
+// "contains minimax" rule would drop a short id such as "M4" from a catalog
+// the server did deliver.
+func snapshotModelID(id string) bool {
+	if len(id) == 0 || len(id) > 80 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '.', r == '_', r == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// snapshotModelName is the entry's display name, falling back to the id.
+func snapshotModelName(model snapshotModel, id string) string {
+	name := model.DisplayName
+	if name == "" {
+		name = model.Name
+	}
+	return catalogModelName(name, id)
 }

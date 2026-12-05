@@ -230,10 +230,10 @@ func PostDesktopEnvClaimVerifyHandler(identity desktopEnvAccounts, reg *edgenode
 func desktopEnvClaimDevices(devices []string) ([]string, error) {
 	out := make([]string, 0, len(devices))
 	for _, raw := range devices {
-		kind := desktop.NormalizeDeviceKind(raw)
-		if kind == "" {
+		if !desktop.ValidDeviceKind(raw) {
 			return nil, errors.New("unknown device kind")
 		}
+		kind := desktop.NormalizeDeviceKind(raw)
 		seen := false
 		for _, item := range out {
 			if item == kind {
@@ -246,7 +246,8 @@ func desktopEnvClaimDevices(devices []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		out = append(out, desktop.BotDeviceKindMacOS)
+		// The plain screen of the machine that registers.
+		out = append(out, "")
 	}
 	return out, nil
 }
@@ -257,7 +258,7 @@ func desktopEnvClaimDevices(devices []string) ([]string, error) {
 func issueDesktopEnvClaimCodes(tenantID, account, requester string, devices []string) (map[string]string, error) {
 	codes := map[string]string{}
 	for _, device := range devices {
-		code, err := desktopEnvBook(tenantID).IssueBy(account, requester)
+		code, err := desktopEnvBook(tenantID).IssueForDevice(account, requester, device)
 		if err != nil {
 			return nil, err
 		}

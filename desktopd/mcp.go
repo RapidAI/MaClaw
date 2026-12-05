@@ -9,6 +9,8 @@ package desktopd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -26,15 +28,29 @@ type gateScreen struct {
 	UserID   string
 	BotID    string
 	Display  string
-	seen     time.Time
+	// Token is the raw gate token. The screens are stored under its digest,
+	// so the secret itself is only read back when the owner asks for it.
+	Token string
+	seen  time.Time
 }
 
 // gateScreens maps a gate token to its screen. OpenSession fills it; a
 // desktopd restart empties it until the next session open, so a stale token
 // is refused rather than guessed.
+//
+// The screens are keyed by the digest of the token, not by the token. A map
+// lookup on the token itself leaks how the guess landed in the buckets, and
+// the base compared every known token in constant time; hashing first keeps
+// the lookup O(1) without putting the secret on the timing path.
 type gateScreens struct {
 	mu sync.Mutex
 	m  map[string]gateScreen
+}
+
+// gateTokenDigest is the key one gate token is stored under.
+func gateTokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 func (g *gateScreens) remember(token string, screen gateScreen) {
@@ -47,8 +63,9 @@ func (g *gateScreens) remember(token string, screen gateScreen) {
 	if g.m == nil {
 		g.m = map[string]gateScreen{}
 	}
+	screen.Token = token
 	screen.seen = time.Now()
-	g.m[token] = screen
+	g.m[gateTokenDigest(token)] = screen
 }
 
 func (g *gateScreens) lookup(token string) (gateScreen, bool) {
@@ -58,7 +75,7 @@ func (g *gateScreens) lookup(token string) (gateScreen, bool) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	screen, ok := g.m[token]
+	screen, ok := g.m[gateTokenDigest(token)]
 	if !ok {
 		return gateScreen{}, false
 	}
@@ -79,12 +96,12 @@ func (g *gateScreens) tokenForDesktopUser(tenantID, desktopUser string) (string,
 	defer g.mu.Unlock()
 	var found string
 	var seen time.Time
-	for token, screen := range g.m {
+	for _, screen := range g.m {
 		if screen.TenantID != tenantID || screen.UserID != owner || screen.BotID != bot {
 			continue
 		}
 		if found == "" || screen.seen.After(seen) {
-			found, seen = token, screen.seen
+			found, seen = screen.Token, screen.seen
 		}
 	}
 	return found, found != ""

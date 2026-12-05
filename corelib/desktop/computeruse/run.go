@@ -338,6 +338,19 @@ func ProbeText(out map[string]any, frame desktop.Shot) string {
 // app_probe. Window coordinates are screenshot pixels like clicks.
 func CtlRequest(action string, args map[string]any, frame desktop.Shot) (map[string]any, error) {
 	switch action {
+	case "request_authorization":
+		// The bot asks the person on the other side of the screen for an
+		// authorization it cannot give itself. The secret never travels
+		// through the bot: the person answers on their own machine.
+		reason := StringArg(args, "reason", "message", "why")
+		if strings.TrimSpace(reason) == "" {
+			return nil, fmt.Errorf("request_authorization requires a reason")
+		}
+		req := map[string]any{"op": desktop.CtlAuthRequired, "reason": reason}
+		if title := StringArg(args, "title"); strings.TrimSpace(title) != "" {
+			req["title"] = title
+		}
+		return req, nil
 	case "clipboard_get":
 		kind := StringArg(args, "kind", "format")
 		if kind != "image" {
