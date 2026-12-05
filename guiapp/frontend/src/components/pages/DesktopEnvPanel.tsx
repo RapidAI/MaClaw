@@ -66,6 +66,7 @@ function deviceKindLabel(lang: string, kind: string, os?: string): string {
         case DESKTOP_ENV_IOS_SIMULATOR:
             return tailText(lang, 'iOS Simulator', 'iOS 模拟器');
         case DESKTOP_ENV_MACOS:
+        case '':
             /* Only a Mac names its own screen "macOS"; everywhere else the
              * hub knows this computer without a device kind. */
             return os === 'darwin'
@@ -264,8 +265,10 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     }, [refresh]);
 
     /* The simulator is a computer of its own. It can only be picked on a
-     * Mac with a booted simulator. */
-    const simulatorReady = status.os === 'darwin' && Boolean(status.simulator_ok);
+     * Mac with a booted simulator, and only a Mac has two computers to
+     * pick from at all. */
+    const isMac = status.os === 'darwin';
+    const simulatorReady = isMac && Boolean(status.simulator_ok);
     const selectedDevices = useMemo(() => {
         const out: string[] = [];
         if (wantMacOS) out.push(DESKTOP_ENV_MACOS);
@@ -490,26 +493,37 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     <div className="utilities-devenv-row" data-testid="desktop-env-devices-picker">
                         <span className="utilities-devenv-row__label">{tailText(lang, 'Computers', '电脑')}</span>
                         <span className="utilities-devenv-row__value">
-                            <label>
-                                <input
-                                    type="checkbox"
-                                    data-testid="desktop-env-device-macos"
-                                    checked={wantMacOS}
-                                    disabled={busy}
-                                    onChange={(event) => setWantMacOS(event.target.checked)}
-                                />
-                                {tailText(lang, 'This Mac', 'macOS 本机')}
-                            </label>
-                            <label>
-                                <input
-                                    type="checkbox"
-                                    data-testid="desktop-env-device-ios"
-                                    checked={wantSimulator && simulatorReady}
-                                    disabled={busy || !simulatorReady}
-                                    onChange={(event) => setWantSimulator(event.target.checked)}
-                                />
-                                {tailText(lang, 'iOS Simulator', 'iOS 模拟器')}
-                            </label>
+                            {isMac ? (
+                                <>
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            data-testid="desktop-env-device-macos"
+                                            checked={wantMacOS}
+                                            disabled={busy}
+                                            onChange={(event) => setWantMacOS(event.target.checked)}
+                                        />
+                                        {tailText(lang, 'This Mac', 'macOS 本机')}
+                                    </label>
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            data-testid="desktop-env-device-ios"
+                                            checked={wantSimulator && simulatorReady}
+                                            disabled={busy || !simulatorReady}
+                                            onChange={(event) => setWantSimulator(event.target.checked)}
+                                        />
+                                        {tailText(lang, 'iOS Simulator', 'iOS 模拟器')}
+                                    </label>
+                                </>
+                            ) : (
+                                /* Every platform but a Mac has this machine's own
+                                 * screen and nothing else, so the computer is a
+                                 * fact here, not a choice. */
+                                <span data-testid="desktop-env-device-own">
+                                    {tailText(lang, 'This computer', '这台电脑')}
+                                </span>
+                            )}
                         </span>
                     </div>
                 </div>

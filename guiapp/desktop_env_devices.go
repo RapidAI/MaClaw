@@ -338,6 +338,7 @@ func (s *desktopEnvService) deviceMux(dev *desktopEnvDevice) *http.ServeMux {
 			fn(w, r.WithContext(context.WithValue(r.Context(), desktopEnvDeviceKey{}, dev)))
 		}
 	}
+	mux.HandleFunc("/v1/desktops/ensure", wrap(s.handleEnsure))
 	mux.HandleFunc("/v1/desktops/session", wrap(s.handleSession))
 	mux.HandleFunc("/v1/desktops/view", wrap(s.handleView))
 	mux.HandleFunc("/v1/desktops/screenshot", wrap(s.handleScreenshot))

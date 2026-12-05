@@ -478,6 +478,33 @@ func randomDesktopToken() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
+// handleEnsure answers the hub's "is this desktop up" call. The hub asks
+// before every session, so a computer that does not answer cannot hold a
+// bot's screen. A registered computer is its own desktop: there is no
+// container to start, so the screen is up as soon as the machine answers.
+// The iOS Simulator is up only while its runtime is. The answer starts
+// nothing and holds nothing.
+func (s *desktopEnvService) handleEnsure(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	dev := s.deviceOf(r)
+	kind := desktopEnvTargetHost
+	status := "running"
+	if dev != nil && dev.serves() == iosSimTargetKind {
+		kind = iosSimTargetKind
+		if check := s.iosSim(); !check.Available {
+			status = "asleep"
+		}
+	}
+	writeDesktopJSON(w, map[string]any{
+		"status":       status,
+		"display":      ":gui",
+		"desktop_type": kind,
+	})
+}
+
 // handleSession opens a desktop session on the computer the request
 // arrived on. A computer serves one device, so a request for another
 // device is refused with a clear reason.
@@ -519,7 +546,7 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	novnc := ""
 	if granted && addr != "" {
 		ticket := s.mintFrameTicket(dev)
-		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1"
+		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 	}
 	writeDesktopJSON(w, map[string]any{
 		"cdp_url":       "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/cdp",
@@ -561,7 +588,7 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	novnc := ""
 	if held && addr != "" {
 		ticket := s.mintFrameTicket(dev)
-		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1&view_only=1"
+		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
 	}
 	writeDesktopJSON(w, map[string]any{
 		"display":       ":gui",
@@ -951,13 +978,15 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/input"):
 			s.writeIOSSimTicketInput(w, r, item)
-		case strings.HasSuffix(r.URL.Path, "vnc.html"):
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write([]byte(iosSimViewerHTML()))
+		case desktopEnvViewerPage(r.URL.Path):
+			writeDesktopEnvViewer(w, iosSimViewerHTML())
 		default:
 			s.writeIOSSimPNG(w, r, item.UDID)
 		}
+		return
+	}
+	if desktopEnvViewerPage(r.URL.Path) {
+		writeDesktopEnvViewer(w, desktopEnvHostViewerHTML())
 		return
 	}
 	s.handleScreenshot(w, r)

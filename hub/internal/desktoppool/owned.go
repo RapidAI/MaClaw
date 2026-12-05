@@ -31,10 +31,17 @@ func NodeBaseURL(nodeID string) string {
 
 const tunnelMarker = "/v1/desktops/tunnel/"
 
+// frameMarker is the viewer's own path on a computer that is its own
+// desktop (the GUI desktop environment service). The ticket in the path is
+// the credential, so the hub publishes it like a tunnel address instead of
+// handing out an address only that one machine can reach.
+const frameMarker = "/v1/desktops/frame/"
+
 // nodeEndpoint moves a CDP or noVNC URL a node's desktopd returned onto the
 // node's virtual origin. desktopd builds it from its own listener or public
 // name, which Hub and MaClawSrv cannot reach. Gate userinfo, the tunnel path
-// and the query are kept. A URL that is not a desktopd tunnel is unchanged.
+// and the query are kept. A URL that is not a desktopd tunnel and not a
+// computer's own picture is unchanged.
 func nodeEndpoint(server Server, raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.TrimSpace(server.NodeID) == "" {
@@ -46,6 +53,9 @@ func nodeEndpoint(server Server, raw string) string {
 	}
 	path := parsed.EscapedPath()
 	at := strings.Index(path, tunnelMarker)
+	if at < 0 {
+		at = strings.Index(path, frameMarker)
+	}
 	if at < 0 {
 		return raw
 	}

@@ -70,6 +70,12 @@ func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 		}
 	}
 	s.handoff[token] = handoffView{origin: parsed.Scheme + "://" + parsed.Host, base: base, until: now.Add(2 * time.Hour), bearer: bearer, desktopKey: desktopKey}
+	// A page that is not a noVNC page - a computer that shows its own screen
+	// as a picture - keeps its own name. The viewer asks for the H.264
+	// stream of a noVNC page, and a picture page has no stream to ask for.
+	if page := handoffPageName(parsed.Path); page != "vnc.html" {
+		return "/api/v1/desktop-handoff/" + token + "/" + page
+	}
 	socketPath := "api/v1/desktop-handoff/" + token + "/websockify"
 	return "/api/v1/desktop-handoff/" + token + "/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=1000&path=" + url.QueryEscape(socketPath)
 }
@@ -198,6 +204,16 @@ func handoffBaseFromRaw(raw string) string {
 		return ""
 	}
 	return base
+}
+
+// handoffPageName is the page a published desktop answer points at. Only a
+// file name is kept: anything else is the historical noVNC page.
+func handoffPageName(urlPath string) string {
+	name := path.Base(urlPath)
+	if name == "." || name == "/" || !strings.Contains(name, ".") {
+		return "vnc.html"
+	}
+	return name
 }
 
 // handoffBase is the directory of the upstream noVNC page. "/" means the

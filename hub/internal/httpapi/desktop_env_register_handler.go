@@ -108,13 +108,7 @@ func PostDesktopEnvRegisterHandler(identity desktopEnvAccounts, reg *edgenode.Re
 		capture := &desktopEnvRegisterCapture{header: http.Header{}, status: http.StatusOK}
 		PostEdgeEnrollHandler(reg, pool, bots).ServeHTTP(capture, req)
 		if capture.status != http.StatusCreated {
-			for key, values := range capture.header {
-				for _, value := range values {
-					w.Header().Add(key, value)
-				}
-			}
-			w.WriteHeader(capture.status)
-			_, _ = w.Write(capture.body.Bytes())
+			desktopEnvRegisterWriteFailure(w, capture)
 			return
 		}
 		out := map[string]any{}
@@ -147,6 +141,39 @@ func desktopEnvRegisterAccount(ctx context.Context, identity desktopEnvAccounts,
 		return "", errors.New("this account is not yours; a computer for another account needs a verification code")
 	}
 	return resolved.UserID, nil
+}
+
+// desktopEnvRegisterWriteFailure passes the answer of the edge enroll
+// path to the client. A recording that failed asks for a new enrollment
+// code, which is not what the client does: the client registers itself and
+// the hub issues the code.
+func desktopEnvRegisterWriteFailure(w http.ResponseWriter, capture *desktopEnvRegisterCapture) {
+	body := capture.body.Bytes()
+	var failure struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &failure) == nil && failure.Code == "EDGE_ENROLL" &&
+		strings.Contains(failure.Message, "issue a new code") {
+		failure.Message = "the hub could not record this computer; try again"
+		body, _ = json.Marshal(map[string]any{
+			"ok":      false,
+			"code":    failure.Code,
+			"message": failure.Message,
+			"error": map[string]any{
+				"message": failure.Message,
+				"type":    "invalid_request_error",
+				"code":    failure.Code,
+			},
+		})
+	}
+	for key, values := range capture.header {
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
+	}
+	w.WriteHeader(capture.status)
+	_, _ = w.Write(body)
 }
 
 // desktopEnvRegisterCapture keeps the answer of the edge enroll path so the

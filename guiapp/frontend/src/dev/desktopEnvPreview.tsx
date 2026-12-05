@@ -14,27 +14,31 @@ import '../components/bots/DesktopBotWorkspace.css'
 import { DesktopEnvPanel } from '../components/pages/DesktopEnvPanel'
 import { BotEditDialog } from '../components/bots/BotEditDialog'
 
+const previewOS = new URLSearchParams(window.location.search).get('os') === 'windows' ? 'windows' : 'darwin'
 const authStatus = {
     enabled: true,
     status: 'online',
     hub_url: 'https://hub.example.com',
     default_hub: 'https://hub.example.com',
     account: 'alice@example.com',
-    os: 'darwin',
+    os: previewOS,
     mode: 'queue',
     online: true,
-    simulator_ok: true,
-    simulator_name: 'iPhone 15',
-    machine_name: 'MacBook-Pro',
+    simulator_ok: previewOS === 'darwin',
+    simulator_name: previewOS === 'darwin' ? 'iPhone 15' : '',
+    simulator_reason: previewOS === 'darwin' ? '' : 'iOS Simulator is only available on macOS',
+    machine_name: previewOS === 'darwin' ? 'MacBook-Pro' : 'DESKTOP-7K2M9Q',
     auth_required: true,
     auth_request_id: 'req-1',
     auth_title: '安装驱动需要管理员权限',
     auth_reason: '驱动安装程序要一个管理员密码；请在本机自己完成提权，密码不会经过机器人。',
     auth_device: 'macos',
-    devices: [
-        { device: 'macos', node_id: 'node_mac', name: 'MacBook-Pro', online: true },
-        { device: 'ios_simulator', node_id: 'node_sim', name: 'MacBook-Pro · iOS 模拟器', online: true },
-    ],
+    devices: previewOS === 'darwin'
+        ? [
+            { device: 'macos', node_id: 'node_mac', name: 'MacBook-Pro', online: true },
+            { device: 'ios_simulator', node_id: 'node_sim', name: 'MacBook-Pro · iOS 模拟器', online: true },
+        ]
+        : [{ device: 'macos', node_id: 'node_win', name: 'DESKTOP-7K2M9Q', online: true }],
 }
 
 const wailsShim: Record<string, (...args: unknown[]) => Promise<unknown>> = {
@@ -69,9 +73,10 @@ const computer = {
     quota: '已用 1 / 5',
     locked: false,
     cloudLabel: '云端电脑',
-    localLabel: '本地电脑',
-    serverLegend: '用哪台电脑',
     serverMissing: '请选择一台本地电脑',
+    runHereTag: '本机运行',
+    runCloudTag: '云端运行',
+    computerHint: 'Bot 的大脑默认在云端运行；标了「本机运行」的电脑会在那台机器上运行 Bot，其余电脑由云端远程控制。',
     server: 'dn_a',
     servers: [
         { id: 'dn_a', label: 'znsoft@192.168.1.49' },
@@ -81,10 +86,10 @@ const computer = {
     desktopTypes: [
         { id: 'linux', label: 'Linux 远程桌面' },
         { id: 'android_tablet', label: 'Android 平板' },
+        { id: 'android_phone', label: 'Android 手机' },
     ],
     desktopType: 'linux',
-    computerLegend: '画面来自哪台电脑',
-    computerCloudLabel: '云端电脑',
+    computerLegend: '用哪台电脑',
     computers: [
         { id: 'node_mac', label: 'MacBook-Pro · macOS', deviceKind: 'macos', online: true },
         { id: 'node_sim', label: 'MacBook-Pro · iOS 模拟器', deviceKind: 'ios_simulator', online: true },

@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,7 +459,7 @@ func (s *desktopEnvService) writeIOSSimSession(w http.ResponseWriter, account, b
 	novnc := ""
 	if granted && addr != "" {
 		ticket := s.mintFrameTicketFor(iosSimTargetKind, check.UDID, botID)
-		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1"
+		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 	}
 	writeDesktopJSON(w, map[string]any{
 		"display":       check.UDID,
@@ -497,7 +497,7 @@ func (s *desktopEnvService) writeIOSSimView(w http.ResponseWriter, account, botI
 	novnc := ""
 	if held && addr != "" {
 		ticket := s.mintFrameTicketFor(iosSimTargetKind, check.UDID, botID)
-		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1&view_only=1"
+		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
 	}
 	state := "unavailable"
 	if check.Available {
@@ -823,4 +823,3 @@ func gestureIOSSimWith(ctx context.Context, run iosSimRunner, udid string, args 
 	}
 	return nil
 }
-

@@ -41,9 +41,34 @@ describe('desktop environment registration', () => {
         render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
         const simulator = await screen.findByTestId('desktop-env-device-ios');
         expect((simulator as HTMLInputElement).disabled).toBe(false);
+        const picker = await screen.findByTestId('desktop-env-devices-picker');
+        expect(picker.textContent || '').toContain('macOS 本机');
         fireEvent.click(simulator);
         fireEvent.click(screen.getByTestId('desktop-env-register'));
         await waitFor(() => expect(appMock().RegisterDesktopEnv).toHaveBeenCalledWith('https://connected.example', 'alice@example.com', ['macos', 'ios_simulator']));
+    });
+
+    /* Only a Mac has two computers to pick from. Every other platform has
+     * this machine's own screen and nothing else. */
+    it('offers only this computer on a platform that is not a Mac', async () => {
+        appMock().GetDesktopEnvStatus.mockResolvedValue({
+            enabled: false,
+            status: 'offline',
+            os: 'windows',
+            default_hub: 'https://connected.example',
+            account: 'alice@example.com',
+            simulator_ok: false,
+            simulator_reason: 'iOS Simulator is only available on macOS',
+            mode: 'queue',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        const picker = await screen.findByTestId('desktop-env-devices-picker');
+        expect(picker.textContent || '').toContain('这台电脑');
+        expect(picker.textContent || '').not.toContain('macOS');
+        expect(picker.textContent || '').not.toContain('iOS 模拟器');
+        expect(screen.queryByTestId('desktop-env-device-ios')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-env-register'));
+        await waitFor(() => expect(appMock().RegisterDesktopEnv).toHaveBeenCalledWith('https://connected.example', 'alice@example.com', ['macos']));
     });
 
     it('registers the account the user typed', async () => {
