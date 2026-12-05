@@ -3350,3 +3350,20 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   同步不再开始新的 clone。
 - 管理页脚本改了要同步 bump `index.html` 里 `online-help-tab.js?v=…` 的
   版本号（静态缓存按 URL 走）。
+
+## 桌面环境服务：私有电脑注册 + 「需要人工授权」信号（guiapp + hub + corelib/desktop）
+
+- GUI 内置的「桌面环境服务」（UtilitiesPage → DesktopEnvPanel，`guiapp/desktop_env_*.go`）按「像私有 Bot 一样注册」工作：填 Hub 地址（默认当前登录的 Hub）+ 使用者 id（email 或手机号），把这台电脑注册成该使用者的私有电脑；取消注册会移除所有电脑并释放会话。
+- 使用者 id **允许代他人注册**：自己账号免验证码；他人账号必须走邮箱/短信验证码证明占有（Hub `POST /api/v1/bots/desktop-env/claim` 发码、`/api/v1/bots/desktop-env/claim/verify` 验码；`desktopEnvClaimRateAllow` 同 tenant+请求方 10 分钟 5 次）。Hub 不信用户手打的字符串，自己去查账号（`desktopEnvClaimAccount`），所以打错字不能凭空造出一个账号。只有当前登录的 Hub 免码，换 Hub 保留「粘贴注册码」兜底。
+- **桌面注册是客户端主动注册的，不再要人发注册码**：GUI 调 `POST /api/v1/bots/desktop-env/enroll`（机器鉴权），Hub 在这一次调用里内部签发并立即消费一次性码（`IssueDesktopEnvCodeBy` → `PostEdgeEnrollHandler`），**码不出 Hub**，所以自己的电脑不用再找管理员要码。账号只能是自己那个：Hub 把手打的帐号解析成 user id 再跟 principal 比，不是本人的就 403 `DESKTOP_ENV_ACCOUNT`，GUI 随即回退到 claim/verify（验证码流程）；Hub 还没有这个端点（老版本）时 GUI 收到 404 同样回退，行为与从前一致。
+- **粘贴注册码那条路留着**（跨 Hub、无法自动换取码时）：`POST /api/v1/edge/desktop-env/enroll` 先 `Peek` 读码的 device_kind，设备不匹配就**不烧码**，再 `Spend` + `IssueDesktopEnvCodeBy`（`hub/internal/httpapi/desktop_env_handler.go`）。
+- **电脑列表以 Hub 的帐号清单为准**：创建 bot 时能选的电脑来自 `GET /api/v1/bots/desktop-node`（GUI `GetDesktopEnvComputers`），那是**账号级**清单而不是这台机器装过什么——同帐号的另一台机器注册的私有桌面也在里面，所以别的机器上同帐号同样能选到。srv 那组也是 Hub 的清单（`ListDesktopNodes` 把 Hub 节点并进本地记录，本地文件只是缓存）。
+- macOS 本机与 iOS 模拟器**各自算一台独立电脑** = 两个 Hub 节点（各自凭据/端口/隧道/节点名）：节点名 = 机器名，模拟器那台 = `<机器名> · iOS 模拟器`（≤80 字符）。
+- **srv 与电脑解耦**：bot 的 agent 跑在云端或私有 srv 上，电脑只提供画面。字段是 `Bot.ComputerNodeID`（JSON `computer_node_id`），和 `node_id`（srv/节点）不是一回事；`botmgmt.desktopComputerFor` 优先用 `bot.ComputerNodeID` 选画面来源，`botmgmt.CreateBotForUserDesktopKindWithComputer` / GUI `CreateDesktopBotWithComputerChoice` 走这条路径，自带电脑时跳过 `CloudDesktopAssigned` 检查。
+- 创建 bot 的界面：`BotEditDialog` 的「画面来自哪台电脑」radio 组，列表来自 `GET /api/v1/bots/desktop-node`（GUI `GetDesktopEnvComputers`）。`onSubmit` 第 7 位参数统一传字符串，空串 = 云端电脑。
+- **「需要人工授权」是机器人发起的、等人回答的信号，不是提权助手**：机器人调 `request_authorization`（`corelib/desktop/computeruse`；MCP 工具 `desktop_request_authorization`，Control 作用域）→ Hub `/mcp` → 节点隧道 → GUI `/v1/desktops/ctl` → 面板弹「需要人工授权」卡片 → **人自己完成提权**（管理员/UAC 弹窗，密码不经过机器人）→ 点「我已完成授权」/「拒绝」→ 答案回传机器人。GUI 不代填密码、不存密码，也没有 UAC helper 服务。
+- 等待有界：`desktopEnvAuthWait` = 30s（可变 var，测试可缩）。超时后请求**保持打开**，机器人再问一次拿到同一个 request id；拒绝返回 `ok:false` + 「the person on this computer declined the authorization」。同 bot + 同 reason + 同 device 的重复请求合并成一条，不叠提示。已答复的请求留 10 分钟（`desktopEnvAuthHistory`），进程内最多 32 条（`desktopEnvAuthLimit`）。
+- 令牌一致：GUI 注册用的 `dev.state.Token` = 注册时的 `desktopd_key` = Hub 侧 AccessToken；GUI 隧道路由 `{edgelink.TargetDesktopd: addr}`。跨 Hub 的 `unregister` 仍用当前 GUI 的机器令牌，对非本 Hub 的节点注销可能失败。
+- 边界：Linux 容器侧的 desktopd 不认识 `auth_required`（supervisor `CTL_OPS` 未命中 → 干净报错 `unknown op 'auth_required'`），该 op 只服务 GUI 托管的本机电脑；`SetBotDesktopMode`（把无桌面 bot 改成有桌面）仍要求云电脑，需求只覆盖创建流程。
+- 视觉预览：`guiapp/frontend/desktop-env-preview.html` + `src/dev/desktopEnvPreview.tsx`（vite dev 打开；`?theme=dark` 暗色、`?view=dialog` 只看创建 bot 的电脑选择器）。预览必须自己 import 面板/弹窗各自的样式表（`UtilitiesPage.css` / `DesktopBotWorkspace.css`），否则排版是假的；主题属性要挂在 `#root` 上，不能挂 `<html>`（深色令牌与 `:root` 浅色令牌同为 (0,1,0) 特异度，挂在同一元素上由源码顺序决胜负）。
+

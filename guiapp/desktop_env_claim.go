@@ -35,9 +35,37 @@ type desktopEnvClaim struct {
 	SentTo   string            `json:"sent_to"`
 }
 
-// register claims the account on the hub and enrolls one computer per
-// selected device. The account is named the way a person names somebody
-// else: an email address or a phone number.
+// The two answers that send a registration down another road instead of
+// ending it.
+var (
+	// errDesktopEnvAccountRefused means the hub will not register this
+	// computer for the named account without proof. The verification code
+	// flow is the road that leads on.
+	errDesktopEnvAccountRefused = errors.New("this account is not yours")
+	// errDesktopEnvNoDirectRegister means the hub has no direct
+	// registration endpoint. An older hub registers the computer the way
+	// it always did.
+	errDesktopEnvNoDirectRegister = errors.New("this hub has no direct registration")
+)
+
+// desktopEnvErrorCodeIs reports whether a hub failure carried a code.
+func desktopEnvErrorCodeIs(err error, code string) bool {
+	var coded *desktopCodedError
+	if !errors.As(err, &coded) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(coded.Code), strings.TrimSpace(code))
+}
+
+// register registers this computer with a hub as a private computer of the
+// named account, the way a private bot registers. The client registers
+// itself: the hub issues the enrollment code and spends it, so nobody has
+// to hand out a code for a computer the person owns.
+//
+// The account is named the way a person names somebody else: an email
+// address or a phone number. A hub that will not register the computer for
+// that account asks for a verification code instead, and the registration
+// continues there.
 func (s *desktopEnvService) register(ctx context.Context, hubURL, account string, devices []string) error {
 	if s == nil {
 		return errors.New("desktop environment is unavailable")
@@ -54,7 +82,35 @@ func (s *desktopEnvService) register(ctx context.Context, hubURL, account string
 	if account == "" {
 		return errors.New("this GUI is not signed in to a MaClaw account")
 	}
+	// The direct registration carries the account id of this GUI when the
+	// named account is the one this GUI is signed in to: the hub compares
+	// it with the caller, so the registration does not depend on the
+	// account row of an address. A named account that is somebody else's
+	// is refused by the hub, and the verification code flow takes over.
+	direct := s.registrationOwnAccount(account)
+	if direct == "" {
+		direct = account
+	}
+	err = s.registerDirect(ctx, hub, direct, kinds)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, errDesktopEnvAccountRefused) && !errors.Is(err, errDesktopEnvNoDirectRegister) {
+		return desktopEnvClaimError(err)
+	}
 	return s.claimAndEnroll(ctx, hub, account, kinds)
+}
+
+// registerDirect registers every computer with the hub directly. The hub
+// issues and spends the enrollment code itself, so the person never has to
+// ask an administrator for one.
+func (s *desktopEnvService) registerDirect(ctx context.Context, hub, account string, kinds []string) error {
+	for _, kind := range kinds {
+		if err := s.enrollDeviceDirect(ctx, hub, account, kind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // registrationAccount is the account a registration names. The hub reads an
@@ -72,6 +128,26 @@ func (s *desktopEnvService) registrationAccount(typed string) string {
 		}
 	}
 	return typed
+}
+
+// registrationOwnAccount is the account id of this GUI when the named
+// account is the one this GUI is signed in to, and empty when the named
+// account is somebody else's. The id is what the hub compares with the
+// caller, so a registration does not depend on the account row of an
+// address.
+func (s *desktopEnvService) registrationOwnAccount(typed string) string {
+	typed = strings.TrimSpace(typed)
+	own := strings.TrimSpace(s.account())
+	if own == "" {
+		return ""
+	}
+	if typed == "" || typed == own {
+		return own
+	}
+	if email := strings.TrimSpace(s.accountEmail()); email != "" && strings.EqualFold(typed, email) {
+		return own
+	}
+	return ""
 }
 
 // accountEmail is the address this GUI signed in with.
@@ -259,6 +335,10 @@ func desktopEnvClaimError(err error) error {
 				return fmt.Errorf("%s", coded.Message)
 			}
 			return errors.New("the hub refused this registration")
+		case "DESKTOP_ENV_ENROLL":
+			return errors.New("the hub refused this registration")
+		case "EDGE_DISABLED":
+			return errors.New("desktop registration is disabled on this hub")
 		}
 	}
 	return err

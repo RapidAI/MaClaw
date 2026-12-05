@@ -33359,19 +33359,41 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   gap: 6px;
   flex-shrink: 0;
 }
+/* CTA rides the shared primary-button vocabulary (--theme-primary fill +
+   --theme-on-primary text) so it matches the scheme accent in light AND
+   dark — the hard-coded near-black pill fought the blue glass card.
+   Hover mixes the fill toward --theme-text-primary (dark ink in light
+   schemes, light ink in dark ones), which DEEPENS the gap to the on-primary
+   text in both; the page-bg mix the workbench segments use would lighten a
+   light-theme fill to ~3.8:1 under 12px white text. */
 .mc-pinned-banner__cta {
   padding: 5px 14px;
   border: 0;
   border-radius: 999px;
-  background: #1f1f1f;
-  color: #ffffff;
+  background: var(--theme-primary, #2e75cb);
+  color: var(--theme-on-primary, #ffffff);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.4;
   cursor: pointer;
+  box-shadow: 0 1px 2px rgba(20, 35, 60, .18);
+  transition: background 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 }
 .mc-pinned-banner__cta:hover {
-  background: #000000;
+  background: color-mix(in srgb, var(--theme-primary, #2e75cb) 90%, var(--theme-text-primary, #17212f));
+  box-shadow: 0 2px 5px rgba(20, 35, 60, .24);
+}
+.mc-pinned-banner__cta:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 2px rgba(20, 35, 60, .18);
+}
+.mc-pinned-banner__cta:focus-visible {
+  outline: 2px solid var(--theme-primary, #2e75cb);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-pinned-banner__cta { transition: none; }
+  .mc-pinned-banner__cta:active { transform: none; }
 }
 .mc-pinned-banner__close {
   position: absolute;
@@ -33527,13 +33549,15 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   z-index: 99999;
 }
 /* Shared frosted glass: pinned banner and the login popover.
-   25% see-through. The wide blur turns the list behind into a color
-   wash, so task titles do not stay readable through the copy.
-   The border stays the solid theme edge so the card keeps a silhouette. */
+   ~38% see-through (2026-12-05 retune: 75% fill under a 32px blur read as a
+   fully opaque tinted card). The softer blur still turns the list behind
+   into a color wash, so task titles do not stay readable through the copy,
+   but the card now reads as glass. The border stays the solid theme edge
+   so the card keeps a silhouette. */
 .mc-pinned-banner,
 .mc-workbench-status-popover {
-  background: color-mix(in srgb, var(--theme-surface, #ffffff) 75%, transparent);
-  backdrop-filter: blur(32px) saturate(1.5);
+  background: color-mix(in srgb, var(--theme-surface, #ffffff) 62%, transparent);
+  backdrop-filter: blur(18px) saturate(1.35);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .mc-pinned-banner,

@@ -214,6 +214,75 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		return errors.New("enrollment response is missing a secret")
 	}
 	out.HubURL = hub
+	return s.saveEnrolledDevice(ctx, hub, account, kind, name, simulator, key, out)
+}
+
+// enrollDeviceDirect registers one computer of the account this GUI is
+// signed in to. The client registers itself: it carries no registration
+// code, and the hub issues and spends the one-time code itself. Nobody has
+// to hand out a code for a computer the person owns.
+//
+// A hub that will not register this computer for the named account answers
+// with DESKTOP_ENV_ACCOUNT, and a hub that has no such endpoint answers
+// with 404. Both are not the end of the registration: the caller then goes
+// the way the hub asks for.
+func (s *desktopEnvService) enrollDeviceDirect(ctx context.Context, hub, account, kind string) error {
+	if s == nil {
+		return errors.New("desktop environment is unavailable")
+	}
+	kind = desktopEnvDeviceKind(kind)
+	key, err := randomDesktopToken()
+	if err != nil {
+		return err
+	}
+	account = strings.TrimSpace(account)
+	if account == "" {
+		account = s.account()
+	}
+	if account == "" {
+		return errors.New("this GUI is not signed in to a MaClaw account")
+	}
+	simulator := ""
+	if kind == iosSimTargetKind {
+		simulator = s.iosSim().UDID
+	}
+	name := s.deviceName(kind)
+	body := map[string]any{
+		"account":      account,
+		"name":         name,
+		"device":       s.hubDeviceKind(kind),
+		"desktopd_key": key,
+		"version":      "gui-desktopd",
+	}
+	out := struct {
+		edgelink.Credentials
+		Account string `json:"account"`
+	}{}
+	status, err := s.app.desktopBotExchange(ctx, http.MethodPost, "/api/v1/bots/desktop-env/enroll", body, &out, 30*time.Second, nil)
+	if err != nil {
+		switch {
+		case status == http.StatusForbidden:
+			return fmt.Errorf("%w: %w", errDesktopEnvAccountRefused, err)
+		case status == http.StatusNotFound && !desktopEnvErrorCodeIs(err, "EDGE_DISABLED"):
+			return fmt.Errorf("%w: %w", errDesktopEnvNoDirectRegister, err)
+		}
+		return err
+	}
+	if out.NodeID == "" || out.NodeSecret == "" {
+		return errors.New("enrollment response is missing a secret")
+	}
+	out.HubURL = hub
+	registered := strings.TrimSpace(out.Account)
+	if registered == "" {
+		registered = account
+	}
+	return s.saveEnrolledDevice(ctx, hub, registered, kind, name, simulator, key, out.Credentials)
+}
+
+// saveEnrolledDevice remembers one registered computer and brings it back.
+// One computer is one node: a second registration of the same computer
+// replaces the old node instead of leaving it behind.
+func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account, kind, name, simulator, key string, creds edgelink.Credentials) error {
 	dev := s.device(kind)
 	s.mu.Lock()
 	previous := dev.state.Creds
@@ -231,12 +300,15 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		Name:      name,
 		Simulator: simulator,
 		Token:     key,
-		Creds:     out,
+		Creds:     creds,
 	}
 	s.prefs.Enabled = true
 	s.prefs.HubURL = hub
 	s.status = desktopenv.StatusOnline
 	s.errText = ""
+	if account != "" {
+		s.claim = desktopEnvClaimState{Account: account}
+	}
 	s.mu.Unlock()
 	if err := s.writeState(); err != nil {
 		return err

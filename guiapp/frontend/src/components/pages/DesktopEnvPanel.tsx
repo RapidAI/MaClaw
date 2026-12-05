@@ -164,6 +164,8 @@ function desktopEnvErrorText(lang: string, raw: string, os?: string): string {
             return tailText(lang, 'Too many registration attempts; try again later.', '注册请求过于频繁，请稍后再试。');
         case 'the hub refused this registration':
             return tailText(lang, 'The hub refused this registration.', 'Hub 拒绝了这次注册。');
+        case 'desktop registration is disabled on this hub':
+            return tailText(lang, 'Desktop registration is disabled on this hub.', '此 Hub 已关闭桌面注册。');
         case 'this hub cannot issue a registration code; paste an enrollment code instead':
             return tailText(lang, 'This hub cannot issue a registration code; paste an enrollment code instead.', '此 Hub 无法自动换取注册码，请粘贴注册码。');
         case 'the verification code is required':
@@ -457,8 +459,8 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                 <p className="utilities-page__subtitle">
                     {tailText(
                         lang,
-                        'This computer registers as a private computer of one account, the way a private bot registers. Unregistering removes every computer and releases the session.',
-                        '这台电脑像私有 Bot 一样注册成某个帐号的私有电脑。取消注册会移除所有电脑并释放会话。',
+                        'This computer registers as a private computer of one account, the way a private bot registers: your own account registers right away, and another account gets a verification code. Unregistering removes every computer and releases the session.',
+                        '这台电脑像私有 Bot 一样注册成某个帐号的私有电脑：填自己的帐号直接注册，填别人的帐号 Hub 会给那个帐号发验证码。取消注册会移除所有电脑并释放会话。',
                     )}
                 </p>
                 <div className="utilities-devenv-grid">
