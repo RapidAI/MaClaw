@@ -1009,6 +1009,14 @@ func NewRouter(
 	mux.HandleFunc("GET /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	mux.HandleFunc("POST /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	mux.HandleFunc("GET /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	// Assistant sessions: one main session plus named sessions, shared by
+	// phone and desktop.
+	mux.HandleFunc("GET /api/mobile/agent/sessions", MobileAgentSessionsHandler(identity))
+	mux.HandleFunc("POST /api/mobile/agent/sessions", MobileAgentSessionsHandler(identity))
+	mux.HandleFunc("PATCH /api/mobile/agent/sessions/{sessionId}", MobileAgentSessionHandler(identity))
+	mux.HandleFunc("DELETE /api/mobile/agent/sessions/{sessionId}", MobileAgentSessionHandler(identity))
+	mux.HandleFunc("GET /api/mobile/agent/sessions/{sessionId}/messages", MobileAgentSessionMessagesHandler(identity))
+	mux.HandleFunc("GET /api/mobile/agent/sessions/{sessionId}/tasks", MobileAgentSessionTasksHandler(identity))
 	// Meeting recordings use a resumable audio protocol, separate from the
 	// 25 MiB document-import path.
 	mux.HandleFunc("POST /api/mobile/meeting-recordings", MobileMeetingRecordingsHandler(identity))

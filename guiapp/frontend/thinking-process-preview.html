@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Thinking process (思考过程) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* #App only carries the theme tokens (the product #App layout rules do
+         not reach an inner preview layout). */
+      .tcp-page { box-sizing: border-box; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 28px; align-items: center; width: 100%; }
+      .tcp-section { width: 720px; max-width: 100%; flex: 0 0 auto; }
+      .tcp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 0 0 8px 2px; letter-spacing: 0.02em; }
+      .tcp-bubble { width: 720px; max-width: 100%; box-sizing: border-box; padding: 14px 18px; border-radius: 14px; border: 1px solid var(--theme-border, #d5e0ef); background: var(--theme-surface, #fff); }
+      .tcp-trail { width: 720px; max-width: 100%; box-sizing: border-box; padding: 14px 18px; border-radius: 14px; border: 1px solid var(--theme-border, #d5e0ef); background: var(--theme-surface, #fff); }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/thinkingProcessPreview.tsx" type="module"></script>
+</body>
+</html>

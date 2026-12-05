@@ -301,9 +301,11 @@ func onlineHelpFixedRoot(base string) (string, error) {
 // onlineHelpKnowledgeSearchOptions binds the caller-pinned identity and the
 // declared read-shaping family. Ownership fields (search_scope, project_path)
 // are deliberately NOT read from arguments — the help user searches only its
-// own rows, and the governed schema does not declare them. The family parsing
-// delegates to the shared knowledgetool helpers so the help read and the
-// non-help governed read accept the identical argument shapes.
+// own rows, and the governed schema does not declare them. The row selection
+// (source_ids) is not read either: which of the help user's own rows to show
+// is the host's decision, not the model's. The family parsing delegates to the
+// shared knowledgetool helpers so the help read and the non-help governed read
+// accept the identical argument shapes.
 func (c *coreAgentCallbacks) onlineHelpKnowledgeSearchOptions(args map[string]interface{}) (knowledge.SearchOptions, error) {
 	userID := strings.TrimSpace(c.principal.UserID)
 	tenantID := strings.TrimSpace(c.principal.TenantID)
@@ -325,7 +327,6 @@ func (c *coreAgentCallbacks) onlineHelpKnowledgeSearchOptions(args map[string]in
 		ContextTerms:    knowledgetool.StringSlice(args["context_terms"]),
 		ResultTypes:     knowledgetool.StringSlice(args["result_types"]),
 		SourceKinds:     knowledgetool.StringSlice(args["source_kinds"]),
-		SourceIDs:       knowledgetool.SourceIDs(args),
 		Labels:          knowledgetool.StringSlice(args["labels"]),
 		IncludeDisabled: boolArg(args, "include_disabled", false),
 		Domain:          stringArg(args, "domain"),

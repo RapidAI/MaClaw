@@ -28,6 +28,18 @@ const (
 	CommitmentWaitResource      = "resource"
 	CommitmentWaitManualReview  = "manual_review"
 
+	// commitmentWakeupClaimTTL is how long a claimed wakeup keeps counting
+	// as a live forward edge. A claim older than this belongs to a worker that
+	// never finished, so the row must not wait on it forever.
+	commitmentWakeupClaimTTL = 2 * time.Minute
+
+	// commitmentExternalJobEdgeGrace is how long a refreshed job watch counts
+	// as proof that an external job is still alive. It has to outlast the
+	// watch interval (a job may be checked every six hours) and the window
+	// a restart needs to re-create the job edge, or a duty whose job is
+	// still running would be closed while nobody was looking at it.
+	commitmentExternalJobEdgeGrace = 24 * time.Hour
+
 	CommitmentHealthHealthy     = "healthy"
 	CommitmentHealthDegraded    = "degraded"
 	CommitmentHealthLost        = "lost"
@@ -196,6 +208,7 @@ CREATE TABLE IF NOT EXISTS worker_leases (
   status TEXT NOT NULL, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS worker_leases_commitment ON worker_leases(commitment_id,status,expires_at);
+CREATE INDEX IF NOT EXISTS worker_leases_run ON worker_leases(run_id,status);
 CREATE TABLE IF NOT EXISTS wakeups (
   id TEXT PRIMARY KEY, commitment_id TEXT NOT NULL, fire_key TEXT NOT NULL UNIQUE, wake_at INTEGER NOT NULL,
   reason TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL,
@@ -203,6 +216,7 @@ CREATE TABLE IF NOT EXISTS wakeups (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS wakeups_due ON wakeups(status,wake_at);
+CREATE INDEX IF NOT EXISTS wakeups_commitment ON wakeups(commitment_id,status);
 CREATE TABLE IF NOT EXISTS checkpoints (
   commitment_id TEXT NOT NULL, checkpoint_version INTEGER NOT NULL, execution_epoch INTEGER NOT NULL,
   spec_version INTEGER NOT NULL, goal_summary TEXT NOT NULL DEFAULT '', where_we_are TEXT NOT NULL DEFAULT '',
@@ -1295,7 +1309,7 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Con
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=? AND status NOT IN ('completed','closed')`, status, wait, health, closeReason, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
 	if err != nil {
 		return err
 	}
@@ -1314,6 +1328,55 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Con
 	return tx.Commit()
 }
 
+// ReopenExpiredExecutionLease reactivates the newest expired lease of a run
+// whose executor is still finishing. A finished duty must reach a terminal
+// state: without a projection the commitment stays open forever, its row never
+// leaves the bot's task list, and the forward-path scan re-runs work that
+// already completed. The join on the commitment's current epoch keeps a
+// takeover safe: a duty another attempt owns already moved to a newer epoch,
+// and a stale receipt must not close it.
+func (s *SQLiteStore) ReopenExpiredExecutionLease(ctx context.Context, runID string, ttl time.Duration) (bool, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false, nil
+	}
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	now := time.Now().UTC()
+	reopened := false
+	err := withSQLiteBusyRetry(ctx, func() error {
+		reopened = false
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var leaseID string
+		var epoch int
+		err = tx.QueryRowContext(ctx, `SELECT wl.lease_id, wl.execution_epoch FROM worker_leases wl JOIN commitments c ON c.id=wl.commitment_id WHERE wl.run_id=? AND wl.status='expired' AND wl.execution_epoch=c.execution_epoch AND c.status NOT IN ('completed','closed') ORDER BY wl.created_at DESC LIMIT 1`, runID).Scan(&leaseID, &epoch)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE worker_leases SET status='active',heartbeat_at=?,expires_at=? WHERE lease_id=? AND execution_epoch=? AND status='expired'`, now.Unix(), now.Add(ttl).Unix(), leaseID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil
+		}
+		reopened = true
+		return tx.Commit()
+	})
+	if err != nil {
+		return false, err
+	}
+	return reopened, nil
+}
+
 // LatestLeaseForRun returns the newest lease regardless of status. Recovery
 // uses it after startup reconciliation has expired the active row.
 func (s *SQLiteStore) LatestLeaseForRun(ctx context.Context, runID string) (WorkerLease, error) {
@@ -1330,15 +1393,20 @@ func (s *SQLiteStore) HasOpenWakeup(ctx context.Context, commitmentID, reason st
 }
 
 // ListCommitmentsMissingForwardPath finds non-terminal duties that have no
-// live execution owner and no durable wakeup. Those rows are the exact shape
-// of a forgotten task: nothing in the system will ever look at them again.
+// live execution owner and no live durable wakeup. Those rows are the exact
+// shape of a forgotten task: nothing in the system will ever look at them again.
 // User-paused work is deliberate operator state. Calendar timers are
 // excluded here because the host scheduler owns their occurrence payload.
+//
+// A wakeup that is due but was never claimed, or a claim whose lease expired,
+// is not a forward edge: the duty would wait on a delivery that can no longer
+// happen. Those rows are reported here so the periodic scan re-arms the edge
+// the commitment actually needs instead of leaving the row behind forever.
 func (s *SQLiteStore) ListCommitmentsMissingForwardPath(ctx context.Context, now time.Time, limit int) ([]Commitment, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status IN ('open','in_progress','waiting') AND wait_reason NOT IN (?,?) AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.status IN ('pending','claimed')) ORDER BY updated_at ASC LIMIT ?`, CommitmentWaitUserPause, CommitmentWaitTimer, now.UTC().Unix(), limit)
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status IN ('open','in_progress','waiting') AND wait_reason NOT IN (?,?) AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.status IN ('pending','claimed') AND ((w.status='claimed' AND w.claimed_at>?) OR (w.status='pending' AND w.wake_at>?))) ORDER BY updated_at ASC LIMIT ?`, CommitmentWaitUserPause, CommitmentWaitTimer, now.UTC().Unix(), now.UTC().Add(-commitmentWakeupClaimTTL).Unix(), now.UTC().Add(-commitmentWakeupClaimTTL).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1364,6 +1432,37 @@ func (s *SQLiteStore) ListExpiredWaitingCommitments(ctx context.Context, cutoff,
 		limit = 200
 	}
 	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status='waiting' AND wait_reason IN (?,?) AND (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END)<=? AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) ORDER BY (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END) ASC LIMIT ?`, CommitmentWaitUserInput, CommitmentWaitManualReview, cutoff.UTC().Unix(), now.UTC().Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Commitment{}
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListExpiredExternalJobCommitments finds duties that wait on an external
+// job that nothing will ever report on again. The person-facing waits are
+// bounded by commitmentWaitingCloseAfter; an external job must be bounded too,
+// or its row stays in the bot's task list forever.
+//
+// The recovery scan edges do not count as evidence that someone will report:
+// the scan re-arms them for every duty it sees, so counting them would make
+// the bound unreachable. A job that is still watched keeps a live job-attached
+// edge (a ":longjob:" wakeup), and a job watch refreshed within
+// commitmentExternalJobEdgeGrace counts as alive as well — that keeps a
+// restart from closing a duty whose job is still running.
+func (s *SQLiteStore) ListExpiredExternalJobCommitments(ctx context.Context, cutoff, now time.Time, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status='waiting' AND wait_reason=? AND (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END)<=? AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.status IN ('pending','claimed') AND w.fire_key NOT LIKE commitments.id||':external-job-scan%' AND ((w.status='claimed' AND w.claimed_at>?) OR (w.status='pending' AND w.wake_at>?))) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.fire_key LIKE commitments.id||':longjob:%' AND w.created_at>?) ORDER BY (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END) ASC LIMIT ?`, CommitmentWaitExternalJob, cutoff.UTC().Unix(), now.UTC().Unix(), now.UTC().Add(-commitmentWakeupClaimTTL).Unix(), now.UTC().Add(-commitmentWakeupClaimTTL).Unix(), now.UTC().Add(-commitmentExternalJobEdgeGrace).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}

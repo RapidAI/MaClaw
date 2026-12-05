@@ -18,7 +18,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../components/mermaid/mermaid.dart';
 import '../bots/bots_controller.dart' show failureMessage;
 import '../../core/chat_ui.dart' show ChatComposer, ChatRole, MessageBubble;
-import '../../core/dictation.dart';
+import '../../core/voice_session.dart';
 import '../../core/locale.dart';
 import '../../core/native_voice.dart';
 import '../../core/platform.dart' show supportsVoiceInput;

@@ -1,7 +1,5 @@
 import 'dart:async';
 import 'dart:io' show Platform;
-import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -13,19 +11,22 @@ import '../../core/ui_kit.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:record/record.dart';
-import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:uuid/uuid.dart';
 
 import '../../components/mermaid/mermaid.dart';
-import '../../core/asr_fallback.dart';
 import '../../core/native_voice.dart';
 import '../../core/platform.dart';
 import '../../core/providers.dart';
 import '../../core/speech_readback.dart';
 import '../../core/mic_recorder.dart';
 import '../../core/voice_engine.dart';
+import '../../core/voice_session.dart';
+import '../../core/voice_talk.dart';
 import 'assistant_api.dart';
+import 'assistant_sse.dart';
+import 'assistant_sources.dart';
+import 'session_drawer.dart';
+import 'session_store.dart';
 
 class _Msg {
   final String id;
@@ -40,6 +41,13 @@ class _Msg {
   /// log of how it was produced.
   List<String> thinking = const [];
 
+  /// The sources the answer came from. Empty means the turn did not reach
+  /// the web, and the UI says so instead of leaving the person to guess.
+  List<SearchSource> sources;
+
+  /// Why the turn failed. The body keeps whatever text did arrive.
+  String error = '';
+
   /// Bound document this user turn carried (displayed as a chip).
   final String attachment;
 
@@ -49,6 +57,7 @@ class _Msg {
     this.text = '',
     this.pending = false,
     this.attachment = '',
+    this.sources = const [],
   });
 }
 
@@ -56,7 +65,25 @@ class _Msg {
 /// `/api/mobile/agent/jobs` 的整包服务端 agent：文本/图片/文档附件、
 /// 语音输入（系统 ASR → 本地 SenseVoice 兜底），回复默认语音播报。
 class AssistantScreen extends ConsumerStatefulWidget {
-  const AssistantScreen({super.key});
+  const AssistantScreen({super.key, this.voiceInputSupported});
+
+  /// Whether the page offers the microphone. Null means "ask the
+  /// platform"; a widget test sets it so the talk button exists on a
+  /// platform without the speech plugins.
+  final bool? voiceInputSupported;
+
+  /// Test seam: the voice session this page created.
+  ///
+  /// A widget test drives the talk flow through it — the controller's own
+  /// seams replay a recognizer result — so the press-to-talk wiring is
+  /// covered without the platform recognizer.
+  @visibleForTesting
+  static VoiceSessionController? debugVoiceSession;
+
+  /// Test seam: the clock the talk gesture reads. A test replaces it so
+  /// a held press can be simulated without waiting for real seconds.
+  @visibleForTesting
+  static DateTime Function() debugTalkClock = DateTime.now;
 
   @override
   ConsumerState<AssistantScreen> createState() => _AssistantScreenState();
@@ -67,36 +94,52 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   static const _pollInterval = Duration(milliseconds: 1600);
   static const _pollDeadline = Duration(minutes: 6, seconds: 30);
 
+  /// How many pages of stored turns are pulled when a session opens, and
+  /// how many turns one page holds. The Hub caps a page at 200.
+  static const _historyPages = 5;
+  static const _historyPageSize = 100;
+
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
-  final _speech = stt.SpeechToText();
+
+  /// Lets the page close the drawer after a row is tapped.
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   FlutterTts? _tts;
-  AudioRecorder? _recorder;
+
+  /// The one voice session for this page. It owns the system recognizer, the
+  /// local SenseVoice fallback, the silent-session watchdog and the PCM
+  /// meter; the page only decides what a finished turn means.
+  late final VoiceSessionController _voice;
+
+  /// The shared speech engine, read once. ref is unusable inside
+  /// [dispose], and the engine is a plain (never auto-disposed) provider,
+  /// so the instance stays valid after the widget is gone.
+  late final VoiceEngine _engine;
 
   final List<_Msg> _messages = [];
   final Set<String> _spoken = {};
   bool _busy = false;
-  bool _listening = false;
 
-  /// 当前实际生效的识别引擎。回退时改成 local，界面只显示引擎本身，
-  /// 不解释为什么换了引擎。
-  AsrEngine _activeAsr = AsrEngine.system;
-  bool _recognizing = false;
+  // ---- 对讲：按住说话，松手即发送 ----
 
-  /// Live PCM level for the composer meter. Null means the current path has
-  /// no samples (system recognition) — the composer then pulses instead.
-  final ValueNotifier<double?> _listenLevel = ValueNotifier<double?>(null);
+  /// The press-and-hold gesture on the mic button.
+  late final TalkGesture _talk;
 
-  /// Bumped on every listen start/stop so a late watchdog cannot fall back
-  /// after the user already cancelled or a callback arrived.
-  int _listenGen = 0;
-  Timer? _listenWatchdog;
+  /// Whether the page offers the microphone.
+  bool get _voiceSupported =>
+      widget.voiceInputSupported ?? supportsVoiceInput;
 
-  /// Set when the composer drops the listening chrome *before* the session
-  /// generation is retired. speech_to_text 7.4 can deliver `notListening`
-  /// and the final hypothesis only after that. The watchdog and result
-  /// callback still own this generation until [_noteListenCallback].
-  bool _listenUiReset = false;
+  /// True while a finger is on the mic button.
+  bool _talking = false;
+
+  /// What the turn heard so far. The hypothesis is the live guess shown
+  /// above the composer; the words are what the turn ends up sending.
+  String _talkHypothesis = '';
+  String _talkWords = '';
+
+  /// The turn ended with nothing usable, or it could not run at all.
+  bool _talkEmpty = false;
+  bool _talkFailed = false;
 
   /// 回复自动朗读 — 默认开启（产品要求），右上可关。
   bool _readOut = true;
@@ -114,6 +157,28 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       // 出现前界面毫无变化，看起来就是「点了没反应」。
       unawaited(_warmMic());
     }
+    _engine = ref.read(voiceEngineProvider);
+    _talk = TalkGesture(now: () => AssistantScreen.debugTalkClock());
+    _voice = VoiceSessionController(
+      engine: _engine,
+      toast: _toast,
+      localeId: () => speechLocaleId(Localizations.localeOf(context)),
+      onLocalModelNeeded: () {
+        final hub = ref.read(sessionProvider).active?.hubUrl;
+        unawaited(_engine.autoEnsure(hubBase: hub));
+      },
+      // Evaluated per use: autoEnsure may resetProbe and re-probe after this
+      // page opened, and a captured bool would hide a recovered engine.
+      nativeVoiceSupported: () => NativeVoice.usable,
+      voiceInputSupported: _voiceSupported,
+      messages: _voiceMessages,
+      mode: VoiceSessionMode.dictation,
+      sink: ComposerVoiceSink(controller: _inputCtrl),
+      draftPrefix: () => _inputCtrl.text,
+    )..onStateChanged = () {
+        if (mounted) setState(() {});
+      };
+    AssistantScreen.debugVoiceSession = _voice;
     if (supportsVoiceOutput) {
       _tts = FlutterTts();
       // Constructor replaces the process-wide channel handler. Register
@@ -122,6 +187,16 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       noteSystemTtsReceiver(_tts!);
       unawaited(_tts!.setLanguage('zh-CN').then((_) {}).catchError((_) {}));
     }
+    // The sessions live on the Hub, so the phone and the desktop share
+    // one list. The mirror keeps the drawer usable when the Hub is out
+    // of reach; a failure here must not block the page.
+    //
+    // After the first frame: a provider must not be written while the
+    // widget tree is building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_bootstrapSessions());
+    });
   }
 
   /// 首次点麦克风前就把录音权限要到手。speech_to_text.initialize 与
@@ -129,7 +204,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// 等待，系统弹窗出现前界面完全没变化，看起来就是「无反应」。
   Future<void> _warmMic() async {
     try {
-      await (_recorder ??= sharedRecorder()).hasPermission();
+      await sharedRecorder().hasPermission();
     } on Object {
       // 权限插件不可用时交给点麦时的正式路径处理。
     }
@@ -138,17 +213,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   @override
   void dispose() {
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
-    _noteListenCallback();
-    _listening = false;
-    _recognizing = false;
+    _voice.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
-    _listenLevel.value = null;
-    _speech.stop();
     _tts?.stop();
-    _recorder?.stop();
-    _listenLevel.dispose();
-    ref.read(voiceEngineProvider).stopSpeaking();
+    unawaited(_engine.stopSpeaking());
     super.dispose();
   }
 
@@ -173,13 +242,32 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   Future<void> _send() async {
     final S = context.S;
-    final api = ref.read(assistantApiProvider);
+    final api = ref.read(assistantTurnProvider);
     final text = _inputCtrl.text.trim();
     if (api == null || _busy) return;
     if (text.isEmpty && _docDraftId.isEmpty) return;
     final query = text.isEmpty ? S.assistantAttachQuery : text;
+    await _runTurnWith(api, query);
+  }
+
+  /// Sends one turn with an explicit text.
+  ///
+  /// The words of a talk turn never pass through the composer, so they
+  /// arrive here instead of through the input field.
+  Future<void> _sendText(String text) async {
+    final api = ref.read(assistantTurnProvider);
+    if (api == null || _busy) return;
+    await _runTurnWith(api, text);
+  }
+
+  /// One turn: the composer text, the staged attachment and the session
+  /// it belongs to are read once, before the first await.
+  Future<void> _runTurnWith(AssistantTurnSource api, String query) async {
     final docId = _docDraftId;
     final docName = _docName;
+    // Read before the first await: `ref` is unusable once the widget is
+    // gone, and the turn must land in the session it started in.
+    final sessionId = ref.read(assistantSessionsProvider).currentId;
     _inputCtrl.clear();
     setState(() {
       _busy = true;
@@ -193,52 +281,158 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _scrollToEnd();
     final pending = _messages.last;
     try {
-      var job = await api.createJob(
-        query: query,
-        messages: _history(),
-        documentId: docId,
-      );
-      final deadline = DateTime.now().add(_pollDeadline);
-      while (job.isActive && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(_pollInterval);
-        if (!mounted) return;
-        job = await api.getJob(job.jobId);
-        // The trace is shown only while the turn runs; it disappears with
-        // the answer so a finished reply reads as one block.
-        if (!mounted || !pending.pending) break;
-        if (job.progress.isNotEmpty &&
-            !_sameLines(pending.thinking, job.progress)) {
-          setState(() => pending.thinking = job.progress);
-        }
-      }
-      if (!mounted) return;
-      setState(() {
-        pending.pending = false;
-        pending.thinking = const [];
-        if (job.isReady && job.answer.trim().isNotEmpty) {
-          pending.text = job.answer;
-        } else {
-          pending.failed = true;
-          pending.text = job.isFailed
-              ? (job.message.isNotEmpty ? job.message : S.asstAnswerFailed)
-              : S.asstAnswerTimeout;
-        }
-      });
-      if (!pending.failed) _speakOnce(pending);
+      await _runTurn(api, pending, query, docId, sessionId);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
         pending.pending = false;
-        pending.thinking = const [];
         pending.failed = true;
-        pending.text = error.toString();
+        pending.error = error.toString();
       });
     } finally {
       if (mounted) {
         setState(() => _busy = false);
         _scrollToEnd();
       }
+      // The Hub recorded the turn: the session carries a new message
+      // count and a newer timestamp now.
+      unawaited(_refreshSessions());
     }
+  }
+
+  /// Runs one turn over server-sent events.
+  ///
+  /// The Hub pushes the answer while it is written, so the first word lands
+  /// on screen right away instead of after the whole answer is done. The
+  /// tool steps and the sources arrive on the same stream.
+  Future<void> _runTurn(
+    AssistantTurnSource api,
+    _Msg pending,
+    String query,
+    String docId,
+    String sessionId,
+  ) async {
+    var sawAnything = false;
+    try {
+      await for (final event in api.streamAnswer(
+        query: query,
+        messages: _history(),
+        documentId: docId,
+        sessionId: sessionId,
+      )) {
+        if (!mounted) return;
+        sawAnything = true;
+        if (event is AssistantMeta) {
+          setState(() => pending.sources = event.citations);
+        } else if (event is AssistantToolCall) {
+          _appendStep(pending, event.name);
+        } else if (event is AssistantDelta) {
+          setState(() => pending.text += event.text);
+          _scrollToEnd();
+        } else if (event is AssistantDone) {
+          setState(() {
+            pending.pending = false;
+            if (event.answer.trim().isNotEmpty) pending.text = event.answer;
+            if (event.citations.isNotEmpty) pending.sources = event.citations;
+            if (pending.thinking.isEmpty) {
+              pending.thinking = [
+                for (final step in event.steps)
+                  context.S.asstToolCalled(step.name),
+              ];
+            }
+          });
+        } else if (event is AssistantError) {
+          setState(() {
+            pending.pending = false;
+            pending.failed = true;
+            pending.error = event.message.isEmpty
+                ? context.S.asstAnswerFailed
+                : event.message;
+          });
+        }
+      }
+    } on Object catch (error) {
+      if (!sawAnything) {
+        // Nothing arrived at all: the Hub may not have the streaming route.
+        // Once anything arrived the Hub is already running the turn, and a
+        // second one would ask the same question twice.
+        await _runJobTurn(api, pending, query, docId, sessionId);
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        pending.pending = false;
+        pending.failed = true;
+        pending.error = error.toString();
+      });
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      pending.pending = false;
+      if (pending.text.trim().isEmpty && !pending.failed) {
+        pending.failed = true;
+        pending.error = context.S.asstAnswerFailed;
+      }
+    });
+    if (!pending.failed) _speakOnce(pending);
+  }
+
+  /// The job endpoint: the same agent, answered in one piece.
+  ///
+  /// Kept for a Hub without the streaming route, and for the paths that
+  /// still need a background job.
+  Future<void> _runJobTurn(
+    AssistantTurnSource api,
+    _Msg pending,
+    String query,
+    String docId,
+    String sessionId,
+  ) async {
+    var job = await api.createJob(
+      query: query,
+      messages: _history(),
+      documentId: docId,
+      sessionId: sessionId,
+    );
+    final deadline = DateTime.now().add(_pollDeadline);
+    while (job.isActive && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(_pollInterval);
+      if (!mounted) return;
+      job = await api.getJob(job.jobId);
+      if (!mounted || !pending.pending) break;
+      if (job.progress.isNotEmpty &&
+          !_sameLines(pending.thinking, job.progress)) {
+        setState(() => pending.thinking = job.progress);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      pending.pending = false;
+      if (job.isReady && job.answer.trim().isNotEmpty) {
+        pending.text = job.answer;
+      } else {
+        pending.failed = true;
+        pending.error = job.isFailed
+            ? (job.message.isNotEmpty
+                  ? job.message
+                  : context.S.asstAnswerFailed)
+            : context.S.asstAnswerTimeout;
+      }
+    });
+    if (!pending.failed) _speakOnce(pending);
+  }
+
+  /// One tool step, appended to the trace. The raw tool output is noise on
+  /// a phone: the step line already says which tool ran.
+  void _appendStep(_Msg pending, String name) {
+    if (name.isEmpty) return;
+    setState(() {
+      pending.thinking = [
+        ...pending.thinking,
+        context.S.asstToolCalled(name),
+      ];
+    });
   }
 
   /// 轮询回来的进度只在变化时 setState，避免每 1.6 秒重建整页。
@@ -352,533 +546,23 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
   }
 
-  // ---- 语音输入：系统 ASR → 本地 SenseVoice 兜底（同 Bot 聊天） ----
+  // ---- 语音输入：统一由 core/voice_session.dart 的 VoiceSessionController 承担 ----
 
-  /// Engine at work, never a reason why another was skipped: the local
-  /// engine taking over is the normal path here, not an error. A failure
-  /// with no engine left is a toast.
-  String? _listenStatusText() {
-    if (!_listening && !_recognizing) return null;
+  /// Toast wording for this page, read at each use so a language change
+  /// needs no new controller.
+  DictationMessages _voiceMessages() {
     final S = context.S;
-    if (_recognizing) {
-      return _activeAsr == AsrEngine.local
-          ? S.chatRecognizingLocal
-          : S.chatRecognizingSystem;
-    }
-    return _activeAsr == AsrEngine.local
-        ? S.chatListenLocal
-        : S.chatListenSystem;
-  }
-
-  void _beginListen(AsrEngine engine) {
-    _listenUiReset = false;
-    setState(() {
-      _listening = true;
-      _recognizing = false;
-      _activeAsr = engine;
-    });
-  }
-
-  /// 系统识别没起来时留下的具体原因（权限、语言列表为空、识别器报错）。
-  /// 两条路都不通时必须把它说出来，否则点麦克风看起来完全没反应。
-  String _lastSystemListenReason = '';
-
-  /// 一次点麦已经进到识别流程（含系统探测、权限申请）。第二次点麦不能再
-  /// 串行起一轮：上一轮结束时会把 _listening 清掉，看起来就是「电平也不动」。
-  bool _dictateBusy = false;
-
-  Future<void> _dictate() async {
-    if (!supportsVoiceInput || _listening) return;
-    // 上一轮还没跑完就把这一轮的聆听态收掉，否则新一轮的麦克风会被
-    // 上一轮收尾时切掉（电平不动、也不出字）。
-    if (_dictateBusy) {
-      // 上一轮还在探测/申请权限：作废它，本轮重新开始，不能两轮抢同一只麦。
-      _noteListenCallback();
-      _dictateBusy = false;
-      if (mounted) {
-        setState(() {
-          _listening = false;
-          _recognizing = false;
-        });
-      }
-    }
-    _dictateBusy = true;
-    try {
-      await _dictateOnce();
-    } finally {
-      _dictateBusy = false;
-    }
-  }
-
-  Future<void> _dictateOnce() async {
-    _lastSystemListenReason = '';
-    final engine = ref.read(voiceEngineProvider);
-    await engine.ensurePrefs();
-    final localReady = await engine.localAsrReady();
-    final choice = decideAsrFallback(
-      systemStarted: false,
-      localReady: localReady,
-      alreadyFellBack: false,
-      engine: engine.asrEngine,
+    return DictationMessages(
+      missingEngine: S.vsEngineMissing,
+      missingEngineWith: S.chatAsrFailedWith,
+      downloading: S.chatAsrUnavailableDownloading,
+      notHeard: S.chatNotHeard,
+      tooShortWith: S.chatAudioTooShort,
+      transcribeFailed: S.chatAsrFailed,
+      transcribeFailedWith: S.chatAsrFailedWith,
+      micPermission: S.chatMicPermissionDenied,
+      micOpenFailed: S.chatMicOpenFailed,
     );
-    if (choice != AsrFallbackChoice.local) {
-      // 选了本地但模型缺失/校验未过时，localAsrReady 一直是 false。
-      // 先试系统识别，别只 toast「稍后再试」就结束。
-      final started = await _startSystemDictate();
-      if (started) return;
-      // alreadyFellBack 表示本地采集也失败过。这里只是系统没起来，
-      // 传 true 会把「本地已就绪」也判成稍后再试，下面的本地听写走不到。
-      // 再查一次：点麦克风时未就绪，等系统 initialize 期间可能已下完。
-      // 用这次结果做判定，不能只传给回退函数——旧的 false 会提前返回。
-      final readyNow = await engine.localAsrReady();
-      if (decideAsrFallback(
-            systemStarted: started,
-            localReady: readyNow,
-            alreadyFellBack: false,
-            engine: engine.asrEngine,
-          ) ==
-          AsrFallbackChoice.retryLater) {
-        // 系统没起来、本地也不可用：和 Bot 页一样明确提示，不要静默结束。
-        await _fallbackToLocalDictate(localReady: false);
-        return;
-      }
-      // 系统也起不来且本地模型已就绪：继续本地听写。
-    }
-    await _fallbackToLocalDictate(
-      localReady: await engine.localAsrReady(),
-    );
-  }
-
-  void _cancelListenWatchdog() {
-    _listenWatchdog?.cancel();
-    _listenWatchdog = null;
-  }
-
-  /// 作废当前会话：之后到期的看门狗看到代次不符就不再回退。
-  /// 音量回调不能走这里——健康识别器会持续打 onRmsChanged，一加代
-  /// 看门狗就永远对不上，静默会话不会回退。
-  /// 只清聆听态时走 [_markListenUiReset]，不要加代：终态和识别结果
-  /// 经常晚于界面复位，加代会把它们和看门狗一起丢掉。
-  void _noteListenCallback() {
-    _listenGen++;
-    _listenUiReset = false;
-    _cancelListenWatchdog();
-  }
-
-  void _markListenUiReset() {
-    _listenUiReset = true;
-    if (mounted) setState(() => _listening = false);
-  }
-
-  void _keepListenAlive() {
-    _cancelListenWatchdog();
-  }
-
-  /// `listen()` 正常返回后若平台一个回调都不发，输入栏会永远停在「聆听中」。
-  /// 超时则停系统识别、复位，并回退本地 SenseVoice 一次。
-  void _armListenWatchdog(int gen) {
-    _listenWatchdog?.cancel();
-    _listenWatchdog = Timer(kListenSilentWatchdog, () {
-      if (!mounted ||
-          !listenWatchdogStillOwns(
-            armedGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-        return;
-      }
-      unawaited(_recoverSilentListen());
-    });
-  }
-
-  Future<void> _recoverSilentListen() async {
-    // 先换代：stop() 的迟到终态不能把随后的本地采集清掉。
-    _noteListenCallback();
-    try {
-      await _speech.stop();
-    } on Object {
-      // 平台会话已经死了——停不掉也不影响回退。
-    }
-    try {
-      await _recorder?.stop();
-    } on Object {
-      // 系统路径没开本地采集，或会话已经停了。
-    }
-    if (mounted) {
-      _listenLevel.value = null;
-      setState(() => _listening = false);
-    }
-    if (!mounted) return;
-    // 与 Bot 输入框同一判定：本地模型没就绪就提示下载，不要空转再开麦。
-    final engine = ref.read(voiceEngineProvider);
-    await _fallbackToLocalDictate(
-      localReady: await engine.localAsrReady(),
-    );
-  }
-
-  /// 系统路径已经失败。本地就绪才采集；否则后台拉模型并明确提示。
-  Future<void> _fallbackToLocalDictate({required bool localReady}) async {
-    _activeAsr = AsrEngine.local;
-    if (mounted) setState(() {});
-    if (!localReady) {
-      if (!NativeVoice.usable) {
-        _toast(
-          _lastSystemListenReason.isEmpty
-              ? context.S.vsEngineMissing
-              : context.S.chatAsrFailedWith(_lastSystemListenReason),
-        );
-        return;
-      }
-      final hub = ref.read(sessionProvider).active?.hubUrl;
-      unawaited(ref.read(voiceEngineProvider).autoEnsure(hubBase: hub));
-      _toast(context.S.chatAsrUnavailableDownloading);
-      return;
-    }
-    await _localDictate();
-  }
-
-  /// 系统听写。成功启动返回 true；不可用或启动失败返回 false，调用方回退本地。
-  ///
-  /// 识别词直接进输入框（同 Bot 聊天）：部分 OEM 只发结果不发终态，等
-  /// 'done' 再上屏会让输入栏卡在「聆听中」而一个字都不落。
-  /// 会话中途的 onError 只结束聆听态，不在这里回退——麦克风已开，再切
-  /// 本地采集会抢麦。完全没有回调则由看门狗回退一次。
-  Future<bool> _startSystemDictate() async {
-    // 先要端上识别：不设 onDevice 时每次都交给默认（多为云端）识别器，
-    // 没有 GMS 或没网的机型一个词都不回。没有端上模型的机型会直接拒绝，
-    // 第二次保留默认识别器。
-    if (await _startSystemDictateWith(onDevice: true)) return true;
-    if (!mounted) return false;
-    return _startSystemDictateWith(onDevice: false);
-  }
-
-  Future<bool> _startSystemDictateWith({required bool onDevice}) async {
-    // 代次在 initialize 前捕获：它的 onError/onStatus 会晚于 stop() 到达，
-    // 必须能和下一轮区分开。
-    final gen = ++_listenGen;
-    final bool ok;
-    try {
-      ok = await _speech
-          .initialize(
-      onError: (_) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        // 平台报错说明会话已死，但终态/结果可能还在通道里。先只复位
-        // 界面，等看门狗用同一代次回退；这里加代会让看门狗对不上。
-        _markListenUiReset();
-      },
-      onStatus: (status) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        // 中间态只续命。一加代，后面的 partial 会被当成过期回调丢掉。
-        if (!listenStatusEndsTurn(status)) {
-          _keepListenAlive();
-          return;
-        }
-        // 终态先到：界面复位，但代次留给随后的 onResult。看门狗仍拥有
-        // 这一代；若结果一直不来，到期后回退本地，而不是永远停在聆听中。
-        _markListenUiReset();
-      },
-          )
-          .timeout(kSystemListenProbeTimeout);
-    } on Object catch (e) {
-      // recognizerNotAvailable / 通道挂起：没有识别器，立刻回退。
-      _lastSystemListenReason = '$e';
-      _noteListenCallback();
-      return false;
-    }
-    if (!ok || !mounted) return false;
-    final prefix = _inputCtrl.text;
-    final fallbackLocaleId = speechLocaleId(Localizations.localeOf(context));
-    // 上一轮的界面复位不能算到这一轮。否则迟到终态会被当成当前会话。
-    _listenUiReset = false;
-    try {
-      // speech_to_text 7.x：启动失败只在 MethodChannel 异常时抛。
-      // initialize 已返回 true 时，空语言列表或 lastError 仍表示没有识别器。
-      // 这两种情况 listen() 不抛也不回调，必须在开麦前退回本地。
-      final before = await _probeSystemListen(fallbackLocaleId);
-      if (!mounted) return false;
-      if (systemListenUnavailable(before.probe)) {
-        _lastSystemListenReason = systemListenProbeReason(before.probe);
-        _noteListenCallback();
-        return false;
-      }
-      _beginListen(AsrEngine.system);
-      final params = SystemListenParams(
-        localeId: before.localeId,
-        onDevice: onDevice,
-      );
-      await _speech.listen(
-        listenOptions: stt.SpeechListenOptions(
-          localeId: params.localeId,
-          partialResults: params.partialResults,
-          listenFor: params.listenFor,
-          pauseFor: params.pauseFor,
-          listenMode: stt.ListenMode.dictation,
-          onDevice: params.onDevice,
-        ),
-        onSoundLevelChange: (_) => _keepListenAlive(),
-        onResult: (r) {
-          if (!listenCallbackStillCurrent(
-            callbackGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-            return;
-          }
-          _keepListenAlive();
-          if (!mounted) return;
-          final text = applyRecognitionHypothesis(prefix, r.recognizedWords);
-          _inputCtrl.value = TextEditingValue(
-            text: text,
-            selection: TextSelection.collapsed(offset: text.length),
-          );
-          // 词已上屏。作废这一代，看门狗不能再回退开第二只麦。
-          if (r.recognizedWords.trim().isNotEmpty) _noteListenCallback();
-        },
-      );
-    } on Object {
-      // ListenFailedException / 通道错误：识别器没起来。复位后再回退，
-      // 避免输入栏停在「聆听中」。
-      _noteListenCallback();
-      if (mounted) setState(() => _listening = false);
-      return false;
-    }
-    if (!mounted) return false;
-    // listen 正常返回仍可能是空识别器：插件丢掉了平台 bool，并在
-    // speechRecognizer 为 null 时也 success(true)。再探一次；已经报错、
-    // 没权限或语言列表变空就立刻回退，不要只等看门狗。
-    final after = await _probeSystemListen(fallbackLocaleId);
-    if (!mounted) return false;
-    if (systemListenUnavailable(after.probe)) {
-      _lastSystemListenReason = systemListenProbeReason(after.probe);
-      _noteListenCallback();
-      try {
-        await _speech.stop();
-      } on Object {
-        // 平台会话可能根本没起来。
-      }
-      if (mounted) setState(() => _listening = false);
-      return false;
-    }
-    // 不要用 isListening 判断：它要等平台 status 回调，成功启动时也可能
-    // 仍是 false，误判会和系统识别抢麦。语言列表非空且没有错误时，仍由
-    // 看门狗兜住「一个回调都不来」的机型。
-    if (mounted) _armListenWatchdog(gen);
-    return mounted;
-  }
-
-  /// listen 前后各探一次。语言列表查询失败按空列表处理——那就是
-  /// 「没有可用识别器」，不能当成健康会话。
-  Future<({SystemListenProbe probe, String? localeId})> _probeSystemListen(
-    String fallbackLocaleId,
-  ) async {
-    var granted = false;
-    var timedOut = false;
-    try {
-      granted = await _speech.hasPermission.timeout(kSystemListenProbeTimeout);
-    } on TimeoutException {
-      timedOut = true;
-    } on Object {
-      granted = false;
-    }
-    var locales = const <stt.LocaleName>[];
-    if (!timedOut) {
-      try {
-        locales = await _speech.locales().timeout(kSystemListenProbeTimeout);
-      } on TimeoutException {
-        timedOut = true;
-      } on Object {
-        locales = const [];
-      }
-    }
-    final err = _speech.lastError;
-    return (
-      probe: SystemListenProbe(
-        permissionGranted: timedOut || granted,
-        localeCount: locales.length,
-        permanentError: err?.permanent ?? false,
-        errorCode: err?.errorMsg ?? '',
-        timedOut: timedOut,
-      ),
-      localeId: pickAsrLocale(locales, fallbackLocaleId: fallbackLocaleId),
-    );
-  }
-
-  Future<Uint8List?> _capturePcm() async {
-    final S = context.S;
-    final recorder = _recorder ??= sharedRecorder();
-    if (!await recorder.hasPermission()) {
-      _toast(S.chatMicPermissionDenied);
-      return null;
-    }
-    late final Stream<Uint8List> stream;
-    try {
-      stream = await recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
-          numChannels: 1,
-        ),
-      );
-    } on Object {
-      _toast(S.chatMicOpenFailed);
-      return null;
-    }
-    if (mounted) {
-      _beginListen(AsrEngine.local);
-      _listenLevel.value = 0;
-    }
-    final buf = BytesBuilder(copy: false);
-    var lastLoud = DateTime.now();
-    DateTime? lastLevelPublish;
-    double? lastRms;
-    var levelPending = false;
-    try {
-      await for (final chunk in stream) {
-        if (!_listening) break;
-        buf.add(chunk);
-        var sum = 0.0;
-        final n = chunk.length ~/ 2;
-        for (var i = 0; i < n; i++) {
-          final s = (chunk[i * 2] | (chunk[i * 2 + 1] << 8)).toSigned(16);
-          sum += s * s;
-        }
-        final rms = n > 0 ? math.sqrt(sum / n) : 0.0;
-        lastRms = rms;
-        final now = DateTime.now();
-        // ~32ms chunks; publish at kListenLevelThrottle so the meter does
-        // not rebuild every chunk. A skipped chunk stays pending and is
-        // flushed once when the stream ends.
-        final publish = shouldPublishListenLevel(
-          now: now,
-          lastPublish: lastLevelPublish,
-        );
-        levelPending = !publish;
-        if (mounted && publish) {
-          _listenLevel.value = normalizeListenLevel(rms);
-          lastLevelPublish = now;
-        }
-        if (rms > 400) lastLoud = now;
-        final totalMs = buf.length / 32;
-        final silenceMs = now.difference(lastLoud).inMilliseconds;
-        if ((totalMs > 700 && silenceMs > 1200) || totalMs > 20000) {
-          await recorder.stop();
-          break;
-        }
-      }
-    } on Object {
-      // stream error → end of turn
-    }
-    // Stop, stream end, and stream error all leave here. A chunk skipped
-    // by the throttle is still the last value and must be published once
-    // before the meter is cleared below. Not a second clock check: the
-    // gap may already have elapsed by the time we get here.
-    if (mounted && levelPending && lastRms != null) {
-      _listenLevel.value = normalizeListenLevel(lastRms);
-      // One frame, not the whole throttle window: clearing in this turn
-      // notifies twice before paint, so the last level never shows. A full
-      // 70ms hold would delay stop and the transcript.
-      await Future<void>.delayed(kListenLevelFlushHold);
-    }
-    await recorder.stop();
-    if (mounted) {
-      _listenLevel.value = null;
-      setState(() => _listening = false);
-    }
-    return buf.takeBytes();
-  }
-
-  Future<void> _localDictate() async {
-    final S = context.S;
-    final engine = ref.read(voiceEngineProvider);
-    if (!await engine.localAsrReady()) {
-      if (!NativeVoice.usable) {
-        _toast(
-          _lastSystemListenReason.isEmpty
-              ? S.vsEngineMissing
-              : S.chatAsrFailedWith(_lastSystemListenReason),
-        );
-        return;
-      }
-      final hub = ref.read(sessionProvider).active?.hubUrl;
-      unawaited(engine.autoEnsure(hubBase: hub));
-      _toast(S.chatAsrUnavailableDownloading);
-      return;
-    }
-    final pcm = await _capturePcm();
-    // 权限/开麦失败时 _capturePcm 已 toast。未挂载则页面已走，不必再提示。
-    if (pcm == null || !mounted) return;
-    if (pcm.length < 32000) {
-      // 只有几百毫秒采样时给具体数字，否则「没听清」和「没开麦」分不清。
-      _toast(S.chatAudioTooShort(-(-pcm.length ~/ 32)));
-      return;
-    }
-    // 识别期间显示「识别中」，并记录推理阶段：推理卡住不再静默。
-    if (mounted) setState(() => _recognizing = true);
-    engine.onTranscribeStage = (stage) {
-      if (!mounted || stage != 'transcribing') return;
-      setState(() => _recognizing = true);
-    };
-    try {
-      final text = (await engine.transcribe(pcm)).trim();
-      if (mounted) setState(() => _recognizing = false);
-      engine.onTranscribeStage = null;
-      if (RegExp(r'[\w一-鿿]{2,}').hasMatch(text)) {
-        _appendInput(text);
-      } else {
-        _toast(S.chatNotHeard);
-      }
-    } on Object catch (error) {
-      engine.onTranscribeStage = null;
-      if (mounted) setState(() => _recognizing = false);
-      if (!await engine.localAsrReady()) {
-        // 权重校验/加载失败：文件已丢弃。选了本地才再试系统，和 Bot 输入框
-        // 同一条件。系统路径失败后进来的调用方不再开麦。
-        if (engine.asrEngine == AsrEngine.local) {
-          final started = await _startSystemDictate();
-          if (started) return;
-        }
-        if (!NativeVoice.usable) {
-          _toast(S.vsEngineMissing);
-          return;
-        }
-        final hub = ref.read(sessionProvider).active?.hubUrl;
-        unawaited(engine.autoEnsure(hubBase: hub));
-        _toast(S.chatAsrUnavailableDownloading);
-        return;
-      }
-      // 带上引擎原话：模型已下载却加载失败时，「识别失败」和「没听清」分不清。
-      final reason = '$error'.trim();
-      _toast(
-        reason.isEmpty ? S.chatAsrFailed : S.chatAsrFailedWith(reason),
-      );
-    }
-  }
-
-  void _appendInput(String text) {
-    setState(() {
-      _inputCtrl.text = _inputCtrl.text.isEmpty
-          ? text
-          : '${_inputCtrl.text} $text';
-      _inputCtrl.selection = TextSelection.collapsed(
-        offset: _inputCtrl.text.length,
-      );
-    });
   }
 
   // ---- 语音播报：默认开，Kokoro → 系统 TTS 兜底 ----
@@ -888,15 +572,288 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _spoken.add(m.id);
     // 分段队列：边合成边播，第一段出声不再等整段合成完。
     await speakReplyReadback(
-      ref.read(voiceEngineProvider),
-      m.text,
+      _engine,
+      _readbackText(m),
       onDone: () {},
       systemTts: () => _tts,
     );
   }
 
-  void _newChat() {
+  /// The spoken text names the sources: an answer read out without them
+  /// sounds like a guess.
+  String _readbackText(_Msg m) {
+    if (m.sources.isEmpty) return m.text;
+    final domains = <String>[];
+    for (final s in m.sources) {
+      final domain = s.domain;
+      if (domain.isEmpty || domains.contains(domain)) continue;
+      domains.add(domain);
+      if (domains.length >= 2) break;
+    }
+    if (domains.isEmpty) return m.text;
+    final separator = Localizations.localeOf(context).languageCode == 'zh'
+        ? '、'
+        : ', ';
+    final intro = context.S.asstSpeakSources(domains.join(separator));
+    return '$intro${m.text}';
+  }
+
+  // ---- 对讲：按住说话，松手即发送；上滑取消；朗读中可打断 ----
+
+  /// The sink of a hold-to-talk turn.
+  ///
+  /// The live hypothesis never reaches the composer — the person is
+  /// talking, not typing. It is shown as a line above the composer, and
+  /// the words themselves are sent when the finger goes up.
+  late final TalkVoiceSink _talkSink = TalkVoiceSink(
+    onHypothesis: _onTalkHypothesis,
+    onWords: _onTalkWords,
+    onEmpty: _onTalkEmpty,
+    onFailed: _onTalkFailed,
+  );
+
+  void _onTalkHypothesis(String words) {
+    if (!mounted) return;
+    setState(() {
+      _talkHypothesis = words;
+      // The hypothesis is the best guess of what was said: a release
+      // before the final result sends it rather than nothing.
+      _talkWords = words;
+    });
+  }
+
+  void _onTalkWords(String words) {
+    if (!mounted) return;
+    setState(() => _talkWords = words);
+  }
+
+  void _onTalkEmpty() {
+    if (!mounted) return;
+    // The turn reported nothing usable. It is reported to the person
+    // when the turn ends, not here: the finger may still be down and
+    // the words may already have arrived.
+    setState(() => _talkEmpty = true);
+  }
+
+  void _onTalkFailed() {
+    if (!mounted) return;
+    // The controller already said why (no engine, no permission).
+    setState(() {
+      _talkFailed = true;
+      _talkEmpty = false;
+    });
+  }
+
+  /// The finger went down on the mic.
+  Future<void> _talkStart() async {
     if (_busy) return;
+    // Barge-in: a reply that is still being read out has to stop the
+    // moment the person starts talking.
+    _tts?.stop();
+    unawaited(_engine.stopSpeaking());
+    _talking = true;
+    _talkEmpty = false;
+    _talkFailed = false;
+    _talkHypothesis = '';
+    _talkWords = '';
+    _voice.mode = VoiceSessionMode.talk;
+    _voice.sink = _talkSink;
+    if (mounted) setState(() {});
+    await _voice.start();
+  }
+
+  /// The finger moved on the mic: sliding up arms the cancel.
+  void _talkMove(double upward) {
+    if (!_talking) return;
+    _talk.move(-upward);
+    if (mounted) setState(() {});
+  }
+
+  /// The finger went up: the turn is over.
+  Future<void> _talkEnd() async {
+    if (!_talking) return;
+    _talking = false;
+    final outcome = _talk.end();
+    switch (outcome) {
+      case TalkPressOutcome.cancelled:
+        final cancelled = context.S.talkTurnCancelled;
+        await _voice.cancel();
+        _resetTalk();
+        _toast(cancelled);
+      case TalkPressOutcome.hold:
+        await _voice.stop();
+        _finishTalk(send: true);
+      case TalkPressOutcome.tap:
+        await _voice.stop();
+        _finishTalk(send: false);
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// The pointer was cancelled: the turn is dropped.
+  Future<void> _talkCancel() async {
+    if (!_talking) return;
+    _talking = false;
+    _talk.abort();
+    await _voice.cancel();
+    _resetTalk();
+    if (mounted) setState(() {});
+  }
+
+  /// Ends the turn: a held press sends the words, a quick tap drops them
+  /// into the composer so the person can still edit them.
+  void _finishTalk({required bool send}) {
+    final words = _talkWords.trim();
+    final empty = _talkEmpty;
+    final failed = _talkFailed;
+    _resetTalk();
+    if (words.isEmpty) {
+      if (empty && !failed) _toast(context.S.chatNotHeard);
+      return;
+    }
+    if (!send) {
+      _inputCtrl.value = TextEditingValue(
+        text: words,
+        selection: TextSelection.collapsed(offset: words.length),
+      );
+      return;
+    }
+    unawaited(_sendText(words));
+  }
+
+  void _resetTalk() {
+    _talkHypothesis = '';
+    _talkWords = '';
+    _talkEmpty = false;
+    _talkFailed = false;
+  }
+
+  /// The one line above the composer.
+  ///
+  /// While the person talks it shows what was heard — or what releasing
+  /// the button will do — and otherwise it keeps the engine line.
+  String? _listenStatus() {
+    if (_talking) {
+      if (_talk.cancelArmed) return context.S.talkReleaseCancel;
+      if (_talkHypothesis.isNotEmpty) return _talkHypothesis;
+      return context.S.talkReleaseToSend;
+    }
+    return _voice.statusText(
+      listenSystem: context.S.chatListenSystem,
+      listenLocal: context.S.chatListenLocal,
+      recognizingSystem: context.S.chatRecognizingSystem,
+      recognizingLocal: context.S.chatRecognizingLocal,
+    );
+  }
+
+  // ---- 会话：列表、切换、新建、重命名、删除 ----
+
+  /// Loads the session list, then the history of the session in view.
+  Future<void> _bootstrapSessions() async {
+    await _refreshSessions();
+    if (!mounted) return;
+    await _loadSessionMessages(ref.read(assistantSessionsProvider).currentId);
+  }
+
+  /// Re-reads the session list: counts, titles and timestamps.
+  Future<void> _refreshSessions() async {
+    if (!mounted) return;
+    await ref.read(assistantSessionsProvider.notifier).refresh();
+  }
+
+  /// Replaces the message list with the stored turns of one session.
+  ///
+  /// The Hub answers with the newest page; the older pages behind it are
+  /// prepended until it runs out of turns or the page budget is spent, so
+  /// a long session opens with its whole history.
+  Future<void> _loadSessionMessages(String sessionId) async {
+    if (_busy) return;
+    final api = ref.read(assistantSessionSourceProvider);
+    if (api == null) return;
+    try {
+      final turns = <SessionMessage>[];
+      final seen = <String>{};
+      DateTime? before;
+      var hasMore = true;
+      for (var page = 0; page < _historyPages && hasMore; page++) {
+        final result = await api.listMessages(
+          sessionId,
+          limit: _historyPageSize,
+          before: before,
+        );
+        if (result.messages.isEmpty) break;
+        for (final turn in result.messages) {
+          if (seen.add(turn.id)) turns.add(turn);
+        }
+        hasMore = result.hasMore;
+        before = result.messages.first.createdAt;
+      }
+      if (!mounted) return;
+      // A turn started while the history was loading: the live turn owns
+      // the screen, and replacing it with the stored turns would drop it.
+      if (_busy) return;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll([
+            for (final turn in turns)
+              _Msg(
+                id: turn.id,
+                isUser: turn.isUser,
+                text: turn.text,
+                sources: turn.sources,
+              ),
+          ]);
+        _spoken.clear();
+      });
+    } on Object {
+      // The Hub is out of reach: keep what is on screen. The turn that is
+      // running still works, it just cannot be written into a history.
+    }
+  }
+
+  /// Switches to another session and loads its history.
+  Future<void> _selectSession(String id) async {
+    if (_busy || id.isEmpty) return;
+    _scaffoldKey.currentState?.closeDrawer();
+    ref.read(assistantSessionsProvider.notifier).select(id);
+    _clearConversation();
+    await _loadSessionMessages(id);
+  }
+
+  /// Starts a new session.
+  Future<void> _newSession() async {
+    if (_busy) return;
+    _scaffoldKey.currentState?.closeDrawer();
+    // The Hub creates the session and the controller switches to it.
+    // When the Hub is out of reach the create fails and the old
+    // behaviour stands: an empty conversation on this device.
+    await ref.read(assistantSessionsProvider.notifier).create();
+    if (!mounted) return;
+    _clearConversation();
+  }
+
+  /// Renames one session.
+  Future<void> _renameSession(String id, String title) async {
+    if (id.isEmpty || title.trim().isEmpty) return;
+    await ref.read(assistantSessionsProvider.notifier).rename(id, title.trim());
+  }
+
+  /// Deletes one session. The main session cannot be deleted.
+  Future<void> _deleteSession(String id) async {
+    if (id.isEmpty) return;
+    _scaffoldKey.currentState?.closeDrawer();
+    final current = ref.read(assistantSessionsProvider).currentId;
+    final ok = await ref.read(assistantSessionsProvider.notifier).remove(id);
+    if (!mounted || !ok) return;
+    if (current != id) return;
+    // The open session is gone: fall back to the one the list points at.
+    _clearConversation();
+    await _loadSessionMessages(ref.read(assistantSessionsProvider).currentId);
+  }
+
+  void _clearConversation() {
+    if (!mounted) return;
     setState(() {
       _messages.clear();
       _spoken.clear();
@@ -905,12 +862,55 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     });
   }
 
+  /// The name of the session in view. The main session keeps the title
+  /// its first question gave it; an empty one still reads as the main
+  /// session.
+  String _sessionTitle(AssistantSessionsState state) {
+    final session = state.current;
+    if (session == null) return context.S.tabAssistant;
+    if (session.title.trim().isEmpty) return context.S.asstSessionMain;
+    return session.title;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final sessionState = ref.watch(assistantSessionsProvider);
     return Scaffold(
+      key: _scaffoldKey,
+      // The Scaffold only animates the drawer; the surface and the width
+      // come from the Drawer widget itself.
+      drawer: Drawer(
+        child: SessionDrawer(
+          sessions: [
+            for (final session in sessionState.sessions)
+              SessionRow(
+                id: session.id,
+                title: session.title.trim().isEmpty
+                    ? context.S.asstSessionMain
+                    : session.title,
+                isMain: session.isMain,
+                messageCount: session.messageCount,
+                activeTasks: session.activeTasks,
+                isCurrent: session.id == sessionState.currentId,
+              ),
+          ],
+          currentId: sessionState.currentId,
+          onSelect: _selectSession,
+          onCreate: _newSession,
+          onRename: _renameSession,
+          onDelete: _deleteSession,
+        ),
+      ),
       appBar: AppBar(
-        title: Text(context.S.tabAssistant),
+        leading: Builder(
+          builder: (context) => IconButton(
+            icon: const Icon(Icons.menu),
+            tooltip: context.S.asstSessions,
+            onPressed: () => Scaffold.of(context).openDrawer(),
+          ),
+        ),
+        title: Text(_sessionTitle(sessionState)),
         actions: [
           if (supportsVoiceOutput)
             IconButton(
@@ -924,14 +924,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 setState(() => _readOut = !_readOut);
                 if (!_readOut) {
                   _tts?.stop();
-                  ref.read(voiceEngineProvider).stopSpeaking();
+                  unawaited(_engine.stopSpeaking());
                 }
               },
             ),
           IconButton(
-            tooltip: context.S.asstNewChat,
+            tooltip: context.S.asstSessionNew,
             icon: const Icon(Icons.add_comment_outlined),
-            onPressed: _busy ? null : _newChat,
+            onPressed: _busy ? null : _newSession,
           ),
         ],
       ),
@@ -977,7 +977,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             ),
           ChatComposer(
             controller: _inputCtrl,
-            hint: _listening
+            hint: _voice.listening
                 ? context.S.chatVoiceListening
                 : context.S.asstComposerHint,
             sending: _busy,
@@ -985,20 +985,16 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             onSubmitted: (_) => _send(),
             onAttach: _busy || _docUploading ? null : _attach,
             attachTooltip: context.S.asstAttachTooltip,
-            onMic: supportsVoiceInput
-                ? (_listening
-                      ? () {
-                          _noteListenCallback();
-                          _listenLevel.value = null;
-                          _speech.stop();
-                          _recorder?.stop();
-                          setState(() => _listening = false);
-                        }
-                      : _dictate)
-                : null,
-            listening: _listening,
-            level: _listenLevel,
-            listenStatus: _listenStatusText(),
+            // The mic is a hold-to-talk button: press to speak, release
+            // to send, slide up to cancel.
+            onTalkStart: _voiceSupported ? _talkStart : null,
+            onTalkMove: _talkMove,
+            onTalkEnd: _talkEnd,
+            onTalkCancel: _talkCancel,
+            talkCancelArmed: _talk.cancelArmed,
+            listening: _voice.listening,
+            level: _voice.level,
+            listenStatus: _listenStatus(),
           ),
         ],
       ),
@@ -1066,7 +1062,44 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           else if (m.isUser)
             Text(m.text)
           else ...[
-            MermaidMarkdown(data: m.text, selectable: true),
+            if (m.text.isNotEmpty)
+              MermaidMarkdown(data: m.text, selectable: true),
+            if (m.thinking.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              _ToolSteps(lines: m.thinking),
+            ],
+            if (m.sources.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              AssistantSources(
+                rows: [
+                  for (final s in m.sources)
+                    SourceRow(
+                      title: s.title,
+                      url: s.url,
+                      snippet: s.snippet,
+                    ),
+                ],
+                onOpen: openExternalUrl,
+              ),
+            ] else if (!m.pending && !m.failed) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                context.S.asstNoWeb,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (m.error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  m.error,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.error,
+                  ),
+                ),
+              ),
             if (m.failed)
               TextButton.icon(
                 onPressed: () => _retry(m),
@@ -1074,6 +1107,52 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 label: Text(context.S.retry),
               ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 回答落地后的工具过程：折叠起来的一行，展开看每一步。
+/// 等待期间用的是 _ThinkingTrace（滚动的实时列表）。
+class _ToolSteps extends StatelessWidget {
+  const _ToolSteps({required this.lines});
+
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        dense: true,
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: EdgeInsets.zero,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        leading: Icon(
+          Icons.psychology_outlined,
+          size: 14,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+        title: Text(
+          context.S.asstThinkingTitle,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        children: [
+          for (final line in lines)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                line,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         ],
       ),
     );

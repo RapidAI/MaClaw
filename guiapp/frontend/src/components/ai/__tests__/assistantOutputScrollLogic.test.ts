@@ -45,6 +45,18 @@ describe("shouldIgnoreNestedScrollIntent", () => {
         pane.remove();
     });
 
+    it("hands an upward wheel over an inline thought body to the transcript", () => {
+        const body = document.createElement("div");
+        const row = document.createElement("div");
+        body.appendChild(row);
+        document.body.appendChild(body);
+        // No data-nested-scroll: the thought is laid out inline, so the
+        // gesture is a real leave-the-tail intent for the transcript.
+        expect(shouldIgnoreUserScrollIntent({ type: "wheel", deltaY: -40, target: row })).toBe(false);
+        expect(shouldIgnoreUserScrollIntent({ type: "wheel", deltaY: 40, target: row })).toBe(true);
+        body.remove();
+    });
+
     it("still ignores wheels a nested pane can consume itself", () => {
         const pane = document.createElement("div");
         pane.setAttribute("data-nested-scroll", "");

@@ -21,6 +21,11 @@ describe("assistant reasoning live sheen", () => {
         expect(sheenCss).not.toMatch(/background:\s*#cfd8e4/);
     });
 
+    it("does not paint a disclosure chevron on the static thinking title", () => {
+        expect(css).not.toContain(".assistant-reasoning-summary::before");
+        expect(css).toContain(".assistant-reasoning-mark");
+    });
+
     it("keeps a static label when motion is reduced", () => {
         expect(sheenCss).toMatch(
             /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?-webkit-mask-image: none/,

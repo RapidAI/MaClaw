@@ -35,8 +35,11 @@ var mobileAgentJobs = struct {
 }
 
 type mobileAgentJobRecord struct {
-	JobID         string
-	OwnerID       string
+	JobID   string
+	OwnerID string
+	// SessionID is the assistant session this job belongs to. An empty
+	// value means the main session (old clients send no session id).
+	SessionID     string
 	TenantID      string
 	Query         string
 	DocumentID    string
@@ -64,7 +67,10 @@ type mobileAgentJobRecord struct {
 }
 
 type mobileAgentJobCreateRequest struct {
-	Query       string              `json:"query"`
+	Query string `json:"query"`
+	// SessionID selects the assistant session the finished turn is stored
+	// in. Empty means the main session.
+	SessionID   string              `json:"session_id,omitempty"`
 	Context     []string            `json:"context,omitempty"`
 	Messages    []mobileChatMessage `json:"messages,omitempty"`
 	DocumentID  string              `json:"document_id,omitempty"`
@@ -150,6 +156,7 @@ func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *aut
 	job := mobileAgentJobRecord{
 		JobID:         fmt.Sprintf("mobagent_%d", now.UnixNano()),
 		OwnerID:       ownerID,
+		SessionID:     mobileAgentSessionNormalizeID(req.SessionID),
 		TenantID:      strings.TrimSpace(principal.TenantID),
 		Query:         query,
 		DocumentID:    docID,
@@ -227,6 +234,7 @@ func mobileAgentJobPayload(job mobileAgentJobRecord) map[string]any {
 	m := map[string]any{
 		"job_id":     job.JobID,
 		"kind":       "assistant",
+		"session_id": mobileAgentSessionNormalizeID(job.SessionID),
 		"query":      job.Query,
 		"title":      mobileAgentJobTitle(job),
 		"status":     job.Status,
@@ -402,8 +410,9 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	}
 
 	// Prefer web evidence for parity with interactive search (best-effort).
+	var citations []map[string]string
 	if results, err := mobileWebSearch(ctx, job.Query, 5); err == nil && len(results) > 0 {
-		citations := mobileSearchCitations(results)
+		citations = mobileSearchCitations(results)
 		chatMessages = mobileBuildLLMMessages(job.Query, citations, job.Messages, job.Context)
 		if job.DocumentID != "" {
 			if draft, ok := mobileLookupOwnedDraft(principal, job.DocumentID); ok {
@@ -464,6 +473,11 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 		j.Progress = nil
 		j.Reasoning.Reset()
 	})
+	// Store the finished turn in the assistant session (main session when the
+	// client sent no session id).
+	if strings.TrimSpace(answer) != "" {
+		mobileRecordSessionTurn(job.TenantID, job.OwnerID, job.SessionID, job.Query, answer, citations)
+	}
 }
 
 func mobileCollectAgentJobs(ownerID, tenantID string) []mobileJobItem {
@@ -526,6 +540,7 @@ func mobileEnqueueAgentJobFromSearch(
 	job := mobileAgentJobRecord{
 		JobID:         fmt.Sprintf("mobagent_%d", now.UnixNano()),
 		OwnerID:       ownerID,
+		SessionID:     mobileAgentSessionNormalizeID(req.SessionID),
 		TenantID:      strings.TrimSpace(principal.TenantID),
 		Query:         query,
 		DocumentID:    docID,

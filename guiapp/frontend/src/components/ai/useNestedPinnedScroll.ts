@@ -1,3 +1,13 @@
+/**
+ * Generic primitive for a capped nested pane inside the transcript: it pins
+ * the pane to its own bottom while content grows and stops following once the
+ * reader scrolls up.
+ *
+ * NO CURRENT CALLER (2026-12-05): the thinking surface became inline (no
+ * inner scroll box), so the reasoning panel and the coding timeline stopped
+ * using this hook. It is kept as the primitive for the next capped nested
+ * pane; do not assume the thinking pane still pins itself — it does not.
+ */
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import {
     ASSISTANT_REASONING_NEAR_BOTTOM_PX,

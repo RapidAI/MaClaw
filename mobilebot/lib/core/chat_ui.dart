@@ -102,6 +102,30 @@ class ChatComposer extends StatelessWidget {
   final VoidCallback? onAttach;
   final String? attachTooltip;
   final VoidCallback? onMic;
+
+  /// Press-and-hold talk on the mic button.
+  ///
+  /// When [onTalkStart] is set the mic becomes a hold-to-talk button and
+  /// the plain tap button ([onMic]) is not rendered. Null keeps the old
+  /// tap behaviour.
+  final VoidCallback? onTalkStart;
+
+  /// The finger moved while it was down. [upward] is how far it
+  /// travelled upwards from the press origin, in logical pixels (0 when
+  /// it moved down or sideways).
+  final void Function(double upward)? onTalkMove;
+
+  /// The finger went up.
+  final VoidCallback? onTalkEnd;
+
+  /// The pointer was cancelled — the gesture was taken over by
+  /// something else. The turn must be dropped.
+  final VoidCallback? onTalkCancel;
+
+  /// The cancel is armed: the button shows the cancel affordance
+  /// instead of the plain mic.
+  final bool talkCancelArmed;
+
   final bool listening;
 
   /// 输入栏上方的常驻聆听行。空则不占位。回退时由调用方换成
@@ -135,6 +159,11 @@ class ChatComposer extends StatelessWidget {
     this.onAttach,
     this.attachTooltip,
     this.onMic,
+    this.onTalkStart,
+    this.onTalkMove,
+    this.onTalkEnd,
+    this.onTalkCancel,
+    this.talkCancelArmed = false,
     this.listening = false,
     this.listenStatus,
     this.level,
@@ -219,7 +248,18 @@ class ChatComposer extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (onMic != null)
+                    if (onTalkStart != null)
+                      _TalkMicButton(
+                        listening: listening,
+                        level: level,
+                        cancelArmed: talkCancelArmed,
+                        enabled: !busy,
+                        onStart: onTalkStart!,
+                        onMove: onTalkMove,
+                        onEnd: onTalkEnd,
+                        onCancel: onTalkCancel,
+                      )
+                    else if (onMic != null)
                       IconButton(
                         onPressed: busy ? null : onMic,
                         visualDensity: VisualDensity.compact,
@@ -281,6 +321,101 @@ class ChatComposer extends StatelessWidget {
   }
 }
 
+
+/// The hold-to-talk mic.
+///
+/// A [Listener], not a [GestureDetector]: a tap recogniser and a vertical
+/// drag recogniser in the same [GestureDetector] compete, and the drag
+/// would cancel the tap. Raw pointer events give the coordinates with no
+/// competition, and the press starts the microphone the instant the
+/// finger lands — a long-press timeout would make the button feel dead.
+///
+/// The button underneath keeps the plain mic's look and shows its own
+/// ripple; the press itself is read from the pointer events above.
+class _TalkMicButton extends StatefulWidget {
+  const _TalkMicButton({
+    required this.listening,
+    required this.level,
+    required this.cancelArmed,
+    required this.enabled,
+    required this.onStart,
+    required this.onMove,
+    required this.onEnd,
+    required this.onCancel,
+  });
+
+  final bool listening;
+  final ValueListenable<double?>? level;
+  final bool cancelArmed;
+  final bool enabled;
+  final VoidCallback onStart;
+  final void Function(double upward)? onMove;
+  final VoidCallback? onEnd;
+  final VoidCallback? onCancel;
+
+  @override
+  State<_TalkMicButton> createState() => _TalkMicButtonState();
+}
+
+class _TalkMicButtonState extends State<_TalkMicButton> {
+  /// Where the finger went down. The upward distance is measured from
+  /// here, not from the last move: a finger that drifts down half way
+  /// has not un-armed the cancel.
+  double _originY = 0;
+
+  void _onDown(PointerDownEvent event) {
+    if (!widget.enabled) return;
+    _originY = event.position.dy;
+    widget.onStart();
+  }
+
+  void _onMove(PointerMoveEvent event) {
+    if (!widget.enabled) return;
+    final upward = _originY - event.position.dy;
+    widget.onMove?.call(upward > 0 ? upward : 0);
+  }
+
+  void _onUp(PointerUpEvent event) {
+    if (!widget.enabled) return;
+    widget.onEnd?.call();
+  }
+
+  void _onCancel(PointerCancelEvent event) {
+    if (!widget.enabled) return;
+    widget.onCancel?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = widget.cancelArmed || widget.listening
+        ? scheme.error
+        : scheme.onSurfaceVariant;
+    return Listener(
+      onPointerDown: _onDown,
+      onPointerMove: _onMove,
+      onPointerUp: _onUp,
+      onPointerCancel: _onCancel,
+      child: IconButton(
+        // The button does nothing on a tap: the press is read from the
+        // pointer events above. It stays tappable so the ripple shows
+        // under the finger.
+        onPressed: widget.enabled ? () {} : null,
+        visualDensity: VisualDensity.compact,
+        icon: widget.cancelArmed
+            ? Icon(Icons.close, size: 20, color: color)
+            : _MicLevelIcon(
+                listening: widget.listening,
+                level: widget.level,
+                color: color,
+              ),
+        tooltip: widget.cancelArmed
+            ? context.S.talkReleaseCancel
+            : context.S.talkHoldToSpeak,
+      ),
+    );
+  }
+}
 
 /// Mic glyph that follows an injected level, or pulses when listening
 /// without PCM. [level] is nullable so widget tests never open a mic.

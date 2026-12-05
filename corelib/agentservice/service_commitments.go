@@ -218,7 +218,25 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	}
 	lease, err := db.ActiveLeaseForRun(context.Background(), run.ID)
 	if err != nil {
-		return
+		// The executor outlived its lease (TTL lapse, restart) or the lease was
+		// taken over. A finished duty must still reach a terminal state: without
+		// a projection the commitment stays open forever, its row never leaves
+		// the bot's task list, and the forward-path scan re-runs work that
+		// already completed. Reopening the expired lease keeps the ordinary
+		// projection path; a duty another attempt took over keeps a newer epoch
+		// and is left alone.
+		reopened, reopenErr := db.ReopenExpiredExecutionLease(context.Background(), run.ID, 2*time.Minute)
+		if reopenErr != nil {
+			log.Printf("[commitment] reopen expired lease run=%s failed: %v", run.ID, reopenErr)
+			return
+		}
+		if !reopened {
+			return
+		}
+		lease, err = db.ActiveLeaseForRun(context.Background(), run.ID)
+		if err != nil {
+			return
+		}
 	}
 	verification := CommitmentVerificationInput{}
 	if run.Status == RunStatusSucceeded {
@@ -603,7 +621,7 @@ var errCommitmentUserPauseDeferred = errors.New("commitment is paused by user")
 // the wakeup is not lost.
 func (s *Service) processDueCommitmentWakeups(db *SQLiteStore) {
 	now := time.Now().UTC()
-	_ = db.ReclaimExpiredWakeupClaims(context.Background(), now, 2*time.Minute)
+	_ = db.ReclaimExpiredWakeupClaims(context.Background(), now, commitmentWakeupClaimTTL)
 	workerID := commitmentWorkerID()
 	items, err := db.ClaimDueWakeups(context.Background(), workerID, now, 20)
 	if err != nil {
@@ -1886,6 +1904,43 @@ func (s *Service) recoverVerifiedWaitingCommitment(ctx context.Context, db *SQLi
 	return true
 }
 
+// expireExternalJobCommitment closes a duty whose external job left no
+// forward edge behind for the whole bounded window: nothing will ever check
+// it again, and the row would keep occupying the bot's task list. The person
+// is told once, because a silent close would make the task disappear while
+// they still expect a result.
+func (s *Service) expireExternalJobCommitment(ctx context.Context, db *SQLiteStore, c Commitment) error {
+	if db == nil {
+		return nil
+	}
+	fresh, err := db.GetCommitment(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	if fresh.Status != CommitmentStatusWaiting || fresh.WaitReason != CommitmentWaitExternalJob {
+		return nil
+	}
+	hours := int64(commitmentWaitingCloseAfter / time.Hour)
+	body := "这项任务等待外部任务已超过 " + strconv.FormatInt(hours, 10) + " 小时，期间没有可核对的进展，我先按未继续关闭，避免它一直占着任务列表。若还需要继续，直接重新告诉我一声即可。"
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"expired_waiting":true}`
+	n := NotificationOutbox{
+		ID:           "notice:expired-external-job:" + c.ID,
+		CommitmentID: c.ID,
+		TenantID:     c.TenantID,
+		UserID:       c.UserID,
+		BotID:        c.BotID,
+		Kind:         "closed",
+		Body:         body,
+		Payload:      payload,
+	}
+	if err := db.CloseCommitmentExpiredWaiting(ctx, c.ID, "maclawsrv", "external job produced no verifiable progress within the bounded wait", n); err != nil {
+		return err
+	}
+	s.processDueCommitmentNotifications(db)
+	return nil
+}
+
 // recoverCommitmentsMissingForwardPath is the periodic complement to startup
 // recovery. Startup repair is not enough: a wakeup can be consumed as a no-op
 // after its external owner disappeared, and a run can end after the process
@@ -1904,6 +1959,17 @@ func (s *Service) recoverCommitmentsMissingForwardPath(ctx context.Context, db *
 		}
 		if err := s.executeUserInputReminder(ctx, db, c, Wakeup{CommitmentID: c.ID}); err != nil {
 			log.Printf("[commitment] expired-waiting close commitment=%s failed: %v", c.ID, err)
+			continue
+		}
+		actions++
+	}
+	expiredJobs, expiredJobsErr := db.ListExpiredExternalJobCommitments(ctx, now.Add(-commitmentWaitingCloseAfter), now, limit)
+	if expiredJobsErr != nil {
+		log.Printf("[commitment] expired-external-job scan failed: %v", expiredJobsErr)
+	}
+	for _, c := range expiredJobs {
+		if err := s.expireExternalJobCommitment(ctx, db, c); err != nil {
+			log.Printf("[commitment] expired-external-job close commitment=%s failed: %v", c.ID, err)
 			continue
 		}
 		actions++

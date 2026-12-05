@@ -486,6 +486,10 @@
   "chatRecognizingSystem": "識別中…·系統識別",
   "chatRecognizingLocal": "識別中…·本地識別",
   "chatListenFallbackLocal": "系統識別不可用，已轉本地識別",
+  "talkHoldToSpeak": "按住說話",
+  "talkReleaseToSend": "鬆開發送",
+  "talkReleaseCancel": "鬆開取消",
+  "talkTurnCancelled": "已取消這一輪",
   "chatProcessing": "正在處理…",
   "chatOnline": "在線",
   "chatStatusTooltip": "任務狀態",
@@ -665,6 +669,56 @@
   "demoRecordAgain": "再錄一段",
   "asstAnswerFailed": "回答失敗，請重試",
   "asstAnswerTimeout": "回答超時，請重試",
+  "asstSourcesTitle": "已聯網檢索 · {n} 個來源",
+  "@asstSourcesTitle": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstNoWeb": "未聯網，僅基於模型知識",
+  "asstToolCalled": "呼叫 {name}",
+  "@asstToolCalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "asstThinkingTitle": "思考過程",
+  "asstSpeakSources": "根據 {sources} 的報道，",
+  "@asstSpeakSources": {
+    "placeholders": {
+      "sources": {
+        "type": "String"
+      }
+    }
+  },
+  "asstSessions": "會話",
+  "asstSessionNew": "新建會話",
+  "asstSessionSearch": "搜尋會話",
+  "asstSessionRename": "重命名",
+  "asstSessionDelete": "刪除",
+  "asstSessionDeleteConfirm": "刪除這個會話？此操作不可撤銷。",
+  "asstSessionNameHint": "會話名稱",
+  "asstSessionMain": "主會話",
+  "asstSessionMessages": "{n} 條討息",
+  "@asstSessionMessages": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstSessionBusy": "{n} 個任務進行中",
+  "@asstSessionBusy": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "asstAttached": "已附加：{name}",
   "asstAttachFailed": "附件處理失敗",
   "asstAttachTimeout": "附件處理超時，請重試",

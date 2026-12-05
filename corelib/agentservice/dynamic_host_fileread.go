@@ -240,6 +240,10 @@ func (c *coreAgentCallbacks) ReadReviewedHostFile(ctx context.Context, principal
 		read, err := c.readFileDetailed(map[string]interface{}{
 			"path":       path,
 			"start_line": startLine,
+			// An explicit page is never a summary. The shared core answers a
+			// large file with a structure summary when no window is given, and
+			// start_line=1 is the head of the file the caller asked for.
+			"lines": srvReadFileMaxLines,
 		})
 		if err != nil {
 			return "", err

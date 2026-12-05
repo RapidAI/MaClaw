@@ -2658,12 +2658,9 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
     const liveReasoning = state.streamReasoning.trim() ? (
         <div className="vecv-live-reasoning" data-testid="ve-live-reasoning" style={{ maxWidth: "84%", width: "100%" }}>
             <AssistantReasoningPanel
-                defaultOpen
                 live
                 label={veReasoningPanelLabel(lang, true)}
-                lang={lang}
                 theme={theme}
-                contentKey={`ve-live-${state.sessionId || "session"}`}
             >
                 {state.streamReasoning}
             </AssistantReasoningPanel>
@@ -3143,12 +3140,9 @@ const MessageBubble = memo(function MessageBubble({ message, sessionId, theme, i
             {reasoningText && (
                 <div style={{ maxWidth: "84%", width: "100%" }}>
                     <AssistantReasoningPanel
-                        defaultOpen={false}
                         live={false}
                         label={veReasoningPanelLabel(lang, false)}
-                        lang={lang || (isZh ? "zh-Hans" : "en")}
                         theme={theme}
-                        contentKey={`ve-reason-${message.id}`}
                     >
                         {message.reasoning}
                     </AssistantReasoningPanel>

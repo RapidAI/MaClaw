@@ -2,7 +2,7 @@ import 'package:audioplayers_platform_interface/audioplayers_platform_interface.
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mobilebot/core/dictation.dart';
+import 'package:mobilebot/core/voice_session.dart';
 import 'package:mobilebot/core/voice_engine.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 

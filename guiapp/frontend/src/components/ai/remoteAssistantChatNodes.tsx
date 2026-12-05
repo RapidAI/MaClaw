@@ -11,7 +11,7 @@ import { reasoningTrailMarkdownOptions, renderMessage } from "./aiAssistantMarkd
 import { isTranscriptToolCallText } from "./assistantToolCall";
 import { isCodingAgentProgressContent } from "./CodingAgentProgressStatus";
 import { CodingAgentProcessTimeline } from "./CodingAgentProcessTimeline";
-import { codingTimelineLastThoughtIndex, codingTimelineLiveThoughtIndex } from "./assistantLiveActivity";
+import { codingTimelineLiveThoughtIndex } from "./assistantLiveActivity";
 import { remoteAssistantCanSend, remoteAssistantSend, remoteAssistantSending } from "../layout/remoteAssistantSession";
 import type { RemoteAssistantSession } from "../layout/remoteAssistantSession";
 import type { ChatMessage } from "./useAIAssistant";
@@ -156,7 +156,6 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                     ? localizeText(lang, "Thinking", "正在思考", "正在思考")
                     : undefined;
                 const lastThinkingIndex = codingTimelineLiveThoughtIndex(codingTimeline, !!liveLabel, liveThinking ? "thinking" : null);
-                const openThoughtIndex = isLastAssistant ? codingTimelineLastThoughtIndex(codingTimeline) : -1;
                 const reply = renderMessage(
                     message,
                     remoteExecuteAction,
@@ -180,7 +179,6 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             theme={t}
                             lang={lang}
                             lastThinkingIndex={lastThinkingIndex}
-                            openThoughtIndex={openThoughtIndex}
                             liveLabel={liveLabel}
                             live={streaming}
                         />

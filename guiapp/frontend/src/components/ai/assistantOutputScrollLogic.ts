@@ -47,9 +47,9 @@ export function shouldIgnoreNestedScrollIntent(event?: AssistantScrollIntentEven
 export function shouldIgnoreUserScrollIntent(event?: AssistantScrollIntentEvent): boolean {
     const target = event?.target;
     if (target instanceof Element) {
-        // data-nested-scroll is the live capped thought pane (growth absorption
+        // data-nested-scroll marks a capped nested pane (growth absorption
         // and cover-lift). The earlier-messages dialog is only a gesture
-        // boundary; marking it as a thought pane would swallow live follow.
+        // boundary; marking it as a nested pane would swallow live follow.
         const boundary = target.closest("[data-scroll-intent-boundary]");
         if (boundary) return true;
         const nested = target.closest("[data-nested-scroll]");

@@ -2401,7 +2401,7 @@ describe("renderMessage assistant display guard", () => {
         };
         expect(assistantMessageHasVisibleBody(message)).toBe(false);
         render(<div>{renderCodingAgentThinkingTimelineItem(message.codingTimeline[0], lightTheme, "en")}</div>);
-        expect(screen.getByText("Thought")).toBeTruthy();
+        expect(screen.getByText("Thinking process")).toBeTruthy();
         expect(screen.getByText("Inspect the timeline renderer")).toBeTruthy();
     });
 
@@ -2554,7 +2554,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText("T3: title")).toBeNull();
     });
 
-    it("opens a coding thought while it is live and collapses it when thinking finishes", () => {
+    it("keeps a coding thought open and only swaps its label with the live activity", () => {
         const item = {
             id: "thought-phase",
             sequence: 20,
@@ -2562,24 +2562,25 @@ describe("renderMessage assistant display guard", () => {
             content: "Inspect the scanner before editing the header width.",
             timestamp: 1,
         };
-        const view = (liveLabel?: string, expanded = false) => (
-            <div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", 20, liveLabel, undefined, expanded)}</div>
+        const view = (liveLabel?: string) => (
+            <div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", 20, liveLabel)}</div>
         );
         const { rerender } = render(view());
-        expect(screen.getByText("思考过程").closest("details")?.open).toBe(false);
+        expect(screen.getByText("思考过程").closest("details")?.open).toBe(true);
+        expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("Inspect the scanner");
 
-        rerender(view("正在思考", true));
+        rerender(view("正在思考"));
         expect(screen.getByText("正在思考").closest("details")?.open).toBe(true);
         expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("Inspect the scanner");
 
         rerender(view("正在编辑文件"));
         const editing = screen.getByText("正在编辑文件").closest("details");
         expect(editing?.getAttribute("data-live")).toBe("true");
-        expect(editing?.open).toBe(false);
+        expect(editing?.open).toBe(true);
 
         rerender(view());
         const settled = screen.getByText("思考过程").closest("details");
-        expect(settled?.open).toBe(false);
+        expect(settled?.open).toBe(true);
         expect(settled?.textContent).toContain("Inspect the scanner");
     });
 
@@ -2593,7 +2594,7 @@ describe("renderMessage assistant display guard", () => {
             timestamp: 1,
         };
         const view = (content: string) => (
-            <div>{renderCodingAgentThinkingTimelineItem({ ...item, content }, lightTheme, "zh", 20, "正在思考", undefined, true)}</div>
+            <div>{renderCodingAgentThinkingTimelineItem({ ...item, content }, lightTheme, "zh", 20, "正在思考")}</div>
         );
         const { rerender } = render(view(item.content));
         expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("Inspect the scanner before editing.");
@@ -2601,6 +2602,54 @@ describe("renderMessage assistant display guard", () => {
         const body = screen.getByTestId("assistant-reasoning-body").textContent || "";
         expect(body).toContain("Inspect the scanner before editing.");
         expect(body).toContain("TAIL_MARKER stays visible.");
+    });
+
+    it("keeps a folded coding thought out of the parse path and shows the current text when it opens", () => {
+        const item = {
+            id: "thought-fold",
+            sequence: 1,
+            kind: "thinking" as const,
+            content: "First half of the thought.",
+            timestamp: 1,
+        };
+        const { rerender } = render(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh")}</div>);
+        const details = screen.getByText("思考过程").closest("details") as HTMLDetailsElement;
+        expect(details.open).toBe(true);
+        expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("First half");
+
+        // The title owns the open state, so the fold lands in the same tick
+        // as the click instead of one queued `toggle` task later.
+        fireEvent.click(screen.getByText("思考过程"));
+        expect(details.open).toBe(false);
+        expect(details.getAttribute("data-open")).toBe("false");
+
+        // The thought keeps streaming while it is folded. The hidden body
+        // keeps the tree it had when it was folded: no markdown parse per
+        // token.
+        rerender(<div>{renderCodingAgentThinkingTimelineItem({ ...item, content: "First half of the thought. Second half." }, lightTheme, "zh")}</div>);
+        expect(details.open).toBe(false);
+        expect(screen.getByTestId("assistant-reasoning-body").textContent || "").not.toContain("Second half");
+
+        // Opening it parses the current text once and shows it.
+        fireEvent.click(screen.getByText("思考过程"));
+        expect(details.open).toBe(true);
+        const body = screen.getByTestId("assistant-reasoning-body").textContent || "";
+        expect(body).toContain("Second half");
+        expect(body).not.toContain("First half of the thought. First half");
+    });
+
+    it("caps a very long coding thought so the inline body stays bounded", () => {
+        const long = "长".repeat(20_000);
+        render(<div>{renderCodingAgentThinkingTimelineItem({
+            id: "thought-long-cap",
+            sequence: 1,
+            kind: "thinking",
+            content: long,
+            timestamp: 1,
+        }, lightTheme, "zh")}</div>);
+        const body = screen.getByTestId("assistant-reasoning-body").textContent || "";
+        expect(body.length).toBeLessThan(17_000);
+        expect(body).toContain(long.slice(-120));
     });
 
     it("marks a live coding thought with sheen and the current activity label", () => {
@@ -2620,9 +2669,11 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText("#2")).toBeNull();
         expect(screen.queryByText("思考过程")).toBeNull();
         expect(panel.querySelector("[data-testid='coding-agent-process-live-dot']")).toBeTruthy();
-        const summary = panel.querySelector(".assistant-reasoning-summary");
+        const summary = panel.querySelector(".caps-process-thought-head");
         expect(summary?.textContent || "").not.toContain("Need to patch the scanner CLI");
-        expect((panel as HTMLDetailsElement).open).toBe(false);
+        expect(summary?.querySelector('[data-process-icon="brain"]')).toBeTruthy();
+        expect(summary?.querySelector('[data-testid="coding-agent-process-chevron"]')).toBeNull();
+        expect((panel as HTMLDetailsElement).open).toBe(true);
     });
 
     it("keeps a live coding thought header when the body sanitizes to empty", () => {
@@ -2648,10 +2699,10 @@ describe("renderMessage assistant display guard", () => {
             content: "Compare the process row with the screenshot.",
             timestamp: 1_000,
         };
-        const { rerender } = render(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", undefined, undefined, undefined, false, 12_000)}</div>);
+        const { rerender } = render(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", undefined, undefined, undefined, 12_000)}</div>);
         expect(screen.getByTestId("coding-agent-thought").textContent).toContain("思考过程");
         expect(screen.getByTestId("coding-agent-thought").textContent).toContain("· 12s");
-        rerender(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", undefined, "正在思考", undefined, true, 12_000)}</div>);
+        rerender(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", undefined, "正在思考", undefined, 12_000)}</div>);
         expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("正在思考");
         expect(screen.getByTestId("coding-agent-thought").textContent).not.toContain("12s");
     });
@@ -3364,7 +3415,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText(/Browser:/)).toBeNull();
     });
 
-    it("folds ordinary-chat reasoning when streaming completes", () => {
+    it("keeps ordinary-chat reasoning open when streaming completes", () => {
         const message = {
             id: "assistant-streaming-reasoning",
             role: "assistant" as const,
@@ -3378,19 +3429,19 @@ describe("renderMessage assistant display guard", () => {
         expect(streamingDetails?.open).toBe(true);
         expect(streamingDetails?.getAttribute("data-live")).toBe("true");
         expect(screen.getByText("Inspecting the request.")).toBeTruthy();
+        // The thought is inline now: no inner scroll box, so the outer
+        // transcript owns the wheel instead of the pane.
         const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-        expect(reasoningBody.hasAttribute("data-nested-scroll")).toBe(true);
-        Object.defineProperties(reasoningBody, {
-            scrollHeight: { configurable: true, value: 480 },
-            clientHeight: { configurable: true, value: 400 },
-            scrollTop: { configurable: true, value: 0, writable: true },
-        });
+        expect(reasoningBody.hasAttribute("data-nested-scroll")).toBe(false);
+        expect(reasoningBody.style.maxHeight).toBe("");
+        expect(reasoningBody.style.overflow).toBe("");
+
         rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nChecking Ningbo weather." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        expect(reasoningBody.scrollTop).toBe(480);
+        expect(reasoningBody.textContent).toContain("Checking Ningbo weather.");
 
         rerender(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", false)}</div>);
-        const completedDetails = screen.getByText("Thinking process...").closest("details");
-        expect(completedDetails?.open).toBe(false);
+        const completedDetails = screen.getByText("Thinking process").closest("details");
+        expect(completedDetails?.open).toBe(true);
         unmount();
     });
 
@@ -3469,7 +3520,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
 
         rerender(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", false)}</div>);
-        expect(screen.getByText("Thinking process...").closest("details")?.open).toBe(false);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
     });
 
     it("preserves a manual reasoning toggle until the streaming phase changes", () => {
@@ -3490,19 +3541,22 @@ describe("renderMessage assistant display guard", () => {
 
         fireEvent.click(summary);
         expect(details?.open).toBe(false);
+        // The title owns the open state: the fold is not waiting for the
+        // queued `toggle` event.
+        expect(details?.getAttribute("data-open")).toBe("false");
 
         rerender(renderChat({ ...message, reasoning: "Checking the request.\nReviewing constraints." }));
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(false);
 
         rerender(renderChat(message, false));
-        const completedDetails = screen.getByText("Thinking process...").closest("details");
+        const completedDetails = screen.getByText("Thinking process").closest("details");
         expect(completedDetails?.open).toBe(false);
 
-        fireEvent.click(screen.getByText("Thinking process..."));
+        fireEvent.click(screen.getByText("Thinking process"));
         expect(completedDetails?.open).toBe(true);
 
         rerender(renderChat({ ...message, content: "Final answer." }, false));
-        expect(screen.getByText("Thinking process...").closest("details")?.open).toBe(true);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
     });
 
     it("reopens reasoning when a paused stream resumes", () => {
@@ -3520,13 +3574,13 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
 
         rerender(renderChat(false));
-        expect(screen.getByText("Thinking process...").closest("details")?.open).toBe(false);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
 
         rerender(renderChat(true));
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
     });
 
-    it("opens coding-workbench reasoning while the thought streams and folds it when the answer starts", () => {
+    it("opens coding-workbench reasoning while the thought streams and keeps it open when the answer starts", () => {
         const message = {
             id: "assistant-coding-reasoning",
             role: "assistant" as const,
@@ -3543,9 +3597,9 @@ describe("renderMessage assistant display guard", () => {
         rerender(<div>{renderCoding({ ...message, reasoning: "I'll write a small C++ file.\nChecking compile." })}</div>);
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
         rerender(<div>{renderCoding({ ...message, content: "Created hello.cpp.", reasoningLive: false })}</div>);
-        expect(screen.getByText("Thinking process...").closest("details")?.open).toBe(false);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
         rerender(<div>{renderCoding({ ...message, content: "Created hello.cpp.", reasoningLive: false }, false)}</div>);
-        expect(screen.getByText("Thinking process...").closest("details")?.open).toBe(false);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
         unmount();
     });
 
@@ -3690,48 +3744,9 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("\u5904\u7406\u4e2d\u2026")).toBeTruthy();
     });
 
-    it("keeps the thinking pane pinned after a delayed layout grow", () => {
-        let resizeCb: ResizeObserverCallback | undefined;
-        class MockResizeObserver {
-            constructor(cb: ResizeObserverCallback) {
-                resizeCb = cb;
-            }
-            observe() {}
-            disconnect() {}
-            unobserve() {}
-        }
-        vi.stubGlobal("ResizeObserver", MockResizeObserver);
-
-        try {
-            const message = {
-                id: "assistant-streaming-reasoning-grow",
-                role: "assistant" as const,
-                content: "",
-                reasoning: "Inspecting the request.",
-                timestamp: Date.now(),
-            };
-            const { rerender, unmount } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-            const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-            Object.defineProperties(reasoningBody, {
-                scrollHeight: { configurable: true, value: 480 },
-                clientHeight: { configurable: true, value: 400 },
-                scrollTop: { configurable: true, value: 0, writable: true },
-            });
-            rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nChecking Ningbo weather." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-            expect(reasoningBody.scrollTop).toBe(480);
-
-            Object.defineProperty(reasoningBody, "scrollHeight", { configurable: true, value: 720 });
-            resizeCb?.([], {} as ResizeObserver);
-            expect(reasoningBody.scrollTop).toBe(720);
-            unmount();
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it("does not unpin thinking follow when content growth fires a scroll event", () => {
+    it("lays the thought out inline: no nested scroll box and no pinned pane", () => {
         const message = {
-            id: "assistant-streaming-reasoning-growth-scroll",
+            id: "assistant-streaming-reasoning-inline",
             role: "assistant" as const,
             content: "",
             reasoning: "Inspecting the request.",
@@ -3739,80 +3754,15 @@ describe("renderMessage assistant display guard", () => {
         };
         const { rerender, unmount } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
         const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-        Object.defineProperties(reasoningBody, {
-            scrollHeight: { configurable: true, value: 480 },
-            clientHeight: { configurable: true, value: 400 },
-            scrollTop: { configurable: true, value: 80, writable: true },
-        });
-        Object.defineProperty(reasoningBody, "scrollHeight", { configurable: true, value: 720 });
-        fireEvent.scroll(reasoningBody);
-        rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nI'll commit sources only." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        expect(reasoningBody.scrollTop).toBe(720);
-        unmount();
-    });
+        // The thought is part of the transcript: it must not scroll inside a
+        // capped box and it must not claim the wheel as its own.
+        expect(reasoningBody.hasAttribute("data-nested-scroll")).toBe(false);
+        expect(reasoningBody.style.maxHeight).toBe("");
+        expect(reasoningBody.style.overflow).toBe("");
 
-    it("does not yank the thinking pane when an upward wheel has not yet produced a scroll event", () => {
-        const message = {
-            id: "assistant-streaming-reasoning-wheel-race",
-            role: "assistant" as const,
-            content: "",
-            reasoning: "Inspecting the request.",
-            timestamp: Date.now(),
-        };
-        const { rerender, unmount } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-        Object.defineProperties(reasoningBody, {
-            scrollHeight: { configurable: true, value: 720 },
-            clientHeight: { configurable: true, value: 400 },
-            scrollTop: { configurable: true, value: 0, writable: true },
-        });
-        fireEvent.wheel(reasoningBody, { deltaY: -40 });
         rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nChecking Ningbo weather." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        expect(reasoningBody.scrollTop).toBe(0);
-        unmount();
-    });
-
-    it("does not yank the thinking pane when the user scrolls up", () => {
-        const message = {
-            id: "assistant-streaming-reasoning-user-up",
-            role: "assistant" as const,
-            content: "",
-            reasoning: "Inspecting the request.",
-            timestamp: Date.now(),
-        };
-        const { rerender, unmount } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-        Object.defineProperties(reasoningBody, {
-            scrollHeight: { configurable: true, value: 720 },
-            clientHeight: { configurable: true, value: 400 },
-            scrollTop: { configurable: true, value: 0, writable: true },
-        });
-        fireEvent.wheel(reasoningBody, { deltaY: -40 });
-        fireEvent.scroll(reasoningBody);
-        rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nChecking Ningbo weather." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        expect(reasoningBody.scrollTop).toBe(0);
-        unmount();
-    });
-
-    it("does not yank the thinking pane after a scrollbar pointer drag", () => {
-        const message = {
-            id: "assistant-streaming-reasoning-scrollbar",
-            role: "assistant" as const,
-            content: "",
-            reasoning: "Inspecting the request.",
-            timestamp: Date.now(),
-        };
-        const { rerender, unmount } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        const reasoningBody = screen.getByTestId("assistant-reasoning-body");
-        Object.defineProperties(reasoningBody, {
-            scrollHeight: { configurable: true, value: 720 },
-            clientHeight: { configurable: true, value: 400 },
-            scrollTop: { configurable: true, value: 0, writable: true },
-        });
-        fireEvent.pointerDown(reasoningBody);
-        fireEvent.scroll(reasoningBody);
-        rerender(<div>{renderMessage({ ...message, reasoning: "Inspecting the request.\nChecking Ningbo weather." }, vi.fn(), lightTheme, true, "Saved file", "en", true)}</div>);
-        expect(reasoningBody.scrollTop).toBe(0);
+        expect(reasoningBody.textContent).toContain("Inspecting the request.");
+        expect(reasoningBody.textContent).toContain("Checking Ningbo weather.");
         unmount();
     });
 
@@ -3858,11 +3808,12 @@ describe("renderMessage assistant display guard", () => {
         const panel = screen.getByTestId("assistant-reasoning-panel");
         expect(panel.className).toContain("assistant-reasoning-panel");
         expect(panel.getAttribute("data-live")).toBe("true");
-        expect(panel).toHaveProperty("open", false);
+        expect(panel).toHaveProperty("open", true);
         const label = screen.getByTestId("assistant-reasoning-label");
         expect(label.textContent).toBe("正在写入文件");
         expect(label.className).toContain("assistant-reasoning-live-label");
-        expect(screen.queryByText("思考过程...")).toBeNull();
+        expect(screen.queryByText("思考过程")).toBeNull();
+        expect(panel.querySelector('[data-process-icon="brain"]')).toBeTruthy();
     });
 
     it.each([
@@ -3886,7 +3837,7 @@ describe("renderMessage assistant display guard", () => {
         expect(panel.getAttribute("data-live")).toBe("true");
         expect(label.textContent).toBe(liveLabel);
         expect(label.className).toContain("assistant-reasoning-live-label");
-        expect((panel.querySelector(".assistant-reasoning-summary") as HTMLElement | null)?.style.opacity).toBe("1");
+        expect(panel.querySelector('[data-process-icon="brain"]')).toBeTruthy();
     });
 
     it("puts live sheen on the processing placeholder before a thinking panel exists", () => {
@@ -3924,10 +3875,10 @@ describe("renderMessage assistant display guard", () => {
         const { rerender } = render(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "zh", true, undefined, undefined, false, undefined, "正在思考")}</div>);
         expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("正在思考");
         rerender(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "zh", false)}</div>);
-        expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("思考过程...");
+        expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("思考过程");
         expect(screen.getByTestId("assistant-reasoning-panel").getAttribute("data-live")).toBe("false");
         expect(screen.getByTestId("assistant-reasoning-label").className).not.toContain("assistant-reasoning-live-label");
-        expect((screen.getByTestId("assistant-reasoning-panel").querySelector(".assistant-reasoning-summary") as HTMLElement).style.opacity).toBe("0.94");
+        expect(screen.getByTestId("assistant-reasoning-panel").querySelector('[data-process-icon="brain"]')).toBeTruthy();
     });
 
     it("does not render an empty reasoning panel after stripping a Browser-only reasoning echo", () => {
@@ -3940,7 +3891,7 @@ describe("renderMessage assistant display guard", () => {
         }, vi.fn(), lightTheme, true, "Saved file", "zh", false)}</div>);
 
         expect(screen.getByText("最终回答。")).toBeTruthy();
-        expect(screen.queryByText("思考过程...")).toBeNull();
+        expect(screen.queryByText("思考过程")).toBeNull();
         expect(screen.queryByText(/hidden tool echo/)).toBeNull();
     });
 

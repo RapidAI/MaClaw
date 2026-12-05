@@ -1552,11 +1552,8 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
                 {displayReasoning ? (
                     <div data-chat-mark-skip>
                         <AssistantReasoningPanel
-                            defaultOpen={streaming}
                             label={streaming ? cs("正在思考") : cs("思考过程")}
-                            lang={uiLang}
                             theme={theme}
-                            contentKey={displayReasoning}
                             live={streaming}
                         >
                             {renderContentWithCodeBlocks(displayReasoning, theme, reasoningTrailMarkdownOptions)}

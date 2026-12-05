@@ -2508,11 +2508,9 @@ describe('CodingAgentProgressStatus', () => {
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
                 lastThinkingIndex={-1}
-                openThoughtIndex={-1}
             />,
         );
-        // A settled turn mounts folded. Open it to inspect the rows.
-        fireEvent.click(screen.getByTestId('coding-agent-process-summary'));
+        // The rows are listed by default; the summary line closes the trail.
 
         const lines = screen.getAllByTestId('coding-agent-tool-line');
         const text = lines.map((line) => line.textContent || '').join('\n');
@@ -2585,10 +2583,8 @@ describe('CodingAgentProgressStatus', () => {
                 theme={theme as never}
                 lang="zh-Hans"
                 lastThinkingIndex={-1}
-                openThoughtIndex={-1}
             />,
         );
-        fireEvent.click(screen.getByTestId('coding-agent-process-summary'));
 
         const lines = screen.getAllByTestId('coding-agent-tool-line');
         expect(lines).toHaveLength(1);
@@ -2658,7 +2654,6 @@ describe('CodingAgentProgressStatus', () => {
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
                 lastThinkingIndex={-1}
-                openThoughtIndex={-1}
                 live
             />,
         );
@@ -2675,7 +2670,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(queryByTestId('coding-agent-tool-line')).toBeNull();
     });
 
-    it('keeps the process list open while the turn is in flight and folds it when the summary settles', () => {
+    it('keeps the process list open while the turn is in flight and after it settles', () => {
         const items = [{
             id: 'run-1',
             sequence: 1,
@@ -2688,30 +2683,21 @@ describe('CodingAgentProgressStatus', () => {
             theme: { text: '#111827', fieldLabel: '#6b7280' } as never,
             lang: 'zh-Hans',
             lastThinkingIndex: -1,
-            openThoughtIndex: -1,
         };
         const { rerender } = render(<CodingAgentProcessTimeline {...props} live />);
         const timeline = screen.getByTestId('coding-agent-interleaved-timeline');
         expect(timeline.getAttribute('data-process-open')).toBe('true');
         expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
 
+        // A settled turn keeps its rows. The summary line is the closing
+        // information, not a switch that hides the process.
         rerender(<CodingAgentProcessTimeline {...props} live={false} />);
-        expect(timeline.getAttribute('data-process-open')).toBe('false');
-        expect(screen.getByTestId('coding-agent-process-summary').getAttribute('aria-expanded')).toBe('false');
-        expect(screen.queryByTestId('coding-agent-tool-line')).toBeNull();
-
-        fireEvent.click(screen.getByTestId('coding-agent-process-summary'));
+        expect(timeline.getAttribute('data-process-open')).toBe('true');
+        expect(screen.getByTestId('coding-agent-process-summary').getAttribute('aria-expanded')).toBe('true');
         expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
-
-        rerender(<CodingAgentProcessTimeline {...props} live={false} />);
-        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
-
-        rerender(<CodingAgentProcessTimeline {...props} live />);
-        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
-        expect(screen.getByTestId('coding-agent-tool-line')).toBeTruthy();
     });
 
-    it('starts a finished turn with the process list folded', () => {
+    it('starts a finished turn with the process list open', () => {
         render(
             <CodingAgentProcessTimeline
                 items={[{
@@ -2724,13 +2710,10 @@ describe('CodingAgentProgressStatus', () => {
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
                 lastThinkingIndex={-1}
-                openThoughtIndex={-1}
             />,
         );
-        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('false');
+        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
         expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('已运行了 1 条命令');
-        expect(screen.queryByTestId('coding-agent-tool-line')).toBeNull();
-        fireEvent.click(screen.getByTestId('coding-agent-process-summary'));
         expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
     });
 
@@ -2748,7 +2731,6 @@ describe('CodingAgentProgressStatus', () => {
             items: [thought],
             theme: { text: '#111827', fieldLabel: '#6b7280' } as never,
             lang: 'zh-Hans',
-            openThoughtIndex: 0,
             live: true,
         };
         const { rerender } = render(
@@ -2781,7 +2763,6 @@ describe('CodingAgentProgressStatus', () => {
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
                 lastThinkingIndex={1}
-                openThoughtIndex={1}
                 live
             />,
         );
@@ -2815,14 +2796,13 @@ describe('CodingAgentProgressStatus', () => {
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
                 lastThinkingIndex={-1}
-                openThoughtIndex={-1}
             />,
         );
-        fireEvent.click(screen.getByTestId('coding-agent-process-summary'));
         const thought = screen.getByTestId('coding-agent-thought');
         const thoughtSummary = thought.querySelector('summary');
-        expect(thoughtSummary?.className).toContain('assistant-reasoning-summary--plain');
-        expect(thoughtSummary?.querySelector('[data-testid="coding-agent-process-chevron"]')).toBeTruthy();
+        expect(thoughtSummary?.className).toContain('caps-process-thought-head');
+        expect(thoughtSummary?.querySelector('[data-testid="coding-agent-process-chevron"]')).toBeNull();
+        expect(thoughtSummary?.querySelector('[data-process-icon="brain"]')).toBeTruthy();
         expect(thought.textContent).toContain('· 12s');
         expect(thought.textContent).not.toContain('39s');
         const summary = screen.getByTestId('coding-agent-process-summary');

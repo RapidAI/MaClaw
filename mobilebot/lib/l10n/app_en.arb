@@ -763,6 +763,10 @@
   "chatRecognizingSystem": "Recognizing… · System recognition",
   "chatRecognizingLocal": "Recognizing… · Local recognition",
   "chatListenFallbackLocal": "System recognition unavailable, switched to local recognition",
+  "talkHoldToSpeak": "Hold to talk",
+  "talkReleaseToSend": "Release to send",
+  "talkReleaseCancel": "Slide up to cancel",
+  "talkTurnCancelled": "Turn cancelled",
   "chatProcessing": "Working…",
   "chatOnline": "Online",
   "chatStatusTooltip": "Task status",
@@ -1061,6 +1065,56 @@
   "demoRecordAgain": "Record another",
   "asstAnswerFailed": "Failed to answer, please retry",
   "asstAnswerTimeout": "Answer timed out, please retry",
+  "asstSourcesTitle": "Searched the web · {n} sources",
+  "@asstSourcesTitle": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstNoWeb": "Not online — model knowledge only",
+  "asstToolCalled": "Called {name}",
+  "@asstToolCalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "asstThinkingTitle": "Thinking",
+  "asstSpeakSources": "According to {sources}, ",
+  "@asstSpeakSources": {
+    "placeholders": {
+      "sources": {
+        "type": "String"
+      }
+    }
+  },
+  "asstSessions": "Sessions",
+  "asstSessionNew": "New session",
+  "asstSessionSearch": "Search sessions",
+  "asstSessionRename": "Rename",
+  "asstSessionDelete": "Delete",
+  "asstSessionDeleteConfirm": "Delete this session? This cannot be undone.",
+  "asstSessionNameHint": "Session name",
+  "asstSessionMain": "Main session",
+  "asstSessionMessages": "{n} messages",
+  "@asstSessionMessages": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstSessionBusy": "{n} tasks running",
+  "@asstSessionBusy": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "asstAttached": "Attached: {name}",
   "@asstAttached": {
     "placeholders": {

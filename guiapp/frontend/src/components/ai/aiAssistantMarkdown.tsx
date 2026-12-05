@@ -2029,26 +2029,15 @@ export function renderMessage(
                             const live = liveForReasoning && !msg.codingTimeline?.length;
                             const reasoningLabel = live
                                 ? (liveReasoningLabel || assistantLiveActivityLabel("thinking", lang))
-                                : ((localizeText(lang, "Thinking process...", "思考过程...")));
-                            // Open while reasoning tokens are still arriving. Fold when that
-                            // stream ends, or when a coding answer has already started.
-                            // A think block is not that answer: the raw tags made
-                            // codingAnswerStarted true while the visible reply was empty.
-                            const shouldOpen = isStreaming && isLastAssistant && (
-                                !codingAnswerStarted
-                                || (showPeeledReasoning && !visibleReply.content.trim())
-                            );
+                                : localizeText(lang, "Thinking process", "思考过程", "思考過程");
                             const displayReasoning = stripAssistantToolCallMarkers(visibleReply.reasoning);
                             if (!displayReasoning.trim() && !live) return null;
                             return (
                                 <AssistantReasoningPanel
                                     key="reasoning"
-                                    defaultOpen={shouldOpen}
                                     label={reasoningLabel}
                                     objectLabel={live ? liveReasoningObject : undefined}
-                                    lang={lang}
                                     theme={t}
-                                    contentKey={displayReasoning}
                                     live={live}
                                 >
                                     {displayReasoning.trim()

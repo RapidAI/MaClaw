@@ -3480,39 +3480,18 @@ body {
 /* Prose stays slightly recessed. Incremental rendering wraps a finished
    chunk and the live tail in display:contents divs; fading that wrapper
    would fade the code fence inside it too. */
-.assistant-reasoning-body > div > :not(pre):not(.assistant-reasoning-segment) { opacity: 0.88; }
-.assistant-reasoning-body .assistant-reasoning-segment > :not(pre) { opacity: 0.88; }
+/* MiniMax Code style: the thought is a static title row (brain mark plus
+   label) with the body laid out inline underneath. No disclosure chevron, no
+   recessed surface and no inner scroll box — the body keeps the primary ink
+   so the transcript reads as one flat surface. */
+.assistant-reasoning-summary { display: flex; align-items: center; gap: 6px; min-height: 22px; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-weight: 500; line-height: 1.5; list-style: none; cursor: pointer; }
 .assistant-reasoning-summary::-webkit-details-marker { display: none; }
-/* Centered stroke. A › glyph sits on the em baseline and rides below the label. */
-.assistant-reasoning-summary {
-    --reasoning-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3.6 2.2 8.2 6 3.6 9.8' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-}
-.assistant-reasoning-summary::before {
-    content: "";
-    display: block;
-    width: 8px;
-    height: 8px;
-    flex: 0 0 auto;
-    align-self: center;
-    background: currentColor;
-    -webkit-mask-image: var(--reasoning-chevron);
-    mask-image: var(--reasoning-chevron);
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    -webkit-mask-position: center;
-    mask-position: center;
-    -webkit-mask-size: 8px 8px;
-    mask-size: 8px 8px;
-    transform: rotate(0deg);
-    transition: transform 120ms ease;
-}
-details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg); }
-.assistant-reasoning-summary--plain::before {
-    content: none;
-    background: none;
-    -webkit-mask-image: none;
-    mask-image: none;
-}
+.assistant-reasoning-summary--plain { cursor: default; }
+.assistant-reasoning-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.assistant-reasoning-mark { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); }
+.assistant-reasoning-mark-icon { display: block; }
+.assistant-reasoning-title { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.assistant-reasoning-body { margin-top: 2px; padding-left: 22px; color: var(--theme-text-primary, #24364e); font-size: 14px; line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; }
 /* Live activity title: a highlight walks through the glyphs only.
    Same idea as Codex — do not restyle the row background. */
 .assistant-reasoning-live-label {
@@ -3539,7 +3518,6 @@ details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg);
     50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .assistant-reasoning-summary::before { transition: none; }
     .assistant-reasoning-live-label {
         animation: none;
         -webkit-mask-image: none;
@@ -28121,11 +28099,13 @@ button.tbk-pill {
 .caps-head-spacer { flex: 1; }
 .caps-feed-lines { display: flex; flex-direction: column; gap: 0; padding-left: 2px; max-height: 280px; overflow-y: auto; }
 .caps-process-feed .caps-feed-lines { padding-left: 0; max-height: none; overflow: visible; }
-.caps-process-summary { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 2px; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 28px; text-align: left; cursor: pointer; }
-.caps-process-summary-main { display: flex; flex: 1 1 auto; min-width: 0; align-items: baseline; }
+/* Closing line of a coding trail: the counts arrive after the rows, so the
+   summary reads as the wrap-up instead of a switch that hides the process. */
+.caps-process-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 6px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+.caps-process-summary-main { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: baseline; gap: 4px; }
 .caps-process-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
+.caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
 .caps-process-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 28px; color: var(--theme-text-primary, #24364e); list-style: none; }
 .caps-process-row:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); }
@@ -28147,10 +28127,14 @@ summary.caps-process-row::-webkit-details-marker { display: none; }
 .caps-process-chevron { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); }
 button.caps-process-chevron { padding: 0; border: none; background: none; color: inherit; cursor: pointer; }
 .caps-process-chevron[aria-expanded="true"] { transform: rotate(90deg); }
-.caps-process-thought[open] > summary .caps-process-chevron { transform: rotate(90deg); }
 .caps-process-command { margin: 0 2px 4px 26px; color: var(--theme-text-primary, #24364e); font-family: var(--assistant-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .caps-process-thought { margin: 0; border: none; background: none; color: inherit; }
-.caps-process-thought-body { padding: 2px 8px 8px 26px; color: var(--theme-text-primary, #24364e); max-height: 400px; overflow: auto; line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; font-size: 13px; }
+/* The thinking head mirrors the shared reasoning head: brain mark, label, and
+   no chevron. The body sits inline under it, open by default. */
+.caps-process-thought-head { gap: 6px; color: var(--theme-text-muted, #5b6b80); }
+.caps-process-thought-head .caps-process-body { flex: 0 1 auto; }
+.caps-process-thought-head .caps-process-trail { margin-left: 0; }
+.caps-process-thought-body { padding: 2px 0 4px 22px; color: var(--theme-text-primary, #24364e); line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; font-size: 13px; }
 .caps-process-item { min-width: 0; max-width: 100%; }
 .caps-process-note-line { margin: 0; padding: 0 2px 0 26px; font-size: 13px; line-height: 28px; }
 .caps-process-note-line--failed { color: #a16207; white-space: pre-wrap; overflow-wrap: anywhere; }

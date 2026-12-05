@@ -66,13 +66,25 @@ func init() {
 }
 
 var (
-	mu        sync.Mutex
+	// muTTS and muASR are separate on purpose. One lock for both engines
+	// made a transcription wait for a synthesis and the other way round, so
+	// the talk-mode loop could not listen while it spoke. The two engines
+	// own different managers and different weights, so nothing is shared.
+	muTTS sync.Mutex
+	muASR sync.Mutex
+
+	// lastError is the one piece both engines write. It has its own mutex
+	// so the string cannot tear when a TTS and an ASR call overlap. The
+	// lock order is always muTTS/muASR -> muErr, never the other way.
+	muErr     sync.Mutex
 	ttsMgr    *tts.Manager
 	asrMgr    *asr.Manager
 	lastError string
 )
 
 func setErr(err error) *C.char {
+	muErr.Lock()
+	defer muErr.Unlock()
 	if err == nil {
 		lastError = ""
 		return nil
@@ -98,8 +110,8 @@ func cbytes(b []byte, outLen *C.int) *C.char {
 
 //export VoiceLastError
 func VoiceLastError() *C.char {
-	mu.Lock()
-	defer mu.Unlock()
+	muErr.Lock()
+	defer muErr.Unlock()
 	if lastError == "" {
 		return nil
 	}
@@ -113,8 +125,8 @@ func VoiceFree(p unsafe.Pointer) {
 
 //export VoiceLoadTTS
 func VoiceLoadTTS(modelPath, voiceDir, voiceID *C.char) *C.char {
-	mu.Lock()
-	defer mu.Unlock()
+	muTTS.Lock()
+	defer muTTS.Unlock()
 	mp, vd, v := C.GoString(modelPath), C.GoString(voiceDir), C.GoString(voiceID)
 	if mp == "" || vd == "" {
 		return setErr(errString("voice: model and voice dir are required"))
@@ -131,8 +143,8 @@ func VoiceLoadTTS(modelPath, voiceDir, voiceID *C.char) *C.char {
 
 //export VoiceUnloadTTS
 func VoiceUnloadTTS() {
-	mu.Lock()
-	defer mu.Unlock()
+	muTTS.Lock()
+	defer muTTS.Unlock()
 	if ttsMgr != nil {
 		ttsMgr.Unload()
 		ttsMgr = nil
@@ -144,8 +156,8 @@ func VoiceUnloadTTS() {
 //
 //export VoiceTTS
 func VoiceTTS(text *C.char, speed C.double, outLen *C.int) *C.char {
-	mu.Lock()
-	defer mu.Unlock()
+	muTTS.Lock()
+	defer muTTS.Unlock()
 	if ttsMgr == nil {
 		return setErr(errString("voice: tts not loaded"))
 	}
@@ -181,8 +193,8 @@ func VoiceTTS(text *C.char, speed C.double, outLen *C.int) *C.char {
 
 //export VoiceLoadASR
 func VoiceLoadASR(modelPath *C.char) *C.char {
-	mu.Lock()
-	defer mu.Unlock()
+	muASR.Lock()
+	defer muASR.Unlock()
 	mp := C.GoString(modelPath)
 	if mp == "" {
 		return setErr(errString("voice: asr model path required"))
@@ -197,8 +209,8 @@ func VoiceLoadASR(modelPath *C.char) *C.char {
 
 //export VoiceUnloadASR
 func VoiceUnloadASR() {
-	mu.Lock()
-	defer mu.Unlock()
+	muASR.Lock()
+	defer muASR.Unlock()
 	if asrMgr != nil {
 		asrMgr.Unload()
 		asrMgr = nil
@@ -210,8 +222,8 @@ func VoiceUnloadASR() {
 //
 //export VoiceASR
 func VoiceASR(pcm *C.char, pcmLen C.int) *C.char {
-	mu.Lock()
-	defer mu.Unlock()
+	muASR.Lock()
+	defer muASR.Unlock()
 	if asrMgr == nil {
 		return setErr(errString("voice: asr not loaded"))
 	}

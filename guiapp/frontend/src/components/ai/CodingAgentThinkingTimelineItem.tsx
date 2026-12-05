@@ -5,10 +5,11 @@ import { createReasoningTrailCleanCache, rememberReasoningTrailClean } from "./r
 import { createIncrementalRenderState, renderContentIncremental, streamingMarkdownUsesIncremental, type IncrementalRenderState } from "./IncrementalMarkdownRenderer";
 import { reasoningTrailMarkdownOptions, renderContentWithCodeBlocks } from "./aiAssistantMarkdown";
 import { codingThoughtTextIsBlank, stripCodingThoughtChrome } from "./assistantLiveActivity";
+import { capReasoningForDisplay } from "./assistantReasoningBody";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
-import { CodingAgentProcessChevron, CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
+import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
+import { useAssistantReasoningFold } from "./assistantReasoningFold";
 import { formatCodingAgentDuration } from "./CodingAgentProgressStatus";
-import { useNestedPinnedScroll } from "./useNestedPinnedScroll";
 
 /**
  * Open thoughts re-parse on every token. Once the cleaned text only grows,
@@ -24,10 +25,15 @@ function renderGrowingThought(
     trailState: React.MutableRefObject<IncrementalRenderState>,
 ): React.ReactNode {
     const previous = previousText.current;
-    // Folding does not change the text. Keep the tree already on screen.
-    if (!expanded && previous === text && rendered.current != null) return rendered.current;
-    const extend = expanded
-        && streamingMarkdownUsesIncremental(text.length)
+    // A folded thought is not on screen. Keep the tree that is already
+    // rendered and do NOT reparse the text per token: a thought that keeps
+    // streaming while folded would otherwise cost one full markdown parse
+    // per token. Opening it reparses the new tail once.
+    if (!expanded) {
+        if (previous !== text) previousText.current = text;
+        return rendered.current;
+    }
+    const extend = streamingMarkdownUsesIncremental(text.length)
         && previous.length > 0
         && text.startsWith(previous);
     previousText.current = text;
@@ -39,14 +45,18 @@ function renderGrowingThought(
     return nodes;
 }
 
-/** One reasoning node in a coding turn. The newest thought of the current turn stays open. */
+/**
+ * One reasoning node in a coding turn. MiniMax Code style: the title is a
+ * static row (brain mark plus the label, no chevron) and the thought sits
+ * inline under it, open by default, in the primary ink and without an inner
+ * scroll box. Clicking the title folds the thought back.
+ */
 export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentThinkingTimelineItem({
     item,
     theme: t,
     lang,
     liveLabel,
     liveObject,
-    expanded = false,
     durationMs,
 }: {
     item: CodingAgentTimelineItem;
@@ -56,15 +66,18 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     step?: number;
     liveLabel?: string;
     liveObject?: string;
-    /** Open for the newest thought of the current turn. Earlier thoughts stay folded. */
-    expanded?: boolean;
     /** Milliseconds until the next timeline row. Under one second is omitted. */
     durationMs?: number;
 }) {
     const trailCleanRef = React.useRef(createReasoningTrailCleanCache());
     // The audit cleaner cuts a thought at ### T and would drop prose that
     // shared a row with the step banner. Remove those lines first.
-    const readable = React.useMemo(() => stripCodingThoughtChrome(item.content || ""), [item.content]);
+    // The body is inline now (no capped scroll box), so the rendered text
+    // needs its own bound. Same tail-preserving cap the chat panel uses.
+    const readable = React.useMemo(
+        () => stripCodingThoughtChrome(capReasoningForDisplay(item.content || "")),
+        [item.content],
+    );
     const displayReasoning = React.useMemo(
         () => rememberReasoningTrailClean(trailCleanRef.current, item.id, readable),
         [readable, item.id],
@@ -74,21 +87,18 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     const renderedRef = React.useRef<React.ReactNode>(null);
     const trailStateRef = React.useRef(createIncrementalRenderState());
     const blank = codingThoughtTextIsBlank(item.content);
+    // Open by default: the thought is part of the transcript, not a drawer.
+    const fold = useAssistantReasoningFold();
     const body = React.useMemo(
         () => !blank && displayReasoning.trim()
-            ? renderGrowingThought(displayReasoning.trim(), t, expanded, previousTextRef, renderedRef, trailStateRef)
+            ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, previousTextRef, renderedRef, trailStateRef)
             : null,
-        [blank, displayReasoning, expanded, t],
+        [blank, displayReasoning, fold.isOpen, t],
     );
-    const [isOpen, setIsOpen] = React.useState(expanded);
-    const { bodyRef, contentRef, handleScroll, handleUserScrollIntent } = useNestedPinnedScroll(isOpen, displayReasoning);
-    React.useLayoutEffect(() => {
-        setIsOpen(expanded);
-    }, [expanded]);
     // A settled rule or step banner is not a thought. A live label still needs
     // its header while the model has not written anything yet.
     if (!live && (blank || !displayReasoning.trim())) return null;
-    const label = liveLabel || localizeText(lang, "Thought", "思考过程", "思考過程");
+    const label = liveLabel || localizeText(lang, "Thinking process", "思考过程", "思考過程");
     const objectText = live ? String(liveObject || "").trim() : "";
     const durationText = !live && typeof durationMs === "number" && durationMs >= 1000
         ? formatCodingAgentDuration(durationMs)
@@ -96,7 +106,9 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     const hasBody = body != null;
     const summary = (
         <>
-            <CodingAgentProcessIcon kind="think" className="caps-process-icon" />
+            <span aria-hidden="true" className="assistant-reasoning-mark">
+                <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
+            </span>
             <span className="caps-process-body">
                 <span
                     className={live ? "assistant-reasoning-live-label caps-process-verb" : "caps-process-verb"}
@@ -113,11 +125,6 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
             </span>
             <span className="caps-process-trail">
                 {live ? <span className="caps-process-live-dot assistant-reasoning-live-dot" data-testid="coding-agent-process-live-dot" /> : null}
-                {hasBody ? (
-                    <span className="caps-process-chevron" data-testid="coding-agent-process-chevron">
-                        <CodingAgentProcessChevron />
-                    </span>
-                ) : null}
             </span>
         </>
     );
@@ -128,9 +135,7 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
         "data-process-kind": "think" as const,
         "aria-label": objectText ? `${label} ${objectText}` : label,
     };
-    // The shared reasoning summary paints its own leading chevron. This row
-    // already has the process chevron, so that mark would shift the bulb icon.
-    const summaryClass = "caps-process-row assistant-reasoning-summary assistant-reasoning-summary--plain";
+    const summaryClass = "caps-process-row caps-process-thought-head";
     if (!hasBody) {
         return (
             <div {...attrs} role="status">
@@ -141,29 +146,16 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     return (
         <details
             {...attrs}
-            open={isOpen}
-            onToggle={(event) => setIsOpen(event.currentTarget.open)}
+            {...fold.detailsProps}
         >
-            <summary className={summaryClass}>
+            <summary className={summaryClass} {...fold.titleProps}>
                 {summary}
             </summary>
             <div
-                ref={bodyRef}
                 className="assistant-reasoning-body caps-process-thought-body"
                 data-testid="assistant-reasoning-body"
-                data-nested-scroll=""
-                onWheel={(event) => {
-                    event.stopPropagation();
-                    handleUserScrollIntent(event);
-                }}
-                onTouchMove={(event) => {
-                    event.stopPropagation();
-                    handleUserScrollIntent(event);
-                }}
-                onPointerDown={handleUserScrollIntent}
-                onScroll={handleScroll}
             >
-                <div ref={contentRef}>{body}</div>
+                <div>{body}</div>
             </div>
         </details>
     );
@@ -176,7 +168,6 @@ export function renderCodingAgentThinkingTimelineItem(
     step?: number,
     liveLabel?: string,
     liveObject?: string,
-    expanded = false,
     durationMs?: number,
 ): React.ReactNode {
     return (
@@ -187,7 +178,6 @@ export function renderCodingAgentThinkingTimelineItem(
             step={step}
             liveLabel={liveLabel}
             liveObject={liveObject}
-            expanded={expanded}
             durationMs={durationMs}
         />
     );

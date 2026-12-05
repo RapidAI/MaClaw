@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
 import '../../core/providers.dart';
+import 'assistant_sse.dart';
 
 /// Long-running official assistant job (`POST /api/mobile/agent/jobs`).
 /// The Hub runs a full server-side agent (LLM + tools) — no Bot needed.
@@ -93,15 +98,42 @@ class DocUpload {
   );
 }
 
-class AssistantApi {
-  final ApiClient _client;
+/// What the assistant screen needs to run one turn.
+///
+/// An interface so a test can drive a turn without a Hub.
+abstract class AssistantTurnSource {
+  /// Streams one turn over server-sent events.
+  Stream<AssistantEvent> streamAnswer({
+    required String query,
+    List<Map<String, String>> messages = const [],
+    String documentId = '',
+    String sessionId = '',
+  });
 
-  AssistantApi(this._client);
-
+  /// Enqueues the same turn as a background job: the fallback for a Hub
+  /// without the streaming route.
   Future<AgentJob> createJob({
     required String query,
     List<Map<String, String>> messages = const [],
     String documentId = '',
+    String sessionId = '',
+  });
+
+  /// The job status.
+  Future<AgentJob> getJob(String jobId);
+}
+
+class AssistantApi implements AssistantTurnSource {
+  final ApiClient _client;
+
+  AssistantApi(this._client);
+
+  @override
+  Future<AgentJob> createJob({
+    required String query,
+    List<Map<String, String>> messages = const [],
+    String documentId = '',
+    String sessionId = '',
   }) async {
     final data = await _client.guard(
       () => _client.dio.post<Map<String, dynamic>>(
@@ -110,6 +142,7 @@ class AssistantApi {
           'query': query,
           if (messages.isNotEmpty) 'messages': messages,
           if (documentId.isNotEmpty) 'document_id': documentId,
+          if (sessionId.isNotEmpty) 'session_id': sessionId,
         },
         options: _client.opts(receiveTimeout: const Duration(seconds: 30)),
       ),
@@ -117,6 +150,7 @@ class AssistantApi {
     return AgentJob.fromJson(data);
   }
 
+  @override
   Future<AgentJob> getJob(String jobId) async {
     final data = await _client.guard(
       () => _client.dio.get<Map<String, dynamic>>(
@@ -125,6 +159,67 @@ class AssistantApi {
       ),
     );
     return AgentJob.fromJson(data);
+  }
+
+  /// Streams an assistant turn over server-sent events.
+  ///
+  /// `POST /api/mobile/search` with `stream: true` runs the same
+  /// server-side agent the job endpoint runs, but pushes the turn instead of
+  /// making the phone poll: meta, tool_call / tool_result, delta and done.
+  ///
+  /// Same house pattern as `remote_api.dart`: a raw HttpClient, an explicit
+  /// `text/event-stream` check before the first frame, and a line-based
+  /// frame reader. The job endpoint stays available for the paths that
+  /// still need it (long attachments, background tasks).
+  @override
+  Stream<AssistantEvent> streamAnswer({
+    required String query,
+    List<Map<String, String>> messages = const [],
+    String documentId = '',
+    String sessionId = '',
+  }) async* {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 10);
+    final parser = SseFrameParser();
+    try {
+      final uri = Uri.parse(_client.absoluteUrl('/api/mobile/search'));
+      final request = await client.postUrl(uri);
+      final token = _client.account.token;
+      if (token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'query': query,
+          'stream': true,
+          if (messages.isNotEmpty) 'messages': messages,
+          if (documentId.isNotEmpty) 'document_id': documentId,
+          if (sessionId.isNotEmpty) 'session_id': sessionId,
+        }),
+      );
+      final response = await request.close();
+      final contentType = response.headers.contentType?.mimeType ?? '';
+      if (response.statusCode != 200 ||
+          !contentType.contains('text/event-stream')) {
+        await response.drain<void>();
+        if (response.statusCode == 401) _client.onAuthRejected?.call();
+        // The caller falls back to the job endpoint: an older Hub has no
+        // streaming route, and that must not look like a broken answer.
+        throw StateError('sse-unavailable');
+      }
+      await for (final line in response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())) {
+        final frame = parser.addLine(line);
+        if (frame == null) continue;
+        final event = assistantEventFromFrame(frame);
+        if (event != null) yield event;
+      }
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<DocUpload> uploadDocument(String path) async {
@@ -155,4 +250,13 @@ class AssistantApi {
 final assistantApiProvider = Provider<AssistantApi?>((ref) {
   final client = ref.watch(apiClientProvider);
   return client == null ? null : AssistantApi(client);
+});
+
+/// The turn source the assistant screen uses.
+///
+/// Kept apart from [assistantApiProvider] so a test can drive a turn
+/// without a Hub, and so the screen only depends on the three calls a turn
+/// actually needs.
+final assistantTurnProvider = Provider<AssistantTurnSource?>((ref) {
+  return ref.watch(assistantApiProvider);
 });

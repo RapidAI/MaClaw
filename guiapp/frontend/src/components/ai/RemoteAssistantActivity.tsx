@@ -249,15 +249,12 @@ export function RemoteAssistantActivity({ session, lang, theme: t }: { session: 
         <div className="aap-remote-activity" data-testid="remote-activity">
             <AssistantReasoningPanel
                 live={busy || hasLive}
-                defaultOpen={false}
                 // A paused/review row cannot expand (no body); preview keeps
                 // the object name visible under the label instead.
                 preview={liveObject}
                 label={liveLabel}
                 objectLabel={liveObject}
-                lang={lang}
                 theme={t}
-                contentKey={`remote-live|${session.grantId}|${session.projectPath}`}
             >{null}</AssistantReasoningPanel>
             {busy && meta ? (
                 <div className="aap-remote-activity-meta" data-testid="remote-activity-meta">{meta}</div>

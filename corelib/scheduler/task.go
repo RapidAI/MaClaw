@@ -1390,6 +1390,12 @@ func (m *Manager) calcNext(t *ScheduledTask, after time.Time) *time.Time {
 }
 
 func calcNextForSpec(t *ScheduledTask, after time.Time) *time.Time {
+	// A slot is named by the wall clock of the machine that runs it, so the
+	// calendar day comes from the local zone. Taking it from `after`'s own
+	// location mixed two calendars: a 04:18 slot in UTC+8 is 20:18 UTC of the
+	// previous day, the candidate landed a day early, and the next run
+	// collapsed onto the slot that had just fired.
+	after = after.In(time.Local)
 	// Interval mode: repeat every N minutes.
 	if t.IntervalMinutes > 0 {
 		return calcNextIntervalForSpec(t, after)

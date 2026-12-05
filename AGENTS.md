@@ -581,6 +581,59 @@
   (`joinCodingUnderstandingAndBody`), so that analysis stays on screen when
   「## 需要确认执行计划」 arrives.
 
+## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
+
+用户定案的样式（2026-12-05，按 MiniMax Code 截图改造，覆盖**所有**界面的
+思考过程：普通聊天、AIAssistantPanel、群聊 VEConversationView、文件助手
+FileCompanionWindow、远程 RemoteAssistantActivity、编码轨迹
+CodingAgentProcessTimeline）：
+
+- **标题是静态的**：脑图标（`CodingAgentProcessIcon kind="brain"`）+ 标签，
+  没有 chevron、没有「收起/展开」文字。旧的 `.assistant-reasoning-summary::before`
+  那个 `›` 遮罩已删除；标题的类只有 `assistant-reasoning-head` /
+  `assistant-reasoning-mark` / `assistant-reasoning-title`。
+- **正文内联展开、默认打开**：思考正文是 transcript 的一部分，不是抽屉里的
+  面板。没有底色/边框/左侧轨（`reasoningPanelChrome` 只剩 margin + 字号 +
+  主色），没有 26px 缩进（改成 22px 与标题文字对齐），**没有嵌套滚动框**
+  （`max-height:400px` + `overflow:auto` 已删），正文用主色 ink
+  （旧的 0.88 透明度已删）。
+- **没有 `data-nested-scroll`**：正文不再是独立滚动容器，所以
+  `cappedThoughtAbsorbsGrowth` 恒为 false，外层 transcript 自己长高并跟随；
+  `shouldIgnoreUserScrollIntent` 对正文上滑的滚轮判为「离开尾部」的真实
+  意图（测试在 `assistantOutputScrollLogic.test.ts`）。
+- **工具行保持逐条**：不要把工具调用折叠成汇总计数行（这是刻意的 flat-list
+  设计）。编码轨迹的汇总行（`codingAgentProcessSummaryText`）**移到列表
+  末尾**作收尾信息，灰色 + 脑图标 + 紧跟文字的 `⌄`；点它仍然可以折叠/展开
+  整列（`data-process-open`）。
+- 思考标题默认展开，且**每个**思考节点都展开（`openThoughtIndex` /
+  `expanded` 这套「只展开最新一条」的机制已删）。
+- **折叠的思考节点不再按 token 重解析**：`renderGrowingThought` 的折叠分支
+  直接返回已渲染的树（`rendered.current`），只把 `previousText` 推到最新。
+  否则用户折叠一条仍在流式输出的思考时，每个 token 都会触发一次全量
+  markdown 解析（O(n²)）。展开时按增量路径补上新增的尾巴。
+- **折叠状态由标题自己管**（`useAssistantReasoningFold`）：`<details>` 的原生
+  折叠是 summary 点击的 default action，浏览器在 click 处理器跑完之后才执行，
+  React 要等一个 `toggle` 任务才知道状态变了。所以标题的 onClick 先
+  `preventDefault()` 再自己翻 `isOpen`，折叠与点击同一 tick 生效；`onToggle`
+  只作兜底（键盘激活、脚本、或浏览器不理会被取消的 default action），它只能
+  确认 DOM，绝不与点击处理器打架。`<details>` 上的 `data-open` 镜像折叠状态，
+  测试据此断言，不要去等 `toggle` 事件。
+- **编码轨迹的思考正文有长度上限**：正文不再有 400px 高度上限，所以
+  `CodingAgentThinkingTimelineItem` 用 `capReasoningForDisplay`（16000 字，
+  保留尾部）截断渲染文本，和聊天面板同一道护栏。数据仍完整存在时间线里。
+- `data-nested-scroll` 现在**没有任何表面设置**（思考正文已内联），
+  `cappedThoughtAbsorbsGrowth` 恒为 false，外层 transcript 每次推理 flush
+  都会自己长高并跟随。别再把它当成「思考面板吸走了增长」的开关。
+- 文案走 `localizeText(lang, en, zhHans, zhHant)`；静态标签是
+  「思考过程」/ "Thinking process" /「思考過程」（**没有**省略号）。
+
+改 CSS 只改 `src/styles/partials/*.css`，然后跑
+`node scripts/assemble-app-css.mjs` 重新生成 `src/App.css`。
+
+视觉验证用 dev 预览：`guiapp/frontend/thinking-process-preview.html`
++`src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 切暗色），
+与 `plan-confirmation-preview.html` 同款脚手架。
+
 ## Remote-control ops (guiapp ↔ hub)
 
 - Controller calls `App.RemoteControlOp(grantId, op, bodyJSON)`; the Hub
@@ -3181,9 +3234,25 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   刚重启过），不是任务本身的问题」. Tests:
   `hub/internal/botmgmt/desktop_failure_line_test.go`,
   `MaClawSrv/main_bind_test.go`.
-- Known limit: `restart_trajectory` is only stashed on a graceful drain. A
-  SIGKILL/OOM inside `TimeoutStopSec=45` loses the trajectory and that run
-  cannot be resumed — the resume chain needs the checkpoint.
+- `restart_trajectory` is only stashed on a graceful drain, so a SIGKILL/OOM
+  inside `TimeoutStopSec=45` loses the conversation. That run is continued
+  anyway, from durable material instead of the trajectory: the commitment's
+  current spec, its recovery checkpoint and the person's own request
+  (`corelib/agentservice/restart_durable.go`). The continuation is told what
+  the process lost and which dispatched call was still running, so it
+  verifies the real state before repeating a side effect.
+- The durable continuation only applies when the commitment was
+  `in_progress` for THAT run. A duty another attempt took over, a duty
+  under manual review, or a duty that provably never started stays with its
+  own edge: continuing it twice would run the same task twice.
+- A human review owns the duty on EVERY restart path, not only the one
+  without a trajectory: the veto sits next to the `user_pause` check at the
+  top of `resumeOneWithOptions`, before the continuation is claimed. An
+  explicit user resume is the one path that may continue it — there the
+  human has decided.
+- The desktop step journal is still the hard-kill floor. An unknown side
+  effect stops the resume for manual review, so a SIGKILL never replays a
+  half-performed effect (`restart_kill_test.go`).
 - Display-layer belt-and-braces (guiapp): `placeChatSays` drops a say whose
   key is `run-result:<runId>` when the transcript already carries that
   runId, so duplicate says written before v12809 also render once. The say
@@ -3240,6 +3309,122 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   do not treat those alone as a commitment regression without checking the
   dirty worktree baseline.
 
+## Bot task list: finished work must leave the list (v12835, 2026-12-06)
+
+- The bot task list is a projection of durable commitments: the GUI asks Hub
+  for `/api/v1/bots/{id}/runs/active`, Hub merges the srv's
+  `/api/v1/commitments?open=1` onto the run rows, and both sides drop
+  terminal commitments. So "a finished task is still on the list" always
+  means "its commitment never reached a terminal state" — never a stale
+  client-side cache. The frontend replaces the whole table per poll.
+- A run that finished after its execution lease lapsed used to drop its
+  terminal projection: `finishCommitmentForRun` looked up the ACTIVE lease,
+  found none, and returned. The commitment stayed open/in_progress forever,
+  its row never left the task list, and the forward-path scan re-ran work
+  that had already completed. It now reopens the expired lease
+  (`ReopenExpiredExecutionLease`) and keeps the ordinary projection path.
+  The reopen joins the commitment's CURRENT epoch, so a duty another attempt
+  took over keeps its newer epoch and a stale receipt can never close it.
+- A wakeup that is due but was never claimed, or a claim whose lease expired,
+  is not a forward edge. `ListCommitmentsMissingForwardPath` counts a wakeup
+  as live only while it is genuinely deliverable (`commitmentWakeupClaimTTL`),
+  so the periodic scan re-arms the edge the commitment actually needs instead
+  of leaving the row behind forever.
+- `waiting/external_job` is bounded like the person-facing waits. An external
+  job that leaves no forward edge behind (no live lease, no live wakeup) is
+  closed as `expired_waiting` by `ListExpiredExternalJobCommitments` with one
+  user notification, instead of occupying the bot's task list forever. A job
+  that is still being watched keeps its edge and is never closed by this path.
+- The recovery scan's own edge is not evidence that someone will report: the
+  scan re-arms it for every duty it sees, so counting it made the bound
+  unreachable and the row stayed in the list for as long as the scan ran.
+  The expiry ignores the `:external-job-scan` edges. A live job-attached
+  edge (`:longjob:`) keeps the duty alive, and a job watch refreshed within
+  `commitmentExternalJobEdgeGrace` (24h — longer than the 6h watch interval)
+  counts as alive too, so neither a restart nor a long check interval can
+  close a duty whose job is still running.
+- A duty that is already terminal is never resurrected. The expired-lease
+  reopen (`ReopenExpiredExecutionLease`) and the recovery projection
+  (`ProjectRecoveredRunOutcomeWithVerification`) both refuse a
+  completed/closed duty: a late receipt must not put the row back into the
+  bot's task list after the person was already told that it was closed.
+- Tests: `corelib/agentservice/commitment_zombie_test.go`
+  (`TestFinishedRunProjectsCommitmentAfterLeaseExpired`,
+  `TestStaleFinishLeavesTakenOverDutyToItsNewOwner`,
+  `TestExpiredLeaseDoesNotProjectOverTakenOverDuty`,
+  `TestForwardPathRecoveryRearmsDeadWakeupEdge`,
+  `TestExpiredExternalJobCommitmentIsClosedAndNotified`).
+- The per-commitment wakeup lookups and the per-run lease lookups are
+  indexed (`wakeups(commitment_id,status)`, `worker_leases(run_id,status)`).
+  The forward-path scan runs every minute over every non-terminal duty, and
+  both tables only ever grow, so an unindexed `commitment_id`/`run_id`
+  filter made that scan a full table scan per duty.
+
+## A terminal long-job receipt that leaves the duty waiting closes it (v12835, 2026-12-06)
+
+- A long job hands its duty to an external boundary: the commitment waits
+  (`waiting/external_job`) until the job's outcome turn reports. That
+  receipt decides what happens next, and `task_outcome=running` maps the
+  duty BACK to `waiting/external_job` — the receipt says the work
+  continues. The same receipt used to be adopted by every scan, so the row
+  was projected as `run_finished {recovered:true}` again and again and
+  never left the bot's task list (seen on the server: one receipt adopted
+  four times over five hours, each time with a fresh `:external-job-scan`
+  wakeup).
+- A receipt can only be adopted once the turn that produced it is over. When
+  it is over and the duty is STILL waiting on an external job, the job did not
+  resolve the duty and nothing took it over: the external boundary is gone.
+  `desktopLongJobReconcileWaitingCommitment` now closes the duty
+  (`CloseCommitmentUnrecoverable` → `failed_unrecoverable`) with one user
+  notification instead of scheduling another scan for the same receipt.
+- Only the NEWEST registered external job may close a duty. A continuation
+  that started its own background job writes a new `external_job_started`
+  event (`RecordCommitmentExternalJob`), so the wait follows that job
+  instead of closing: an older job's receipt says nothing about the job that
+  replaced it.
+- A live owner still vetoes the close: `closeCommitmentTerminalOnce`
+  refuses to close while an execution lease is held. The lease IS the duty's
+  forward edge, and the periodic recovery scan re-arms the scan edge once the
+  lease lapses — the reconcile must not schedule a rescan of its own, because
+  that would re-project the same terminal receipt every two minutes for as
+  long as the lease lives.
+- Tests: `MaClawSrv/desktop_longjob_commitment_zombie_test.go`
+  (`TestLongJobReconcileClosesTheDutyWhenTheTerminalReceiptLeavesItWaiting`,
+  `TestLongJobReconcileKeepsTheDutyWhenAContinuationRegisteredANewJob`,
+  `TestLongJobReconcileKeepsTheDutyWhileALeaseIsHeld`).
+
+## Schedule slots run on the local calendar day (v12835, 2026-12-06)
+
+- A calendar slot is named by the wall clock of the machine that runs it, so
+  the day a slot belongs to is the LOCAL day. `calcNextForSpec`
+  (`corelib/scheduler/task.go`) takes the calendar day from `after`'s own
+  location and mixed two calendars: a 04:18 slot in UTC+8 is 20:18 UTC of
+  the previous day, the candidate landed a day early, and the next run
+  collapsed onto the slot that had just fired — the row's `next_run_at` never
+  moved. The wakeup path hands the due time over in UTC, which is exactly the
+  case that broke. `after` is now converted to the local zone first, so the
+  calendar day, the slot clock and the day-match scan all speak one calendar.
+- The same conversion covers the interval rows: their anchor day was taken
+  from the same mixed instant.
+- The desktop bot's calendar schedules (e.g. a 04:18 daily digest) read their
+  next run from this value, so a stale `next_run_at` also showed up in the
+  bot's schedule tab.
+- Test: `corelib/scheduler/task_wakeup_clock_test.go`
+  (`TestCalendarSlotAdvancesPastTheFiredSlot`, which pins a UTC+8 zone so the
+  case reproduces on any machine).
+
+## Help-user knowledge search reads only its own rows (v12835, 2026-12-06)
+
+- MaClaw Help searches only the help user's own rows. The host pins the
+  identity (owner/tenant) and the read family; the model may shape the query
+  and the limit, but it does not name ownership fields (`search_scope`,
+  `project_path`) and it does not pick the rows either (`source_ids`). The
+  help option builder therefore reads no source selection: which of the help
+  user's own rows to show is the host's decision.
+- An explicit page request is never a summary: `ReadReviewedHostFile` with a
+  `start_line` asks the shared file core for that page, because the core
+  answers a large file with a structure summary when no window is given and
+  `start_line=1` is the head of the file the caller asked for.
 ## Hub botmgmt 锁序死锁（v12821, 2026-12-04 修复）
 
 - botmgmt 锁序规则：**s.mu 先于 state.mu**，绝不反向。`desktopServerRunKnown`/

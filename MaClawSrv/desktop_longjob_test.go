@@ -1442,10 +1442,20 @@ func TestLongJobReconcileBeforeWatchFire(t *testing.T) {
 	}
 }
 
-func TestLongJobKillStopsTheChildProcess(t *testing.T) {
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatal(err)
+// requirePosixTools skips when the POSIX tooling the desktop long job is
+// built on is missing. The feature starts the job under setsid and reads
+// /proc, so a host without those has nothing to assert.
+func requirePosixTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not available on this host: %v", tool, err)
+		}
 	}
+}
+
+func TestLongJobKillStopsTheChildProcess(t *testing.T) {
+	requirePosixTools(t, "setsid", "bash", "sleep")
 	dir := t.TempDir()
 	id := "job_child"
 	script := desktopLongJobStartScript(id, "sleep 120", dir, filepath.Join(dir, "job.log"), filepath.Join(dir, "job.pid"), filepath.Join(dir, "job.exit"))
@@ -1483,6 +1493,7 @@ func TestLongJobKillStopsTheChildProcess(t *testing.T) {
 }
 
 func TestLongJobKillSkipsARecycledPid(t *testing.T) {
+	requirePosixTools(t, "bash", "sleep")
 	cmd := exec.Command("sleep", "120")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

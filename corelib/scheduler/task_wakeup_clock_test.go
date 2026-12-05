@@ -53,6 +53,33 @@ func TestNextRunAfterIntervalAnchorsAtLastRun(t *testing.T) {
 	}
 }
 
+// A calendar slot is named by the local wall clock. A 04:18 slot in UTC+8
+// is 20:18 UTC of the previous day: taking the calendar day from the UTC
+// instant put the candidate a day early, so the next run collapsed onto the
+// slot that had just fired and the row's next run never moved.
+func TestCalendarSlotAdvancesPastTheFiredSlot(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("test-utc+8", 8*60*60)
+	t.Cleanup(func() { time.Local = prev })
+
+	task := &ScheduledTask{Hour: 4, Minute: 18, DayOfWeek: -1, DayOfMonth: -1}
+	due := time.Date(2026, 12, 6, 4, 18, 0, 0, time.Local)
+	// The wakeup path hands the due time over in UTC.
+	next := NextRunAfter(task, due.UTC())
+	if next == nil {
+		t.Fatal("no next slot")
+	}
+	if !next.After(due) {
+		t.Fatalf("next = %v, want a slot after the fired one (%s)", next, due)
+	}
+	if !next.Equal(due.AddDate(0, 0, 1)) {
+		t.Fatalf("next = %v, want %s", next, due.AddDate(0, 0, 1))
+	}
+	if !TaskSpecMatchesDue(task, due.UTC()) {
+		t.Fatalf("valid local slot rejected: due=%s", due)
+	}
+}
+
 func TestTaskSpecMatchesDue(t *testing.T) {
 	task := &ScheduledTask{Hour: 8, Minute: 30, DayOfWeek: -1, DayOfMonth: -1}
 	due := time.Date(2026, 11, 30, 8, 30, 0, 0, time.Local)

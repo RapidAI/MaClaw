@@ -113,6 +113,30 @@ CREATE TABLE IF NOT EXISTS ssh_configs (
 	PRIMARY KEY(tenant_id, owner_id, profile_id)
 );
 CREATE INDEX IF NOT EXISTS ssh_configs_tenant_owner ON ssh_configs(tenant_id, owner_id);
+CREATE TABLE IF NOT EXISTS mobile_agent_sessions (
+	tenant_id TEXT NOT NULL,
+	owner_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	is_main INTEGER NOT NULL,
+	pinned INTEGER NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	PRIMARY KEY(tenant_id, owner_id, id)
+);
+CREATE INDEX IF NOT EXISTS mobile_agent_sessions_owner_updated ON mobile_agent_sessions(tenant_id, owner_id, updated_at);
+CREATE TABLE IF NOT EXISTS mobile_agent_messages (
+	tenant_id TEXT NOT NULL,
+	owner_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	PRIMARY KEY(tenant_id, owner_id, id)
+);
+CREATE INDEX IF NOT EXISTS mobile_agent_messages_session ON mobile_agent_messages(tenant_id, owner_id, session_id, created_at);
 CREATE TABLE IF NOT EXISTS purged_owners (
 	tenant_id TEXT NOT NULL,
 	owner_id TEXT NOT NULL,
@@ -124,6 +148,21 @@ CREATE TABLE IF NOT EXISTS purged_owners (
 var mobileEntityTables = []string{
 	"drafts", "exports", "uploads", "meeting_recordings", "digital_employee_tasks",
 	"push_devices", "push_pending", "server_profiles", "ssh_configs",
+}
+
+// mobileAgentSessionTables are the assistant session tables. The owner purge
+// deletes them together with the entity tables, but they stay out of
+// mobileEntityTables: that list also drives the legacy-JSON migration check
+// (every entry must hold rows after the import) and a table that never
+// existed in the legacy format has no rows to migrate.
+var mobileAgentSessionTables = []string{"mobile_agent_sessions", "mobile_agent_messages"}
+
+// mobilePurgeTables lists every table the owner purge empties.
+func mobilePurgeTables() []string {
+	out := make([]string, 0, len(mobileEntityTables)+len(mobileAgentSessionTables))
+	out = append(out, mobileEntityTables...)
+	out = append(out, mobileAgentSessionTables...)
+	return out
 }
 
 var mobileSQLiteState = struct {
@@ -1206,7 +1245,7 @@ func mobilePersistPurgeLocked(tenantID string, ownerIDs map[string]struct{}) {
 	defer tx.Rollback()
 	purgedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	for ownerID := range ownerIDs {
-		for _, table := range mobileEntityTables {
+		for _, table := range mobilePurgeTables() {
 			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE tenant_id IN (?,?) AND owner_id=?`, tenantID, mobileMeetingRecordingTenantID(tenantID), ownerID); err != nil {
 				log.Printf("[mobile-state] purge delete rolled back: %v", err)
 				return

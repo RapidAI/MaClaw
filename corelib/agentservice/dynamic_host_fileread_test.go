@@ -346,8 +346,10 @@ func TestReviewedHostFileReadStartLineCountsCompilerLines(t *testing.T) {
 	if _, err := cb.ReadReviewedHostFile(context.Background(), principal, "exact.txt", "", "", srvReadFileMaxLines+1); err == nil || !strings.Contains(err.Error(), "host_file_read_range_rejected") {
 		t.Fatalf("one past the last line err=%v", err)
 	}
+	// A blank line is a real line: page two starts with it. A precise read
+	// carries line numbers so the model can edit against them.
 	blank, err := cb.ReadReviewedHostFile(context.Background(), principal, "blank.txt", "", "", 2)
-	if err != nil || blank != "(lines 2-3 of 3)\n\nb\n" {
+	if err != nil || blank != "(lines 2-3 of 3)\n   2 | \n   3 | b\n" {
 		t.Fatalf("blank line=%q err=%v", blank, err)
 	}
 }
@@ -372,8 +374,11 @@ func TestReviewedHostFileReadTailsLogFilesByType(t *testing.T) {
 	if err != nil || !strings.Contains(logOut, "TAIL-MARKER") || strings.Contains(logOut, "HEAD-MARKER") {
 		t.Fatalf("log tail=%q err=%v", logOut, err)
 	}
+	// A text file is read from the head. A large one is answered with the
+	// shared core's structure summary plus a head preview, never with the tail
+	// page a log file gets.
 	txtOut, err := cb.ReadReviewedHostFile(context.Background(), principal, "notes.txt", "", "", 0)
-	if err != nil || !strings.Contains(txtOut, "HEAD-MARKER") || strings.Contains(txtOut, "TAIL-MARKER") || !strings.Contains(txtOut, "Next: start_line=") {
+	if err != nil || !strings.Contains(txtOut, "HEAD-MARKER") || strings.Contains(txtOut, "skipped first") {
 		t.Fatalf("text files must keep head-first paging, out=%q err=%v", txtOut, err)
 	}
 	logHead, err := cb.ReadReviewedHostFile(context.Background(), principal, "app.log", "", "", 1)

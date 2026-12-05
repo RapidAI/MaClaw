@@ -763,6 +763,10 @@
   "chatRecognizingSystem": "Таниж байна… · Системийн танилт",
   "chatRecognizingLocal": "Таниж байна… · Локал танилт",
   "chatListenFallbackLocal": "Системийн танилт боломжгүй, локал танилт руу шилжлээ",
+  "talkHoldToSpeak": "Дуугаар ярихын тулд давих",
+  "talkReleaseToSend": "Суллаахад илгэнэ",
+  "talkReleaseCancel": "Цацлахын тулд дээшэд шийлж үзнэ",
+  "talkTurnCancelled": "Энэ ээлжиллийг цуцаллаа",
   "chatProcessing": "Боловсруулж байна…",
   "chatOnline": "Онлайн",
   "chatStatusTooltip": "Ажлын байдал",
@@ -1061,6 +1065,56 @@
   "demoRecordAgain": "Дахин бичих",
   "asstAnswerFailed": "Хариулах амжилтгүй боллоо — дахин оролдоно уу",
   "asstAnswerTimeout": "Хариулт хугацаанаас хэтэрсэн — дахин оролдоно уу",
+  "asstSourcesTitle": "Интернэтэес хайсан · {n} эх сурвалж",
+  "@asstSourcesTitle": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstNoWeb": "Интернетгүй — зөвхөн загварын мӥдлэгӕэр",
+  "asstToolCalled": "{name} дуудлага",
+  "@asstToolCalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "asstThinkingTitle": "Бодолт",
+  "asstSpeakSources": "{sources}-оос медүӔлсӔн.",
+  "@asstSpeakSources": {
+    "placeholders": {
+      "sources": {
+        "type": "String"
+      }
+    }
+  },
+  "asstSessions": "Цалгаллы",
+  "asstSessionNew": "Цалгал нов",
+  "asstSessionSearch": "Цалгал оровсов",
+  "asstSessionRename": "Наимевлануул",
+  "asstSessionDelete": "Заишид",
+  "asstSessionDeleteConfirm": "Цалгал удалацыулаты болоограциа бологарайдугу болоиоется.",
+  "asstSessionNameHint": "Цалгалын название",
+  "asstSessionMain": "Майд цалгал",
+  "asstSessionMessages": "{n} месжей",
+  "@asstSessionMessages": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstSessionBusy": "{n} задачи в работе",
+  "@asstSessionBusy": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "asstAttached": "Хавсаргасан: {name}",
   "@asstAttached": {
     "placeholders": {

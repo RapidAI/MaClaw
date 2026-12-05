@@ -7884,7 +7884,7 @@ describe("FileCompanionWindow", () => {
         });
     });
 
-    it("shows restored thinking in a folded panel and keeps the answer free of squares", async () => {
+    it("shows restored thinking inline and keeps the answer free of squares", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
             messages: [{ role: "assistant", text: "已有正文\u25A1", reasoning: "\x01先看\u25A1目录" }],
@@ -7895,7 +7895,8 @@ describe("FileCompanionWindow", () => {
         const panel = screen.getByTestId("assistant-reasoning-panel");
         expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("思考过程");
         expect(panel.getAttribute("data-live")).toBe("false");
-        expect((panel as HTMLDetailsElement).open).toBe(false);
+        // The restored thought is inline now, like every other surface.
+        expect((panel as HTMLDetailsElement).open).toBe(true);
         expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("先看目录");
         expect(screen.getByTestId("assistant-reasoning-body").textContent).not.toContain("□");
         expect(answer.textContent).toContain("已有正文");

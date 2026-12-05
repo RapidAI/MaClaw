@@ -410,10 +410,23 @@ func (s *Service) resumeOne(ctx context.Context, p Principal, inst Instance, run
 // command passes true after atomically claiming that pause transition.
 func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst Instance, run Run, includeUserPaused bool) bool {
 	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
-		if c, err := db.CommitmentForRun(ctx, run.ID); err == nil && c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
-			if !includeUserPaused {
-				_ = db.AppendCommitmentEvent(ctx, c.ID, "recovery_deferred", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"reason":"user_pause"}`)
-				return false
+		if c, err := db.CommitmentForRun(ctx, run.ID); err == nil && c.Status == CommitmentStatusWaiting {
+			switch c.WaitReason {
+			case CommitmentWaitUserPause:
+				if !includeUserPaused {
+					_ = db.AppendCommitmentEvent(ctx, c.ID, "recovery_deferred", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"reason":"user_pause"}`)
+					return false
+				}
+			case CommitmentWaitManualReview:
+				// A human review is the deliberate answer to an uncertain
+				// outcome. Continuing the duty silently would answer for the
+				// reviewer, so every path waits for the review: the restart
+				// does not get to decide what the reviewer decides.
+				if !includeUserPaused {
+					log.Printf("[agentservice] resume run %s: deferred, the commitment is under manual review", run.ID)
+					_ = db.AppendCommitmentEvent(ctx, c.ID, "recovery_deferred", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"reason":"manual_review"}`)
+					return false
+				}
 			}
 		}
 	}
@@ -458,6 +471,7 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 		run.Metadata = map[string]string{}
 	}
 	traj, trajOK := loadRestartTrajectory(run.Metadata[metaRestartTrajectory])
+	durable := restartDurableDecision{}
 	if trajOK {
 		calls := s.listInFlight(run.ID)
 		if cp.InFlight != nil && strings.TrimSpace(cp.InFlight.ID) != "" {
@@ -485,6 +499,15 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 		if body, err := json.Marshal(traj); err == nil {
 			run.Metadata[metaRestartTrajectory] = string(body)
 		}
+	} else {
+		// The trajectory lived in this process's memory. A SIGKILL or an OOM
+		// took it with the process, and the run row keeps no copy of it. What
+		// survived is durable: the commitment's specification, its recovery
+		// checkpoint and the person's own request. A continuation built from
+		// those is not the interrupted conversation, but it is a
+		// continuation, and it is the difference between "接着做" and
+		// "没法接着做".
+		durable = s.restartDurableMaterialFor(ctx, run)
 	}
 	raw, _ := json.Marshal(cp)
 	run.Metadata[metaRestartCheckpoint] = string(raw)
@@ -492,7 +515,7 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	_ = s.store.SaveRun(run)
 	instLive, err := s.store.GetInstance(p.TenantID, p.UserID, cp.InstanceID)
 	desktop := err == nil && strings.TrimSpace(instLive.Metadata["hub_bot"]) == "1"
-	if err != nil || !desktop || strings.TrimSpace(cp.SessionID) == "" || !trajOK {
+	if err != nil || !desktop || strings.TrimSpace(cp.SessionID) == "" || (!trajOK && !durable.Allowed) {
 		s.endInterrupted(p, run, restartNoticeStopped)
 		return false
 	}
@@ -527,6 +550,18 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 					meta["commitment_checkpoint_brief"] = brief
 				}
 			}
+		}
+	}
+	if !trajOK {
+		// The continuation has no conversation to continue from, so the brief
+		// has to say what the process lost and which calls must be checked
+		// before anything is repeated.
+		meta["restart_recovery_without_trajectory"] = "1"
+		if brief := durable.Material.brief(); brief != "" {
+			meta["commitment_checkpoint_brief"] = brief
+		}
+		if strings.TrimSpace(meta["commitment_current_spec"]) == "" && strings.TrimSpace(durable.Material.Spec) != "" {
+			meta["commitment_current_spec"] = durable.Material.Spec
 		}
 	}
 	continuing := run
@@ -753,6 +788,17 @@ func (s *Service) listInFlight(runID string) []RestartInFlight {
 }
 
 func commitmentRestartBrief(cp CommitmentCheckpoint) string {
+	body := commitmentRestartBriefBody(cp)
+	if body == "" {
+		return ""
+	}
+	return "[任务恢复检查点]\n" + body + "先核实当前真实状态，再继续；不要从头重做。"
+}
+
+// commitmentRestartBriefBody is the recovery checkpoint's body without its
+// header and without its closing rule. A continuation that has no trajectory
+// to continue from adds its own facts around it.
+func commitmentRestartBriefBody(cp CommitmentCheckpoint) string {
 	if strings.TrimSpace(cp.CommitmentID) == "" {
 		return ""
 	}
@@ -767,7 +813,6 @@ func commitmentRestartBrief(cp CommitmentCheckpoint) string {
 		return strings.Join(items, "；")
 	}
 	var b strings.Builder
-	b.WriteString("[任务恢复检查点]\n")
 	if strings.TrimSpace(cp.GoalSummary) != "" {
 		b.WriteString("目标：" + strings.TrimSpace(cp.GoalSummary) + "\n")
 	}
@@ -785,7 +830,6 @@ func commitmentRestartBrief(cp CommitmentCheckpoint) string {
 	if recovery := commitmentEnvironmentRecoveryBrief(cp.ExternalRefs); recovery != "" {
 		b.WriteString("环境恢复判断：" + recovery + "\n")
 	}
-	b.WriteString("先核实当前真实状态，再继续；不要从头重做。")
 	return b.String()
 }
 

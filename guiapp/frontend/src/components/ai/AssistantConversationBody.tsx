@@ -209,12 +209,9 @@ export const AssistantConversationBody = memo(function AssistantConversationBody
             {ready && !onboardingIncomplete ? busyAccessory : null}
             {liveActivityLabel ? (
                 <AssistantReasoningPanel
-                    defaultOpen={false}
                     label={liveActivityLabel}
                     objectLabel={liveActivityObject}
-                    lang={lang}
                     theme={t}
-                    contentKey={`${liveActivityLabel}|${liveActivityObject || ""}`}
                     live
                 >
                     {null}

@@ -90,7 +90,7 @@ import { AssistantWorkflowMaximizeSuggestion } from "./AssistantWorkflowMaximize
 import { useAssistantThemeMode } from "./useAssistantThemeMode";
 import { activeCodingAgentProgress, codingAgentComposerStatusText, codingAgentMessagesHavePlainTrail, codingAgentToolOperandText, codingAgentTurnFileChanges, latestCodingAgentTurnSnapshot, renderCodingAgentWorkingTrail } from "./CodingAgentProgressStatus";
 import { isToolProgressMessage } from "./aiAssistantProgressUtils";
-import { assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLastThoughtIndex, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
+import { assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
 import { IconBranch, IconDownload, IconHourglass, IconPause, IconRocket } from "./WorkbenchIcons";
 import { AITabBar } from "./AITabBar";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
@@ -7291,11 +7291,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 : "";
             if (codingTimeline?.length) {
                 const lastThinkingIndex = codingTimelineLiveThoughtIndex(codingTimeline, !!shownLiveLabel, liveReasoningKind);
-                // The newest thought of the current turn stays open so the latest
-                // reasoning is readable after a tool row. Earlier thoughts stay folded.
-                const openThoughtIndex = idx === lastAssistantIdx && (messageOwnsLive || idx === transcriptMessages.length - 1)
-                    ? codingTimelineLastThoughtIndex(codingTimeline)
-                    : -1;
                 const replyCacheId = `${msg.id}\0reply`;
                 // The live tail key fingerprints the content instead of copying it.
                 // Cards are part of the bubble: a final round can keep the
@@ -7331,7 +7326,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                             theme={t}
                             lang={lang}
                             lastThinkingIndex={lastThinkingIndex}
-                            openThoughtIndex={openThoughtIndex}
                             liveLabel={shownLiveLabel}
                             liveObject={liveReasoningObject}
                             live={goalStageProcessLive(messageOwnsLive, liveWorkStreaming, activeSessionHasWork, msg.goalStageSettled)}

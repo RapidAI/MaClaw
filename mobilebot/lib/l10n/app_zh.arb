@@ -784,6 +784,10 @@
   "chatRecognizingSystem": "识别中…·系统识别",
   "chatRecognizingLocal": "识别中…·本地识别",
   "chatListenFallbackLocal": "系统识别不可用，已转本地识别",
+  "talkHoldToSpeak": "按住说话",
+  "talkReleaseToSend": "松开发送",
+  "talkReleaseCancel": "松开取消",
+  "talkTurnCancelled": "已取消这一轮",
   "chatProcessing": "正在处理…",
   "chatOnline": "在线",
   "chatStatusTooltip": "任务状态",
@@ -1082,6 +1086,56 @@
   "demoRecordAgain": "再录一段",
   "asstAnswerFailed": "回答失败，请重试",
   "asstAnswerTimeout": "回答超时，请重试",
+  "asstSourcesTitle": "已联网检索 · {n} 个来源",
+  "@asstSourcesTitle": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstNoWeb": "未联网，仅基于模型知识",
+  "asstToolCalled": "调用 {name}",
+  "@asstToolCalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "asstThinkingTitle": "思考过程",
+  "asstSpeakSources": "根据 {sources} 的报道，",
+  "@asstSpeakSources": {
+    "placeholders": {
+      "sources": {
+        "type": "String"
+      }
+    }
+  },
+  "asstSessions": "会话",
+  "asstSessionNew": "新建会话",
+  "asstSessionSearch": "搜索会话",
+  "asstSessionRename": "重命名",
+  "asstSessionDelete": "删除",
+  "asstSessionDeleteConfirm": "删除这个会话？此操作不可撤销。",
+  "asstSessionNameHint": "会话名称",
+  "asstSessionMain": "主会话",
+  "asstSessionMessages": "{n} 条消息",
+  "@asstSessionMessages": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "asstSessionBusy": "{n} 个任务进行中",
+  "@asstSessionBusy": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "asstAttached": "已附加：{name}",
   "@asstAttached": {
     "placeholders": {

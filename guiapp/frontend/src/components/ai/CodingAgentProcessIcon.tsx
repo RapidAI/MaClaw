@@ -5,7 +5,7 @@ import React from "react";
  * `find` is a file lookup (glob / list), distinct from content `search`.
  * `todo` is a checklist write. `agent` is a delegated child agent.
  */
-export type CodingAgentProcessKind = "think" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "other";
+export type CodingAgentProcessKind = "think" | "brain" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "other";
 
 const svgProps = {
     width: 16,
@@ -37,6 +37,16 @@ export function CodingAgentProcessIcon({
 
 function iconPaths(kind: CodingAgentProcessKind): React.ReactNode {
     switch (kind) {
+        case "brain":
+            // Two hemispheres with a center split: the mark MiniMax Code puts
+            // in front of a thinking title.
+            return (
+                <>
+                    <path d="M8 2.1a2.3 2.3 0 0 0-2.15 2.95 2 2 0 0 0-1.1 3.45 2.05 2.05 0 0 0 1.4 3.4A1.75 1.75 0 0 0 8 13.85a1.75 1.75 0 0 0 1.85-1.95 2.05 2.05 0 0 0 1.4-3.4 2 2 0 0 0-1.1-3.45A2.3 2.3 0 0 0 8 2.1z" />
+                    <path d="M8 2.1v11.75" />
+                    <path d="M6.15 5.75h.7M6.15 8.35h.7M9.15 5.75h.7M9.15 8.35h.7" />
+                </>
+            );
         case "think":
             return (
                 <>

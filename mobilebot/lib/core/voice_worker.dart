@@ -1,10 +1,16 @@
-/// Resident isolate for Kokoro and SenseVoice.
+/// Resident isolates for Kokoro (TTS) and SenseVoice (ASR).
 ///
-/// Each utterance used to pay `Isolate.run`: a fresh isolate plus a fresh
-/// dlopen, then the isolate was thrown away. The Go engine lives in the
-/// process, behind one mutex, so a second isolate cannot run a second
-/// inference anyway. This isolate stays up. The UI thread only waits on a
-/// port, and the next turn reuses the open library.
+/// Two workers, one per role. The Go engine keeps two mutexes and two
+/// managers (`native/voiceffi/main.go`: `muTTS` / `muASR`), so the Dart
+/// side must not serialise what the Go side lets overlap: on one shared
+/// isolate a transcription waited behind a synthesis, and the other way
+/// round, which stalls the talk-mode loop (the mic is open while the
+/// speaker talks).
+///
+/// Each isolate serves one role only — the TTS worker runs `open`,
+/// `loadTts` and `tts`, the ASR worker runs `open`, `loadAsr` and
+/// `asr` — and serves one call at a time (the Go side serialises one role
+/// behind its own mutex anyway). The two workers run in parallel.
 library;
 
 import 'dart:async';
@@ -13,6 +19,10 @@ import 'dart:typed_data';
 
 import 'native_voice.dart';
 
+/// One call to a worker isolate: the op, the port to answer on, and the
+/// arguments it needs. The shape is the one the single worker used — the
+/// split into two workers changed who serves a call, not how a call is
+/// described.
 class _VoiceCall {
   _VoiceCall(
     this.op,
@@ -22,6 +32,7 @@ class _VoiceCall {
     this.c = '',
     this.speed = 1,
     this.pcm,
+    this.millis = 0,
   });
 
   final String op;
@@ -31,68 +42,113 @@ class _VoiceCall {
   final String c;
   final double speed;
   final Uint8List? pcm;
+
+  /// How long the `sleep` op holds the worker, in milliseconds.
+  final int millis;
 }
 
-/// Entry point for [VoiceWorker]. Top-level so the spawn does not capture
-/// a VoiceEngine (the engine holds an AudioPlayer, which cannot be sent).
-void voiceWorkerMain(SendPort parent) {
+/// What a worker isolate needs to start: the parent port, the role it
+/// serves for its whole life, and a serial that tells two isolates apart.
+class _VoiceBoot {
+  _VoiceBoot(this.parent, this.role, this.serial);
+
+  final SendPort parent;
+
+  /// 'tts' or 'asr'.
+  final String role;
+
+  /// Unique per spawned isolate, so a test can name two isolates and not
+  /// only compare two counters.
+  final int serial;
+}
+
+/// Entry point for the voice worker isolates. Top-level so the spawn does
+/// not capture a VoiceEngine (the engine holds an AudioPlayer, which cannot
+/// be sent).
+void _voiceWorkerMain(_VoiceBoot boot) {
   final inbox = ReceivePort();
-  parent.send(inbox.sendPort);
+  boot.parent.send(inbox.sendPort);
   var generation = 0;
+  // One call at a time per isolate: the Go side serialises the calls of a
+  // role behind its own mutex anyway, and the queue is what makes two
+  // calls on the SAME worker add up while two calls on two DIFFERENT
+  // workers overlap.
+  Future<void> queue = Future<void>.value();
   inbox.listen((message) {
     final call = message as _VoiceCall;
-    try {
-      switch (call.op) {
-        case 'stop':
-          Isolate.exit(call.reply, const ['ret', null]);
-        case 'gen':
-          generation++;
-          call.reply.send(['ret', generation]);
-        case 'open':
-          final err = NativeVoice.probe();
-          call.reply.send(['ret', err.isEmpty ? null : err]);
-        case 'loadTts':
-          call.reply.send([
-            'ret',
-            NativeVoice.loadTts(call.a, call.b, call.c),
-          ]);
-        case 'tts':
-          call.reply.send([
-            'ret',
-            NativeVoice.tts(call.a, speed: call.speed),
-          ]);
-        case 'loadAsr':
-          call.reply.send(['ret', NativeVoice.loadAsr(call.a)]);
-        case 'asr':
-          final pcm = call.pcm;
-          if (pcm == null) {
-            call.reply.send(['throw', 'Bad state: empty pcm']);
-            return;
-          }
-          call.reply.send(['ret', NativeVoice.asr(pcm)]);
-        default:
-          call.reply.send(['throw', 'Bad state: unknown voice op ${call.op}']);
+    queue = queue.then((_) async {
+      try {
+        switch (call.op) {
+          case 'stop':
+            Isolate.exit(call.reply, const ['ret', null]);
+          case 'gen':
+            generation++;
+            call.reply.send(['ret', generation]);
+          case 'who':
+            call.reply.send(['ret', '${boot.role}#${boot.serial}']);
+          case 'open':
+            final err = NativeVoice.probe();
+            call.reply.send(['ret', err.isEmpty ? null : err]);
+          case 'loadTts':
+            call.reply.send([
+              'ret',
+              NativeVoice.loadTts(call.a, call.b, call.c),
+            ]);
+          case 'tts':
+            call.reply.send([
+              'ret',
+              NativeVoice.tts(call.a, speed: call.speed),
+            ]);
+          case 'loadAsr':
+            call.reply.send(['ret', NativeVoice.loadAsr(call.a)]);
+          case 'asr':
+            final pcm = call.pcm;
+            if (pcm == null) {
+              call.reply.send(['throw', 'Bad state: empty pcm']);
+              return;
+            }
+            call.reply.send(['ret', NativeVoice.asr(pcm)]);
+          case 'sleep':
+            // Test only: hold this worker for [millis] milliseconds.
+            await Future<void>.delayed(Duration(milliseconds: call.millis));
+            call.reply.send(['ret', null]);
+          default:
+            call.reply.send(['throw', 'Bad state: unknown voice op ${call.op}']);
+        }
+      } catch (e) {
+        // toString() keeps "Bad state: …" so callers that interpolate the
+        // error see the same text Isolate.run used to rethrow.
+        call.reply.send(['throw', e.toString()]);
       }
-    } catch (e) {
-      // toString() keeps "Bad state: …" so callers that interpolate the
-      // error see the same text Isolate.run used to rethrow.
+    }).catchError((Object e) {
+      // Every op above answers with its own error; this only keeps the
+      // queue alive if something escapes the handler.
       call.reply.send(['throw', e.toString()]);
-    }
+    });
   });
 }
 
-/// One background isolate for every native voice call.
-class VoiceWorker {
-  VoiceWorker._();
+/// One resident worker: an isolate, its epoch, and its spawn bookkeeping.
+/// The two workers share nothing but the Dart library they live in.
+class _VoiceWorkerHandle {
+  _VoiceWorkerHandle(this.role);
 
-  static Future<SendPort>? _starting;
-  static Isolate? _isolate;
-  static int _epoch = 0;
+  /// 'tts' or 'asr' — the role this worker serves, fixed at spawn time.
+  final String role;
+
+  Future<SendPort>? _starting;
+  Isolate? _isolate;
+  int _epoch = 0;
+
+  /// Serial handed to the next spawned isolate. Unique across both
+  /// workers, so `debugTtsWorker()` and `debugAsrWorker()` name two
+  /// different isolates and not two counters of one.
+  static int _nextSerial = 0;
 
   /// Spawn the isolate and open the library off the UI thread. A second
   /// call reuses the same isolate. Failure is ignored: the next inference
   /// reports the real error.
-  static Future<void> warm() async {
+  Future<void> warm() async {
     try {
       await _roundTrip('open');
     } on Object {
@@ -100,49 +156,49 @@ class VoiceWorker {
     }
   }
 
-  static Future<String?> loadTts(String model, String voiceDir, String voice) async {
-    final value = await _roundTrip(
-      'loadTts',
-      a: model,
-      b: voiceDir,
-      c: voice,
-    );
-    if (value == null) return null;
-    if (value is String) return value;
-    throw StateError('voice load failed');
-  }
-
-  static Future<Uint8List> tts(String text, {double speed = 1}) async {
-    final value = await _roundTrip('tts', a: text, speed: speed);
-    if (value is Uint8List) return value;
-    throw StateError('kokoro synthesize failed');
-  }
-
-  static Future<String?> loadAsr(String model) async {
-    final value = await _roundTrip('loadAsr', a: model);
-    if (value == null) return null;
-    if (value is String) return value;
-    throw StateError('voice load failed');
-  }
-
-  static Future<String> asr(Uint8List pcm) async {
-    final value = await _roundTrip('asr', pcm: pcm);
-    if (value is String) return value;
-    throw StateError('sensevoice transcribe failed');
-  }
-
-  /// How many `gen` calls this isolate has served. Tests use it to prove
-  /// the next call did not spawn a replacement.
-  static Future<int> debugGeneration() async {
-    final value = await _roundTrip('gen');
-    if (value is int) return value;
-    throw StateError('voice worker generation missing');
+  Future<Object?> _roundTrip(
+    String op, {
+    String a = '',
+    String b = '',
+    String c = '',
+    double speed = 1,
+    Uint8List? pcm,
+    int millis = 0,
+  }) async {
+    final port = await _port();
+    final reply = ReceivePort();
+    try {
+      port.send(
+        _VoiceCall(
+          op,
+          reply.sendPort,
+          a: a,
+          b: b,
+          c: c,
+          speed: speed,
+          pcm: pcm,
+          millis: millis,
+        ),
+      );
+      final msg = await reply.first;
+      if (msg is! List || msg.length != 2 || msg[0] is! String) {
+        throw StateError('voice worker reply was not a result');
+      }
+      if (msg[0] == 'throw') {
+        final err = msg[1];
+        throw err ?? StateError('voice worker failed');
+      }
+      return msg[1];
+    } finally {
+      reply.close();
+    }
   }
 
   /// Stop the isolate. Tests call this so a live ReceivePort does not keep
   /// the VM up. Not for use while a synthesis or transcription is in flight:
-  /// killing the isolate inside the Go call would leave the voice mutex held.
-  static Future<void> shutdown() async {
+  /// killing the isolate inside the Go call would leave the voice mutex
+  /// held.
+  Future<void> shutdown() async {
     final starting = _starting;
     final isolate = _isolate;
     _epoch++;
@@ -164,35 +220,7 @@ class VoiceWorker {
     }
   }
 
-  static Future<Object?> _roundTrip(
-    String op, {
-    String a = '',
-    String b = '',
-    String c = '',
-    double speed = 1,
-    Uint8List? pcm,
-  }) async {
-    final port = await _port();
-    final reply = ReceivePort();
-    try {
-      port.send(
-        _VoiceCall(op, reply.sendPort, a: a, b: b, c: c, speed: speed, pcm: pcm),
-      );
-      final msg = await reply.first;
-      if (msg is! List || msg.length != 2 || msg[0] is! String) {
-        throw StateError('voice worker reply was not a result');
-      }
-      if (msg[0] == 'throw') {
-        final err = msg[1];
-        throw err ?? StateError('voice worker failed');
-      }
-      return msg[1];
-    } finally {
-      reply.close();
-    }
-  }
-
-  static Future<SendPort> _port() {
+  Future<SendPort> _port() {
     final started = _starting;
     if (started != null) return started;
     final gate = Completer<SendPort>();
@@ -202,15 +230,16 @@ class VoiceWorker {
     return gate.future;
   }
 
-  static Future<void> _spawn(Completer<SendPort> gate, int epoch) async {
+  Future<void> _spawn(Completer<SendPort> gate, int epoch) async {
     final init = ReceivePort();
     final exitPort = ReceivePort();
     final startup = Completer<SendPort>();
+    final serial = ++_nextSerial;
     try {
       final isolate = await Isolate.spawn(
-        voiceWorkerMain,
-        init.sendPort,
-        debugName: 'maclaw-voice',
+        _voiceWorkerMain,
+        _VoiceBoot(init.sendPort, role, serial),
+        debugName: 'maclaw-voice-$role',
         onExit: exitPort.sendPort,
       );
       init.listen((message) {
@@ -257,5 +286,110 @@ class VoiceWorker {
     } finally {
       init.close();
     }
+  }
+}
+
+/// The voice workers: one resident isolate for Kokoro (TTS), one for
+/// SenseVoice (ASR).
+///
+/// The public calls are unchanged — [loadTts]/[tts] go to the TTS worker,
+/// [loadAsr]/[asr] go to the ASR worker — and the two workers run in
+/// parallel, so a transcription no longer waits behind a synthesis.
+class VoiceWorker {
+  VoiceWorker._();
+
+  static final _VoiceWorkerHandle _tts = _VoiceWorkerHandle('tts');
+  static final _VoiceWorkerHandle _asr = _VoiceWorkerHandle('asr');
+
+  /// Spawn both workers and open the library off the UI thread. A second
+  /// call reuses the same isolates. Failure is ignored: the next inference
+  /// reports the real error.
+  static Future<void> warm() async {
+    await Future.wait([_tts.warm(), _asr.warm()]);
+  }
+
+  static Future<String?> loadTts(String model, String voiceDir, String voice) async {
+    final value = await _tts._roundTrip(
+      'loadTts',
+      a: model,
+      b: voiceDir,
+      c: voice,
+    );
+    if (value == null) return null;
+    if (value is String) return value;
+    throw StateError('voice load failed');
+  }
+
+  static Future<Uint8List> tts(String text, {double speed = 1}) async {
+    final value = await _tts._roundTrip('tts', a: text, speed: speed);
+    if (value is Uint8List) return value;
+    throw StateError('kokoro synthesize failed');
+  }
+
+  static Future<String?> loadAsr(String model) async {
+    final value = await _asr._roundTrip('loadAsr', a: model);
+    if (value == null) return null;
+    if (value is String) return value;
+    throw StateError('voice load failed');
+  }
+
+  static Future<String> asr(Uint8List pcm) async {
+    final value = await _asr._roundTrip('asr', pcm: pcm);
+    if (value is String) return value;
+    throw StateError('sensevoice transcribe failed');
+  }
+
+  /// How many `gen` calls the TTS worker has served. Tests use it to
+  /// prove the next call did not spawn a replacement.
+  ///
+  /// There are two workers now, so two counters: this one reports the TTS
+  /// worker's counter (the old behaviour was one shared counter for both
+  /// roles). [debugTtsGeneration] and [debugAsrGeneration] name each side.
+  static Future<int> debugGeneration() => debugTtsGeneration();
+
+  /// How many `gen` calls the TTS worker has served.
+  static Future<int> debugTtsGeneration() async {
+    final value = await _tts._roundTrip('gen');
+    if (value is int) return value;
+    throw StateError('voice worker generation missing');
+  }
+
+  /// How many `gen` calls the ASR worker has served.
+  static Future<int> debugAsrGeneration() async {
+    final value = await _asr._roundTrip('gen');
+    if (value is int) return value;
+    throw StateError('voice worker generation missing');
+  }
+
+  /// Id of the isolate that serves the TTS calls, e.g. `tts#3`.
+  static Future<String> debugTtsWorker() async {
+    final value = await _tts._roundTrip('who');
+    if (value is String) return value;
+    throw StateError('voice worker id missing');
+  }
+
+  /// Id of the isolate that serves the ASR calls, e.g. `asr#4`.
+  static Future<String> debugAsrWorker() async {
+    final value = await _asr._roundTrip('who');
+    if (value is String) return value;
+    throw StateError('voice worker id missing');
+  }
+
+  /// Test only: hold the TTS worker for [millis] milliseconds.
+  static Future<void> debugSleepTts(int millis) async {
+    await _tts._roundTrip('sleep', millis: millis);
+  }
+
+  /// Test only: hold the ASR worker for [millis] milliseconds.
+  static Future<void> debugSleepAsr(int millis) async {
+    await _asr._roundTrip('sleep', millis: millis);
+  }
+
+  /// Stop both workers. Tests call this so a live ReceivePort does not
+  /// keep the VM up. Not for use while a synthesis or transcription is in
+  /// flight: killing the isolate inside the Go call would leave the voice
+  /// mutex held.
+  static Future<void> shutdown() async {
+    await Future.wait([_tts.shutdown(), _asr.shutdown()]);
   }
 }

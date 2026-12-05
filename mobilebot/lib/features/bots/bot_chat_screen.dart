@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
@@ -9,11 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'dart:math' as math;
-
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:record/record.dart';
-import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../../components/mermaid/mermaid.dart';
 import '../../core/asr_fallback.dart';
@@ -23,9 +18,9 @@ import '../../core/providers.dart';
 import '../../core/speech_readback.dart';
 import '../../core/speech_text.dart';
 import '../../core/voice_engine.dart';
+import '../../core/voice_session.dart';
 import '../../core/chat_ui.dart' show ChatComposer, ChatRole, MessageBubble;
 import '../../core/locale.dart';
-import '../../core/mic_recorder.dart';
 import '../../l10n/gen/app_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -56,40 +51,60 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  final _speech = stt.SpeechToText();
   double? _uploadProgress;
   String _uploadingName = '';
-  bool _listening = false;
-  AsrEngine _activeAsr = AsrEngine.system;
-  bool _recognizing = false;
 
-  /// Live PCM level for the composer meter. Null on the system path.
-  final ValueNotifier<double?> _listenLevel = ValueNotifier<double?>(null);
+  /// 这一页唯一的一场语音会话（core/voice_session.dart）。
+  ///
+  /// 输入框的麦克风是听写模式：识别词进输入框，人来编辑和发送。
+  /// 语音助手是对话模式：识别词直接发送，播报完再听下一轮。
+  /// 两个模式共用这一场会话，切换只换 mode 和 sink，不重开麦克风。
+  late final VoiceSessionController _voice;
 
-  String _speechPrefix = '';
-  int _listenGen = 0;
-  Timer? _listenWatchdog;
+  /// The shared speech engine, read once. `ref` is unusable inside
+  /// [dispose], and the engine is a plain (never auto-disposed) provider,
+  /// so the instance stays valid after the widget is gone.
+  late final VoiceEngine _engine;
 
-  /// Composer chrome already cleared, session generation not yet retired.
-  /// Same contract as the assistant page: a late result and the silent
-  /// watchdog still belong to this generation.
-  bool _listenUiReset = false;
+  /// 语音助手（对话模式）的落地：识别词直接发送；空轮安静地重听；
+  /// 没有可用引擎时退出语音助手，别再空转。
+  late final VoiceSessionSink _talkSink = _BotTalkSink(this);
 
   /// 语音助手模式（豆包式）：开启后自动聆听→识别即发送→朗读回复→再聆听。
   FlutterTts? _tts;
   bool _voiceMode = false;
   bool _ttsBusy = false;
   bool _relistenQueued = false;
-  String _voiceCaptured = '';
+
+  /// 重听被丢弃后的重试次数（上一轮还在本地转写时）。
+  int _relistenRetries = 0;
   String _lastSpokenMsgId = '';
-  /// 进程内共享的采集器（见 core/mic_recorder.dart），页面只持有引用。
-  AudioRecorder? _recorder;
 
   late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _engine = ref.read(voiceEngineProvider);
+    _voice = VoiceSessionController(
+      engine: _engine,
+      toast: _toast,
+      localeId: () => speechLocaleId(Localizations.localeOf(context)),
+      onLocalModelNeeded: () {
+        final hub = ref.read(sessionProvider).active?.hubUrl;
+        unawaited(_engine.autoEnsure(hubBase: hub));
+      },
+      // Evaluated per use: autoEnsure may resetProbe and re-probe after this
+      // page opened, and a captured bool would hide a recovered engine.
+      nativeVoiceSupported: () => NativeVoice.usable,
+      voiceInputSupported: supportsVoiceInput,
+      messages: _voiceMessages,
+      mode: VoiceSessionMode.dictation,
+      sink: ComposerVoiceSink(controller: _inputCtrl),
+      draftPrefix: () => _inputCtrl.text,
+    )..onStateChanged = () {
+        if (mounted) setState(() {});
+      };
     // Pause the journal long-poll and run polling while pocketed — an
     // unseen chat must not hold a 25s connection open. Resuming re-arms
     // both so new lines and the in-flight turn resume instantly.
@@ -115,330 +130,50 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   void dispose() {
     _lifecycle.dispose();
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
-    _noteListenCallback();
-    _listening = false;
-    _recognizing = false;
-    _stopVoiceMode();
+    _voice.dispose();
+    _tts?.stop();
+    unawaited(_engine.stopSpeaking());
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
-    _listenLevel.value = null;
-    _speech.stop();
-    _recorder?.stop();
-    _listenLevel.dispose();
     super.dispose();
   }
 
-  void _cancelListenWatchdog() {
-    _listenWatchdog?.cancel();
-    _listenWatchdog = null;
+  /// Toast wording for this page, read at each use so a language change
+  /// needs no new controller.
+  DictationMessages _voiceMessages() {
+    final S = context.S;
+    return DictationMessages(
+      missingEngine: S.chatAsrUnavailableDownloading,
+      missingEngineWith: S.chatAsrFailedWith,
+      downloading: S.chatAsrUnavailableDownloading,
+      notHeard: S.chatNotHeard,
+      transcribeFailed: S.chatAsrFailed,
+      transcribeFailedWith: S.chatAsrFailedWith,
+      micPermission: S.chatMicPermissionDenied,
+      micOpenFailed: S.chatMicOpenFailed,
+    );
   }
-
-  /// 作废当前会话：之后到期的看门狗看到代次不符就不再回退。
-  /// 音量回调不能走这里——健康识别器会持续打 onRmsChanged，一加代
-  /// 看门狗就永远对不上，静默会话不会回退。
-  /// 只清聆听态时走 [_markListenUiReset]，不要加代。
-  void _noteListenCallback() {
-    _listenGen++;
-    _listenUiReset = false;
-    _cancelListenWatchdog();
-  }
-
-  void _markListenUiReset() {
-    _listenUiReset = true;
-    _listening = false;
-    if (mounted) setState(() {});
-  }
-
-  void _keepListenAlive() {
-    _cancelListenWatchdog();
-  }
-
-  /// `listen()` 已返回，但之后没有任何识别/状态/错误/音量回调。
-  /// 停系统识别并回退本地一次；本地不可用时由 `_localDictate` toast。
-  void _armComposerWatchdog(int gen) {
-    _listenWatchdog?.cancel();
-    _listenWatchdog = Timer(kListenSilentWatchdog, () {
-      if (!mounted ||
-          _voiceMode ||
-          !listenWatchdogStillOwns(
-            armedGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-        return;
-      }
-      unawaited(_recoverSilentComposer());
-    });
-  }
-
-  Future<void> _recoverSilentComposer() async {
-    // 先换代：stop() 的迟到终态不能把随后的本地采集清掉。
-    _noteListenCallback();
-    try {
-      await _speech.stop();
-    } on Object {
-      // 平台会话已经死了。
-    }
-    try {
-      await _recorder?.stop();
-    } on Object {
-      // 系统路径没开本地采集，或会话已经停了。
-    }
-    if (mounted) {
-      _listenLevel.value = null;
-      setState(() => _listening = false);
-    }
-    if (!mounted) return;
-    await _fallbackComposerToLocal();
-  }
-
-  /// 语音助手循环里的同样死会话：停掉后回退本地一轮，而不是永远「聆听中」。
-  void _armVoiceWatchdog(int gen) {
-    _listenWatchdog?.cancel();
-    _listenWatchdog = Timer(kListenSilentWatchdog, () {
-      if (!mounted ||
-          !_voiceMode ||
-          !listenWatchdogStillOwns(
-            armedGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-        return;
-      }
-      unawaited(_recoverSilentVoiceTurn());
-    });
-  }
-
-  Future<void> _recoverSilentVoiceTurn() async {
-    // 先换代：stop() 的迟到终态不能结束随后的本地一轮。
-    _noteListenCallback();
-    try {
-      await _speech.stop();
-    } on Object {
-      // 平台会话已经死了。
-    }
-    try {
-      await _recorder?.stop();
-    } on Object {
-      // 系统路径没开本地采集，或会话已经停了。
-    }
-    if (mounted) {
-      _listenLevel.value = null;
-      setState(() => _listening = false);
-    }
-    if (!mounted || !_voiceMode) return;
-    await _fallbackVoiceToLocal();
-  }
-
-  /// 系统识别没起来时留下的具体原因。两条路都不通时必须说出来。
-  String _lastSystemListenReason = '';
 
   /// Engine at work, never a reason why another was skipped: the local
   /// engine taking over is the normal path here, not an error. A failure
   /// with no engine left is a toast.
   String? _listenStatusText() {
-    if (!_listening && !_recognizing) return null;
     final S = context.S;
-    if (_recognizing) {
-      return _activeAsr == AsrEngine.local
-          ? S.chatRecognizingLocal
-          : S.chatRecognizingSystem;
-    }
-    return _activeAsr == AsrEngine.local
-        ? S.chatListenLocal
-        : S.chatListenSystem;
+    return _voice.statusText(
+      listenSystem: S.chatListenSystem,
+      listenLocal: S.chatListenLocal,
+      recognizingSystem: S.chatRecognizingSystem,
+      recognizingLocal: S.chatRecognizingLocal,
+    );
   }
 
-  void _beginListen(AsrEngine engine) {
-    _listenUiReset = false;
-    setState(() {
-      _listening = true;
-      _recognizing = false;
-      _activeAsr = engine;
-    });
-  }
-
-  /// On-device speech-to-text: words land straight in the composer so the
-  /// person can edit before sending.
+  /// 输入框的麦克风：识别词进输入框，人来编辑和发送。
   Future<void> _toggleListening() async {
-    if (_listening) {
-      _noteListenCallback();
-      await _speech.stop();
-      try {
-        await _recorder?.stop(); // 本地听写进行中：提前结束本轮并转写
-      } on Object {
-        // 未在录音时 stop() 可能抛错——忽略，本轮本来就结束了
-      }
-      if (mounted) {
-        _listenLevel.value = null;
-        setState(() => _listening = false);
-      }
-      return;
-    }
-    // 代次在 initialize 前捕获：它的 onError/onStatus 会晚于 stop() 到达。
-    final gen = ++_listenGen;
-    final bool ok;
-    try {
-      ok = await _speech
-          .initialize(
-      onError: (_) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        // 只复位界面。加代会让还没到期的看门狗放弃回退。
-        _markListenUiReset();
-      },
-      onStatus: (status) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        if (!listenStatusEndsTurn(status)) {
-          _keepListenAlive();
-          return;
-        }
-        // 终态先到不retire代次：随后的识别词仍要进输入框。一直没有
-        // 结果时，看门狗用同一代次回退本地。
-        _markListenUiReset();
-      },
-          )
-          .timeout(kSystemListenProbeTimeout);
-    } on Object {
-      if (!mounted) return;
-      await _fallbackComposerToLocal();
-      return;
-    }
-    if (!mounted) return;
-    if (!ok) {
-      // 系统识别不可用（无 GMS/华为等）→ 本地 SenseVoice 听写兜底；
-      // 模型未下载时明确提示，和助手页同一句。
-      await _fallbackComposerToLocal();
-      return;
-    }
-    final started = await _listenSystemDictate();
-    if (!started && mounted) await _fallbackComposerToLocal();
-  }
-
-  /// 系统听写没起来。本地就绪才采集；否则后台拉模型并明确提示。
-  Future<void> _fallbackComposerToLocal() async {
-    _activeAsr = AsrEngine.local;
-    if (mounted) setState(() {});
-    final engine = ref.read(voiceEngineProvider);
-    if (!await engine.localAsrReady()) {
-      if (!mounted) return;
-      _ensureLocalVoiceModels();
-      // 本地也不可用时必须带上系统那侧的原因，否则点麦克风看着没反应。
-      _toast(
-        _lastSystemListenReason.isEmpty
-            ? context.S.chatAsrUnavailableDownloading
-            : context.S.chatAsrFailedWith(_lastSystemListenReason),
-      );
-      return;
-    }
-    await _localDictate();
-  }
-
-  /// 系统听写写入输入框。listen 抛错时复位并返回 false，调用方可回退本地。
-  ///
-  /// 先要端上识别：不设 onDevice 时每次都交给默认（多为云端）识别器，
-  /// 没有 GMS 或没网的机型一个词都不回。没有端上模型的机型会直接拒绝，
-  /// 第二次保留默认识别器。
-  Future<bool> _listenSystemDictate() async {
-    if (await _listenSystemDictateWith(onDevice: true)) return true;
-    if (!mounted) return false;
-    return _listenSystemDictateWith(onDevice: false);
-  }
-
-  Future<bool> _listenSystemDictateWith({required bool onDevice}) async {
-    _speechPrefix = _inputCtrl.text;
-    final fallbackLocaleId = speechLocaleId(Localizations.localeOf(context));
-    // 上一轮的界面复位不能算到这一轮。
-    _listenUiReset = false;
-    // 输入框路径的 initialize 已经占了当前代次；这里复用，避免再加一代
-    // 让看门狗和回调对不上。语音助手路径不会进这个函数。
-    final gen = _listenGen;
-    try {
-      // initialize 返回 true 仍可能没有识别器。listen() 在那种机型上
-      // 不抛也不回调，开麦前就要退回本地，不能只等看门狗。
-      final before = await _probeSystemListen(fallbackLocaleId);
-      if (!mounted) return false;
-      if (systemListenUnavailable(before.probe)) {
-        _lastSystemListenReason = systemListenProbeReason(before.probe);
-        _noteListenCallback();
-        return false;
-      }
-      _beginListen(AsrEngine.system);
-      final params = SystemListenParams(
-        localeId: before.localeId,
-        onDevice: onDevice,
-      );
-      await _speech.listen(
-        listenOptions: stt.SpeechListenOptions(
-          localeId: params.localeId,
-          partialResults: params.partialResults,
-          listenFor: params.listenFor,
-          pauseFor: params.pauseFor,
-          listenMode: stt.ListenMode.dictation,
-          onDevice: params.onDevice,
-        ),
-        onSoundLevelChange: (_) => _keepListenAlive(),
-        onResult: (result) {
-          if (!listenCallbackStillCurrent(
-            callbackGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-            return;
-          }
-          _keepListenAlive();
-          if (!mounted) return;
-          final text = applyRecognitionHypothesis(
-            _speechPrefix,
-            result.recognizedWords,
-          );
-          _inputCtrl.value = TextEditingValue(
-            text: text,
-            selection: TextSelection.collapsed(offset: text.length),
-          );
-          // 词已上屏。作废这一代，看门狗不能再回退开第二只麦。
-          if (result.recognizedWords.trim().isNotEmpty) _noteListenCallback();
-        },
-      );
-    } on Object catch (e) {
-      _lastSystemListenReason = '$e';
-      _noteListenCallback();
-      if (mounted) setState(() => _listening = false);
-      return false;
-    }
-    if (!mounted) return false;
-    final after = await _probeSystemListen(fallbackLocaleId);
-    if (!mounted) return false;
-    if (systemListenUnavailable(after.probe)) {
-      _lastSystemListenReason = systemListenProbeReason(after.probe);
-      _noteListenCallback();
-      try {
-        await _speech.stop();
-      } on Object {
-        // 平台会话可能根本没起来。
-      }
-      if (mounted) setState(() => _listening = false);
-      return false;
-    }
-    if (mounted) _armComposerWatchdog(gen);
-    return mounted;
+    if (_voiceMode) return;
+    _voice.mode = VoiceSessionMode.dictation;
+    _voice.sink = ComposerVoiceSink(controller: _inputCtrl);
+    await _voice.toggle();
   }
 
   /// 语音助手开关。开：立即进入聆听循环；关：停 ASR+TTS，回到手动输入。
@@ -474,17 +209,15 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
 
   void _stopVoiceMode() {
     if (!_voiceMode) return;
-    _noteListenCallback();
     _voiceMode = false;
     _relistenQueued = false;
-    _voiceCaptured = '';
-    _listening = false;
-    _recognizing = false;
-    if (mounted) _listenLevel.value = null;
     _ttsBusy = false;
-    _speech.stop();
+    // 丢弃这一轮听到的字：退出语音助手不该把半句话发出去。
+    unawaited(_voice.cancel());
+    // 回到输入框听写：麦克风键又是「识别词进输入框」。
+    _voice.mode = VoiceSessionMode.dictation;
+    _voice.sink = ComposerVoiceSink(controller: _inputCtrl);
     _tts?.stop();
-    _recorder?.stop();
     ref.read(voiceEngineProvider).stopSpeaking();
     if (mounted) setState(() {});
   }
@@ -505,20 +238,15 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     return context.S.chatOnline;
   }
 
-  /// 一轮聆听的收口：最终识别词非空→自动发送；空（静默/超时）→稍后重新
-  /// 聆听。onStatus 终态与 onResult 的 finalResult 都会进来（部分 OEM 识别
-  /// 器只发结果不发终态状态），靠 _listening 幂等，先到者生效。
-  void _handleVoiceTurnEnd() {
-    if (!_listening) return;
-    _listening = false;
-    final text = _voiceCaptured.trim();
-    _voiceCaptured = '';
+  /// 一轮聆听的收口：识别词非空→自动发送；空（静默/超时）→稍后重新聆听。
+  void _onTalkWords(String words, {required bool previewed}) {
+    if (!mounted) return;
+    final text = words.trim();
     // 实时 partial 只是预览。自动发送的是识别词，输入框回到开麦前的草稿，
     // 避免同一句再被手动发出去。
-    if (mounted) {
-      // 只剥掉本轮识别预览。预览后面手打的字留下来；改过预览本身则整段保留。
+    if (previewed) {
       final restored = restoreComposerAfterHypothesis(
-        prefix: _speechPrefix,
+        prefix: _voice.turnPrefix,
         recognizedWords: text,
         draft: _inputCtrl.text,
       );
@@ -528,486 +256,20 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           selection: TextSelection.collapsed(offset: restored.length),
         );
       }
-      setState(() {});
     }
-    if (!_voiceMode) return;
-    if (text.isNotEmpty) {
-      ref.read(botChatProvider.notifier).send(text);
-    } else {
+    if (text.isEmpty) {
       _scheduleVoiceRelisten();
-    }
-  }
-
-  /// 系统路径已经静默失败。本地没就绪时明确提示并退出，不能只停麦。
-  Future<void> _fallbackVoiceToLocal() async {
-    _activeAsr = AsrEngine.local;
-    if (mounted) setState(() {});
-    final engine = ref.read(voiceEngineProvider);
-    if (await engine.localAsrReady()) {
-      await _recordListen();
       return;
     }
-    if (!mounted || !_voiceMode) return;
-    _ensureLocalVoiceModels();
-    _toast(context.S.chatAsrUnavailableDownloading);
-    _stopVoiceMode();
+    ref.read(botChatProvider.notifier).send(text);
   }
 
-  /// 聆听一轮：最终识别结果非空→自动发送；空（静默/超时）→稍后重新聆听。
+  /// 语音助手的一轮聆听：开麦 → 识别 → 自动发送 → 播报 → 再聆听。
   Future<void> _voiceListen() async {
-    if (!_voiceMode || _listening || _ttsBusy) return;
-    final engine = ref.read(voiceEngineProvider);
-    await engine.ensurePrefs();
-    final localReady = await engine.localAsrReady();
-    if (decideAsrFallback(
-          systemStarted: false,
-          localReady: localReady,
-          alreadyFellBack: false,
-          engine: engine.asrEngine,
-        ) ==
-        AsrFallbackChoice.local) {
-      await _recordListen();
-      return;
-    }
-    // 模型缺失/校验失败时 localAsrReady 永远 false。不要停掉语音模式
-    // 只留一句「稍后再试」——先试系统识别。
-    final started = await _startSystemVoiceTurn();
-    if (started || _listening) return;
-    // alreadyFellBack 表示本地采集也失败过。这里只是系统没起来，
-    // 传 true 会把「本地已就绪」也判成稍后再试，下面的本地一轮走不到。
-    // 再查一次：开麦时未就绪，等系统 initialize 期间可能已下完。
-    final readyNow = await engine.localAsrReady();
-    if (decideAsrFallback(
-          systemStarted: started,
-          localReady: readyNow,
-          alreadyFellBack: false,
-          engine: engine.asrEngine,
-        ) ==
-        AsrFallbackChoice.retryLater) {
-      // 与助手页同一句：系统没起来且本地不可用时明确提示，再退出语音模式。
-      if (mounted) {
-        _ensureLocalVoiceModels();
-        _toast(context.S.chatAsrUnavailableDownloading);
-        _stopVoiceMode();
-      }
-      return;
-    }
-    // initialize/listen 没起来（无 GMS 等）且本地模型已就绪 → SenseVoice。
-    // 会话中途出错不会走到这里：onError 已把 _listening 复位并排队重听。
-    await _fallbackVoiceToLocal();
-  }
-
-  /// 系统听写一轮。成功启动返回 true；不可用返回 false，调用方决定回退。
-  ///
-  /// 会话中途的 onError 只结束本轮并排队重听，不在这里切本地采集——
-  /// 麦克风已开，再开 record 会抢麦。
-  Future<bool> _startSystemVoiceTurn() async {
-    // 代次在 initialize 前捕获：stop() 后的迟到终态不能结束下一轮。
-    final gen = ++_listenGen;
-    final bool ok;
-    try {
-      ok = await _speech
-          .initialize(
-      onError: (_) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        // 麦克风已开，这里切本地会抢麦。先复位，等看门狗回退；
-        // 若终态随后把词带回来，由 onResult 上屏并取消看门狗。
-        _markListenUiReset();
-      },
-      onStatus: (status) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        if (!listenStatusEndsTurn(status)) {
-          _keepListenAlive();
-          return;
-        }
-        // 已有识别词才收口并作废这一代。空终态只复位界面：部分 OEM
-        // 先发 notListening，识别词随后才到。这里加代会把词丢掉，
-        // 看门狗也对不上，静默会话不再回退。
-        if (_voiceCaptured.trim().isNotEmpty) {
-          _handleVoiceTurnEnd();
-          _noteListenCallback();
-          return;
-        }
-        _markListenUiReset();
-      },
-          )
-          .timeout(kSystemListenProbeTimeout);
-    } on Object {
-      _noteListenCallback();
-      return false;
-    }
-    if (!ok || !mounted || !_voiceMode) return false;
-    _voiceCaptured = '';
-    _speechPrefix = _inputCtrl.text;
-    final fallbackLocaleId = speechLocaleId(Localizations.localeOf(context));
-    _listenUiReset = false;
-    try {
-      final before = await _probeSystemListen(fallbackLocaleId);
-      if (!mounted || !_voiceMode) return false;
-      if (systemListenUnavailable(before.probe)) {
-        _noteListenCallback();
-        return false;
-      }
-      _beginListen(AsrEngine.system);
-      // 语音助手模式（自动发送）也要端上识别优先，回退逻辑同上。
-      final params = SystemListenParams(
-        localeId: before.localeId,
-        onDevice: true,
-      );
-      await _speech.listen(
-        listenOptions: stt.SpeechListenOptions(
-          localeId: params.localeId,
-          partialResults: params.partialResults,
-          listenFor: params.listenFor,
-          pauseFor: params.pauseFor,
-          listenMode: stt.ListenMode.dictation,
-          onDevice: params.onDevice,
-        ),
-        onSoundLevelChange: (_) => _keepListenAlive(),
-        onResult: (result) {
-          if (!listenCallbackStillCurrent(
-            callbackGen: gen,
-            currentGen: _listenGen,
-            listening: _listening,
-            uiReset: _listenUiReset,
-          )) {
-            return;
-          }
-          _keepListenAlive();
-          // 终态可能先到并已自动发送。那一次会加代，上面的判定已拦住。
-          // 同一代次里界面已复位时，识别词仍要进输入框。
-          _voiceCaptured = result.recognizedWords;
-          if (mounted) {
-            final text = applyRecognitionHypothesis(
-              _speechPrefix,
-              result.recognizedWords,
-            );
-            _inputCtrl.value = TextEditingValue(
-              text: text,
-              selection: TextSelection.collapsed(offset: text.length),
-            );
-          }
-          if (result.finalResult) {
-            _handleVoiceTurnEnd();
-            // 本轮已收口（发出或判定为空）。看门狗不能再回退开麦。
-            _noteListenCallback();
-          }
-        },
-      );
-    } on Object {
-      _noteListenCallback();
-      _listening = false;
-      if (mounted) setState(() {});
-      return false;
-    }
-    if (!mounted || !_voiceMode) return false;
-    final after = await _probeSystemListen(fallbackLocaleId);
-    if (!mounted || !_voiceMode) return false;
-    if (systemListenUnavailable(after.probe)) {
-      _noteListenCallback();
-      try {
-        await _speech.stop();
-      } on Object {
-        // 平台会话可能根本没起来。
-      }
-      if (mounted) setState(() => _listening = false);
-      return false;
-    }
-    if (mounted && _voiceMode) _armVoiceWatchdog(gen);
-    return mounted && _voiceMode;
-  }
-
-  /// listen 前后各探一次。查询失败按不可用处理，立刻回退而不是空等。
-  Future<({SystemListenProbe probe, String? localeId})> _probeSystemListen(
-    String fallbackLocaleId,
-  ) async {
-    var granted = false;
-    var timedOut = false;
-    try {
-      granted = await _speech.hasPermission.timeout(kSystemListenProbeTimeout);
-    } on TimeoutException {
-      timedOut = true;
-    } on Object {
-      granted = false;
-    }
-    var locales = const <stt.LocaleName>[];
-    if (!timedOut) {
-      try {
-        locales = await _speech.locales().timeout(kSystemListenProbeTimeout);
-      } on TimeoutException {
-        timedOut = true;
-      } on Object {
-        locales = const [];
-      }
-    }
-    final err = _speech.lastError;
-    return (
-      probe: SystemListenProbe(
-        permissionGranted: timedOut || granted,
-        localeCount: locales.length,
-        permanentError: err?.permanent ?? false,
-        errorCode: err?.errorMsg ?? '',
-        timedOut: timedOut,
-      ),
-      localeId: pickAsrLocale(locales, fallbackLocaleId: fallbackLocaleId),
-    );
-  }
-
-  /// 输入框听写的系统路径。成功启动返回 true。
-  Future<bool> _startComposerSystemDictate() async {
-    // 代次在 initialize 前捕获，和听写回调共用，迟到 stop() 不能清下一轮。
-    final gen = ++_listenGen;
-    final bool ok;
-    try {
-      ok = await _speech
-          .initialize(
-      onError: (_) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        _markListenUiReset();
-      },
-      onStatus: (status) {
-        if (!listenCallbackStillCurrent(
-          callbackGen: gen,
-          currentGen: _listenGen,
-          listening: _listening,
-          uiReset: _listenUiReset,
-        )) {
-          return;
-        }
-        if (!listenStatusEndsTurn(status)) {
-          _keepListenAlive();
-          return;
-        }
-        _markListenUiReset();
-      },
-          )
-          .timeout(kSystemListenProbeTimeout);
-    } on Object {
-      _noteListenCallback();
-      return false;
-    }
-    if (!ok || !mounted) return false;
-    return _listenSystemDictate();
-  }
-
-  /// 本地模型缺失时后台拉起下载（GitHub → Hub 镜像），用户不用进设置页。
-  /// 但本地引擎是安装包里的原生库，不是可下载的资源：这次安装包没有它时，
-  /// 再下载也永远「就绪」不了，别让用户一直等一句下载中的提示。
-  void _ensureLocalVoiceModels() {
-    if (!NativeVoice.usable) return;
-    final hub = ref.read(sessionProvider).active?.hubUrl;
-    unawaited(ref.read(voiceEngineProvider).autoEnsure(hubBase: hub));
-  }
-
-  /// 共享采集：record 流式 PCM16@16k + 简易能量 VAD，尾静默 1.2s 或
-  /// 20s 封顶收句。keepGoing 变 false 立即收句。失败已 toast，返回 null。
-  Future<Uint8List?> _capturePcm({required bool Function() keepGoing}) async {
-    final S = context.S;
-    final recorder = _recorder ??= sharedRecorder();
-    if (!await recorder.hasPermission()) {
-      _toast(S.chatMicPermissionDenied);
-      return null;
-    }
-    late final Stream<Uint8List> stream;
-    try {
-      stream = await recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
-          numChannels: 1,
-        ),
-      );
-    } on Object {
-      _toast(S.chatMicOpenFailed);
-      return null;
-    }
-    if (mounted) {
-      _beginListen(AsrEngine.local);
-      _listenLevel.value = 0;
-    }
-    final buf = BytesBuilder(copy: false);
-    var lastLoud = DateTime.now();
-    DateTime? lastLevelPublish;
-    double? lastRms;
-    var levelPending = false;
-    try {
-      await for (final chunk in stream) {
-        if (!keepGoing()) break;
-        buf.add(chunk);
-        var sum = 0.0;
-        final n = chunk.length ~/ 2;
-        for (var i = 0; i < n; i++) {
-          final s = (chunk[i * 2] | (chunk[i * 2 + 1] << 8)).toSigned(16);
-          sum += s * s;
-        }
-        final rms = n > 0 ? math.sqrt(sum / n) : 0.0;
-        lastRms = rms;
-        final now = DateTime.now();
-        // ~32ms chunks; publish at kListenLevelThrottle so the meter does
-        // not rebuild every chunk. A skipped chunk stays pending and is
-        // flushed once when the stream ends.
-        final publish = shouldPublishListenLevel(
-          now: now,
-          lastPublish: lastLevelPublish,
-        );
-        levelPending = !publish;
-        if (mounted && publish) {
-          _listenLevel.value = normalizeListenLevel(rms);
-          lastLevelPublish = now;
-        }
-        if (rms > 400) lastLoud = now;
-        final totalMs = buf.length / 32; // 16kHz * 2B = 32B/ms
-        final silenceMs = now.difference(lastLoud).inMilliseconds;
-        if ((totalMs > 700 && silenceMs > 1200) || totalMs > 20000) {
-          await recorder.stop();
-          break;
-        }
-      }
-    } on Object {
-      // stream error → treat as end of turn
-    }
-    // Stop, stream end, and stream error all leave here. A chunk skipped
-    // by the throttle is still the last value and must be published once
-    // before the meter is cleared below. Not a second clock check: the
-    // gap may already have elapsed by the time we get here.
-    if (mounted && levelPending && lastRms != null) {
-      _listenLevel.value = normalizeListenLevel(lastRms);
-      // One frame, not the whole throttle window: clearing in this turn
-      // notifies twice before paint, so the last level never shows. A full
-      // 70ms hold would delay stop and the transcript.
-      await Future<void>.delayed(kListenLevelFlushHold);
-    }
-    await recorder.stop(); // cancel-subscription alone leaves the mic held
-    if (mounted) {
-      _listenLevel.value = null;
-      setState(() => _listening = false);
-    }
-    return buf.takeBytes();
-  }
-
-  /// 本地 SenseVoice 聆听：采集 → FFI 转写 → 自动发送。
-  Future<void> _recordListen() async {
-    final S = context.S;
-    final engine = ref.read(voiceEngineProvider);
-    if (!await engine.localAsrReady()) {
-      _ensureLocalVoiceModels();
-      _stopVoiceMode();
-      _toast(S.chatAsrUnavailableDownloading);
-      return;
-    }
-    final pcm = await _capturePcm(keepGoing: () => _voiceMode);
-    if (pcm == null) {
-      // 权限/开麦失败时 _capturePcm 已 toast。这里只退出语音模式，避免空转重听。
-      _stopVoiceMode();
-      return;
-    }
-    if (!_voiceMode) return;
-    if (pcm.length < 32000) {
-      _scheduleVoiceRelisten();
-      return;
-    }
-    String text;
-    try {
-      text = (await engine.transcribe(pcm)).trim();
-    } on Object {
-      if (!await engine.localAsrReady()) {
-        // 坏模型已丢弃。先试系统识别，不要静默重听同一份失败。
-        final started = await _startSystemVoiceTurn();
-        if (!started && mounted && _voiceMode) {
-          _ensureLocalVoiceModels();
-          _toast(S.chatAsrUnavailableDownloading);
-          _stopVoiceMode();
-        }
-        return;
-      }
-      _scheduleVoiceRelisten();
-      return;
-    }
-    if (!_voiceMode) return;
-    // SenseVoice cheerfully transcribes room tone into filler ("嗯", "。")
-    // — anything under 2 non-punctuation chars is noise, not a message.
-    if (RegExp(r'[\w一-鿿]{2,}').hasMatch(text)) {
-      ref.read(botChatProvider.notifier).send(text);
-    } else {
-      _scheduleVoiceRelisten();
-    }
-  }
-
-  /// 输入框麦克风的本地听写兜底：系统 ASR 不可用时用 SenseVoice 把话
-  /// 写进输入框（可编辑后再发），与系统路径同一前缀拼接语义。
-  Future<void> _localDictate() async {
-    // 静默回退会先把 _listening 清掉再进来。仍为 true 说明上一轮还占着麦，
-    // 不能静默丢掉这次回退。
-    if (_listening) {
-      _toast(context.S.chatAsrFailed);
-      return;
-    }
-    final S = context.S;
-    final engine = ref.read(voiceEngineProvider);
-    if (!await engine.localAsrReady()) {
-      // 选了本地但模型缺失/校验未过：先试系统识别，不要只 toast 就结束。
-      // 已经在系统路径里失败过的调用方不会再进这里。
-      if (engine.asrEngine == AsrEngine.local) {
-        final started = await _startComposerSystemDictate();
-        if (started) return;
-      }
-      _ensureLocalVoiceModels();
-      _toast(S.chatAsrUnavailableDownloading);
-      return;
-    }
-    final prefix = _inputCtrl.text;
-    final pcm = await _capturePcm(keepGoing: () => _listening);
-    // 权限/开麦失败时 _capturePcm 已 toast。未挂载则页面已走，不必再提示。
-    if (pcm == null || !mounted) return;
-    if (pcm.length < 32000) {
-      _toast(S.chatNotHeard);
-      return;
-    }
-    final String text;
-    try {
-      text = (await engine.transcribe(pcm)).trim();
-    } on Object {
-      if (!await engine.localAsrReady()) {
-        final started = await _startComposerSystemDictate();
-        if (started) return;
-        _ensureLocalVoiceModels();
-        _toast(S.chatAsrUnavailableDownloading);
-        return;
-      }
-      _toast(S.chatAsrFailed);
-      return;
-    }
-    if (!RegExp(r'[\w一-鿿]{2,}').hasMatch(text)) {
-      _toast(S.chatNotHeard);
-      return;
-    }
-    setState(() {
-      _inputCtrl.text = prefix.isEmpty ? text : '$prefix $text';
-      _inputCtrl.selection = TextSelection.collapsed(
-        offset: _inputCtrl.text.length,
-      );
-    });
+    if (!_voiceMode || _voice.listening || _ttsBusy) return;
+    _voice.mode = VoiceSessionMode.talk;
+    _voice.sink = _talkSink;
+    await _voice.start();
   }
 
   /// 语音模式下输入栏的麦克风=插话键：播报中→打断立即说话；
@@ -1019,15 +281,9 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       _onVoiceTurnDone();
       return;
     }
-    if (_listening) {
-      _noteListenCallback();
-      _speech.stop();
-      // 不在这里清 _listening：本地采集靠它决定是否继续收句。
-      // stop() 关闭流后，采集循环自己复位聆听态和电平。
-      final recorder = _recorder;
-      if (recorder != null) {
-        unawaited(recorder.stop().then<void>((_) {}, onError: (_) {}));
-      }
+    if (_voice.listening) {
+      // 插话：提前收口这一轮，说到的字就是要发的那句。
+      unawaited(_voice.stop());
       return;
     }
     _voiceListen();
@@ -1040,13 +296,21 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   }
 
   void _scheduleVoiceRelisten() {
-    if (_relistenQueued || !_voiceMode || _listening || _ttsBusy) return;
+    if (_relistenQueued || !_voiceMode || _voice.listening || _ttsBusy) return;
     _relistenQueued = true;
     Future.delayed(const Duration(milliseconds: 400), () {
       _relistenQueued = false;
-      if (mounted && _voiceMode && !_listening && !_ttsBusy) {
-        _voiceListen();
+      if (!mounted || !_voiceMode || _ttsBusy) return;
+      if (_voice.listening) return;
+      if (_voice.busy && _relistenRetries < 10) {
+        // 上一轮还在收尾（本地转写中）：控制器会丢掉并发的开麦请求，
+        // 这一轮若就此结束，语音助手就没有下一轮了。等它收完再开。
+        _relistenRetries++;
+        _scheduleVoiceRelisten();
+        return;
       }
+      _relistenRetries = 0;
+      _voiceListen();
     });
   }
 
@@ -1493,7 +757,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             ),
           ChatComposer(
             controller: _inputCtrl,
-            hint: _listening
+            hint: _voice.listening
                 ? context.S.chatVoiceListening
                 : context.S.chatComposerHint,
             sending: state.sending && _inputCtrl.text.trim().isEmpty,
@@ -1513,8 +777,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             onMic: supportsVoiceInput
                 ? (_voiceMode ? _voiceMic : _toggleListening)
                 : null,
-            listening: _listening,
-            level: _listenLevel,
+            listening: _voice.listening,
+            level: _voice.level,
             listenStatus: _listenStatusText(),
             onSupplement: state.activeRunId != null ? _supplement : null,
             onStop: state.activeRunId != null
@@ -1525,6 +789,28 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       ),
     );
   }
+}
+
+/// 语音助手（对话模式）的落地：识别词直接发送；空轮安静地重听；
+/// 没有可用引擎时退出语音助手，别再空转。
+class _BotTalkSink extends VoiceSessionSink {
+  _BotTalkSink(this._state);
+
+  final _BotChatScreenState _state;
+
+  @override
+  void onTurnText(
+    String words, {
+    required bool previewed,
+    required int audioMs,
+  }) =>
+      _state._onTalkWords(words, previewed: previewed);
+
+  @override
+  void onEmptyTurn({required int audioMs}) => _state._scheduleVoiceRelisten();
+
+  @override
+  void onTurnFailed() => _state._stopVoiceMode();
 }
 
 /// Bumped whenever the transcript should scroll — driven by message count.

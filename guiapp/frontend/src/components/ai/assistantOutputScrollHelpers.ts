@@ -32,9 +32,13 @@ function diveToLastElement(start: Element): Element {
 }
 
 /**
- * The open thought pane is max-height capped. Once it scrolls internally,
- * more reasoning does not change the outer transcript height. Reading the
- * outer scrollHeight would lay out every bubble above it.
+ * A capped nested pane absorbs the growth of its own content: once it
+ * scrolls internally, more text does not change the outer transcript height.
+ * Reading the outer scrollHeight would lay out every bubble above it.
+ *
+ * No surface sets `data-nested-scroll` today (the thinking body became
+ * inline on 2026-12-05, so it grows the transcript instead), so this is
+ * false until the next capped nested pane appears.
  */
 export function cappedThoughtAbsorbsGrowth(container: HTMLElement | null): boolean {
     const last = container ? lastNestedScroll(container) : null;

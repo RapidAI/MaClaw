@@ -2759,6 +2759,9 @@ type mobileSearchRequest struct {
 	// Async enqueues a long-running assistant job and returns 202 immediately
 	// (design: short SSE / long → 后台 job). Stream is ignored when Async is true.
 	Async bool `json:"async,omitempty"`
+	// SessionID selects the assistant session the finished turn is stored in.
+	// Empty means the main session (old clients send no session id).
+	SessionID string `json:"session_id,omitempty"`
 	// Stream enables progressive SSE delivery (meta → delta* → done).
 	// When possible the Hub forwards upstream token deltas; otherwise the
 	// completed answer is chunked for typewriter UX.
@@ -2874,7 +2877,7 @@ func MobileSearchHandler(identity *auth.IdentityService, llmHandlers ...http.Han
 
 		if req.Stream && hasLLM {
 			// Tool-capable agent loop with progressive SSE (tool_call / tool_result / delta / done).
-			if err := mobileStreamAgentSearchAnswer(r, w, principal, query, citations, officialLLM, delegated, useDelegated, chatMessages, boundAttachments); err != nil {
+			if err := mobileStreamAgentSearchAnswer(r, w, principal, query, citations, officialLLM, delegated, useDelegated, chatMessages, boundAttachments, req.SessionID); err != nil {
 				mobileWriteSearchSSEError(w, "MOBILE_LLM_FAILED", "mobile AI assistant request failed")
 			}
 			return
@@ -3386,10 +3389,19 @@ func mobileStreamAgentSearchAnswer(
 	useDelegated bool,
 	messages []map[string]string,
 	attachments []agent.MessageAttachment,
+	sessionID string,
 ) error {
 	mode := "maclaw_official"
 	if useDelegated {
 		mode = "desktop_qr_third_party"
+	}
+	// The finished turn is stored in the assistant session (main session when
+	// the client sent no session id).
+	recordTurn := func(answer string) {
+		if strings.TrimSpace(answer) == "" {
+			return
+		}
+		mobileRecordSessionTurn(principal.TenantID, mobilePrincipalOwnerID(principal), sessionID, query, answer, citations)
 	}
 	meta := mobileSearchBasePayload(principal, query, citations, mode, "")
 	meta["agent"] = true
@@ -3407,6 +3419,7 @@ func mobileStreamAgentSearchAnswer(
 		payload["answer"] = answer
 		payload["agent"] = true
 		payload["status"] = "ready"
+		recordTurn(answer)
 		mobileWriteSearchSSE(w, payload)
 		return nil
 	}
@@ -3450,6 +3463,7 @@ func mobileStreamAgentSearchAnswer(
 	if len(toolEvents) > 0 {
 		payload["tool_events"] = toolEvents
 	}
+	recordTurn(answer)
 	mobileFinishSearchSSE(w, flusher, payload)
 	return nil
 }

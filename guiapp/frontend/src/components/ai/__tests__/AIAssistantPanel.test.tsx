@@ -2418,7 +2418,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'auto', block: 'end' });
     });
 
-    it('folds the thinking process after the final answer arrives', () => {
+    it('keeps the thinking process open after the final answer arrives', () => {
         const user = makeMsg({ role: 'user', content: 'Ningbo weather' });
         const assistant = makeMsg({ id: 'a-reasoning', role: 'assistant', content: 'It is sunny.', reasoning: 'Checking the forecast.' });
         const props = defaultPanelProps();
@@ -2440,10 +2440,10 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', false);
+        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', true);
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.textContent).toContain('Checking the forecast.');
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('false');
-        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('Thinking process...');
+        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('Thinking process');
         expect(container.querySelectorAll('[data-testid="assistant-reasoning-label"]')).toHaveLength(1);
     });
 
@@ -2461,7 +2461,7 @@ describe('AIAssistantPanel property tests', () => {
             { wrapper: DialogProvider },
         );
         const labels = Array.from(container.querySelectorAll('[data-testid="assistant-reasoning-label"]')).map(el => el.textContent);
-        expect(labels).toContain('思考过程...');
+        expect(labels).toContain('思考过程');
         expect(labels).toContain('正在访问模型');
         expect(container.querySelector('[data-testid="assistant-chat-ai-a-done"] [data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('false');
     });
@@ -2791,11 +2791,11 @@ describe('AIAssistantPanel property tests', () => {
                 state={{ ...props.state, messages: [user, { ...assistant, content: '晴。' }], sending: false, streaming: false, ready: true }}
             />,
         );
-        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程...');
+        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程');
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('false');
     });
 
-    it('keeps completed reasoning folded when the next reply begins streaming', () => {
+    it('keeps completed reasoning open when the next reply begins streaming', () => {
         const user = makeMsg({ role: 'user', content: 'First request' });
         const completed = makeMsg({ id: 'a-completed-reasoning', role: 'assistant', content: 'First answer.', reasoning: 'Checked the first request.' });
         const nextUser = makeMsg({ id: 'u-next-request', role: 'user', content: 'Second request' });
@@ -2810,7 +2810,7 @@ describe('AIAssistantPanel property tests', () => {
             { wrapper: DialogProvider },
         );
 
-        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', false);
+        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', true);
 
         rerender(
             <AIAssistantPanel
@@ -2819,7 +2819,7 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', false);
+        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', true);
         expect(container.querySelector('[data-testid="assistant-chat-ai-a-next-reasoning"] details')).toHaveProperty('open', true);
         expect(container.querySelector('[data-testid="assistant-chat-ai-a-next-reasoning"] details')?.textContent).toContain('Checking the second request.');
     });
@@ -2849,7 +2849,7 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', false);
+        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', true);
         expect(container.textContent).toContain('final final');
     });
 
@@ -2911,7 +2911,7 @@ describe('AIAssistantPanel property tests', () => {
         );
 
         const finalDetails = container.querySelector('[data-testid="assistant-reasoning-panel"]');
-        expect(finalDetails).toHaveProperty('open', false);
+        expect(finalDetails).toHaveProperty('open', true);
         // The post-stream full parse must still contain both ends of the trail
         // (no stale frozen-segment leftovers from incremental rendering).
         expect(finalDetails?.textContent).toContain('Thinking step one.');
@@ -4830,15 +4830,15 @@ describe('AIAssistantPanel property tests', () => {
         }} />);
         await waitFor(() => {
             const labels = Array.from(container.querySelectorAll('[data-testid="assistant-reasoning-label"]')).map(el => el.textContent);
-            expect(labels).toContain('思考过程...');
+            expect(labels).toContain('思考过程');
             expect(labels).toContain('正在更新待办');
         });
         const liveTodo = container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]');
         expect(liveTodo?.textContent).toBe('正在更新待办');
         expect(liveTodo?.className).toContain('assistant-reasoning-live-label');
-        expect(container.querySelector('[data-live="false"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程...');
+        expect(container.querySelector('[data-live="false"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程');
         expect(container.querySelector('[data-live="true"][data-testid="assistant-reasoning-panel"]')?.tagName).toBe('DIV');
-        expect(container.querySelector<HTMLDetailsElement>('details[data-testid="assistant-reasoning-panel"]')?.open).toBe(false);
+        expect(container.querySelector<HTMLDetailsElement>('details[data-testid="assistant-reasoning-panel"]')?.open).toBe(true);
         expect(queryByTestId('coding-agent-working-trail')).toBeNull();
 
         const partialEdit = makeMsg({
@@ -4992,8 +4992,9 @@ describe('AIAssistantPanel property tests', () => {
             streamingSessionKeys: [],
         }} />);
         await waitFor(() => expect(getByTestId('coding-agent-interleaved-timeline')).toBeTruthy());
-        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('false');
-        expect(container.textContent || '').not.toContain(thought);
+        // The trail keeps its rows once the round settles.
+        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
+        expect(container.textContent || '').toContain(thought);
         expect(container.textContent || '').toContain('目标已开始：改进画质');
 
         const thinner = makeMsg({
@@ -5016,12 +5017,13 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(getByTestId('coding-agent-interleaved-timeline')).toBeTruthy());
         expect(container.textContent || '').toContain('步骤已核对');
         const folded = getByTestId('coding-agent-interleaved-timeline');
-        expect(folded.getAttribute('data-process-open')).toBe('false');
-        expect(container.textContent || '').not.toContain(thought);
-        fireEvent.click(getByTestId('coding-agent-process-summary'));
         expect(folded.getAttribute('data-process-open')).toBe('true');
         expect(container.textContent || '').toContain(thought);
         expect(container.querySelector('[data-process-kind="todo"]')).toBeTruthy();
+        // The closing summary line can still fold the rows away.
+        fireEvent.click(getByTestId('coding-agent-process-summary'));
+        expect(folded.getAttribute('data-process-open')).toBe('false');
+        expect(container.textContent || '').not.toContain(thought);
     });
 
     it('shows a goal stage thought before the first tool event', async () => {
@@ -5137,7 +5139,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(container.textContent || '').toContain('正在执行命令');
     });
 
-    it('folds a finished goal stage and leaves its command and summary while the goal is still running', async () => {
+    it('keeps a finished goal stage\'s rows and leaves its command and summary while the goal is still running', async () => {
         const projectPath = 'D:/tasks/goal-stage-fold';
         const sessionKey = `desktop-user:${projectPath}`;
         const command = '本轮只能提交步骤 2：物理内核';
@@ -5205,8 +5207,8 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(container.textContent || '').toContain(report));
         expect(container.textContent || '').toContain(command);
         expect(getByTestId('goal-stage-command').textContent).toBe(command);
-        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('false');
-        expect(container.textContent || '').not.toContain(thought);
+        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
+        expect(container.textContent || '').toContain(thought);
 
         rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
             ...props.state,
@@ -5219,15 +5221,15 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(container.textContent || '').toContain(runningThought));
         const timelines = getAllByTestId('coding-agent-interleaved-timeline');
         expect(timelines).toHaveLength(2);
-        expect(timelines[0].getAttribute('data-process-open')).toBe('false');
+        expect(timelines[0].getAttribute('data-process-open')).toBe('true');
         expect(timelines[1].getAttribute('data-process-open')).toBe('true');
         expect(container.textContent || '').toContain(command);
         expect(container.textContent || '').toContain('本轮只能提交步骤 3：渲染');
         expect(container.textContent || '').toContain(report);
-        expect(container.textContent || '').not.toContain(thought);
-        fireEvent.click(getAllByTestId('coding-agent-process-summary')[0]);
-        expect(timelines[0].getAttribute('data-process-open')).toBe('true');
         expect(container.textContent || '').toContain(thought);
+        fireEvent.click(getAllByTestId('coding-agent-process-summary')[0]);
+        expect(timelines[0].getAttribute('data-process-open')).toBe('false');
+        expect(container.textContent || '').not.toContain(thought);
     });
 
     it('auto-opens the cloud file preview when a restored cloud workspace tab resolves its cache path', async () => {
@@ -11376,7 +11378,7 @@ describe('thinking panel auto-expands with real hook state shape', () => {
         };
         const { container, rerender } = render(<AIAssistantPanel {...initialProps} />, { wrapper: DialogProvider });
 
-        expect(reasoningDetails(container)?.open).toBe(false);
+        expect(reasoningDetails(container)?.open).toBe(true);
 
         rerender(
             <AIAssistantPanel

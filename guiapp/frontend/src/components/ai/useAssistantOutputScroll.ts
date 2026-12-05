@@ -408,8 +408,8 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
             prevMsgCountRef.current = messages.length;
             return;
         }
-        // Reasoning tokens keep the same reply body. Once the thought pane
-        // was already capped, more reasoning does not move the outer
+        // Reasoning tokens keep the same reply body. Once a capped nested
+        // pane absorbed the growth, more reasoning does not move the outer
         // transcript, and reading its scrollHeight lays out every bubble.
         // The flush that first fills the pane still grows the outer box.
         const activityChanged = !!activityKey && activityKey !== prevActivityKeyRef.current;

@@ -4,7 +4,7 @@ import { startVisibleInterval } from "../../utils/visibleInterval";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
-import { CodingAgentProcessChevron } from "./CodingAgentProcessIcon";
+import { CodingAgentProcessChevron, CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import {
     CodingAgentTimelineProgressItem,
     codingAgentProcessSummaryText,
@@ -154,12 +154,15 @@ function CodingAgentProcessSummaryBar({
             aria-expanded={open}
             onClick={onToggle}
         >
+            <span aria-hidden="true" className="assistant-reasoning-mark">
+                <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
+            </span>
             <span className="caps-process-summary-main">
                 {summaryParts.label ? <span className="caps-process-summary-text">{summaryParts.label}</span> : null}
                 {summaryParts.duration ? <span className="caps-process-summary-time">{`${summaryParts.label ? " · " : ""}${summaryParts.duration}`}</span> : null}
-            </span>
-            <span className="caps-process-summary-chevron" aria-hidden="true">
-                <CodingAgentProcessChevron />
+                <span className="caps-process-summary-chevron" aria-hidden="true">
+                    <CodingAgentProcessChevron />
+                </span>
             </span>
         </button>
     );
@@ -177,7 +180,6 @@ export function CodingAgentProcessTimeline({
     theme,
     lang,
     lastThinkingIndex,
-    openThoughtIndex,
     liveLabel,
     liveObject,
     live = false,
@@ -186,21 +188,26 @@ export function CodingAgentProcessTimeline({
     theme: Theme;
     lang: string;
     lastThinkingIndex: number;
-    openThoughtIndex: number;
     liveLabel?: string;
     liveObject?: string;
     /** True while this assistant turn is still in flight. */
     live?: boolean;
 }): React.ReactElement {
-    const [open, setOpen] = React.useState(live);
+    // The tool rows stay listed. The summary line at the end is closing
+    // information, not a switch that hides the process; the user can still
+    // fold the rows away with it.
+    const [folded, setFolded] = React.useState(false);
     const [seenLive, setSeenLive] = React.useState(live);
     // Follow the turn in this render. Waiting for the restart would build
     // every row once on the way down, then throw that tree away.
-    let shown = open;
+    let shown = !folded;
     if (live !== seenLive) {
         setSeenLive(live);
-        setOpen(live);
-        shown = live;
+        // A live edge opens the rows again; the end of a turn keeps them.
+        if (live) {
+            setFolded(false);
+            shown = true;
+        }
     }
     const visibility = useCodingProcessTimelineVisibility(items);
     // The sheen string is the thinking label only while this thought is the
@@ -209,15 +216,6 @@ export function CodingAgentProcessTimeline({
         && liveLabel === localizeText(lang, "Thinking", "正在思考", "正在思考");
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={shown ? "true" : "false"}>
-            <CodingAgentProcessSummaryBar
-                items={items}
-                hiddenDiffUpdates={visibility.hidden}
-                lang={lang}
-                live={live}
-                thoughtLive={thoughtLive}
-                open={shown}
-                onToggle={() => setOpen((value) => !value)}
-            />
             {shown ? items.map((item, index) => {
                 if (visibility.hidden.has(index)) return null;
                 const checkNote = visibility.notes.get(index);
@@ -240,7 +238,6 @@ export function CodingAgentProcessTimeline({
                                     lang={lang}
                                     liveLabel={thoughtOwnsLive ? liveLabel : undefined}
                                     liveObject={thoughtOwnsLive ? liveObject : undefined}
-                                    expanded={index === openThoughtIndex}
                                     durationMs={thoughtDurationMs(items, index, visibility.hidden)}
                                 />
                             )
@@ -256,6 +253,15 @@ export function CodingAgentProcessTimeline({
                     </Fragment>
                 );
             }) : null}
+            <CodingAgentProcessSummaryBar
+                items={items}
+                hiddenDiffUpdates={visibility.hidden}
+                lang={lang}
+                live={live}
+                thoughtLive={thoughtLive}
+                open={shown}
+                onToggle={() => setFolded((value) => !value)}
+            />
         </div>
     );
 }

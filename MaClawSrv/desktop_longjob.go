@@ -1989,6 +1989,45 @@ func desktopLongJobReconcileWaitingCommitment(ctx context.Context, svc *agentser
 			return err
 		}
 		if projected {
+			// The outcome turn is over and its receipt is adopted. The duty is
+			// still waiting on an external job, so this job did not resolve it:
+			// its receipt said the work continues, but the turn that said so is
+			// over. Adopting the same receipt again on every scan would leave the
+			// row waiting forever, so the external boundary is treated as gone.
+			fresh, ferr := svc.GetCommitment(ctx, c.ID)
+			if ferr != nil {
+				return ferr
+			}
+			if fresh.Status != agentservice.CommitmentStatusWaiting || fresh.WaitReason != agentservice.CommitmentWaitExternalJob {
+				return nil
+			}
+			// A continuation that registered its own job owns the duty from now
+			// on: the wait follows that job instead of closing. Only the newest
+			// registered job may close the duty — an older job's receipt says
+			// nothing about the job that replaced it.
+			if _, nextJob, ok := svc.LatestCommitmentExternalJob(ctx, c.ID); ok && strings.TrimSpace(nextJob) != "" && strings.TrimSpace(nextJob) != strings.TrimSpace(j.ID) {
+				nextRun := ""
+				if next := desktopLongJobGet(nextJob); next != nil {
+					nextRun = strings.TrimSpace(next.SourceRun)
+				}
+				if nextRun == "" {
+					nextRun = strings.TrimSpace(fresh.ActiveRunID)
+				}
+				desktopLongJobScheduleCommitmentRescan(svc, c.ID, nextJob, nextRun, time.Now().UTC().Add(2*time.Minute))
+				return nil
+			}
+			detail := "后台任务的结果已汇报，但负责的任务仍停留在等待外部任务的状态，而且没有新的后台任务接手，已关闭以免一直占用任务列表"
+			if err := svc.CloseCommitmentUnrecoverable(ctx, c.ID, detail); err != nil {
+				if errors.Is(err, agentservice.ErrCommitmentLeaseHeld) {
+					// A live owner still holds the duty, so it is not a dead end
+					// yet. The lease IS the duty's forward edge, and the periodic
+					// recovery scan re-arms the scan edge once the lease lapses.
+					// A rescan here would re-project the same terminal receipt
+					// every two minutes for as long as the lease lives.
+					return nil
+				}
+				return err
+			}
 			return nil
 		}
 		// The outcome turn is still running. Keep a sparse scan edge until its
