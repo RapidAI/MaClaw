@@ -34,14 +34,30 @@ type codingCommandExecutionResult struct {
 	Text     string
 	Kind     codingCommandResultKind
 	ExitCode int
+	// Stdout and Stderr are the command's own streams. Text is the joined,
+	// truncated presentation the model reads; these two are what the command
+	// actually printed, so a tool that has to present a result itself - the
+	// git diff - can join them the shared way instead of the shell way.
+	Stdout string
+	Stderr string
+}
+
+// codingCommandStreams materializes the command's own streams on demand.
+func codingCommandStreams(result codingCommandExecutionResult, keep bool, stdout, stderr bytes.Buffer) codingCommandExecutionResult {
+	if !keep {
+		return result
+	}
+	result.Stdout = stdout.String()
+	result.Stderr = stderr.String()
+	return result
 }
 
 func (r codingCommandExecutionResult) toolResult() codingToolExecutionResult {
-	return codingToolExecutionResult{Text: r.Text, Outcome: r.toolOutcome()}
+	return codingToolExecutionResult{Text: r.Text, Outcome: r.toolOutcome(), Stdout: r.Stdout, Stderr: r.Stderr}
 }
 
 func (r codingCommandExecutionResult) toolResultForCommand(command string) codingToolExecutionResult {
-	return codingToolExecutionResult{Text: r.Text, Outcome: r.toolOutcomeForCommand(command)}
+	return codingToolExecutionResult{Text: r.Text, Outcome: r.toolOutcomeForCommand(command), Stdout: r.Stdout, Stderr: r.Stderr}
 }
 
 func (r codingCommandExecutionResult) succeeded() bool {
@@ -168,6 +184,21 @@ func executeCodingBash(args map[string]interface{}, onProgress coretool.Progress
 }
 
 func executeCodingBashWithContext(parent context.Context, args map[string]interface{}, onProgress coretool.ProgressCallback) codingCommandExecutionResult {
+	return runCodingBash(parent, args, onProgress, false)
+}
+
+// executeCodingBashCaptured runs a command through the audited shell and
+// keeps the command's own stdout and stderr.
+//
+// Only a tool that presents the result itself - the git diff - needs them:
+// it has to join them the shared way instead of the shell way. Every other
+// command drops its raw output as soon as the joined text is built, so a
+// large build log is not held twice.
+func executeCodingBashCaptured(parent context.Context, args map[string]interface{}) codingCommandExecutionResult {
+	return runCodingBash(parent, args, nil, true)
+}
+
+func runCodingBash(parent context.Context, args map[string]interface{}, onProgress coretool.ProgressCallback, keepStreams bool) codingCommandExecutionResult {
 	command, _ := args["command"].(string)
 	command = strings.TrimSpace(command)
 	if command == "" {
@@ -259,15 +290,15 @@ func executeCodingBashWithContext(parent context.Context, args map[string]interf
 		// shell syntax by the coding quality audit and caused false failures
 		// (2026-09-15 T1). A visible `exit code 0` removes the motivation.
 		output = appendCodingCommandExitStatus(output, 0)
-		return codingCommandExecutionResult{Text: output, Kind: codingCommandResultOK, ExitCode: 0}
+		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultOK, ExitCode: 0}, keepStreams, stdout, stderr)
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		output = appendCodingCommandStatus(output, fmt.Sprintf("command timed out after %d seconds", timeout))
-		return codingCommandExecutionResult{Text: output, Kind: codingCommandResultTimeout, ExitCode: -1}
+		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultTimeout, ExitCode: -1}, keepStreams, stdout, stderr)
 	}
 	if ctx.Err() == context.Canceled {
 		output = appendCodingCommandStatus(output, "command cancelled")
-		return codingCommandExecutionResult{Text: output, Kind: codingCommandResultCancelled, ExitCode: -1}
+		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultCancelled, ExitCode: -1}, keepStreams, stdout, stderr)
 	}
 	exitCode := -1
 	if exitErr, ok := err.(*exec.ExitError); ok {
@@ -275,7 +306,7 @@ func executeCodingBashWithContext(parent context.Context, args map[string]interf
 	}
 	output = codingEmptySearchOutput(command, output, exitCode)
 	output = appendCodingCommandExitStatus(output, exitCode)
-	return codingCommandExecutionResult{Text: output, Kind: codingCommandResultExitError, ExitCode: exitCode}
+	return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultExitError, ExitCode: exitCode}, keepStreams, stdout, stderr)
 }
 
 // codingObservedExitCode is the status the shell itself shows.

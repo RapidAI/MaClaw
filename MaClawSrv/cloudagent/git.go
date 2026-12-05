@@ -1,6 +1,7 @@
 package cloudagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/gitforge"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 const (
@@ -968,25 +970,116 @@ func writeAskpass(dir, service, tokenEnv string) (string, error) {
 }
 
 func gitRun(ctx context.Context, dir string, env []string, timeout time.Duration, args ...string) (string, error) {
+	result := gitCommand(ctx, gitCommandSpec{dir: dir, env: env, timeout: timeout}, args...)
+	return result.stdout, result.err
+}
+
+// gitCommandSpec describes one git invocation.
+type gitCommandSpec struct {
+	dir     string
+	env     []string
+	timeout time.Duration
+	// separate keeps stdout and stderr in two buffers, so a caller can tell
+	// a warning from a result. Combined puts both into one buffer in write
+	// order, the way gitRun has always reported them.
+	separate bool
+	// treeKill makes a timed-out command take its whole process tree down.
+	// git may have spawned a helper of its own (an ssh transport for a
+	// push, a diff driver for a diff), and killing only the parent would
+	// leave that helper running.
+	treeKill bool
+	// limit bounds each buffered stream; zero means unbounded. The bytes
+	// past the limit are read and discarded, so git never blocks on a full
+	// buffer and never sees a broken pipe.
+	limit int
+}
+
+// gitCommandResult is what one git command produced.
+type gitCommandResult struct {
+	stdout string
+	stderr string
+	// truncated reports that a stream hit the capture limit: the bytes past
+	// it were read and discarded, so the command finished normally but the
+	// answer is incomplete.
+	truncated bool
+	err       error
+}
+
+// gitCommand runs one git command and reports its two streams.
+//
+// A command that outlived its own timeout reports the timeout, not the
+// exit status: the parent context still being alive is what tells the two
+// apart.
+func gitCommand(ctx context.Context, spec gitCommandSpec, args ...string) gitCommandResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	// A non-positive timeout means no deadline. WithTimeout(0) would expire
+	// the command before it ever started.
+	runCtx := ctx
+	cancel := func() {}
+	if spec.timeout > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, spec.timeout)
+	}
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", args...)
-	if dir != "" {
-		cmd.Dir = dir
+	if spec.dir != "" {
+		cmd.Dir = spec.dir
 	}
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	text := string(out)
+	cmd.Env = spec.env
+	var stdout, stderr bytes.Buffer
+	outW := &boundedWriter{buf: &stdout, limit: spec.limit}
+	errW := &boundedWriter{buf: &stderr, limit: spec.limit}
+	if spec.separate {
+		cmd.Stdout = outW
+		cmd.Stderr = errW
+	} else {
+		// One buffer for both streams: os/exec hands both to the same pipe
+		// when stdout and stderr are the same writer, so the order the
+		// command wrote them in survives.
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stdout
+	}
+	var err error
+	if spec.treeKill {
+		tool.PrepareCommandForTreeKill(cmd)
+		if startErr := cmd.Start(); startErr != nil {
+			return gitCommandResult{stdout: stdout.String(), stderr: stderr.String(), truncated: outW.truncated || errW.truncated, err: startErr}
+		}
+		err = tool.WaitCommandWithContext(runCtx, cmd)
+	} else {
+		err = cmd.Run()
+	}
 	if runCtx.Err() != nil && ctx.Err() == nil {
-		return text, runCtx.Err()
+		return gitCommandResult{stdout: stdout.String(), stderr: stderr.String(), truncated: outW.truncated || errW.truncated, err: runCtx.Err()}
 	}
-	if err != nil {
-		return text, err
+	return gitCommandResult{stdout: stdout.String(), stderr: stderr.String(), truncated: outW.truncated || errW.truncated, err: err}
+}
+
+// boundedWriter keeps the head of a stream and discards the rest, so a
+// runaway diff cannot eat the server's memory. It never reports an error:
+// git must not see a broken pipe.
+type boundedWriter struct {
+	buf   *bytes.Buffer
+	limit int
+	// truncated records that the stream was cut short.
+	truncated bool
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	if w.limit > 0 {
+		room := w.limit - w.buf.Len()
+		if room <= 0 {
+			w.truncated = true
+			return len(p), nil
+		}
+		if len(p) > room {
+			w.buf.Write(p[:room])
+			w.truncated = true
+			return len(p), nil
+		}
 	}
-	return text, nil
+	return w.buf.Write(p)
 }
 
 func gitEnv(secrets []string, extra ...string) []string {

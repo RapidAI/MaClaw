@@ -322,6 +322,9 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		plan:    plan,
 		started: time.Now(),
 	}
+	// Children that finished since the last turn hand their conclusions to
+	// this turn before it starts working.
+	host.childReview = rt.takePendingChildReview(inst, taskID)
 	defer host.CloseVisualPreview()
 	host.phasePrompt = route.phasePrompt
 	result := agentruntime.RunAgentTurn(host, input, codingHistory(history), rt.httpClient)
@@ -601,6 +604,18 @@ type agentHost struct {
 	// the next call is not the answer. One tool's reminders do not spend
 	// the next tool's.
 	stopNudges map[string]int
+	// role is the coding-agent role this host runs under. Empty means the
+	// parent turn. A child host is read-only and silent.
+	role codingagent.Role
+	// policy is the role's tool allow-list. It filters what the model is
+	// shown and gates what a call may actually do.
+	policy codingagent.ToolPolicy
+	// silent keeps a background child's frames out of the parent's
+	// transcript: the child talks to the book, not to the user.
+	silent bool
+	// childReview carries the bounded conclusions of finished children into
+	// this turn's prompt.
+	childReview string
 	// visualBrowser is the headless Chrome reused for this coding turn.
 	// visualCapture replaces it in tests so a write never starts Chrome.
 	// lastHTML is the last page this turn opened, so a later stylesheet
@@ -647,6 +662,10 @@ func cloudWriteByteRevision(path string, hasCounts bool) string {
 
 func (h *agentHost) GetLLMConfig() corelib.MaclawLLMConfig { return h.cfg }
 func (h *agentHost) GetMaxIterations() int {
+	if h.policy.Role != "" {
+		// A child reads and checks; it does not need the parent's wave budget.
+		return cloudChildMaxIterations
+	}
 	return config.EffectiveMaxIterations(h.cfg.MaclawAgentMaxIterations)
 }
 
@@ -775,6 +794,9 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	if note := h.routedPrompt(); note != "" {
 		base += "\n" + note
 	}
+	if h.childReview != "" {
+		base += "\n\n" + h.childReview
+	}
 	return base
 }
 func (h *agentHost) BuildTools(userText string) []map[string]interface{} {
@@ -782,7 +804,12 @@ func (h *agentHost) BuildTools(userText string) []map[string]interface{} {
 	if h.routed.active {
 		return h.routedTools()
 	}
-	return h.workspaceTools()
+	tools := h.workspaceTools()
+	if h.policy.Role != "" {
+		// A child sees only what its role allows.
+		return h.policy.FilterToolDefinitions(tools)
+	}
+	return tools
 }
 func (h *agentHost) workspaceTools() []map[string]interface{} {
 	tools := []map[string]interface{}{
@@ -825,6 +852,43 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			"properties": map[string]interface{}{},
 		}),
 	)
+	tools = append(tools,
+		fnTool("list_directory", "列出工作区里一个目录的内容。目录路径相对工作区根目录；省略或填 . 表示根目录。", map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"path": map[string]interface{}{"type": "string", "description": "相对工作区根目录的目录路径"},
+			},
+		}),
+	)
+	tools = append(tools,
+		fnTool("git_diff", "查看当前 Git 工作区 diff，用于完成前自检改动范围。只读，不会修改文件。path 是相对工作区根目录的目录路径，省略或填 . 表示根目录；只能是目录，指向文件会被拒绝。", map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"path":   map[string]interface{}{"type": "string", "description": "相对工作区根目录的目录路径，省略或填 . 表示根目录；只能是目录"},
+				"staged": map[string]interface{}{"type": "boolean", "description": "是否只看已暂存的改动"},
+			},
+		}),
+	)
+	tools = append(tools,
+		fnTool("spawn_coding_agent", "派一个后台只读子代理去查证或复核一件具体的事。explorer 只读文件、定位调用关系；reviewer 还能跑只读校验命令。子代理在审查模型上跑，结论会在下一轮回给你。", map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"agents": map[string]interface{}{
+					"type": "array",
+					"items": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"role":    map[string]interface{}{"type": "string", "enum": []string{"explorer", "reviewer"}, "description": "explorer 只读勘察；reviewer 只读复核"},
+							"task":    map[string]interface{}{"type": "string", "description": "这个子代理要查证或复核的那一件事"},
+							"context": map[string]interface{}{"type": "string", "description": "子代理需要的必要上下文，可选"},
+						},
+						"required": []string{"role", "task"},
+					},
+				},
+			},
+			"required": []string{"agents"},
+		}),
+	)
 	if h.plan != nil {
 		tools = append(tools, fnTool("update_plan_step", "汇报已确认计划的步骤进度：index 是计划里的数字步骤号（T1 对应 1），开始一步 status=running，完成 passed，失败 failed，跳过 skipped。", map[string]interface{}{
 			"type": "object",
@@ -858,7 +922,9 @@ func (h *agentHost) ExecuteToolStructured(name, argsJSON string) agent.ToolExecu
 		result, _ := h.runTool(name, argsJSON)
 		return agent.ToolExecutionResult{Result: result}
 	}
-	h.rt.emitToolStarted(h.inst, h.task, h.request, name, argsJSON)
+	if !h.silent {
+		h.rt.emitToolStarted(h.inst, h.task, h.request, name, argsJSON)
+	}
 	started := time.Now()
 	result, failed := h.runTool(name, argsJSON)
 	var images []agent.ToolModelImage
@@ -871,7 +937,9 @@ func (h *agentHost) ExecuteToolStructured(name, argsJSON string) agent.ToolExecu
 		h.lastWrite.visualPage = page
 		images = shots
 	}
-	h.rt.emitToolFinished(h.inst, h.task, h.request, name, argsJSON, result, failed, time.Since(started), h.lastWrite)
+	if !h.silent {
+		h.rt.emitToolFinished(h.inst, h.task, h.request, name, argsJSON, result, failed, time.Since(started), h.lastWrite)
+	}
 	h.lastWrite = hostWriteEvent{}
 	return agent.ToolExecutionResult{Result: result, ModelImages: images}
 }
@@ -1022,6 +1090,13 @@ func (h *agentHost) beginTurnJail() func() {
 func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 	// A stale write operand must never attach to another tool's finished event.
 	h.lastWrite = hostWriteEvent{}
+	if h.policy.Role != "" {
+		// The model-facing filter is advisory; this is the wall a read-only
+		// child cannot write through.
+		if reason, denied := h.denyChildTool(name, argsJSON); denied {
+			return reason, true
+		}
+	}
 	if h.routed.active {
 		if !h.routedToolListed(name) {
 			return h.routedToolDenied(name), true
@@ -1096,12 +1171,18 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 		return text, false
 	case "update_plan_step":
 		return h.rt.execUpdatePlanStep(h.inst, h.task, h.request, argsJSON)
+	case "list_directory":
+		return h.rt.execListDirectory(h.inst, h.root, argsJSON)
+	case "git_diff":
+		return h.rt.execGitDiff(h.turn, h.root, argsJSON)
+	case "spawn_coding_agent":
+		return h.rt.execSpawnCodingAgent(h.inst, h.task, h.request, argsJSON)
 	default:
 		return "不支持这个工具", true
 	}
 }
 func (h *agentHost) OnToken(delta string) {
-	if h == nil || delta == "" {
+	if h == nil || delta == "" || h.silent {
 		return
 	}
 	if strings.HasPrefix(delta, "\x01") {
@@ -1131,13 +1212,13 @@ func (h *agentHost) ensureThinkSplit() {
 	}
 	h.thinkWrite, h.thinkFlush = llm.DivertInlineThinkTags(
 		func(delta string) {
-			if delta == "" || h.rt == nil {
+			if delta == "" || h.rt == nil || h.silent {
 				return
 			}
 			h.rt.publish(h.inst, h.task, h.request, "token", delta, nil)
 		},
 		func(delta string) {
-			if delta == "" || h.rt == nil {
+			if delta == "" || h.rt == nil || h.silent {
 				return
 			}
 			h.streamedThinking.WriteString(delta)
@@ -1188,6 +1269,9 @@ func reasoningSnapshotDelta(have, next string) string {
 	return ""
 }
 func (h *agentHost) OnProgress(text string) {
+	if h == nil || h.silent {
+		return
+	}
 	h.rt.publish(h.inst, h.task, h.request, "progress", text, nil)
 }
 func (h *agentHost) OnToolCall(string)   {}
@@ -1446,6 +1530,49 @@ func (rt *Runtime) execReadFile(inst *instance, root, argsJSON string) (string, 
 		return err.Error(), true
 	}
 	return string(raw), false
+}
+
+// execListDirectory lists one directory inside the workspace root. It is the
+// read-side counterpart of read_file: without it a read-only child cannot
+// even see the tree it is asked to review.
+func (rt *Runtime) execListDirectory(inst *instance, root, argsJSON string) (string, bool) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &body); err != nil {
+		return "路径无效", true
+	}
+	target, err := cloudListTarget(root, body.Path)
+	if err != nil {
+		return err.Error(), true
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return err.Error(), true
+	}
+	var b strings.Builder
+	for _, entry := range entries {
+		if entry.IsDir() {
+			b.WriteString(entry.Name() + "/")
+		} else {
+			b.WriteString(entry.Name())
+		}
+		b.WriteString("\n")
+	}
+	if b.Len() == 0 {
+		return "（空目录）", false
+	}
+	return b.String(), false
+}
+
+// cloudListTarget resolves a listing path inside the jail. An empty path or
+// "." means the root itself, which resolveInJail refuses by design.
+func cloudListTarget(root, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "." {
+		return filepath.Clean(root), nil
+	}
+	return resolveInJail(root, raw)
 }
 
 // execWriteFile returns the tool result text, the resolved file path, whether

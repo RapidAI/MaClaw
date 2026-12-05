@@ -14983,6 +14983,10 @@ func TestCodingSubAgentEnsureFinalGitDiffRejectsStaleDiff(t *testing.T) {
 
 func TestCodingSubAgentGitDiffNonGitRepoReturnsSoftSuccess(t *testing.T) {
 	project := t.TempDir()
+	// The temporary directory can sit inside an unrelated checkout (a home
+	// directory that happens to be a repository); the ceiling stops git from
+	// walking up into it, so the project really is not a repository.
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(project))
 	cb := &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{handler: &IMMessageHandler{}, projectPath: project},
 		task:     &TaskItem{Index: 3, Title: "diff non git repo"},
@@ -15002,6 +15006,9 @@ func TestCodingSubAgentGitDiffNonGitRepoReturnsSoftSuccess(t *testing.T) {
 
 func TestCodingSubAgentFinalGitDiffNonGitRepoMarksChecked(t *testing.T) {
 	project := t.TempDir()
+	// The ceiling keeps an unrelated checkout above the temporary directory
+	// out of reach: the project must not look like a work tree.
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(project))
 	cb := &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{handler: &IMMessageHandler{}, projectPath: project},
 		task:     &TaskItem{Index: 3, Title: "diff non git repo"},

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/codingagent"
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
@@ -33,7 +34,6 @@ const (
 	subAgentTruncBashTokens       = 1500 // ~100 lines of output
 	subAgentTruncListDirMaxLines  = 200
 	subAgentTruncSearchMaxMatches = 50
-	subAgentTruncGitDiffTokens    = 2000
 
 	// Line budgets for truncated output
 	subAgentTruncReadFileHead = 80
@@ -89,10 +89,8 @@ func truncateToolResultForSubAgent(toolName string, result string) string {
 		return truncateSubAgentSearchResult(result)
 
 	case "git_diff":
-		if tokenEst(result) <= subAgentTruncGitDiffTokens {
-			return result
-		}
-		return truncateSubAgentGitDiffResult(result)
+		// The shared rule keeps the desktop and the cloud on one diff shape.
+		return codingagent.GitDiffTruncateIfLarge(result)
 
 	default:
 		return result
@@ -405,28 +403,6 @@ func truncateSubAgentSearchResult(result string) string {
 			matchCount++
 		}
 	}
-
-	return b.String()
-}
-
-func truncateSubAgentGitDiffResult(result string) string {
-	lines := strings.Split(result, "\n")
-	totalLines := len(lines)
-
-	// Find the --stat summary line (usually near the end or at the beginning if --stat was used)
-	// For regular diff output, keep first N lines (usually enough for context)
-	keepLines := 80
-	if keepLines >= totalLines {
-		return result
-	}
-
-	var b strings.Builder
-	for i := 0; i < keepLines; i++ {
-		b.WriteString(lines[i])
-		b.WriteString("\n")
-	}
-	omitted := totalLines - keepLines
-	b.WriteString(fmt.Sprintf("\n[... %d more diff lines omitted. The full diff is available via git_diff tool ...]\n", omitted))
 
 	return b.String()
 }

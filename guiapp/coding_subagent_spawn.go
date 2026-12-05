@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	codingSubAgentSpawnToolName = "spawn_coding_agent"
+	codingSubAgentSpawnToolName = codingagent.ChildSpawnToolName
 	// Root pure-coding turn is depth 0; children are 1. Depth >= max cannot spawn.
 	codingSubAgentMaxNestDepth = 1
 	// Cap parallel fan-out per spawn call (Codex-style concurrency).
@@ -87,7 +87,7 @@ func codingNestedChildLLMConfigFrom(handler *IMMessageHandler, ownerID string, p
 // codingChildReviewContextHeader is the first line of the findings the host
 // shows a fresh parent after a read-only child finishes. It is prompt text.
 // The bug-fix gate does not treat it as authorization: the model can echo it.
-const codingChildReviewContextHeader = "## Runtime child-result review"
+const codingChildReviewContextHeader = codingagent.ChildResultHeader
 
 // codingReviewChildRequiredMessage blocks a root bug-fix turn from filing the
 // root cause, or editing an existing file, on the coding model. The
@@ -134,28 +134,39 @@ func (c *remoteCodingCallbacks) bugInvestigationNeedsReviewChild() bool {
 	return bugInvestigationNeedsReviewChild(c.agent.canSpawnRemoteCodingAgent(), c.remoteQualityGateEnabled(), false, review, c.agent.runtimeAttempt, c.task+"\n"+c.taskContext)
 }
 
+// localChildToolCategories maps the shared capability classes onto the
+// desktop's own tool names. The desktop implements every class, so a
+// read-only child here reads, searches, validates and browses like the
+// service and the cloud child do.
+var localChildToolCategories = map[codingagent.ToolCategory][]string{
+	codingagent.CategoryRead:   {"read_file", "list_directory"},
+	codingagent.CategorySearch: {"Glob", "ripgrep", codeNavigationToolName, codeSearchToolName, "git_diff"},
+	codingagent.CategoryWeb:    {"web_search", "web_fetch"},
+	// Reviewer-only: shell validation under the read-only whitelist in
+	// codingagent.reviewerShellInvocationAllowed (ToolPolicy.IsToolCallAllowed).
+	// The explorer map stays shell-free by design.
+	codingagent.CategoryShell: {"bash"},
+}
+
+// localChildExtraTools are the desktop-only capabilities a read-only child
+// may use on top of the shared classes.
+var localChildExtraTools = map[string]bool{
+	reportLocalizationToolName:       true,
+	"ocr_recognize":                  true,
+	"current_datetime":               true,
+	"coding_knowledge_search":        true,
+	"knowledge_search":               true,
+	"memory_search":                  true,
+	"data_ontology_readiness":        true,
+	"data_ontology_search_terms":     true,
+	"data_ontology_get_term":         true,
+	"data_ontology_check_answerable": true,
+	"data_ontology_ask":              true,
+}
+
 var codingSubAgentSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
-	codingRoleExplorer: {
-		"Glob": true, "ripgrep": true, "read_file": true, "list_directory": true,
-		codeNavigationToolName: true, codeSearchToolName: true, reportLocalizationToolName: true,
-		"git_diff": true, "ocr_recognize": true, "web_search": true, "web_fetch": true, "current_datetime": true,
-		"coding_knowledge_search": true, "knowledge_search": true, "memory_search": true,
-		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
-		"data_ontology_check_answerable": true, "data_ontology_ask": true,
-	},
-	codingRoleReviewer: {
-		"Glob": true, "ripgrep": true, "read_file": true, "list_directory": true,
-		codeNavigationToolName: true, codeSearchToolName: true, reportLocalizationToolName: true,
-		"git_diff": true, "ocr_recognize": true,
-		// Reviewer-only: shell validation under the read-only whitelist in
-		// codingagent.reviewerShellInvocationAllowed (ToolPolicy.IsToolCallAllowed).
-		// The explorer map stays shell-free by design.
-		"bash":       true,
-		"web_search": true, "web_fetch": true, "current_datetime": true,
-		"coding_knowledge_search": true, "knowledge_search": true, "memory_search": true,
-		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
-		"data_ontology_check_answerable": true, "data_ontology_ask": true,
-	},
+	codingRoleExplorer: codingagent.ChildToolPolicy(codingRoleExplorer, localChildToolCategories, localChildExtraTools).Allowed,
+	codingRoleReviewer: codingagent.ChildToolPolicy(codingRoleReviewer, localChildToolCategories, localChildExtraTools).Allowed,
 	// worker: nil map means "all standard coding tools except spawn"
 }
 

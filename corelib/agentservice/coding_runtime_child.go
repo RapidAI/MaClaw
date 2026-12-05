@@ -2,8 +2,6 @@ package agentservice
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -19,21 +17,19 @@ import (
 // memory, IM and task-management tools: each can mutate external or durable
 // host state even when it appears read-oriented.  Additions require a separate
 // host-level safety review and execution-time enforcement below.
-var serviceReadOnlyChildTools = map[string]bool{
-	"read_file":      true,
-	"list_directory": true,
-	"web_search":     true,
-	"web_fetch":      true,
+var serviceChildToolCategories = map[codingagent.ToolCategory][]string{
+	codingagent.CategoryRead: {"read_file", "list_directory"},
+	codingagent.CategoryWeb:  {"web_search", "web_fetch"},
 }
 
-const serviceReadOnlyChildSpawnToolName = "spawn_coding_agent"
+// serviceReadOnlyChildTools is the shared role semantics resolved against
+// this host's own tool names. The service implements no search and no shell
+// class, so a reviewer child here is still shell-free.
+var serviceReadOnlyChildTools = codingagent.ChildToolPolicy(codingagent.RoleExplorer, serviceChildToolCategories, nil).Allowed
 
-const serviceReadOnlyChildMaxFanout = 3
+const serviceReadOnlyChildSpawnToolName = codingagent.ChildSpawnToolName
 
-type serviceReadOnlyChildSpec struct {
-	Role string
-	Task string
-}
+const serviceReadOnlyChildMaxFanout = codingagent.ChildMaxFanout
 
 func serviceReadOnlyChildSpawnToolDefinition() map[string]interface{} {
 	return map[string]interface{}{
@@ -64,56 +60,11 @@ func serviceReadOnlyChildSpawnToolDefinition() map[string]interface{} {
 	}
 }
 
-func parseServiceReadOnlyChildSpawn(argsJSON string) ([]serviceReadOnlyChildSpec, error) {
-	var raw map[string]interface{}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(argsJSON)), &raw); err != nil {
-		return nil, fmt.Errorf("invalid read-only child arguments: %v", err)
-	}
-	if raw == nil {
-		return nil, fmt.Errorf("read-only child arguments are required")
-	}
-	if agents, hasAgents := raw["agents"]; hasAgents && agents != nil {
-		values, ok := agents.([]interface{})
-		if !ok || len(values) == 0 || len(values) > serviceReadOnlyChildMaxFanout {
-			return nil, fmt.Errorf("agents must contain 1-%d read-only children", serviceReadOnlyChildMaxFanout)
-		}
-		out := make([]serviceReadOnlyChildSpec, 0, len(values))
-		for index, value := range values {
-			item, ok := value.(map[string]interface{})
-			if !ok {
-				return nil, fmt.Errorf("agents[%d] must be an object", index)
-			}
-			spec, err := parseOneServiceReadOnlyChildSpec(item)
-			if err != nil {
-				return nil, fmt.Errorf("agents[%d]: %w", index, err)
-			}
-			out = append(out, spec)
-		}
-		return out, nil
-	}
-	spec, err := parseOneServiceReadOnlyChildSpec(raw)
-	if err != nil {
-		return nil, err
-	}
-	return []serviceReadOnlyChildSpec{spec}, nil
-}
-
-func parseOneServiceReadOnlyChildSpec(raw map[string]interface{}) (serviceReadOnlyChildSpec, error) {
-	role, _ := raw["role"].(string)
-	role = strings.ToLower(strings.TrimSpace(role))
-	if role == "" {
-		role = string(codingagent.RoleExplorer)
-	}
-	parsedRole, err := codingagent.ParseRole(role)
-	if err != nil || !parsedRole.ReadOnly() {
-		return serviceReadOnlyChildSpec{}, fmt.Errorf("role must be explorer or reviewer")
-	}
-	task, _ := raw["task"].(string)
-	task = strings.TrimSpace(task)
-	if task == "" {
-		return serviceReadOnlyChildSpec{}, fmt.Errorf("task is required")
-	}
-	return serviceReadOnlyChildSpec{Role: string(parsedRole), Task: task}, nil
+// parseServiceReadOnlyChildSpawn delegates to the shared contract: the
+// service, the desktop and the cloud accept the same arguments for a
+// read-only delegation.
+func parseServiceReadOnlyChildSpawn(argsJSON string) ([]codingagent.ChildSpec, error) {
+	return codingagent.ParseChildSpawnArgs(argsJSON)
 }
 
 func (c *coreAgentCallbacks) executeServiceReadOnlyChildSpawn(argsJSON string) agent.ToolExecutionResult {
@@ -137,7 +88,7 @@ func (c *coreAgentCallbacks) executeServiceReadOnlyChildSpawn(argsJSON string) a
 	children := make([]codingruntime.ChildTaskSpec, 0, len(specs))
 	for _, spec := range specs {
 		children = append(children, codingruntime.ChildTaskSpec{
-			Name:          spec.Role,
+			Name:          string(spec.Role),
 			RequestedWork: spec.Task,
 			ProjectRef:    c.workspace,
 			Mode:          "local",
@@ -200,21 +151,16 @@ func filterServiceReadOnlyChildToolDefinitions(tools []map[string]interface{}) [
 	}).FilterToolDefinitions(tools)
 }
 
+// serviceReadOnlyChildSystemPrompt is the shared child brief with the
+// assigned work appended.
 func serviceReadOnlyChildSystemPrompt(requestedWork string) string {
 	requestedWork = strings.TrimSpace(requestedWork)
 	if requestedWork == "" {
 		requestedWork = "Inspect the assigned workspace and report bounded findings."
 	}
-	return "# Read-only coding child\n\n" +
-		"You are an explorer/reviewer child for a coding task. Inspect only; do not edit files, run commands, access SSH, invoke skills/MCP, send messages, or create durable records. " +
-		"Use only the supplied read/list/web tools. Return concise findings, relevant paths, risks, and verification gaps.\n\n" +
-		"## Assigned work\n" + requestedWork
+	return codingagent.ChildRolePurpose("") + "\n## Assigned work\n" + requestedWork
 }
 
-// serviceReadOnlyChildExecutor runs an admitted runtime child using a new
-// service callback and a fresh model conversation.  It intentionally does not
-// call executeDirect: that path permits the full host tool surface and would
-// make the child contract advisory rather than enforced.
 type serviceReadOnlyChildExecutor struct {
 	parent  *CoreAgentExecutor
 	request ExecuteRequest
@@ -288,15 +234,9 @@ func validateServiceReadOnlyChildRequest(req ExecuteRequest, run codingruntime.E
 }
 
 func boundedServiceReadOnlyChildSummary(value string) string {
-	value = strings.TrimSpace(value)
-	const limit = 4096
-	if len([]rune(value)) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
+	return codingagent.BoundChildSummary(value, codingagent.ChildSummaryLimit)
 }
 
 func serviceReadOnlyChildDigest(result agent.LoopResult) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("iterations=%d|tools=%d|hard_exit=%t|usage=%d:%d", result.Iterations, result.ToolCalls, result.HardExit, result.Usage.InputTokens, result.Usage.OutputTokens)))
-	return fmt.Sprintf("sha256:%x", sum[:])
+	return codingagent.ChildEvidenceDigest(result)
 }

@@ -116,7 +116,17 @@ CREATE TABLE IF NOT EXISTS turn_events (
 CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS idx_turns_task ON turns(task_id);
 CREATE INDEX IF NOT EXISTS idx_turns_running ON turns(request_id) WHERE status = 'running';
-CREATE INDEX IF NOT EXISTS idx_turn_events_task ON turn_events(task_id);`)
+CREATE INDEX IF NOT EXISTS idx_turn_events_task ON turn_events(task_id);
+CREATE TABLE IF NOT EXISTS child_results (
+	child_id TEXT PRIMARY KEY,
+	task_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	status TEXT NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	consumed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_child_results_task ON child_results(task_id);`)
 	if err != nil {
 		return err
 	}

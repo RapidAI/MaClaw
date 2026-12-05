@@ -504,6 +504,11 @@ const (
 type codingToolExecutionResult struct {
 	Text    string
 	Outcome codingToolOutcome
+	// Stdout and Stderr are the raw streams of a command-backed tool. The
+	// git diff uses them to present git's own output the way the shared
+	// contract does, instead of the shell wrapper's join.
+	Stdout string
+	Stderr string
 	// ObservedSource is file text the host returned for this read, without
 	// page headers or line numbers. The child handoff uses it to decide
 	// whether a claimed symbol was actually in the opened file.
@@ -5659,9 +5664,6 @@ func hasRecursiveDeleteFlag(normalizedCommand string) bool {
 	return false
 }
 
-func (c *codingSubAgentCallbacks) toolGitDiff(args map[string]interface{}) string {
-	return c.toolGitDiffResult(args).Text
-}
 
 func (c *codingSubAgentCallbacks) toolGitDiffResult(args map[string]interface{}) codingToolExecutionResult {
 	workDir, _ := args["path"].(string)
@@ -5672,119 +5674,105 @@ func (c *codingSubAgentCallbacks) toolGitDiffResult(args map[string]interface{})
 		workDir = "."
 	}
 
-	if result := c.ensureGitWorkTree(workDir); result.Outcome != codingToolOutcomeSuccess {
-		if subAgentGitDiffUnavailableBecauseNonGit(result.Text) {
+	staged, _ := args["staged"].(bool)
+	ctx, cancel := c.toolContext()
+	defer cancel()
+	// The wording, the untracked block and the truncation rule come from the
+	// shared contract, so the cloud's git_diff reads the same diff.
+	text, nonGit, err := codingagent.GitDiffInspect(ctx, localGitDiffRunner{c: c}, workDir, staged)
+	if err != nil {
+		if nonGit {
+			// A workspace without a repository is not a failure: the file
+			// changes were tracked by the coding audit instead.
 			return codingToolExecutionResult{
-				Text:    subAgentGitDiffUnavailableNonGitSummary(workDir),
+				Text:    codingagent.GitDiffNonGitSummary(workDir),
 				Outcome: codingToolOutcomeSuccess,
 			}
 		}
-		return result
+		return codingToolExecutionResult{Text: err.Error(), Outcome: codingToolOutcomeFailed}
 	}
-
-	staged, _ := args["staged"].(bool)
-	command := "git diff -- ."
-	if staged {
-		command = "git diff --staged -- ."
-	}
-	ctx, cancel := c.toolContext()
-	defer cancel()
-	result := executeCodingBashWithContext(ctx, map[string]interface{}{
-		"command":     command,
-		"working_dir": workDir,
-		"timeout":     float64(30),
-	}, nil).toolResult()
-	if result.Outcome == codingToolOutcomeSuccess && !staged {
-		result.Text = appendSubAgentUntrackedGitFiles(ctx, workDir, result.Text)
-	}
-	return result
+	return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeSuccess}
 }
 
-func appendSubAgentUntrackedGitFiles(ctx context.Context, workDir, diffText string) string {
-	cmd := exec.CommandContext(ctx, passthroughRuntimeProgram("git"), "-C", workDir, "ls-files", "--others", "--exclude-standard", "--", ".")
+// localGitDiffRunner runs the read-only git commands behind git_diff.
+//
+// The diff itself goes through the audited shell so the command lands in
+// the coding ledger with the rest of the shell traffic; the two probes run
+// git directly.
+type localGitDiffRunner struct {
+	c *codingSubAgentCallbacks
+}
+
+func (r localGitDiffRunner) Diff(ctx context.Context, dir string, staged bool) (string, error) {
+	// The raw streams are needed here: the diff is joined by the shared
+	// contract, not by the shell wrapper.
+	result := executeCodingBashCaptured(ctx, map[string]interface{}{
+		"command":     codingagent.GitDiffCommand(staged),
+		"working_dir": dir,
+		"timeout":     float64(30),
+	}).toolResult()
+	if result.Outcome != codingToolOutcomeSuccess {
+		return "", errors.New(codingagent.GitDiffFailedMessage(gitDiffFailureDetail(result)))
+	}
+	// The shared join presents git's two streams the way the cloud does, so
+	// the same change reads the same on both surfaces.
+	return codingagent.GitDiffJoinOutput(result.Stdout, result.Stderr), nil
+}
+
+// gitDiffFailureDetail is the part of a failed shell run worth reporting:
+// the warning block git printed, or the wrapper's own text when git printed
+// nothing at all.
+func gitDiffFailureDetail(result codingToolExecutionResult) string {
+	if detail := strings.TrimSpace(result.Stderr); detail != "" {
+		return detail
+	}
+	return stripCodingBashStatusNoise(result.Text)
+}
+
+func (r localGitDiffRunner) UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, passthroughRuntimeProgram("git"), "-C", dir, "ls-files", "--others", "--exclude-standard", "--", ".")
 	hideCommandWindow(cmd)
 	output, err := cmd.Output()
 	if err != nil {
-		return diffText
+		return nil, err
 	}
-	files := uniqueSortedSubAgentStrings(strings.Split(strings.TrimSpace(string(output)), "\n"))
-	if len(files) == 0 {
-		return diffText
-	}
-	if isEmptySubAgentDiffOutput(diffText) {
-		diffText = ""
-	}
-	var b strings.Builder
-	b.WriteString(strings.TrimSpace(diffText))
-	if b.Len() > 0 {
-		b.WriteString("\n\n")
-	}
-	b.WriteString("Untracked files:\n")
-	for _, file := range files {
-		b.WriteString("- ")
-		b.WriteString(file)
-		b.WriteString("\n")
-	}
-	return strings.TrimSpace(b.String())
+	return strings.Split(strings.TrimSpace(string(output)), "\n"), nil
 }
 
-func (c *codingSubAgentCallbacks) ensureGitWorkTree(workDir string) codingToolExecutionResult {
-	info, err := os.Stat(workDir)
-	if err != nil {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("git diff unavailable: cannot inspect %s: %v", workDir, err),
-			Outcome: codingToolOutcomeFailed,
-		}
-	}
-	if !info.IsDir() {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("git diff unavailable: %s is not a directory", workDir),
-			Outcome: codingToolOutcomeFailed,
-		}
-	}
-
-	ctx, cancel := c.toolContext()
-	defer cancel()
-	cmd := exec.CommandContext(ctx, passthroughRuntimeProgram("git"), "-C", workDir, "rev-parse", "--is-inside-work-tree")
+func (r localGitDiffRunner) WorkTree(ctx context.Context, dir string) (bool, string, error) {
+	cmd := exec.CommandContext(ctx, passthroughRuntimeProgram("git"), "-C", dir, "rev-parse", "--is-inside-work-tree")
 	hideCommandWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("git diff unavailable: %s is not a git repository (%s)", workDir, strings.TrimSpace(string(output))),
-			Outcome: codingToolOutcomeFailed,
-		}
+		return false, string(output), err
 	}
-	if strings.TrimSpace(string(output)) != "true" {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("git diff unavailable: %s is not a git work tree", workDir),
-			Outcome: codingToolOutcomeFailed,
-		}
+	return strings.TrimSpace(string(output)) == "true", string(output), nil
+}
+
+// stripCodingBashStatusNoise removes the shell wrapper's own status lines so
+// a git_diff result is what git printed. Every other bash call keeps its exit
+// status: models look for it.
+func stripCodingBashStatusNoise(text string) string {
+	text = strings.TrimRight(text, "\r\n")
+	if idx := strings.LastIndex(text, "\ncommand exited with code "); idx >= 0 {
+		text = text[:idx]
+	} else if strings.HasPrefix(text, "command exited with code ") {
+		text = ""
 	}
-	return codingToolExecutionResult{Text: "git work tree detected", Outcome: codingToolOutcomeSuccess}
+	text = strings.TrimRight(text, "\r\n")
+	// The wrapper reports an empty run in the language of the host shell.
+	// Both markers mean the same thing: the command printed nothing.
+	switch strings.TrimSpace(text) {
+	case "", "(command completed with no output)", "(命令执行完成，无输出)":
+		return ""
+	}
+	return text
 }
 
 func subAgentGitDiffUnavailableBecauseNonGit(text string) bool {
-	normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	if normalized == "" {
-		return false
-	}
-	nonGitMarkers := []string{
-		"not a git repository",
-		"not a git work tree",
-		"not a git worktree",
-		"outside a work tree",
-		"must be run in a work tree",
-		"不是 git 仓库",
-		"不是一个 git 仓库",
-		"不是 git 工作树",
-		"不在工作树中",
-	}
-	for _, marker := range nonGitMarkers {
-		if strings.Contains(normalized, marker) {
-			return true
-		}
-	}
-	return false
+	// The marker list belongs to the shared contract: the desktop gate and
+	// the cloud tool have to read "not a repository" the same way.
+	return codingagent.GitDiffOutputLooksNonGit(text)
 }
 
 // subAgentIsDashSeparatorLine reports agent-inserted probe separators such as
@@ -6020,14 +6008,6 @@ func subAgentDiffSelfCheckLooksLikeSilencedNonGitFailure(cmd CodingSubAgentComma
 	// probe commands that also silenced stderr. Mixed commands like
 	// `git status 2>/dev/null; make` must stay hard when EXIT is unknown.
 	return pure && silenced
-}
-
-func subAgentGitDiffUnavailableNonGitSummary(workDir string) string {
-	workDir = strings.TrimSpace(workDir)
-	if workDir == "" {
-		workDir = "."
-	}
-	return fmt.Sprintf("Git diff self-check unavailable: %s is not a Git repository. File changes were tracked by the coding audit instead.", workDir)
 }
 
 func (c *codingSubAgentCallbacks) projectPath() string {
@@ -7686,7 +7666,7 @@ func compactSubAgentDiff(diff string) string {
 
 func isEmptySubAgentDiffOutput(diff string) bool {
 	diff = strings.TrimSpace(diff)
-	if diff == "" || diff == "(command completed with no output)" || diff == "(命令执行完成，无输出)" || diff == "git diff 无输出" {
+	if diff == "" || diff == "(command completed with no output)" || diff == "(命令执行完成，无输出)" || diff == "git diff 无输出" || diff == codingagent.GitDiffNoChanges {
 		return true
 	}
 	// The bash tool now appends "command exited with code 0" to every success
