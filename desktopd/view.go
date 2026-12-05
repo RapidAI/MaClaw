@@ -403,6 +403,13 @@ func (s *Service) redroidViewState(ctx context.Context, spec Spec, view redroidD
 	// is adb_not_ready, not asleep and not running.
 	session = redroidSessionShape(session, view)
 	if s.redroidADBReady(spec, view) {
+		// The device has no browser page: the picture it publishes is
+		// its H.264 stream. Hub gates that URL like a noVNC page and the
+		// player streams it instead of polling frames. A device that is
+		// not connected has no stream to publish.
+		if url, err := s.redroidH264URL(view.UserKey); err == nil {
+			session.Novnc = url
+		}
 		session.State = DesktopRunning
 		return session, nil
 	}

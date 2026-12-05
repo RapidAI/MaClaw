@@ -138,10 +138,23 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 	s.rememberRedroidDisplay(spec, resolved)
 	log.Printf("[desktopd] redroid ready tenant=%s user=%s bot=%s kind=%s serial=%s",
 		spec.TenantID, spec.UserID, spec.BotID, resolved.Kind, desktop.RedroidADBSerial(resolved.ADBPort))
+	// The device has no browser page, so the picture it publishes is
+	// its H.264 stream. Hub gates that URL like a noVNC page and the
+	// player streams it instead of polling frames.
+	novnc := ""
+	view, viewOK := s.redroidDisplayOf(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))
+	if viewOK {
+		if url, err := s.redroidH264URL(view.UserKey); err == nil {
+			novnc = url
+		} else {
+			log.Printf("[desktopd] redroid %s has no h264 url: %v", view.Serial, err)
+		}
+	}
 	return Session{
 		Display:   desktop.RedroidADBSerial(resolved.ADBPort),
 		Container: resolved.Container,
 		State:     "running",
+		Novnc:     novnc,
 	}, nil
 }
 
@@ -481,6 +494,13 @@ func redroidConnectOK(out string) bool {
 // updated when the container opens and again after a rotation, so a later
 // screen_info does not have to wait on adb.
 type redroidDisplay struct {
+	// TenantID and DesktopUser name the display. The H.264 stream
+	// publishes it under a derived key, so the stream route can find the
+	// device again.
+	TenantID    string
+	DesktopUser string
+	// UserKey is the published identity of this display.
+	UserKey     string
 	DesktopType string
 	Kind        desktop.RedroidDeviceKind
 	Orientation desktop.RedroidOrientation
@@ -507,7 +527,12 @@ func (s *Service) rememberRedroidDisplay(spec Spec, resolved desktop.RedroidReso
 	if s.redroidDisplays == nil {
 		s.redroidDisplays = map[string]redroidDisplay{}
 	}
-	s.redroidDisplays[redroidDisplayKey(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))] = redroidDisplay{
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	userKey, _ := desktop.UserKey(spec.TenantID, desktopUser)
+	s.redroidDisplays[redroidDisplayKey(spec.TenantID, desktopUser)] = redroidDisplay{
+		TenantID:    spec.TenantID,
+		DesktopUser: desktopUser,
+		UserKey:     userKey,
 		DesktopType: resolved.Spec.DesktopType,
 		Kind:        resolved.Kind,
 		Orientation: resolved.Orient,
@@ -590,6 +615,23 @@ func (s *Service) redroidDisplayOf(tenantID, desktopUser string) (redroidDisplay
 	defer s.redroidMu.Unlock()
 	view, ok := s.redroidDisplays[redroidDisplayKey(tenantID, desktopUser)]
 	return view, ok
+}
+
+// redroidDisplayByUserKey finds a display by the key it is published
+// under. The H.264 stream route carries that key and nothing else, so the
+// device is found without the tenant and the bot travelling in the path.
+func (s *Service) redroidDisplayByUserKey(userKey string) (redroidDisplay, bool) {
+	if s == nil || strings.TrimSpace(userKey) == "" {
+		return redroidDisplay{}, false
+	}
+	s.redroidMu.Lock()
+	defer s.redroidMu.Unlock()
+	for _, view := range s.redroidDisplays {
+		if view.UserKey == userKey {
+			return view, true
+		}
+	}
+	return redroidDisplay{}, false
 }
 
 // redroidScreenCtl answers screen_info, and a rotation, for one bot's redroid
@@ -701,17 +743,21 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redro
 	if !capture {
 		return result, true, nil
 	}
-	if err := redroidViewerFrameFormatOf(request); err != nil {
+	quality, err := redroidViewerJPEGQualityOf(request)
+	if err != nil {
 		return nil, true, err
 	}
 	// The picture comes from the device cache: the first poll of an
 	// unwatched screen waits for one capture, every later poll is
 	// answered at once and the next capture runs behind it.
-	frame, err := s.redroidViewerFrame(ctx, spec, view)
+	frame, err := s.redroidViewerFrame(ctx, spec, view, quality)
 	if err != nil {
 		return nil, true, err
 	}
-	result["mime"] = "image/png"
+	// The picture the viewer gets is the JPEG of the capture. This
+	// route crosses the internet to the viewer's device, so the smaller
+	// picture arrives sooner.
+	result["mime"] = "image/jpeg"
 	result["frame_state"] = redroidFrameState(frame)
 	result["frame_token"] = frame.token
 	result["captured_at_ms"] = frame.at.UnixMilli()
@@ -724,7 +770,7 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redro
 		result["unchanged"] = true
 		return result, true, nil
 	}
-	result["image_base64"] = base64.StdEncoding.EncodeToString(frame.png)
+	result["image_base64"] = base64.StdEncoding.EncodeToString(frame.jpeg)
 	return result, true, nil
 }
 
@@ -1080,23 +1126,43 @@ func (s *Service) captureRedroidScreenAs(ctx context.Context, hostPort int, back
 // tablet, sharp enough to tap.
 const redroidViewerJPEGQuality = 75
 
-// redroidViewerFrameFormatOf reads the Hub frame request. The picture is
-// the screencap as the device made it: a PNG. The re-encode to JPEG this
-// route used to do cost the host about a third of a second per picture and
-// produced a bigger frame than the PNG it came from (measured on the
-// production phone: a 113 KB PNG against a 166 KB JPEG), so the requested
-// format no longer decides the bytes. The answer's mime says what the
-// viewer got.
-func redroidViewerFrameFormatOf(request map[string]any) error {
+// redroidViewerJPEGQualityOf reads the Hub frame request. An omitted
+// format is jpeg; an omitted quality is redroidViewerJPEGQuality. A
+// quality outside 70–80, or a format other than jpeg, is refused so the
+// viewer cannot fall back to a 1920×1200 PNG: the PNG of an animating
+// phone screen is an 878 KB picture against a 163 KB JPEG (measured on
+// the production phone), and this route crosses the internet to the
+// viewer.
+func redroidViewerJPEGQualityOf(request map[string]any) (int, error) {
 	format := ""
 	if request != nil {
 		format, _ = request["format"].(string)
 	}
-	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "", "png", "jpeg", "jpg":
-		return nil
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "jpg" {
+		format = "jpeg"
 	}
-	return fmt.Errorf("%w: viewer frame format must be png or jpeg", ErrInvalid)
+	if format != "" && format != "jpeg" {
+		return 0, fmt.Errorf("%w: viewer frame format must be jpeg", ErrInvalid)
+	}
+	if request == nil || request["quality"] == nil {
+		return redroidViewerJPEGQuality, nil
+	}
+	var quality int
+	switch q := request["quality"].(type) {
+	case float64:
+		quality = int(q)
+	case int:
+		quality = q
+	case int64:
+		quality = int(q)
+	default:
+		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
+	}
+	if quality < 70 || quality > 80 {
+		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
+	}
+	return quality, nil
 }
 
 // redroidViewerJPEG turns a verified screencap PNG into the frame the

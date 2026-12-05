@@ -113,15 +113,17 @@ t.Cleanup(func() { redroidFrameRefreshAllowed = restore })
 	if picture == "" {
 		t.Fatalf("the first poll has no picture: %v", first)
 	}
-	// The picture is the screencap as the device made it. The re-encode
-	// this route used to do cost the host a third of a second per
-	// picture and made the frame bigger than the PNG it came from.
-	if first["mime"] != "image/png" {
+	// The viewer gets the JPEG of the capture. The PNG of an
+	// animating phone screen is an 878 KB picture against a 163 KB
+	// JPEG (measured on the production phone) and this route crosses
+	// the internet to the viewer, so the smaller picture is the one
+	// that arrives sooner.
+	if first["mime"] != "image/jpeg" {
 		t.Fatalf("mime %#v", first["mime"])
 	}
 	raw, err := base64.StdEncoding.DecodeString(picture)
-	if err != nil || desktop.SniffImageMIME(raw) != "image/png" {
-		t.Fatalf("the viewer frame is not the device png")
+	if err != nil || desktop.SniffImageMIME(raw) != "image/jpeg" {
+		t.Fatalf("the viewer frame is not a jpeg")
 	}
 	if first["frame_state"] != "live" {
 		t.Fatalf("frame_state %v", first["frame_state"])
@@ -286,7 +288,7 @@ func TestRedroidViewerFrameHurryCoversAnOldPicture(t *testing.T) {
 	svc.refreshRedroidViewerFrame(store, redroidDisplay{
 		DesktopType: desktop.BotDesktopTypeAndroidPhone,
 		Serial:      "127.0.0.1:1", ADBPort: resolved.ADBPort,
-	})
+	}, redroidViewerJPEGQuality)
 	elapsed := time.Since(started)
 	if elapsed >= redroidFrameMaxRefreshGap {
 		t.Fatalf("the old picture waited for the rest: %s", elapsed)
@@ -306,11 +308,11 @@ func TestRedroidFrameStoreResetsForANotherDevice(t *testing.T) {
 
 	framePoll(t, svc, "")
 	store := svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort)
-	if len(store.frame.png) == 0 {
+	if len(store.frame.jpeg) == 0 {
 		t.Fatal("the store has no picture")
 	}
 	svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort+1)
-	if len(store.frame.png) != 0 {
+	if len(store.frame.jpeg) != 0 {
 		t.Fatal("the picture of another device was kept")
 	}
 }
@@ -480,7 +482,7 @@ func TestRedroidViewerFrameKeepsTheTokenOfAStillScreen(t *testing.T) {
 	svc.refreshRedroidViewerFrame(store, redroidDisplay{
 		DesktopType: desktop.BotDesktopTypeAndroidPhone,
 		Serial:      "127.0.0.1:1", ADBPort: resolved.ADBPort,
-	})
+	}, redroidViewerJPEGQuality)
 	store.mu.Lock()
 	after := store.frame
 	stable := store.frame.stable

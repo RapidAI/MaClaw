@@ -74,6 +74,11 @@ type Service struct {
 	// defaultRunBinaryBytes. Screencap must use this: RunHost is text, and
 	// defaultRunBinary merges stderr then TrimSpace, which corrupts a PNG.
 	RunHostBytes func(ctx context.Context, args ...string) ([]byte, string, error)
+	// RunHostStream starts a host process that reads on stdin and writes
+	// on stdout. The H.264 encoder uses it: the device's raw frames go
+	// in and the encoded access units come out. Nil uses the real
+	// process.
+	RunHostStream HostStreamRunner
 	// adbSerialMu guards adbSerials. One gate per adb serial keeps a GUI
 	// screencap from overlapping a Computer Use screencap on that device.
 	adbSerialMu sync.Mutex
@@ -84,6 +89,14 @@ type Service struct {
 	// screencap that costs more than the poll interval.
 	redroidFrameMu sync.Mutex
 	redroidFrames  map[string]*redroidFrameStore
+	// redroidH264 holds the live H.264 encoder of every display a viewer
+	// is watching. One encoder is shared by every viewer of that display,
+	// so a second person does not start a second capture loop.
+	redroidH264Mu sync.Mutex
+	redroidH264   map[string]*redroidH264Encoder
+	// h264Key derives the per display stream credential. It is the
+	// desktopd key and it never leaves this process.
+	h264Key string
 	// RedroidFrameGap is the rest between two captures of a screen that is
 	// changing. Zero (the default) photographs the device as fast as a
 	// screencap allows; a positive value keeps a rest, which trades the

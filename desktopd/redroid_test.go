@@ -68,6 +68,14 @@ func TestRedroidSessionStartsIsolatedContainerAndConnectsADB(t *testing.T) {
 		t.Fatal(err)
 	}
 	serial := desktop.RedroidADBSerial(port)
+	userKey, err := desktop.UserKey("tenant", desktop.BotDesktopUser("alice", "bot_1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNovnc, err := svc.redroidH264URL(userKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	joined := strings.Join(dockerCalls, "\n")
 	if strings.Contains(joined, "maclaw-desktop-") || strings.Contains(joined, "desktop_supervisor.py") || redroidDockerTouchedLinux(joined) {
 		t.Fatalf("redroid open touched the Linux desktop path:\n%s", joined)
@@ -75,8 +83,8 @@ func TestRedroidSessionStartsIsolatedContainerAndConnectsADB(t *testing.T) {
 	if !strings.Contains(joined, "run -d --name "+name) || !strings.Contains(joined, "maclaw.desktop_kind=redroid") || !strings.Contains(joined, "127.0.0.1:"+strconv.Itoa(port)+":5555/tcp") {
 		t.Fatalf("redroid run missing isolated publish:\n%s", joined)
 	}
-	if session.Container != name || session.Display != serial || session.CDP != "" || session.Novnc != "" || session.State != "running" {
-		t.Fatalf("session %#v want container %s serial %s", session, name, serial)
+	if session.Container != name || session.Display != serial || session.CDP != "" || session.Novnc != wantNovnc || session.State != "running" {
+		t.Fatalf("session %#v want container %s serial %s novnc %s", session, name, serial, wantNovnc)
 	}
 	host := strings.Join(hostCalls, "\n")
 	if !strings.Contains(host, "adb connect "+serial) || !strings.Contains(host, "adb -s "+serial+" wait-for-device") || !strings.Contains(host, "wm size 1200x1920") {
