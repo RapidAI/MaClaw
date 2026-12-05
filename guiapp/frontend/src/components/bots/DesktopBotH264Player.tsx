@@ -22,6 +22,10 @@ type Props = {
     // parameters (view_only/w/fps/mse/vnc) ride its query, exactly like the
     // iframe src did.
     url: string;
+    // The server's hello: the picture it sends and the device it shows. A
+    // viewer that maps a touch onto the device needs the device size,
+    // which the encoded picture alone does not carry.
+    onHello?: (info: { width: number; height: number; deviceWidth: number; deviceHeight: number; deviceName: string }) => void;
     // Encoder width target for live renegotiation. Changing it reconnects
     // the video socket only — no remount, no layout transition.
     streamWidth: number;
@@ -40,11 +44,17 @@ type Props = {
     // token, so it only helps when the desktop itself is answering — the
     // caller decides, and a refusal leaves this player retrying.
     onStreamFailed?: (vncURL: string) => void;
+    // A stream that opens but never paints is reported after this many
+    // milliseconds. The noVNC page is not always an answer (an android
+    // device has none), so the caller decides how long it waits for the
+    // first picture. Zero keeps the old behaviour: only the handshake
+    // failures count.
+    silentFallbackMs?: number;
 };
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped, onUnsupported, onStreamFailed }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0 }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
@@ -55,6 +65,8 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
     unsupportedRef.current = onUnsupported;
     const streamFailedRef = useRef(onStreamFailed);
     streamFailedRef.current = onStreamFailed;
+    const helloRef = useRef(onHello);
+    helloRef.current = onHello;
     const stoppedCbRef = useRef(onStopped);
     stoppedCbRef.current = onStopped;
 
@@ -102,6 +114,10 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         let gotFrame = false;
         let lastRender = 0;
         let connectAt = performance.now();
+        // attemptAt is the start of the whole attempt, not of one socket.
+        let attemptAt = performance.now();
+        // silentReported keeps the "never painted" report to one per mount.
+        let silentReported = false;
         let streamStopped = false;
         let renegotiating = false;
         let closed = false;
@@ -109,6 +125,10 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         // a dead channel: the noVNC page rides the same token and would
         // answer 502 too, so it must not be the fallback.
         let opened = false;
+        // everOpened says a socket reached the server at least once since
+        // the attempt started. A reconnect resets opened, and the silence
+        // of the whole attempt is what matters.
+        let everOpened = false;
         let streamW = params.w;
         let seq = Math.floor(Math.random() * 1e6);
         let pending: Array<Record<string, unknown>> = [];
@@ -270,7 +290,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
             const sock = new WebSocket(sockURL);
             ws = sock;
             sock.binaryType = 'arraybuffer';
-            sock.onopen = () => { opened = true; diag('open'); };
+            sock.onopen = () => { opened = true; everOpened = true; diag('open'); };
             show();
             sock.onmessage = (e) => {
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
@@ -313,10 +333,8 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                     // that is not answering answers 502 there as well. The
                     // caller decides; when it declines, the retry below
                     // keeps this stream alive for the channel to come back.
-                    if (params.vnc) {
-                        if (streamFailedRef.current) streamFailedRef.current(params.vnc);
-                        else if (unsupportedRef.current) unsupportedRef.current(params.vnc);
-                    }
+                    if (streamFailedRef.current) streamFailedRef.current(params.vnc);
+                    else if (params.vnc && unsupportedRef.current) unsupportedRef.current(params.vnc);
                     status(hadOpen ? '桌面视频流异常，正在重连\n桌面本身可能仍在运行' : '桌面通道不可用，正在重连…\n通道恢复后会自动续上');
                 } else {
                     status(hadOpen ? (gotFrame ? '视频连接中断，正在重连…' : '正在等待桌面画面…') : '桌面通道不可用，正在重连…\n通道恢复后会自动续上');
@@ -330,8 +348,15 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
             status('桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续');
             try { ws?.close(); } catch { /* already closing */ }
         };
-        const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; code?: string; expected?: number }) => {
+        const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
             if (m.type === 'hello') {
+                helloRef.current?.({
+                    width: m.width || 0,
+                    height: m.height || 0,
+                    deviceWidth: m.device_width || 0,
+                    deviceHeight: m.device_height || 0,
+                    deviceName: m.device_name || '',
+                });
                 inputOn = wantInput && !!m.input;
                 if (m.display_state && m.display_state !== 'running') noteStopped();
                 show();
@@ -442,6 +467,16 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         window.addEventListener('blur', onBlur);
 
         const watchTimer = window.setInterval(() => {
+            // A socket that opened but never painted is a silent stream.
+            // The clock runs from the first attempt, not from the last
+            // reconnect: a stream that keeps reconnecting without a
+            // picture would otherwise reset its own deadline forever.
+            if (silentFallbackMs > 0 && everOpened && !gotFrame && !silentReported
+                && performance.now() - attemptAt > silentFallbackMs) {
+                silentReported = true;
+                diag('fallback', { reason: 'silent', ms: silentFallbackMs });
+                streamFailedRef.current?.(params.vnc);
+            }
             if (!ws || ws.readyState !== 1) return;
             const idle = performance.now() - (gotFrame ? lastRender : connectAt);
             if (idle > 1800) requestKey('stalled');
@@ -477,7 +512,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
             if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } ms = null; }
             if (video.src) { try { URL.revokeObjectURL(video.src); } catch { /* ignore */ } }
         };
-    }, [url, useMSE, hasWC, hasMSE, preferMSE, params.wantInput, params.vnc, params.w]);
+    }, [url, useMSE, hasWC, hasMSE, preferMSE, params.wantInput, params.vnc, params.w, silentFallbackMs]);
 
     useEffect(() => {
         renegotiateRef.current(streamWidth);

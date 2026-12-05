@@ -131,7 +131,7 @@ import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopCo
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
 import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
 import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
-import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
+import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
 import { wakeFailureReason } from './desktopWake';
@@ -4514,6 +4514,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             : stageRef.current?.clientWidth || embedded || globalThis.innerWidth || 1280;
         return desktopStreamWidthForSurface(cssWidth * px);
     };
+    // A phone or tablet picture is its H.264 stream when the desktop
+    // published one. The frame route stays the fallback: the viewer falls
+    // back to it when the stream keeps failing.
+    const androidStreamSource = useMemo(() => {
+        if (!selectedAndroid || !shownDesktopUrl) return '';
+        return h264FrameSrc(shownDesktopUrl);
+    }, [selectedAndroid, shownDesktopUrl]);
+
     const desktopFrameSource = useMemo(() => {
         const stream = { w: desktopStageStreamWidth(false), ...(stageInteractive ? {} : { fps: 10 }) };
         return desktopViewerSrc(desktopFrameSrc(shownDesktopUrl, stageInteractive), desktopViewer, stream);
@@ -10255,6 +10263,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             ) : selectedAndroid ? (
                                 <DesktopBotAndroidScreen
                                     botId={selected.id}
+                                    streamURL={androidStreamSource}
                                     labels={{
                                         fetching: text.androidFetching,
                                         stale: text.androidStale,

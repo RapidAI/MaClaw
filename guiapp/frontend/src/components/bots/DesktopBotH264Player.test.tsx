@@ -52,6 +52,9 @@ class FakeSocket {
 const sockets: FakeSocket[] = [];
 
 const PAGE = 'http://hub.example/api/v1/desktop-handoff/abc/h264.html?view_only=1&vnc=vnc.html%3Fautoconnect%3D1';
+// An android device has no noVNC page: its stream URL carries no vnc
+// query, and the caller still has to learn that the stream is silent.
+const PHONE_PAGE = 'http://desktop.example/v1/desktops/tunnel/0123456789abcdef/h264/h264.html?view_only=1';
 
 beforeEach(() => {
     sockets.length = 0;
@@ -83,6 +86,26 @@ describe('DesktopBotH264Player', () => {
             // The player keeps retrying: the parent may refuse the handover.
             expect(sockets.length).toBeGreaterThan(1);
         } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('reports a stream that opens but never paints', async () => {
+        const onStreamFailed = vi.fn();
+        vi.useFakeTimers();
+        // The fake timers do not move performance.now(), and the player
+        // measures its silence with it. Date.now() does move with them.
+        const realPerformance = globalThis.performance;
+        vi.stubGlobal('performance', { now: () => Date.now() });
+        try {
+            render(<DesktopBotH264Player url={PHONE_PAGE} streamWidth={0} onStreamFailed={onStreamFailed} silentFallbackMs={8000} />);
+            await act(async () => { await Promise.resolve(); });
+            const sock = sockets[sockets.length - 1];
+            // The socket reaches the server, and no picture ever comes.
+            await act(async () => { sock.open(); await vi.advanceTimersByTimeAsync(9000); });
+            expect(onStreamFailed).toHaveBeenCalledWith('');
+        } finally {
+            vi.stubGlobal('performance', realPerformance);
             vi.useRealTimers();
         }
     });
