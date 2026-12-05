@@ -67,6 +67,13 @@ const (
 	// two seconds for a new one.
 	redroidH264GOP = 10
 
+	// redroidH264KeySeconds is the time between two key frames. The
+	// frame count above is only a cap: a device that captures slowly
+	// would write its next key frame many seconds later, and a viewer
+	// that needs one would wait that long. The reference implementation
+	// uses the same two seconds (H264_GOP_SECONDS).
+	redroidH264KeySeconds = 2
+
 	// redroidH264MaxQueue is how many access units a slow viewer may
 	// have waiting. Past that the deltas are dropped and the viewer asks
 	// for a key frame.
@@ -335,6 +342,11 @@ func redroidH264FFmpegArgs(width, height, outWidth, outHeight, fps int) []string
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 		"-profile:v", "baseline", "-level", "4.1",
 		"-g", strconv.Itoa(redroidH264GOP), "-bf", "0",
+		// The key frame interval is a time, not a frame count. A device
+		// that captures slowly would write its next key frame many
+		// seconds later, and a viewer that lost its chain would wait
+		// that long for a picture it can decode.
+		"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", redroidH264KeySeconds),
 		"-b:v", strconv.Itoa(redroidH264Bitrate),
 		"-maxrate", strconv.Itoa(redroidH264Bitrate),
 		"-bufsize", strconv.Itoa(redroidH264Bitrate/2),
@@ -509,18 +521,34 @@ func (e *redroidH264Encoder) subscribe(v *redroidH264Viewer) {
 	e.viewers[v] = struct{}{}
 	e.lastSeen = time.Now()
 	e.gen++
-	for _, frame := range e.gop {
-		v.push(frame)
-	}
+	gop := e.lastGOPLocked()
 	start := !e.running || e.dead
 	if start {
 		e.running = true
 		e.dead = false
 	}
 	e.mu.Unlock()
+	// The cached chain goes to this viewer alone, ahead of the live
+	// pictures: it has a picture at once instead of waiting for the next
+	// key frame the encoder writes.
+	v.replay(gop)
 	if start {
 		e.start()
 	}
+}
+
+// lastGOPLocked is the cached chain that starts at the last key frame. A
+// viewer that joins late needs a whole chain: a delta without the key
+// frame it belongs to cannot be decoded.
+func (e *redroidH264Encoder) lastGOPLocked() []redroidH264Frame {
+	for i := len(e.gop) - 1; i >= 0; i-- {
+		if e.gop[i].Key {
+			out := make([]redroidH264Frame, len(e.gop)-i)
+			copy(out, e.gop[i:])
+			return out
+		}
+	}
+	return nil
 }
 
 // unsubscribe drops a viewer. The encoder lingers: a reconnect inside the
@@ -808,13 +836,18 @@ type redroidH264Viewer struct {
 }
 
 // push queues one access unit for this viewer.
+//
+// The queue is the viewer's backlog. A viewer that cannot keep up loses
+// the deltas, not the key frame: without a new one the chain it has is
+// useless. A delta whose reference was dropped cannot be decoded, so it
+// is not queued at all until the next key frame arrives.
 func (v *redroidH264Viewer) push(frame redroidH264Frame) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.closed {
 		return
 	}
-	if len(v.queue) >= redroidH264MaxQueue {
+	if len(v.queue) >= redroidH264MaxQueue && !frame.Key {
 		// A viewer that cannot keep up loses the deltas, not the key
 		// frame: without a new one the chain it has is useless.
 		kept := v.queue[:0]
@@ -826,15 +859,53 @@ func (v *redroidH264Viewer) push(frame redroidH264Frame) {
 		v.queue = kept
 		v.needKey = true
 	}
+	if v.needKey && !frame.Key {
+		// The chain is broken: a delta without its key frame is noise to
+		// the decoder. The viewer waits for the next key frame.
+		return
+	}
+	if frame.Key {
+		// Everything queued before a key frame belongs to the chain it
+		// replaces.
+		v.queue = nil
+		v.needKey = false
+	}
 	v.queue = append(v.queue, frame)
 	v.cond.Signal()
 }
 
+// replay queues a cached chain for this viewer alone. The chain starts at
+// a key frame, so a viewer that joins late has a picture at once instead
+// of waiting for the next key frame the encoder writes.
+func (v *redroidH264Viewer) replay(gop []redroidH264Frame) {
+	if len(gop) == 0 {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return
+	}
+	v.queue = append(v.queue[:0], gop...)
+	v.needKey = false
+	v.cond.Signal()
+}
+
 // next waits for the next access unit.
+//
+// A delta is never handed out while the viewer waits for a key frame: the
+// decoder would refuse it and the picture would freeze on the last frame
+// it understood.
 func (v *redroidH264Viewer) next() (redroidH264Frame, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for len(v.queue) == 0 && !v.closed {
+	for {
+		for len(v.queue) > 0 && v.needKey && !v.queue[0].Key {
+			v.queue = v.queue[1:]
+		}
+		if len(v.queue) > 0 || v.closed {
+			break
+		}
 		v.cond.Wait()
 	}
 	if v.closed && len(v.queue) == 0 {

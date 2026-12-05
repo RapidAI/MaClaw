@@ -220,6 +220,82 @@ func TestRedroidH264FFmpegArgs(t *testing.T) {
 			t.Fatalf("args are missing %q: %s", want, joined)
 		}
 	}
+	// The key frame interval is a time, not a frame count. A device that
+	// captures slowly would otherwise write its next key frame many
+	// seconds later, and a viewer that lost its chain would wait that
+	// long for a picture it can decode.
+	if !strings.Contains(joined, "-force_key_frames expr:gte(t,n_forced*2)") {
+		t.Fatalf("the key frame interval is not a time: %s", joined)
+	}
+}
+
+// A viewer that falls behind loses its deltas, and a delta whose key frame
+// was dropped is never handed out: the decoder cannot use it, and the
+// picture would freeze on the last frame it understood.
+func TestRedroidH264ViewerWaitsForAKeyFrameAfterTheQueueOverflows(t *testing.T) {
+	viewer := &redroidH264Viewer{}
+	viewer.cond = sync.NewCond(&viewer.mu)
+	viewer.push(redroidH264Frame{Data: []byte{0x65}, Key: true, Seq: 1})
+	for i := 0; i < redroidH264MaxQueue+2; i++ {
+		viewer.push(redroidH264Frame{Data: []byte{0x41}, Key: false, Seq: uint64(2 + i)})
+	}
+	// The key frame is still there: without a new one the chain is
+	// useless.
+	frame, ok := viewer.next()
+	if !ok || !frame.Key {
+		t.Fatalf("the key frame is gone: %+v %v", frame, ok)
+	}
+	// A delta that arrives now belongs to the broken chain, so it is not
+	// queued at all.
+	viewer.push(redroidH264Frame{Data: []byte{0x41}, Key: false, Seq: 99})
+	viewer.mu.Lock()
+	queued := len(viewer.queue)
+	needKey := viewer.needKey
+	viewer.mu.Unlock()
+	if !needKey {
+		t.Fatal("the viewer does not wait for a key frame")
+	}
+	if queued != 0 {
+		t.Fatalf("%d deltas are still queued", queued)
+	}
+	// The next key frame ends the wait and clears the backlog.
+	viewer.push(redroidH264Frame{Data: []byte{0x65}, Key: true, Seq: 100})
+	frame, ok = viewer.next()
+	if !ok || !frame.Key || frame.Seq != 100 {
+		t.Fatalf("the key frame did not arrive: %+v %v", frame, ok)
+	}
+}
+
+// A viewer that joins late gets the cached chain, so it has a picture at
+// once instead of waiting for the next key frame the encoder writes.
+func TestRedroidH264ViewerGetsTheCachedChainWhenItJoins(t *testing.T) {
+	enc := &redroidH264Encoder{
+		viewers: map[*redroidH264Viewer]struct{}{},
+		width:   1080,
+		height:  2400,
+		running: true,
+	}
+	enc.gop = []redroidH264Frame{
+		{Data: []byte{0x65}, Key: true, Seq: 1},
+		{Data: []byte{0x41}, Key: false, Seq: 2},
+		{Data: []byte{0x41}, Key: false, Seq: 3},
+	}
+	viewer := &redroidH264Viewer{enc: enc}
+	viewer.cond = sync.NewCond(&viewer.mu)
+	enc.subscribe(viewer)
+	frame, ok := viewer.next()
+	if !ok || !frame.Key {
+		t.Fatalf("the chain does not start with a key frame: %+v %v", frame, ok)
+	}
+	if frame.Seq != 1 {
+		t.Fatalf("the chain starts at %d", frame.Seq)
+	}
+	for _, want := range []uint64{2, 3} {
+		frame, ok = viewer.next()
+		if !ok || frame.Seq != want {
+			t.Fatalf("the chain is broken at %d: %+v %v", want, frame, ok)
+		}
+	}
 }
 
 // The encoded picture keeps the device's aspect ratio.
