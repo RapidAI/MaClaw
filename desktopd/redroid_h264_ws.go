@@ -100,7 +100,7 @@ func (s *Service) streamRedroidH264(w http.ResponseWriter, r *http.Request, view
 	}
 	viewer := &redroidH264Viewer{conn: conn}
 	viewer.cond = sync.NewCond(&viewer.mu)
-	key := redroidDisplayKey(view.TenantID, view.DesktopUser)
+	key := redroidH264EncoderKey(view.TenantID, view.DesktopUser)
 	enc := s.redroidH264EncoderFor(view, key)
 	enc.subscribe(viewer)
 	defer func() {
@@ -183,7 +183,8 @@ func (v *redroidH264Viewer) width() int {
 	if v.enc == nil {
 		return 0
 	}
-	w, _ := redroidH264Scale(v.enc.view.Width, v.enc.view.Height, 0)
+	width, height := v.enc.size()
+	w, _ := redroidH264Scale(width, height, 0)
 	return w
 }
 
@@ -192,7 +193,8 @@ func (v *redroidH264Viewer) height() int {
 	if v.enc == nil {
 		return 0
 	}
-	_, h := redroidH264Scale(v.enc.view.Width, v.enc.view.Height, 0)
+	width, height := v.enc.size()
+	_, h := redroidH264Scale(width, height, 0)
 	return h
 }
 

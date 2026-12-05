@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,6 +175,17 @@ type nopWriteCloser struct{ io.Writer }
 
 func (nopWriteCloser) Close() error { return nil }
 
+// testRedroidH264Picture is a raw picture the way android's screencap
+// writes one: the size and the format first, then the pixels.
+func testRedroidH264Picture(width, height int) []byte {
+	out := make([]byte, redroidH264RawHeader+width*height*4)
+	binary.LittleEndian.PutUint32(out[0:4], uint32(width))
+	binary.LittleEndian.PutUint32(out[4:8], uint32(height))
+	binary.LittleEndian.PutUint32(out[8:12], uint32(redroidH264FormatRGBA))
+	binary.LittleEndian.PutUint32(out[12:16], 1)
+	return out
+}
+
 // newRedroidH264Service builds a service with one remembered phone and a
 // stand-in device and encoder.
 func newRedroidH264Service(t *testing.T) (*Service, string) {
@@ -199,10 +212,15 @@ func newRedroidH264Service(t *testing.T) (*Service, string) {
 	}
 	svc.RunHostBytes = func(ctx context.Context, args ...string) ([]byte, string, error) {
 		time.Sleep(5 * time.Millisecond)
-		return make([]byte, redroidH264RawHeader+64*32*4), "", nil
+		return testRedroidH264Picture(64, 32), "", nil
 	}
-	svc.RunHostStream = func(ctx context.Context, name string, args []string) (io.WriteCloser, io.ReadCloser, error) {
-		return nopWriteCloser{io.Discard}, io.NopCloser(bytes.NewReader(testAnnexBStream())), nil
+	svc.RunHostStream = func(ctx context.Context, name string, args []string) (*HostStream, error) {
+		return &HostStream{
+			Stdin:  nopWriteCloser{io.Discard},
+			Stdout: io.NopCloser(bytes.NewReader(testAnnexBStream())),
+			Stderr: strings.NewReader(""),
+			Wait:   func() error { return nil },
+		}, nil
 	}
 	return svc, userKey
 }
@@ -280,6 +298,77 @@ func TestRedroidH264StreamServesThePictureOverTheSocket(t *testing.T) {
 	if int(payloadLen) == 0 || !bytes.Contains(data[8+headerLen:], []byte{0x65}) {
 		t.Fatalf("frame payload %x", data[8+headerLen:])
 	}
+}
+
+// The encoder is started again when its process dies. A stream that
+// goes quiet is the failure this guards: the viewer would wait for
+// frames that never come.
+func TestRedroidH264EncoderStartsAgainAfterTheProcessDies(t *testing.T) {
+	svc, _ := newRedroidH264Service(t)
+	var mu sync.Mutex
+	starts := 0
+	svc.RunHostStream = func(ctx context.Context, name string, args []string) (*HostStream, error) {
+		mu.Lock()
+		starts++
+		mu.Unlock()
+		return &HostStream{
+			Stdin:  nopWriteCloser{io.Discard},
+			Stdout: io.NopCloser(bytes.NewReader(testAnnexBStream())),
+			Stderr: strings.NewReader("the encoder died"),
+			Wait:   func() error { return errors.New("exit status 1") },
+		}, nil
+	}
+	view := svc.redroidDisplays[redroidDisplayKey("t1", "u1::desk::bot_b1")]
+	enc := svc.redroidH264EncoderFor(view, "restart")
+	viewer := &redroidH264Viewer{enc: enc}
+	viewer.cond = sync.NewCond(&viewer.mu)
+	enc.subscribe(viewer)
+	defer enc.unsubscribe(viewer)
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := starts
+		mu.Unlock()
+		if n >= 2 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	n := starts
+	mu.Unlock()
+	t.Fatalf("the encoder started %d times, it was not started again", n)
+}
+
+// The encoder gives up after a few quick deaths, and the viewer is closed
+// with it: a socket that stays open with no frames is a screen that stays
+// black.
+func TestRedroidH264EncoderGivesUpAndClosesTheViewer(t *testing.T) {
+	svc, _ := newRedroidH264Service(t)
+	svc.RunHostStream = func(ctx context.Context, name string, args []string) (*HostStream, error) {
+		return &HostStream{
+			Stdin:  nopWriteCloser{io.Discard},
+			Stdout: io.NopCloser(bytes.NewReader(nil)),
+			Stderr: strings.NewReader("the encoder died"),
+			Wait:   func() error { return errors.New("exit status 1") },
+		}, nil
+	}
+	view := svc.redroidDisplays[redroidDisplayKey("t1", "u1::desk::bot_b1")]
+	enc := svc.redroidH264EncoderFor(view, "giveup")
+	viewer := &redroidH264Viewer{enc: enc}
+	viewer.cond = sync.NewCond(&viewer.mu)
+	enc.subscribe(viewer)
+	defer enc.unsubscribe(viewer)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := viewer.next(); !ok {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the viewer was left waiting for a frame that never came")
 }
 
 // The published URL carries the tunnel shape the Hub handoff proxy

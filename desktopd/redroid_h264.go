@@ -85,6 +85,18 @@ const (
 
 	// redroidH264WriteTimeout bounds one write to a viewer.
 	redroidH264WriteTimeout = 10 * time.Second
+
+	// redroidH264MaxRestarts is how often the encoder is started again
+	// after it died. Three quick deaths in a row give up: a device that
+	// cannot be captured is not fixed by retrying.
+	redroidH264MaxRestarts = 3
+
+	// redroidH264RestartDelay is the pause between two encoder starts.
+	redroidH264RestartDelay = 500 * time.Millisecond
+
+	// redroidH264FormatRGBA is the pixel format android's screencap
+	// writes for a raw picture.
+	redroidH264FormatRGBA = 1
 )
 
 // redroidH264StartCode is the four byte Annex B start code every NAL of
@@ -313,24 +325,34 @@ func redroidH264Scale(width, height, want int) (int, int) {
 	return want, outHeight
 }
 
+// redroidH264Picture is one raw device picture: the pixels and the
+// size the device reported in the header adb writes in front of them.
+type redroidH264Picture struct {
+	Pixels []byte
+	Width  int
+	Height int
+}
+
 // redroidH264Capture reads one raw device picture and drops the header
-// adb writes in front of it.
-func (s *Service) redroidH264Capture(ctx context.Context, view redroidDisplay) ([]byte, error) {
+// adb writes in front of it. The header says how big the picture is, so
+// a device that was resized is noticed instead of feeding the encoder a
+// frame of the wrong length.
+func (s *Service) redroidH264Capture(ctx context.Context, view redroidDisplay) (redroidH264Picture, error) {
 	serial := strings.TrimSpace(view.Serial)
 	if serial == "" {
-		return nil, fmt.Errorf("%w: android adb serial is missing", ErrInvalid)
+		return redroidH264Picture{}, fmt.Errorf("%w: android adb serial is missing", ErrInvalid)
 	}
 	// One capture at a time per device. The frame poll and this stream
 	// share the device, and two exec-outs on one adb device split the
 	// picture.
 	unlock, err := s.lockADBSerialAs(ctx, serial, true)
 	if err != nil {
-		return nil, err
+		return redroidH264Picture{}, err
 	}
 	defer unlock()
 	raw, stderr, err := s.hostCommandBytes(ctx, desktop.RedroidScreencapRawArgs(view.ADBPort)...)
 	if err != nil {
-		return nil, err
+		return redroidH264Picture{}, err
 	}
 	if len(raw) <= redroidH264RawHeader {
 		note := strings.TrimSpace(stderr)
@@ -338,11 +360,33 @@ func (s *Service) redroidH264Capture(ctx context.Context, view redroidDisplay) (
 			note = note[:180]
 		}
 		if note != "" {
-			return nil, fmt.Errorf("%w: android raw screencap is empty: %s", ErrDocker, note)
+			return redroidH264Picture{}, fmt.Errorf("%w: android raw screencap is empty: %s", ErrDocker, note)
 		}
-		return nil, fmt.Errorf("%w: android raw screencap is empty", ErrDocker)
+		return redroidH264Picture{}, fmt.Errorf("%w: android raw screencap is empty", ErrDocker)
 	}
-	return raw[redroidH264RawHeader:], nil
+	width, height, format := redroidH264HeaderSize(raw[:redroidH264RawHeader])
+	if format != redroidH264FormatRGBA {
+		return redroidH264Picture{}, fmt.Errorf("%w: android raw screencap format %d is not rgba", ErrDocker, format)
+	}
+	pixels := raw[redroidH264RawHeader:]
+	if width <= 0 || height <= 0 || len(pixels) != width*height*4 {
+		return redroidH264Picture{}, fmt.Errorf("%w: android raw screencap is %d bytes for %dx%d", ErrDocker, len(pixels), width, height)
+	}
+	return redroidH264Picture{Pixels: pixels, Width: width, Height: height}, nil
+}
+
+// redroidH264HeaderSize reads the size and the pixel format out of the
+// header android's screencap writes in front of a raw picture: the width
+// and the height as little endian uint32, then the format and the colour
+// space. Format 1 is RGBA.
+func redroidH264HeaderSize(header []byte) (int, int, int) {
+	if len(header) < 12 {
+		return 0, 0, 0
+	}
+	read := func(at int) int {
+		return int(binary.LittleEndian.Uint32(header[at : at+4]))
+	}
+	return read(0), read(4), read(8)
 }
 
 // redroidH264Frame is one access unit on its way to a viewer.
@@ -370,6 +414,15 @@ type redroidH264Encoder struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	lastSeen time.Time
+	// dead is set when the encoder gave up. A viewer that joins later
+	// starts a fresh encoder instead of waiting for frames that will
+	// never come.
+	dead bool
+	// width and height are the device size the encoder was told. A
+	// device that was resized changes them, and the encoder restarts
+	// with the new size.
+	width  int
+	height int
 	// gen counts the viewers that joined. The linger uses it to tell a
 	// reconnect from a viewer that never came back.
 	gen uint64
@@ -385,7 +438,7 @@ func (s *Service) redroidH264EncoderFor(view redroidDisplay, key string) *redroi
 	}
 	enc := s.redroidH264[key]
 	if enc == nil {
-		enc = &redroidH264Encoder{svc: s, key: key, view: view, viewers: map[*redroidH264Viewer]struct{}{}}
+		enc = &redroidH264Encoder{svc: s, key: key, view: view, viewers: map[*redroidH264Viewer]struct{}{}, width: view.Width, height: view.Height}
 		s.redroidH264[key] = enc
 	}
 	return enc
@@ -410,9 +463,10 @@ func (e *redroidH264Encoder) subscribe(v *redroidH264Viewer) {
 	for _, frame := range e.gop {
 		v.push(frame)
 	}
-	start := !e.running
+	start := !e.running || e.dead
 	if start {
 		e.running = true
+		e.dead = false
 	}
 	e.mu.Unlock()
 	if start {
@@ -502,23 +556,122 @@ func (e *redroidH264Encoder) start() {
 	go e.run(ctx)
 }
 
-// run is the encoder process and the reader of its output.
+// run keeps the encoder alive. The encoder is a child process, and a
+// child process dies: the device may be gone, the host may be busy, the
+// encoder may have hit a frame it could not read. None of those is a
+// reason to leave the viewer with a silent stream, so the encoder is
+// started again. Three quick deaths in a row give up.
 func (e *redroidH264Encoder) run(ctx context.Context) {
 	defer close(e.done)
-	width, height := e.view.Width, e.view.Height
+	failures := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		started := time.Now()
+		err := e.runOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("desktopd: h264 %s encoder stopped: %v", e.key, err)
+		}
+		// An encoder that ran for a while was healthy, so its death does
+		// not count as a failure. One that died right away does.
+		if time.Since(started) > 5*time.Second {
+			failures = 1
+		} else {
+			failures++
+		}
+		if failures >= redroidH264MaxRestarts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(redroidH264RestartDelay):
+		}
+	}
+	e.markDead()
+}
+
+// runOnce is one encoder process: the capture loop that feeds it and the
+// reader that turns its bytes into access units.
+func (e *redroidH264Encoder) runOnce(ctx context.Context) error {
+	width, height := e.size()
 	if width <= 0 || height <= 0 {
-		log.Printf("desktopd: h264 %s has no device size", e.key)
-		return
+		return fmt.Errorf("the device size is unknown")
 	}
 	outWidth, outHeight := redroidH264Scale(width, height, 0)
-	stdin, stdout, err := e.svc.runHostStream(ctx, "ffmpeg", redroidH264FFmpegArgs(width, height, outWidth, outHeight, redroidH264FPS))
+	stream, err := e.svc.runHostStream(ctx, "ffmpeg", redroidH264FFmpegArgs(width, height, outWidth, outHeight, redroidH264FPS))
 	if err != nil {
-		log.Printf("desktopd: h264 %s could not start the encoder: %v", e.key, err)
-		return
+		return fmt.Errorf("the encoder did not start: %w", err)
 	}
-	defer stdout.Close()
-	go e.captureLoop(ctx, stdin)
-	e.readLoop(ctx, stdout)
+	go e.captureLoop(ctx, stream.Stdin)
+	readErr := e.readLoop(ctx, stream.Stdout)
+	// The capture loop may still be writing: close the encoder's input
+	// so it stops on its own instead of waiting for a frame that is not
+	// coming.
+	if closer, ok := stream.Stdin.(io.Closer); ok {
+		_ = closer.Close()
+	}
+	waitErr := error(nil)
+	if stream.Wait != nil {
+		waitErr = stream.Wait()
+	}
+	return e.describeEnd(readErr, waitErr, stream.Stderr)
+}
+
+// describeEnd says why the encoder stopped. The encoder's own error text
+// is the answer to every question about a stream that went quiet.
+func (e *redroidH264Encoder) describeEnd(readErr, waitErr error, stderr io.Reader) error {
+	parts := make([]string, 0, 3)
+	if readErr != nil {
+		parts = append(parts, readErr.Error())
+	}
+	if waitErr != nil {
+		parts = append(parts, waitErr.Error())
+	}
+	if tail, ok := stderr.(interface{ String() string }); ok {
+		if text := tail.String(); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s", strings.Join(parts, "; "))
+}
+
+// size is the device size the encoder is told about.
+func (e *redroidH264Encoder) size() (int, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.width, e.height
+}
+
+// setSize records a new device size. The encoder that was told the old
+// size cannot read the new frames, so it is restarted with them.
+func (e *redroidH264Encoder) setSize(width, height int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.width, e.height = width, height
+}
+
+// markDead gives up on the encoder and tells the viewers, so a viewer
+// stops waiting for frames that will not come.
+func (e *redroidH264Encoder) markDead() {
+	e.mu.Lock()
+	e.running = false
+	e.dead = true
+	viewers := make([]*redroidH264Viewer, 0, len(e.viewers))
+	for v := range e.viewers {
+		viewers = append(viewers, v)
+	}
+	e.mu.Unlock()
+	for _, v := range viewers {
+		v.encoderGone()
+	}
 }
 
 // captureLoop feeds the encoder with raw device pictures.
@@ -527,7 +680,7 @@ func (e *redroidH264Encoder) captureLoop(ctx context.Context, stdin io.Writer) {
 		if ctx.Err() != nil {
 			return
 		}
-		frame, err := e.svc.redroidH264Capture(ctx, e.view)
+		picture, err := e.svc.redroidH264Capture(ctx, e.view)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -540,14 +693,22 @@ func (e *redroidH264Encoder) captureLoop(ctx context.Context, stdin io.Writer) {
 			}
 			continue
 		}
-		if _, err := stdin.Write(frame); err != nil {
+		width, height := e.size()
+		if picture.Width != width || picture.Height != height {
+			// The device was resized. The encoder was told the old size,
+			// so it is restarted with the new one.
+			e.setSize(picture.Width, picture.Height)
+			log.Printf("desktopd: h264 %s device size is now %dx%d, restarting the encoder", e.key, picture.Width, picture.Height)
+			return
+		}
+		if _, err := stdin.Write(picture.Pixels); err != nil {
 			return
 		}
 	}
 }
 
 // readLoop turns the encoder's bytes into access units.
-func (e *redroidH264Encoder) readLoop(ctx context.Context, stdout io.Reader) {
+func (e *redroidH264Encoder) readLoop(ctx context.Context, stdout io.Reader) error {
 	splitter := &redroidH264Splitter{}
 	buf := make([]byte, 64*1024)
 	for {
@@ -561,10 +722,7 @@ func (e *redroidH264Encoder) readLoop(ctx context.Context, stdout io.Reader) {
 			for _, unit := range splitter.close() {
 				e.publish(unit)
 			}
-			if ctx.Err() == nil {
-				log.Printf("desktopd: h264 %s encoder stopped: %v", e.key, err)
-			}
-			return
+			return err
 		}
 	}
 }
@@ -637,6 +795,26 @@ func (v *redroidH264Viewer) close() {
 	v.cond.Broadcast()
 }
 
+// encoderGone ends the viewer because the encoder gave up. The socket is
+// closed with it, so the player falls back to the frame route instead of
+// waiting for a frame that will never come.
+func (v *redroidH264Viewer) encoderGone() {
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return
+	}
+	v.closed = true
+	v.mu.Unlock()
+	v.cond.Broadcast()
+}
+
+// redroidH264EncoderKey names one encoder in the log. The key is
+// printable, so the log stays a text file that grep can read.
+func redroidH264EncoderKey(tenantID, desktopUser string) string {
+	return strings.TrimSpace(tenantID) + "/" + strings.TrimSpace(desktopUser)
+}
+
 // redroidH264Header is the JSON header of one binary video message.
 type redroidH264Header struct {
 	Seq   uint64 `json:"seq"`
@@ -689,56 +867,105 @@ func (s *Service) redroidH264URL(userKey string) (string, error) {
 	return tunnelEndpoint(base, userKey, redroidH264Kind, s.redroidH264Token(userKey), "h264.html", "")
 }
 
+// HostStream is a host process the encoder drives: the device's raw
+// frames go in on Stdin, the encoded access units come out on Stdout.
+// Stderr carries the encoder's own error text and Wait reports how the
+// process ended. Both are what a silent stream has to be explained
+// with.
+type HostStream struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.Reader
+	Wait   func() error
+}
+
 // HostStreamRunner starts a host process that reads on stdin and writes
 // on stdout. The H.264 encoder uses it: the device's raw frames go in and
 // the encoded access units come out.
-type HostStreamRunner func(ctx context.Context, name string, args []string) (io.WriteCloser, io.ReadCloser, error)
+type HostStreamRunner func(ctx context.Context, name string, args []string) (*HostStream, error)
 
 // runHostStream starts the encoder process.
-func (s *Service) runHostStream(ctx context.Context, name string, args []string) (io.WriteCloser, io.ReadCloser, error) {
+func (s *Service) runHostStream(ctx context.Context, name string, args []string) (*HostStream, error) {
 	if s != nil && s.RunHostStream != nil {
 		return s.RunHostStream(ctx, name, args)
 	}
 	return defaultRunHostStream(ctx, name, args)
 }
 
-// defaultRunHostStream runs the real process. Closing the reader stops it.
-func defaultRunHostStream(ctx context.Context, name string, args []string) (io.WriteCloser, io.ReadCloser, error) {
+// defaultRunHostStream runs the real process. The encoder's error text
+// is kept and the child is reaped, so a stream that goes quiet says why
+// and leaves no zombie behind.
+func defaultRunHostStream(ctx context.Context, name string, args []string) (*HostStream, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, " \t\r\n\x00") {
-		return nil, nil, fmt.Errorf("%w: host command is invalid", ErrInvalid)
+		return nil, fmt.Errorf("%w: host command is invalid", ErrInvalid)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	tail := &redroidH264Tail{max: 8 * 1024}
+	cmd.Stderr = tail
 	if err := cmd.Start(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return stdin, &redroidH264Process{ReadCloser: stdout, cmd: cmd}, nil
+	return &HostStream{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: tail,
+		Wait:   cmd.Wait,
+	}, nil
 }
 
-// redroidH264Process stops the encoder when its output is closed.
-type redroidH264Process struct {
-	io.ReadCloser
-	cmd *exec.Cmd
+// redroidH264Tail keeps the last bytes a process wrote to stderr. The
+// encoder's error text is short, and the tail is enough to say why the
+// encoder stopped.
+type redroidH264Tail struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
 }
 
-func (p *redroidH264Process) Close() error {
-	if p == nil {
-		return nil
+// Write keeps the tail of the stream.
+func (t *redroidH264Tail) Write(p []byte) (int, error) {
+	if t == nil {
+		return len(p), nil
 	}
-	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if t.max > 0 && len(t.buf) > t.max {
+		t.buf = t.buf[len(t.buf)-t.max:]
 	}
-	return p.ReadCloser.Close()
+	return len(p), nil
+}
+
+// Read serves the tail as a reader, so the tail can stand in for the
+// encoder's error stream. It does not consume the tail: the text is
+// still there for the log.
+func (t *redroidH264Tail) Read(p []byte) (int, error) {
+	text := t.String()
+	if text == "" {
+		return 0, io.EOF
+	}
+	return copy(p, text), nil
+}
+
+// String is the tail of the stream as text.
+func (t *redroidH264Tail) String() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
 }
 
 // redroidH264SpecOf is the desktop spec of one remembered display, so the
