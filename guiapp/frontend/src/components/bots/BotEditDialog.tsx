@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEv
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { BotAvatar } from './BotAvatar';
 import { BOT_COLORS, BOT_SHAPES, type BotAppearance, type BotShape } from './botAppearance';
+import { DesktopTypeIcon } from './DesktopTypeIcon';
 
 export type BotEditDialogLabels = {
     title: string;
@@ -26,8 +27,9 @@ export type BotServerChoice = {
     label: string;
 };
 
-/** One desktop kind a computer bot can bind: the remote Linux desktop, or an
- * Android tablet/phone container. The bot keeps the kind for its lifetime. */
+/** One cloud container kind offered as its own row at the end of the
+ * computer list: an Android tablet or phone container. A container bot has no
+ * machine — it provisions its own redroid desktop. */
 export type BotDesktopTypeChoice = {
     id: string;
     label: string;
@@ -54,44 +56,54 @@ export type BotComputerChoice = {
     unavailable?: boolean;
     /** Line shown in place of the switch while unavailable. */
     unavailableText?: string;
-    /** Local servers with MaClawSrv. Empty hides the picker. */
+    /** Local servers with MaClawSrv — the agent can run on these. */
     servers?: BotServerChoice[];
-    /** Initially selected server. Empty is the cloud computer. */
+    /** The account's active server, preselected when listed. Empty is the cloud computer. */
     server?: string;
     /** False when this account has no assigned cloud computer: the cloud radio hides and the choice is local only. */
     cloudAvailable?: boolean;
     /** Why the cloud option is unavailable, shown when local servers are listed. */
     cloudHint?: string;
+    /** Label of the cloud radio row. */
     cloudLabel?: string;
-    localLabel?: string;
-    serverLegend?: string;
-    /** Shown when local is selected but that server is no longer listed. */
+    /** Shown when the picked server is no longer listed. */
     serverMissing?: string;
-    /** Desktop kinds the create dialog offers. Empty hides the kind picker. */
-    desktopTypes?: BotDesktopTypeChoice[];
-    /** Initially selected desktop kind. Empty is the first offered kind. */
-    desktopType?: string;
-    /** Legend for the desktop-kind radios. */
-    desktopTypeLegend?: string;
-    /** Computers the user owns. Empty hides the picker. */
+    /** Cloud container kinds (Android tablet/phone) offered as rows after the
+     * machines. Empty hides those rows. */
+    containerTypes?: BotDesktopTypeChoice[];
+    /** Row tag for the container rows (they are cloud containers, no machine). */
+    containerTag?: string;
+    /** Computers the user owns — the screens a bot can drive. Machines that
+     * also host a srv appear once, as server rows (the agent runs there). */
     computers?: BotOwnComputerChoice[];
     /** Initially selected own computer. Empty is the cloud computer. */
     computerNodeID?: string;
-    /** Legend for the own-computer radios. */
+    /** Legend for the merged computer radios. */
     computerLegend?: string;
-    /** The cloud computer as a screen choice. */
-    computerCloudLabel?: string;
-
+    /** Row tag for a machine that runs the bot itself (a srv server). */
+    runHereTag?: string;
+    /** Row tag for a machine the cloud bot drives from afar. */
+    runCloudTag?: string;
+    /** One-line explanation of the run-here vs driven-remotely model. */
+    computerHint?: string;
 };
 
-function initialComputerChoice(computer?: BotComputerChoice): { place: 'cloud' | 'local'; server: string } {
-    const servers = computer?.servers ?? [];
-    const next = (computer?.server || '').trim();
-    if (servers.some(item => item.id === next)) return { place: 'local', server: next };
-    if (computer?.cloudAvailable === false && servers.length > 0) {
-        return { place: 'local', server: servers[0]?.id || '' };
+/** One merged row of the computer list: the cloud (''), a srv server (agent
+ * runs there), an own computer the cloud bot drives, or an Android container
+ * (its own cloud desktop). The desktop type rides the row — a device's kind
+ * is fixed, so picking the device picks the type. */
+type BotComputerPick = '' | `srv:${string}` | `scr:${string}` | `and:${string}`;
+
+function initialComputerPick(computer?: BotComputerChoice): BotComputerPick {
+    const wantScreen = (computer?.computerNodeID || '').trim();
+    if (wantScreen && (computer?.computers ?? []).some(item => item.id === wantScreen)) return `scr:${wantScreen}`;
+    const wantSrv = (computer?.server || '').trim();
+    if (wantSrv && (computer?.servers ?? []).some(item => item.id === wantSrv)) return `srv:${wantSrv}`;
+    if (computer?.cloudAvailable === false) {
+        const first = (computer?.servers ?? [])[0]?.id;
+        if (first) return `srv:${first}`;
     }
-    return { place: 'cloud', server: servers[0]?.id || '' };
+    return '';
 }
 
 type BotEditDialogProps = {
@@ -132,38 +144,28 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     const [color, setColor] = useState(initialAppearance?.color || BOT_COLORS[0]);
     const [shape, setShape] = useState<BotShape>(initialAppearance?.shape || 'circle');
     const [needsComputer, setNeedsComputer] = useState(computer ? !computer.locked : true);
-    const openingChoice = initialComputerChoice(computer);
-    const [place, setPlace] = useState<'cloud' | 'local'>(openingChoice.place);
-    const [server, setServer] = useState(openingChoice.server);
-    // The computer this bot drives. Empty is the cloud computer; a value is
-    // one of the caller's own machines.
-    const [computerNodeID, setComputerNodeID] = useState(() => (computer?.computerNodeID || '').trim());
-    const desktopTypes = computer?.desktopTypes ?? [];
-    const [desktopType, setDesktopType] = useState(() => {
-        const offered = desktopTypes.map(item => item.id);
-        const initial = (computer?.desktopType || '').trim();
-        return offered.includes(initial) ? initial : (offered[0] || '');
-    });
-    // An Android bot runs its own container: no shared screen, and no
-    // cloud/local computer pick, so the server block hides for these kinds.
-    const androidDesktop = desktopType.startsWith('android');
+    // The merged computer pick — the desktop type rides the row. '' is the
+    // cloud computer (Linux remote desktop, agent and screen in the cloud);
+    // srv:<id> runs the agent on that server and drives its machine;
+    // scr:<id> keeps the agent in the cloud and drives that own computer;
+    // and:<id> provisions an Android tablet/phone container (no machine).
+    const [pick, setPick] = useState<BotComputerPick>(() => initialComputerPick(computer));
     const [choiceError, setChoiceError] = useState('');
     const choiceTouched = useRef(false);
+    // Until the user clicks a row the pick is derived from the props on every
+    // render (derived state, not an effect): the machine lists stream in while
+    // the dialog is open, and a render-time derivation can never show a row
+    // checked with a value the next effect has not committed yet. Once
+    // touched, the state stands on its own; a vanished server is refused at
+    // submit.
+    const effectivePick: BotComputerPick = choiceTouched.current ? pick : initialComputerPick(computer);
+    // The desktop kind the pick implies. Machines are Linux-kind today (the
+    // hub stamps desktop_type on the instance; own-computer screen bots have
+    // always shipped 'linux' alongside computer_node_id).
+    const pickedDesktopType = effectivePick.startsWith('and:') ? effectivePick.slice(4) : 'linux';
     useEffect(() => {
         if (computer?.locked) setNeedsComputer(false);
     }, [computer?.locked]);
-    useEffect(() => {
-        if (choiceTouched.current) return;
-        const servers = computer?.servers ?? [];
-        const next = (computer?.server || '').trim();
-        if (servers.some(item => item.id === next)) {
-            setPlace('local');
-            setServer(next);
-            return;
-        }
-        setPlace(computer?.cloudAvailable === false && servers.length > 0 ? 'local' : 'cloud');
-        setServer(servers[0]?.id || '');
-    }, [computer?.server, computer?.servers, computer?.cloudAvailable]);
     const taken = !!isNameTaken && title.trim() !== '' && isNameTaken(title.trim());
     const canSave = title.trim() !== '' && !taken && !saving;
 
@@ -195,34 +197,27 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     const submit = () => {
         if (!canSave) return;
         const servers = computer?.servers ?? [];
-        // An Android bot binds its own container: the cloud/local computer
-        // pick does not apply, so the kind goes out with an empty server.
-        if (needsComputer && androidDesktop) {
-            setChoiceError('');
-            // An Android bot drives its own container: it has no own computer.
-            onSubmit(title.trim(), description.trim(), { color, shape }, true, '', desktopType, '');
-            return;
-        }
-        if (needsComputer && servers.length > 0) {
-            let picked = '';
-            if (place === 'cloud' && computer?.cloudAvailable === false) {
-                setChoiceError(computer?.cloudHint || computer?.serverMissing || 'Choose a local computer');
+        if (needsComputer && (servers.length > 0 || (computer?.computers?.length ?? 0) > 0 || (computer?.containerTypes?.length ?? 0) > 0)) {
+            // A vanished server pick must not create a bot pointed at nothing.
+            // (The cloud-with-no-row case cannot happen: while untouched the
+            // pick derives to the first server, and the cloud row only renders
+            // when the cloud is available.)
+            if (effectivePick.startsWith('srv:') && !servers.some(item => item.id === effectivePick.slice(4))) {
+                setChoiceError(computer?.serverMissing || 'Choose a computer');
                 return;
             }
-            if (place === 'local') {
-                picked = servers.find(item => item.id === server)?.id || '';
-                if (!picked && servers.length === 1) picked = servers[0].id;
-                if (!picked) {
-                    setChoiceError(computer?.serverMissing || 'Choose a local computer');
-                    return;
-                }
-            }
             setChoiceError('');
-            onSubmit(title.trim(), description.trim(), { color, shape }, true, picked, desktopType || undefined, computerNodeID);
+            const serverID = effectivePick.startsWith('srv:') ? effectivePick.slice(4) : '';
+            const screenID = effectivePick.startsWith('scr:') ? effectivePick.slice(4) : '';
+            // An and:<id> pick sends both ids empty: the bot binds its own
+            // Android container, there is no machine behind it.
+            onSubmit(title.trim(), description.trim(), { color, shape }, true, serverID, pickedDesktopType, screenID);
             return;
         }
         if (computer) {
-            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer, undefined, needsComputer ? (desktopType || undefined) : undefined, computerNodeID);
+            // No rows are offered at all (no machines, no containers): omit
+            // the desktop kind, like the dialog always did without a picker.
+            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer, undefined, undefined, '');
             return;
         }
         onSubmit(title.trim(), description.trim(), { color, shape });
@@ -394,120 +389,81 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                 </label>
                             </div>
                             {computer.cloudAvailable === false && computer.cloudHint ? <p className="bot-edit-dialog__quota" data-testid="bot-create-cloud-hint">{computer.cloudHint}</p> : null}
-                            {/* 开关打开后的具体配置（桌面类型 / 用哪台电脑）收进同一块
-                                软底子面板，层级跟随开关，视觉上不再和标题挤在一起。 */}
-                            {needsComputer && ((desktopTypes.length > 0) || (!!computer.servers && computer.servers.length > 0) || (!!computer.computers && computer.computers.length > 0)) ? (
+                            {/* 开关打开后的具体配置收进同一块软底子面板，层级跟随开关。
+                                只有一个单选组：每行是一台设备（或云端容器），类型图标
+                                标在行首——设备的类型是固定的，选设备即选类型。 */}
+                            {needsComputer && ((computer.servers?.length ?? 0) > 0 || (computer.computers?.length ?? 0) > 0 || (computer.containerTypes?.length ?? 0) > 0) ? (
                             <div className="bot-edit-dialog__config">
-                            {desktopTypes.length > 0 ? (
-                                <div className="bot-edit-dialog__servers" data-testid="bot-create-desktop-types">
-                                    <div role="radiogroup" aria-label={computer.desktopTypeLegend || 'Desktop type'}>
-                                        <span className="form-label bot-edit-dialog__label">{computer.desktopTypeLegend || 'Desktop type'}</span>
-                                        {desktopTypes.map(item => (
-                                            <label key={item.id} className="bot-edit-dialog__computer">
-                                                <input
-                                                    type="radio"
-                                                    name="bot-create-desktop-type"
-                                                    data-testid={`bot-create-desktop-type-${item.id}`}
-                                                    checked={desktopType === item.id}
-                                                    disabled={saving}
-                                                    onChange={() => { choiceTouched.current = true; setChoiceError(''); setDesktopType(item.id); }}
-                                                />
-                                                <span>{item.label}</span>
-                                            </label>
-                                        ))}
-                                    </div>
-                                </div>
-                            ) : null}
-                            {!androidDesktop && computer.servers && computer.servers.length > 0 ? (
-                                <div className="bot-edit-dialog__servers" data-testid="bot-create-servers">
-                                    <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.serverLegend || 'Server'}>
-                                        <span className="form-label bot-edit-dialog__label">{computer.serverLegend || 'Server'}</span>
-                                        <div className="bot-edit-dialog__cards">
+                                <div className="bot-edit-dialog__servers" data-testid="bot-create-computers">
+                                    {/* 云端 / 带 srv 的机器（本机运行 Bot）/ 纯画面机器（云端 Bot
+                                        远程控制）/ Android 云端容器。提交时拆回 nodeID +
+                                        computer_node_id + desktop_type 三个字段，hub 语义不变。 */}
+                                    <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.computerLegend || 'Computer'} title={computer.computerHint}>
+                                        <span className="form-label bot-edit-dialog__label">{computer.computerLegend || 'Computer'}</span>
+                                        <div className="bot-edit-dialog__cards bot-edit-dialog__cards--pair">
                                             {computer.cloudAvailable !== false ? (
                                                 <label className="bot-edit-dialog__computer bot-edit-dialog__card">
                                                     <input
                                                         type="radio"
-                                                        name="bot-create-place"
-                                                        data-testid="bot-create-place-cloud"
-                                                        checked={place === 'cloud'}
+                                                        name="bot-create-computer"
+                                                        data-testid="bot-create-computer-cloud"
+                                                        checked={effectivePick === ''}
                                                         disabled={saving}
-                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPlace('cloud'); }}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(''); }}
                                                     />
-                                                    <span>{computer.cloudLabel || 'Cloud computer'}</span>
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id="linux" /></span>
+                                                    <span className="bot-edit-dialog__row-label">{computer.cloudLabel || 'Cloud computer'}</span>
                                                 </label>
                                             ) : null}
-                                            <label className="bot-edit-dialog__computer bot-edit-dialog__card">
-                                                <input
-                                                    type="radio"
-                                                    name="bot-create-place"
-                                                    data-testid="bot-create-place-local"
-                                                    checked={place === 'local'}
-                                                    disabled={saving}
-                                                    onChange={() => {
-                                                        choiceTouched.current = true;
-                                                        setChoiceError('');
-                                                        setPlace('local');
-                                                        if (!(computer.servers ?? []).some(item => item.id === server)) setServer(computer.servers?.[0]?.id || '');
-                                                    }}
-                                                />
-                                                <span>{computer.localLabel || 'Local computer'}{computer.servers.length === 1 ? ' · ' : ''}</span>
-                                                {computer.servers.length === 1 ? <span data-testid="bot-create-local-only">{computer.servers[0].label}</span> : null}
-                                            </label>
-                                        </div>
-                                    </div>
-                                    {place === 'local' && computer.servers.length > 1 ? (
-                                        <div className="bot-edit-dialog__cards bot-edit-dialog__cards--stack" role="radiogroup" aria-label={computer.localLabel || 'Local computer'} data-testid="bot-create-local-servers">
-                                            {computer.servers.map(item => (
+                                            {(computer.servers ?? []).map(item => (
                                                 <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
                                                     <input
                                                         type="radio"
-                                                        name="bot-create-server"
+                                                        name="bot-create-computer"
                                                         data-testid={`bot-create-server-${item.id}`}
-                                                        checked={server === item.id}
+                                                        checked={effectivePick === `srv:${item.id}`}
                                                         disabled={saving}
-                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setServer(item.id); }}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`srv:${item.id}`); }}
                                                     />
-                                                    <span>{item.label}</span>
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id="linux" /></span>
+                                                    <span className="bot-edit-dialog__row-label">{item.label}</span>
+                                                    {computer.runHereTag ? <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-server-tag-${item.id}`}>{computer.runHereTag}</span> : null}
                                                 </label>
                                             ))}
-                                        </div>
-                                    ) : null}
-                                    {choiceError ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-create-server-missing">{choiceError}</p> : null}
-                                </div>
-                            ) : null}
-                            {!androidDesktop && computer.computers && computer.computers.length > 0 ? (
-                                <div className="bot-edit-dialog__servers" data-testid="bot-create-computers">
-                                    <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.computerLegend || 'Computer'}>
-                                        <span className="form-label bot-edit-dialog__label">{computer.computerLegend || 'Computer'}</span>
-                                        <div className="bot-edit-dialog__cards">
-                                            <label className="bot-edit-dialog__computer bot-edit-dialog__card">
-                                                <input
-                                                    type="radio"
-                                                    name="bot-create-computer"
-                                                    data-testid="bot-create-computer-cloud"
-                                                    checked={computerNodeID === ''}
-                                                    disabled={saving}
-                                                    onChange={() => { choiceTouched.current = true; setChoiceError(''); setComputerNodeID(''); }}
-                                                />
-                                                <span>{computer.computerCloudLabel || 'Cloud computer'}</span>
-                                            </label>
-                                            {computer.computers.map(item => (
+                                            {(computer.computers ?? []).filter(item => !(computer.servers ?? []).some(srv => srv.id === item.id)).map(item => (
                                                 <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
                                                     <input
                                                         type="radio"
                                                         name="bot-create-computer"
                                                         data-testid={`bot-create-computer-${item.id}`}
-                                                        checked={computerNodeID === item.id}
+                                                        checked={effectivePick === `scr:${item.id}`}
                                                         disabled={saving}
-                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setComputerNodeID(item.id); }}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`scr:${item.id}`); }}
                                                     />
-                                                    <span>{item.label}</span>
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id={item.deviceKind || ''} /></span>
+                                                    <span className="bot-edit-dialog__row-label">{item.label}</span>
+                                                    {computer.runCloudTag ? <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-computer-tag-${item.id}`}>{computer.runCloudTag}</span> : null}
+                                                </label>
+                                            ))}
+                                            {(computer.containerTypes ?? []).map(item => (
+                                                <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
+                                                    <input
+                                                        type="radio"
+                                                        name="bot-create-computer"
+                                                        data-testid={`bot-create-desktop-type-${item.id}`}
+                                                        checked={effectivePick === `and:${item.id}`}
+                                                        disabled={saving}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`and:${item.id}`); }}
+                                                    />
+                                                    <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id={item.id} /></span>
+                                                    <span className="bot-edit-dialog__row-label">{item.label}</span>
+                                                    {computer.containerTag ? <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-container-tag-${item.id}`}>{computer.containerTag}</span> : null}
                                                 </label>
                                             ))}
                                         </div>
                                     </div>
+                                    {choiceError ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-create-server-missing">{choiceError}</p> : null}
                                 </div>
-                            ) : null}
                             </div>
                             ) : null}
                             </>

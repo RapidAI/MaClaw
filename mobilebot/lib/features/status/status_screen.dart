@@ -1017,7 +1017,9 @@ class _GlobalStatusBody extends ConsumerWidget {
                       color: runStatusColor(delivery.status),
                     ),
                     title: Text(
-                      delivery.task.isNotEmpty ? delivery.task : delivery.runId,
+                      delivery.personTask.isNotEmpty
+                          ? delivery.personTask
+                          : delivery.runId,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall,

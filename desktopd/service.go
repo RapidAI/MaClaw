@@ -1812,8 +1812,21 @@ func (s *Service) Ctl(ctx context.Context, tenantID, userID, display string, req
 	if answered, ok, screenErr := s.redroidScreenCtl(ctx, spec, request); ok || screenErr != nil {
 		return answered, screenErr
 	}
-	if display, err = s.specDisplay(ctx, spec, display); err != nil {
-		return nil, err
+	// The takeover and the view hold live on the bot's key, not on its
+	// picture. A bot whose screen idle-stopped must still be able to end its
+	// takeover: the person hands the desktop back long after the screen went
+	// to sleep, and a takeover that cannot be reached keeps the bot yielding
+	// 「用户正在接管」 until the takeover ceiling (2026-12-05).
+	ctlOp, _ := request["op"].(string)
+	ctlOp = strings.TrimSpace(ctlOp)
+	if desktop.CtlOpNeedsLiveScreen(ctlOp) {
+		if display, err = s.specDisplay(ctx, spec, display); err != nil {
+			return nil, err
+		}
+	} else if spec.BotID != "" {
+		if got, recordedErr := s.recordedBotDisplay(ctx, spec); recordedErr == nil {
+			display = got
+		}
 	}
 	display = strings.TrimSpace(display)
 	if display == "" {

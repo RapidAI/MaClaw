@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
+import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageHoldsTheComputer, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
 import type { DesktopBotMessage } from './desktopBots';
 
 beforeEach(() => {
@@ -633,6 +633,21 @@ describe('desktop bots', () => {
         expect(messageNeedsComputerTakeover({ content: '登录失败', failed: true, userControl: true })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '这一步是支付。请在桌面面板点「人类接管」完成支付。', userControl: false, attentionReason: '', handoffResolved: true })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '这一步是支付。请在桌面面板点「人类接管」完成支付。', handoffUrl: 'http://hub.example/handoff/vnc.html', userControl: false, attentionReason: '' })).toBe(false);
+    });
+
+    it('holds the computer only while the person still has to act on the row', () => {
+        // The ask itself.
+        expect(messageHoldsTheComputer({ userControl: true })).toBe(true);
+        expect(messageHoldsTheComputer({ attentionReason: 'payment_confirm' })).toBe(true);
+        expect(messageHoldsTheComputer({ userControl: false, attentionReason: '' })).toBe(false);
+        // A turn that failed is not a live ask.
+        expect(messageHoldsTheComputer({ userControl: true, failed: true })).toBe(false);
+        expect(messageHoldsTheComputer({ attentionReason: 'payment_confirm', failed: true })).toBe(false);
+        // The flags stay on the row after the person gave the desktop back,
+        // so a resolved handoff must not read as a live ask - the 2026-12-05
+        // panel kept offering the takeover the person had already returned.
+        expect(messageHoldsTheComputer({ userControl: true, handoffResolved: true })).toBe(false);
+        expect(messageHoldsTheComputer({ attentionReason: 'payment_confirm', handoffResolved: true })).toBe(false);
     });
 
     it('trusts the structured takeover bit instead of the reply wording', () => {

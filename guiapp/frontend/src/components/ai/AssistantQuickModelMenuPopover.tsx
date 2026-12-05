@@ -37,12 +37,21 @@ type MenuAction =
     | { kind: "add-custom" }
     | { kind: "coding-follow" }
     | { kind: "coding-provider"; id: string }
-    | { kind: "coding-model"; id: string };
+    | { kind: "coding-model"; id: string }
+    // First-level rows of a coding task: open one role's picker.
+    | { kind: "open-review" }
+    | { kind: "open-coding" };
 
-/** Coding tasks only. Appended after the review rows so their indexes stay put. */
+/**
+ * Coding tasks only. The menu is two-level: the first level lists
+ * 审查模型/编码模型 and each opens this role's provider/model rows.
+ */
 export type AssistantQuickModelCodingSection = {
     reviewLabel: string;
     sectionLabel: string;
+    /** First-level row labels (审查模型 / 编码模型). */
+    reviewMenuLabel?: string;
+    codingMenuLabel?: string;
     followLabel: string;
     /** Review pair this row applies, shown under the label. */
     followDetail?: string;
@@ -65,6 +74,8 @@ export type AssistantQuickModelMenuPopoverProps = {
     anchorEl: HTMLElement | null;
     theme: Theme;
     listLabel: string;
+    /** Coding first level (审查模型/编码模型 rows); falls back to listLabel. */
+    rootListLabel?: string;
     providersLabel: string;
     modelsLabel: string;
     loadingModelsLabel: string;
@@ -109,14 +120,13 @@ const checkColStyle: CSSProperties = {
     opacity: 0.7,
 };
 
-function buildActions(
+function buildReviewActions(
     showFollow: boolean,
     showProviders: boolean,
     switchableProviders: SidebarLLMProviderSummary[],
     showModels: boolean,
     modelList: string[],
     showAddCustom: boolean,
-    coding?: AssistantQuickModelCodingSection,
 ): MenuAction[] {
     const next: MenuAction[] = [];
     if (showFollow) next.push({ kind: "follow" });
@@ -127,15 +137,17 @@ function buildActions(
     if (showModels) {
         for (const m of modelList) next.push({ kind: "model", id: m });
     }
-    if (coding) {
-        next.push({ kind: "coding-follow" });
-        if (coding.showProviders) {
-            for (const p of coding.switchableProviders) next.push({ kind: "coding-provider", id: String(p.id || p.name).trim() });
-        }
-        if (coding.showModels) {
-            const models = coding.showCapabilityDefaults ? orderCapabilityModels(coding.modelList) : coding.modelList;
-            for (const m of models) next.push({ kind: "coding-model", id: m });
-        }
+    return next;
+}
+
+function buildCodingActions(coding: AssistantQuickModelCodingSection): MenuAction[] {
+    const next: MenuAction[] = [{ kind: "coding-follow" }];
+    if (coding.showProviders) {
+        for (const p of coding.switchableProviders) next.push({ kind: "coding-provider", id: String(p.id || p.name).trim() });
+    }
+    if (coding.showModels) {
+        const models = coding.showCapabilityDefaults ? orderCapabilityModels(coding.modelList) : coding.modelList;
+        for (const m of models) next.push({ kind: "coding-model", id: m });
     }
     return next;
 }
@@ -145,6 +157,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     anchorEl,
     theme: t,
     listLabel,
+    rootListLabel,
     providersLabel,
     modelsLabel,
     loadingModelsLabel,
@@ -173,6 +186,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const listRef = useRef<HTMLDivElement | null>(null);
     const [pos, setPos] = useState<ProviderDropdownPos | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+    // Two-level coding menu: the first level lists 审查模型/编码模型 and each
+    // entry swaps the rows to that role's provider/model picker.
+    const [codingLevel, setCodingLevel] = useState<"root" | "review" | "coding">("root");
     // Keep a ref in sync so Enter/Space never activate a stale index after Arrow keys.
     const activeIndexRef = useRef(0);
     const listId = useId();
@@ -195,10 +211,18 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         () => (codingSection?.showCapabilityDefaults ? orderCapabilityModels(codingSection.modelList) : (codingSection?.modelList || [])),
         [codingSection],
     );
-    const actions = useMemo(
-        () => buildActions(showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom, codingSection),
-        [showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom, codingSection],
+    const reviewActions = useMemo(
+        () => buildReviewActions(showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom),
+        [showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom],
     );
+    const actions = useMemo(() => {
+        if (!codingSection || codingLevel === "review") return reviewActions;
+        if (codingLevel === "coding") return buildCodingActions(codingSection);
+        return [
+            { kind: "open-review" as const },
+            { kind: "open-coding" as const },
+        ];
+    }, [codingSection, codingLevel, reviewActions]);
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
 
@@ -208,6 +232,42 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         activeIndexRef.current = next;
         setActiveIndex(next);
     }, []);
+
+    // Level switches compute the highlight against the NEXT level's rows,
+    // which actionsRef does not hold yet — clamp against the stale (root)
+    // list would drag any index past the two role rows back to 1.
+    const setActiveUnclamped = useCallback((index: number) => {
+        activeIndexRef.current = index;
+        setActiveIndex(index);
+    }, []);
+
+    const enterCodingLevel = useCallback((level: "review" | "coding") => {
+        setCodingLevel(level);
+        skipScrollRef.current = true;
+        // The clicked row unmounts on the level switch; keep focus on the
+        // (persistent) listbox so arrow keys keep working after a mouse click.
+        listRef.current?.focus();
+        if (level === "coding") {
+            const idx = codingSection?.follows
+                ? 0
+                : (codingSection
+                    ? buildCodingActions(codingSection).findIndex((a) => a.kind === "coding-model" && modelIdsEqual(a.id, codingSection.currentModel))
+                    : -1);
+            setActiveUnclamped(idx >= 0 ? idx : 0);
+            return;
+        }
+        const idx = (showFollow && followsAssignment)
+            ? 0
+            : reviewActions.findIndex((a) => a.kind === "model" && modelIdsEqual(a.id, currentModel));
+        setActiveUnclamped(idx >= 0 ? idx : 0);
+    }, [codingSection, currentModel, followsAssignment, reviewActions, setActiveUnclamped, showFollow]);
+
+    const backToCodingRoot = useCallback(() => {
+        setCodingLevel("root");
+        skipScrollRef.current = true;
+        listRef.current?.focus();
+        setActiveUnclamped(0);
+    }, [setActiveUnclamped]);
 
     const updatePos = useCallback(() => {
         if (!anchorEl) return;
@@ -226,12 +286,19 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             setPos(null);
             activeIndexRef.current = 0;
             setActiveIndex(0);
+            setCodingLevel("root");
             skipScrollRef.current = true;
             return;
         }
         if (!wasOpenRef.current) {
             wasOpenRef.current = true;
             skipScrollRef.current = true;
+            // A coding task opens at the two-row first level; single-section
+            // menus highlight the current choice.
+            if (codingSection) {
+                setActive(0);
+                return;
+            }
             const selectedModelIdx = (showFollow && followsAssignment)
                 ? actions.findIndex((a) => a.kind === "follow")
                 : actions.findIndex((a) => a.kind === "model" && modelIdsEqual(a.id, currentModel));
@@ -240,14 +307,14 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         }
         // Catalog refresh while open: clamp, don't yank focus back to current model.
         setActive(activeIndexRef.current);
-    }, [open, actions, currentModel, followsAssignment, setActive, showFollow]);
+    }, [open, actions, codingSection, currentModel, followsAssignment, setActive, showFollow]);
 
     useLayoutEffect(() => {
         if (!open) return;
         updatePos();
         const raf = requestAnimationFrame(() => updatePos());
         return () => cancelAnimationFrame(raf);
-    }, [open, updatePos, actions.length, modelsLoading, showProviders, showModels, currentModel]);
+    }, [open, updatePos, actions.length, codingLevel, modelsLoading, showProviders, showModels, currentModel]);
 
     useEffect(() => {
         if (!open) return;
@@ -309,15 +376,27 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         else if (action.kind === "coding-follow") codingSection?.onFollow();
         else if (action.kind === "coding-provider") codingSection?.onSelectProvider(action.id);
         else if (action.kind === "coding-model") codingSection?.onSelectModel(action.id);
+        else if (action.kind === "open-review") enterCodingLevel("review");
+        else if (action.kind === "open-coding") enterCodingLevel("coding");
         else onAddCustomModel?.();
-    }, [codingSection, onAddCustomModel, onFollowAssignment, onSelectProvider, onSelectModel]);
+    }, [codingSection, enterCodingLevel, onAddCustomModel, onFollowAssignment, onSelectProvider, onSelectModel]);
 
     const onKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
         const list = actionsRef.current;
         if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
+            // Escape steps back one level first; only the first level closes.
+            if (codingSection && codingLevel !== "root") {
+                backToCodingRoot();
+                return;
+            }
             onClose();
+            return;
+        }
+        if (codingSection && codingLevel !== "root" && (e.key === "ArrowLeft" || e.key === "Backspace")) {
+            e.preventDefault();
+            backToCodingRoot();
             return;
         }
         if (list.length === 0) return;
@@ -350,7 +429,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             e.preventDefault();
             activate(activeIndexRef.current);
         }
-    }, [activate, onClose, setActive]);
+    }, [activate, backToCodingRoot, codingLevel, codingSection, onClose, setActive]);
 
     // Scroll only after user moves highlight (not on initial open — avoids page jump).
     useEffect(() => {
@@ -423,6 +502,90 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         textAlign: "left",
     }), [t.text]);
 
+    // Two-level coding menu: the first level lists the two roles with their
+    // current pick, and each entry swaps the rows to that role's picker. The
+    // single-section menu (chat/global/quick-settings chips) renders exactly
+    // as before.
+    const reviewMenuLabel = String(codingSection?.reviewMenuLabel || codingSection?.reviewLabel || "").trim();
+    const codingMenuLabel = String(codingSection?.codingMenuLabel || codingSection?.sectionLabel || "").trim();
+    const reviewRoleDetail = String(codingSection?.followDetail || "").trim();
+    const codingRoleDetail = (() => {
+        if (!codingSection) return "";
+        if (codingSection.follows) {
+            return [codingSection.followLabel, String(codingSection.followDetail || "").trim()].filter(Boolean).join(" · ");
+        }
+        const providerName = presetProviderDisplayName(lang, codingSection.currentProvider?.name);
+        const modelId = String(codingSection.currentModel || "");
+        const modelLabel = modelId
+            ? capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), !!codingSection.showCapabilityDefaults)
+            : "";
+        return [providerName, modelLabel].filter(Boolean).join(" · ");
+    })();
+    const showReviewRows = !codingSection || codingLevel === "review";
+    const showCodingRows = !!codingSection && codingLevel === "coding";
+
+    const renderRoleRow = (opts: { index: number; testId: string; label: string; detail: string; onOpen: () => void }) => {
+        const focused = opts.index === activeIndex;
+        return (
+            <button
+                id={`${listId}-opt-${opts.index}`}
+                type="button"
+                role="option"
+                aria-selected={false}
+                data-qs-option-index={opts.index}
+                data-testid={opts.testId}
+                style={{
+                    ...itemStyle({ active: false, focused, interactive: true }),
+                    alignItems: opts.detail ? "flex-start" : "center",
+                }}
+                title={opts.detail ? `${opts.label} · ${opts.detail}` : opts.label}
+                onMouseEnter={() => {
+                    skipScrollRef.current = true;
+                    setActive(opts.index);
+                }}
+                onClick={opts.onOpen}
+            >
+                <span aria-hidden="true" style={checkColStyle} />
+                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 1 }}>
+                    <span style={labelStyleBase}>{opts.label}</span>
+                    {opts.detail ? (
+                        <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{opts.detail}</span>
+                    ) : null}
+                </span>
+                <span aria-hidden="true" style={{ color: t.textMuted, fontSize: 12, lineHeight: 1, flexShrink: 0, alignSelf: "center" }}>›</span>
+            </button>
+        );
+    };
+
+    const renderBackRow = (label: string) => (
+        <button
+            type="button"
+            data-testid="qs-model-menu-back"
+            title={label}
+            onClick={backToCodingRoot}
+            style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "4px 8px 6px",
+                margin: "0 0 2px",
+                border: "none",
+                borderRadius: 7,
+                background: "transparent",
+                color: t.textMuted,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "left",
+            }}
+        >
+            <span aria-hidden="true" style={{ flexShrink: 0, fontSize: 13, lineHeight: 1 }}>‹</span>
+            <span style={labelStyleBase}>{label}</span>
+        </button>
+    );
+
     if (!open || typeof document === "undefined" || !document.body) return null;
 
     // Prefer measured free space; never invent a tall box that overflows the viewport strip.
@@ -435,7 +598,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             role="listbox"
             tabIndex={-1}
             data-testid="qs-model-menu"
-            aria-label={listLabel}
+            aria-label={(codingSection && codingLevel === "root" && rootListLabel) || listLabel}
             aria-activedescendant={actions[activeIndex] ? `${listId}-opt-${activeIndex}` : undefined}
             onKeyDown={onKeyDown}
             style={{
@@ -448,10 +611,26 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 pointerEvents: pos ? "auto" : "none",
             }}
         >
-            {codingSection && (
-                <SectionLabel text={codingSection.reviewLabel} />
+            {codingSection && codingLevel === "root" && (
+                <>
+                    {renderRoleRow({
+                        index: 0,
+                        testId: "qs-model-menu-role-review",
+                        label: reviewMenuLabel,
+                        detail: reviewRoleDetail,
+                        onOpen: () => enterCodingLevel("review"),
+                    })}
+                    {renderRoleRow({
+                        index: 1,
+                        testId: "qs-model-menu-role-coding",
+                        label: codingMenuLabel,
+                        detail: codingRoleDetail,
+                        onOpen: () => enterCodingLevel("coding"),
+                    })}
+                </>
             )}
-            {showFollow && (
+            {codingSection && codingLevel !== "root" && renderBackRow(codingLevel === "review" ? reviewMenuLabel : codingMenuLabel)}
+            {showReviewRows && showFollow && (
                 <button
                     id={`${listId}-opt-0`}
                     type="button"
@@ -471,7 +650,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     <span style={labelStyleBase}>{followAssignmentLabel}</span>
                 </button>
             )}
-            {showProviders && currentProvider && (
+            {showReviewRows && showProviders && currentProvider && (
                 <>
                     <SectionLabel text={providersLabel} />
                     {/* Current provider is context only — not a selectable option. */}
@@ -530,7 +709,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     )}
                 </>
             )}
-            {showModels && (
+            {showReviewRows && showModels && (
                 <>
                     {showProviders && <div aria-hidden="true" style={separatorStyle} />}
                     <SectionLabel text={modelsLoading ? loadingModelsLabel : modelsLabel} />
@@ -573,10 +752,8 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     )}
                 </>
             )}
-            {codingSection && (
+            {showCodingRows && (
                 <>
-                    <div aria-hidden="true" style={separatorStyle} />
-                    <SectionLabel text={codingSection.sectionLabel} />
                     {(() => {
                         const followIndex = actions.findIndex((a) => a.kind === "coding-follow");
                         const focused = followIndex === activeIndex;

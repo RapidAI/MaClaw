@@ -229,6 +229,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     const [frame, setFrame] = useState('');
     const [info, setInfo] = useState<FrameInfo>({ deviceName: '', width: 0, height: 0 });
     const [stale, setStale] = useState(false);
+    // Whether a picture the device painted is on screen. The stale ring and
+    // the takeover button follow the picture, not the channel: a hello only
+    // says the socket is up, and a socket can be up with nothing on it.
+    const paintedRef = useRef(false);
+    // The stale flag the picture callbacks read: they run outside a render,
+    // so they need the current value without re-creating the callbacks.
+    const staleRef = useRef(false);
+    staleRef.current = stale;
     const [controlling, setControlling] = useState(false);
     if (!canControl && controlling) setControlling(false);
     const [expanded, setExpanded] = useState(false);
@@ -814,9 +822,21 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         ));
     };
 
+    // A picture the device painted reached the screen: the picture is
+    // live, whatever the polled frame route said before the stream took
+    // over. A stale flag left over from the frame route kept the takeover
+    // button disabled over a picture that was moving.
+    const onStreamFrame = () => {
+        paintedRef.current = true;
+        if (staleRef.current) setStale(false);
+    };
+
     // The stream box keeps the device's aspect, so the picture is not
-    // stretched and a touch lands where it looks like it lands.
-    const streamStyle = info.width > 0 && info.height > 0
+    // stretched and a touch lands where it looks like it lands. The
+    // expanded layer drops it: there the box fills the stage and the canvas
+    // letterboxes the picture itself (object-fit: contain), and an aspect
+    // ratio would make the box taller than the stage.
+    const streamStyle = !expanded && info.width > 0 && info.height > 0
         ? { aspectRatio: `${info.width} / ${info.height}` }
         : undefined;
 
@@ -885,6 +905,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                                     url={activeStream}
                                     streamWidth={0}
                                     onHello={onStreamHello}
+                                    onFrame={onStreamFrame}
+                                    // The channel died: the picture on screen
+                                    // is the last frame of a dead channel. With
+                                    // nothing painted yet there is no picture
+                                    // to doubt, so the empty state stays clean.
+                                    onDisconnect={() => {
+                                        if (paintedRef.current) setStale(true);
+                                    }}
                                     onStreamFailed={() => { setStreamBroken(true); }}
                                     // A phone has no noVNC page to fall back to:
                                     // the frame route is the fallback, and it is

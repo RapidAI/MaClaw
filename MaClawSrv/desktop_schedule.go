@@ -888,6 +888,14 @@ func desktopBotScheduleMessageMode(task *scheduler.ScheduledTask, noDesktop bool
 		"bot_origin":    "schedule",
 		"bot_task":      action,
 		"schedule_task": id,
+		// A timer's own round is engine text, not the person's request. The
+		// action was written when the schedule was set up, and on a bot that
+		// drives its own computer it carries the ssh line, the key path and
+		// the working directory (2026-12-05, 小模型训练). The mark keeps that
+		// text out of the 「…」 quote the client puts over a result that
+		// arrived late. bot_task still carries the action: the task list is
+		// where the person reads what the timer is doing.
+		"control_input": "true",
 	}
 	if noDesktop {
 		// This bot has no computer. Marking the turn as a computer helper

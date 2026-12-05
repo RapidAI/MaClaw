@@ -279,7 +279,7 @@ vi.mock('../../../wailsjs/runtime', () => ({
     },
 }));
 
-import { DesktopBotWorkspace, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView, sshStatusLabel, sshStatusTone } from './DesktopBotWorkspace';
+import { DesktopBotWorkspace, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView, sshStatusLabel, sshStatusTone, handoffStepOf } from './DesktopBotWorkspace';
 
 // Direct store-level calls describe the same desktop the GUI's own watch
 // later reports, so they update liveWatchView exactly like the events do.
@@ -4983,12 +4983,14 @@ describe('DesktopBotWorkspace', () => {
         });
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(screen.getByTestId('desktop-bot-create'));
-        expect(await screen.findByTestId('bot-create-place-cloud')).toBeTruthy();
+        expect(await screen.findByTestId('bot-create-computer-cloud')).toBeTruthy();
+        // 纯画面节点（无 srv）不进这台选择；有 srv 的 dn_b 直接成行但未选中。
         expect(screen.queryByTestId('bot-create-server-dn_c')).toBeNull();
-        expect(screen.queryByTestId('bot-create-server-dn_b')).toBeNull();
-        expect((screen.getByTestId('bot-create-place-cloud') as HTMLInputElement).checked).toBe(true);
-        fireEvent.click(screen.getByTestId('bot-create-place-local'));
-        expect(screen.getByTestId('bot-create-local-only').textContent).toBe('znsoft@192.168.1.50');
+        expect((screen.getByTestId('bot-create-server-dn_b') as HTMLInputElement).checked).toBe(false);
+        expect((screen.getByTestId('bot-create-computer-cloud') as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(await screen.findByTestId('bot-create-server-dn_b'));
+        expect((screen.getByTestId('bot-create-server-dn_b') as HTMLInputElement).checked).toBe(true);
+        expect(screen.getByTestId('bot-create-server-tag-dn_b').textContent).toBe('本机运行');
     });
 
     it('creates the bot on one of the own computers of the account', async () => {
@@ -6391,6 +6393,121 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-handoff-notice')).toBeNull();
     });
 
+    it('says what the handoff is instead of that the bot is stuck', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2' },
+        ]);
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-b/vnc.html?autoconnect=1';
+        watchBot.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        getScreen.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        listTaskRuns.mockResolvedValue([]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot B'));
+        // The Hub holds the desktop before it knows why: the first report
+        // carries the keyboard and no reason at all.
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-noreason',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+            });
+        });
+        const notice = await screen.findByTestId('desktop-bot-handoff-notice');
+        expect(notice.textContent).toContain('人类接管');
+        expect(notice.textContent).toContain('交还给 MBot');
+        expect(notice.textContent).not.toContain('卡住');
+    });
+
+    it('follows the attention reason that arrives after the handoff was latched', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2' },
+        ]);
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-b/vnc.html?autoconnect=1';
+        watchBot.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        getScreen.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        listTaskRuns.mockResolvedValue([]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot B'));
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-late',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+            });
+        });
+        const notice = await screen.findByTestId('desktop-bot-handoff-notice');
+        expect(notice.textContent).not.toContain('卡住');
+        // The reason lands with the settled run reply, seconds later
+        // (2026-12-05: a payment handoff read as "stuck" for nine seconds).
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-late',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+                attention_reason: 'payment_confirm',
+            });
+        });
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff-notice').textContent).toContain('这一步是支付'));
+        expect(screen.getByTestId('desktop-bot-handoff-notice').textContent).not.toContain('卡住');
+    });
+
+    it('names the step the person takes over in the handoff notice', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2' },
+        ]);
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-b/vnc.html?autoconnect=1';
+        watchBot.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        getScreen.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        listTaskRuns.mockResolvedValue([
+            { run_id: 'run_pay', status: 'running', task: '在京东下单', step: '支付订单' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot B'));
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-step',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+            });
+        });
+        await screen.findByTestId('desktop-bot-handoff-notice');
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff-notice').textContent).toContain('（支付订单）'));
+    });
+
+    it('fills the handoff notice from a later watch poll that carries the reason', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2' },
+        ]);
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-b/vnc.html?autoconnect=1';
+        watchBot.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        getScreen.mockResolvedValue({ novnc_url: isolated, user_control: false, desktop_mode: 'isolated' });
+        listTaskRuns.mockResolvedValue([]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot B'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        await act(async () => { await Promise.resolve(); });
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-poll-reason',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+            });
+        });
+        const notice = await screen.findByTestId('desktop-bot-handoff-notice');
+        expect(notice.textContent).not.toContain('卡住');
+        // The reason can arrive on the next watch poll instead of the event.
+        watchBot.mockResolvedValue({ novnc_url: isolated, user_control: true, attention_reason: 'payment_confirm', desktop_mode: 'isolated' });
+        await waitFor(
+            () => expect(screen.getByTestId('desktop-bot-handoff-notice').textContent).toContain('这一步是支付'),
+            { timeout: 9000 },
+        );
+    });
+
     it('switches the desktop stream to watch-only as soon as hand-back starts', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2', desktop_mode: 'isolated' },
@@ -7155,5 +7272,56 @@ describe('ssh status pills', () => {
         expect(sshStatusLabel('unknown', 'zh-Hant')).toBe('狀態未知');
         expect(sshStatusLabel('weird-status', 'zh-Hans')).toBe('weird-status');
         expect(sshStatusLabel('', 'en')).toBe('');
+    });
+});
+
+
+// The handoff notice names the step the person takes over. The step must be
+// a label: the Hub fills `step` with a free-text excerpt of the run's
+// progress notes when it has no closed activity phrase, and a sentence in
+// the step slot reads like a transcript, not like a step (2026-12-05).
+describe('handoffStepOf', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const row = (extra: Record<string, unknown>): any => ({
+        run_id: 'run_1',
+        bot_id: 'bot_1',
+        source: 'desktop',
+        status: 'running',
+        task: '在京东下单',
+        step: '',
+        next_step: '',
+        phase: 'execute',
+        waiting_for_user: false,
+        stale: false,
+        started_at: '',
+        ...extra,
+    });
+
+    it('names a short step', () => {
+        expect(handoffStepOf([row({ step: '支付订单' })])).toBe('支付订单');
+    });
+
+    it('does not name a sentence as a step', () => {
+        expect(handoffStepOf([row({ step: '已打开京东结算页，正在等待确认订单金额' })])).toBe('');
+    });
+
+    it('falls back to the next action when the step is prose', () => {
+        expect(handoffStepOf([row({ step: '已打开京东结算页，正在等待确认订单金额', commitment_next_action: '确认订单金额' })])).toBe('确认订单金额');
+    });
+
+    it('names no step when two runs are live', () => {
+        expect(handoffStepOf([row({ step: '支付订单' }), row({ run_id: 'run_2', step: '发布笔记' })])).toBe('');
+    });
+
+    it('ignores a queued row', () => {
+        expect(handoffStepOf([row({ status: 'queued', step: '排队中' }), row({ step: '支付订单' })])).toBe('支付订单');
+    });
+
+    it('names no step for a stale row', () => {
+        expect(handoffStepOf([row({ step: '支付订单', stale: true })])).toBe('');
+    });
+
+    it('names no step without rows', () => {
+        expect(handoffStepOf(undefined)).toBe('');
     });
 });

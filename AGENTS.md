@@ -1257,6 +1257,31 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   two bots share one filesystem; a GUI/manual claim path must use the stored
   order only after Hub has prepared the copies.
 
+## 新建 MBot 弹窗：设备行即类型 (2026-12-05, user-decided)
+
+- 「新建 MBot」的桌面类型不再有独立单选组（旧「Linux 远程桌面 / Android
+  平板 / Android 手机」三卡已删）。设备的类型是固定的，类型图标
+  （`DesktopTypeIcon.tsx`：显示器+企鹅 / 平板+安卓机器人 / 手机+安卓机器人 /
+  macos 裸显示器 / ios_simulator 裸手机）直接标在「用哪台电脑」的行首——
+  **选设备即选类型**。Mac 上装了 iOS 模拟器本质上是两台，列表里本来就是
+  两行，各标各的类型。不要拆回「类型一组 + 电脑一组」。
+- 同一台弹窗此前也已把「用哪台电脑」(`node_id`，agent 大脑跑哪) 和「画面
+  来自哪台电脑」(`computer_node_id`，屏幕钉哪台) 两个平铺单选组合并成一个
+  列表：云端电脑 / 带 srv 机器（行尾「本机运行」标签）/ 纯画面机器（「云端
+  运行」）/ Android 容器（「云端容器」）。hub 三字段语义不变，提交时由
+  pick 前缀（`srv:` / `scr:` / `and:`）拆回；**交叉组合（agent 在 A 机跑、
+  屏幕 B 机）在创建弹窗里不再可选**，hub 的 `desktopComputerFor` 仍支持，
+  需要时做成高级项再恢复。
+- own-computer / 容器行随 `computer_node_id` 发的 `desktop_type` 保持
+  'linux'（合并前旧流程就是 radio 默认 linux 随行发出）；完全无行可选的
+  fallback 才省略 desktop_type。列表用 `bot-edit-dialog__cards--pair`
+  两列自适应网格（用户要求尽量一行两台），行标签 `overflow-wrap: anywhere`
+  保完整——机器地址截断了认不出是哪台。
+- 未触碰时 pick 是渲染期派生（`effectivePick`），不是 effect：机器列表流式
+  到达时行已渲染、选中值必须同步；effect 重同步在这里有竞态（旧 server
+  列表靠 `place==='local'` 门控才侥幸没暴露）。被用户点过后以 state 为准，
+  消失的 srv 在提交时被 `serverMissing` 拒绝。
+
 ## Desktop bot capability picker: MCP/skill selection (guiapp)
 
 - The Bot settings 「MCP 与技能」 dialog (BotCapabilitySettingsDialog) selects
@@ -2554,6 +2579,50 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   isolated bot display). Releasing only the pin leaves the connected
   interactive viewer recreating `viewer_takeover`, so the resumed bot pauses
   for "person present" again within seconds.
+- **交接气泡要写清「是什么」，不许写「卡住了」**（2026-12-05 现场）：Hub
+  先收到 `POST /api/v1/desktop-services/hold` → `noteDesktopHeld`（held+awaiting），
+  这时 `POST /api/v1/bots/{id}/desktop` 已经回 `user_control:true`，但
+  `attention_reason` 还是**空的**——真正的 reason 要等 run reply 落定、
+  `noteDesktopAttention` 之后才写进 Hub 内存（实测晚 9 秒）。GUI 的
+  `applyScreen` 在**第一次**看到 handoff 时就把气泡 latch 住，latch 之后只
+  syncLive、不再改文案，于是「我这边卡住了」这种兜底文案会一直挂着。规矩：
+  (1) latch 之后来了具体 reason，要把气泡文案换成 `visibleDesktopText` 的那句
+  （payment/login/captcha），但**不能重新弹出**人已经关掉的气泡；
+  (2) 兜底文案必须写清「这一步要你在桌面上接手（不是出错）：点「人类接管」→
+  做完点「交还给 MBot」」，能带上当前步骤就带（`handoffStepOf`）——「卡住了 /
+  没做完」这类说法会让人以为 bot 坏了。
+- **reason 跟 hold 一起走**（2026-12-05 已上线，hub 12831/12832）：maclawsrv 的
+  `POST /api/v1/desktop-services/hold` 带 `attention_reason`，Hub 的
+  `HoldDesktop(ctx, tenant, user, instance, reason ...string)` 收到就
+  `noteDesktopAttention`，所以**第一次 watch 就带理由**，那 9 秒空窗没有了。
+  GUI 端的 `fillHandoffReason` 只是兜底（理由晚到时补文案，不重开人已关掉的气泡）。
+- **交还必须真的放开键盘**（2026-12-05 已上线，hub 12832）：`HandBackDesktop` 里
+  `endDesktopTakeover` 失败时，只有「bot 的屏幕本来就关着」（desktopd 的
+  `BOT_SCREEN_CLOSED` → `desktopbot.IsBotScreenClosed`）可以放过——那时根本没有
+  接管可结束，Hub 的键盘 pin 必须照样释放（`releaseDesktopKeyboard` +
+  `forgetDesktopAttention`）。其它错误（节点离线等）照旧报错。旧版在这里直接
+  `return err`，于是屏幕没了的 bot 永远挂着「人在用键盘」，每次交还都是 502
+  （线上 Bot 3：桌面容器根本没起来）。
+- **ctl 的「标记类」op 不许被屏幕状态挡住**（2026-12-05 复核发现，desktopd）：
+  `Service.Ctl` 原来对**每个** op 都先 `specDisplay` → `readBotDisplay`，屏幕没开
+  就回 `BOT_SCREEN_CLOSED`。但 takeover/view 标记挂在 bot 的 key 上、不在画面上：
+  人下班前让 bot 停在支付页、屏幕早就 idle-stop 了，回来点「交还给 MBot」时
+  `takeover_end` 根本到不了 supervisor → `takeover.json` 留着 → bot 每个桌面动作
+  都 yield「用户正在接管」，直到 takeover 上限（支付 2h / 登录 6h）。修法：
+  `desktop.CtlOpNeedsLiveScreen(op)` 把 `takeover_end` / `view_hold` / `view_release`
+  放行（用 `recordedBotDisplay`，屏幕停了也拿得到 display 记录）。**`bot_state` 不放行**：
+  它会 `touch_bot_file(activity)`，每 3 秒刷新一次会让停了屏幕的 bot 永远不被回收
+  display 号（no free desktop display）。
+- **交接气泡里的「当前步骤」必须是标签，不能是句子**（2026-12-05 复核发现）：Hub 的
+  `step` 在没有固定短语时取的是 PROGRESS.md 的**自由文本片段**，一句话塞进步骤位会
+  变成「现在这一步（已打开京东结算页，正在等待确认订单金额）要你在桌面上接手」。
+  `handoffStepOf` 的规矩：逐个候选（`step` → `commitment_next_action` → `next_step`）
+  各自过筛（≤20 字、不含 。！？，；：、，也不以问号结尾），**一个候选不合格不能把
+  整行跳掉**；只有**一个** live run 时才点名（两个 run 时不知道是哪一个在求助，点错比
+  不点更糟）。
+- **气泡存原始 reason，渲染时再翻译**（2026-12-05 复核发现）：气泡里存的是机器码
+  （`payment_confirm`），渲染时才用当前 `lang` 调 `visibleDesktopText`——存已翻译的句子
+  会让切换语言后旧语言留在屏幕上。
 
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 

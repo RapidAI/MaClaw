@@ -720,6 +720,17 @@ export function formatDesktopCredit(value: number): string {
     return String(rounded);
 }
 
+// messageHoldsTheComputer reports that this message still puts the person
+// in front of the computer: the bot asked for a takeover and nobody has
+// given the desktop back. The shared flags stay on the row after the person
+// returns it, so a failed turn and a returned handoff must not read as a
+// live ask - messageNeedsComputerTakeover already refuses them, and this is
+// the same rule for the keyboard.
+export function messageHoldsTheComputer(message: Pick<DesktopBotMessage, 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved'>): boolean {
+    if (message.failed || message.handoffResolved) return false;
+    return message.userControl === true || (message.attentionReason || '').trim() !== '';
+}
+
 // messageNeedsComputerTakeover is a step only the person can finish on the
 // shared computer: a QR login, a captcha, a payment, or an explicit handoff.
 // A report that the account is already signed in is not one of those steps.
@@ -771,7 +782,9 @@ export function inProgressBotTasks(userId: string, now = Date.now()): InProgress
                     botId,
                     text: botTaskText(messages, index),
                     phase: message.phase,
-                    status: personHasBotTurn(message) ? 'waiting' : 'running',
+                    // The person still has to act only while the ask is live. A
+                    // handoff they already returned is not a waiting task.
+                    status: messageHoldsTheComputer(message) ? 'waiting' : 'running',
                     startedAt: botMessageStartedAt(message.id),
                 });
                 handoff = null;
@@ -789,7 +802,10 @@ export function inProgressBotTasks(userId: string, now = Date.now()): InProgress
                 continue;
             }
             if (message.role !== 'assistant' || message.pending || sideNote(message)) continue;
-            if (personHasBotTurn(message)) {
+            // A settled handoff stays in the list while the person still has
+            // the desktop. One they already returned is over: it must not
+            // keep the task marked as waiting for them.
+            if (messageHoldsTheComputer(message)) {
                 handoff = {
                     id: message.id,
                     botId,
@@ -838,8 +854,8 @@ export function desktopBotAccountId(config: { remote_user_id?: unknown; remote_e
 // desktopTaskStep decides the next step from the request and this reply.
 // A screenshot that is already attached finished a look. An arrangement that
 // still names later work keeps the confirm control. A login handoff does not.
-export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'askUser' | 'askResolved' | 'workOrder' | 'confirm'>): DesktopTaskStep {
-    if (reply.userControl || (reply.attentionReason || '').trim()) return 'assist';
+export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'workOrder' | 'confirm'>): DesktopTaskStep {
+    if (messageHoldsTheComputer(reply)) return 'assist';
     const ask = reply.askUser;
     if (ask && !reply.askResolved && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
     const content = reply.content || '';

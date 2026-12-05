@@ -39,6 +39,20 @@ var (
 	desktopPublishRe    = regexp.MustCompile(`(?i)^\s*(发布|发表|立即发布|确认发布|发布文章|发布笔记|发布动态|发布回答|发送|确认发送|提交|更新|发布更新|确认更新|立即更新|保存并发布|publish|publish now|update|post|submit|send)\s*$`)
 	desktopScriptLitRe  = regexp.MustCompile("[\"'`]([^\"'`\\n]{1,20})[\"'`]")
 	desktopPreapproveRe = regexp.MustCompile(`(?i)直接发布|直接发表|直接发出|无需确认|不用确认|不需要确认|不必确认|自动发布|发布前不用问|publish (it )?directly|without (asking|confirmation)|no need to confirm`)
+	// desktopPublishConfirmPhraseRe: the person confirmed the publish in
+	// their own words. The bot's own confirmation card offers exactly
+	// these words ("A. 确认发布"), so picking one must count as the
+	// approval it claims to be: otherwise the offer is a dead end (the
+	// bot asks, the person agrees, the publish is still refused as
+	// unapproved). The publish verb must end the phrase, so a question
+	// about a publish ("确认发布结果") is not an approval.
+	desktopPublishConfirmPhraseRe = regexp.MustCompile(`(?i)(确认|同意|允准|批准|授权|可以|好的|ok|yes)[^
+。；;]{0,4}(发布|发表|发到|发文|发)([!！。吧了吗s]|$)`)
+	// desktopPublishConfirmNegationRe: a refusal in front of the same
+	// words ("不要确认发布", "先别发") approves nothing. It is a flat list
+	// on purpose: this class is the strict one, and the older classes
+	// (直接发布, 发到某站) keep their own reading.
+	desktopPublishConfirmNegationRe = regexp.MustCompile(`(?i)不要|不用|不必|无需|无须|别|勿|切勿|禁止|不得|不能|不准|不可|避免|拒绝|不同意|不接受|先不|暂时不|先别|别先|不发|不发布|不发表|别发|别发布|不打算`)
 )
 
 // desktopScriptWritesRichBody reports a page script that writes into a rich
@@ -99,7 +113,7 @@ func desktopPublishAllowed(ctx context.Context) bool {
 	return ok
 }
 
-const desktopPublishRefusal = "refused: publish_needs_confirmation — publishing is public and the person has not approved it in this task. Do not click 发布/发送 yourself and do not try another way to press it. First make sure title and body are really in the editor (probe the body length), then call action=request_takeover with reason \"请检查内容并亲自点发布\" and end your turn."
+const desktopPublishRefusal = "refused: publish_needs_confirmation — publishing is public and the person has not approved it in this task. Do not click 发布/发送 yourself and do not try another way to press it. First make sure title and body are really in the editor (probe the body length), then call action=request_takeover with reason \"请检查内容并亲自点发布\" and end your turn. If you ask the person with action=ask_user, offer a label that names the publish (确认发布 / 同意发布): only a publish-named answer counts as the approval, a bare 确认 does not."
 
 const desktopRichWriteRefusal = "refused: rich_text_dom_write — this is a rich-text editor (Draft.js/ProseMirror style); script/DOM writes into its body are dropped even when the script says ok. Use real input: click the body by its ref (action=click), action=clipboard_set with the text, then app_run steps [{\"key\":\"ctrl+v\"}] — or the editor's 导入 → 导入文档 with the .docx. Then probe the body length."
 

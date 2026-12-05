@@ -393,3 +393,41 @@ func TestDesktopServerRunControlInputIsNotAContinuation(t *testing.T) {
 		t.Fatal("control_input on the view metadata not recognised")
 	}
 }
+
+func TestDesktopServerRunControlInputCoversATimerRound(t *testing.T) {
+	// A timer's round is not the person's request. Its task is the action the
+	// schedule was created with, and nobody typed that into the chat: the
+	// model wrote it when the schedule was set up. On a bot that drives its
+	// own computer the action carries the ssh line, the key path and the
+	// working directory (2026-12-05, 小模型训练: 「登录 macmini（ssh
+	// znsoft@home.rapidai.tech 端口 99，密钥 ~/.ssh/id_ed25519）」 stood above
+	// every scheduled reply). The delivery must not quote it back.
+	// The metadata of a real timer round (hub.mypapers.top, 2026-12-05):
+	// the action is the schedule's own, and it carries the ssh line.
+	timer := map[string]string{
+		"bot_id":        "bot_da41e5e5c944cd52",
+		"bot_origin":    "schedule",
+		"bot_phase":     "execute",
+		"bot_task":      "继续 macmini 上的有害信息分类模型提准确率任务（目标指标：COLD 官方 test split 准确率，当前最好 82.68%）。macmini 连接方式：desktop bash 里 ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_ed25519 -p 99 znsoft@home.rapidai.tech。",
+		"schedule_task": "1796421833261273807-0946",
+	}
+	if !desktopServerRunControlInput(timer) {
+		t.Fatal("a timer round must not be quoted as the person's request")
+	}
+	if !desktopServerRunControlInput(nil, map[string]string{"bot_origin": "Schedule"}) {
+		t.Fatal("bot_origin on the view metadata not recognised")
+	}
+	// A commitment recovery round carries the engine's own brief
+	// ("系统正在复核这项中断的任务。…"), so it is the same leak: the quote
+	// must not stand above the reply as if the person had asked for it.
+	if !desktopServerRunControlInput(map[string]string{"bot_origin": "recovery", "bot_task": "系统正在复核这项中断的任务。先核实已经发生的副作用和当前真实状态。"}) {
+		t.Fatal("a commitment recovery round must not be quoted as the person's request")
+	}
+	// The answer round carries the person's own words, so it still quotes.
+	if desktopServerRunControlInput(map[string]string{"bot_origin": "answer", "bot_task": "帮我整理桌面上的文件"}) {
+		t.Fatal("a person-authored run must not be control input")
+	}
+	if desktopServerRunControlInput(map[string]string{"bot_task": "帮我整理桌面上的文件"}) {
+		t.Fatal("a person-authored run must not be control input")
+	}
+}

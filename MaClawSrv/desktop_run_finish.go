@@ -585,7 +585,7 @@ func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.V
 		if sum := desktopOrderSummaryFor(runID); sum != "" {
 			line = sum
 		} else {
-			line = "本次任务完成了一笔支付，但订单明细未能回读到；请在购物网站的「我的订单」里核对订单号、商品、地址与金额。"
+			line = "本次任务完成了一笔支付，但回读到的页面无法确认哪些明细属于本单；请在购物网站的「我的订单」里核对订单号、商品、地址与金额。"
 		}
 		out = append(out, line)
 		facts = append(facts, agentservice.VerificationFact{Kind: "payment_confirmed", Source: "desktop_host", Summary: line})

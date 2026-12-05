@@ -178,6 +178,7 @@ import {
     desktopCreditReadout,
     formatDesktopCredit,
     messageNeedsComputerTakeover,
+    messageHoldsTheComputer,
     type DesktopCreditReadout,
     type DesktopBotOnboardingPhase,
     forgetDesktopBotOnboarding,
@@ -294,6 +295,17 @@ function ScreenControlIcon() {
     return (
         <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
             <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6.5 3.8 18.6 12.2l-6.5.9-2.9 6.2Z" />
+        </svg>
+    );
+}
+
+// The caption under a phone/tablet picture names whose screen this is. It
+// needs a shape of its own: next to the mode pills a bare line of small
+// muted text reads as one more control.
+function ScreenCaptionIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
         </svg>
     );
 }
@@ -1264,6 +1276,37 @@ type DesktopBotActiveRunRow = {
     commitment_wake_reason?: string;
 };
 
+// A step is a label, not a sentence. The Hub fills `step` with the run's
+// closed activity phrase, and with a free-text excerpt of its progress notes
+// when there is no phrase yet. A sentence must not land in the step slot,
+// and it must not hide the row's own next action either.
+const HANDOFF_STEP_MAX = 20;
+
+function handoffStepLabel(value: unknown): string {
+    const step = String(value ?? '').trim();
+    if (!step || step.length > HANDOFF_STEP_MAX) return '';
+    if (/[。！？，；：、]/.test(step)) return ''; // prose, not a label
+    if (/[?？]\s*$/.test(step)) return '';        // a question is not a step
+    return step;
+}
+
+// The step the bot is on, for the handoff notice. It names the part of the
+// work the person is taking over. Only one live run may be named: with two
+// of them the notice cannot say which one asked for the person, and naming
+// the wrong run's step is worse than naming none.
+export function handoffStepOf(rows: DesktopBotActiveRunRow[] | undefined): string {
+    const live = (rows || []).filter(row => row.status !== 'queued' && !row.stale);
+    if (live.length !== 1) return '';
+    const row = live[0];
+    // Every candidate is tried on its own: a prose `step` must not hide the
+    // row's own next action.
+    for (const candidate of [row.step, row.commitment_next_action, row.next_step]) {
+        const label = handoffStepLabel(candidate);
+        if (label) return label;
+    }
+    return '';
+}
+
 function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang: string): string {
     const status = (row.commitment_status || '').trim();
     const wait = (row.commitment_wait_reason || '').trim();
@@ -1560,7 +1603,6 @@ function copy(lang: string) {
             computerTitle: 'Computer',
             needsComputer: 'This MBot needs a computer',
             cloudComputer: 'Cloud computer',
-            localComputer: 'Local computer',
             computerUnavailable: 'No computer available',
             cloudUnavailableHint: 'No cloud computer assigned — pick a local one.',
             computerCloud: 'Cloud',
@@ -1569,13 +1611,13 @@ function copy(lang: string) {
             ...desktopd,
             serverLegend: 'Which computer',
             serverMissing: 'Choose a local computer',
-            desktopTypeLegend: 'Desktop type',
-            computerScreenLegend: 'Which computer shows the screen',
-            computerScreenCloud: 'Cloud computer',
+            computerRunHereTag: 'Runs here',
+            computerRunCloudTag: 'Runs in cloud',
+            computerChoiceHint: 'Each row is one device and its type is fixed — pick the device and the type follows. A row tagged "Runs here" runs the bot on that machine; the rest are driven from the cloud; Android tablet/phone are cloud containers.',
+            computerContainerTag: 'Cloud container',
             computerScreenMissing: 'This computer is no longer listed',
             iosSimulatorLabel: 'iOS Simulator',
             macComputerLabel: 'macOS',
-            linuxDesktop: 'Linux remote desktop',
             androidTablet: 'Android tablet',
             androidPhone: 'Android phone',
             quotaUsed: (used: number, limit: number) => `Using ${used} / ${limit}`,
@@ -1667,7 +1709,9 @@ function copy(lang: string) {
             screenSwitch: 'Desktops',
             handBack: 'Hand back to the MBot',
             handBackBusy: 'Handing the desktop back…',
-            handoffFallback: 'I need a hand on my desktop — tap here.',
+            // A handoff is not a failure. The notice says which step needs
+            // the person and what to do there, never that the bot is stuck.
+            handoffFallback: (step?: string) => `This step${step ? ` (${step})` : ''} needs you on the desktop (nothing is broken): take over, do it, then hand the desktop back to the MBot.`,
             handoffNoticeClose: 'Close',
             handBackFailed: 'The desktop was not handed back.',
             noSharedDesktop: 'No MBot is sharing your desktop.',
@@ -1916,7 +1960,6 @@ ${command}`,
             computerTitle: '執行電腦',
             needsComputer: '這個 MBot 需要電腦',
             cloudComputer: '雲端電腦',
-            localComputer: '本地電腦',
             computerUnavailable: '無可用電腦',
             cloudUnavailableHint: '未分配雲端電腦——請選擇一台本地電腦。',
             computerCloud: '雲端',
@@ -1925,13 +1968,13 @@ ${command}`,
             ...desktopd,
             serverLegend: '用哪台電腦',
             serverMissing: '請選擇一台本地電腦',
-            desktopTypeLegend: '桌面類型',
-            computerScreenLegend: '畫面來自哪台電腦',
-            computerScreenCloud: '雲端電腦',
+            computerRunHereTag: '本機運行',
+            computerRunCloudTag: '雲端運行',
+            computerChoiceHint: '每行一台設備，類型固定，選設備即選類型；標了「本機運行」的電腦會在那台機器上運行 Bot，其餘由雲端控制；Android 平板/手機是雲端容器。',
+            computerContainerTag: '雲端容器',
             computerScreenMissing: '這台電腦已經不在列表裡',
             iosSimulatorLabel: 'iOS 模擬器',
             macComputerLabel: 'macOS',
-            linuxDesktop: 'Linux 遠端桌面',
             androidTablet: 'Android 平板',
             androidPhone: 'Android 手機',
             quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
@@ -2023,7 +2066,7 @@ ${command}`,
             screenSwitch: '桌面',
             handBack: '交還給 MBot',
             handBackBusy: '正在交還桌面…',
-            handoffFallback: '我這邊卡住了，要你幫我在桌面上弄一下，點這裡過來。',
+            handoffFallback: (step?: string) => `現在這一步${step ? `（${step}）` : ''}要你在桌面上接手（不是出錯）：點「人類接管」，做完點「交還給 MBot」，我接著做。`,
             handoffNoticeClose: '關閉',
             handBackFailed: '桌面沒有交還給 MBot。',
             noSharedDesktop: '沒有 MBot 在共用你的桌面。',
@@ -2268,7 +2311,6 @@ ${command}`,
         computerTitle: '运行电脑',
         needsComputer: '这个 MBot 需要电脑',
         cloudComputer: '云端电脑',
-        localComputer: '本地电脑',
         computerUnavailable: '无可用电脑',
         cloudUnavailableHint: '未分配云端电脑——请选择一台本地电脑。',
         computerCloud: '云端',
@@ -2277,13 +2319,13 @@ ${command}`,
         ...desktopd,
         serverLegend: '用哪台电脑',
         serverMissing: '请选择一台本地电脑',
-        desktopTypeLegend: '桌面类型',
-        computerScreenLegend: '画面来自哪台电脑',
-        computerScreenCloud: '云端电脑',
+        computerRunHereTag: '本机运行',
+        computerRunCloudTag: '云端运行',
+        computerChoiceHint: '每行一台设备，类型固定，选设备即选类型；标了「本机运行」的电脑会在那台机器上运行 Bot，其余由云端控制；Android 平板/手机是云端容器。',
+        computerContainerTag: '云端容器',
         computerScreenMissing: '这台电脑已经不在列表里',
         iosSimulatorLabel: 'iOS 模拟器',
         macComputerLabel: 'macOS',
-        linuxDesktop: 'Linux 远程桌面',
         androidTablet: 'Android 平板',
         androidPhone: 'Android 手机',
         quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
@@ -2384,7 +2426,7 @@ ${command}`,
         screenSwitch: '桌面',
         handBack: '交还给 MBot',
         handBackBusy: '正在交还桌面…',
-        handoffFallback: '我这边卡住了，要你帮我在桌面上弄一下，点这里过来。',
+        handoffFallback: (step?: string) => `现在这一步${step ? `（${step}）` : ''}要你在桌面上接手（不是出错）：点「人类接管」，做完点「交还给 MBot」，我接着做。`,
         handoffNoticeClose: '关闭',
         handBackFailed: '桌面没有交还给 MBot。',
         noSharedDesktop: '没有 MBot 在共用你的桌面。',
@@ -4152,7 +4194,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         });
     };
     const running = !!selected && botPending(selected.id);
-    const handoffMessage = [...messages].reverse().find(message => message.userControl || !!message.attentionReason);
+    const handoffMessage = [...messages].reverse().find(message => messageHoldsTheComputer(message));
     const live = selected ? liveDesktop[selected.id] : undefined;
     const liveControl = live?.userControl === true;
     const liveReason = live?.attentionReason || '';
@@ -4165,7 +4207,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (message.role !== 'assistant') continue;
             if (message.pending && !(message.content || '').trim()) return undefined;
             if (!messageNeedsComputerTakeover(message)) return undefined;
-            if (liveQuiet && !message.userControl && !message.attentionReason) return undefined;
+            if (liveQuiet && !messageHoldsTheComputer(message)) return undefined;
             return message;
         }
         return undefined;
@@ -4186,12 +4228,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const liveTurn = turnLive(botId);
         const view = liveDesktop[botId];
         const liveHandoff = view?.userControl === true || (view?.attentionReason || '') !== '';
-        const personHolds = items.some(message => message.userControl || !!message.attentionReason);
+        const personHolds = items.some(message => messageHoldsTheComputer(message));
         for (let i = items.length - 1; i >= 0; i--) {
             const message = items[i];
             if (message.role !== 'assistant' || !message.pending) continue;
             if (!liveTurn && pendingReplyIsStale(message)) continue;
-            if (message.userControl || message.attentionReason) return false;
+            if (messageHoldsTheComputer(message)) return false;
             // A second job already going does not take a login's keyboard.
             // A pending bubble left from a reload still does: nobody on this
             // page admitted it beside the handoff.
@@ -4235,7 +4277,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         // count.
         if ((desktopBusyByBot[botId] || 0) > 0) return true;
         const latest = latestAssistantTurn(botId);
-        if (latest && (latest.userControl || latest.attentionReason)) return false;
+        if (latest && messageHoldsTheComputer(latest)) return false;
         return (desktopRunByBot[botId] || 0) > 0;
     };
     const agentOperating = !!selected && botUsingDesktop(selected.id);
@@ -4360,6 +4402,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // A phone or tablet bot shows its own device: the 电脑 tab reads 手机/平板
     // and the picture is a polled screencap, not the noVNC stage.
     const selectedAndroid = isAndroidDesktopType(selected?.desktopType);
+    // A phone/tablet panel stacks the mode pills and the device chips right
+    // under the picture. Its caption describes that picture, so it must not
+    // share the pills' look.
+    const deviceScreenCaption = selectedAndroid || screenPickNow === 'ios-simulator';
     const [iosSimReason, setIosSimReason] = useState('');
     const [iosSimGesture, setIosSimGesture] = useState(false);
     const [iosSimUDID, setIosSimUDID] = useState('');
@@ -4459,7 +4505,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (handoffNotice?.botId === botId) return true;
         const view = liveDesktop[botId];
         if (view?.userControl || view?.attentionReason) return true;
-        return transcriptForBot(userId, botId).some(item => item.userControl || !!item.attentionReason);
+        return transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item));
     };
     // The chat bot's keyboard belongs to the screen this chat is holding.
     // Another isolated display is its own keyboard, so a login there accepts
@@ -4487,7 +4533,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (!closed) return undefined;
         const alive = (desktopRunByBotRef.current[botId] || 0) > 0 || transcriptForBot(userId, botId).some(item => (
             item.role === 'assistant' && item.pending === true && !pendingReplyIsStale(item)
-            && !(item.userControl || String(item.attentionReason || '').trim() !== '')
+            && !messageHoldsTheComputer(item)
             && botMessageStartedAt(item.id) >= closed.at
         ));
         return returnedHandoffLive(closed, Date.now(), alive) ? closed : undefined;
@@ -5096,7 +5142,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // Another job of this bot is still running after the keyboard was handed
     // over. A quiet desktop poll from that job is not the login ending.
     const handoffHeldBesideSibling = (botId: string) => {
-        if (!transcriptForBot(userId, botId).some(item => item.userControl || !!item.attentionReason)) return false;
+        if (!transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item))) return false;
         let live = 0;
         for (const value of pendingRef.current.values()) {
             if (value.botId === botId && !value.settled && value.admitted) live += 1;
@@ -5105,9 +5151,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     };
     const clearStoredHandoff = (botId: string) => {
         const stored = transcriptForBot(userId, botId);
-        if (!stored.some(item => item.userControl || item.attentionReason || messageNeedsComputerTakeover(item))) return;
+        if (!stored.some(item => messageHoldsTheComputer(item) || messageNeedsComputerTakeover(item))) return;
         commit(botId, stored.map(item => (
-            item.pending ? item : item.userControl || item.attentionReason || messageNeedsComputerTakeover(item) ? clearMessageHandoff(item) : item
+            item.pending ? item : messageHoldsTheComputer(item) || messageNeedsComputerTakeover(item) ? clearMessageHandoff(item) : item
         )));
         // The keyboard is back, so a message that was waiting out this handoff
         // can run. drainIfIdle no-ops while this bot is still in a turn.
@@ -5179,7 +5225,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const items = transcriptForBot(userId, botId);
             for (let i = items.length - 1; i >= 0; i--) {
                 const itemReason = String(items[i]?.attentionReason || '').trim();
-                if (itemReason || items[i]?.userControl) {
+                if (items[i] && messageHoldsTheComputer(items[i])) {
                     reason = itemReason;
                     break;
                 }
@@ -5205,6 +5251,23 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const existing = prev[botId];
             if (existing && existing.url === url && existing.userControl === userControl && existing.attentionReason === attentionReason) return prev;
             return { ...prev, [botId]: { url, userControl, attentionReason } };
+        });
+    };
+    // The bubble must follow the reason that arrives late. The Hub learns
+    // the attention class when the run reply settles, a few seconds after the
+    // desktop was held, so the first report of a handoff often carries no
+    // reason at all (2026-12-05: a payment handoff read as "stuck" for nine
+    // seconds). A reason that arrives later replaces the generic line; a
+    // bubble the person dismissed stays dismissed, and a bubble that already
+    // has a reason keeps it.
+    const fillHandoffReason = (botId: string, rawReason: string, url: string) => {
+        if (!rawReason) return;
+        // The notice keeps the raw class: the line is resolved when it is
+        // rendered, so it follows the language the person reads it in.
+        setHandoffNotice(prev => {
+            if (!prev || prev.botId !== botId) return prev;
+            if (prev.reason.trim()) return prev;
+            return { ...prev, reason: rawReason, url: url || prev.url };
         });
     };
     // A URL by itself never opens the stage. Force-open is the rising edge of
@@ -5251,13 +5314,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (requestId) latchRequestRef.current[botId] = requestId;
             syncLive(botId, { url: screen.url || liveRef.current[botId]?.url || '', userControl: screen.userControl, attentionReason: screen.reason });
             const rawReason = screen.reason;
-            const shownReason = isMachineAttention(rawReason) ? visibleDesktopText(rawReason, langRef.current) : rawReason;
-            setHandoffNotice({ botId, reason: shownReason, url: screen.url });
+            // The notice keeps the raw class: the line is resolved when it is
+            // rendered, so it follows the language the person reads it in.
+            setHandoffNotice({ botId, reason: rawReason, url: screen.url });
             // The runtime's own reason is a fact, not the line to show.
             // A machine code already has a sentence; do not leave the code on screen.
             if (screen.reason && !isMachineAttention(rawReason)) {
                 const owner = userIdRef.current;
-                const raw = shownReason;
+                const raw = rawReason;
                 void desktopBotLine('status_notice', {
                     lang: langRef.current,
                     persona: personaForBot(owner, botId),
@@ -5276,6 +5340,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (panel === 'auto' || panel === 'user') {
             syncLive(botId, { url: screen.url || liveRef.current[botId]?.url || '', userControl: screen.userControl, attentionReason: screen.reason });
         }
+        // The attention class can land after the latch: the notice follows
+        // the reason that comes later, or the person keeps a vague line for a
+        // handoff that names a payment or a login step.
+        fillHandoffReason(botId, screen.reason, screen.url);
     };
 
     useEffect(() => {
@@ -5426,7 +5494,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             newerThanPoll = true;
                             continue;
                         }
-                        if (!message.userControl && !message.attentionReason) {
+                        if (!messageHoldsTheComputer(message)) {
                             commit(botId, stored.map(item => item.id === message.id ? {
                                 ...item,
                                 handoffUrl: url || item.handoffUrl,
@@ -5458,6 +5526,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     showComputer(botId);
                 }
                 syncLive(botId, { url, userControl, attentionReason: reason });
+                // A poll can be the only report that carries the reason, so it
+                // fills the bubble in too.
+                fillHandoffReason(botId, reason, url);
                 if (typeof view?.input_granted === 'boolean' && controlHeldRef.current[botId] && view.input_granted === false && watchMayRevokeGrant(requestedAt, controlClaimedAtRef.current[botId] || 0)) {
                     controlHeldRef.current[botId] = false;
                     if (controlLeaseBotRef.current === botId) controlLeaseBotRef.current = '';
@@ -6608,11 +6679,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // the person. Looking at another screen must not start that task.
     const showHandBack = botAskedForDesktop(handBackTarget) && !handoffReturned(handBackTarget);
     const clearReturnedHandoffRows = (items: DesktopBotMessage[], handoffTurn = '') => {
-        const flagged = items.filter(item => item.userControl || !!item.attentionReason);
+        const flagged = items.filter(item => messageHoldsTheComputer(item));
         const turn = String(handoffTurn || '').trim();
         const hasTurnMatch = turn !== '' && flagged.some(item => String(item.requestId || '') === turn);
         return items.map(item => {
-            if (!(item.userControl || item.attentionReason)) return item;
+            if (!messageHoldsTheComputer(item)) return item;
             if (hasTurnMatch) return String(item.requestId || '') === turn ? clearMessageHandoff(item) : item;
             // A paused payment/login ask can still be pending when the person
             // presses 交还. When it is the only flagged row it is that episode,
@@ -7384,7 +7455,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         // This turn failed before it had a desktop. Another job already on
         // screen, or a login the person is still using, keeps the picture.
         const sibling = [...pendingRef.current.values()].some(value => value.botId === botId && !value.settled);
-        const personHolds = transcriptForBot(userId, botId).some(item => item.userControl || !!item.attentionReason);
+        const personHolds = transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item));
         if (sibling || personHolds || latchRef.current[botId]) return;
         setDesktopPanels(prev => prev[botId] === 'user' ? prev : { ...prev, [botId]: 'off' });
         setLiveDesktop(prev => prev[botId] ? { ...prev, [botId]: undefined } : prev);
@@ -7401,7 +7472,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const items = transcriptForBot(userId, botId);
         for (let i = items.length - 1; i >= 0; i--) {
             const reason = String(items[i]?.attentionReason || '').trim();
-            if (reason) return reason;
+            if (reason && items[i] && messageHoldsTheComputer(items[i])) return reason;
         }
         return String(liveDesktop[botId]?.attentionReason || '').trim();
     };
@@ -7766,7 +7837,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (item.role === 'assistant' && item.pending && pendingReplyIsStale(item) && !live && !listed) {
                 return { ...clearMessageHandoff(item), pending: false, content: item.content || text.userControl };
             }
-            if (takingKeyboard && !item.pending && (item.userControl || item.attentionReason)) return clearMessageHandoff(item);
+            if (takingKeyboard && !item.pending && messageHoldsTheComputer(item)) return clearMessageHandoff(item);
             return item;
         });
         const earlier = earlierUserAsks(prior, content, mode);
@@ -8245,7 +8316,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const takeNextQueued = (botId: string, queue: QueuedSend[]) => {
         const resumeAt = queue.findIndex(continuationQueued);
         if (resumeAt >= 0) return queue.splice(resumeAt, 1)[0];
-        if (transcriptForBot(userId, botId).some(item => item.userControl || item.attentionReason)) return undefined;
+        if (transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item))) return undefined;
         return queue.shift();
     };
     // A live desktop run holds the next execute. A line that is still being
@@ -8332,10 +8403,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // handoff. A late reply can have written the prompt back; leave it
             // set and the next ordinary message waits forever.
             const resuming = continuationQueued(item);
-            const flaggedCount = resuming ? stored.filter(entry => entry.userControl || entry.attentionReason).length : 0;
+            const flaggedCount = resuming ? stored.filter(entry => messageHoldsTheComputer(entry)).length : 0;
             const next = stored.map(entry => {
                 let copy = entry;
-                if (resuming && (copy.userControl || copy.attentionReason) && (!copy.pending || flaggedCount === 1)) {
+                if (resuming && messageHoldsTheComputer(copy) && (!copy.pending || flaggedCount === 1)) {
                     copy = clearMessageHandoff(copy);
                 }
                 if (!cleared && copy.role === 'user' && copy.queued && (copy.content === item.text || (!!item.userText && copy.content === item.userText))) {
@@ -8888,11 +8959,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (pending) {
                 // The current turn is on the desktop. An older login must not
                 // be copied onto the live view, or takeover opens over that turn.
-                if (!(item.userControl || item.attentionReason)) return;
+                if (!messageHoldsTheComputer(item)) return;
                 if (item.handoffUrl) handoff = item;
                 break;
             }
-            if ((item.userControl || item.attentionReason) && item.handoffUrl) {
+            if (messageHoldsTheComputer(item) && item.handoffUrl) {
                 handoff = item;
                 break;
             }
@@ -9457,7 +9528,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     }}
                 >
                     <strong>{bots.find(bot => bot.id === handoffNotice.botId)?.title || text.myDesktop}</strong>
-                    <span>{isMachineAttention(handoffNotice.reason) ? visibleDesktopText(handoffNotice.reason, lang) : (handoffNotice.reason || text.handoffFallback)}</span>
+                    <span>{isMachineAttention(handoffNotice.reason) ? visibleDesktopText(handoffNotice.reason, lang) : (handoffNotice.reason || text.handoffFallback(handoffStepOf(activeRunsByBot[handoffNotice.botId])))}</span>
                     {/* Dismiss only clears the bubble; the click must not fall
                         through to the open-handoff handler on the wrapper. The
                         latch stays, so the same episode does not re-nag. */}
@@ -10512,7 +10583,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     </div>
                                 </div>
                             )}
-                            {stageAsleep ? null : <p className="desktop-bot-screen__caption">{text.screenOf(selected.title)}</p>}
+                            {stageAsleep ? null : (
+                                <p className={'desktop-bot-screen__caption' + (deviceScreenCaption ? ' desktop-bot-screen__caption--device' : '')}>
+                                    {deviceScreenCaption ? <ScreenCaptionIcon /> : null}
+                                    {text.screenOf(selected.title)}
+                                </p>
+                            )}
                             <DemoSkillPanel
                                 botId={selected.id}
                                 labels={{
@@ -10599,19 +10675,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             cloudAvailable: !cloudMissing,
                             cloudHint: text.cloudUnavailableHint,
                             cloudLabel: text.cloudComputer,
-                            localLabel: text.localComputer,
-                            serverLegend: text.serverLegend,
                             serverMissing: text.serverMissing,
-                            desktopTypes: [
-                                { id: 'linux', label: text.linuxDesktop },
+                            runHereTag: text.computerRunHereTag,
+                            runCloudTag: text.computerRunCloudTag,
+                            computerHint: text.computerChoiceHint,
+                            containerTypes: [
                                 { id: 'android_tablet', label: text.androidTablet },
                                 { id: 'android_phone', label: text.androidPhone },
                             ],
-                            desktopType: 'linux',
-                            desktopTypeLegend: text.desktopTypeLegend,
+                            containerTag: text.computerContainerTag,
                             computers: createComputers,
-                            computerLegend: text.computerScreenLegend,
-                            computerCloudLabel: text.computerScreenCloud,
+                            computerLegend: text.serverLegend,
                         };
                     })()}
                     onClose={() => setCreateOpen(false)}

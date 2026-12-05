@@ -104,12 +104,53 @@ func desktopTurnPhase(request agentruntime.TurnRequest) string {
 	return phase
 }
 
+// desktopPersonOwnText: the person's own words for this turn — the text
+// they typed, or the option they picked from a card. It never falls back
+// to the wrapper the host puts around the message, so a bot-authored or
+// host-authored continuation cannot approve a publish.
+func desktopPersonOwnText(request agentruntime.TurnRequest) string {
+	switch input := request.Input.(type) {
+	case agentservice.ExecuteRequest:
+		if answer := strings.TrimSpace(input.ResolvedUserContent); answer != "" {
+			return answer
+		}
+		return strings.TrimSpace(input.RawUserContent)
+	case *agentservice.ExecuteRequest:
+		if input != nil {
+			if answer := strings.TrimSpace(input.ResolvedUserContent); answer != "" {
+				return answer
+			}
+			return strings.TrimSpace(input.RawUserContent)
+		}
+	}
+	return ""
+}
+
+// desktopPersonConfirmedPublish: the person said yes to the publish in
+// their own words. A refusal in front of the same words approves
+// nothing.
+func desktopPersonConfirmedPublish(request agentruntime.TurnRequest) bool {
+	text := desktopPersonOwnText(request)
+	if text == "" {
+		return false
+	}
+	if desktopPublishConfirmNegationRe.MatchString(text) {
+		return false
+	}
+	return desktopPublishConfirmPhraseRe.MatchString(text)
+}
+
 // desktopTurnPublishApproved: explicit "publish without asking", or the
 // person's own request to post it, in this turn or earlier in the same bot
 // conversation. The empty-body / title-only check still runs on every click.
 func desktopTurnPublishApproved(request agentruntime.TurnRequest) bool {
 	content, meta := desktopTurnMessage(request)
 	approved := desktopPreapproveRe.MatchString(content) || desktopPublishIntentRe.MatchString(content)
+	if !approved {
+		// The person confirmed the publish in their own words (the card
+		// option they picked). Only their own answer counts here.
+		approved = desktopPersonConfirmedPublish(request)
+	}
 	// The restart sentence is not an ask. The original message, kept on
 	// task_request, is. Without it a resumed posting task is refused.
 	if !approved && meta != nil {

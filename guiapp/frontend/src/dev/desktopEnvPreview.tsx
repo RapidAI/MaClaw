@@ -76,23 +76,21 @@ const computer = {
     serverMissing: '请选择一台本地电脑',
     runHereTag: '本机运行',
     runCloudTag: '云端运行',
-    computerHint: 'Bot 的大脑默认在云端运行；标了「本机运行」的电脑会在那台机器上运行 Bot，其余电脑由云端远程控制。',
+    containerTag: '云端容器',
+    computerHint: '每行一台设备，类型固定，选设备即选类型；标了「本机运行」的电脑会在那台机器上运行 Bot，其余由云端控制；Android 平板/手机是云端容器。',
     server: 'dn_a',
     servers: [
         { id: 'dn_a', label: 'znsoft@192.168.1.49' },
         { id: 'dn_b', label: 'znsoft@192.168.1.50' },
     ],
-    desktopTypeLegend: '桌面类型',
-    desktopTypes: [
-        { id: 'linux', label: 'Linux 远程桌面' },
-        { id: 'android_tablet', label: 'Android 平板' },
-        { id: 'android_phone', label: 'Android 手机' },
-    ],
-    desktopType: 'linux',
     computerLegend: '用哪台电脑',
     computers: [
         { id: 'node_mac', label: 'MacBook-Pro · macOS', deviceKind: 'macos', online: true },
         { id: 'node_sim', label: 'MacBook-Pro · iOS 模拟器', deviceKind: 'ios_simulator', online: true },
+    ],
+    containerTypes: [
+        { id: 'android_tablet', label: 'Android 平板' },
+        { id: 'android_phone', label: 'Android 手机' },
     ],
 }
 

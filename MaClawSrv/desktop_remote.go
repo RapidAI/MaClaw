@@ -146,11 +146,12 @@ func (c *desktopHubClient) Stop(ctx context.Context, tenantID, userID string) er
 	}
 }
 
-func (c *desktopHubClient) Hold(ctx context.Context, tenantID, userID, instanceID string) error {
+func (c *desktopHubClient) Hold(ctx context.Context, tenantID, userID, instanceID, reason string) error {
 	return c.post(ctx, "/api/v1/desktop-services/hold", map[string]string{
-		"tenant_id":   tenantID,
-		"user_id":     userID,
-		"instance_id": instanceID,
+		"tenant_id":        tenantID,
+		"user_id":          userID,
+		"instance_id":      instanceID,
+		"attention_reason": reason,
 	}, nil)
 }
 
@@ -893,7 +894,11 @@ func desktopHandoffKey(tenantID, userID, instanceID string) string {
 
 // desktopRemoteHold is set by tests. Production tells Hub immediately, before
 // the message reply returns, so another bot cannot stop the login browser.
-var desktopRemoteHold func(ctx context.Context, tenantID, userID, instanceID string) error
+// The reason rides along: Hub learns the attention class from the reply
+// seconds later, and without it the person's first "what is happening" poll
+// comes back with nothing to say (2026-12-05: a payment handoff read as
+// "stuck" for nine seconds).
+var desktopRemoteHold func(ctx context.Context, tenantID, userID, instanceID, reason string) error
 
 // desktopHandoffRun and desktopAttentionRun remember which run set the
 // takeover flag. The flag belongs to that run: the reply that carries it has
@@ -1043,7 +1048,7 @@ func noteDesktopHandoffReason(tenantID, userID, instanceID, reason string, runID
 	desktopHandoffWaiting.LoadOrStore(key, time.Now())
 	desktopHandoffWaitReason.Store(key, strings.TrimSpace(reason))
 	noteDesktopHold(tenantID, userID, instanceID)
-	notifyDesktopHeld(tenantID, userID, instanceID)
+	notifyDesktopHeld(tenantID, userID, instanceID, reason)
 	beginDesktopHandoffTakeover(tenantID, userID, instanceID, reason)
 }
 
@@ -1080,7 +1085,7 @@ func beginDesktopHandoffTakeover(tenantID, userID, instanceID, reason string) {
 	desktopHandoffTakeoverOK.Store(desktopHandoffKey(tenantID, userID, instanceID), true)
 }
 
-func notifyDesktopHeld(tenantID, userID, instanceID string) {
+func notifyDesktopHeld(tenantID, userID, instanceID, reason string) {
 	instanceID = strings.TrimSpace(instanceID)
 	if instanceID == "" || desktopUnattended(instanceID) {
 		return
@@ -1088,14 +1093,14 @@ func notifyDesktopHeld(tenantID, userID, instanceID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if desktopRemoteHold != nil {
-		_ = desktopRemoteHold(ctx, tenantID, userID, instanceID)
+		_ = desktopRemoteHold(ctx, tenantID, userID, instanceID, reason)
 		return
 	}
 	client := desktopHubClientFromEnv()
 	if client == nil {
 		return
 	}
-	_ = client.Hold(ctx, tenantID, userID, instanceID)
+	_ = client.Hold(ctx, tenantID, userID, instanceID, reason)
 }
 
 // desktopResumeFocus remembers which bot handed the desktop to the person.

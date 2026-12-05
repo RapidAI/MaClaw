@@ -256,6 +256,27 @@ func TestDesktopBotScheduleMessageIsOneOccurrence(t *testing.T) {
 	}
 }
 
+func TestDesktopBotScheduleMessageIsNotAQuotedRequest(t *testing.T) {
+	// A timer's own round is engine text: the action was written when the
+	// schedule was set up, and it carries the ssh line and the key path
+	// (2026-12-05, 小模型训练). The mark keeps the client from quoting it back
+	// as the person's request. bot_task still carries the action — the task
+	// list is where the person reads what the timer is doing.
+	due := time.Date(2026, 12, 5, 21, 0, 0, 0, time.Local)
+	task := &scheduler.ScheduledTask{
+		ID: "sched-quiet", DesktopBotID: "bot_1",
+		Action:   "登录 macmini（ssh znsoft@home.rapidai.tech 端口 99，密钥 ~/.ssh/id_ed25519）",
+		NextRunAt: &due,
+	}
+	msg := desktopBotScheduleMessage(task)
+	if msg.Metadata["control_input"] != "true" {
+		t.Fatalf("meta = %#v", msg.Metadata)
+	}
+	if msg.Metadata["bot_task"] != task.Action {
+		t.Fatalf("the task list lost the action: %#v", msg.Metadata)
+	}
+}
+
 func TestNoneDesktopScheduleIsNotAComputerHelper(t *testing.T) {
 	due := time.Date(2026, 11, 13, 8, 0, 0, 0, time.Local)
 	task := &scheduler.ScheduledTask{

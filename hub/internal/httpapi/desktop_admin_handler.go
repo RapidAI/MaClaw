@@ -929,15 +929,16 @@ func PostDesktopHoldHandler(bots *botmgmt.Service) http.HandlerFunc {
 			return
 		}
 		var in struct {
-			TenantID   string `json:"tenant_id"`
-			UserID     string `json:"user_id"`
-			InstanceID string `json:"instance_id"`
+			TenantID        string `json:"tenant_id"`
+			UserID          string `json:"user_id"`
+			InstanceID      string `json:"instance_id"`
+			AttentionReason string `json:"attention_reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop service settings")
 			return
 		}
-		if err := bots.HoldDesktop(r.Context(), in.TenantID, in.UserID, in.InstanceID); err != nil {
+		if err := bots.HoldDesktop(r.Context(), in.TenantID, in.UserID, in.InstanceID, in.AttentionReason); err != nil {
 			switch {
 			case errors.Is(err, botmgmt.ErrInvalidInput):
 				writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "instance is required")

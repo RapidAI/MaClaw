@@ -239,6 +239,13 @@ func (s *Service) joinDesktopContinue(tenantID, userID, desktopUser, botID, clie
 		s.desktopContinues = map[string]desktopContinueMark{}
 	}
 	s.desktopContinues[botKey] = desktopContinueMark{key: clientMessageID, seq: seq, at: now}
+	// The person answered the ask, so the reason that asked for a human is
+	// over. It used to live until the continuation's own settle - four
+	// minutes on a JD payment (2026-12-05) - and every poll in between
+	// reported the old ask, so the panel kept offering the takeover the
+	// person had already handed back. A continuation that asks again notes
+	// its own reason.
+	s.forgetDesktopAttentionLocked(tenantID, userID, botID)
 	// This post owns the handoff episode it resumes, so the hold and the
 	// keyboard pin now name its turn. They used to keep the paused turn that
 	// opened the ask: the continuation's clean settle then matched no owner

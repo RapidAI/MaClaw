@@ -59,6 +59,17 @@ function errorText(error: unknown) {
     return error instanceof Error ? error.message : String(error);
 }
 
+// qrWatchCeilingMs bounds how long one QR code is watched. The cloud code
+// itself expires after a few minutes, so a code watched for longer than that
+// can never bind: the panel would keep asking for a result that cannot come.
+let qrWatchCeilingMs = 10 * 60 * 1000;
+
+// setBotIMQRWatchCeilingForTest shortens the watch window so a test does not
+// have to wait ten minutes for it.
+export function setBotIMQRWatchCeilingForTest(ms: number) {
+    qrWatchCeilingMs = ms > 0 ? ms : 10 * 60 * 1000;
+}
+
 export function BotIMSettingsSection({ lang, active }: { lang: string; active: boolean }) {
     const L = (en: string, zh: string, hant?: string) => text(lang, en, zh, hant);
     const [platform, setPlatform] = useState<Platform>('telegram');
@@ -73,8 +84,10 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const [qrPlatform, setQrPlatform] = useState<'qq' | 'weixin' | ''>('');
     const [qrValue, setQrValue] = useState('');
     const [qrMessage, setQrMessage] = useState('');
+    const [qrDetail, setQrDetail] = useState('');
     const [qrStarting, setQrStarting] = useState(false);
     const qrRun = useRef(0);
+    const qrStartedAt = useRef(0);
     const pillsRef = useRef<HTMLDivElement | null>(null);
 
     const applyView = (next: View | null) => {
@@ -115,12 +128,35 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         let stopped = false;
         const poll = async () => {
             while (!stopped && qrRun.current === run) {
+                // The cloud code expires after a few minutes. A code watched
+                // for longer than that can never bind, so the panel lets it go
+                // instead of asking for a result that cannot come.
+                if (qrStartedAt.current > 0 && Date.now() - qrStartedAt.current > qrWatchCeilingMs) {
+                    setQrToken('');
+                    setQrValue('');
+                    setQrDetail('');
+                    setQrMessage(L('The QR code expired before it could be bound. Start again.', '二维码已过期，请重新生成。', '二維碼已過期，請重新產生。'));
+                    return;
+                }
                 try {
                     const res = await (qrPlatform === 'qq' ? PollBotIMQQBotQRLogin(qrToken) : PollBotIMWeixinQRLogin(qrToken)) as Record<string, any>;
                     if (stopped || qrRun.current !== run) return;
                     const status = String(res?.status || '');
                     const message = String(res?.message || res?.error || '');
-                    setQrMessage(message);
+                    // The cloud service could not be reached. The QR code is
+                    // still good and the phone is still holding it, so keep
+                    // watching instead of dropping the scan.
+                    if (status === 'unreachable') {
+                        setQrMessage(L('Cloud service unreachable, still waiting for the scan…', '云端暂时连不上，仍在等待扫码…', '雲端暫時連不上，仍在等待掃碼…'));
+                        // Hub's own words say why it could not answer.
+                        setQrDetail(message);
+                        await new Promise(resolve => setTimeout(resolve, 2000));
+                        continue;
+                    }
+                    setQrDetail('');
+                    // An empty answer must not wipe the hint on screen: the
+                    // cloud service says nothing while it waits for the phone.
+                    if (message) setQrMessage(message);
                     if (status === 'wait' || status === 'scanned' || status === 'scaned' || status === 'pending') {
                         // The srv endpoint long-polls once, but retryable network
                         // errors return immediately; never turn that into a hot loop.
@@ -132,15 +168,37 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                         setQrValue('');
                         setQrMessage(qrPlatform === 'qq' ? L('QQ Bot bound.', 'QQ 机器人已绑定。', 'QQ 機器人已綁定。') : L('WeChat bound.', '微信已绑定。', '微信已綁定。'));
                         void load();
-                    } else if (status === 'expired') {
-                        setQrToken('');
-                        setQrMessage(L('QR code expired. Start again.', '二维码已过期，请重新生成。', '二維碼已過期，請重新產生。'));
-                    } else if (message) {
-                        setQrToken('');
+                        return;
                     }
-                    return;
+                    if (status === 'expired') {
+                        setQrToken('');
+                        setQrValue('');
+                        setQrMessage(L('QR code expired. Start again.', '二维码已过期，请重新生成。', '二維碼已過期，請重新產生。'));
+                        return;
+                    }
+                    if (status === 'error') {
+                        // The cloud service gave up on this code for good.
+                        setQrToken('');
+                        setQrValue('');
+                        setQrMessage(message || L('The cloud service rejected this QR code.', '云服务拒绝了这个二维码。', '雲服務拒絕了這個二維碼。'));
+                        return;
+                    }
+                    // A status nobody knows yet is not a decision about the
+                    // code. Stopping here is what a lost scan looks like from
+                    // the user's side, so the panel keeps watching instead of
+                    // going quiet.
+                    setQrMessage(message || L('Still waiting for the scan…', '仍在等待扫码…', '仍在等待掃碼…'));
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    continue;
                 } catch (error) {
-                    if (!stopped) setQrMessage(errorText(error));
+                    if (stopped) return;
+                    // The poll itself failed. The code on screen may already
+                    // have been scanned, so report the failure and release the
+                    // button rather than stranding a code nobody is watching.
+                    setQrMessage(errorText(error));
+                    setQrDetail('');
+                    setQrToken('');
+                    setQrValue('');
                     return;
                 }
             }
@@ -233,6 +291,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const startWeixinQR = async () => {
         setQrStarting(true);
         setQrMessage('');
+        setQrDetail('');
         setQrToken('');
         setQrValue('');
         try {
@@ -241,6 +300,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             const value = String(res?.qrcode_url || '');
             if (!token || !value) throw new Error(L('The cloud service did not return a QR code.', '云服务没有返回二维码。', '雲服務沒有返回二維碼。'));
             setQrToken(token);
+            qrStartedAt.current = Date.now();
             setQrPlatform('weixin');
             setQrValue(value);
             setQrMessage(L('Scan with WeChat on your phone.', '请用手机微信扫码。', '請用手機微信掃碼。'));
@@ -254,6 +314,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const startQQBotQR = async () => {
         setQrStarting(true);
         setQrMessage('');
+        setQrDetail('');
         setQrToken('');
         setQrPlatform('');
         setQrValue('');
@@ -263,6 +324,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             const value = String(res?.qrcode_url || '');
             if (!token || !value) throw new Error(L('The cloud service did not return a QR code.', '云服务没有返回二维码。', '雲服務沒有返回二維碼。'));
             setQrToken(token);
+            qrStartedAt.current = Date.now();
             setQrPlatform('qq');
             setQrValue(value);
             setQrMessage(L('Scan with QQ on your phone.', '请用手机 QQ 扫码。', '請用手機 QQ 掃碼。'));
@@ -350,6 +412,11 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                                     <button type="button" className="btn-secondary" disabled={saving || qrStarting || qrToken !== ''} onClick={() => { void startQQBotQR(); }}>
                                         {qrStarting ? L('Generating…', '生成中…', '產生中…') : L('Bind by QR code', '扫码绑定', '掃碼綁定')}
                                     </button>
+                                    {qrPlatform === 'qq' && qrToken !== '' ? (
+                                        <button type="button" className="btn-secondary" disabled={saving || qrStarting} data-testid="bot-im-qq-new-qr" onClick={() => { void startQQBotQR(); }}>
+                                            {L('New QR code', '重新生成二维码', '重新產生二維碼')}
+                                        </button>
+                                    ) : null}
                                     {configured.qq ? <span className="bot-llm-dialog__subhint">{L('QQ Bot credential saved in the cloud.', '云端已保存 QQ 机器人凭据。', '雲端已儲存 QQ 機器人憑據。')}</span> : null}
                                 </div>
                                 {qrPlatform === 'qq' && qrValue ? <div className="bot-im-qr" data-testid="bot-im-qq-qr"><QRCodeSVG value={qrValue} size={168} includeMargin /></div> : null}
@@ -375,13 +442,24 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                                     <button type="button" className="btn-secondary" disabled={saving || qrStarting || qrToken !== ''} onClick={() => { void startWeixinQR(); }}>
                                         {qrStarting ? L('Generating…', '生成中…', '產生中…') : L('Bind by QR code', '扫码绑定', '掃碼綁定')}
                                     </button>
+                                    {qrPlatform === 'weixin' && qrToken !== '' ? (
+                                        // The code on screen may never bind: the
+                                        // service behind it can be gone for good.
+                                        // The person must be able to start over
+                                        // without closing the panel.
+                                        <button type="button" className="btn-secondary" disabled={saving || qrStarting} data-testid="bot-im-weixin-new-qr" onClick={() => { void startWeixinQR(); }}>
+                                            {L('New QR code', '重新生成二维码', '重新產生二維碼')}
+                                        </button>
+                                    ) : null}
                                     {configured.weixin ? <span className="bot-llm-dialog__subhint">{L('WeChat credential saved in the cloud.', '云端已保存微信凭据。', '雲端已儲存微信憑據。')}</span> : null}
                                 </div>
                                 {qrPlatform === 'weixin' && qrValue ? <div className="bot-im-qr" data-testid="bot-im-weixin-qr"><QRCodeSVG value={qrValue} size={168} includeMargin /></div> : null}
                                 {qrPlatform !== 'qq' && qrMessage ? <p className="bot-llm-dialog__subhint">{qrMessage}</p> : null}
+                                {qrPlatform !== 'qq' && qrDetail ? <p className="bot-llm-dialog__subhint" data-testid="bot-im-weixin-qr-detail">{qrDetail}</p> : null}
                             </>
                         ) : null}
                         {qrPlatform === 'qq' && qrMessage ? <p className="bot-llm-dialog__subhint bot-im-qr-message">{qrMessage}</p> : null}
+                        {qrPlatform === 'qq' && qrDetail ? <p className="bot-llm-dialog__subhint bot-im-qr-message" data-testid="bot-im-qq-qr-detail">{qrDetail}</p> : null}
                     </div>
 
                     <div className="bot-im-actions">

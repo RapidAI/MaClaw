@@ -57,6 +57,10 @@ type netWrite struct {
 	kind string
 	done bool
 	ok   bool
+	// doneAt: when the request finished. The upload settle waits on
+	// it: a request that started long ago and finished a moment ago
+	// is not quiet yet.
+	doneAt time.Time
 	// postID/postURL: an id or link the JSON answer carries (evidence of a
 	// created post when the write is a publish, see evidenceSince).
 	postID, postURL string
@@ -256,6 +260,7 @@ func (t *netTracker) on(ev CDPEvent) {
 			t.last = time.Now()
 			if w := t.find(p.RequestID); w != nil {
 				w.done = true
+				w.doneAt = time.Now()
 			}
 			if t.json[p.RequestID] && t.d != nil {
 				delete(t.json, p.RequestID)
@@ -277,6 +282,7 @@ func (t *netTracker) on(ev CDPEvent) {
 			t.answer(p.RequestID, "failed: "+p.ErrorText)
 			if w := t.find(p.RequestID); w != nil {
 				w.done, w.ok = true, false
+				w.doneAt = time.Now()
 			}
 			if !p.Canceled {
 				t.failures = append(t.failures, netFailure{time.Now(), what + " → " + p.ErrorText, t.kindOf(p.RequestID)})
@@ -369,6 +375,54 @@ func (t *netTracker) waitQuiet(quiet, max time.Duration) bool {
 			return false
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// uploadState: uploads in flight and the time since the last upload
+// finished. Only uploads count: the editor's other writes (autosave,
+// sign-in pings) are not a picture's business.
+func (t *netTracker) uploadState() (int, time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	open := 0
+	last := time.Time{}
+	for _, w := range t.log {
+		if w.kind != netKindUpload {
+			continue
+		}
+		if !w.done {
+			open++
+		}
+		if w.doneAt.After(last) {
+			last = w.doneAt
+		}
+	}
+	if last.IsZero() {
+		// No upload finished yet: the page's own last write is the
+		// only signal there is.
+		return open, time.Since(t.last)
+	}
+	return open, time.Since(last)
+}
+
+// settleUploads waits until no upload write is in flight and none finished
+// for quiet. Waiting for the whole page to fall silent (waitQuiet) cost
+// the publish run seconds per picture on a chatty editor page, where the
+// page keeps posting while its pictures are already fine.
+func (t *netTracker) settleUploads(quiet, max time.Duration) bool {
+	if t == nil {
+		return true
+	}
+	end := time.Now().Add(max)
+	for {
+		open, since := t.uploadState()
+		if open == 0 && since >= quiet {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 }
 

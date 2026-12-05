@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // desktopBotMetadataKey on a MaClawSrv instance names the bot whose own
@@ -475,10 +476,25 @@ func (s *Service) HandBackDesktop(ctx context.Context, tenantID, userID, botID s
 	bot := rec.Bots[index]
 	dUser := desktopUserForBot(userID, bot)
 	if err := s.endDesktopTakeover(ctx, tenantID, dUser, bot); err != nil {
-		return err
+		if !desktopbot.IsBotScreenClosed(err) {
+			return err
+		}
+		// The bot's own screen is already closed, so there is no takeover
+		// left to end on the supervisor side. Returning that error kept
+		// Hub's keyboard pin on a bot whose desktop was gone: every
+		// hand-back answered 502 and the watch kept saying "the person has
+		// the keyboard" for good. The person must be able to give the
+		// desktop back either way (2026-12-05, Bot 3).
 	}
 	s.releaseDesktopKeyboard(tenantID, dUser, bot.ID)
 	s.releaseDesktopControlScreen(tenantID, dUser)
+	// The person gave the desktop back, so the reason that asked for a human
+	// on this computer is over. Keeping it made every watch keep reporting
+	// the old ask, and the panel kept offering the takeover the person had
+	// just handed back - until the continuation's own settle, four minutes
+	// later on a JD payment (2026-12-05). A continuation that asks again
+	// notes its own reason.
+	s.forgetDesktopAttention(tenantID, userID, bot.ID)
 	s.drainDesktopQueue(tenantID, userID, bot.ID)
 	return nil
 }

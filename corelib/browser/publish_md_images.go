@@ -188,12 +188,93 @@ func (p *publishRun) quietUploads(max time.Duration) {
 	}
 }
 
+// settlePictures waits for the page's picture uploads to finish before the
+// next picture goes in. Only uploads are waited for: the editor's other
+// writes (autosave, analytics) are not a picture's business, and waiting
+// for the whole page to fall silent cost the publish run seconds per
+// picture on a chatty editor page.
+func (p *publishRun) settlePictures(max time.Duration) {
+	if p.net != nil {
+		p.net.settleUploads(500*time.Millisecond, max)
+	}
+}
+
+// What to do when the editor's picture input took the file but no link
+// showed up in the text in time.
+const (
+	markdownUploadTakeLink   = "take-stored-link"
+	markdownUploadWait       = "wait-for-upload"
+	markdownUploadPasteAgain = "paste-again"
+)
+
+// markdownUploadDecision: the site stored the picture (stored>0), the
+// upload is still in flight (open>0), or nothing reached the site at all.
+// Pasting the picture a second time while its upload is still in flight
+// uploads it twice and leaves the draft with two links for one picture.
+func markdownUploadDecision(stored, open int) string {
+	switch {
+	case stored > 0:
+		return markdownUploadTakeLink
+	case open > 0:
+		return markdownUploadWait
+	}
+	return markdownUploadPasteAgain
+}
+
+// settleStoredUpload: the editor's picture input was given the file, but
+// no link appeared in the text in time. When the site stored the upload —
+// or is still storing it — its answer carries the picture's link: take it
+// and write it into the document instead of pasting the picture a second
+// time. ok is false when nothing was stored, so the caller may paste it
+// again.
+func (p *publishRun) settleStoredUpload(obj string, k int, known map[string]bool, t0 time.Time) (string, bool) {
+	if p.net == nil {
+		return "", false
+	}
+	_, ok, _, open := p.net.uploadStats(t0)
+	switch markdownUploadDecision(ok, open) {
+	case markdownUploadPasteAgain:
+		// The input never reached the site: nothing was stored.
+		return "", false
+	case markdownUploadWait:
+		// The upload is still in flight; give it the same wait a
+		// picture gets, then take its answer if it landed.
+		end := time.Now().Add(mdPictureWait)
+		for time.Now().Before(end) {
+			p.net.settleUploads(500*time.Millisecond, 5*time.Second)
+			_, ok, _, open = p.net.uploadStats(t0)
+			if markdownUploadDecision(ok, open) == markdownUploadTakeLink {
+				break
+			}
+		}
+	}
+	_, ok, _, _ = p.net.uploadStats(t0)
+	if ok == 0 {
+		return "", false
+	}
+	for _, u := range p.net.uploadImageURLsSince(t0) {
+		if known[u] {
+			continue
+		}
+		if err := p.insertMarkdownLink(obj, u); err != nil {
+			return "", false
+		}
+		known[u] = true
+		p.mdViaInput++
+		return u, true
+	}
+	return "", false
+}
+
 // errPictureLost: inserting one picture removed a picture link the editor
 // held before. It is measured, not guessed: the earlier link is gone from
 // the editor text while the new upload was stored or not.
 type errPictureLost struct {
 	lost, at int
 	stored   bool
+	// url is the link the editor dropped. The site's CDN already holds
+	// the bytes, so the link can be written back into the document.
+	url string
 }
 
 func (e errPictureLost) Error() string {
@@ -251,6 +332,14 @@ func (p *publishRun) pasteOneMarkdown(obj string, k int, known map[string]bool, 
 					}
 					return u, werr
 				}
+				// The input took the file but no link showed up in time. The
+				// upload may still be in flight: pasting the same picture again
+				// would upload it twice and leave the draft with two links for
+				// one picture. Wait for the upload the site already accepted
+				// and write its link instead.
+				if u2, ok := p.settleStoredUpload(obj, k, known, t0); ok {
+					return u2, nil
+				}
 				p.mdInputFailed = true
 			}
 		}
@@ -283,7 +372,7 @@ func (p *publishRun) waitMarkdownLink(obj string, k int, known map[string]bool, 
 				// restore text; a lost link stays lost.
 				time.Sleep(1500 * time.Millisecond)
 				if !strings.Contains(p.mdText(obj), u) {
-					return "", errPictureLost{lost: i + 1, at: k + 1, stored: ok > 0}
+					return "", errPictureLost{lost: i + 1, at: k + 1, stored: ok > 0, url: u}
 				}
 			}
 		}
@@ -314,7 +403,7 @@ func (p *publishRun) waitMarkdownLink(obj string, k int, known map[string]bool, 
 		}
 		// The link is in; let the upload and the editor's save finish
 		// before the next paste, then take what the text holds now.
-		p.quietUploads(15 * time.Second)
+		p.settlePictures(8 * time.Second)
 		for _, u := range markdownImageURLs(p.mdText(obj)) {
 			if !known[u] {
 				known[u] = true
@@ -323,6 +412,90 @@ func (p *publishRun) waitMarkdownLink(obj string, k int, known map[string]bool, 
 		return fresh[0], nil
 	}
 	return "", fmt.Errorf("no new picture link after %s", mdPictureWait)
+}
+
+// freshMarkdownLinks: the picture links the editor holds that are not known
+// yet — the ones a new picture brought in.
+func freshMarkdownLinks(text string, known map[string]bool) []string {
+	var out []string
+	for _, u := range markdownImageURLs(text) {
+		if !known[u] {
+			known[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// markdownTextWithLinks: the text the editor held before a picture went in
+// plus the links the new picture got, so a link the editor dropped while
+// inserting comes back in its place.
+func markdownTextWithLinks(preText string, fresh []string) string {
+	text := strings.TrimRight(preText, " \t\r\n")
+	for _, u := range fresh {
+		if !strings.Contains(text, u) {
+			text += "\n\n![](" + u + ")"
+		}
+	}
+	return text + "\n"
+}
+
+// restoreDroppedMarkdownPicture writes the picture links back into the
+// markdown document when the editor dropped one while it inserted the next
+// picture: the text the editor held before the insert (every earlier link
+// in its place) plus the link the new picture got. The site's CDN already
+// holds the bytes, so the link is all that was missing.
+func (p *publishRun) restoreDroppedMarkdownPicture(obj, preText string, want, fresh []string) error {
+	if err := p.writeMarkdownText(obj, markdownTextWithLinks(preText, fresh)); err != nil {
+		return err
+	}
+	got := p.mdText(obj)
+	for _, u := range want {
+		if !strings.Contains(got, u) {
+			return fmt.Errorf("picture link %s did not stay in the editor", u)
+		}
+	}
+	return nil
+}
+
+// writeMarkdownText puts text into the markdown editor and reads it back:
+// the editor's own document API first (CodeMirror 5/6 hold the document; no
+// key handling runs), then one trusted insert (the way the body is filled),
+// then a text paste.
+func (p *publishRun) writeMarkdownText(obj, text string) error {
+	why := "no method"
+	for _, how := range []string{"api", "insert", "paste"} {
+		switch how {
+		case "api":
+			v, _ := p.send("Runtime.callFunctionOn", map[string]interface{}{"objectId": obj, "functionDeclaration": publishMarkdownAPIFn, "arguments": []map[string]interface{}{{"value": text}}, "returnByValue": true})
+			if !strings.Contains(string(v), "set") {
+				why = "the markdown editor exposes no document API"
+				continue
+			}
+		case "insert":
+			if err := p.focusAndClear(obj); err != nil {
+				why = err.Error()
+				continue
+			}
+			if _, err := p.send("Input.insertText", map[string]interface{}{"text": text}); err != nil {
+				why = err.Error()
+				continue
+			}
+		case "paste":
+			if err := p.focusAndClear(obj); err != nil {
+				why = err.Error()
+				continue
+			}
+			_ = p.pasteHTML(obj, "", text)
+		}
+		time.Sleep(300 * time.Millisecond)
+		got, _ := p.call(obj, readValueFn)
+		if holds(got, text) {
+			return nil
+		}
+		why = fmt.Sprintf("read back %d chars (%q)", len([]rune(got)), clipRunes(got, 24))
+	}
+	return fmt.Errorf("the markdown text could not be written back (%s)", why)
 }
 
 // pasteImagesMarkdown puts every picture file into the markdown editor, one
@@ -410,7 +583,12 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 		return fmt.Sprintf("the draft already holds all %d planned picture link(s); none were pasted again", files), nil
 	}
 	for k := startAt; k < files; k++ {
-		p.quietUploads(15 * time.Second)
+		p.settlePictures(8 * time.Second)
+		// The text the editor holds before this picture goes in and the
+		// moment its upload starts: both are what a link the editor
+		// drops on the way is restored from.
+		preText := p.mdText(obj)
+		preAt := time.Now()
 		u, err := p.pasteOneMarkdown(obj, k, known, links)
 		var lost errPictureLost
 		if err != nil && !errors.As(err, &lost) && !strings.Contains(err.Error(), "upload failed") {
@@ -445,14 +623,46 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 			} else {
 				notes = append(notes, fmt.Sprintf("picture %d retried (%v)", k+1, err))
 			}
-			p.quietUploads(10 * time.Second)
+			p.settlePictures(8 * time.Second)
 			u, err = p.pasteOneMarkdown(obj, k, known, links)
 		}
 		if errors.As(err, &lost) {
-			kept()
-			p.rep.fact("regression", 1)
-			p.rep.fact("lost_item", float64(lost.lost))
-			return strings.Join(notes, "; "), err
+			// The editor put this picture where the previous one was and
+			// dropped that one's link (CSDN, 2026-12-05, bot_090ece09:
+			// "inserting picture 2 removed picture 1's link from the
+			// editor text although the site stored its upload"). The
+			// bytes are on the site's CDN, so the link goes back into the
+			// document and the publish continues: the editor's behaviour
+			// is not a reason to fail the whole article.
+			fresh := freshMarkdownLinks(p.mdText(obj), known)
+			if len(fresh) == 0 && p.net != nil {
+				// The editor took the picture in but wrote no link for
+				// it: the URL the site answered the upload with is the
+				// link.
+				for _, u := range p.net.uploadImageURLsSince(preAt) {
+					if !known[u] {
+						fresh = append(fresh, u)
+						known[u] = true
+					}
+				}
+			}
+			if len(fresh) == 0 {
+				kept()
+				p.rep.fact("regression", 1)
+				p.rep.fact("lost_item", float64(lost.lost))
+				return strings.Join(notes, "; "), err
+			}
+			want := append(append([]string(nil), links...), fresh...)
+			if rerr := p.restoreDroppedMarkdownPicture(obj, preText, want, fresh); rerr != nil {
+				kept()
+				p.rep.fact("regression", 1)
+				p.rep.fact("lost_item", float64(lost.lost))
+				return strings.Join(notes, "; "), fmt.Errorf("%v; the dropped link could not be written back (%v)", err, rerr)
+			}
+			p.rep.fact("pictures_restored", p.rep.Facts["pictures_restored"]+1)
+			notes = append(notes, fmt.Sprintf("picture %d replaced picture %d's link in the editor; the link was written back", k+1, lost.lost))
+			u = fresh[0]
+			err = nil
 		}
 		if err != nil {
 			kept()

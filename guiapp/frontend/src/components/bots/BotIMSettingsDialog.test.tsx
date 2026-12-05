@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
+import { setBotIMQRWatchCeilingForTest } from './BotIMSettingsSection';
 
 const { getIM, setIM, startWeixinQR, pollWeixinQR } = vi.hoisted(() => ({
     getIM: vi.fn(),
@@ -27,6 +28,7 @@ beforeEach(() => {
     setIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
     startWeixinQR.mockResolvedValue({});
     pollWeixinQR.mockResolvedValue({});
+    setBotIMQRWatchCeilingForTest(10 * 60 * 1000);
 });
 
 function renderDialog() {
@@ -92,5 +94,80 @@ describe('BotIMSettingsDialog', () => {
         expect(startWeixinQR).toHaveBeenCalled();
         // The QR poll must not clear the code while the phone has not scanned.
         expect(pollWeixinQR).toHaveBeenCalledWith('tok1');
+    });
+
+    it('keeps watching the WeChat QR code when the cloud service is unreachable', async () => {
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        pollWeixinQR.mockResolvedValue({ status: 'unreachable', retryable: true });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        expect(await screen.findByTestId('bot-im-weixin-qr')).toBeTruthy();
+        // The code stays on screen and the poll keeps running: the phone may
+        // have scanned it already.
+        await waitFor(() => expect(pollWeixinQR.mock.calls.length).toBeGreaterThan(1), { timeout: 4000 });
+        expect(screen.queryByTestId('bot-im-weixin-qr')).toBeTruthy();
+    });
+
+    it('keeps watching when the cloud answers with a status nobody knows', async () => {
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        pollWeixinQR.mockResolvedValue({ status: 'brand-new-status' });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        expect(await screen.findByTestId('bot-im-weixin-qr')).toBeTruthy();
+        // An unknown status is not a decision about the code: the panel keeps
+        // watching instead of going quiet with the code still on screen.
+        await waitFor(() => expect(pollWeixinQR.mock.calls.length).toBeGreaterThan(1), { timeout: 4000 });
+        expect(screen.queryByTestId('bot-im-weixin-qr')).toBeTruthy();
+    });
+
+    it('shows why the cloud service could not be reached', async () => {
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        pollWeixinQR.mockResolvedValue({ status: 'unreachable', retryable: true, message: 'bot 服务还没有对接 MaClawSrv' });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        const detail = await screen.findByTestId('bot-im-weixin-qr-detail');
+        expect(detail.textContent).toContain('MaClawSrv');
+    });
+
+    it('stops watching a code that can no longer bind', async () => {
+        // A short watch window instead of ten minutes.
+        setBotIMQRWatchCeilingForTest(1500);
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        pollWeixinQR.mockResolvedValue({ status: 'unreachable', retryable: true });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        expect(await screen.findByTestId('bot-im-weixin-qr')).toBeTruthy();
+        // The cloud code expires after a few minutes. Watched for longer than
+        // that, it can never bind, so the panel lets it go.
+        await waitFor(() => expect(screen.queryByTestId('bot-im-weixin-qr')).toBeNull(), { timeout: 4000 });
+        expect(screen.getByRole('button', { name: '扫码绑定' }).hasAttribute('disabled')).toBe(false);
+    });
+
+    it('offers a new QR code while one is on screen', async () => {
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        expect(await screen.findByTestId('bot-im-weixin-new-qr')).toBeTruthy();
+        // The person must be able to start over without closing the panel.
+        fireEvent.click(screen.getByTestId('bot-im-weixin-new-qr'));
+        await waitFor(() => expect(startWeixinQR.mock.calls.length).toBe(2));
+    });
+
+    it('releases the QR code when the poll fails outright so the user can start over', async () => {
+        startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
+        pollWeixinQR.mockRejectedValue(new Error('MaClawSrv 不可达'));
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: '微信' }));
+        fireEvent.click(screen.getByRole('button', { name: '扫码绑定' }));
+        expect(await screen.findByTestId('bot-im-weixin-qr')).toBeTruthy();
+        // The stale code must go away, otherwise the button stays greyed out
+        // and the person has no way to bind again.
+        await waitFor(() => expect(screen.queryByTestId('bot-im-weixin-qr')).toBeNull());
+        expect(screen.getByRole('button', { name: '扫码绑定' }).hasAttribute('disabled')).toBe(false);
     });
 });

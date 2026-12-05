@@ -791,8 +791,9 @@
     margin-top: 8px;
 }
 
-.bot-edit-dialog__cards--stack {
-    grid-template-columns: 1fr;
+/* 尽量一行两台：容器宽够时两列均分，窄窗自动回退单列。 */
+.bot-edit-dialog__cards--pair {
+    grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
 }
 
 .bot-edit-dialog__card {
@@ -816,40 +817,70 @@
     accent-color: var(--theme-primary, #2f6fbc);
 }
 
-/* 桌面类型单选（Linux/Android，并行功能）：与云端/本地同一套卡片观感，
-   只按 testid 作用，不改其标记。图例行占满一行，三张卡片网格均分，
-   窄窗时自动减列，不再出现 2+1 的参差换行。 */
-[data-testid='bot-create-desktop-types'] [role='radiogroup'] {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 8px;
-    margin-top: 2px;
+/* 电脑行的运行标签胶囊：srv 机器「本机运行」/ 纯画面机器「云端运行」/
+   Android 容器「云端容器」，挂在行尾说明 agent 在哪跑（见 BotEditDialog
+   的合并选择器）。 */
+.bot-edit-dialog__card-tag {
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 2px 7px;
+    border: 1px solid var(--theme-border-subtle, #e2e9f3);
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f1f6fc);
+    color: var(--theme-text-muted, #5b6b80);
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
 }
 
-[data-testid='bot-create-desktop-types'] [role='radiogroup'] > .bot-edit-dialog__label {
-    grid-column: 1 / -1;
-    margin-bottom: 0;
+.bot-edit-dialog__card:has(input:checked) .bot-edit-dialog__card-tag {
+    border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 30%, transparent);
+    color: var(--theme-primary-strong, #1e6bc5);
 }
 
-[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer {
-    padding: 10px 12px;
-    border: 1px solid var(--theme-border, #e4e7ec);
-    border-radius: 10px;
-    background: var(--theme-surface, #fff);
-    transition: border-color 120ms ease, background 120ms ease;
+/* 电脑行的类型图标（DesktopTypeIcon.tsx：设备外框 + 框内系统吉祥物）。
+   设备的类型固定，图标直接标在行首——选设备即选类型。轮廓吃 currentColor
+   （随主题文字色翻转），吉祥物固定系统色；企鹅深色身体在深色主题下补一圈
+   浅描边（见下面的 dark 块）。 */
+.bot-edit-dialog__row-icon {
+    --dt-tux-body: #212a35;
+    --dt-tux-orange: #f59e0b;
+    --dt-android: #3ddc84;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    color: var(--theme-text-secondary, #475467);
 }
 
-[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer:hover {
-    border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 45%, transparent);
+.bot-edit-dialog__row-icon svg {
+    width: 20px;
+    height: 20px;
+    display: block;
 }
 
-[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer:has(input:checked) {
-    border-color: var(--theme-primary, #2f6fbc);
-    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
+/* 两列下空间紧：标签允许换行保完整（机器地址截断了认不出是哪台）。
+   anywhere 让 znsoft@192.168.1.49 这类无空格长 token 也能折行，
+   不做省略号截断。 */
+.bot-edit-dialog__row-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 12.5px;
+    line-height: 1.35;
 }
 
-[data-testid='bot-create-desktop-types'] input[type='radio'] {
-    accent-color: var(--theme-primary, #2f6fbc);
+.bot-edit-dialog__card:has(input:checked) .bot-edit-dialog__row-label {
+    color: var(--theme-primary-strong, #1e6bc5);
+    font-weight: 600;
+}
+
+/* 深色主题：企鹅深色身体在深卡片上只剩白肚能读，补一圈浅描边把轮廓找回来。 */
+[data-ai-theme='dark'] .bot-edit-dialog__row-icon .dt-tux-shape,
+[data-theme='dark'] .bot-edit-dialog__row-icon .dt-tux-shape {
+    stroke: rgba(255, 255, 255, 0.24);
+    stroke-width: 1;
 }
 
 .bot-edit-dialog__notice {
@@ -863,7 +894,6 @@
     .bot-edit-dialog__swatch,
     .bot-edit-dialog__shape,
     .bot-edit-dialog__card,
-    [data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer,
     .bot-edit-dialog__input {
         transition: none;
     }
@@ -3783,6 +3813,32 @@
     text-align: center;
     color: var(--theme-text-muted, #667085);
     font-size: 12px;
+}
+
+/* A phone/tablet caption sits right under the mode pills and the device
+   chips. At 12px in the same muted grey it read as one more pill, so the
+   caption drops below the chips' type scale, loses every button affordance
+   (no wash, no border, no radius) and carries a screen glyph instead. */
+.desktop-bot-screen__caption--device {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin: 4px 0 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--theme-text-muted, #667085);
+    font-size: 11px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+}
+
+.desktop-bot-screen__caption--device svg {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #667085);
+    opacity: 0.85;
 }
 
 .desktop-bot-screen {
@@ -7108,11 +7164,19 @@ button.desktop-bot-feed__file {
 
 /* The H.264 stream of the device. The box keeps the device's aspect, so
    the picture is not stretched and a touch lands where it looks like it
-   lands. */
+   lands.
+
+   The width must be a LENGTH, not a percentage. Every child of this box is
+   absolutely positioned, so the box has no content to measure: a percentage
+   width resolves against the picture's indefinite (shrink-to-fit) width and
+   the whole lane collapses to 0x0. The H.264 picture then had nowhere to
+   draw and the tablet panel showed an empty white box while the stream was
+   running fine. A length keeps the box measurable; max-width still lets a
+   narrow panel shrink it. */
 .desktop-bot-android__stream {
     position: relative;
-    width: 100%;
-    max-width: min(70vw, 460px);
+    width: min(70vw, 460px);
+    max-width: 100%;
     max-height: min(64vh, 560px);
     line-height: 0;
     touch-action: none;
@@ -7333,6 +7397,19 @@ button.desktop-bot-feed__file {
 .desktop-bot-android.is-expanded .desktop-bot-android__picture {
     position: absolute;
     inset: 0;
+    max-width: none;
+    max-height: none;
+}
+
+/* The stream fills the stage in the expanded layer: the box takes the
+   stage's size and the canvas letterboxes the picture inside it (the canvas
+   keeps object-fit: contain). Without this the box would keep its own
+   length width and the picture would be cut off at the bottom. */
+.desktop-bot-android.is-expanded .desktop-bot-android__stream {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
     max-width: none;
     max-height: none;
 }

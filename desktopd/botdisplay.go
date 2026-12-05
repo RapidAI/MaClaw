@@ -48,14 +48,41 @@ func botScreenClosedErr() error {
 	return fmt.Errorf("%w: %s: this bot's desktop is not open yet", ErrInvalid, desktopbot.CodeBotScreenClosed)
 }
 
+// readBotDisplay is the display of a bot's screen, and only while that
+// screen runs: a click, a screenshot or an app acts on the picture.
 func (s *Service) readBotDisplay(ctx context.Context, spec Spec) (string, error) {
-	key, err := specKey(spec)
+	display, running, err := s.botDisplay(ctx, spec)
 	if err != nil {
 		return "", err
 	}
+	if !running {
+		// A recorded display whose screen is not running is not a display.
+		// An older supervisor that omits the flag is left as it was.
+		return "", fmt.Errorf("%w: bot screen is not running", ErrDocker)
+	}
+	return display, nil
+}
+
+// recordedBotDisplay is the display a bot's screen was on, running or not.
+// The takeover and the view hold live on the bot's key, not on its picture,
+// so a stopped screen must not keep the person from handing the desktop
+// back: the takeover marker would survive and keep the bot yielding
+// 「用户正在接管」 until the takeover ceiling (2026-12-05).
+func (s *Service) recordedBotDisplay(ctx context.Context, spec Spec) (string, error) {
+	display, _, err := s.botDisplay(ctx, spec)
+	return display, err
+}
+
+// botDisplay reads the supervisor's record of one bot's display and whether
+// that screen is running.
+func (s *Service) botDisplay(ctx context.Context, spec Spec) (string, bool, error) {
+	key, err := specKey(spec)
+	if err != nil {
+		return "", false, err
+	}
 	out, err := s.docker(ctx, "exec", containerName(spec.TenantID, spec.UserID), "python3", "/desktop_supervisor.py", "display", key)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	line := statusLine(out)
 	var raw map[string]json.RawMessage
@@ -64,15 +91,16 @@ func (s *Service) readBotDisplay(ctx context.Context, spec Spec) (string, error)
 		Running bool   `json:"running"`
 	}
 	if line == "" || json.Unmarshal([]byte(line), &raw) != nil || json.Unmarshal([]byte(line), &status) != nil || !desktop.ValidDisplay(status.Display) || status.Display == desktop.DefaultDisplay {
-		return "", fmt.Errorf("%w: desktop supervisor returned no bot display", ErrDocker)
+		return "", false, fmt.Errorf("%w: desktop supervisor returned no bot display", ErrDocker)
 	}
-	// A recorded display whose screen is not running is not a display.
-	// An older supervisor that omits the flag is left as it was.
-	if _, ok := raw["running"]; ok && !status.Running {
-		return "", fmt.Errorf("%w: bot screen is not running", ErrDocker)
+	running := true
+	if v, ok := raw["running"]; ok {
+		if json.Unmarshal(v, &running) != nil {
+			running = true // an older supervisor that omits the flag is left as it was
+		}
 	}
 	s.noteComputerScreen(spec, status.Display)
-	return status.Display, nil
+	return status.Display, running, nil
 }
 
 // How long a just-started container may take before its supervisor accepts

@@ -831,12 +831,94 @@ func desktopCheckoutOCR(ctx context.Context, scope agentruntime.Scope, display s
 // memory. Site-agnostic: whatever ShopReadback could parse is what renders.
 var desktopOrderSnapshots sync.Map // run id -> browser.ShopReadback
 
+// desktopOrderScopedReadback reports whether a readback describes ONE
+// order and may therefore be rendered as this purchase's details.
+//
+// The receipt states a fact about this purchase, not about the page the bot
+// happened to be on. A cart is not an order at all: the account's cart can
+// hold twenty unrelated products. An order list carries one row per past
+// order, and its delivery address is priced like an item. The 2026-12-05
+// JD receipt rendered that whole list - the order centre, order.jd.com -
+// as the 「订单核对」 table of a single drink, so the person read 22
+// products, plus an address row, as what they had bought.
+//
+// Only a readback that names one order, or that shows exactly one priced
+// row and no other order, may be rendered. The confirm page of one
+// purchase is the one multi-row page that may: it offers the submit
+// control and carries no order status, no shipment and no paid order of
+// its own.
+func desktopOrderScopedReadback(rb browser.ShopReadback) bool {
+	kind := strings.ToLower(strings.TrimSpace(rb.Kind))
+	// A cart is not an order: it can hold twenty unrelated products. The
+	// kind is only the parser's reading of the page, so the cart's own
+	// affordance counts too: 去结算 is a cart's button, never an order's.
+	if kind == "cart" || rb.CheckoutControl {
+		return false
+	}
+	// The page names more than one order: its rows belong to several
+	// orders, so no row of it is this purchase.
+	if len(rb.OrderIDs) > 1 {
+		return false
+	}
+	// The page names exactly one order: its rows are that order's items.
+	if len(rb.OrderIDs) == 1 {
+		return true
+	}
+	// No order id on the page. A single priced row can be one order's own
+	// detail; several rows without an order id are a list of orders.
+	if len(rb.Lines) == 1 {
+		return true
+	}
+	// Several rows and no order id. They are this purchase's items only
+	// on the confirm page of one purchase. An order list is read as a
+	// confirm page - it carries the same 应付总额/收货 wording - so the
+	// wording proves nothing. The page must offer the submit control and
+	// carry no order status, no shipment and no paid order of its own:
+	// on an order list those belong to one row, not to the page.
+	if kind != "review" || !rb.SubmitControl {
+		return false
+	}
+	return !desktopOrderReadbackHasOrderStatus(rb) && len(rb.Tracking) == 0 && !desktopOrderReadbackShowsPaidOrder(rb)
+}
+
+// desktopOrderReadbackHasOrderStatus reports that the page shows an order
+// status next to its rows. The status words are the parser's own order
+// list (待付款/待发货/交易成功/已签收/...), so a page carrying one is an
+// order list or an order detail - never the confirm page of one purchase.
+func desktopOrderReadbackHasOrderStatus(rb browser.ShopReadback) bool {
+	for _, line := range rb.Lines {
+		if strings.TrimSpace(line.Status) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopOrderReadbackShowsPaidOrder reports that the page itself shows a
+// committed purchase. The parser reads the page-level payment status from
+// its own vocabulary (支付成功/待发货); the other words are what other
+// shops write on the same page. On a page with several rows and no order
+// id such a status belongs to one of the rows rather than to the page:
+// that is the newest order of an order list, and it is how the
+// 2026-12-05 receipt ended up rendering the whole list.
+func desktopOrderReadbackShowsPaidOrder(rb browser.ShopReadback) bool {
+	switch strings.TrimSpace(rb.PaymentStatus) {
+	case "支付成功", "付款成功", "交易成功", "待发货", "等待发货":
+		return true
+	default:
+		return false
+	}
+}
+
 // desktopNoteOrderReadback keeps the structured action=shop_readback result.
 // The model-facing JSON serialization is not reparsed as evidence: a script
 // can print the same shape, but only this host call proves the browser was
 // actually read.
 func desktopNoteOrderReadback(scope agentruntime.Scope, rb browser.ShopReadback) {
 	if !browser.RunHasCheckoutCommit(scope.RunID) || !desktopShopSnapshotUseful(rb) {
+		return
+	}
+	if !desktopOrderScopedReadback(rb) {
 		return
 	}
 	desktopOrderSnapshots.Store(strings.TrimSpace(scope.RunID), rb)
@@ -853,6 +935,9 @@ func desktopNoteOrderSnapshot(scope agentruntime.Scope, session *browser.Browser
 	if err != nil {
 		return
 	}
+	if !desktopOrderScopedReadback(live) {
+		return
+	}
 	desktopOrderSnapshots.Store(strings.TrimSpace(scope.RunID), live)
 }
 
@@ -862,6 +947,17 @@ func desktopShopSnapshotUseful(rb browser.ShopReadback) bool {
 
 func desktopOrderSnapshotClear(runID string) {
 	desktopOrderSnapshots.Delete(strings.TrimSpace(runID))
+}
+
+// desktopOrderLineIsAddress reports whether a priced row is the delivery
+// address rather than a product. The address is a name, a street and a phone
+// number; the phone number is the reliable part, because no product title
+// carries a standalone eleven-digit run. A longer digit run (a SKU) is not a
+// phone number, so the run must not continue on either side.
+var desktopOrderPhoneRe = regexp.MustCompile(`(^|[^0-9])[0-9]{11}([^0-9]|$)`)
+
+func desktopOrderLineIsAddress(row string) bool {
+	return desktopOrderPhoneRe.MatchString(row)
 }
 
 // desktopOrderSummaryFor renders the captured readback as a compact Markdown
@@ -883,11 +979,27 @@ func desktopOrderSummaryFor(runID string) string {
 	if strings.TrimSpace(rb.Address) != "" {
 		b.WriteString("| 收货地址 | " + strings.TrimSpace(rb.Address) + " |\n")
 	}
+	// One row per product of THIS order. The delivery address is priced
+	// like an item on many order pages, and the same product is sometimes
+	// listed twice. Neither belongs in the receipt of this purchase.
+	addr := strings.TrimSpace(rb.Address)
+	seen := map[string]bool{}
 	for _, line := range rb.Lines {
 		row := strings.TrimSpace(line.Title)
 		if row == "" {
 			continue
 		}
+		if addr != "" && strings.Contains(row, addr) {
+			continue
+		}
+		if desktopOrderLineIsAddress(row) {
+			continue
+		}
+		key := row + "\x00" + strings.TrimSpace(line.Price) + "\x00" + strconv.Itoa(line.Qty)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		if line.Qty > 0 {
 			row += " ×" + strconv.Itoa(line.Qty)
 		}

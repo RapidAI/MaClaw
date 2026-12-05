@@ -58,6 +58,22 @@ func csdnServerPage(t *testing.T, page string) (*httptest.Server, *csdnFixture) 
 		f.mu.Unlock()
 		fmt.Fprintf(w, "%s/i/direct/pic%d.png", srv.URL, n)
 	})
+	// A JSON upload answer, the way a real site answers an upload: the
+	// net tracker only reads JSON response bodies, so a picture link can
+	// only come from the answer when the answer is JSON.
+	mux.HandleFunc("/upjson", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		time.Sleep(1500 * time.Millisecond)
+		f.mu.Lock()
+		f.uploads++
+		n := f.uploads
+		if m := regexp.MustCompile(`filename="([^"]+)"`).FindSubmatch(b); len(m) > 1 {
+			f.names = append(f.names, string(m[1]))
+		}
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"code":200,"data":{"image":"%s/i/direct/pic%d.png"}}`, srv.URL, n)
+	})
 	mux.HandleFunc("/saveArticle", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		var m map[string]any

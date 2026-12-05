@@ -332,6 +332,7 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                     anchorEl={modelChipEl}
                     theme={t}
                     listLabel={tr("Select provider or model", "选择服务商或模型", "選擇服務商或模型")}
+                    rootListLabel={codingSection ? tr("Select review or coding model", "选择审查或编码模型", "選擇審查或編碼模型") : undefined}
                     providersLabel={tr("Providers", "服务商", "服務商")}
                     modelsLabel={tr("Models", "模型", "模型")}
                     loadingModelsLabel={tr("Models (loading…)", "模型（加载中…）", "模型（載入中…）")}
@@ -360,6 +361,8 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                     codingSection={codingSection && codingMenu ? {
                         reviewLabel: tr("Review", "审查", "審查"),
                         sectionLabel: tr("Coding", "编码", "編碼"),
+                        reviewMenuLabel: tr("Review model", "审查模型", "審查模型"),
+                        codingMenuLabel: tr("Coding model", "编码模型", "編碼模型"),
                         followLabel: tr("Same as review", "与审查相同", "與審查相同"),
                         followDetail: reviewModelText ? [providerName, reviewModelText].filter(Boolean).join(" · ") : "",
                         follows: codingSection.follows,

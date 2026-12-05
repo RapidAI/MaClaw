@@ -1837,7 +1837,14 @@ func (s *Service) desktopKeyboardForBot(tenantID, userID, botID string) bool {
 // MaClawSrv decides to hand it over. The message reply can still be on the
 // way. Another bot's failure must not stop the browser before that reply
 // arrives, or the website login is lost.
-func (s *Service) HoldDesktop(ctx context.Context, tenantID, userID, instanceID string) error {
+//
+// The optional attention reason is the handoff class ("payment_confirm",
+// "login_wall", ...). It rides along with the hold because the reply that
+// carries it settles seconds later: a watch in between would answer
+// "the person has the keyboard" with no reason at all, and the person read
+// that blank as a fault (2026-12-05: a payment handoff said "stuck" for
+// nine seconds).
+func (s *Service) HoldDesktop(ctx context.Context, tenantID, userID, instanceID string, attentionReason ...string) error {
 	userID = strings.TrimSpace(userID)
 	instanceID = strings.TrimSpace(instanceID)
 	if userID == "" || instanceID == "" {
@@ -1852,6 +1859,11 @@ func (s *Service) HoldDesktop(ctx context.Context, tenantID, userID, instanceID 
 	for _, bot := range rec.Bots {
 		if bot.InstanceID == instanceID && bot.OwnerUserID == owner {
 			s.noteDesktopHeld(tenantID, desktopUserForBot(owner, bot), bot.ID)
+			if len(attentionReason) > 0 {
+				if reason := strings.TrimSpace(attentionReason[0]); reason != "" {
+					s.noteDesktopAttention(tenantID, owner, bot.ID, reason)
+				}
+			}
 			return nil
 		}
 	}

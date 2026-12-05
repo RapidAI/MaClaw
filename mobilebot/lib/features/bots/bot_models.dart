@@ -586,6 +586,14 @@ class PendingDelivery {
   final String phase;
   final String error;
   final BotReply reply;
+  /// Hub marks a round whose input the engine wrote, not the person: a
+  /// timer's own round (the schedule's action), the long-job briefs, a
+  /// hand-back. The task of such a round is control text — on a bot that
+  /// drives its own computer the scheduled action holds the ssh line and
+  /// the key path — and the client must not present it as the person's
+  /// request (2026-12-05: it stood above the reply on the desktop).
+  final bool controlInput;
+  final bool continuation;
 
   const PendingDelivery({
     this.botId = '',
@@ -595,7 +603,14 @@ class PendingDelivery {
     this.phase = '',
     this.error = '',
     this.reply = const BotReply(),
+    this.controlInput = false,
+    this.continuation = false,
   });
+
+  /// The task as the person asked for it. Empty when the round was not
+  /// theirs, so a card falls back to the run id instead of showing the
+  /// machine's own words.
+  String get personTask => (controlInput || continuation) ? '' : task;
 
   factory PendingDelivery.fromJson(Map<String, dynamic> json) =>
       PendingDelivery(
@@ -608,6 +623,8 @@ class PendingDelivery {
         reply: json['reply'] is Map
             ? BotReply.fromJson(Map<String, dynamic>.from(json['reply']))
             : const BotReply(),
+        controlInput: syncBool(json['control_input']),
+        continuation: syncBool(json['continuation']),
       );
 }
 

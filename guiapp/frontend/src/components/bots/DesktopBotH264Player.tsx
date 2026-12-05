@@ -32,6 +32,10 @@ type Props = {
     // Every video-socket close (like the iframe player's "disconnect"
     // postMessage); the parent re-checks the watch on it.
     onDisconnect?: () => void;
+    // A picture reached the screen. The hello says the socket is up; this
+    // says the picture moved. A parent that has to tell a live picture from
+    // a channel that only hands out a hello needs this one.
+    onFrame?: () => void;
     // The gate reports the display is not running (hello/display_state
     // stopped): the parent can swap the stage for its asleep view at once
     // instead of leaving the player's "not running" text up until the
@@ -54,13 +58,17 @@ type Props = {
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0 }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0 }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
     const renegotiateRef = useRef<(w: number) => void>(() => undefined);
     const disconnectRef = useRef(onDisconnect);
     disconnectRef.current = onDisconnect;
+    // The picture callback runs on every painted frame, so it lives in a ref
+    // like the others: a new identity must not restart the effect.
+    const paintedRef = useRef(onFrame);
+    paintedRef.current = onFrame;
     const unsupportedRef = useRef(onUnsupported);
     unsupportedRef.current = onUnsupported;
     const streamFailedRef = useRef(onStreamFailed);
@@ -160,6 +168,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             fails = 0;
             lastRender = performance.now();
             status('');
+            paintedRef.current?.();
         };
         const send = (type: string, payload?: Record<string, unknown>) => {
             if (ws && ws.readyState === 1) ws.send(JSON.stringify(Object.assign({ type }, payload)));
@@ -315,8 +324,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 // code 1006 = the upgrade never completed (proxy/auth
                 // rejection); 1000/1001 = the server accepted then hung up.
                 const hadOpen = opened;
+                // A renegotiation closes the socket on purpose and opens the
+                // next one in a moment: the channel never went away, so it is
+                // not a disconnect. Reporting it as one makes the parent
+                // treat a live picture as a dead frame.
+                const wasRenegotiating = renegotiating;
                 diag('close', { fails, gotFrame, stopped: streamStopped, reneg: renegotiating, closed, opened: hadOpen, code: e ? e.code : 0, clean: e ? e.wasClean : false });
-                disconnectRef.current?.();
+                if (!wasRenegotiating) disconnectRef.current?.();
                 resetDecoder();
                 releaseLocal();
                 show();

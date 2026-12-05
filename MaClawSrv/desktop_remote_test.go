@@ -522,8 +522,8 @@ func TestFailedDesktopStartLeavesAnOpenRun(t *testing.T) {
 func TestHandoffTellsHubBeforeTheReplyReturns(t *testing.T) {
 	var got string
 	previous := desktopRemoteHold
-	desktopRemoteHold = func(_ context.Context, tenantID, userID, instanceID string) error {
-		got = tenantID + "/" + userID + "/" + instanceID
+	desktopRemoteHold = func(_ context.Context, tenantID, userID, instanceID, reason string) error {
+		got = tenantID + "/" + userID + "/" + instanceID + "/" + reason
 		return nil
 	}
 	t.Cleanup(func() {
@@ -538,8 +538,15 @@ func TestHandoffTellsHubBeforeTheReplyReturns(t *testing.T) {
 		desktopRunsMu.Unlock()
 	})
 	noteDesktopHandoff("tenant-a", "alice", "inst_alice")
-	if got != "tenant-a/alice/inst_alice" {
+	if got != "tenant-a/alice/inst_alice/" {
 		t.Fatalf("hub was not told about the login: %q", got)
+	}
+	// A reasoned handoff tells Hub the class with the hold. The person's
+	// first watch then answers with it instead of with nothing.
+	got = ""
+	noteDesktopHandoffReason("tenant-a", "alice", "inst_alice", "payment_confirm")
+	if got != "tenant-a/alice/inst_alice/payment_confirm" {
+		t.Fatalf("hub was not told why the desktop was handed over: %q", got)
 	}
 	got = ""
 	noteDesktopHandoff("tenant-a", "alice", "")
@@ -707,7 +714,7 @@ func TestReplayOccupyKeepsTheOwningRunsDesktopChoice(t *testing.T) {
 				stopped++
 				return nil
 			}
-			desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+			desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 			key := desktopRunKey("tenant", "replay-owner")
 			handoffKey := desktopHandoffKey("tenant", "replay-owner", "bot-a")
 			t.Cleanup(func() {
@@ -797,7 +804,7 @@ func TestReplayOccupyAfterTheOwnerFinished(t *testing.T) {
 				stopped++
 				return nil
 			}
-			desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+			desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 			key := desktopRunKey("tenant", "replay-late")
 			handoffKey := desktopHandoffKey("tenant", "replay-late", "bot-a")
 			scope := agentruntime.Scope{TenantID: "tenant", UserID: "replay-late", InstanceID: "bot-a"}
@@ -876,7 +883,7 @@ func TestReplayAfterFollowUpClosesTheExtraOpen(t *testing.T) {
 		stopped++
 		return nil
 	}
-	desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+	desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 	key := desktopRunKey("tenant", "replay-follow")
 	t.Cleanup(func() {
 		desktopRemoteSession = previousSession
@@ -937,7 +944,7 @@ func TestKeptStopStillProtectsTheHandoff(t *testing.T) {
 		stops++
 		return errDesktopKept
 	}
-	desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+	desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 	key := desktopRunKey("tenant", "replay-kept")
 	t.Cleanup(func() {
 		desktopRemoteSession = previousSession
@@ -991,7 +998,7 @@ func TestDisconnectDuringContinuationKeepsTheHandoff(t *testing.T) {
 		stops++
 		return nil
 	}
-	desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+	desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 	key := desktopRunKey("tenant", "replay-disconnect")
 	t.Cleanup(func() {
 		desktopRemoteSession = previousSession
@@ -1061,7 +1068,7 @@ func TestBusyOpenRetiresTheFinishedLogin(t *testing.T) {
 				stopped++
 				return nil
 			}
-			desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+			desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 			key := desktopRunKey("tenant", tc.user)
 			gate := desktopUserGate(key)
 			gateHeld := false
@@ -1209,7 +1216,7 @@ func occupyUntilLoginIsSetAside(t *testing.T, user string) (stops *int, stopErr 
 		n++
 		return err
 	}
-	desktopRemoteHold = func(context.Context, string, string, string) error { return nil }
+	desktopRemoteHold = func(context.Context, string, string, string, string) error { return nil }
 	key := desktopRunKey("tenant", user)
 	gate := desktopUserGate(key)
 	gateHeld := false

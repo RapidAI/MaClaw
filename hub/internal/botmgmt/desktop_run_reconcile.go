@@ -399,6 +399,16 @@ func desktopServerRunContinuation(meta ...map[string]string) bool {
 // the self-continuation) rather than something a person or a teammate bot
 // said. The delivery still carries the run's short label as its task, but the
 // client must not quote the input as if the person had asked it.
+//
+// A machine-written round is machine input too. Nobody typed its task into
+// the chat: the engine wrote it. A timer's own round carries the action the
+// schedule was created with — on a bot that drives its own computer the
+// action holds the ssh line, the key path and the working directory
+// (2026-12-05, 小模型训练: 「登录 macmini（ssh znsoft@home.rapidai.tech 端口 99，
+// 密钥 ~/.ssh/id_ed25519）」 stood above every scheduled reply). A commitment
+// recovery round carries the engine's own brief. The label still belongs in
+// the task list, which is where the person reads what the machine is doing;
+// it must not be quoted back as their request.
 func desktopServerRunControlInput(meta ...map[string]string) bool {
 	for _, m := range meta {
 		if m == nil {
@@ -408,6 +418,20 @@ func desktopServerRunControlInput(meta ...map[string]string) bool {
 		case "1", "true", "yes":
 			return true
 		}
+		if desktopServerRunMachineOrigin(m["bot_origin"]) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopServerRunMachineOrigin reports whether a machine wrote the input for
+// this origin. "answer" is not one: that round carries the person's own
+// answer to a waiting commitment, so its task really is theirs.
+func desktopServerRunMachineOrigin(origin string) bool {
+	switch strings.ToLower(strings.TrimSpace(origin)) {
+	case "schedule", "recovery":
+		return true
 	}
 	return false
 }

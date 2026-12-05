@@ -369,4 +369,43 @@ void main() {
       expect(isDesktopHandoffAsk(ask(attentionReason: '')), isFalse);
     });
   });
+
+  group('PendingDelivery', () {
+    test('keeps the person task, drops a machine round\'s task', () {
+      final mine = PendingDelivery.fromJson({
+        'bot_id': 'b1',
+        'run_id': 'r1',
+        'task': '帮我整理桌面上的文件',
+      });
+      expect(mine.personTask, '帮我整理桌面上的文件');
+
+      // A timer's own round carries the schedule's action, which on a bot
+      // that drives its own computer holds the ssh line and the key path.
+      // Hub marks it control input; the card must not present it as the
+      // person's request (2026-12-05).
+      final timer = PendingDelivery.fromJson({
+        'bot_id': 'b1',
+        'run_id': 'r2',
+        'task': '登录 macmini（ssh znsoft@home.rapidai.tech 端口 99，密钥 ~/.ssh/id_ed25519）',
+        'control_input': true,
+      });
+      expect(timer.task, isNotEmpty);
+      expect(timer.personTask, isEmpty);
+
+      // A hand-back turn carries the control instruction, not a request.
+      final handback = PendingDelivery.fromJson({
+        'run_id': 'r3',
+        'task': '我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。',
+        'continuation': true,
+      });
+      expect(handback.personTask, isEmpty);
+    });
+
+    test('reads a mark that arrives as a string or a number', () {
+      expect(PendingDelivery.fromJson({'control_input': 'true'}).controlInput, isTrue);
+      expect(PendingDelivery.fromJson({'control_input': 1}).controlInput, isTrue);
+      expect(PendingDelivery.fromJson({'control_input': 'no'}).controlInput, isFalse);
+      expect(PendingDelivery.fromJson({'continuation': true}).continuation, isTrue);
+    });
+  });
 }

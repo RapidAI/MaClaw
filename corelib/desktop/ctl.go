@@ -93,6 +93,23 @@ func IsCtlHubOnlyOp(op string) bool {
 // desktop tool must not send it.
 func IsCtlViewOp(op string) bool { return op == CtlViewHold || op == CtlViewRelease }
 
+// CtlOpNeedsLiveScreen reports whether the op acts on the screen itself.
+// The takeover and the view hold live on the bot's key, not on its picture:
+// a bot whose screen idle-stopped must still be able to end its takeover and
+// to release the view hold. The person hands the desktop back long after the
+// screen went to sleep, and a marker that cannot be reached keeps the bot
+// yielding 「用户正在接管」 until the takeover ceiling (2026-12-05).
+// bot_state stays on the strict side on purpose: it touches the bot's
+// activity stamp, and a stamp refreshed every few seconds would keep a
+// stopped bot from ever being reclaimed for a free display number.
+func CtlOpNeedsLiveScreen(op string) bool {
+	switch strings.TrimSpace(op) {
+	case CtlTakeoverEnd, CtlViewHold, CtlViewRelease:
+		return false
+	}
+	return true
+}
+
 // CtlBotOps are accepted only for a bot desktop (desktop_mode=isolated).
 var CtlBotOps = []string{CtlBotState, CtlTakeoverBegin, CtlTakeoverEnd, CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput}
 

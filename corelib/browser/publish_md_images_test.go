@@ -71,3 +71,62 @@ func TestRemoteImageURLsKeepsEscapedQueryIntact(t *testing.T) {
 		t.Fatalf("urls=%v", got)
 	}
 }
+
+// The link the editor dropped is written back: the text the editor held
+// before the insert plus the link the new picture got.
+func TestMarkdownTextWithLinksPutsTheDroppedLinkBack(t *testing.T) {
+	pre := "正文\n\n![](https://img.example.com/a.png)\n"
+	got := markdownTextWithLinks(pre, []string{"https://img.example.com/b.png"})
+	if !strings.Contains(got, "https://img.example.com/a.png") || !strings.Contains(got, "https://img.example.com/b.png") {
+		t.Fatalf("text=%q", got)
+	}
+	if strings.Count(got, "a.png") != 1 || strings.Count(got, "b.png") != 1 {
+		t.Fatalf("duplicated links: %q", got)
+	}
+	if !strings.Contains(got, "正文") {
+		t.Fatalf("body lost: %q", got)
+	}
+}
+
+func TestFreshMarkdownLinksTakesOnlyTheNewOnes(t *testing.T) {
+	known := map[string]bool{"https://img.example.com/a.png": true}
+	got := freshMarkdownLinks("![](https://img.example.com/a.png)\n![](https://img.example.com/b.png)", known)
+	if len(got) != 1 || got[0] != "https://img.example.com/b.png" {
+		t.Fatalf("got=%v", got)
+	}
+	if !known["https://img.example.com/b.png"] {
+		t.Fatal("the new link was not marked known")
+	}
+}
+
+// The editor's picture input gave the file but no link showed up in time:
+// the site stored it, the upload is still running, or nothing arrived.
+func TestMarkdownUploadDecision(t *testing.T) {
+	if got := markdownUploadDecision(1, 0); got != markdownUploadTakeLink {
+		t.Fatalf("stored upload: %q", got)
+	}
+	if got := markdownUploadDecision(0, 1); got != markdownUploadWait {
+		t.Fatalf("upload in flight: %q", got)
+	}
+	if got := markdownUploadDecision(0, 0); got != markdownUploadPasteAgain {
+		t.Fatalf("nothing stored: %q", got)
+	}
+}
+
+// The upload settle waits on uploads only, and counts a request that
+// finished a moment ago as not quiet yet.
+func TestUploadStateCountsOnlyUploadsAndTheirFinish(t *testing.T) {
+	now := time.Now()
+	tr := &netTracker{last: now.Add(-time.Minute), log: []netWrite{
+		{at: now, kind: netKindUpload, done: true, ok: true, doneAt: now},
+		{at: now, kind: netKindWrite, done: false},
+		{at: now, kind: netKindUpload, done: false},
+	}}
+	open, since := tr.uploadState()
+	if open != 1 {
+		t.Fatalf("open=%d", open)
+	}
+	if since > time.Second {
+		t.Fatalf("since=%s", since)
+	}
+}

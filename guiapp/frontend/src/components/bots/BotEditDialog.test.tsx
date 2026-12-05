@@ -89,7 +89,6 @@ describe('create bot computer choice', () => {
                     quota: '已用 5',
                     locked: false,
                     cloudLabel: '云端电脑',
-                    localLabel: '本地电脑',
                     server: 'dn_a',
                     servers: [
                         { id: 'dn_a', label: 'znsoft@192.168.1.49' },
@@ -101,10 +100,10 @@ describe('create bot computer choice', () => {
         expect((screen.getByTestId('bot-create-server-dn_a') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-create-server-dn_b'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_b', undefined, '');
-        fireEvent.click(screen.getByTestId('bot-create-place-cloud'));
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_b', 'linux', '');
+        fireEvent.click(screen.getByTestId('bot-create-computer-cloud'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined, '');
+        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'linux', '');
         fireEvent.click(screen.getByTestId('bot-create-needs-computer'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
         expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
@@ -126,20 +125,18 @@ describe('create bot computer choice', () => {
                     quota: '',
                     locked: false,
                     cloudLabel: '云端电脑',
-                    localLabel: '本地电脑',
                     server: 'dn_missing',
                     servers: [{ id: 'dn_a', label: 'znsoft@192.168.1.49' }],
                 }}
             />,
         );
-        expect((screen.getByTestId('bot-create-place-cloud') as HTMLInputElement).checked).toBe(true);
+        expect((screen.getByTestId('bot-create-computer-cloud') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', undefined, '');
-        fireEvent.click(screen.getByTestId('bot-create-place-local'));
-        expect(screen.getByTestId('bot-create-local-only').textContent).toBe('znsoft@192.168.1.49');
-        expect(screen.queryByTestId('bot-create-server-dn_a')).toBeNull();
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'linux', '');
+        fireEvent.click(screen.getByTestId('bot-create-server-dn_a'));
+        expect((screen.getByTestId('bot-create-server-dn_a') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_a', undefined, '');
+        expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_a', 'linux', '');
     });
 
     it('does not create a cloud bot when the chosen local server disappeared', () => {
@@ -149,7 +146,6 @@ describe('create bot computer choice', () => {
             quota: '',
             locked: false,
             cloudLabel: '云端电脑',
-            localLabel: '本地电脑',
             serverMissing: '请选择一台本地电脑',
             server: 'dn_a',
             servers: [
@@ -193,7 +189,7 @@ describe('create bot computer choice', () => {
         expect(screen.getByTestId('bot-create-server-missing').textContent).toBe('请选择一台本地电脑');
         fireEvent.click(screen.getByTestId('bot-create-server-dn_c'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_c', undefined, '');
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, 'dn_c', 'linux', '');
     });
 
     it('shows the unavailable line instead of the switch when no computer is bound', () => {
@@ -237,14 +233,45 @@ describe('create bot computer choice', () => {
                         { id: 'node_sim', label: 'MyMac · iOS 模拟器' },
                     ],
                     computerLegend: '画面来自哪台电脑',
-                    computerCloudLabel: '云端电脑',
                 }}
             />,
         );
         expect((screen.getByTestId('bot-create-computer-cloud') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-create-computer-node_sim'));
         fireEvent.click(screen.getByTestId('bot-edit-save'));
-        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, undefined, undefined, 'node_sim');
+        // 设备行的类型固定：Mac/模拟器行随 computer_node_id 发 linux 类型（与
+        // 合并前旧流程一致）。
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'linux', 'node_sim');
+    });
+
+    it('creates an Android container bot straight from its device row', () => {
+        const onSubmit = vi.fn();
+        render(
+            <BotEditDialog
+                initialTitle="Bot 1"
+                initialDescription=""
+                labels={labels}
+                notice=""
+                saving={false}
+                onClose={() => {}}
+                onSubmit={onSubmit}
+                computer={{
+                    label: '这个 bot 需要电脑',
+                    quota: '',
+                    locked: false,
+                    cloudLabel: '云端电脑',
+                    containerTag: '云端容器',
+                    containerTypes: [
+                        { id: 'android_tablet', label: 'Android 平板' },
+                        { id: 'android_phone', label: 'Android 手机' },
+                    ],
+                }}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('bot-create-desktop-type-android_phone'));
+        fireEvent.click(screen.getByTestId('bot-edit-save'));
+        // 容器行不带机器：server 与 own computer 都是空，desktop_type 随行。
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'android_phone', '');
     });
 
     it('does not ask about a computer while editing', () => {

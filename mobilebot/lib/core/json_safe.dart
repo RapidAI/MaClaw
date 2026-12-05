@@ -45,3 +45,15 @@ double syncDouble(Object? value) {
   if (value is String) return double.tryParse(value.trim()) ?? 0;
   return 0;
 }
+
+/// A JSON field that should be a boolean. Hub sends a real bool, but a
+/// mark may arrive as "true" or 1 from a store that keeps strings.
+bool syncBool(Object? value) {
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  if (value is String) {
+    final text = value.trim().toLowerCase();
+    return text == 'true' || text == '1' || text == 'yes';
+  }
+  return false;
+}
