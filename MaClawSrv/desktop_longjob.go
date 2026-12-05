@@ -166,8 +166,10 @@ type desktopLongJob struct {
 	EstimateEnd time.Time `json:"estimate_end,omitempty"`
 	OverdueSaid bool      `json:"overdue_said,omitempty"`
 	// DeadlineChecked: the estimate running past the command's own time
-	// limit was surfaced once for a check.
-	DeadlineChecked bool `json:"deadline_checked,omitempty"`
+	// limit was surfaced once for a check. DeadlineSaidLegacy reads rows
+	// written before the field was renamed; it is cleared on load.
+	DeadlineChecked    bool `json:"deadline_checked,omitempty"`
+	DeadlineSaidLegacy bool `json:"deadline_said,omitempty"`
 	// Experiment rounds (desktop_longjob_iterate.go): Lineage is the first
 	// round's job id, Round counts from 1; the bot records each round's
 	// main metric and its decision.

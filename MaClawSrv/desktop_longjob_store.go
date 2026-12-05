@@ -177,6 +177,10 @@ func desktopLongJobLoadLocked() {
 	desktopLongJobMem = map[string]*desktopLongJob{}
 	for _, j := range list {
 		if j != nil && j.ID != "" {
+			if j.DeadlineSaidLegacy {
+				j.DeadlineChecked = true
+				j.DeadlineSaidLegacy = false
+			}
 			desktopLongJobMem[j.ID] = j
 		}
 	}

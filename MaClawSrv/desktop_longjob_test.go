@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -791,6 +792,7 @@ func TestD111DeadlineCheckRetriesUntilScheduled(t *testing.T) {
 	if !got.NextCheck.Equal(originalCheck) {
 		t.Fatalf("failed check was rescheduled instead of retried: %v want %v", got.NextCheck, originalCheck)
 	}
+	now = now.Add(10 * time.Minute)
 	if _, err := desktopLongJobWatchTick(context.Background(), j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -800,6 +802,19 @@ func TestD111DeadlineCheckRetriesUntilScheduled(t *testing.T) {
 	}
 	if !got.NextCheck.After(now) {
 		t.Fatalf("successful check did not plan the next check: %+v", got)
+	}
+}
+
+func TestD111DeadlineSaidLegacyLoadsAsChecked(t *testing.T) {
+	d100Env(t)
+	raw := `[{"id":"legacy_deadline","status":"running","started":"2026-11-11T22:00:00Z","deadline_said":true}]`
+	if err := os.WriteFile(desktopLongJobPath(), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	desktopLongJobResetForTest()
+	got := desktopLongJobGet("legacy_deadline")
+	if got == nil || !got.DeadlineChecked || got.DeadlineSaidLegacy {
+		t.Fatalf("legacy deadline state not migrated: %+v", got)
 	}
 }
 
