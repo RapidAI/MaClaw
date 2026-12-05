@@ -30,6 +30,17 @@ func TestIntakeAckIsSettledBeforeTheRoutingFields(t *testing.T) {
 	}
 }
 
+// The two prompts carry one rule, not two copies of it: the wording lives
+// in botIntakeNoRoutingVoice, so the main and the late prompt cannot drift.
+func TestIntakePromptsShareTheRoutingVoiceRule(t *testing.T) {
+	if !strings.Contains(botIntakeSystem, botIntakeNoRoutingVoice) {
+		t.Fatal("the main prompt does not carry the shared routing rule")
+	}
+	if !strings.Contains(botIntakeFallbackSystem, botIntakeNoRoutingVoice) {
+		t.Fatal("the late prompt does not carry the shared routing rule")
+	}
+}
+
 // A routing voice is a label on the message. The person never asked for a
 // label; they asked for the work.
 func TestIntakeAckNeverTalksAboutTheRouting(t *testing.T) {

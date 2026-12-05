@@ -174,10 +174,11 @@ template sets.
   writes in one call, so the `ack` field comes first in the prompt and the
   model settles that sentence before it settles `kind`, `run` or `spec`.
   A sentence that belongs to the work must not drift into the vocabulary of
-  the router: no category name (a new task, a continuation), no filing
-  phrase (已受理, 已收录, 已排队), and no line about which kind the message
-  was decided to be. Naming the work and saying what is being done with it
-  is not a label. The GUI's own first line follows the same rule.
+  the router: it never puts the message's category on display (a new task, a
+  continuation), never says it was accepted or queued (已受理, 已收录, 已排队),
+  and never tells the person which kind the message was decided to be. What
+  the bot does with the work, picking it back up included, is not a label.
+  The GUI's own first line follows the same rule.
 - **An unsettled spec waits for the person.** When the model opens a spec
   and writes a statement instead of a question, the turn still stays a
   question (`ask`, `phase: plan`) and the visible line is the open point
