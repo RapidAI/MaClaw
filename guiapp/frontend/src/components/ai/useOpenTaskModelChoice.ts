@@ -3,14 +3,14 @@
  * An empty path leaves the global 模型分配 chip alone.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FetchMaclawLLMProfileModels, GetTaskLLMChoice, SetTaskLLMChoice } from "../../../wailsjs/go/main/App";
+import { FetchMaclawLLMProfileModels, GetTaskLLMChoice, SetTaskCodingLLMChoice, SetTaskLLMChoice } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { hubOfficialModelAliases } from "../../utils/capabilityModelLabel";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { localizeText } from "./aiAssistantI18n";
 import { normalizeProjectSessionPath } from "./assistantSessionPath";
 import { defaultModelForQuickProvider } from "./assistantQuickModelMenu";
-import { listedModelsWithCurrent } from "./task-config/taskModelChoice";
+import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual } from "./task-config/taskModelChoice";
 
 export interface OpenTaskModelBinding {
     providers: SidebarLLMProviderSummary[];
@@ -33,6 +33,19 @@ export interface OpenTaskModelBinding {
     onOpenModelMenu: () => void;
     onDismissModelMenu: () => void;
     onFollow: () => void;
+    /** Coding tasks only. Chat leaves this unset, so the menu stays one model. */
+    coding?: {
+        follows: boolean;
+        providerId: string;
+        providerName: string;
+        model: string;
+        modelOptions: string[];
+        modelsLoading?: boolean;
+        providers: SidebarLLMProviderSummary[];
+        onFollow: () => void;
+        onSwitchProvider: (providerID: string) => void;
+        onSwitchModel: (modelId: string) => void;
+    };
 }
 
 interface Choice {
@@ -40,6 +53,10 @@ interface Choice {
     providerName: string;
     model: string;
     follows: boolean;
+    codingProviderId: string;
+    codingProviderName: string;
+    codingModel: string;
+    codingFollows: boolean;
 }
 
 function choiceFromPayload(raw: any): Choice {
@@ -48,6 +65,10 @@ function choiceFromPayload(raw: any): Choice {
         providerName: String(raw?.providerName ?? raw?.ProviderName ?? "").trim(),
         model: String(raw?.model ?? raw?.Model ?? "").trim(),
         follows: raw?.followsAssignment !== false && raw?.FollowsAssignment !== false,
+        codingProviderId: String(raw?.codingProviderId ?? raw?.CodingProviderID ?? "").trim(),
+        codingProviderName: String(raw?.codingProviderName ?? raw?.CodingProviderName ?? "").trim(),
+        codingModel: String(raw?.codingModel ?? raw?.CodingModel ?? "").trim(),
+        codingFollows: raw?.codingFollows === true || raw?.CodingFollows === true,
     };
 }
 
@@ -88,13 +109,18 @@ export function useOpenTaskModelChoice(args: {
     const [choice, setChoice] = useState<Choice | null>(null);
     const [settled, setSettled] = useState(false);
     const [override, setOverride] = useState<{ providerId: string; model: string } | null>(null);
+    const [codingOverride, setCodingOverride] = useState<{ providerId: string; model: string } | null>(null);
     const [fetched, setFetched] = useState<Record<string, string[]>>({});
     const [loadingId, setLoadingId] = useState("");
+    const [codingLoadingId, setCodingLoadingId] = useState("");
     const [savePending, setSavePending] = useState(false);
     const seqRef = useRef(0);
     const overrideStampRef = useRef(0);
+    const codingStampRef = useRef(0);
     const pinTokenRef = useRef(0);
+    const codingPinTokenRef = useRef(0);
     const pendingPinRef = useRef<{ providerId: string; token: number } | null>(null);
+    const pendingCodingPinRef = useRef<{ providerId: string; token: number } | null>(null);
     const releaseIdleWaitersRef = useRef<() => void>(() => {});
     const pathRef = useRef(path);
     pathRef.current = path;
@@ -105,6 +131,7 @@ export function useOpenTaskModelChoice(args: {
         seenPathRef.current = path;
         setChoice(null);
         setOverride(null);
+        setCodingOverride(null);
         setSettled(false);
     }
 
@@ -113,10 +140,16 @@ export function useOpenTaskModelChoice(args: {
         setOverride(next);
     }, []);
 
+    const pinCodingOverride = useCallback((next: { providerId: string; model: string } | null) => {
+        codingStampRef.current += 1;
+        setCodingOverride(next);
+    }, []);
+
     const reload = useCallback(async (target: string): Promise<Choice | null> => {
         if (!target || typeof GetTaskLLMChoice !== "function") return null;
         const token = ++seqRef.current;
         const stamp = overrideStampRef.current;
+        const codingStamp = codingStampRef.current;
         try {
             const raw = await GetTaskLLMChoice(target);
             if (token !== seqRef.current || pathRef.current !== target) return null;
@@ -124,6 +157,7 @@ export function useOpenTaskModelChoice(args: {
             if (stamp !== overrideStampRef.current) return null;
             setChoice(next);
             setOverride(null);
+            if (codingStamp === codingStampRef.current) setCodingOverride(null);
             setSettled(true);
             return next;
         } catch {
@@ -146,10 +180,13 @@ export function useOpenTaskModelChoice(args: {
     useEffect(() => {
         let alive = true;
         overrideStampRef.current += 1;
+        codingStampRef.current += 1;
         setChoice(null);
         setOverride(null);
+        setCodingOverride(null);
         setSettled(false);
         pendingPinRef.current = null;
+        pendingCodingPinRef.current = null;
         releaseIdleWaitersRef.current();
         if (!path) return;
         // A failed or discarded read stays unsettled. Settling it would name
@@ -200,13 +237,26 @@ export function useOpenTaskModelChoice(args: {
         return listedModelsWithCurrent(fetched[providerId] || currentProvider?.models || [], model);
     }, [currentProvider, fetched, model, providerId]);
 
-    const writeRef = useRef<{ path: string; providerId: string; model: string } | null>(null);
+    const codingProviderId = codingOverride?.providerId || choice?.codingProviderId || "";
+    const codingModel = codingOverride ? codingOverride.model : (choice?.codingModel || "");
+    const codingFollows = codingOverride ? false : !!choice?.codingFollows;
+    const codingSorted = useMemo(
+        () => sortProviderFirst(providers, codingProviderId || providerId),
+        [codingProviderId, providerId, providers],
+    );
+    const codingProvider = codingSorted.find((item) => item.id === codingProviderId) || null;
+    const codingModelOptions = useMemo(() => {
+        if (codingProvider?.isHubService) return listedModelsWithCurrent(hubOfficialModelAliases(), codingModel);
+        return listedModelsWithCurrent(fetched[codingProviderId] || codingProvider?.models || [], codingModel);
+    }, [codingModel, codingProvider, codingProviderId, fetched]);
+
+    const writeRef = useRef<{ path: string; providerId: string; model: string; role: "review" | "coding" } | null>(null);
     const writingRef = useRef(false);
     const writeWaitRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
     const releaseWriteWaiters = useCallback(() => {
         // A provider click can still be resolving its first model. The chip
         // already shows that provider, so a send keeps waiting for the pin.
-        if (writeRef.current || pendingPinRef.current) return;
+        if (writeRef.current || pendingPinRef.current || pendingCodingPinRef.current) return;
         const pending = writeWaitRef.current;
         writeWaitRef.current = null;
         pending?.resolve();
@@ -216,7 +266,7 @@ export function useOpenTaskModelChoice(args: {
         releaseWriteWaiters();
     };
     const whenSaved = useCallback((): Promise<void> | undefined => {
-        if (!writingRef.current && !writeRef.current && !pendingPinRef.current) return undefined;
+        if (!writingRef.current && !writeRef.current && !pendingPinRef.current && !pendingCodingPinRef.current) return undefined;
         if (writeWaitRef.current) return writeWaitRef.current.promise;
         let resolve = () => {};
         const promise = new Promise<void>((done) => { resolve = done; });
@@ -224,20 +274,31 @@ export function useOpenTaskModelChoice(args: {
         return promise;
     }, []);
 
-    const remember = useCallback(async (target: string, nextProviderId: string, nextModel: string) => {
-        if (!target || typeof SetTaskLLMChoice !== "function") return;
-        writeRef.current = { path: target, providerId: nextProviderId, model: nextModel };
+    const remember = useCallback(async (target: string, nextProviderId: string, nextModel: string, role: "review" | "coding" = "review") => {
+        const writer = role === "coding" ? SetTaskCodingLLMChoice : SetTaskLLMChoice;
+        if (!target || typeof writer !== "function") return;
+        writeRef.current = { path: target, providerId: nextProviderId, model: nextModel, role };
         if (writingRef.current) return;
         writingRef.current = true;
         setSavePending(true);
         try {
             let failed: unknown = null;
             let wrotePath = "";
+            let wroteRole: "review" | "coding" = role;
+            let wroteEmpty = false;
             while (writeRef.current) {
                 const job = writeRef.current;
                 writeRef.current = null;
+                const jobWriter = job.role === "coding" ? SetTaskCodingLLMChoice : SetTaskLLMChoice;
+                wroteRole = job.role;
+                wroteEmpty = !String(job.providerId || "").trim() && !String(job.model || "").trim();
+                if (typeof jobWriter !== "function") {
+                    wrotePath = job.path;
+                    failed = new Error("missing writer");
+                    break;
+                }
                 try {
-                    await SetTaskLLMChoice(job.path, job.providerId, job.model);
+                    await jobWriter(job.path, job.providerId, job.model);
                     wrotePath = job.path;
                     failed = null;
                 } catch (err) {
@@ -254,19 +315,51 @@ export function useOpenTaskModelChoice(args: {
             // can read it now; the read-back and toast stay off that path.
             releaseWriteWaiters();
             const stamp = overrideStampRef.current;
+            const codingStamp = codingStampRef.current;
             if (!pathRef.current || wrotePath !== pathRef.current) return;
             const saved = await reload(pathRef.current);
             if (wrotePath !== pathRef.current || writeRef.current || stamp !== overrideStampRef.current) return;
+            if (wroteRole === "coding" && codingStamp !== codingStampRef.current) return;
             if (failed) {
-                showToast?.(localizeText(
-                    lang,
-                    `Could not save this task's model: ${failed}`,
-                    `没能记住这个任务的模型：${failed}`,
-                    `沒能記住這個任務的模型：${failed}`,
-                ));
+                showToast?.(wroteRole === "coding"
+                    ? localizeText(
+                        lang,
+                        `Could not save this task's coding model: ${failed}`,
+                        `没能记住这个任务的编码模型：${failed}`,
+                        `沒能記住這個任務的編碼模型：${failed}`,
+                    )
+                    : localizeText(
+                        lang,
+                        `Could not save this task's model: ${failed}`,
+                        `没能记住这个任务的模型：${failed}`,
+                        `沒能記住這個任務的模型：${failed}`,
+                    ));
                 return;
             }
             if (!saved) return;
+            if (wroteRole === "coding") {
+                showToast?.(saved.codingFollows
+                    ? localizeText(
+                        lang,
+                        "Coding matches review again. The next send uses it.",
+                        "编码已改回与审查相同，下次发送时生效。",
+                        "編碼已改回與審查相同，下次發送時生效。",
+                    )
+                    : wroteEmpty
+                        ? localizeText(
+                            lang,
+                            "Coding follows the assigned coding model again. The next send uses it.",
+                            "编码已改回模型分配里的编码模型，下次发送时生效。",
+                            "編碼已改回模型分配裡的編碼模型，下次發送時生效。",
+                        )
+                        : localizeText(
+                            lang,
+                            "Saved this task's coding model. The next send uses it.",
+                            "已记住这个任务的编码模型，下次发送时生效。",
+                            "已記住這個任務的編碼模型，下次發送時生效。",
+                        ));
+                return;
+            }
             showToast?.(saved.follows
                 ? localizeText(
                     lang,
@@ -285,7 +378,7 @@ export function useOpenTaskModelChoice(args: {
             setSavePending(false);
             const pending = writeRef.current;
             if (pending) {
-                void remember(pending.path, pending.providerId, pending.model);
+                void remember(pending.path, pending.providerId, pending.model, pending.role);
             }
             if (!writingRef.current && !writeRef.current) releaseWriteWaiters();
         }
@@ -360,26 +453,160 @@ export function useOpenTaskModelChoice(args: {
         void remember(path, "", "");
     }, [path, pinOverride, remember]);
 
+    const fetchCodingModels = useCallback(async (nextProviderId: string) => {
+        const id = String(nextProviderId || "").trim();
+        if (!id || typeof FetchMaclawLLMProfileModels !== "function") return [] as string[];
+        const provider = providers.find((item) => item.id === id);
+        if (provider?.isHubService) return hubOfficialModelAliases();
+        setCodingLoadingId(id);
+        try {
+            const items = await FetchMaclawLLMProfileModels(id);
+            const ids = modelIdsFromCatalog(items);
+            if (ids.length > 0) {
+                setFetched((previous) => ({ ...previous, [id]: ids }));
+            }
+            return ids;
+        } catch {
+            return [] as string[];
+        } finally {
+            setCodingLoadingId((current) => (current === id ? "" : current));
+        }
+    }, [providers]);
+
+    const clearCodingPin = useCallback(() => {
+        if (!path) return;
+        pendingCodingPinRef.current = null;
+        pinCodingOverride(null);
+        void remember(path, "", "", "coding");
+    }, [path, pinCodingOverride, remember]);
+
+    const onCodingFollow = useCallback(() => {
+        if (!path) return;
+        // The row names the review pair. Writing that pair lets the backend
+        // keep an empty pin when clearing already lands there, and store the
+        // review pair when the assigned coding model is different.
+        const reviewId = String(providerId || "").trim();
+        const reviewModel = String(model || "").trim();
+        const effectiveId = String(choice?.codingProviderId || reviewId).trim();
+        const effectiveModel = String(choice?.codingModel || reviewModel).trim();
+        const alreadyOnReview = !codingOverride
+            && !!choice?.codingFollows
+            && taskModelPairEqual(reviewId, reviewModel, effectiveId, effectiveModel);
+        if (!reviewId || !reviewModel || alreadyOnReview) {
+            clearCodingPin();
+            return;
+        }
+        pendingCodingPinRef.current = null;
+        pinCodingOverride({ providerId: reviewId, model: reviewModel });
+        void remember(path, reviewId, reviewModel, "coding");
+    }, [choice?.codingFollows, choice?.codingModel, choice?.codingProviderId, clearCodingPin, codingOverride, model, path, pinCodingOverride, providerId, remember]);
+
+    const storeCoding = useCallback((nextProviderId: string, nextModel: string) => {
+        if (!path) return;
+        // Equality is the coding pair this task already runs. Matching review
+        // while the assignment coding model is different is a real pin.
+        const effectiveId = String(choice?.codingProviderId || providerId || "").trim();
+        const effectiveModel = String(choice?.codingModel || model || "").trim();
+        if (taskModelPairEqual(nextProviderId, nextModel, effectiveId, effectiveModel)) {
+            clearCodingPin();
+            return;
+        }
+        pendingCodingPinRef.current = null;
+        pinCodingOverride({ providerId: nextProviderId, model: nextModel });
+        void remember(path, nextProviderId, nextModel, "coding");
+    }, [choice?.codingModel, choice?.codingProviderId, clearCodingPin, model, path, pinCodingOverride, providerId, remember]);
+
+    const onSwitchCodingProvider = useCallback((nextProviderId: string) => {
+        if (!path) return;
+        const provider = providers.find((item) => item.id === nextProviderId)
+            ?? providers.find((item) => item.name === nextProviderId);
+        if (!provider?.id) return;
+        const nextId = provider.id;
+        const nextModel = defaultModelForQuickProvider(provider);
+        if (nextModel) {
+            storeCoding(nextId, nextModel);
+            return;
+        }
+        pinCodingOverride({ providerId: nextId, model: "" });
+        const token = ++codingPinTokenRef.current;
+        pendingCodingPinRef.current = { providerId: nextId, token };
+        void fetchCodingModels(nextId).then((ids) => {
+            if (pendingCodingPinRef.current?.token !== token) {
+                if (!writingRef.current && !writeRef.current && !pendingPinRef.current && !pendingCodingPinRef.current) releaseWriteWaiters();
+                return;
+            }
+            pendingCodingPinRef.current = null;
+            const first = ids[0] || "";
+            if (!first) {
+                pinCodingOverride(null);
+                const target = pathRef.current;
+                if (target) void reload(target);
+                if (!writingRef.current && !writeRef.current) releaseWriteWaiters();
+                return;
+            }
+            storeCoding(nextId, first);
+        });
+    }, [fetchCodingModels, path, pinCodingOverride, providers, releaseWriteWaiters, reload, storeCoding]);
+
+    const onSwitchCodingModel = useCallback((modelId: string) => {
+        const next = String(modelId || "").trim();
+        const id = codingOverride?.providerId || choice?.codingProviderId || providerId || "";
+        if (!next || !id) return;
+        storeCoding(id, next);
+    }, [choice?.codingProviderId, codingOverride?.providerId, providerId, storeCoding]);
+
     const onOpenModelMenu = useCallback(() => {
         const id = override?.providerId || choice?.providerId || "";
         if (id) void fetchModels(id);
-    }, [choice?.providerId, fetchModels, override?.providerId]);
+        const codingId = codingOverride?.providerId || choice?.codingProviderId || "";
+        if (codingId && codingId !== id) void fetchCodingModels(codingId);
+    }, [choice?.codingProviderId, choice?.providerId, codingOverride?.providerId, fetchCodingModels, fetchModels, override?.providerId]);
 
     const onDismissModelMenu = useCallback(() => {
-        if (!pendingPinRef.current) return;
+        const reviewPending = pendingPinRef.current;
+        const codingPending = pendingCodingPinRef.current;
+        if (!reviewPending && !codingPending) return;
         pendingPinRef.current = null;
-        rereadAfterCancelledBrowse();
-    }, [rereadAfterCancelledBrowse]);
+        pendingCodingPinRef.current = null;
+        if (reviewPending) {
+            rereadAfterCancelledBrowse();
+            return;
+        }
+        pinCodingOverride(null);
+        const target = pathRef.current;
+        if (target) void reload(target);
+    }, [pinCodingOverride, reload, rereadAfterCancelledBrowse]);
 
     if (!path) return null;
 
     const providerName = currentProvider?.name || choice?.providerName || "";
     const pair = [providerName, model].filter(Boolean).join(" · ");
-    const label = !choice && !override
+    const reviewLabel = !choice && !override
         ? localizeText(lang, "Model assignment", "模型分配", "模型分配")
         : follows
             ? (pair || localizeText(lang, "Model assignment", "模型分配", "模型分配"))
             : `${localizeText(lang, "This task", "本任务", "本任務")}${pair ? ` · ${pair}` : ""}`;
+    const codingVisible = settled && (!!codingOverride || !!choice?.codingFollows || !!choice?.codingProviderId || !!choice?.codingModel);
+    const codingDiffers = !!codingModel && !codingFollows && !taskModelPairEqual(codingProviderId, codingModel, providerId, model);
+    const codingSuffix = codingChipSuffix(
+        codingProviderId,
+        codingProvider?.name || choice?.codingProviderName || "",
+        codingModel,
+        providerId,
+    );
+    const label = codingVisible && codingDiffers ? [reviewLabel, codingSuffix].filter(Boolean).join(" · ") : reviewLabel;
+    const coding = codingVisible ? {
+        follows: codingFollows,
+        providerId: codingProviderId,
+        providerName: codingProvider?.name || choice?.codingProviderName || "",
+        model: codingModel,
+        modelOptions: codingModelOptions,
+        modelsLoading: !!codingProviderId && codingLoadingId === codingProviderId,
+        providers: codingSorted,
+        onFollow: onCodingFollow,
+        onSwitchProvider: onSwitchCodingProvider,
+        onSwitchModel: onSwitchCodingModel,
+    } : undefined;
 
     return {
         providers: sorted,
@@ -387,12 +614,15 @@ export function useOpenTaskModelChoice(args: {
         modelOptions,
         modelsLoading: !!providerId && loadingId === providerId,
         label,
-        title: localizeText(
-            lang,
-            "Starts from model assignment. A change here affects only this task.",
-            "默认来自模型分配。在这里改只影响这个任务。",
-            "預設來自模型分配。在這裡改只影響這個任務。",
-        ),
+        title: [
+            label,
+            localizeText(
+                lang,
+                "Starts from model assignment. A change here affects only this task.",
+                "默认来自模型分配。在这里改只影响这个任务。",
+                "預設來自模型分配。在這裡改只影響這個任務。",
+            ),
+        ].filter(Boolean).join("\n"),
         followsAssignment: follows,
         providerName,
         isHubService: !!currentProvider?.isHubService,
@@ -404,5 +634,6 @@ export function useOpenTaskModelChoice(args: {
         onOpenModelMenu,
         onDismissModelMenu,
         onFollow,
+        coding,
     };
 }

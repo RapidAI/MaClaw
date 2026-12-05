@@ -68,11 +68,12 @@ type adminRiskEvent struct {
 }
 
 type HTTPServer struct {
-	svc          *agentservice.Service
-	coreExecutor *agentservice.CoreAgentExecutor
-	adminSecret  string
-	mux          *http.ServeMux
-	authLimiter  *authLimiter
+	svc              *agentservice.Service
+	coreExecutor     *agentservice.CoreAgentExecutor
+	mailboxSecretDir string
+	adminSecret      string
+	mux              *http.ServeMux
+	authLimiter      *authLimiter
 	// databaseAdminLimiter throttles the admin database profile configuration
 	// endpoints independently of the login limiter; see admin_database.go.
 	databaseAdminLimiter     *authLimiter

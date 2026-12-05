@@ -71,6 +71,12 @@ type CustomLLM struct {
 	// SupportsVision is the desktop provider's image-input flag for this
 	// model. Official turns set it themselves and do not read this field.
 	SupportsVision bool `json:"supports_vision,omitempty"`
+	// CodingImplement is the coding instance's implement model (the phase
+	// that edits files); the outer fields are the review model that plans
+	// the turn. Absent on session pushes, official instances, and older
+	// desktop builds — every phase then serves the review model, exactly
+	// the pre-split behaviour.
+	CodingImplement *CustomLLM `json:"coding_implement,omitempty"`
 }
 
 // CustomLLMToken is the desktop's managed-login delivery: only the token
@@ -215,25 +221,32 @@ func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 		// Match the desktop's preset migration so an llm.json saved before a
 		// Zhipu default-model rename resolves to the current id.
 		model = corelib.MigrateZhipuCodingModel(strings.TrimSpace(secret.Label), model)
+		providers := []corelib.MaclawLLMProvider{{
+			Name:            strings.TrimSpace(secret.Label),
+			URL:             secret.URL,
+			Key:             secret.Key,
+			Model:           model,
+			Protocol:        customLLMProtocol(secret),
+			WireAPI:         strings.TrimSpace(secret.WireAPI),
+			AgentType:       strings.TrimSpace(secret.AgentType),
+			AuthType:        strings.TrimSpace(secret.AuthType),
+			ContextLength:   secret.ContextLength,
+			TimeoutSec:      secret.TimeoutSec,
+			MaxOutputTokens: secret.MaxOutputTokens,
+			SupportsVision:  secret.SupportsVision,
+		}}
+		if impl := implementProvider(secret); impl != nil {
+			// The review model stays providers[0]; the implement model rides
+			// second so implementCfg can build the editing-phase config from
+			// it.
+			providers = append(providers, *impl)
+		}
 		return corelib.AppConfig{
 			// The owner's thinking level rides the same field the desktop's
 			// global config uses — maclawCfg applies it with the same
 			// ApplyGlobalThinkingLevel call a local coding turn gets.
 			MaclawLLMThinkingMode: normalizeThinkingLevel(inst.meta.LLMThinkingMode),
-			MaclawLLMProviders: []corelib.MaclawLLMProvider{{
-				Name:            strings.TrimSpace(secret.Label),
-				URL:             secret.URL,
-				Key:             secret.Key,
-				Model:           model,
-				Protocol:        customLLMProtocol(secret),
-				WireAPI:         strings.TrimSpace(secret.WireAPI),
-				AgentType:       strings.TrimSpace(secret.AgentType),
-				AuthType:        strings.TrimSpace(secret.AuthType),
-				ContextLength:   secret.ContextLength,
-				TimeoutSec:      secret.TimeoutSec,
-				MaxOutputTokens: secret.MaxOutputTokens,
-				SupportsVision:  secret.SupportsVision,
-			}},
+			MaclawLLMProviders:    providers,
 		}, nil
 	}
 	if err := officialReady(inst.meta); err != nil {
@@ -257,6 +270,36 @@ func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 			SupportsVision: true,
 		}},
 	}, nil
+}
+
+// implementProvider validates the pushed coding-implement model. A stale or
+// invalid row is skipped (nil): the review model keeps serving every phase
+// instead of failing the turn.
+func implementProvider(secret CustomLLM) *corelib.MaclawLLMProvider {
+	impl := secret.CodingImplement
+	if impl == nil {
+		return nil
+	}
+	model := strings.TrimSpace(impl.Model)
+	if strings.TrimSpace(impl.URL) == "" || strings.TrimSpace(impl.Key) == "" || model == "" {
+		log.Printf("[cloud-agent] invalid coding_implement push ignored for model %s", model)
+		return nil
+	}
+	model = corelib.MigrateZhipuCodingModel(strings.TrimSpace(impl.Label), model)
+	return &corelib.MaclawLLMProvider{
+		Name:            strings.TrimSpace(impl.Label),
+		URL:             impl.URL,
+		Key:             impl.Key,
+		Model:           model,
+		Protocol:        customLLMProtocol(*impl),
+		WireAPI:         strings.TrimSpace(impl.WireAPI),
+		AgentType:       strings.TrimSpace(impl.AgentType),
+		AuthType:        strings.TrimSpace(impl.AuthType),
+		ContextLength:   impl.ContextLength,
+		TimeoutSec:      impl.TimeoutSec,
+		MaxOutputTokens: impl.MaxOutputTokens,
+		SupportsVision:  impl.SupportsVision,
+	}
 }
 
 // customLLMProtocol resolves the wire dialect for a saved custom model.

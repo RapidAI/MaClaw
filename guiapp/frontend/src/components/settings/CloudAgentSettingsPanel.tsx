@@ -37,6 +37,11 @@ type CloudLLMSummary = {
 
 type CloudLLMPanelState = {
     cloud?: CloudLLMSummary;
+    // Per-kind rows after the 会话/编程 split: chat follows the chat agent,
+    // coding (review) follows chat. The implement split is internal to the
+    // coding instance and shows through cloud_coding's chain.
+    cloud_chat?: CloudLLMSummary;
+    cloud_coding?: CloudLLMSummary;
 };
 
 type CloudSrvProbe = {
@@ -181,7 +186,11 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
         setLoading(false);
         if (llmRes.status === 'fulfilled') {
             const panel = llmRes.value as CloudLLMPanelState;
-            setLlmState({ cloud: panel?.cloud || undefined });
+            setLlmState({
+                cloud: panel?.cloud || undefined,
+                cloud_chat: panel?.cloud_chat || undefined,
+                cloud_coding: panel?.cloud_coding || undefined,
+            });
         } else {
             setLlmState(null);
         }
@@ -354,20 +363,22 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
         setInstallNote('');
     };
 
-    // The resolved cloud default from the LLM panel state: follow shows the
-    // assistant's live pick, a custom row names its provider, and an unusable
-    // row degrades to the official display — the Go resolver
-    // (maclawLLMCloudProfileSummary) applies the same rule the runtime does.
-    const cloudSummary = llmState?.cloud;
-    const cloudModeLabel = cloudSummary
-        ? (cloudSummary.inherit_assistant
-            ? t('Follow AI assistant', '跟随普通 AI 助手')
-            : cloudSummary.provider_name
+    // The resolved per-kind cloud defaults from the LLM panel state: follow
+    // shows the parent chain's live pick, a custom row names its provider,
+    // and an unusable row degrades to the official display — the Go resolver
+    // (maclawLLMCloudKindSummary) applies the same rule the runtime does.
+    // The single-row cloud summary stays the chat fallback for older panels.
+    const cloudChatSummary = llmState?.cloud_chat || llmState?.cloud;
+    const cloudCodingSummary = llmState?.cloud_coding;
+    const cloudModeLabel = (summary?: CloudLLMSummary, followLabel?: string) => (summary
+        ? (summary.inherit_assistant
+            ? (followLabel || t('Follow Chat Agent', '跟随会话 Agent'))
+            : summary.provider_name
                 ? t('Custom', '自定义')
                 : t('MaClaw official', 'MaClaw 官方'))
-        : null;
-    const cloudDetailLabel = cloudSummary?.provider_name
-        ? [cloudSummary.provider_name, cloudSummary.model].filter(Boolean).join(' · ')
+        : null);
+    const cloudDetailLabel = (summary?: CloudLLMSummary) => summary?.provider_name
+        ? [summary.provider_name, summary.model].filter(Boolean).join(' · ')
         : '';
 
     return (
@@ -474,10 +485,28 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                     </div>
                 </div>
 
-                {cloudSummary ? (
+                {cloudChatSummary ? (
                     <div className="cloud-agent-actions cloud-agent-actions--start">
-                        <span className="cloud-agent-chip">{cloudModeLabel}</span>
-                        {cloudDetailLabel && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel}</span>}
+                        <span className="cloud-agent-chip">{t('Cloud chat', '云端会话')}</span>
+                        <span className="cloud-agent-chip">{cloudModeLabel(cloudChatSummary)}</span>
+                        {cloudDetailLabel(cloudChatSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudChatSummary)}</span>}
+                    </div>
+                ) : (
+                    !loading && (
+                        <p className="cloud-agent-banner cloud-agent-banner--info">
+                            {t('Could not read the current model setting.', '暂时无法读取当前模型设置。')}
+                        </p>
+                    )
+                )}
+                {cloudCodingSummary && (
+                    <div className="cloud-agent-actions cloud-agent-actions--start">
+                        <span className="cloud-agent-chip">{t('Cloud coding', '云端编程')}</span>
+                        <span className="cloud-agent-chip">{cloudModeLabel(cloudCodingSummary, t('Same as cloud chat', '与云端会话相同'))}</span>
+                        {cloudDetailLabel(cloudCodingSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudCodingSummary)}</span>}
+                    </div>
+                )}
+                {cloudChatSummary && (
+                    <div className="cloud-agent-actions">
                         <button
                             type="button"
                             className="im-settings-button im-settings-button--accent"
@@ -486,12 +515,6 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                             {t('Settings', '设置')}
                         </button>
                     </div>
-                ) : (
-                    !loading && (
-                        <p className="cloud-agent-banner cloud-agent-banner--info">
-                            {t('Could not read the current model setting.', '暂时无法读取当前模型设置。')}
-                        </p>
-                    )
                 )}
             </section>
 

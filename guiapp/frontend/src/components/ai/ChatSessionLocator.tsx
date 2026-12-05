@@ -1,7 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type WheelEvent } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
-import { locatorChipMaxWidth, locatorCssEscape, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn } from "./chatSessionLocatorModel";
+import { locatorChipMaxWidth, locatorCssEscape, locatorTurnTimeText, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn, type ChatSessionLocatorTurnDetails } from "./chatSessionLocatorModel";
+import { codingAgentFileChangesLabel } from "./CodingAgentFileChanges";
+import { IconBookmark, IconDocument, IconEdit } from "./WorkbenchIcons";
+import { chatTurnBookmarksVersion, isChatTurnBookmarked, subscribeChatTurnBookmarks, toggleChatTurnBookmark } from "./chatTurnBookmarks";
 import "./ChatSessionLocator.css";
 
 /**
@@ -85,7 +88,7 @@ function placeLocatorCurrent(nav: HTMLElement | null, list: HTMLElement | null, 
         nav.style.setProperty("--csl-current-left", `${left}px`);
         const column = nav.parentElement?.clientWidth ?? 0;
         const origin = nav.offsetParent === nav.parentElement ? nav.offsetLeft : 8;
-        nav.style.setProperty("--csl-current-max", `${locatorChipMaxWidth(column, origin, left)}px`);
+        nav.style.setProperty("--csl-current-max", `${locatorChipMaxWidth(column, origin, left, 320)}px`);
     } else {
         nav.style.removeProperty("--csl-current-left");
         nav.style.removeProperty("--csl-current-max");
@@ -93,16 +96,31 @@ function placeLocatorCurrent(nav: HTMLElement | null, list: HTMLElement | null, 
     nav.dataset.currentVisible = locatorTopicVisible(nav, list, center) ? "true" : "false";
 }
 
+/** Keeps the card inside the nav: re-anchors the measured top edge after the
+ *  center placement, so a card anchored near the transcript's top or bottom
+ *  edge never spills out of the column. */
+function clampLocatorCardTop(nav: HTMLElement, card: HTMLElement, center: number): void {
+    const navHeight = nav.offsetHeight;
+    const cardHeight = card.offsetHeight;
+    if (!(navHeight > 0) || !(cardHeight > 0)) return;
+    const top = Math.min(Math.max(center - cardHeight / 2, 0), Math.max(0, navHeight - cardHeight));
+    nav.style.setProperty("--csl-current-top", `${Math.round(top)}px`);
+}
+
 /**
  * Left-edge index of user commands. Ticks stay visible. Hovering one
- * brightens it, lengthens the two ticks on either side, and shows only
- * that command to the right of the tick. Leaving the rail restores the
- * ticks. Clicking jumps.
+ * brightens it, lengthens the two ticks on either side, and opens the
+ * hover card to the right of the tick: the command, its clock line, the
+ * settled reply excerpt, the turn's produced document and edited-file
+ * count, and a local bookmark toggle. Leaving the rail restores the
+ * ticks. Clicking the card or its tick jumps.
  */
 export const ChatSessionLocator = memo(function ChatSessionLocator({
     turns,
     lang,
     theme,
+    sessionKey,
+    onDetails,
     onJump,
     onWarm,
     onTranscriptWheel,
@@ -110,20 +128,35 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
     turns: readonly ChatSessionLocatorTurn[];
     lang: string;
     theme: Theme;
+    /** Bookmarks are keyed per session so ids cannot collide across tabs. */
+    sessionKey: string;
+    /** Per-turn card material, computed on demand by the panel. Missing details degrade the card to title + clock. */
+    onDetails?: (id: string) => ChatSessionLocatorTurnDetails | undefined;
     onJump: (id: string) => void;
     onWarm?: () => void;
-    /** Wheel over the ticks, the topic line, or a list that is not scrolling itself. */
+    /** Wheel over the ticks, the card, or a list that is not scrolling itself. */
     onTranscriptWheel?: (deltaY: number) => void;
 }) {
     const [open, setOpen] = useState(false);
     const [activeId, setActiveId] = useState<string | null>(null);
+    const [details, setDetails] = useState<ChatSessionLocatorTurnDetails | undefined>(undefined);
     const closingRef = useRef(false);
     const navRef = useRef<HTMLElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+    const cardRef = useRef<HTMLDivElement>(null);
     const openRef = useRef(false);
     const activeIdRef = useRef<string | null>(null);
     openRef.current = open;
     activeIdRef.current = activeId;
+    const bookmarksVersion = useSyncExternalStore(subscribeChatTurnBookmarks, chatTurnBookmarksVersion);
+    const bookmarked = !!activeId && isChatTurnBookmarked(sessionKey, activeId);
+    // The card shows the hovered turn's stored state; a toggle bumps the
+    // version and this read re-evaluates on the next render.
+    void bookmarksVersion;
+    const showTurn = (id: string) => {
+        setActiveId(id);
+        setDetails(onDetails?.(id));
+    };
     // Closed ticks and a freshly opened rail show the latest command.
     // Scrolling up keeps that place when older rows arrive.
     const stickEndRef = useRef(true);
@@ -136,6 +169,14 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
             if (stickEndRef.current) list.scrollTop = list.scrollHeight;
             // Width and height changes move the active tick. Measure again.
             placeLocatorCurrent(navRef.current, list, openRef.current ? activeIdRef.current : null);
+            // A fresh placement resets the top to the center; re-clamp so a
+            // resize during hover cannot push the card out of the column.
+            const nav = navRef.current;
+            const card = cardRef.current;
+            if (nav && card) {
+                const center = parseFloat(nav.style.getPropertyValue("--csl-current-top")) || 0;
+                clampLocatorCardTop(nav, card, center);
+            }
         };
         stickToEnd();
         if (typeof ResizeObserver !== "function") return;
@@ -156,12 +197,29 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
     useLayoutEffect(() => {
         placeLocatorCurrent(navRef.current, listRef.current, open ? activeId : null);
     }, [open, activeId, turns]);
+    // Archive rows can arrive while the pointer rests on a tick; refresh the
+    // card so a details-less card fills in without a re-hover.
+    useEffect(() => {
+        if (!open || !activeIdRef.current) return;
+        setDetails(onDetails?.(activeIdRef.current));
+    }, [onDetails, open, turns]);
+    // The card renders after the center placement; clamp its top edge once
+    // its real height exists. Content changes (excerpt/details) re-measure.
+    useLayoutEffect(() => {
+        const nav = navRef.current;
+        const card = cardRef.current;
+        if (!nav || !card) return;
+        const center = parseFloat(nav.style.getPropertyValue("--csl-current-top")) || 0;
+        clampLocatorCardTop(nav, card, center);
+    }, [details, open, activeId, turns]);
     if (turns.length === 0) return null;
     const activeIndex = activeId == null ? -1 : turns.findIndex((turn) => turn.id === activeId);
     const activeTurn = activeIndex >= 0 ? turns[activeIndex] : null;
+    const cardTimeText = activeTurn ? locatorTurnTimeText(activeTurn.timestamp, lang) : "";
     const closeRail = () => {
         stickEndRef.current = true;
         setActiveId(null);
+        setDetails(undefined);
         setOpen(false);
     };
     const style = {
@@ -169,6 +227,7 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
         "--csl-border": theme.titleBarBorder,
         "--csl-text": theme.text,
         "--csl-tick": theme.textMuted,
+        "--csl-muted": theme.textMuted,
         "--csl-shadow": theme.isDark ? "0 8px 24px rgba(0,0,0,0.45)" : "0 8px 24px rgba(15,23,42,0.12)",
     } as CSSProperties;
     return (
@@ -248,8 +307,8 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                         tabIndex={open ? 0 : -1}
                         aria-label={turn.label}
                         aria-current={distance === 0 ? "true" : undefined}
-                        onMouseEnter={() => setActiveId(turn.id)}
-                        onFocus={() => setActiveId(turn.id)}
+                        onMouseEnter={() => showTurn(turn.id)}
+                        onFocus={() => showTurn(turn.id)}
                         onMouseDown={(event) => {
                             // Pointer activation must not take focus. The earlier-messages
                             // dialog restores the focused node when it closes, and onFocus
@@ -273,10 +332,10 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
             </div>
             {open && activeTurn ? (
                 <div
-                    className="chat-session-locator-current"
-                    data-testid="chat-session-locator-current"
+                    ref={cardRef}
+                    className="chat-session-locator-card"
+                    data-testid="chat-session-locator-card"
                     title={activeTurn.label}
-                    aria-hidden="true"
                     onMouseDown={(event) => {
                         if (event.button !== 0) return;
                         event.preventDefault();
@@ -293,13 +352,52 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                         closeRail();
                     }}
                     onWheel={(event: WheelEvent<HTMLDivElement>) => {
-                        // The line sits on the transcript, outside the tick list,
+                        // The card sits on the transcript, outside the tick list,
                         // so a wheel here has no scroller of its own.
                         if (!event.deltaY) return;
                         onTranscriptWheel?.(event.deltaY);
                     }}
                 >
-                    {activeTurn.label}
+                    <div className="csl-card-head">
+                        <span className="csl-card-title">{activeTurn.label}</span>
+                        <button
+                            type="button"
+                            className="csl-card-bookmark"
+                            data-testid="chat-session-locator-bookmark"
+                            aria-pressed={bookmarked}
+                            aria-label={localizeText(lang, "Bookmark this turn", "收藏该轮", "收藏該輪")}
+                            title={localizeText(lang, "Bookmark this turn", "收藏该轮", "收藏該輪")}
+                            onMouseDown={(event) => {
+                                if (event.button !== 0) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                            }}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                toggleChatTurnBookmark(sessionKey, activeTurn.id);
+                            }}
+                        >
+                            <IconBookmark size={15} filled={bookmarked} color={bookmarked ? theme.text : theme.textMuted} />
+                        </button>
+                    </div>
+                    {cardTimeText ? <div className="csl-card-time">{cardTimeText}</div> : null}
+                    {details?.excerpt ? <div className="csl-card-excerpt">{details.excerpt}</div> : null}
+                    {details?.doc || details?.editedFiles ? (
+                        <div className="csl-card-chips">
+                            {details?.doc ? (
+                                <span className="csl-card-chip" title={details.doc.path}>
+                                    <IconDocument size={13} color={theme.textMuted} />
+                                    <span className="csl-card-chip-text">{details.doc.name}</span>
+                                </span>
+                            ) : null}
+                            {details?.editedFiles ? (
+                                <span className="csl-card-chip" data-testid="chat-session-locator-edited-files">
+                                    <IconEdit size={13} color={theme.textMuted} />
+                                    {codingAgentFileChangesLabel(lang, details.editedFiles)}
+                                </span>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
         </nav>

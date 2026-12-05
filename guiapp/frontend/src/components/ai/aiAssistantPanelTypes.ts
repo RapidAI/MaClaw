@@ -210,6 +210,22 @@ export interface AIAssistantPanelProps {
     taskModelSavePending?: boolean;
     /** Wait until an in-flight per-task pin is stored. Undefined when idle. */
     taskModelWhenSaved?: () => Promise<void> | undefined;
+    /**
+     * Coding tasks only. The composer menu adds an 编码 section under the
+     * existing 审查 rows. Chat and the global chip leave this unset.
+     */
+    taskModelCoding?: {
+        follows: boolean;
+        providerId: string;
+        providerName: string;
+        model: string;
+        modelOptions: string[];
+        modelsLoading?: boolean;
+        providers: SidebarLLMProviderSummary[];
+        onFollow: () => void;
+        onSwitchProvider: (providerID: string) => void;
+        onSwitchModel: (modelId: string) => void;
+    };
     activeExecutionProfile?: AIExecutionProfile;
     codingInheritsAssistant?: boolean;
     providerSelectionPending?: boolean;

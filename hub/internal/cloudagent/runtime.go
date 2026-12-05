@@ -610,6 +610,21 @@ func (s *Service) SetCustomLLM(ctx context.Context, tenantID, userID, id string,
 	if IsHubLLMURL(rawURL, hubHosts) {
 		return Instance{}, failInvalid("自定义模型不能指向本 Hub 的官方接口")
 	}
+	// The optional coding-implement model rides the same push. It serves the
+	// instance's own srv only, so the endpoint rules apply to it too.
+	if impl := in.CodingImplement; impl != nil {
+		implURL := strings.TrimSpace(impl.URL)
+		if implURL == "" || strings.TrimSpace(impl.Key) == "" || strings.TrimSpace(impl.Model) == "" {
+			return Instance{}, failInvalid("编码模型的地址、密钥和模型名必填")
+		}
+		parsedImpl, err := url.Parse(implURL)
+		if err != nil || parsedImpl.Host == "" || parsedImpl.User != nil || (parsedImpl.Scheme != "http" && parsedImpl.Scheme != "https") {
+			return Instance{}, failInvalid("编码模型地址无效")
+		}
+		if IsHubLLMURL(implURL, hubHosts) {
+			return Instance{}, failInvalid("编码模型不能指向本 Hub 的官方接口")
+		}
+	}
 	conn, err := s.srvConnForNode(ctx, inst.TenantID, inst.SrvNodeID)
 	if err != nil {
 		return Instance{}, failOffline()

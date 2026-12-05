@@ -757,53 +757,67 @@
   does). No test renders the whole `App`, so the poller only starts where a
   consumer is actually mounted.
 
-## 云端 Agent model row in 大模型配置 (guiapp)
+## 云端 model rows in 大模型配置 (guiapp)
 
-- The cloud default model moved from the 云端 Agent settings tab into the
-  LLM page's assignment card: `LLMProfileAssignments` renders a 云端 Agent row
-  below Caption ONLY when its `showCloudAgent` prop is true
-  (`LLMConfigPanel.cloudAgentAvailable` ← `SettingsActiveContent` ← the
-  availability store above). Storage is `MaclawLLMProfiles.Cloud`
-  (*MaclawLLMProfile, corelib/app_config.go) — the POINTER is the tri-state:
-  nil = never configured ⇒ FOLLOWS the assistant profile live (the default);
-  `inherit_assistant` ⇒ explicit follow; false + empty provider = MaClaw
-  官方 pin; false + provider = custom push. The legacy
-  `cloud_agent_llm_provider/model` keys are read-only seeds now (only read
-  when Cloud is nil; `PatchConfigFields` still accepts them).
-- `seedCloudAgentLegacyDefault` (app_maclaw_llm.go) is deliberately STRICT: a
-  legacy pick materializes only when it satisfies the assignment contract
-  (resolves by stable ID then display name, non-hub-service, url+key, passed
-  connection test or is the current provider; empty model fills from
-  provider.Model). A stale pick stays nil — the follow default applies and an
-  invisible row can never fail save validation (a lenient seed once made the
-  whole LLM page unsaveable for name-based/empty-model picks). Runtime
-  `cloudAgentLLMDefaultSelection` (cloud_agent_client.go) stays lenient about
-  the test flag so a saved row keeps working when OAuth refresh clears it.
-- Live follow: `SaveMaclawLLMProfiles` fingerprints the cloud default
-  (official vs provider+model, follow resolved through the assistant) on the
-  pre-save config and on a next-view cfg with the incoming profiles swapped
-  in (legacy keys must still seed there); a changed fingerprint spawns
-  `applyCloudAgentLLMDefaultAfterProfilesChange` → ListCloudAgents →
-  SetCloudAgentLLM for every instance (skipping rows already on
-  label+model) / ResetCloudAgentLLM for custom rows only when the default is
-  unusable. Failures are logged, never fatal; empty `RemoteMachineID`
-  short-circuits before any network. Tests stub the
-  `applyCloudAgentLLMDefaultAfterProfilesChangeFn` var for synchronous runs.
-- Frontend invariants: `cloneProfiles` must preserve cloud's null-ness
-  (`cloud ? {...cloud} : undefined`) so an untouched row is never saved as an
-  explicit official pin (JSON.stringify dirty-compare relies on it); the
-  cloud provider select filters `is_hub_service` rows and labels "" as
-  MaClaw 官方; unchecking follow seeds the draft from the assistant EXCEPT
-  when the assistant provider is hub-service (then the official pin); the
-  row has no 测试连接 probe. The cloud panel's 默认模型 editor and its
-  PatchConfigFields/SetCloudAgentLLM fan-out are REMOVED — the tab keeps an
-  informational 默认模型 card only: the resolved default rendered from the
-  panel state's `cloud` summary (mode chip + provider · model chip; Go side
-  `maclawLLMCloudProfileSummary` reuses `cloudAgentLLMDefaultSelection` so
-  follow shows the assistant's live pick and unusable rows degrade to
-  官方) plus a 设置 button that jumps via `openSettingsTab('llm')`; the
-  per-instance list (ListCloudAgents fetch, model chips) is gone from the
-  tab — instance state lives in the task list.
+- Cloud tasks split into 会话/编程 kinds, and the assignment card mirrors the
+  local chain with THREE pointer rows in `MaclawLLMProfiles`
+  (corelib/app_config.go): `CloudChat` follows the chat agent, and a coding
+  instance further splits into `CloudCodingReview` (plans the turn) and
+  `CloudCodingImplement` (edits files) — review follows chat, implement
+  follows review. Each row keeps the POINTER tri-state: nil = never
+  configured ⇒ follows its parent chain live; `inherit_assistant` ⇒ explicit
+  follow; false + empty provider = MaClaw 官方 pin; false + provider = custom
+  push. The single pre-split `Cloud` row migrates into `CloudChat` on read
+  (`migrateLegacyCloudProfileRow`) and a save drops it; the legacy
+  `cloud_agent_llm_provider/model` keys still seed the chat row
+  (`seedCloudAgentLegacyDefault`, deliberately strict — same contract as
+  before). `LLMProfileAssignments` renders 云端会话 + 云端编程 bands below
+  Caption ONLY when `showCloudAgent` is true; the 云端编程 band reuses the
+  local 审查/编码 role-card markup (its implement follow label is
+  与云端审查相同 so the accessible name never collides with the local 编码
+  row's 与审查相同).
+- Per-kind resolution: `cloudAgentLLMSelectionForKind(cfg, providers, current,
+  kind)` (cloud_agent_client.go) resolves the follow chain top-down — chat
+  falls to the assistant profile, review to chat, implement to review — then
+  applies the same usability gate (hub-service / missing URL+Key ⇒ official).
+  The old `cloudAgentLLMDefaultSelection` is the chat kind. The fingerprint
+  (`cloudAgentLLMDefaultFingerprint`) now covers all three kinds, so an
+  assistant or chat edit under follow still re-applies to existing
+  instances.
+- Fan-out: `applyCloudAgentLLMDefaultAfterProfilesChange` resolves PER INSTANCE
+  kind (`cloudAgentLLMKindFromInstanceKind`) — session instances get the chat
+  pair, coding instances get the review pair with `CloudLLMSet.CodingImplement`
+  riding the same push. `CreateCloudAgent` applies the kind's default right
+  after create. Failures are logged, never fatal; empty `RemoteMachineID`
+  short-circuits. Skip rules compare each row's own kind default.
+- Wire: Hub `CustomLLM` carries `coding_implement` (*CustomLLM, validated by
+  SetCustomLLM with the same endpoint rules, stored only on the srv's
+  llm.json); `MaclawSrv/cloudagent/llm.go` exposes it as `providers[1]`
+  (`implementProvider` skips a stale row) and `implementCfg` builds the
+  editing-phase config with review fallback. The srv coding turn runs the
+  planner with the review model (`planDecisionFor`) and the execution agent
+  with the implement model (`sendCoding`'s agentHost.cfg); everything else
+  keeps `maclawCfg` (review/providers[0]). Tests: `MaClawSrv/cloudagent/
+  llm_split_test.go`.
+- Frontend invariants: `cloneProfiles` must preserve null-ness for the three
+  cloud rows exactly like `cloud` before (an untouched row must never
+  materialize as an official pin); the cloud provider selects filter
+  `is_hub_service` rows and label "" as MaClaw 官方; unchecking a follow
+  seeds the draft from the row's PARENT pair (chat ← assistant draft, review
+  ← chat's effective pair, implement ← review's) except when that seed
+  provider is hub-service (then the official pin stands); cloud rows have no
+  测试连接 probe. The 云端 Agent settings tab's 默认模型 card renders TWO
+  lines (云端会话 / 云端编程) from the panel state's `cloud_chat` /
+  `cloud_coding` summaries (`maclawLLMCloudKindSummary` resolves through the
+  same per-kind selection; follow shows the parent chain's live pick and
+  unusable rows degrade to 官方) plus one 设置 button.
+- 改名: the chat-agent profile is displayed as 会话 Agent (en "Chat Agent")
+  everywhere user-visible — band titles, follow labels (跟随会话 Agent), aria
+  labels (Chat provider / Chat model), the LLM page header (会话服务商), and
+  the mn dictionaries re-keyed to the new English sentences. Profile KEYS
+  (`assistant`/`coding`/…) and the `AssignmentRowKey` identifiers are
+  unchanged; the quick chip role label is 会话/Chat (the coding-inherits
+  read-only chip says 编程 · 跟随会话).
 
 ## 云端 Agent 任务状态显示 (guiapp/frontend)
 
@@ -1334,6 +1348,59 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   posture filters — those branches return early, so defs appended after them
   are silently absent from read-only surfaces (the earlier ordering bug had
   local inquiry agents fall back to `rg`/`Get-Content` on `knowledge.db-wal`).
+
+## Coding workbench subagent chip (guiapp, 2026-12)
+
+- `CodingSubAgentsChip` (frontend/src/components/ai) rides the RIGHT end of
+  the plan-checklist bar via `CodingAgentPlanChecklist.trailing` (after the
+  files chip) and a standalone mount next to the checklist when only
+  children exist. It is the capc-family hover chip: hovered||focused opens,
+  a 120ms delayed close re-checks `matches(":hover")`, and
+  `useCapcFloatingRoom` sizes the popover above the bar. Never reuse the
+  files-chip classes for it — it owns `.capc-subs*` rules in
+  `90-im-channels-markdown.css` (the bar lift selector
+  `:has(.capc-subs.capc-open)` pairs with the files one).
+- Data is the DURABLE ledger only: `GetCodingSessionChildren(projectPath)`
+  (guiapp/coding_session_children.go) enumerates
+  `store.ListChildTasks/ListChildResults` for the sticky workbench memory's
+  `RuntimeTaskID` (written at admission by `executeLedgerReadOnlySpawn` and
+  its remote twin via `noteStickyCodingRuntimeTask`; the role label from the
+  admission handle is process-local, so Work/RequestedWork is the display
+  text). Synchronous nested agents (workers in worktrees) never enter the
+  ledger and are intentionally absent — record them only if a durable row
+  exists first. Statuses reuse `codingChildPublicStatus` (the MCP public
+  vocabulary); timestamps come from the ledger's Task/Attempt rows.
+- Per-child stop: `ChildExecutionRegistry.CancelChild(parentTaskID,
+  childTaskID)` (corelib) cancels only the live sibling, then
+  `StopCodingSessionChild` records the durable `store.CancelTask`; unknown
+  child ids fail closed. The chip polls the binding every 2s (and refreshes
+  on `coding-workbench-steps`), so the popover's elapsed timers ride the
+  poll — no dedicated event protocol exists.
+- The remote/cloud mirror does NOT mount the chip; remote children surface
+  through the mirrored progress stream only.
+
+- Preview tabs (2026-12): a chip ROW TITLE click and the catalog footer's `›`
+  affordance (`coding-subagents-open-{id}` / `coding-subagents-catalog-open`,
+  behind the new `onOpenChild` / `onOpenCatalog` props — absent keeps rows
+  non-clickable, so the popover expand toggle stays the only catalog action)
+  dispatch through `subagentPreviewNav.ts` (`maclaw:open-subagent-preview`);
+  `SubagentPreviewNavBridge` (mounted once inside AIAssistantPanel next to the
+  checklist) adopts VIRTUAL documents into the code-preview state:
+  `coding-subagents/catalog.md` (flag `subagentCatalog`) and
+  `coding-subagents/child-{id}.md` (flag `subagentOutput`, projectPath rides
+  the existing CodeFile field). `CodePreviewPanel` renders
+  `SubagentCatalogView` / `SubagentOutputView` from
+  `CodingSubAgentPreviewViews.tsx` as the FIRST special-kind branches, before
+  the repoWiki markdown branch; the virtual paths end in `.md` so
+  `filePreviewUsesSpecialRenderer` routes them through the children slot and
+  the pane never reads a disk path. Both views self-poll
+  `GetCodingSessionChildren` (2s, `coding-workbench-steps` nudge) — they are
+  independent documents that may outlive a popover hover; the child view
+  shows the durable summary (MarkdownPreview) + trail steps/files/counts and
+  degrades to a restart hint when the trail dropped the row. The catalog
+  lists ended children (result first line + 相对时间) and running ones with
+  elapsed; a row click opens that child's tab via the same bus. Tests:
+  `__tests__/CodingSubAgentPreviewViews.test.tsx` (+ the chip's open cases).
 
 ## Read-only coding children: auto review/resume (guiapp)
 

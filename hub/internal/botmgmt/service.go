@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
 	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -232,6 +233,11 @@ type record struct {
 	// runtime still runs an older strategy, so the next bot turn pushes it
 	// again.
 	OwnerWebSearchPushed map[string]string `json:"owner_web_search_pushed,omitempty"`
+	// OwnerMailboxGrants are the team-wide mailboxes that owner explicitly
+	// allowed the MBot team to use, keyed by hub user id then mailbox id.
+	// They are redacted metadata only. Passwords and OAuth tokens are relayed
+	// to MaClawSrv during a grant/repair call and are never stored here.
+	OwnerMailboxGrants map[string]map[string]botmailbox.Grant `json:"owner_mailbox_grants,omitempty"`
 	// PrimaryBot maps a hub user id to that account's one primary bot id.
 	// Empty means the client-visible primary is the earliest CreatedAt.
 	PrimaryBot map[string]string `json:"primary_bot,omitempty"`

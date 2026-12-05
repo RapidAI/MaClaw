@@ -1009,6 +1009,13 @@ type MaclawHubBotRoles struct {
 // provider pushes that desktop provider to every instance. The legacy
 // cloud_agent_llm_provider/model pair seeds this row on read so an upgrade
 // keeps the configured pick.
+//
+// Cloud tasks split into 会话/编程 kinds, so the single row grew into three
+// per-kind rows with the same pointer tri-state each: CloudChat follows the
+// assistant, CloudCodingReview follows CloudChat, CloudCodingImplement
+// follows CloudCodingReview — mirroring the local 会话 → 审查 → 编码 chain.
+// A legacy Cloud row migrates into CloudChat on read; a never-configured row
+// stays nil and nothing materializes it on save.
 type MaclawLLMProfiles struct {
 	Version   int              `json:"version"`
 	Assistant MaclawLLMProfile `json:"assistant"`
@@ -1019,11 +1026,17 @@ type MaclawLLMProfiles struct {
 	Coding          MaclawLLMProfile         `json:"coding"`
 	CodingImplement MaclawLLMProfile         `json:"coding_implement,omitempty"`
 	Caption         MaclawLLMProfile         `json:"caption,omitempty"`
-	Cloud           *MaclawLLMProfile        `json:"cloud,omitempty"`
-	Horizon         MaclawLLMHorizonProfiles `json:"horizon,omitempty"`
-	Foreground      MaclawLLMRoleAssignment  `json:"foreground,omitempty"`
-	Background      MaclawLLMRoleAssignment  `json:"background,omitempty"`
-	ComputerUse     MaclawLLMRoleAssignment  `json:"computer_use,omitempty"`
+	// Cloud is the pre-split single cloud default. The read path migrates it
+	// into CloudChat; the next save clears it so the per-kind rows are the
+	// only persisted form.
+	Cloud                *MaclawLLMProfile        `json:"cloud,omitempty"`
+	CloudChat            *MaclawLLMProfile        `json:"cloud_chat,omitempty"`
+	CloudCodingReview    *MaclawLLMProfile        `json:"cloud_coding_review,omitempty"`
+	CloudCodingImplement *MaclawLLMProfile        `json:"cloud_coding_implement,omitempty"`
+	Horizon              MaclawLLMHorizonProfiles `json:"horizon,omitempty"`
+	Foreground           MaclawLLMRoleAssignment  `json:"foreground,omitempty"`
+	Background           MaclawLLMRoleAssignment  `json:"background,omitempty"`
+	ComputerUse          MaclawLLMRoleAssignment  `json:"computer_use,omitempty"`
 	// Grounder is the optional Computer Use grounding model: it turns a
 	// click target named in words into a point. It never follows Hub; it is
 	// used only when pinned (inherit_hub false plus a model). Unset keeps the

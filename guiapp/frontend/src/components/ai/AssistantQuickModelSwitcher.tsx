@@ -12,7 +12,7 @@ import {
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
-import { capabilityModelMenuLabel, capabilityMultiplierFor } from "../../utils/capabilityModelLabel";
+import { capabilityBandName, capabilityModelMenuLabel, capabilityMultiplierFor } from "../../utils/capabilityModelLabel";
 import { presetProviderDisplayName } from "../remote/presetProviderLabel";
 import type { AIExecutionProfile } from "./AITabTypes";
 
@@ -45,6 +45,22 @@ export type AssistantQuickModelSwitcherProps = {
     /** Task chip: clear the pin and follow 模型分配. Omit it on the global chip. */
     onFollowAssignment?: () => void;
     followsAssignment?: boolean;
+    /**
+     * Coding tasks only. Adds an 编码 section inside this same menu.
+     * Chat and the global assignment chip leave it unset.
+     */
+    codingSection?: {
+        follows: boolean;
+        providerId: string;
+        providerName: string;
+        model: string;
+        modelOptions: string[];
+        modelsLoading?: boolean;
+        providers: SidebarLLMProviderSummary[];
+        onFollow: () => void;
+        onSwitchProvider: (providerID: string) => void;
+        onSwitchModel: (modelId: string) => void;
+    };
 };
 
 export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwitcher({
@@ -71,6 +87,7 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
     titleOverride,
     onFollowAssignment,
     followsAssignment = false,
+    codingSection,
 }: AssistantQuickModelSwitcherProps) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
@@ -102,6 +119,32 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
         }),
         [providers, modelList, currentModel, modelsLoading, onSwitchModel],
     );
+    const codingProviders = useMemo(() => {
+        if (!codingSection) return EMPTY_PROVIDERS;
+        const id = String(codingSection.providerId || "").trim();
+        const list = codingSection.providers?.length ? codingSection.providers : providers;
+        if (!id) return list;
+        const index = list.findIndex((item) => item.id === id);
+        if (index <= 0) return list;
+        const next = list.slice();
+        const [picked] = next.splice(index, 1);
+        next.unshift(picked);
+        return next;
+    }, [codingSection, providers]);
+    const codingModelList = useMemo(
+        () => codingSection ? resolveQuickModelList(codingSection.modelOptions, codingSection.model) : [],
+        [codingSection],
+    );
+    const codingMenu = useMemo(
+        () => codingSection ? resolveQuickModelMenuSections({
+            providers: codingProviders,
+            modelList: codingModelList,
+            currentModel: codingSection.model,
+            modelsLoading: codingSection.modelsLoading,
+            hasSwitchModel: !!codingSection.onSwitchModel,
+        }) : null,
+        [codingModelList, codingProviders, codingSection],
+    );
     const isReadOnlyFollowingCoding = activeProfile === "coding" && codingInheritsAssistant;
     const hasModelMenu = activeProfile !== "none" && (isReadOnlyFollowingCoding || !!(onSwitchProvider || onSwitchModel))
         && (providers.length > 0 || modelList.length > 0 || !!String(currentModel || "").trim());
@@ -110,13 +153,19 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
     const selectedModelLabel = selectedModel
         ? capabilityModelMenuLabel(selectedModel, capabilityMultiplierFor(selectedModel, modelMultipliers), showCapabilityFee)
         : "";
+    // The follow line names the model the rows already show. A fee badge stays
+    // on those rows; a non-official id stays whole.
+    const reviewBand = capabilityBandName(selectedModel);
+    const reviewModelText = reviewBand && selectedModelLabel.startsWith(`${reviewBand} `)
+        ? reviewBand
+        : (selectedModelLabel || selectedModel);
     const roleLabel = activeProfile === "coding"
         ? tr("Coding", "编程", "編程")
-        : tr("Assistant", "助手", "助手");
+        : tr("Chat", "会话", "會話");
     const providerName = presetProviderDisplayName(lang, currentProvider?.name);
     const modelPart = selectedModelLabel || (providerName ? "" : tr("Model", "模型", "模型"));
     const normalModelChipLabel = isReadOnlyFollowingCoding
-        ? `${tr("Coding · Follows assistant", "编程 · 跟随助手", "編程 · 跟隨助手")}${selectedModelLabel ? ` · ${selectedModelLabel}` : ""}`
+        ? `${tr("Coding · Follows chat", "编程 · 跟随会话", "編程 · 跟隨會話")}${selectedModelLabel ? ` · ${selectedModelLabel}` : ""}`
         : [roleLabel, providerName, modelPart].filter(Boolean).join(" · ");
     const modelChipLabel = labelOverride
         ? labelOverride
@@ -191,6 +240,30 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
         onFollowAssignment?.();
     }, [closeModelMenu, onFollowAssignment, profileSavePending]);
 
+    const handleCodingFollow = useCallback(() => {
+        if (profileSavePending) return;
+        closeModelMenu();
+        codingSection?.onFollow();
+    }, [closeModelMenu, codingSection, profileSavePending]);
+
+    const handleCodingProvider = useCallback((providerID: string) => {
+        if (profileSavePending) return;
+        codingSection?.onSwitchProvider(providerID);
+    }, [codingSection, profileSavePending]);
+
+    const handleCodingModel = useCallback((modelId: string) => {
+        const next = String(modelId || "").trim();
+        if (!next) return;
+        if (profileSavePending) {
+            setMenuOpen(false);
+            codingSection?.onSwitchModel(next);
+            return;
+        }
+        closeModelMenu();
+        if (modelIdsEqual(next, codingSection?.model)) return;
+        codingSection?.onSwitchModel(next);
+    }, [closeModelMenu, codingSection, profileSavePending]);
+
     const handleAddCustomModel = useCallback(() => {
         if (profileSavePending) return;
         closeModelMenu();
@@ -202,7 +275,7 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
         alignItems: "center",
         gap: 5,
         maxWidth: 220,
-        padding: "2px 8px",
+        padding: "2px 10px",
         borderRadius: 999,
         fontSize: 11,
         fontWeight: 600,
@@ -214,7 +287,8 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
         color: t.promptColor,
         flexShrink: 1,
         minWidth: 0,
-        height: 22,
+        height: 24,
+        transition: "border-color 120ms ease, background-color 120ms ease",
     }), [profileSavePending, t.fieldBg, t.promptColor, t.titleBarBorder]);
 
     if (!hasModelMenu) return null;
@@ -283,6 +357,24 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                     followAssignmentLabel={tr("Use model assignment", "使用模型分配", "使用模型分配")}
                     onFollowAssignment={onFollowAssignment ? handleFollowAssignment : undefined}
                     followsAssignment={followsAssignment}
+                    codingSection={codingSection && codingMenu ? {
+                        reviewLabel: tr("Review", "审查", "審查"),
+                        sectionLabel: tr("Coding", "编码", "編碼"),
+                        followLabel: tr("Same as review", "与审查相同", "與審查相同"),
+                        followDetail: reviewModelText ? [providerName, reviewModelText].filter(Boolean).join(" · ") : "",
+                        follows: codingSection.follows,
+                        currentProvider: codingMenu.currentProvider,
+                        switchableProviders: codingMenu.switchableProviders,
+                        showProviders: codingMenu.showProviders,
+                        showModels: codingMenu.showModels,
+                        modelList: codingModelList,
+                        currentModel: codingSection.model,
+                        modelsLoading: codingSection.modelsLoading,
+                        showCapabilityDefaults: codingMenu.currentProvider?.isHubService === true,
+                        onFollow: handleCodingFollow,
+                        onSelectProvider: handleCodingProvider,
+                        onSelectModel: handleCodingModel,
+                    } : undefined}
                 />
             )}
         </div>

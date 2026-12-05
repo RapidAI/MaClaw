@@ -1118,7 +1118,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                         data-testid="llm-current-provider"
                     >
                         <span className="llm-config-header__status-label">
-                            {t("Assistant provider", "助手服务商")}
+                            {t("Chat provider", "会话服务商")}
                         </span>
                         <span
                             className="llm-config-header__status-value"
@@ -1297,7 +1297,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                             provider even though it is not selectable here. */}
                         {dlgIsNone && (currentIsLocalImport ? (
                             <div className="llm-config-alert llm-config-alert--info" role="status">
-                                {t(`The assistant currently uses the locally imported ${presetProviderDisplayName(lang, currentName)}. Local imports are not managed here; pick another provider to switch.`, `助手当前使用本地导入的 ${currentName}。本地导入不在服务商管理范围内，选择其它服务商即可切换。`, `助手當前使用本地匯入的 ${currentName}。本地匯入不在服務商管理範圍內，選擇其它服務商即可切換。`)}
+                                {t(`The chat agent currently uses the locally imported ${presetProviderDisplayName(lang, currentName)}. Local imports are not managed here; pick another provider to switch.`, `会话 Agent 当前使用本地导入的 ${currentName}。本地导入不在服务商管理范围内，选择其它服务商即可切换。`, `會話 Agent 當前使用本地匯入的 ${currentName}。本地匯入不在服務商管理範圍內，選擇其它服務商即可切換。`)}
                             </div>
                         ) : (
                             <div className="llm-config-alert llm-config-alert--danger">

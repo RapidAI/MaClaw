@@ -46,6 +46,7 @@ import { localizeText } from '../../i18n/langSelect';
 import { relativeLuminance, type Theme } from './aiAssistantPanelTheme';
 import { markdownPreviewIsDark } from './markdownPreviewInk';
 import { MarkdownPreview } from './CodePreviewMarkdown';
+import { SubagentCatalogView, SubagentOutputView } from './CodingSubAgentPreviewViews';
 import { repoWikiResolveLink, scrollRepoWikiHeading } from './repoWikiPaths';
 import {
     CODE_PREVIEW_FONT_DEFAULT,
@@ -2210,7 +2211,20 @@ export function CodePreviewPanel({
                             matchLineIndexes={matchLineIndexes}
                             activeMatchLine={activeMatchLine}
                         >
-                    {activeFile?.repoWiki ? (
+                    {activeFile?.subagentCatalog ? (
+                            <SubagentCatalogView
+                                lang={lang}
+                                theme={theme}
+                                projectPath={activeFile.projectPath}
+                            />
+                    ) : activeFile?.subagentOutput ? (
+                            <SubagentOutputView
+                                lang={lang}
+                                theme={theme}
+                                projectPath={activeFile.projectPath}
+                                childTaskID={activeFile.subagentOutput}
+                            />
+                    ) : activeFile?.repoWiki ? (
                             <MarkdownPreview
                                 content={activeFile.content}
                                 theme={theme}

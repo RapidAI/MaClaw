@@ -1,11 +1,27 @@
 import { isHostGoalChecklistText } from "./aiAssistantPanelSessionUtils";
-import { userTurnDisplayView, type UserTurnDisplayAttachment } from "./userTurnDisplay";
+import { DOCUMENT_FILE_EXTENSIONS, userTurnDisplayView, type UserTurnDisplayAttachment } from "./userTurnDisplay";
+import { archiveMessageView } from "./assistantArchiveBody";
+import { codingAgentTurnFileChanges } from "./CodingAgentProgressStatus";
+import { intlLocale } from "../../i18n/langSelect";
+import type { ChatMessage } from "./useAIAssistant";
 
 /** One user command the chat rail can jump to. */
 export interface ChatSessionLocatorTurn {
     id: string;
     /** Single line. The rail clips whatever still overflows. */
     label: string;
+    /** User row send time (ms, seconds in restored history). Feeds the hover card's clock line. */
+    timestamp?: number;
+}
+
+/** Hover-card material for one turn, computed on demand, never on the render path. */
+export interface ChatSessionLocatorTurnDetails {
+    /** Settled reply of the turn, whitespace-collapsed, head-clamped. */
+    excerpt: string;
+    /** The document this turn produced (first saved document path wins). */
+    doc?: { path: string; name: string };
+    /** Distinct files the turn's coding tools touched. */
+    editedFiles?: number;
 }
 
 export interface ChatSessionLocatorMessage {
@@ -14,6 +30,7 @@ export interface ChatSessionLocatorMessage {
     content?: string;
     hostInitiated?: boolean;
     kind?: string;
+    timestamp?: number;
     attachments?: ReadonlyArray<{ fileName?: string; filePath?: string; extension?: string; isImage?: boolean }>;
 }
 
@@ -35,15 +52,15 @@ export function userTurnScrollTop(nodeTop: number, containerTop: number, contain
 }
 
 /**
- * Width of the topic line. A wide column keeps the 240px cap. A narrow
- * column stops the line at the transcript edge so it does not cover the
- * preview beside the chat. A hidden column (width 0) keeps the cap until
- * the rail is measured.
+ * Width of the topic line. A wide column keeps the cap (240px chip, 320px
+ * hover card). A narrow column stops the line at the transcript edge so it
+ * does not cover the preview beside the chat. A hidden column (width 0)
+ * keeps the cap until the rail is measured.
  */
-export function locatorChipMaxWidth(columnWidth: number, navOffset: number, chipLeft: number): number {
-    if (columnWidth <= 0) return 240;
+export function locatorChipMaxWidth(columnWidth: number, navOffset: number, chipLeft: number, cap = 240): number {
+    if (columnWidth <= 0) return cap;
     const room = columnWidth - navOffset - chipLeft - 12;
-    return Math.max(32, Math.min(240, Math.floor(room)));
+    return Math.max(32, Math.min(cap, Math.floor(room)));
 }
 
 /**
@@ -160,7 +177,102 @@ export function chatSessionLocatorTurns(messages: readonly ChatSessionLocatorMes
         const label = typed || files.join("、");
         if (!label) continue;
         seen.add(id);
-        turns.push({ id, label });
+        turns.push({ id, label, timestamp: typeof message.timestamp === "number" && message.timestamp > 0 ? message.timestamp : undefined });
     }
     return turns;
+}
+
+const LOCATOR_EXCERPT_MAX = 160;
+const LOCATOR_DOC_NAME_MAX = 28;
+
+function clampLocatorExcerpt(text: string): string {
+    const flat = text.replace(/\s+/g, " ").trim();
+    const runes = [...flat];
+    if (runes.length <= LOCATOR_EXCERPT_MAX) return flat;
+    return `${runes.slice(0, LOCATOR_EXCERPT_MAX).join("")}…`;
+}
+
+/** Saved paths of one reply, deduped case-insensitively in row order. */
+function pushAssistantSavedPaths(message: ChatMessage, out: string[], seen: Set<string>): void {
+    const push = (path: string | undefined) => {
+        const trimmed = path?.trim();
+        if (!trimmed) return;
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(trimmed);
+    };
+    push(message.localFilePath);
+    for (const path of message.localFilePaths || []) push(path);
+}
+
+function locatorSavedFileName(path: string): string {
+    const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const name = cut >= 0 ? path.slice(cut + 1) : path;
+    const runes = [...name];
+    if (runes.length <= LOCATOR_DOC_NAME_MAX) return name;
+    return `${runes.slice(0, LOCATOR_DOC_NAME_MAX).join("")}…`;
+}
+
+function locatorSavedDocument(paths: string[]): { path: string; name: string } | undefined {
+    if (paths.length === 0) return undefined;
+    const lowered = paths.map((path) => path.toLowerCase());
+    const index = lowered.findIndex((path) => {
+        const dot = path.lastIndexOf(".");
+        return dot >= 0 && DOCUMENT_FILE_EXTENSIONS.has(path.slice(dot));
+    });
+    const picked = paths[index >= 0 ? index : 0];
+    return { path: picked, name: locatorSavedFileName(picked) };
+}
+
+/**
+ * Hover-card material for one turn. The segment is the assistant rows after
+ * the user row; ANY later user row (host rows included) cuts it, so engine
+ * rows never fold their output into a typed command's card. The excerpt is
+ * the LAST assistant row with a settled body — coding turns land their
+ * summary there. Archived rows not loaded yet leave the details undefined;
+ * the rail warms the archive on hover and the next hover picks them up.
+ */
+export function chatSessionLocatorTurnDetails(turnId: string, source: readonly ChatMessage[]): ChatSessionLocatorTurnDetails | undefined {
+    const wanted = turnId.trim();
+    if (!wanted) return undefined;
+    const index = source.findIndex((message) => message?.role === "user" && String(message?.id || "").trim() === wanted);
+    if (index < 0) return undefined;
+    const savedPaths: string[] = [];
+    const seenPaths = new Set<string>();
+    const timelineContents: Array<{ content?: string }> = [];
+    let excerpt = "";
+    for (let cursor = index + 1; cursor < source.length; cursor += 1) {
+        const message = source[cursor];
+        if (!message || message.role === "user") break;
+        if (message.role !== "assistant") continue;
+        pushAssistantSavedPaths(message, savedPaths, seenPaths);
+        for (const item of message.codingTimeline || []) {
+            if (item?.kind === "progress" && item?.content) timelineContents.push({ content: item.content });
+        }
+        const body = archiveMessageView(message).body;
+        if (body) excerpt = clampLocatorExcerpt(body);
+    }
+    const details: ChatSessionLocatorTurnDetails = { excerpt };
+    const doc = locatorSavedDocument(savedPaths);
+    if (doc) details.doc = doc;
+    if (timelineContents.length > 0) {
+        const editedFiles = codingAgentTurnFileChanges(timelineContents).files.length;
+        if (editedFiles > 0) details.editedFiles = editedFiles;
+    }
+    return details;
+}
+
+/** Clock line of the hover card. Today keeps HH:mm; older days add the date. */
+export function locatorTurnTimeText(timestamp: number | undefined, lang: string): string {
+    if (typeof timestamp !== "number" || !(timestamp > 0)) return "";
+    const ms = timestamp < 1e12 ? timestamp * 1000 : timestamp;
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return "";
+    const locale = intlLocale(lang);
+    const sameDay = date.toDateString() === new Date().toDateString();
+    const formatter = new Intl.DateTimeFormat(locale, sameDay
+        ? { hour: "2-digit", minute: "2-digit", hour12: false }
+        : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    return formatter.format(date);
 }

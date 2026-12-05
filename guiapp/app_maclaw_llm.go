@@ -71,7 +71,12 @@ const (
 	// three execution profiles above it never materializes a request config —
 	// it only feeds the assignment surface and the cloud default resolver.
 	maclawLLMProfileCloud    = "cloud"
-	maclawLLMProfilesVersion = 1
+	// The per-kind cloud rows after the 会话/编程 split. Like the single row
+	// they only feed the assignment surface and the cloud default resolver.
+	maclawLLMProfileCloudChat            = "cloud_chat"
+	maclawLLMProfileCloudCodingReview    = "cloud_coding_review"
+	maclawLLMProfileCloudCodingImplement = "cloud_coding_implement"
+	maclawLLMProfilesVersion             = 1
 )
 
 // MaclawLLMProfileProviderSummary is the non-sensitive provider directory
@@ -129,7 +134,13 @@ type MaclawLLMProfilePanelState struct {
 	// Cloud is the resolved 云端 Agent default (follow-assistant shows the
 	// assistant's live selection; an unusable row degrades to the official
 	// display). Read-only informational line for the 云端 Agent settings card.
-	Cloud       MaclawLLMProfileEffectiveSummary `json:"cloud"`
+	// CloudChat/CloudCoding/CloudCodingImplement are the per-kind rows after
+	// the 会话/编程 split: chat follows the assistant, coding review follows
+	// chat, and coding implement follows review.
+	Cloud                MaclawLLMProfileEffectiveSummary `json:"cloud"`
+	CloudChat            MaclawLLMProfileEffectiveSummary `json:"cloud_chat"`
+	CloudCoding          MaclawLLMProfileEffectiveSummary `json:"cloud_coding"`
+	CloudCodingImplement MaclawLLMProfileEffectiveSummary `json:"cloud_coding_implement"`
 	Foreground  MaclawLLMRoleSummary             `json:"foreground"`
 	Background  MaclawLLMRoleSummary             `json:"background"`
 	ComputerUse MaclawLLMRoleSummary             `json:"computer_use"`
@@ -573,9 +584,11 @@ func maclawLLMProviderReferencedByProfiles(profiles corelib.MaclawLLMProfiles, p
 	if maclawLLMProfileAssigned(profiles.Caption) && match(profiles.Caption.ProviderID) {
 		return true
 	}
-	if profiles.Cloud != nil && !profiles.Cloud.InheritAssistant &&
-		maclawLLMProfileAssigned(*profiles.Cloud) && match(profiles.Cloud.ProviderID) {
-		return true
+	for _, row := range cloudProfileRows(&profiles) {
+		if row != nil && !row.InheritAssistant &&
+			maclawLLMProfileAssigned(*row) && match(row.ProviderID) {
+			return true
+		}
 	}
 	for _, role := range []corelib.MaclawLLMRoleAssignment{
 		profiles.Foreground, profiles.Background, profiles.ComputerUse, profiles.Grounder,
@@ -1810,6 +1823,7 @@ func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.Macla
 		if profiles.Version <= 0 {
 			profiles.Version = maclawLLMProfilesVersion
 		}
+		migrateLegacyCloudProfileRow(&profiles)
 		remapLegacyZhipuCodingProfileModels(&profiles, providers)
 		remapOpenCodeProfileModels(&profiles, providers)
 		// Chat uses the assignment, not the provider row. Migrate an assignment
@@ -1857,7 +1871,7 @@ func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.Macla
 // row, missing credentials, never tested — stays nil: the follow-assistant
 // default applies and an invisible row can never block an unrelated save.
 func seedCloudAgentLegacyDefault(profiles *corelib.MaclawLLMProfiles, cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider) {
-	if profiles == nil || profiles.Cloud != nil {
+	if profiles == nil || profiles.CloudChat != nil || profiles.Cloud != nil {
 		return
 	}
 	pick := strings.TrimSpace(cfg.CloudAgentLLMProvider)
@@ -1884,10 +1898,23 @@ func seedCloudAgentLegacyDefault(profiles *corelib.MaclawLLMProfiles, cfg coreli
 	if model == "" {
 		model = strings.TrimSpace(provider.Model)
 	}
-	profiles.Cloud = &corelib.MaclawLLMProfile{
+	profiles.CloudChat = &corelib.MaclawLLMProfile{
 		ProviderID: maclawLLMProviderIDForRead(provider),
 		Model:      model,
 	}
+}
+
+// migrateLegacyCloudProfileRow folds the pre-split single cloud default into
+// the per-kind rows on read. One-time: the next assignment save persists
+// cloud_chat and drops the legacy cloud key. A CloudChat row always wins over
+// a stale legacy row.
+func migrateLegacyCloudProfileRow(profiles *corelib.MaclawLLMProfiles) {
+	if profiles == nil || profiles.Cloud == nil || profiles.CloudChat != nil {
+		return
+	}
+	chat := *profiles.Cloud
+	profiles.CloudChat = &chat
+	profiles.Cloud = nil
 }
 
 // remapLegacyXAIProfileModels moves a built-in xAI assignment off a former
@@ -1925,8 +1952,21 @@ func remapLegacyXAIProfileModels(profiles *corelib.MaclawLLMProfiles, raw []core
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
-	if profiles.Cloud != nil && !profiles.Cloud.InheritAssistant && maclawLLMProfileAssigned(*profiles.Cloud) {
-		remap(profiles.Cloud)
+	for _, row := range cloudProfileRows(profiles) {
+		if row != nil && !row.InheritAssistant && maclawLLMProfileAssigned(*row) {
+			remap(row)
+		}
+	}
+}
+
+// cloudProfileRows lists the pre-split legacy row and every per-kind cloud
+// row, so read-time remaps and validation walk them uniformly.
+func cloudProfileRows(profiles *corelib.MaclawLLMProfiles) []*corelib.MaclawLLMProfile {
+	if profiles == nil {
+		return nil
+	}
+	return []*corelib.MaclawLLMProfile{
+		profiles.Cloud, profiles.CloudChat, profiles.CloudCodingReview, profiles.CloudCodingImplement,
 	}
 }
 
@@ -1951,8 +1991,10 @@ func remapLegacyZhipuCodingProfileModels(profiles *corelib.MaclawLLMProfiles, pr
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
-	if profiles.Cloud != nil && maclawLLMProfileAssigned(*profiles.Cloud) {
-		remap(profiles.Cloud)
+	for _, row := range cloudProfileRows(profiles) {
+		if row != nil && maclawLLMProfileAssigned(*row) {
+			remap(row)
+		}
 	}
 }
 
@@ -1976,8 +2018,10 @@ func remapOpenCodeProfileModels(profiles *corelib.MaclawLLMProfiles, providers [
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
-	if profiles.Cloud != nil && maclawLLMProfileAssigned(*profiles.Cloud) {
-		remap(profiles.Cloud)
+	for _, row := range cloudProfileRows(profiles) {
+		if row != nil && maclawLLMProfileAssigned(*row) {
+			remap(row)
+		}
 	}
 }
 
@@ -2246,14 +2290,18 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 			return fmt.Errorf("caption references an unavailable provider")
 		}
 	}
-	// Cloud tri-state: nil follows the assistant by default, InheritAssistant
-	// follows explicitly, an assigned row needs a resolvable provider + model,
-	// and an unassigned non-inherit row is the explicit MaClaw official pin.
-	if profiles.Cloud != nil && !profiles.Cloud.InheritAssistant && maclawLLMProfileAssigned(*profiles.Cloud) {
-		if strings.TrimSpace(profiles.Cloud.ProviderID) == "" || strings.TrimSpace(profiles.Cloud.Model) == "" {
+	// Cloud rows keep the pointer tri-state per kind: nil follows the parent
+	// chain, InheritAssistant follows explicitly, an assigned row needs a
+	// resolvable provider + model, and an unassigned non-inherit row is the
+	// explicit MaClaw official pin.
+	for _, row := range cloudProfileRows(&profiles) {
+		if row == nil || row.InheritAssistant || !maclawLLMProfileAssigned(*row) {
+			continue
+		}
+		if strings.TrimSpace(row.ProviderID) == "" || strings.TrimSpace(row.Model) == "" {
 			return fmt.Errorf("cloud provider and model are required when a cloud model is selected")
 		}
-		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.Cloud.ProviderID); !ok {
+		if _, ok := resolveMaclawLLMProviderByID(providers, row.ProviderID); !ok {
 			return fmt.Errorf("cloud references an unavailable provider")
 		}
 	}
@@ -2342,16 +2390,28 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 	}
 	// A cloud custom push hands the provider's endpoint and key to the user's
 	// own maclawsrv, so a hub-service row (this Hub's own API, no real key of
-	// its own) can never serve it.
-	if profiles.Cloud != nil && !profiles.Cloud.InheritAssistant && maclawLLMProfileAssigned(*profiles.Cloud) {
-		previousCloudProviderID := ""
-		if previous.Cloud != nil {
-			previousCloudProviderID = previous.Cloud.ProviderID
+	// its own) can never serve it. Per kind: each row enforces the same rule
+	// against its own previous pick.
+	for _, row := range []struct {
+		assign   *corelib.MaclawLLMProfile
+		previous *corelib.MaclawLLMProfile
+	}{
+		{profiles.Cloud, previous.Cloud},
+		{profiles.CloudChat, previous.CloudChat},
+		{profiles.CloudCodingReview, previous.CloudCodingReview},
+		{profiles.CloudCodingImplement, previous.CloudCodingImplement},
+	} {
+		if row.assign == nil || row.assign.InheritAssistant || !maclawLLMProfileAssigned(*row.assign) {
+			continue
 		}
-		if err := requireTested("cloud", profiles.Cloud.ProviderID, previousCloudProviderID); err != nil {
+		previousProviderID := ""
+		if row.previous != nil {
+			previousProviderID = row.previous.ProviderID
+		}
+		if err := requireTested("cloud", row.assign.ProviderID, previousProviderID); err != nil {
 			return err
 		}
-		if provider, ok := resolveMaclawLLMProviderByID(providers, profiles.Cloud.ProviderID); ok &&
+		if provider, ok := resolveMaclawLLMProviderByID(providers, row.assign.ProviderID); ok &&
 			(provider.IsHubService || isHubServiceProviderName(strings.TrimSpace(provider.Name))) {
 			return fmt.Errorf("cloud provider cannot be a Hub service; pick a desktop provider with its own endpoint")
 		}
@@ -2408,9 +2468,12 @@ func remapLegacyProfileProviderIDs(profiles *corelib.MaclawLLMProfiles, before, 
 	if mapped := durableByLegacyID[strings.TrimSpace(profiles.Caption.ProviderID)]; mapped != "" {
 		profiles.Caption.ProviderID = mapped
 	}
-	if profiles.Cloud != nil {
-		if mapped := durableByLegacyID[strings.TrimSpace(profiles.Cloud.ProviderID)]; mapped != "" {
-			profiles.Cloud.ProviderID = mapped
+	for _, row := range cloudProfileRows(profiles) {
+		if row == nil {
+			continue
+		}
+		if mapped := durableByLegacyID[strings.TrimSpace(row.ProviderID)]; mapped != "" {
+			row.ProviderID = mapped
 		}
 	}
 	for _, role := range []*corelib.MaclawLLMRoleAssignment{
@@ -2598,17 +2661,29 @@ func profileSummaryFromResolved(app *App, profile string, inherit bool, resolved
 // it cannot resolve right now: the card shows what is configured, the
 // runtime decides what actually serves the turn.
 func maclawLLMCloudProfileSummary(cfg corelib.AppConfig, profiles corelib.MaclawLLMProfiles, providers []corelib.MaclawLLMProvider, current string) MaclawLLMProfileEffectiveSummary {
-	summary := MaclawLLMProfileEffectiveSummary{Profile: maclawLLMProfileCloud}
-	cloud := profiles.Cloud
-	if cloud == nil {
-		cloud = &corelib.MaclawLLMProfile{InheritAssistant: true}
+	return maclawLLMCloudKindSummary(cfg, profiles, providers, current, cloudAgentLLMKindChat, maclawLLMProfileCloud)
+}
+
+// maclawLLMCloudKindSummary is the read-model line for one per-kind cloud row
+// (settings → 云端 Agent / 大模型配置). It resolves through the same
+// selection the runtime applies, so a follow row shows the parent chain's
+// live provider·model and an unusable row degrades to the official display
+// instead of promising a broken endpoint. A stored custom pick keeps its
+// ProviderID/Model visible even when it cannot resolve right now: the card
+// shows what is configured, the runtime decides what actually serves the
+// turn.
+func maclawLLMCloudKindSummary(cfg corelib.AppConfig, profiles corelib.MaclawLLMProfiles, providers []corelib.MaclawLLMProvider, current string, kind cloudAgentLLMKind, profileLabel string) MaclawLLMProfileEffectiveSummary {
+	summary := MaclawLLMProfileEffectiveSummary{Profile: profileLabel}
+	row := cloudAgentLLMKindRow(profiles, kind)
+	if row == nil {
+		row = &corelib.MaclawLLMProfile{InheritAssistant: true}
 	}
-	summary.InheritAssistant = cloud.InheritAssistant
-	if !cloud.InheritAssistant && maclawLLMProfileAssigned(*cloud) {
-		summary.ProviderID = strings.TrimSpace(cloud.ProviderID)
-		summary.Model = strings.TrimSpace(cloud.Model)
+	summary.InheritAssistant = row.InheritAssistant
+	if !row.InheritAssistant && maclawLLMProfileAssigned(*row) {
+		summary.ProviderID = strings.TrimSpace(row.ProviderID)
+		summary.Model = strings.TrimSpace(row.Model)
 	}
-	if provider, model, ok := cloudAgentLLMDefaultSelection(cfg, providers, current); ok {
+	if provider, model, ok := cloudAgentLLMSelectionForKind(cfg, providers, current, kind); ok {
 		summary.ProviderID = maclawLLMProviderIDForRead(provider)
 		summary.ProviderName = strings.TrimSpace(provider.Name)
 		summary.Model = strings.TrimSpace(model)
@@ -2740,6 +2815,9 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 		}
 	}
 	state.Cloud = maclawLLMCloudProfileSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider)
+	state.CloudChat = maclawLLMCloudKindSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindChat, maclawLLMProfileCloudChat)
+	state.CloudCoding = maclawLLMCloudKindSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingReview, maclawLLMProfileCloudCodingReview)
+	state.CloudCodingImplement = maclawLLMCloudKindSummary(cfg, *profiles, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingImplement, maclawLLMProfileCloudCodingImplement)
 	state.Foreground = a.maclawLLMRoleSummary(maclawLLMRoleForeground, profiles.Foreground, cfg, loaded.Providers, loaded.Current)
 	state.Background = a.maclawLLMRoleSummary(maclawLLMRoleBackground, profiles.Background, cfg, loaded.Providers, loaded.Current)
 	state.ComputerUse = a.maclawLLMRoleSummary(maclawLLMRoleComputerUse, profiles.ComputerUse, cfg, loaded.Providers, loaded.Current)
@@ -3019,8 +3097,18 @@ func uniqueAssignedProfileModels(profiles corelib.MaclawLLMProfiles) []assignedP
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		add(maclawLLMProfileCaption, profiles.Caption.ProviderID, profiles.Caption.Model)
 	}
-	if profiles.Cloud != nil && !profiles.Cloud.InheritAssistant && maclawLLMProfileAssigned(*profiles.Cloud) {
-		add("cloud", profiles.Cloud.ProviderID, profiles.Cloud.Model)
+	for _, row := range []struct {
+		profile string
+		assign  *corelib.MaclawLLMProfile
+	}{
+		{"cloud", profiles.Cloud},
+		{"cloud chat", profiles.CloudChat},
+		{"cloud coding review", profiles.CloudCodingReview},
+		{"cloud coding implement", profiles.CloudCodingImplement},
+	} {
+		if row.assign != nil && !row.assign.InheritAssistant && maclawLLMProfileAssigned(*row.assign) {
+			add(row.profile, row.assign.ProviderID, row.assign.Model)
+		}
 	}
 	return out
 }
@@ -3103,12 +3191,19 @@ func (a *App) SaveMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, revision
 	profiles.Caption.ProviderID = strings.TrimSpace(profiles.Caption.ProviderID)
 	profiles.Caption.Model = strings.TrimSpace(profiles.Caption.Model)
 	profiles.Caption.InheritAssistant = false
-	// Cloud keeps its InheritAssistant as authored: unlike caption it has a
-	// real follow state, and nil stays nil (the follow-assistant default).
-	if profiles.Cloud != nil {
-		profiles.Cloud.ProviderID = strings.TrimSpace(profiles.Cloud.ProviderID)
-		profiles.Cloud.Model = strings.TrimSpace(profiles.Cloud.Model)
+	// Cloud rows keep their InheritAssistant as authored: unlike caption they
+	// have a real follow state, and nil stays nil (the follow-chain default).
+	// The legacy single row folded into cloud_chat on read; a save drops it so
+	// the per-kind rows are the only persisted form.
+	for _, row := range []*corelib.MaclawLLMProfile{
+		profiles.Cloud, profiles.CloudChat, profiles.CloudCodingReview, profiles.CloudCodingImplement,
+	} {
+		if row != nil {
+			row.ProviderID = strings.TrimSpace(row.ProviderID)
+			row.Model = strings.TrimSpace(row.Model)
+		}
 	}
+	profiles.Cloud = nil
 	normalizeMaclawLLMRoleAssignment(&profiles.Foreground)
 	normalizeMaclawLLMRoleAssignment(&profiles.Background)
 	normalizeMaclawLLMRoleAssignment(&profiles.ComputerUse)

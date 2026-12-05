@@ -28,13 +28,37 @@ import { capabilityBandName, capabilityModelMenuLabel, capabilityMultiplierFor, 
 import { presetProviderDisplayName } from "../remote/presetProviderLabel";
 
 const MENU_MIN_WIDTH = 200;
-const MENU_MAX_WIDTH = 300;
+const MENU_MAX_WIDTH = 324;
 
 type MenuAction =
     | { kind: "follow" }
     | { kind: "provider"; id: string }
     | { kind: "model"; id: string }
-    | { kind: "add-custom" };
+    | { kind: "add-custom" }
+    | { kind: "coding-follow" }
+    | { kind: "coding-provider"; id: string }
+    | { kind: "coding-model"; id: string };
+
+/** Coding tasks only. Appended after the review rows so their indexes stay put. */
+export type AssistantQuickModelCodingSection = {
+    reviewLabel: string;
+    sectionLabel: string;
+    followLabel: string;
+    /** Review pair this row applies, shown under the label. */
+    followDetail?: string;
+    follows: boolean;
+    currentProvider: SidebarLLMProviderSummary | null;
+    switchableProviders: SidebarLLMProviderSummary[];
+    showProviders: boolean;
+    showModels: boolean;
+    modelList: string[];
+    currentModel?: string;
+    modelsLoading?: boolean;
+    showCapabilityDefaults?: boolean;
+    onFollow: () => void;
+    onSelectProvider: (providerID: string) => void;
+    onSelectModel: (modelId: string) => void;
+};
 
 export type AssistantQuickModelMenuPopoverProps = {
     open: boolean;
@@ -68,6 +92,8 @@ export type AssistantQuickModelMenuPopoverProps = {
     followAssignmentLabel?: string;
     onFollowAssignment?: () => void;
     followsAssignment?: boolean;
+    /** Present only for a coding task. The session menu leaves this unset. */
+    codingSection?: AssistantQuickModelCodingSection;
 };
 
 const labelStyleBase: CSSProperties = {
@@ -90,6 +116,7 @@ function buildActions(
     showModels: boolean,
     modelList: string[],
     showAddCustom: boolean,
+    coding?: AssistantQuickModelCodingSection,
 ): MenuAction[] {
     const next: MenuAction[] = [];
     if (showFollow) next.push({ kind: "follow" });
@@ -99,6 +126,16 @@ function buildActions(
     }
     if (showModels) {
         for (const m of modelList) next.push({ kind: "model", id: m });
+    }
+    if (coding) {
+        next.push({ kind: "coding-follow" });
+        if (coding.showProviders) {
+            for (const p of coding.switchableProviders) next.push({ kind: "coding-provider", id: String(p.id || p.name).trim() });
+        }
+        if (coding.showModels) {
+            const models = coding.showCapabilityDefaults ? orderCapabilityModels(coding.modelList) : coding.modelList;
+            for (const m of models) next.push({ kind: "coding-model", id: m });
+        }
     }
     return next;
 }
@@ -131,6 +168,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     followAssignmentLabel,
     onFollowAssignment,
     followsAssignment = false,
+    codingSection,
 }: AssistantQuickModelMenuPopoverProps) {
     const listRef = useRef<HTMLDivElement | null>(null);
     const [pos, setPos] = useState<ProviderDropdownPos | null>(null);
@@ -153,9 +191,13 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const followOffset = showFollow ? 1 : 0;
     const addCustomIndex = followOffset + switchableProviders.length;
     const providerActionCount = followOffset + (showProviders ? switchableProviders.length + (showAddCustom ? 1 : 0) : 0);
+    const codingModelList = useMemo(
+        () => (codingSection?.showCapabilityDefaults ? orderCapabilityModels(codingSection.modelList) : (codingSection?.modelList || [])),
+        [codingSection],
+    );
     const actions = useMemo(
-        () => buildActions(showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom),
-        [showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom],
+        () => buildActions(showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom, codingSection),
+        [showFollow, showProviders, switchableProviders, showModels, orderedModelList, showAddCustom, codingSection],
     );
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
@@ -264,8 +306,11 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         if (action.kind === "provider") onSelectProvider(action.id);
         else if (action.kind === "model") onSelectModel(action.id);
         else if (action.kind === "follow") onFollowAssignment?.();
+        else if (action.kind === "coding-follow") codingSection?.onFollow();
+        else if (action.kind === "coding-provider") codingSection?.onSelectProvider(action.id);
+        else if (action.kind === "coding-model") codingSection?.onSelectModel(action.id);
         else onAddCustomModel?.();
-    }, [onAddCustomModel, onFollowAssignment, onSelectProvider, onSelectModel]);
+    }, [codingSection, onAddCustomModel, onFollowAssignment, onSelectProvider, onSelectModel]);
 
     const onKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
         const list = actionsRef.current;
@@ -321,22 +366,34 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         overflowY: "auto",
         background: t.titleBarBg,
         border: `1px solid ${t.titleBarBorder}`,
-        borderRadius: 8,
-        boxShadow: "0 8px 24px rgba(15, 23, 42, 0.18)",
+        borderRadius: 10,
+        boxShadow: "0 10px 28px rgba(15, 23, 42, 0.16)",
         zIndex: 50000,
-        padding: 4,
+        padding: 6,
         boxSizing: "border-box",
         outline: "none",
     }), [t.titleBarBg, t.titleBarBorder]);
 
     const sectionLabelStyle = useMemo((): CSSProperties => ({
-        padding: "4px 8px 2px",
+        display: "flex",
+        alignItems: "center",
+        gap: 5,
+        padding: "5px 8px 2px",
         fontSize: 9,
         fontWeight: 700,
         letterSpacing: "0.04em",
         textTransform: "uppercase",
         color: t.promptColor,
     }), [t.promptColor]);
+
+    // Accent tick in front of every section header, so 审查/编码/服务商/模型
+    // scan as groups instead of floating text lines.
+    const SectionLabel = useCallback(({ text }: { text: string }) => (
+        <div aria-hidden="true" style={sectionLabelStyle}>
+            <span aria-hidden="true" style={{ width: 3, height: 9, borderRadius: 2, background: t.btnColor, opacity: 0.85, flexShrink: 0 }} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
+        </div>
+    ), [sectionLabelStyle, t.btnColor]);
 
     const separatorStyle = useMemo((): CSSProperties => ({
         height: 1,
@@ -350,9 +407,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         gap: 6,
         width: "100%",
         boxSizing: "border-box",
-        padding: "6px 8px",
+        padding: "6px 9px",
         border: "none",
-        borderRadius: 6,
+        borderRadius: 7,
         background: opts.focused
             ? "rgba(127, 127, 127, 0.18)"
             : opts.active
@@ -391,6 +448,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 pointerEvents: pos ? "auto" : "none",
             }}
         >
+            {codingSection && (
+                <SectionLabel text={codingSection.reviewLabel} />
+            )}
             {showFollow && (
                 <button
                     id={`${listId}-opt-0`}
@@ -413,7 +473,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             )}
             {showProviders && currentProvider && (
                 <>
-                    <div aria-hidden="true" style={sectionLabelStyle}>{providersLabel}</div>
+                    <SectionLabel text={providersLabel} />
                     {/* Current provider is context only — not a selectable option. */}
                     <div
                         data-testid="qs-model-menu-current-provider"
@@ -473,9 +533,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             {showModels && (
                 <>
                     {showProviders && <div aria-hidden="true" style={separatorStyle} />}
-                    <div aria-hidden="true" style={sectionLabelStyle}>
-                        {modelsLoading ? loadingModelsLabel : modelsLabel}
-                    </div>
+                    <SectionLabel text={modelsLoading ? loadingModelsLabel : modelsLabel} />
                     {orderedModelList.map((modelId, modelIdx) => {
                         const index = providerActionCount + modelIdx;
                         const active = modelIdsEqual(modelId, currentModel)
@@ -512,6 +570,116 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         <div style={itemStyle({ active: false, focused: false, interactive: false })}>
                             <span style={{ ...labelStyleBase, opacity: 0.65 }}>{emptyModelsLabel}</span>
                         </div>
+                    )}
+                </>
+            )}
+            {codingSection && (
+                <>
+                    <div aria-hidden="true" style={separatorStyle} />
+                    <SectionLabel text={codingSection.sectionLabel} />
+                    {(() => {
+                        const followIndex = actions.findIndex((a) => a.kind === "coding-follow");
+                        const focused = followIndex === activeIndex;
+                        const followDetail = String(codingSection.followDetail || "").trim();
+                        return (
+                            <button
+                                id={`${listId}-opt-${followIndex}`}
+                                type="button"
+                                role="option"
+                                aria-selected={codingSection.follows}
+                                data-qs-option-index={followIndex}
+                                data-testid="qs-model-menu-coding-follow"
+                                style={{
+                                    ...itemStyle({ active: codingSection.follows, focused, interactive: true }),
+                                    alignItems: followDetail ? "flex-start" : "center",
+                                }}
+                                title={followDetail ? `${codingSection.followLabel} · ${followDetail}` : codingSection.followLabel}
+                                onMouseEnter={() => {
+                                    skipScrollRef.current = true;
+                                    setActive(followIndex);
+                                }}
+                                onClick={() => codingSection.onFollow()}
+                            >
+                                <span aria-hidden="true" style={checkColStyle}>{codingSection.follows ? "✓" : ""}</span>
+                                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 1 }}>
+                                    <span style={labelStyleBase}>{codingSection.followLabel}</span>
+                                    {followDetail ? (
+                                        <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{followDetail}</span>
+                                    ) : null}
+                                </span>
+                            </button>
+                        );
+                    })()}
+                    {codingSection.showProviders && codingSection.currentProvider && (
+                        <>
+                            <SectionLabel text={providersLabel} />
+                            <div
+                                data-testid="qs-model-menu-coding-current-provider"
+                                style={itemStyle({ active: true, focused: false, interactive: false })}
+                                title={presetProviderDisplayName(lang, codingSection.currentProvider.name)}
+                            >
+                                <span aria-hidden="true" style={checkColStyle}>✓</span>
+                                <span style={labelStyleBase}>{presetProviderDisplayName(lang, codingSection.currentProvider.name)}</span>
+                            </div>
+                            {codingSection.switchableProviders.map((p) => {
+                                const id = String(p.id || p.name).trim();
+                                const index = actions.findIndex((a) => a.kind === "coding-provider" && a.id === id);
+                                const providerLabel = presetProviderDisplayName(lang, p.name);
+                                return (
+                                    <button
+                                        key={`coding-${id}`}
+                                        id={`${listId}-opt-${index}`}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={false}
+                                        data-qs-option-index={index}
+                                        style={itemStyle({ active: false, focused: index === activeIndex, interactive: true })}
+                                        title={providerLabel}
+                                        onMouseEnter={() => {
+                                            skipScrollRef.current = true;
+                                            setActive(index);
+                                        }}
+                                        onClick={() => codingSection.onSelectProvider(id)}
+                                    >
+                                        <span aria-hidden="true" style={checkColStyle} />
+                                        <span style={labelStyleBase}>{providerLabel}</span>
+                                    </button>
+                                );
+                            })}
+                        </>
+                    )}
+                    {codingSection.showModels && (
+                        <>
+                            {codingSection.showProviders && <div aria-hidden="true" style={separatorStyle} />}
+                            <SectionLabel text={codingSection.modelsLoading ? loadingModelsLabel : modelsLabel} />
+                            {codingModelList.map((modelId) => {
+                                const index = actions.findIndex((a) => a.kind === "coding-model" && a.id === modelId);
+                                const active = modelIdsEqual(modelId, codingSection.currentModel)
+                                    || (capabilityBandName(modelId) !== '' && capabilityBandName(modelId) === capabilityBandName(String(codingSection.currentModel || '')));
+                                const modelLabel = capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), !!codingSection.showCapabilityDefaults);
+                                return (
+                                    <button
+                                        key={`coding-model-${modelId}`}
+                                        id={`${listId}-opt-${index}`}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={active}
+                                        data-qs-option-index={index}
+                                        data-testid={`qs-model-menu-coding-model-${modelId}`}
+                                        style={itemStyle({ active, focused: index === activeIndex, interactive: true })}
+                                        title={modelLabel}
+                                        onMouseEnter={() => {
+                                            skipScrollRef.current = true;
+                                            setActive(index);
+                                        }}
+                                        onClick={() => codingSection.onSelectModel(modelId)}
+                                    >
+                                        <span aria-hidden="true" style={checkColStyle}>{active ? "✓" : ""}</span>
+                                        <span style={labelStyleBase}>{modelLabel}</span>
+                                    </button>
+                                );
+                            })}
+                        </>
                     )}
                 </>
             )}

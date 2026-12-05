@@ -22,7 +22,10 @@ import {
     withRemoteWorkspace,
     withLatexTemplate,
     withTaskModel,
+    withTaskCodingModel,
     withWorkflow,
+    taskAnyModelPinned,
+    taskCodingModelPinned,
     taskModelPinned,
     workspaceKindsForExpert,
     workspaceSummaryLabel,
@@ -46,7 +49,7 @@ import { WorkspacePickerPopover } from "./WorkspacePickerPopover";
 import { RemoteDirPickerPopover, type RemoteDirListing } from "./RemoteDirPickerPopover";
 import { WorkspaceTypeBadge } from "./WorkspaceTypeBadge";
 import { TaskModelPickerPopover } from "./TaskModelPickerPopover";
-import { assignmentForTaskType, newTaskModelChipValue, type TaskModelCatalog } from "./taskModelChoice";
+import { assignmentForTaskType, codingMenuFollowsReview, effectiveCodingAssignment, newTaskModelChipValue, withCodingSameAsReview, type TaskModelCatalog } from "./taskModelChoice";
 import { tailText } from "../../../i18n/mnTail"
 import { taskTypeClassifyingLabel } from "./taskTypeSuggest"
 
@@ -213,11 +216,10 @@ export function TaskConfigBar({
     } satisfies Record<ConfigMenu, RefObject<HTMLButtonElement | null>>;
 
     const scheduledWindow = isRunWindowScheduled(draft);
-    const modelPinned = taskModelPinned(draft);
     // 远控机器目标：专家/工作流/工作空间/定时在对方电脑上不可配——锁定。
     // 锁定本身不是「已设置」，不把模型/运行时段挤出默认那一行。
     const remoteMachineLocked = draft.machine != null;
-    const advancedCustomized = modelPinned || scheduledWindow;
+    const advancedCustomized = taskAnyModelPinned(draft) || scheduledWindow;
     const advancedId = useId();
     const moreDismissed = useRef(false);
     const [moreOpen, setMoreOpen] = useState(advancedCustomized);
@@ -405,7 +407,8 @@ export function TaskConfigBar({
         };
 
     const modelAssignment = assignmentForTaskType(modelCatalog, draft.taskType);
-    const modelChip = newTaskModelChipValue(draft, modelCatalog?.providers, modelAssignment);
+    const codingAssignment = draft.taskType === "coding" ? effectiveCodingAssignment(draft, modelCatalog) : null;
+    const modelChip = newTaskModelChipValue(draft, modelCatalog?.providers, modelAssignment, codingAssignment);
     const modelChipText = modelChip.remote
         ? tailText(lang ?? "", "That computer", "对方电脑")
         : modelChip.pinned
@@ -559,7 +562,10 @@ export function TaskConfigBar({
                                 valueMaxWidth: 360,
                                 title: modelChip.remote
                                     ? REMOTE_LOCKED_TITLE
-                                    : tailText(lang ?? "", "Starts from model assignment. A change here affects only this task.", "默认来自模型分配。在这里改只影响这个任务。"),
+                                    : [
+                                        String(modelChipText || "").trim(),
+                                        tailText(lang ?? "", "Starts from model assignment. A change here affects only this task.", "默认来自模型分配。在这里改只影响这个任务。"),
+                                    ].filter(Boolean).join("\n"),
                             })}
                             {renderChip('window', "task-config-chip-window", tailText(lang ?? "", "Window", "运行时段"), runWindowChipLabel(draft.runWindow, (lang || (isZh ? "zh-Hans" : "en"))), {
                                 active: scheduledWindow,
@@ -620,10 +626,18 @@ export function TaskConfigBar({
                     assignment={modelAssignment}
                     providerId={draft.llmProviderId || ""}
                     model={draft.llmModel || ""}
-                    pinned={modelChip.pinned}
+                    pinned={taskModelPinned(draft)}
                     onFollow={() => onChange(withTaskModel(draft, "", ""))}
                     onPick={(providerId, nextModel) => onChange(withTaskModel(draft, providerId, nextModel))}
                     onClose={() => closeMenu('model')}
+                    coding={draft.taskType === "coding" ? {
+                        follows: codingMenuFollowsReview(draft, modelCatalog, modelAssignment),
+                        providerId: (taskCodingModelPinned(draft) ? draft.llmCodingProviderId : codingAssignment?.providerId) || "",
+                        model: (taskCodingModelPinned(draft) ? draft.llmCodingModel : codingAssignment?.model) || "",
+                        assignment: codingAssignment,
+                        onFollow: () => onChange(withCodingSameAsReview(draft, modelCatalog, modelAssignment)),
+                        onPick: (providerId, nextModel) => onChange(withTaskCodingModel(draft, providerId, nextModel)),
+                    } : undefined}
                 />
             )}
             {shownMenu === 'expert' && (

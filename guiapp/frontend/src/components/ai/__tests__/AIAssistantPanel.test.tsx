@@ -22,7 +22,7 @@ import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
 import { expertTaskPreviewKey } from '../assistantPreviewState';
 import { noteNonAppendStreamText } from '../streamTextRevision';
 
-const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMock, loadProjectContextMock, loadProjectConversationHistoryMock, loadProjectTabConversationMock, loadProjectTabIndexMock, createProjectTabSessionMock, cancelSessionForSessionMock, clearAIAssistantHistoryForSessionMock, saveCurrentChatAsTaskMock, suggestCurrentTaskNameMock, renameTaskMock, listVirtualEmployeesMock, initiateVEConversationMock, addVEToGroupMock, renameGroupDiscussionMock, getConversationBranchPointsMock, patchConfigFieldsMock, getCodingWorkbenchStatusMock, prepareRemoteCodingEnvironmentMock, prepareRemoteOpsDiagnosisEnvironmentMock, setCodingWorkbenchSessionPlanMock, getTabWorkingDirMock, setTabWorkingDirMock, selectWorkingDirMock, startWorkflowTemplateInTabMock, resumeCloudWorkspaceTaskMock, createTaskUnifiedMock, listManagedIndustryExpertsMock, listPendingScopeApprovalsMock, runtimeEventsOnMock, runtimeEventsOffMock } = vi.hoisted(() => ({
+const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMock, loadProjectContextMock, loadProjectConversationHistoryMock, loadProjectTabConversationMock, loadProjectTabIndexMock, createProjectTabSessionMock, cancelSessionForSessionMock, clearAIAssistantHistoryForSessionMock, saveCurrentChatAsTaskMock, suggestCurrentTaskNameMock, renameTaskMock, exportChatPDFMock, listVirtualEmployeesMock, initiateVEConversationMock, addVEToGroupMock, renameGroupDiscussionMock, getConversationBranchPointsMock, patchConfigFieldsMock, getCodingWorkbenchStatusMock, prepareRemoteCodingEnvironmentMock, prepareRemoteOpsDiagnosisEnvironmentMock, setCodingWorkbenchSessionPlanMock, getTabWorkingDirMock, setTabWorkingDirMock, selectWorkingDirMock, startWorkflowTemplateInTabMock, resumeCloudWorkspaceTaskMock, createTaskUnifiedMock, listManagedIndustryExpertsMock, listPendingScopeApprovalsMock, runtimeEventsOnMock, runtimeEventsOffMock } = vi.hoisted(() => ({
     openFileOrShowInFolderMock: vi.fn().mockResolvedValue(undefined),
     showItemInFolderMock: vi.fn().mockResolvedValue(undefined),
     openProjectDirectoryMock: vi.fn().mockResolvedValue(undefined),
@@ -36,6 +36,7 @@ const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMo
     saveCurrentChatAsTaskMock: vi.fn().mockResolvedValue({ project_path: 'D:/tasks/saved', name: 'Saved task' }),
     suggestCurrentTaskNameMock: vi.fn().mockResolvedValue('Suggested task'),
     renameTaskMock: vi.fn().mockResolvedValue(''),
+    exportChatPDFMock: vi.fn().mockResolvedValue('D:\\export\\chat.pdf'),
     listVirtualEmployeesMock: vi.fn().mockResolvedValue([
         { id: 've-a', machine_id: 've-a', name: 'Agent A', online_status: 'online', status: 'online', access_policy: 'public', skill_description: 'Contracts' },
         { id: 've-b', machine_id: 've-b', name: 'Contract Bot', online_status: 'online', status: 'online', access_policy: 'public', skill_description: 'Contracts' },
@@ -256,6 +257,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     ListPendingScopeApprovals: listPendingScopeApprovalsMock,
     ResumeTask: vi.fn(),
     SaveCurrentChatAsTask: saveCurrentChatAsTaskMock,
+    ExportChatPDF: exportChatPDFMock,
     SuggestCurrentTaskName: suggestCurrentTaskNameMock,
     CreateProjectTabSession: createProjectTabSessionMock,
     CancelAIAssistantSessionForSession: cancelSessionForSessionMock,
@@ -10710,7 +10712,7 @@ describe('AIAssistantPanel property tests', () => {
             expect(view.queryByRole('button', { name: '暂停任务' })).toBeNull();
             expect(view.queryByRole('button', { name: '故障报告' })).toBeNull();
             expect(view.queryByTestId('task-bug-report-btn')).toBeNull();
-            expect(view.queryByRole('button', { name: '分享任务' })).toBeNull();
+            expect(view.queryByRole('button', { name: '导出为 PDF' })).toBeNull();
             const input = view.getByTestId('ai-input') as HTMLTextAreaElement;
             expect(input.disabled).toBe(true);
             expect(input.placeholder).toBe(heading.textContent);
@@ -10850,14 +10852,38 @@ describe('AIAssistantPanel property tests', () => {
         expect(onToggleMaximize).toHaveBeenCalledTimes(1);
     });
 
+    it('exports the conversation as a PDF from the task header', async () => {
+        exportChatPDFMock.mockClear();
+        const { getByTestId } = renderPanel({
+            lang: 'zh-Hans',
+            state: {
+                messages: [
+                    { id: 'msg-1', role: 'user', content: '这段讲了什么？' },
+                    { id: 'msg-2', role: 'assistant', content: '## 要点\n\n第一点。' },
+                ],
+                sending: false,
+                streaming: false,
+                ready: true,
+            },
+        });
+
+        fireEvent.click(getByTestId('task-export-btn'));
+        await waitFor(() => expect(exportChatPDFMock).toHaveBeenCalledTimes(1));
+        const [title, turns] = exportChatPDFMock.mock.calls[0];
+        expect(typeof title).toBe('string');
+        expect(turns).toEqual([
+            { role: 'user', content: '这段讲了什么？' },
+            { role: 'assistant', content: '## 要点\n\n第一点。' },
+        ]);
+    });
+
     it('does not restore when double-clicking a control in the execution header', () => {
         const onToggleMaximize = vi.fn();
-        const { getByTestId } = renderPanel({
-            window: { inline: true, maximized: true, onToggleMaximize, onHideWindow: vi.fn() },
+        const { getByTestId } = renderPanel({            window: { inline: true, maximized: true, onToggleMaximize, onHideWindow: vi.fn() },
             state: { messages: [{ id: 'msg-1', role: 'user', content: 'hello' }], sending: false, streaming: false, ready: true },
         });
 
-        fireEvent.doubleClick(getByTestId('task-share-btn'));
+        fireEvent.doubleClick(getByTestId('task-export-btn'));
         expect(onToggleMaximize).not.toHaveBeenCalled();
     });
 
@@ -12123,7 +12149,7 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.getByTestId('task-bug-report-btn')).toBeTruthy();
         expect(screen.queryByTestId('remote-task-chat-close')).toBeNull();
         // Local-only affordances stay off the cloud header.
-        expect(screen.queryByTestId('task-share-btn')).toBeNull();
+        expect(screen.queryByTestId('task-export-btn')).toBeNull();
         expect(screen.queryByTestId('task-execution-git-connect')).toBeNull();
         expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
     });

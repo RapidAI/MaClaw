@@ -127,6 +127,8 @@ func (s *HTTPServer) registerAdminRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/admin/tenants/{tenantId}/users/{userId}/config", s.withAdmin(s.handleAdminUpdateUserConfig))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/config/validate", s.withAdmin(s.handleAdminValidateUserConfig))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/config/test", s.withAdmin(s.handleAdminTestUserConfig))
+	s.mux.HandleFunc("PUT /api/v1/admin/tenants/{tenantId}/users/{userId}/mailbox-accounts/{accountId}", s.withAdmin(s.handleAdminUpsertMailboxAccount))
+	s.mux.HandleFunc("DELETE /api/v1/admin/tenants/{tenantId}/users/{userId}/mailbox-accounts/{accountId}", s.withAdmin(s.handleAdminDeleteMailboxAccount))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/dynamic-capabilities/mcp/{serverId}/{toolName}", s.withAdmin(s.handlePublishDynamicMCPContract))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/dynamic-capabilities/skills/{stableId}", s.withAdmin(s.handlePublishDynamicSkillContract))
 	s.mux.HandleFunc("POST /api/v1/admin/dynamic-effects/{operationId}/resolve", s.withAdmin(s.handleResolveUnknownDynamicEffect))

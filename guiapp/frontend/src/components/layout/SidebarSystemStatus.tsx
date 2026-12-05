@@ -412,7 +412,7 @@ export const SidebarSystemStatus = ({
     // The button's accessible name and title still include the effective
     // provider/model below for screen readers and hover inspection.
     const codingProfileLabel = codingSummary?.inherit_assistant
-        ? textForLang(lang, 'Follows assistant', '跟随助手', '跟隨助手')
+        ? textForLang(lang, 'Follows chat', '跟随会话', '跟隨會話')
         : profileStatusLabel(codingSummary, textForLang(lang, 'Not configured', '未配置', '未設定'));
     // Older callers do not provide profile summaries. Preserve their existing
     // quick-switch menu rather than treating the default `none` profile as
@@ -431,7 +431,7 @@ export const SidebarSystemStatus = ({
         : activeProfileHealth === 'configured';
     const activeProfileName = activeProfile === 'coding'
         ? textForLang(lang, 'Coding', '编程', '編程')
-        : textForLang(lang, 'Assistant', '助手', '助手');
+        : textForLang(lang, 'Chat', '会话', '會話');
     const llmSignalLabel = activeProfile === 'none' ? 'LLM' : `LLM · ${activeProfileName}`;
     const llmSignalAriaLabel = activeProfile === 'none'
         ? `${llmSignalLabel}: ${maclawLLMOnline ? onlineText : offlineText}`
@@ -1684,7 +1684,7 @@ export const SidebarSystemStatus = ({
                         aria-label={textForLang(lang, 'LLM profile status', '大模型档案状态', '大模型檔案狀態')}
                     >
                         {([
-                            { summary: assistantSummary, label: assistantProfileLabel, name: textForLang(lang, 'Assistant', '助手', '助手'), profile: 'assistant' },
+                            { summary: assistantSummary, label: assistantProfileLabel, name: textForLang(lang, 'Chat', '会话', '會話'), profile: 'assistant' },
                             { summary: codingSummary, label: codingProfileLabel, name: textForLang(lang, 'Coding', '编程', '編程'), profile: 'coding' },
                         ] as const).map(({ summary, label, name, profile }) => {
                             const followsAssistant = profile === 'coding' && summary?.inherit_assistant === true;

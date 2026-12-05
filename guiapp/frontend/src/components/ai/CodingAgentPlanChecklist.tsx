@@ -5,7 +5,7 @@
  * half the chat width. Start / skip / reject stay on the bar, so the start
  * decision is never hover-only.
  */
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentFileChanges, useCapcFloatingRoom } from "./CodingAgentFileChanges";
@@ -70,6 +70,12 @@ export type CodingAgentPlanChecklistProps = {
      *  only; the panel owns the timer and passes the ticking value). Null or
      *  omitted renders the plain "awaiting start" readout. */
     gateCountdownSecs?: number | null;
+    /**
+     * Extra chip rendered at the right end of `.capc-bar`, after the files
+     * chip (the coding subagents chip). It owns its own hover popover and
+     * renders nothing when its data is empty.
+     */
+    trailing?: ReactNode;
 };
 
 /** Token counts render compactly: raw under 1k, rounded k above. */
@@ -174,6 +180,7 @@ export function CodingAgentPlanChecklist({
     onSkip,
     onReject,
     gateCountdownSecs = null,
+    trailing = null,
 }: CodingAgentPlanChecklistProps) {
     // Hover and keyboard focus are separate. A mouse leave must not close a
     // list the keyboard still has focused, and clicking the summary must not
@@ -491,6 +498,7 @@ export function CodingAgentPlanChecklist({
                     onOpenFile={onOpenFile}
                 />
             ) : null}
+            {trailing}
             </div>
             {showPlanGate && (
                 <div className="capc-actions">

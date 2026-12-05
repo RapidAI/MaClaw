@@ -92,7 +92,7 @@ describe('CloudAgentSettingsPanel', () => {
             cloud: cloudSummary({ provider_id: 'prov-hub', provider_name: 'WorkBuddy 国内版', model: 'hy4flash-free', inherit_assistant: true, configured: true }),
         });
         renderPanel();
-        expect(await screen.findByText('跟随普通 AI 助手')).toBeTruthy();
+        expect(await screen.findByText('跟随会话 Agent')).toBeTruthy();
         expect(screen.getByText('WorkBuddy 国内版 · hy4flash-free')).toBeTruthy();
         expect(screen.queryByText('自定义')).toBeNull();
     });
@@ -103,7 +103,7 @@ describe('CloudAgentSettingsPanel', () => {
         });
         renderPanel();
         expect(await screen.findByText('MaClaw 官方')).toBeTruthy();
-        expect(screen.queryByText('跟随普通 AI 助手')).toBeNull();
+        expect(screen.queryByText('跟随会话 Agent')).toBeNull();
     });
 
     it('navigates to the LLM settings tab from the 设置 button', async () => {

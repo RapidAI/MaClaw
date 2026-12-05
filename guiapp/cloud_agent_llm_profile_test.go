@@ -258,11 +258,11 @@ func TestCloudAgentLegacySeedNormalizesNamePickWithProviderModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 	}
-	if state.Profiles.Cloud == nil {
-		t.Fatalf("legacy name pick must seed a cloud row")
+	if state.Profiles.CloudChat == nil {
+		t.Fatalf("legacy name pick must seed a cloud chat row")
 	}
-	if state.Profiles.Cloud.ProviderID != "provider-b" || state.Profiles.Cloud.Model != "model-b" || state.Profiles.Cloud.InheritAssistant {
-		t.Fatalf("seeded cloud = %#v, want provider-b/model-b non-inherit", state.Profiles.Cloud)
+	if state.Profiles.CloudChat.ProviderID != "provider-b" || state.Profiles.CloudChat.Model != "model-b" || state.Profiles.CloudChat.InheritAssistant {
+		t.Fatalf("seeded cloud chat = %#v, want provider-b/model-b non-inherit", state.Profiles.CloudChat)
 	}
 }
 
@@ -284,7 +284,7 @@ func TestCloudAgentLegacySeedSkipsIneligiblePicks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 		}
-		return state.Profiles.Cloud
+		return state.Profiles.CloudChat
 	}
 
 	// A pick that predates the connection-test contract must NOT materialize:
@@ -525,9 +525,11 @@ func TestSaveMaclawLLMProfilesFansOutOfficialPinResetToCustomInstances(t *testin
 		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 	}
 	updated := state.Profiles
-	// Pin the explicit MaClaw official choice: the fingerprint flips custom →
-	// official, so only the custom instance is reset.
-	updated.Cloud = &corelib.MaclawLLMProfile{InheritAssistant: false}
+	// Pin the explicit MaClaw official choice on the per-kind chat row: the
+	// fingerprint flips custom → official, so only the custom instance is
+	// reset. The legacy Cloud key is folded into CloudChat on read and a
+	// save drops it, so the pin must ride the chat row now.
+	updated.CloudChat = &corelib.MaclawLLMProfile{InheritAssistant: false}
 	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
 		t.Fatalf("SaveMaclawLLMProfiles: %v", err)
 	}
@@ -602,9 +604,10 @@ func TestSaveMaclawLLMProfilesRejectsHubServiceCloudProvider(t *testing.T) {
 	}
 
 	// A hub-service row points back at this Hub's own API and cannot serve a
-	// custom cloud endpoint, even with a passed test.
+	// custom cloud endpoint, even with a passed test. The pin rides the chat
+	// row (the legacy Cloud key is dropped on save).
 	updated := state.Profiles
-	updated.Cloud = &corelib.MaclawLLMProfile{ProviderID: "hub-row", Model: "model-hub"}
+	updated.CloudChat = &corelib.MaclawLLMProfile{ProviderID: "hub-row", Model: "model-hub"}
 	err = app.SaveMaclawLLMProfiles(updated, state.Revision)
 	if err == nil || !strings.Contains(err.Error(), "Hub service") {
 		t.Fatalf("hub-service cloud pick err = %v, want a Hub-service rejection", err)
@@ -612,7 +615,7 @@ func TestSaveMaclawLLMProfilesRejectsHubServiceCloudProvider(t *testing.T) {
 
 	// A provider that never passed a connection test is equally rejected.
 	updated = state.Profiles
-	updated.Cloud = &corelib.MaclawLLMProfile{ProviderID: "provider-untested", Model: "model-x"}
+	updated.CloudChat = &corelib.MaclawLLMProfile{ProviderID: "provider-untested", Model: "model-x"}
 	err = app.SaveMaclawLLMProfiles(updated, state.Revision)
 	if err == nil || !strings.Contains(err.Error(), "has not passed a connection test") {
 		t.Fatalf("untested cloud pick err = %v, want a connection-test rejection", err)
@@ -649,8 +652,8 @@ func TestGetMaclawLLMProfilePanelStateSeedsCloudFromLegacyKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 	}
-	if state.Profiles.Cloud == nil || state.Profiles.Cloud.ProviderID != "provider-b" || state.Profiles.Cloud.InheritAssistant {
-		t.Fatalf("panel cloud = %#v, want the seeded legacy pick", state.Profiles.Cloud)
+	if state.Profiles.CloudChat == nil || state.Profiles.CloudChat.ProviderID != "provider-b" || state.Profiles.CloudChat.InheritAssistant {
+		t.Fatalf("panel cloud = %#v, want the seeded legacy pick", state.Profiles.CloudChat)
 	}
 
 	// No legacy keys and no saved row: cloud stays nil — the UI renders the
@@ -670,7 +673,7 @@ func TestGetMaclawLLMProfilePanelStateSeedsCloudFromLegacyKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 	}
-	if otherState.Profiles.Cloud != nil {
-		t.Fatalf("panel cloud = %#v, want nil for the follow default", otherState.Profiles.Cloud)
+	if otherState.Profiles.CloudChat != nil {
+		t.Fatalf("panel cloud = %#v, want nil for the follow default", otherState.Profiles.CloudChat)
 	}
 }

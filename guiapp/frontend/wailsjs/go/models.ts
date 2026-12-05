@@ -7821,6 +7821,21 @@ export namespace knowledge {
 
 export namespace main {
 
+	export class ChatExportTurn {
+	    role: string;
+	    content: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ChatExportTurn(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.role = source["role"];
+	        this.content = source["content"];
+	    }
+	}
+
 	export class CompanionChatTurn {
 	    role: string;
 	    content: string;
@@ -9332,6 +9347,76 @@ export namespace main {
 	        this.blocked_by = source["blocked_by"];
 	        this.block_reason = source["block_reason"];
 	        this.child_task_id = source["child_task_id"];
+	    }
+	}
+	export class CodingSessionChild {
+	    child_task_id: string;
+	    work?: string;
+	    status: string;
+	    created_at?: string;
+	    started_at?: string;
+	    finished_at?: string;
+	    summary?: string;
+	    // In-memory trail detail (coding_session_child_trail.go): present while
+	    // the child runs in this process and for a while after it finished;
+	    // absent after an app restart.
+	    steps?: main.CodingSessionChildStep[];
+	    files_read?: string[];
+	    files_modified?: string[];
+	    files_created?: string[];
+	    search_count?: number;
+	    command_count?: number;
+	    read_count?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new CodingSessionChild(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.child_task_id = this.convertValues(source["child_task_id"], String);
+	        this.work = this.convertValues(source["work"], String, true);
+	        this.status = this.convertValues(source["status"], String);
+	        this.created_at = this.convertValues(source["created_at"], String, true);
+	        this.started_at = this.convertValues(source["started_at"], String, true);
+	        this.finished_at = this.convertValues(source["finished_at"], String, true);
+	        this.summary = this.convertValues(source["summary"], String, true);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs, asMap));
+		    } else if (a === Object(a)) {
+		        if (asMap) {
+		            for (const [key, value] of Object.entries(a)) {
+		                a[key] = this.convertValues(value, classs);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CodingSessionChildStep {
+	    kind: string;
+	    label: string;
+	    ok: boolean;
+	    seq?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new CodingSessionChildStep(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.label = source["label"];
+	        this.ok = source["ok"];
+	        this.seq = source["seq"];
 	    }
 	}
 	export class CodingWorkbenchStatus {

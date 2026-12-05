@@ -638,6 +638,8 @@ export function ExportAdaptivePromptStats():Promise<Record<string, any>>;
 
 export function ExportAgentSkillDir(arg1:string,arg2:string):Promise<void>;
 
+export function ExportChatPDF(arg1:string,arg2:Array<main.ChatExportTurn>):Promise<string>;
+
 export function ExportCodingWorkbenchConflictLog(arg1:string):Promise<string>;
 
 export function ExportComputerUseDiagnostics():Promise<Record<string, any>>;
@@ -974,6 +976,10 @@ export function GetCodingWorkbenchRouteMap(arg1:string):Promise<Array<main.codin
 export function GetCodingWorkbenchRoutePref(arg1:string):Promise<string>;
 
 export function GetCodingWorkbenchStatus(arg1:string):Promise<main.CodingWorkbenchStatus>;
+
+export function GetCodingSessionChildren(arg1:string):Promise<Array<main.CodingSessionChild>>;
+
+export function StopCodingSessionChild(arg1:string,arg2:string):Promise<void>;
 
 export function GetCodingWorkbenchWorktreeMode(arg1:string):Promise<string>;
 

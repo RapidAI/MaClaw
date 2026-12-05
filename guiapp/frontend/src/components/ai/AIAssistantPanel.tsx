@@ -39,7 +39,7 @@ import { useTTSReadback } from "./useTTSReadback";
 import { useAIAssistantVoiceControls } from "./useAIAssistantVoiceControls";
 import { useAssistantOutputScroll } from "./useAssistantOutputScroll";
 import { ChatSessionLocator } from "./ChatSessionLocator";
-import { chatSessionLocatorTurns } from "./chatSessionLocatorModel";
+import { chatSessionLocatorTurnDetails, chatSessionLocatorTurns, type ChatSessionLocatorTurnDetails } from "./chatSessionLocatorModel";
 import { useConversationViewArchive } from "./useConversationViewArchive";
 import { scrollTopDeltaCssPx } from "./conversationRenderWindow";
 import { useConversationRenderWindow } from "./useConversationRenderWindow";
@@ -91,7 +91,7 @@ import { useAssistantThemeMode } from "./useAssistantThemeMode";
 import { activeCodingAgentProgress, codingAgentComposerStatusText, codingAgentMessagesHavePlainTrail, codingAgentToolOperandText, codingAgentTurnFileChanges, latestCodingAgentTurnSnapshot, renderCodingAgentWorkingTrail } from "./CodingAgentProgressStatus";
 import { isToolProgressMessage } from "./aiAssistantProgressUtils";
 import { assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLastThoughtIndex, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
-import { IconBranch, IconHourglass, IconPause, IconRocket, IconShare } from "./WorkbenchIcons";
+import { IconBranch, IconDownload, IconHourglass, IconPause, IconRocket } from "./WorkbenchIcons";
 import { AITabBar } from "./AITabBar";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
 import { getAITabDisplayTitle } from "./AITabItem";
@@ -132,6 +132,10 @@ import { useExpertOptimize } from "./useExpertOptimize";
 import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, LoadProjectTabConversation, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
 import { CodingAgentPlanChecklist } from "./CodingAgentPlanChecklist";
+import { CodingSubAgentsChip } from "./CodingSubAgentsChip";
+import { openSubagentPreviewTab } from "./subagentPreviewNav";
+import { SubagentPreviewNavBridge } from "./SubagentPreviewNavBridge";
+import { notifyCodingWorkbenchSteps } from "./codingWorkbenchStepsBus";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { useContextWindowUsage } from "./useContextWindowUsage";
 import { buildCodingBannerChrome, codingStepDisplayStatus, codingStepGlyph, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
@@ -164,7 +168,8 @@ import { useCloudTreeRefresh } from "./useCloudTreeRefresh";
 import { useCloudWorkspacePreviewEvents } from "./useCloudWorkspacePreviewEvents";
 import { useAssistantExternalChatEvents } from "./useAssistantExternalChatEvents";
 import { useWorkflowStartingLabel } from "./useWorkflowStartingLabel";
-import { shareAssistantTask } from "./shareAssistantTask";
+import { chatExportTurns } from "./chatExport";
+import { useOptionalToast } from "../Toast";
 export { isHistoryDiscussionReadOnly } from "./historyDiscussionUtils";
 import { agentViewHiddenFieldValue, canShowAssistantCodingPreviewForTab, codePreviewEventsEnabled, codePreviewHasTaskResult, codePreviewModeFromState, commitRestoredCodePreview, expertTaskPreviewKey, hasRestorableProjectConversation, isWorkflowPhaseRunningStatus, isWorkflowPhaseTerminalStatus, normalizeRestoredProjectHistoryContent, normalizeWorkflowPhaseStatus, commitHeldProjectTranscript, projectTranscriptBase, readStoredAssistantPreviewState, retainStoredTranscript, shouldApplyRestoredAssistantPreview, shouldReopenTaskResultPreview, shouldShowSourcePreviewForAgentMode, shouldShowSourcePreviewForWorkflow, suppressWorkflowReviewActions, withCodePreviewVisibleIfContent, writeStoredAssistantPreviewState, type ConversationBranchPointLike, type StoredAssistantPreviewState } from "./assistantPreviewState";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
@@ -239,7 +244,7 @@ function taskGitBindingKey(view: GitConnectView | undefined): string {
 }
 
 export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
-    const { onClose, lang, startOnWorkbenchHome = false, activeAssistantTask: activeAssistantTaskProp = null, chatFontSize = 14, chatFontFamily = "system", codingFontFamily = "system", chatBubblesEnabled = true, themeMode: controlledThemeMode, darkSchemeId, lightSchemeId = DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, onThemeModeChange, audioInputDeviceId, audioOutputDeviceId, petVoiceStartSeq = 0, petFocusInputSeq = 0, pendingVEOpen, onPendingVEOpenHandled, pendingHistoryDiscussionOpen, onPendingHistoryDiscussionOpenHandled, appUpdateAvailable, onOpenAppReleaseNotes, onOpenAppUpdate, onDismissAppUpdate, availableProviders, currentModel, contactProviderName, contactModelId, contactIsHubService, modelOptions, modelMultipliers, modelsLoading, onSwitchProvider, onSwitchModel, onOpenModelMenu, onDismissModelMenu, activeExecutionProfile, codingInheritsAssistant, providerSelectionPending, profileSavePending, onOpenLLMSettings, onAddCustomModel, onLanguageChange, onActiveExecutionProfileChange, statusSlot, tasks: taskListProp, tasksLoaded: tasksLoadedProp, onOpenTask: onOpenTaskProp, brandId, brandDisplayName, brandDisplayNameCN, taskModelProviders, taskModelCurrent, taskModelOptions, taskModelLoading, onSwitchTaskProvider, onSwitchTaskModel, onOpenTaskModelMenu, onDismissTaskModelMenu, taskModelLabel, taskModelTitle, onFollowTaskModel, taskModelFollows, taskModelProviderName, taskModelIsHubService, taskModelSettled, taskModelSavePending, taskModelWhenSaved } = props;
+    const { onClose, lang, startOnWorkbenchHome = false, activeAssistantTask: activeAssistantTaskProp = null, chatFontSize = 14, chatFontFamily = "system", codingFontFamily = "system", chatBubblesEnabled = true, themeMode: controlledThemeMode, darkSchemeId, lightSchemeId = DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, onThemeModeChange, audioInputDeviceId, audioOutputDeviceId, petVoiceStartSeq = 0, petFocusInputSeq = 0, pendingVEOpen, onPendingVEOpenHandled, pendingHistoryDiscussionOpen, onPendingHistoryDiscussionOpenHandled, appUpdateAvailable, onOpenAppReleaseNotes, onOpenAppUpdate, onDismissAppUpdate, availableProviders, currentModel, contactProviderName, contactModelId, contactIsHubService, modelOptions, modelMultipliers, modelsLoading, onSwitchProvider, onSwitchModel, onOpenModelMenu, onDismissModelMenu, activeExecutionProfile, codingInheritsAssistant, providerSelectionPending, profileSavePending, onOpenLLMSettings, onAddCustomModel, onLanguageChange, onActiveExecutionProfileChange, statusSlot, tasks: taskListProp, tasksLoaded: tasksLoadedProp, onOpenTask: onOpenTaskProp, brandId, brandDisplayName, brandDisplayNameCN, taskModelProviders, taskModelCurrent, taskModelOptions, taskModelLoading, onSwitchTaskProvider, onSwitchTaskModel, onOpenTaskModelMenu, onDismissTaskModelMenu, taskModelLabel, taskModelTitle, onFollowTaskModel, taskModelFollows, taskModelProviderName, taskModelIsHubService, taskModelSettled, taskModelSavePending, taskModelWhenSaved, taskModelCoding } = props;
     const state = props.state || props;
     const actions = props.actions || props;
     const panelWindow = props.window || props;
@@ -267,6 +272,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const [saveTaskDialogOpen, setSaveTaskDialogOpen] = useState(false);
     const [saveTaskName, setSaveTaskName] = useState("");
     const [savingTask, setSavingTask] = useState(false);
+    const [chatExportBusy, setChatExportBusy] = useState(false);
+    const chatExportBusyRef = useRef(false);
+    const toast = useOptionalToast();
     const [permissionMode, setPermissionMode] = useState<AssistantPermissionMode>("request");
     const [permissionModeProject, setPermissionModeProject] = useState("");
     const [taskCommandAllowed, setTaskCommandAllowed] = useState(false);
@@ -1429,6 +1437,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             if (!pending) setCodingPendingPlanEditing(false);
         };
         const onWorkbench = (payload: any) => {
+            // The chip and the preview views refresh their own polls on every
+            // received snapshot through the nudge bus; they never subscribe to
+            // the raw event name, so tests can keep picking this handler.
+            notifyCodingWorkbenchSteps();
             if (viewerOwnsRaw(payload)) return;
             if (!pureCodingTabRef.current || isCodingWorkbenchHydrationSuppressed(projectPath)) return;
             // Render points the checklist at the new task before this listener
@@ -5690,10 +5702,33 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         setSaveTaskName(suggested);
         setSaveTaskDialogOpen(true);
     }, [deriveTaskNameFromMessages, isLocalTabActive]);
-    const shareCurrentTask = useCallback(async () => {
+    const exportCurrentChatPDF = useCallback(async () => {
+        if (chatExportBusyRef.current) return;
+        const turns = chatExportTurns(displayMessages);
+        if (turns.length === 0) {
+            toast?.showToast(localizeText(lang, "Nothing to export yet", "还没有可导出的对话内容", "還沒有可匯出的對話內容"), "warning");
+            return;
+        }
         const taskTitle = String(assistantTaskTitle(activeTab, lang, taskListProp) || deriveTaskNameFromMessages()).trim();
-        await shareAssistantTask(taskTitle, activeTab?.id);
-    }, [activeTab, deriveTaskNameFromMessages, lang, taskListProp]);
+        chatExportBusyRef.current = true;
+        setChatExportBusy(true);
+        try {
+            const { ExportChatPDF } = await getWailsAppModule();
+            if (typeof ExportChatPDF !== "function") {
+                toast?.showToast(localizeText(lang, "This version cannot export PDFs. Please update the app.", "当前版本不支持导出 PDF，请更新应用", "當前版本不支援匯出 PDF，請更新應用"), "error");
+                return;
+            }
+            const saved = String(await ExportChatPDF(taskTitle, turns) || "").trim();
+            if (!saved) return; // The save dialog was cancelled.
+            toast?.showToast(localizeText(lang, `Exported to ${saved}`, `已导出到 ${saved}`, `已匯出到 ${saved}`), "success", 7000);
+        } catch (error) {
+            const message = error instanceof Error && error.message.trim() ? error.message.trim() : String(error || "").trim();
+            toast?.showToast(message || localizeText(lang, "Export failed", "导出失败", "匯出失敗"), "error", 9000);
+        } finally {
+            chatExportBusyRef.current = false;
+            setChatExportBusy(false);
+        }
+    }, [activeTab, deriveTaskNameFromMessages, displayMessages, lang, taskListProp, toast]);
     useEffect(() => {
         const handler = () => { void openSaveTaskDialog(); };
         window.addEventListener('ai-save-current-chat-as-task', handler);
@@ -5866,6 +5901,23 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         () => chatSessionLocatorTurns(conversationArchive.locatorMessages),
         [conversationArchive.locatorMessages],
     );
+    // Hover-card material is computed per hover, not per render: the source
+    // array churns on every streaming flush, so it lives in a ref and the
+    // details cache drops with it. Negative lookups stay uncached — a turn
+    // whose archive rows have not loaded yet resolves on a later hover.
+    const locatorSourceRef = useRef<readonly ChatMessage[]>([]);
+    locatorSourceRef.current = conversationArchive.locatorSourceMessages;
+    const locatorDetailsCacheRef = useRef(new Map<string, ChatSessionLocatorTurnDetails>());
+    useEffect(() => {
+        locatorDetailsCacheRef.current.clear();
+    }, [conversationArchive.locatorSourceMessages]);
+    const getLocatorTurnDetails = useCallback((id: string): ChatSessionLocatorTurnDetails | undefined => {
+        const cached = locatorDetailsCacheRef.current.get(id);
+        if (cached) return cached;
+        const computed = chatSessionLocatorTurnDetails(id, locatorSourceRef.current);
+        if (computed) locatorDetailsCacheRef.current.set(id, computed);
+        return computed;
+    }, []);
     const [branchPoints, setBranchPoints] = useState<ConversationBranchPointLike[]>([]);
     useEffect(() => {
         if (!isLocalTabActive || otherMessages.length < 2 || sending || streaming) {
@@ -8119,7 +8171,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         {skillRecordingHere ? <button className="task-skill-pause-btn" data-testid="skill-recording-pause-btn" type="button" onClick={handleToggleSkillRecording} disabled={skillRecordingBusy} aria-busy={skillRecordingBusy} aria-label={localizeText(lang, "Pause skill recording", "暂停 Skill 录制", "暫停 Skill 錄製")} title={localizeText(lang, `Pause skill recording (${skillRecordingCount} steps)`, `暂停 Skill 录制（已记录 ${skillRecordingCount} 步）`, `暫停 Skill 錄製（已記錄 ${skillRecordingCount} 步）`)}><span className="aiti-recording-dot" aria-hidden="true" /><IconPause size={14} /></button> : null}
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />
                         <BugReportButton lang={lang} />
-                        <button className="task-share-btn task-icon-btn" data-testid="task-share-btn" type="button" onClick={() => { void shareCurrentTask(); }} aria-label={localizeText(lang, "Share task", "分享任务", "分享任務")} title={localizeText(lang, "Share task", "分享任务", "分享任務")}><IconShare size={16} /></button>
+                        <button className="task-export-btn task-icon-btn" data-testid="task-export-btn" type="button" onClick={() => { void exportCurrentChatPDF(); }} disabled={chatExportBusy} aria-busy={chatExportBusy} aria-label={localizeText(lang, "Export as PDF", "导出为 PDF", "匯出為 PDF")} title={localizeText(lang, "Export this conversation as a PDF", "将本次对话导出为 PDF", "將本次對話匯出為 PDF")}><IconDownload size={16} /></button>
                         <TaskMoreActions lang={lang} onSave={openSaveTaskDialog} onClear={clearActiveHistory} onCopyTitle={() => { const titleText = String(assistantTaskTitle(activeTab, lang, taskListProp) || deriveTaskNameFromMessages()).trim(); if (titleText && typeof navigator !== "undefined" && navigator.clipboard?.writeText) return navigator.clipboard.writeText(titleText); }} onPreview={codingPreviewAllowed ? handleOpenPreviewPanel : undefined} onRecordSkill={skillRecordingHere ? undefined : handleToggleSkillRecording} recordSkillDisabled={skillRecordingElsewhere} recordSkillPending={!skillRecordingHere && (skillRecordingBusy || skillRecordingAwaitingDecision)} />
                         </>}
                         {inline && (onHideWindow || onToggleMaximize) ? (
@@ -8161,6 +8213,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         turns={locatorTurns}
                         lang={lang}
                         theme={t}
+                        sessionKey={activeSessionKey}
+                        onDetails={getLocatorTurnDetails}
                         onWarm={conversationArchive.ensureArchiveRows}
                         onJump={jumpToLocatorTurn}
                         onTranscriptWheel={scrollTranscriptBy}
@@ -8241,7 +8295,19 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 {/* Cloud workflow surface: phases + form/review gates mirrored
                     from the instance's V2 machine via workflow_state frames. */}
                 {!showWelcomeView && !wizardScreen && remoteChat ? <CloudWorkflowPanel session={remoteChat} lang={lang} theme={t} /> : null}
-                {!showWelcomeView && !remoteChat && isPureCodingEnvironment && ((!codingChecklistRetired && (codingPendingApproval || codingStepStatuses.length > 0 || !!codingRequirementRestatement)) || (codingTurnFiles.files.length > 0 && !goalQuickBarVisible)) && (
+                {/* Subagent preview tabs: the chip's rows and the catalog
+                    footer dispatch through the nav bus; this panel owns the
+                    code-preview state, so the handler lives here and adopts
+                    virtual documents (coding-subagents/*.md) the preview
+                    panel renders from the subagent flags. */}
+                <SubagentPreviewNavBridge
+                    enabled={!showWelcomeView && !remoteChat && isPureCodingEnvironment && activeTab.type === "project"}
+                    projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
+                    adoptPreviewFile={adoptPreviewFile}
+                    focusFile={focusCodeFile}
+                    previewAllowed={codingPreviewAllowed}
+                />
+                {!showWelcomeView && !remoteChat && isPureCodingEnvironment && ((!codingChecklistRetired && (codingPendingApproval || codingStepStatuses.length > 0 || !!codingRequirementRestatement)) || (codingTurnFiles.files.length > 0 && !goalQuickBarVisible)) ? (
                     <CodingAgentPlanChecklist
                         lang={lang}
                         theme={t}
@@ -8263,8 +8329,37 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         // that cannot dispatch yet is handled inside the bar
                         // (ready=false): the number stays, the phrase does not.
                         gateCountdownSecs={wizardScreen ? null : codingGateCountdownSecs}
+                        trailing={<CodingSubAgentsChip
+                            lang={lang}
+                            theme={t}
+                            chrome={codingBannerChrome}
+                            projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
+                            onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined}
+                            onOpenChild={codingPreviewAllowed ? ((childTaskID) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID })) : undefined}
+                            onOpenCatalog={codingPreviewAllowed ? (() => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "" })) : undefined}
+                        />}
                     />
-                )}
+                ) : !showWelcomeView && !remoteChat && !wizardScreen && isPureCodingEnvironment ? (
+                    // Same chip standalone when the bar above is not mounted: a
+                    // session that only spawned explore children has no steps
+                    // or requirement restatement, so without this the subagent
+                    // card would have nowhere to live. The chip renders null
+                    // with no children and :empty hides the wrapper, so the
+                    // strip costs nothing otherwise. The ternary (not two
+                    // sibling conditions) keeps the bar and this mount
+                    // mutually exclusive by construction.
+                    <div className="capc-subs-standalone">
+                        <CodingSubAgentsChip
+                            lang={lang}
+                            theme={t}
+                            chrome={codingBannerChrome}
+                            projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
+                            onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined}
+                            onOpenChild={codingPreviewAllowed ? ((childTaskID) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID })) : undefined}
+                            onOpenCatalog={codingPreviewAllowed ? (() => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "" })) : undefined}
+                        />
+                    </div>
+                ) : null}
                 {!showWelcomeView && activeTab.type === "expert" && activeTab.expertId === "builtin-pptx-maker" && (
                     <PPTStyleChooser lang={lang} inputValue={inputValue} onChoice={handlePPTStyleChoice} />
                 )}
@@ -8293,7 +8388,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     />
                 ) : null}
                 {!showWelcomeView && !wizardScreen && remoteChat && (!remoteChat.canSend || !!remoteChat.error) ? <div data-testid={remoteChat.canSend ? "ai-remote-error" : "ai-remote-readonly"} role="alert" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: remoteChat.error ? "var(--theme-danger, #b42318)" : "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}>{remoteChat.canSend ? null : <span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀")}</span>}<span style={{ fontWeight: 500 }}>{remoteChat.error || (remoteChat.offline ? localizeText(lang, "This computer is offline. You cannot operate it from here.", "对方离线，暂时不能操作。", "對方離線，暫時不能操作。") : (remoteChat.cloud ? localizeText(lang, "This cloud task is read-only", "此云端任务为只读", "此雲端任務為唯讀") : localizeText(lang, "This remote task is read-only", "此远控任务为只读", "此遠控任務為唯讀")))}</span></div> : !showWelcomeView && !wizardScreen && cloudShareReadOnly ? <div data-testid="ai-cloud-share-readonly" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}><span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, "Read-only", "只读", "唯讀")}</span><span style={{ fontWeight: 500 }}>{localizeText(lang, "This shared task is read-only", "此共享任务为只读", "此共享任務為唯讀")}</span><button type="button" data-testid="ai-cloud-share-copy-local" onClick={() => { const source = String(activeTab?.projectPath || "").trim(); if (source) window.dispatchEvent(new CustomEvent("maclaw:copy-read-share-as-local", { detail: { projectPath: source } })); }} style={{ marginLeft: "auto", border: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 600, cursor: "pointer", padding: 0 }}>{localizeText(lang, "Copy as local task", "复制为本地任务", "複製為本機任務")}</button></div> : null}
-                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? () => undefined : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? () => undefined : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? () => undefined : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? [] : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? [] : selectedFilePaths} setPendingAttachments={remoteChat ? () => undefined : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode} toolbarEndContent={remoteChat ? null : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
+                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? () => undefined : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? () => undefined : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? () => undefined : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? [] : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? [] : selectedFilePaths} setPendingAttachments={remoteChat ? () => undefined : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode} toolbarEndContent={remoteChat ? null : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} codingSection={taskModelCoding} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
                     // Working-directory chip inside the composer toolbar, after the
                     // permission-mode button: the primary entry for viewing/changing
                     // where this session operates.

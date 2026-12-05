@@ -5,7 +5,7 @@
  */
 import { capabilityBandName } from "../../../utils/capabilityModelLabel";
 import type { TaskDraft, TaskType } from "./taskDraft";
-import { taskModelPinned } from "./taskDraft";
+import { taskCodingModelPinned, taskModelPinned, withTaskCodingModel } from "./taskDraft";
 
 export interface TaskModelProvider {
     id: string;
@@ -24,7 +24,10 @@ export interface TaskModelAssignment {
 export interface TaskModelCatalog {
     providers: TaskModelProvider[];
     chat: TaskModelAssignment | null;
+    /** Effective review model for a coding task. */
     coding: TaskModelAssignment | null;
+    /** Explicit coding-model assignment. Empty means coding follows review. */
+    codingImplement?: TaskModelAssignment | null;
 }
 
 export function assignmentForTaskType(catalog: TaskModelCatalog | null | undefined, taskType: TaskType): TaskModelAssignment | null {
@@ -69,22 +72,127 @@ export function providerNameFor(providers: TaskModelProvider[] | undefined, prov
     return String(found?.name || "").trim();
 }
 
+/**
+ * 「与审查相同」 is selected only while the coding pin is empty and clearing
+ * it would still run the review pair. An explicit coding assignment that
+ * differs from review stays the selected model row.
+ */
+export function codingMenuFollowsReview(
+    draft: TaskDraft,
+    catalog: TaskModelCatalog | null | undefined,
+    review: TaskModelAssignment | null | undefined,
+): boolean {
+    if (taskCodingModelPinned(draft)) return false;
+    const coding = effectiveCodingAssignment(draft, catalog);
+    const reviewId = taskModelPinned(draft) ? draft.llmProviderId : review?.providerId;
+    const reviewModel = taskModelPinned(draft) ? draft.llmModel : review?.model;
+    return taskModelPairEqual(coding?.providerId, coding?.model, reviewId, reviewModel);
+}
+
+/**
+ * 「与审查相同」 asks for the review pair. An empty coding pin is enough when
+ * clearing it already lands on that pair. A different coding assignment needs
+ * an explicit pin, or the click would leave the other model in place.
+ */
+export function withCodingSameAsReview(
+    draft: TaskDraft,
+    catalog: TaskModelCatalog | null | undefined,
+    review: TaskModelAssignment | null | undefined,
+): TaskDraft {
+    const reviewId = String((taskModelPinned(draft) ? draft.llmProviderId : review?.providerId) || "").trim();
+    const reviewModel = String((taskModelPinned(draft) ? draft.llmModel : review?.model) || "").trim();
+    const cleared: TaskDraft = { ...draft, llmCodingProviderId: "", llmCodingModel: "" };
+    const landed = effectiveCodingAssignment(cleared, catalog);
+    if (!reviewId || !reviewModel || taskModelPairEqual(reviewId, reviewModel, landed?.providerId, landed?.model)) {
+        return withTaskCodingModel(draft, "", "");
+    }
+    return withTaskCodingModel(draft, reviewId, reviewModel);
+}
+
+/**
+ * The coding pair a new coding task would use if its coding pin were cleared.
+ * A review pin on this draft wins over the assignment's coding model.
+ */
+export function effectiveCodingAssignment(
+    draft: TaskDraft,
+    catalog: TaskModelCatalog | null | undefined,
+): TaskModelAssignment | null {
+    if (taskModelPinned(draft)) {
+        return {
+            providerId: String(draft.llmProviderId || "").trim(),
+            providerName: providerNameFor(catalog?.providers, draft.llmProviderId),
+            model: String(draft.llmModel || "").trim(),
+        };
+    }
+    const implement = catalog?.codingImplement;
+    if (implement?.providerId && implement.model) return implement;
+    return catalog?.coding ?? null;
+}
+
+function reviewChipText(
+    draft: TaskDraft,
+    providers: TaskModelProvider[] | undefined,
+    assignment: TaskModelAssignment | null | undefined,
+): string {
+    if (taskModelPinned(draft)) {
+        const name = providerNameFor(providers, draft.llmProviderId) || String(draft.llmProviderId || "").trim();
+        const model = String(draft.llmModel || "").trim();
+        return [name, model].filter(Boolean).join(" · ");
+    }
+    const name = String(assignment?.providerName || "").trim();
+    const model = String(assignment?.model || "").trim();
+    return [name, model].filter(Boolean).join(" · ");
+}
+
+/**
+ * Coding half of one chip. The provider is named only when coding uses
+ * a different service than review.
+ */
+export function codingChipSuffix(
+    codingProviderId: string | undefined,
+    codingProviderName: string | undefined,
+    codingModel: string | undefined,
+    reviewProviderId: string | undefined,
+): string {
+    const model = String(codingModel || "").trim();
+    const id = String(codingProviderId || "").trim();
+    const sameProvider = id === String(reviewProviderId || "").trim();
+    const name = String(codingProviderName || "").trim();
+    if (!model) return sameProvider ? "" : name;
+    if (sameProvider) return model;
+    const shown = name || id;
+    return shown ? `${shown} · ${model}` : model;
+}
+
 /** Chip value while the new-task bar is expanded. Remote machines stay locked. */
 export function newTaskModelChipValue(
     draft: TaskDraft,
     providers: TaskModelProvider[] | undefined,
     assignment: TaskModelAssignment | null | undefined,
+    codingAssignment?: TaskModelAssignment | null,
 ): { text: string; pinned: boolean; remote: boolean } {
     if (draft.machine) return { text: "", pinned: false, remote: true };
-    if (taskModelPinned(draft)) {
-        const name = providerNameFor(providers, draft.llmProviderId) || String(draft.llmProviderId || "").trim();
-        const model = String(draft.llmModel || "").trim();
-        return { text: [name, model].filter(Boolean).join(" · "), pinned: true, remote: false };
+    const base = reviewChipText(draft, providers, assignment);
+    if (draft.taskType === "coding") {
+        const reviewId = taskModelPinned(draft) ? draft.llmProviderId : assignment?.providerId;
+        const reviewModel = taskModelPinned(draft) ? draft.llmModel : assignment?.model;
+        const codingPinned = taskCodingModelPinned(draft);
+        const codingId = codingPinned ? draft.llmCodingProviderId : codingAssignment?.providerId;
+        const codingModel = codingPinned ? draft.llmCodingModel : codingAssignment?.model;
+        const codingName = codingPinned
+            ? (providerNameFor(providers, codingId) || String(codingId || "").trim())
+            : (String(codingAssignment?.providerName || "").trim() || providerNameFor(providers, codingId));
+        const codingText = codingChipSuffix(codingId, codingName, codingModel, reviewId);
+        const same = !codingText || taskModelPairEqual(codingId, codingModel, reviewId, reviewModel);
+        const pinned = taskModelPinned(draft) || codingPinned;
+        if (!same) return { text: [base, codingText].filter(Boolean).join(" · "), pinned, remote: false };
+        if (pinned) return { text: base, pinned: true, remote: false };
     }
-    const name = String(assignment?.providerName || "").trim();
-    const model = String(assignment?.model || "").trim();
-    if (!name && !model) return { text: "", pinned: false, remote: false };
-    return { text: [name, model].filter(Boolean).join(" · "), pinned: false, remote: false };
+    if (taskModelPinned(draft)) {
+        return { text: base, pinned: true, remote: false };
+    }
+    if (!base) return { text: "", pinned: false, remote: false };
+    return { text: base, pinned: false, remote: false };
 }
 
 function textField(source: any, ...keys: string[]): string {
@@ -104,6 +212,13 @@ function assignmentFromSummary(source: any): TaskModelAssignment | null {
     return { providerId, providerName, model };
 }
 
+function completeAssignment(source: any, providers: TaskModelProvider[]): TaskModelAssignment | null {
+    const base = assignmentFromSummary(source);
+    if (!base?.providerId || !base.model) return null;
+    if (!base.providerName) base.providerName = providerNameFor(providers, base.providerId);
+    return base;
+}
+
 export function taskModelCatalogFromPanel(state: any): TaskModelCatalog {
     const rows = Array.isArray(state?.providers) ? state.providers : Array.isArray(state?.Providers) ? state.Providers : [];
     const providers: TaskModelProvider[] = rows.map((provider: any) => ({
@@ -115,9 +230,11 @@ export function taskModelCatalogFromPanel(state: any): TaskModelCatalog {
             : [],
         isHubService: !!(provider?.is_hub_service ?? provider?.isHubService ?? provider?.IsHubService),
     })).filter((provider: TaskModelProvider) => !!provider.id && !!provider.name);
+    const profiles = state?.profiles ?? state?.Profiles;
     return {
         providers,
         chat: assignmentFromSummary(state?.assistant ?? state?.Assistant),
         coding: assignmentFromSummary(state?.coding ?? state?.Coding),
+        codingImplement: completeAssignment(profiles?.coding_implement ?? profiles?.CodingImplement, providers),
     };
 }

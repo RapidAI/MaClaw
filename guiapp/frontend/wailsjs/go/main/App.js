@@ -1278,6 +1278,10 @@ export function ExportAgentSkillDir(arg1, arg2) {
   return window['go']['main']['App']['ExportAgentSkillDir'](arg1, arg2);
 }
 
+export function ExportChatPDF(arg1, arg2) {
+  return window['go']['main']['App']['ExportChatPDF'](arg1, arg2);
+}
+
 export function ExportCodingWorkbenchConflictLog(arg1) {
   return window['go']['main']['App']['ExportCodingWorkbenchConflictLog'](arg1);
 }
@@ -1920,6 +1924,14 @@ export function GetCodingWorkbenchRoutePref(arg1) {
 
 export function GetCodingWorkbenchStatus(arg1) {
   return window['go']['main']['App']['GetCodingWorkbenchStatus'](arg1);
+}
+
+export function GetCodingSessionChildren(arg1) {
+  return window['go']['main']['App']['GetCodingSessionChildren'](arg1);
+}
+
+export function StopCodingSessionChild(arg1, arg2) {
+  return window['go']['main']['App']['StopCodingSessionChild'](arg1, arg2);
 }
 
 export function GetCodingWorkbenchWorktreeMode(arg1) {

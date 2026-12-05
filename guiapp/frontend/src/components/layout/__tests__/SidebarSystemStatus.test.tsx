@@ -290,11 +290,11 @@ describe('SidebarSystemStatus Hub credits', () => {
         );
         const block = screen.getByTestId('sidebar-llm-profile-statuses');
         expect(block.textContent).toContain('Assistant Provider · assistant-model');
-        expect(block.textContent).toContain('Follows assistant');
-        expect(screen.getByText('Follows assistant').textContent).toBe('Follows assistant');
+        expect(block.textContent).toContain('Follows chat');
+        expect(screen.getByText('Follows chat').textContent).toBe('Follows chat');
         expect(screen.queryByTestId('sidebar-llm-active-profile')).toBeNull();
-        const codingProfile = screen.getByRole('button', { name: /Coding: Follows assistant.*Assistant Provider.*assistant-model.*current/ });
-        expect(codingProfile.getAttribute('title')).toContain('Follows assistant · Assistant Provider · assistant-model');
+        const codingProfile = screen.getByRole('button', { name: /Coding: Follows chat.*Assistant Provider.*assistant-model.*current/ });
+        expect(codingProfile.getAttribute('title')).toContain('Follows chat · Assistant Provider · assistant-model');
     });
 
     it('shows a capability fee on the hub profile only', () => {

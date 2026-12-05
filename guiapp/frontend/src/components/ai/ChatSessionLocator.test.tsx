@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { lightTheme } from "./aiAssistantPanelTheme";
 import { ChatSessionLocator } from "./ChatSessionLocator";
+import { isChatTurnBookmarked, resetChatTurnBookmarksForTests } from "./chatTurnBookmarks";
 
 const turns = [
     { id: "long", label: "根据以下宠物规范，开发一个奇安信公司老虎形象，要求写实" },
@@ -14,7 +15,7 @@ describe("ChatSessionLocator", () => {
     it("opens the rail on hover and jumps when a tick is clicked", () => {
         const onJump = vi.fn();
         const onWarm = vi.fn();
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={onJump} onWarm={onWarm} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={onJump} onWarm={onWarm} />);
         const rail = screen.getByTestId("chat-session-locator");
         expect(rail.className).not.toContain("is-open");
         expect(onWarm).not.toHaveBeenCalled();
@@ -25,7 +26,7 @@ describe("ChatSessionLocator", () => {
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.mouseEnter(list);
         expect(rail.className).toContain("is-open");
-        expect(screen.queryByTestId("chat-session-locator-current")).toBeNull();
+        expect(screen.queryByTestId("chat-session-locator-card")).toBeNull();
         expect(onWarm).toHaveBeenCalledTimes(1);
         fireEvent.focus(list);
         expect(onWarm).toHaveBeenCalledTimes(2);
@@ -39,7 +40,7 @@ describe("ChatSessionLocator", () => {
         render(
             <>
                 <button type="button" data-testid="composer">输入</button>
-                <ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={onJump} />
+                <ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={onJump} />
             </>,
         );
         const composer = screen.getByTestId("composer");
@@ -56,7 +57,7 @@ describe("ChatSessionLocator", () => {
     });
 
     it("blurs the rail before the jump so a closing dialog cannot reopen it", () => {
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.mouseEnter(list);
@@ -69,16 +70,16 @@ describe("ChatSessionLocator", () => {
 
     it("asks for older commands on mount only when no command is on screen", () => {
         const onWarm = vi.fn();
-        const { rerender } = render(<ChatSessionLocator turns={[]} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} onWarm={onWarm} />);
+        const { rerender } = render(<ChatSessionLocator turns={[]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} onWarm={onWarm} />);
         expect(screen.queryByTestId("chat-session-locator")).toBeNull();
         expect(onWarm).toHaveBeenCalledTimes(1);
-        rerender(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} onWarm={onWarm} />);
+        rerender(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} onWarm={onWarm} />);
         expect(screen.getByTestId("chat-session-locator")).toBeTruthy();
         expect(onWarm).toHaveBeenCalledTimes(1);
     });
 
     it("closes when the pointer leaves after Escape left focus on the list", () => {
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.mouseEnter(list);
@@ -91,11 +92,11 @@ describe("ChatSessionLocator", () => {
         expect(rail.className).toContain("is-open");
         fireEvent.mouseLeave(list);
         expect(rail.className).not.toContain("is-open");
-        expect(screen.queryByTestId("chat-session-locator-current")).toBeNull();
+        expect(screen.queryByTestId("chat-session-locator-card")).toBeNull();
     });
 
     it("closes on Escape without the focus return opening it again", () => {
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.mouseEnter(list);
@@ -108,7 +109,7 @@ describe("ChatSessionLocator", () => {
 
     it("rolls the transcript from the ticks, and keeps the wheel inside an overflowing list", () => {
         const onTranscriptWheel = vi.fn();
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
         const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.wheel(list, { deltaY: -80 });
         expect(onTranscriptWheel).toHaveBeenCalledWith(-80);
@@ -121,13 +122,13 @@ describe("ChatSessionLocator", () => {
         expect(onTranscriptWheel).toHaveBeenLastCalledWith(-40);
     });
 
-    it("rolls the transcript when the wheel is over the topic line", () => {
+    it("rolls the transcript when the wheel is over the card", () => {
         const onTranscriptWheel = vi.fn();
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
         const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
         fireEvent.mouseEnter(list);
         fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
-        const current = screen.getByTestId("chat-session-locator-current");
+        const current = screen.getByTestId("chat-session-locator-card");
         fireEvent.wheel(current, { deltaY: 24 });
         expect(onTranscriptWheel).toHaveBeenCalledWith(24);
         fireEvent.wheel(current, { deltaY: 0 });
@@ -136,19 +137,19 @@ describe("ChatSessionLocator", () => {
 
     it("keeps the latest command in view until the list is scrolled upward", () => {
         const many = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, label: `命令 ${index}` }));
-        const { rerender } = render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        const { rerender } = render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
         Object.defineProperty(list, "scrollHeight", { configurable: true, value: 800 });
         Object.defineProperty(list, "clientHeight", { configurable: true, value: 200 });
         list.scrollTop = 40;
         fireEvent.scroll(list);
         expect(list.scrollTop).toBe(800);
-        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }]} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         expect(list.scrollTop).toBe(800);
         fireEvent.mouseEnter(list);
         list.scrollTop = 40;
         fireEvent.scroll(list);
-        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }, { id: "newer", label: "更新" }]} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }, { id: "newer", label: "更新" }]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         expect(list.scrollTop).toBe(40);
     });
 
@@ -163,7 +164,7 @@ describe("ChatSessionLocator", () => {
         expect(css).not.toContain("width: 14px;");
         expect(css).not.toContain("max-height: 100%;");
         expect(css).not.toMatch(/\.chat-session-locator\.is-open \.chat-session-locator-label/);
-        expect(css).toContain(".chat-session-locator-current");
+        expect(css).toContain(".chat-session-locator-card");
         expect(css).toContain('data-current-visible="false"');
         expect(css).toContain("left: 8px;");
         expect(css).toContain("left: var(--csl-current-left, calc(100% - 2px));");
@@ -177,7 +178,7 @@ describe("ChatSessionLocator", () => {
 
     it("brightens the pointed tick, lengthens the two beside it, and shows only that topic", () => {
         const many = ["一", "二", "三", "当前话题", "五", "六", "七"].map((label, index) => ({ id: `t${index}`, label }));
-        render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         const rows = screen.getAllByTestId("chat-session-locator-turn");
@@ -201,10 +202,10 @@ describe("ChatSessionLocator", () => {
         expect(rows.map((row) => row.getAttribute("data-near"))).toEqual([null, "2", "1", "0", "1", "2", null]);
         expect(rows[3].getAttribute("aria-current")).toBe("true");
         expect(rows.filter((row) => row.getAttribute("aria-current") === "true")).toHaveLength(1);
-        const current = screen.getByTestId("chat-session-locator-current");
+        const current = screen.getByTestId("chat-session-locator-card");
         expect(current.textContent).toBe("当前话题");
         expect(current.getAttribute("title")).toBe("当前话题");
-        expect(rail.querySelectorAll(".chat-session-locator-current")).toHaveLength(1);
+        expect(rail.querySelectorAll(".chat-session-locator-card")).toHaveLength(1);
         expect(rail.style.getPropertyValue("--csl-current-top")).toBe("84px");
         expect(rail.style.getPropertyValue("--csl-current-left")).toBe("26px");
         expect(rail.style.getPropertyValue("--csl-current-max")).toBe("214px");
@@ -224,7 +225,7 @@ describe("ChatSessionLocator", () => {
         act(() => { rows[4].focus(); });
         expect(rows[4].getAttribute("data-near")).toBe("0");
         expect(rows[3].getAttribute("data-near")).toBe("1");
-        expect(screen.getByTestId("chat-session-locator-current").textContent).toBe("五");
+        expect(screen.getByTestId("chat-session-locator-card").textContent).toBe("五");
 
         act(() => { (document.activeElement as HTMLElement).blur(); });
         fireEvent.mouseEnter(list);
@@ -232,18 +233,18 @@ describe("ChatSessionLocator", () => {
         fireEvent.mouseLeave(list);
         expect(rail.className).not.toContain("is-open");
         expect(rows.every((row) => row.getAttribute("data-near") == null)).toBe(true);
-        expect(screen.queryByTestId("chat-session-locator-current")).toBeNull();
+        expect(screen.queryByTestId("chat-session-locator-card")).toBeNull();
     });
 
     it("keeps the topic while the pointer moves onto it, and jumps from that line", () => {
         const onJump = vi.fn();
-        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={onJump} />);
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={onJump} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         const rows = screen.getAllByTestId("chat-session-locator-turn");
         fireEvent.mouseEnter(list);
         fireEvent.mouseEnter(rows[1]);
-        const current = screen.getByTestId("chat-session-locator-current");
+        const current = screen.getByTestId("chat-session-locator-card");
         fireEvent.mouseLeave(list, { relatedTarget: current });
         expect(rail.className).toContain("is-open");
         expect(current.textContent).toBe("继续");
@@ -255,12 +256,12 @@ describe("ChatSessionLocator", () => {
         expect(onJump).toHaveBeenCalledWith("short");
         expect(rail.className).not.toContain("is-open");
         expect(list.contains(document.activeElement)).toBe(false);
-        expect(screen.queryByTestId("chat-session-locator-current")).toBeNull();
+        expect(screen.queryByTestId("chat-session-locator-card")).toBeNull();
     });
 
     it("keeps a scrolled tick window when the pointer returns from the topic line", () => {
         const many = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, label: `命令 ${index}` }));
-        const { rerender } = render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        const { rerender } = render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         Object.defineProperty(list, "scrollHeight", { configurable: true, value: 800 });
@@ -269,16 +270,16 @@ describe("ChatSessionLocator", () => {
         list.scrollTop = 40;
         fireEvent.scroll(list);
         fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
-        const current = screen.getByTestId("chat-session-locator-current");
+        const current = screen.getByTestId("chat-session-locator-card");
         fireEvent.mouseLeave(list, { relatedTarget: current });
         fireEvent.mouseEnter(list);
-        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }]} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        rerender(<ChatSessionLocator turns={[...many, { id: "new", label: "新的" }]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         expect(list.scrollTop).toBe(40);
     });
 
     it("hides the topic when its tick scrolls out of the window", () => {
         const many = ["一", "二", "三", "当前话题", "五", "六", "七"].map((label, index) => ({ id: `t${index}`, label }));
-        render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         const rail = screen.getByTestId("chat-session-locator");
         const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
         const row = screen.getAllByTestId("chat-session-locator-turn")[3];
@@ -294,11 +295,76 @@ describe("ChatSessionLocator", () => {
         Object.defineProperty(row, "offsetTop", { configurable: true, value: 200 });
         fireEvent.scroll(list);
         expect(rail.dataset.currentVisible).toBe("false");
-        expect(screen.getByTestId("chat-session-locator-current").textContent).toBe("当前话题");
+        expect(screen.getByTestId("chat-session-locator-card").textContent).toBe("当前话题");
     });
 
     it("renders nothing when the conversation has no user commands", () => {
-        render(<ChatSessionLocator turns={[]} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
+        render(<ChatSessionLocator turns={[]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
         expect(screen.queryByTestId("chat-session-locator")).toBeNull();
+    });
+
+    it("fills the card with the turn's details: excerpt, produced document, edited files", () => {
+        const onDetails = vi.fn((id: string) => (id === "long" ? {
+            excerpt: "本轮全部落地并验证完毕。核实结论（不变）。",
+            doc: { path: "D:/repo/设计文档.md", name: "设计文档.md" },
+            editedFiles: 14,
+        } : undefined));
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onDetails={onDetails} onJump={vi.fn()} />);
+        const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
+        const card = screen.getByTestId("chat-session-locator-card");
+        expect(card.textContent).toContain("本轮全部落地并验证完毕");
+        expect(card.textContent).toContain("设计文档.md");
+        expect(screen.getByTestId("chat-session-locator-edited-files").textContent).toContain("14 个文件已修改");
+        expect(card.getAttribute("title")).toBe(turns[0].label);
+        // A turn without details keeps title only, with no chip row.
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[1]);
+        expect(screen.getByTestId("chat-session-locator-card").textContent).not.toContain("已修改");
+        expect(onDetails).toHaveBeenCalledWith("short");
+    });
+
+    it("toggles the local bookmark from the card and persists it", () => {
+        act(() => { resetChatTurnBookmarksForTests(); });
+        const onJump = vi.fn();
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={onJump} />);
+        const rail = screen.getByTestId("chat-session-locator");
+        const list = rail.querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
+        fireEvent.click(screen.getByTestId("chat-session-locator-bookmark"));
+        expect(screen.getByTestId("chat-session-locator-bookmark").getAttribute("aria-pressed")).toBe("true");
+        expect(isChatTurnBookmarked("desktop-user", "long")).toBe(true);
+        expect(onJump).not.toHaveBeenCalled();
+        expect(rail.className).toContain("is-open");
+        expect(JSON.parse(localStorage.getItem("maclaw:chat-turn-bookmarks.v1") || "{}")).toEqual({ "desktop-user|long": expect.any(Number) });
+        fireEvent.click(screen.getByTestId("chat-session-locator-bookmark"));
+        expect(screen.getByTestId("chat-session-locator-bookmark").getAttribute("aria-pressed")).toBe("false");
+        expect(isChatTurnBookmarked("desktop-user", "long")).toBe(false);
+        act(() => { resetChatTurnBookmarksForTests(); });
+    });
+
+    it("shows the clock line for a timestamped turn", () => {
+        const at = new Date();
+        at.setHours(11, 56, 0, 0);
+        const stamped = [{ id: "long", label: "长命令", timestamp: at.getTime() }];
+        render(<ChatSessionLocator turns={stamped} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} />);
+        const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
+        expect(screen.getByTestId("chat-session-locator-card").textContent).toContain("11:56");
+    });
+
+    it("refreshes card details when archive rows arrive while hovering", () => {
+        let ready = false;
+        const onDetails = vi.fn((id: string) => (ready && id === "short" ? { excerpt: "补充摘要" } : undefined));
+        const { rerender } = render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onDetails={onDetails} onJump={vi.fn()} />);
+        const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[1]);
+        expect(screen.getByTestId("chat-session-locator-card").textContent).not.toContain("补充摘要");
+        ready = true;
+        rerender(<ChatSessionLocator turns={[...turns]} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onDetails={onDetails} onJump={vi.fn()} />);
+        expect(screen.getByTestId("chat-session-locator-card").textContent).toContain("补充摘要");
     });
 });

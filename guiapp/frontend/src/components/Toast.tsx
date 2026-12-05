@@ -25,6 +25,15 @@ export function useToast(): ToastContextValue {
     return ctx;
 }
 
+/**
+ * Toast access for components that may render without a ToastProvider (the
+ * assistant panel is also mounted in tests and embedded views). Callers fall
+ * back to their own local affordance when this returns null.
+ */
+export function useOptionalToast(): ToastContextValue | null {
+    return useContext(ToastContext);
+}
+
 // ── Styles ──
 
 const TYPE_STYLES: Record<ToastType, { bg: string; color: string; border: string; icon: string }> = {

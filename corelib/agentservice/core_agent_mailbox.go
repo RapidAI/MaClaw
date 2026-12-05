@@ -513,6 +513,21 @@ func WriteMailboxSecret(dir, tenant, user, id, side, secret string) error {
 	return os.WriteFile(path, []byte(secret), 0o600)
 }
 
+// DeleteMailboxSecret removes one mailbox password file. A missing file is
+// already revoked, so it is not an error; invalid ids and real filesystem
+// failures still are.
+func DeleteMailboxSecret(dir, tenant, user, id, side string) error {
+	ref := mailbox.SecretRef(id, side)
+	path, err := mailboxSecretPath(dir, tenant, user, ref)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func mailboxSecretPath(dir, tenant, user, ref string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return "", errors.New("mailbox secret directory is not configured")

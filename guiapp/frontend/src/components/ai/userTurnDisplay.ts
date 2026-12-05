@@ -35,7 +35,7 @@ const FILE_PATH_PROMPT_MARKERS = [
 ];
 
 const IMAGE_FILE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
-const DOCUMENT_FILE_EXTENSIONS = new Set([
+export const DOCUMENT_FILE_EXTENSIONS = new Set([
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".txt", ".md", ".markdown",
 ]);
 

@@ -220,6 +220,11 @@ type CustomLLM struct {
 	// SupportsVision rides to the srv with the rest of the secret. Hub does
 	// not store it. A re-encode of this struct must keep the field.
 	SupportsVision bool `json:"supports_vision,omitempty"`
+	// CodingImplement rides to the srv untouched: the coding instance's
+	// implement model (the phase that edits files). Absent on session
+	// pushes and older desktops — the srv then serves the review model for
+	// every phase. Hub stores nothing from it.
+	CodingImplement *CustomLLM `json:"coding_implement,omitempty"`
 }
 
 // CustomLLMToken is a desktop-managed token delivery. Only the token fields

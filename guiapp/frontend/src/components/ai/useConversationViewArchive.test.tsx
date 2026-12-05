@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AIAssistantAttachmentPreviewDataURL, ConversationViewArchiveCount, LoadAIAssistantUIArchive, LoadProjectTabConversationArchive } from "../../../wailsjs/go/main/App";
 import { lightTheme, type Theme } from "./aiAssistantPanelTheme";
 import type { ChatMessage } from "./useAIAssistant";
-import { archiveMessageView, CONVERSATION_ARCHIVE_RENDER_PAGE, foldWindowIntoArchiveRows, reuseArchiveRows, useConversationViewArchive } from "./useConversationViewArchive";
+import { archiveMessageView } from "./assistantArchiveBody";
+import { CONVERSATION_ARCHIVE_RENDER_PAGE, foldWindowIntoArchiveRows, reuseArchiveRows, useConversationViewArchive } from "./useConversationViewArchive";
 
 vi.mock("../../../wailsjs/go/main/App", () => ({
     AIAssistantAttachmentPreviewDataURL: vi.fn().mockResolvedValue("data:image/png;base64,abc"),

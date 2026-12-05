@@ -37,6 +37,20 @@ export interface CodeFile {
      * paints this URL and does not read it from disk.
      */
     remoteImageURL?: string;
+    /**
+     * Coding-subagent output tab. A virtual document (coding-subagents/*.md):
+     * the view polls GetCodingSessionChildren for this child and renders the
+     * durable summary plus the in-memory trail; the pane never reads a disk
+     * path. Absent after restart the row degrades to summary-only, like the
+     * chip.
+     */
+    subagentOutput?: string;
+    /**
+     * Coding-subagent catalog tab: lists every child of the session's ledger
+     * task (ended first-line results + running ones). Also a virtual
+     * document; the view polls its own rows.
+     */
+    subagentCatalog?: boolean;
 }
 
 /**

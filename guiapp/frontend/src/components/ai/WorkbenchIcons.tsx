@@ -270,6 +270,19 @@ export function IconStar(props: IconProps & { filled?: boolean }) {
     });
 }
 
+export function IconBookmark(props: IconProps & { filled?: boolean }) {
+    const { filled = true, ...rest } = props;
+    return baseSvg({
+        ...rest,
+        children: (
+            <path
+                d="M6.5 4.5A1.5 1.5 0 0 1 8 3h8a1.5 1.5 0 0 1 1.5 1.5V21l-5.5-3.6L6.5 21V4.5Z"
+                fill={filled ? "currentColor" : "none"}
+            />
+        ),
+    });
+}
+
 export function IconUsers(props: IconProps) {
     return baseSvg({
         ...props,
@@ -534,6 +547,20 @@ export function IconPause(props: IconProps) {
             <>
                 <rect x="7.2" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none" />
                 <rect x="13.2" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none" />
+            </>
+        ),
+    });
+}
+
+/** Box with a downward arrow — export the conversation as a document. */
+export function IconDownload(props: IconProps) {
+    return baseSvg({
+        ...props,
+        children: (
+            <>
+                <path d="M12 3.5V14" />
+                <path d="m8.2 10.2 3.8 3.8 3.8-3.8" />
+                <path d="M7.5 10.5H6A1.8 1.8 0 0 0 4.2 12.3v6.4A1.8 1.8 0 0 0 6 20.5h12a1.8 1.8 0 0 0 1.8-1.8v-6.4a1.8 1.8 0 0 0-1.8-1.8h-1.5" />
             </>
         ),
     });

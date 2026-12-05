@@ -79,7 +79,7 @@ func (a *App) CreateCloudAgent(name, kind string) (CloudAgentRow, error) {
 	if err != nil {
 		return row, err
 	}
-	if def, ok := a.cloudAgentDefaultLLM(); ok {
+	if def, ok := a.cloudAgentDefaultLLMForKind(cloudAgentLLMKindFromInstanceKind(kind)); ok {
 		if applied, applyErr := a.SetCloudAgentLLM(row.ID, def); applyErr != nil {
 			log.Printf("[cloud-agent] apply default llm to %s: %v", row.ID, applyErr)
 		} else {
@@ -90,15 +90,54 @@ func (a *App) CreateCloudAgent(name, kind string) (CloudAgentRow, error) {
 }
 
 // cloudAgentDefaultLLM resolves the 云端 Agent global default model from the
-// desktop config. The cloud profile lives in MaclawLLMProfiles.Cloud
+// desktop config for a SESSION instance (the chat kind). The cloud rows live
+// in MaclawLLMProfiles.CloudChat/CloudCodingReview/CloudCodingImplement
 // (settings → 大模型配置): nil means never configured and follows the
-// assistant, InheritAssistant follows the assistant explicitly, and an
+// follow chain, InheritAssistant follows the parent explicitly, and an
 // assigned row pushes that provider. Providers are matched by stable ID
 // first, then by name — the legacy cloud_agent_llm_provider pair stored
 // either — and hub-service rows or rows without real endpoint credentials
 // are skipped, the same usability rule the settings panels apply. The second
 // return reports whether a custom default should be applied at all.
 func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
+	return a.cloudAgentDefaultLLMForKind(cloudAgentLLMKindChat)
+}
+
+// cloudAgentLLMKind selects which per-kind cloud row a resolution serves.
+// cloud tasks split into 会话/编程, and a coding instance further splits its
+// model into review (the main turn) and implement (the file-editing phase).
+type cloudAgentLLMKind string
+
+const (
+	cloudAgentLLMKindChat            cloudAgentLLMKind = "chat"
+	cloudAgentLLMKindCodingReview    cloudAgentLLMKind = "coding-review"
+	cloudAgentLLMKindCodingImplement cloudAgentLLMKind = "coding-implement"
+)
+
+// cloudAgentLLMKindFromInstanceKind maps a Hub instance kind to the cloud row
+// it consumes. Unknown kinds are session rows: official instances run `auto`
+// and a custom session instance keeps whatever was pushed.
+func cloudAgentLLMKindFromInstanceKind(kind string) cloudAgentLLMKind {
+	if strings.EqualFold(strings.TrimSpace(kind), "coding") {
+		return cloudAgentLLMKindCodingReview
+	}
+	return cloudAgentLLMKindChat
+}
+
+// cloudAgentLLMKindRow returns the explicit per-kind row; nil means the row
+// follows its parent chain (review follows chat, implement follows review).
+func cloudAgentLLMKindRow(profiles corelib.MaclawLLMProfiles, kind cloudAgentLLMKind) *corelib.MaclawLLMProfile {
+	switch kind {
+	case cloudAgentLLMKindCodingReview:
+		return profiles.CloudCodingReview
+	case cloudAgentLLMKindCodingImplement:
+		return profiles.CloudCodingImplement
+	default:
+		return profiles.CloudChat
+	}
+}
+
+func (a *App) cloudAgentDefaultLLMForKind(kind cloudAgentLLMKind) (CloudLLMSet, bool) {
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return CloudLLMSet{}, false
@@ -108,10 +147,24 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		providers = defaultMaclawLLMProviders()
 	}
 	providers = a.materializeCloudAgentProviderKeys(providers)
-	provider, model, ok := cloudAgentLLMDefaultSelection(cfg, providers, cfg.MaclawLLMCurrentProvider)
+	provider, model, ok := cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, kind)
 	if !ok {
 		return CloudLLMSet{}, false
 	}
+	set := a.cloudLLMSetFor(provider, model)
+	if kind == cloudAgentLLMKindCodingReview {
+		// A coding instance carries the implement model on the same push so
+		// the review/implement split reaches the srv in one write.
+		if implProvider, implModel, implOK := cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingImplement); implOK {
+			implement := a.cloudLLMSetFor(implProvider, implModel)
+			set.CodingImplement = &implement
+		}
+	}
+	return set, true
+}
+
+// cloudLLMSetFor builds the wire payload for one resolved provider and model.
+func (a *App) cloudLLMSetFor(provider corelib.MaclawLLMProvider, model string) CloudLLMSet {
 	authType := strings.TrimSpace(provider.AuthType)
 	// Kimi Code's srv can rotate its own refresh token. MiniMax Code's
 	// refresh token is single-use, so only the access deadline is pushed
@@ -144,7 +197,7 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		// A known vision model keeps the flag. An unknown probe stays
 		// false so a text model is not told it can see the page shot.
 		SupportsVision: cloudAgentProviderSeesImages(provider, model),
-	}, true
+	}
 }
 
 // materializeCloudAgentProviderKeys fills each managed-login row's runtime
@@ -180,6 +233,18 @@ func cloudAgentProviderSeesImages(provider corelib.MaclawLLMProvider, model stri
 // reaches this function directly: effectiveMaclawLLMProfiles has already
 // seeded it into the Cloud profile.
 func cloudAgentLLMDefaultSelection(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) (corelib.MaclawLLMProvider, string, bool) {
+	return cloudAgentLLMSelectionForKind(cfg, providers, current, cloudAgentLLMKindChat)
+}
+
+// cloudAgentLLMSelectionForKind resolves one cloud kind to a concrete usable
+// desktop provider and model. The follow chain mirrors the local assignment:
+// cloud chat follows the assistant, cloud coding review follows cloud chat,
+// and cloud coding implement follows cloud coding review. ok=false means the
+// Hub official model applies (never configured with an unusable parent, an
+// explicit official pin, or an unusable selection). The legacy
+// cloud_agent_llm_provider pair never reaches this function directly:
+// effectiveMaclawLLMProfiles has already seeded it into the chat row.
+func cloudAgentLLMSelectionForKind(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string, kind cloudAgentLLMKind) (corelib.MaclawLLMProvider, string, bool) {
 	profiles, profilesErr := effectiveMaclawLLMProfiles(cfg, providers, current)
 	if profilesErr != nil {
 		// A legacy config whose current provider no longer matches has no
@@ -191,23 +256,31 @@ func cloudAgentLLMDefaultSelection(cfg corelib.AppConfig, providers []corelib.Ma
 		}
 		profiles = &corelib.MaclawLLMProfiles{Version: maclawLLMProfilesVersion}
 		seedCloudAgentLegacyDefault(profiles, cfg, providers)
-		if profiles.Cloud == nil {
+		if profiles.CloudChat == nil {
 			return corelib.MaclawLLMProvider{}, "", false
 		}
 	}
-	cloud := profiles.Cloud
-	if cloud == nil {
-		// The new default: a never-configured cloud default follows the
-		// assistant's live selection.
-		cloud = &corelib.MaclawLLMProfile{InheritAssistant: true}
-	}
-	selected := *cloud
-	if selected.InheritAssistant {
-		provider, model, err := effectiveMaclawLLMProfileSelection(maclawLLMProfileAssistant, corelib.AppConfig{MaclawLLMProfiles: profiles, MaclawLLMProviders: providers, MaclawLLMCurrentProvider: current}, providers, current, profiles)
-		if err != nil {
-			return corelib.MaclawLLMProvider{}, "", false
+	// Resolve the follow chain from the top down to the requested kind. Any
+	// non-inherit row replaces what it inherits from — including the official
+	// pin (non-inherit with nothing assigned, which resolves to official, not
+	// to the parent). A nil or inherit row keeps the parent selection; chat
+	// with no explicit row falls to the assistant profile's live selection.
+	selected := corelib.MaclawLLMProfile{}
+	for _, step := range []cloudAgentLLMKind{cloudAgentLLMKindChat, cloudAgentLLMKindCodingReview, cloudAgentLLMKindCodingImplement} {
+		row := cloudAgentLLMKindRow(*profiles, step)
+		explicit := row != nil && !row.InheritAssistant
+		if step == cloudAgentLLMKindChat && !explicit {
+			provider, model, err := effectiveMaclawLLMProfileSelection(maclawLLMProfileAssistant, corelib.AppConfig{MaclawLLMProfiles: profiles, MaclawLLMProviders: providers, MaclawLLMCurrentProvider: current}, providers, current, profiles)
+			if err != nil {
+				return corelib.MaclawLLMProvider{}, "", false
+			}
+			selected = corelib.MaclawLLMProfile{ProviderID: maclawLLMProviderIDForRead(provider), Model: model}
+		} else if explicit {
+			selected = *row
 		}
-		selected = corelib.MaclawLLMProfile{ProviderID: maclawLLMProviderIDForRead(provider), Model: model}
+		if step == kind {
+			break
+		}
 	}
 	if !maclawLLMProfileAssigned(selected) {
 		return corelib.MaclawLLMProvider{}, "", false
@@ -244,18 +317,37 @@ func cloudAgentLLMDefaultSelection(cfg corelib.AppConfig, providers []corelib.Ma
 // the assistant's selection, so an assistant edit under follow counts as a
 // change and re-applies the default to existing instances. The zero value is
 // the Hub official model.
-type cloudAgentLLMDefaultFingerprint struct {
+type cloudAgentLLMKindFingerprint struct {
 	custom     bool
 	providerID string
 	model      string
 }
 
-func computeCloudAgentLLMDefaultFingerprint(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) cloudAgentLLMDefaultFingerprint {
-	provider, model, ok := cloudAgentLLMDefaultSelection(cfg, providers, current)
+// cloudAgentLLMDefaultFingerprint is the comparable outcome of resolving the
+// per-kind cloud defaults for one profile snapshot. Follow states resolve
+// through their parent chain's selection, so an assistant or chat edit under
+// follow counts as a change and re-applies the default to existing instances.
+// Each kind's zero value is the Hub official model.
+type cloudAgentLLMDefaultFingerprint struct {
+	chat      cloudAgentLLMKindFingerprint
+	review    cloudAgentLLMKindFingerprint
+	implement cloudAgentLLMKindFingerprint
+}
+
+func cloudAgentLLMKindFingerprintOf(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string, kind cloudAgentLLMKind) cloudAgentLLMKindFingerprint {
+	provider, model, ok := cloudAgentLLMSelectionForKind(cfg, providers, current, kind)
 	if !ok {
-		return cloudAgentLLMDefaultFingerprint{}
+		return cloudAgentLLMKindFingerprint{}
 	}
-	return cloudAgentLLMDefaultFingerprint{custom: true, providerID: maclawLLMProviderIDForRead(provider), model: strings.TrimSpace(model)}
+	return cloudAgentLLMKindFingerprint{custom: true, providerID: maclawLLMProviderIDForRead(provider), model: strings.TrimSpace(model)}
+}
+
+func computeCloudAgentLLMDefaultFingerprint(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) cloudAgentLLMDefaultFingerprint {
+	return cloudAgentLLMDefaultFingerprint{
+		chat:      cloudAgentLLMKindFingerprintOf(cfg, providers, current, cloudAgentLLMKindChat),
+		review:    cloudAgentLLMKindFingerprintOf(cfg, providers, current, cloudAgentLLMKindCodingReview),
+		implement: cloudAgentLLMKindFingerprintOf(cfg, providers, current, cloudAgentLLMKindCodingImplement),
+	}
 }
 
 // applyCloudAgentLLMDefaultAfterProfilesChangeFn is the post-save fan-out
@@ -280,8 +372,8 @@ func (a *App) applyCloudAgentLLMDefaultAfterProfilesChange() {
 	if listErr != nil || !list.Enabled || len(list.Instances) == 0 {
 		return
 	}
-	def, defOK := a.cloudAgentDefaultLLM()
 	for _, row := range list.Instances {
+		def, defOK := a.cloudAgentDefaultLLMForKind(cloudAgentLLMKindFromInstanceKind(row.Kind))
 		if defOK && row.LLMMode == "custom" && row.LLMModel == def.Model && row.LLMLabel == def.Label {
 			// Already sitting on exactly this default; a repeated save must
 			// not churn every instance with identical pushes.
@@ -422,6 +514,11 @@ type CloudLLMSet struct {
 	// SupportsVision tells the cloud host to attach a page shot to the model.
 	// omitempty keeps a text model from adding the key.
 	SupportsVision bool `json:"supports_vision,omitempty"`
+	// CodingImplement rides a coding-instance push: the outer set is the
+	// review model (the main coding turn), this one edits files. omitempty
+	// keeps session pushes and older srv builds unchanged; a srv without
+	// the split keeps serving the review model for every phase.
+	CodingImplement *CloudLLMSet `json:"coding_implement,omitempty"`
 }
 
 // SetCloudAgentLLM pins a cloud instance to one of the desktop's configured

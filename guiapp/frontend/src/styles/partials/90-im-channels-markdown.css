@@ -3846,6 +3846,9 @@
    file list so the popover paints above the composer below. */
 .capc-checklist:has(.capc-files.capc-open),
 .mc-goal-quick-bar:has(.capc-files.capc-open) { z-index: 6; }
+/* CodingSubAgentsChip floats its child list the same way. */
+.capc-checklist:has(.capc-subs.capc-open),
+.mc-goal-quick-bar:has(.capc-subs.capc-open) { z-index: 6; }
 /* Center the readout in the 45% bar. The summary does not grow, so a wide
    column cannot leave a hole between the current step and the files chip. */
 .capc-bar { display: flex; align-items: stretch; justify-content: center; gap: 8px; min-width: 0; }
@@ -3856,6 +3859,9 @@
 .capc-bar > .capc-files { flex-shrink: 1; }
 .capc-bar > .capc-files:first-child { margin-left: auto; }
 .capc-hover + .capc-files { border-left: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); padding-left: 8px; }
+/* The subagents chip rides at the right end of the bar; same divider idiom. */
+.capc-hover + .capc-subs,
+.capc-files + .capc-subs { border-left: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); padding-left: 8px; }
 /* Clip the diff stat inside the button. The chip can shrink below that stat,
    and the popover is a sibling, so hidden here does not crop the file list. */
 .capc-files-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; overflow: hidden; border: 0; margin: 0; padding: 2px 4px; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
@@ -3866,6 +3872,93 @@
 .capc-files-title { position: sticky; top: 0; z-index: 1; margin: -8px -10px 0; padding: 8px 10px 10px; background: inherit; font-weight: 600; }
 .capc-files-popover { position: absolute; z-index: 6; right: 0; left: auto; bottom: calc(100% - 6px); width: min(420px, 100%); box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }
 .capc-files.capc-open .capc-files-popover { pointer-events: auto; visibility: visible; }
+/* CodingSubAgentsChip: same shape as the files chip; the popover lists the
+   durable read-only children (running first with elapsed + stop, then the
+   recent finished ones; the catalog row expands the full history). */
+.capc-subs { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; }
+.capc-subs-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; overflow: hidden; border: 0; margin: 0; padding: 2px 4px; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+.capc-subs-toggle:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 2px; }
+.capc-subs:hover .capc-subs-toggle,
+.capc-subs-toggle:focus-visible { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 5%, transparent); }
+.capc-subs-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.capc-subs-icon { display: inline-flex; flex-shrink: 0; }
+.capc-sub-count { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.capc-subs-popover { position: absolute; z-index: 6; right: 0; left: auto; bottom: calc(100% - 6px); width: min(360px, 100%); box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }
+.capc-subs.capc-open .capc-subs-popover { pointer-events: auto; visibility: visible; }
+.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+.capc-sub-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; border-radius: 6px; }
+.capc-sub-row:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.capc-sub-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 30%, transparent); }
+.capc-sub-dot.is-active { background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
+.capc-sub-dot.is-bad { background: var(--theme-danger, #c43838); }
+.capc-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.capc-sub-time { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--theme-text-muted, #5b6b80); }
+.capc-sub-stop { flex-shrink: 0; border: 1px solid var(--theme-border, #d8dee8); background: none; border-radius: 999px; padding: 1px 9px; font-size: 11px; line-height: 1.4; cursor: pointer; color: inherit; }
+.capc-sub-stop:hover:not(:disabled) { border-color: var(--theme-danger, #c43838); color: var(--theme-danger, #c43838); }
+.capc-sub-stop:disabled { opacity: 0.5; cursor: default; }
+.capc-subs-catalog { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 6px 2px 2px; border-top: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); border-left: 0; border-right: 0; border-bottom: 0; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.capc-subs-catalog:hover { color: var(--theme-text-primary, #1d2b3a); }
+.capc-subs-catalog .capc-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.capc-subs-catalog .capc-chevron { transform: none; }
+.capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
+/* Row title + catalog footer open the subagent output / catalog preview tabs
+   (CodingSubAgentPreviewViews via the nav bus). Same affordance language as
+   the expand chevron: quiet until hover. */
+.capc-sub-open, .capc-subs-catalog-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.capc-sub-open { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.capc-sub-open:hover, .capc-subs-catalog-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.capc-sub-open:focus-visible, .capc-subs-catalog-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
+.capc-subs-catalog-open { flex: 0 0 auto; padding: 2px 6px; color: var(--theme-text-muted, #5b6b80); }
+
+/* CodingSubAgentPreviewViews — the preview-pane documents behind the
+   subagent output / catalog tabs. Self-contained poll; pane theme colors. */
+.csp-view { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; overflow-y: auto; padding: 4px 2px; }
+.csp-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+.csp-head-counts { margin-left: auto; font-variant-numeric: tabular-nums; }
+.csp-rows { display: flex; flex-direction: column; gap: 2px; }
+.csp-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.csp-row:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.csp-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: -2px; }
+.csp-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 30%, transparent); }
+.csp-dot.is-active { background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
+.csp-dot.is-bad { background: var(--theme-danger, #c43838); }
+.csp-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.csp-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.csp-row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--theme-text-muted, #5b6b80); }
+.csp-row-time { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--theme-text-muted, #5b6b80); }
+.csp-empty { padding: 10px 4px; font-size: 12px; color: var(--theme-text-muted, #5b6b80); }
+.csp-counts { font-size: 11px; }
+.csp-summary { min-width: 0; font-size: 12px; }
+.csp-steps, .csp-files { display: flex; flex-direction: column; gap: 2px; }
+.csp-step, .csp-file { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 6px; border-radius: 6px; font-size: 11.5px; background: color-mix(in srgb, var(--theme-surface-muted, #f2f5f9) 60%, transparent); }
+.csp-step-kind { flex-shrink: 0; opacity: 0.75; }
+.csp-step-label, .csp-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.csp-file::before { content: "· "; opacity: 0.6; }
+/* Expanded row detail: counts summary, latest steps, file chips. */
+.capc-sub-item { display: flex; flex-direction: column; }
+.capc-sub-expand { flex-shrink: 0; display: inline-flex; align-items: center; border: 0; margin: 0; padding: 0 2px; background: none; color: var(--theme-text-muted, #5b6b80); cursor: pointer; }
+.capc-sub-expand:hover { color: var(--theme-text-primary, #1d2b3a); }
+.capc-sub-expand .capc-chevron { display: inline-flex; transition: transform 0.12s ease; }
+.capc-sub-expand[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
+.capc-sub-detail { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 2px 2px 6px 15px; }
+.capc-sub-detail-label { flex-shrink: 0; font-size: 11px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); }
+.capc-sub-detail-more { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--theme-text-muted, #5b6b80); }
+.capc-sub-steps { display: flex; flex-direction: column; gap: 2px; }
+.capc-sub-step { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.capc-sub-step-kind { flex-shrink: 0; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--theme-primary, #2f5f98) 10%, transparent); color: var(--theme-primary, #2f5f98); font-size: 10px; font-weight: 600; line-height: 1.7; }
+.capc-sub-step-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11px; }
+.capc-sub-step-mark { flex-shrink: 0; font-weight: 700; color: var(--theme-success, #2f7a58); }
+.capc-sub-step-mark.is-bad { color: var(--theme-danger, #c43838); }
+.capc-sub-file-group { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.capc-sub-file-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.capc-sub-file-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); background: color-mix(in srgb, var(--theme-primary, #2f5f98) 5%, transparent); color: inherit; border-radius: 6px; padding: 1px 7px; font-size: 11px; cursor: pointer; }
+.capc-sub-file-chip:disabled { cursor: default; }
+.capc-sub-file-chip:hover:not(:disabled) { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 12%, transparent); }
+/* Standalone mount above the composer (no checklist bar in the session):
+   the chip centers itself and the popover anchors to the chip, and an empty
+   wrapper collapses so the strip costs nothing while no children exist. */
+.capc-subs-standalone { position: relative; display: flex; justify-content: center; max-width: min(560px, 100%); margin: 0 auto 6px; }
+.capc-subs-standalone:empty { display: none; }
 .capc-file-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .capc-file-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
 .capc-file-row[data-preview-path] { cursor: pointer; margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; }
@@ -4165,6 +4258,7 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 .aqs-chips { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: visible; }
 .aqs-model-wrap { position: relative; flex-shrink: 0; }
 .aqs-model-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aqs-model-wrap .mc-composer-model-chip:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 1px; }
 .aqs-tts-bars { position: absolute; left: 8px; }
 .aqs-icon { display: inline-flex; }
 

@@ -105,33 +105,128 @@
     background: var(--csl-text);
 }
 
-.chat-session-locator-current {
+.chat-session-locator-card {
     position: absolute;
-    /* Overlap the tick column by 2px so the pointer can move onto the line.
+    /* Overlap the tick column by 2px so the pointer can move onto the card.
        --csl-current-left is the row's right edge; the fallback is the nav edge
-       before that measure exists. The chip grows into the transcript. */
+       before that measure exists. The card grows into the transcript. */
     left: var(--csl-current-left, calc(100% - 2px));
+    /* Top edge, already clamped to the nav by clampLocatorCardTop. */
     top: var(--csl-current-top, 50%);
-    transform: translateY(-50%);
     box-sizing: border-box;
     /* --csl-current-max is the room left in the transcript column. */
-    max-width: var(--csl-current-max, 240px);
-    padding: 3px 8px;
+    max-width: var(--csl-current-max, 320px);
+    max-height: calc(100% - 8px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding: 10px 12px;
     border: 1px solid var(--csl-border);
-    border-radius: 6px;
+    border-radius: 10px;
     background: var(--csl-bg);
     box-shadow: var(--csl-shadow);
     color: var(--csl-text);
     font-size: 12px;
     line-height: 18px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     pointer-events: auto;
     cursor: pointer;
 }
 
-.chat-session-locator[data-current-visible="false"] .chat-session-locator-current {
+.chat-session-locator-card:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--csl-tick) 80%, transparent);
+    outline-offset: 2px;
+}
+
+.csl-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.csl-card-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+.csl-card-bookmark {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin: -3px -6px 0 0;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.csl-card-bookmark:hover {
+    background: color-mix(in srgb, var(--csl-text) 10%, transparent);
+}
+
+.csl-card-bookmark:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--csl-tick) 80%, transparent);
+    outline-offset: 1px;
+}
+
+.csl-card-time {
+    margin-top: 2px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--csl-muted);
+}
+
+.csl-card-excerpt {
+    margin-top: 6px;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+.csl-card-chips {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--csl-border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.csl-card-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--csl-text) 7%, transparent);
+    max-width: 160px;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.csl-card-chip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chat-session-locator[data-current-visible="false"] .chat-session-locator-card {
     visibility: hidden;
     pointer-events: none;
 }

@@ -210,7 +210,7 @@ export const mnInline: Record<string, string> = {
     'API URL': 'API URL',
     'Archived': 'Архивласан',
     'Asset Management': 'Хөрөнгийн удирдлага',
-    'Assistant provider': 'Туслахын үйлчилгээ үзүүлэгч',
+    'Chat provider': 'Туслахын үйлчилгээ үзүүлэгч',
     'At least one URL is required.': 'Дор хаяж нэг URL оруулна уу.',
     'Audio playback failed.': 'Дуу тоглуулж чадсангүй.',
     'Auth': 'Нэвтрэлт',

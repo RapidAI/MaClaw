@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FetchMaclawLLMProfileModels, GetTaskLLMChoice, SetTaskLLMChoice } from '../../../../wailsjs/go/main/App';
+import { FetchMaclawLLMProfileModels, GetTaskLLMChoice, SetTaskCodingLLMChoice, SetTaskLLMChoice } from '../../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../../wailsjs/runtime';
 import { useOpenTaskModelChoice } from '../useOpenTaskModelChoice';
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetTaskLLMChoice: vi.fn(),
     SetTaskLLMChoice: vi.fn(),
+    SetTaskCodingLLMChoice: vi.fn(),
     FetchMaclawLLMProfileModels: vi.fn(),
 }));
 
@@ -19,6 +20,15 @@ const providers = [
     { id: 'local', name: 'Local', url: '', model: 'assistant-model', models: ['assistant-model'], configured: true, isHubService: false },
     { id: 'devin', name: 'Devin', url: '', model: 'swe-2-max', isHubService: true, configured: true },
 ];
+
+/** followsAssignment is already true before the read returns. Wait for the loaded pair. */
+async function waitForLoadedReview(result: { current: { settled: boolean; providerName: string; currentModel: string } | null }) {
+    await waitFor(() => {
+        expect(result.current?.settled).toBe(true);
+        expect(result.current?.providerName).toBe('Devin');
+        expect(result.current?.currentModel).toBe('swe-2-max');
+    });
+}
 
 describe('useOpenTaskModelChoice', () => {
     afterEach(() => {
@@ -148,7 +158,7 @@ describe('useOpenTaskModelChoice', () => {
             }),
             { initialProps: { path: 'D:/tasks/one' } },
         );
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        await waitForLoadedReview(result);
         await act(async () => { result.current?.onSwitchModel('first-model'); });
         await act(async () => { result.current?.onSwitchModel('second-model'); });
         rerender({ path: 'D:/tasks/two' });
@@ -312,7 +322,7 @@ describe('useOpenTaskModelChoice', () => {
             lang: 'zh',
             showToast,
         }));
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        await waitForLoadedReview(result);
         await act(async () => { result.current?.onSwitchModel('other-model'); });
         await waitFor(() => expect(SetTaskLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'other-model'));
         expect(showToast).not.toHaveBeenCalled();
@@ -352,7 +362,7 @@ describe('useOpenTaskModelChoice', () => {
             providers,
             lang: 'zh',
         }));
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        await waitForLoadedReview(result);
         await act(async () => { result.current?.onSwitchModel('first-model'); });
         await act(async () => { releaseSet(); });
         await waitFor(() => expect(result.current?.currentModel).toBe('first-model'));
@@ -435,7 +445,7 @@ describe('useOpenTaskModelChoice', () => {
             providers,
             lang: 'zh',
         }));
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        await waitForLoadedReview(result);
         await act(async () => { result.current?.onSwitchModel('first-model'); });
         const gate = result.current?.whenSaved();
         await act(async () => { result.current?.onSwitchModel('second-model'); });
@@ -597,7 +607,14 @@ describe('useOpenTaskModelChoice', () => {
             providers: bareProviders,
             lang: 'zh',
         }));
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        // followsAssignment is already true before the read returns. Wait until
+        // Devin is the chip's provider, or the model click falls back to the
+        // first catalog row.
+        await waitFor(() => {
+            expect(result.current?.settled).toBe(true);
+            expect(result.current?.providerName).toBe('Devin');
+            expect(result.current?.currentModel).toBe('swe-2-max');
+        });
         await act(async () => { result.current?.onSwitchModel('pinned-coder'); });
         expect(result.current?.currentModel).toBe('pinned-coder');
         await act(async () => { result.current?.onSwitchProvider('bare'); });
@@ -649,7 +666,11 @@ describe('useOpenTaskModelChoice', () => {
             providers: bareProviders,
             lang: 'zh',
         }));
-        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        await waitFor(() => {
+            expect(result.current?.settled).toBe(true);
+            expect(result.current?.providerName).toBe('Devin');
+            expect(result.current?.currentModel).toBe('swe-2-max');
+        });
         await act(async () => { result.current?.onSwitchModel('pinned-coder'); });
         await act(async () => { result.current?.onSwitchProvider('bare'); });
         await waitFor(() => {
@@ -786,5 +807,98 @@ describe('useOpenTaskModelChoice', () => {
         });
         expect(result.current?.currentModel).toBe('mcp-chip-model');
         vi.mocked(EventsOn).mockImplementation(() => () => {});
+    });
+
+    it('keeps a chat task on one model', async () => {
+        vi.mocked(GetTaskLLMChoice).mockResolvedValue({
+            providerId: 'devin',
+            providerName: 'Devin',
+            model: 'swe-2-max',
+            followsAssignment: true,
+        });
+        const { result } = renderHook(() => useOpenTaskModelChoice({
+            projectPath: 'D:/tasks/one',
+            providers,
+            lang: 'zh',
+        }));
+        await waitFor(() => expect(result.current?.followsAssignment).toBe(true));
+        expect(result.current?.coding).toBeUndefined();
+        expect(result.current?.label).not.toContain('coder');
+    });
+
+    it('stores a coding pin on its own writer and clears it when the pair matches review', async () => {
+        vi.mocked(GetTaskLLMChoice).mockResolvedValue({
+            providerId: 'devin',
+            providerName: 'Devin',
+            model: 'swe-2-max',
+            followsAssignment: true,
+            codingFollows: true,
+        });
+        vi.mocked(SetTaskCodingLLMChoice).mockResolvedValue(undefined);
+        const showToast = vi.fn();
+        const { result } = renderHook(() => useOpenTaskModelChoice({
+            projectPath: 'D:/tasks/one',
+            providers,
+            lang: 'zh',
+            showToast,
+        }));
+        await waitFor(() => expect(result.current?.coding?.follows).toBe(true));
+        expect(result.current?.label).toContain('Devin');
+        expect(result.current?.label).not.toContain('本任务');
+
+        await act(async () => {
+            result.current?.coding?.onSwitchModel('coder-model');
+        });
+        expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'coder-model');
+        expect(SetTaskLLMChoice).not.toHaveBeenCalled();
+
+        await act(async () => {
+            result.current?.coding?.onSwitchModel('swe-2-max');
+        });
+        expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', '', '');
+        expect(showToast).toHaveBeenCalled();
+        expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回与审查相同');
+    });
+
+    it('pins the review model when the assignment coding model is different', async () => {
+        vi.mocked(GetTaskLLMChoice).mockResolvedValue({
+            providerId: 'devin',
+            providerName: 'Devin',
+            model: 'swe-2-max',
+            followsAssignment: true,
+            codingProviderId: 'devin',
+            codingProviderName: 'Devin',
+            codingModel: 'coder-model',
+            codingFollows: false,
+        });
+        vi.mocked(SetTaskCodingLLMChoice).mockResolvedValue(undefined);
+        const showToast = vi.fn();
+        const { result } = renderHook(() => useOpenTaskModelChoice({
+            projectPath: 'D:/tasks/one',
+            providers,
+            lang: 'zh',
+            showToast,
+        }));
+        await waitFor(() => expect(result.current?.coding?.model).toBe('coder-model'));
+        expect(result.current?.coding?.follows).toBe(false);
+        expect(result.current?.label).toBe('Devin · swe-2-max · coder-model');
+        expect(result.current?.title).toContain('Devin · swe-2-max · coder-model');
+        expect(result.current?.title).toContain('默认来自模型分配');
+
+        await act(async () => {
+            result.current?.coding?.onFollow();
+        });
+        expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'swe-2-max');
+
+        await act(async () => {
+            result.current?.coding?.onSwitchModel('swe-2-max');
+        });
+        expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'swe-2-max');
+
+        await act(async () => {
+            result.current?.coding?.onSwitchModel('coder-model');
+        });
+        expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', '', '');
+        expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回模型分配里的编码模型');
     });
 });

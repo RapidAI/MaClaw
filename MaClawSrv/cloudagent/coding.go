@@ -314,7 +314,10 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		request: requestID,
 		root:    root,
 		turn:    ctx,
-		cfg:     cfg,
+		// The planner above decided with the review model; the execution
+		// turn edits files with the implement model when the desktop pushed
+		// one, falling back to the review model otherwise.
+		cfg:     rt.implementCfg(inst),
 		coding:  true,
 		plan:    plan,
 		started: time.Now(),
@@ -445,9 +448,35 @@ func (rt *Runtime) maclawCfg(inst *instance) corelib.MaclawLLMConfig {
 	return corelib.ApplyGlobalThinkingLevel(rt.maclawCfgFromProviders(cfg), cfg.MaclawLLMThinkingMode)
 }
 
+// implementCfg resolves the model that edits files for a coding turn. The
+// desktop pushes an optional implement model alongside the review model;
+// when it is absent (official instances, session instances, older pushes)
+// the review model serves every phase — exactly the pre-split behaviour.
+func (rt *Runtime) implementCfg(inst *instance) corelib.MaclawLLMConfig {
+	base := rt.maclawCfg(inst)
+	cfg, err := rt.llmConfig(inst)
+	if err != nil {
+		return base
+	}
+	if len(cfg.MaclawLLMProviders) < 2 {
+		return base
+	}
+	item := cfg.MaclawLLMProviders[1]
+	if strings.TrimSpace(item.URL) == "" || strings.TrimSpace(item.Model) == "" {
+		return base
+	}
+	return corelib.ApplyGlobalThinkingLevel(rt.maclawCfgFromItem(cfg, 1), cfg.MaclawLLMThinkingMode)
+}
+
 func (rt *Runtime) maclawCfgFromProviders(cfg corelib.AppConfig) corelib.MaclawLLMConfig {
-	if len(cfg.MaclawLLMProviders) > 0 {
-		item := cfg.MaclawLLMProviders[0]
+	return rt.maclawCfgFromItem(cfg, 0)
+}
+
+// maclawCfgFromItem flattens one provider row into the request config.
+// Index 0 is the review model every existing consumer keeps using.
+func (rt *Runtime) maclawCfgFromItem(cfg corelib.AppConfig, index int) corelib.MaclawLLMConfig {
+	if len(cfg.MaclawLLMProviders) > index {
+		item := cfg.MaclawLLMProviders[index]
 		return corelib.MaclawLLMConfig{
 			URL:                      strings.TrimRight(item.URL, "/"),
 			Key:                      item.Key,

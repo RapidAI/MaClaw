@@ -6468,6 +6468,7 @@ ${instruction}`;
                             taskModelSettled={openTaskModel?.settled}
                             taskModelSavePending={openTaskModel?.savePending}
                             taskModelWhenSaved={openTaskModel?.whenSaved}
+                            taskModelCoding={openTaskModel?.coding}
                             availableProviders={quickProfileProviders}
                             onSwitchProvider={handleProfileQuickSwitchProvider}
                             currentModel={quickModel}

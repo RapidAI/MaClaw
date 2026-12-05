@@ -21,6 +21,8 @@ import {
     withLocalWorkspace,
     withRemoteWorkspace,
     withTaskPlace,
+    withTaskType,
+    withTaskCodingModel,
     withWorkflow,
     workspaceKindsForExpert,
     workspaceSummaryLabel,
@@ -1661,6 +1663,7 @@ describe('TaskConfigBar model chip', () => {
             llmProviderId: 'local',
             llmModel: 'coder',
         }));
+        expect(screen.queryByTestId('task-model-coding-follow')).toBeNull();
     });
 
     it('clears the pin when the chosen pair is the assignment', () => {
@@ -1742,5 +1745,100 @@ describe('TaskConfigBar model chip', () => {
         expect(next.taskType).toBe('coding');
         expect(next.llmProviderId).toBe('local');
         expect(next.llmModel).toBe('coder');
+    });
+
+    it('shows review and coding in the same menu and keeps an effective coding pair as a follow', () => {
+        const onChange = vi.fn();
+        const codingCatalog = {
+            ...catalog,
+            providers: [
+                { id: 'devin', name: 'Devin', model: 'swe-2-max', models: ['swe-2-max'] },
+                { id: 'local', name: 'Local', model: 'coder', models: ['coder', 'other-coder'] },
+            ],
+            codingImplement: { providerId: 'local', providerName: 'Local', model: 'coder' },
+        };
+        const draft = withTaskType(defaultTaskDraft(), 'coding');
+        renderBar(draft, onChange, { defaultExpanded: true, modelCatalog: codingCatalog });
+        openMoreSettings();
+        const chip = screen.getByTestId('task-config-chip-model');
+        expect(chip.textContent).toContain('跟随分配');
+        expect(chip.textContent).toContain('Local');
+        expect(chip.textContent).toContain('coder');
+        expect(chip.textContent).not.toContain('other-coder');
+        fireEvent.click(chip);
+        const menu = screen.getByTestId('task-model-popover');
+        expect(menu.textContent).toContain('审查');
+        expect(menu.textContent).toContain('编码');
+        expect(screen.getByTestId('task-model-follow').textContent).toContain('使用模型分配');
+        expect(screen.getByTestId('task-model-coding-follow').textContent).toContain('与审查相同');
+        fireEvent.click(screen.getByTestId('task-model-coding-option-coder'));
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            llmCodingProviderId: '',
+            llmCodingModel: '',
+        }));
+
+        onChange.mockClear();
+        fireEvent.click(screen.getByTestId('task-config-chip-model'));
+        fireEvent.click(screen.getByTestId('task-model-coding-option-other-coder'));
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            llmCodingProviderId: 'local',
+            llmCodingModel: 'other-coder',
+        }));
+    });
+
+    it('leaves 与审查相同 unselected when coding assignment differs, and pins the review model', () => {
+        const onChange = vi.fn();
+        const codingCatalog = {
+            ...catalog,
+            providers: [
+                { id: 'local', name: 'Local', model: 'review-model', models: ['review-model', 'coder-model'] },
+            ],
+            coding: { providerId: 'local', providerName: 'Local', model: 'review-model' },
+            codingImplement: { providerId: 'local', providerName: 'Local', model: 'coder-model' },
+        };
+        renderBar(withTaskType(defaultTaskDraft(), 'coding'), onChange, { defaultExpanded: true, modelCatalog: codingCatalog });
+        openMoreSettings();
+        fireEvent.click(screen.getByTestId('task-config-chip-model'));
+        const follow = screen.getByTestId('task-model-coding-follow');
+        expect(follow.textContent).toContain('与审查相同');
+        expect(follow.textContent).toContain('review-model');
+        expect(follow.textContent).not.toContain('coder-model');
+        expect(follow.style.fontWeight).toBe('400');
+        expect(screen.getByTestId('task-model-coding-option-coder-model').style.fontWeight).toBe('600');
+        fireEvent.click(follow);
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            llmCodingProviderId: 'local',
+            llmCodingModel: 'review-model',
+        }));
+
+        onChange.mockClear();
+        fireEvent.click(screen.getByTestId('task-config-chip-model'));
+        fireEvent.click(screen.getByTestId('task-model-coding-option-review-model'));
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            llmCodingProviderId: 'local',
+            llmCodingModel: 'review-model',
+        }));
+
+        onChange.mockClear();
+        fireEvent.click(screen.getByTestId('task-config-chip-model'));
+        fireEvent.click(screen.getByTestId('task-model-coding-option-coder-model'));
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+            llmCodingProviderId: '',
+            llmCodingModel: '',
+        }));
+    });
+
+    it('names both models on the same chip when coding differs from review', () => {
+        const draft = withTaskCodingModel(withTaskType(defaultTaskDraft(), 'coding'), 'devin', 'swe-2-max');
+        renderBar(draft, vi.fn(), { modelCatalog: catalog });
+        const chip = screen.getByTestId('task-config-chip-model');
+        expect(chip.textContent).toContain('Local');
+        expect(chip.textContent).toContain('coder');
+        expect(chip.textContent).toContain('Devin');
+        expect(chip.textContent).toContain('swe-2-max');
+        expect(chip.textContent).not.toContain('跟随分配');
+        expect(chip.getAttribute('title')).toContain('Devin');
+        expect(chip.getAttribute('title')).toContain('swe-2-max');
+        expect(chip.getAttribute('title')).toContain('默认来自模型分配');
     });
 });
