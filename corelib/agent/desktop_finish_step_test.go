@@ -111,6 +111,140 @@ func TestSayOnlyStepRejectsOtherActions(t *testing.T) {
 	}
 }
 
+func TestSayOnlyStepWinsOverAForcedFinish(t *testing.T) {
+	cb := &roomSayGateCallbacks{sayArmed: true, missing: true}
+	cb.armed = true
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"say","message":"你好"}`); rejected {
+		t.Fatalf("say rejected while finish was also armed: %+v", result)
+	}
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"finish"}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("finish was allowed on a say step: %+v rejected=%v", result, rejected)
+	}
+	if result, rejected := authorizeLoopTool(cb, "bash", `{}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("bash was allowed on a say step: %+v rejected=%v", result, rejected)
+	}
+}
+
+// roomSayHeldCallbacks is a room turn whose outcome review does not open
+// another look. The finish arm is what this double isolates.
+type roomSayHeldCallbacks struct {
+	roomSayGateCallbacks
+}
+
+func (g *roomSayHeldCallbacks) ReviewDesktopOutcome(string, string, []ConversationEntry, *ToolModelImage) DesktopOutcomeDecision {
+	return DesktopOutcomeDecision{}
+}
+
+func TestUnsaidRoomDoesNotArmFinish(t *testing.T) {
+	var enums []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Tools []map[string]interface{} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		enum := ""
+		if len(payload.Tools) == 1 {
+			fn, _ := payload.Tools[0]["function"].(map[string]interface{})
+			params, _ := fn["parameters"].(map[string]interface{})
+			props, _ := params["properties"].(map[string]interface{})
+			action, _ := props["action"].(map[string]interface{})
+			encoded, _ := json.Marshal(action["enum"])
+			enum = string(encoded)
+		}
+		enums = append(enums, enum)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"你好"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	desktop := tooldef.BuildToolDef("desktop", "desktop", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action":  map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "say", "finish"}},
+			"message": map[string]interface{}{"type": "string"},
+		},
+	})
+	cb := &roomSayHeldCallbacks{roomSayGateCallbacks: roomSayGateCallbacks{
+		finishGateCallbacks: finishGateCallbacks{mockCallbacks: mockCallbacks{
+			config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test"},
+			maxIter:   4,
+			sysPrompt: "sys",
+			tools:     []map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})},
+		}, needs: true},
+		missing: true,
+	}}
+	result := RunLoop(cb, "你好呀", nil, server.Client())
+	if result.Error != "" || result.Text != "你好" {
+		t.Fatalf("result=%+v enums %#v", result, enums)
+	}
+	if cb.armed {
+		t.Fatal("finish armed while the room say is still missing")
+	}
+	if len(enums) != 1 || enums[0] == `["finish"]` || enums[0] == `["say"]` {
+		t.Fatalf("enums %#v", enums)
+	}
+}
+
+func TestRoomArmsFinishAfterTheSayLands(t *testing.T) {
+	var enums []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Tools []map[string]interface{} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		enum := ""
+		if len(payload.Tools) == 1 {
+			fn, _ := payload.Tools[0]["function"].(map[string]interface{})
+			params, _ := fn["parameters"].(map[string]interface{})
+			props, _ := params["properties"].(map[string]interface{})
+			action, _ := props["action"].(map[string]interface{})
+			encoded, _ := json.Marshal(action["enum"])
+			enum = string(encoded)
+		}
+		enums = append(enums, enum)
+		switch len(enums) {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"做好了"},"finish_reason":"stop"}]}`)
+		case 2:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-finish","type":"function","function":{"name":"desktop","arguments":"{\"action\":\"finish\",\"outcome\":\"done\",\"text\":\"做好了\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		default:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"做好了"},"finish_reason":"stop"}]}`)
+		}
+	}))
+	defer server.Close()
+	desktop := tooldef.BuildToolDef("desktop", "desktop", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action":  map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "say", "finish"}},
+			"message": map[string]interface{}{"type": "string"},
+		},
+	})
+	cb := &roomSayHeldCallbacks{roomSayGateCallbacks: roomSayGateCallbacks{
+		finishGateCallbacks: finishGateCallbacks{mockCallbacks: mockCallbacks{
+			config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test"},
+			maxIter:   4,
+			sysPrompt: "sys",
+			tools:     []map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})},
+		}, needs: true},
+		missing: false,
+	}}
+	result := RunLoop(cb, "你好呀", nil, server.Client())
+	if result.Error != "" || result.Text != "做好了" {
+		t.Fatalf("result=%+v enums %#v", result, enums)
+	}
+	if len(enums) < 2 || enums[1] != `["finish"]` {
+		t.Fatalf("enums %#v", enums)
+	}
+	if len(cb.calls) != 1 || !strings.Contains(cb.calls[0], "finish") {
+		t.Fatalf("calls %#v", cb.calls)
+	}
+	if cb.armed {
+		t.Fatal("finish stayed armed after it ran")
+	}
+}
+
 func TestSayOnlyStepStaysArmedWhenTheRoomMissesIt(t *testing.T) {
 	cb := &roomSayGateCallbacks{sayArmed: true, missing: true}
 	clearDesktopRoomSayAfterRun(cb, "desktop", `{"action":"say","message":"你好"}`)

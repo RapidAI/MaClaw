@@ -97,6 +97,12 @@ export interface TaskDraft {
      */
     llmProviderId?: string;
     llmModel?: string;
+    /**
+     * 编程任务单独的编码模型。两者都空 = 跟随审查模型（审查变了，编码跟着变）。
+     * 只填一边不算指定。会话任务不用这两项。
+     */
+    llmCodingProviderId?: string;
+    llmCodingModel?: string;
 }
 
 /** 从模板库、工作流页、专家卡片或任务右键菜单带入新建任务页的预填。 */
@@ -145,6 +151,8 @@ export function defaultTaskDraft(): TaskDraft {
         machine: null,
         llmProviderId: '',
         llmModel: '',
+        llmCodingProviderId: '',
+        llmCodingModel: '',
     };
 }
 
@@ -158,6 +166,22 @@ export function withTaskModel(draft: TaskDraft, providerId: string, model: strin
 
 export function taskModelPinned(draft: TaskDraft | null | undefined): boolean {
     return !!String(draft?.llmProviderId || '').trim() && !!String(draft?.llmModel || '').trim();
+}
+
+export function withTaskCodingModel(draft: TaskDraft, providerId: string, model: string): TaskDraft {
+    const id = String(providerId || '').trim();
+    const next = String(model || '').trim();
+    if (!id || !next) return { ...draft, llmCodingProviderId: '', llmCodingModel: '' };
+    return { ...draft, llmCodingProviderId: id, llmCodingModel: next };
+}
+
+export function taskCodingModelPinned(draft: TaskDraft | null | undefined): boolean {
+    return !!String(draft?.llmCodingProviderId || '').trim() && !!String(draft?.llmCodingModel || '').trim();
+}
+
+/** 审查或编码任一被单独指定，都算这个任务改过模型。 */
+export function taskAnyModelPinned(draft: TaskDraft | null | undefined): boolean {
+    return taskModelPinned(draft) || (draft?.taskType === 'coding' && taskCodingModelPinned(draft));
 }
 
 export function withRunWindow(draft: TaskDraft, runWindow: RunWindow): TaskDraft {
@@ -204,7 +228,7 @@ export function isDraftDefault(draft: TaskDraft): boolean {
         && !draft.workspace.localPath
         && !draft.machine
         && draft.place !== 'cloud'
-        && !taskModelPinned(draft);
+        && !taskAnyModelPinned(draft);
 }
 
 /** 位置切到云端或回到本机。只改执行位置，专家、类型、工作流、工作空间保持原样。 */

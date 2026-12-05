@@ -1,5 +1,6 @@
 import {
     immediateRunWindow,
+    taskCodingModelPinned,
     taskModelPinned,
     type RunWindow,
     type TaskDraft,
@@ -26,6 +27,8 @@ export interface RunWindowDraftPayload {
     latexTemplateName: string;
     llmProviderId?: string;
     llmModel?: string;
+    llmCodingProviderId?: string;
+    llmCodingModel?: string;
     /** 云端位置。缺省是本机。与工作空间的 cloud 不是同一件事。 */
     place?: 'local' | 'cloud';
 }
@@ -139,6 +142,10 @@ export function runWindowCreateRequest(name: string, prompt: string, initialMess
                 llmProviderId: String(draft.llmProviderId || "").trim(),
                 llmModel: String(draft.llmModel || "").trim(),
             } : {}),
+            ...(draft.taskType === "coding" && taskCodingModelPinned(draft) ? {
+                llmCodingProviderId: String(draft.llmCodingProviderId || "").trim(),
+                llmCodingModel: String(draft.llmCodingModel || "").trim(),
+            } : {}),
             ...(draft.place === "cloud" ? { place: "cloud" as const } : {}),
         },
     };
@@ -173,6 +180,8 @@ export function taskDraftFromRunWindow(task: RunWindowTaskRecord): TaskDraft {
         latexTemplateName: stored.latexTemplateName || null,
         llmProviderId: stored.llmProviderId || "",
         llmModel: stored.llmModel || "",
+        llmCodingProviderId: stored.llmCodingProviderId || "",
+        llmCodingModel: stored.llmCodingModel || "",
         place: stored.place === "cloud" ? "cloud" : "local",
         runWindow: immediateRunWindow(),
     };

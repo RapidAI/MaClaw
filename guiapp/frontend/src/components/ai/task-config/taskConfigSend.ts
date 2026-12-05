@@ -11,7 +11,7 @@
  */
 import { describeTaskTitle } from "../describeTaskTitle";
 import { isLatexExpertId, LATEX_BLANK_TEMPLATE_ID } from "../../../utils/latexTemplates";
-import { codingDirectoryRequired, isDraftDefault, taskModelPinned, WORKFLOW_AUTO, type RemoteTarget, type TaskDraft } from "./taskDraft";
+import { codingDirectoryRequired, isDraftDefault, taskCodingModelPinned, taskModelPinned, WORKFLOW_AUTO, type RemoteTarget, type TaskDraft } from "./taskDraft";
 import { tailText } from "../../../i18n/mnTail"
 
 /** 与 wailsjs main.TaskCreateOptions 字段对齐（普通对象，直接可序列化）。 */
@@ -30,6 +30,9 @@ export interface UnifiedTaskCreateOptions {
     /** Set together. Omitted when this task follows 模型分配. */
     llmProviderId?: string;
     llmModel?: string;
+    /** Programming task only. Omitted when coding follows the review model. */
+    llmCodingProviderId?: string;
+    llmCodingModel?: string;
 }
 
 /** 打开新任务页签并自动发送首条消息的导航载荷（EVENT_OPEN_TASK_LAUNCH）。 */
@@ -117,6 +120,10 @@ export function draftToTaskCreateOptions(text: string, draft: TaskDraft): Unifie
     if (taskModelPinned(draft)) {
         base.llmProviderId = String(draft.llmProviderId || "").trim();
         base.llmModel = String(draft.llmModel || "").trim();
+    }
+    if (draft.taskType === "coding" && taskCodingModelPinned(draft)) {
+        base.llmCodingProviderId = String(draft.llmCodingProviderId || "").trim();
+        base.llmCodingModel = String(draft.llmCodingModel || "").trim();
     }
     if (base.workflowTemplateId) {
         // v1：参数槽弹窗未接入，带空参数对象创建，缺槽位由后端 SubmitForm 兜底。

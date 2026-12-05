@@ -868,6 +868,10 @@ export function SetTaskLLMChoice(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetTaskLLMChoice'](arg1, arg2, arg3);
 }
 
+export function SetTaskCodingLLMChoice(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetTaskCodingLLMChoice'](arg1, arg2, arg3);
+}
+
 // MANUAL SYNC: mirrors guiapp/task_type_suggest.go SuggestNewTaskType.
 export function SuggestNewTaskType(arg1) {
   return window['go']['main']['App']['SuggestNewTaskType'](arg1);

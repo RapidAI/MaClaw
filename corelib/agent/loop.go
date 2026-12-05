@@ -4285,12 +4285,23 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// model step whose only callable tool is finish (tool_choice).
 			// One try. A model that still does not call it ends on the
 			// measured outcome, not on this missing call.
+			// A group room that still has no action=say cannot take that
+			// step. Finish is refused until the say lands, and the finish
+			// tool list cannot call say, so the iteration cannot reach the
+			// room. The say looks already ran. After the say lands, a later
+			// stop can still arm finish once.
 			if !desktopFinishForced && iteration+1 < maxIter {
 				if gate, ok := cb.(DesktopFinishGate); ok && gate.DesktopNeedsFinish() {
-					desktopFinishForced = true
-					gate.ArmDesktopFinishStep()
-					disposeSurface(ToolSurfaceResponseSettled)
-					continue
+					roomUnsaid := false
+					if say, ok := cb.(DesktopRoomSayGate); ok && say.DesktopRoomSayStillMissing() {
+						roomUnsaid = true
+					}
+					if !roomUnsaid {
+						desktopFinishForced = true
+						gate.ArmDesktopFinishStep()
+						disposeSurface(ToolSurfaceResponseSettled)
+						continue
+					}
 				}
 			}
 			// Note: we do NOT call cb.OnToken here. The final text is returned
@@ -6628,6 +6639,11 @@ func canonicalCallArgs(raw string) (string, bool) {
 
 func authorizeLoopTool(cb LoopCallbacks, name, argsJSON string) (ToolExecutionResult, bool) {
 	dualEval := resolveDualEvalDecision(cb, name, argsJSON)
+	// sayCall is a say the room step already accepted. That step and a
+	// finish step can both be armed on the last iteration: the tool list
+	// and tool_choice keep say, and finish text is not posted to the room.
+	// Skipping only the finish gate leaves the other authorizers in place.
+	sayCall := false
 	if say, ok := cb.(DesktopRoomSayGate); ok {
 		if armed, sayTool := say.DesktopRoomSayArmed(); armed && sayTool != "" {
 			if strings.TrimSpace(name) != strings.TrimSpace(sayTool) || desktopCalledAction(argsJSON) != "say" {
@@ -6636,15 +6652,18 @@ func authorizeLoopTool(cb LoopCallbacks, name, argsJSON string) (ToolExecutionRe
 					Outcome: ToolExecutionOutcomeError,
 				}, true
 			}
+			sayCall = true
 		}
 	}
-	if gate, ok := cb.(DesktopFinishGate); ok {
-		if armed, finishTool := gate.DesktopFinishArmed(); armed && finishTool != "" {
-			if strings.TrimSpace(name) != strings.TrimSpace(finishTool) || desktopCalledAction(argsJSON) != "finish" {
-				return ToolExecutionResult{
-					Result:  "Error: this step may only call " + strings.TrimSpace(finishTool) + " with action=finish",
-					Outcome: ToolExecutionOutcomeError,
-				}, true
+	if !sayCall {
+		if gate, ok := cb.(DesktopFinishGate); ok {
+			if armed, finishTool := gate.DesktopFinishArmed(); armed && finishTool != "" {
+				if strings.TrimSpace(name) != strings.TrimSpace(finishTool) || desktopCalledAction(argsJSON) != "finish" {
+					return ToolExecutionResult{
+						Result:  "Error: this step may only call " + strings.TrimSpace(finishTool) + " with action=finish",
+						Outcome: ToolExecutionOutcomeError,
+					}, true
+				}
 			}
 		}
 	}

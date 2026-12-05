@@ -18157,6 +18157,8 @@ export namespace main {
 	    keepExpertSession?: boolean;
 	    llmProviderId?: string;
 	    llmModel?: string;
+	    llmCodingProviderId?: string;
+	    llmCodingModel?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new TaskCreateOptions(source);
@@ -18176,6 +18178,8 @@ export namespace main {
 	        this.keepExpertSession = source["keepExpertSession"];
 	        this.llmProviderId = source["llmProviderId"];
 	        this.llmModel = source["llmModel"];
+	        this.llmCodingProviderId = source["llmCodingProviderId"];
+	        this.llmCodingModel = source["llmCodingModel"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
