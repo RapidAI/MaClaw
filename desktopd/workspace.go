@@ -96,6 +96,14 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 	if name == "" {
 		return "", ErrInvalid
 	}
+	// Set only after the old container is removed. A first create and a
+	// start of an already-correct workspace do not refresh.
+	moved := false
+	defer func() {
+		if moved {
+			s.refreshIsolationProxyModes(ctx)
+		}
+	}()
 	image, derived, err := s.workspaceImage(ctx, spec)
 	if err != nil {
 		return "", err
@@ -137,10 +145,14 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 		}
 		if needRecreate {
 			log.Printf("desktopd: recreating workspace %s (%s)", name, reason)
-			if _, err := s.docker(ctx, "rm", "-f", name); err != nil {
+			if err := s.removeRuntimeContainer(ctx, name); err != nil {
 				return "", err
 			}
 			exists = false
+			moved = true
+			// Package seeding below can outlast the lookup gap. Drop the freed
+			// address now. The deferred reload records the replacement.
+			s.refreshIsolationProxyModes(ctx)
 		} else if parts[0] == "true" {
 			s.noteWorkspaceUse(name)
 			return name, nil
@@ -266,8 +278,10 @@ func (s *Service) reapWorkspaces(ctx context.Context, maxIdle time.Duration) {
 			if s.userBusy(tenantID, userID) {
 				return nil
 			}
-			_, err := s.docker(context.WithoutCancel(ctx), "stop", "--time", workspaceStopGrace, name)
-			return err
+			// The workspace shares its owner's proxy mode. Stopping it
+			// frees the bridge address, so this uses the same reload as
+			// every other observed stop.
+			return s.stopContainerGrace(context.WithoutCancel(ctx), name, workspaceStopGrace)
 		})
 		if err != nil {
 			log.Printf("[desktopd] workspace stop failed container=%s: %v", name, err)

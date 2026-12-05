@@ -123,7 +123,8 @@ func IsolationNetworkCreateArgs(name, device string) []string {
 }
 
 // IsolationBridgeOptionsDrift reads the inspect line
-// name|icc|masquerade|ipv6|gateway. Absent icc is drift (Docker's default
+// name|icc|masquerade|ipv6|gateway. Fields after the gateway (id, subnet)
+// are log-only and are ignored here. Absent icc is drift (Docker's default
 // is on). Absent or false IPv6 is fine. Masquerade "false" is drift.
 // The returned gateway is not validated here.
 func IsolationBridgeOptionsDrift(wantDevice, inspected string) (gateway string, drift bool) {
@@ -148,7 +149,7 @@ func IsolationBridgeOptionsDrift(wantDevice, inspected string) (gateway string, 
 	return gateway, drift
 }
 
-const isolationBridgeInspectFormat = `{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}|{{index .Options "com.docker.network.enable_ipv6"}}|{{range .IPAM.Config}}{{.Gateway}}{{end}}`
+const isolationBridgeInspectFormat = `{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}|{{index .Options "com.docker.network.enable_ipv6"}}|{{range .IPAM.Config}}{{.Gateway}}{{end}}|{{.Id}}|{{range .IPAM.Config}}{{.Subnet}}{{end}}`
 
 // IsolationNetworkReason picks one recreate sentence.
 //
@@ -352,6 +353,184 @@ func IsolationARPRules(backend, veth, ip, mac string) [][]string {
 	default:
 		return nil
 	}
+}
+
+// isolationIP6ForwardJumpShouldDrop reports whether rollback may delete
+// `ip6tables -D FORWARD -j DOCKER-USER`. dump is a successful
+// `ip6tables -S DOCKER-USER`. A list error is not a dump: the caller keeps
+// the jump. -N and -P lines, and our own `-j MACLAW-ISOLATION6`, are
+// ignored. Any other -A or -I rule belongs to Docker, so the FORWARD jump
+// stays. Rollback never flushes DOCKER-USER.
+func isolationIP6ForwardJumpShouldDrop(dump string) bool {
+	for _, line := range strings.Split(dump, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || (fields[0] != "-A" && fields[0] != "-I") {
+			continue
+		}
+		if isolationIP6OwnJump(fields) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isolationIP6OwnJump is the single rule IsolationIPv6Prelude inserts into
+// DOCKER-USER. A match in front of -j is Docker's rule, even when the
+// target is our chain.
+func isolationIP6OwnJump(fields []string) bool {
+	if len(fields) < 4 || fields[1] != "DOCKER-USER" {
+		return false
+	}
+	jumpAt := -1
+	for i := 2; i+1 < len(fields); i++ {
+		if fields[i] == "-j" {
+			jumpAt = i
+			break
+		}
+	}
+	if jumpAt < 0 || fields[jumpAt+1] != IsolationChainIP6 || jumpAt+2 != len(fields) {
+		return false
+	}
+	switch fields[0] {
+	case "-A":
+		return jumpAt == 2
+	case "-I":
+		if jumpAt != 3 {
+			return false
+		}
+		for _, r := range fields[2] {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return fields[2] != ""
+	default:
+		return false
+	}
+}
+
+// isolationRollbackFirewallArgs is the flag-off teardown after every
+// running container has left the isolation bridges. dropIP6Forward is the
+// caller's decision from a successful ip6tables -S. ebtablesListing and
+// nftListing are successful listings; an empty string (including a failed
+// list) deletes nothing from that ARP backend. Source pins leave with
+// MACLAW-ISOLATION-RAW. DOCKER-USER itself is never flushed.
+func isolationRollbackFirewallArgs(bin string, dropIP6Forward bool, ebtablesListing, nftListing string) [][]string {
+	if strings.TrimSpace(bin) == "" {
+		bin = "iptables"
+	}
+	commands := [][]string{
+		{bin, "-D", "INPUT", "-j", IsolationChainInput},
+		{bin, "-D", "DOCKER-USER", "-j", IsolationChainFilter},
+		{bin, "-t", "raw", "-D", "PREROUTING", "-j", IsolationChainRaw},
+	}
+	if dropIP6Forward {
+		commands = append(commands, []string{"ip6tables", "-D", "FORWARD", "-j", "DOCKER-USER"})
+	}
+	commands = append(commands,
+		[]string{"ip6tables", "-D", "DOCKER-USER", "-j", IsolationChainIP6},
+		[]string{bin, "-t", "filter", "-F", IsolationChainInput},
+		[]string{bin, "-t", "filter", "-X", IsolationChainInput},
+		[]string{bin, "-t", "filter", "-F", IsolationChainFilter},
+		[]string{bin, "-t", "filter", "-X", IsolationChainFilter},
+		[]string{bin, "-t", "raw", "-F", IsolationChainRaw},
+		[]string{bin, "-t", "raw", "-X", IsolationChainRaw},
+		[]string{"ip6tables", "-F", IsolationChainIP6},
+		[]string{"ip6tables", "-X", IsolationChainIP6},
+	)
+	commands = append(commands, isolationEbtablesRollbackArgs(ebtablesListing)...)
+	commands = append(commands, isolationNftRollbackArgs(nftListing)...)
+	return commands
+}
+
+// isolationEbtablesRollbackArgs deletes only ARP drops. --Lx lines that
+// are not `--arp-ip-src` / `--arp-mac-src` plus `-j DROP` stay, including
+// an unrelated ACCEPT. The first -A becomes -D.
+func isolationEbtablesRollbackArgs(listing string) [][]string {
+	var out [][]string
+	for _, line := range strings.Split(listing, "\n") {
+		fields := strings.Fields(line)
+		if !ebtablesOwnARPDrop(fields) {
+			continue
+		}
+		swapped := false
+		for i, field := range fields {
+			if field == "-A" {
+				fields[i] = "-D"
+				swapped = true
+				break
+			}
+		}
+		if !swapped {
+			continue
+		}
+		argv := make([]string, 0, len(fields)+3)
+		argv = append(argv, "ebtables", "-t", "nat")
+		argv = append(argv, fields...)
+		out = append(out, argv)
+	}
+	return out
+}
+
+func ebtablesOwnARPDrop(fields []string) bool {
+	arp := false
+	drop := false
+	for i, field := range fields {
+		if field == "--arp-ip-src" || field == "--arp-mac-src" {
+			arp = true
+		}
+		if field == "-j" && i+1 < len(fields) && fields[i+1] == "DROP" {
+			drop = true
+		}
+	}
+	return arp && drop
+}
+
+// isolationNftRollbackArgs deletes bridge maclaw prerouting rules that
+// match the redroid ARP lock and carry `# handle N`. An accept on another
+// interface, or a rule with no handle, is left in place.
+func isolationNftRollbackArgs(listing string) [][]string {
+	var out [][]string
+	for _, line := range strings.Split(listing, "\n") {
+		handle, ok := nftOwnARPHandle(line)
+		if !ok {
+			continue
+		}
+		out = append(out, []string{"nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", handle})
+	}
+	return out
+}
+
+func nftOwnARPHandle(line string) (string, bool) {
+	fields := strings.Fields(line)
+	has := map[string]bool{}
+	handle := ""
+	for i, field := range fields {
+		has[strings.Trim(field, `"'`)] = true
+		if field == "#" && i+2 < len(fields) && fields[i+1] == "handle" && nftHandleDigits(fields[i+2]) {
+			handle = fields[i+2]
+		}
+	}
+	if handle == "" || !has["arp"] || !has["saddr"] || !has["!="] || !has["drop"] {
+		return "", false
+	}
+	if !has["ip"] && !has["ether"] {
+		return "", false
+	}
+	return handle, true
+}
+
+func nftHandleDigits(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // IsolationRuleText joins argv with spaces and rules with newlines. The

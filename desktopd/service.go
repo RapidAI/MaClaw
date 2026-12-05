@@ -246,6 +246,9 @@ type Service struct {
 	isolationARP            string
 	isolationIPTables       string
 	isolationListenPort     string
+	// isolationVethSig is the last logged veth|ip|mac. A repeat lock with
+	// the same signature does not log again.
+	isolationVethSig map[string]string
 }
 
 // configuredDesktopProxy is the URL the operator configured: the panel's
@@ -373,6 +376,15 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 	// reason, including when the bit was set by mistake. create-start
 	// below does not read the bit.
 	runningRecreate := spec.sweepRunningRecreate && current.Running
+	// Set only after rm. A wake that replaces a stopped desktop releases
+	// the old address too, and so does a run that fails after the rm.
+	// A first create does not.
+	removed := false
+	defer func() {
+		if removed {
+			s.refreshIsolationProxyModes(ctx)
+		}
+	}()
 	if reason := s.recreateReason(current, spec); reason != "" {
 		if !runningRecreate {
 			if err := s.requireWakeToStart(spec, "create-recreate"); err != nil {
@@ -390,7 +402,9 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 		writeCtx, cancelWrite := loginWriteContext(ctx)
 		s.flushBrowser(writeCtx, name, spec.TenantID, spec.UserID)
 		// rm -f kills the container at once. Stop first so pid 1 can finish
-		// writing the website login into this user's profile.
+		// writing the website login into this user's profile. The stop
+		// itself returns the bridge address to IPAM, before the commit
+		// and the rm below, so the proxy map is reloaded there too.
 		_ = s.stopContainer(writeCtx, name)
 		cancelWrite()
 		// The committed layer is labelled with the image the OLD container came
@@ -404,10 +418,14 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 				return Desktop{}, err
 			}
 		}
-		if _, err := s.docker(ctx, "rm", "-f", name); err != nil {
+		if err := s.removeRuntimeContainer(ctx, name); err != nil {
 			return Desktop{}, err
 		}
 		current.Exists = false
+		removed = true
+		// Drop the freed address before resolve and run. The deferred
+		// reload records whatever replaced it.
+		s.refreshIsolationProxyModes(ctx)
 	}
 	image, err := s.resolveImage(ctx, spec)
 	if err != nil {
@@ -1451,10 +1469,33 @@ const desktopStopGrace = "25"
 const desktopHoldCommand = `trap 'python3 /desktop_supervisor.py flush "$MACLAW_DESKTOP_KEY"; exit 0' TERM INT; python3 /desktop_supervisor.py boot >>/tmp/maclaw-boot.log 2>&1 & sleep infinity & wait`
 
 func (s *Service) stopContainer(ctx context.Context, name string) error {
-	_, err := s.docker(ctx, "stop", "--time", desktopStopGrace, name)
+	return s.stopContainerGrace(ctx, name, desktopStopGrace)
+}
+
+// stopContainerGrace is the one docker stop for a container whose bridge
+// address is in the proxy map. grace is the --time value: a desktop must
+// outlast the browser flush, a workspace does not. dockerd returns the
+// address to IPAM as the container exits. A stop this process observed
+// forgets that container's addresses before the reload, so a failed
+// listing cannot keep them mapped to the previous owner.
+func (s *Service) stopContainerGrace(ctx context.Context, name, grace string) error {
+	_, err := s.docker(ctx, "stop", "--time", grace, name)
 	if err != nil && !missingObject(err) {
+		// dockerd releases the sandbox as the container exits, and that
+		// can already have happened when this process observes a cancel.
+		// A real docker error leaves the container up, so the address
+		// stays mapped.
+		if ctx != nil && ctx.Err() != nil {
+			s.forgetProxyHolder(name)
+			s.refreshIsolationProxyModes(ctx)
+		}
 		return err
 	}
+	// Stopped, already stopped, or already gone. Drop only this
+	// container's addresses before the reload. A workspace or phone that
+	// shares the mode key keeps its own mapping when the listing fails.
+	s.forgetProxyHolder(name)
+	s.refreshIsolationProxyModes(ctx)
 	return nil
 }
 

@@ -194,7 +194,8 @@ func (p *ForwardProxy) Start(ctx context.Context) error {
 }
 
 // listenAddrs is Addrs when the caller set a list, otherwise the single Addr.
-// Order is kept. Duplicates are dropped.
+// Order is kept. A repeated concrete host:port is dropped. Port 0 is not a
+// duplicate: each listen is a distinct ephemeral socket.
 func (p *ForwardProxy) listenAddrs() []string {
 	raw := p.cfg.Addrs
 	if len(raw) == 0 {
@@ -203,6 +204,11 @@ func (p *ForwardProxy) listenAddrs() []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, addr := range raw {
+		_, port, err := net.SplitHostPort(addr)
+		if err == nil && port == "0" {
+			out = append(out, addr)
+			continue
+		}
 		if seen[addr] {
 			continue
 		}

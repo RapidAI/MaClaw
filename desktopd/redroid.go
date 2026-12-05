@@ -95,9 +95,14 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 		if err := s.stopContainer(ctx, resolved.Container); err != nil {
 			return Session{}, err
 		}
-		if _, err := s.docker(ctx, "rm", "-f", resolved.Container); err != nil && !missingObject(err) {
+		if err := s.removeRuntimeContainer(ctx, resolved.Container); err != nil && !missingObject(err) {
 			return Session{}, err
 		}
+		// Boot wait below is far longer than the proxy lookup gap. The stop
+		// above already dropped the address; this reload covers an rm that
+		// freed one the stop did not. A missing container is already gone.
+		// A docker rm error keeps the map. A cancelled caller already reloaded it.
+		s.refreshIsolationProxyModes(ctx)
 		current = redroidState{}
 	}
 	if !current.Exists {
@@ -239,7 +244,19 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 	if err != nil {
 		return err
 	}
-	return s.runRedroidArgs(ctx, args)
+	if err := s.runRedroidArgs(ctx, args); err != nil {
+		return err
+	}
+	if !s.userIsolation() {
+		return nil
+	}
+	// The privileged veth is locked before this returns, so the open path
+	// does not reach adb while the phone can still spoof a source address.
+	if err := s.lockRedroidVeth(ctx, resolved.Container); err != nil {
+		s.noteIsolationPending(resolved.Container, true)
+		return err
+	}
+	return nil
 }
 
 // runRedroidArgs is the only docker entry for a redroid create. It refuses

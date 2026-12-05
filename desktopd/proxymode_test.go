@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,6 +22,36 @@ func modeStoreWith(t *testing.T, dir string, ips map[string]string) *ProxyModeSt
 		}
 		return out, nil
 	})
+}
+
+func TestIsolationProxyRefreshKeepsNewest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	store := NewProxyModeStore("", func(context.Context) (map[string]string, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(started)
+			<-release
+			return map[string]string{"10.0.0.1": "old"}, nil
+		}
+		return map[string]string{"10.0.0.1": "new"}, nil
+	})
+	done := make(chan struct{})
+	go func() {
+		store.refresh(context.Background(), true)
+		close(done)
+	}()
+	<-started
+	store.refresh(context.Background(), true)
+	close(release)
+	<-done
+	store.mu.Lock()
+	got := store.ips["10.0.0.1"]
+	store.mu.Unlock()
+	if got != "new" || calls.Load() != 2 {
+		t.Fatalf("map=%q calls=%d", got, calls.Load())
+	}
 }
 
 func TestNormalizeProxyMode(t *testing.T) {

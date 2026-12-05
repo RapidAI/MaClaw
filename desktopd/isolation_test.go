@@ -365,3 +365,117 @@ func TestIsolationLegacyListenerFollowsPendingCount(t *testing.T) {
 		t.Fatal("absent icc was not drift")
 	}
 }
+
+func TestIsolationIP6ForwardJumpDrop(t *testing.T) {
+	own := "-N DOCKER-USER\n-P DOCKER-USER ACCEPT\n-A DOCKER-USER -j " + IsolationChainIP6 + "\n"
+	if !isolationIP6ForwardJumpShouldDrop("") || !isolationIP6ForwardJumpShouldDrop("-N DOCKER-USER\n-P DOCKER-USER ACCEPT\n") {
+		t.Fatal("an empty DOCKER-USER kept the FORWARD jump")
+	}
+	if !isolationIP6ForwardJumpShouldDrop(own) {
+		t.Fatal("our jump alone kept the FORWARD jump")
+	}
+	if !isolationIP6ForwardJumpShouldDrop("-I DOCKER-USER 1 -j " + IsolationChainIP6 + "\n") {
+		t.Fatal("the inserted form of our jump kept the FORWARD jump")
+	}
+	withReturn := own + "-A DOCKER-USER -j RETURN\n"
+	if isolationIP6ForwardJumpShouldDrop(withReturn) {
+		t.Fatal("Docker RETURN was treated as our rule")
+	}
+	if isolationIP6ForwardJumpShouldDrop("-A DOCKER-USER -j RETURN\n") {
+		t.Fatal("a Docker-only chain dropped FORWARD")
+	}
+	if isolationIP6ForwardJumpShouldDrop("-A DOCKER-USER -p ipv6-icmp -j " + IsolationChainIP6 + "\n") {
+		t.Fatal("a matched jump to our chain dropped FORWARD")
+	}
+}
+
+func TestIsolationRollbackFirewallArgs(t *testing.T) {
+	ebt := "" +
+		"-P PREROUTING ACCEPT\n" +
+		"-A PREROUTING -i docker0 -j ACCEPT\n" +
+		"-A PREROUTING -i veth0 ! --arp-ip-src 172.19.0.2 -j DROP\n" +
+		"-A PREROUTING -i veth0 ! --arp-mac-src 02:42:ac:13:00:02 -j DROP\n" +
+		"-A PREROUTING -i veth0 --arp-ip-src 172.19.0.2 -j ACCEPT\n"
+	nft := "" +
+		"iifname \"veth0\" arp saddr ip != 172.19.0.2 drop # handle 5\n" +
+		"iifname \"veth0\" arp saddr ether != 02:42:ac:13:00:02 drop # handle 6\n" +
+		"iifname \"docker0\" accept # handle 7\n" +
+		"arp saddr ip != 172.19.0.9 drop\n"
+	kept := isolationRollbackFirewallArgs("iptables", false, ebt, nft)
+	if ruleArgv(kept, "ip6tables", "-D", "FORWARD", "-j", "DOCKER-USER") {
+		t.Fatal("Docker-owned DOCKER-USER still deleted FORWARD")
+	}
+	if !ruleArgv(kept, "ip6tables", "-D", "DOCKER-USER", "-j", IsolationChainIP6) {
+		t.Fatal("MACLAW-ISOLATION6 jump was not deleted")
+	}
+	if !ruleArgv(kept, "iptables", "-t", "raw", "-F", IsolationChainRaw) || !ruleArgv(kept, "iptables", "-t", "raw", "-X", IsolationChainRaw) {
+		t.Fatalf("source pin chain was not removed: %v", kept)
+	}
+	if flushedDockerUser(kept) {
+		t.Fatalf("DOCKER-USER was flushed: %v", kept)
+	}
+	if !ruleArgv(kept, "ebtables", "-t", "nat", "-D", "PREROUTING", "-i", "veth0", "!", "--arp-ip-src", "172.19.0.2", "-j", "DROP") {
+		t.Fatal("arp ip drop was not deleted")
+	}
+	if !ruleArgv(kept, "ebtables", "-t", "nat", "-D", "PREROUTING", "-i", "veth0", "!", "--arp-mac-src", "02:42:ac:13:00:02", "-j", "DROP") {
+		t.Fatal("arp mac drop was not deleted")
+	}
+	if ruleArgv(kept, "ebtables", "-t", "nat", "-D", "PREROUTING", "-i", "docker0", "-j", "ACCEPT") {
+		t.Fatal("unrelated ebtables ACCEPT was deleted")
+	}
+	if ruleArgv(kept, "ebtables", "-t", "nat", "-D", "PREROUTING", "-i", "veth0", "--arp-ip-src", "172.19.0.2", "-j", "ACCEPT") {
+		t.Fatal("arp ACCEPT was deleted")
+	}
+	if !ruleArgv(kept, "nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", "5") ||
+		!ruleArgv(kept, "nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", "6") {
+		t.Fatal("nft arp handles were not deleted")
+	}
+	if ruleArgv(kept, "nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", "7") {
+		t.Fatal("unrelated nft handle was deleted")
+	}
+	dropped := isolationRollbackFirewallArgs("iptables", true, "", "")
+	if !ruleArgv(dropped, "ip6tables", "-D", "FORWARD", "-j", "DOCKER-USER") {
+		t.Fatal("our FORWARD jump was kept when DOCKER-USER had no other rule")
+	}
+	if flushedDockerUser(dropped) {
+		t.Fatal("empty DOCKER-USER was flushed")
+	}
+	for _, argv := range dropped {
+		if len(argv) > 0 && (argv[0] == "ebtables" || argv[0] == "nft") {
+			t.Fatalf("empty ARP listings still deleted: %v", argv)
+		}
+	}
+	if args := isolationRollbackFirewallArgs("", false, "", ""); !ruleArgv(args, "iptables", "-D", "INPUT", "-j", IsolationChainInput) {
+		t.Fatal("empty iptables bin did not default")
+	}
+}
+
+func ruleArgv(rules [][]string, want ...string) bool {
+	for _, rule := range rules {
+		if len(rule) != len(want) {
+			continue
+		}
+		match := true
+		for i := range want {
+			if rule[i] != want[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func flushedDockerUser(rules [][]string) bool {
+	for _, rule := range rules {
+		for i := 0; i+1 < len(rule); i++ {
+			if (rule[i] == "-F" || rule[i] == "-X") && rule[i+1] == "DOCKER-USER" {
+				return true
+			}
+		}
+	}
+	return false
+}

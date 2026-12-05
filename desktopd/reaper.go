@@ -157,6 +157,12 @@ func (r *reaper) stopOne(ctx context.Context, s *Service, container, tenantID, u
 	}
 	if !running {
 		log.Printf("[desktopd] reaped idle desktop container=%s tenant=%s user=%s via=container-already-stopped", container, tenantID, userID)
+		// The container is already down, so this path never reaches
+		// stopContainer. dockerd released the bridge address on the exit
+		// this process did not perform. Forget it before the reload; a
+		// failed listing would otherwise keep the previous owner's mode.
+		s.forgetProxyHolder(container)
+		s.refreshIsolationProxyModes(stopCtx)
 		return nil
 	}
 	busy, busyErr := s.containerHasBusyBot(stopCtx, container)

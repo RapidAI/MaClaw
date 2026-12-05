@@ -211,6 +211,20 @@ func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool, mode
 	}
 	prev := strings.TrimSuffix(state, ":state") + ":prev"
 	backup := ""
+	// A removed desktop or workspace frees a bridge address the proxy
+	// already maps. stopContainer reloads as soon as the desktop stops,
+	// because that address is back in IPAM before these deletes. The
+	// volume copy below can run longer than the lookup gap, so the map
+	// is reloaded once more after both deletes and before that copy. A
+	// docker rm error leaves that container's address mapped. A cancelled
+	// delete reloads before returning. Neither container present is not
+	// a release.
+	removed := false
+	defer func() {
+		if removed {
+			s.refreshIsolationProxyModes(ctx)
+		}
+	}()
 	if current.Exists {
 		if err := s.quiesce(ctx, name, spec, current, force); err != nil {
 			return ComputerResult{}, err
@@ -228,16 +242,23 @@ func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool, mode
 				return ComputerResult{}, err
 			}
 		}
-		if _, err := s.docker(ctx, "rm", "-f", name); err != nil {
+		if err := s.removeRuntimeContainer(ctx, name); err != nil {
 			return ComputerResult{}, err
 		}
+		removed = true
 	}
 	// The headless workspace mounts the same volumes; a container (even a
 	// stopped one) keeps them in use, so it goes before any volume does.
 	if work := workspaceName(spec.TenantID, spec.UserID); work != "" {
-		if _, err := s.docker(ctx, "rm", "-f", work); err != nil && !missingObject(err) {
+		if err := s.removeRuntimeContainer(ctx, work); err != nil && !missingObject(err) {
 			return ComputerResult{}, err
+		} else if err == nil {
+			removed = true
 		}
+	}
+	if removed {
+		s.refreshIsolationProxyModes(ctx)
+		removed = false
 	}
 	// The mode picks which volumes go back to the current image; each old
 	// one is copied to a one-generation "-prev" backup and removed, so

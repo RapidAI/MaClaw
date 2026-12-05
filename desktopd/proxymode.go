@@ -53,8 +53,18 @@ func NormalizeProxyMode(raw string) (string, error) {
 // keyed by IP with the container name as value.
 type ContainerIPResolver func(ctx context.Context) (map[string]string, error)
 
-// proxyModeRefreshGap throttles docker lookups triggered by unknown IPs.
+// proxyModeRefreshGap is how long a successful listing stays trusted, and
+// how often an unknown or untrusted address may start another docker
+// listing. lastRefresh throttles attempts, including ones that fail; a
+// failed listing does not renew trust. A release this process did not see
+// (dockerd restart, crash-restart) is picked up on the next lookup once the
+// gap has elapsed. The duration is the reconciliation period; do not
+// shorten it to chase one connection.
 const proxyModeRefreshGap = 5 * time.Second
+
+// proxyModeLookupTimeout bounds one docker listing. A forced reload after a
+// move and an unknown-IP lookup share it. It is not the refresh gap.
+const proxyModeLookupTimeout = 5 * time.Second
 
 // ProxyModeStore keeps each desktop container's mode (persisted to
 // stateDir/proxy_modes.json) and the source IP → container map the listener
@@ -66,8 +76,14 @@ type ProxyModeStore struct {
 
 	mu          sync.Mutex
 	modes       map[string]string // container name → mode
-	ips         map[string]string // source IP → container name
-	lastRefresh time.Time
+	ips         map[string]string // source IP → container name (mode key)
+	holders     map[string]string // source IP → container that held it
+	lastRefresh time.Time         // last attempt start; throttles retries
+	appliedAt   time.Time         // last time a listing was stored
+	refreshGen  uint64            // started attempts
+	appliedGen  uint64            // last attempt whose result was stored
+	releaseSeq  uint64            // observed releases; stale listings must not undo them
+	releasing   int               // open releases; listings must not apply
 	proxies     []*ForwardProxy
 }
 
@@ -165,8 +181,19 @@ func (s *ProxyModeStore) Set(ctx context.Context, tenantID, userID, mode string)
 	if previous == mode {
 		return false, nil
 	}
-	s.refresh(ctx, true)
+	// The mode is already stored. The HTTP request that asked for the
+	// switch often dies while docker is still listing; a cancelled listing
+	// would keep the previous address owners and block the gap recheck, so
+	// a recycled address would wear this user's new mode. When the last
+	// successful listing is already older than the gap, those addresses may
+	// have been handed to someone else, so a failed reload must not close
+	// their tunnels.
+	s.refreshForced(ctx)
 	s.mu.Lock()
+	if s.now().Sub(s.appliedAt) >= proxyModeRefreshGap {
+		s.mu.Unlock()
+		return true, nil
+	}
 	var ips []string
 	for ip, container := range s.ips {
 		if container == name {
@@ -199,25 +226,31 @@ func (s *ProxyModeStore) persistLocked() error {
 	return os.Rename(tmp, s.path)
 }
 
-// modeForIP resolves the mode for a connection's source IP. Unknown IPs get
-// DefaultProxyMode: a stale or missing mapping must never apply another
-// user's mode.
+// modeForIP resolves the mode for a connection's source IP. A listed
+// address is trusted only while the last successful listing is inside
+// proxyModeRefreshGap. A failed recheck does not extend that window, so a
+// recycled address cannot keep the previous owner's mode for another gap.
+// An address that is absent, or whose listing is already older than the
+// gap, gets DefaultProxyMode.
 func (s *ProxyModeStore) modeForIP(ip string) string {
 	if s == nil || ip == "" {
 		return DefaultProxyMode
 	}
 	s.mu.Lock()
 	name, ok := s.ips[ip]
+	trusted := ok && s.now().Sub(s.appliedAt) < proxyModeRefreshGap
+	canRefresh := s.now().Sub(s.lastRefresh) >= proxyModeRefreshGap
 	s.mu.Unlock()
-	if !ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if !trusted && canRefresh {
+		ctx, cancel := context.WithTimeout(context.Background(), proxyModeLookupTimeout)
 		s.refresh(ctx, false)
 		cancel()
 		s.mu.Lock()
 		name, ok = s.ips[ip]
+		trusted = ok && s.now().Sub(s.appliedAt) < proxyModeRefreshGap
 		s.mu.Unlock()
 	}
-	if !ok {
+	if !trusted {
 		return DefaultProxyMode
 	}
 	s.mu.Lock()
@@ -229,7 +262,11 @@ func (s *ProxyModeStore) modeForIP(ip string) string {
 }
 
 // refresh reloads the IP map from docker. Unless forced it runs at most once
-// per proxyModeRefreshGap.
+// per proxyModeRefreshGap. lastRefresh moves when the attempt starts, so a
+// failure still throttles the next non-force listing. appliedAt moves only
+// when this generation stores the map. A slower lookup that started earlier
+// does not write over a newer one. A listing that started before a
+// release, or while that release is still open, does not write the address back.
 func (s *ProxyModeStore) refresh(ctx context.Context, force bool) {
 	if s == nil || s.resolver == nil {
 		return
@@ -240,15 +277,165 @@ func (s *ProxyModeStore) refresh(ctx context.Context, force bool) {
 		return
 	}
 	s.lastRefresh = s.now()
+	s.refreshGen++
+	gen := s.refreshGen
+	released := s.releaseSeq
 	s.mu.Unlock()
 	ips, err := s.resolver(ctx)
 	if err != nil {
 		log.Printf("[desktopd] desktop IP lookup failed: %v", err)
 		return
 	}
+	owners, holders := decodeProxyIPListing(ips)
 	s.mu.Lock()
-	s.ips = ips
+	if gen >= s.appliedGen && released == s.releaseSeq && s.releasing == 0 {
+		s.ips = owners
+		s.holders = holders
+		s.appliedGen = gen
+		s.appliedAt = s.now()
+	}
 	s.mu.Unlock()
+}
+
+// forgetHolder drops every address currently attributed to one container.
+// The following listing may fail, and a listing already in flight may have
+// started before the release; neither may keep this container's old address
+// mapped to its owner. Addresses of other containers stay.
+func (s *ProxyModeStore) forgetHolder(holder string) {
+	if s == nil {
+		return
+	}
+	holder = strings.TrimPrefix(strings.TrimSpace(holder), "/")
+	if holder == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	deleted := false
+	for ip, name := range s.holders {
+		if name != holder {
+			continue
+		}
+		delete(s.holders, ip)
+		delete(s.ips, ip)
+		deleted = true
+	}
+	if deleted {
+		s.releaseSeq++
+	}
+}
+
+// beginHolderRelease drops one container's addresses and holds listings
+// closed until endHolderRelease. docker restart frees the address in the
+// middle of the call, and a disconnect is followed by later steps; either
+// way a listing in that window must not put the old address back.
+func (s *ProxyModeStore) beginHolderRelease(holder string) {
+	if s == nil {
+		return
+	}
+	holder = strings.TrimPrefix(strings.TrimSpace(holder), "/")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if holder != "" {
+		for ip, name := range s.holders {
+			if name != holder {
+				continue
+			}
+			delete(s.holders, ip)
+			delete(s.ips, ip)
+		}
+	}
+	s.releasing++
+	s.releaseSeq++
+}
+
+// endHolderRelease lets a listing that starts after the releasing call
+// store the map. Listings that started while it was open stay discarded.
+func (s *ProxyModeStore) endHolderRelease() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.releasing == 0 {
+		return
+	}
+	s.releasing--
+	s.releaseSeq++
+}
+
+// refreshForced reloads the IP map even inside the gap. The listing is
+// detached from the caller and capped at proxyModeLookupTimeout. A cancelled
+// caller would otherwise fail the listing, leave the previous owners in
+// place, and block modeForIP's gap recheck for one period.
+func (s *ProxyModeStore) refreshForced(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyModeLookupTimeout)
+	defer cancel()
+	s.refresh(refreshCtx, true)
+}
+
+// refreshIsolationProxyModes forces one IP-map reload after a container
+// changes networks or gives its bridge address back. modeForIP trusts a
+// mapped address only until proxyModeRefreshGap after the last successful
+// listing, so a recycled address would keep the previous owner's mode until
+// this runs or that gap passes.
+// A nil store is a host with no proxy configured.
+func (s *Service) refreshIsolationProxyModes(ctx context.Context) {
+	if s == nil || s.ProxyModes == nil {
+		return
+	}
+	s.ProxyModes.refreshForced(ctx)
+}
+
+// forgetProxyHolder drops one container's addresses from the proxy map
+// before a listing. A nil store is a host with no proxy configured.
+func (s *Service) forgetProxyHolder(name string) {
+	if s == nil || s.ProxyModes == nil {
+		return
+	}
+	s.ProxyModes.forgetHolder(name)
+}
+
+// beginProxyRelease opens a release for one container. It reports whether
+// the store is holding listings closed.
+func (s *Service) beginProxyRelease(name string) bool {
+	if s == nil || s.ProxyModes == nil {
+		return false
+	}
+	s.ProxyModes.beginHolderRelease(name)
+	return true
+}
+
+// endProxyRelease closes the release opened by beginProxyRelease.
+func (s *Service) endProxyRelease() {
+	if s == nil || s.ProxyModes == nil {
+		return
+	}
+	s.ProxyModes.endHolderRelease()
+}
+
+// removeRuntimeContainer deletes one proxy-mapped container. When the caller
+// is already cancelled, the map is reloaded here: docker rm -f can free the
+// address before this process observes that cancellation. A successful delete
+// and a real docker error return without a reload; the caller reloads only
+// after a delete it saw succeed.
+func (s *Service) removeRuntimeContainer(ctx context.Context, name string) error {
+	_, err := s.docker(ctx, "rm", "-f", name)
+	// A missing container is already gone. A cancelled rm can still have
+	// freed the address. A live docker error leaves the container in place.
+	if err == nil || missingObject(err) || (ctx != nil && ctx.Err() != nil) {
+		s.forgetProxyHolder(name)
+	}
+	if err != nil && ctx != nil && ctx.Err() != nil {
+		s.refreshIsolationProxyModes(ctx)
+	}
+	return err
 }
 
 // proxyModeContainer names the container a (tenant, user) mode applies to. An
@@ -290,12 +477,15 @@ func (s *Service) DesktopContainerIPs(ctx context.Context) (map[string]string, e
 	}
 	// Labels let a redroid address map to the owner's desktop. A workspace
 	// still maps by its name prefix. Old space-separated lines stay valid.
+	// The holder is the container itself, so a later release can drop only
+	// that container's addresses.
 	args := append([]string{"inspect", "--format", `{{.Name}}|{{index .Config.Labels "maclaw.tenant"}}|{{index .Config.Labels "maclaw.user"}}{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}`}, ids...)
 	text, err := s.docker(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
-	return parseContainerIPs(text), nil
+	owners, holders := parseContainerIPRecords(text)
+	return encodeProxyIPListing(owners, holders), nil
 }
 
 // ownerDesktopContainer is the desktop container a mode is stored under.
@@ -318,61 +508,121 @@ func ownerDesktopContainer(name string) string {
 }
 
 func parseContainerIPs(text string) map[string]string {
-	out := map[string]string{}
+	owners, _ := parseContainerIPRecords(text)
+	return owners
+}
+
+// parseContainerIPRecords returns the mode key for each address and the
+// container that was holding it. The mode key is the owner's desktop.
+// The holder is this container's own name.
+func parseContainerIPRecords(text string) (map[string]string, map[string]string) {
+	owners := map[string]string{}
+	holders := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		if strings.Contains(line, "|") {
-			parseLabeledContainerIP(line, out)
+			parseLabeledContainerIP(line, owners, holders)
 			continue
 		}
 		parts := strings.Fields(line)
 		if len(parts) < 2 {
 			continue
 		}
-		name := ownerDesktopContainer(parts[0])
+		holder := strings.TrimPrefix(parts[0], "/")
+		name := ownerDesktopContainer(holder)
 		if name == "" {
 			continue
 		}
 		for _, ip := range parts[1:] {
-			if net.ParseIP(ip) != nil {
-				out[ip] = name
-			}
+			rememberContainerIP(owners, holders, ip, name, holder)
 		}
+	}
+	return owners, holders
+}
+
+func rememberContainerIP(owners, holders map[string]string, ip, owner, holder string) {
+	if owner == "" || net.ParseIP(ip) == nil {
+		return
+	}
+	owners[ip] = owner
+	if holder != "" {
+		holders[ip] = holder
+	}
+}
+
+// encodeProxyIPListing packs the mode key and the holding container into
+// the resolver map. Listings that only know the mode key stay unchanged.
+func encodeProxyIPListing(owners, holders map[string]string) map[string]string {
+	out := map[string]string{}
+	for ip, owner := range owners {
+		if holder := holders[ip]; holder != "" {
+			out[ip] = owner + "\x00" + holder
+			continue
+		}
+		out[ip] = owner
 	}
 	return out
 }
 
+// decodeProxyIPListing splits a resolver result. A value without a holder
+// is a mode key only.
+func decodeProxyIPListing(raw map[string]string) (map[string]string, map[string]string) {
+	owners := map[string]string{}
+	holders := map[string]string{}
+	for ip, value := range raw {
+		owner, holder, ok := strings.Cut(value, "\x00")
+		if owner == "" {
+			continue
+		}
+		owners[ip] = owner
+		if ok && holder != "" {
+			holders[ip] = holder
+		}
+	}
+	return owners, holders
+}
+
 // parseLabeledContainerIP reads name|tenant|user ip ip. Redroid rows map
 // through the owner desktop. Desktop and workspace rows still use the name.
-func parseLabeledContainerIP(line string, out map[string]string) {
+func parseLabeledContainerIP(line string, owners, holders map[string]string) {
 	parts := strings.SplitN(line, "|", 3)
 	if len(parts) < 3 {
 		return
 	}
 	rawName := strings.TrimPrefix(strings.TrimSpace(parts[0]), "/")
 	tenant := labelValue(parts[1])
-	tail := strings.Fields(parts[2])
-	if len(tail) == 0 {
-		return
-	}
-	user := labelValue(tail[0])
+	// index of a missing label prints nothing, then " <ip>". A workspace has
+	// no maclaw.user, so that address must not be read as the user name.
+	user, ips := splitLabelUserAndIPs(parts[2])
 	var owner string
 	if strings.HasPrefix(rawName, "maclaw-redroid-") {
 		owner = redroidOwnerDesktop(tenant, user)
 	} else {
 		owner = ownerDesktopContainer(rawName)
 	}
-	if owner == "" {
-		return
+	for _, ip := range ips {
+		rememberContainerIP(owners, holders, ip, owner, rawName)
 	}
-	for _, ip := range tail[1:] {
-		if net.ParseIP(ip) != nil {
-			out[ip] = owner
-		}
+}
+
+// splitLabelUserAndIPs separates the user label from the addresses the
+// inspect template prints after it. A leading space means the label was
+// empty. "<no value>" is docker's other spelling of a missing label.
+func splitLabelUserAndIPs(tail string) (string, []string) {
+	if strings.TrimSpace(tail) == "" {
+		return "", nil
 	}
+	if strings.HasPrefix(tail, " ") {
+		return "", strings.Fields(tail)
+	}
+	user, rest, ok := strings.Cut(tail, " ")
+	if !ok {
+		return labelValue(user), nil
+	}
+	return labelValue(user), strings.Fields(rest)
 }
 
 // redroidOwnerDesktop is the owner's Linux desktop for one phone. An empty
