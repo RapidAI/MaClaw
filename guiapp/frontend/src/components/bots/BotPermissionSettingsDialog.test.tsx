@@ -2,11 +2,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 
-const { getMode, setMode, getLimit, setLimit } = vi.hoisted(() => ({
+const { getMode, setMode, getLimit, setLimit, listMailbox, setMailbox, getIM, setIM } = vi.hoisted(() => ({
     getMode: vi.fn(),
     setMode: vi.fn(),
     getLimit: vi.fn(),
     setLimit: vi.fn(),
+    listMailbox: vi.fn(),
+    setMailbox: vi.fn(),
+    getIM: vi.fn(),
+    setIM: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -14,6 +18,16 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SetBotControlMode: (mode: string) => setMode(mode),
     GetBotUploadLimit: () => getLimit(),
     SetBotUploadLimit: (mb: number) => setLimit(mb),
+    // The mailbox and cloud IM sections read their state through the Hub.
+    // Without these the dialog cannot render them.
+    BotMailboxPermissionList: () => listMailbox(),
+    SetBotMailboxPermission: (id: string, granted: boolean) => setMailbox(id, granted),
+    BotIMSettings: () => getIM(),
+    SetBotIMSettings: (patch: Record<string, unknown>) => setIM(patch),
+    StartBotIMWeixinQRLogin: vi.fn(async () => ({})),
+    PollBotIMWeixinQRLogin: vi.fn(async () => ({})),
+    StartBotIMQQBotQRLogin: vi.fn(async () => ({})),
+    PollBotIMQQBotQRLogin: vi.fn(async () => ({})),
 }));
 
 beforeEach(() => {
@@ -21,10 +35,18 @@ beforeEach(() => {
     setMode.mockReset();
     getLimit.mockReset();
     setLimit.mockReset();
+    listMailbox.mockReset();
+    setMailbox.mockReset();
+    getIM.mockReset();
+    setIM.mockReset();
     getMode.mockResolvedValue('ask');
     setMode.mockImplementation(async (mode: string) => mode);
     getLimit.mockResolvedValue(1024);
     setLimit.mockImplementation(async (mb: number) => mb);
+    listMailbox.mockResolvedValue([]);
+    setMailbox.mockResolvedValue(undefined);
+    getIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
+    setIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
 });
 
 describe('BotPermissionSettingsDialog', () => {
