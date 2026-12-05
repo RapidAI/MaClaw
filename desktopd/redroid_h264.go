@@ -300,7 +300,11 @@ func redroidH264FFmpegArgs(width, height, outWidth, outHeight, fps int) []string
 		"-b:v", strconv.Itoa(redroidH264Bitrate),
 		"-maxrate", strconv.Itoa(redroidH264Bitrate),
 		"-bufsize", strconv.Itoa(redroidH264Bitrate/2),
-		"-f", "h264", "pipe:1",
+		// Without the flush flag the muxer holds the encoded bytes
+		// until its own buffer is full, and the viewer gets the
+		// pictures in bursts instead of one by one. The option belongs
+		// to the output, so it comes before the output URL.
+		"-f", "h264", "-flush_packets", "1", "pipe:1",
 	}
 }
 
@@ -427,6 +431,9 @@ type redroidH264Encoder struct {
 	// with the new size.
 	width  int
 	height int
+	// rateAt and rateCount measure what the encoder really produced.
+	rateAt    time.Time
+	rateCount int
 	// gen counts the viewers that joined. The linger uses it to tell a
 	// reconnect from a viewer that never came back.
 	gen uint64
@@ -543,6 +550,17 @@ func (e *redroidH264Encoder) publish(unit redroidH264Unit) {
 	for v := range e.viewers {
 		viewers = append(viewers, v)
 	}
+	e.rateCount++
+	now := time.Now()
+	if e.rateAt.IsZero() {
+		e.rateAt = now
+	} else if now.Sub(e.rateAt) >= 5*time.Second {
+		log.Printf("desktopd: h264 %s produced %d pictures in %s (%.1f/s), %d viewers",
+			e.key, e.rateCount, now.Sub(e.rateAt).Round(time.Millisecond),
+			float64(e.rateCount)/now.Sub(e.rateAt).Seconds(), len(viewers))
+		e.rateAt = now
+		e.rateCount = 0
+	}
 	e.mu.Unlock()
 	for _, v := range viewers {
 		v.push(frame)
@@ -607,7 +625,9 @@ func (e *redroidH264Encoder) runOnce(ctx context.Context) error {
 		return fmt.Errorf("the device size is unknown")
 	}
 	outWidth, outHeight := redroidH264Scale(width, height, 0)
-	stream, err := e.svc.runHostStream(ctx, "ffmpeg", redroidH264FFmpegArgs(width, height, outWidth, outHeight, redroidH264FPS))
+	args := redroidH264FFmpegArgs(width, height, outWidth, outHeight, redroidH264FPS)
+	log.Printf("desktopd: h264 %s encoder start: device=%dx%d encoded=%dx%d args=%v", e.key, width, height, outWidth, outHeight, args)
+	stream, err := e.svc.runHostStream(ctx, "ffmpeg", args)
 	if err != nil {
 		return fmt.Errorf("the encoder did not start: %w", err)
 	}

@@ -102,6 +102,7 @@ func (s *Service) streamRedroidH264(w http.ResponseWriter, r *http.Request, view
 	viewer.cond = sync.NewCond(&viewer.mu)
 	key := redroidH264EncoderKey(view.TenantID, view.DesktopUser)
 	enc := s.redroidH264EncoderFor(view, key)
+	viewer.enc = enc
 	enc.subscribe(viewer)
 	defer func() {
 		enc.unsubscribe(viewer)
