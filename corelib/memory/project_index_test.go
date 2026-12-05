@@ -786,6 +786,52 @@ func TestProjectIndex_TaskLLMPinSurvivesCleanupAndSlashVariants(t *testing.T) {
 	}
 }
 
+func TestProjectIndex_CodingPinKeptSeparate(t *testing.T) {
+	pi := NewProjectIndex()
+	projectPath := "D:\\workprj\\coding-pin-task"
+	slashPath := "D:/workprj/coding-pin-task"
+
+	pi.SetTaskCodingLLM(slashPath, "local", "only-coder")
+	if id, model := pi.TaskLLM(projectPath); id != "" || model != "" {
+		t.Fatalf("coding pin filled review %q %q", id, model)
+	}
+	if id, model := pi.TaskCodingLLM(projectPath); id != "local" || model != "only-coder" {
+		t.Fatalf("TaskCodingLLM(%q) = %q %q", projectPath, id, model)
+	}
+	pi.SetCustomName(projectPath, "")
+	if id, model := pi.TaskCodingLLM(slashPath); id != "local" || model != "only-coder" {
+		t.Fatalf("clearing the name dropped the coding pin: %q %q", id, model)
+	}
+	pi.SetTaskLLM(projectPath, "local", "review-model")
+	if id, model := pi.TaskCodingLLM(projectPath); id != "local" || model != "only-coder" {
+		t.Fatalf("review pin replaced coding %q %q", id, model)
+	}
+	pi.SetTaskCodingLLM(projectPath, "", "only-coder")
+	if id, model := pi.TaskCodingLLM(projectPath); id != "" || model != "" {
+		t.Fatalf("one-sided coding pin = %q %q", id, model)
+	}
+	if id, model := pi.TaskLLM(projectPath); id != "local" || model != "review-model" {
+		t.Fatalf("clearing coding dropped review %q %q", id, model)
+	}
+
+	tempDir := t.TempDir()
+	prefsPath := filepath.Join(tempDir, "task_prefs.json")
+	if err := os.WriteFile(prefsPath, []byte(`{
+  "prefs": {
+    "D:/workprj/coding-pin-task": { "llmProviderId": "prov-a", "llmModel": "model-a" }
+  }
+}`), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	loaded := NewProjectIndex(tempDir)
+	if id, model := loaded.TaskLLM(projectPath); id != "prov-a" || model != "model-a" {
+		t.Fatalf("legacy pin = %q %q", id, model)
+	}
+	if id, model := loaded.TaskCodingLLM(slashPath); id != "" || model != "" {
+		t.Fatalf("legacy json filled coding %q %q", id, model)
+	}
+}
+
 func TestProjectIndex_LoadPrefsNormalizesSlashVariants(t *testing.T) {
 	tempDir := t.TempDir()
 	prefsPath := filepath.Join(tempDir, "task_prefs.json")

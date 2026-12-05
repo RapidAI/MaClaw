@@ -114,11 +114,18 @@ type TaskPref struct {
 	Pinned   bool   `json:"pinned,omitempty"`   // pinned to top of list
 	Hidden   bool   `json:"hidden,omitempty"`   // hidden from list (soft delete)
 	Archived bool   `json:"archived,omitempty"` // archived (hidden + read-only, experience preserved)
-	// LLMProviderID and LLMModel pin this task to one provider and model.
-	// An empty pair follows 模型分配 live. Both fields are required; one side
-	// alone is not a pin. Model ids may contain colons, so this is not a tag.
+	// LLMProviderID and LLMModel pin the review model of a coding task, and
+	// the single general model of every other task. An empty pair follows
+	// 模型分配 live. Both fields are required; one side alone is not a pin.
+	// A previously saved single pin loads as this pair, with the coding pair
+	// empty. Model ids may contain colons, so this is not a tag.
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
+	// LLMCodingProviderID and LLMCodingModel pin the coding model. An empty
+	// pair follows the review model live. It is not filled from the review
+	// pair on load or save.
+	LLMCodingProviderID string `json:"llmCodingProviderId,omitempty"`
+	LLMCodingModel      string `json:"llmCodingModel,omitempty"`
 }
 
 // NewProjectIndex creates an empty ProjectIndex.
@@ -895,6 +902,47 @@ func (pi *ProjectIndex) TaskLLM(projectPath string) (providerID, model string) {
 	return providerID, model
 }
 
+// SetTaskCodingLLM pins the coding model of a task. An empty provider or an
+// empty model clears that pin, so coding follows the review model again.
+// The review pin is left as it is.
+func (pi *ProjectIndex) SetTaskCodingLLM(projectPath, providerID, model string) {
+	if pi == nil {
+		return
+	}
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
+	if providerID == "" || model == "" {
+		providerID, model = "", ""
+	}
+	pi.mu.Lock()
+	p := pi.getOrCreatePrefLocked(projectPath)
+	p.LLMCodingProviderID = providerID
+	p.LLMCodingModel = model
+	pi.cleanupPrefLocked(projectPath)
+	pi.mu.Unlock()
+	pi.savePrefs()
+}
+
+// TaskCodingLLM returns the pinned coding provider and model. An incomplete
+// pair is not a pin.
+func (pi *ProjectIndex) TaskCodingLLM(projectPath string) (providerID, model string) {
+	if pi == nil {
+		return "", ""
+	}
+	pi.mu.RLock()
+	defer pi.mu.RUnlock()
+	p, ok := pi.prefs[projectPrefKey(projectPath)]
+	if !ok || p == nil {
+		return "", ""
+	}
+	providerID = strings.TrimSpace(p.LLMCodingProviderID)
+	model = strings.TrimSpace(p.LLMCodingModel)
+	if providerID == "" || model == "" {
+		return "", ""
+	}
+	return providerID, model
+}
+
 // IsArchived returns whether a task is archived.
 func (pi *ProjectIndex) IsArchived(projectPath string) bool {
 	pi.mu.RLock()
@@ -922,7 +970,9 @@ func (pi *ProjectIndex) getOrCreatePrefLocked(projectPath string) *TaskPref {
 func (pi *ProjectIndex) cleanupPrefLocked(projectPath string) {
 	projectPath = projectPrefKey(projectPath)
 	if p, ok := pi.prefs[projectPath]; ok {
-		if p.Name == "" && !p.Pinned && !p.Hidden && !p.Archived && strings.TrimSpace(p.LLMProviderID) == "" && strings.TrimSpace(p.LLMModel) == "" {
+		if p.Name == "" && !p.Pinned && !p.Hidden && !p.Archived &&
+			strings.TrimSpace(p.LLMProviderID) == "" && strings.TrimSpace(p.LLMModel) == "" &&
+			strings.TrimSpace(p.LLMCodingProviderID) == "" && strings.TrimSpace(p.LLMCodingModel) == "" {
 			delete(pi.prefs, projectPath)
 		}
 	}
@@ -959,6 +1009,12 @@ func normalizeTaskPrefs(input map[string]*TaskPref) map[string]*TaskPref {
 		}
 		if strings.TrimSpace(merged.LLMModel) == "" {
 			merged.LLMModel = strings.TrimSpace(pref.LLMModel)
+		}
+		if strings.TrimSpace(merged.LLMCodingProviderID) == "" {
+			merged.LLMCodingProviderID = strings.TrimSpace(pref.LLMCodingProviderID)
+		}
+		if strings.TrimSpace(merged.LLMCodingModel) == "" {
+			merged.LLMCodingModel = strings.TrimSpace(pref.LLMCodingModel)
 		}
 	}
 	return out

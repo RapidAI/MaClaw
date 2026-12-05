@@ -1496,6 +1496,12 @@ export const UtilitiesPage = ({
         botNodeAdminReady: tailText(lang ?? "", 'Initialized', '已初始化'),
         botNodeAdminInit: tailText(lang ?? "", 'Initialize admin account', '初始化管理员'),
         botNodeAdminInitHint: tailText(lang ?? "", 'This node is already registered. Create the admin account with this username and password.', '节点已经注册。再用这个账号初始化管理面板。'),
+        botNodeGroupTarget: tailText(lang ?? "", 'Target machine', '目标机器'),
+        botNodeGroupAdmin: tailText(lang ?? "", 'Admin account', '管理员账号'),
+        botNodeGroupRegister: tailText(lang ?? "", 'Register to Hub', '注册到 Hub'),
+        botNodePrivateDesc: tailText(lang ?? "", 'The node only dials out to the Hub. No inbound port is opened.', '节点只出站连接 Hub，不开放入站端口。'),
+        botNodePublicDesc: tailText(lang ?? "", 'Besides the outbound tunnel, publish an address browsers can open.', '在出站连接之外，再提供浏览器能打开的对外地址。'),
+        botNodeAdminMinHint: tailText(lang ?? "", 'At least {n} characters', '至少 {n} 位'),
         deploySectionHub: tailText(lang ?? "", 'Deploy a new Hub', '部署新 Hub'),
         deploySectionBot: tailText(lang ?? "", 'Deploy a new node', '部署新节点'),
         deployRecords: tailText(lang ?? "", 'Deployment records', '部署记录'),
@@ -2746,76 +2752,104 @@ export const UtilitiesPage = ({
                         <span className="utilities-deploy-card__head-icon" aria-hidden="true"><ToolCardIcon kind="node" /></span>
                         <h3 className="utilities-deploy-card__title">{t.deploySectionBot}</h3>
                     </div>
-                    <div className="utilities-deploy-card__grid">
-                        <label className="utilities-deploy-field utilities-deploy-field--full">
-                            <span>IP</span>
-                            <input className="utilities-input" value={botHost} onChange={(event) => setBotHost(event.target.value)} autoComplete="off" required placeholder={tailText(lang ?? '', 'e.g. 192.168.1.20', '例如 192.168.1.20')} />
-                        </label>
-                        <label className="utilities-deploy-field">
-                            <span>{tailText(lang ?? '', 'SSH port', 'SSH 端口')}</span>
-                            <input className="utilities-input" value={botPort} onChange={(event) => setBotPort(event.target.value)} inputMode="numeric" placeholder="22" />
-                        </label>
-                        <label className="utilities-deploy-field">
-                            <span>{tailText(lang ?? '', 'SSH user', 'SSH 用户')}</span>
-                            <input className="utilities-input" value={botUser} onChange={(event) => setBotUser(event.target.value)} autoComplete="off" required />
-                        </label>
-                        <label className="utilities-deploy-field utilities-deploy-field--full">
-                            <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
-                            <input className="utilities-input" type="password" value={botPassword} onChange={(event) => setBotPassword(event.target.value)} autoComplete="off" required />
-                        </label>
-                        <label className="utilities-deploy-field">
-                            <span>{t.botNodeAdminUser}</span>
-                            <input className="utilities-input" value={botAdminUser} onChange={(event) => setBotAdminUser(event.target.value)} autoComplete="off" spellCheck={false} />
-                        </label>
-                        <label className="utilities-deploy-field">
-                            <span>{t.botNodeAdminPassword}</span>
-                            <input className="utilities-input" type="password" value={botAdminPassword} onChange={(event) => setBotAdminPassword(event.target.value)} autoComplete="new-password" required />
-                        </label>
-                        <label className="utilities-deploy-field utilities-deploy-field--full">
-                            <span>{t.botNodeAdminAgain}</span>
-                            <input className="utilities-input" type="password" value={botAdminPasswordConfirm} onChange={(event) => setBotAdminPasswordConfirm(event.target.value)} autoComplete="new-password" required />
-                        </label>
-                        <p className="utilities-deploy-note utilities-deploy-field--full">{botWithSrv ? t.botNodeAdminHintSrv : t.botNodeAdminHint}</p>
-                        <label className="utilities-deploy-field">
-                            <span>{t.botNodeName}</span>
-                            <input className="utilities-input" value={botName} onChange={(event) => setBotName(event.target.value)} autoComplete="off" />
-                        </label>
-                        <label className="utilities-deploy-field">
-                            <span>{t.botNodeCode}</span>
-                            <input className="utilities-input" value={botCode} onChange={(event) => setBotCode(event.target.value)} autoComplete="off" spellCheck={false} required />
-                        </label>
-                        <label className="utilities-deploy-field utilities-deploy-field--full">
-                            <span>{t.deployBotHubUrl}</span>
-                            <input className="utilities-input" value={botHub} onChange={(event) => { setBotHubTouched(true); setBotHub(event.target.value); }} autoComplete="off" spellCheck={false} required placeholder="https://hub.example.com" />
-                        </label>
-                        <div className="utilities-deploy-checks utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
-                            <label className="utilities-deploy-check">
-                                <input type="radio" name="bot-node-access" checked={botAccess === 'private'} onChange={() => setBotAccess('private')} />
-                                {t.botNodePrivate}
-                            </label>
-                            <label className="utilities-deploy-check">
-                                <input type="radio" name="bot-node-access" checked={botAccess === 'public'} onChange={() => setBotAccess('public')} />
-                                {t.botNodePublic}
-                            </label>
+                    <section className="utilities-deploy-group">
+                        <div className="utilities-deploy-group__head">
+                            <span className="utilities-deploy-group__num" aria-hidden="true">1</span>
+                            <h4 className="utilities-deploy-group__title">{t.botNodeGroupTarget}</h4>
                         </div>
-                        {botAccess === 'public' ? (
+                        <div className="utilities-deploy-group__grid utilities-deploy-group__grid--target">
+                            <label className="utilities-deploy-field utilities-deploy-field--mono">
+                                <span>IP</span>
+                                <input className="utilities-input" value={botHost} onChange={(event) => setBotHost(event.target.value)} autoComplete="off" required placeholder={tailText(lang ?? '', 'e.g. 192.168.1.20', '例如 192.168.1.20')} />
+                            </label>
+                            <label className="utilities-deploy-field utilities-deploy-field--mono">
+                                <span>{tailText(lang ?? '', 'SSH port', 'SSH 端口')}</span>
+                                <input className="utilities-input" value={botPort} onChange={(event) => setBotPort(event.target.value)} inputMode="numeric" placeholder="22" />
+                            </label>
+                            <label className="utilities-deploy-field">
+                                <span>{tailText(lang ?? '', 'SSH user', 'SSH 用户')}</span>
+                                <input className="utilities-input" value={botUser} onChange={(event) => setBotUser(event.target.value)} autoComplete="off" required />
+                            </label>
                             <label className="utilities-deploy-field utilities-deploy-field--full">
-                                <span>{t.botNodePublicURL}</span>
-                                <input className="utilities-input" value={botPublicURL} onChange={(event) => setBotPublicURL(event.target.value)} autoComplete="off" spellCheck={false} required placeholder="https://desktop.example.com" />
+                                <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
+                                <input className="utilities-input" type="password" value={botPassword} onChange={(event) => setBotPassword(event.target.value)} autoComplete="off" required />
                             </label>
-                        ) : null}
-                        <div className="utilities-deploy-checks utilities-deploy-field--full">
-                            <label className="utilities-deploy-check">
-                                <input type="checkbox" checked={botSudo} onChange={(event) => setBotSudo(event.target.checked)} />
-                                {t.botNodeSudo}
-                            </label>
-                            <label className="utilities-deploy-check">
-                                <input type="checkbox" checked={botWithSrv} onChange={(event) => setBotWithSrv(event.target.checked)} />
-                                {t.botNodeWithSrv}
-                            </label>
+                            <div className="utilities-deploy-switches utilities-deploy-field--full">
+                                <label className="utilities-deploy-switch">
+                                    <input type="checkbox" checked={botSudo} onChange={(event) => setBotSudo(event.target.checked)} />
+                                    <span className="utilities-deploy-switch__label">{t.botNodeSudo}</span>
+                                </label>
+                                <label className="utilities-deploy-switch">
+                                    <input type="checkbox" checked={botWithSrv} onChange={(event) => setBotWithSrv(event.target.checked)} />
+                                    <span className="utilities-deploy-switch__label">{t.botNodeWithSrv}</span>
+                                </label>
+                            </div>
                         </div>
-                    </div>
-                    <p className="utilities-deploy-note">{t.botNodeCodeHint}</p>
+                    </section>
+                    <section className="utilities-deploy-group">
+                        <div className="utilities-deploy-group__head">
+                            <span className="utilities-deploy-group__num" aria-hidden="true">2</span>
+                            <h4 className="utilities-deploy-group__title">{t.botNodeGroupAdmin}</h4>
+                        </div>
+                        <div className="utilities-deploy-group__grid">
+                            <label className="utilities-deploy-field">
+                                <span>{t.botNodeAdminUser}</span>
+                                <input className="utilities-input" value={botAdminUser} onChange={(event) => setBotAdminUser(event.target.value)} autoComplete="off" spellCheck={false} />
+                            </label>
+                            <label className="utilities-deploy-field">
+                                <span>{t.botNodeAdminPassword}</span>
+                                <input className="utilities-input" type="password" value={botAdminPassword} onChange={(event) => setBotAdminPassword(event.target.value)} autoComplete="new-password" required placeholder={t.botNodeAdminMinHint.replace('{n}', String(botWithSrv ? 10 : 8))} />
+                            </label>
+                            <label className="utilities-deploy-field utilities-deploy-field--full">
+                                <span>{t.botNodeAdminAgain}</span>
+                                <input className="utilities-input" type="password" value={botAdminPasswordConfirm} onChange={(event) => setBotAdminPasswordConfirm(event.target.value)} autoComplete="new-password" required />
+                            </label>
+                            <p className="utilities-deploy-note utilities-deploy-field--full">{botWithSrv ? t.botNodeAdminHintSrv : t.botNodeAdminHint}</p>
+                        </div>
+                    </section>
+                    <section className="utilities-deploy-group">
+                        <div className="utilities-deploy-group__head">
+                            <span className="utilities-deploy-group__num" aria-hidden="true">3</span>
+                            <h4 className="utilities-deploy-group__title">{t.botNodeGroupRegister}</h4>
+                        </div>
+                        <div className="utilities-deploy-group__grid">
+                            <label className="utilities-deploy-field">
+                                <span>{t.botNodeName}</span>
+                                <input className="utilities-input" value={botName} onChange={(event) => setBotName(event.target.value)} autoComplete="off" />
+                            </label>
+                            <label className="utilities-deploy-field utilities-deploy-field--mono">
+                                <span>{t.botNodeCode}</span>
+                                <input className="utilities-input" value={botCode} onChange={(event) => setBotCode(event.target.value)} autoComplete="off" spellCheck={false} required />
+                            </label>
+                            <label className="utilities-deploy-field utilities-deploy-field--full">
+                                <span>{t.deployBotHubUrl}</span>
+                                <input className="utilities-input" value={botHub} onChange={(event) => { setBotHubTouched(true); setBotHub(event.target.value); }} autoComplete="off" spellCheck={false} required placeholder="https://hub.example.com" />
+                            </label>
+                            <div className="utilities-deploy-access utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
+                                <label className="utilities-deploy-access__card">
+                                    <input type="radio" name="bot-node-access" aria-label={t.botNodePrivate} checked={botAccess === 'private'} onChange={() => setBotAccess('private')} />
+                                    <span className="utilities-deploy-access__body">
+                                        <span className="utilities-deploy-access__title">{t.botNodePrivate}</span>
+                                        <span className="utilities-deploy-access__desc">{t.botNodePrivateDesc}</span>
+                                    </span>
+                                </label>
+                                <label className="utilities-deploy-access__card">
+                                    <input type="radio" name="bot-node-access" aria-label={t.botNodePublic} checked={botAccess === 'public'} onChange={() => setBotAccess('public')} />
+                                    <span className="utilities-deploy-access__body">
+                                        <span className="utilities-deploy-access__title">{t.botNodePublic}</span>
+                                        <span className="utilities-deploy-access__desc">{t.botNodePublicDesc}</span>
+                                    </span>
+                                </label>
+                            </div>
+                            {botAccess === 'public' ? (
+                                <label className="utilities-deploy-field utilities-deploy-field--full">
+                                    <span>{t.botNodePublicURL}</span>
+                                    <input className="utilities-input" value={botPublicURL} onChange={(event) => setBotPublicURL(event.target.value)} autoComplete="off" spellCheck={false} required placeholder="https://desktop.example.com" />
+                                </label>
+                            ) : null}
+                            <p className="utilities-deploy-note utilities-deploy-field--full">{t.botNodeCodeHint}</p>
+                        </div>
+                    </section>
                     <div className="utilities-deploy-card__actions">
                         <button type="submit" aria-busy={botBusy || undefined} className="utilities-btn utilities-btn--primary utilities-deploy-card__submit" disabled={botBusy}>{botBusy ? t.botNodeWorking : t.botNodeConfirm}</button>
                     </div>
@@ -2894,14 +2928,20 @@ export const UtilitiesPage = ({
                                                         <span>{t.deployBotHubUrl}</span>
                                                         <input className="utilities-input" value={retry.hub ?? row.hub_url ?? ''} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { hub: event.target.value })} required />
                                                     </label>
-                                                    <div className="utilities-deploy-checks utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
-                                                        <label className="utilities-deploy-check">
-                                                            <input type="radio" name={`bot-retry-access-${row.id}`} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'private'} onChange={() => patchBotRetry(row.id, { access: 'private' })} />
-                                                            {t.botNodePrivate}
+                                                    <div className="utilities-deploy-access utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
+                                                        <label className="utilities-deploy-access__card">
+                                                            <input type="radio" name={`bot-retry-access-${row.id}`} aria-label={t.botNodePrivate} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'private'} onChange={() => patchBotRetry(row.id, { access: 'private' })} />
+                                                            <span className="utilities-deploy-access__body">
+                                                                <span className="utilities-deploy-access__title">{t.botNodePrivate}</span>
+                                                                <span className="utilities-deploy-access__desc">{t.botNodePrivateDesc}</span>
+                                                            </span>
                                                         </label>
-                                                        <label className="utilities-deploy-check">
-                                                            <input type="radio" name={`bot-retry-access-${row.id}`} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'public'} onChange={() => patchBotRetry(row.id, { access: 'public' })} />
-                                                            {t.botNodePublic}
+                                                        <label className="utilities-deploy-access__card">
+                                                            <input type="radio" name={`bot-retry-access-${row.id}`} aria-label={t.botNodePublic} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'public'} onChange={() => patchBotRetry(row.id, { access: 'public' })} />
+                                                            <span className="utilities-deploy-access__body">
+                                                                <span className="utilities-deploy-access__title">{t.botNodePublic}</span>
+                                                                <span className="utilities-deploy-access__desc">{t.botNodePublicDesc}</span>
+                                                            </span>
                                                         </label>
                                                     </div>
                                                     <label className="utilities-deploy-field">

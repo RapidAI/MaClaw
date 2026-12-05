@@ -31,7 +31,7 @@ type AppConfig struct {
 	DatabaseToolEnabled *bool `json:"database_tool_enabled,omitempty"`
 	// DataOntologyEnabled turns on dataset ontology tables, compile, and tools.
 	// Nil and false are off. An unset field must not start ontology work.
-	DataOntologyEnabled *bool `json:"data_ontology_enabled,omitempty"`
+	DataOntologyEnabled  *bool           `json:"data_ontology_enabled,omitempty"`
 	Claude               ToolConfig      `json:"claude"`
 	Codex                ToolConfig      `json:"codex"`
 	Opencode             ToolConfig      `json:"opencode"`
@@ -998,7 +998,7 @@ type MaclawHubBotRoles struct {
 // Caption is optional: empty provider/model means Computer Use stays on
 // heuristic/OCR/a11y labels when the chat model cannot see images.
 // Horizon is optional: empty fields keep every long-horizon role on the
-// coding profile (docs/design/longhorizon-harness-plan-zh.md P5).
+// coding chain (the coding model, or the review model when coding is unset).
 // Foreground, Background, and ComputerUse follow Hub until a local pin.
 //
 // Cloud is the 云端 Agent default model. The pointer distinguishes three
@@ -1010,15 +1010,20 @@ type MaclawHubBotRoles struct {
 // cloud_agent_llm_provider/model pair seeds this row on read so an upgrade
 // keeps the configured pick.
 type MaclawLLMProfiles struct {
-	Version     int                      `json:"version"`
-	Assistant   MaclawLLMProfile         `json:"assistant"`
-	Coding      MaclawLLMProfile         `json:"coding"`
-	Caption     MaclawLLMProfile         `json:"caption,omitempty"`
-	Cloud       *MaclawLLMProfile        `json:"cloud,omitempty"`
-	Horizon     MaclawLLMHorizonProfiles `json:"horizon,omitempty"`
-	Foreground  MaclawLLMRoleAssignment  `json:"foreground,omitempty"`
-	Background  MaclawLLMRoleAssignment  `json:"background,omitempty"`
-	ComputerUse MaclawLLMRoleAssignment  `json:"computer_use,omitempty"`
+	Version   int              `json:"version"`
+	Assistant MaclawLLMProfile `json:"assistant"`
+	// Coding is the programming agent's review model (plans and documents).
+	// A previously saved coding assignment loads here. CodingImplement is the
+	// model that edits files. Empty means follow Coding live at use time;
+	// nothing copies Coding into CodingImplement on load or save.
+	Coding          MaclawLLMProfile         `json:"coding"`
+	CodingImplement MaclawLLMProfile         `json:"coding_implement,omitempty"`
+	Caption         MaclawLLMProfile         `json:"caption,omitempty"`
+	Cloud           *MaclawLLMProfile        `json:"cloud,omitempty"`
+	Horizon         MaclawLLMHorizonProfiles `json:"horizon,omitempty"`
+	Foreground      MaclawLLMRoleAssignment  `json:"foreground,omitempty"`
+	Background      MaclawLLMRoleAssignment  `json:"background,omitempty"`
+	ComputerUse     MaclawLLMRoleAssignment  `json:"computer_use,omitempty"`
 	// Grounder is the optional Computer Use grounding model: it turns a
 	// click target named in words into a point. It never follows Hub; it is
 	// used only when pinned (inherit_hub false plus a model). Unset keeps the
@@ -1029,7 +1034,7 @@ type MaclawLLMProfiles struct {
 // MaclawLLMHorizonProfiles holds optional per-role model overrides for the
 // long-horizon supervisor. Manager and Auditor are meant for a strong model,
 // Executor for a cheaper one; each empty field falls back to the coding
-// profile at resolution time.
+// chain (the coding model, or the review model when coding is unset).
 type MaclawLLMHorizonProfiles struct {
 	Manager  MaclawLLMProfile `json:"manager,omitempty"`
 	Auditor  MaclawLLMProfile `json:"auditor,omitempty"`

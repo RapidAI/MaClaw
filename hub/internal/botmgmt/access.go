@@ -788,9 +788,15 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	noDesktop := botNone(rec.Bots[index])
 	botNode := strings.TrimSpace(rec.Bots[index].NodeID)
 	// A bot created before the node capability check may still point at a
-	// srv-only node. That turn can never open its computer, so stop before
-	// token exchange/model work and say which configuration is broken.
-	if !noDesktop && botNode != "" && s.LanDesktopAvailable != nil && !s.LanDesktopAvailable(ctx, tenantID, botNode) {
+	// srv-only node. A 1:1 desktop command can never open that computer, so
+	// stop before token exchange and name the broken configuration.
+	// A group-room wake is the exception. The room displays only action=say,
+	// and say does not open the computer. Refusing here leaves the mailbox
+	// note marked woken, and that note is not retried, so the person never
+	// hears a reply. The turn stays a desktop turn: a later tool that needs
+	// the computer still fails on its own. xwake- and xdel- stay refused.
+	roomWake := strings.HasPrefix(strings.TrimSpace(clientMessageID), "xroom-")
+	if !noDesktop && botNode != "" && s.LanDesktopAvailable != nil && !s.LanDesktopAvailable(ctx, tenantID, botNode) && !roomWake {
 		return BotAdmission{}, ErrBotComputerUnavailable
 	}
 	gate := rec

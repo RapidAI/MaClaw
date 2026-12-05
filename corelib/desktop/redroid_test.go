@@ -197,6 +197,34 @@ func TestRedroidRunArgs(t *testing.T) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
 	}
+	for _, banned := range []string{"--network", "--cap-drop", "--pids-limit", "--userns"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("empty network contains %s: %s", banned, joined)
+		}
+	}
+
+	r.Network = "maclaw-redroid"
+	args, err = RedroidRunArgs(r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(args, " ")
+	if !strings.Contains(joined, "--network maclaw-redroid") {
+		t.Fatalf("network missing: %s", joined)
+	}
+	for _, want := range []string{
+		"--sysctl net.ipv6.conf.all.disable_ipv6=1",
+		"--sysctl net.ipv6.conf.default.disable_ipv6=1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args missing %q: %s", want, joined)
+		}
+	}
+	for _, banned := range []string{"--cap-drop", "--pids-limit", "--userns"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("redroid network contains %s: %s", banned, joined)
+		}
+	}
 }
 
 func TestRedroidSetOrientationADBArgs(t *testing.T) {

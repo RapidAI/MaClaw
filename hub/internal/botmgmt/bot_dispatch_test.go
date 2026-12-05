@@ -337,6 +337,124 @@ func TestRoomSpeechWakesThePrimaryWhileTheGUIIsReading(t *testing.T) {
 	}
 }
 
+// An admit that never starts a run must not burn the room note. Two
+// failures are tried again; the third start keeps the note woken.
+func TestRoomWakeAdmitRetriesBeforeARunStarts(t *testing.T) {
+	svc := roomDispatchQuiet(t)
+	ctx := context.Background()
+	room := postQuietRoom(t, svc, ctx, "你好呀")
+	calls := 0
+	svc.dispatchAdmit = func(ctx context.Context, tenantID, userID, botID, content, phase, key string) (BotAdmission, error) {
+		calls++
+		if calls < 3 {
+			return BotAdmission{}, ErrSrv
+		}
+		if !strings.HasPrefix(key, "xroom-") || !strings.Contains(content, "你好呀") {
+			t.Errorf("admit = %s %q", key, content)
+		}
+		return BotAdmission{Accepted: true, RunID: "run_room"}, nil
+	}
+	if !svc.dispatchOnce("tenant-a", "alice") || !svc.dispatchOnce("tenant-a", "alice") {
+		t.Fatal("failed admits were not retried")
+	}
+	if svc.dispatchOnce("tenant-a", "alice") {
+		t.Fatal("the start was treated as busy")
+	}
+	if calls != 3 {
+		t.Fatalf("admits = %d", calls)
+	}
+	if svc.dispatchOnce("tenant-a", "alice") || calls != 3 {
+		t.Fatalf("woken note was admitted again, calls=%d", calls)
+	}
+	said, err := svc.ListSaid(ctx, "tenant-a", "alice", room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range said {
+		if strings.Contains(n.Text, roomWakeUnstartedLine) {
+			t.Fatalf("a started run still posted the give-up line: %+v", said)
+		}
+	}
+}
+
+// Three admits that never return a run leave one line in the room and
+// stop. A fourth pass must not call the model again.
+func TestRoomWakeAdmitGivesUpWithoutARun(t *testing.T) {
+	svc := roomDispatchQuiet(t)
+	ctx := context.Background()
+	room := postQuietRoom(t, svc, ctx, "你好呀")
+	calls := 0
+	svc.dispatchAdmit = func(ctx context.Context, tenantID, userID, botID, content, phase, key string) (BotAdmission, error) {
+		calls++
+		return BotAdmission{}, ErrSrv
+	}
+	if !svc.dispatchOnce("tenant-a", "alice") || !svc.dispatchOnce("tenant-a", "alice") {
+		t.Fatal("first failures were not retried")
+	}
+	if svc.dispatchOnce("tenant-a", "alice") {
+		t.Fatal("the last failure was retried")
+	}
+	if calls != 3 {
+		t.Fatalf("admits = %d", calls)
+	}
+	if svc.dispatchOnce("tenant-a", "alice") || calls != 3 {
+		t.Fatalf("gave-up note was admitted again, calls=%d", calls)
+	}
+	said, err := svc.ListSaid(ctx, "tenant-a", "alice", room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, item := range said {
+		if item.Text == roomWakeUnstartedLine && item.From == "bot_main" && item.Kind == "say" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("give-up lines = %d in %+v", n, said)
+	}
+}
+
+// A teammate wake that fails before a run stays marked. Those notes spend
+// the hourly cap; retrying them the room way would loop.
+func TestTeammateWakeAdmitFailureDoesNotRetry(t *testing.T) {
+	svc, _ := dispatchFixture(t)
+	svc.dispatchAdmit = func(ctx context.Context, tenantID, userID, botID, content, phase, key string) (BotAdmission, error) {
+		return BotAdmission{}, ErrSrv
+	}
+	started, busy := svc.runDispatchJob("tenant-a", "alice", dispatchJob{
+		kind: "wake", botID: "bot_pub", noteIDs: []string{"note-wake"}, content: "检查收件箱", key: "xwake-note-wake",
+	})
+	if started || busy {
+		t.Fatalf("started=%v busy=%v", started, busy)
+	}
+	if svc.dispatch.fails["note-wake"] != 0 {
+		t.Fatalf("fails = %d", svc.dispatch.fails["note-wake"])
+	}
+}
+
+func roomDispatchQuiet(t *testing.T) *Service {
+	t.Helper()
+	svc, _ := dispatchFixture(t)
+	svc.BotDispatch = false
+	return svc
+}
+
+func postQuietRoom(t *testing.T, svc *Service, ctx context.Context, text string) BotRoom {
+	t.Helper()
+	name := "项目群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{Name: &name, Members: []string{"主", "发布员"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, text); err != nil {
+		t.Fatal(err)
+	} else if len(woken) != 1 || woken[0] != "bot_main" {
+		t.Fatalf("woken = %v", woken)
+	}
+	return room
+}
+
 func TestHubHoldsDestructiveDelegateForThePerson(t *testing.T) {
 	svc, f := dispatchFixture(t)
 	ctx := context.Background()

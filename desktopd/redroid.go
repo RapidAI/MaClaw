@@ -121,12 +121,18 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 			return Session{}, err
 		}
 	}
-	if err := s.connectRedroidADB(ctx, resolved); err != nil {
+	var connectErr error
+	if s.userIsolation() {
+		connectErr = s.finishRedroidIsolation(ctx, resolved)
+	} else {
+		connectErr = s.connectRedroidADB(ctx, resolved)
+	}
+	if connectErr != nil {
 		// The container may already be running. Do not remember an ADB-ready
 		// display: ViewState must not report running until the next open
-		// finishes connectRedroidADB.
+		// finishes the connect.
 		s.noteRedroidADBNotReady(spec)
-		return Session{}, err
+		return Session{}, connectErr
 	}
 	s.noteBotOwner(spec)
 	s.rememberRedroidDisplay(spec, resolved)
@@ -213,6 +219,9 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 	if err != nil {
 		return err
 	}
+	if s.userIsolation() {
+		resolved.Network = IsolationBridgeRedroid
+	}
 	args, err := desktop.RedroidRunArgs(resolved, bind)
 	if err != nil {
 		return err
@@ -276,9 +285,32 @@ func redroidHasPortToken(text, port string) bool {
 }
 
 // connectRedroidADB pairs the host adb server with this bot's published
-// adbd, waits until Android reports boot_completed, then applies the stored
-// orientation. A second open of an already-connected serial is a no-op.
+// adbd, waits until Android reports boot_completed, then writes the proxy.
+// Flag-on opens do not call this: they move the veth first and write the
+// proxy only after the four facts. A second open of an already-connected
+// serial is a no-op.
 func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.RedroidResolved) error {
+	if err := s.waitRedroidBoot(ctx, resolved); err != nil {
+		return err
+	}
+	if err := s.applyRedroidProxy(ctx, resolved.ADBPort); err != nil {
+		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
+	}
+	// Official F-Droid is best-effort and must not sit on this return. A dial
+	// timeout to f-droid.org is about 30s and would eat the caller's open
+	// budget before redroid ready is logged. The install starts after the
+	// caller is released; digest mismatch still never installs.
+	s.scheduleRedroidFDroid(resolved.ADBPort)
+	// The IME that carries CJK is best-effort for the same reason: the
+	// download must not sit on this return. It also replaces the device's
+	// own on-screen keyboard, which would otherwise cover the picture.
+	s.scheduleRedroidADBKeyboard(resolved.ADBPort)
+	return nil
+}
+
+// waitRedroidBoot is the adb connect, boot_completed, and orientation
+// sequence. It does not write the proxy and does not schedule installs.
+func (s *Service) waitRedroidBoot(ctx context.Context, resolved desktop.RedroidResolved) error {
 	bootCtx, cancel := context.WithTimeout(ctx, redroidBootWait)
 	defer cancel()
 	serial := desktop.RedroidADBSerial(resolved.ADBPort)
@@ -314,18 +346,6 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 			return fmt.Errorf("%w: redroid orientation: %w", ErrDocker, err)
 		}
 	}
-	if err := s.applyRedroidProxy(bootCtx, resolved.ADBPort); err != nil {
-		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
-	}
-	// Official F-Droid is best-effort and must not sit on this return. A dial
-	// timeout to f-droid.org is about 30s and would eat the caller's open
-	// budget before redroid ready is logged. The install starts after the
-	// caller is released; digest mismatch still never installs.
-	s.scheduleRedroidFDroid(resolved.ADBPort)
-	// The IME that carries CJK is best-effort for the same reason: the
-	// download must not sit on this return. It also replaces the device's
-	// own on-screen keyboard, which would otherwise cover the picture.
-	s.scheduleRedroidADBKeyboard(resolved.ADBPort)
 	return nil
 }
 
@@ -368,7 +388,7 @@ func redroidProxyHostPort(rawurl string) string {
 // URL without being recreated. The container itself is never removed or
 // rebuilt for a proxy change.
 func (s *Service) applyRedroidProxy(ctx context.Context, adbPort int) error {
-	hostport := redroidProxyHostPort(s.desktopProxy())
+	hostport := redroidProxyHostPort(s.redroidProxyURL())
 	// Run every row even when one fails: stopping at the first error can leave
 	// the proxy set but the exclusion list stale (or vice versa), a
 	// half-configured state worse than either consistent outcome.

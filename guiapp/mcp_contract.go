@@ -148,10 +148,15 @@ type mcpCallOpts struct {
 	ExcludeDirs     []string
 	HasExpectedSHA  bool
 	ExpectedSHA     string
-	// Provider and Model are optional send_command arguments. Empty means
-	// the next round keeps the pair already stored on the task.
-	Provider string
-	Model    string
+	// Provider and Model are the general pair, and on a coding task the review
+	// pair when ReviewProvider and ReviewModel are empty. CodingProvider and
+	// CodingModel set only this round. Empty means that role was not named.
+	Provider       string
+	Model          string
+	ReviewProvider string
+	ReviewModel    string
+	CodingProvider string
+	CodingModel    string
 }
 
 func mcpContextWithOpts(ctx context.Context, opts mcpCallOpts) context.Context {

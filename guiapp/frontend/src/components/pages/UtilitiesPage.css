@@ -2433,7 +2433,6 @@ fieldset.expert-editor__body {
 .utilities-btn:focus-visible,
 .utilities-deploy__back:focus-visible,
 .utilities-deploy-copy:focus-visible,
-.utilities-deploy-check:has(input:focus-visible),
 .utilities-field input:focus-visible,
 .utilities-field select:focus-visible,
 .utilities-field textarea:focus-visible,
@@ -4793,40 +4792,9 @@ fieldset.expert-editor__body {
     opacity: 1;
 }
 
-.utilities-deploy-checks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.utilities-deploy-check {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border: 1px solid var(--theme-border, #d5e0ef);
-    border-radius: var(--radius-md, 8px);
-    background: var(--theme-page-bg, #ffffff);
-    color: var(--theme-text-secondary, #46586f);
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    user-select: none;
-    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
-}
-
-.utilities-deploy-check input {
-    margin: 0;
-    width: 14px;
-    height: 14px;
-    accent-color: var(--theme-primary, #2e75cb);
-}
-
-.utilities-deploy-check:has(input:checked) {
-    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, var(--theme-border, #d5e0ef));
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #ffffff));
-    color: var(--theme-primary-strong, #235a9e);
-}
+/* The old .utilities-deploy-check chip style was replaced by
+ * .utilities-deploy-switch (toggles) and .utilities-deploy-access__card
+ * (access radios) below. */
 
 .utilities-deploy-note {
     margin: 0 0 4px;
@@ -4848,9 +4816,11 @@ fieldset.expert-editor__body {
 }
 
 .utilities-deploy-card__submit {
-    min-width: 132px;
-    padding: 8px 18px;
-    font-size: 0.84rem;
+    min-width: 148px;
+    padding: 9px 20px;
+    border-radius: 10px;
+    font-size: 0.86rem;
+    box-shadow: 0 1px 2px rgba(30, 58, 95, 0.14);
 }
 
 /* Deployment records */
@@ -5166,6 +5136,312 @@ fieldset.expert-editor__body {
 @media (max-width: 640px) {
     .utilities-deploy-card__grid,
     .utilities-deploy-record__retry-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ---- Bot node install: sectioned form (tools mode) ----------------------
+ * The node install form is long (13 fields), so it is split into numbered
+ * groups — target machine, admin account, Hub registration — instead of one
+ * flat grid. Scoped to .utilities-deploy-group so the compact Hub deploy
+ * form keeps its simple layout. All colors ride --theme-* vars. */
+
+.utilities-deploy-group {
+    padding: 16px 0 18px;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border, #d5e0ef) 55%, transparent);
+}
+
+.utilities-deploy-group:first-of-type {
+    padding-top: 4px;
+    border-top: none;
+}
+
+/* The submit divider below carries its own top spacing; do not stack a
+ * full group padding on top of it. */
+.utilities-deploy-group:last-of-type {
+    padding-bottom: 4px;
+}
+
+.utilities-deploy-group__head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 13px;
+}
+
+.utilities-deploy-group__num {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 21px;
+    height: 21px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 11%, transparent);
+    color: var(--theme-primary-strong, #235a9e);
+    font-size: 0.72rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.utilities-deploy-group__title {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--theme-text-primary, #24364e);
+}
+
+.utilities-deploy-group__grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+}
+
+/* IP gets room; port and user stay compact. */
+.utilities-deploy-group__grid--target {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1.2fr);
+}
+
+/* Input polish: same on the sectioned form and on the retry forms inside
+ * deployment records, so both stay one visual system. */
+.utilities-deploy-group .utilities-input,
+.utilities-deploy-record__retry .utilities-input {
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--theme-surface, #ffffff);
+    transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+.utilities-deploy-group .utilities-input:hover:not(:disabled),
+.utilities-deploy-record__retry .utilities-input:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border, #d5e0ef));
+}
+
+.utilities-deploy-group .utilities-input:focus,
+.utilities-deploy-record__retry .utilities-input:focus {
+    outline: none;
+    border-color: var(--theme-primary, #2e75cb);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2e75cb) 15%, transparent);
+}
+
+/* Technical values (IP, port, enroll code) read better in a fixed-width face. */
+.utilities-deploy-field--mono .utilities-input {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.82rem;
+}
+
+/* Switch rows: the sudo / MaClawSrv toggles as pill switches. */
+.utilities-deploy-switches {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+}
+
+.utilities-deploy-switch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border, #d5e0ef);
+    border-radius: 10px;
+    background: var(--theme-page-bg, #ffffff);
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.utilities-deploy-switch:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 35%, var(--theme-border, #d5e0ef));
+}
+
+.utilities-deploy-switch:has(input:checked) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 40%, var(--theme-border, #d5e0ef));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 5%, var(--theme-surface, #ffffff));
+}
+
+.utilities-deploy-switch input {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    flex: 0 0 auto;
+    margin: 0;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 38%, var(--theme-surface, #ffffff));
+    cursor: pointer;
+    transition: background-color 160ms ease-out;
+}
+
+.utilities-deploy-switch input::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+    transition: transform 160ms ease-out;
+}
+
+.utilities-deploy-switch input:checked {
+    background: var(--theme-primary, #2e75cb);
+}
+
+.utilities-deploy-switch input:checked::after {
+    transform: translateX(14px);
+}
+
+.utilities-deploy-switch input:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+
+.utilities-deploy-switch__label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #46586f);
+}
+
+.utilities-deploy-switch:has(input:checked) .utilities-deploy-switch__label {
+    color: var(--theme-primary-strong, #235a9e);
+}
+
+/* Access mode: two selectable cards with a one-line consequence each. The
+ * radio input carries an aria-label equal to the title so the accessible
+ * name stays exactly 私有/公网 while the card holds the longer description. */
+.utilities-deploy-access {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+}
+
+.utilities-deploy-access__card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border: 1px solid var(--theme-border, #d5e0ef);
+    border-radius: 12px;
+    background: var(--theme-page-bg, #ffffff);
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 150ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+.utilities-deploy-access__card:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 40%, var(--theme-border, #d5e0ef));
+}
+
+.utilities-deploy-access__card:has(input:checked) {
+    border-color: var(--theme-primary, #2e75cb);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, var(--theme-surface, #ffffff));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, transparent);
+}
+
+.utilities-deploy-access__card input {
+    flex: 0 0 auto;
+    width: 15px;
+    height: 15px;
+    margin: 2px 0 0;
+    accent-color: var(--theme-primary, #2e75cb);
+    cursor: pointer;
+}
+
+.utilities-deploy-access__card input:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.utilities-deploy-access__body {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+}
+
+.utilities-deploy-access__title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--theme-text-primary, #24364e);
+}
+
+.utilities-deploy-access__card:has(input:checked) .utilities-deploy-access__title {
+    color: var(--theme-primary-strong, #235a9e);
+}
+
+.utilities-deploy-access__desc {
+    font-size: 0.74rem;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #546479);
+}
+
+/* Install button: a busy spinner rides next to the label while deploying.
+ * Scoped to the wide submit button only — .utilities-deploy is also the root
+ * class of the GitHub maintenance workspace and its dialog confirms, which
+ * must not gain the padding jump. */
+.utilities-deploy-card__submit[aria-busy='true'] {
+    position: relative;
+    padding-right: 32px;
+}
+
+.utilities-deploy-card__submit[aria-busy='true']::after {
+    content: '';
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    width: 11px;
+    height: 11px;
+    margin-top: -7px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 999px;
+    opacity: 0.9;
+    animation: utilities-deploy-spin 0.8s linear infinite;
+}
+
+@keyframes utilities-deploy-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* Records: a left status stripe reads at a glance across the list. */
+.utilities-deploy-record {
+    border-left: 3px solid var(--theme-border, #d5e0ef);
+}
+
+.utilities-deploy-record[data-status='ready'] {
+    border-left-color: var(--theme-success, #4f7f6f);
+}
+
+.utilities-deploy-record[data-status='failed'] {
+    border-left-color: var(--theme-danger, #dc1f25);
+}
+
+.utilities-deploy-record[data-status='deploying'],
+.utilities-deploy-record[data-status='registering'],
+.utilities-deploy-record[data-status='initializing'],
+.utilities-deploy-record[data-status='pending'] {
+    border-left-color: var(--theme-primary, #2e75cb);
+}
+
+@media (max-width: 720px) {
+    .utilities-deploy-group__grid--target {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* SSH user would otherwise sit half-width next to an empty cell. */
+    .utilities-deploy-group__grid--target > .utilities-deploy-field:nth-child(3) {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 640px) {
+    .utilities-deploy-group__grid,
+    .utilities-deploy-group__grid--target,
+    .utilities-deploy-switches,
+    .utilities-deploy-access {
         grid-template-columns: 1fr;
     }
 }

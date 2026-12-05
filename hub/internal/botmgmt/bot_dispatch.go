@@ -36,7 +36,11 @@ const (
 	guiReaderFresh     = 2 * time.Minute
 	wakePerHour        = 6
 	delegateTries      = 3
-	sweepEvery         = 2 * time.Minute
+	// A room wake is marked woken before the admit. A failure that never
+	// starts a run used to leave that mark set, so the person's line was
+	// not tried again. Three admits, then one visible line in the room.
+	roomAdmitTries = 3
+	sweepEvery     = 2 * time.Minute
 	// Older mail and orders are left to a person: Hub does not start work
 	// that was written before it could have started it.
 	dispatchMaxAge = 2 * time.Hour
@@ -409,6 +413,16 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		if err == nil && strings.TrimSpace(adm.RunID) != "" {
 			s.markWakeRun(tenantID, userID, job.noteIDs, strings.TrimSpace(adm.RunID))
 		}
+		// Only a group-room wake, and only when no run exists. Clearing
+		// every failed wake would loop: these notes do not spend takeWake.
+		// A teammate wake (xwake-) and a run that already started stay put.
+		if err != nil && strings.TrimSpace(adm.RunID) == "" && strings.HasPrefix(strings.TrimSpace(job.key), "xroom-") {
+			if s.roomWakeAdmitAgain(job) {
+				s.undoDispatchMark(tenantID, userID, job)
+				return false, true
+			}
+			s.noteRoomWakeCouldNotStart(tenantID, userID, job)
+		}
 		return err == nil, false
 	}
 	noteID := job.noteIDs[0]
@@ -452,6 +466,46 @@ func (s *Service) markDelegateRun(tenantID, userID, botID, noteID, runID string)
 		return n.RunID
 	}
 	return runID
+}
+
+// roomWakeUnstartedLine is what the room shows after the admit retries
+// never produced a run. The bot did not write it; the line only says the
+// try did not start, so the person can send the message again.
+const roomWakeUnstartedLine = "这次没能开始回答，请再说一次。"
+
+// roomWakeAdmitAgain counts one room admit that returned before a run
+// existed. The first roomAdmitTries-1 failures are retried. The last one
+// is not, so a standing configuration error cannot spin the dispatcher.
+func (s *Service) roomWakeAdmitAgain(job dispatchJob) bool {
+	if s == nil || len(job.noteIDs) == 0 {
+		return false
+	}
+	noteID := strings.TrimSpace(job.noteIDs[0])
+	if noteID == "" {
+		return false
+	}
+	s.dispatch.mu.Lock()
+	defer s.dispatch.mu.Unlock()
+	s.dispatch.init()
+	s.dispatch.fails[noteID]++
+	return s.dispatch.fails[noteID] < roomAdmitTries
+}
+
+// noteRoomWakeCouldNotStart writes one line into the room the wake named.
+// A wake that names two rooms does not guess. The key is the note, so a
+// repeated give-up does not stack lines.
+func (s *Service) noteRoomWakeCouldNotStart(tenantID, userID string, job dispatchJob) {
+	if s == nil || len(job.noteIDs) == 0 {
+		return
+	}
+	roomID := singleRoomID(job.content)
+	noteID := strings.TrimSpace(job.noteIDs[0])
+	if roomID == "" || noteID == "" || strings.TrimSpace(job.botID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = s.Say(ctx, tenantID, userID, job.botID, roomID, roomWakeUnstartedLine, "room-unstarted-"+noteID)
 }
 
 func (s *Service) undoDispatchMark(tenantID, userID string, job dispatchJob) {

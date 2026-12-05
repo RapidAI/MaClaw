@@ -1066,6 +1066,9 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusBadRequest, redactEgressMessage(err.Error(), in.UpstreamKey))
 			return
 		}
+		if a.rejectLiveIsolationProxy(w, cfg.DesktopProxyURL) {
+			return
+		}
 		a.writeMu.Lock()
 		defer a.writeMu.Unlock()
 		if err := a.egress.Set(cfg); err != nil {
@@ -1085,6 +1088,9 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
+		if a.rejectLiveIsolationProxy(w, "") {
+			return
+		}
 		a.writeMu.Lock()
 		defer a.writeMu.Unlock()
 		if err := a.egress.Clear(); err != nil {
@@ -1107,6 +1113,20 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// rejectLiveIsolationProxy refuses a port change, or clearing the URL, while
+// isolation listeners are bound. A host-only change keeps the port and is
+// allowed. The check uses the configured URL, not the gateway rewrite.
+func (a *adminServer) rejectLiveIsolationProxy(w http.ResponseWriter, next string) bool {
+	if a == nil || a.svc == nil || !a.svc.UserIsolation {
+		return false
+	}
+	if !isolationLiveProxyPortRejected(a.svc.configuredDesktopProxy(), next) {
+		return false
+	}
+	writeErr(w, http.StatusBadRequest, "isolation proxy port cannot change while listeners are bound")
+	return true
 }
 
 // refreshRedroidProxiesAsync pushes the just-written egress config into every

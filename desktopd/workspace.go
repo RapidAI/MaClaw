@@ -100,19 +100,40 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 	if err != nil {
 		return "", err
 	}
-	out, inspectErr := s.docker(ctx, "inspect", "--format", `{{.State.Running}}|{{index .Config.Labels "`+workspaceImageLbl+`"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}`, name)
+	// The format still contains maclaw.work.image. Proxy and network names
+	// are extra fields; a three-field fake keeps the old image and mount checks.
+	format := `{{.State.Running}}|{{index .Config.Labels "` + workspaceImageLbl + `"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}|{{index .Config.Labels "` + desktopProxyLabel + `"}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
+	out, inspectErr := s.docker(ctx, "inspect", "--format", format, name)
 	exists := inspectErr == nil
 	if inspectErr != nil && !missingObject(inspectErr) {
 		return "", inspectErr
 	}
 	if exists {
-		parts := strings.SplitN(strings.TrimSpace(out), "|", 3)
+		parts := strings.SplitN(strings.TrimSpace(out), "|", 5)
 		needRecreate := false
 		reason := ""
 		if len(parts) >= 2 && parts[1] != image {
 			needRecreate, reason = true, "image "+image
 		} else if len(parts) < 3 || !packageMountsReady(parts[2], spec) {
 			needRecreate, reason = true, "package volumes"
+		}
+		if !needRecreate {
+			proxy := ""
+			var networks []string
+			if len(parts) > 3 {
+				proxy = labelValue(parts[3])
+			}
+			if len(parts) > 4 {
+				networks = splitNetworkNames(parts[4])
+			}
+			// Flag off: an empty proxy label is not stale, and "bridge"
+			// alone is not a reason. Flag on: empty label and any other
+			// network are. Rollback: still being on maclaw-desktops is.
+			if netReason := IsolationNetworkReason(s.userIsolation(), networks); netReason != "" {
+				needRecreate, reason = true, netReason
+			} else if s.userIsolation() && proxy != s.desktopProxy() {
+				needRecreate, reason = true, "desktop proxy changed from "+proxy+" to "+s.desktopProxy()
+			}
 		}
 		if needRecreate {
 			log.Printf("desktopd: recreating workspace %s (%s)", name, reason)
@@ -157,6 +178,12 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 		"--env", "NO_PROXY=" + desktopProxyNoProxy,
 		"--env", "no_proxy=" + desktopProxyNoProxy,
 	}
+	// maclaw.tenant stays off this container: the reaper filters that label.
+	// The proxy label is written only while isolation is on.
+	if s.userIsolation() {
+		args = append(args, "--label", desktopProxyLabel+"="+s.desktopProxy())
+		args = append(args, LinuxIsolationRunArgs(true)...)
+	}
 	args = appendUserMountArgs(args, mounts)
 	args = append(args, image, "-c", workspaceHold)
 	if _, err := s.docker(ctx, args...); err != nil {
@@ -166,6 +193,14 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 			return name, nil
 		}
 		return "", err
+	}
+	if s.userIsolation() {
+		if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
+			log.Printf("desktopd: workspace source lock %s: %v", name, lockErr)
+			s.noteIsolationPending(name, true)
+		} else {
+			s.noteIsolationPending(name, false)
+		}
 	}
 	if derived {
 		s.refreshSupervisor(ctx, name, spec.Image)

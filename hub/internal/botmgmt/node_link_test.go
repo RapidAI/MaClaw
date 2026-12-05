@@ -262,6 +262,82 @@ func TestDesktopTurnOnASrvOnlyNodeFailsBeforeTheModel(t *testing.T) {
 	}
 }
 
+// A group-room wake on the same srv-only node still has to start. The room
+// shows only action=say, and refusing the admit marks the mailbox note woken
+// so the greeting is never tried again. A 1:1 desktop command stays refused.
+func TestRoomWakeOnASrvOnlyNodeStillReachesTheModel(t *testing.T) {
+	var mu sync.Mutex
+	var posts []string
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = io.WriteString(w, `{"access_token":"bearer-node","principal":{"user_id":"u-alice"}}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/instances/") && !strings.Contains(r.URL.Path, "/messages") && !strings.HasSuffix(r.URL.Path, "/config") && !strings.Contains(r.URL.Path, "/runs/"):
+			writeInstanceSettings(w, r)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/instances/"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
+			_, _ = io.WriteString(w, `{"app_config":{}}`)
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/config"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			posts = append(posts, string(raw))
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"async":true,"run":{"id":"run_room","status":"running"}}`)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs/"):
+			_, _ = io.WriteString(w, `{"id":"run_room","status":"succeeded","desktop_ready":true,"message":{"content":"在"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer node.Close()
+
+	settings := &memSettings{}
+	svc := NewService(settings)
+	useDirectNodeDial(svc)
+	svc.LanDesktopAvailable = func(context.Context, string, string) bool { return false }
+	svc.admitPollInterval = 10 * time.Millisecond
+	svc.admitReadyGrace = 20 * time.Millisecond
+	svc.Desktop = &desktopCounter{url: "http://dockerd.example:6081/vnc.html"}
+	alice := ownerPrincipal{HubUserID: "alice", TenantID: "t1", UserID: "u-alice", APIKey: "ak-alice", APISecret: "sk-alice"}
+	seedRecord(t, settings, "tenant-a", record{
+		BaseURL: node.URL, AccessToken: "node-access", AdminSecret: "node-admin",
+		Grants:     []Grant{{ID: "g-a", Scope: ScopeUser, TargetID: "alice"}},
+		Principals: []ownerPrincipal{alice},
+		NodeLinks: []nodeLink{{
+			NodeID: "node-1", BaseURL: node.URL, AdminSecret: "node-admin",
+			Principals: []ownerPrincipal{alice},
+		}},
+		Bots: []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", NodeID: "node-1"}},
+	})
+
+	_, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "打开京东", "execute", "turn-node-gate")
+	if !errors.Is(err, ErrBotComputerUnavailable) {
+		t.Fatalf("desktop command err = %v", err)
+	}
+	mu.Lock()
+	if len(posts) != 0 {
+		t.Fatalf("desktop command reached the model: %v", posts)
+	}
+	mu.Unlock()
+
+	admission, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "[群聊 / room room_a 「群」] 用户说 / the person said: 你好呀", "execute", "xroom-note1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !admission.Accepted || admission.RunID != "run_room" {
+		t.Fatalf("admission = %#v", admission)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posts) != 1 || !strings.Contains(posts[0], `"bot_room":"1"`) || !strings.Contains(posts[0], `"bot_room_id":"room_a"`) {
+		t.Fatalf("room post = %v", posts)
+	}
+}
+
 func TestPinOwnerNodeRefusesAServerWithoutSrv(t *testing.T) {
 	settings := &memSettings{}
 	svc := NewService(settings)

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -41,7 +42,12 @@ import (
 
 // ProxyConfig is the proxy server configuration main.go assembles from env.
 type ProxyConfig struct {
-	Addr  string // listen address, e.g. ":18082"
+	Addr string // listen address, e.g. ":18082"
+	// Addrs, when non-empty, is the whole listen set. Addr is ignored.
+	// One process, one mode table, one http.Server. The legacy docker0
+	// gateway and both isolation gateways share that server. An empty
+	// Addrs keeps today's single Addr listen, including Addr "".
+	Addrs []string
 	Token string // required key for every proxied connection
 	// Anonymous skips the key check. Only for listeners bound to a private
 	// interface (the docker bridge gateway): every container on this Docker
@@ -90,7 +96,8 @@ type ForwardProxy struct {
 	cfg       ProxyConfig
 	transport *http.Transport
 	server    *http.Server
-	listener  net.Listener // set by Start; lets tests and ops learn the port
+	listener  net.Listener // listeners[0]; tests dial this
+	listeners []net.Listener
 	// dialHook lets tests inject a permissive dialer: loopback targets hit
 	// the public-only guard, which a test tunnel needs to bypass.
 	dialHook func(ctx context.Context, address string) (net.Conn, error)
@@ -137,26 +144,18 @@ func (p *ForwardProxy) Start(ctx context.Context) error {
 			return fmt.Errorf("DESKTOPD_UPSTREAM_PROXY: %w", err)
 		}
 	}
-	ln, err := net.Listen("tcp", p.cfg.Addr)
-	if err != nil {
-		return err
-	}
-	if p.cfg.TLSCert != "" || p.cfg.TLSKey != "" {
-		if p.cfg.TLSCert == "" || p.cfg.TLSKey == "" {
-			_ = ln.Close()
-			return fmt.Errorf("forward proxy TLS needs both certificate and key")
-		}
-		cert, err := tls.LoadX509KeyPair(p.cfg.TLSCert, p.cfg.TLSKey)
+	addrs := p.listenAddrs()
+	var opened []net.Listener
+	for _, addr := range addrs {
+		ln, err := p.listenOne(addr)
 		if err != nil {
-			_ = ln.Close()
-			return fmt.Errorf("forward proxy TLS certificate: %w", err)
+			for _, prev := range opened {
+				_ = prev.Close()
+			}
+			return err
 		}
-		ln = tls.NewListener(ln, &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		})
+		opened = append(opened, ln)
 	}
-	p.listener = ln
 	server := &http.Server{
 		Handler: p,
 		// The CONNECT header carries target and auth; a cold-region client
@@ -165,22 +164,162 @@ func (p *ForwardProxy) Start(ctx context.Context) error {
 		// Registry layer uploads can take minutes; do not cut idle tunnels.
 		IdleTimeout: 30 * time.Minute,
 	}
+	p.mu.Lock()
 	p.server = server
+	p.listeners = opened
+	if len(opened) > 0 {
+		p.listener = opened[0]
+	}
+	p.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		_ = p.Stop()
 	}()
-	go func() {
-		// Serve from the local capture: Stop nils p.server and a late read
-		// of the field would dereference nil.
-		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
-			log.Printf("[desktopd-proxy] serve error: %v", err)
-		}
-	}()
+	for _, ln := range opened {
+		ln := ln
+		go func() {
+			// Serve from the local capture: Stop nils p.server and a late
+			// read of the field would dereference nil. Closing one listener
+			// (the legacy gateway) must not log as a crash.
+			if err := server.Serve(ln); err != nil && !proxyServeExpected(err) {
+				log.Printf("[desktopd-proxy] serve error: %v", err)
+			}
+		}()
+	}
 	if len(p.direct) > 0 {
 		log.Printf("[desktopd-proxy] direct connect suffixes: %s", strings.Join(p.direct, ","))
 	}
-	log.Printf("[desktopd-proxy] forward proxy listening on %s", p.cfg.Addr)
+	log.Printf("[desktopd-proxy] forward proxy listening on %s", strings.Join(addrs, ","))
+	return nil
+}
+
+// listenAddrs is Addrs when the caller set a list, otherwise the single Addr.
+// Order is kept. Duplicates are dropped.
+func (p *ForwardProxy) listenAddrs() []string {
+	raw := p.cfg.Addrs
+	if len(raw) == 0 {
+		return []string{p.cfg.Addr}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, addr := range raw {
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	return out
+}
+
+// listenOne binds one address and wraps it in TLS when the config has a pair.
+func (p *ForwardProxy) listenOne(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if p.cfg.TLSCert == "" && p.cfg.TLSKey == "" {
+		return ln, nil
+	}
+	if p.cfg.TLSCert == "" || p.cfg.TLSKey == "" {
+		_ = ln.Close()
+		return nil, fmt.Errorf("forward proxy TLS needs both certificate and key")
+	}
+	cert, err := tls.LoadX509KeyPair(p.cfg.TLSCert, p.cfg.TLSKey)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("forward proxy TLS certificate: %w", err)
+	}
+	return tls.NewListener(ln, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	}), nil
+}
+
+// proxyServeExpected is a closed listener, not a serve failure. DropListener
+// closes only the legacy socket; Server.Close closes every socket.
+func proxyServeExpected(err error) bool {
+	if err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	return strings.Contains(err.Error(), "use of closed network connection")
+}
+
+// HasListener reports whether addr is one of this proxy's bound sockets.
+// The comparison is Listener.Addr().String(), which for 172.17.0.1:18083
+// is that same host:port.
+func (p *ForwardProxy) HasListener(addr string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hasListenerLocked(addr)
+}
+
+func (p *ForwardProxy) hasListenerLocked(addr string) bool {
+	for _, ln := range p.listeners {
+		if ln != nil && ln.Addr() != nil && ln.Addr().String() == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// DropListener closes only the socket bound to addr. It does not
+// Server.Close: the other gateways keep serving. A missing addr is a no-op.
+func (p *ForwardProxy) DropListener(addr string) {
+	if p == nil || addr == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var kept []net.Listener
+	for _, ln := range p.listeners {
+		if ln != nil && ln.Addr() != nil && ln.Addr().String() == addr {
+			_ = ln.Close()
+			if p.listener == ln {
+				p.listener = nil
+			}
+			continue
+		}
+		kept = append(kept, ln)
+	}
+	p.listeners = kept
+	if p.listener == nil && len(kept) > 0 {
+		p.listener = kept[0]
+	}
+}
+
+// AddListener binds addr on the already-started server and serves it.
+// An address that is already bound is left alone. The caller uses this
+// to bring the legacy gateway back when a running container is pending again.
+func (p *ForwardProxy) AddListener(addr string) error {
+	if p == nil || strings.TrimSpace(addr) == "" {
+		return fmt.Errorf("forward proxy listen address is empty")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hasListenerLocked(addr) {
+		return nil
+	}
+	if p.server == nil {
+		return fmt.Errorf("forward proxy is not started")
+	}
+	ln, err := p.listenOne(addr)
+	if err != nil {
+		return err
+	}
+	p.listeners = append(p.listeners, ln)
+	if p.listener == nil {
+		p.listener = ln
+	}
+	server := p.server
+	go func() {
+		if err := server.Serve(ln); err != nil && !proxyServeExpected(err) {
+			log.Printf("[desktopd-proxy] serve error: %v", err)
+		}
+	}()
 	return nil
 }
 

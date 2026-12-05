@@ -1676,6 +1676,7 @@ function copy(lang: string) {
                 tablet: 'The tablet screen is asleep. It wakes when the MBot needs it, or when you click Wake.',
             },
             wakeDesktop: 'Wake',
+    compatMode: 'H.264 channel unavailable — switched to compatibility mode (the picture may not load)',
             wakingDesktop: (device: string) => `Waking the ${device.toLowerCase()}…`,
             wakeFailed: (device: string) => `The ${device.toLowerCase()} did not wake: `,
             viewOnly: 'View only',
@@ -2023,6 +2024,7 @@ ${command}`,
                 tablet: '平板螢幕在休眠。MBot 需要時會喚醒，或你點「喚醒」。',
             },
             wakeDesktop: '喚醒',
+    compatMode: 'H.264 通道不可用，已切換到相容模式（畫面可能無法顯示）',
             wakingDesktop: (device: string) => `正在喚醒${device}…`,
             wakeFailed: (device: string) => `${device}喚醒失敗：`,
             viewOnly: '僅觀看',
@@ -2377,6 +2379,7 @@ ${command}`,
             tablet: '平板屏幕在休眠。MBot 需要时会唤醒，或你点「唤醒」。',
         },
         wakeDesktop: '唤醒',
+    compatMode: 'H.264 通道不可用，已切换到兼容模式（画面可能无法显示）',
         wakingDesktop: (device: string) => `正在唤醒${device}…`,
         wakeFailed: (device: string) => `${device}唤醒失败：`,
         viewOnly: '仅观看',
@@ -4314,7 +4317,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         return () => window.clearInterval(timer);
     }, [desktopViewer, vncFallbackURL]);
     const holdBotId = screenNeedsOwnHold(screenPickNow, selectedId, screensForMode, bots);
-    frameBotRef.current = holdBotId || selectedId || '';
+    // The screen on stage belongs to one bot: the hold bot when the pick
+    // points at another display, otherwise the chat bot's own screen. The
+    // sleep card and the stream follow that bot, not whoever is selected in
+    // the chat.
+    const stageBotId = holdBotId || selectedId || '';
+    frameBotRef.current = stageBotId;
     // "My desktop" is missing only for an isolated bot: a shared bot's "mine"
     // is its own display and already has retry/loading through its own poll.
     // While a shared-display hold is being fetched, it is still connecting,
@@ -4401,6 +4409,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     }, []);
     const iosSimCanControl = iosSimGesture && !!iosSimUDID && (iosSimDevices.length <= 1 || iosSimDevices.some(item => item.udid === iosSimUDID));
     const selectedDeviceTab = desktopDeviceTabOf(selected?.desktopType);
+    // The device word for the screen on stage: a picked bot's own screen can
+    // be a phone while the chat bot is a computer.
+    const stageDeviceTab = desktopDeviceTabOf(bots.find(item => item.id === stageBotId)?.desktopType);
+    const stageDeviceLabel = deviceWordOf(bots.find(item => item.id === stageBotId), text);
     const deviceTabLabel = deviceWordOf(selected, text);
     // The workspace lede names the device the MBots live on. When every bot
     // in the list is the same device class it reads 手机/平板 accordingly; a
@@ -4412,7 +4424,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     })();
     // Asleep: hide the whole screen (no video, no viewer chrome). The wake
     // control is a line drawing of a sleeping computer.
-    const selectedAsleep = !!selected && asleepByBot[selected.id] === true && !retryForSelected && (!screenPickNow || screenPickNow === selected.id || (screenPickNow === 'mine' && screensForMode[selected.id]?.mode !== 'isolated'));
+    // The sleep card belongs to the screen on stage. A chat bot that is
+    // asleep says nothing about another display the pick put on stage, and
+    // that display's own state is what the viewer has to show.
+    const stageAsleep = !!stageBotId && asleepByBot[stageBotId] === true && !retryByBot[stageBotId];
     // Voluntary viewing stays view-only while this bot is using its desktop.
     // A handoff keeps the keyboard when this bot is not using it.
     const botAskedForDesktop = (botId: string) => {
@@ -10175,17 +10190,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 })}
                             </div>}
                             {handBackError ? <p className="desktop-screen-switch__error" data-testid="desktop-bot-handback-error" role="status">{handBackError}</p> : null}
-                            {selectedAsleep ? (
+                            {stageAsleep ? (
                                 <div className="desktop-bot-sleep" data-testid="desktop-bot-sleep">
-                                    <p className="desktop-bot-sleep__label" data-testid="desktop-bot-asleep-label">{text.asleepTitle[selectedDeviceTab]}</p>
-                                    <button type="button" className="desktop-bot-sleep__wake" data-testid="desktop-bot-wake" title={text.wakeDesktop} aria-label={text.desktopAsleep[selectedDeviceTab]} onClick={() => void retryConnection(selected.id)}>
-                                        {SleepSceneFor(selectedDeviceTab)}
+                                    <p className="desktop-bot-sleep__label" data-testid="desktop-bot-asleep-label">{text.asleepTitle[stageDeviceTab]}</p>
+                                    <button type="button" className="desktop-bot-sleep__wake" data-testid="desktop-bot-wake" title={text.wakeDesktop} aria-label={text.desktopAsleep[stageDeviceTab]} onClick={() => void retryConnection(stageBotId)}>
+                                        {SleepSceneFor(stageDeviceTab)}
                                         <span>{text.wakeDesktop}</span>
                                     </button>
-                                    {wakeByBot[selected.id]?.state === 'waking' ? (
-                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(deviceTabLabel)}</p>
-                                    ) : wakeByBot[selected.id]?.state === 'failed' ? (
-                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(deviceTabLabel)}{wakeByBot[selected.id]?.reason}</p>
+                                    {wakeByBot[stageBotId]?.state === 'waking' ? (
+                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(stageDeviceLabel)}</p>
+                                    ) : wakeByBot[stageBotId]?.state === 'failed' ? (
+                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(stageDeviceLabel)}{wakeByBot[stageBotId]?.reason}</p>
                                     ) : null}
                                 </div>
                             ) : screenPickNow === 'ios-simulator' && selected ? (
@@ -10260,6 +10275,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     <div className="desktop-bot-stage__bar">
                                         <p title={stageStatusText}>{stageStatusText}</p>
                                         {controlBlocked ? <p className="desktop-bot-stage__held" data-testid="desktop-bot-control-held" role="status">{text.controlHeldElsewhere}</p> : null}
+                                        {vncFallbackURL !== null ? (
+                                            <p className="desktop-bot-stage__held" data-testid="desktop-bot-compat-mode" role="status">{text.compatMode}</p>
+                                        ) : null}
                                         {takeover || showHandBack ? (
                                             <div className="desktop-bot-stage__bar-actions">
                                                 {showHandBack ? (
@@ -10299,6 +10317,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                                 watchKickRef.current[botId]?.();
                                             }}
                                             onUnsupported={() => { setVncFallbackURL(shownDesktopUrl); setDesktopViewer('vnc'); }}
+                                            onStreamFailed={() => {
+                                                // The noVNC page rides the same handoff token. A desktop that is
+                                                // not answering (asleep, or its watch failed) answers 502
+                                                // there as well: switching would trade a clear
+                                                // "unavailable" for a blank frame. Keep H.264 and let it
+                                                // retry — the channel may come back.
+                                                const botId = frameBotRef.current;
+                                                if (botId && (asleepByBot[botId] || retryByBot[botId])) return;
+                                                setVncFallbackURL(shownDesktopUrl);
+                                                setDesktopViewer('vnc');
+                                            }}
                                         />
                                         ) : (
                                         <iframe
@@ -10403,7 +10432,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     </div>
                                 </div>
                             )}
-                            {selectedAsleep ? null : <p className="desktop-bot-screen__caption">{text.screenOf(selected.title)}</p>}
+                            {stageAsleep ? null : <p className="desktop-bot-screen__caption">{text.screenOf(selected.title)}</p>}
                             <DemoSkillPanel
                                 botId={selected.id}
                                 labels={{

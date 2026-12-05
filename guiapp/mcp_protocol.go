@@ -42,12 +42,19 @@ type mcpTaskAPI interface {
 }
 
 type mcpCreateArgs struct {
-	Name             string
-	Prompt           string
-	Mode             string
-	WorkingDir       string
-	Provider         string
-	Model            string
+	Name       string
+	Prompt     string
+	Mode       string
+	WorkingDir string
+	Provider   string
+	Model      string
+	// Review and Coding are the programming agent's two pairs. On a coding
+	// task an empty review pair falls back to Provider and Model. An empty
+	// coding pair follows review. Chat tasks reject these fields.
+	ReviewProvider   string
+	ReviewModel      string
+	CodingProvider   string
+	CodingModel      string
 	Wait             bool
 	ClientRequestID  string
 	SSHHost          string
@@ -393,7 +400,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "create_task",
-			"description": "创建会话、本机编程、SSH 远程编程、云端 agent 或远程设备上的任务，并可选地立刻开始。location 为 local（本机，默认）、cloud（云端 agent）或 remote_device（已授权的远程设备）。省略 location 时，带 grant_id 视为远程设备，否则是本机。云端 agent 会新建云端实例并在上面创建任务，mode 为 chat 或 coding_dev，使用实例自己的工作目录，不接受 grant_id、cloud_workspace_id、provider 或 model。cloud_workspace_id 只是本机会话的工作目录，不是位置，也不是云端 agent。远程设备需要 grant_id，mode 为 chat 或 coding_dev，working_dir 是对方电脑上的目录。本机任务的创建、停止和查看都在这台电脑上。这条接口不提供 ACP，也不提供远控桌面操作。mode 省略且带了本机工作目录时按编程任务处理；显式 chat 保持会话。mode 省略但带了 ssh_host、ssh_user、ssh_password、ssh_port 或 remote_work_dir 时按远程编程处理。显式 chat 或 coding_dev 不能再带这些 SSH 字段。mode 为 remote_coding_dev 时创建远程编程任务，连接成功后这一轮交给远程编程 agent。provider 和 model 可选，指定 model 时必须同时指定 provider。远程设备和云端 agent 不接受这两个参数，模型由对方电脑或云端实例决定。wait 默认 false，true 会等到这轮结束。编程计划或其它确认会以 needs_confirmation 结束，并用 commands 告诉调用方怎么继续。传了 dry_run 会拒绝，并且不会创建任务。",
+			"description": "创建会话、本机编程、SSH 远程编程、云端 agent 或远程设备上的任务，并可选地立刻开始。location 为 local（本机，默认）、cloud（云端 agent）或 remote_device（已授权的远程设备）。省略 location 时，带 grant_id 视为远程设备，否则是本机。云端 agent 会新建云端实例并在上面创建任务，mode 为 chat 或 coding_dev，使用实例自己的工作目录，不接受 grant_id、cloud_workspace_id、provider 或 model。cloud_workspace_id 只是本机会话的工作目录，不是位置，也不是云端 agent。远程设备需要 grant_id，mode 为 chat 或 coding_dev，working_dir 是对方电脑上的目录。本机任务的创建、停止和查看都在这台电脑上。这条接口不提供 ACP，也不提供远控桌面操作。mode 省略且带了本机工作目录时按编程任务处理；显式 chat 保持会话。mode 省略但带了 ssh_host、ssh_user、ssh_password、ssh_port 或 remote_work_dir 时按远程编程处理。显式 chat 或 coding_dev 不能再带这些 SSH 字段。mode 为 remote_coding_dev 时创建远程编程任务，连接成功后这一轮交给远程编程 agent。provider 和 model 可选，指定 model 时必须同时指定 provider。编程任务还可以分别传 review_provider、review_model 和 coding_provider、coding_model；没传编码模型时编码跟随审查模型。provider 和 model 在编程任务上表示审查模型。会话任务只接受 provider 和 model。只传服务商、不传模型时使用该服务商的默认模型。远程设备和云端 agent 不接受这些模型参数，模型由对方电脑或云端实例决定。wait 默认 false，true 会等到这轮结束。编程计划或其它确认会以 needs_confirmation 结束，并用 commands 告诉调用方怎么继续。传了 dry_run 会拒绝，并且不会创建任务。",
 			"inputSchema": object(map[string]any{
 				"name":               str("任务名称。为空时从 prompt 取第一行。"),
 				"prompt":             str("要执行的内容。为空则只创建任务，不开始。"),
@@ -408,15 +415,19 @@ func mcpToolDefinitions() []map[string]any {
 				"ssh_user":           str("远程编程任务的 SSH 用户。别名 sshUser。"),
 				"ssh_password":       str("远程编程任务的 SSH 密码。只用于这次连接，不会写入任务结果，也不会进入请求编号。别名 sshPassword。"),
 				"ssh_port":           map[string]any{"type": "integer", "description": "SSH 端口。省略时为 22。别名 sshPort。"},
-				"provider":           str("服务商 id 或名称。"),
-				"model":              str("该服务商下的模型 id。"),
+				"provider":           str("服务商 id 或名称。编程任务上表示审查模型的服务商；没传 review_provider 时使用。"),
+				"model":              str("该服务商下的模型 id。编程任务上表示审查模型；没传 review_model 时使用。"),
+				"review_provider":    str("编程任务的审查模型服务商。省略时用 provider。会话任务不要传。"),
+				"review_model":       str("编程任务的审查模型。省略时用 model。没传模型时用该服务商的默认模型。"),
+				"coding_provider":    str("编程任务的编码模型服务商。省略时编码跟随审查模型。会话任务不要传。"),
+				"coding_model":       str("编程任务的编码模型。省略时编码跟随审查模型。"),
 				"client_request_id":  str("调用方自己的唯一请求编号。超时后用 get_request 查询，同一个编号不会把任务创建两次。连接失败时这个编号可以改过密码再试。"),
 				"wait":               map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 			}, nil),
 		},
 		{
 			"name":        "get_task",
-			"description": "查看一个任务的状态和结果。返回 provider、model、working_dir、location、round、run_id、current_run_id、task_id、status_version、started_at、finished_at、end_reason、end_detail。location 为 local、cloud 或 remote_device。云端 agent 带 grant_id，状态从云端实例读取。cloud_workspace_id 只是工作目录。远程设备任务带 grant_id，状态从对方电脑读取。task_id 等于 project_path。current_run_id 是当前轮，传入的 run_id 是正在查看的那一轮命令。run_id 是这一轮的会话标识，后来的命令不会盖住它。outcome 是给调用方决策的短说明：running 时要等这一轮结束再查，needs_confirmation 时先看 outcome、commands 和 confirmation_id。没有找到任务时 code 是 task_not_found。已知任务没有这一轮时 code 是 run_not_found，消息是「没有这一轮执行」，不会退回当前轮。记录过了保留期时 code 是 task_expired。working_dir 是实际工作目录，另外有 working_dir_requested、working_dir_effective、tool_root、session_path。status_version 随这一轮的状态变化增加。stop 给出 class、source、reason、at、step_id 和 deadline，class 可以是 user_stop、timeout、program_error、dependency_failure、waiting_review、no_progress 或 unconfirmed。deadline 只在已证实超时或已证实无进展时有值。这一轮还在产出 token、进展或工具事件时不会因为固定墙钟被取消；单次模型请求仍按自己的超时失败，不占用整轮预算。无进展时 status 是 failed，class 是 no_progress，reason 是「这一轮没有进展」，这不是用户停止。用户停止仍是 user_stop。主机自己的等待结束时 class 是 unconfirmed，reason 是「主机等待已结束，尚未证实为超时」，这不是已证实的执行超时。steps 列出每一步的 id、status、error、retryable，未执行的步骤还有 blocked_by 和 block_reason。等待子任务审阅时步骤和任务的 status 都是 waiting_review，不是 failed，也不是 completed。必要步骤没通过时 status 不会是 completed。正文仍是待确认计划时 status 是 needs_confirmation，不是 completed。无法识别的状态是 blocked_unknown，原始值在 status_raw。child_task_id 是第一个内部任务，children 列出全部；已接受的子任务 status 是 admitted，不是 completed。checks 是浏览器截图和断言，带当时的文件哈希；文件变了之后 stale 为 true。远程编程任务还会返回 ssh_host、ssh_user、ssh_port、remote_work_dir，不含密码。end_reason 在结束后是 completed、failed、cancelled、waiting_review 或 needs_confirmation。无进展失败的 end_reason 是 failed。进程重启后加载到的 running 记录没有仍在执行的模型调用，按无进展失败，不是 cancelled，也不是 user_stop，也不会挡住下一条命令。needs_confirmation 表示这轮已经停下来等确认。running 且 confirmation_kind 是 scope 或 critical 时，outcome 仍说明先处理 commands 里的确认，并写明授权说明在 text。有确认时还会给出 confirmation_id。commands 里的每一条都可以原样交给 send_command，决定类命令必须带上这个 confirmation_id。授权路径若只等于工作目录，以 send_command 当时的 commands 为准。",
+			"description": "查看一个任务的状态和结果。返回 provider、model、coding_provider、coding_model、coding_follows、working_dir、location、round、run_id、current_run_id、task_id、status_version、started_at、finished_at、end_reason、end_detail。编程任务的 provider 和 model 是审查模型，coding_follows 为 true 时编码模型跟随审查模型。location 为 local、cloud 或 remote_device。云端 agent 带 grant_id，状态从云端实例读取。cloud_workspace_id 只是工作目录。远程设备任务带 grant_id，状态从对方电脑读取。task_id 等于 project_path。current_run_id 是当前轮，传入的 run_id 是正在查看的那一轮命令。run_id 是这一轮的会话标识，后来的命令不会盖住它。outcome 是给调用方决策的短说明：running 时要等这一轮结束再查，needs_confirmation 时先看 outcome、commands 和 confirmation_id。没有找到任务时 code 是 task_not_found。已知任务没有这一轮时 code 是 run_not_found，消息是「没有这一轮执行」，不会退回当前轮。记录过了保留期时 code 是 task_expired。working_dir 是实际工作目录，另外有 working_dir_requested、working_dir_effective、tool_root、session_path。status_version 随这一轮的状态变化增加。stop 给出 class、source、reason、at、step_id 和 deadline，class 可以是 user_stop、timeout、program_error、dependency_failure、waiting_review、no_progress 或 unconfirmed。deadline 只在已证实超时或已证实无进展时有值。这一轮还在产出 token、进展或工具事件时不会因为固定墙钟被取消；单次模型请求仍按自己的超时失败，不占用整轮预算。无进展时 status 是 failed，class 是 no_progress，reason 是「这一轮没有进展」，这不是用户停止。用户停止仍是 user_stop。主机自己的等待结束时 class 是 unconfirmed，reason 是「主机等待已结束，尚未证实为超时」，这不是已证实的执行超时。steps 列出每一步的 id、status、error、retryable，未执行的步骤还有 blocked_by 和 block_reason。等待子任务审阅时步骤和任务的 status 都是 waiting_review，不是 failed，也不是 completed。必要步骤没通过时 status 不会是 completed。正文仍是待确认计划时 status 是 needs_confirmation，不是 completed。无法识别的状态是 blocked_unknown，原始值在 status_raw。child_task_id 是第一个内部任务，children 列出全部；已接受的子任务 status 是 admitted，不是 completed。checks 是浏览器截图和断言，带当时的文件哈希；文件变了之后 stale 为 true。远程编程任务还会返回 ssh_host、ssh_user、ssh_port、remote_work_dir，不含密码。end_reason 在结束后是 completed、failed、cancelled、waiting_review 或 needs_confirmation。无进展失败的 end_reason 是 failed。进程重启后加载到的 running 记录没有仍在执行的模型调用，按无进展失败，不是 cancelled，也不是 user_stop，也不会挡住下一条命令。needs_confirmation 表示这轮已经停下来等确认。running 且 confirmation_kind 是 scope 或 critical 时，outcome 仍说明先处理 commands 里的确认，并写明授权说明在 text。有确认时还会给出 confirmation_id。commands 里的每一条都可以原样交给 send_command，决定类命令必须带上这个 confirmation_id。授权路径若只等于工作目录，以 send_command 当时的 commands 为准。",
 			"inputSchema": object(map[string]any{
 				"project_path": str("create_task 返回的 project_path。"),
 				"run_id":       str("只查询这一轮。省略时返回当前轮。别名 runId。"),
@@ -433,7 +444,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "send_command",
-			"description": "向一个已有任务发送任意命令或后续内容。斜杠命令、确认按钮和自由回答都原样进入该任务。返回这一轮的 run_id 和 status_version。新一轮的 steps 只属于这一轮，上一轮用 get_task 的 run_id 查询。编程计划用 /plan approve、/plan skip、/plan reject。确认卡、未完成项、会话恢复、授权和安全确认用该任务 commands 里的原文，并且必须带上这次 get_task 返回的 confirmation_id。编号不匹配或已经用过会拒绝，也不会沿用上一轮确认。普通命令在任务 running 时会拒绝；commands 里的授权和安全确认可以在 running 时发送，当前这轮会继续。可以带 client_request_id，同一个编号不会把指令再执行一次。返回已接受不代表执行完成。wait 默认 false。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不启动、不改状态，也不占用 client_request_id。可选 dry_run：先确认任务存在，再预检版本和同一工作目录上的其他任务。没有这个任务时 code 是 task_not_found，不会返回成功预演。有未提交改动时注明「既有改动、来源未证实」，不启动执行。用户停止之后仍可以显式发送；自动恢复不会进行。每个命令是单独一轮，返回的 run_id 是这一轮的会话标识。status 为 running 时结果还没出来，outcome 会写明这一点，text 不带上一轮的回答。结束后用 get_task 传入这个 run_id，或用 get_request 查询；status、outcome、commands、confirmation_id 都属于这一轮。看到终态后再发下一条命令。可选 provider 和 model，规则与 create_task 相同：指定 model 时必须同时指定 provider。只写入这次新开的一轮，上一轮保持原样。任务还在 running 时，这两个参数和命令一起拒绝。授权或安全确认这种续跑当前轮的命令若带了模型参数，会拒绝并说明续跑当前轮不能同时改模型，确认编号不消耗。dry_run 会在预检里写将要使用的服务商和模型，不保存、不启动。",
+			"description": "向一个已有任务发送任意命令或后续内容。斜杠命令、确认按钮和自由回答都原样进入该任务。返回这一轮的 run_id 和 status_version。新一轮的 steps 只属于这一轮，上一轮用 get_task 的 run_id 查询。编程计划用 /plan approve、/plan skip、/plan reject。确认卡、未完成项、会话恢复、授权和安全确认用该任务 commands 里的原文，并且必须带上这次 get_task 返回的 confirmation_id。编号不匹配或已经用过会拒绝，也不会沿用上一轮确认。普通命令在任务 running 时会拒绝；commands 里的授权和安全确认可以在 running 时发送，当前这轮会继续。可以带 client_request_id，同一个编号不会把指令再执行一次。返回已接受不代表执行完成。wait 默认 false。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不启动、不改状态，也不占用 client_request_id。可选 dry_run：先确认任务存在，再预检版本和同一工作目录上的其他任务。没有这个任务时 code 是 task_not_found，不会返回成功预演。有未提交改动时注明「既有改动、来源未证实」，不启动执行。用户停止之后仍可以显式发送；自动恢复不会进行。每个命令是单独一轮，返回的 run_id 是这一轮的会话标识。status 为 running 时结果还没出来，outcome 会写明这一点，text 不带上一轮的回答。结束后用 get_task 传入这个 run_id，或用 get_request 查询；status、outcome、commands、confirmation_id 都属于这一轮。看到终态后再发下一条命令。可选 provider 和 model，规则与 create_task 相同：指定 model 时必须同时指定 provider。编程任务还可以传 review_provider、review_model、coding_provider、coding_model，只写入这次新开的一轮，不改任务上记下的模型，上一轮保持原样。省略的角色沿用任务钉选或模型分配，不沿用上一轮临时指定的模型。会话任务不要传审查或编码模型。任务还在 running 时，这些参数和命令一起拒绝。授权或安全确认这种续跑当前轮的命令若带了模型参数，会拒绝并说明续跑当前轮不能同时改模型，确认编号不消耗。dry_run 会在预检里写将要使用的服务商和模型，不保存、不启动。",
 			"inputSchema": object(map[string]any{
 				"project_path":            str("任务的 project_path。"),
 				"command":                 str("要发回的原文。别名 text、prompt、message。"),
@@ -442,8 +453,12 @@ func mcpToolDefinitions() []map[string]any {
 				"wait":                    map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。0 也是一个版本，只要字段出现就会比较。别名 expectedStatusVersion。"},
 				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认任务存在再预检，不启动。1、「1」和 yes 也算 true。写了但不是明确的 false 时也不启动。任务不存在时 code 是 task_not_found，不会返回成功预演。别名 dryRun。"},
-				"provider":                str("下一轮使用的服务商 id 或名称。省略时沿用这一轮已经记下的服务商。指定 model 时必填。"),
-				"model":                   str("该服务商下的模型 id。省略时沿用这一轮已经记下的模型。"),
+				"provider":                str("这一轮的服务商 id 或名称。编程任务上表示审查模型。省略时这一轮不改审查模型。指定 model 时必填。"),
+				"model":                   str("这一轮的模型 id。编程任务上表示审查模型。省略时这一轮不改审查模型。"),
+				"review_provider":         str("这一轮的审查模型服务商。省略时用 provider。会话任务不要传。"),
+				"review_model":            str("这一轮的审查模型。省略时用 model。"),
+				"coding_provider":         str("这一轮的编码模型服务商。省略时这一轮的编码跟随审查模型。会话任务不要传。"),
+				"coding_model":            str("这一轮的编码模型。省略时这一轮的编码跟随审查模型。"),
 			}, []string{"project_path", "command"}),
 		},
 		{
@@ -569,6 +584,10 @@ func mcpParseCreateArgs(args map[string]any) mcpCreateArgs {
 	dir, _ := mcpLookupString(args, "working_dir", "workingDir", "work_dir")
 	provider, _ := mcpLookupString(args, "provider")
 	model, _ := mcpLookupString(args, "model")
+	reviewProvider, _ := mcpLookupString(args, "review_provider", "reviewProvider")
+	reviewModel, _ := mcpLookupString(args, "review_model", "reviewModel")
+	codingProvider, _ := mcpLookupString(args, "coding_provider", "codingProvider")
+	codingModel, _ := mcpLookupString(args, "coding_model", "codingModel")
 	clientRequestID, _ := mcpLookupString(args, "client_request_id", "clientRequestId")
 	host, _ := mcpLookupString(args, "ssh_host", "sshHost")
 	user, _ := mcpLookupString(args, "ssh_user", "sshUser")
@@ -589,6 +608,10 @@ func mcpParseCreateArgs(args map[string]any) mcpCreateArgs {
 		WorkingDir:       dir,
 		Provider:         provider,
 		Model:            model,
+		ReviewProvider:   reviewProvider,
+		ReviewModel:      reviewModel,
+		CodingProvider:   codingProvider,
+		CodingModel:      codingModel,
 		Wait:             mcpLookupBool(args, "wait"),
 		ClientRequestID:  clientRequestID,
 		SSHHost:          host,
@@ -906,6 +929,18 @@ func mcpCallOptsFromArgs(name string, args map[string]any) mcpCallOpts {
 		}
 		if model, ok := mcpLookupOptionalString(args, "model"); ok {
 			opts.Model = model
+		}
+		if provider, ok := mcpLookupOptionalString(args, "review_provider", "reviewProvider"); ok {
+			opts.ReviewProvider = provider
+		}
+		if model, ok := mcpLookupOptionalString(args, "review_model", "reviewModel"); ok {
+			opts.ReviewModel = model
+		}
+		if provider, ok := mcpLookupOptionalString(args, "coding_provider", "codingProvider"); ok {
+			opts.CodingProvider = provider
+		}
+		if model, ok := mcpLookupOptionalString(args, "coding_model", "codingModel"); ok {
+			opts.CodingModel = model
 		}
 	}
 	return opts

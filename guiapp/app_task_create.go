@@ -42,11 +42,17 @@ type TaskCreateOptions struct {
 	// launch is on screen. The wizard leaves it unset and archives the tab at
 	// creation time.
 	KeepExpertSession bool `json:"keepExpertSession,omitempty"`
-	// LLMProviderID and LLMModel pin this task. Both empty follows 模型分配
-	// live. One side alone is rejected. The model id does not have to be in
-	// a catalog. Picking the current assignment pair is stored as follow.
+	// LLMProviderID and LLMModel pin this task's review model, or the single
+	// general model of a chat task. Both empty follows 模型分配 live. One side
+	// alone is rejected. The model id does not have to be in a catalog.
+	// Picking the current assignment pair is stored as follow.
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
+	// LLMCodingProviderID and LLMCodingModel pin the coding model of a
+	// programming task. Both empty follows the review model live. Picking
+	// the pair coding would already use is stored as follow.
+	LLMCodingProviderID string `json:"llmCodingProviderId,omitempty"`
+	LLMCodingModel      string `json:"llmCodingModel,omitempty"`
 }
 
 // RemoteTarget carries SSH connection parameters for a remote task. Password

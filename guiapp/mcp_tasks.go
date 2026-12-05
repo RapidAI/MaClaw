@@ -82,43 +82,49 @@ var (
 
 // mcpTaskView is the JSON text returned by create, get, stop, and list.
 type mcpTaskView struct {
-	ProjectPath         string              `json:"project_path"`
-	Name                string              `json:"name,omitempty"`
-	Mode                string              `json:"mode,omitempty"`
-	Status              string              `json:"status"`
-	Text                string              `json:"text,omitempty"`
-	Error               string              `json:"error,omitempty"`
-	Provider            string              `json:"provider,omitempty"`
-	Model               string              `json:"model,omitempty"`
-	RequestID           string              `json:"request_id,omitempty"`
-	ConfirmationKind    string              `json:"confirmation_kind,omitempty"`
-	ConfirmationID      string              `json:"confirmation_id,omitempty"`
-	Commands            []string            `json:"commands,omitempty"`
-	WorkingDir          string              `json:"working_dir,omitempty"`
-	Round               int                 `json:"round,omitempty"`
-	StartedAt           string              `json:"started_at,omitempty"`
-	FinishedAt          string              `json:"finished_at,omitempty"`
-	EndReason           string              `json:"end_reason,omitempty"`
-	EndDetail           string              `json:"end_detail,omitempty"`
-	Location            string              `json:"location,omitempty"`
-	CloudWorkspaceID    string              `json:"cloud_workspace_id,omitempty"`
-	GrantID             string              `json:"grant_id,omitempty"`
-	RemoteHost          string              `json:"ssh_host,omitempty"`
-	RemoteUser          string              `json:"ssh_user,omitempty"`
-	RemotePort          int                 `json:"ssh_port,omitempty"`
-	RemoteWorkDir       string              `json:"remote_work_dir,omitempty"`
-	Steps               []mcpStepView       `json:"steps,omitempty"`
-	Checks              []mcpCheckView      `json:"checks,omitempty"`
-	RunID               string              `json:"run_id,omitempty"`
-	CurrentRunID        string              `json:"current_run_id,omitempty"`
-	TaskID              string              `json:"task_id,omitempty"`
-	StatusVersion       int                 `json:"status_version,omitempty"`
-	PlanID              string              `json:"plan_id,omitempty"`
-	PlanVersion         int                 `json:"plan_version,omitempty"`
-	ProviderRequested   string              `json:"provider_requested,omitempty"`
-	ModelRequested      string              `json:"model_requested,omitempty"`
-	ProviderEffective   string              `json:"provider_effective,omitempty"`
-	ModelEffective      string              `json:"model_effective,omitempty"`
+	ProjectPath       string         `json:"project_path"`
+	Name              string         `json:"name,omitempty"`
+	Mode              string         `json:"mode,omitempty"`
+	Status            string         `json:"status"`
+	Text              string         `json:"text,omitempty"`
+	Error             string         `json:"error,omitempty"`
+	Provider          string         `json:"provider,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	RequestID         string         `json:"request_id,omitempty"`
+	ConfirmationKind  string         `json:"confirmation_kind,omitempty"`
+	ConfirmationID    string         `json:"confirmation_id,omitempty"`
+	Commands          []string       `json:"commands,omitempty"`
+	WorkingDir        string         `json:"working_dir,omitempty"`
+	Round             int            `json:"round,omitempty"`
+	StartedAt         string         `json:"started_at,omitempty"`
+	FinishedAt        string         `json:"finished_at,omitempty"`
+	EndReason         string         `json:"end_reason,omitempty"`
+	EndDetail         string         `json:"end_detail,omitempty"`
+	Location          string         `json:"location,omitempty"`
+	CloudWorkspaceID  string         `json:"cloud_workspace_id,omitempty"`
+	GrantID           string         `json:"grant_id,omitempty"`
+	RemoteHost        string         `json:"ssh_host,omitempty"`
+	RemoteUser        string         `json:"ssh_user,omitempty"`
+	RemotePort        int            `json:"ssh_port,omitempty"`
+	RemoteWorkDir     string         `json:"remote_work_dir,omitempty"`
+	Steps             []mcpStepView  `json:"steps,omitempty"`
+	Checks            []mcpCheckView `json:"checks,omitempty"`
+	RunID             string         `json:"run_id,omitempty"`
+	CurrentRunID      string         `json:"current_run_id,omitempty"`
+	TaskID            string         `json:"task_id,omitempty"`
+	StatusVersion     int            `json:"status_version,omitempty"`
+	PlanID            string         `json:"plan_id,omitempty"`
+	PlanVersion       int            `json:"plan_version,omitempty"`
+	ProviderRequested string         `json:"provider_requested,omitempty"`
+	ModelRequested    string         `json:"model_requested,omitempty"`
+	ProviderEffective string         `json:"provider_effective,omitempty"`
+	ModelEffective    string         `json:"model_effective,omitempty"`
+	CodingProvider    string         `json:"coding_provider,omitempty"`
+	CodingModel       string         `json:"coding_model,omitempty"`
+	// CodingFollows is true when this coding task's coding slot is empty and
+	// the call uses the review model. False has to survive JSON, including
+	// on a chat task.
+	CodingFollows       bool                `json:"coding_follows"`
 	WorkDirRequested    string              `json:"working_dir_requested,omitempty"`
 	WorkingDirEffective string              `json:"working_dir_effective,omitempty"`
 	ToolRoot            string              `json:"tool_root,omitempty"`
@@ -148,53 +154,57 @@ type mcpTaskView struct {
 }
 
 type mcpRunRecord struct {
-	ProjectPath        string
-	Name               string
-	Mode               string
-	Status             string
-	Text               string
-	Error              string
-	Provider           string
-	Model              string
-	RequestID          string
-	ConfirmationKind   string
-	Commands           []string
-	Workspace          string
-	Round              int
-	StartedAt          time.Time
-	FinishedAt         time.Time
-	EndReason          string
-	EndDetail          string
-	ConfirmationID     string
-	confirmFingerprint string
-	logSeq             int
-	logs               []mcpLogEvent
-	historyCount       int
-	historySeal        string
-	RemoteHost         string
-	RemoteUser         string
-	RemotePort         int
-	RemoteWorkDir      string
-	Location           string
-	CloudWorkspaceID   string
-	GrantID            string
-	Steps              []mcpStepView
-	Checks             []mcpCheckView
-	RunID              string
-	StatusVersion      int
-	ParentTaskID       string
-	ChildTaskID        string
-	Children           []mcpChildView
-	Stop               *mcpStopView
-	PlanID             string
-	PlanVersion        int
-	ProviderRequested  string
-	ModelRequested     string
-	ProviderEffective  string
-	ModelEffective     string
-	WorkDirRequested   string
-	SessionPath        string
-	cancel             context.CancelFunc
+	ProjectPath             string
+	Name                    string
+	Mode                    string
+	Status                  string
+	Text                    string
+	Error                   string
+	Provider                string
+	Model                   string
+	RequestID               string
+	ConfirmationKind        string
+	Commands                []string
+	Workspace               string
+	Round                   int
+	StartedAt               time.Time
+	FinishedAt              time.Time
+	EndReason               string
+	EndDetail               string
+	ConfirmationID          string
+	confirmFingerprint      string
+	logSeq                  int
+	logs                    []mcpLogEvent
+	historyCount            int
+	historySeal             string
+	RemoteHost              string
+	RemoteUser              string
+	RemotePort              int
+	RemoteWorkDir           string
+	Location                string
+	CloudWorkspaceID        string
+	GrantID                 string
+	Steps                   []mcpStepView
+	Checks                  []mcpCheckView
+	RunID                   string
+	StatusVersion           int
+	ParentTaskID            string
+	ChildTaskID             string
+	Children                []mcpChildView
+	Stop                    *mcpStopView
+	PlanID                  string
+	PlanVersion             int
+	ProviderRequested       string
+	ModelRequested          string
+	ProviderEffective       string
+	ModelEffective          string
+	CodingProvider          string
+	CodingModel             string
+	CodingProviderEffective string
+	CodingModelEffective    string
+	WorkDirRequested        string
+	SessionPath             string
+	cancel                  context.CancelFunc
 	// progressAt is the last host-visible activity on this round: a token,
 	// a progress line, a tool event, or the moment the round started.
 	// A bare __heartbeat__ is not activity. The session watchdog reads
@@ -211,8 +221,11 @@ type mcpRunRecord struct {
 }
 
 type mcpModelPin struct {
-	ProviderName string
-	Model        string
+	ProviderName       string
+	Model              string
+	CodingProviderName string
+	CodingModel        string
+	CodingSet          bool
 }
 
 func (rec *mcpRunRecord) view() mcpTaskView {
@@ -257,6 +270,8 @@ func (rec *mcpRunRecord) view() mcpTaskView {
 		ModelRequested:      rec.ModelRequested,
 		ProviderEffective:   rec.ProviderEffective,
 		ModelEffective:      rec.ModelEffective,
+		CodingProvider:      rec.CodingProvider,
+		CodingModel:         rec.CodingModel,
 		WorkDirRequested:    rec.WorkDirRequested,
 		WorkingDirEffective: rec.Workspace,
 		ToolRoot:            rec.Workspace,
@@ -321,6 +336,10 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 			strings.TrimSpace(args.GrantID),
 			strings.TrimSpace(args.Provider),
 			strings.TrimSpace(args.Model),
+			strings.TrimSpace(args.ReviewProvider),
+			strings.TrimSpace(args.ReviewModel),
+			strings.TrimSpace(args.CodingProvider),
+			strings.TrimSpace(args.CodingModel),
 		)
 	}
 	if locErr == nil && location == mcpLocationRemoteDevice {
@@ -332,6 +351,10 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 			strings.TrimSpace(args.WorkingDir),
 			strings.TrimSpace(args.Provider),
 			strings.TrimSpace(args.Model),
+			strings.TrimSpace(args.ReviewProvider),
+			strings.TrimSpace(args.ReviewModel),
+			strings.TrimSpace(args.CodingProvider),
+			strings.TrimSpace(args.CodingModel),
 		)
 	}
 	if locErr != nil || (strings.TrimSpace(args.Location) != "" && location != mcpLocationLocal) {
@@ -344,6 +367,10 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 			strings.TrimSpace(args.WorkingDir),
 			strings.TrimSpace(args.Provider),
 			strings.TrimSpace(args.Model),
+			strings.TrimSpace(args.ReviewProvider),
+			strings.TrimSpace(args.ReviewModel),
+			strings.TrimSpace(args.CodingProvider),
+			strings.TrimSpace(args.CodingModel),
 		)
 	}
 	mode, modeErr := mcpEffectiveCreateMode(args)
@@ -374,6 +401,10 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 			remoteDir,
 			strings.TrimSpace(args.Provider),
 			strings.TrimSpace(args.Model),
+			strings.TrimSpace(args.ReviewProvider),
+			strings.TrimSpace(args.ReviewModel),
+			strings.TrimSpace(args.CodingProvider),
+			strings.TrimSpace(args.CodingModel),
 		)
 	}
 	dir := strings.TrimSpace(args.WorkingDir)
@@ -398,6 +429,10 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 		dir,
 		strings.TrimSpace(args.Provider),
 		strings.TrimSpace(args.Model),
+		strings.TrimSpace(args.ReviewProvider),
+		strings.TrimSpace(args.ReviewModel),
+		strings.TrimSpace(args.CodingProvider),
+		strings.TrimSpace(args.CodingModel),
 	)
 }
 
@@ -434,13 +469,22 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 	if err != nil {
 		return mcpTaskView{}, err
 	}
-	if location == mcpLocationRemoteDevice && (strings.TrimSpace(args.Provider) != "" || strings.TrimSpace(args.Model) != "") {
+	if location == mcpLocationRemoteDevice && mcpCreateArgsHasModelField(args) {
 		return mcpTaskView{}, errors.New("远程设备上的模型由对方电脑决定，不要传 provider 或 model")
 	}
-	if location == mcpLocationCloud && (strings.TrimSpace(args.Provider) != "" || strings.TrimSpace(args.Model) != "") {
+	if location == mcpLocationCloud && mcpCreateArgsHasModelField(args) {
 		return mcpTaskView{}, errors.New("云端 agent 的模型由云端实例决定，不要传 provider 或 model")
 	}
-	providerName, model, err := a.mcpResolveSelection(args.Provider, args.Model)
+	codingTask := mcpIsCodingTaskMode(mode) && strings.TrimSpace(args.CloudWorkspaceID) == ""
+	if !codingTask && mcpCreateArgsHasRoleFields(args) {
+		return mcpTaskView{}, errors.New("会话任务只设置一个通用模型，不要传审查或编码模型")
+	}
+	var providerName, model, codingName, codingModel string
+	if codingTask {
+		providerName, model, codingName, codingModel, err = a.mcpResolveCodingCreate(args)
+	} else {
+		providerName, model, err = a.mcpResolveSelection(args.Provider, args.Model)
+	}
 	if err != nil {
 		return mcpTaskView{}, err
 	}
@@ -454,7 +498,7 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 		return a.mcpCreateCloudDirectoryTask(ctx, args, prompt, name, providerName, model, accept)
 	}
 	if mode == taskRemoteCodingDevTag {
-		return a.mcpCreateRemoteTask(ctx, args, prompt, name, mode, providerName, model, accept)
+		return a.mcpCreateRemoteTask(ctx, args, prompt, name, mode, providerName, model, codingName, codingModel, accept)
 	}
 	workDir := ""
 	if rawDir := strings.TrimSpace(args.WorkingDir); rawDir != "" {
@@ -486,32 +530,15 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 		Mode:        mode,
 		Location:    mcpLocationLocal,
 		Status:      mcpStatusIdle,
-		Provider:    providerName,
-		Model:       model,
 		workspace:   workDir,
 	}
-	if providerName != "" {
-		a.mcpRememberPin(created.ProjectPath, providerName, model)
-		a.mcpSyncTaskLLMPin(created.ProjectPath, providerName, model)
-	}
+	view = mcpStampResolvedModels(view, providerName, model, codingName, codingModel)
+	a.mcpRememberResolvedModels(created.ProjectPath, providerName, model, codingName, codingModel)
 	if prompt == "" {
 		mark := a.mcpConversationMark(view.ProjectPath)
 		view.historyCount = mark.count
 		view.historySeal = mark.text
-		a.mcpStoreRun(&mcpRunRecord{
-			ProjectPath:      view.ProjectPath,
-			Name:             view.Name,
-			Mode:             view.Mode,
-			Location:         view.Location,
-			CloudWorkspaceID: view.CloudWorkspaceID,
-			GrantID:          view.GrantID,
-			Status:           mcpStatusIdle,
-			Provider:         providerName,
-			Model:            model,
-			Workspace:        workDir,
-			historyCount:     mark.count,
-			historySeal:      mark.text,
-		})
+		a.mcpStoreRun(mcpRunRecordFromView(view))
 		return a.mcpPublishInstalledCreate(view), nil
 	}
 	return a.mcpStartPrompt(ctx, view, prompt, args.Wait, true, nil)
@@ -520,7 +547,7 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 // mcpCreateRemoteTask creates the same SSH programming task as the new-task
 // wizard and, once the host is armed, hands the prompt to RemoteCodingSubAgent.
 // The password is used only for that connection.
-func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, prompt, name, mode, providerName, model string, accept func(path string)) (mcpTaskView, error) {
+func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, prompt, name, mode, providerName, model, codingName, codingModel string, accept func(path string)) (mcpTaskView, error) {
 	remote, err := mcpRemoteTarget(args)
 	if err != nil {
 		return mcpTaskView{}, err
@@ -542,8 +569,6 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 		Mode:          mode,
 		Location:      mcpLocationLocal,
 		Status:        mcpStatusIdle,
-		Provider:      providerName,
-		Model:         model,
 		RemoteHost:    remote.Host,
 		RemoteUser:    remote.User,
 		RemotePort:    remote.Port,
@@ -551,6 +576,7 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 		WorkingDir:    remote.WorkDir,
 		workspace:     remote.WorkDir,
 	}
+	view = mcpStampResolvedModels(view, providerName, model, codingName, codingModel)
 	if warning := strings.TrimSpace(created.Warning); warning != "" {
 		// The record exists, but the remote agent is not armed. Leave the
 		// request id free so the caller can correct the password and retry.
@@ -560,10 +586,7 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 		view.EndDetail = warning
 		return view, nil
 	}
-	if providerName != "" {
-		a.mcpRememberPin(created.ProjectPath, providerName, model)
-		a.mcpSyncTaskLLMPin(created.ProjectPath, providerName, model)
-	}
+	a.mcpRememberResolvedModels(created.ProjectPath, providerName, model, codingName, codingModel)
 	a.recordMCPAccess(ctx, "create_task", view.Name, created.ProjectPath)
 	if accept != nil {
 		accept(created.ProjectPath)
@@ -611,11 +634,10 @@ func (a *App) mcpCreateCloudDirectoryTask(ctx context.Context, args mcpCreateArg
 		Location:         mcpLocationLocal,
 		CloudWorkspaceID: id,
 		Status:           mcpStatusIdle,
-		Provider:         providerName,
-		Model:            model,
 		WorkingDir:       workDir,
 		workspace:        workDir,
 	}
+	view = mcpStampResolvedModels(view, providerName, model, "", "")
 	if warning := strings.TrimSpace(created.Warning); warning != "" {
 		view.EndDetail = warning
 	}
@@ -1360,23 +1382,31 @@ func (a *App) mcpPublishInstalledCreate(view mcpTaskView) mcpTaskView {
 
 func mcpRunRecordFromView(view mcpTaskView) *mcpRunRecord {
 	return &mcpRunRecord{
-		ProjectPath:      view.ProjectPath,
-		Name:             view.Name,
-		Mode:             view.Mode,
-		Status:           view.Status,
-		Provider:         view.Provider,
-		Model:            view.Model,
-		Workspace:        view.workspace,
-		Location:         view.Location,
-		CloudWorkspaceID: view.CloudWorkspaceID,
-		GrantID:          view.GrantID,
-		RemoteHost:       view.RemoteHost,
-		RemoteUser:       view.RemoteUser,
-		RemotePort:       view.RemotePort,
-		RemoteWorkDir:    view.RemoteWorkDir,
-		RunID:            strings.TrimSpace(view.RunID),
-		historyCount:     view.historyCount,
-		historySeal:      view.historySeal,
+		ProjectPath:             view.ProjectPath,
+		Name:                    view.Name,
+		Mode:                    view.Mode,
+		Status:                  view.Status,
+		Provider:                view.Provider,
+		Model:                   view.Model,
+		ProviderRequested:       view.ProviderRequested,
+		ModelRequested:          view.ModelRequested,
+		ProviderEffective:       view.ProviderEffective,
+		ModelEffective:          view.ModelEffective,
+		CodingProvider:          view.CodingProvider,
+		CodingModel:             view.CodingModel,
+		CodingProviderEffective: view.CodingProvider,
+		CodingModelEffective:    view.CodingModel,
+		Workspace:               view.workspace,
+		Location:                view.Location,
+		CloudWorkspaceID:        view.CloudWorkspaceID,
+		GrantID:                 view.GrantID,
+		RemoteHost:              view.RemoteHost,
+		RemoteUser:              view.RemoteUser,
+		RemotePort:              view.RemotePort,
+		RemoteWorkDir:           view.RemoteWorkDir,
+		RunID:                   strings.TrimSpace(view.RunID),
+		historyCount:            view.historyCount,
+		historySeal:             view.historySeal,
 	}
 }
 
@@ -1457,11 +1487,11 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 				return mcpTaskView{}, errMCPTaskRunning
 			}
 			if mcpCommandChangesModel(opts) {
-				name, chosen, err := a.mcpResolveCommandSelection(opts.Provider, opts.Model)
-				if err != nil {
-					return mcpTaskView{}, err
+				updated, applyErr := a.mcpApplyCommandModel(current, opts)
+				if applyErr != nil {
+					return mcpTaskView{}, applyErr
 				}
-				current = mcpStampCommandModel(current, name, chosen)
+				current = updated
 			}
 			return a.mcpDryRunView(registryPath, current, known)
 		}
@@ -1569,14 +1599,13 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 		return a.mcpReturnTask(view), nil
 	}
 	if mcpCommandChangesModel(opts) {
-		name, chosen, err := a.mcpResolveCommandSelection(opts.Provider, opts.Model)
+		// This round only. The task pin stays what create, or the composer, stored.
+		view, err = a.mcpApplyCommandModel(view, opts)
 		if err != nil {
 			return mcpTaskView{}, err
 		}
-		view = mcpStampCommandModel(view, name, chosen)
-		// The chip reads the stored task pin, not the round, so the model
-		// change must land there too or the composer keeps the old name.
-		a.mcpSyncTaskLLMPin(view.ProjectPath, name, chosen)
+	} else {
+		view = mcpClearCommandModel(view)
 	}
 	return a.mcpStartPrompt(ctx, view, command, wait, false, func(path string) {
 		accept(path)
@@ -1961,7 +1990,7 @@ func (a *App) mcpListTasks(ctx context.Context) ([]mcpTaskView, error) {
 }
 
 func mcpCommandChangesModel(opts mcpCallOpts) bool {
-	return strings.TrimSpace(opts.Provider) != "" || strings.TrimSpace(opts.Model) != ""
+	return strings.TrimSpace(opts.Provider) != "" || strings.TrimSpace(opts.Model) != "" || mcpCallOptsHasRoleFields(opts)
 }
 
 func mcpCommandContinuesLiveRound(command string) bool {
@@ -2052,54 +2081,54 @@ func (a *App) mcpStartPrompt(parent context.Context, view mcpTaskView, prompt st
 	}
 	reqProvider := strings.TrimSpace(view.ProviderRequested)
 	reqModel := strings.TrimSpace(view.ModelRequested)
-	if reqProvider == "" && reqModel == "" {
-		reqProvider = strings.TrimSpace(view.Provider)
-		reqModel = strings.TrimSpace(view.Model)
+	// An omitted role is not a selection. Promoting Provider into
+	// ProviderRequested, or copying the pin onto the record, made every
+	// later round look explicit and shadowed the task pin.
+	if reqProvider == "" || reqModel == "" {
+		reqProvider, reqModel = "", ""
 	}
-	effProvider, effModel := reqProvider, reqModel
-	if effProvider == "" || effModel == "" {
-		if pin, ok := a.mcpPinNames(path); ok {
-			if effProvider == "" {
-				effProvider = pin.ProviderName
-			}
-			if effModel == "" {
-				effModel = pin.Model
-			}
-		}
+	codingProvider := strings.TrimSpace(view.CodingProvider)
+	codingModel := strings.TrimSpace(view.CodingModel)
+	if codingProvider == "" || codingModel == "" {
+		codingProvider, codingModel = "", ""
 	}
 	rec := &mcpRunRecord{
-		ProjectPath:       path,
-		Name:              view.Name,
-		Mode:              view.Mode,
-		Status:            mcpStatusRunning,
-		Provider:          effProvider,
-		Model:             effModel,
-		ProviderRequested: reqProvider,
-		ModelRequested:    reqModel,
-		ProviderEffective: effProvider,
-		ModelEffective:    effModel,
-		RequestID:         requestID,
-		Workspace:         view.workspace,
-		RemoteHost:        view.RemoteHost,
-		RemoteUser:        view.RemoteUser,
-		RemotePort:        view.RemotePort,
-		RemoteWorkDir:     view.RemoteWorkDir,
-		Location:          view.Location,
-		CloudWorkspaceID:  view.CloudWorkspaceID,
-		GrantID:           view.GrantID,
-		Round:             a.mcpNextRound(path),
-		RunID:             mcpNewRunID(),
-		StatusVersion:     1,
-		StartedAt:         time.Now(),
-		Checks:            mcpCloneChecks(view.Checks),
-		PlanID:            strings.TrimSpace(view.PlanID),
-		PlanVersion:       view.PlanVersion,
-		WorkDirRequested:  strings.TrimSpace(firstNonEmpty(view.WorkDirRequested, view.WorkingDir, view.workspace)),
-		SessionPath:       strings.TrimSpace(view.SessionPath),
-		historyCount:      mark.count,
-		historySeal:       mark.text,
-		cancel:            cancel,
-		progressAt:        time.Now(),
+		ProjectPath:             path,
+		Name:                    view.Name,
+		Mode:                    view.Mode,
+		Status:                  mcpStatusRunning,
+		Provider:                reqProvider,
+		Model:                   reqModel,
+		ProviderRequested:       reqProvider,
+		ModelRequested:          reqModel,
+		ProviderEffective:       reqProvider,
+		ModelEffective:          reqModel,
+		CodingProvider:          codingProvider,
+		CodingModel:             codingModel,
+		CodingProviderEffective: codingProvider,
+		CodingModelEffective:    codingModel,
+		RequestID:               requestID,
+		Workspace:               view.workspace,
+		RemoteHost:              view.RemoteHost,
+		RemoteUser:              view.RemoteUser,
+		RemotePort:              view.RemotePort,
+		RemoteWorkDir:           view.RemoteWorkDir,
+		Location:                view.Location,
+		CloudWorkspaceID:        view.CloudWorkspaceID,
+		GrantID:                 view.GrantID,
+		Round:                   a.mcpNextRound(path),
+		RunID:                   mcpNewRunID(),
+		StatusVersion:           1,
+		StartedAt:               time.Now(),
+		Checks:                  mcpCloneChecks(view.Checks),
+		PlanID:                  strings.TrimSpace(view.PlanID),
+		PlanVersion:             view.PlanVersion,
+		WorkDirRequested:        strings.TrimSpace(firstNonEmpty(view.WorkDirRequested, view.WorkingDir, view.workspace)),
+		SessionPath:             strings.TrimSpace(view.SessionPath),
+		historyCount:            mark.count,
+		historySeal:             mark.text,
+		cancel:                  cancel,
+		progressAt:              time.Now(),
 	}
 	prevCancel, dismiss, err := a.mcpCommitRun(rec, token, startNew, mcpCallOptsFrom(parent))
 	if err != nil {
@@ -2216,6 +2245,8 @@ func (a *App) mcpStartPrompt(parent context.Context, view mcpTaskView, prompt st
 	view.ModelRequested = rec.ModelRequested
 	view.ProviderEffective = rec.ProviderEffective
 	view.ModelEffective = rec.ModelEffective
+	view.CodingProvider = rec.CodingProvider
+	view.CodingModel = rec.CodingModel
 	view.WorkDirRequested = rec.WorkDirRequested
 	view.SessionPath = rec.SessionPath
 	view.workspace = rec.Workspace
@@ -4079,7 +4110,14 @@ func (a *App) mcpRememberPin(projectPath, providerName, model string) {
 	if a.mcpPins == nil {
 		a.mcpPins = map[string]mcpModelPin{}
 	}
-	a.mcpPins[userID] = mcpModelPin{ProviderName: providerName, Model: model}
+	prev := a.mcpPins[userID]
+	a.mcpPins[userID] = mcpModelPin{
+		ProviderName:       providerName,
+		Model:              model,
+		CodingProviderName: prev.CodingProviderName,
+		CodingModel:        prev.CodingModel,
+		CodingSet:          prev.CodingSet,
+	}
 }
 
 func (a *App) mcpPinnedLLMConfig(userID string) (corelib.MaclawLLMConfig, bool) {

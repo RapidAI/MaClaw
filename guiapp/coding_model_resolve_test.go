@@ -1,0 +1,282 @@
+package guiapp
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	cllm "github.com/RapidAI/CodeClaw/corelib/llm"
+)
+
+func TestCodingModelSessionResolver(t *testing.T) {
+	t.Run("empty config", func(t *testing.T) {
+		app := newProjectSearchTestApp(t)
+		if got := app.GetCodingLLMConfig(); got.Model != "" || got.URL != "" {
+			t.Fatalf("empty config coding = %+v", got)
+		}
+		h := &IMMessageHandler{app: app}
+		if got := h.codingPlanLLMConfigForSession(""); got.Model != "" {
+			t.Fatalf("empty plan = %+v", got)
+		}
+		if got := h.codingLLMConfigForSession(""); got.Model != "" {
+			t.Fatalf("empty implementation = %+v", got)
+		}
+	})
+
+	t.Run("unset coding follows a later review", func(t *testing.T) {
+		app := newTaskLLMTestApp(t)
+		h := &IMMessageHandler{app: app}
+		if got := h.codingLLMConfigForSession(""); got.Model != "assistant-model" || got.Profile != maclawLLMProfileCoding || got.RouteSource != "base" {
+			t.Fatalf("inherit coding = %+v", got)
+		}
+		saveCodingProfiles(t, app, corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"}, corelib.MaclawLLMProfile{})
+		if got := h.codingLLMConfigForSession(""); got.Model != "review-model" || got.ProviderID != "local" || got.RouteSource != "base" {
+			t.Fatalf("review change = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(""); got.Model != "review-model" {
+			t.Fatalf("plan after review change = %+v", got)
+		}
+		cfg, err := app.LoadConfig()
+		if err != nil || cfg.MaclawLLMProfiles == nil {
+			t.Fatal(err)
+		}
+		if cfg.MaclawLLMProfiles.CodingImplement.ProviderID != "" || cfg.MaclawLLMProfiles.CodingImplement.Model != "" {
+			t.Fatalf("review change copied into coding slot: %+v", cfg.MaclawLLMProfiles.CodingImplement)
+		}
+		if got := app.GetCodingLLMConfig(); got.Model != "review-model" {
+			t.Fatalf("assignment chain = %+v", got)
+		}
+	})
+
+	t.Run("plan keeps review and implementation uses coding", func(t *testing.T) {
+		app := newTaskLLMTestApp(t)
+		h := &IMMessageHandler{app: app}
+		saveCodingProfiles(t, app,
+			corelib.MaclawLLMProfile{ProviderID: "local", Model: "deepseek-reasoner"},
+			corelib.MaclawLLMProfile{ProviderID: "local", Model: "qwen3-coder"},
+		)
+		plan := h.codingPlanLLMConfigForSession("")
+		if plan.Model != "deepseek-reasoner" || plan.RouteSource == mcpCallerModelRoute {
+			t.Fatalf("plan body = %+v", plan)
+		}
+		light := h.codingLightweightConfigForSession("")
+		if light.Model != "deepseek-chat" {
+			t.Fatalf("review lightweight = %+v", light)
+		}
+		impl := h.codingLLMConfigForSession("")
+		if impl.Model != "qwen3-coder" || impl.Profile != maclawLLMProfileCoding || impl.RouteSource != "base" {
+			t.Fatalf("implementation = %+v", impl)
+		}
+		if got := app.GetCodingLLMConfig(); got.Model != "qwen3-coder" {
+			t.Fatalf("coding chain = %+v", got)
+		}
+		horizon := h.horizonModelForRole("executor", app.GetCodingLLMConfig())
+		if horizon.Model != "qwen3-coder" || horizon.RouteSource == "horizon:executor" {
+			t.Fatalf("empty horizon = %+v", horizon)
+		}
+
+		app.ohModules.modelRouter = cllm.NewModelRouter(map[string]cllm.ModelRoute{
+			string(cllm.TaskFast): {Model: "fast-model", URL: "https://fast.example/v1", Provider: "Fast"},
+		})
+		if got := h.codingLightweightConfigForSession(""); got.Model != "fast-model" {
+			t.Fatalf("fast lightweight = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(""); got.Model != "deepseek-reasoner" {
+			t.Fatalf("fast route replaced the plan model %+v", got)
+		}
+		if got := h.codingLLMConfigForSession(""); got.Model != "qwen3-coder" {
+			t.Fatalf("fast route replaced implementation %+v", got)
+		}
+
+		cfg, err := app.LoadConfig()
+		if err != nil || cfg.MaclawLLMProfiles == nil {
+			t.Fatal(err)
+		}
+		cfg.MaclawLLMProfiles.Horizon.Executor = corelib.MaclawLLMProfile{ProviderID: "local", Model: "horizon-exec"}
+		if err := app.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		overridden := h.horizonModelForRole("executor", app.GetCodingLLMConfig())
+		if overridden.Model != "horizon-exec" || overridden.RouteSource != "horizon:executor" {
+			t.Fatalf("horizon override = %+v", overridden)
+		}
+	})
+
+	t.Run("layers", func(t *testing.T) {
+		app := newTaskLLMTestApp(t)
+		h := &IMMessageHandler{app: app}
+		saveCodingProfiles(t, app,
+			corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"},
+			corelib.MaclawLLMProfile{ProviderID: "local", Model: "assignment-coder"},
+		)
+		path := `D:\tasks\two-model`
+		userID := projectSessionOwnerID(path)
+
+		app.memoryStore.ProjectIndex().SetTaskCodingLLM(path, "local", "only-coder")
+		chat := h.prepareAgentLoopConfig(&LoopContext{Kind: LoopKindChat, UserID: userID})
+		if chat.Config.Model != "assistant-model" || chat.Config.Profile != maclawLLMRoleForeground {
+			t.Fatalf("coding-only pin changed chat: model %q profile %q", chat.Config.Model, chat.Config.Profile)
+		}
+		if got := h.codingLLMConfigForSession(userID); got.Model != "only-coder" || got.RouteSource != "base" {
+			t.Fatalf("coding-only implementation = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "review-model" || got.RouteSource == mcpCallerModelRoute {
+			t.Fatalf("coding-only review = %+v", got)
+		}
+
+		app.memoryStore.ProjectIndex().SetTaskLLM(path, "local", "general-model")
+		chat = h.prepareAgentLoopConfig(&LoopContext{Kind: LoopKindChat, UserID: userID})
+		if chat.Config.Model != "general-model" || chat.Config.ProviderID != "local" {
+			t.Fatalf("review pin on chat = model %q provider %q", chat.Config.Model, chat.Config.ProviderID)
+		}
+		if got := h.codingLLMConfigForSession(userID); got.Model != "only-coder" {
+			t.Fatalf("review pin replaced coding %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "general-model" || got.RouteSource != "base" {
+			t.Fatalf("task review = %+v", got)
+		}
+
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: path, Status: mcpStatusRunning, RunID: "run-review",
+			Provider: "Local", Model: "round-review",
+			ProviderEffective: "Local", ModelEffective: "round-review",
+		})
+		if got := h.codingLLMConfigForSession(userID); got.Model != "round-review" || got.RouteSource != mcpCallerModelRoute {
+			t.Fatalf("review-only round coding = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "round-review" || got.RouteSource != mcpCallerModelRoute {
+			t.Fatalf("review-only round plan = %+v", got)
+		}
+
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: path, Status: mcpStatusRunning, RunID: "run-coder",
+			CodingProvider: "Local", CodingModel: "round-coder",
+			CodingProviderEffective: "Local", CodingModelEffective: "round-coder",
+		})
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "general-model" || got.RouteSource != "base" {
+			t.Fatalf("coding-only round review = %+v", got)
+		}
+		if got := h.codingLLMConfigForSession(userID); got.Model != "round-coder" || got.RouteSource != mcpCallerModelRoute {
+			t.Fatalf("coding-only round implementation = %+v", got)
+		}
+
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: path, Status: mcpStatusRunning, RunID: "run-missing",
+			Provider: "Missing", Model: "gone",
+			ProviderEffective: "Missing", ModelEffective: "gone",
+		})
+		if got := h.codingLLMConfigForSession(userID); got.Model != "only-coder" || got.RouteSource != "base" {
+			t.Fatalf("unusable round = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "general-model" {
+			t.Fatalf("unusable review round = %+v", got)
+		}
+
+		app.mcpRememberPin(path, "Local", "pin-model")
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: path, Status: mcpStatusRunning, RunID: "run-half",
+			Provider: "Local",
+		})
+		// The persisted review pin is already set, so the half pair falls
+		// through to that pin. A memory pin fills only an empty role.
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "general-model" || got.RouteSource != "base" {
+			t.Fatalf("half pair over a persisted pin = %+v", got)
+		}
+
+		fresh := `D:\tasks\memory-pin`
+		freshOwner := projectSessionOwnerID(fresh)
+		app.mcpRememberPin(fresh, "Local", "pin-model")
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: fresh, Status: mcpStatusRunning, RunID: "run-half-fresh",
+			Provider: "Local",
+		})
+		if got := h.codingLLMConfigForSession(freshOwner); got.Model != "pin-model" || got.RouteSource != mcpCallerModelRoute {
+			t.Fatalf("half pair memory pin = %+v", got)
+		}
+		if got := h.codingPlanLLMConfigForSession(freshOwner); got.Model != "pin-model" || got.RouteSource != mcpCallerModelRoute {
+			t.Fatalf("half pair memory review = %+v", got)
+		}
+	})
+
+	t.Run("effective coding pair stays a follow", func(t *testing.T) {
+		app := newTaskLLMTestApp(t)
+		created, err := app.CreateTaskUnified(TaskCreateOptions{Name: "编程", Mode: "coding_dev", WorkingDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := created.ProjectPath
+		if err := app.SetTaskCodingLLMChoice(path, "local", "assistant-model"); err != nil {
+			t.Fatal(err)
+		}
+		if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "" || model != "" {
+			t.Fatalf("effective coding pair stored %q %q", id, model)
+		}
+		choice, err := app.GetTaskLLMChoice(path)
+		if err != nil || !choice.CodingFollows || choice.CodingModel != "assistant-model" {
+			t.Fatalf("follow choice = %+v err %v", choice, err)
+		}
+		if err := app.SetTaskCodingLLMChoice(path, "local", "other-coder"); err != nil {
+			t.Fatal(err)
+		}
+		if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "local" || model != "other-coder" {
+			t.Fatalf("stored coding pin = %q %q", id, model)
+		}
+		choice, err = app.GetTaskLLMChoice(path)
+		if err != nil || choice.CodingFollows || choice.CodingModel != "other-coder" || choice.CodingProviderID != "local" {
+			t.Fatalf("pinned coding choice = %+v err %v", choice, err)
+		}
+		if choice.FollowsAssignment || choice.Model != "assistant-model" {
+			t.Fatalf("coding pin changed review %+v", choice)
+		}
+	})
+
+	t.Run("legacy profile json", func(t *testing.T) {
+		var profiles corelib.MaclawLLMProfiles
+		raw := []byte(`{"version":1,"assistant":{"provider_id":"local","model":"assistant-model"},"coding":{"provider_id":"local","model":"saved-coding"}}`)
+		if err := json.Unmarshal(raw, &profiles); err != nil {
+			t.Fatal(err)
+		}
+		if profiles.Coding.Model != "saved-coding" || profiles.Coding.ProviderID != "local" {
+			t.Fatalf("legacy coding = %+v", profiles.Coding)
+		}
+		if profiles.CodingImplement.ProviderID != "" || profiles.CodingImplement.Model != "" {
+			t.Fatalf("legacy json filled coding implement %+v", profiles.CodingImplement)
+		}
+		app := newTaskLLMTestApp(t)
+		if err := app.SaveConfig(corelib.AppConfig{
+			MaclawLLMProviders:       roleTestProviders(),
+			MaclawLLMCurrentProvider: "Local",
+			MaclawLLMProfiles:        &profiles,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.GetCodingLLMConfig(); got.Model != "saved-coding" || got.ProviderID != "local" {
+			t.Fatalf("loaded legacy coding chain = %+v", got)
+		}
+		cfg, err := app.LoadConfig()
+		if err != nil || cfg.MaclawLLMProfiles == nil || cfg.MaclawLLMProfiles.CodingImplement.Model != "" {
+			t.Fatalf("save copied the review pair: %+v err %v", cfg.MaclawLLMProfiles, err)
+		}
+	})
+}
+
+func saveCodingProfiles(t *testing.T, app *App, review, coding corelib.MaclawLLMProfile) {
+	t.Helper()
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders:       roleTestProviders(),
+		MaclawLLMCurrentProvider: "Local",
+		HubRoleModels: corelib.MaclawLLMHubRoleModels{
+			Foreground:  "fg-model",
+			Background:  "bg-model",
+			ComputerUse: "cu-model",
+		},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "local", Model: "assistant-model"},
+			Coding:          review,
+			CodingImplement: coding,
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+}

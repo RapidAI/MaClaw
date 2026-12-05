@@ -5514,7 +5514,7 @@ const HAS_MSE=typeof MediaSource!=="undefined"&&MediaSource.isTypeSupported('vid
 // dots). The <video> element composites in hardware and looks correct.
 const USE_MSE=HAS_MSE&&(MSE||!HAS_WC);
 const badge=document.getElementById("b");
-let surface=document.getElementById("s"),overlay=document.getElementById("m"),ctx=null,ws=null,decoder=null,needKey=true,lastKeyReq=0,fails=0,gotFrame=false,lastRender=0,connectAt=0,streamStopped=false,renegotiating=false;
+let surface=document.getElementById("s"),overlay=document.getElementById("m"),ctx=null,ws=null,decoder=null,needKey=true,lastKeyReq=0,fails=0,gotFrame=false,lastRender=0,connectAt=0,streamStopped=false,renegotiating=false,opened=false;
 let seq=Math.floor(Math.random()*1e6),pending=[],flushQueued=false,inputOn=false,lease="",held=new Map(),pasteHold=null,wheelAcc=[0,0];
 function status(text){overlay.textContent=text;overlay.style.display=text?"flex":"none"}
 function markRender(){gotFrame=true;fails=0;lastRender=performance.now();status("")}
@@ -5545,10 +5545,10 @@ function pump(){if(!sb||sb.updating||!mq.length)return;sb.appendBuffer(mq.shift(
 function watchVideo(){if(!ws||ws.readyState!==1)return;const idle=performance.now()-(gotFrame?lastRender:connectAt);if(idle>1800)requestKey("stalled");if(idle>6000){try{ws.close()}catch(_){}}}
 setInterval(watchVideo,1000);
 function connect(){connectAt=performance.now();gotFrame=false;streamStopped=false;const qs=[];if(USE_MSE)qs.push("mse=1");if(WANT_INPUT)qs.push("input=1");for(const k of["w","fps"]){const v=Q.get(k);if(v)qs.push(k+"="+encodeURIComponent(v))}const url=location.href.split("#")[0].replace(/^http/,"ws").replace(/h264\.html.*$/,"h264")+(qs.length?"?"+qs.join("&"):"");
- ws=new WebSocket(url);ws.binaryType="arraybuffer";show();
- ws.onopen=()=>noteStream("connect");
+ opened=false;ws=new WebSocket(url);ws.binaryType="arraybuffer";show();
+ ws.onopen=()=>{opened=true;noteStream("connect")};
  ws.onmessage=e=>{if(typeof e.data==="string"){control(JSON.parse(e.data));return}if(!USE_MSE)onVideo(e.data);else{if(mq.length>=8){mq=[];ws.close();return}mq.push(e.data);pump()}};
- ws.onclose=()=>{mq=[];noteStream("disconnect");ws=null;resetDecoder();releaseLocal();show();if(streamStopped){status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");setTimeout(connect,5000);return}const quick=renegotiating;renegotiating=false;if(quick){setTimeout(connect,80);return}fails++;if(!gotFrame&&fails>=3){if(streamFailed())return}else{status(gotFrame?"视频连接中断，正在重连…":"正在等待桌面画面…")}setTimeout(connect,Math.min(5000,500*fails))}}
+ ws.onclose=()=>{mq=[];noteStream("disconnect");const hadOpen=opened;ws=null;resetDecoder();releaseLocal();show();if(streamStopped){status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");setTimeout(connect,5000);return}const quick=renegotiating;renegotiating=false;if(quick){setTimeout(connect,80);return}fails++;if(!gotFrame&&fails>=3&&hadOpen){if(streamFailed())return}else{status(hadOpen?(gotFrame?"视频连接中断，正在重连…":"正在等待桌面画面…"):"桌面通道不可用，正在重连…\n通道恢复后会自动续上")}setTimeout(connect,Math.min(5000,500*fails))}}
 // A resize drag produces a stream-resize per frame; each ?w change used to
 // close the ws at once, which killed the shared encoder (its key includes the
 // output size) and respawned ffmpeg — a continuous black-flash storm while

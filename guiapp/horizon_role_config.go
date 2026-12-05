@@ -49,8 +49,10 @@ func horizonProfileForRole(profiles *corelib.MaclawLLMProfiles, role string) (co
 
 // horizonModelForRole resolves the effective LLM config for one horizon role
 // (P5-b). Without a configured override, or when the override cannot be
-// resolved against the current providers, the base coding config wins so the
-// supervisor never fails closed on an incomplete assignment.
+// resolved against the current providers, the base coding chain wins so the
+// supervisor never fails closed on an incomplete assignment. Callers pass
+// getCodingLLMConfig, which is the coding model or the review model when
+// coding is unset.
 func (h *IMMessageHandler) horizonModelForRole(role string, baseCfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
 	if h == nil || h.app == nil {
 		return baseCfg

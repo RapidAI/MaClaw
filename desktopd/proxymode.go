@@ -278,7 +278,7 @@ func (s *ProxyModeStore) Snapshot() map[string]string {
 // owner's desktop container. The workspace shares that owner's network mode.
 func (s *Service) DesktopContainerIPs(ctx context.Context) (map[string]string, error) {
 	var ids []string
-	for _, prefix := range []string{"maclaw-desktop-", workspacePrefix} {
+	for _, prefix := range []string{"maclaw-desktop-", workspacePrefix, "maclaw-redroid-"} {
 		text, err := s.docker(ctx, "ps", "-q", "--filter", "name="+prefix)
 		if err != nil {
 			return nil, err
@@ -288,7 +288,9 @@ func (s *Service) DesktopContainerIPs(ctx context.Context) (map[string]string, e
 	if len(ids) == 0 {
 		return map[string]string{}, nil
 	}
-	args := append([]string{"inspect", "--format", "{{.Name}}{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}"}, ids...)
+	// Labels let a redroid address map to the owner's desktop. A workspace
+	// still maps by its name prefix. Old space-separated lines stay valid.
+	args := append([]string{"inspect", "--format", `{{.Name}}|{{index .Config.Labels "maclaw.tenant"}}|{{index .Config.Labels "maclaw.user"}}{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}`}, ids...)
 	text, err := s.docker(ctx, args...)
 	if err != nil {
 		return nil, err
@@ -318,6 +320,14 @@ func ownerDesktopContainer(name string) string {
 func parseContainerIPs(text string) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "|") {
+			parseLabeledContainerIP(line, out)
+			continue
+		}
 		parts := strings.Fields(line)
 		if len(parts) < 2 {
 			continue
@@ -333,4 +343,50 @@ func parseContainerIPs(text string) map[string]string {
 		}
 	}
 	return out
+}
+
+// parseLabeledContainerIP reads name|tenant|user ip ip. Redroid rows map
+// through the owner desktop. Desktop and workspace rows still use the name.
+func parseLabeledContainerIP(line string, out map[string]string) {
+	parts := strings.SplitN(line, "|", 3)
+	if len(parts) < 3 {
+		return
+	}
+	rawName := strings.TrimPrefix(strings.TrimSpace(parts[0]), "/")
+	tenant := labelValue(parts[1])
+	tail := strings.Fields(parts[2])
+	if len(tail) == 0 {
+		return
+	}
+	user := labelValue(tail[0])
+	var owner string
+	if strings.HasPrefix(rawName, "maclaw-redroid-") {
+		owner = redroidOwnerDesktop(tenant, user)
+	} else {
+		owner = ownerDesktopContainer(rawName)
+	}
+	if owner == "" {
+		return
+	}
+	for _, ip := range tail[1:] {
+		if net.ParseIP(ip) != nil {
+			out[ip] = owner
+		}
+	}
+}
+
+// redroidOwnerDesktop is the owner's Linux desktop for one phone. An empty
+// user, or a user that is not a desktop id, stays unmapped so an unknown
+// address keeps the default smart mode.
+func redroidOwnerDesktop(tenant, user string) string {
+	tenant = labelValue(tenant)
+	user = labelValue(user)
+	if tenant == "" || user == "" {
+		return ""
+	}
+	owner, _ := desktop.SplitDesktopUser(user)
+	if !desktop.ValidUserID(owner) {
+		return ""
+	}
+	return containerName(tenant, owner)
 }

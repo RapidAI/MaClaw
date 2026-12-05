@@ -50,6 +50,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			"commit":           info.Commit,
 			"built_at":         info.BuiltAt,
 			"version_info":     info,
+			"isolation":        svc.IsolationStatus(),
 		})
 	})
 	if svc != nil && svc.HubLink != nil {

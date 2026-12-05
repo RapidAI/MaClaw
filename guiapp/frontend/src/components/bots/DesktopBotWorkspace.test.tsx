@@ -4184,6 +4184,8 @@ describe('DesktopBotWorkspace', () => {
                 await act(async () => { sock.close(); await vi.advanceTimersByTimeAsync(Math.min(5000, 500 * (fails + 1))); });
             }
             expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('vnc');
+            // The handover is explained: the stage says why it left H.264.
+            expect(screen.getByTestId('desktop-bot-compat-mode')).toBeTruthy();
             // A poll that still returns the dead URL must not re-arm.
             await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
             expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('vnc');
@@ -4192,6 +4194,8 @@ describe('DesktopBotWorkspace', () => {
             watchURL = minted;
             await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
             expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('h264');
+            // H.264 is back: the compatibility note goes with it.
+            expect(screen.queryByTestId('desktop-bot-compat-mode')).toBeNull();
             const sock = desktopWSInstances[desktopWSInstances.length - 1];
             expect(sock.url).toContain('/api/v1/desktop-handoff/def/h264');
         } finally {
@@ -4261,6 +4265,50 @@ describe('DesktopBotWorkspace', () => {
             expect(screen.getByTestId('desktop-bot-sleep')).toBeTruthy();
             expect(screen.queryByTestId('desktop-bot-handoff')).toBeNull();
         });
+    });
+
+    it('shows the sleep card for the screen on stage, not for the chat bot', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '自己的桌面', instance_id: 'inst_1' },
+            { id: 'bot_2', title: '日报', description: '共用桌面', instance_id: 'inst_2' },
+        ]);
+        const mine = 'http://hub.example/api/v1/desktop-handoff/mine/vnc.html?autoconnect=1';
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-1/vnc.html?autoconnect=1';
+        // The owner's shared display is the one that stopped; the chat bot's
+        // own isolated screen is fine.
+        watchBot.mockImplementation(async (botId?: string) => ({
+            novnc_url: botId === 'bot_1' ? isolated : mine,
+            user_control: false,
+            desktop_mode: botId === 'bot_1' ? 'isolated' : 'shared',
+            desktop_state: botId === 'bot_2' ? 'display_stopped' : 'running',
+        }));
+        getScreen.mockImplementation(async (botId?: string) => ({
+            novnc_url: botId === 'bot_1' ? isolated : mine,
+            user_control: false,
+            desktop_mode: botId === 'bot_1' ? 'isolated' : 'shared',
+        }));
+        wakeBot.mockClear();
+        vi.useFakeTimers();
+        try {
+            renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+            await act(async () => { await Promise.resolve(); });
+            fireEvent.click(screen.getByText('值班'));
+            fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+            await act(async () => { await Promise.resolve(); });
+            // "我的电脑" puts the owner's shared display on stage, and that
+            // screen is the one that stopped.
+            fireEvent.click(screen.getByTestId('desktop-screen-mine'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+            expect(screen.getByTestId('desktop-bot-sleep')).toBeTruthy();
+            expect(screen.queryByTestId('desktop-bot-handoff')).toBeNull();
+            // The wake belongs to the bot that owns the screen on stage.
+            fireEvent.click(screen.getByTestId('desktop-bot-wake'));
+            await act(async () => { await Promise.resolve(); });
+            expect(wakeBot).toHaveBeenCalledWith('bot_2', expect.any(Number));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('shows a retry when the watch fails even if the screen list still has a picture', async () => {

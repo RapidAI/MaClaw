@@ -35,11 +35,16 @@ type Props = {
     onStopped?: () => void;
     // No WebCodecs and no MSE: the caller swaps to the noVNC fallback page.
     onUnsupported?: (vncURL: string) => void;
+    // The H.264 channel keeps failing: the handshake never completed, or the
+    // encoder never sends a frame. The noVNC page rides the SAME handoff
+    // token, so it only helps when the desktop itself is answering — the
+    // caller decides, and a refusal leaves this player retrying.
+    onStreamFailed?: (vncURL: string) => void;
 };
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped, onUnsupported }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped, onUnsupported, onStreamFailed }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
@@ -48,6 +53,8 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
     disconnectRef.current = onDisconnect;
     const unsupportedRef = useRef(onUnsupported);
     unsupportedRef.current = onUnsupported;
+    const streamFailedRef = useRef(onStreamFailed);
+    streamFailedRef.current = onStreamFailed;
     const stoppedCbRef = useRef(onStopped);
     stoppedCbRef.current = onStopped;
 
@@ -98,6 +105,10 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         let streamStopped = false;
         let renegotiating = false;
         let closed = false;
+        // This socket reached the server. A handshake that never completed is
+        // a dead channel: the noVNC page rides the same token and would
+        // answer 502 too, so it must not be the fallback.
+        let opened = false;
         let streamW = params.w;
         let seq = Math.floor(Math.random() * 1e6);
         let pending: Array<Record<string, unknown>> = [];
@@ -255,10 +266,11 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                 return;
             }
             diag('connect', { mse: useMSE, rdp: preferMSE === true, input: wantInput, w: streamW, path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
+            opened = false;
             const sock = new WebSocket(sockURL);
             ws = sock;
             sock.binaryType = 'arraybuffer';
-            sock.onopen = () => diag('open');
+            sock.onopen = () => { opened = true; diag('open'); };
             show();
             sock.onmessage = (e) => {
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
@@ -282,7 +294,8 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                 mq = [];
                 // code 1006 = the upgrade never completed (proxy/auth
                 // rejection); 1000/1001 = the server accepted then hung up.
-                diag('close', { fails, gotFrame, stopped: streamStopped, reneg: renegotiating, closed, code: e ? e.code : 0, clean: e ? e.wasClean : false });
+                const hadOpen = opened;
+                diag('close', { fails, gotFrame, stopped: streamStopped, reneg: renegotiating, closed, opened: hadOpen, code: e ? e.code : 0, clean: e ? e.wasClean : false });
                 disconnectRef.current?.();
                 resetDecoder();
                 releaseLocal();
@@ -296,10 +309,17 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                 // only three fast closes is strictly worse than retrying.
                 if (!gotFrame && fails >= 8) {
                     diag('fallback', { reason: 'fails', fails });
-                    if (unsupportedRef.current && params.vnc) { unsupportedRef.current(params.vnc); return; }
-                    status('桌面视频流异常，正在重连\n桌面本身可能仍在运行');
+                    // The noVNC page rides the same handoff token: a desktop
+                    // that is not answering answers 502 there as well. The
+                    // caller decides; when it declines, the retry below
+                    // keeps this stream alive for the channel to come back.
+                    if (params.vnc) {
+                        if (streamFailedRef.current) streamFailedRef.current(params.vnc);
+                        else if (unsupportedRef.current) unsupportedRef.current(params.vnc);
+                    }
+                    status(hadOpen ? '桌面视频流异常，正在重连\n桌面本身可能仍在运行' : '桌面通道不可用，正在重连…\n通道恢复后会自动续上');
                 } else {
-                    status(gotFrame ? '视频连接中断，正在重连…' : '正在等待桌面画面…');
+                    status(hadOpen ? (gotFrame ? '视频连接中断，正在重连…' : '正在等待桌面画面…') : '桌面通道不可用，正在重连…\n通道恢复后会自动续上');
                 }
                 window.setTimeout(connect, Math.min(5000, 500 * fails));
             };

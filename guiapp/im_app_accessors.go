@@ -161,10 +161,10 @@ func (h *IMMessageHandler) getMaclawLLMConfig() corelib.MaclawLLMConfig {
 	return h.app.GetMaclawLLMConfig()
 }
 
-// getCodingLLMConfig resolves the coding assignment. It has no task. A turn
-// that belongs to a task uses codingLLMConfigForSession, so that task's pin
-// replaces this assignment. Callers still pass the result through the
-// existing reasoning and vision routers.
+// getCodingLLMConfig resolves the assignment coding chain: the coding model
+// when one is saved, otherwise that assignment's review model. A turn that
+// belongs to a task uses codingLLMConfigForSession. Callers still pass the
+// result through the existing reasoning and vision routers.
 func (h *IMMessageHandler) getCodingLLMConfig() corelib.MaclawLLMConfig {
 	if h.standaloneConfig != nil && h.standaloneConfig.LLMConfigFunc != nil {
 		return h.standaloneConfig.LLMConfigFunc()
@@ -175,10 +175,10 @@ func (h *IMMessageHandler) getCodingLLMConfig() corelib.MaclawLLMConfig {
 	return h.app.GetCodingLLMConfig()
 }
 
-// codingLLMConfigForSession is the coding model for one session. An explicit
-// task pin replaces the coding assignment and stays on the coding profile, so
-// usage stays with coding. A session that is not a task, a pin whose provider
-// is gone, or a standalone host injector keeps the assignment.
+// codingLLMConfigForSession is the coding model for one session. The nearest
+// layer that sets coding wins; a layer that sets only review makes coding
+// follow that review. Usage stays on the coding profile. A standalone host
+// injector replaces the chain.
 func (h *IMMessageHandler) codingLLMConfigForSession(userID string) corelib.MaclawLLMConfig {
 	return h.codingLLMConfigForSessionOpts(userID, false)
 }
@@ -191,32 +191,20 @@ func (h *IMMessageHandler) codingLLMConfigForSessionNoInit(userID string) coreli
 }
 
 func (h *IMMessageHandler) codingLLMConfigForSessionOpts(userID string, noInit bool) corelib.MaclawLLMConfig {
+	return h.resolveCodingSessionRole(userID, codingModelRoleCoding, noInit)
+}
+
+func (h *IMMessageHandler) resolveCodingSessionRole(userID, role string, noInit bool) corelib.MaclawLLMConfig {
 	if h == nil {
 		return corelib.MaclawLLMConfig{}
 	}
-	cfg := h.getCodingLLMConfig()
-	if h.app == nil || (h.standaloneConfig != nil && h.standaloneConfig.LLMConfigFunc != nil) {
-		return cfg
+	if h.standaloneConfig != nil && h.standaloneConfig.LLMConfigFunc != nil {
+		return h.standaloneConfig.LLMConfigFunc()
 	}
-	// /plan approve and the workbench run this config, not the chat loop.
-	// The live MCP round wins; the coding assignment is only the fallback.
-	if caller, ok := h.app.mcpLoopModelConfig(userID); ok && strings.TrimSpace(caller.Model) != "" {
-		caller.Profile = maclawLLMProfileCoding
-		caller.RouteSource = mcpCallerModelRoute
-		return caller
+	if h.app == nil {
+		return corelib.MaclawLLMConfig{}
 	}
-	pinPath := projectPathFromSessionOwnerID(userID)
-	var pinned corelib.MaclawLLMConfig
-	var ok bool
-	if noInit {
-		pinned, ok = h.app.taskBoundLLMConfigNoInit(pinPath, maclawLLMProfileCoding)
-	} else {
-		pinned, ok = h.app.taskBoundLLMConfig(pinPath, maclawLLMProfileCoding)
-	}
-	if !ok {
-		return cfg
-	}
-	return pinned
+	return h.app.resolveCodingRoleConfig(role, h.app.codingSessionLayers(userID, noInit))
 }
 
 // getLightweightLLMConfig returns a non-reasoning model config for classification
@@ -239,13 +227,14 @@ func (h *IMMessageHandler) getCodingLightweightLLMConfig() corelib.MaclawLLMConf
 }
 
 // codingLightweightConfigForSession is the short-call model for one session.
-// It starts from that session's coding pin, then the coding assignment.
-// A pin whose lightweight form has no endpoint falls back to the pin itself.
+// Classification and the one-line restatement use the lightweight derivative
+// of the review model. A derivative with no endpoint falls back to the review
+// model itself.
 func (h *IMMessageHandler) codingLightweightConfigForSession(userID string) corelib.MaclawLLMConfig {
 	if h == nil {
 		return corelib.MaclawLLMConfig{}
 	}
-	base := h.codingLLMConfigForSession(userID)
+	base := h.resolveCodingSessionRole(userID, codingModelRoleReview, false)
 	cfg := h.getLightweightLLMConfigFromBase(base)
 	if strings.TrimSpace(cfg.URL) != "" && strings.TrimSpace(cfg.Model) != "" {
 		return cfg
@@ -254,21 +243,10 @@ func (h *IMMessageHandler) codingLightweightConfigForSession(userID string) core
 }
 
 // codingPlanLLMConfigForSession is the model that writes, revises, or reviews
-// a coding plan. The MCP caller pair stays in place. Classification and the
-// one-line restatement still use the short-call model.
+// a coding plan. It is the review model exactly, including a reasoning model.
+// Classification and the one-line restatement still use the short-call model.
 func (h *IMMessageHandler) codingPlanLLMConfigForSession(userID string) corelib.MaclawLLMConfig {
-	if h == nil {
-		return corelib.MaclawLLMConfig{}
-	}
-	base := h.codingLLMConfigForSession(userID)
-	if base.RouteSource == mcpCallerModelRoute && strings.TrimSpace(base.Model) != "" {
-		return base
-	}
-	cfg := h.getLightweightLLMConfigFromBase(base)
-	if strings.TrimSpace(cfg.URL) != "" && strings.TrimSpace(cfg.Model) != "" {
-		return cfg
-	}
-	return base
+	return h.resolveCodingSessionRole(userID, codingModelRoleReview, false)
 }
 
 func (h *IMMessageHandler) getLightweightLLMConfigFromBase(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {

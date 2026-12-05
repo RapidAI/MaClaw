@@ -179,6 +179,7 @@ func (a *App) mcpPublishTaskView(view mcpTaskView) mcpTaskView {
 	if strings.TrimSpace(view.WorkingDir) == "" {
 		view.WorkingDir = strings.TrimSpace(view.workspace)
 	}
+	view = a.mcpAnnotateCodingModels(view)
 	view = a.mcpFillProviderModel(view)
 	view = mcpSealTaskIdentity(view)
 	// current_run_id is the live round. The viewed run_id stays on this session.
@@ -470,7 +471,7 @@ func (a *App) mcpFillProviderModel(view mcpTaskView) mcpTaskView {
 	// Only a live run may take the pin captured for this session. A finished
 	// or historical row keeps an empty pair instead of today's configuration.
 	if view.Status == mcpStatusRunning {
-		if pin, ok := a.mcpPinNames(view.ProjectPath); ok {
+		if pin, ok := a.mcpPinNames(view.ProjectPath); ok && strings.TrimSpace(pin.ProviderName) != "" && strings.TrimSpace(pin.Model) != "" {
 			view.Provider = pin.ProviderName
 			view.Model = pin.Model
 			if strings.TrimSpace(view.ProviderEffective) == "" {
@@ -495,7 +496,12 @@ func (a *App) mcpPinNames(projectPath string) (mcpModelPin, bool) {
 	a.mcpPinsMu.Lock()
 	defer a.mcpPinsMu.Unlock()
 	pin, ok := a.mcpPins[userID]
-	if !ok || strings.TrimSpace(pin.ProviderName) == "" || strings.TrimSpace(pin.Model) == "" {
+	if !ok {
+		return mcpModelPin{}, false
+	}
+	reviewOK := strings.TrimSpace(pin.ProviderName) != "" && strings.TrimSpace(pin.Model) != ""
+	codingOK := pin.CodingSet && strings.TrimSpace(pin.CodingProviderName) != "" && strings.TrimSpace(pin.CodingModel) != ""
+	if !reviewOK && !codingOK {
 		return mcpModelPin{}, false
 	}
 	return pin, true

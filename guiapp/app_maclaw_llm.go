@@ -567,6 +567,9 @@ func maclawLLMProviderReferencedByProfiles(profiles corelib.MaclawLLMProfiles, p
 	if !profiles.Coding.InheritAssistant && match(profiles.Coding.ProviderID) {
 		return true
 	}
+	if maclawLLMProfileAssigned(profiles.CodingImplement) && match(profiles.CodingImplement.ProviderID) {
+		return true
+	}
 	if maclawLLMProfileAssigned(profiles.Caption) && match(profiles.Caption.ProviderID) {
 		return true
 	}
@@ -1513,6 +1516,11 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 					return fmt.Errorf("cannot remove provider used by the independent coding profile; select another coding provider or enable follow assistant first")
 				}
 			}
+			if maclawLLMProfileAssigned(profiles.CodingImplement) {
+				if _, exists := resolveMaclawLLMProviderByID(providers, profiles.CodingImplement.ProviderID); !exists {
+					return fmt.Errorf("cannot remove provider used by the coding model; select another coding model first")
+				}
+			}
 			if maclawLLMProfileAssigned(profiles.Caption) {
 				if _, exists := resolveMaclawLLMProviderByID(providers, profiles.Caption.ProviderID); !exists {
 					return fmt.Errorf("cannot remove provider used by the caption profile; select another caption model or clear it in model assignments first")
@@ -1911,6 +1919,9 @@ func remapLegacyXAIProfileModels(profiles *corelib.MaclawLLMProfiles, raw []core
 	if !profiles.Coding.InheritAssistant {
 		remap(&profiles.Coding)
 	}
+	if maclawLLMProfileAssigned(profiles.CodingImplement) {
+		remap(&profiles.CodingImplement)
+	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
@@ -1936,6 +1947,7 @@ func remapLegacyZhipuCodingProfileModels(profiles *corelib.MaclawLLMProfiles, pr
 	}
 	remap(&profiles.Assistant)
 	remap(&profiles.Coding)
+	remap(&profiles.CodingImplement)
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
@@ -1960,6 +1972,7 @@ func remapOpenCodeProfileModels(profiles *corelib.MaclawLLMProfiles, providers [
 	}
 	remap(&profiles.Assistant)
 	remap(&profiles.Coding)
+	remap(&profiles.CodingImplement)
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
@@ -2170,14 +2183,19 @@ func skillProxyUpstreamRoundTripper(cfg corelib.MaclawLLMConfig) http.RoundTripp
 	return client.Transport
 }
 
-// GetCodingLLMConfig returns coding's effective base selection before the
-// existing reasoning/vision router applies a final request-level override.
+// GetCodingLLMConfig returns the assignment coding chain before the existing
+// reasoning/vision router applies a final request-level override. A saved
+// coding model wins. An empty coding slot follows the review model live,
+// which is what an older config stored in the coding profile.
 func (a *App) GetCodingLLMConfig() corelib.MaclawLLMConfig {
-	cfg, err := a.ResolveMaclawLLMProfile(maclawLLMProfileCoding)
-	if err != nil {
+	if a == nil {
 		return corelib.MaclawLLMConfig{}
 	}
-	return cfg
+	layer, ok := a.codingAssignmentLayer()
+	if !ok {
+		return corelib.MaclawLLMConfig{}
+	}
+	return a.resolveCodingRoleConfig(codingModelRoleCoding, []CodingModelLayer{layer})
 }
 
 // GetCaptionLLMConfig returns the optional Computer Use caption model.
@@ -2210,6 +2228,14 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 		}
 		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.Coding.ProviderID); !ok {
 			return fmt.Errorf("coding references an unavailable provider")
+		}
+	}
+	if maclawLLMProfileAssigned(profiles.CodingImplement) {
+		if strings.TrimSpace(profiles.CodingImplement.ProviderID) == "" || strings.TrimSpace(profiles.CodingImplement.Model) == "" {
+			return fmt.Errorf("coding model provider and model are required when a coding model is selected")
+		}
+		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.CodingImplement.ProviderID); !ok {
+			return fmt.Errorf("coding model references an unavailable provider")
 		}
 	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
@@ -2304,6 +2330,11 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 			return err
 		}
 	}
+	if maclawLLMProfileAssigned(profiles.CodingImplement) {
+		if err := requireTested("coding model", profiles.CodingImplement.ProviderID, previous.CodingImplement.ProviderID); err != nil {
+			return err
+		}
+	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		if err := requireTested("caption", profiles.Caption.ProviderID, previous.Caption.ProviderID); err != nil {
 			return err
@@ -2370,6 +2401,9 @@ func remapLegacyProfileProviderIDs(profiles *corelib.MaclawLLMProfiles, before, 
 	}
 	if mapped := durableByLegacyID[strings.TrimSpace(profiles.Coding.ProviderID)]; mapped != "" {
 		profiles.Coding.ProviderID = mapped
+	}
+	if mapped := durableByLegacyID[strings.TrimSpace(profiles.CodingImplement.ProviderID)]; mapped != "" {
+		profiles.CodingImplement.ProviderID = mapped
 	}
 	if mapped := durableByLegacyID[strings.TrimSpace(profiles.Caption.ProviderID)]; mapped != "" {
 		profiles.Caption.ProviderID = mapped
@@ -2850,6 +2884,7 @@ func rewriteQoderAssignedModels(providers []corelib.MaclawLLMProvider, profiles 
 	}
 	rewriteProfile(&profiles.Assistant)
 	rewriteProfile(&profiles.Coding)
+	rewriteProfile(&profiles.CodingImplement)
 	rewriteProfile(&profiles.Caption)
 	rewriteProfile(&profiles.Horizon.Manager)
 	rewriteProfile(&profiles.Horizon.Auditor)
@@ -2907,6 +2942,9 @@ func mergeProfileModelsIntoProviderCatalogs(providers []corelib.MaclawLLMProvide
 	add(profiles.Assistant.ProviderID, profiles.Assistant.Model)
 	if !profiles.Coding.InheritAssistant {
 		add(profiles.Coding.ProviderID, profiles.Coding.Model)
+	}
+	if maclawLLMProfileAssigned(profiles.CodingImplement) {
+		add(profiles.CodingImplement.ProviderID, profiles.CodingImplement.Model)
 	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		add(profiles.Caption.ProviderID, profiles.Caption.Model)
@@ -3059,6 +3097,9 @@ func (a *App) SaveMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, revision
 	profiles.Assistant.Model = strings.TrimSpace(profiles.Assistant.Model)
 	profiles.Coding.ProviderID = strings.TrimSpace(profiles.Coding.ProviderID)
 	profiles.Coding.Model = strings.TrimSpace(profiles.Coding.Model)
+	profiles.CodingImplement.ProviderID = strings.TrimSpace(profiles.CodingImplement.ProviderID)
+	profiles.CodingImplement.Model = strings.TrimSpace(profiles.CodingImplement.Model)
+	profiles.CodingImplement.InheritAssistant = false
 	profiles.Caption.ProviderID = strings.TrimSpace(profiles.Caption.ProviderID)
 	profiles.Caption.Model = strings.TrimSpace(profiles.Caption.Model)
 	profiles.Caption.InheritAssistant = false

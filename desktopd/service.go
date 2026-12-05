@@ -216,18 +216,72 @@ type Service struct {
 	// today's create, start, stop, and exec. Tests set it. Production leaves
 	// it nil. The HTTP routes do not change.
 	Machines Runtime
+	// UserIsolation is DESKTOPD_USER_ISOLATION=on. Tests set the bool.
+	// Production reads the env once. Off keeps today's bridge and argv,
+	// except a container still on maclaw-desktops is recreated back.
+	UserIsolation bool
+
+	isolationMu             sync.Mutex
+	isolationPending        map[string]struct{}
+	isolationRollback       map[string]struct{}
+	isolationGatewayLinux   string
+	isolationGatewayRedroid string
+	isolationProxy          *ForwardProxy
+	isolationLegacyAddr     string
+	isolationLegacyOpen     bool
+	isolationRuleSum        string
+	isolationARP            string
+	isolationIPTables       string
+	isolationListenPort     string
 }
 
-// desktopProxy resolves the proxy URL the NEXT created desktop receives: the
-// panel's egress config wins wholesale when set (an empty value there means
-// direct egress), the static env-derived field otherwise.
-func (s *Service) desktopProxy() string {
+// configuredDesktopProxy is the URL the operator configured: the panel's
+// egress file when it is the source, otherwise DESKTOPD_DESKTOP_PROXY_URL.
+// It is not rewritten onto a bridge gateway.
+func (s *Service) configuredDesktopProxy() string {
 	if s != nil && s.Egress != nil {
 		if cfg, fromPanel, err := s.Egress.Get(); err == nil && fromPanel {
 			return cfg.DesktopProxyURL
 		}
 	}
+	if s == nil {
+		return ""
+	}
 	return s.DesktopProxyURL
+}
+
+// desktopProxy is the URL the next Linux desktop or workspace receives.
+// With isolation on and a known desktops-bridge gateway, the host is that
+// gateway and the scheme and port stay. An empty configured URL stays empty.
+func (s *Service) desktopProxy() string {
+	base := s.configuredDesktopProxy()
+	if s == nil || !s.userIsolation() || strings.TrimSpace(base) == "" {
+		return base
+	}
+	gw, _ := s.isolationGateways()
+	rewritten, err := IsolationProxyURL(base, gw)
+	if err != nil || rewritten == "" {
+		return base
+	}
+	return rewritten
+}
+
+// redroidProxyURL is the URL written into Android. Flag off uses the same
+// URL as the Linux desktop. Flag on uses the redroid-bridge gateway.
+func (s *Service) redroidProxyURL() string {
+	if s == nil || !s.userIsolation() {
+		return s.desktopProxy()
+	}
+	base := s.configuredDesktopProxy()
+	if strings.TrimSpace(base) == "" {
+		return ""
+	}
+	_, gw := s.isolationGateways()
+	rewritten, err := IsolationProxyURL(base, gw)
+	if err != nil || rewritten == "" {
+		return s.desktopProxy()
+	}
+	return rewritten
 }
 
 // Spec is the desktop Hub asks this service to create for one user.
@@ -252,6 +306,11 @@ type Spec struct {
 	// docker start or create the GUI container. Empty leaves a stopped
 	// desktop asleep (Ensure no-ops when already running).
 	WakeReason string
+	// sweepRunningRecreate is set only by the running-container sweep, and
+	// only after inspect shows the container is already running. It has no
+	// json tag. createUnlocked skips the wake gate for the recreate and the
+	// replacement run in that same call. create-start does not read it.
+	sweepRunningRecreate bool
 }
 
 // Desktop is one user's container on this Docker host.
@@ -296,9 +355,16 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 	if err != nil {
 		return Desktop{}, err
 	}
+	// Captured before rm clears Exists. A sweep may replace a container
+	// that is already running. A stopped container still needs a wake
+	// reason, including when the bit was set by mistake. create-start
+	// below does not read the bit.
+	runningRecreate := spec.sweepRunningRecreate && current.Running
 	if reason := s.recreateReason(current, spec); reason != "" {
-		if err := s.requireWakeToStart(spec, "create-recreate"); err != nil {
-			return Desktop{}, err
+		if !runningRecreate {
+			if err := s.requireWakeToStart(spec, "create-recreate"); err != nil {
+				return Desktop{}, err
+			}
 		}
 		// The requested image must exist before anything is torn down: a
 		// missing or unpullable image has to leave the old desktop in place.
@@ -335,8 +401,10 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 		return Desktop{}, err
 	}
 	if !current.Exists {
-		if err := s.requireWakeToStart(spec, "create-run"); err != nil {
-			return Desktop{}, err
+		if !runningRecreate {
+			if err := s.requireWakeToStart(spec, "create-run"); err != nil {
+				return Desktop{}, err
+			}
 		}
 		if err := s.runContainer(ctx, name, spec, image); err != nil {
 			return Desktop{}, err
@@ -386,6 +454,9 @@ type containerState struct {
 	// DesktopProxy is the maclaw.desktop-proxy label: the egress proxy URL
 	// this container was created with ("" before the label existed).
 	DesktopProxy string
+	// Networks are the Docker network names. Empty means the inspect
+	// predated the field. Flag off, that is not a recreate reason.
+	Networks []string
 }
 
 // containerImage is the requested image an existing container belongs to.
@@ -434,6 +505,9 @@ func (s *Service) recreateReason(c containerState, spec Spec) string {
 	}
 	if c.DesktopProxy != s.desktopProxy() {
 		return "desktop proxy changed from " + c.DesktopProxy + " to " + s.desktopProxy()
+	}
+	if reason := IsolationNetworkReason(s.userIsolation(), c.Networks); reason != "" {
+		return reason
 	}
 	return ""
 }
@@ -1450,19 +1524,37 @@ func (s *Service) runContainer(ctx context.Context, name string, spec Spec, imag
 		"--publish", publishSpec(bind, desktop.ProxyPort),
 		"--publish", publishSpec(bind, desktop.VNCPort),
 	}
+	if extra := LinuxIsolationRunArgs(s.userIsolation()); len(extra) > 0 {
+		args = append(args, extra...)
+	}
 	args = appendUserMountArgs(args, mounts)
 	// The image command is not the desktop. This process only stays up so
 	// desktopd can exec the supervisor. On docker stop it flushes Chromium
 	// before exiting, which keeps the website login in the same profile.
 	args = append(args, image, "-c", desktopHoldCommand)
-	_, err = s.docker(ctx, args...)
-	return err
+	if _, err = s.docker(ctx, args...); err != nil {
+		return err
+	}
+	if !s.userIsolation() {
+		return nil
+	}
+	// A lock failure leaves the container up and pending. The run itself
+	// succeeded; the next sweep tries the veth again.
+	if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
+		log.Printf("desktopd: source lock %s: %v", name, lockErr)
+		s.noteIsolationPending(name, true)
+		return nil
+	}
+	s.noteIsolationPending(name, false)
+	return nil
 }
 
 // inspectFormat prints running|shm|mounts|maclaw.image|config image|desktop
-// proxy. Mount and image names cannot contain "|"; the proxy URL is scheme
-// + IP + port (validated by DesktopProxyBind), so it cannot either.
-const inspectFormat = `{{.State.Running}}|{{index .Config.Labels "maclaw.shm"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}|{{index .Config.Labels "` + desktop.ImageLabel + `"}}|{{.Config.Image}}|{{index .Config.Labels "` + desktopProxyLabel + `"}}`
+// proxy|network names. Mount and image names cannot contain "|"; the proxy
+// URL is scheme + IP + port (validated by DesktopProxyBind), so it cannot
+// either. Network names are last and space-separated. A six-field line
+// from an older daemon leaves Networks empty.
+const inspectFormat = `{{.State.Running}}|{{index .Config.Labels "maclaw.shm"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}|{{index .Config.Labels "` + desktop.ImageLabel + `"}}|{{.Config.Image}}|{{index .Config.Labels "` + desktopProxyLabel + `"}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
 
 func (s *Service) inspect(ctx context.Context, name string) (containerState, error) {
 	out, callErr := s.docker(ctx, "inspect", "--format", inspectFormat, name)
@@ -1476,7 +1568,7 @@ func (s *Service) inspect(ctx context.Context, name string) (containerState, err
 }
 
 func parseInspect(out string) containerState {
-	parts := strings.SplitN(strings.TrimSpace(out), "|", 6)
+	parts := strings.SplitN(strings.TrimSpace(out), "|", 7)
 	state := containerState{Exists: true, Running: parts[0] == "true"}
 	if len(parts) > 1 {
 		state.Shm = labelValue(parts[1])
@@ -1492,6 +1584,9 @@ func parseInspect(out string) containerState {
 	}
 	if len(parts) > 5 {
 		state.DesktopProxy = labelValue(parts[5])
+	}
+	if len(parts) > 6 {
+		state.Networks = splitNetworkNames(parts[6])
 	}
 	return state
 }

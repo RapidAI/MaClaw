@@ -17,6 +17,14 @@ type TaskLLMChoice struct {
 	ProviderName      string `json:"providerName"`
 	Model             string `json:"model"`
 	FollowsAssignment bool   `json:"followsAssignment"`
+	// Coding fields are the programming agent's coding model. CodingFollows
+	// is true when that slot is empty and the call uses the review model.
+	// Chat tasks leave these empty. codingFollows has no omitempty: false
+	// has to survive JSON.
+	CodingProviderID   string `json:"codingProviderId"`
+	CodingProviderName string `json:"codingProviderName"`
+	CodingModel        string `json:"codingModel"`
+	CodingFollows      bool   `json:"codingFollows"`
 }
 
 // GetTaskLLMChoice returns the model this task will call. An empty path is the
@@ -26,12 +34,85 @@ func (a *App) GetTaskLLMChoice(projectPath string) (TaskLLMChoice, error) {
 		return TaskLLMChoice{FollowsAssignment: true}, fmt.Errorf("app unavailable")
 	}
 	projectPath = normalizeProjectSessionPath(projectPath)
+	choice := a.followingTaskLLMChoice(projectPath)
 	if id, model, pinned := a.readTaskLLMPin(projectPath); pinned {
-		if choice, ok := a.describeTaskLLMChoice(id, model, false); ok {
-			return choice, nil
+		if described, ok := a.describeTaskLLMChoice(id, model, false); ok {
+			choice = described
 		}
 	}
-	return a.followingTaskLLMChoice(projectPath), nil
+	return a.withCodingTaskChoice(projectPath, choice), nil
+}
+
+// SetTaskCodingLLMChoice pins the coding model, or clears it when either
+// side is empty. A pair that is already what coding would call with the
+// coding pin cleared is stored as follow.
+func (a *App) SetTaskCodingLLMChoice(projectPath, providerID, model string) error {
+	if a == nil {
+		return fmt.Errorf("app unavailable")
+	}
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" {
+		return fmt.Errorf("任务路径为空")
+	}
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
+	if err := a.validateTaskLLMPair(providerID, model); err != nil {
+		return err
+	}
+	if providerID != "" && a.taskCodingMatchesEffective(projectPath, providerID, model) {
+		providerID, model = "", ""
+	}
+	pi, err := a.taskPrefsIndex()
+	if err != nil {
+		return err
+	}
+	pi.SetTaskCodingLLM(projectPath, providerID, model)
+	return nil
+}
+
+func (a *App) withCodingTaskChoice(projectPath string, choice TaskLLMChoice) TaskLLMChoice {
+	if a == nil || a.taskAssignmentProfile(projectPath, "") != maclawLLMProfileCoding {
+		return choice
+	}
+	resolved := ResolveCodingModel(codingModelRoleCoding, a.codingPersistedLayers(projectPath, false)...)
+	choice.CodingFollows = resolved.Follows || strings.TrimSpace(resolved.Provider) == ""
+	if strings.TrimSpace(resolved.Provider) == "" || strings.TrimSpace(resolved.Model) == "" {
+		return choice
+	}
+	described, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, resolved.Follows)
+	if !ok {
+		choice.CodingProviderID = strings.TrimSpace(resolved.Provider)
+		choice.CodingModel = strings.TrimSpace(resolved.Model)
+		return choice
+	}
+	choice.CodingProviderID = described.ProviderID
+	choice.CodingProviderName = described.ProviderName
+	choice.CodingModel = described.Model
+	return choice
+}
+
+// taskCodingMatchesEffective reports whether the pair is the coding model
+// this task would use if its coding pin were cleared.
+func (a *App) taskCodingMatchesEffective(projectPath, providerID, model string) bool {
+	layers := a.codingPersistedLayers(projectPath, false)
+	for i := range layers {
+		if layers[i].Name != codingModelLayerTask {
+			continue
+		}
+		layers[i].Coding = CodingModelSlot{}
+		if !layers[i].Review.Set {
+			layers = append(layers[:i], layers[i+1:]...)
+		}
+		break
+	}
+	choice := ResolveCodingModel(codingModelRoleCoding, layers...)
+	if strings.TrimSpace(choice.Provider) == "" || strings.TrimSpace(choice.Model) == "" {
+		return false
+	}
+	if strings.TrimSpace(providerID) != strings.TrimSpace(choice.Provider) {
+		return false
+	}
+	return sameDesktopRoleModel(model, choice.Model)
 }
 
 // SetTaskLLMChoice pins this task, or clears the pin when either side is empty.
@@ -59,16 +140,26 @@ func (a *App) validateTaskLLMPair(providerID, model string) error {
 // persistCreatedTaskLLM stores a pin after the task record exists. A store
 // failure is a warning: the task itself was created. An empty pair stores nothing.
 func (a *App) persistCreatedTaskLLM(projectPath string, opts TaskCreateOptions) string {
+	warning := ""
 	providerID := strings.TrimSpace(opts.LLMProviderID)
 	model := strings.TrimSpace(opts.LLMModel)
-	if providerID == "" && model == "" {
-		return ""
+	if providerID != "" || model != "" {
+		if err := a.writeTaskLLMChoice(projectPath, providerID, model, opts.Mode); err != nil {
+			log.Printf("[task-llm] store pin failed path=%q: %v", projectPath, err)
+			warning = "任务已创建，但没能记住这个任务单独的模型。"
+		}
 	}
-	if err := a.writeTaskLLMChoice(projectPath, providerID, model, opts.Mode); err != nil {
-		log.Printf("[task-llm] store pin failed path=%q: %v", projectPath, err)
-		return "任务已创建，但没能记住这个任务单独的模型。"
+	codingID := strings.TrimSpace(opts.LLMCodingProviderID)
+	codingModel := strings.TrimSpace(opts.LLMCodingModel)
+	if codingID != "" || codingModel != "" {
+		if err := a.SetTaskCodingLLMChoice(projectPath, codingID, codingModel); err != nil {
+			log.Printf("[task-llm] store coding pin failed path=%q: %v", projectPath, err)
+			if warning == "" {
+				warning = "任务已创建，但没能记住这个任务单独的编码模型。"
+			}
+		}
 	}
-	return ""
+	return warning
 }
 
 func (a *App) writeTaskLLMChoice(projectPath, providerID, model, modeHint string) error {
@@ -104,6 +195,15 @@ func (a *App) readTaskLLMPin(projectPath string) (providerID, model string, pinn
 	return providerID, model, providerID != "" && model != ""
 }
 
+func (a *App) readTaskCodingLLMPin(projectPath string) (providerID, model string, pinned bool) {
+	pi, err := a.taskPrefsIndex()
+	if err != nil {
+		return "", "", false
+	}
+	providerID, model = pi.TaskCodingLLM(projectPath)
+	return providerID, model, providerID != "" && model != ""
+}
+
 // readTaskLLMPinIfStoreOpen reads the pin from an already-open store only.
 // Status/prefill polls call this on every tab focus; cold-initializing the
 // memory store here (ensureMemoryStore → LoadConfig) can re-enter path-bound
@@ -113,6 +213,14 @@ func (a *App) readTaskLLMPinIfStoreOpen(projectPath string) (providerID, model s
 		return "", "", false
 	}
 	providerID, model = a.memoryStore.ProjectIndex().TaskLLM(projectPath)
+	return providerID, model, providerID != "" && model != ""
+}
+
+func (a *App) readTaskCodingLLMPinIfStoreOpen(projectPath string) (providerID, model string, pinned bool) {
+	if a == nil || a.memoryStore == nil || a.memoryStore.ProjectIndex() == nil {
+		return "", "", false
+	}
+	providerID, model = a.memoryStore.ProjectIndex().TaskCodingLLM(projectPath)
 	return providerID, model, providerID != "" && model != ""
 }
 

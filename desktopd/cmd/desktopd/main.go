@@ -113,6 +113,7 @@ func main() {
 	svc.Stage2Sleep = stage2
 	svc.ToolWorkspace = !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKTOPD_TOOL_WORKSPACE")), "off")
 	svc.EnforceWakeReason = true
+	svc.UserIsolation = desktopd.IsolationEnabled(os.Getenv("DESKTOPD_USER_ISOLATION"))
 	workspaceIdle, err := desktopd.ParseWorkspaceMaxIdle(os.Getenv("DESKTOPD_WORKSPACE_MAX_IDLE"))
 	if err != nil {
 		log.Fatalf("[desktopd] %v", err)
@@ -187,7 +188,24 @@ func main() {
 		log.Printf("[desktopd] proxy direct suffixes: %s", strings.Join(directSuffixes, ","))
 	}
 	desktopd.StartProxyErrorSummary(ctx)
-	if desktopBind != "" {
+	if svc.UserIsolation {
+		// Flag on: one proxy, the legacy bind plus both bridge gateways.
+		// A required listen failure stops the process. An unset proxy URL
+		// builds the bridges and the firewall and binds nothing.
+		if desktopBind != "" {
+			svc.ProxyModes = desktopd.NewProxyModeStore(keyStateDir, svc.DesktopContainerIPs)
+		}
+		if err := svc.EnableUserIsolation(ctx, desktopd.IsolationProxyStart{
+			LegacyBind:     desktopBind,
+			CanonicalURL:   desktopCanonical,
+			Token:          token,
+			Upstreams:      egress,
+			DirectSuffixes: directSuffixes,
+			ProxyURLSet:    desktopBind != "",
+		}); err != nil {
+			log.Fatalf("[desktopd] user isolation: %v", err)
+		}
+	} else if desktopBind != "" {
 		// Per-user egress modes (proxy/direct/smart) live next to the other
 		// panel state; the bridge listener maps source IPs to desktops.
 		svc.ProxyModes = desktopd.NewProxyModeStore(keyStateDir, svc.DesktopContainerIPs)
@@ -204,7 +222,12 @@ func main() {
 		// loud in the log. New desktops simply go unproxied.
 		if err := desktopProxy.Start(ctx); err != nil {
 			log.Printf("[desktopd] desktop egress proxy disabled: %v", err)
+		} else {
+			svc.NoteLegacyListener(true)
 		}
+		svc.SweepIsolationRollback(ctx)
+	} else {
+		svc.SweepIsolationRollback(ctx)
 	}
 	// DESKTOPD_PROXY=1 runs the outbound forward proxy on its own port so
 	// other MaClaw hosts (typically in mainland China) can egress through
