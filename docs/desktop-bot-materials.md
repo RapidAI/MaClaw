@@ -170,6 +170,22 @@ template sets.
   actually continues. With several jobs running and the words not saying
   which one, the intake asks instead of picking, and a bare 继续 never
   starts a new job.
+- **The sentence is settled before the route.** The intake decides and
+  writes in one call, so the `ack` field comes first in the prompt and the
+  model settles that sentence before it settles `kind`, `run` or `spec`.
+  A sentence that belongs to the work must not drift into the vocabulary of
+  the router: no category name (a new task, a continuation), no filing
+  phrase (已受理, 已收录, 已排队), and no line about which kind the message
+  was decided to be. Naming the work and saying what is being done with it
+  is not a label. The GUI's own first line follows the same rule.
+- **An unsettled spec waits for the person.** When the model opens a spec
+  and writes a statement instead of a question, the turn still stays a
+  question (`ask`, `phase: plan`) and the visible line is the open point
+  (`还缺：收件人` becomes `收件人？`). Unsettled work never starts a run:
+  starting a posting job without its recipient cannot be undone, while a
+  question costs one turn. A question that is only about the account, the
+  login or publish-versus-draft is not such a case: the run observes those,
+  so it never holds the work, not even with a spec open.
 - **When the decision itself is slow.** The intake decision runs on the
   server under its own budget. When it does not come back in time, the
   server makes one shorter pass over the same words and the same context,

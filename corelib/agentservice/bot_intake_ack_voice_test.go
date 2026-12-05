@@ -42,13 +42,19 @@ func TestIntakeAckNeverTalksAboutTheRouting(t *testing.T) {
 	} {
 		for _, want := range []string{
 			"Do not talk about the routing",
-			"no category names",
+			"put the message's category on display",
 			"已受理",
-			"Name the work itself, never the label on it",
+			"including picking it back up, is not a label",
 		} {
 			if !strings.Contains(tc.system, want) {
 				t.Fatalf("the %s prompt lacks %q:\n%s", tc.name, want, tc.system)
 			}
+		}
+		// The earlier wording banned "a continuation" as a category name,
+		// which read as a ban on saying you are continuing: exactly what a
+		// continue reply has to say.
+		if strings.Contains(tc.system, "no category names") {
+			t.Fatalf("the %s prompt still reads as a ban on continuing:\n%s", tc.name, tc.system)
 		}
 	}
 }

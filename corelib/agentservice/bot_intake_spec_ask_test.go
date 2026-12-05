@@ -91,3 +91,26 @@ func TestUnsettledSpecAsksTheOpenPointAndSettlesOnTheAnswer(t *testing.T) {
 		t.Fatalf("the answer did not settle the work: %+v", second)
 	}
 }
+
+// A question that is only about the account, the login or publish-versus-
+// draft is not a user question: the run observes those. It must not hold
+// the work, not even when a spec is open.
+func TestRuntimeDefaultQuestionDoesNotHoldAnOpenSpec(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	content := "从 Hugging Face 找一篇热门论文，做成图文综述后，发到 CSDN、小红书和知乎"
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: content}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"发一篇图文综述到 CSDN、小红书和知乎","ack":"使用哪个账号发布？","pace":"ask"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "new" || got.Phase != "execute" {
+		t.Fatalf("a runtime-default question held the work: %+v", got)
+	}
+	if strings.ContainsAny(got.Ack, "?？") {
+		t.Fatalf("the person was asked a runtime question: %q", got.Ack)
+	}
+}

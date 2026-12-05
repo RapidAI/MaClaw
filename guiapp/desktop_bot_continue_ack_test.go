@@ -72,13 +72,18 @@ func TestDesktopBotAckDoesNotTalkAboutTheRouting(t *testing.T) {
 	base := desktopBotAckSystem
 	for _, want := range []string{
 		"Do not talk about the routing either",
-		"no category names",
+		"put their message's category on display",
 		"已受理",
-		"Name the work, never the label on it",
+		"including picking it back up, is not a label",
 	} {
 		if !strings.Contains(base, want) {
 			t.Fatalf("the ack brief lacks %q:\n%s", want, base)
 		}
+	}
+	// The earlier wording banned "a continuation" as a category name, which
+	// read as a ban on saying you are continuing.
+	if strings.Contains(base, "no category names") {
+		t.Fatal("the ack brief still reads as a ban on continuing")
 	}
 }
 
