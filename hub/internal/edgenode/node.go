@@ -86,6 +86,10 @@ type Node struct {
 	BoundAccount string `json:"bound_account,omitempty"`
 	// HostKind is "gui" for the built-in desktopd. Empty is a container node.
 	HostKind string `json:"host_kind,omitempty"`
+	// DeviceKind is the device this node drives: "macos" for the host
+	// desktop of a GUI machine, "ios_simulator" for an iOS simulator on that
+	// machine. Empty is a container node.
+	DeviceKind string `json:"device_kind,omitempty"`
 	// IssuedBy is the account that generated the enrollment code: an admin
 	// for a shared node, the user themself for a personal desktop node.
 	IssuedBy  string    `json:"issued_by,omitempty"`
@@ -113,6 +117,9 @@ type Code struct {
 	BoundAccount string
 	// HostKind marks a GUI-hosted desktop ("gui") versus a container node.
 	HostKind string
+	// DeviceKind is the device the enrolled node drives. It rides the code
+	// into the node so the Hub knows which kind of computer the owner picked.
+	DeviceKind string
 }
 
 // Registry stores nodes per tenant and answers tunnel auth.
@@ -289,18 +296,30 @@ func (r *Registry) issue(ctx context.Context, tenantID, name, owner, issuer stri
 // The code lasts codeTTL, is spent on the first enroll attempt, and cannot
 // be reused by another account.
 func (r *Registry) IssueDesktopEnvCode(ctx context.Context, tenantID, account, name string) (Code, error) {
-	account = strings.TrimSpace(account)
-	if account == "" {
+	return r.IssueDesktopEnvCodeBy(ctx, tenantID, account, name, account, "")
+}
+
+// IssueDesktopEnvCodeBy starts a one-time code for the account that owns the
+// computer and records who asked for it. issuedBy differs from the owner when
+// one account registers a computer for another account, and deviceKind names
+// the device that computer drives.
+func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUserID, name, issuedBy, deviceKind string) (Code, error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
 		return Code{}, errors.New("account is required")
 	}
-	code, err := r.IssueOwnedCode(ctx, tenantID, account, name)
+	code, err := r.IssueOwnedCode(ctx, tenantID, ownerUserID, name)
 	if err != nil {
 		return Code{}, err
 	}
 	r.mu.Lock()
 	stored := r.codes[code.Code]
-	stored.BoundAccount = account
+	stored.BoundAccount = ownerUserID
 	stored.HostKind = "gui"
+	stored.DeviceKind = strings.TrimSpace(deviceKind)
+	if issuer := strings.TrimSpace(issuedBy); issuer != "" {
+		stored.IssuedBy = issuer
+	}
 	r.codes[code.Code] = stored
 	code = stored
 	r.mu.Unlock()
@@ -405,6 +424,7 @@ func (r *Registry) Enroll(ctx context.Context, code, desktopdKey, srvAdmin, vers
 		IssuedBy:     item.IssuedBy,
 		BoundAccount: item.BoundAccount,
 		HostKind:     item.HostKind,
+		DeviceKind:   item.DeviceKind,
 		CreatedAt:    r.now(),
 	}
 	if item.BoundAccount != "" && !strings.EqualFold(item.BoundAccount, item.OwnerUserID) && item.OwnerUserID != "" {

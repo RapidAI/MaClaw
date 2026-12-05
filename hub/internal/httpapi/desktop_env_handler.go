@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -24,16 +25,31 @@ var (
 )
 
 func desktopEnvBook(tenantID string) *desktopenv.CodeBook {
-	tenantID = strings.TrimSpace(tenantID)
-	if tenantID == "" {
-		tenantID = "default"
-	}
+	tenantID = desktopEnvBookKey(tenantID)
 	desktopEnvBookMu.Lock()
 	defer desktopEnvBookMu.Unlock()
 	if desktopEnvBooks[tenantID] == nil {
 		desktopEnvBooks[tenantID] = desktopenv.NewCodeBook()
 	}
 	return desktopEnvBooks[tenantID]
+}
+
+// desktopEnvBookIfExists is the code book of a tenant, or nil when that
+// tenant never asked for a code. Callers that do not authenticate the
+// request use it, so an anonymous caller cannot grow the book map.
+func desktopEnvBookIfExists(tenantID string) *desktopenv.CodeBook {
+	tenantID = desktopEnvBookKey(tenantID)
+	desktopEnvBookMu.Lock()
+	defer desktopEnvBookMu.Unlock()
+	return desktopEnvBooks[tenantID]
+}
+
+func desktopEnvBookKey(tenantID string) string {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		tenantID = "default"
+	}
+	return tenantID
 }
 
 // PostDesktopEnvCodeHandler POST /api/v1/bots/desktop-env/code
@@ -67,6 +83,13 @@ type desktopEnvEnrollBody struct {
 	DirectBase   string `json:"direct_base"`
 	HostRAMBytes uint64 `json:"host_ram_bytes"`
 	HostCPUs     int    `json:"host_cpus"`
+	// Name is the machine name. It is the name the owner sees as the
+	// computer name, so it must be the name of the machine, not a label the
+	// Hub invents.
+	Name string `json:"name"`
+	// Device names what this computer drives: "macos" for the machine's own
+	// screen, "ios_simulator" for an iOS simulator on that machine.
+	Device string `json:"device"`
 }
 
 // PostDesktopEnvEnrollHandler POST /api/v1/edge/desktop-env/enroll
@@ -94,7 +117,16 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "account is required")
 			return
 		}
-		if _, err := desktopEnvBook(in.TenantID).Spend(in.Code, account); err != nil {
+		// The enroll endpoint is unauthenticated: the code is the credential.
+		// It must not create a code book for an arbitrary tenant, or a caller
+		// could grow this map with books nobody will ever use.
+		book := desktopEnvBookIfExists(in.TenantID)
+		if book == nil {
+			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", "registration code is not valid")
+			return
+		}
+		spent, err := book.Spend(in.Code, account)
+		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, desktopenv.ErrCodeUsed) || errors.Is(err, desktopenv.ErrCodeExpired) || errors.Is(err, desktopenv.ErrCodeAccount) {
 				status = http.StatusConflict
@@ -102,7 +134,10 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 			writeError(w, status, "DESKTOP_ENV_ENROLL", err.Error())
 			return
 		}
-		issued, err := reg.IssueDesktopEnvCode(r.Context(), in.TenantID, account, "Desktop environment")
+		// The code was issued to the account that will own the computer. The
+		// requester is the machine that asked for it, which is another
+		// account when somebody registers a computer for somebody else.
+		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, desktopEnvDeviceKind(in.Device))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
 			return
@@ -142,7 +177,33 @@ func desktopEnvOwnedBy(node edgenode.Node, userID string) bool {
 	if strings.EqualFold(strings.TrimSpace(node.BoundAccount), userID) {
 		return true
 	}
-	return strings.TrimSpace(node.OwnerUserID) == userID
+	if strings.TrimSpace(node.OwnerUserID) == userID {
+		return true
+	}
+	// A machine that registered the computer for this account keeps the right
+	// to remove it again, even when the account it was registered for is
+	// somebody else's. Only a GUI node carries that trail: on an admin
+	// issued node IssuedBy is the operator's name, not an account.
+	if node.HostKind != "gui" {
+		return false
+	}
+	return strings.TrimSpace(node.IssuedBy) == userID
+}
+
+// desktopEnvNodeName is the name the owner sees as the computer name. It is
+// the machine name of the desktop that registered.
+func desktopEnvNodeName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "Desktop environment"
+	}
+	return name
+}
+
+// desktopEnvDeviceKind is what the computer drives. An empty kind is a node
+// that drives the machine's own screen.
+func desktopEnvDeviceKind(device string) string {
+	return desktop.NormalizeDeviceKind(device)
 }
 
 // DeleteDesktopEnvHandler DELETE /api/v1/self-desktop-env/{node_id}

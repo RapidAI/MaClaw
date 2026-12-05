@@ -44,6 +44,43 @@ const (
 	BotDesktopTypeAndroidPhone  = "android_phone"
 )
 
+// GUI device kinds.
+//
+// A desktop environment registers one node per computer it drives. The kind
+// tells the Hub which device that node is, so the owner can tell a Mac from
+// an iOS simulator running on the same Mac.
+const (
+	// BotDeviceKindMacOS is the Mac's own screen.
+	BotDeviceKindMacOS = "macos"
+	// BotDeviceKindIOSSimulator is an iOS simulator running on that Mac.
+	BotDeviceKindIOSSimulator = "ios_simulator"
+)
+
+// NormalizeDeviceKind canonicalizes a device kind. An empty kind is a node
+// that drives the machine's own screen.
+func NormalizeDeviceKind(kind string) string {
+	switch strings.TrimSpace(strings.ToLower(kind)) {
+	case BotDeviceKindIOSSimulator:
+		return BotDeviceKindIOSSimulator
+	case BotDeviceKindMacOS:
+		return BotDeviceKindMacOS
+	default:
+		return ""
+	}
+}
+
+// DeviceKindName is the label a user reads for one device kind.
+func DeviceKindName(kind string) string {
+	switch NormalizeDeviceKind(kind) {
+	case BotDeviceKindIOSSimulator:
+		return "iOS 模拟器"
+	case BotDeviceKindMacOS:
+		return "macOS 电脑"
+	default:
+		return ""
+	}
+}
+
 // BotDesktopTypeIsAndroid reports whether kind is one of the redroid kinds.
 func BotDesktopTypeIsAndroid(kind string) bool {
 	switch strings.TrimSpace(kind) {

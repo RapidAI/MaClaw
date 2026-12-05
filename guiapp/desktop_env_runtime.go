@@ -35,6 +35,9 @@ func detectDesktopEnvPolicy() desktopenv.PlatformPolicy {
 	return policy
 }
 
+// enable turns the desktop environment on. A pasted enrollment code is the
+// fallback for a hub this GUI cannot claim on; without one the account is
+// claimed the way a private bot registers.
 func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) error {
 	if s == nil {
 		return errors.New("desktop environment is unavailable")
@@ -49,7 +52,7 @@ func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) err
 	}
 	code = strings.TrimSpace(code)
 	s.mu.Lock()
-	already := s.prefs.Enabled && s.creds.NodeSecret != "" && strings.EqualFold(s.creds.HubURL, hub)
+	already := s.enabledForHubLocked(hub)
 	s.status = desktopenv.StatusRegistering
 	s.errText = ""
 	s.prefs.HubURL = hub
@@ -58,73 +61,105 @@ func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) err
 		s.setError(err)
 		return err
 	}
-	if already && code == "" {
+	if code != "" {
+		// A pasted code enrolls one computer: this computer's own
+		// screen. A second computer needs its own code.
+		if err := s.enrollDevice(ctx, hub, s.account(), code, desktopEnvDeviceMacOS); err != nil {
+			s.setError(err)
+			return err
+		}
+		return nil
+	}
+	if already {
 		s.mu.Lock()
 		s.prefs.Enabled = true
 		s.mu.Unlock()
 		if err := s.writeState(); err != nil {
 			return err
 		}
-		return s.reconnect(ctx)
+		return s.reconnectAll(ctx)
 	}
-	if code == "" {
+	if !s.sameHub(hub) {
+		// Only the hub this GUI is registered with can issue a
+		// registration code. Another hub needs a pasted code.
 		err := desktopenv.ErrCodeRequired
 		s.setError(err)
 		return err
 	}
-	if err := s.enroll(ctx, hub, code); err != nil {
-		s.stopListen()
+	if err := s.claimAndEnroll(ctx, hub, s.account(), s.defaultDevices()); err != nil {
 		s.setError(err)
 		return err
 	}
 	return nil
 }
 
+// disable unregisters every computer this process registered and releases
+// every occupancy.
 func (s *desktopEnvService) disable(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	nodeID := s.creds.NodeID
-	hub := s.creds.HubURL
-	secret := s.creds.NodeSecret
-	link := s.link
-	s.link = nil
+	devs := s.deviceListLocked()
 	holds := s.lock.ReleaseAll()
 	if s.sessions != nil {
 		s.sessions.clear()
 	}
 	s.mu.Unlock()
-	if link != nil {
-		link.stop()
-	}
 	_ = holds
-	if nodeID != "" && hub != "" {
-		if err := s.unregister(ctx, hub, nodeID, secret); err != nil {
-			if link != nil {
-				s.mu.Lock()
-				s.link = link
-				s.mu.Unlock()
-				link.start(context.Background())
-			}
-			s.setError(err)
-			return err
+	for _, dev := range devs {
+		s.mu.Lock()
+		link := dev.link
+		dev.link = nil
+		s.mu.Unlock()
+		if link != nil {
+			link.stop()
 		}
+	}
+	var firstErr error
+	for _, dev := range devs {
+		s.mu.Lock()
+		creds := dev.state.Creds
+		addr := dev.addr()
+		s.mu.Unlock()
+		if creds.NodeID == "" || creds.HubURL == "" {
+			continue
+		}
+		if err := s.unregister(ctx, creds.HubURL, creds.NodeID, creds.NodeSecret); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			// The computer stays registered: keep its tunnel up so the
+			// operator can try again.
+			runner := newEdgelinkRunner(creds, map[string]string{edgelink.TargetDesktopd: addr})
+			s.mu.Lock()
+			dev.link = runner
+			s.mu.Unlock()
+			runner.start(context.Background())
+		}
+	}
+	if firstErr != nil {
+		s.setError(firstErr)
+		return firstErr
+	}
+	for _, dev := range devs {
+		s.stopDeviceListen(dev)
 	}
 	s.mu.Lock()
 	s.prefs.Enabled = false
 	s.status = desktopenv.StatusOffline
 	s.errText = ""
-	s.creds = edgelink.Credentials{}
-	s.token = ""
+	s.devices = map[string]*desktopEnvDevice{}
+	s.ln = nil
+	s.claim = desktopEnvClaimState{}
 	s.mu.Unlock()
 	if err := s.writeState(); err != nil {
 		return err
 	}
-	s.stopListen()
 	return nil
 }
 
+// setError keeps the last failure for the tools page.
 func (s *desktopEnvService) setError(err error) {
 	if s == nil || err == nil {
 		return
@@ -137,86 +172,29 @@ func (s *desktopEnvService) setError(err error) {
 	s.mu.Unlock()
 }
 
-func (s *desktopEnvService) listen() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ln != nil {
-		return nil
+// enrollDevice spends one enrollment code on one computer. The computer
+// gets its own credentials, its own local port and its own hub tunnel.
+func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code, kind string) error {
+	if s == nil {
+		return errors.New("desktop environment is unavailable")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/desktops/session", s.handleSession)
-	mux.HandleFunc("/v1/desktops/view", s.handleView)
-	mux.HandleFunc("/v1/desktops/screenshot", s.handleScreenshot)
-	mux.HandleFunc("/v1/desktops/frame.jpg", s.handleFrame)
-	mux.HandleFunc("/v1/desktops/app", s.handleApp)
-	mux.HandleFunc("/v1/desktops/ctl", s.handleCtl)
-	mux.HandleFunc("/v1/desktops/stop", s.handleStop)
-	mux.HandleFunc("/v1/desktops/bot-release", s.handleBotRelease)
-	mux.HandleFunc("/v1/desktops/bot-prune", s.handleBotPrune)
-	mux.HandleFunc("/v1/desktops/tunnel/", s.handleTunnel)
-	mux.HandleFunc("/v1/desktops/frame/", s.handleFrameTicket)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"kind":"gui-desktopd"}`))
-	})
-	s.ln = ln
-	s.server = &http.Server{Handler: s.auth(mux), ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = s.server.Serve(ln) }()
-	return nil
-}
-
-func (s *desktopEnvService) stopListen() {
-	s.mu.Lock()
-	srv := s.server
-	ln := s.ln
-	s.server = nil
-	s.ln = nil
-	s.mu.Unlock()
-	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = srv.Shutdown(ctx)
-		cancel()
-	}
-	if ln != nil {
-		_ = ln.Close()
-	}
-}
-
-func (s *desktopEnvService) auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/v1/desktops/frame/") {
-			if strings.HasPrefix(r.URL.Path, "/v1/desktops/frame/") && !s.frameTicketOK(r) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r)
-			return
-		}
-		s.mu.Lock()
-		token := s.token
-		s.mu.Unlock()
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *desktopEnvService) enroll(ctx context.Context, hub, code string) error {
+	kind = desktopEnvDeviceKind(kind)
 	key, err := randomDesktopToken()
 	if err != nil {
 		return err
 	}
-	account := s.account()
+	account = strings.TrimSpace(account)
+	if account == "" {
+		account = s.account()
+	}
 	if account == "" {
 		return errors.New("this GUI is not signed in to a MaClaw account")
 	}
+	simulator := ""
+	if kind == iosSimTargetKind {
+		simulator = s.iosSim().UDID
+	}
+	name := s.deviceName(kind)
 	body := map[string]any{
 		"code":         code,
 		"account":      account,
@@ -224,6 +202,8 @@ func (s *desktopEnvService) enroll(ctx context.Context, hub, code string) error 
 		"desktopd_key": key,
 		"version":      "gui-desktopd",
 		"has_desktopd": true,
+		"name":         name,
+		"device":       kind,
 	}
 	var out edgelink.Credentials
 	if err := s.postJSON(ctx, hub+"/api/v1/edge/desktop-env/enroll", body, &out); err != nil {
@@ -233,9 +213,15 @@ func (s *desktopEnvService) enroll(ctx context.Context, hub, code string) error 
 		return errors.New("enrollment response is missing a secret")
 	}
 	out.HubURL = hub
+	dev := s.device(kind)
 	s.mu.Lock()
-	s.token = key
-	s.creds = out
+	dev.state = desktopEnvDeviceState{
+		Device:    kind,
+		Name:      name,
+		Simulator: simulator,
+		Token:     key,
+		Creds:     out,
+	}
 	s.prefs.Enabled = true
 	s.prefs.HubURL = hub
 	s.status = desktopenv.StatusOnline
@@ -244,22 +230,24 @@ func (s *desktopEnvService) enroll(ctx context.Context, hub, code string) error 
 	if err := s.writeState(); err != nil {
 		return err
 	}
-	return s.reconnect(ctx)
+	return s.reconnectDevice(ctx, dev)
 }
 
-func (s *desktopEnvService) reconnect(ctx context.Context) error {
-	if err := s.listen(); err != nil {
+// reconnectDevice brings one computer back: its own local port and its own
+// tunnel.
+func (s *desktopEnvService) reconnectDevice(ctx context.Context, dev *desktopEnvDevice) error {
+	if s == nil || dev == nil {
+		return errors.New("desktop environment is not enrolled")
+	}
+	if err := s.listenDevice(dev); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	creds := s.creds
-	addr := ""
-	if s.ln != nil {
-		addr = s.ln.Addr().String()
-	}
-	if s.link != nil {
-		s.link.stop()
-		s.link = nil
+	creds := dev.state.Creds
+	addr := dev.addr()
+	if dev.link != nil {
+		dev.link.stop()
+		dev.link = nil
 	}
 	s.mu.Unlock()
 	if creds.NodeSecret == "" || addr == "" {
@@ -267,11 +255,64 @@ func (s *desktopEnvService) reconnect(ctx context.Context) error {
 	}
 	runner := newEdgelinkRunner(creds, map[string]string{edgelink.TargetDesktopd: addr})
 	s.mu.Lock()
-	s.link = runner
+	dev.link = runner
 	s.prefs.Enabled = true
 	s.mu.Unlock()
 	runner.start(ctx)
 	return nil
+}
+
+// reconnectAll brings every registered computer back.
+func (s *desktopEnvService) reconnectAll(ctx context.Context) error {
+	var firstErr error
+	for _, dev := range s.deviceList() {
+		if !dev.enrolled() {
+			continue
+		}
+		if err := s.reconnectDevice(ctx, dev); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// enabledForHubLocked reports whether a computer of that hub is already
+// registered.
+func (s *desktopEnvService) enabledForHubLocked(hub string) bool {
+	for _, dev := range s.deviceListLocked() {
+		if dev.state.Creds.NodeSecret == "" {
+			continue
+		}
+		if strings.EqualFold(dev.state.Creds.HubURL, hub) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameHub reports whether this is the hub the GUI itself is registered
+// with. Only that hub can issue a registration code.
+func (s *desktopEnvService) sameHub(hub string) bool {
+	def := s.defaultHub()
+	if def == "" || hub == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimRight(def, "/"), strings.TrimRight(hub, "/"))
+}
+
+// defaultDevices are the computers this process already registered. A fresh
+// process registers its own screen.
+func (s *desktopEnvService) defaultDevices() []string {
+	out := []string{}
+	for _, dev := range s.deviceList() {
+		if dev.enrolled() {
+			out = append(out, dev.kind)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, desktopEnvDeviceMacOS)
+	}
+	return out
 }
 
 func (s *desktopEnvService) unregister(ctx context.Context, hub, nodeID, secret string) error {
@@ -354,6 +395,9 @@ func randomDesktopToken() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
+// handleSession opens a desktop session on the computer the request
+// arrived on. A computer serves one device, so a request for another
+// device is refused with a clear reason.
 func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		TenantID string `json:"tenant_id"`
@@ -362,8 +406,13 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		Target   string `json:"target"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
+	dev := s.deviceOf(r)
+	if err := dev.refuses(desktopEnvRequestTarget(desktopEnvTarget(in.Target, r))); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
-	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+	if dev.serves() == iosSimTargetKind {
 		s.writeIOSSimSession(w, account, botID)
 		return
 	}
@@ -382,18 +431,13 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		}
 	}
 	s.mu.Lock()
-	addr := ""
-	if s.ln != nil {
-		addr = s.ln.Addr().String()
-	}
-	token := s.token
+	addr := dev.addr()
 	s.mu.Unlock()
 	novnc := ""
 	if granted && addr != "" {
-		ticket := s.mintFrameTicket()
+		ticket := s.mintFrameTicket(dev)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1"
 	}
-	_ = token
 	writeDesktopJSON(w, map[string]any{
 		"cdp_url":       "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/cdp",
 		"display":       ":gui",
@@ -416,25 +460,26 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 		Target string `json:"target"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
+	dev := s.deviceOf(r)
+	if err := dev.refuses(desktopEnvRequestTarget(desktopEnvTarget(in.Target, r))); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
-	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+	if dev.serves() == iosSimTargetKind {
 		s.writeIOSSimView(w, account, botID)
 		return
 	}
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	s.mu.Lock()
-	addr := ""
-	if s.ln != nil {
-		addr = s.ln.Addr().String()
-	}
-	token := s.token
+	addr := dev.addr()
 	s.mu.Unlock()
 	novnc := ""
 	if held && addr != "" {
-		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + s.mintFrameTicket() + "/vnc.html?autoconnect=1&view_only=1"
+		ticket := s.mintFrameTicket(dev)
+		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/vnc.html?autoconnect=1&view_only=1"
 	}
-	_ = token
 	writeDesktopJSON(w, map[string]any{
 		"display":       ":gui",
 		"novnc_url":     novnc,
@@ -447,7 +492,12 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Request) {
-	if desktopEnvTarget(r.URL.Query().Get("target"), r) == iosSimTargetKind {
+	dev := s.deviceOf(r)
+	if err := dev.refuses(desktopEnvRequestTarget(desktopEnvTarget(r.URL.Query().Get("target"), r))); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if dev.serves() == iosSimTargetKind {
 		s.writeIOSSimPNG(w, r, "")
 		return
 	}
@@ -485,8 +535,13 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid app request", http.StatusBadRequest)
 		return
 	}
+	dev := s.deviceOf(r)
+	if err := dev.refuses(desktopEnvRequestTarget(desktopEnvTarget(in.Target, r))); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
-	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+	if dev.serves() == iosSimTargetKind {
 		s.writeIOSSimGesture(w, r, account, botID, in.Args)
 		return
 	}
@@ -638,15 +693,23 @@ type frameTicket struct {
 	BotID  string
 	Target string
 	UDID   string
+	// Device is the computer the ticket was minted on. A frame never
+	// travels to another computer.
+	Device string
 }
 
-func (s *desktopEnvService) mintFrameTicket() string {
+// mintFrameTicket is a viewer ticket for one computer.
+func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice) string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return ""
 	}
 	ticket := hex.EncodeToString(buf[:])
-	s.rememberFrameTicket(ticket, frameTicket{})
+	kind := ""
+	if dev != nil {
+		kind = dev.kind
+	}
+	s.rememberFrameTicket(ticket, frameTicket{Device: kind})
 	return ticket
 }
 
@@ -721,8 +784,15 @@ func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
 	return ok && time.Now().Before(item.Until)
 }
 
+// handleFrameTicket serves a viewer ticket. A ticket never travels to
+// another computer.
 func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Request) {
+	dev := s.deviceOf(r)
 	item, ok := s.frameTicketItem(r)
+	if ok && item.Device != "" && dev != nil && item.Device != dev.kind {
+		http.Error(w, "this frame belongs to another computer", http.StatusConflict)
+		return
+	}
 	if ok && item.Target == iosSimTargetKind {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/input"):
@@ -740,8 +810,12 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 }
 
 func (s *desktopEnvService) tunnelAuth(r *http.Request) bool {
+	dev := s.deviceOf(r)
 	s.mu.Lock()
-	token := s.token
+	token := ""
+	if dev != nil {
+		token = dev.state.Token
+	}
 	s.mu.Unlock()
 	if token == "" {
 		return false
@@ -771,7 +845,6 @@ func writeDesktopJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
-
 
 func stateOf(granted bool) string {
 	if granted {

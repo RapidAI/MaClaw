@@ -24,8 +24,12 @@ var (
 type Code struct {
 	Code    string
 	Account string
-	Until   time.Time
-	Spent   bool
+	// IssuedBy is the account that asked for the code. It rides along so the
+	// machine that registered a computer for somebody else keeps the right to
+	// remove that computer again.
+	IssuedBy string
+	Until    time.Time
+	Spent    bool
 }
 
 // CodeBook issues and spends account-bound codes. Hub keeps the book;
@@ -52,6 +56,13 @@ func (b *CodeBook) SetNow(now func() time.Time) {
 // Issue returns a 16-hex code bound to account. The plain code is returned
 // once. The book stores only the hash.
 func (b *CodeBook) Issue(account string) (Code, error) {
+	return b.IssueBy(account, account)
+}
+
+// IssueBy returns a code bound to account and records who asked for it. The
+// two differ when one account registers a computer for another account: the
+// code stays bound to the owner, and the requester keeps the trail.
+func (b *CodeBook) IssueBy(account, issuedBy string) (Code, error) {
 	if b == nil {
 		return Code{}, ErrCodeInvalid
 	}
@@ -66,9 +77,10 @@ func (b *CodeBook) Issue(account string) (Code, error) {
 	plain := strings.ToUpper(hex.EncodeToString(buf[:]))
 	b.mu.Lock()
 	issued := Code{
-		Code:    plain,
-		Account: account,
-		Until:   b.now().Add(CodeTTL),
+		Code:     plain,
+		Account:  account,
+		IssuedBy: strings.TrimSpace(issuedBy),
+		Until:    b.now().Add(CodeTTL),
 	}
 	stored := issued
 	stored.Code = ""

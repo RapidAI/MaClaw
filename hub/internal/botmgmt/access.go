@@ -267,7 +267,7 @@ func (s *Service) CreateBotForUserDesktop(ctx context.Context, tenantID, userID,
 	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
 		return Bot{}, err
 	}
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, nil, "")
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, nil, "", nil)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -281,7 +281,7 @@ func (s *Service) CreateBotForUserOnNode(ctx context.Context, tenantID, userID, 
 		return Bot{}, err
 	}
 	nodeID = strings.TrimSpace(nodeID)
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, "")
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, "", nil)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -301,7 +301,30 @@ func (s *Service) CreateBotForUserDesktopKind(ctx context.Context, tenantID, use
 		return Bot{}, err
 	}
 	nodeID = strings.TrimSpace(nodeID)
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, desktopType)
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, desktopType, nil)
+	if err != nil {
+		return Bot{}, err
+	}
+	return withDesktopModeView(bot), nil
+}
+
+// CreateBotForUserDesktopKindWithComputer is CreateBotForUserDesktopKind
+// plus the computer this bot drives. computerNodeID is one of the caller's
+// own desktop machines — a GUI desktop environment node has no srv, so the
+// agent still runs on the cloud srv or on the srv in nodeID while the screen
+// lands on that machine. Empty keeps the old behaviour: the owner's pin or
+// the cloud computer decides.
+func (s *Service) CreateBotForUserDesktopKindWithComputer(ctx context.Context, tenantID, userID, name, description string, wantDesktop *bool, nodeID, desktopType, computerNodeID string) (Bot, error) {
+	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
+		return Bot{}, err
+	}
+	desktopType, err := desktop.NormalizeDesktopType(desktopType)
+	if err != nil {
+		return Bot{}, err
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	computerNodeID = strings.TrimSpace(computerNodeID)
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, desktopType, &computerNodeID)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -2174,7 +2197,7 @@ func (s *Service) clearDesktopHeld(tenantID, userID, botID string, turn ...strin
 	s.mu.Unlock()
 }
 
-func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, description string, requireOwner bool, wantDesktop *bool, nodeChoice *string, desktopType string) (Bot, error) {
+func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, description string, requireOwner bool, wantDesktop *bool, nodeChoice *string, desktopType string, computerChoice *string) (Bot, error) {
 	name = strings.TrimSpace(name)
 	description = strings.TrimSpace(description)
 	ownerUserID = strings.TrimSpace(ownerUserID)
@@ -2221,6 +2244,15 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	nodeID := ownerNodeID(rec, ownerUserID)
 	if nodeChoice != nil {
 		nodeID = strings.TrimSpace(*nodeChoice)
+	}
+	// The computer is a separate choice from the srv the agent runs on. A
+	// person may point a bot at one of their own machines — a GUI desktop
+	// environment has no srv at all — while the agent keeps running on the
+	// cloud srv or on the private srv they picked. Empty keeps the old
+	// behaviour: the owner's pin or the cloud computer decides.
+	computerNodeID := ""
+	if computerChoice != nil {
+		computerNodeID = strings.TrimSpace(*computerChoice)
 	}
 	// A desktop bot's node is its computer, not only the srv that runs the
 	// agent. A srv-only node (for example one whose desktopd install was
@@ -2273,8 +2305,9 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 			return Bot{}, err
 		}
 		// A cloud bot needs an assigned computer; a bot pinned to a LAN node
-		// carries its own desktop service.
-		if nodeID == "" && s.CloudDesktopAssigned != nil {
+		// carries its own desktop service. A bot that brings its own
+		// computer needs no cloud assignment either.
+		if nodeID == "" && computerNodeID == "" && s.CloudDesktopAssigned != nil {
 			if err := s.CloudDesktopAssigned(ctx, tenantID, ownerUserID, departments); err != nil {
 				return Bot{}, err
 			}
@@ -2337,7 +2370,10 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 		CreatedAt:   s.now().UTC().Format(time.RFC3339),
 		DesktopMode: mode,
 		NodeID:      nodeID,
-		DesktopType: desktopType,
+		// The computer the person picked for this bot. It is stored on the
+		// bot so every later desktop call pins the same machine.
+		ComputerNodeID: computerNodeID,
+		DesktopType:    desktopType,
 	}
 	rec.Bots = append(rec.Bots, bot)
 	if err := s.save(ctx, tenantID, rec); err != nil {

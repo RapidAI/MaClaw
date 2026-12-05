@@ -136,6 +136,12 @@ type Bot struct {
 	// NodeID is the Bot node whose srv owns this bot. Empty keeps the
 	// tenant's public MaClawSrv connection.
 	NodeID string `json:"node_id,omitempty"`
+	// ComputerNodeID is the computer this bot drives when the person picked
+	// one of their own machines. It is separate from NodeID: the agent runs
+	// on the srv (NodeID), while the screen, clicks and typing land on this
+	// computer. Empty keeps the old behaviour — the owner's pin or the
+	// cloud computer decides.
+	ComputerNodeID string `json:"computer_node_id,omitempty"`
 	// DesktopType is the desktop kind this bot was created with: empty for
 	// the Linux remote desktop, or android_tablet/android_phone for a redroid
 	// container. It is fixed at create time. See desktop.NormalizeDesktopType.
@@ -705,7 +711,7 @@ func (s *Service) countInstances(ctx context.Context, rec record, bearer string)
 }
 
 func (s *Service) CreateBot(ctx context.Context, tenantID, name, description string) (Bot, error) {
-	return s.createBot(ctx, tenantID, "", name, description, false, nil, nil, "")
+	return s.createBot(ctx, tenantID, "", name, description, false, nil, nil, "", nil)
 }
 
 func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, description string) (Bot, error) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,9 +35,9 @@ type DesktopEnvStatus struct {
 	OS         string `json:"os"`
 	Edition    string `json:"edition,omitempty"`
 	Sessions   int    `json:"sessions"`
-	Error       string `json:"error,omitempty"`
-	FrameURL    string `json:"frame_url,omitempty"`
-	Gap         string `json:"gap,omitempty"`
+	Error      string `json:"error,omitempty"`
+	FrameURL   string `json:"frame_url,omitempty"`
+	Gap        string `json:"gap,omitempty"`
 	SessionUser string `json:"session_user,omitempty"`
 	SessionID   string `json:"session_id,omitempty"`
 	AttachMode  string `json:"attach_mode,omitempty"`
@@ -62,6 +61,34 @@ type DesktopEnvStatus struct {
 	SimulatorShutdown []string              `json:"simulator_shutdown,omitempty"`
 	SimGesture       bool                  `json:"sim_gesture"`
 	SimulatorGesture bool                  `json:"simulator_gesture"`
+	// ClaimAccount is the account the last registration named.
+	ClaimAccount string `json:"claim_account,omitempty"`
+	// VerifyRequired is true when the hub asked for a verification code
+	// before it issues enrollment codes.
+	VerifyRequired bool `json:"verify_required,omitempty"`
+	// VerifySentTo is the masked address the verification code went to.
+	VerifySentTo string `json:"verify_sent_to,omitempty"`
+	// MachineName is the name this computer carries on the hub.
+	MachineName string `json:"machine_name,omitempty"`
+	// Devices lists every computer this process registered. One entry is
+	// one node on the hub.
+	Devices []DesktopEnvDevice `json:"devices,omitempty"`
+}
+
+// DesktopEnvDevice is one computer this GUI registered on the hub.
+type DesktopEnvDevice struct {
+	// Device is what the computer drives: "macos" or "ios_simulator".
+	Device string `json:"device"`
+	// NodeID is the hub node of this computer.
+	NodeID string `json:"node_id"`
+	// Name is the machine name the owner sees.
+	Name string `json:"name"`
+	// Online is true while the tunnel of this computer is up.
+	Online bool `json:"online"`
+	// Active is true while a bot holds this computer.
+	Active bool `json:"active"`
+	// Simulator is the booted iOS Simulator this computer drives.
+	Simulator string `json:"simulator,omitempty"`
 }
 
 // DesktopEnvSimDevice is one booted iOS Simulator the computer tab can pick.
@@ -77,26 +104,33 @@ type desktopEnvPrefs struct {
 }
 
 // desktopEnvService is the GUI-hosted desktopd. It serves only this machine,
-// reverse-registers to Hub, and reuses Computer Use capture and input.
+// reverse-registers to Hub, and reuses Computer Use capture and input. One
+// process can register several computers: each has its own credentials,
+// its own local port and its own hub tunnel.
 type desktopEnvService struct {
 	app      *App
 	mu       sync.Mutex
-	ln       net.Listener
-	server   *http.Server
-	link     *edgelinkRunner
+	// ln is the listener the iOS Simulator code builds its viewer URLs
+	// from. It follows the simulator computer when one is registered and
+	// the primary computer otherwise; device code reads its own address
+	// from the device.
+	ln      net.Listener
+	devices map[string]*desktopEnvDevice
 	lock     *desktopenv.Locker
 	sessions *desktopSessionBook
 	policy   desktopenv.PlatformPolicy
 	input    guiautomation.InputSimulator
 	simRun   iosSimRunner
 	simGOOS  string
-	token    string
 	tickets  map[string]frameTicket
-	creds    edgelink.Credentials
 	prefs    desktopEnvPrefs
 	status   string
 	errText  string
 	since    time.Time
+	// machineName is this computer's name on the hub.
+	machineName string
+	// claim is the registration that waits for a verification code.
+	claim desktopEnvClaimState
 }
 
 func (a *App) desktopEnv() *desktopEnvService {
@@ -112,6 +146,7 @@ func (a *App) desktopEnv() *desktopEnvService {
 			policy:   policy,
 			input:    guiautomation.NewInputSimulator(),
 			status:   desktopenv.StatusOffline,
+			devices:  map[string]*desktopEnvDevice{},
 		}
 		svc.load()
 		a.desktopEnvSvc = svc
@@ -135,7 +170,7 @@ func (a *App) GetDesktopEnvStatus() DesktopEnvStatus {
 }
 
 // SetDesktopEnvEnabled turns the built-in desktopd on or off.
-// Turning it off unregisters and releases every occupancy.
+// Turning it off unregisters every computer and releases every occupancy.
 func (a *App) SetDesktopEnvEnabled(enabled bool, hubURL, code string) (DesktopEnvStatus, error) {
 	svc := a.desktopEnv()
 	if svc == nil {
@@ -148,6 +183,34 @@ func (a *App) SetDesktopEnvEnabled(enabled bool, hubURL, code string) (DesktopEn
 		return svc.snapshot(), nil
 	}
 	if err := svc.enable(context.Background(), hubURL, code); err != nil {
+		return svc.snapshot(), err
+	}
+	return svc.snapshot(), nil
+}
+
+// RegisterDesktopEnv registers this computer with a hub as a private
+// computer of the named account, the way a private bot registers. The hub
+// issues one enrollment code per computer, so a macOS console and an iOS
+// Simulator become two computers with two node ids.
+func (a *App) RegisterDesktopEnv(hubURL, account string, devices []string) (DesktopEnvStatus, error) {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{}, errors.New("desktop environment is unavailable")
+	}
+	if err := svc.register(context.Background(), hubURL, account, devices); err != nil {
+		return svc.snapshot(), err
+	}
+	return svc.snapshot(), nil
+}
+
+// VerifyDesktopEnvRegistration finishes a registration the hub asked a
+// verification code for. The code proves the account may be named.
+func (a *App) VerifyDesktopEnvRegistration(code string) (DesktopEnvStatus, error) {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{}, errors.New("desktop environment is unavailable")
+	}
+	if err := svc.verifyRegistration(context.Background(), code); err != nil {
 		return svc.snapshot(), err
 	}
 	return svc.snapshot(), nil
@@ -166,19 +229,44 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	}
 	sim := s.iosSim()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	hub := strings.TrimSpace(s.prefs.HubURL)
 	if hub == "" {
 		hub = s.defaultHub()
 	}
+	enabled := s.prefs.Enabled
+	status := s.status
+	errText := s.errText
+	claim := s.claim
+	primaryAddr, primaryNode := "", ""
+	if primary := s.primaryDeviceLocked(); primary != nil {
+		primaryAddr = primary.addr()
+		primaryNode = primary.state.Creds.NodeID
+	}
+	devices := make([]DesktopEnvDevice, 0, len(s.devices))
+	online := false
+	for _, dev := range s.deviceListLocked() {
+		devOnline := dev.link != nil && dev.link.online()
+		if devOnline {
+			online = true
+		}
+		devices = append(devices, DesktopEnvDevice{
+			Device:    dev.kind,
+			NodeID:    dev.state.Creds.NodeID,
+			Name:      dev.state.Name,
+			Online:    devOnline,
+			Active:    s.deviceActiveLocked(dev),
+			Simulator: dev.state.Simulator,
+		})
+	}
+	s.mu.Unlock()
 	out := DesktopEnvStatus{
-		Enabled:    s.prefs.Enabled,
-		Status:     s.status,
+		Enabled:    enabled,
+		Status:     status,
 		HubURL:     hub,
 		DefaultHub: s.defaultHub(),
-		Account:    s.account(),
-		NodeID:     s.creds.NodeID,
-		Online:     s.link != nil && s.link.online(),
+		Account:    account,
+		NodeID:     primaryNode,
+		Online:     online,
 		Occupied:   s.lock.Occupied(),
 		Holder:     holder.BotID,
 		Queue:      s.lock.QueueDepth(account, session.User, session.ID),
@@ -186,7 +274,7 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		OS:         s.policy.OS,
 		Edition:    s.policy.Edition,
 		Sessions:   s.policy.InteractiveSessions,
-		Error:            s.errText,
+		Error:            errText,
 		Gap:              desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
 		SessionUser:      seat.User,
 		SessionID:        seat.ID,
@@ -200,23 +288,46 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		SimulatorUDID:    sim.UDID,
 		SimulatorName:    sim.Name,
 		SimulatorRuntime: sim.Runtime,
-		SimulatorReason:   simulatorNote(sim),
-		SimulatorGesture:  sim.Gesture,
-		SimulatorDevices:  simDevicesJSON(sim.Devices),
+		SimulatorReason:  simulatorNote(sim),
+		SimulatorGesture: sim.Gesture,
+		SimulatorDevices: simDevicesJSON(sim.Devices),
 		SimulatorShutdown: sim.Shutdown,
-		SimGesture:        sim.Gesture,
+		SimGesture:       sim.Gesture,
+		ClaimAccount:     claim.Account,
+		VerifyRequired:   claim.Pending,
+		VerifySentTo:     claim.SentTo,
+		MachineName:      s.machineNameOf(),
+		Devices:          devices,
 	}
-	if s.link != nil && s.link.online() && s.lock.Occupied() {
-		out.Status = desktopenv.StatusOccupied
-		out.Online = true
-	} else if s.link != nil && s.link.online() {
+	if online {
 		out.Status = desktopenv.StatusOnline
-		out.Online = true
+		if s.lock.Occupied() {
+			out.Status = desktopenv.StatusOccupied
+		}
 	}
-	if s.ln != nil {
-		out.FrameURL = "http://" + s.ln.Addr().String() + "/v1/desktops/frame.jpg"
+	if primaryAddr != "" {
+		out.FrameURL = "http://" + primaryAddr + "/v1/desktops/frame.jpg"
 	}
 	return out
+}
+
+// deviceActiveLocked reports whether a bot holds this computer right now.
+func (s *desktopEnvService) deviceActiveLocked(dev *desktopEnvDevice) bool {
+	if s == nil || dev == nil || s.lock == nil {
+		return false
+	}
+	for _, hold := range s.lock.Holds() {
+		if dev.kind == iosSimTargetKind {
+			if hold.User == iosSimSessionUser {
+				return true
+			}
+			continue
+		}
+		if hold.User != iosSimSessionUser {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *desktopEnvService) defaultHub() string {
@@ -240,7 +351,6 @@ func (s *desktopEnvService) account() string {
 	return strings.TrimSpace(cfg.RemoteEmail)
 }
 
-
 func (s *desktopEnvService) statePath() string {
 	base := ""
 	if s != nil && s.app != nil {
@@ -252,36 +362,80 @@ func (s *desktopEnvService) statePath() string {
 	return filepath.Join(base, desktopEnvStateFile)
 }
 
+// load reads the state file. A file from before multi-computer
+// registration held one computer; it becomes this computer's own screen.
 func (s *desktopEnvService) load() {
 	raw, err := os.ReadFile(s.statePath())
 	if err != nil {
 		return
 	}
 	var stored struct {
-		Prefs desktopEnvPrefs      `json:"prefs"`
-		Creds edgelink.Credentials `json:"creds"`
-		Token string               `json:"token"`
+		Prefs   desktopEnvPrefs                  `json:"prefs"`
+		Devices map[string]desktopEnvDeviceState `json:"devices"`
+		Creds   edgelink.Credentials             `json:"creds"`
+		Token   string                           `json:"token"`
 	}
 	if json.Unmarshal(raw, &stored) != nil {
 		return
 	}
+	devices := map[string]desktopEnvDeviceState{}
+	for kind, state := range stored.Devices {
+		if state.Device == "" {
+			state.Device = kind
+		}
+		devices[kind] = state
+	}
+	if len(devices) == 0 && strings.TrimSpace(stored.Creds.NodeID) != "" {
+		devices[desktopEnvDeviceMacOS] = desktopEnvDeviceState{
+			Device: desktopEnvDeviceMacOS,
+			Token:  stored.Token,
+			Creds:  stored.Creds,
+		}
+	}
+	names := map[string]string{}
+	for kind := range devices {
+		names[kind] = s.deviceName(kind)
+	}
+	s.mu.Lock()
 	s.prefs = stored.Prefs
-	s.creds = stored.Creds
-	s.token = stored.Token
-	if s.prefs.Enabled && s.creds.NodeSecret != "" {
-		go func() {
-			_ = s.reconnect(context.Background())
-		}()
+	for kind, state := range devices {
+		dev := s.deviceLocked(kind)
+		dev.state = state
+		if strings.TrimSpace(dev.state.Name) == "" {
+			dev.state.Name = names[kind]
+		}
+	}
+	enabled := s.prefs.Enabled
+	s.mu.Unlock()
+	if !enabled {
+		return
+	}
+	for _, dev := range s.deviceList() {
+		if !dev.enrolled() {
+			continue
+		}
+		go func(d *desktopEnvDevice) {
+			_ = s.reconnectDevice(context.Background(), d)
+		}(dev)
 	}
 }
 
+// writeState keeps every registered computer. One entry is one node.
 func (s *desktopEnvService) writeState() error {
 	s.mu.Lock()
 	payload := struct {
-		Prefs desktopEnvPrefs      `json:"prefs"`
-		Creds edgelink.Credentials `json:"creds"`
-		Token string               `json:"token"`
-	}{Prefs: s.prefs, Creds: s.creds, Token: s.token}
+		Prefs   desktopEnvPrefs                  `json:"prefs"`
+		Devices map[string]desktopEnvDeviceState `json:"devices"`
+	}{Prefs: s.prefs, Devices: map[string]desktopEnvDeviceState{}}
+	for kind, dev := range s.devices {
+		if dev == nil {
+			continue
+		}
+		if dev.state.Creds.NodeID == "" && dev.state.Token == "" {
+			continue
+		}
+		payload.Devices[kind] = dev.state
+	}
 	path := s.statePath()
 	s.mu.Unlock()
 	raw, err := json.MarshalIndent(payload, "", "  ")

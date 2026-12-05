@@ -256,6 +256,10 @@ type DesktopBotInfo struct {
 	DesktopMode string `json:"desktop_mode,omitempty"`
 	// NodeID is the local computer this bot uses. Empty is the cloud computer.
 	NodeID string `json:"node_id,omitempty"`
+	// ComputerNodeID is the computer this bot drives when the person picked
+	// one of their own machines. It is separate from NodeID, which is the
+	// srv the agent runs on. Empty means the pin or the cloud computer.
+	ComputerNodeID string `json:"computer_node_id,omitempty"`
 	// DesktopType is the bound desktop kind: empty/linux for the remote Linux
 	// desktop, or android_tablet/android_phone. Fixed at create time.
 	DesktopType string `json:"desktop_type,omitempty"`
@@ -883,6 +887,10 @@ type hubBot struct {
 	DesktopMode string `json:"desktop_mode,omitempty"`
 	// NodeID is the local computer this bot uses. Empty is the cloud computer.
 	NodeID string `json:"node_id,omitempty"`
+	// ComputerNodeID is the computer this bot drives when the person picked
+	// one of their own machines. Empty is the pinned node or the cloud
+	// computer.
+	ComputerNodeID string `json:"computer_node_id,omitempty"`
 	// DesktopType is empty/linux for the remote Linux desktop, or
 	// android_tablet/android_phone for a redroid container.
 	DesktopType string `json:"desktop_type,omitempty"`
@@ -1002,6 +1010,40 @@ func (a *App) CreateDesktopBotWithComputer(name, description, color, shape strin
 // android_tablet/android_phone for a redroid container.
 func (a *App) CreateDesktopBotWithKind(name, description, color, shape string, needsComputer bool, nodeID, desktopType string) (*DesktopBotInfo, error) {
 	return a.createDesktopBot(name, description, color, shape, needsComputer, nodeID, true, desktopType)
+}
+
+// CreateDesktopBotWithComputerChoice is CreateDesktopBotWithKind plus the
+// computer this bot drives: computerNodeID names one of the caller's own
+// machines, including a GUI desktop environment that has no srv. The agent
+// still runs on the srv of nodeID (empty is the cloud srv); only the screen,
+// the clicks and the typing land on computerNodeID. An empty
+// computerNodeID keeps the old behaviour — the pinned node or the cloud
+// computer decides.
+func (a *App) CreateDesktopBotWithComputerChoice(name, description, color, shape string, needsComputer bool, nodeID, computerNodeID, desktopType string) (*DesktopBotInfo, error) {
+	return a.createDesktopBotWithComputer(name, description, color, shape, needsComputer, nodeID, computerNodeID, true, desktopType)
+}
+
+// desktopBotCreateBodyWithComputer is desktopBotCreateBody plus the computer
+// this bot drives. Hub reads computer_node_id and refuses a machine that is
+// not the caller's own.
+func desktopBotCreateBodyWithComputer(name, description, color, shape string, needsComputer bool, nodeID, computerNodeID string, chooseNode bool, desktopType string) map[string]any {
+	body := desktopBotCreateBody(name, description, color, shape, needsComputer, nodeID, chooseNode, desktopType)
+	if needsComputer {
+		if c := strings.TrimSpace(computerNodeID); c != "" {
+			body["computer_node_id"] = c
+		}
+	}
+	return body
+}
+
+func (a *App) createDesktopBotWithComputer(name, description, color, shape string, needsComputer bool, nodeID, computerNodeID string, chooseNode bool, desktopType string) (*DesktopBotInfo, error) {
+	var bot hubBot
+	err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots", desktopBotCreateBodyWithComputer(name, description, color, shape, needsComputer, nodeID, computerNodeID, chooseNode, desktopType), &bot, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	info := desktopBotInfo(bot)
+	return &info, nil
 }
 
 // RenameDesktopBot updates name/description and, when given, the badge look.
@@ -4532,7 +4574,9 @@ func desktopBotInfo(bot hubBot) DesktopBotInfo {
 		Shape:       strings.TrimSpace(bot.Shape),
 		DesktopMode: strings.TrimSpace(bot.DesktopMode),
 		NodeID:      strings.TrimSpace(bot.NodeID),
-		DesktopType: strings.TrimSpace(bot.DesktopType),
+		// ComputerNodeID is the machine the person picked for this bot.
+		ComputerNodeID: strings.TrimSpace(bot.ComputerNodeID),
+		DesktopType:    strings.TrimSpace(bot.DesktopType),
 	}
 }
 

@@ -41,6 +41,10 @@ type selfDesktopNode struct {
 	// drop it, and the client would keep treating the machine as having
 	// MaClawSrv.
 	WithSrv *bool `json:"with_srv,omitempty"`
+	// DeviceKind names what the node drives: "macos" for the host desktop
+	// of a GUI machine, "ios_simulator" for an iOS simulator on that
+	// machine. Empty is a container node.
+	DeviceKind string `json:"device_kind,omitempty"`
 	// Reach is how the owner updates this desktop. It is stored on Hub so
 	// another computer signed in to the same account can see it. Online is
 	// the live tunnel, not the client's last install job.
@@ -89,6 +93,7 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 		if node, err := reg.Lookup(ctx, server.NodeID); err == nil {
 			hasSrv := node.HasSrv
 			entry.WithSrv = &hasSrv
+			entry.DeviceKind = node.DeviceKind
 		}
 		view.Nodes = append(view.Nodes, entry)
 	}

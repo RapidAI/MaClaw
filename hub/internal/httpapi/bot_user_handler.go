@@ -153,6 +153,11 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 			// for the remote Linux desktop, android_tablet or android_phone for
 			// a redroid container. It applies only while a desktop is wanted.
 			DesktopType string `json:"desktop_type"`
+			// ComputerNodeID chooses the computer this bot drives. It is one
+			// of the caller's own desktop machines, including a GUI desktop
+			// environment that has no srv. Absent keeps the old behaviour:
+			// the pinned node or the cloud computer decides.
+			ComputerNodeID *string `json:"computer_node_id"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -176,7 +181,20 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 		if wantDesktop {
 			desktopType = in.DesktopType
 		}
-		if (in.NodeID != nil || desktopType != "") && wantDesktop {
+		// The computer is the caller's own machine, checked apart from
+		// node_id: a GUI desktop environment node has no srv, so it can be
+		// a computer but never the server the agent runs on.
+		computerNodeID := ""
+		if wantDesktop && in.ComputerNodeID != nil {
+			computerNodeID = strings.TrimSpace(*in.ComputerNodeID)
+			if computerNodeID != "" {
+				if err := userOwnsDesktopComputer(r.Context(), pool, reg, principal.TenantID, principal.UserID, computerNodeID); err != nil {
+					writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+					return
+				}
+			}
+		}
+		if (in.NodeID != nil || desktopType != "" || computerNodeID != "") && wantDesktop {
 			nodeID := ""
 			if in.NodeID != nil {
 				nodeID = strings.TrimSpace(*in.NodeID)
@@ -187,7 +205,7 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 					}
 				}
 			}
-			bot, err = svc.CreateBotForUserDesktopKind(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeID, desktopType)
+			bot, err = svc.CreateBotForUserDesktopKindWithComputer(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeID, desktopType, computerNodeID)
 		} else {
 			bot, err = svc.CreateBotForUserDesktop(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop)
 		}
@@ -220,6 +238,37 @@ func userOwnsDesktopNode(ctx context.Context, pool *desktoppool.Pool, reg *edgen
 	}
 	if !node.HasSrv {
 		return errors.New("这个节点还没有 srv")
+	}
+	if !node.HasDesktopd {
+		return errors.New("这个节点还没有装好桌面服务，不能创建需要电脑的 Bot")
+	}
+	servers, _, err := pool.OwnedServers(ctx, tenantID, userID)
+	if err != nil {
+		return errors.New("这台服务器不能用来创建 Bot")
+	}
+	for _, server := range servers {
+		if server.NodeID == nodeID {
+			return nil
+		}
+	}
+	return errors.New("这个节点的桌面服务还没有登记，不能创建需要电脑的 Bot")
+}
+
+// userOwnsDesktopComputer reports whether this user may point a bot at
+// nodeID as its computer. The computer is a separate choice from the server
+// the agent runs on: a GUI desktop environment node has no srv, so only the
+// desktop service is required here. The node must be one of the caller's own
+// desktop machines.
+func userOwnsDesktopComputer(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.Registry, tenantID, userID, nodeID string) error {
+	if pool == nil || reg == nil || !edgenode.Enabled() {
+		return errors.New("这台服务器不能用来创建 Bot")
+	}
+	node, err := reg.Lookup(ctx, nodeID)
+	if err != nil || edgeTenantMismatch(node.TenantID, tenantID) || edgeTenantMismatch(tenantID, node.TenantID) {
+		return errors.New("这台服务器不能用来创建 Bot")
+	}
+	if node.OwnerUserID != "" && node.OwnerUserID != userID {
+		return errors.New("这台服务器不能用来创建 Bot")
 	}
 	if !node.HasDesktopd {
 		return errors.New("这个节点还没有装好桌面服务，不能创建需要电脑的 Bot")

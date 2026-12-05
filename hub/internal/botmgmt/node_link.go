@@ -93,8 +93,16 @@ type DesktopComputer interface {
 // user (a personal machine); a shared node server is a pool resource, not
 // the user's computer, so the assignment table decides like it does for an
 // unbound bot. When the pool cannot answer, the stored node stands.
+//
+// A bot that names its own computer (ComputerNodeID) pins that machine
+// instead: the srv it runs on and the screen it drives are separate choices.
+// The ownership rule still belongs to the pool, so a computer that was
+// removed falls back to the cloud computer on its own.
 func (s *Service) desktopComputerFor(ctx context.Context, tenantID, ownerID string, bot Bot) string {
 	nodeID := strings.TrimSpace(bot.NodeID)
+	if computer := strings.TrimSpace(bot.ComputerNodeID); computer != "" {
+		nodeID = computer
+	}
 	if dc, ok := s.Desktop.(DesktopComputer); ok && dc != nil {
 		if effective, err := dc.EffectiveComputerNode(ctx, tenantID, ownerID, nodeID); err == nil {
 			return effective
