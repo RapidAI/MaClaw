@@ -1,0 +1,435 @@
+package guiapp
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
+)
+
+// desktopEnvCtlTestService is a desktop environment service with a
+// signed-in account.
+func desktopEnvCtlTestService(t *testing.T) *desktopEnvService {
+	t.Helper()
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	if svc == nil {
+		t.Fatal("desktop environment service is unavailable")
+	}
+	return svc
+}
+
+// desktopEnvCtlPost sends one control request and reads the answer.
+func desktopEnvCtlPost(t *testing.T, svc *desktopEnvService, body map[string]any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/ctl", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleCtl(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ctl status %d body %s", rec.Code, rec.Body.String())
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("ctl answer %q: %v", rec.Body.String(), err)
+	}
+	return out
+}
+
+// desktopEnvCtlHeld is the desktop user of the bot that holds the screen.
+const desktopEnvCtlHeld = "alice::desk::bot-1"
+
+// desktopEnvCtlHold makes bot-1 the holder of this computer's screen.
+func desktopEnvCtlHold(t *testing.T, svc *desktopEnvService) {
+	t.Helper()
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+}
+
+// desktopEnvCtlPicture is a picture of a screen, with the given size.
+func desktopEnvCtlPicture(t *testing.T, width, height int, shade uint8) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(img, img.Bounds(), &image.Uniform{C: color.NRGBA{shade, shade, shade, 255}}, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// desktopEnvCtlShot is a capture of a screen that is twice its logical
+// size, the way a retina screen photographs.
+func desktopEnvCtlShot(t *testing.T, screenW, screenH int, shade uint8) desktopEnvShot {
+	t.Helper()
+	data := desktopEnvCtlPicture(t, screenW*2, screenH*2, shade)
+	return desktopEnvShot{
+		Data:         data,
+		MIME:         "image/png",
+		ScreenWidth:  screenW,
+		ScreenHeight: screenH,
+		ImageWidth:   screenW * 2,
+		ImageHeight:  screenH * 2,
+		Region:       desktop.ShotRegion{Width: screenW, Height: screenH},
+		Scale:        2,
+	}
+}
+
+func TestDesktopEnvCtlHubOpsKeepAnswering(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	for _, op := range []string{
+		desktop.CtlBotState, desktop.CtlTakeoverBegin, desktop.CtlTakeoverEnd,
+		desktop.CtlViewHold, desktop.CtlViewRelease, desktop.CtlDemoBegin,
+		desktop.CtlDemoShot, desktop.CtlQRScan, desktop.CtlAndroidInput, "input_grant",
+	} {
+		out := desktopEnvCtlPost(t, svc, map[string]any{"request": map[string]any{"op": op}})
+		if ok, _ := out["ok"].(bool); !ok {
+			t.Fatalf("%s was refused: %+v", op, out)
+		}
+	}
+}
+
+func TestDesktopEnvCtlUnknownOpIsRefused(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	out := desktopEnvCtlPost(t, svc, map[string]any{"request": map[string]any{"op": "launch_missiles"}})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("an unknown operation answered ok: %+v", out)
+	}
+	if reason, _ := out["error"].(string); !strings.Contains(reason, "not a desktop control operation") {
+		t.Fatalf("error = %q", reason)
+	}
+}
+
+func TestDesktopEnvCtlUnsupportedOpsTellTheBotWhatToDo(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	for _, op := range []string{
+		desktop.CtlWindows, desktop.CtlWindow, desktop.CtlA11yProbe, desktop.CtlA11yAct,
+	} {
+		out := desktopEnvCtlPost(t, svc, map[string]any{
+			"user_id": desktopEnvCtlHeld,
+			"request": map[string]any{"op": op},
+		})
+		if ok, _ := out["ok"].(bool); ok {
+			t.Fatalf("%s answered ok: %+v", op, out)
+		}
+		if reason, _ := out["error"].(string); strings.TrimSpace(reason) == "" {
+			t.Fatalf("%s failed without a reason: %+v", op, out)
+		}
+	}
+}
+
+func TestDesktopEnvCtlNeedsTheBotThatHoldsTheScreen(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlClipboardGet},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a clipboard was read without a holder: %+v", out)
+	}
+	if reason, _ := out["error"].(string); !strings.Contains(reason, "not held by this bot") {
+		t.Fatalf("error = %q", reason)
+	}
+}
+
+func TestDesktopEnvCtlClipboardReadAndWrite(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	stored := "hello 世界"
+	oldRead, oldWrite := desktopEnvClipboardRead, desktopEnvClipboardWrite
+	desktopEnvClipboardRead = func(*desktopEnvService) (string, error) { return stored, nil }
+	desktopEnvClipboardWrite = func(_ *desktopEnvService, text string) error {
+		stored = text
+		return nil
+	}
+	t.Cleanup(func() {
+		desktopEnvClipboardRead, desktopEnvClipboardWrite = oldRead, oldWrite
+	})
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlClipboardGet},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("clipboard read failed: %+v", out)
+	}
+	if text, _ := out["text"].(string); text != stored {
+		t.Fatalf("text = %q want %q", text, stored)
+	}
+
+	out = desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlClipboardSet, "text": "新的内容"},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("clipboard write failed: %+v", out)
+	}
+	if stored != "新的内容" {
+		t.Fatalf("clipboard = %q", stored)
+	}
+}
+
+func TestDesktopEnvCtlClipboardImageIsRefused(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlClipboardGet, "type": "image"},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("an image clipboard answered ok: %+v", out)
+	}
+}
+
+func TestDesktopEnvCtlScreenReportsTheGeometry(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlScreen},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("screen read failed: %+v", out)
+	}
+	if width, _ := out["width"].(float64); int(width) != 800 {
+		t.Fatalf("width = %v", out["width"])
+	}
+	if height, _ := out["height"].(float64); int(height) != 600 {
+		t.Fatalf("height = %v", out["height"])
+	}
+	if scale, _ := out["scale"].(float64); scale != 2 {
+		t.Fatalf("scale = %v", out["scale"])
+	}
+	if orientation, _ := out["orientation"].(string); orientation != "landscape" {
+		t.Fatalf("orientation = %v", out["orientation"])
+	}
+}
+
+func TestDesktopEnvCtlScreenSkipsAnUnchangedPicture(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 400, 300, 90), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	first := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlScreen, "capture": true},
+	})
+	picture, _ := first["image_base64"].(string)
+	if picture == "" {
+		t.Fatalf("no picture in the answer: %+v", first)
+	}
+	token, _ := first["frame_token"].(string)
+	if token == "" {
+		t.Fatalf("no frame token in the answer: %+v", first)
+	}
+	second := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlScreen, "capture": true, "frame_token": token},
+	})
+	if unchanged, _ := second["unchanged"].(bool); !unchanged {
+		t.Fatalf("an unchanged screen was sent again: %+v", second)
+	}
+	if again, _ := second["image_base64"].(string); again != "" {
+		t.Fatalf("an unchanged screen carried a picture: %+v", second)
+	}
+}
+
+func TestDesktopEnvCtlWaitForAWindowIsRefused(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlWait, "for": "window", "title": "x"},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a window wait answered ok: %+v", out)
+	}
+}
+
+func TestDesktopEnvCtlWaitSeesTheScreenChange(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	calls := 0
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		calls++
+		return desktopEnvCtlShot(t, 200, 150, uint8(20*calls)), nil
+	}
+	oldPoll := desktopEnvCtlPoll
+	desktopEnvCtlPoll = 5 * time.Millisecond
+	t.Cleanup(func() {
+		desktopEnvCaptureShot = oldCapture
+		desktopEnvCtlPoll = oldPoll
+	})
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlWait, "for": "change", "timeout": 5},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("the wait failed: %+v", out)
+	}
+	if changed, _ := out["changed"].(bool); !changed {
+		t.Fatalf("the wait did not report a change: %+v", out)
+	}
+}
+
+func TestDesktopEnvCtlWaitTimesOutOnAStillScreen(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 200, 150, 70), nil
+	}
+	oldPoll := desktopEnvCtlPoll
+	desktopEnvCtlPoll = 5 * time.Millisecond
+	t.Cleanup(func() {
+		desktopEnvCaptureShot = oldCapture
+		desktopEnvCtlPoll = oldPoll
+	})
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlWait, "for": "change", "timeout": 1},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a still screen answered ok: %+v", out)
+	}
+	if timedOut, _ := out["timeout"].(bool); !timedOut {
+		t.Fatalf("the wait did not report a timeout: %+v", out)
+	}
+}
+
+func TestDesktopEnvCtlStatusCountsTheViewers(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldDisplays := desktopEnvDisplays
+	desktopEnvDisplays = func() ([]remote.DisplayInfo, error) {
+		return []remote.DisplayInfo{{X: 0, Y: 0, Width: 1280, Height: 800, Primary: true}}, nil
+	}
+	t.Cleanup(func() { desktopEnvDisplays = oldDisplays })
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlStatus},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("the status failed: %+v", out)
+	}
+	if viewers, _ := out["viewers"].(float64); viewers != 1 {
+		t.Fatalf("viewers = %v", out["viewers"])
+	}
+	screen, _ := out["screen"].([]any)
+	if len(screen) != 2 {
+		t.Fatalf("screen = %v", out["screen"])
+	}
+	if width, _ := screen[0].(float64); int(width) != 1280 {
+		t.Fatalf("screen width = %v", screen[0])
+	}
+}
+
+func TestDesktopEnvScreenshotCarriesTheGeometryHeaders(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	oldDisplays := desktopEnvDisplays
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	desktopEnvDisplays = func() ([]remote.DisplayInfo, error) {
+		return []remote.DisplayInfo{{X: 0, Y: 0, Width: 800, Height: 600, Primary: true}}, nil
+	}
+	t.Cleanup(func() {
+		desktopEnvCaptureShot = oldCapture
+		desktopEnvDisplays = oldDisplays
+	})
+
+	raw, err := json.Marshal(map[string]any{"user_id": desktopEnvCtlHeld})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleScreenshot(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("screenshot status %d body %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get(desktop.HeaderShotScreen); got != "800x600" {
+		t.Fatalf("screen size header = %q", got)
+	}
+	if got := rec.Header().Get(desktop.HeaderShotImage); got != "1600x1200" {
+		t.Fatalf("image size header = %q", got)
+	}
+	if got := rec.Header().Get(desktop.HeaderShotRegion); got != "0,0,800,600" {
+		t.Fatalf("region header = %q", got)
+	}
+	shot, err := desktop.ParseShotHeaders(rec.Header().Get, rec.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shot.Scale != 2 {
+		t.Fatalf("the hub read scale %v", shot.Scale)
+	}
+	// The bot clicks in picture pixels; the hub turns them into the
+	// screen units the input simulator drives.
+	if x, y := shot.ToScreen(800, 600); x != 400 || y != 300 {
+		t.Fatalf("the middle of the picture landed on %d,%d", x, y)
+	}
+}
+
+func TestDesktopEnvScreenshotHonoursTheRequestedSize(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	raw, err := json.Marshal(map[string]any{"user_id": desktopEnvCtlHeld, "max_width": 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleScreenshot(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("screenshot status %d body %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get(desktop.HeaderShotImage); got != "400x300" {
+		t.Fatalf("image size header = %q", got)
+	}
+	shot, err := desktop.ParseShotHeaders(rec.Header().Get, rec.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shot.Scale != 0.5 {
+		t.Fatalf("the hub read scale %v", shot.Scale)
+	}
+}

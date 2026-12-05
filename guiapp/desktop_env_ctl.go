@@ -1,0 +1,468 @@
+package guiapp
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	wailsruntime "github.com/RapidAI/CodeClaw/guiapp/wruntime"
+)
+
+// desktopEnvCtlNotHeld is the answer for a control request that no bot
+// holds the screen for. The bot asked to drive this computer and the
+// computer is not driving for it.
+const desktopEnvCtlNotHeld = "the interactive session on this computer is not held by this bot"
+
+// desktopEnvCtlHubOps are the control operations the Hub sends on its own
+// behalf. They are never a bot's request: the takeover state machine, the
+// viewer hold, the demonstration recording and the phone's own input.
+// They keep answering ok:true, because a Hub that got an error here would
+// keep retrying against a computer that never runs an isolated bot
+// display.
+var desktopEnvCtlHubOps = map[string]bool{
+	desktop.CtlBotState:       true,
+	desktop.CtlTakeoverBegin:  true,
+	desktop.CtlTakeoverEnd:    true,
+	desktop.CtlViewHold:       true,
+	desktop.CtlViewRelease:    true,
+	desktop.CtlDemoBegin:      true,
+	desktop.CtlDemoNarrate:    true,
+	desktop.CtlDemoEnd:        true,
+	desktop.CtlDemoInputBegin: true,
+	desktop.CtlDemoInputEnd:   true,
+	desktop.CtlDemoShot:       true,
+	desktop.CtlQRScan:         true,
+	desktop.CtlAndroidInput:   true,
+	// input_grant predates the operation vocabulary and still arrives
+	// from older hubs.
+	"input_grant": true,
+}
+
+// desktopEnvCtlUnsupportedOps are the operations a personal computer
+// cannot do. They answer with a sentence the bot can act on instead of
+// pretending the work happened.
+var desktopEnvCtlUnsupportedOps = map[string]string{
+	desktop.CtlWindows:   "listing the windows of this computer is not available; take a screenshot to see what is on screen",
+	desktop.CtlWindow:    "acting on a window of this computer is not available; click by coordinates on a screenshot instead",
+	desktop.CtlA11yProbe: "reading the accessibility tree of this computer is not available; take a screenshot to see what is on screen",
+	desktop.CtlA11yAct:   "acting on an accessibility element of this computer is not available; click by coordinates on a screenshot instead",
+}
+
+// desktopEnvCtlRequest is one control request as the Hub sends it: the
+// desktop user it belongs to, and the operation itself.
+type desktopEnvCtlRequest struct {
+	UserID  string         `json:"user_id"`
+	BotID   string         `json:"bot_id"`
+	Display string         `json:"display"`
+	Request map[string]any `json:"request"`
+}
+
+// handleCtl answers one desktop control request.
+//
+// The answer is always HTTP 200 with an "ok" field: the caller reads the
+// body, not the status. An operation this computer cannot do answers
+// ok:false with a sentence the bot can act on. It never answers ok:true
+// for work that did not happen.
+func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
+	var in desktopEnvCtlRequest
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in)
+	request := in.Request
+	if request == nil {
+		request = map[string]any{}
+	}
+	op := strings.TrimSpace(desktopEnvCtlText(request, "op"))
+	switch {
+	case op == "":
+		desktopEnvCtlFail(w, "the control request names no operation")
+	case op == desktop.CtlAuthRequired:
+		s.handleAuthRequired(w, r, request)
+	case desktopEnvCtlHubOp(op):
+		desktopEnvCtlHubAnswer(w, op)
+	case op == desktop.CtlClipboardGet:
+		s.ctlClipboardGet(w, r, in, request)
+	case op == desktop.CtlClipboardSet:
+		s.ctlClipboardSet(w, r, in, request)
+	case op == desktop.CtlScreen:
+		s.ctlScreen(w, r, in, request)
+	case op == desktop.CtlStatus:
+		s.ctlStatus(w, r, in, request)
+	case op == desktop.CtlWait:
+		s.ctlWait(w, r, in, request)
+	case desktopEnvCtlUnsupportedOps[op] != "":
+		desktopEnvCtlFail(w, desktopEnvCtlUnsupportedOps[op])
+	default:
+		desktopEnvCtlFail(w, fmt.Sprintf("%q is not a desktop control operation", op))
+	}
+}
+
+// desktopEnvCtlHubOp reports whether the Hub sent this operation itself.
+func desktopEnvCtlHubOp(op string) bool {
+	return desktopEnvCtlHubOps[op] || desktop.IsCtlHubOnlyOp(op)
+}
+
+// desktopEnvCtlHubAnswer answers the operations the Hub sends itself.
+func desktopEnvCtlHubAnswer(w http.ResponseWriter, op string) {
+	switch op {
+	case desktop.CtlTakeoverBegin, "input_grant":
+		writeDesktopJSON(w, map[string]any{"ok": true, "input_granted": true})
+	case desktop.CtlTakeoverEnd:
+		writeDesktopJSON(w, map[string]any{"ok": true, "input_granted": false})
+	default:
+		writeDesktopJSON(w, map[string]any{"ok": true})
+	}
+}
+
+// desktopEnvCtlFail answers that the operation did not happen.
+func desktopEnvCtlFail(w http.ResponseWriter, reason string) {
+	writeDesktopJSON(w, map[string]any{"ok": false, "error": reason})
+}
+
+// desktopEnvCtlText reads one string field of a control request.
+func desktopEnvCtlText(request map[string]any, key string) string {
+	if request == nil {
+		return ""
+	}
+	text, _ := request[key].(string)
+	return strings.TrimSpace(text)
+}
+
+// desktopEnvCtlNumber reads one number field of a control request.
+func desktopEnvCtlNumber(request map[string]any, key string) (float64, bool) {
+	if request == nil {
+		return 0, false
+	}
+	switch value := request[key].(type) {
+	case float64:
+		return value, true
+	case int:
+		return float64(value), true
+	case int64:
+		return float64(value), true
+	case json.Number:
+		number, err := value.Float64()
+		return number, err == nil
+	}
+	return 0, false
+}
+
+// desktopEnvCtlBool reads one boolean field of a control request.
+func desktopEnvCtlBool(request map[string]any, key string) bool {
+	if request == nil {
+		return false
+	}
+	value, _ := request[key].(bool)
+	return value
+}
+
+// desktopEnvCtlHolder reports whether the request may drive this
+// computer. The rule is the one the App channel uses: the request must
+// name the bot that holds the session.
+func (s *desktopEnvService) desktopEnvCtlHolder(in desktopEnvCtlRequest, r *http.Request) bool {
+	if s == nil || s.lock == nil {
+		return false
+	}
+	account, botID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+	if botID == "" {
+		return false
+	}
+	session := s.heldSession(account, botID)
+	holder, held := s.lock.Holder(account, session.User, session.ID)
+	return held && holder.BotID == botID
+}
+
+// desktopEnvCtlSimulator reports whether this computer drives the iOS
+// Simulator. The simulator has no clipboard and no screen of its own.
+func (s *desktopEnvService) desktopEnvCtlSimulator(r *http.Request) bool {
+	dev := s.deviceOf(r)
+	return dev != nil && dev.serves() == iosSimTargetKind
+}
+
+// ctlClipboardGet reads the clipboard of this computer.
+func (s *desktopEnvService) ctlClipboardGet(w http.ResponseWriter, r *http.Request, in desktopEnvCtlRequest, request map[string]any) {
+	if !s.desktopEnvCtlHolder(in, r) {
+		desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+		return
+	}
+	if s.desktopEnvCtlSimulator(r) {
+		desktopEnvCtlFail(w, "the iOS Simulator has no shared clipboard")
+		return
+	}
+	if strings.EqualFold(desktopEnvCtlText(request, "type"), "image") {
+		desktopEnvCtlFail(w, "this computer cannot read an image from the clipboard")
+		return
+	}
+	text, err := desktopEnvClipboardRead(s)
+	if err != nil {
+		desktopEnvCtlFail(w, err.Error())
+		return
+	}
+	writeDesktopJSON(w, map[string]any{
+		"ok":    true,
+		"type":  "text",
+		"text":  text,
+		"empty": text == "",
+	})
+}
+
+// ctlClipboardSet puts text on the clipboard of this computer.
+func (s *desktopEnvService) ctlClipboardSet(w http.ResponseWriter, r *http.Request, in desktopEnvCtlRequest, request map[string]any) {
+	if !s.desktopEnvCtlHolder(in, r) {
+		desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+		return
+	}
+	if s.desktopEnvCtlSimulator(r) {
+		desktopEnvCtlFail(w, "the iOS Simulator has no shared clipboard")
+		return
+	}
+	text, ok := request["text"].(string)
+	if !ok {
+		desktopEnvCtlFail(w, "clipboard_set requires text")
+		return
+	}
+	if err := desktopEnvClipboardWrite(s, text); err != nil {
+		desktopEnvCtlFail(w, err.Error())
+		return
+	}
+	writeDesktopJSON(w, map[string]any{"ok": true})
+}
+
+// ctlScreen reports the screen of this computer, and with capture the
+// picture of it. The picture carries a frame token: a screen that did not
+// change is answered without the bytes, so a still picture costs a few
+// hundred bytes per poll instead of a whole screen.
+func (s *desktopEnvService) ctlScreen(w http.ResponseWriter, r *http.Request, in desktopEnvCtlRequest, request map[string]any) {
+	if !s.desktopEnvCtlHolder(in, r) {
+		desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+		return
+	}
+	if s.desktopEnvCtlSimulator(r) {
+		desktopEnvCtlFail(w, "the iOS Simulator does not report a screen to the desktop control service")
+		return
+	}
+	if desktopEnvCtlText(request, "orientation") != "" {
+		desktopEnvCtlFail(w, "this computer cannot be rotated")
+		return
+	}
+	shot, err := desktopEnvCaptureShot(s)
+	if err != nil {
+		desktopEnvCtlFail(w, err.Error())
+		return
+	}
+	orientation := "portrait"
+	if shot.ScreenWidth > shot.ScreenHeight {
+		orientation = "landscape"
+	}
+	answer := map[string]any{
+		"ok":               true,
+		"width":            shot.ScreenWidth,
+		"height":           shot.ScreenHeight,
+		"scale":            shot.Scale,
+		"image_width":      shot.ImageWidth,
+		"image_height":     shot.ImageHeight,
+		"display":          desktopEnvTargetHost,
+		"desktop_type":     "host",
+		"device":           "computer",
+		"device_name":      "computer",
+		"orientation":      orientation,
+		"orientation_name": desktop.BotDesktopOrientationName("", orientation),
+	}
+	if desktopEnvCtlBool(request, "capture") {
+		token, err := desktopEnvShotToken(shot)
+		if err != nil {
+			desktopEnvCtlFail(w, err.Error())
+			return
+		}
+		answer["frame_token"] = token
+		if desktopEnvCtlText(request, "frame_token") == token {
+			answer["unchanged"] = true
+		} else {
+			answer["mime"] = shot.MIME
+			answer["image_base64"] = base64.StdEncoding.EncodeToString(shot.Data)
+		}
+	}
+	writeDesktopJSON(w, answer)
+}
+
+// ctlStatus reports what is happening on this computer: how many bots
+// look at it, and how big its screen is.
+func (s *desktopEnvService) ctlStatus(w http.ResponseWriter, r *http.Request, in desktopEnvCtlRequest, request map[string]any) {
+	if !s.desktopEnvCtlHolder(in, r) {
+		desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+		return
+	}
+	width, height := desktopEnvScreenSize()
+	writeDesktopJSON(w, map[string]any{
+		"ok":      true,
+		"viewers": s.desktopEnvViewers(),
+		"screen":  []int{width, height},
+	})
+}
+
+// desktopEnvViewers counts the bots that hold a seat on this computer.
+func (s *desktopEnvService) desktopEnvViewers() int {
+	if s == nil || s.lock == nil {
+		return 0
+	}
+	return len(s.lock.Holds())
+}
+
+// ctlWait waits for the screen of this computer to change. It is the one
+// wait a personal computer can do honestly: there is no window list to
+// watch, but there is a screen.
+func (s *desktopEnvService) ctlWait(w http.ResponseWriter, r *http.Request, in desktopEnvCtlRequest, request map[string]any) {
+	if !s.desktopEnvCtlHolder(in, r) {
+		desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+		return
+	}
+	if s.desktopEnvCtlSimulator(r) {
+		desktopEnvCtlFail(w, "the iOS Simulator does not report a screen to the desktop control service")
+		return
+	}
+	waitFor := desktopEnvCtlText(request, "for")
+	if waitFor == "" {
+		waitFor = "change"
+	}
+	if waitFor != "change" {
+		desktopEnvCtlFail(w, "this computer can only wait for the screen to change")
+		return
+	}
+	timeout := desktopEnvCtlWaitSeconds(request)
+	start := time.Now()
+	base, err := desktopEnvCaptureShot(s)
+	if err != nil {
+		desktopEnvCtlFail(w, err.Error())
+		return
+	}
+	token, err := desktopEnvShotToken(base)
+	if err != nil {
+		desktopEnvCtlFail(w, err.Error())
+		return
+	}
+	deadline := start.Add(time.Duration(timeout) * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			writeDesktopJSON(w, map[string]any{
+				"ok":      false,
+				"timeout": true,
+				"waited":  time.Since(start).Seconds(),
+				"error":   fmt.Sprintf("the screen of this computer did not change within %ds", timeout),
+			})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			desktopEnvCtlFail(w, "the wait was cancelled")
+			return
+		case <-time.After(desktopEnvCtlPoll):
+		}
+		shot, err := desktopEnvCaptureShot(s)
+		if err != nil {
+			desktopEnvCtlFail(w, err.Error())
+			return
+		}
+		current, err := desktopEnvShotToken(shot)
+		if err != nil {
+			continue
+		}
+		if current != token {
+			writeDesktopJSON(w, map[string]any{
+				"ok":      true,
+				"changed": true,
+				"waited":  time.Since(start).Seconds(),
+			})
+			return
+		}
+	}
+}
+
+// desktopEnvCtlPoll is how often the wait looks at the screen.
+var desktopEnvCtlPoll = time.Second
+
+// desktopEnvCtlWaitSeconds is how long a wait may last. The supervisor's
+// own ceiling is the same one.
+func desktopEnvCtlWaitSeconds(request map[string]any) int {
+	seconds := 30
+	if value, ok := desktopEnvCtlNumber(request, "timeout"); ok && value > 0 {
+		seconds = int(value)
+	}
+	if seconds > desktop.CtlTimeoutSeconds {
+		seconds = desktop.CtlTimeoutSeconds
+	}
+	return seconds
+}
+
+// desktopEnvClipboardRead and desktopEnvClipboardWrite are the seams the
+// tests use; the real ones go through the Wails runtime and the OS.
+var (
+	desktopEnvClipboardRead  = defaultDesktopEnvClipboardRead
+	desktopEnvClipboardWrite = defaultDesktopEnvClipboardWrite
+)
+
+// defaultDesktopEnvClipboardRead reads the clipboard of this computer.
+func defaultDesktopEnvClipboardRead(s *desktopEnvService) (string, error) {
+	if s != nil && s.app != nil && s.app.ctx != nil {
+		text, err := wailsruntime.ClipboardGetText(s.app.ctx)
+		if err != nil {
+			return "", fmt.Errorf("the clipboard of this computer could not be read: %v", err)
+		}
+		return text, nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command("pbpaste").Output()
+		if err != nil {
+			return "", errors.New("the clipboard of this computer could not be read")
+		}
+		return string(out), nil
+	case "windows":
+		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw").Output()
+		if err != nil {
+			return "", errors.New("the clipboard of this computer could not be read")
+		}
+		return strings.TrimRight(string(out), "\r\n"), nil
+	default:
+		out, err := exec.Command("xclip", "-selection", "clipboard", "-o").Output()
+		if err != nil {
+			return "", errors.New("the clipboard of this computer could not be read")
+		}
+		return string(out), nil
+	}
+}
+
+// defaultDesktopEnvClipboardWrite puts text on the clipboard.
+func defaultDesktopEnvClipboardWrite(s *desktopEnvService, text string) error {
+	if s != nil && s.app != nil {
+		if err := s.app.clipboardSetText(text); err == nil {
+			return nil
+		}
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		cmd := exec.Command("pbcopy")
+		cmd.Stdin = strings.NewReader(text)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	case "windows":
+		cmd := exec.Command("cmd", "/c", "clip")
+		cmd.Stdin = strings.NewReader(text)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	default:
+		cmd := exec.Command("xclip", "-selection", "clipboard")
+		cmd.Stdin = strings.NewReader(text)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	return errors.New("the clipboard of this computer could not be written")
+}

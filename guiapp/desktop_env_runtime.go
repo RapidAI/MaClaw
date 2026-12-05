@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,6 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
-	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
 func detectDesktopEnvPolicy() desktopenv.PlatformPolicy {
@@ -601,6 +599,11 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleScreenshot photographs this computer. The response carries the
+// geometry headers the hub reads: the screen size, the picture size, the
+// screen rectangle the picture covers and the scale between them. A
+// retina screen therefore reports a scale of 2, and the coordinates the
+// bot sends later land where it looked.
 func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	dev := s.deviceOf(r)
 	if err := dev.refuses(desktopEnvRequestTarget(desktopEnvTarget(r.URL.Query().Get("target"), r))); err != nil {
@@ -611,23 +614,31 @@ func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Requ
 		s.writeIOSSimPNG(w, r, "")
 		return
 	}
-	if !s.screenshotAllowed(r) {
+	opts, userID, botID, err := desktopEnvScreenshotRequest(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !s.screenshotAllowedFor(r, userID, botID) {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	png, err := remote.NativeScreenshot()
+	shot, err := desktopEnvCaptureShot(s)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	raw, err := base64.StdEncoding.DecodeString(png)
+	shot, err = desktopEnvShotOptions(shot, opts)
 	if err != nil {
-		http.Error(w, "screenshot decode failed", http.StatusBadGateway)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	for name, value := range desktop.ShotHeaderValues(shot.toDesktopShot()) {
+		w.Header().Set(name, value)
+	}
+	w.Header().Set("Content-Type", shot.MIME)
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(raw)
+	_, _ = w.Write(shot.Data)
 }
 
 func (s *desktopEnvService) handleFrame(w http.ResponseWriter, r *http.Request) {
@@ -668,27 +679,11 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 	writeDesktopJSON(w, map[string]string{"output": "ok"})
 }
 
-func (s *desktopEnvService) screenshotAllowed(r *http.Request) bool {
-	userID, botID := "", ""
-	if r.Body != nil && r.Method == http.MethodPost {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-		if err != nil {
-			return false
-		}
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		var in struct {
-			UserID string `json:"user_id"`
-			BotID  string `json:"bot_id"`
-		}
-		_ = json.Unmarshal(raw, &in)
-		userID, botID = in.UserID, in.BotID
-	}
-	if q := r.URL.Query(); userID == "" {
-		userID = q.Get("user_id")
-	}
-	if botID == "" {
-		botID = r.URL.Query().Get("bot_id")
-	}
+// screenshotAllowedFor reports whether the request may photograph this
+// computer. A request that names the bot must be the bot that holds the
+// session; a request that names no bot is the person looking at their
+// own computer through a frame ticket.
+func (s *desktopEnvService) screenshotAllowedFor(r *http.Request, userID, botID string) bool {
 	account, bot := s.sessionIdentity(userID, botID, r.Header.Get("X-Bot-Id"))
 	if bot == "" {
 		return s.frameTicketHolds(r)
@@ -696,6 +691,42 @@ func (s *desktopEnvService) screenshotAllowed(r *http.Request) bool {
 	session := s.heldSession(account, bot)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	return held && holder.BotID == bot
+}
+
+// desktopEnvScreenshotRequest reads the picture request: who asks for it
+// and how they want it. The options are the ones the hub sends when the
+// caller asked for a smaller picture, a crop or another format.
+func desktopEnvScreenshotRequest(r *http.Request) (desktop.ShotOptions, string, string, error) {
+	var in struct {
+		UserID string `json:"user_id"`
+		BotID  string `json:"bot_id"`
+		desktop.ShotOptions
+	}
+	if r != nil && r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		if err != nil {
+			return desktop.ShotOptions{}, "", "", errors.New("the screenshot request could not be read")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return desktop.ShotOptions{}, "", "", errors.New("the screenshot request is not JSON")
+			}
+		}
+	}
+	opts, err := in.ShotOptions.Normalize()
+	if err != nil {
+		return desktop.ShotOptions{}, "", "", err
+	}
+	userID := in.UserID
+	if userID == "" && r != nil {
+		userID = r.URL.Query().Get("user_id")
+	}
+	botID := in.BotID
+	if botID == "" && r != nil {
+		botID = r.URL.Query().Get("bot_id")
+	}
+	return opts, userID, botID, nil
 }
 
 func (s *desktopEnvService) handleStop(w http.ResponseWriter, r *http.Request) {
@@ -780,24 +811,6 @@ func (s *desktopEnvService) handleBotPrune(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	writeDesktopJSON(w, map[string]any{"released": released})
-}
-
-func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Request map[string]any `json:"request"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
-	op, _ := in.Request["op"].(string)
-	switch op {
-	case desktop.CtlAuthRequired:
-		s.handleAuthRequired(w, r, in.Request)
-	case "takeover_begin", "input_grant":
-		writeDesktopJSON(w, map[string]any{"ok": true, "input_granted": true})
-	case "takeover_end":
-		writeDesktopJSON(w, map[string]any{"ok": true, "input_granted": false})
-	default:
-		writeDesktopJSON(w, map[string]any{"ok": true, "op": op})
-	}
 }
 
 // handleAuthRequired answers a bot that asks the person on this computer
