@@ -1,9 +1,14 @@
 package guiapp
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"go/build"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -12,10 +17,14 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 // ---------------------------------------------------------------------------
@@ -109,6 +118,12 @@ func goVerifyCommand() string {
 
 const taskVerifyNoRelatedGoReason = "task changed no Go packages; unrelated historical build/vet findings ignored"
 
+// taskVerifyOutsideBuildContextReason is a pass. The task edited Go files,
+// but none of them belong to a package in the build context this gate uses,
+// which is the same context as `go build ./...`. An explicit `go vet` of
+// that directory fails before it checks anything; `./...` never selects it.
+const taskVerifyOutsideBuildContextReason = "task changed Go files outside the current build context; go build ./... does not include them"
+
 // verifyGateStderrBytes is how much Go build/vet stderr the step gate keeps
 // before judging. The ordinary bash cap is 4KB, which can cut off a related
 // diagnostic and leave only an unrelated vet nit in the prefix.
@@ -149,6 +164,26 @@ func scopeGoVerifyToTask(cmd, projectPath string, taskFiles []string) (scoped st
 // package executables. exeDir empty keeps `go build` writing into the
 // working directory. A trailing slash makes -o a directory so several main
 // packages can share it.
+//
+// The package list is the subset of `go build ./...` that this task
+// touched. The go command that will run the verify decides that set: one
+// `go list -e -find` of the touched directories, in that command's
+// environment. A remembered answer is keyed by the environment that same
+// go reports for the module (`go env -json`), so a later `go env -w`
+// cannot reuse the previous package set. -find answers from the directory
+// itself and does not resolve imports, so a missing module or a stalled
+// proxy cannot empty the answer. A directory the list did not judge
+// stays in the command. This process's ImportDir reads a different build
+// context, so it must not drop a directory the verify go did not itself
+// omit. A directory that is not on this machine stays in the command too.
+// `./...` keeps a directory only when a Go file is still in
+// the build context: build tags, the ignore tag, filename GOOS/GOARCH
+// suffixes, cgo files while cgo is off, and package documentation. The
+// same walk never enters testdata, a name starting with "." or "_", a
+// vendored package (a non-final element named vendor), or a directory
+// named by the go.mod ignore directive. A directory outside that set is
+// not a package. Naming it anyway makes the toolchain report a load or
+// compile error the whole-module command would not have run.
 func scopeGoVerifyToTaskAt(cmd, projectPath string, taskFiles []string, exeDir string) (scoped string, skip bool, reason string) {
 	if !isWholeModuleGoVerify(cmd) {
 		return cmd, false, ""
@@ -156,6 +191,9 @@ func scopeGoVerifyToTaskAt(cmd, projectPath string, taskFiles []string, exeDir s
 	pkgs := goPackagesForTask(projectPath, taskFiles)
 	meta := taskGoModuleMeta(projectPath, taskFiles)
 	if len(pkgs) == 0 && len(meta) == 0 {
+		if goTaskTouchedGoInput(projectPath, taskFiles) {
+			return "", true, taskVerifyOutsideBuildContextReason
+		}
 		return "", true, taskVerifyNoRelatedGoReason
 	}
 	return formatTaskGoVerify(pkgs, meta, normalizeVerifyOutDir(exeDir)), false, ""
@@ -399,22 +437,42 @@ func quoteGoArg(token string) string {
 func goPackagesForTask(projectPath string, files []string) []taskGoPkg {
 	seen := map[string]bool{}
 	cache := map[string]string{}
+	// One judgment per directory. The go command's list is remembered,
+	// including a directory it omits, so a second file does not ask again.
+	// A directory the list did not judge stays in the command. Ignore
+	// patterns are read once per module.
+	ctxByDir := map[string]goPkgContext{}
+	ignoreByMod := map[string][]string{}
+	listed := goListTouchedContexts(projectPath, files, cache, ignoreByMod)
 	var out []taskGoPkg
 	for _, file := range files {
 		rel := taskRelativePath(projectPath, file)
-		if !isTaskGoInput(projectPath, rel) {
+		if !isTaskGoInput(projectPath, rel) || goWildcardOmits(rel) {
 			continue
 		}
 		mod, pkg, ok := taskGoPackage(projectPath, rel, cache)
-		if !ok {
+		if !ok || goModuleIgnores(projectPath, mod, pkg, ignoreByMod) {
 			continue
 		}
 		key := mod + "\x00" + pkg
+		abs := goPackageDir(projectPath, rel)
+		ctx, ok := ctxByDir[abs]
+		if !ok {
+			if hit, listedOK := listed[abs]; listedOK {
+				ctx = hit
+			}
+			ctxByDir[abs] = ctx
+		}
+		if ctx.judged && !ctx.included {
+			continue
+		}
+		// ImportDir cannot see a cgo or assembly file that is not written yet.
+		// Force the link only when this build context would still compile
+		// that name. MatchFile rejects a GOOS/GOARCH suffix, and a leading
+		// dot or underscore, before it opens the file.
+		pendingLink := pendingLinkFile(abs, rel)
 		if seen[key] {
-			// The first file already scanned this directory. A later cgo or
-			// assembly path still has to link, even when that file is not on
-			// disk yet.
-			if extForcesBuild(rel) {
+			if pendingLink {
 				for i := range out {
 					if out[i].moduleDir == mod && out[i].pkg == pkg {
 						out[i].needsBuild = true
@@ -424,8 +482,17 @@ func goPackagesForTask(projectPath string, files []string) []taskGoPkg {
 			continue
 		}
 		seen[key] = true
-		isMain := packageDeclaresMain(projectPath, rel)
-		needsBuild := isMain || packageNeedsGoBuild(projectPath, rel)
+		var isMain, needsBuild bool
+		if ctx.judged {
+			isMain = ctx.main
+			needsBuild = ctx.needsBuild
+		} else {
+			isMain = packageDeclaresMain(projectPath, rel)
+			needsBuild = isMain || packageNeedsGoBuild(projectPath, rel)
+		}
+		if pendingLink {
+			needsBuild = true
+		}
 		out = append(out, taskGoPkg{
 			moduleDir:  mod,
 			pkg:        pkg,
@@ -497,17 +564,14 @@ func taskGoPackage(projectPath, rel string, cache map[string]string) (moduleDir,
 }
 
 func isGoPackageInput(rel string) bool {
-	switch strings.ToLower(path.Ext(rel)) {
-	case ".go", ".s", ".c", ".h", ".cc", ".cpp", ".cxx", ".m", ".syso", ".swig", ".swigcxx":
-		return rel != ""
-	default:
-		return false
-	}
+	return rel != "" && goListInputFile(path.Base(rel))
 }
 
 // packageNeedsGoBuild reports whether go vet is not enough. A missing
 // project tree stays on go build. A pure Go library does not: vet
 // typechecks it, including tests, and a second go build only repeats that.
+// A cgo or assembly file the current build context excludes is not linked
+// into this package, so it does not force the extra build.
 func packageNeedsGoBuild(projectPath, rel string) bool {
 	if projectPath == "" || rel == "" {
 		return true
@@ -515,18 +579,23 @@ func packageNeedsGoBuild(projectPath, rel string) bool {
 	if _, err := os.Stat(projectPath); err != nil {
 		return true
 	}
-	if extForcesBuild(rel) {
-		return true
-	}
 	dir := path.Dir(rel)
 	abs := projectPath
 	if dir != "." && dir != "" {
 		abs = filepath.Join(projectPath, filepath.FromSlash(dir))
 	}
-	for _, pattern := range []string{"*.s", "*.S", "*.c", "*.cc", "*.cpp", "*.cxx", "*.m", "*.syso", "*.swig", "*.swigcxx", "*.h"} {
+	if extForcesBuild(rel) && goBuildFileCounts(abs, path.Base(rel)) {
+		return true
+	}
+	for _, pattern := range []string{"*.s", "*.S", "*.sx", "*.c", "*.cc", "*.cpp", "*.cxx", "*.m", "*.f", "*.F", "*.for", "*.f90", "*.syso", "*.swig", "*.swigcxx", "*.h"} {
 		matches, err := filepath.Glob(filepath.Join(abs, pattern))
-		if err != nil || len(matches) > 0 {
+		if err != nil {
 			return true
+		}
+		for _, match := range matches {
+			if goBuildFileCounts(abs, filepath.Base(match)) {
+				return true
+			}
 		}
 	}
 	matches, err := filepath.Glob(filepath.Join(abs, "*.go"))
@@ -534,6 +603,9 @@ func packageNeedsGoBuild(projectPath, rel string) bool {
 		return true
 	}
 	for _, match := range matches {
+		if !goBuildFileCounts(abs, filepath.Base(match)) {
+			continue
+		}
 		if fileImportsC(match) {
 			return true
 		}
@@ -541,9 +613,264 @@ func packageNeedsGoBuild(projectPath, rel string) bool {
 	return false
 }
 
+// pendingLinkFile reports a not-yet-written file that this package would
+// link, and that this build context would still compile. A header is not
+// linked: ImportDir records it and a pure Go package stays vet-only, so a
+// missing header must not add go build. A name MatchFile already rejects
+// is not part of the package either.
+func pendingLinkFile(dir, rel string) bool {
+	if !extPendingLink(rel) || goPackageFileExists(dir, rel) {
+		return false
+	}
+	kept, known := goBuildMatch(dir, path.Base(rel))
+	return !known || kept
+}
+
+// extPendingLink is a source the go tool compiles when the name is part of
+// the package. Headers are not in that set.
+func extPendingLink(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".s", ".sx", ".c", ".cc", ".cpp", ".cxx", ".m", ".f", ".for", ".f90", ".syso", ".swig", ".swigcxx":
+		return true
+	default:
+		return false
+	}
+}
+
+// goWildcardOmits reports a path `go build ./...` never loads. The walk
+// skips testdata, a directory whose name starts with "." or "_", and a
+// vendored package. vendor as the package directory itself can still be
+// a package; vendor/foo cannot.
+func goWildcardOmits(rel string) bool {
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" {
+		return false
+	}
+	parts := strings.Split(dir, "/")
+	last := len(parts) - 1
+	for i, elem := range parts {
+		if elem == "" || elem == "." || elem == ".." {
+			continue
+		}
+		if elem == "testdata" || strings.HasPrefix(elem, ".") || strings.HasPrefix(elem, "_") {
+			return true
+		}
+		if elem == "vendor" && i != last {
+			return true
+		}
+	}
+	return false
+}
+
+// goModuleIgnores reports a package the module go.mod ignore directive
+// removes from `go build ./...`. The patterns are the ones the go command
+// walks with: "./x" is that directory at the module root, and "x" is any
+// directory of that name. A go.mod we cannot read is not an ignore list, so
+// a missing tree still names its packages.
+func goModuleIgnores(projectPath, moduleDir, pkg string, cache map[string][]string) bool {
+	rel := pkg
+	if rel == "." {
+		rel = ""
+	}
+	rel = strings.TrimPrefix(rel, "./")
+	if rel == "" || projectPath == "" {
+		return false
+	}
+	abs := projectPath
+	if moduleDir != "" && moduleDir != "." {
+		abs = filepath.Join(projectPath, filepath.FromSlash(moduleDir))
+	}
+	patterns, ok := cache[abs]
+	if !ok {
+		patterns = readGoModIgnore(filepath.Join(abs, "go.mod"))
+		cache[abs] = patterns
+	}
+	return goModIgnoreMatches(patterns, rel)
+}
+
+func readGoModIgnore(modFile string) []string {
+	data, err := os.ReadFile(modFile)
+	if err != nil {
+		return nil
+	}
+	patterns, ok := parseGoModIgnore(string(data))
+	if !ok {
+		return nil
+	}
+	return patterns
+}
+
+// parseGoModIgnore extracts ignore patterns. ok is false when the file is
+// not a go.mod we can trust: an unclosed block, a broken quote, or an
+// ignore line with the wrong number of arguments. That answer ignores
+// nothing, which keeps a package the walk might still build.
+func parseGoModIgnore(src string) ([]string, bool) {
+	stripped, ok := stripGoModBlockComments(src)
+	if !ok {
+		return nil, false
+	}
+	var patterns []string
+	block := ""
+	for _, line := range strings.Split(stripped, "\n") {
+		toks, ok := scanGoModLine(line)
+		if !ok {
+			return nil, false
+		}
+		if len(toks) == 0 {
+			continue
+		}
+		if block != "" {
+			if toks[0] == ")" {
+				if len(toks) != 1 {
+					return nil, false
+				}
+				block = ""
+				continue
+			}
+			if block == "ignore" {
+				if len(toks) != 1 || toks[0] == "" {
+					return nil, false
+				}
+				patterns = append(patterns, toks[0])
+			}
+			continue
+		}
+		if len(toks) == 2 && toks[1] == "(" {
+			block = toks[0]
+			continue
+		}
+		if toks[0] != "ignore" {
+			continue
+		}
+		if len(toks) != 2 || toks[1] == "" {
+			return nil, false
+		}
+		patterns = append(patterns, toks[1])
+	}
+	if block != "" {
+		return nil, false
+	}
+	return patterns, true
+}
+
+func stripGoModBlockComments(src string) (string, bool) {
+	var b strings.Builder
+	for {
+		start := strings.Index(src, "/*")
+		if start < 0 {
+			b.WriteString(src)
+			return b.String(), true
+		}
+		b.WriteString(src[:start])
+		rest := src[start+2:]
+		end := strings.Index(rest, "*/")
+		if end < 0 {
+			return "", false
+		}
+		src = rest[end+2:]
+	}
+}
+
+func scanGoModLine(line string) ([]string, bool) {
+	var toks []string
+	i := 0
+	for i < len(line) {
+		switch line[i] {
+		case ' ', '\t', '\r':
+			i++
+			continue
+		case '(', ')':
+			toks = append(toks, line[i:i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(line[i:], "//") {
+			break
+		}
+		if line[i] == '"' || line[i] == '`' {
+			q := line[i]
+			j := i + 1
+			if q == '"' {
+				for j < len(line) {
+					if line[j] == '\\' {
+						j += 2
+						continue
+					}
+					if line[j] == '"' {
+						break
+					}
+					j++
+				}
+			} else {
+				for j < len(line) && line[j] != '`' {
+					j++
+				}
+			}
+			if j >= len(line) {
+				return nil, false
+			}
+			tok, err := strconv.Unquote(line[i : j+1])
+			if err != nil {
+				return nil, false
+			}
+			toks = append(toks, tok)
+			i = j + 1
+			continue
+		}
+		j := i
+		for j < len(line) && line[j] != ' ' && line[j] != '\t' && line[j] != '\r' && line[j] != '(' && line[j] != ')' {
+			j++
+		}
+		toks = append(toks, line[i:j])
+		i = j
+	}
+	return toks, true
+}
+
+// goModIgnoreMatches is the go command's ignore walk. Patterns are anchored
+// with slashes, so "fo" does not hide "foo".
+func goModIgnoreMatches(patterns []string, rel string) bool {
+	if rel == "" || len(patterns) == 0 {
+		return false
+	}
+	dir := normalizeGoIgnorePath(rel)
+	var rooted, any []string
+	for _, pattern := range patterns {
+		cleaned, isRooted := strings.CutPrefix(pattern, "./")
+		cleaned = normalizeGoIgnorePath(cleaned)
+		if isRooted {
+			rooted = append(rooted, cleaned)
+		} else {
+			any = append(any, cleaned)
+		}
+	}
+	for _, pattern := range rooted {
+		if strings.HasPrefix(dir, pattern) {
+			return true
+		}
+	}
+	for _, pattern := range any {
+		if strings.Contains(dir, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeGoIgnorePath(p string) string {
+	p = filepath.ToSlash(p)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	if !strings.HasSuffix(p, "/") {
+		p += "/"
+	}
+	return p
+}
+
 func extForcesBuild(rel string) bool {
 	switch strings.ToLower(path.Ext(rel)) {
-	case ".s", ".c", ".h", ".cc", ".cpp", ".cxx", ".m", ".syso", ".swig", ".swigcxx":
+	case ".s", ".sx", ".c", ".h", ".cc", ".cpp", ".cxx", ".m", ".f", ".for", ".f90", ".syso", ".swig", ".swigcxx":
 		return true
 	default:
 		return false
@@ -561,10 +888,15 @@ func fileImportsC(path string) bool {
 	return strings.Contains(string(buf[:n]), `"C"`)
 }
 
-// packageDeclaresMain reports whether rel belongs to a main package.
-// A missing tree (the remote project is not on this machine) returns false
-// so the command stays a plain go build instead of failing with
-// "no main packages to build".
+// packageDeclaresMain reports whether rel belongs to a main package in the
+// current build context. A missing tree (the remote project is not on this
+// machine) returns false so the command stays a plain go build instead of
+// failing with "no main packages to build".
+//
+// External tests are package foo_test. They do not make go build emit a
+// binary. A file the toolchain would not compile is not part of the
+// package either: //go:build ignore, any other build tag, or a filename
+// GOOS/GOARCH suffix. Those files must not flip a library into `go build -o`.
 func packageDeclaresMain(projectPath, rel string) bool {
 	if projectPath == "" || rel == "" {
 		return false
@@ -582,10 +914,12 @@ func packageDeclaresMain(projectPath, rel string) bool {
 		return false
 	}
 	for _, match := range matches {
-		base := strings.ToLower(filepath.Base(match))
-		// External tests are package foo_test. They do not make go build
-		// emit a binary, and an ignored package main file must not either.
-		if strings.HasSuffix(base, "_test.go") || fileBuildIgnored(match) {
+		base := filepath.Base(match)
+		if strings.HasSuffix(strings.ToLower(base), "_test.go") {
+			continue
+		}
+		kept, known := goBuildMatch(abs, base)
+		if !known || !kept {
 			continue
 		}
 		if fileDeclaresMain(match) {
@@ -595,41 +929,769 @@ func packageDeclaresMain(projectPath, rel string) bool {
 	return false
 }
 
-// fileBuildIgnored reports the conventional //go:build ignore header.
-// That file is not part of `go build`, so it must not flip a library into
-// a main package.
-func fileBuildIgnored(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
+// goPkgContext is one directory as the verify go command sees it.
+// judged is false when that go did not answer or the directory is not on
+// this machine; the caller then keeps the directory in the command.
+// included is false when the list judged the directory out of `./...`.
+type goPkgContext struct {
+	judged     bool
+	included   bool
+	main       bool
+	needsBuild bool
+}
+
+// goListPackageBudget bounds one `go list` or `go env` of the packages a
+// step touched. The command is the same go binary and environment as the
+// later verify. A hung proxy or a toolchain download must not stall the
+// gate; a directory this run did not judge stays in the command.
+const goListPackageBudget = 20 * time.Second
+
+// goListChunkSize keeps a batch under the Windows command-line limit.
+const goListChunkSize = 32
+
+// goListJSONFields is the package facts the gate reads. Naming them keeps
+// `go list` from walking imports and from embedding file contents. An older
+// go that rejects the field list is retried with a full -json document.
+const goListJSONFields = "Dir,Name,Match,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,TestGoFiles,XTestGoFiles,Error"
+
+// goListJudgeCap bounds remembered list judgments. A full map is dropped
+// and the next successful list fills it again. Timeouts and a list that
+// did not answer are never stored.
+const goListJudgeCap = 256
+
+type goListTouched struct {
+	mod string
+	pkg string
+	abs string
+	sig string
+}
+
+// goListErrorJSON is the Error object of `go list -e -json`.
+type goListErrorJSON struct {
+	Err string
+}
+
+// goListPackageJSON is the package object of `go list -e -find -json`.
+// Fields the gate does not read are left out; encoding/json ignores the rest.
+type goListPackageJSON struct {
+	Dir          string
+	Name         string
+	Match        []string
+	GoFiles      []string
+	CgoFiles     []string
+	CFiles       []string
+	CXXFiles     []string
+	MFiles       []string
+	FFiles       []string
+	SFiles       []string
+	SwigFiles    []string
+	SwigCXXFiles []string
+	SysoFiles    []string
+	TestGoFiles  []string
+	XTestGoFiles []string
+	Error        *goListErrorJSON
+}
+
+var (
+	goListJudgeMu sync.Mutex
+	goListJudge   = map[string]goPkgContext{}
+	goListSpawns  int
+)
+
+func goListJudgeLoad(key string) (goPkgContext, bool) {
+	goListJudgeMu.Lock()
+	defer goListJudgeMu.Unlock()
+	ctx, ok := goListJudge[key]
+	return ctx, ok
+}
+
+func goListJudgeStoreAll(items map[string]goPkgContext) {
+	if len(items) == 0 {
+		return
 	}
-	defer f.Close()
-	buf := make([]byte, 4096)
-	n, _ := f.Read(buf)
-	for _, line := range strings.Split(string(buf[:n]), "\n") {
-		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "/*") {
+	goListJudgeMu.Lock()
+	defer goListJudgeMu.Unlock()
+	extra := 0
+	for key := range items {
+		if _, ok := goListJudge[key]; !ok {
+			extra++
+		}
+	}
+	if len(goListJudge)+extra > goListJudgeCap {
+		goListJudge = make(map[string]goPkgContext, len(items))
+	}
+	for key, ctx := range items {
+		goListJudge[key] = ctx
+	}
+}
+
+func goListJudgeKey(abs, sig string) string {
+	return goDirKey(abs) + "\x00" + sig
+}
+
+func goListNoteSpawn() {
+	goListJudgeMu.Lock()
+	goListSpawns++
+	goListJudgeMu.Unlock()
+}
+
+func goListSpawnCount() int {
+	goListJudgeMu.Lock()
+	defer goListJudgeMu.Unlock()
+	return goListSpawns
+}
+
+// goListTouchedContexts asks the verify toolchain which existing
+// directories are packages. An explicit `go list ./pkg` still loads
+// testdata, vendor, and ignored directories, so those are filtered before
+// the question. A missing directory is not asked: `./...` would omit it,
+// and the gate must keep naming a tree that is not on this machine.
+// The returned map holds only directories the list judged. Anything else
+// stays absent so the caller keeps that directory in the command. A judgment is
+// remembered only after a list that returned it. The key is that go's own
+// environment for the module plus the package directory's inputs. An
+// environment go could not report is not a key: the list still runs, and
+// its answer is not remembered.
+func goListTouchedContexts(projectPath string, files []string, modCache map[string]string, ignoreByMod map[string][]string) map[string]goPkgContext {
+	var reqs []goListTouched
+	seen := map[string]bool{}
+	for _, file := range files {
+		rel := taskRelativePath(projectPath, file)
+		if !isTaskGoInput(projectPath, rel) || goWildcardOmits(rel) {
 			continue
 		}
-		if !strings.HasPrefix(line, "//") {
-			return false
+		mod, pkg, ok := taskGoPackage(projectPath, rel, modCache)
+		if !ok || goModuleIgnores(projectPath, mod, pkg, ignoreByMod) {
+			continue
 		}
-		if constraintIsIgnore(line) {
+		abs := goPackageDir(projectPath, rel)
+		dirKey := goDirKey(abs)
+		if abs == "" || seen[dirKey] {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		seen[dirKey] = true
+		reqs = append(reqs, goListTouched{mod: mod, pkg: pkg, abs: abs})
+	}
+	if len(reqs) == 0 {
+		return nil
+	}
+	env := codingCommandEnv()
+	goBin := lookupGoBinary(env)
+	if goBin == "" {
+		return nil
+	}
+	byMod := map[string][]goListTouched{}
+	var mods []string
+	for _, req := range reqs {
+		if _, exists := byMod[req.mod]; !exists {
+			mods = append(mods, req.mod)
+		}
+		byMod[req.mod] = append(byMod[req.mod], req)
+	}
+	out := map[string]goPkgContext{}
+	remember := map[string]goPkgContext{}
+	for _, mod := range mods {
+		modAbs := goListModuleAbs(projectPath, mod)
+		envSig := goListEffectiveEnv(modAbs, goBin, env)
+		var pending []goListTouched
+		for _, req := range byMod[mod] {
+			if envSig != "" {
+				if sig, ok := goListDirSignature(modAbs, req.abs, envSig); ok {
+					req.sig = sig
+					if hit, found := goListJudgeLoad(goListJudgeKey(req.abs, sig)); found {
+						out[req.abs] = hit
+						continue
+					}
+				}
+			}
+			pending = append(pending, req)
+		}
+		if len(pending) == 0 {
+			continue
+		}
+		listed := goListModuleContexts(projectPath, mod, pending, goBin, env)
+		for _, req := range pending {
+			ctx, found := listed[req.abs]
+			if !found {
+				continue
+			}
+			out[req.abs] = ctx
+			// The signature was taken before the list. Remember the judgment
+			// only when the bytes are still the ones that were listed. A
+			// rewrite during the list belongs to a different key, and storing
+			// it under the old key would reuse the wrong package set.
+			if req.sig == "" || envSig == "" {
+				continue
+			}
+			sig, ok := goListDirSignature(modAbs, req.abs, envSig)
+			if ok && sig == req.sig {
+				remember[goListJudgeKey(req.abs, req.sig)] = ctx
+			}
+		}
+	}
+	goListJudgeStoreAll(remember)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func goListModuleAbs(projectPath, moduleDir string) string {
+	if moduleDir == "" || moduleDir == "." {
+		return projectPath
+	}
+	return filepath.Join(projectPath, filepath.FromSlash(moduleDir))
+}
+
+func goListModuleContexts(projectPath, moduleDir string, reqs []goListTouched, goBin string, env []string) map[string]goPkgContext {
+	modAbs := goListModuleAbs(projectPath, moduleDir)
+	out := map[string]goPkgContext{}
+	for start := 0; start < len(reqs); start += goListChunkSize {
+		end := start + goListChunkSize
+		if end > len(reqs) {
+			end = len(reqs)
+		}
+		for abs, ctx := range goListChunk(modAbs, reqs[start:end], goBin, env) {
+			out[abs] = ctx
+		}
+	}
+	return out
+}
+
+func goListArgs(reqs []goListTouched, fields bool) []string {
+	args := make([]string, 0, 4+len(reqs))
+	args = append(args, "list", "-e", "-find")
+	if fields {
+		args = append(args, "-json="+goListJSONFields)
+	} else {
+		args = append(args, "-json")
+	}
+	for _, req := range reqs {
+		args = append(args, req.pkg)
+	}
+	return args
+}
+
+func goListChunk(modAbs string, reqs []goListTouched, goBin string, env []string) map[string]goPkgContext {
+	ctx, cancel := context.WithTimeout(context.Background(), goListPackageBudget)
+	defer cancel()
+	stdout, stderr, err := goListInvoke(ctx, modAbs, goBin, env, goListArgs(reqs, true), true)
+	pkgs := goListDecode(stdout)
+	if len(pkgs) == 0 && ctx.Err() == nil && goListFlagRejected(stderr) {
+		stdout, stderr, err = goListInvoke(ctx, modAbs, goBin, env, goListArgs(reqs, false), true)
+		pkgs = goListDecode(stdout)
+	}
+	if len(pkgs) == 0 {
+		if err != nil || strings.TrimSpace(stderr) != "" {
+			msg := strings.TrimSpace(stderr)
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			log.Printf("[verify] package list did not answer; directories stay in the command: %v: %s", err, msg)
+		}
+		return nil
+	}
+	return goListMatchReqs(modAbs, reqs, pkgs)
+}
+
+func goListInvoke(ctx context.Context, modAbs, goBin string, env, args []string, countList bool) ([]byte, string, error) {
+	cmd := exec.Command(goBin, args...)
+	cmd.Dir = modAbs
+	cmd.Env = env
+	hideCommandWindow(cmd)
+	var stdout bytes.Buffer
+	stderr := limitedBuffer{max: 4096}
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	coretool.PrepareCommandForTreeKill(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, stderr.String(), err
+	}
+	// `go env` is how the cache key is read. Only `go list` is a package
+	// question, and the reuse tests count those.
+	if countList {
+		goListNoteSpawn()
+	}
+	err := coretool.WaitCommandWithContext(ctx, cmd)
+	return stdout.Bytes(), stderr.String(), err
+}
+
+func goListDecode(stdout []byte) []goListPackageJSON {
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	var pkgs []goListPackageJSON
+	for {
+		var pkg goListPackageJSON
+		if err := dec.Decode(&pkg); err != nil {
+			break
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return pkgs
+}
+
+// goListFlagRejected reports a go that does not understand the field list.
+// A package load error is JSON on stdout and is not this.
+func goListFlagRejected(stderr string) bool {
+	text := strings.ToLower(stderr)
+	return strings.Contains(text, "flag provided but not defined") ||
+		strings.Contains(text, "unknown flag") ||
+		strings.Contains(text, "invalid boolean")
+}
+
+// goListMatchReqs pairs each asked directory with the object `go list`
+// returned for it. Match is the argument we passed. Dir is the fallback,
+// joined with the module when the go command printed it relative.
+func goListMatchReqs(modAbs string, reqs []goListTouched, pkgs []goListPackageJSON) map[string]goPkgContext {
+	type judged struct {
+		ctx goPkgContext
+		ok  bool
+	}
+	ready := make([]judged, len(pkgs))
+	for i, pkg := range pkgs {
+		ctx, ok := goListPackageContext(pkg)
+		ready[i] = judged{ctx: ctx, ok: ok}
+	}
+	used := make([]bool, len(pkgs))
+	result := map[string]goPkgContext{}
+	take := func(i int, abs string) {
+		used[i] = true
+		result[abs] = ready[i].ctx
+	}
+	for _, req := range reqs {
+		for i, pkg := range pkgs {
+			if used[i] || !ready[i].ok {
+				continue
+			}
+			if goListPatternMatches(pkg.Match, req.pkg) {
+				take(i, req.abs)
+				break
+			}
+		}
+	}
+	for _, req := range reqs {
+		if _, ok := result[req.abs]; ok {
+			continue
+		}
+		for i, pkg := range pkgs {
+			if used[i] || !ready[i].ok {
+				continue
+			}
+			if goListDirMatches(modAbs, pkg.Dir, req.abs) {
+				take(i, req.abs)
+				break
+			}
+		}
+	}
+	return result
+}
+
+func goListPatternMatches(match []string, pkg string) bool {
+	if pkg == "" || len(match) == 0 {
+		return false
+	}
+	want := path.Clean(filepath.ToSlash(pkg))
+	for _, item := range match {
+		if path.Clean(filepath.ToSlash(item)) == want {
 			return true
 		}
 	}
 	return false
 }
 
-func constraintIsIgnore(line string) bool {
-	fields := strings.Fields(line)
-	if len(fields) == 2 && fields[0] == "//go:build" && fields[1] == "ignore" {
+func goListDirMatches(modAbs, dir, abs string) bool {
+	if dir == "" || abs == "" {
+		return false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(modAbs, dir)
+	}
+	return goDirsMatch(dir, abs)
+}
+
+// goListPackageContext maps one list object onto the gate's judgment.
+// Source files win over the error text: a dependency sentence that quotes
+// "build constraints exclude all Go files" must not drop a package that
+// still has files. With no sources, that sentence and "no Go files" are
+// the `./...` omissions. "no non-test Go files" is a test-only package:
+// vet still runs, go build does not. A directory the list could not find
+// stays unjudged.
+func goListPackageContext(pkg goListPackageJSON) (goPkgContext, bool) {
+	sources := len(pkg.GoFiles) + len(pkg.CgoFiles) + len(pkg.TestGoFiles) + len(pkg.XTestGoFiles)
+	if sources == 0 {
+		if pkg.Error != nil && goListLoadOmits(pkg.Error.Err) {
+			return goPkgContext{judged: true, included: false}, true
+		}
+		return goPkgContext{}, false
+	}
+	nonTest := len(pkg.GoFiles)+len(pkg.CgoFiles) > 0
+	needs := nonTest && (len(pkg.CgoFiles) > 0 ||
+		len(pkg.SFiles) > 0 ||
+		len(pkg.CFiles) > 0 ||
+		len(pkg.CXXFiles) > 0 ||
+		len(pkg.MFiles) > 0 ||
+		len(pkg.FFiles) > 0 ||
+		len(pkg.SwigFiles) > 0 ||
+		len(pkg.SwigCXXFiles) > 0 ||
+		len(pkg.SysoFiles) > 0)
+	return goPkgContext{
+		judged:     true,
+		included:   true,
+		main:       nonTest && pkg.Name == "main",
+		needsBuild: needs,
+	}, true
+}
+
+// goListLoadOmits reports the load errors for which `go build ./...` never
+// selects the directory. Test-only packages use a different sentence and
+// stay selected for vet.
+func goListLoadOmits(msg string) bool {
+	if strings.Contains(msg, "build constraints exclude all Go files") {
 		return true
 	}
-	if len(fields) == 2 && fields[0] == "//+build" && fields[1] == "ignore" {
+	if strings.Contains(msg, "no non-test Go files") {
+		return false
+	}
+	return strings.Contains(msg, "no Go files")
+}
+
+// goListEffectiveEnv asks the verify go for the environment it will apply
+// in this module. The process environment, the user env file, and the
+// toolchain's go.env are already merged in that answer, and a toolchain
+// line in the module selects which go answers. An empty result is not a
+// cache key. GOGCCFLAGS is dropped: cmd/go fills it from a compiler probe
+// and embeds a new temporary directory on every run, so it does not
+// identify the build context.
+//
+// The probe is not repeated while the inputs that go itself names stay
+// the same: the environment passed to the command, the module manifest,
+// and the files at the GOENV, GOROOT, and GOWORK paths that same go
+// reports. Those files are hashed and not interpreted.
+func goListEffectiveEnv(modAbs, goBin string, env []string) string {
+	fp, fpOK := goListEnvFingerprint(modAbs, goBin, env)
+	if fpOK {
+		if hit, ok := goEnvMemoLoad(fp); ok {
+			return hit
+		}
+	}
+	canon := goListEffectiveEnvAsk(modAbs, goBin, env)
+	if fpOK && canon != "" {
+		goEnvMemoStore(fp, canon)
+	}
+	return canon
+}
+
+func goListEffectiveEnvAsk(modAbs, goBin string, env []string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), goListPackageBudget)
+	defer cancel()
+	stdout, _, err := goListInvoke(ctx, modAbs, goBin, env, []string{"env", "-json"}, false)
+	if err != nil {
+		return ""
+	}
+	var vals map[string]string
+	if json.Unmarshal(stdout, &vals) != nil || len(vals) == 0 {
+		return ""
+	}
+	delete(vals, "GOGCCFLAGS")
+	canon, err := json.Marshal(vals)
+	if err != nil || len(canon) == 0 {
+		return ""
+	}
+	return string(canon)
+}
+
+// goEnvMemoCap bounds remembered environment reports. A full map is dropped.
+const goEnvMemoCap = 32
+
+var (
+	goEnvMemoMu sync.Mutex
+	goEnvMemo   = map[string]string{}
+)
+
+func goEnvMemoLoad(key string) (string, bool) {
+	goEnvMemoMu.Lock()
+	defer goEnvMemoMu.Unlock()
+	v, ok := goEnvMemo[key]
+	return v, ok
+}
+
+func goEnvMemoStore(key, canon string) {
+	goEnvMemoMu.Lock()
+	defer goEnvMemoMu.Unlock()
+	if _, ok := goEnvMemo[key]; !ok && len(goEnvMemo)+1 > goEnvMemoCap {
+		goEnvMemo = map[string]string{}
+	}
+	goEnvMemo[key] = canon
+}
+
+// goListEnvFingerprint names the inputs of `go env` without reading them
+// as configuration. The go binary reports which files it consults. A
+// failure leaves the caller with no memo key, so the full report is asked
+// and not remembered.
+func goListEnvFingerprint(modAbs, goBin string, env []string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), goListPackageBudget)
+	defer cancel()
+	stdout, _, err := goListInvoke(ctx, modAbs, goBin, env, []string{"env", "-json", "GOENV", "GOROOT", "GOWORK", "GOVERSION"}, false)
+	if err != nil {
+		return "", false
+	}
+	var locs map[string]string
+	if json.Unmarshal(stdout, &locs) != nil || len(locs) == 0 {
+		return "", false
+	}
+	sum := sha256.New()
+	sum.Write(stdout)
+	sum.Write([]byte{0})
+	sum.Write([]byte(modAbs))
+	sum.Write([]byte{0})
+	sum.Write([]byte(goBin))
+	sum.Write([]byte{0})
+	info, err := os.Stat(goBin)
+	if err != nil {
+		return "", false
+	}
+	sum.Write([]byte(info.ModTime().UTC().Format(time.RFC3339Nano)))
+	sum.Write([]byte{0})
+	sum.Write([]byte(strconv.FormatInt(info.Size(), 10)))
+	sum.Write([]byte{0})
+	for _, item := range env {
+		sum.Write([]byte(item))
+		sum.Write([]byte{0})
+	}
+	if err := writeGoListContent(sum, filepath.Join(modAbs, "go.mod")); err != nil {
+		return "", false
+	}
+	if err := writeGoListNamedFile(sum, locs["GOENV"]); err != nil {
+		return "", false
+	}
+	root := locs["GOROOT"]
+	if root == "" {
+		if _, err := sum.Write([]byte("noroot")); err != nil {
+			return "", false
+		}
+	} else if err := writeGoListContent(sum, filepath.Join(root, "go.env")); err != nil {
+		return "", false
+	}
+	if err := writeGoListNamedFile(sum, locs["GOWORK"]); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(sum.Sum(nil)), true
+}
+
+// writeGoListNamedFile hashes the file a go env path points at. "off" and
+// an empty value are not paths.
+func writeGoListNamedFile(sum io.Writer, p string) error {
+	if p == "" || strings.EqualFold(p, "off") {
+		_, err := sum.Write([]byte("nop"))
+		return err
+	}
+	return writeGoListContent(sum, p)
+}
+
+// goListDirSignature fingerprints the environment the verify go reported
+// and the bytes of the module manifest and the build inputs in the package
+// directory. Those bytes are what `go list` reads. Size and modification
+// time are not: a same-length rewrite can keep both and still change which
+// files belong to the package. A read failure returns false so the caller
+// asks go list and does not remember an answer it could not key.
+func goListDirSignature(modAbs, abs, envSig string) (string, bool) {
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.New()
+	sum.Write([]byte(envSig))
+	sum.Write([]byte{0})
+	if err := writeGoListContent(sum, filepath.Join(modAbs, "go.mod")); err != nil {
+		return "", false
+	}
+	if err := writeGoListWorkFile(sum, envSig); err != nil {
+		return "", false
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !goListInputFile(entry.Name()) {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		sum.Write([]byte(name))
+		sum.Write([]byte{0})
+		if err := writeGoListContent(sum, filepath.Join(abs, name)); err != nil {
+			return "", false
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)), true
+}
+
+// writeGoListWorkFile hashes the workspace file the verify go named.
+// The path in the environment report does not cover an edit of that file,
+// and the workspace can change which toolchain answers `go list`.
+func writeGoListWorkFile(sum io.Writer, envSig string) error {
+	var vals map[string]string
+	if err := json.Unmarshal([]byte(envSig), &vals); err != nil {
+		return err
+	}
+	return writeGoListNamedFile(sum, vals["GOWORK"])
+}
+
+func writeGoListContent(sum io.Writer, file string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			_, err = sum.Write([]byte("absent"))
+			return err
+		}
+		return err
+	}
+	_, err = sum.Write(data)
+	return err
+}
+
+func goListInputFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".f", ".for", ".f90",
+		".s", ".sx", ".swig", ".swigcxx", ".syso", ".h", ".hh", ".hpp", ".hxx":
+		return true
+	default:
+		return false
+	}
+}
+
+// limitedBuffer keeps the head of a child process's stderr and always
+// accepts the rest, so a noisy toolchain download cannot fill the pipe
+// and stall the wait.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	n   int
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.max > 0 && b.n < b.max {
+		room := b.max - b.n
+		if room > len(p) {
+			room = len(p)
+		}
+		_, _ = b.buf.Write(p[:room])
+	}
+	b.n += len(p)
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
+
+func goDirsMatch(a, b string) bool {
+	if goDirKey(a) == goDirKey(b) {
 		return true
 	}
-	return len(fields) == 3 && fields[0] == "//" && fields[1] == "+build" && fields[2] == "ignore"
+	ae, aerr := filepath.EvalSymlinks(a)
+	be, berr := filepath.EvalSymlinks(b)
+	if aerr != nil || berr != nil {
+		return false
+	}
+	return goDirKey(ae) == goDirKey(be)
+}
+
+func goDirKey(dir string) string {
+	dir = filepath.Clean(dir)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	return dir
+}
+
+// lookupGoBinary finds the go executable on the PATH the verify command
+// will use. exec.Command looks up a bare name in this process's PATH,
+// which can be a different go than the one the step gate runs.
+func lookupGoBinary(env []string) string {
+	names := []string{"go"}
+	if runtime.GOOS == "windows" {
+		names = []string{"go.exe", "go"}
+	}
+	for _, dir := range filepath.SplitList(envPathValue(env, "PATH")) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		for _, name := range names {
+			cand := filepath.Join(dir, name)
+			info, err := os.Stat(cand)
+			if err == nil && !info.IsDir() {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func envPathValue(env []string, key string) string {
+	prefix := key + "="
+	for _, item := range env {
+		if len(item) >= len(prefix) && strings.EqualFold(item[:len(prefix)], prefix) {
+			return item[len(prefix):]
+		}
+	}
+	return ""
+}
+
+// goBuildMatch reports whether name in dir is part of the package the
+// current toolchain would compile. known is false when the file cannot be
+// read or its build line does not parse.
+func goBuildMatch(dir, name string) (kept, known bool) {
+	if dir == "" || name == "" {
+		return false, false
+	}
+	match, err := build.Default.MatchFile(dir, name)
+	if err != nil {
+		return false, false
+	}
+	return match, true
+}
+
+// goBuildFileCounts is the conservative read of goBuildMatch: a file that
+// cannot be judged still counts, so a missing tree keeps today's command.
+// A file MatchFile rejects does not count.
+func goBuildFileCounts(dir, name string) bool {
+	kept, known := goBuildMatch(dir, name)
+	return !known || kept
+}
+
+func goPackageFileExists(dir, rel string) bool {
+	if dir == "" || rel == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, path.Base(rel)))
+	return err == nil && !info.IsDir()
+}
+
+func goPackageDir(projectPath, rel string) string {
+	if projectPath == "" {
+		return ""
+	}
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" {
+		return projectPath
+	}
+	return filepath.Join(projectPath, filepath.FromSlash(dir))
+}
+
+// goTaskTouchedGoInput reports a Go file, or a cgo/assembly file beside
+// one, among the task paths. Markdown and other non-Go edits are not it.
+func goTaskTouchedGoInput(projectPath string, files []string) bool {
+	for _, file := range files {
+		if isTaskGoInput(projectPath, taskRelativePath(projectPath, file)) {
+			return true
+		}
+	}
+	return false
 }
 
 // fileDeclaresMain reads the package clause. Comments and build tags before
@@ -1066,6 +2128,10 @@ func goVerifyHasUnscopedFailure(output string) bool {
 			continue
 		}
 		lower := strings.ToLower(line)
+		// "build constraints exclude all Go files" is a load error: the
+		// directory was named and is not a package in this context. The
+		// selector must not name it. Washing the line out would hide a
+		// command that never compiled the task.
 		if strings.HasPrefix(lower, "go:") ||
 			strings.Contains(lower, "cannot find main module") ||
 			strings.Contains(lower, "no go files") ||
