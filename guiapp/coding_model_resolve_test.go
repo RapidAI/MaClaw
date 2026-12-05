@@ -11,15 +11,25 @@ import (
 func TestCodingModelSessionResolver(t *testing.T) {
 	t.Run("empty config", func(t *testing.T) {
 		app := newProjectSearchTestApp(t)
-		if got := app.GetCodingLLMConfig(); got.Model != "" || got.URL != "" {
+		h := &IMMessageHandler{app: app}
+		// A fresh file has no saved assignment. Coding follows the built-in
+		// current provider, and reading it does not store a coding pair.
+		want := defaultMaclawLLMProviders()[0]
+		if got := app.GetCodingLLMConfig(); got.Model != want.Model || got.URL != want.URL || got.Profile != maclawLLMProfileCoding || got.RouteSource != "base" {
 			t.Fatalf("empty config coding = %+v", got)
 		}
-		h := &IMMessageHandler{app: app}
-		if got := h.codingPlanLLMConfigForSession(""); got.Model != "" {
+		if got := h.codingPlanLLMConfigForSession(""); got.Model != want.Model || got.RouteSource == mcpCallerModelRoute {
 			t.Fatalf("empty plan = %+v", got)
 		}
-		if got := h.codingLLMConfigForSession(""); got.Model != "" {
+		if got := h.codingLLMConfigForSession(""); got.Model != want.Model || got.Profile != maclawLLMProfileCoding {
 			t.Fatalf("empty implementation = %+v", got)
+		}
+		cfg, err := app.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MaclawLLMProfiles != nil && (cfg.MaclawLLMProfiles.CodingImplement.ProviderID != "" || cfg.MaclawLLMProfiles.CodingImplement.Model != "") {
+			t.Fatalf("empty config stored a coding pair: %+v", cfg.MaclawLLMProfiles.CodingImplement)
 		}
 	})
 
@@ -88,12 +98,13 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			t.Fatalf("fast route replaced implementation %+v", got)
 		}
 
-		cfg, err := app.LoadConfig()
-		if err != nil || cfg.MaclawLLMProfiles == nil {
+		state, err := app.GetMaclawLLMProfilePanelState()
+		if err != nil {
 			t.Fatal(err)
 		}
-		cfg.MaclawLLMProfiles.Horizon.Executor = corelib.MaclawLLMProfile{ProviderID: "local", Model: "horizon-exec"}
-		if err := app.SaveConfig(cfg); err != nil {
+		profiles := state.Profiles
+		profiles.Horizon.Executor = corelib.MaclawLLMProfile{ProviderID: "local", Model: "horizon-exec"}
+		if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err != nil {
 			t.Fatal(err)
 		}
 		overridden := h.horizonModelForRole("executor", app.GetCodingLLMConfig())
@@ -225,7 +236,7 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		if err != nil || choice.CodingFollows || choice.CodingModel != "other-coder" || choice.CodingProviderID != "local" {
 			t.Fatalf("pinned coding choice = %+v err %v", choice, err)
 		}
-		if choice.FollowsAssignment || choice.Model != "assistant-model" {
+		if !choice.FollowsAssignment || choice.Model != "assistant-model" {
 			t.Fatalf("coding pin changed review %+v", choice)
 		}
 	})
@@ -243,13 +254,7 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			t.Fatalf("legacy json filled coding implement %+v", profiles.CodingImplement)
 		}
 		app := newTaskLLMTestApp(t)
-		if err := app.SaveConfig(corelib.AppConfig{
-			MaclawLLMProviders:       roleTestProviders(),
-			MaclawLLMCurrentProvider: "Local",
-			MaclawLLMProfiles:        &profiles,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		saveCodingProfiles(t, app, profiles.Coding, profiles.CodingImplement)
 		if got := app.GetCodingLLMConfig(); got.Model != "saved-coding" || got.ProviderID != "local" {
 			t.Fatalf("loaded legacy coding chain = %+v", got)
 		}
@@ -262,21 +267,40 @@ func TestCodingModelSessionResolver(t *testing.T) {
 
 func saveCodingProfiles(t *testing.T, app *App, review, coding corelib.MaclawLLMProfile) {
 	t.Helper()
-	if err := app.SaveConfig(corelib.AppConfig{
-		MaclawLLMProviders:       roleTestProviders(),
-		MaclawLLMCurrentProvider: "Local",
-		HubRoleModels: corelib.MaclawLLMHubRoleModels{
-			Foreground:  "fg-model",
-			Background:  "bg-model",
-			ComputerUse: "cu-model",
-		},
-		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:         maclawLLMProfilesVersion,
-			Assistant:       corelib.MaclawLLMProfile{ProviderID: "local", Model: "assistant-model"},
-			Coding:          review,
-			CodingImplement: coding,
-		},
-	}); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
+	// A second SaveConfig keeps the profiles already on disk. Assignments
+	// change through the profile writer, which is what the settings card uses.
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := append([]corelib.MaclawLLMProvider(nil), cfg.MaclawLLMProviders...)
+	for i := range providers {
+		if maclawLLMProviderIDForRead(providers[i]) != "local" {
+			continue
+		}
+		for _, model := range []string{review.Model, coding.Model} {
+			if model == "" {
+				continue
+			}
+			markMaclawLLMProviderVisionTested(&providers[i], model, false)
+		}
+	}
+	if err := app.SaveMaclawLLMProviders(providers, cfg.MaclawLLMCurrentProvider); err != nil {
+		t.Fatalf("SaveMaclawLLMProviders: %v", err)
+	}
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := state.Profiles
+	profiles.Coding = review
+	if review.ProviderID == "" || review.Model == "" {
+		profiles.Coding = corelib.MaclawLLMProfile{InheritAssistant: true}
+	} else {
+		profiles.Coding.InheritAssistant = false
+	}
+	profiles.CodingImplement = coding
+	if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles: %v", err)
 	}
 }

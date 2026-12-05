@@ -114,6 +114,11 @@ type stickyCodingWorkbenchMemory struct {
 	PlanReviewRunning bool `json:"plan_review_running,omitempty"`
 	// StepStatuses is live Todo status for the active multi-step plan.
 	StepStatuses []codingWorkbenchStepStatus `json:"step_statuses,omitempty"`
+	// RuntimeTaskID is the opaque durable ledger task whose read-only children
+	// the workbench subagent chip enumerates. Written only when children are
+	// admitted (local and remote spawn); it never carries semantics beyond a
+	// ledger reference.
+	RuntimeTaskID string `json:"runtime_task_id,omitempty"`
 	// DisplayedStepRound is the checklist window. Zero publishes every step
 	// (the first plan, or a full replace). A resume increments it. Sticky
 	// rows from earlier rounds stay for the next continue.
@@ -1140,6 +1145,27 @@ func (h *IMMessageHandler) setStickyCodingRequirementRestatement(userID, restate
 	}
 	h.updateStickyCodingWorkbenchMemory(userID, func(mem *stickyCodingWorkbenchMemory) {
 		mem.RequirementRestatement = truncateRunesForSubAgent(strings.TrimSpace(restatement), 400)
+	})
+}
+
+// noteStickyCodingRuntimeTask records the durable ledger parent whose read-only
+// children the workbench subagent chip enumerates. Written at admission time
+// with a debounced persist: the chip reads the in-memory map, and the sticky
+// flush covers durability. The id stays an opaque ledger reference.
+func (h *IMMessageHandler) noteStickyCodingRuntimeTask(userID, runtimeTaskID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	runtimeTaskID = strings.TrimSpace(runtimeTaskID)
+	if userID == "" || runtimeTaskID == "" {
+		return
+	}
+	h.updateStickyCodingWorkbenchMemoryOpts(userID, false, func(mem *stickyCodingWorkbenchMemory) {
+		if mem.RuntimeTaskID == runtimeTaskID {
+			return
+		}
+		mem.RuntimeTaskID = runtimeTaskID
 	})
 }
 

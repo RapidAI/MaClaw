@@ -96,6 +96,32 @@ func (r *ChildExecutionRegistry) CancelParent(parentTaskID string) {
 	}
 }
 
+// CancelChild cancels one currently live child execution under parentTaskID.
+// Unknown pairs are a no-op: the durable CancelTask still records the
+// cancellation and a late executor callback cannot resurrect it. Like
+// CancelParent, the entry stays in place until the dispatch goroutine returns
+// and calls release, preserving the simple ownership rule.
+func (r *ChildExecutionRegistry) CancelChild(parentTaskID, childTaskID string) {
+	if r == nil {
+		return
+	}
+	parentTaskID, childTaskID = strings.TrimSpace(parentTaskID), strings.TrimSpace(childTaskID)
+	if parentTaskID == "" || childTaskID == "" {
+		return
+	}
+	r.mu.Lock()
+	var cancel context.CancelFunc
+	if children := r.byParent[parentTaskID]; children != nil {
+		if entry := children[childTaskID]; entry != nil && entry.cancel != nil {
+			cancel = entry.cancel
+		}
+	}
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // CancelAll interrupts every live child during host shutdown. Entries are
 // cleared before invoking callbacks so late release functions remain harmless.
 func (r *ChildExecutionRegistry) CancelAll() {

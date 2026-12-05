@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -2742,7 +2743,9 @@ func (h *IMMessageHandler) runCodingExecFromCheckpoint(userID, action string, st
 // reviewCodingExecChildResults begins a fresh, explicit parent review attempt
 // only after Runtime confirms every child has delivered its bounded result. It
 // never uses an old parent transcript, command, tool argument, or prior model
-// context. The only injected evidence is a small child summary plus digest.
+// context. The only injected evidence is the host ledger for that child:
+// status, paths the host opened, and a localization file or symbol the host
+// already accepted against those paths. The child's own message stays behind.
 func (h *IMMessageHandler) reviewCodingExecChildResults(userID string, state *v2.WorkflowState, cp codingExecCheckpoint, onProgress func(string), onToken func(string), parentLoop *LoopContext) *IMAgentResponse {
 	targets := childHandoffTaskItemsFromResults(cp.Tasks, cp.Results)
 	if len(targets) == 0 {
@@ -2802,46 +2805,525 @@ func codingRuntimeChildReviewContext(continuation *codingruntime.ParentContinuat
 		return ""
 	}
 	const maxResults = 8
+	// 360 runes bound the opened-file list. Localization lines are kept
+	// separately inside codingRuntimeChildReviewSummary.
 	const maxSummaryRunes = 360
 	var b strings.Builder
-	b.WriteString("## Runtime child-result review\n")
-	b.WriteString("This is a fresh review attempt. Treat these bounded findings as evidence to verify; do not assume or replay any prior parent tool action.\n")
+	b.WriteString(codingChildReviewContextHeader + "\n")
+	b.WriteString("This is a fresh review attempt. The lines below are host facts from the child ledger. Read the named files and file your own report. Do not replay a command or a prior parent tool action.\n")
 	for i, result := range continuation.ChildResults {
 		if i >= maxResults {
 			break
 		}
-		fmt.Fprintf(&b, "- Child %d (%s): %s\n  Evidence digest: %s\n", i+1, result.Status, codingRuntimeChildReviewSummary(result.Summary, maxSummaryRunes), truncateRunesV2(strings.TrimSpace(result.EvidenceDigest), 160))
+		fmt.Fprintf(&b, "- Child %d (%s): %s\n", i+1, codingHandoffStatusWord(result.Status), codingRuntimeChildReviewSummary(result.Status, result.Summary, maxSummaryRunes))
+		if digest := codingHandoffDigestText(result.EvidenceDigest); digest != "" {
+			fmt.Fprintf(&b, "  Evidence digest: %s\n", digest)
+		}
 	}
 	return strings.TrimSpace(b.String())
 }
 
-// codingRuntimeChildReviewSummary preserves concise findings while refusing to
-// inject a command/tool-shaped line into a fresh parent prompt. Runtime never
-// stores raw tool payloads, but this additional host boundary also prevents a
-// child model from smuggling echoed command text through its summary.
-func codingRuntimeChildReviewSummary(value string, limit int) string {
-	var safe []string
-	inCodeFence := false
-	for _, line := range strings.Split(strings.TrimSpace(value), "\n") {
-		trimmed := strings.TrimSpace(line)
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(trimmed, "```") {
-			inCodeFence = !inCodeFence
-			continue
-		}
-		if inCodeFence || trimmed == "" ||
-			strings.Contains(lower, "ssh_bash") || strings.Contains(lower, "tool:") ||
-			strings.Contains(lower, "command:") || strings.HasPrefix(lower, "$ ") ||
-			strings.HasPrefix(lower, "rm ") || strings.HasPrefix(lower, "curl ") ||
-			strings.HasPrefix(lower, "powershell ") || strings.HasPrefix(lower, "cmd ") ||
-			strings.HasPrefix(lower, "bash ") || strings.HasPrefix(lower, "sh ") ||
-			strings.HasPrefix(lower, "python ") || strings.HasPrefix(lower, "go ") ||
-			strings.HasPrefix(lower, "git ") || strings.Contains(lower, "```") {
-			continue
-		}
-		safe = append(safe, trimmed)
+// codingReadOnlyChildHandoffSummary is the only text a read-only child may
+// leave for a later parent attempt. Each line is a host fact: the status
+// enum, counts the host incremented, paths the host opened, and localization
+// fields the host already accepted and checked against those paths.
+// root_cause_symbol is copied only when that token occurred in source text
+// the host returned for the opened file. The model's message, causal
+// sentences, reproduction text, and command arguments stay on the child
+// and are not copied. observed is keyed by the opened path; a nil map
+// omits the symbol.
+func codingReadOnlyChildHandoffSummary(status codingruntime.TaskStatus, iterations, toolCalls int, filesRead []string, evidence *CodingSubAgentLocalizationEvidence, observed map[string]map[string]struct{}) string {
+	if iterations < 0 {
+		iterations = 0
 	}
-	return truncateRunesV2(strings.Join(safe, " "), limit)
+	if toolCalls < 0 {
+		toolCalls = 0
+	}
+	files, _ := codingHandoffFileLines(filesRead, localizationRootFile(evidence))
+	lines := []string{
+		codingHandoffStatusLine(status),
+		fmt.Sprintf("iterations=%d tool_calls=%d", iterations, toolCalls),
+	}
+	// Localization is the fact the next attempt reviews. It is written before
+	// the file list so a later prefix trim cannot drop the cause and keep
+	// only the extra paths.
+	lines = append(lines, codingHandoffLocalizationLines(filesRead, evidence, observed)...)
+	lines = append(lines, files...)
+	return strings.Join(lines, "\n")
+}
+
+func codingReadOnlyChildRefusal(status codingruntime.TaskStatus, reason string) codingruntime.ChildTaskResult {
+	summary := codingHandoffStatusLine(status)
+	switch reason {
+	case "role", "policy", "cancelled", "no_result":
+		summary += "\nreason=" + reason
+	}
+	return codingruntime.ChildTaskResult{Status: status, Summary: summary}
+}
+
+// codingRuntimeChildReviewSummary renders a stored child summary for a fresh
+// parent prompt. Only host-fact lines are kept. Model prose, including a
+// sentence that names a file or a command, does not match the ledger schema
+// and is dropped. The status word comes from the result enum, not from the
+// stored text.
+//
+// Accepted localization is one bounded line per field, so it is kept even
+// when it lands after the file list in an older row. limit trims only the
+// extra files_read lines. A stored row can claim at most codingHandoffMaxFiles
+// of those paths; further copies are ignored.
+func codingRuntimeChildReviewSummary(status codingruntime.TaskStatus, summary string, limit int) string {
+	statusLine := codingHandoffStatusLine(status)
+	const (
+		kindIterations = "iterations"
+		kindCount      = "files_read_count"
+		kindFile       = "root_cause_file"
+		kindSymbol     = "root_cause_symbol"
+		kindConfidence = "confidence"
+		kindResearch   = "research_decision"
+		kindReason     = "reason"
+		kindRead       = "files_read"
+	)
+	found := map[string]string{}
+	var files []string
+	for _, line := range strings.Split(summary, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == statusLine || !codingHandoffFactLine(line) {
+			continue
+		}
+		kind := codingHandoffFactKind(line)
+		if kind == kindRead {
+			if len(files) < codingHandoffMaxFiles {
+				files = append(files, line)
+			}
+			continue
+		}
+		if _, ok := found[kind]; ok {
+			continue
+		}
+		found[kind] = line
+	}
+	lines := []string{statusLine}
+	for _, kind := range []string{kindIterations, kindReason, kindCount, kindFile, kindSymbol, kindConfidence, kindResearch} {
+		if line, ok := found[kind]; ok {
+			lines = append(lines, line)
+		}
+	}
+	var b strings.Builder
+	for _, line := range lines {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(line)
+	}
+	for _, line := range files {
+		next := line
+		if b.Len() > 0 {
+			next = " " + line
+		}
+		if limit > 0 && utf8.RuneCountInString(b.String()+next) > limit {
+			break
+		}
+		b.WriteString(next)
+	}
+	if b.Len() == 0 {
+		return statusLine
+	}
+	return b.String()
+}
+
+func codingHandoffFactKind(line string) string {
+	switch {
+	case strings.HasPrefix(line, "iterations="):
+		return "iterations"
+	case strings.HasPrefix(line, "files_read_count="):
+		return "files_read_count"
+	case strings.HasPrefix(line, "files_read="):
+		return "files_read"
+	case strings.HasPrefix(line, "root_cause_file="):
+		return "root_cause_file"
+	case strings.HasPrefix(line, "root_cause_symbol="):
+		return "root_cause_symbol"
+	case strings.HasPrefix(line, "confidence="):
+		return "confidence"
+	case strings.HasPrefix(line, "research_decision="):
+		return "research_decision"
+	case strings.HasPrefix(line, "reason="):
+		return "reason"
+	default:
+		return ""
+	}
+}
+
+func codingHandoffStatusLine(status codingruntime.TaskStatus) string {
+	return "read-only child status=" + codingHandoffStatusWord(status)
+}
+
+func codingHandoffStatusWord(status codingruntime.TaskStatus) string {
+	switch status {
+	case codingruntime.TaskQueued, codingruntime.TaskRunning, codingruntime.TaskWaitingApproval, codingruntime.TaskWaitingChild,
+		codingruntime.TaskInterrupted, codingruntime.TaskCompleted, codingruntime.TaskFailed, codingruntime.TaskBlocked, codingruntime.TaskCancelled:
+		return string(status)
+	default:
+		return string(codingruntime.TaskFailed)
+	}
+}
+
+func codingHandoffDigestText(value string) string {
+	value = strings.TrimSpace(value)
+	const prefix = "sha256:"
+	if len(value) != len(prefix)+64 || !strings.HasPrefix(value, prefix) {
+		return ""
+	}
+	for _, r := range value[len(prefix):] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return ""
+		}
+	}
+	return value
+}
+
+func codingHandoffFactLine(line string) bool {
+	switch {
+	case strings.HasPrefix(line, "iterations="):
+		var iterations, toolCalls int
+		_, err := fmt.Sscanf(line, "iterations=%d tool_calls=%d", &iterations, &toolCalls)
+		return err == nil && iterations >= 0 && toolCalls >= 0 && fmt.Sprintf("iterations=%d tool_calls=%d", iterations, toolCalls) == line
+	case strings.HasPrefix(line, "files_read_count="):
+		var count int
+		_, err := fmt.Sscanf(line, "files_read_count=%d", &count)
+		return err == nil && count >= 0 && fmt.Sprintf("files_read_count=%d", count) == line
+	case strings.HasPrefix(line, "files_read="):
+		return codingHandoffKeyedPath(line, "files_read=")
+	case strings.HasPrefix(line, "root_cause_file="):
+		return codingHandoffKeyedPath(line, "root_cause_file=")
+	case strings.HasPrefix(line, "root_cause_symbol="):
+		return codingHandoffSymbolOK(strings.TrimPrefix(line, "root_cause_symbol="))
+	case strings.HasPrefix(line, "confidence="):
+		rest := strings.TrimPrefix(line, "confidence=")
+		var value float64
+		if _, err := fmt.Sscanf(rest, "%f", &value); err != nil || value <= 0 || value > 1 {
+			return false
+		}
+		return rest == fmt.Sprintf("%.2f", value)
+	case strings.HasPrefix(line, "research_decision="):
+		switch strings.TrimPrefix(line, "research_decision=") {
+		case "searched", "not_needed", "unavailable":
+			return true
+		default:
+			return false
+		}
+	case strings.HasPrefix(line, "reason="):
+		switch strings.TrimPrefix(line, "reason=") {
+		case "role", "policy", "cancelled", "no_result":
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func codingHandoffKeyedPath(line, key string) bool {
+	path := strings.TrimPrefix(line, key)
+	if path != strings.TrimSpace(path) || strings.Contains(path, `\`) {
+		return false
+	}
+	return codingHandoffPathOK(path) && key+path == line
+}
+
+const codingHandoffMaxFiles = 8
+
+// codingHandoffMaxObservedSymbols bounds the identifier set kept for one
+// opened file. Further tokens are dropped, so a symbol past the cap is
+// omitted rather than accepted unread.
+const codingHandoffMaxObservedSymbols = 8192
+
+func codingHandoffFileLines(files []string, prefer string) ([]string, int) {
+	seen := make(map[string]struct{}, len(files))
+	clean := make([]string, 0, len(files))
+	for _, file := range files {
+		file = filepath.ToSlash(strings.TrimSpace(file))
+		if !codingHandoffPathOK(file) {
+			continue
+		}
+		if _, ok := seen[file]; ok {
+			continue
+		}
+		seen[file] = struct{}{}
+		clean = append(clean, file)
+	}
+	sort.Strings(clean)
+	clean = codingHandoffPreferFile(clean, prefer)
+	count := len(clean)
+	if len(clean) > codingHandoffMaxFiles {
+		clean = clean[:codingHandoffMaxFiles]
+	}
+	lines := []string{fmt.Sprintf("files_read_count=%d", count)}
+	for _, file := range clean {
+		lines = append(lines, "files_read="+file)
+	}
+	return lines, count
+}
+
+func codingHandoffPreferFile(files []string, prefer string) []string {
+	prefer = filepath.ToSlash(strings.TrimSpace(prefer))
+	if prefer == "" || len(files) == 0 {
+		return files
+	}
+	idx := -1
+	for i, file := range files {
+		if sameLocalizationPath(file, prefer) {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		return files
+	}
+	out := make([]string, 0, len(files))
+	out = append(out, files[idx])
+	out = append(out, files[:idx]...)
+	out = append(out, files[idx+1:]...)
+	return out
+}
+
+func localizationRootFile(evidence *CodingSubAgentLocalizationEvidence) string {
+	if evidence == nil {
+		return ""
+	}
+	return evidence.RootCauseFile
+}
+
+func codingHandoffLocalizationLines(files []string, evidence *CodingSubAgentLocalizationEvidence, observed map[string]map[string]struct{}) []string {
+	if evidence == nil {
+		return nil
+	}
+	if err := validateLocalizationEvidence(evidence, ""); err != nil {
+		return nil
+	}
+	claimed := filepath.ToSlash(strings.TrimSpace(evidence.RootCauseFile))
+	hostFile := ""
+	for _, file := range files {
+		file = filepath.ToSlash(strings.TrimSpace(file))
+		if codingHandoffPathOK(file) && sameLocalizationPath(file, claimed) {
+			hostFile = file
+			break
+		}
+	}
+	if hostFile == "" {
+		return nil
+	}
+	lines := []string{"root_cause_file=" + hostFile}
+	if symbol := strings.TrimSpace(evidence.RootCauseSymbol); codingHandoffSymbolSeen(symbol, codingHandoffSymbolsFor(hostFile, observed)) {
+		lines = append(lines, "root_cause_symbol="+symbol)
+	}
+	lines = append(lines, fmt.Sprintf("confidence=%.2f", evidence.Confidence))
+	switch strings.ToLower(strings.TrimSpace(evidence.ResearchDecision)) {
+	case "searched", "not_needed", "unavailable":
+		lines = append(lines, "research_decision="+strings.ToLower(strings.TrimSpace(evidence.ResearchDecision)))
+	}
+	return lines
+}
+
+// codingHandoffPathOK accepts a path the host opened. Whitespace, a URL, and
+// shell metacharacters are rejected, so a model-chosen path cannot carry a
+// command into the parent prompt. A real file with such a name is omitted.
+func codingHandoffPathOK(path string) bool {
+	if path == "" || path != strings.TrimSpace(path) || path != filepath.ToSlash(path) {
+		return false
+	}
+	if strings.Contains(path, "://") || utf8.RuneCountInString(path) > 240 {
+		return false
+	}
+	if err := validateLocalizationEvidencePath("path", path); err != nil {
+		return false
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+		switch r {
+		case ';', '|', '&', '$', '`', '<', '>', '(', ')', '{', '}', '[', ']', '!', '*', '?', '~', '#', '"', '\'', '\\':
+			return false
+		}
+	}
+	return true
+}
+
+func codingHandoffSymbolOK(symbol string) bool {
+	if symbol == "" || symbol != strings.TrimSpace(symbol) || utf8.RuneCountInString(symbol) > 160 {
+		return false
+	}
+	for _, r := range symbol {
+		if codingHandoffSymbolRune(r) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func codingHandoffSymbolRune(r rune) bool {
+	return r == '_' || r == '.' || r == ':' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// codingHandoffAccumulateSymbols records maximal identifier tokens from source
+// text the host returned for path. The text itself is not kept.
+func codingHandoffAccumulateSymbols(dst *map[string]map[string]struct{}, path, source string) {
+	if dst == nil {
+		return
+	}
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	if path == "" || source == "" {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string]map[string]struct{})
+	}
+	tokens := (*dst)[path]
+	if tokens == nil {
+		tokens = make(map[string]struct{})
+		(*dst)[path] = tokens
+	}
+	if len(tokens) >= codingHandoffMaxObservedSymbols {
+		return
+	}
+	codingHandoffCollectSymbols(source, tokens)
+}
+
+func codingHandoffCollectSymbols(text string, tokens map[string]struct{}) {
+	if tokens == nil || text == "" {
+		return
+	}
+	start := -1
+	flush := func(end int) {
+		if start < 0 {
+			return
+		}
+		tok := text[start:end]
+		start = -1
+		if !codingHandoffTokenKeep(tok) || len(tokens) >= codingHandoffMaxObservedSymbols {
+			return
+		}
+		tokens[tok] = struct{}{}
+	}
+	for i, r := range text {
+		if codingHandoffSymbolRune(r) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		flush(i)
+	}
+	flush(len(text))
+}
+
+func codingHandoffTokenKeep(tok string) bool {
+	if tok == "" || utf8.RuneCountInString(tok) > 160 {
+		return false
+	}
+	for _, r := range tok {
+		if r != '_' && r != '.' && r != ':' {
+			return true
+		}
+	}
+	return false
+}
+
+func codingHandoffCopySymbols(src map[string]map[string]struct{}) map[string]map[string]struct{} {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]struct{}, len(src))
+	for path, tokens := range src {
+		copied := make(map[string]struct{}, len(tokens))
+		for token := range tokens {
+			copied[token] = struct{}{}
+		}
+		out[path] = copied
+	}
+	return out
+}
+
+func codingHandoffSymbolsFrom(text string) map[string]struct{} {
+	tokens := make(map[string]struct{})
+	codingHandoffCollectSymbols(text, tokens)
+	return tokens
+}
+
+func codingHandoffSymbolsFor(hostFile string, observed map[string]map[string]struct{}) map[string]struct{} {
+	if len(observed) == 0 || hostFile == "" {
+		return nil
+	}
+	if tokens, ok := observed[hostFile]; ok {
+		return tokens
+	}
+	for path, tokens := range observed {
+		path = filepath.ToSlash(strings.TrimSpace(path))
+		if path == hostFile || sameLocalizationPath(path, hostFile) {
+			return tokens
+		}
+	}
+	return nil
+}
+
+// codingHandoffSymbolSeen reports that symbol is a token the host returned,
+// or a dot/colon-separated piece of one. A character-class match is not enough.
+func codingHandoffSymbolSeen(symbol string, tokens map[string]struct{}) bool {
+	if !codingHandoffSymbolOK(symbol) || len(tokens) == 0 {
+		return false
+	}
+	if _, ok := tokens[symbol]; ok {
+		return true
+	}
+	for token := range tokens {
+		if codingHandoffSymbolComponent(token, symbol) {
+			return true
+		}
+	}
+	return false
+}
+
+func codingHandoffSymbolComponent(token, symbol string) bool {
+	if symbol == "" || symbol == token || len(symbol) > len(token) {
+		return false
+	}
+	from := 0
+	for from <= len(token)-len(symbol) {
+		rel := strings.Index(token[from:], symbol)
+		if rel < 0 {
+			return false
+		}
+		start := from + rel
+		end := start + len(symbol)
+		if codingHandoffSymbolBounded(token, start, end) {
+			return true
+		}
+		from = start + 1
+	}
+	return false
+}
+
+func codingHandoffSymbolBounded(token string, start, end int) bool {
+	if start > 0 {
+		r, size := utf8.DecodeLastRuneInString(token[:start])
+		if size <= 0 || !codingHandoffSymbolSeparator(r) {
+			return false
+		}
+	}
+	if end < len(token) {
+		r, size := utf8.DecodeRuneInString(token[end:])
+		if size <= 0 || !codingHandoffSymbolSeparator(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func codingHandoffSymbolSeparator(r rune) bool {
+	return r == '.' || r == ':'
 }
 
 func (h *IMMessageHandler) runCodingExecChildReviewTargetsLocal(userID string, state *v2.WorkflowState, cp codingExecCheckpoint, targets []*v2.TaskItem, continuations map[int]*codingruntime.ParentContinuation, onProgress func(string), onToken func(string), parentLoop *LoopContext) *IMAgentResponse {

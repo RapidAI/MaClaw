@@ -4288,6 +4288,13 @@ func mcpFillTaskView(primary, fallback mcpTaskView) mcpTaskView {
 	if strings.TrimSpace(primary.ModelEffective) == "" {
 		primary.ModelEffective = fallback.ModelEffective
 	}
+	// The desktop task snapshot has the review pin only. An idle read keeps
+	// the coding pair create stored on the session holder, as one pair.
+	if strings.TrimSpace(primary.CodingProvider) == "" && strings.TrimSpace(primary.CodingModel) == "" &&
+		strings.TrimSpace(fallback.CodingProvider) != "" && strings.TrimSpace(fallback.CodingModel) != "" {
+		primary.CodingProvider = fallback.CodingProvider
+		primary.CodingModel = fallback.CodingModel
+	}
 	if strings.TrimSpace(primary.WorkDirRequested) == "" {
 		primary.WorkDirRequested = fallback.WorkDirRequested
 	}

@@ -312,6 +312,26 @@ func TestLocalCodingRouteTurn_HubManagedAttachesWorkflowHints(t *testing.T) {
 	}
 }
 
+func TestCodingReviewRouteSkipsVisionRewrite(t *testing.T) {
+	app := &App{}
+	app.ohModules.modelRouter = llm.NewModelRouter(map[string]llm.ModelRoute{
+		string(llm.TaskVision): {Model: "vision-route", URL: "https://vision.example/v1"},
+	})
+	h := &IMMessageHandler{app: app}
+	cfg := corelib.MaclawLLMConfig{
+		URL: "https://review.example/v1", Model: "deepseek-reasoner",
+		Profile: "coding", RouteSource: codingReviewModelRoute, SupportsVision: false,
+	}
+	got := h.applyCodingRoutePreference("owner", cfg, true)
+	if got.Model != "deepseek-reasoner" || got.URL != cfg.URL || got.SupportsVision || got.RouteSource != codingReviewModelRoute {
+		t.Fatalf("vision preference replaced the review model: %+v", got)
+	}
+	direct := h.routeLLMConfigForCodingVision(cfg)
+	if direct.Model != cfg.Model || direct.SupportsVision || direct.RouteSource != codingReviewModelRoute {
+		t.Fatalf("vision helper replaced the review model: %+v", direct)
+	}
+}
+
 func TestRemoteCodingRouteTurnKeepsCodingProfileSnapshot(t *testing.T) {
 	app := &App{}
 	app.ohModules.modelRouter = llm.NewModelRouter(map[string]llm.ModelRoute{

@@ -150,6 +150,9 @@ func (c *remoteCodingCallbacks) executeSpawnRemoteCodingAgent(args map[string]in
 			return codingSpawnRemoteFailure("spawn_coding_agent: runtime parent attempt is no longer running")
 		}
 	}
+	if c.bugInvestigationNeedsReviewChild() && codingSpawnHasWorker(specs) {
+		return codingSpawnRemoteFailure("spawn_coding_agent: " + codingReviewChildRequiredMessage)
+	}
 	if codingSpawnHasWorker(specs) {
 		return c.executeIsolatedRemoteWorkerSpawn(specs)
 	}
@@ -250,6 +253,11 @@ func (c *remoteCodingCallbacks) executeLedgerReadOnlyRemoteSpawn(specs []codingS
 	// runs after the parent has stopped and can only deliver its bounded result
 	// to a later explicit parent Attempt.
 	store := parent.runtimeStore
+	// The workbench subagent chip enumerates this task's children; record the
+	// ledger parent on the sticky workbench memory for the binding to read.
+	if parent.handler != nil {
+		parent.handler.noteStickyCodingRuntimeTask(parent.taskPermissionOwnerID(), parent.runtimeAttempt.TaskID)
+	}
 	for i, handle := range handles {
 		child := parent.newReadOnlyNestedRemoteCodingAgent(specs[i], c)
 		prober := newGUIRemoteWorkspaceProber(parent.handler, parent.sessionID, parent.projectDir, remoteTarget)
@@ -289,7 +297,9 @@ func runAdmittedRemoteReadOnlyChild(store codingruntime.Store, parentTaskID stri
 
 func (parent *RemoteCodingSubAgent) newReadOnlyNestedRemoteCodingAgent(spec codingSpawnSpec, _ *remoteCodingCallbacks) *RemoteCodingSubAgent {
 	childExecution := newCodingChildExecutionContext(parent.loopCtx, parent.httpClient, true)
-	child := NewRemoteCodingSubAgent(parent.handler, parent.cfg, parent.httpClient, parent.sessionID, parent.workDir, parent.projectDir, childExecution.loopCtx)
+	childCfg, reviewLocked := codingNestedChildLLMConfigFrom(parent.handler, parent.taskPermissionOwnerID(), parent.cfg, spec.Role)
+	child := NewRemoteCodingSubAgent(parent.handler, childCfg, parent.httpClient, parent.sessionID, parent.workDir, parent.projectDir, childExecution.loopCtx)
+	child.reviewModelLocked = reviewLocked
 	child.nestedLoopRelease = childExecution.release
 	// SSH session inheritance is transport-only. The child must resolve a fresh
 	// trusted runtime-to-semantic anchor for its own Attempt; never copy the
@@ -528,15 +538,17 @@ func (parent *RemoteCodingSubAgent) runNestedRemoteCodingAgent(spec codingSpawnS
 		return &RemoteCodingSubAgentResult{Status: "failed", Error: err.Error()}
 	}
 	childExecution := newCodingChildExecutionContext(parent.loopCtx, parent.httpClient, false)
+	childCfg, reviewLocked := codingNestedChildLLMConfigFrom(parent.handler, parent.taskPermissionOwnerID(), parent.cfg, spec.Role)
 	child := NewRemoteCodingSubAgent(
 		parent.handler,
-		parent.cfg,
+		childCfg,
 		parent.httpClient,
 		parent.sessionID,
 		workDir,
 		projectDir,
 		childExecution.loopCtx,
 	)
+	child.reviewModelLocked = reviewLocked
 	defer childExecution.release()
 	// The remote connection above is not a semantic session/root identity. The
 	// admitted child resolves its own anchor at runtime start.

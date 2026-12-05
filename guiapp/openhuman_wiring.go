@@ -179,7 +179,7 @@ func llmRoleEscalationChanged(before, after corelib.MaclawLLMConfig) bool {
 func (h *IMMessageHandler) routeCodingLLMConfig(task cllm.TaskType, primary corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
 	// A model the MCP caller chose stays on that pair. The reasoning route
 	// must not replace it after the workbench takes the turn.
-	if primary.RouteSource == mcpCallerModelRoute {
+	if primary.RouteSource == mcpCallerModelRoute || primary.RouteSource == codingReviewModelRoute {
 		return primary
 	}
 	return h.routeLLMConfigFromBase(task, primary)

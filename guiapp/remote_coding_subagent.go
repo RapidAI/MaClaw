@@ -125,6 +125,9 @@ type RemoteCodingSubAgent struct {
 	// never inferred from a prior chat/session.
 	runtimeExistingTaskID              string
 	runtimeParentContinuationAttemptID string
+	// reviewModelLocked is set when this agent was built on a usable review
+	// pair. See CodingSubAgent.reviewModelLocked.
+	reviewModelLocked bool
 	// executionCtx is set only for a detached admitted child so explicit
 	// Runtime cancellation can stop its current model/SSH wait without tying
 	// normal parent handoff completion to child cancellation.
@@ -164,10 +167,14 @@ type RemoteCodingSubAgent struct {
 // whitelist gate (codingagent.reviewerShellInvocationAllowed, review P2-1).
 func (r *RemoteCodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codingruntime.ExecutionRequest) codingruntime.ChildTaskResult {
 	if r == nil || (r.role != codingRoleExplorer && r.role != codingRoleReviewer) {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskFailed, Summary: "remote read-only child adapter requires explorer or reviewer role"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "role")
 	}
 	if !request.Attempt.Policy.ReadOnly || (ctx != nil && ctx.Err() != nil) {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskCancelled, Summary: "remote read-only child policy or context is unavailable"}
+		reason := "policy"
+		if request.Attempt.Policy.ReadOnly {
+			reason = "cancelled"
+		}
+		return codingReadOnlyChildRefusal(codingruntime.TaskCancelled, reason)
 	}
 	child := *r
 	// A child owns an independent lifecycle boundary; it starts inert (fresh
@@ -183,7 +190,7 @@ func (r *RemoteCodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request
 	child.prepareAdmittedReadOnlyChildSemanticState(request)
 	result := child.executeTask(request.Task.RequestedWork, remoteCodingSpawnRolePromptHint(child.role))
 	if result == nil {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskFailed, Summary: "remote read-only child returned no result"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "no_result")
 	}
 	status := codingruntime.TaskFailed
 	switch strings.ToLower(strings.TrimSpace(result.Status)) {
@@ -194,8 +201,8 @@ func (r *RemoteCodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request
 	case "interrupted":
 		status = codingruntime.TaskInterrupted
 	}
-	digest := codingRuntimeDigest(result.Summary + "\n" + result.Error)
-	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: result.Summary, EvidenceDigest: digest}
+	summary := codingReadOnlyChildHandoffSummary(status, result.Iterations, result.ToolCalls, result.FilesRead, result.Localization, result.hostObservedSymbols)
+	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: summary, EvidenceDigest: codingRuntimeDigest(summary)}
 }
 
 // prepareAdmittedReadOnlyChildSemanticState mirrors the local adapter. SSH is
@@ -233,20 +240,27 @@ type RemoteCodingSubAgentResult struct {
 	// It lets the workflow offer a fresh child-result review, not a retry.
 	RuntimeHandoff bool
 	// Children are internal tasks this attempt admitted. Admission is not completion.
-	Children              []v2.ChildTaskView
-	Iterations            int
-	ToolCalls             int
-	InputTokens           int
-	OutputTokens          int
-	LastPromptTokens      int
-	LastCompletionTokens  int
-	EstCostRMB            float64
-	RouteModel            string
-	RouteSource           string
-	RouteTask             string
-	RouteReason           string
-	FilesModified         []string
-	FilesCreated          []string
+	Children             []v2.ChildTaskView
+	Iterations           int
+	ToolCalls            int
+	InputTokens          int
+	OutputTokens         int
+	LastPromptTokens     int
+	LastCompletionTokens int
+	EstCostRMB           float64
+	RouteModel           string
+	RouteSource          string
+	RouteTask            string
+	RouteReason          string
+	FilesModified        []string
+	FilesCreated         []string
+	// FilesRead lists paths the host recorded after a successful remote read.
+	// The child handoff copies only these paths, never the model summary.
+	FilesRead []string
+	// hostObservedSymbols maps an opened path to identifier tokens in the
+	// source text the host returned for that read. The handoff names a
+	// symbol only from this set.
+	hostObservedSymbols   map[string]map[string]struct{}
 	DiffStat              *SubAgentDiffStat
 	Localization          *CodingSubAgentLocalizationEvidence
 	CommandsRun           []CodingSubAgentCommandResult
@@ -1005,6 +1019,8 @@ func (c *remoteCodingCallbacks) applyRemoteVerificationOutcome(result *RemoteCod
 	// Surface audit paths for sticky multi-turn memory / UI continuity.
 	result.FilesModified = uniqueSortedSubAgentStrings(filesModified)
 	result.FilesCreated = uniqueSortedSubAgentStrings(filesCreated)
+	result.FilesRead = uniqueSortedSubAgentStrings(filesRead)
+	result.hostObservedSymbols = c.hostObservedSymbols()
 	result.DiffStat = filterSubAgentDiffStatToFiles(mergeSubAgentDiffStat(nil, append(c.getRemoteNetFileLineDeltas(), c.getRemoteFileLineDeltas()...)), result.FilesModified, result.FilesCreated)
 	result.Localization = c.localization.snapshot()
 	result.CommandsRun = append([]CodingSubAgentCommandResult(nil), commandsRun...)
@@ -2226,6 +2242,42 @@ func (c *remoteCodingCallbacks) remoteFileMissingAtFinalSweep(path string) bool 
 	return false
 }
 
+func (c *remoteCodingCallbacks) noteRemoteObservedSource(path, source string) {
+	if c == nil {
+		return
+	}
+	codingHandoffAccumulateSymbols(&c.observedSymbols, path, source)
+}
+
+func (c *remoteCodingCallbacks) hostObservedSymbols() map[string]map[string]struct{} {
+	if c == nil {
+		return nil
+	}
+	return codingHandoffCopySymbols(c.observedSymbols)
+}
+
+// remoteReadObservedSource is the file text inside a numbered ssh_read_file
+// page. Status lines and the truncation trailer are not source.
+func remoteReadObservedSource(result string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(result, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" || strings.HasPrefix(line, "[remote read_file ") {
+			continue
+		}
+		tab := strings.IndexByte(line, '\t')
+		if tab <= 0 {
+			continue
+		}
+		if _, err := strconv.Atoi(line[:tab]); err != nil {
+			continue
+		}
+		b.WriteString(line[tab+1:])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func (c *remoteCodingCallbacks) trackRemoteFileRead(path string) {
 	if c == nil || strings.TrimSpace(path) == "" {
 		return
@@ -2514,14 +2566,18 @@ type remoteCodingCallbacks struct {
 	// when the next message restores a smaller limit.
 	iterationWaveSize int
 
-	eventSeq          uint64
-	firstReadSeq      uint64
-	firstSearchSeq    uint64
-	firstEditSeq      uint64
-	lastEditSeq       uint64
-	filesModified     []string
-	filesCreated      []string
-	filesRead         []string
+	eventSeq       uint64
+	firstReadSeq   uint64
+	firstSearchSeq uint64
+	firstEditSeq   uint64
+	lastEditSeq    uint64
+	filesModified  []string
+	filesCreated   []string
+	filesRead      []string
+	// observedSymbols is keyed by the slash path ssh_read_file opened.
+	// Values are identifier tokens from the numbered source lines, not the
+	// PTY trailer.
+	observedSymbols   map[string]map[string]struct{}
 	fileEdits         []remoteCodingFileAuditEvent
 	fileReads         []remoteCodingFileAuditEvent
 	fileLineDeltas    map[string]SubAgentFileDiffStat
@@ -2639,6 +2695,11 @@ func (c *remoteCodingCallbacks) RouteTurn(userText string) (corelib.MaclawLLMCon
 		return cfg, decision, true
 	}
 	h := c.agent.handler
+	// See the local RouteTurn: a review-model child is not a Hub workload upgrade.
+	if cfg.RouteSource == codingReviewModelRoute || c.agent.reviewModelLocked {
+		decision.Reason = "remote coding subagent; review model kept"
+		return cfg, decision, true
+	}
 	if isHubManagedTurnConfig(h, cfg) {
 		var loopCtx *LoopContext
 		if c.agent != nil {
@@ -4890,6 +4951,7 @@ func (c *remoteCodingCallbacks) sshReadFile(args map[string]interface{}) string 
 	result := c.execSSH(remoteReadFileRangePythonCommand(path, offset, limit), 10)
 	if remoteCodingToolOutcome(result) == "success" && remoteReadFileResultHasUsefulEvidence(result) {
 		c.trackRemoteFileRead(path)
+		c.noteRemoteObservedSource(path, remoteReadObservedSource(result))
 		c.rememberRemotePathExistence(path, true)
 		// The tool result is a numbered page for the model. Its bytes are not
 		// the file: the PTY capture trims whitespace, and rejoining numbered
@@ -6294,7 +6356,7 @@ func buildRemoteFullCodingEnvironmentPromptPreamble() string {
 - ` + remoteCodingMutatingFileContract() + `
 - 不得猜测 Skill/MCP 的旧通用入口；只有本轮实际列出的受限别名才可调用。
 - 默认自主探索与实现。已有多步规划时按步骤推进；没有规划时先短计划再动手。
-- 子代理委派：探索、调查、评审类只读工作默认用 spawn_coding_agent 派生 explorer/reviewer（干净上下文、后台执行，有界结论由后续审阅轮自动接收并继续主任务），不要把大范围检索/原文堆进本轮上下文。远程 worker 顺序执行，并只改声明过的 files。
+- 子代理委派：探索、调查、评审类只读工作默认用 spawn_coding_agent 派生 explorer/reviewer（干净上下文、后台执行，有界结论由后续审阅轮自动接收并继续主任务），不要把大范围检索/原文堆进本轮上下文。BUG 原因调查必须走这个只读后台子代理，宿主用审查模型跑它；改文件仍由本轮和 worker 用编码模型完成。远程 worker 顺序执行，并只改声明过的 files。
 - 最小必要改动。
 
 `

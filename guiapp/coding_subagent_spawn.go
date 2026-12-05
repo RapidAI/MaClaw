@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
@@ -37,7 +38,101 @@ const (
 	codingRoleWorker   = codingagent.RoleWorker   // isolated worktree implementation child
 	codingRoleExplorer = codingagent.RoleExplorer // read-only map/search
 	codingRoleReviewer = codingagent.RoleReviewer // strict read-only review
+	// codingReviewModelRoute marks a read-only child that must keep the
+	// review model. The reasoning route must not replace it.
+	codingReviewModelRoute = "coding-review"
 )
+
+// codingReviewModelForChild, when set, replaces the review-model lookup.
+// Tests install it so a child constructor does not need a saved profile.
+// It stays nil in production: the spawn path reaches this resolver, and a
+// package-level initializer would cycle.
+var codingReviewModelForChild func(*IMMessageHandler, string) corelib.MaclawLLMConfig
+
+// codingNestedChildLLMConfig is the model a spawned child runs. Bug-cause
+// investigation is a background read-only child, so explorer and reviewer use
+// the review model exactly. A worker edits files and keeps the parent's
+// coding model. An unusable review pair stays on that coding model.
+func codingNestedChildLLMConfig(parentCfg, reviewCfg corelib.MaclawLLMConfig, role codingSubAgentRole) corelib.MaclawLLMConfig {
+	if role != codingRoleExplorer && role != codingRoleReviewer {
+		return parentCfg
+	}
+	if strings.TrimSpace(reviewCfg.Model) == "" || strings.TrimSpace(reviewCfg.URL) == "" {
+		return parentCfg
+	}
+	if reviewCfg.RouteSource != mcpCallerModelRoute {
+		reviewCfg.RouteSource = codingReviewModelRoute
+	}
+	reviewCfg.EnablePromptCache = true
+	return reviewCfg
+}
+
+func codingNestedChildLLMConfigFrom(handler *IMMessageHandler, ownerID string, parentCfg corelib.MaclawLLMConfig, role codingSubAgentRole) (corelib.MaclawLLMConfig, bool) {
+	var review corelib.MaclawLLMConfig
+	switch {
+	case codingReviewModelForChild != nil:
+		review = codingReviewModelForChild(handler, ownerID)
+	case handler != nil:
+		review = handler.codingPlanLLMConfigForSession(ownerID)
+	}
+	cfg := codingNestedChildLLMConfig(parentCfg, review, role)
+	// The lock is the fact that a usable review pair was selected. Route
+	// source stays mcp-caller for that pair, and RouteTurn would otherwise
+	// attach Hub workload hints after the coding-review check.
+	locked := (role == codingRoleExplorer || role == codingRoleReviewer) &&
+		strings.TrimSpace(review.Model) != "" && strings.TrimSpace(review.URL) != ""
+	return cfg, locked
+}
+
+// codingChildReviewContextHeader is the first line of the findings the host
+// shows a fresh parent after a read-only child finishes. It is prompt text.
+// The bug-fix gate does not treat it as authorization: the model can echo it.
+const codingChildReviewContextHeader = "## Runtime child-result review"
+
+// codingReviewChildRequiredMessage blocks a root bug-fix turn from filing the
+// root cause, or editing an existing file, on the coding model. The
+// investigation is the background read-only child.
+const codingReviewChildRequiredMessage = "bug-fix edit blocked: bug-cause investigation must run as a background read-only spawn_coding_agent child (explorer or reviewer) on the review model before report_localization or file edits"
+
+// bugInvestigationNeedsReviewChild is true only for a ledger-backed root that
+// can admit a background child and is not already the host's child-result
+// review. A turn without a runtime attempt has no background handoff, so it
+// keeps the ordinary localization gate. childResultReview is the host fact
+// that this attempt was started with a parent continuation id.
+func bugInvestigationNeedsReviewChild(canSpawn, gateOn, horizon, childResultReview bool, attempt *codingruntime.Attempt, taskText string) bool {
+	if !canSpawn || !gateOn || horizon || childResultReview || attempt == nil {
+		return false
+	}
+	return codingTaskNeedsLocalization(taskText)
+}
+
+// applyCodingChildResultReview marks a fresh parent attempt that the host
+// started with a continuation id. An empty id is a normal root turn.
+func applyCodingChildResultReview(sa *CodingSubAgent, continuationAttemptID string) {
+	if sa == nil || strings.TrimSpace(continuationAttemptID) == "" {
+		return
+	}
+	sa.childResultReview = true
+}
+
+func (c *codingSubAgentCallbacks) bugInvestigationNeedsReviewChild() bool {
+	if c == nil || c.subagent == nil {
+		return false
+	}
+	text := ""
+	if c.task != nil {
+		text = c.task.Title + "\n" + c.task.Description
+	}
+	return bugInvestigationNeedsReviewChild(c.subagent.canSpawnCodingAgent(), c.codingQualityGateOn(), c.subagent.horizonPosture, c.subagent.childResultReview, c.subagent.runtimeAttempt, text)
+}
+
+func (c *remoteCodingCallbacks) bugInvestigationNeedsReviewChild() bool {
+	if c == nil || c.agent == nil {
+		return false
+	}
+	review := strings.TrimSpace(c.agent.runtimeParentContinuationAttemptID) != ""
+	return bugInvestigationNeedsReviewChild(c.agent.canSpawnRemoteCodingAgent(), c.remoteQualityGateEnabled(), false, review, c.agent.runtimeAttempt, c.task+"\n"+c.taskContext)
+}
 
 var codingSubAgentSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
 	codingRoleExplorer: {
@@ -133,7 +228,9 @@ func buildSpawnCodingAgentToolDefinition() map[string]interface{} {
 		"function": map[string]interface{}{
 			"name": codingSubAgentSpawnToolName,
 			"description": "Spawn a nested coding subagent with a clean context (Codex-style). " +
+				"Bug root-cause investigation is a background explorer or reviewer child; the host runs that child on the review model. " +
 				"Use explorer/reviewer for independent repository inspection, or worker for an isolated implementation child. " +
+				"worker and the parent edit with the coding model. " +
 				"worker requires files[] (exact write-set) and runs in a git worktree isolate. " +
 				"Two local workers may run in parallel only when their files do not overlap; merge stays sequential. " +
 				"Remote workers always run sequentially. Children cannot spawn further subagents. " +
@@ -941,6 +1038,9 @@ func (c *codingSubAgentCallbacks) executeSpawnCodingAgent(args map[string]interf
 	// Isolated workers stay in-process: the parent waits, keeps its lease, and
 	// merges the worktree before returning. Inspection children with a Runtime
 	// Attempt still use durable Ledger admission.
+	if c.bugInvestigationNeedsReviewChild() && codingSpawnHasWorker(specs) {
+		return codingToolExecutionResult{Text: "spawn_coding_agent: " + codingReviewChildRequiredMessage, Outcome: codingToolOutcomeBlocked}
+	}
 	if codingSpawnHasWorker(specs) {
 		return c.executeIsolatedWorkerSpawn(specs)
 	}
@@ -1056,11 +1156,19 @@ func (c *codingSubAgentCallbacks) executeLedgerReadOnlySpawn(specs []codingSpawn
 	store := parent.runtimeStore
 	parentTaskID := parent.runtimeAttempt.TaskID
 	ownerID := parent.taskPermissionOwnerID()
+	// The workbench subagent chip enumerates this task's children; record the
+	// ledger parent on the sticky workbench memory for the binding to read.
+	if parent.handler != nil {
+		parent.handler.noteStickyCodingRuntimeTask(ownerID, parentTaskID)
+	}
 	resumeTarget := trustedLoopDeliveryTarget(parent.loopCtx)
 	progress := parent.onProgress
 	for i, handle := range handles {
 		spec := specs[i]
 		child := parent.newReadOnlyNestedCodingAgent(spec, c)
+		// Key the child's chip trail (steps/files) by its ledger task id.
+		// ExecuteReadOnlyChild copies the agent, so the run carries it.
+		child.ledgerChildID = handle.TaskID
 		// The child reads the parent's checkout after the parent turn returns.
 		// That checkout is removed at the end of a clean merge, so keep it
 		// until this child returns.
@@ -1124,7 +1232,9 @@ func formatAdmittedReadOnlyChildHandles(handles []codingruntime.ChildTaskHandle)
 
 func (parent *CodingSubAgent) newReadOnlyNestedCodingAgent(spec codingSpawnSpec, parentCB *codingSubAgentCallbacks) *CodingSubAgent {
 	childExecution := newCodingChildExecutionContext(parent.loopCtx, parent.httpClient, true)
-	child := NewCodingSubAgent(parent.handler, parent.cfg, parent.httpClient, parent.projectPath, childExecution.loopCtx)
+	childCfg, reviewLocked := codingNestedChildLLMConfigFrom(parent.handler, parent.taskPermissionOwnerID(), parent.cfg, spec.Role)
+	child := NewCodingSubAgent(parent.handler, childCfg, parent.httpClient, parent.projectPath, childExecution.loopCtx)
+	child.reviewModelLocked = reviewLocked
 	child.nestedLoopRelease = childExecution.release
 	// Child execution needs a fresh trusted turn anchor. Do not copy the
 	// parent's identity here: child runtime admission must resolve its own
@@ -1211,7 +1321,9 @@ func (parent *CodingSubAgent) runNestedCodingAgent(spec codingSpawnSpec, parentC
 		projectPath = parent.projectPath
 	}
 	childExecution := newCodingChildExecutionContext(parent.loopCtx, parent.httpClient, false)
-	child := NewCodingSubAgent(parent.handler, parent.cfg, parent.httpClient, projectPath, childExecution.loopCtx)
+	childCfg, reviewLocked := codingNestedChildLLMConfigFrom(parent.handler, parent.taskPermissionOwnerID(), parent.cfg, spec.Role)
+	child := NewCodingSubAgent(parent.handler, childCfg, parent.httpClient, projectPath, childExecution.loopCtx)
+	child.reviewModelLocked = reviewLocked
 	defer childExecution.release()
 	// See newReadOnlyNestedCodingAgent: identity is resolved only after the
 	// child has its own ledger Attempt and anchor registration.

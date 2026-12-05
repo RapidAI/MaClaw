@@ -137,6 +137,20 @@ type CodingSubAgent struct {
 	// parent lease through corelib while the parent loop is still alive.
 	runtimeStore   codingruntime.Store
 	runtimeAttempt *codingruntime.Attempt
+	// ledgerChildID is the runtime ledger task id an admitted read-only child
+	// runs under. Only the spawn path sets it (ExecuteReadOnlyChild copies the
+	// agent, so the child run carries it); it keys the workbench chip's
+	// in-memory step/file trail for this child. Empty for every other run.
+	ledgerChildID string
+	// childResultReview is set only when the host starts this attempt as the
+	// fresh parent continuation after a read-only child (ParentContinuationAttemptID).
+	// The bug-fix gate reads this flag. Prompt text is not a substitute.
+	childResultReview bool
+	// reviewModelLocked is set when this agent was built on a usable review
+	// pair. RouteTurn returns that pair before Hub workload hints. An MCP
+	// caller review pair keeps route source mcp-caller, so the route source
+	// alone does not identify it.
+	reviewModelLocked bool
 	// executionCtx is set only on an admitted detached child. It is distinct
 	// from loopCtx: normal parent handoff must not cancel the child, while an
 	// explicit Runtime cancellation must interrupt its current model/tool wait.
@@ -225,13 +239,13 @@ func (s *CodingSubAgent) SetHorizonEpisode(ep longhorizon.EpisodeContext) {
 // existing read-only explorer/reviewer loop and a bounded evidence digest.
 func (s *CodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codingruntime.ExecutionRequest) codingruntime.ChildTaskResult {
 	if s == nil || (s.role != codingRoleExplorer && s.role != codingRoleReviewer) {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskFailed, Summary: "GUI read-only child adapter requires explorer or reviewer role"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "role")
 	}
 	if !request.Attempt.Policy.ReadOnly {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskFailed, Summary: "read-only child policy missing"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "policy")
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskCancelled, Summary: "read-only child cancelled before execution"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskCancelled, "cancelled")
 	}
 	child := *s
 	// The lifecycle owner belongs exclusively to the parent execution. A child
@@ -247,7 +261,7 @@ func (s *CodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codin
 	child.prepareAdmittedReadOnlyChildSemanticState(request)
 	result := child.ExecuteTask(&TaskItem{Index: 1, Title: request.Task.RequestedWork, Description: request.Task.RequestedWork, Status: TaskExecPending}, codingSpawnRolePromptHint(child.role), "", nil)
 	if result == nil {
-		return codingruntime.ChildTaskResult{Status: codingruntime.TaskFailed, Summary: "GUI read-only child returned no result"}
+		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "no_result")
 	}
 	status := codingruntime.TaskFailed
 	switch result.Status {
@@ -256,8 +270,9 @@ func (s *CodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codin
 	case TaskExecInterrupted:
 		status = codingruntime.TaskInterrupted
 	}
-	digest := codingRuntimeDigest(result.Summary + "\n" + result.Error + "\n" + strings.Join(result.FilesRead, "\n"))
-	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: result.Summary, EvidenceDigest: digest}
+	summary := codingReadOnlyChildHandoffSummary(status, result.Iterations, result.ToolCalls, result.FilesRead, result.Localization, result.hostObservedSymbols)
+	digest := codingRuntimeDigest(summary)
+	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: summary, EvidenceDigest: digest}
 }
 
 // prepareAdmittedReadOnlyChildSemanticState consumes parent relation material
@@ -356,6 +371,10 @@ type CodingSubAgentResult struct {
 
 	// FilesRead lists files successfully read before or during execution.
 	FilesRead []string
+	// hostObservedSymbols maps an opened path to identifier tokens in the
+	// source text the host returned for that read. The handoff names a
+	// symbol only from this set. It is not file bytes and not model input.
+	hostObservedSymbols map[string]map[string]struct{}
 
 	// FilesDriftedAfterWrite lists files that changed again after the agent's
 	// last tracked write (later command output, formatter, or external actor).
@@ -483,8 +502,12 @@ const (
 )
 
 type codingToolExecutionResult struct {
-	Text                          string
-	Outcome                       codingToolOutcome
+	Text    string
+	Outcome codingToolOutcome
+	// ObservedSource is file text the host returned for this read, without
+	// page headers or line numbers. The child handoff uses it to decide
+	// whether a claimed symbol was actually in the opened file.
+	ObservedSource                string
 	SkipRejectedDynamicToolRecord bool
 	FileLineDeltaAdded            int
 	FileLineDeltaRemoved          int
@@ -708,6 +731,14 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	}
 
 	cb := newCodingSubAgentCallbacks(s, task, reqCtx, designCtx, prevOutputs)
+	// An admitted read-only child publishes its audit to the workbench chip's
+	// in-memory trail for this run's lifetime. The release snapshots the final
+	// audit into the capped done map so a finished row keeps its expanded
+	// step/file detail until the process ends.
+	if s.ledgerChildID != "" {
+		registerCodingChildTrail(s.ledgerChildID, cb)
+		defer releaseCodingChildTrail(s.ledgerChildID)
+	}
 	qualityGateEnabled := codingQualityGateEnabled(s.handler)
 	cb.qualityGateEnabled = &qualityGateEnabled
 	cb.toolScopeSubscriptionID = subscribeCodingToolScope(cb)
@@ -1133,6 +1164,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 		FilesModified:               filesModified,
 		FilesCreated:                filesCreated,
 		FilesRead:                   filesRead,
+		hostObservedSymbols:         cb.hostObservedSymbols(),
 		FilesDriftedAfterWrite:      audit.FilesDriftedAfterWrite,
 		FilesDriftedReadOnly:        audit.FilesDriftedReadOnly,
 		GitDiffChecked:              diffChecked,
@@ -1412,6 +1444,10 @@ type codingSubAgentCallbacks struct {
 	// an edit snapshot.
 	codegraphExplored map[string]struct{}
 	fileSnapshots     map[string]codingFileSnapshot
+	// observedSymbols is keyed by the display path getFilesRead returns,
+	// slash-normalized. Values are identifier tokens from source text the
+	// host returned, not the file bytes.
+	observedSymbols map[string]map[string]struct{}
 	// filesWrittenCanonical marks, in canonical-key space, the files the agent
 	// itself wrote through the file tools (write_file/edit_file/edit_lines).
 	// filesModified/filesCreated live in display-path space, so the end-of-task
@@ -1513,6 +1549,14 @@ func (c *codingSubAgentCallbacks) RouteTurn(userText string) (corelib.MaclawLLMC
 		return cfg, decision, true
 	}
 	h := c.subagent.handler
+	// The review-model child keeps its pair before Hub workload hints. A
+	// reasoning hint would ask Hub to serve a stronger upstream while the
+	// model id stays put, which replaces the review selection. The lock covers
+	// an MCP caller review pair, whose route source stays mcp-caller.
+	if cfg.RouteSource == codingReviewModelRoute || c.subagent.reviewModelLocked {
+		decision.Reason = "coding subagent; review model kept"
+		return cfg, decision, true
+	}
 	if isHubManagedTurnConfig(h, cfg) {
 		var loopCtx *LoopContext
 		if c.subagent != nil {
@@ -2982,6 +3026,7 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 			// symbol body from code_navigation node is what unlocks the edit.
 			if !c.lineWindowSkipsEditSnapshot(fileArgs, p) {
 				c.trackReadFile(p)
+				c.noteObservedFileSymbols(p, result.ObservedSource)
 			}
 			// Emit code:file_update so the code preview panel shows the file being read.
 			c.emitReadFilePreview(p)
@@ -6089,6 +6134,29 @@ func (c *codingSubAgentCallbacks) trackCreatedFile(path string) {
 		}
 		c.filesWrittenCanonical[canonicalKey] = true
 	}
+}
+
+func (c *codingSubAgentCallbacks) noteObservedFileSymbols(path, source string) {
+	if c == nil || strings.TrimSpace(path) == "" || source == "" {
+		return
+	}
+	key := canonicalCodingPath(path)
+	shown := filepath.ToSlash(strings.TrimSpace(c.displayProjectPath(key)))
+	if shown == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	codingHandoffAccumulateSymbols(&c.observedSymbols, shown, source)
+}
+
+func (c *codingSubAgentCallbacks) hostObservedSymbols() map[string]map[string]struct{} {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return codingHandoffCopySymbols(c.observedSymbols)
 }
 
 func (c *codingSubAgentCallbacks) trackReadFile(path string) {
@@ -19152,6 +19220,7 @@ func (s *CodingSubAgent) finishInspectionRoleTask(
 		FilesModified:        nil,
 		FilesCreated:         nil,
 		FilesRead:            filesRead,
+		hostObservedSymbols:  cb.hostObservedSymbols(),
 		CommandsRun:          commandsRun,
 		SearchesRun:          searchesRun,
 		QualityStatus:        qualityStatus,
@@ -19269,7 +19338,7 @@ func buildFullCodingEnvironmentPromptPreamble() string {
 - 复杂任务：系统可能已给出多步「自动规划」；若有规划，严格按步骤推进并在每步验证。若无规划，先短计划（explore → implement → verify）再动手。
 - 多步任务自行拆解、实现、验证；工具失败时换策略，不要空转重试。
 - 外部知识判定是故障定位的必做步骤：遇到陌生概念/报错、第三方依赖/API/协议、版本或兼容性问题时，必须先 web_search 搜索精确错误与官方文档，再用 web_fetch 阅读最相关来源；不要靠记忆猜测。若搜索只是“无结果”，换一条保留组件/版本/错误码的查询再试一次；provider/网络/配置明确失败则不要重复空转。探索项目或实现新功能不要调用 report_localization。只有修复已有文件中的 bug 才提交定位报告；被接受后同任务轮次可直接改根因文件，不要把同一份完整报告再交一遍，除非门禁明确要求重交。
-- 子代理委派（Codex 风格）：探索、调查、评审类只读工作默认用 spawn_coding_agent 派生 explorer/reviewer 子代理在干净上下文执行，不要把大范围检索/原文堆进本轮上下文。
+- 子代理委派（Codex 风格）：探索、调查、评审类只读工作默认用 spawn_coding_agent 派生 explorer/reviewer 子代理在干净上下文执行，不要把大范围检索/原文堆进本轮上下文。BUG 原因调查必须走这个只读后台子代理，宿主用审查模型跑它；改文件仍由本轮和 worker 用编码模型完成。
   - 默认委派：代码库结构探索、行为/问题调查、设计文档或代码评审、跨文件调用链梳理等只读工作优先派生；单点、一次可达的小查找仍在本轮做。
   - explorer：只读探查（搜索/阅读），返回结构化发现
   - reviewer：只读审查（含 git_diff），不写文件
@@ -20646,6 +20715,7 @@ func runTaskWithSubAgentRuntimeOptions(
 		cfg = handler.applyCodingRoutePreference(userID, cfg, hasImages)
 	}
 	sa := NewCodingSubAgent(handler, cfg, httpClient, projectPath, loopCtx)
+	applyCodingChildResultReview(sa, runtimeOptions.ParentContinuationAttemptID)
 	if taskCarriesGoalContinuation(task, reqCtx) {
 		sa.exposeGoalTool = true
 	}

@@ -106,18 +106,23 @@ func executeCodingReadFile(args map[string]interface{}) codingToolExecutionResul
 	if offset, ok := codingSubAgentArgumentIntegerValue(args["offset"]); ok && offset > 0 {
 		tailN := int(offset)
 		if tailN >= totalLines {
-			return codingToolExecutionResult{Text: string(data), Outcome: codingToolOutcomeSuccess}
+			return codingToolExecutionResult{Text: string(data), ObservedSource: string(data), Outcome: codingToolOutcomeSuccess}
 		}
 		startIdx := totalLines - tailN
 		tailContent := strings.Join(lines[startIdx:], "")
 		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("... (skipped first %d lines, showing last %d of %d lines)\n%s", startIdx, tailN, totalLines, tailContent),
-			Outcome: codingToolOutcomeSuccess,
+			Text:           fmt.Sprintf("... (skipped first %d lines, showing last %d of %d lines)\n%s", startIdx, tailN, totalLines, tailContent),
+			ObservedSource: tailContent,
+			Outcome:        codingToolOutcomeSuccess,
 		}
 	}
 
 	if !explicitLines && !explicitStart && totalLines > readFileMaxLines {
-		return codingToolExecutionResult{Text: buildAdaptiveReadResult(lines, totalLines, absPath), Outcome: codingToolOutcomeSuccess}
+		return codingToolExecutionResult{
+			Text:           buildAdaptiveReadResult(lines, totalLines, absPath),
+			ObservedSource: codingAdaptiveObservedSource(lines, totalLines),
+			Outcome:        codingToolOutcomeSuccess,
+		}
 	}
 
 	startIdx := startLine - 1
@@ -138,27 +143,46 @@ func executeCodingReadFile(args map[string]interface{}) codingToolExecutionResul
 				numbered.WriteString(fmt.Sprintf("%4d | %s", startLine+i, line))
 			}
 			return codingToolExecutionResult{
-				Text:    numbered.String() + fmt.Sprintf("\n... (%d total lines, showing %d-%d. Next start_line=%d)", totalLines, startLine, endLine, nextStart),
-				Outcome: codingToolOutcomeSuccess,
+				Text:           numbered.String() + fmt.Sprintf("\n... (%d total lines, showing %d-%d. Next start_line=%d)", totalLines, startLine, endLine, nextStart),
+				ObservedSource: strings.Join(chunk, ""),
+				Outcome:        codingToolOutcomeSuccess,
 			}
 		}
 		return codingToolExecutionResult{
-			Text:    strings.Join(chunk, "") + fmt.Sprintf("\n... (%d total lines, showing %d-%d. Next start_line=%d)", totalLines, startLine, endLine, nextStart),
-			Outcome: codingToolOutcomeSuccess,
+			Text:           strings.Join(chunk, "") + fmt.Sprintf("\n... (%d total lines, showing %d-%d. Next start_line=%d)", totalLines, startLine, endLine, nextStart),
+			ObservedSource: strings.Join(chunk, ""),
+			Outcome:        codingToolOutcomeSuccess,
 		}
 	}
 
 	if startIdx > 0 {
+		body := strings.Join(remaining, "")
 		if explicitStart {
 			var numbered strings.Builder
 			for i, line := range remaining {
 				numbered.WriteString(fmt.Sprintf("%4d | %s", startLine+i, line))
 			}
-			return codingToolExecutionResult{Text: fmt.Sprintf("(lines %d-%d of %d)\n%s", startLine, totalLines, totalLines, numbered.String()), Outcome: codingToolOutcomeSuccess}
+			return codingToolExecutionResult{Text: fmt.Sprintf("(lines %d-%d of %d)\n%s", startLine, totalLines, totalLines, numbered.String()), ObservedSource: body, Outcome: codingToolOutcomeSuccess}
 		}
-		return codingToolExecutionResult{Text: fmt.Sprintf("(lines %d-%d of %d)\n%s", startLine, totalLines, totalLines, strings.Join(remaining, "")), Outcome: codingToolOutcomeSuccess}
+		return codingToolExecutionResult{Text: fmt.Sprintf("(lines %d-%d of %d)\n%s", startLine, totalLines, totalLines, body), ObservedSource: body, Outcome: codingToolOutcomeSuccess}
 	}
-	return codingToolExecutionResult{Text: string(data), Outcome: codingToolOutcomeSuccess}
+	return codingToolExecutionResult{Text: string(data), ObservedSource: string(data), Outcome: codingToolOutcomeSuccess}
+}
+
+// codingAdaptiveObservedSource is the leading preview BuildAdaptiveReadResult
+// shows. The overview header and the truncated outline are not file tokens.
+func codingAdaptiveObservedSource(lines []string, totalLines int) string {
+	n := 80
+	if totalLines > 1000 {
+		n = 50
+	}
+	if n > totalLines {
+		n = totalLines
+	}
+	if n <= 0 {
+		return ""
+	}
+	return strings.Join(lines[:n], "")
 }
 
 func executeCodingListDirectory(args map[string]interface{}) codingToolExecutionResult {

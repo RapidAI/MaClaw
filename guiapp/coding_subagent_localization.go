@@ -1869,6 +1869,9 @@ func (c *codingSubAgentCallbacks) executeReportLocalization(args map[string]inte
 	if c == nil {
 		return codingToolExecutionResult{Text: "localization state unavailable", Outcome: codingToolOutcomeFailed}
 	}
+	if c.bugInvestigationNeedsReviewChild() {
+		return codingToolExecutionResult{Text: codingReviewChildRequiredMessage, Outcome: codingToolOutcomeBlocked}
+	}
 	if !c.codingQualityGateOn() {
 		log.Printf("[coding-localization] report skipped stage=quality_gate_off task=%d", taskDisplayNumber(c.task))
 		return codingToolExecutionResult{Text: localizationReportOptionalMessage, Outcome: codingToolOutcomeSuccess}
@@ -1906,6 +1909,9 @@ func (c *codingSubAgentCallbacks) requireLocalizationBeforeExistingBugEdit(path 
 	if c == nil || created || (c.subagent != nil && c.subagent.horizonPosture) || !c.codingQualityGateOn() || c.task == nil || !codingTaskNeedsLocalization(c.task.Title+"\n"+c.task.Description) {
 		return ""
 	}
+	if c.bugInvestigationNeedsReviewChild() {
+		return codingReviewChildRequiredMessage
+	}
 	e := c.localizationForCurrentControlPlaneRevision()
 	if e == nil {
 		detail := localizationStaleControlPlaneEvidenceDetail(&c.localization, c.currentControlPlaneRevision())
@@ -1933,6 +1939,9 @@ func (c *codingSubAgentCallbacks) requireLocalizationBeforeExistingBugEdit(path 
 func (c *remoteCodingCallbacks) executeRemoteReportLocalization(args map[string]interface{}) string {
 	if c == nil {
 		return "localization state unavailable"
+	}
+	if c.bugInvestigationNeedsReviewChild() {
+		return codingReviewChildRequiredMessage
 	}
 	if !c.remoteQualityGateEnabled() {
 		log.Printf("[remote-localization] report skipped stage=quality_gate_off project=%q", remoteLocalizationLogProject(c))
@@ -1990,6 +1999,9 @@ func (c *remoteCodingCallbacks) requireRemoteLocalizationBeforeBugEdit(args map[
 				remoteLocalizationLogProject(c), compactCodingSubAgentLogText(path, 300))
 			return ""
 		}
+	}
+	if c.bugInvestigationNeedsReviewChild() {
+		return codingReviewChildRequiredMessage
 	}
 	if e == nil {
 		detail := localizationStaleControlPlaneEvidenceDetail(&c.localization, c.currentControlPlaneRevision())

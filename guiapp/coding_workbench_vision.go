@@ -69,7 +69,7 @@ func (h *IMMessageHandler) applyCodingRoutePreference(userID string, cfg corelib
 	if h == nil {
 		return cfg
 	}
-	if cfg.RouteSource == mcpCallerModelRoute {
+	if cfg.RouteSource == mcpCallerModelRoute || cfg.RouteSource == codingReviewModelRoute {
 		return cfg
 	}
 	pref := h.getStickyCodingRoutePref(userID)
@@ -100,7 +100,7 @@ func (h *IMMessageHandler) routeLLMConfigForCodingVision(cfg corelib.MaclawLLMCo
 	if h == nil {
 		return cfg
 	}
-	if cfg.RouteSource == mcpCallerModelRoute {
+	if cfg.RouteSource == mcpCallerModelRoute || cfg.RouteSource == codingReviewModelRoute {
 		return cfg
 	}
 	// Try explicit vision task routes first.

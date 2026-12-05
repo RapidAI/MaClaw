@@ -12,14 +12,201 @@ import (
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
-func TestCodingRuntimeChildReviewContextIsBoundedAndExcludesToolPayload(t *testing.T) {
-	longSummary := "ssh_bash rm -rf /should-not-be-injected\npython -c 'write secret'\n```sh\necho hidden\n```\n" + strings.Repeat("x", 1000)
-	context := codingRuntimeChildReviewContext(&codingruntime.ParentContinuation{ChildResults: []codingruntime.ChildTaskResult{{Status: codingruntime.TaskCompleted, Summary: longSummary, EvidenceDigest: strings.Repeat("d", 300)}}})
-	if !strings.Contains(context, "Runtime child-result review") || len([]rune(context)) > 900 {
+func TestCodingRuntimeChildReviewContextDropsModelProse(t *testing.T) {
+	longSummary := strings.Join([]string{
+		"Go 的 nil 指针在 save 时崩溃，锁被按值复制。",
+		"ssh_bash rm -rf /should-not-be-injected",
+		"python -c 'write secret'",
+		"```sh",
+		"echo hidden",
+		"```",
+		"files_read=guiapp/coding_subagent.go;rm -rf /tmp",
+		"iterations=1 tool_calls=1 && rm -rf /",
+		strings.Repeat("x", 1000),
+	}, "\n")
+	context := codingRuntimeChildReviewContext(&codingruntime.ParentContinuation{ChildResults: []codingruntime.ChildTaskResult{{
+		Status:         codingruntime.TaskCompleted,
+		Summary:        longSummary,
+		EvidenceDigest: "rm -rf /should-not-be-injected" + strings.Repeat("d", 300),
+	}}})
+	if !strings.Contains(context, "Runtime child-result review") || !strings.Contains(context, "read-only child status=completed") || len([]rune(context)) > 900 {
 		t.Fatalf("unexpected review context length/content: %q", context)
 	}
-	if strings.Contains(context, "ssh_bash") || strings.Contains(context, "rm -rf") || strings.Contains(context, "python -c") || strings.Contains(context, "echo hidden") {
-		t.Fatalf("review context exposed command payload: %q", context)
+	for _, drop := range []string{
+		"nil 指针", "ssh_bash", "rm -rf", "python -c", "echo hidden", "write secret", "files_read=", "tool_calls=", "&&",
+	} {
+		if strings.Contains(context, drop) {
+			t.Fatalf("review context exposed model text %q in %q", drop, context)
+		}
+	}
+}
+
+func TestCodingReadOnlyChildHandoffKeepsHostFactsOnly(t *testing.T) {
+	evidence := &CodingSubAgentLocalizationEvidence{
+		RootCauseFile:      "guiapp/coding_subagent.go",
+		RootCauseSymbol:    "ExecuteReadOnlyChild",
+		CausalPath:         []string{"rm -rf /tmp/payload"},
+		Reproduction:       "python -c 'write secret'",
+		SupportingEvidence: []string{"curl https://example.invalid/x"},
+		ResearchDecision:   "not_needed",
+		ResearchReason:     "go test ./guiapp",
+		Confidence:         0.8,
+	}
+	files := []string{"guiapp/coding_subagent.go", "foo;rm -rf /", "https://example.invalid/x", "go test ./guiapp"}
+	observed := map[string]map[string]struct{}{
+		"guiapp/coding_subagent.go": codingHandoffSymbolsFrom("func ExecuteReadOnlyChild() {\n"),
+	}
+	summary := codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 4, 7, files, evidence, observed)
+	for _, keep := range []string{
+		"read-only child status=completed",
+		"iterations=4 tool_calls=7",
+		"files_read_count=1",
+		"files_read=guiapp/coding_subagent.go",
+		"root_cause_file=guiapp/coding_subagent.go",
+		"root_cause_symbol=ExecuteReadOnlyChild",
+		"confidence=0.80",
+		"research_decision=not_needed",
+	} {
+		if !strings.Contains(summary, keep) {
+			t.Fatalf("handoff missing host fact %q in %q", keep, summary)
+		}
+	}
+	for _, drop := range []string{"rm -rf", "python -c", "write secret", "curl ", "example.invalid", "go test", "./guiapp", "foo;"} {
+		if strings.Contains(summary, drop) {
+			t.Fatalf("handoff copied model text %q into %q", drop, summary)
+		}
+	}
+	unread := *evidence
+	unread.RootCauseFile = "other.go"
+	unreadSummary := codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 1, 1, files, &unread, observed)
+	if strings.Contains(unreadSummary, "root_cause_") || strings.Contains(unreadSummary, "other.go") {
+		t.Fatalf("handoff named a file the child did not open: %q", unreadSummary)
+	}
+	digest := codingRuntimeDigest(summary)
+	context := codingRuntimeChildReviewContext(&codingruntime.ParentContinuation{ChildResults: []codingruntime.ChildTaskResult{{
+		Status:         codingruntime.TaskCompleted,
+		Summary:        summary,
+		EvidenceDigest: digest,
+	}}})
+	if !strings.Contains(context, "files_read=guiapp/coding_subagent.go") || !strings.Contains(context, "root_cause_symbol=ExecuteReadOnlyChild") || !strings.Contains(context, digest) {
+		t.Fatalf("parent prompt lost host facts: %q", context)
+	}
+	if strings.Contains(context, "rm -rf") || strings.Contains(context, "python -c") || strings.Contains(context, "example.invalid") {
+		t.Fatalf("parent prompt gained model text: %q", context)
+	}
+}
+
+func TestCodingRuntimeChildReviewKeepsCauseWhenFileListExceedsBudget(t *testing.T) {
+	stem := strings.Repeat("a", 60)
+	var lines []string
+	for i := 0; i < codingHandoffMaxFiles; i++ {
+		lines = append(lines, "files_read=pkg/"+stem+string(rune('0'+i))+".go")
+	}
+	cause := "pkg/" + stem + "0.go"
+	lines = append(lines,
+		"files_read=pkg/ninth.go",
+		"root_cause_file="+cause,
+		"root_cause_symbol=ExecuteReadOnlyChild",
+		"confidence=0.80",
+		"research_decision=not_needed",
+		"Go 的 nil 指针在这里不应进入父任务",
+	)
+	got := codingRuntimeChildReviewSummary(codingruntime.TaskCompleted, strings.Join(lines, "\n"), 360)
+	for _, keep := range []string{
+		"read-only child status=completed",
+		"root_cause_file=" + cause,
+		"root_cause_symbol=ExecuteReadOnlyChild",
+		"confidence=0.80",
+		"research_decision=not_needed",
+		"files_read=" + cause,
+	} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("review dropped host fact %q from %q", keep, got)
+		}
+	}
+	last := "pkg/" + stem + "7.go"
+	if strings.Contains(got, last) || strings.Contains(got, "ninth.go") || strings.Contains(got, "nil 指针") {
+		t.Fatalf("review kept a trimmed file or model prose: %q", got)
+	}
+}
+
+func TestCodingReadOnlyChildHandoffOmitsSymbolAbsentFromOpenedFile(t *testing.T) {
+	const path = "guiapp/coding_subagent.go"
+	evidence := &CodingSubAgentLocalizationEvidence{
+		RootCauseFile:      path,
+		RootCauseSymbol:    "空指针在保存时崩溃因为锁被按值复制",
+		CausalPath:         []string{"call"},
+		Reproduction:       "run",
+		SupportingEvidence: []string{"opened the file"},
+		ResearchDecision:   "not_needed",
+		ResearchReason:     "the file was enough",
+		Confidence:         0.8,
+	}
+	files := []string{path}
+	opened := map[string]map[string]struct{}{
+		path: codingHandoffSymbolsFrom("func ExecuteReadOnlyChild() {\n\trm -rf kept\n\tformat()\n\tpkg.ExecuteReadOnlyChild()\n"),
+	}
+	summary := codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 2, 3, files, evidence, opened)
+	if strings.Contains(summary, "root_cause_symbol=") || strings.Contains(summary, "空指针") {
+		t.Fatalf("handoff copied a sentence that was not in the opened file: %q", summary)
+	}
+	for _, keep := range []string{"root_cause_file=" + path, "confidence=0.80", "research_decision=not_needed"} {
+		if !strings.Contains(summary, keep) {
+			t.Fatalf("handoff dropped host fact %q from %q", keep, summary)
+		}
+	}
+	if strings.Contains(summary, "format") {
+		t.Fatalf("handoff listed a token the model did not claim: %q", summary)
+	}
+
+	evidence.RootCauseSymbol = "rm"
+	if summary = codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 1, 1, files, evidence, opened); !strings.Contains(summary, "root_cause_symbol=rm") {
+		t.Fatalf("handoff dropped a token the host returned: %q", summary)
+	}
+	evidence.RootCauseSymbol = "Execute"
+	if summary = codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 1, 1, files, evidence, opened); strings.Contains(summary, "root_cause_symbol=") {
+		t.Fatalf("handoff accepted a prefix of a longer token: %q", summary)
+	}
+	evidence.RootCauseSymbol = "ExecuteReadOnlyChild"
+	if summary = codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 1, 1, files, evidence, opened); !strings.Contains(summary, "root_cause_symbol=ExecuteReadOnlyChild") {
+		t.Fatalf("handoff dropped a dot-separated piece the host returned: %q", summary)
+	}
+	if summary = codingReadOnlyChildHandoffSummary(codingruntime.TaskCompleted, 1, 1, files, evidence, nil); strings.Contains(summary, "root_cause_symbol=") {
+		t.Fatalf("handoff named a symbol without host-returned text: %q", summary)
+	}
+
+	page := "1\tfunc ExecuteReadOnlyChild() {\n[remote read_file truncated: showing lines 1-1; call again with offset=2]\n[ssh-1] 状态: done\n"
+	remoteTokens := codingHandoffSymbolsFrom(remoteReadObservedSource(page))
+	if _, ok := remoteTokens["ExecuteReadOnlyChild"]; !ok {
+		t.Fatalf("remote page lost the source token: %#v", remoteTokens)
+	}
+	if _, ok := remoteTokens["showing"]; ok {
+		t.Fatalf("remote trailer became a source token: %#v", remoteTokens)
+	}
+	if _, ok := remoteTokens["状态"]; ok {
+		t.Fatalf("remote status line became a source token: %#v", remoteTokens)
+	}
+}
+
+func TestReadFileObservedSourceSkipsPageHeader(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	body := "package main\nfunc ExecuteReadOnlyChild() {}\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := executeCodingReadFile(map[string]interface{}{"path": path, "start_line": float64(2), "lines": float64(1)})
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("read_file outcome %q text %q", result.Outcome, result.Text)
+	}
+	if strings.Contains(result.ObservedSource, "start_line") || strings.Contains(result.ObservedSource, "lines ") {
+		t.Fatalf("observed source included the page header: %q", result.ObservedSource)
+	}
+	if _, ok := codingHandoffSymbolsFrom(result.ObservedSource)["ExecuteReadOnlyChild"]; !ok {
+		t.Fatalf("window lost the symbol: observed %q text %q", result.ObservedSource, result.Text)
+	}
+	if _, ok := codingHandoffSymbolsFrom(result.ObservedSource)["package"]; ok {
+		t.Fatalf("window included a line that was not returned: %q", result.ObservedSource)
 	}
 }
 

@@ -768,3 +768,262 @@ func TestFinishInspectionRoleTaskHardExitDoesNotUseModelProse(t *testing.T) {
 		t.Fatalf("named hard-exit cause was replaced: %q", named.Error)
 	}
 }
+
+func TestCodingNestedChildUsesReviewModelForReadOnlyInvestigation(t *testing.T) {
+	parent := corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coder", RouteSource: "base"}
+	review := corelib.MaclawLLMConfig{URL: "https://review.example/v1", Model: "deepseek-reasoner", RouteSource: "base", Profile: "coding"}
+	got := codingNestedChildLLMConfig(parent, review, codingRoleExplorer)
+	if got.Model != "deepseek-reasoner" || got.URL != review.URL || got.RouteSource != codingReviewModelRoute || !got.EnablePromptCache {
+		t.Fatalf("explorer child: %+v", got)
+	}
+	if codingNestedChildLLMConfig(parent, review, codingRoleReviewer).Model != "deepseek-reasoner" {
+		t.Fatal("reviewer child lost the review model")
+	}
+	worker := codingNestedChildLLMConfig(parent, review, codingRoleWorker)
+	if worker.Model != "coder" || worker.RouteSource != "base" {
+		t.Fatalf("worker must keep the coding model: %+v", worker)
+	}
+	mcp := review
+	mcp.RouteSource = mcpCallerModelRoute
+	if got := codingNestedChildLLMConfig(parent, mcp, codingRoleExplorer); got.RouteSource != mcpCallerModelRoute || got.Model != "deepseek-reasoner" {
+		t.Fatalf("mcp review pair: %+v", got)
+	}
+	if got := codingNestedChildLLMConfig(parent, corelib.MaclawLLMConfig{}, codingRoleExplorer); got.Model != "coder" {
+		t.Fatalf("empty review pair must stay on the coding model: %+v", got)
+	}
+}
+
+func TestReadOnlyChildConstructorUsesReviewModel(t *testing.T) {
+	prev := codingReviewModelForChild
+	t.Cleanup(func() { codingReviewModelForChild = prev })
+	codingReviewModelForChild = func(h *IMMessageHandler, ownerID string) corelib.MaclawLLMConfig {
+		if h == nil || ownerID != "owner-1" {
+			t.Fatalf("resolver called handler=%v owner=%q", h != nil, ownerID)
+		}
+		return corelib.MaclawLLMConfig{URL: "https://review.example/v1", Model: "review-model"}
+	}
+	parent := &CodingSubAgent{
+		handler:           &IMMessageHandler{},
+		cfg:               corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coder"},
+		permissionOwnerID: "owner-1",
+		projectPath:       t.TempDir(),
+	}
+	child := parent.newReadOnlyNestedCodingAgent(codingSpawnSpec{Role: codingRoleExplorer, Task: "find the nil panic"}, nil)
+	if child == nil || child.cfg.Model != "review-model" || child.cfg.RouteSource != codingReviewModelRoute || !child.reviewModelLocked {
+		t.Fatalf("background child missing review lock: nil=%v", child == nil)
+	}
+	worker := parent.newReadOnlyNestedCodingAgent(codingSpawnSpec{Role: codingRoleWorker, Task: "edit"}, nil)
+	if worker.reviewModelLocked || worker.cfg.Model != "coder" {
+		t.Fatalf("worker must keep the coding model unlocked: %+v locked=%v", worker.cfg, worker.reviewModelLocked)
+	}
+	codingReviewModelForChild = func(*IMMessageHandler, string) corelib.MaclawLLMConfig {
+		return corelib.MaclawLLMConfig{}
+	}
+	fallback := parent.newReadOnlyNestedCodingAgent(codingSpawnSpec{Role: codingRoleExplorer, Task: "find the nil panic"}, nil)
+	if fallback.reviewModelLocked || fallback.cfg.Model != "coder" {
+		t.Fatalf("unusable review must stay on the coding model unlocked: %+v locked=%v", fallback.cfg, fallback.reviewModelLocked)
+	}
+	remoteParent := &RemoteCodingSubAgent{
+		handler: parent.handler, cfg: parent.cfg, permissionOwnerID: "owner-1",
+	}
+	codingReviewModelForChild = func(h *IMMessageHandler, ownerID string) corelib.MaclawLLMConfig {
+		return corelib.MaclawLLMConfig{URL: "https://review.example/v1", Model: "review-model", RouteSource: mcpCallerModelRoute}
+	}
+	remoteChild := remoteParent.newReadOnlyNestedRemoteCodingAgent(codingSpawnSpec{Role: codingRoleExplorer, Task: "find the nil panic"}, nil)
+	if remoteChild == nil || remoteChild.cfg.Model != "review-model" || remoteChild.cfg.RouteSource != mcpCallerModelRoute || !remoteChild.reviewModelLocked {
+		t.Fatalf("remote background child cfg: %+v", remoteChild)
+	}
+}
+
+func TestReviewChildRouteTurnKeepsReviewModel(t *testing.T) {
+	app := &App{}
+	app.ohModules.modelRouter = llm.NewModelRouter(map[string]llm.ModelRoute{
+		string(llm.TaskReasoning): {Model: "routed-coder"},
+	})
+	cfg := corelib.MaclawLLMConfig{
+		URL: "https://review.example/v1", Model: "deepseek-reasoner",
+		Profile: "coding", RouteSource: codingReviewModelRoute,
+	}
+	h := &IMMessageHandler{app: app}
+	if got := h.routeCodingLLMConfig(llm.TaskReasoning, cfg); got.Model != "deepseek-reasoner" || got.RouteSource != codingReviewModelRoute {
+		t.Fatalf("reasoning route replaced the review model: %+v", got)
+	}
+	cb := &codingSubAgentCallbacks{subagent: NewCodingSubAgent(h, cfg, nil, "", nil)}
+	routed, decision, applied := cb.RouteTurn("why does this panic")
+	if !applied || routed.Model != "deepseek-reasoner" || decision.Source == "route" || !strings.Contains(decision.Reason, "review model kept") {
+		t.Fatalf("route turn replaced the review model: cfg=%+v decision=%+v applied=%v", routed, decision, applied)
+	}
+}
+
+func TestReviewChildRouteTurnKeepsHubReviewModel(t *testing.T) {
+	app := &App{}
+	app.ohModules.modelRouter = llm.NewModelRouter(map[string]llm.ModelRoute{
+		string(llm.TaskReasoning): {Model: "routed-coder", URL: "https://routed.example/v1"},
+	})
+	cfg := corelib.MaclawLLMConfig{
+		URL: "https://hub.example.com/api/llm/v1", Model: "mid",
+		Profile: "coding", RouteSource: codingReviewModelRoute,
+	}
+	h := &IMMessageHandler{app: app}
+	loop := &LoopContext{WorkflowAgentLoop: true, WorkflowType: "coding", WorkflowPhaseKind: "execution"}
+	cb := &codingSubAgentCallbacks{subagent: NewCodingSubAgent(h, cfg, nil, "", loop)}
+	routed, decision, applied := cb.RouteTurn("why does this panic")
+	if !applied || routed.Model != "mid" || routed.URL != cfg.URL || routed.TaskTypeHint != "" || routed.HubManaged {
+		t.Fatalf("hub review child took a workload hint: cfg=%+v decision=%+v", routed, decision)
+	}
+	if !strings.Contains(decision.Reason, "review model kept") {
+		t.Fatalf("reason=%q", decision.Reason)
+	}
+	if kept := cb.subagent.cfg; kept.Model != "mid" || kept.TaskTypeHint != "" {
+		t.Fatalf("stored review config changed: %+v", kept)
+	}
+	remote := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{handler: h, cfg: cfg, loopCtx: loop}}
+	routed, decision, applied = remote.RouteTurn("why does this panic")
+	if !applied || routed.Model != "mid" || routed.TaskTypeHint != "" || routed.HubManaged || !strings.Contains(decision.Reason, "review model kept") {
+		t.Fatalf("remote hub review child: cfg=%+v decision=%+v applied=%v", routed, decision, applied)
+	}
+	// An MCP caller review pair keeps route source mcp-caller. The lock is
+	// what stops Hub from serving a stronger upstream under that same model id.
+	mcpCfg := cfg
+	mcpCfg.RouteSource = mcpCallerModelRoute
+	mcpChild := &codingSubAgentCallbacks{subagent: NewCodingSubAgent(h, mcpCfg, nil, "", loop)}
+	mcpChild.subagent.reviewModelLocked = true
+	routed, decision, applied = mcpChild.RouteTurn("why does this panic")
+	if !applied || routed.Model != "mid" || routed.TaskTypeHint != "" || routed.HubManaged || !strings.Contains(decision.Reason, "review model kept") {
+		t.Fatalf("mcp review child took a workload hint: cfg=%+v decision=%+v", routed, decision)
+	}
+	if kept := mcpChild.subagent.cfg; kept.Model != "mid" || kept.RouteSource != mcpCallerModelRoute || kept.TaskTypeHint != "" {
+		t.Fatalf("stored mcp review config changed: %+v", kept)
+	}
+	mcpRemote := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{handler: h, cfg: mcpCfg, loopCtx: loop, reviewModelLocked: true}}
+	routed, decision, applied = mcpRemote.RouteTurn("why does this panic")
+	if !applied || routed.Model != "mid" || routed.TaskTypeHint != "" || routed.HubManaged || !strings.Contains(decision.Reason, "review model kept") {
+		t.Fatalf("remote mcp review child: cfg=%+v decision=%+v applied=%v", routed, decision, applied)
+	}
+	// The coding parent that selected the same MCP pair is not a review child.
+	mcpParent := &codingSubAgentCallbacks{subagent: NewCodingSubAgent(h, mcpCfg, nil, "", loop)}
+	routed, decision, applied = mcpParent.RouteTurn("implement the fix")
+	if !applied || routed.Model != "mid" || routed.TaskTypeHint == "" || !routed.HubManaged {
+		t.Fatalf("mcp coding parent must still take hub hints: cfg=%+v decision=%+v", routed, decision)
+	}
+}
+
+func ledgerBugInvestigationRoot(t *testing.T) *codingSubAgentCallbacks {
+	t.Helper()
+	return &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			projectPath:     t.TempDir(),
+			fullEnvironment: true,
+			runtimeAttempt:  &codingruntime.Attempt{AttemptID: "parent-attempt"},
+		},
+		task: &TaskItem{Title: "fix crash bug", Description: "panic on save"},
+	}
+}
+
+func TestBugInvestigationRootCannotLocalizeOrEditBeforeReadOnlyChild(t *testing.T) {
+	cb := ledgerBugInvestigationRoot(t)
+	cb.prevOutputs = []string{codingChildReviewContextHeader + "\nchild said the panic is in save"}
+	if !cb.bugInvestigationNeedsReviewChild() {
+		t.Fatal("an echoed review header must not authorize the coding-model root")
+	}
+	report := cb.executeReportLocalization(map[string]interface{}{})
+	if report.Outcome != codingToolOutcomeBlocked || !strings.Contains(report.Text, "background read-only") {
+		t.Fatalf("report: %+v", report)
+	}
+	edit := cb.requireLocalizationBeforeExistingBugEdit("bug.go", false)
+	if !strings.Contains(edit, "background read-only") {
+		t.Fatalf("edit: %q", edit)
+	}
+	if got := cb.requireLocalizationBeforeExistingBugEdit("new.go", true); got != "" {
+		t.Fatalf("a new file stays outside the existing-file gate, got %q", got)
+	}
+	feature := ledgerBugInvestigationRoot(t)
+	feature.task = &TaskItem{Title: "add a settings page", Description: "label and layout"}
+	if feature.bugInvestigationNeedsReviewChild() {
+		t.Fatal("a feature task must not wait for a review child")
+	}
+	if got := feature.requireLocalizationBeforeExistingBugEdit("page.go", false); got != "" {
+		t.Fatalf("feature edit: %q", got)
+	}
+}
+
+func TestChildResultReviewKeepsLocalizationGate(t *testing.T) {
+	sa := &CodingSubAgent{}
+	applyCodingChildResultReview(sa, "  ")
+	if sa.childResultReview {
+		t.Fatal("blank continuation id marked a review")
+	}
+	applyCodingChildResultReview(sa, "parent-attempt")
+	if !sa.childResultReview {
+		t.Fatal("continuation id did not mark the review attempt")
+	}
+	cb := ledgerBugInvestigationRoot(t)
+	cb.subagent.childResultReview = true
+	if cb.bugInvestigationNeedsReviewChild() {
+		t.Fatal("the host review continuation must file localization itself")
+	}
+	edit := cb.requireLocalizationBeforeExistingBugEdit("bug.go", false)
+	if !strings.Contains(edit, "report_localization") || strings.Contains(edit, "background read-only") {
+		t.Fatalf("review continuation edit: %q", edit)
+	}
+	report := cb.executeReportLocalization(map[string]interface{}{})
+	if strings.Contains(report.Text, "background read-only") {
+		t.Fatalf("review continuation report: %+v", report)
+	}
+}
+
+func TestBugInvestigationRootRejectsWorkerAndAdmitsExplorer(t *testing.T) {
+	cb := ledgerBugInvestigationRoot(t)
+	worker := cb.executeSpawnCodingAgent(map[string]interface{}{
+		"role": "worker", "task": "edit the panic", "files": []interface{}{"bug.go"},
+	})
+	if worker.Outcome != codingToolOutcomeBlocked || !strings.Contains(worker.Text, "background read-only") {
+		t.Fatalf("worker: %+v", worker)
+	}
+	explorer := cb.executeSpawnCodingAgent(map[string]interface{}{
+		"role": "explorer", "task": "find the panic",
+	})
+	if strings.Contains(explorer.Text, "background read-only") || !strings.Contains(explorer.Text, "runtime child admission is unavailable") {
+		t.Fatalf("explorer: %+v", explorer)
+	}
+	cb.subagent.childResultReview = true
+	if cb.bugInvestigationNeedsReviewChild() {
+		t.Fatal("review continuation must be allowed to spawn a worker")
+	}
+}
+
+func TestRemoteBugInvestigationRootWaitsForReadOnlyChild(t *testing.T) {
+	cb := &remoteCodingCallbacks{
+		agent:       &RemoteCodingSubAgent{runtimeAttempt: &codingruntime.Attempt{AttemptID: "parent-attempt"}},
+		task:        "fix crash bug",
+		taskContext: codingChildReviewContextHeader + "\npanic on save",
+	}
+	if !cb.bugInvestigationNeedsReviewChild() {
+		t.Fatal("remote echoed header must not authorize the root")
+	}
+	if report := cb.executeRemoteReportLocalization(map[string]interface{}{}); !strings.Contains(report, "background read-only") {
+		t.Fatalf("remote report: %q", report)
+	}
+	edit := cb.requireRemoteLocalizationBeforeBugEdit(map[string]interface{}{"path": "bug.go"}, true)
+	if !strings.Contains(edit, "background read-only") {
+		t.Fatalf("remote edit: %q", edit)
+	}
+	cb.knownExisting = map[string]bool{"new_helper.go": false}
+	if got := cb.requireRemoteLocalizationBeforeBugEdit(map[string]interface{}{"path": "new_helper.go"}, false); got != "" {
+		t.Fatalf("known-absent remote file: %q", got)
+	}
+	worker := cb.executeSpawnRemoteCodingAgent(map[string]interface{}{
+		"role": "worker", "task": "edit the panic", "files": []interface{}{"bug.go"},
+	})
+	if !strings.Contains(worker, "background read-only") {
+		t.Fatalf("remote worker: %q", worker)
+	}
+	cb.agent.runtimeParentContinuationAttemptID = "parent-attempt"
+	if cb.bugInvestigationNeedsReviewChild() {
+		t.Fatal("remote continuation id must release the review gate")
+	}
+	edit = cb.requireRemoteLocalizationBeforeBugEdit(map[string]interface{}{"path": "bug.go"}, true)
+	if !strings.Contains(edit, "report_localization") || strings.Contains(edit, "background read-only") {
+		t.Fatalf("remote review edit: %q", edit)
+	}
+}

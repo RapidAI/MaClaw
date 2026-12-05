@@ -58,3 +58,32 @@ func TestChildExecutionRegistryCancelAll(t *testing.T) {
 		}
 	}
 }
+
+func TestChildExecutionRegistryCancelChildTargetsOneSibling(t *testing.T) {
+	var registry ChildExecutionRegistry
+	first, releaseFirst := registry.Begin("parent", "child-one")
+	defer releaseFirst()
+	second, releaseSecond := registry.Begin("parent", "child-two")
+	defer releaseSecond()
+	other, releaseOther := registry.Begin("other-parent", "child-one")
+	defer releaseOther()
+
+	registry.CancelChild("parent", "child-one")
+	select {
+	case <-first.Done():
+	case <-time.After(time.Second):
+		t.Fatal("target child context was not cancelled")
+	}
+	if err := second.Err(); err != nil {
+		t.Fatalf("sibling child was cancelled: %v", err)
+	}
+	if err := other.Err(); err != nil {
+		t.Fatalf("same child id under another parent was cancelled: %v", err)
+	}
+
+	// Unknown pairs are a no-op.
+	registry.CancelChild("parent", "missing")
+	if err := second.Err(); err != nil {
+		t.Fatalf("unknown child id cancelled a sibling: %v", err)
+	}
+}
