@@ -3447,3 +3447,18 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 边界：Linux 容器侧的 desktopd 不认识 `auth_required`（supervisor `CTL_OPS` 未命中 → 干净报错 `unknown op 'auth_required'`），该 op 只服务 GUI 托管的本机电脑；`SetBotDesktopMode`（把无桌面 bot 改成有桌面）仍要求云电脑，需求只覆盖创建流程。个人电脑只实现了 session/view/screenshot/frame/app/ctl/stop 这几条桌面接口：**`/v1/desktops/file`、`/v1/desktops/bash`、`/v1/desktops/cdp` 还没有**，所以 bot 用桌面工具在这台电脑上读写文件、跑命令、接管浏览器仍然不通；`ctl` 的剪贴板/屏幕/状态/等待已做实，窗口列表与无障碍树如实报错（见上面几条）。
 - 视觉预览：`guiapp/frontend/desktop-env-preview.html` + `src/dev/desktopEnvPreview.tsx`（vite dev 打开；`?theme=dark` 暗色、`?view=dialog` 只看创建 bot 的电脑选择器）。预览必须自己 import 面板/弹窗各自的样式表（`UtilitiesPage.css` / `DesktopBotWorkspace.css`），否则排版是假的；主题属性要挂在 `#root` 上，不能挂 `<html>`（深色令牌与 `:root` 浅色令牌同为 (0,1,0) 特异度，挂在同一元素上由源码顺序决胜负）。
 
+## 平板/手机面板的屏幕图注是描述，不是按钮（guiapp, 2026-12-06）
+
+- 手机/平板面板（`DesktopBotAndroidScreen`：仅观看/取得控制权 两个模式按钮 + 设备名/分辨率药丸）
+  下面那行「XX 的屏幕」是**描述**（`.desktop-bot-screen__caption`），不是控件。它和药丸一样是
+  12px、同一档灰度、居中，又紧贴着药丸排布，人会把它当成又一个按钮去点。
+- 修法（`DesktopBotWorkspace.tsx` + `DesktopBotWorkspace.css`）：设备面板下给图注挂
+  `--device` 修饰类并放一个屏幕图形：11px、明确去掉底色/边框/圆角（任何按钮可供性都不留），
+  颜色继续用基础规则的 `--theme-text-muted`（图形走 currentColor 继承）。
+  Linux 桌面舞台的图注**保持原样**：修饰类只给手机/平板面板
+  （`deviceScreenCaption = selectedAndroid || screenPickNow === 'ios-simulator'`）。
+- 修饰选择器必须写成复合式 `.desktop-bot-screen__caption.desktop-bot-screen__caption--device`：
+  两条规则同为一个类深度，只写修饰类就靠源码顺序决胜负，谁把基础规则挪到后面，字号会静默回退成 12px。
+- 回归测试：`DesktopBotWorkspace.test.tsx`「keeps the device screen caption apart from the mode pills」
+  （平板）+ 手机用例里的修饰类断言；Linux 用例反向断言**不带**修饰类。
+

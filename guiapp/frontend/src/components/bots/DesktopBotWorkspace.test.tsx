@@ -4731,6 +4731,32 @@ describe('DesktopBotWorkspace', () => {
         expect(androidFrame).toHaveBeenCalledWith('bot_phone');
         expect(screen.getByText('1080×2400')).toBeTruthy();
         expect(document.querySelector('.desktop-bot-android__chip')?.textContent).toBe('手机');
+        // A phone panel gets the same caption shape as a tablet: the caption
+        // describes the screen, it is not one more pill in the stack.
+        expect(document.querySelector('.desktop-bot-screen__caption')?.className).toContain('desktop-bot-screen__caption--device');
+    });
+
+    it('keeps the device screen caption apart from the mode pills', async () => {
+        // The caption names whose screen this is. On a phone/tablet it sits
+        // right under the mode pills and the device chips, so it has to read
+        // as a description and not as one more button.
+        listBots.mockResolvedValue([
+            { id: 'bot_tab', title: '平板Bot', description: '', instance_id: 'inst_t', desktop_mode: 'isolated', desktop_type: 'android_tablet' },
+        ]);
+        watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'running', desktop_type: 'android_tablet' });
+        androidFrame.mockResolvedValue({ desktop_state: 'running', desktop_type: 'android_tablet', device_name: 'Android 平板', orientation_name: '横屏', width: 1920, height: 1200, image_base64: 'aGVsbG8=', mime: 'image/png' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_tab');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-computer'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
+        const caption = document.querySelector('.desktop-bot-screen__caption');
+        expect(caption?.className).toContain('desktop-bot-screen__caption--device');
+        expect(caption?.textContent).toContain('平板Bot 的屏幕');
+        // A description is not a control: it carries no button of its own.
+        expect(caption?.querySelector('button')).toBeNull();
+        expect(caption?.querySelector('svg')).toBeTruthy();
     });
 
     it('renders the device default, not the saved pre-device computer default', async () => {
@@ -6828,6 +6854,9 @@ describe('DesktopBotWorkspace', () => {
         const screenCard = screen.getByTestId('desktop-bot-screen');
         const caption = screen.getByTestId('desktop-bot-computer').querySelector('.desktop-bot-screen__caption');
         expect(caption).toBeTruthy();
+        // The device caption shape is for phone/tablet panels only; a linux
+        // desktop stage keeps the plain caption.
+        expect(caption?.className).not.toContain('desktop-bot-screen__caption--device');
         expect(screenCard.compareDocumentPosition(caption as Node) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
         expect(screen.getByTestId('desktop-bot-stage-loading')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-chat').contains(box)).toBe(true);

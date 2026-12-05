@@ -3818,8 +3818,14 @@
 /* A phone/tablet caption sits right under the mode pills and the device
    chips. At 12px in the same muted grey it read as one more pill, so the
    caption drops below the chips' type scale, loses every button affordance
-   (no wash, no border, no radius) and carries a screen glyph instead. */
-.desktop-bot-screen__caption--device {
+   (no wash, no border, no radius) and carries a screen glyph instead.
+
+   The compound selector keeps this rule winning over the base caption rule
+   even if the two are reordered: both are one class deep, so a bare
+   modifier would lean on source order and could silently fall back to
+   12px. The colour stays on the base rule; the glyph inherits it through
+   currentColor. */
+.desktop-bot-screen__caption.desktop-bot-screen__caption--device {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3829,15 +3835,12 @@
     border: 0;
     border-radius: 0;
     background: none;
-    color: var(--theme-text-muted, #667085);
     font-size: 11px;
     line-height: 1.5;
-    letter-spacing: 0.02em;
 }
 
-.desktop-bot-screen__caption--device svg {
+.desktop-bot-screen__caption.desktop-bot-screen__caption--device svg {
     flex: 0 0 auto;
-    color: var(--theme-text-muted, #667085);
     opacity: 0.85;
 }
 
