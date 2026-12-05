@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestModelsEndpointStripsMessagesSuffix(t *testing.T) {
@@ -108,6 +109,24 @@ func TestParseModelRosterSortsTheIDsTheOrderDoesNotMention(t *testing.T) {
 	}
 	if len(models) != 3 || models[0].ID != "MiniMax-M4" || models[1].ID != "MiniMax-M2.7" || models[2].ID != "MiniMax-M3" {
 		t.Fatalf("models = %#v", models)
+	}
+}
+
+// The snapshot declares how long it stays current. A client that keeps
+// it longer serves a roster the service has already replaced, so the
+// declared lifetime has to survive the read.
+func TestCatalogSnapshotTTLReadsTheDeclaredLifetime(t *testing.T) {
+	snapshot := []byte(`{"version":"1.0","ttlSeconds":300,"providers":[{"providerId":"minimax","config":{"models":{"MiniMax-M4":{"name":"M4"}}}}]}`)
+	if got := catalogSnapshotTTL(snapshot); got != 300*time.Second {
+		t.Fatalf("ttl = %s, want the declared lifetime", got)
+	}
+	legacy := []byte(`{"data":[{"id":"MiniMax-M3"}]}`)
+	if got := catalogSnapshotTTL(legacy); got != 0 {
+		t.Fatalf("ttl = %s, want no declared lifetime", got)
+	}
+	zero := []byte(`{"ttlSeconds":0}`)
+	if got := catalogSnapshotTTL(zero); got != 0 {
+		t.Fatalf("ttl = %s, want no declared lifetime", got)
 	}
 }
 

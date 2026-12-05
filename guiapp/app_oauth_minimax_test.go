@@ -43,6 +43,127 @@ func TestSaveMiniMaxCodeLoginClearsTheCatalogCache(t *testing.T) {
 	}
 }
 
+// A login is the moment the row is known to be current: the row's saved
+// catalog gains every model the service now offers, while the model the row
+// runs keeps the lead and stays selectable.
+func TestSaveMiniMaxCodeLoginRefreshesTheModelCatalog(t *testing.T) {
+	resetCloudMiniMaxTokenSyncForTest()
+	t.Cleanup(resetCloudMiniMaxTokenSyncForTest)
+	resetMiniMaxCatalogCacheForTest()
+	t.Cleanup(resetMiniMaxCatalogCacheForTest)
+
+	app := &App{testHomeDir: t.TempDir()}
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_old", Model: "MiniMax-M2.7", Models: []string{"MiniMax-M2.7"},
+			Protocol: "anthropic", AuthType: "oauth",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.saveMiniMaxCodeLogin(minimaxcode.CN(), minimaxcode.Token{
+		AccessToken: "mmoat_new", ExpiresIn: 1800,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var saved corelib.MaclawLLMProvider
+	found := false
+	for _, provider := range app.GetMaclawLLMProviders().Providers {
+		if provider.Name == minimaxcode.NameCN {
+			saved = provider
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("MiniMax Code row missing after login")
+	}
+	if saved.Model != "MiniMax-M2.7" {
+		t.Fatalf("selected model = %q, want the model the row already ran", saved.Model)
+	}
+	for _, id := range minimaxcode.Models() {
+		if !containsStringFold(saved.Models, id) {
+			t.Fatalf("models = %v, want the catalog id %q the service now offers", saved.Models, id)
+		}
+	}
+	if !containsStringFold(saved.Models, "MiniMax-M2.7") {
+		t.Fatalf("models = %v, want the retired id kept selectable", saved.Models)
+	}
+	// The model the row runs leads the picker, so the picker opens on the
+	// selection instead of on an id the row never used.
+	if len(saved.Models) == 0 || saved.Models[0] != "MiniMax-M2.7" {
+		t.Fatalf("models = %v, want the model the row runs to lead the list", saved.Models)
+	}
+}
+
+// The panel offers the row's saved list merged with the delivered preset,
+// so a row that was saved with a retired roster still offers the models the
+// service lists today. This is the shape a row saved before the catalog
+// change carries.
+func TestMiniMaxCodeProviderListCarriesTheCurrentCatalog(t *testing.T) {
+	for _, profile := range []minimaxcode.Profile{minimaxcode.CN(), minimaxcode.Global()} {
+		app := &App{testHomeDir: t.TempDir()}
+		if err := app.SaveConfig(corelib.AppConfig{
+			PetEnabled:               false,
+			MaclawLLMCurrentProvider: profile.Name,
+			MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+				ID: "provider-minimax", Name: profile.Name, URL: profile.APIBase,
+				Key: "mmoat_old", Model: "MiniMax-M3",
+				Models:   []string{"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M3"},
+				Protocol: "anthropic", AuthType: "oauth",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var row corelib.MaclawLLMProvider
+		found := false
+		for _, provider := range app.GetMaclawLLMProviders().Providers {
+			if provider.Name == profile.Name {
+				row = provider
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s row missing", profile.Name)
+		}
+		for _, id := range minimaxcode.Models() {
+			if !containsStringFold(row.Models, id) {
+				t.Fatalf("%s models = %v, want the current catalog id %q", profile.Name, row.Models, id)
+			}
+		}
+		if !containsStringFold(row.Models, "MiniMax-M2.7") {
+			t.Fatalf("%s models = %v, want the retired id kept selectable", profile.Name, row.Models)
+		}
+		if row.Model != "MiniMax-M3" {
+			t.Fatalf("%s model = %q, want the model the row already ran", profile.Name, row.Model)
+		}
+	}
+}
+
+// The snapshot declares how long it stays current. The client may keep it
+// no longer than that, and never past the ceiling.
+func TestMiniMaxCatalogTTLFollowsTheSnapshot(t *testing.T) {
+	if got := miniMaxCatalogTTL(0); got != miniMaxCatalogOKTTL {
+		t.Fatalf("ttl = %s, want the ceiling when the snapshot declares none", got)
+	}
+	if got := miniMaxCatalogTTL(2 * time.Minute); got != 2*time.Minute {
+		t.Fatalf("ttl = %s, want the declared lifetime", got)
+	}
+	if got := miniMaxCatalogTTL(time.Hour); got != miniMaxCatalogOKTTL {
+		t.Fatalf("ttl = %s, want the ceiling for a longer declaration", got)
+	}
+	if got := miniMaxCatalogTTL(time.Second); got != miniMaxCatalogMinTTL {
+		t.Fatalf("ttl = %s, want the floor for a shorter declaration", got)
+	}
+}
+
 func TestSaveMiniMaxCodeLoginReplacesThePreviousGrant(t *testing.T) {
 	resetCloudMiniMaxTokenSyncForTest()
 	t.Cleanup(resetCloudMiniMaxTokenSyncForTest)

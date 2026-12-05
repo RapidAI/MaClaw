@@ -208,10 +208,37 @@ func (a *App) CancelMiniMaxCodeOAuth() {
 }
 
 const (
-	miniMaxCatalogOKTTL    = 2 * time.Minute
+	// miniMaxCatalogOKTTL is the longest a delivered catalog snapshot is
+	// kept. The snapshot declares its own lifetime (ttlSeconds=300 today)
+	// and the client honours that value. A longer cache would serve a roster
+	// the service has already replaced; a shorter one would ask the gateway
+	// for the same snapshot twice.
+	miniMaxCatalogOKTTL = 5 * time.Minute
+	// miniMaxCatalogMinTTL keeps a snapshot that declares a very short
+	// lifetime from turning the catalog into one request per click.
+	miniMaxCatalogMinTTL   = 30 * time.Second
 	miniMaxCatalogMissTTL  = 30 * time.Second
 	miniMaxCatalogCacheCap = 8
 )
+
+// miniMaxCatalogTTL is how long a delivered snapshot may be kept. The
+// snapshot declares its own lifetime, so the client keeps it no longer than
+// the service promised and no longer than the ceiling. A snapshot that
+// declares none falls back to the ceiling. A declaration below the floor is
+// raised to it: the roster would still be current, and a shorter cache
+// would turn the catalog into one request per click.
+func miniMaxCatalogTTL(declared time.Duration) time.Duration {
+	switch {
+	case declared <= 0:
+		return miniMaxCatalogOKTTL
+	case declared < miniMaxCatalogMinTTL:
+		return miniMaxCatalogMinTTL
+	case declared > miniMaxCatalogOKTTL:
+		return miniMaxCatalogOKTTL
+	default:
+		return declared
+	}
+}
 
 type miniMaxCatalogHit struct {
 	at    time.Time
@@ -315,7 +342,7 @@ func (a *App) fetchMiniMaxCodeModels(baseURL, apiKey, providerName string) ([]Pr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	models, err := minimaxcode.ListModels(ctx, baseURL, apiKey, fetchProviderModelsHTTPClient())
+	models, declared, err := minimaxcode.ListModelsWithTTL(ctx, baseURL, apiKey, fetchProviderModelsHTTPClient())
 	if err != nil {
 		log.Printf("[FetchProviderModels] minimax catalog fallback: %v", err)
 		items := miniMaxCodeStaticModelItems()
@@ -323,7 +350,7 @@ func (a *App) fetchMiniMaxCodeModels(baseURL, apiKey, providerName string) ([]Pr
 		return items, nil
 	}
 	items := mergeMiniMaxCodeModelItems(models)
-	storeMiniMaxCatalogCache(baseURL, apiKey, items, miniMaxCatalogOKTTL)
+	storeMiniMaxCatalogCache(baseURL, apiKey, items, miniMaxCatalogTTL(declared))
 	return items, nil
 }
 
@@ -437,9 +464,12 @@ func (a *App) saveMiniMaxCodeLogin(profile minimaxcode.Profile, token minimaxcod
 		if strings.TrimSpace(updated.Model) == "" {
 			updated.Model = minimaxcode.DefaultModel
 		}
-		if len(updated.Models) == 0 {
-			updated.Models = minimaxcode.Models()
-		}
+		// A login is the moment the row is known to be current: the preset
+		// mirrors the delivered catalog, so the row's saved list gains every
+		// model the service now offers. The row's own order stays in front —
+		// the model the row runs leads the picker — and ids the catalog no
+		// longer lists stay selectable.
+		updated.Models = appendMissingModelIDs(updated.Models, minimaxcode.Models())
 		data.Providers[i] = updated
 		if err := a.SaveMaclawLLMProviders(data.Providers, profile.Name); err != nil {
 			return fmt.Errorf("保存 MiniMax Code 登录配置失败: %w", err)

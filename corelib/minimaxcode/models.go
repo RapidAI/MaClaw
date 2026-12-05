@@ -12,6 +12,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ModelsEndpoint is the catalog route beside the messages root.
@@ -98,46 +99,71 @@ func (e *RosterError) Error() string {
 // The access token is sent only to the MiniMax Code agent host, as
 // Authorization: Bearer. Redirects are not followed.
 func ListModels(ctx context.Context, apiBase, accessToken string, client *http.Client) ([]CatalogModel, error) {
+	models, _, err := ListModelsWithTTL(ctx, apiBase, accessToken, client)
+	return models, err
+}
+
+// ListModelsWithTTL reads the catalog and reports the lifetime the snapshot
+// declared for itself. The snapshot is the service's own view of the roster,
+// so a client that keeps it longer than the service promised serves a roster
+// the service has already replaced. A snapshot that declares no lifetime
+// reports zero.
+func ListModelsWithTTL(ctx context.Context, apiBase, accessToken string, client *http.Client) ([]CatalogModel, time.Duration, error) {
 	endpoint, err := ModelsEndpoint(apiBase)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
-		return nil, errors.New("access token is empty")
+		return nil, 0, errors.New("access token is empty")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 	resp, err := rosterHTTPClient(client).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &RosterError{
+		return nil, 0, &RosterError{
 			Status:   resp.StatusCode,
 			Unrouted: bytes.Contains(body, []byte("direct_route_not_configured")),
 		}
 	}
 	models, err := parseModelRoster(body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(models) == 0 {
-		return nil, errors.New("model roster was empty")
+		return nil, 0, errors.New("model roster was empty")
 	}
-	return models, nil
+	return models, catalogSnapshotTTL(body), nil
+}
+
+// catalogSnapshotTTL is the lifetime the snapshot declared for itself. The
+// snapshot answers with ttlSeconds; the older list shape declares none.
+func catalogSnapshotTTL(body []byte) time.Duration {
+	var root struct {
+		TTLSeconds int `json:"ttlSeconds"`
+	}
+	if err := json.Unmarshal(body, &root); err != nil {
+		return 0
+	}
+	if root.TTLSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(root.TTLSeconds) * time.Second
 }
 
 func rosterHostAllowed(parsed *url.URL) bool {

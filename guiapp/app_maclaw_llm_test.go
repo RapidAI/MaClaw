@@ -6539,7 +6539,7 @@ func TestDefaultMaclawLLMProviders(t *testing.T) {
 		t.Errorf("星辰大模型 Models = %v, want %s and %s", xingchen.Models, xingchenDefaultModel, xingchenLiteModel)
 	}
 
-	expectedNames := []string{"OpenAI", "Anthropic", "GitHub Copilot", "DeepSeek", "Mistral AI", "Qwen", "xAI-Grok", "OpenCode", "Devin", "智谱编程", "MiniMax", "Kimi", "Kimi Code", volcengineAgentPlanProviderName, tencentTokenPlanProviderName, "讯飞星辰", xingchenProviderName, workbuddy.NameChina, workbuddy.NameGlobal, qoder.NameCN, qoder.NameGlobal, trae.NameCN, trae.NameGlobal, lobsterai.Name, "Custom1", "Custom2"}
+	expectedNames := []string{"OpenAI", "Anthropic", "GitHub Copilot", "DeepSeek", "Mistral AI", "Qwen", "xAI-Grok", "OpenCode", "Devin", "智谱编程", "MiniMax", minimaxcode.NameCN, minimaxcode.NameGlobal, "Kimi", "Kimi Code", volcengineAgentPlanProviderName, tencentTokenPlanProviderName, "讯飞星辰", xingchenProviderName, workbuddy.NameChina, workbuddy.NameGlobal, qoder.NameCN, qoder.NameGlobal, trae.NameCN, trae.NameGlobal, lobsterai.Name, "Custom1", "Custom2"}
 	if len(providers) < len(expectedNames) {
 		t.Fatalf("provider count = %d, want >= %d", len(providers), len(expectedNames))
 	}
