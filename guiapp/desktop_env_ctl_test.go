@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -323,6 +324,67 @@ func TestDesktopEnvCtlWaitTimesOutOnAStillScreen(t *testing.T) {
 	}
 	if timedOut, _ := out["timeout"].(bool); !timedOut {
 		t.Fatalf("the wait did not report a timeout: %+v", out)
+	}
+}
+
+func TestDesktopEnvCtlWithoutABotIsRefused(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	// The session was opened by a bot, so a request that names no bot is
+	// not the bot that holds this computer.
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": "alice",
+		"request": map[string]any{"op": desktop.CtlClipboardGet},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a request without a bot answered ok: %+v", out)
+	}
+	if reason, _ := out["error"].(string); !strings.Contains(reason, "not held by this bot") {
+		t.Fatalf("error = %q", reason)
+	}
+}
+
+func TestDesktopEnvCtlWaitStopsWhenTheBotGoesAway(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 200, 150, 70), nil
+	}
+	oldPoll := desktopEnvCtlPoll
+	desktopEnvCtlPoll = 20 * time.Millisecond
+	t.Cleanup(func() {
+		desktopEnvCaptureShot = oldCapture
+		desktopEnvCtlPoll = oldPoll
+	})
+
+	raw, err := json.Marshal(map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlWait, "for": "change", "timeout": 30},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/ctl", strings.NewReader(string(raw))).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		cancel()
+	}()
+	svc.handleCtl(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ctl status %d body %s", rec.Code, rec.Body.String())
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a cancelled wait answered ok: %+v", out)
+	}
+	if reason, _ := out["error"].(string); !strings.Contains(reason, "cancelled") {
+		t.Fatalf("error = %q", reason)
 	}
 }
 

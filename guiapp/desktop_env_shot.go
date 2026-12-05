@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
@@ -201,7 +203,7 @@ func desktopEnvScreenSize() (int, int) {
 func desktopEnvHostPNG() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		if !remote.CheckScreenRecordingPermission() {
+		if !desktopEnvScreenRecordingAllowed() {
 			return "", errors.New("this computer has not granted screen recording permission; grant it in System Settings > Privacy & Security > Screen Recording")
 		}
 		return desktopEnvDarwinPNG()
@@ -212,6 +214,33 @@ func desktopEnvHostPNG() (string, error) {
 		}
 	}
 	return desktopEnvCommandPNG()
+}
+
+// desktopEnvScreenPermissionTTL is how long the screen recording
+// permission answer is reused. The check takes a picture of its own, so a
+// wait that polls the screen every second must not pay for it every
+// time.
+const desktopEnvScreenPermissionTTL = time.Minute
+
+var (
+	desktopEnvPermissionMu sync.Mutex
+	desktopEnvPermissionAt time.Time
+	desktopEnvPermissionOK bool
+)
+
+// desktopEnvScreenRecordingAllowed reports whether this computer may take
+// a picture of its screen.
+func desktopEnvScreenRecordingAllowed() bool {
+	desktopEnvPermissionMu.Lock()
+	defer desktopEnvPermissionMu.Unlock()
+	now := time.Now()
+	if !desktopEnvPermissionAt.IsZero() && now.Sub(desktopEnvPermissionAt) < desktopEnvScreenPermissionTTL {
+		return desktopEnvPermissionOK
+	}
+	allowed := remote.CheckScreenRecordingPermission()
+	desktopEnvPermissionAt = now
+	desktopEnvPermissionOK = allowed
+	return allowed
 }
 
 // desktopEnvDarwinPNG takes the picture with the system tool. It is the
@@ -310,8 +339,10 @@ func desktopEnvShotOptions(shot desktopEnvShot, opts desktop.ShotOptions) (deskt
 	if opts.Format == "webp" {
 		return shot, errors.New("this computer cannot produce a webp screenshot; ask for png or jpeg")
 	}
-	if opts.Plain() {
-		// The picture is already what the caller asked for.
+	if opts.Region.Empty() && opts.MaxWidth == 0 && opts.MaxHeight == 0 && (opts.Format == "" || opts.Format == "png") {
+		// The picture is already what the caller asked for. The cursor
+		// and the marks are layers this computer cannot draw, and
+		// re-encoding the picture would only cost time.
 		return shot, nil
 	}
 	img, err := decodeDesktopEnvImage(shot.Data)
