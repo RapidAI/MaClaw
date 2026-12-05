@@ -42,8 +42,8 @@ createRoot(root).render(
                 githubURL: 'https://github.com/nicedoc/maclaw',
                 iconPath: '',
             }}
-            appVersion="8.5.1.12758"
-            buildNumber="12758"
+            appVersion="8.6.0.12830"
+            buildNumber="12830"
             thanksContent=""
             lang="zh-Hans"
             config={{

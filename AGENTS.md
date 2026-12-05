@@ -5,7 +5,7 @@
 - All four binaries (maclaw-gui, maclawsrv, desktopd, maclaw-hub) carry
   `-X main.serviceVersion/serviceCommit/serviceBuiltAt` ldflags, fed from the
   repo `build_number` (the same number the GUI uses as the 4th part of its
-  `8.5.1.<n>` release version). Never invent per-deploy date/label versions —
+  `8.6.0.<n>` release version). Never invent per-deploy date/label versions —
   the comparison logic relies on the shared monotonic build number.
 - Services report their version: hub `GET /version` + `GET /api/version` and
   the `hub_version` field in machine.hello/heartbeat acks; maclawsrv

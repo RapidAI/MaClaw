@@ -298,7 +298,7 @@ ui:
   title: "Hello"                          # 顶栏文案。空则用 name
 ```
 
-`min_host_build` 对比的是 GUI 的单调 build number（版本 `8.5.1.<n>` 的第 4 段，与 `main.serviceVersion` 同源），不是日期字符串。
+`min_host_build` 对比的是 GUI 的单调 build number（版本 `8.6.0.<n>` 的第 4 段，与 `main.serviceVersion` 同源），不是日期字符串。
 
 工具列表**不**写死在 yaml 里当运行时真相。运行时以 sidecar `list_tools` 的返回为准。yaml 不复制一份 schema，避免两处漂移。编译前静态检查看 module、entry、sdk、platforms、hooks 名字，以及 `permissions` 是否都在第 17 条的高级名字里。`hooks` 只表示观察者订阅。`permissions` 里的名字才是高级授权请求。基础权限不写进这个列表。未知名字解析失败，不编译。
 
