@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -54,5 +55,39 @@ func TestUnsettledSpecWaitsEvenWhenTheDraftLooksComplete(t *testing.T) {
 	}
 	if !intakeAskActionable(got.Ack) {
 		t.Fatalf("the person got a statement instead of a question: %q", got.Ack)
+	}
+}
+
+// The question names the open point when the draft carries one, and the
+// person's answer settles the work instead of leaving it waiting.
+func TestUnsettledSpecAsksTheOpenPointAndSettlesOnTheAnswer(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	statement := "我这就整理周报。"
+	first, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "做一份周报"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"目标：周报\n还缺：收件人","ack":"` + statement + `","pace":"ask"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if first.Kind != "ask" || first.Phase != "plan" || !first.Spec {
+		t.Fatalf("the spec ran without the person: %+v", first)
+	}
+	if !strings.Contains(first.Ack, "收件人") {
+		t.Fatalf("the question does not name the open point: %q", first.Ack)
+	}
+	second, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "发给老王"}, func(_ context.Context, _, user string) (string, error) {
+		if !strings.Contains(user, "还缺：收件人") {
+			t.Fatalf("the follow-up lost the spec:\n%s", user)
+		}
+		return `{"kind":"new","run":0,"spec":true,"phase":"execute","instruction":"把表格做成周报发给老王","ack":"我做成周报发给老王。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if second.Kind != "new" || second.Phase != "execute" {
+		t.Fatalf("the answer did not settle the work: %+v", second)
 	}
 }
