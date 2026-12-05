@@ -388,7 +388,7 @@ func TestDesktopEnvCtlWaitStopsWhenTheBotGoesAway(t *testing.T) {
 	}
 }
 
-func TestDesktopEnvCtlStatusCountsTheViewers(t *testing.T) {
+func TestDesktopEnvCtlStatusCountsTheHoldersAndWatchers(t *testing.T) {
 	svc := desktopEnvCtlTestService(t)
 	desktopEnvCtlHold(t, svc)
 	oldDisplays := desktopEnvDisplays
@@ -396,6 +396,8 @@ func TestDesktopEnvCtlStatusCountsTheViewers(t *testing.T) {
 		return []remote.DisplayInfo{{X: 0, Y: 0, Width: 1280, Height: 800, Primary: true}}, nil
 	}
 	t.Cleanup(func() { desktopEnvDisplays = oldDisplays })
+	// A person looking at the screen through a viewer ticket.
+	svc.rememberFrameTicket("ticket-1", frameTicket{BotID: "bot-1", Until: time.Now().Add(time.Minute)})
 
 	out := desktopEnvCtlPost(t, svc, map[string]any{
 		"user_id": desktopEnvCtlHeld,
@@ -403,6 +405,11 @@ func TestDesktopEnvCtlStatusCountsTheViewers(t *testing.T) {
 	})
 	if ok, _ := out["ok"].(bool); !ok {
 		t.Fatalf("the status failed: %+v", out)
+	}
+	// The holders are the bots that drive this computer, the viewers
+	// are the people who look at it.
+	if holders, _ := out["holders"].(float64); holders != 1 {
+		t.Fatalf("holders = %v", out["holders"])
 	}
 	if viewers, _ := out["viewers"].(float64); viewers != 1 {
 		t.Fatalf("viewers = %v", out["viewers"])
@@ -493,5 +500,191 @@ func TestDesktopEnvScreenshotHonoursTheRequestedSize(t *testing.T) {
 	}
 	if shot.Scale != 0.5 {
 		t.Fatalf("the hub read scale %v", shot.Scale)
+	}
+}
+
+// A crop that runs past the edge of the screen must report the
+// rectangle it really cut. The hub turns the picture's pixels into
+// screen units with that rectangle, so a longer one would send every
+// click twice as far from where the bot looked.
+func TestDesktopEnvScreenshotCropReportsTheRectangleItCut(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	raw, err := json.Marshal(map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"region":  map[string]any{"x": 600, "y": 0, "width": 400, "height": 300},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleScreenshot(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("screenshot status %d body %s", rec.Code, rec.Body.String())
+	}
+	// The screen is 800 wide, so only 200 of the asked 400 are there.
+	if got := rec.Header().Get(desktop.HeaderShotRegion); got != "600,0,200,300" {
+		t.Fatalf("region header = %q", got)
+	}
+	if got := rec.Header().Get(desktop.HeaderShotImage); got != "400x600" {
+		t.Fatalf("image size header = %q", got)
+	}
+	shot, err := desktop.ParseShotHeaders(rec.Header().Get, rec.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shot.Scale != 2 {
+		t.Fatalf("the hub read scale %v", shot.Scale)
+	}
+	// The middle of the crop is the middle of the rectangle it cut.
+	if x, y := shot.ToScreen(200, 300); x != 700 || y != 150 {
+		t.Fatalf("the middle of the crop landed on %d,%d", x, y)
+	}
+}
+
+// A crop of another display is not a crop: this computer cannot serve
+// it, and saying so beats a picture of the wrong screen.
+func TestDesktopEnvScreenshotRefusesARegionOutsideTheScreen(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	raw, err := json.Marshal(map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"region":  map[string]any{"x": 2000, "y": 0, "width": 100, "height": 100},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleScreenshot(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("screenshot status %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "outside this computer's screen") {
+		t.Fatalf("the answer does not say why: %s", rec.Body.String())
+	}
+}
+
+// The pointer cannot be drawn into the picture, so the request is
+// refused instead of answered with a picture without it.
+func TestDesktopEnvScreenshotRefusesToDrawTheCursor(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 800, 600, 40), nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+
+	raw, err := json.Marshal(map[string]any{"user_id": desktopEnvCtlHeld, "cursor": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", strings.NewReader(string(raw)))
+	rec := httptest.NewRecorder()
+	svc.handleScreenshot(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("screenshot status %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "mouse pointer") {
+		t.Fatalf("the answer does not say why: %s", rec.Body.String())
+	}
+}
+
+// A wait stops when the person takes the computer back: the bot must
+// not keep photographing a screen it no longer drives.
+func TestDesktopEnvCtlWaitStopsWhenTheHoldIsGone(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvCtlShot(t, 200, 150, 70), nil
+	}
+	oldPoll := desktopEnvCtlPoll
+	desktopEnvCtlPoll = 20 * time.Millisecond
+	t.Cleanup(func() {
+		desktopEnvCaptureShot = oldCapture
+		desktopEnvCtlPoll = oldPoll
+	})
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		svc.lock.Release("bot-1")
+	}()
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlWait, "for": "change", "timeout": 5},
+	})
+	if ok, _ := out["ok"].(bool); ok {
+		t.Fatalf("a wait on a released screen answered ok: %+v", out)
+	}
+	if reason, _ := out["error"].(string); !strings.Contains(reason, "not held by this bot") {
+		t.Fatalf("error = %q", reason)
+	}
+}
+
+// The fingerprint has to notice a small change: a typed character or a
+// toast is a change of the screen.
+func TestDesktopEnvFingerprintSeesASmallChange(t *testing.T) {
+	plain := image.NewNRGBA(image.Rect(0, 0, 200, 150))
+	draw.Draw(plain, plain.Bounds(), &image.Uniform{C: color.NRGBA{200, 200, 200, 255}}, image.Point{}, draw.Src)
+	marked := image.NewNRGBA(image.Rect(0, 0, 200, 150))
+	draw.Draw(marked, marked.Bounds(), &image.Uniform{C: color.NRGBA{200, 200, 200, 255}}, image.Point{}, draw.Src)
+	draw.Draw(marked, image.Rect(5, 5, 11, 11), &image.Uniform{C: color.NRGBA{10, 10, 10, 255}}, image.Point{}, draw.Src)
+	encode := func(img image.Image) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	before, err := desktopEnvShotFingerprint(encode(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := desktopEnvShotFingerprint(encode(marked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("a small change on the screen was not noticed")
+	}
+}
+
+// The geometry names the display the picture shows, and the screen size
+// is the extent that display reaches, so the hub's clamp cannot move a
+// valid click to another screen.
+func TestDesktopEnvShotGeometryFollowsThePrimaryDisplay(t *testing.T) {
+	oldDisplays := desktopEnvDisplays
+	desktopEnvDisplays = func() ([]remote.DisplayInfo, error) {
+		return []remote.DisplayInfo{
+			{X: 0, Y: 0, Width: 1920, Height: 1080},
+			{X: 1920, Y: 0, Width: 1920, Height: 1080, Primary: true},
+		}, nil
+	}
+	t.Cleanup(func() { desktopEnvDisplays = oldDisplays })
+
+	region, width, height, scale := desktopEnvShotGeometry(1920, 1080)
+	if region != (desktop.ShotRegion{X: 1920, Y: 0, Width: 1920, Height: 1080}) {
+		t.Fatalf("region = %+v", region)
+	}
+	if width != 3840 || height != 1080 {
+		t.Fatalf("screen = %dx%d", width, height)
+	}
+	if scale != 1 {
+		t.Fatalf("scale = %v", scale)
 	}
 }

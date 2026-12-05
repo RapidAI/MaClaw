@@ -16,6 +16,12 @@ import (
 func TestDesktopEnvViewerPageShowsTheScreen(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	// The seat is injected: a test must not depend on the machine it
+	// runs on having a signed-in graphical session.
+	svc.sessions.setHost(&fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "7", User: "alice", State: "active", Graphical: true, Current: true}},
+	})
 	host := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
 	if err := svc.listenDevice(host); err != nil {
 		t.Fatal(err)

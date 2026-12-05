@@ -162,6 +162,12 @@ func TestDesktopEnvSessionSplitsBotAndReleases(t *testing.T) {
 		RemoteUserID: "alice",
 	}}
 	svc := app.desktopEnv()
+	// The seat is injected: a test must not depend on the machine it
+	// runs on having a signed-in graphical session.
+	svc.sessions.setHost(&fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "7", User: "alice", State: "active", Graphical: true, Current: true}},
+	})
 	dev := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
 	if err := svc.listenDevice(dev); err != nil {
 		t.Fatal(err)
@@ -204,6 +210,12 @@ func TestDesktopEnvFrameTicketFollowsHolder(t *testing.T) {
 		RemoteUserID: "alice",
 	}}
 	svc := app.desktopEnv()
+	// The seat is injected: a test must not depend on the machine it
+	// runs on having a signed-in graphical session.
+	svc.sessions.setHost(&fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "7", User: "alice", State: "active", Graphical: true, Current: true}},
+	})
 	dev := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
 	if err := svc.listenDevice(dev); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -201,6 +202,17 @@ func (s *desktopEnvService) ctlClipboardGet(w http.ResponseWriter, r *http.Reque
 	}
 	text, err := desktopEnvClipboardRead(s)
 	if err != nil {
+		hasText, hasImage, known := desktopEnvClipboardFormats()
+		switch {
+		case known && hasImage:
+			desktopEnvCtlFail(w, "the clipboard of this computer holds an image, not text")
+			return
+		case known && !hasText:
+			// Nothing at all on the clipboard is not a failure: the
+			// answer says so instead of pretending the read broke.
+			writeDesktopJSON(w, map[string]any{"ok": true, "type": "text", "text": "", "empty": true})
+			return
+		}
 		desktopEnvCtlFail(w, err.Error())
 		return
 	}
@@ -231,7 +243,15 @@ func (s *desktopEnvService) ctlClipboardSet(w http.ResponseWriter, r *http.Reque
 		desktopEnvCtlFail(w, err.Error())
 		return
 	}
-	writeDesktopJSON(w, map[string]any{"ok": true})
+	answer := map[string]any{"ok": true}
+	if html, _ := request["html"].(string); strings.TrimSpace(html) != "" {
+		// The rich text is not written: this computer can only put
+		// plain text on the clipboard. Saying so is better than
+		// letting the bot believe the formatting is on it.
+		answer["html_written"] = false
+		answer["note"] = "the rich text was written as plain text; this computer cannot put formatted text on the clipboard"
+	}
+	writeDesktopJSON(w, answer)
 }
 
 // ctlScreen reports the screen of this computer, and with capture the
@@ -273,6 +293,15 @@ func (s *desktopEnvService) ctlScreen(w http.ResponseWriter, r *http.Request, in
 		"device_name":      "computer",
 		"orientation":      orientation,
 		"orientation_name": desktop.BotDesktopOrientationName("", orientation),
+		// The rectangle of the screen the picture shows, so the bot
+		// knows which display it is looking at.
+		"region": map[string]any{
+			"x":      shot.Region.X,
+			"y":      shot.Region.Y,
+			"width":  shot.Region.Width,
+			"height": shot.Region.Height,
+		},
+		"mime": shot.MIME,
 	}
 	if desktopEnvCtlBool(request, "capture") {
 		token, err := desktopEnvShotToken(shot)
@@ -284,7 +313,6 @@ func (s *desktopEnvService) ctlScreen(w http.ResponseWriter, r *http.Request, in
 		if desktopEnvCtlText(request, "frame_token") == token {
 			answer["unchanged"] = true
 		} else {
-			answer["mime"] = shot.MIME
 			answer["image_base64"] = base64.StdEncoding.EncodeToString(shot.Data)
 		}
 	}
@@ -301,13 +329,32 @@ func (s *desktopEnvService) ctlStatus(w http.ResponseWriter, r *http.Request, in
 	width, height := desktopEnvScreenSize()
 	writeDesktopJSON(w, map[string]any{
 		"ok":      true,
-		"viewers": s.desktopEnvViewers(),
+		"viewers": s.desktopEnvWatchers(),
+		"holders": s.desktopEnvHolders(),
 		"screen":  []int{width, height},
 	})
 }
 
-// desktopEnvViewers counts the bots that hold a seat on this computer.
-func (s *desktopEnvService) desktopEnvViewers() int {
+// desktopEnvWatchers counts the people looking at this computer right
+// now: every live frame ticket is one viewer.
+func (s *desktopEnvService) desktopEnvWatchers() int {
+	if s == nil {
+		return 0
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, item := range s.tickets {
+		if now.Before(item.Until) {
+			count++
+		}
+	}
+	return count
+}
+
+// desktopEnvHolders counts the bots that hold a seat on this computer.
+func (s *desktopEnvService) desktopEnvHolders() int {
 	if s == nil || s.lock == nil {
 		return 0
 	}
@@ -347,6 +394,8 @@ func (s *desktopEnvService) ctlWait(w http.ResponseWriter, r *http.Request, in d
 		return
 	}
 	deadline := start.Add(time.Duration(timeout) * time.Second)
+	ticker := time.NewTicker(desktopEnvCtlPoll)
+	defer ticker.Stop()
 	for {
 		if time.Now().After(deadline) {
 			writeDesktopJSON(w, map[string]any{
@@ -361,7 +410,14 @@ func (s *desktopEnvService) ctlWait(w http.ResponseWriter, r *http.Request, in d
 		case <-r.Context().Done():
 			desktopEnvCtlFail(w, "the wait was cancelled")
 			return
-		case <-time.After(desktopEnvCtlPoll):
+		case <-ticker.C:
+		}
+		// The bot must still hold this computer. A wait that keeps
+		// photographing a screen the person took back would hide that
+		// the bot's access was revoked.
+		if !s.desktopEnvCtlHolder(in, r) {
+			desktopEnvCtlFail(w, desktopEnvCtlNotHeld)
+			return
 		}
 		shot, err := desktopEnvCaptureShot(s)
 		if err != nil {
@@ -393,6 +449,12 @@ func desktopEnvCtlWaitSeconds(request map[string]any) int {
 	if value, ok := desktopEnvCtlNumber(request, "timeout"); ok && value > 0 {
 		seconds = int(value)
 	}
+	if seconds < 1 {
+		// A fractional timeout must not become a wait of no time at
+		// all: the answer would claim the screen did not change
+		// within 0s.
+		seconds = 1
+	}
 	if seconds > desktop.CtlTimeoutSeconds {
 		seconds = desktop.CtlTimeoutSeconds
 	}
@@ -423,11 +485,25 @@ func defaultDesktopEnvClipboardRead(s *desktopEnvService) (string, error) {
 		}
 		return string(out), nil
 	case "windows":
-		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw").Output()
+		// The console code page decides how PowerShell writes text, so
+		// the clipboard goes through a file that is written as UTF-8.
+		// Chinese text would otherwise arrive as the code page's bytes.
+		name, err := desktopEnvClipboardTempFile()
 		if err != nil {
 			return "", errors.New("the clipboard of this computer could not be read")
 		}
-		return strings.TrimRight(string(out), "\r\n"), nil
+		defer os.Remove(name)
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+			"[System.IO.File]::WriteAllText("+desktopEnvPowerShellString(name)+
+				", (Get-Clipboard -Raw), [System.Text.Encoding]::UTF8)")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("the clipboard of this computer could not be read: %s", strings.TrimSpace(string(out)))
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			return "", errors.New("the clipboard of this computer could not be read")
+		}
+		return string(raw), nil
 	default:
 		out, err := exec.Command("xclip", "-selection", "clipboard", "-o").Output()
 		if err != nil {
@@ -452,6 +528,21 @@ func defaultDesktopEnvClipboardWrite(s *desktopEnvService, text string) error {
 			return nil
 		}
 	case "windows":
+		// Set-Clipboard reads the text from a UTF-8 file, so the
+		// console code page cannot change what lands on the clipboard.
+		if name, err := desktopEnvClipboardTempFile(); err == nil {
+			defer os.Remove(name)
+			if err := os.WriteFile(name, []byte(text), 0o600); err == nil {
+				cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+					"[System.IO.File]::ReadAllText("+desktopEnvPowerShellString(name)+
+						", [System.Text.Encoding]::UTF8) | Set-Clipboard")
+				if out, err := cmd.CombinedOutput(); err == nil {
+					return nil
+				} else if strings.TrimSpace(string(out)) != "" {
+					return fmt.Errorf("the clipboard of this computer could not be written: %s", strings.TrimSpace(string(out)))
+				}
+			}
+		}
 		cmd := exec.Command("cmd", "/c", "clip")
 		cmd.Stdin = strings.NewReader(text)
 		if err := cmd.Run(); err == nil {

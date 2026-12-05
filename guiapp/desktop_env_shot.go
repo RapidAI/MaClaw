@@ -20,6 +20,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
+	wailsruntime "github.com/RapidAI/CodeClaw/guiapp/wruntime"
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -91,7 +92,73 @@ func (s *desktopEnvService) captureHostShot() (desktopEnvShot, error) {
 
 // desktopEnvDisplays lists the displays of this computer. The tests
 // swap it so they do not depend on the machine they run on.
-var desktopEnvDisplays = remote.EnumDisplays
+var desktopEnvDisplays = desktopEnvListDisplays
+
+// desktopEnvListDisplays lists the displays in the coordinate space the
+// input simulator drives.
+//
+// macOS drives the mouse in points, so the points rectangle is the one
+// the picture's scale is measured against: a retina screen is 2. The
+// running desktop knows its screens through CoreGraphics, which works
+// even when the shell-out the remote package uses cannot run — a stock
+// macOS has no PyObjC, so that list is often empty. Windows and Linux
+// keep the remote package, whose list is in the same pixels the capture
+// uses.
+func desktopEnvListDisplays() ([]remote.DisplayInfo, error) {
+	if runtime.GOOS == "darwin" {
+		if screens := desktopEnvDarwinScreens(); len(screens) > 0 {
+			return screens, nil
+		}
+	}
+	return remote.EnumDisplays()
+}
+
+// desktopEnvDarwinScreens maps the screens of the running desktop onto
+// the display list.
+func desktopEnvDarwinScreens() []remote.DisplayInfo {
+	app := wailsruntime.Application()
+	if app == nil || app.Screen == nil {
+		return nil
+	}
+	screens := app.Screen.GetAll()
+	out := make([]remote.DisplayInfo, 0, len(screens))
+	for _, screen := range screens {
+		if screen == nil || screen.Bounds.Width <= 0 || screen.Bounds.Height <= 0 {
+			continue
+		}
+		out = append(out, remote.DisplayInfo{
+			Index:   len(out),
+			Name:    screen.Name,
+			X:       screen.Bounds.X,
+			Y:       screen.Bounds.Y,
+			Width:   screen.Bounds.Width,
+			Height:  screen.Bounds.Height,
+			Scale:   float64(screen.ScaleFactor),
+			Primary: screen.IsPrimary,
+		})
+	}
+	return out
+}
+
+// desktopEnvPrimaryDisplay is the display this computer shows to the
+// bot: the primary one, in the coordinate space of the capture.
+func desktopEnvPrimaryDisplay() (remote.DisplayInfo, bool) {
+	displays, err := desktopEnvDisplays()
+	if err != nil {
+		return remote.DisplayInfo{}, false
+	}
+	for _, d := range displays {
+		if d.Primary && d.Width > 0 && d.Height > 0 {
+			return d, true
+		}
+	}
+	for _, d := range displays {
+		if d.Width > 0 && d.Height > 0 {
+			return d, true
+		}
+	}
+	return remote.DisplayInfo{}, false
+}
 
 // desktopEnvShotGeometry works out the screen rectangle a picture covers
 // and how many picture pixels one screen unit is. The display list is the
@@ -151,52 +218,30 @@ func desktopEnvShotGeometry(imageW, imageH int) (desktop.ShotRegion, int, int, f
 		if !screenshotMatchesDisplay(imageW, imageH, d.Width, d.Height) {
 			continue
 		}
+		// The picture is one display. The screen size is the extent that
+		// display reaches in the coordinate space the simulator drives,
+		// so the clamp in Shot.ToScreen cannot cut a valid click.
 		return desktop.ShotRegion{X: d.X, Y: d.Y, Width: d.Width, Height: d.Height},
-			screenW, screenH, float64(imageW) / float64(d.Width)
+			d.X + d.Width, d.Y + d.Height, float64(imageW) / float64(d.Width)
 	}
 	// The picture is the whole virtual desktop.
 	scale := 1.0
 	if screenW > 0 {
 		scale = float64(imageW) / float64(screenW)
 	}
-	return desktop.ShotRegion{X: minX, Y: minY, Width: screenW, Height: screenH}, screenW, screenH, scale
+	return desktop.ShotRegion{X: minX, Y: minY, Width: screenW, Height: screenH}, maxX, maxY, scale
 }
 
 // desktopEnvScreenSize is the size of this computer's screen in screen
-// units, without taking a picture.
+// units, without taking a picture. It is the extent the primary display
+// reaches in the coordinate space the simulator drives — the same number
+// the screenshot headers report, so the two never contradict each other.
 func desktopEnvScreenSize() (int, int) {
-	displays, err := desktopEnvDisplays()
-	if err != nil || len(displays) == 0 {
+	display, ok := desktopEnvPrimaryDisplay()
+	if !ok {
 		return 0, 0
 	}
-	minX, minY, maxX, maxY := 0, 0, 0, 0
-	seen := false
-	for _, d := range displays {
-		if d.Width <= 0 || d.Height <= 0 {
-			continue
-		}
-		if !seen {
-			minX, minY, maxX, maxY = d.X, d.Y, d.X+d.Width, d.Y+d.Height
-			seen = true
-			continue
-		}
-		if d.X < minX {
-			minX = d.X
-		}
-		if d.Y < minY {
-			minY = d.Y
-		}
-		if d.X+d.Width > maxX {
-			maxX = d.X + d.Width
-		}
-		if d.Y+d.Height > maxY {
-			maxY = d.Y + d.Height
-		}
-	}
-	if !seen {
-		return 0, 0
-	}
-	return maxX - minX, maxY - minY
+	return display.X + display.Width, display.Y + display.Height
 }
 
 // desktopEnvHostPNG photographs this computer's screen.
@@ -208,6 +253,16 @@ func desktopEnvHostPNG() (string, error) {
 		}
 		return desktopEnvDarwinPNG()
 	case "windows":
+		// The native capture takes the top left corner of the virtual
+		// desktop, which is the primary display only when nothing sits
+		// to the left of it. Capturing the display's own rectangle keeps
+		// the picture and the geometry header about the same pixels.
+		if display, ok := desktopEnvPrimaryDisplay(); ok {
+			png, err := remote.NativeScreenshotRect(display.X, display.Y, display.Width, display.Height)
+			if err == nil && png != "" {
+				return png, nil
+			}
+		}
 		png, err := remote.NativeScreenshot()
 		if err == nil && png != "" {
 			return png, nil
@@ -254,9 +309,16 @@ func desktopEnvDarwinPNG() (string, error) {
 	name := file.Name()
 	_ = file.Close()
 	defer os.Remove(name)
-	out, err := exec.Command("screencapture", "-x", name).CombinedOutput()
+	// Display 1 is the main display. The picture is that display alone,
+	// so the points the simulator drives and the pixels of the picture
+	// describe the same rectangle. A macOS that refuses the display
+	// argument falls back to the whole screen.
+	out, err := exec.Command("screencapture", "-x", "-D", "1", name).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("the screen capture failed: %s", strings.TrimSpace(string(out)))
+		out, err = exec.Command("screencapture", "-x", name).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("the screen capture failed: %s", strings.TrimSpace(string(out)))
+		}
 	}
 	data, err := os.ReadFile(name)
 	if err != nil || len(data) == 0 {
@@ -297,9 +359,11 @@ func desktopEnvShotToken(shot desktopEnvShot) (string, error) {
 }
 
 // desktopEnvFingerprintStep is how far apart two samples of a picture
-// are. A blinking cursor does not read as a change, a page that loaded
-// does.
-const desktopEnvFingerprintStep = 16
+// are. The capture never draws the mouse pointer, so a dense sample does
+// not turn a blinking cursor into a change; it only stops a small widget
+// (a typed character, a toast) from falling between two samples and
+// making the screen look still.
+const desktopEnvFingerprintStep = 4
 
 // desktopEnvShotFingerprint is a coarse fingerprint of a picture.
 func desktopEnvShotFingerprint(data []byte) (string, error) {
@@ -310,6 +374,27 @@ func desktopEnvShotFingerprint(data []byte) (string, error) {
 	bounds := img.Bounds()
 	sum := sha256.New()
 	sample := make([]byte, 0, 3)
+	if rgba, ok := img.(*image.RGBA); ok {
+		// The capture is an RGBA picture, so its bytes can be read
+		// directly instead of going through the image interface for
+		// every sample.
+		for y := bounds.Min.Y; y < bounds.Max.Y; y += desktopEnvFingerprintStep {
+			for x := bounds.Min.X; x < bounds.Max.X; x += desktopEnvFingerprintStep {
+				off := rgba.PixOffset(x, y)
+				if rgba.Pix[off+3] != 0xFF {
+					// A transparent pixel is read through the image
+					// interface, which premultiplies it.
+					r, g, blue, _ := img.At(x, y).RGBA()
+					sample = append(sample[:0], byte(r>>8), byte(g>>8), byte(blue>>8))
+					sum.Write(sample)
+					continue
+				}
+				sample = append(sample[:0], rgba.Pix[off], rgba.Pix[off+1], rgba.Pix[off+2])
+				sum.Write(sample)
+			}
+		}
+		return hex.EncodeToString(sum.Sum(nil)), nil
+	}
 	for y := bounds.Min.Y; y < bounds.Max.Y; y += desktopEnvFingerprintStep {
 		for x := bounds.Min.X; x < bounds.Max.X; x += desktopEnvFingerprintStep {
 			r, g, blue, _ := img.At(x, y).RGBA()
@@ -339,6 +424,12 @@ func desktopEnvShotOptions(shot desktopEnvShot, opts desktop.ShotOptions) (deskt
 	if opts.Format == "webp" {
 		return shot, errors.New("this computer cannot produce a webp screenshot; ask for png or jpeg")
 	}
+	if opts.Cursor {
+		return shot, errors.New("this computer cannot draw the mouse pointer into a screenshot; ask for a plain screenshot")
+	}
+	if opts.Marks {
+		return shot, errors.New("this computer cannot draw accessibility marks into a screenshot; ask for a plain screenshot")
+	}
 	if opts.Region.Empty() && opts.MaxWidth == 0 && opts.MaxHeight == 0 && (opts.Format == "" || opts.Format == "png") {
 		// The picture is already what the caller asked for. The cursor
 		// and the marks are layers this computer cannot draw, and
@@ -351,12 +442,12 @@ func desktopEnvShotOptions(shot desktopEnvShot, opts desktop.ShotOptions) (deskt
 	}
 	region := shot.Region
 	if !opts.Region.Empty() {
-		cropped, ok := cropDesktopEnvImage(img, region, shot.Scale, opts.Region)
+		cropped, cut, ok := cropDesktopEnvImage(img, region, shot.Scale, opts.Region)
 		if !ok {
 			return shot, errors.New("the requested region is outside this computer's screen")
 		}
 		img = cropped
-		region = opts.Region
+		region = cut
 	}
 	if opts.MaxWidth > 0 || opts.MaxHeight > 0 {
 		img = resizeDesktopEnvImage(img, opts.MaxWidth, opts.MaxHeight)
@@ -376,16 +467,44 @@ func desktopEnvShotOptions(shot desktopEnvShot, opts desktop.ShotOptions) (deskt
 	return shot, nil
 }
 
-// cropDesktopEnvImage cuts the screen rectangle out of a picture.
-func cropDesktopEnvImage(img image.Image, region desktop.ShotRegion, scale float64, crop desktop.ShotRegion) (image.Image, bool) {
+// cropDesktopEnvImage cuts the screen rectangle out of a picture. It
+// returns the rectangle it really cut, in screen units: a crop that
+// runs past the edge of the screen is cut short, and the answer has to
+// name the shorter rectangle, or the geometry header would claim a
+// rectangle the picture does not show and every click in it would land
+// twice as far from where the bot looked.
+func cropDesktopEnvImage(img image.Image, region desktop.ShotRegion, scale float64, crop desktop.ShotRegion) (image.Image, desktop.ShotRegion, bool) {
 	if scale <= 0 {
 		scale = 1
 	}
+	// The overlap of the asked rectangle and the captured one, in screen
+	// units. A crop that does not overlap at all is another display, and
+	// this computer cannot serve it.
+	left := crop.X
+	if region.X > left {
+		left = region.X
+	}
+	top := crop.Y
+	if region.Y > top {
+		top = region.Y
+	}
+	right := crop.X + crop.Width
+	if region.X+region.Width < right {
+		right = region.X + region.Width
+	}
+	bottom := crop.Y + crop.Height
+	if region.Y+region.Height < bottom {
+		bottom = region.Y + region.Height
+	}
+	if right <= left || bottom <= top {
+		return nil, desktop.ShotRegion{}, false
+	}
+	cut := desktop.ShotRegion{X: left, Y: top, Width: right - left, Height: bottom - top}
 	bounds := img.Bounds()
-	x := int(float64(crop.X-region.X)*scale + 0.5)
-	y := int(float64(crop.Y-region.Y)*scale + 0.5)
-	width := int(float64(crop.Width)*scale + 0.5)
-	height := int(float64(crop.Height)*scale + 0.5)
+	x := int(float64(cut.X-region.X)*scale + 0.5)
+	y := int(float64(cut.Y-region.Y)*scale + 0.5)
+	width := int(float64(cut.Width)*scale + 0.5)
+	height := int(float64(cut.Height)*scale + 0.5)
 	if x < 0 {
 		x = 0
 	}
@@ -399,11 +518,11 @@ func cropDesktopEnvImage(img image.Image, region desktop.ShotRegion, scale float
 		height = bounds.Dy() - y
 	}
 	if width <= 0 || height <= 0 {
-		return nil, false
+		return nil, desktop.ShotRegion{}, false
 	}
 	out := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.Draw(out, out.Bounds(), img, image.Point{X: x, Y: y}, draw.Src)
-	return out, true
+	return out, cut, true
 }
 
 // resizeDesktopEnvImage shrinks a picture into the box a caller asked
