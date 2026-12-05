@@ -1,0 +1,54 @@
+package agentservice
+
+import (
+	"strings"
+	"testing"
+)
+
+// The sentence the person reads comes out of the same call that decides the
+// routing. The ack is therefore settled first, on its own terms: a routing
+// label or a filing phrase would put the ticket system back in the chat.
+func TestIntakeAckIsSettledBeforeTheRoutingFields(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system string
+	}{
+		{"main", botIntakeSystemFor(false)},
+		{"fallback", botIntakeFallbackSystemFor(false)},
+	} {
+		ack := strings.Index(tc.system, "- ack:")
+		kind := strings.Index(tc.system, "- kind:")
+		if ack < 0 || kind < 0 {
+			t.Fatalf("the %s prompt is missing the ack or the kind field", tc.name)
+		}
+		if ack > kind {
+			t.Fatalf("the %s prompt settles the routing before the sentence the person reads", tc.name)
+		}
+		if !strings.Contains(tc.system, "Settle this sentence before") {
+			t.Fatalf("the %s prompt does not ask for the sentence to be settled first:\n%s", tc.name, tc.system)
+		}
+	}
+}
+
+// A routing voice is a label on the message. The person never asked for a
+// label; they asked for the work.
+func TestIntakeAckNeverTalksAboutTheRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system string
+	}{
+		{"main", botIntakeSystemFor(false)},
+		{"fallback", botIntakeFallbackSystemFor(false)},
+	} {
+		for _, want := range []string{
+			"Do not talk about the routing",
+			"no category names",
+			"已受理",
+			"Name the work itself, never the label on it",
+		} {
+			if !strings.Contains(tc.system, want) {
+				t.Fatalf("the %s prompt lacks %q:\n%s", tc.name, want, tc.system)
+			}
+		}
+	}
+}

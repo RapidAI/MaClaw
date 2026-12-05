@@ -66,6 +66,22 @@ func TestDesktopBotAckBriefsDoNotSoundLikeAReceipt(t *testing.T) {
 	}
 }
 
+// The line is written for the person, not about the message. A routing
+// label or a filing phrase would put the ticket system back in the chat.
+func TestDesktopBotAckDoesNotTalkAboutTheRouting(t *testing.T) {
+	base := desktopBotAckSystem
+	for _, want := range []string{
+		"Do not talk about the routing either",
+		"no category names",
+		"已受理",
+		"Name the work, never the label on it",
+	} {
+		if !strings.Contains(base, want) {
+			t.Fatalf("the ack brief lacks %q:\n%s", want, base)
+		}
+	}
+}
+
 // The line is written from facts only: the job that is running and the
 // recent chat. The person's bare 继续 is not a work card.
 func TestDesktopBotContinuingUserPromptCarriesTheJob(t *testing.T) {
