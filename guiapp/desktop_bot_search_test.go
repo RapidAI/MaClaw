@@ -58,19 +58,52 @@ func newBotSearchHubStub(t *testing.T, response string, status int) *botSearchHu
 	return stub
 }
 
-// app returns a desktop app whose Hub is the stub.
-func (s *botSearchHubStub) app(t *testing.T) *App {
+// botSearchApp returns a desktop app whose Hub is the given stub.
+func botSearchApp(t *testing.T, hubURL string) *App {
 	t.Helper()
 	return &App{
 		testHomeDir:      t.TempDir(),
 		configCacheValid: true,
 		configCache: corelib.AppConfig{
-			RemoteHubURL:       s.server.URL,
+			RemoteHubURL:       hubURL,
 			RemoteMachineToken: "machine-token",
 		},
 	}
 }
 
+// app returns a desktop app whose Hub is the stub.
+func (s *botSearchHubStub) app(t *testing.T) *App {
+	t.Helper()
+	return botSearchApp(t, s.server.URL)
+}
+
+// botSearchTestHubStub answers the probe route like the Hub does: it
+// records what the GUI sent and returns the outcome of one probe.
+type botSearchTestHubStub struct {
+	server *httptest.Server
+	last   botSearchHubPut
+}
+
+func newBotSearchTestHubStub(t *testing.T, response string, status int) *botSearchTestHubStub {
+	t.Helper()
+	stub := &botSearchTestHubStub{}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bots/search-engines/test" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		body := map[string]any{}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("POST body is not JSON: %v (%s)", err, raw)
+		}
+		stub.last = botSearchHubPut{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(response))
+	}))
+	t.Cleanup(stub.server.Close)
+	return stub
+}
 func TestGetBotSearchEnginesReadsTheTeamSetting(t *testing.T) {
 	stub := newBotSearchHubStub(t, `{"preset":"mainland","mode":"priority","engines":[{"id":"bing_cn","name":"Bing","enabled":true,"priority":1,"transport":"http_html","needs_api_key":false,"has_api_key":false},{"id":"brave","name":"Brave","enabled":true,"priority":2,"transport":"api_json","needs_api_key":true,"has_api_key":true}],"default_engine_ids":["bing_cn","baidu"]}`, http.StatusOK)
 	app := stub.app(t)
@@ -236,12 +269,67 @@ func TestGetBotSearchEnginesReportsAMissingRoute(t *testing.T) {
 	}
 }
 
+// The probe runs on the Hub because the Hub is where the key lives: the
+// GUI sends the key to the Hub and only the outcome comes back.
+func TestTestBotSearchEngineProbesOnTheHub(t *testing.T) {
+	stub := newBotSearchTestHubStub(t, `{"engine_id":"brave","name":"Brave Search API","transport":"api","ok":true,"duration_ms":412,"result_count":3,"message":"Brave Search API test passed with 3 results","preview_title":"Go","preview_url":"https://go.dev/"}`, http.StatusOK)
+	app := botSearchApp(t, stub.server.URL)
+
+	result, err := app.TestBotSearchEngine(BotSearchEngineTestRequest{EngineID: "brave", APIKey: "sk-live-brave-key"})
+	if err != nil {
+		t.Fatalf("TestBotSearchEngine: %v", err)
+	}
+	if !result.OK || result.ResultCount != 3 {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.PreviewTitle != "Go" || result.PreviewURL != "https://go.dev/" {
+		t.Fatalf("preview = %+v", result)
+	}
+	if stub.last.method != http.MethodPost || stub.last.path != "/api/v1/bots/search-engines/test" {
+		t.Fatalf("post = %+v", stub.last)
+	}
+	if stub.last.auth != "Bearer machine-token" {
+		t.Fatalf("authorization = %q", stub.last.auth)
+	}
+	if stub.last.body["engine_id"] != "brave" {
+		t.Fatalf("engine_id = %#v", stub.last.body["engine_id"])
+	}
+	if key, _ := stub.last.body["api_key"].(string); key != "sk-live-brave-key" {
+		t.Fatalf("api_key = %q", key)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sk-live-brave-key") {
+		t.Fatalf("the result leaked the key: %s", raw)
+	}
+}
+
+// A Hub failure surfaces as an error, and the key that was just sent does
+// not travel back into the message the operator reads.
+func TestTestBotSearchEngineHubErrorHidesTheKey(t *testing.T) {
+	stub := newBotSearchTestHubStub(t, `{"message":"invalid api key sk-live-brave-key"}`, http.StatusBadRequest)
+	app := botSearchApp(t, stub.server.URL)
+
+	_, err := app.TestBotSearchEngine(BotSearchEngineTestRequest{EngineID: "brave", APIKey: "sk-live-brave-key"})
+	if err == nil {
+		t.Fatal("a Hub failure must surface as an error")
+	}
+	if strings.Contains(err.Error(), "sk-live-brave-key") {
+		t.Fatalf("the error leaked the key: %v", err)
+	}
+}
+
 func TestBotSearchEnginesNeedTheBackend(t *testing.T) {
 	var app *App
 	if _, err := app.GetBotSearchEngines(); err == nil {
 		t.Fatal("a nil app must report the backend as unavailable")
 	}
 	if _, err := app.SetBotSearchEngines(SaveBotSearchEnginesRequest{}); err == nil {
+		t.Fatal("a nil app must report the backend as unavailable")
+	}
+	if _, err := app.TestBotSearchEngine(BotSearchEngineTestRequest{EngineID: "brave"}); err == nil {
 		t.Fatal("a nil app must report the backend as unavailable")
 	}
 }

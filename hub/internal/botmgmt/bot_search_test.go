@@ -76,6 +76,157 @@ func TestOwnerWebSearchStrategyDefaultsToBingAndBaidu(t *testing.T) {
 	}
 }
 
+// The probe runs on the Hub because the Hub is where the key lives: the
+// frontend only learns whether a key exists, so it cannot test a saved key
+// by itself. A test replaces the probe so no provider is called.
+func TestOwnerWebSearchEngineProbesTheGivenKey(t *testing.T) {
+	svc := searchService(t)
+	previous := ownerWebSearchProbe
+	t.Cleanup(func() { ownerWebSearchProbe = previous })
+
+	var probed corelib.WebSearchEngineConfig
+	var probeQuery string
+	ownerWebSearchProbe = func(_ context.Context, query string, _ int, engine corelib.WebSearchEngineConfig, _ bool) (websearch.SearchResponse, error) {
+		probed = engine
+		probeQuery = query
+		return websearch.SearchResponse{
+			Results:     []websearch.SearchResult{{Title: "Go", URL: "https://go.dev/", Snippet: "Build systems with Go."}},
+			Diagnostics: []websearch.SearchAttempt{{EngineID: engine.ID, Outcome: "success", ResultCount: 1}},
+		}, nil
+	}
+
+	result, err := svc.TestOwnerWebSearchEngine(context.Background(), "tenant-a", "alice", "brave", "sk-typed", "")
+	if err != nil {
+		t.Fatalf("TestOwnerWebSearchEngine: %v", err)
+	}
+	if !result.OK || result.ResultCount != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.EngineID != "brave" || result.Name != "Brave Search API" {
+		t.Fatalf("result identity = %+v", result)
+	}
+	if result.PreviewTitle != "Go" || result.PreviewURL != "https://go.dev/" {
+		t.Fatalf("preview = %+v", result)
+	}
+	if probed.APIKey != "sk-typed" {
+		t.Fatalf("the probe did not carry the typed key: %+v", probed)
+	}
+	if probed.BaseURL != "" {
+		t.Fatalf("the probe must not carry a base URL: %q", probed.BaseURL)
+	}
+	if probed.Transport != corelib.WebSearchTransportAPI {
+		t.Fatalf("transport = %q", probed.Transport)
+	}
+	if probeQuery == "" {
+		t.Fatal("the probe carried no query")
+	}
+}
+
+// Without a typed key the Hub probes the key it already stores.
+func TestOwnerWebSearchEngineUsesTheStoredKey(t *testing.T) {
+	svc := searchService(t)
+	ctx := context.Background()
+	engines := searchEngines(t, svc, "tenant-a", "alice")
+	for i := range engines {
+		if engines[i].ID == "brave" {
+			engines[i].Enabled = true
+			engines[i].APIKey = "sk-stored"
+		}
+	}
+	if _, err := svc.SetOwnerWebSearchStrategy(ctx, "tenant-a", "alice", corelib.WebSearchStrategy{Engines: engines}, nil); err != nil {
+		t.Fatal(err)
+	}
+	previous := ownerWebSearchProbe
+	t.Cleanup(func() { ownerWebSearchProbe = previous })
+	var probed corelib.WebSearchEngineConfig
+	ownerWebSearchProbe = func(_ context.Context, _ string, _ int, engine corelib.WebSearchEngineConfig, _ bool) (websearch.SearchResponse, error) {
+		probed = engine
+		return websearch.SearchResponse{Results: []websearch.SearchResult{{Title: "Go", URL: "https://go.dev/"}}}, nil
+	}
+	result, err := svc.TestOwnerWebSearchEngine(ctx, "tenant-a", "alice", "brave", "", "")
+	if err != nil {
+		t.Fatalf("TestOwnerWebSearchEngine: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("result = %+v", result)
+	}
+	if probed.APIKey != "sk-stored" {
+		t.Fatalf("the probe did not carry the stored key: %+v", probed)
+	}
+}
+
+// A free engine searches through the bot desktop network, so a probe from
+// the Hub would test the wrong network.
+func TestOwnerWebSearchEngineRefusesAFreeEngine(t *testing.T) {
+	svc := searchService(t)
+	_, err := svc.TestOwnerWebSearchEngine(context.Background(), "tenant-a", "alice", "bing_cn", "", "")
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("err = %v, want an invalid input", err)
+	}
+}
+
+// An engine without any key cannot be probed.
+func TestOwnerWebSearchEngineRefusesAnEngineWithoutAKey(t *testing.T) {
+	svc := searchService(t)
+	_, err := svc.TestOwnerWebSearchEngine(context.Background(), "tenant-a", "alice", "tavily", "", "")
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("err = %v, want an invalid input", err)
+	}
+}
+
+// A rejected key is data, not a failed request: the settings show what the
+// provider said, and the key never appears in the reason.
+func TestOwnerWebSearchEngineReportsARejectedKey(t *testing.T) {
+	svc := searchService(t)
+	previous := ownerWebSearchProbe
+	t.Cleanup(func() { ownerWebSearchProbe = previous })
+	ownerWebSearchProbe = func(_ context.Context, _ string, _ int, engine corelib.WebSearchEngineConfig, _ bool) (websearch.SearchResponse, error) {
+		return websearch.SearchResponse{
+			Diagnostics: []websearch.SearchAttempt{{EngineID: engine.ID, Outcome: "invalid_key", Detail: "credentials were rejected"}},
+		}, errors.New("401 unauthorized")
+	}
+	result, err := svc.TestOwnerWebSearchEngine(context.Background(), "tenant-a", "alice", "brave", "sk-bad", "")
+	if err != nil {
+		t.Fatalf("a rejected key must not fail the request: %v", err)
+	}
+	if result.OK {
+		t.Fatalf("a rejected key must not report ok: %+v", result)
+	}
+	if result.Error != "credentials were rejected" {
+		t.Fatalf("error = %q", result.Error)
+	}
+	if strings.Contains(result.Error, "sk-bad") {
+		t.Fatalf("the result leaked the key: %q", result.Error)
+	}
+}
+
+// A provider that answers with nothing has a working key. The reason must
+// say so instead of "request failed", which sends the person looking for
+// a broken credential.
+func TestOwnerWebSearchEngineReportsNoResultsApartFromAFailure(t *testing.T) {
+	svc := searchService(t)
+	previous := ownerWebSearchProbe
+	t.Cleanup(func() { ownerWebSearchProbe = previous })
+	ownerWebSearchProbe = func(_ context.Context, _ string, _ int, engine corelib.WebSearchEngineConfig, _ bool) (websearch.SearchResponse, error) {
+		return websearch.SearchResponse{
+			Diagnostics: []websearch.SearchAttempt{{EngineID: engine.ID, Outcome: "no_results"}},
+		}, errors.New("brave returned no results")
+	}
+	result, err := svc.TestOwnerWebSearchEngine(context.Background(), "tenant-a", "alice", "brave", "sk-typed", "")
+	if err != nil {
+		t.Fatalf("a provider that answered must not fail the request: %v", err)
+	}
+	if result.OK {
+		t.Fatalf("no results is not a pass: %+v", result)
+	}
+	if !strings.Contains(result.Error, "no results") {
+		t.Fatalf("error = %q, want a no-results reason", result.Error)
+	}
+	if strings.Contains(result.Error, "request failed") {
+		t.Fatalf("a working key must not read as a failed request: %q", result.Error)
+	}
+}
+
 func TestOwnerWebSearchStrategyStoresAPaidEngineKey(t *testing.T) {
 	svc := searchService(t)
 	ctx := context.Background()

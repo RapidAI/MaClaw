@@ -3,7 +3,7 @@ import { BrowserOpenURL } from '../../../wailsjs/runtime';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { GetBotSearchEngines, SetBotSearchEngines } from '../../../wailsjs/go/main/App';
+import { GetBotSearchEngines, SetBotSearchEngines, TestBotSearchEngine } from '../../../wailsjs/go/main/App';
 import { main } from '../../../wailsjs/go/models';
 
 type SearchEngine = {
@@ -25,14 +25,39 @@ type SearchEnginesView = {
 
 const YUANBAO_API_KEY_URL = 'https://console.cloud.tencent.com/wsapi/index?tab=apikey';
 
+/** The outcome of one engine probe. The Hub runs it because the Hub is
+ *  where the key lives; the key itself never comes back. */
+type EngineTestState = {
+    state: 'idle' | 'testing' | 'success' | 'error';
+    message?: string;
+    source?: string;
+    previewTitle?: string;
+    previewUrl?: string;
+};
+
+type EngineTestResult = {
+    engine_id: string;
+    name: string;
+    transport: string;
+    ok: boolean;
+    duration_ms: number;
+    result_count: number;
+    retry_count?: number;
+    message?: string;
+    error?: string;
+    preview_title?: string;
+    preview_url?: string;
+    preview_snippet?: string;
+};
+
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     return {
         title: L('Search engines', '搜索引擎', '搜尋引擎'),
         hint: L(
-            'Free engines run on the bot desktop network. Paid engines need your own API key; the key is kept on the Hub and shared by every bot in this team.',
-            '免费引擎走 Bot 桌面的网络；付费引擎需要你自己的 API Key，Key 保存在 Hub 上，本团队所有 Bot 共用。',
-            '免費引擎走 Bot 桌面的網路；付費引擎需要你自己的 API Key，Key 儲存在 Hub 上，本團隊所有 Bot 共用。'),
+            'Free engines run on the bot desktop network. Paid engines need your own API key; the key is kept on the Hub and shared by every bot in this team. Only a paid engine can be tested here.',
+            '免费引擎走 Bot 桌面的网络；付费引擎需要你自己的 API Key，Key 保存在 Hub 上，本团队所有 Bot 共用。只有付费引擎可以在这里测试。',
+            '免費引擎走 Bot 桌面的網路；付費引擎需要你自己的 API Key，Key 儲存在 Hub 上，本團隊所有 Bot 共用。只有付費引擎可以在這裡測試。'),
         orderHint: L(
             'Engines are tried from top to bottom. A paid engine with a key comes first, then the free defaults.',
             '按从上到下的顺序尝试。填了 Key 的付费引擎排在最前，其次是默认的免费引擎。',
@@ -56,11 +81,39 @@ function words(lang: string) {
         loadFailed: L('Unable to load the search engines.', '无法加载搜索引擎设置。', '無法載入搜尋引擎設定。'),
         saveFailed: L('Unable to save the search engines.', '无法保存搜索引擎设置。', '無法儲存搜尋引擎設定。'),
         unavailable: L('This Hub version does not support the search engine setting.', '当前 Hub 版本不支持搜索引擎设置。', '目前 Hub 版本不支援搜尋引擎設定。'),
+        test: L('Test', '测试', '測試'),
+        testing: L('Testing…', '测试中…', '測試中…'),
+        testPassed: L('{name} works: {count} results.', '{name} 可用，返回 {count} 条结果。', '{name} 可用，返回 {count} 條結果。'),
+        testFailed: L('{name} test failed: {reason}', '{name} 测试失败：{reason}', '{name} 測試失敗：{reason}'),
+        testSourceTyped: L('Tested the key you typed; it is not saved yet.', '测的是刚输入、尚未保存的 Key。', '測的是剛輸入、尚未儲存的 Key。'),
+        testSourceSaved: L('Tested the saved key.', '测的是已保存的 Key。', '測的是已儲存的 Key。'),
+        testReasonNoResults: L('the provider returned no results for the test query', 'provider 对测试查询没有返回结果', 'provider 對測試查詢沒有返回結果'),
+        testReasonRejected: L('the key was rejected', '密钥被拒绝', '密鑰被拒絕'),
+        testReasonTimeout: L('the request timed out', '请求超时', '請求逾時'),
+        testReasonBlocked: L('the request was blocked or challenged', '请求被拦截或触发了验证', '請求被攔截或觸發了驗證'),
+        testReasonRateLimited: L('the request was rate limited', '请求被限流', '請求被限流'),
+        testReasonNoKey: L('no API key is configured', '尚未配置 API Key', '尚未設定 API Key'),
+        testReasonFailed: L('the request failed', '请求失败', '請求失敗'),
     };
 }
 
-type Props = {
-    heading: string;
+// testReason turns the Hub's redacted failure category into a sentence the
+// person can act on. The category is a fixed set, never a provider body.
+function testReason(lang: string, reason: string): string {
+    const w = words(lang);
+    const text = reason.trim().toLowerCase();
+    if (!text) return w.testReasonFailed;
+    if (text.includes('credential')) return w.testReasonRejected;
+    if (text.includes('timed out') || text.includes('timeout')) return w.testReasonTimeout;
+    if (text.includes('blocked') || text.includes('challenge')) return w.testReasonBlocked;
+    if (text.includes('rate limit')) return w.testReasonRateLimited;
+    if (text.includes('api key is not configured')) return w.testReasonNoKey;
+    if (text.includes('request failed')) return w.testReasonFailed;
+    if (text.includes('no results') || text.includes('no valid results')) return w.testReasonNoResults;
+    return reason.trim();
+}
+
+type Props = {    heading: string;
     tabs?: ReactNode;
     lang: string;
     onClose: () => void;
@@ -84,6 +137,11 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
     const [notice, setNotice] = useState('');
+    const [tests, setTests] = useState<Record<string, EngineTestState>>({});
+    // A probe in flight is tracked in a ref: the state closure is stale
+    // until React re-renders, and a second click must not start a second
+    // provider call.
+    const testInFlight = useRef<Set<string>>(new Set());
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !saving });
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!saving) onClose(); } });
 
@@ -125,10 +183,23 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
         return [...list].sort((a, b) => rank(a) - rank(b) || a.priority - b.priority);
     }, [view, drafts]);
 
+    // invalidateEngineTest drops the previous outcome of one engine: once
+    // the key changes, the old result is a claim about a key that is no
+    // longer there.
+    const invalidateEngineTest = (id: string) => {
+        setTests(current => {
+            if (!current[id]) return current;
+            const next = { ...current };
+            delete next[id];
+            return next;
+        });
+    };
+
     const clearKey = (id: string) => {
         setDrafts(current => { const next = { ...current }; delete next[id]; return next; });
         setCleared(current => { const next = new Set(current); next.add(id); return next; });
         setEnabled(current => ({ ...current, [id]: false }));
+        invalidateEngineTest(id);
         setSaved(false);
         setNotice('');
     };
@@ -141,6 +212,7 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
             // engine turns on with it.
             setEnabled(current => ({ ...current, [id]: true }));
         }
+        invalidateEngineTest(id);
         setSaved(false);
         setNotice('');
     };
@@ -149,6 +221,67 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
         setEnabled(current => ({ ...current, [id]: on }));
         setSaved(false);
         setNotice('');
+    };
+
+    // testEngine probes one paid engine on the Hub. The Hub holds the key,
+    // so the probe runs there: a typed key is probed before it is saved, and
+    // without one the Hub probes the key it already stores.
+    //
+    // The outcome says which key was probed. A typed key is not the saved
+    // one, and a person must not read a green result as a statement about
+    // the key the bots will use.
+    const testEngine = async (engine: SearchEngine) => {
+        if (testInFlight.current.has(engine.id)) return;
+        testInFlight.current.add(engine.id);
+        const typed = (drafts[engine.id] ?? '').trim();
+        const source = typed ? w.testSourceTyped : w.testSourceSaved;
+        setTests(current => ({ ...current, [engine.id]: { state: 'testing', source } }));
+        try {
+            const raw = await TestBotSearchEngine({
+                engine_id: engine.id,
+                api_key: typed,
+                query: '',
+            } as main.BotSearchEngineTestRequest);
+            const result = (raw as EngineTestResult | null) ?? null;
+            if (result?.ok) {
+                setTests(current => ({
+                    ...current,
+                    [engine.id]: {
+                        state: 'success',
+                        message: w.testPassed
+                            .replaceAll('{name}', engine.name)
+                            .replaceAll('{count}', String(result.result_count ?? 0)),
+                        source,
+                        previewTitle: result.preview_title ?? '',
+                        previewUrl: result.preview_url ?? '',
+                    },
+                }));
+                return;
+            }
+            setTests(current => ({
+                ...current,
+                [engine.id]: {
+                    state: 'error',
+                    message: w.testFailed
+                        .replaceAll('{name}', engine.name)
+                        .replaceAll('{reason}', testReason(lang, result?.error || result?.message || '')),
+                    source,
+                },
+            }));
+        } catch (error) {
+            setTests(current => ({
+                ...current,
+                [engine.id]: {
+                    state: 'error',
+                    message: w.testFailed
+                        .replaceAll('{name}', engine.name)
+                        .replaceAll('{reason}', error instanceof Error && error.message ? error.message : w.testReasonFailed),
+                    source,
+                },
+            }));
+        } finally {
+            testInFlight.current.delete(engine.id);
+        }
     };
 
     const save = async () => {
@@ -215,8 +348,10 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
                                     const keySaved = engine.has_api_key && !cleared.has(engine.id);
                                     const typedKey = (drafts[engine.id] ?? '').trim();
                                     const on = !!enabled[engine.id];
+                                    const test = tests[engine.id] ?? { state: 'idle' as const };
                                                     return (
                                                         <li className="bot-search-engine__row" key={engine.id} data-enabled={on ? 'true' : 'false'}>
+                                                            <div className="bot-search-engine__main">
                                                             <span className="bot-search-engine__rank" aria-hidden="true">{index + 1}</span>
                                                             <label className="bot-switch">
                                                                 <input
@@ -276,7 +411,34 @@ export function BotSearchEngineSettingsDialog({ heading, tabs, lang, onClose }: 
                                                                             {w.remove}
                                                                         </button>
                                                                     ) : null}
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-secondary bot-search-engine__test"
+                                                                        disabled={saving || test.state === 'testing'}
+                                                                        data-testid={`bot-search-engine-test-${engine.id}`}
+                                                                        onClick={() => { void testEngine(engine); }}
+                                                                    >
+                                                                        {test.state === 'testing' ? w.testing : w.test}
+                                                                    </button>
                                                                 </div>
+                                                            ) : null}
+                                                            </div>
+                                                            {test.state !== 'idle' ? (
+                                                                <p
+                                                                    className="bot-search-engine__test-result"
+                                                                    data-state={test.state}
+                                                                    role="status"
+                                                                    data-testid={`bot-search-engine-test-result-${engine.id}`}
+                                                                >
+                                                                    {test.message}
+                                                                    {test.source ? <span className="bot-search-engine__test-source">{test.source}</span> : null}
+                                                                    {test.state === 'success' && test.previewTitle ? (
+                                                                        <span className="bot-search-engine__test-preview">
+                                                                            {test.previewTitle}
+                                                                            {test.previewUrl ? ` — ${test.previewUrl}` : ''}
+                                                                        </span>
+                                                                    ) : null}
+                                                                </p>
                                                             ) : null}
                                                         </li>
                                                     );

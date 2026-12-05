@@ -4182,6 +4182,20 @@ func TestLightTurnKeepsTheCloudDesktopTool(t *testing.T) {
 	if blocked.IsToolAllowedForPromptProfile("bash", agent.PromptProfileLight) {
 		t.Fatal("light turn allowed bash")
 	}
+	noneRoom := &coreAgentCallbacks{
+		messageMetadata: map[string]string{"bot_desktop": "none", "bot_room": "1"},
+		runtimeTools:    []agentruntime.ToolDefinition{{Name: "desktop"}},
+	}
+	if !noneRoom.IsToolAllowedForPromptProfile("desktop", agent.PromptProfileLight) {
+		t.Fatal("a light room turn hid say on a bot with no computer")
+	}
+	noneQuiet := &coreAgentCallbacks{
+		messageMetadata: map[string]string{"bot_desktop": "none"},
+		runtimeTools:    []agentruntime.ToolDefinition{{Name: "desktop"}},
+	}
+	if noneQuiet.IsToolAllowedForPromptProfile("desktop", agent.PromptProfileLight) {
+		t.Fatal("a light none turn without a room kept the desktop")
+	}
 }
 
 type stubRuntimeInvoker struct{}

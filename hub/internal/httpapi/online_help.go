@@ -427,6 +427,21 @@ func onlineHelpEffectiveGit(settings onlineHelpSettings) (string, string) {
 	return gitURL, branch
 }
 
+// onlineHelpEffectiveDocGit is the documentation mirror remote. Unlike the
+// source remote it may be left empty on MaClawSrv to use the deployment
+// default; the Hub still paints a concrete default so the form is editable.
+func onlineHelpEffectiveDocGit(settings onlineHelpSettings) (string, string) {
+	gitURL := strings.TrimSpace(settings.DocGitURL)
+	if gitURL == "" {
+		gitURL = onlineHelpDefaultDocGitURL
+	}
+	branch := strings.TrimSpace(settings.DocGitBranch)
+	if branch == "" {
+		branch = onlineHelpDefaultDocGitBranch
+	}
+	return gitURL, branch
+}
+
 func onlineHelpToolsReady(ctx context.Context, system store.SystemSettingsRepository, tenantID string, maclawsrvReady bool) bool {
 	if !maclawsrvReady || system == nil {
 		return false
@@ -452,7 +467,9 @@ func validateOnlineHelpServiceGroup(ctx context.Context, system store.SystemSett
 
 func onlineHelpView(ctx context.Context, system store.SystemSettingsRepository, settings onlineHelpSettings, ready bool, message string, toolsReady bool) map[string]any {
 	settings.GitTokenSet = loadOnlineHelpGitToken(ctx, system) != ""
+	settings.DocGitTokenSet = loadOnlineHelpDocGitToken(ctx, system) != ""
 	gitURL, branch := onlineHelpEffectiveGit(settings)
+	docGitURL, docGitBranch := onlineHelpEffectiveDocGit(settings)
 	return map[string]any{
 		"enabled":               settings.Enabled,
 		"description":           settings.Description,
@@ -460,6 +477,9 @@ func onlineHelpView(ctx context.Context, system store.SystemSettingsRepository, 
 		"git_url":               gitURL,
 		"git_branch":            branch,
 		"git_token_set":         settings.GitTokenSet,
+		"doc_git_url":           docGitURL,
+		"doc_git_branch":        docGitBranch,
+		"doc_git_token_set":     settings.DocGitTokenSet,
 		"last_sync_at":          settings.LastSyncAt,
 		"last_success_revision": settings.LastSuccessRevision,
 		"last_error":            settings.LastError,
@@ -676,6 +696,23 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			writeError(w, http.StatusBadRequest, "INVALID_GIT_REMOTE", err.Error())
 			return
 		}
+		// The docs remote is optional; an empty URL keeps the deployment
+		// default. A non-empty one has to be a valid http(s) remote.
+		if docURL := strings.TrimSpace(in.DocGitURL); docURL != "" {
+			docBranch := strings.TrimSpace(in.DocGitBranch)
+			if docBranch == "" {
+				docBranch = onlineHelpDefaultDocGitBranch
+			}
+			if err := validateOnlineHelpGitRemote(docURL, docBranch); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_DOC_GIT_REMOTE", err.Error())
+				return
+			}
+		} else if docBranch := strings.TrimSpace(in.DocGitBranch); docBranch != "" {
+			if err := validateOnlineHelpGitRemote(onlineHelpDefaultDocGitURL, docBranch); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_DOC_GIT_REMOTE", err.Error())
+				return
+			}
+		}
 		if err := validateOnlineHelpAvatar(in.AvatarDataURL); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_AVATAR", err.Error())
 			return
@@ -685,7 +722,9 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		// The form always paints the effective remote. Compare that, not the
 		// stored empty string, or every save would look like a remote change.
 		prevURL, prevBranch := onlineHelpEffectiveGit(settings)
+		prevDocURL, prevDocBranch := onlineHelpEffectiveDocGit(settings)
 		tokenTouched := in.GitToken != nil
+		docTokenTouched := in.DocGitToken != nil
 		if in.ServiceGroupID != nil {
 			nextGroup := botmgmt.NormalizeOnlineHelpServiceGroup(*in.ServiceGroupID)
 			if err := validateOnlineHelpServiceGroup(r.Context(), scoped, nextGroup); err != nil {
@@ -742,8 +781,21 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		settings.AvatarDataURL = strings.TrimSpace(in.AvatarDataURL)
 		settings.GitURL = strings.TrimSpace(in.GitURL)
 		settings.GitBranch = strings.TrimSpace(in.GitBranch)
-		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchGitURL | onlineHelpTouchGitBranch)
+		// An empty docs value means "unchanged": a client that predates the
+		// docs fields must not clear a configured documentation remote. The
+		// admin form always sends the effective values, so an operator can
+		// still move a mirror by typing the new value.
+		if next := strings.TrimSpace(in.DocGitURL); next != "" {
+			settings.DocGitURL = next
+		}
+		if next := strings.TrimSpace(in.DocGitBranch); next != "" {
+			settings.DocGitBranch = next
+		}
+		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchGitURL | onlineHelpTouchGitBranch |
+			onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch)
 		gitChanged := settings.GitURL != prevURL || settings.GitBranch != prevBranch || tokenTouched
+		nextDocURL, nextDocBranch := onlineHelpEffectiveDocGit(settings)
+		docGitChanged := nextDocURL != prevDocURL || nextDocBranch != prevDocBranch || docTokenTouched
 		if in.GitToken != nil {
 			token := strings.TrimSpace(*in.GitToken)
 			if err := scoped.Set(r.Context(), onlineHelpGitTokenKey, token); err != nil {
@@ -751,8 +803,16 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 				return
 			}
 		}
+		if in.DocGitToken != nil {
+			token := strings.TrimSpace(*in.DocGitToken)
+			if err := scoped.Set(r.Context(), onlineHelpDocGitTokenKey, token); err != nil {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+				return
+			}
+		}
 		settings.GitTokenSet = loadOnlineHelpGitToken(r.Context(), scoped) != ""
-		settings.touch(onlineHelpTouchGitTokenSet)
+		settings.DocGitTokenSet = loadOnlineHelpDocGitToken(r.Context(), scoped) != ""
+		settings.touch(onlineHelpTouchGitTokenSet | onlineHelpTouchDocGitTokenSet)
 		if err := saveOnlineHelpSettings(r.Context(), scoped, &settings); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
 			return
@@ -771,12 +831,13 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		// This write does not fetch. A failed write stays on the page as
 		// last_error and does not fail the save. A successful write leaves
 		// an earlier sync error in place, because nothing was fetched.
-		if gitChanged && settings.Enabled && strings.TrimSpace(settings.HelpInstanceID) != "" {
-			pushErr := pushOnlineHelpSchedule(r.Context(), onlineHelpBotService(system), scoped, botTenantID(r), &settings, tokenTouched)
+		if (gitChanged || docGitChanged) && settings.Enabled && strings.TrimSpace(settings.HelpInstanceID) != "" {
+			pushErr := pushOnlineHelpSchedule(r.Context(), onlineHelpBotService(system), scoped, botTenantID(r), &settings, tokenTouched, docTokenTouched)
 			if pushErr != nil {
 				token := loadOnlineHelpGitToken(r.Context(), scoped)
+				docToken := loadOnlineHelpDocGitToken(r.Context(), scoped)
 				cred := loadOnlineHelpCredential(r.Context(), scoped)
-				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(pushErr), token, cred.APISecret, cred.APIKey)
+				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(pushErr), token, docToken, cred.APISecret, cred.APIKey)
 				settings.touch(onlineHelpTouchLastError)
 				if err := saveOnlineHelpSettings(r.Context(), scoped, &settings); err != nil {
 					writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
@@ -881,7 +942,8 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 			llmBindFailed = true
 			log.Printf("[online-help] llm bind failed hub_tenant_id=%s group=%s", tenantID, settings.ServiceGroupID)
 		}
-		if strings.TrimSpace(settings.GitURL) == "" || strings.TrimSpace(settings.GitBranch) == "" {
+		if strings.TrimSpace(settings.GitURL) == "" || strings.TrimSpace(settings.GitBranch) == "" ||
+			strings.TrimSpace(settings.DocGitURL) == "" || strings.TrimSpace(settings.DocGitBranch) == "" {
 			// The in-memory copy can be empty while a save during instance
 			// setup already stored a repository. Only fill the default when
 			// the stored value is empty too.
@@ -893,6 +955,14 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 			if strings.TrimSpace(settings.GitBranch) == "" && strings.TrimSpace(freshGit.GitBranch) == "" {
 				settings.GitBranch = onlineHelpDefaultGitBranch
 				settings.touch(onlineHelpTouchGitBranch)
+			}
+			if strings.TrimSpace(settings.DocGitURL) == "" && strings.TrimSpace(freshGit.DocGitURL) == "" {
+				settings.DocGitURL = onlineHelpDefaultDocGitURL
+				settings.touch(onlineHelpTouchDocGitURL)
+			}
+			if strings.TrimSpace(settings.DocGitBranch) == "" && strings.TrimSpace(freshGit.DocGitBranch) == "" {
+				settings.DocGitBranch = onlineHelpDefaultDocGitBranch
+				settings.touch(onlineHelpTouchDocGitBranch)
 			}
 		}
 		settings.Enabled = true
@@ -908,17 +978,21 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 		}
 		emitOnlineHelpListUpdate(sender, tenantID, entry)
 		gitToken := loadOnlineHelpGitToken(r.Context(), scoped)
+		docGitToken := loadOnlineHelpDocGitToken(r.Context(), scoped)
 		state, scheduleErr := svc.PutHelpSchedule(r.Context(), tenantID, botmgmt.HelpScheduleInput{
-			InstanceID: instance.ID,
-			GitURL:     settings.GitURL,
-			GitBranch:  settings.GitBranch,
-			GitToken:   gitToken,
+			InstanceID:   instance.ID,
+			GitURL:       settings.GitURL,
+			GitBranch:    settings.GitBranch,
+			GitToken:     gitToken,
+			DocGitURL:    settings.DocGitURL,
+			DocGitBranch: settings.DocGitBranch,
+			DocGitToken:  docGitToken,
 		})
 		if scheduleErr != nil {
 			if errors.Is(scheduleErr, botmgmt.ErrSrvNotFound) {
 				settings.LastError = "help schedule route is not ready"
 			} else {
-				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(scheduleErr), gitToken, cred.APISecret, cred.APIKey)
+				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(scheduleErr), gitToken, docGitToken, cred.APISecret, cred.APIKey)
 			}
 			settings.touch(onlineHelpTouchLastError)
 		} else {
@@ -928,7 +1002,7 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 			state = awaitOnlineHelpSync(r.Context(), svc, tenantID, state)
 			settings.MirrorReady = state.MirrorReady
 			settings.touch(onlineHelpTouchMirrorReady)
-			settings.LastError = scrubOnlineHelpText(state.LastError, gitToken, cred.APISecret, cred.APIKey)
+			settings.LastError = scrubOnlineHelpText(state.LastError, gitToken, docGitToken, cred.APISecret, cred.APIKey)
 			settings.touch(onlineHelpTouchLastError)
 			if revision := strings.TrimSpace(state.LastSuccessRevision); revision != "" {
 				settings.LastSuccessRevision = revision
@@ -1024,11 +1098,15 @@ func rearmOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped s
 		return botmgmt.HelpUserResult{}, botmgmt.HelpSyncState{}, saveErr
 	}
 	gitURL, branch := onlineHelpEffectiveGit(*settings)
+	docGitURL, docBranch := onlineHelpEffectiveDocGit(*settings)
 	state, err := svc.PutHelpSchedule(ctx, tenantID, botmgmt.HelpScheduleInput{
-		InstanceID: instance.ID,
-		GitURL:     gitURL,
-		GitBranch:  branch,
-		GitToken:   loadOnlineHelpGitToken(ctx, scoped),
+		InstanceID:   instance.ID,
+		GitURL:       gitURL,
+		GitBranch:    branch,
+		GitToken:     loadOnlineHelpGitToken(ctx, scoped),
+		DocGitURL:    docGitURL,
+		DocGitBranch: docBranch,
+		DocGitToken:  loadOnlineHelpDocGitToken(ctx, scoped),
 	})
 	if err != nil {
 		return botmgmt.HelpUserResult{}, botmgmt.HelpSyncState{}, err
@@ -1039,24 +1117,31 @@ func rearmOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped s
 	return user, awaitOnlineHelpSync(ctx, svc, tenantID, state), nil
 }
 
-// pushOnlineHelpSchedule writes the current remote onto the armed schedule
-// without fetching. writeToken also sends the token, including an empty one,
-// so MaClawSrv deletes a token the operator cleared. Enable and a missing
-// schedule still fetch through PutHelpSchedule directly.
-func pushOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped store.SystemSettingsRepository, tenantID string, settings *onlineHelpSettings, writeToken bool) error {
+// pushOnlineHelpSchedule writes the current remotes onto the armed schedule
+// without fetching. writeToken/writeDocToken also send each token, including
+// an empty one, so MaClawSrv deletes a token the operator cleared. Enable and
+// a missing schedule still fetch through PutHelpSchedule directly.
+func pushOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped store.SystemSettingsRepository, tenantID string, settings *onlineHelpSettings, writeToken, writeDocToken bool) error {
 	if svc == nil || settings == nil || strings.TrimSpace(settings.HelpInstanceID) == "" {
 		return nil
 	}
 	gitURL, branch := onlineHelpEffectiveGit(*settings)
+	docGitURL, docBranch := onlineHelpEffectiveDocGit(*settings)
 	in := botmgmt.HelpScheduleInput{
-		InstanceID: settings.HelpInstanceID,
-		GitURL:     gitURL,
-		GitBranch:  branch,
-		SkipSync:   true,
+		InstanceID:   settings.HelpInstanceID,
+		GitURL:       gitURL,
+		GitBranch:    branch,
+		DocGitURL:    docGitURL,
+		DocGitBranch: docBranch,
+		SkipSync:     true,
 	}
 	if writeToken {
 		in.WriteToken = true
 		in.GitToken = loadOnlineHelpGitToken(ctx, scoped)
+	}
+	if writeDocToken {
+		in.WriteDocToken = true
+		in.DocGitToken = loadOnlineHelpDocGitToken(ctx, scoped)
 	}
 	_, err := svc.PutHelpSchedule(ctx, tenantID, in)
 	return err
@@ -1184,7 +1269,7 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 		var state botmgmt.HelpSyncState
 		var err error
 		if strings.TrimSpace(settings.HelpInstanceID) != "" {
-			pushErr := pushOnlineHelpSchedule(r.Context(), svc, scoped, tenantID, &settings, true)
+			pushErr := pushOnlineHelpSchedule(r.Context(), svc, scoped, tenantID, &settings, true, true)
 			if errors.Is(pushErr, botmgmt.ErrSrvNotFound) {
 				pushErr = nil
 			}
@@ -1225,9 +1310,10 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 		syncElapsed := time.Since(syncStarted)
 		srvTenantID := svc.OnlineHelpSrvTenantID(r.Context(), tenantID)
 		token := loadOnlineHelpGitToken(r.Context(), scoped)
+		docToken := loadOnlineHelpDocGitToken(r.Context(), scoped)
 		cred := loadOnlineHelpCredential(r.Context(), scoped)
 		if err != nil {
-			settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(err), token, cred.APISecret, cred.APIKey)
+			settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(err), token, docToken, cred.APISecret, cred.APIKey)
 			settings.touch(onlineHelpTouchLastError)
 			_ = saveOnlineHelpSettings(r.Context(), scoped, &settings)
 			logOnlineHelpAction(tenantID, srvTenantID, "sync_not_started", onlineHelpSyncClass(settings.LastError), settings.LastSuccessRevision, syncElapsed)
@@ -1239,7 +1325,7 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 		}
 		settings.MirrorReady = state.MirrorReady
 		settings.touch(onlineHelpTouchMirrorReady)
-		settings.LastError = scrubOnlineHelpText(state.LastError, token, cred.APISecret, cred.APIKey)
+		settings.LastError = scrubOnlineHelpText(state.LastError, token, docToken, cred.APISecret, cred.APIKey)
 		settings.touch(onlineHelpTouchLastError)
 		if strings.TrimSpace(state.LastSuccessRevision) != "" {
 			settings.LastSuccessRevision = state.LastSuccessRevision

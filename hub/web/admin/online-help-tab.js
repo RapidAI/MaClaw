@@ -78,6 +78,11 @@
     setText('onlineHelpGitTokenLabel', zh('Git token', 'Git \u4ee4\u724c'));
     setText('onlineHelpGitTokenHint', zh('Optional. Only a private repository needs one; a public GitHub repository clones without a token.', '\u53ef\u9009\u3002\u4ec5\u79c1\u6709\u4ed3\u5e93\u9700\u8981\uff1b\u516c\u5f00\u7684 GitHub \u4ed3\u5e93\u514b\u9686\u65e0\u9700\u4ee4\u724c\u3002'));
     setText('onlineHelpClearGitTokenLabel', zh('Clear saved token', '\u6e05\u9664\u5df2\u4fdd\u5b58\u7684\u4ee4\u724c'));
+    setText('onlineHelpDocGitURLLabel', zh('Documentation repository', '\u6587\u6863\u4ed3\u5e93'));
+    setText('onlineHelpDocGitBranchLabel', zh('Branch', '\u5206\u652f'));
+    setText('onlineHelpDocGitTokenLabel', zh('Documentation token', '\u6587\u6863\u4ed3\u5e93\u4ee4\u724c'));
+    setText('onlineHelpDocGitTokenHint', zh('Optional. Used for the documentation mirror only; public repositories clone without one.', '\u53ef\u9009\u3002\u4ec5\u7528\u4e8e\u6587\u6863\u955c\u50cf\uff1b\u516c\u5f00\u4ed3\u5e93\u65e0\u9700\u4ee4\u724c\u3002'));
+    setText('onlineHelpClearDocGitTokenLabel', zh('Clear saved documentation token', '\u6e05\u9664\u5df2\u4fdd\u5b58\u7684\u6587\u6863\u4ee4\u724c'));
     setText('onlineHelpSave', zh('Save', '\u4fdd\u5b58'));
     setText('onlineHelpSync', zh('Sync now', '\u7acb\u5373\u540c\u6b65'));
     setText('onlineHelpKnowledgeTitle', zh('Knowledge', '\u77e5\u8bc6\u5e93'));
@@ -183,9 +188,12 @@
     paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
     paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
     paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
+    paintValue($id('onlineHelpDocGitURL'), 'doc_git_url', view.doc_git_url, forceFields);
+    paintValue($id('onlineHelpDocGitBranch'), 'doc_git_branch', view.doc_git_branch, forceFields);
     // A missing token is normal for a public repository, so the empty state
     // says so instead of implying a required field.
     setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9700\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
+    setText('onlineHelpDocGitTokenState', view.doc_git_token_set ? zh('A documentation token is saved.', '\u5df2\u4fdd\u5b58\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002') : zh('No documentation token saved.', '\u8fd8\u6ca1\u6709\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002'));
     var notice = $id('onlineHelpKnowledgeNotice');
     if (notice) {
       notice.textContent = view.knowledge_detached
@@ -404,12 +412,18 @@
       avatar_data_url: avatar,
       git_url: valueOf('onlineHelpGitURL').trim(),
       git_branch: valueOf('onlineHelpGitBranch').trim(),
+      doc_git_url: valueOf('onlineHelpDocGitURL').trim(),
+      doc_git_branch: valueOf('onlineHelpDocGitBranch').trim(),
       service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
     };
     var clear = $id('onlineHelpClearGitToken');
     var token = valueOf('onlineHelpGitToken').trim();
     if (clear && clear.checked) payload.git_token = '';
     else if (token) payload.git_token = token;
+    var docClear = $id('onlineHelpClearDocGitToken');
+    var docToken = valueOf('onlineHelpDocGitToken').trim();
+    if (docClear && docClear.checked) payload.doc_git_token = '';
+    else if (docToken) payload.doc_git_token = docToken;
     return payload;
   }
 
@@ -438,6 +452,8 @@
       applyView(data, true);
       var token = $id('onlineHelpGitToken'); if (token) token.value = '';
       var clear = $id('onlineHelpClearGitToken'); if (clear) clear.checked = false;
+      var docToken = $id('onlineHelpDocGitToken'); if (docToken) docToken.value = '';
+      var docClear = $id('onlineHelpClearDocGitToken'); if (docClear) docClear.checked = false;
       notify(zh('Online help saved.', '\u8054\u673a\u5e2e\u52a9\u5df2\u4fdd\u5b58\u3002'), 'success');
     }).catch(function(err) {
       notify(err && err.message, 'error');

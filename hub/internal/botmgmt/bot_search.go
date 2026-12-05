@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
@@ -345,6 +346,158 @@ func webSearchEngineMayClearKey(id string) bool {
 		}
 	}
 	return false
+}
+
+// WebSearchEngineTestResult is the outcome of one engine probe. It reports
+// whether the key worked and shows a sample result; it never carries the
+// key itself.
+type WebSearchEngineTestResult struct {
+	EngineID       string `json:"engine_id"`
+	Name           string `json:"name"`
+	Transport      string `json:"transport"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms"`
+	ResultCount    int    `json:"result_count"`
+	RetryCount     int    `json:"retry_count,omitempty"`
+	Message        string `json:"message,omitempty"`
+	Error          string `json:"error,omitempty"`
+	PreviewTitle   string `json:"preview_title,omitempty"`
+	PreviewURL     string `json:"preview_url,omitempty"`
+	PreviewSnippet string `json:"preview_snippet,omitempty"`
+}
+
+// ownerWebSearchProbe probes one engine. It is a variable so a test can
+// answer without reaching a provider.
+var ownerWebSearchProbe = websearch.ProbeWebSearchEngineCtx
+
+// SetOwnerWebSearchProbeForTest replaces the engine probe so a test in
+// another package can answer without reaching a provider. It returns the
+// function that restores the previous probe. Production code never calls
+// it.
+func SetOwnerWebSearchProbeForTest(probe func(ctx context.Context, query string, maxResults int, engine corelib.WebSearchEngineConfig, humanAssist bool) (websearch.SearchResponse, error)) func() {
+	previous := ownerWebSearchProbe
+	if probe != nil {
+		ownerWebSearchProbe = probe
+	}
+	return func() { ownerWebSearchProbe = previous }
+}
+
+// TestOwnerWebSearchEngine probes one paid engine with the owner's key so
+// the settings can prove the key works before a bot relies on it.
+//
+// The probe runs on the Hub because the Hub is where the key lives: the
+// frontend only ever learns whether a key exists, so it cannot test a
+// saved key by itself. A typed key wins over the stored one, so a key can
+// be tested before it is saved.
+//
+// A free engine is refused: it searches through the bot desktop network, so
+// a probe from the Hub would test the Hub's network instead of the bot's.
+//
+// A rejected key is data, not a failed request: the result carries ok
+// false and the redacted reason, and the error stays nil.
+func (s *Service) TestOwnerWebSearchEngine(ctx context.Context, tenantID, ownerUserID, engineID, apiKey, query string) (WebSearchEngineTestResult, error) {
+	if s == nil || s.System == nil {
+		return WebSearchEngineTestResult{}, ErrSettingsUnavailable
+	}
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
+		return WebSearchEngineTestResult{}, fmt.Errorf("%w: user is required", ErrInvalidInput)
+	}
+	engineID = strings.ToLower(strings.TrimSpace(engineID))
+	info, ok := websearch.EngineInfoFor(engineID)
+	if !ok {
+		return WebSearchEngineTestResult{}, fmt.Errorf("%w: unknown web search engine %q", ErrInvalidInput, engineID)
+	}
+	// Only a paid engine of the MBot catalog runs with an API key. A free
+	// one has no key to prove, and the Hub cannot reach the bot network.
+	if !webSearchEngineMayClearKey(engineID) {
+		return WebSearchEngineTestResult{}, fmt.Errorf("%w: %s does not use an API key", ErrInvalidInput, info.Name)
+	}
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		key = s.storedOwnerWebSearchEngineKey(ctx, tenantID, ownerUserID, engineID)
+	}
+	if key == "" {
+		return WebSearchEngineTestResult{}, fmt.Errorf("%w: %s has no API key yet", ErrInvalidInput, info.Name)
+	}
+	engine := corelib.WebSearchEngineConfig{
+		ID:        engineID,
+		Enabled:   true,
+		Priority:  1,
+		Transport: info.Transport,
+		APIKey:    key,
+		// The base URL stays empty: the catalog owns it, so a crafted
+		// request cannot point the probe at another endpoint.
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	started := time.Now()
+	response, probeErr := ownerWebSearchProbe(probeCtx, ownerWebSearchTestQuery(engineID, query), 3, engine, false)
+	result := WebSearchEngineTestResult{
+		EngineID:    engineID,
+		Name:        info.Name,
+		Transport:   info.Transport,
+		DurationMS:  time.Since(started).Milliseconds(),
+		ResultCount: len(response.Results),
+	}
+	if len(response.Results) > 0 {
+		result.PreviewTitle = strings.TrimSpace(response.Results[0].Title)
+		result.PreviewURL = strings.TrimSpace(response.Results[0].URL)
+		result.PreviewSnippet = strings.TrimSpace(response.Results[0].Snippet)
+	}
+	if len(response.Diagnostics) > 0 {
+		result.RetryCount = response.Diagnostics[0].RetryCount
+	}
+	if probeErr != nil {
+		// A provider error body can echo the request, so only the
+		// redacted diagnostic leaves this function.
+		detail := websearch.SafeSearchErrorDetail(probeErr)
+		if len(response.Diagnostics) > 0 {
+			if response.Diagnostics[0].Outcome == "no_results" {
+				// The key worked: the provider answered with nothing
+				// for this query. Saying "request failed" would send
+				// the person hunting for a broken key.
+				detail = "the provider returned no results for the test query"
+			} else if response.Diagnostics[0].Detail != "" {
+				detail = response.Diagnostics[0].Detail
+			}
+		}
+		result.Error = detail
+		result.Message = fmt.Sprintf("%s test failed: %s", info.Name, detail)
+		return result, nil
+	}
+	result.OK = true
+	result.Message = fmt.Sprintf("%s test passed with %d results", info.Name, result.ResultCount)
+	return result, nil
+}
+
+// storedOwnerWebSearchEngineKey returns the key the Hub stores for one
+// engine of the owner. It never leaves the Hub.
+func (s *Service) storedOwnerWebSearchEngineKey(ctx context.Context, tenantID, ownerUserID, engineID string) string {
+	rec, err := s.loadForUser(ctx, tenantID, ownerUserID)
+	if err != nil {
+		return ""
+	}
+	for _, engine := range storedOwnerWebSearchStrategy(rec, ownerUserID).Engines {
+		if strings.ToLower(strings.TrimSpace(engine.ID)) == engineID {
+			return strings.TrimSpace(engine.APIKey)
+		}
+	}
+	return ""
+}
+
+// ownerWebSearchTestQuery is the probe query. It mirrors the desktop
+// settings panel: SearchPro's documented example, because the English
+// product sentence can return no pages for a working mainland key.
+func ownerWebSearchTestQuery(engineID, query string) string {
+	query = strings.TrimSpace(query)
+	if query != "" {
+		return query
+	}
+	if engineID == "yuanbao" {
+		return "北京天气"
+	}
+	return "MaClaw web search configuration test"
 }
 
 // ownerWebSearchFingerprint is the stamp of one stored strategy. It changes

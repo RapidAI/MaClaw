@@ -27,6 +27,45 @@ func TestDesktopBotContinuingPromptNamesTheJob(t *testing.T) {
 	}
 }
 
+// The line has to sound like the person who owns the bot, not like a
+// receipt. These bans live in the brief itself, so they hold even when the
+// shared style layer is off.
+func TestDesktopBotAckBriefsDoNotSoundLikeAReceipt(t *testing.T) {
+	base := desktopBotAckSystem
+	for _, want := range []string{
+		"Do not open with a receipt phrase",
+		"do not promise a later report",
+	} {
+		if !strings.Contains(base, want) {
+			t.Fatalf("the ack brief lacks %q:\n%s", want, base)
+		}
+	}
+	accept := desktopBotAckSystemFor("accept")
+	if !strings.Contains(accept, "the one concrete thing you are starting with") {
+		t.Fatalf("the accept brief does not ask for the first concrete thing:\n%s", accept)
+	}
+	if strings.Contains(accept, "briefly how you will go about it") {
+		t.Fatal("the accept brief still asks for a narrated plan")
+	}
+	if !strings.Contains(accept, "do not promise a report later") {
+		t.Fatalf("the accept brief allows a promised report:\n%s", accept)
+	}
+	if !strings.Contains(desktopBotAckSystemFor("continuing"), "never promise a report later") {
+		t.Fatalf("the continuing brief allows a promised report:\n%s", desktopBotAckSystemFor("continuing"))
+	}
+	// The locked contract still stands.
+	for _, want := range []string{
+		"working partner",
+		"show you understood it",
+		"do not claim any part is done",
+		"do not add goals",
+	} {
+		if !strings.Contains(accept, want) {
+			t.Fatalf("the accept brief lost %q:\n%s", want, accept)
+		}
+	}
+}
+
 // The line is written from facts only: the job that is running and the
 // recent chat. The person's bare 继续 is not a work card.
 func TestDesktopBotContinuingUserPromptCarriesTheJob(t *testing.T) {

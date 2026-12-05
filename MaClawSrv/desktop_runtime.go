@@ -81,8 +81,34 @@ func (desktopRuntimeModule) Descriptor() agentruntime.ModuleDescriptor {
 	}
 }
 
+// desktopRoomSayTool is the only desktop call a bot without a cloud
+// desktop can make. The group transcript shows action=say, and that call
+// does not open a computer. The rest of the desktop manual stays off this
+// turn so the model is not offered a machine it does not have.
+func desktopRoomSayTool() agentruntime.ToolDefinition {
+	return agentruntime.ToolDefinition{
+		Name:        desktopToolName,
+		Description: "Post this turn's reply into the group room. Call action=say once. room is the room id in the person's message. message is your own short first-person reply. The room shows only this call. Ending text is not posted. Do not call any other action.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"action":  map[string]any{"type": "string", "description": "say", "enum": []string{"say"}},
+				"message": map[string]any{"type": "string", "description": "Your short first-person reply. The room shows only this text."},
+				"room":    map[string]any{"type": "string", "description": "Room id from the person's message. The group transcript shows only this call."},
+			},
+			"required": []string{"action", "message"},
+		},
+	}
+}
+
 func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRequest) ([]agentruntime.ToolDefinition, error) {
-	if !desktopAvailable() || !desktopTurnUsesContainer(request) {
+	if !desktopAvailable() {
+		return nil, nil
+	}
+	if !desktopTurnUsesContainer(request) {
+		if desktopRoomWake(request) && desktopTurnHasNoDesktop(request) {
+			return []agentruntime.ToolDefinition{desktopRoomSayTool()}, nil
+		}
 		return nil, nil
 	}
 	// Plan and execute publish this same definition. A plan turn that calls a
@@ -690,7 +716,16 @@ func truncateDesktopSpill(s string, max int) string {
 }
 
 func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentruntime.TurnRequest) (string, error) {
-	if !desktopAvailable() || !desktopTurnUsesContainer(request) {
+	if !desktopAvailable() {
+		return "", nil
+	}
+	if !desktopTurnUsesContainer(request) {
+		// Same gate as Tools: a room turn on a bot with no computer still
+		// has to hear that action=say is the transcript. The desktop
+		// operating manual is not part of that answer.
+		if desktopRoomWake(request) && desktopTurnHasNoDesktop(request) {
+			return desktopRoomReplyLead + desktopRoomPromptCloser(request), nil
+		}
 		return "", nil
 	}
 	if desktopTurnPhase(request) == "plan" {

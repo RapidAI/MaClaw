@@ -5559,6 +5559,10 @@ export function SetBotSearchEngines(arg1) {
   return window['go']['main']['App']['SetBotSearchEngines'](arg1);
 }
 
+export function TestBotSearchEngine(arg1) {
+  return window['go']['main']['App']['TestBotSearchEngine'](arg1);
+}
+
 export function ApproveDesktopBotCrossNote(arg1, arg2) {
   return window['go']['main']['App']['ApproveDesktopBotCrossNote'](arg1, arg2);
 }

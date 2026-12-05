@@ -105,11 +105,11 @@ Chromium 在容器里以 root 启动，带 `--no-sandbox`（`browser_argv`）。
 4. **IPv6 必须进 ip6tables 的 FORWARD，不能只写一条没人跳的链。** `--ipv6=false` 加上容器 `--sysctl net.ipv6.conf.all.disable_ipv6=1` 仍然要有：前者不分配 IPv6 子网，后者让守规矩的栈不要先发 IPv6。privileged 容器能把 sysctl 改回 0，桥设备的 `disable_ipv6` 也不阻止二层转发。打开隔离前要确认 `br_netfilter` 已加载，并把 `net.bridge.bridge-nf-call-ip6tables` 写成 1（写失败则退出）。ip6tables 的 `FORWARD` 第一条必须是跳进 `DOCKER-USER`；Docker 没建这条链或这条跳转时由 desktopd 建。全丢规则放在这条会被走到的链里。探测 IPv4 的 `iptables -S DOCKER-USER` 并宣布「ip6tables 用同一族」不够。同一套二进制不等于同一条包路径。验收要在记录中的 4.15 宿主上把容器 `disable_ipv6` 改回 0，再证明它 TCP 不到另一容器的 `fe80::`。PR 1 的规则文本比对不能单独作为打开开关的依据。
 5. **匿名代理是一个 `ForwardProxy`、多个监听、一张模式表。** 稳态的新监听只绑两座桥的网关，永不绑 `0.0.0.0`。端口沿用 `DESKTOPD_DESKTOP_PROXY_URL`（现有例子是 18083）。Linux 的 `HTTP_PROXY` 用 `br-maclaw` 的网关，redroid 的 `applyRedroidProxy` 用 `br-redroid` 的网关（`redroidProxyURL()`），这样回包和请求在同一块网卡上。`ProxyModeStore.attach` 已经能挂多个 `*ForwardProxy`，`Set` 会在每一个上关隧道；两个对象只要共享 `Modes` 和 `Upstreams`，模式选择不会裂开。选一个对象是为了少改：一份 `tunnel` 映射、一次 `Stop`，不是唯一正确的结构。实现把今天的单个 `listener` 改成切片，每个地址一个 `Serve` 协程，共用一个 `*http.Server`（当前 Go 上 `Shutdown`/`Close` 能停掉这些 `Serve`）。测试里拨 `p.listener.Addr()` 的地方改为指定下标。不要同时又做两个 `ForwardProxy`。每次开关为 on 的进程启动都先听旧网关和两个新网关。旧监听是否还在，只看本进程的 pending 活集合（Key Decision 7），不看一份扫完就冻结的计数。不持久化「搬迁已完成」。
 6. **redroid 的桥地址记到主人的桌面容器名下。** 否则手机不会走主人的 `proxy` / `direct` / `smart`，源地址伪造也没有「变成另一个账号的模式」这个后果（未知 IP 已经落到缺省 `smart`）。映射加上之后，端口锁才是这个威胁的对策。未知 IP 继续不得套用别人的模式。
-7. **正在跑的容器必须离开默认桥；停着的不开机。** 只 `network connect` 不 `disconnect`，容器有两张网卡，旁路还在。桌面和 workspace 的重建条件加上「网络不是恰好 `maclaw-desktops`」和「代理标签不是本桥网关」。redroid 不为此 `rm`，也不把网络或代理写进 `redroidRecreateReason`。`main.go` 把 `EnforceWakeReason` 设为 true。`requireWakeToStart`（`sleep.go`）只放行 `bot-desktop` 和 `human-wake`。`createUnlocked` 在 `recreateReason` 非空时、`installImage` 之前就调用它（`create-recreate`），容器被删掉之后、`runContainer` 之前再调用一次（`create-run`），容器存在但没在跑时、`docker start` 之前再调用一次（`create-start`）。sweep 的 spec 没有唤醒原因。直接调用会得到 `ErrWakeDenied`，正在跑的桌面留在 `bridge` 上，pending 到不了 0，旧监听不关。给每只 spec 填 `human-wake` 会放行，同时把停着的桌面 `docker run` 起来。
+7. **正在跑的容器必须离开默认桥；停着的不开机。** 只 `network connect` 不 `disconnect`，容器有两张网卡，旁路还在。桌面和 workspace 的两条网络原因互斥，并且在 PR 3 写明，不只写在 PR 5。开关不是 `on`：`recreateReason` 和 `ensureWorkspaceLocked` 保持今天的检查。只挂默认桥的容器不重建，没有 `maclaw.desktop-proxy` 的 workspace 不 `rm`，不调用 `lockBridgeVethSource`，也不装 `raw PREROUTING`。开关为 `on`：原因才是网络集合不是恰好 `{maclaw-desktops}`，或代理标签不等于 `desktopProxy()`（`br-maclaw` 的网关）。空的 workspace 标签就是这个不符，新容器写入该标签。开关在回退之后关掉：唯一新增的原因是仍在 `maclaw-desktops` 上（不在默认桥），不得同时给出 `not on maclaw-desktops`。已经只在默认桥上的仍不重建。这条用于正在跑的 sweep，以及下次合法唤醒 / `ensureWorkspaceLocked`，仍不对停着的容器 `docker start`。redroid 不为此 `rm`，也不把网络或代理写进 `redroidRecreateReason`。`main.go` 把 `EnforceWakeReason` 设为 true。`requireWakeToStart`（`sleep.go`）只放行 `bot-desktop` 和 `human-wake`。`createUnlocked` 在 `recreateReason` 非空时、`installImage` 之前就调用它（`create-recreate`），容器被删掉之后、`runContainer` 之前再调用一次（`create-run`），容器存在但没在跑时、`docker start` 之前再调用一次（`create-start`）。sweep 的 spec 没有唤醒原因。直接调用会得到 `ErrWakeDenied`，正在跑的桌面留在 `bridge` 上，pending 到不了 0，旧监听不关。给每只 spec 填 `human-wake` 会放行，同时把停着的桌面 `docker run` 起来。
 
 正在跑且需要重建的桌面仍走 `createUnlocked` 整段，包括 `keepUserLayer`。放行只给未导出字段 `Spec.sweepRunningRecreate`（无 json 标签，HTTP 写不进去）。只有 `sweepRecreateRunningDesktop` 在 inspect 看到 `State.Running` 之后把它设上。`createUnlocked` 在拆容器之前计算 `runningRecreate := spec.sweepRunningRecreate && current.Running`。只有这个局部变量跳过同一次调用里的 `create-recreate` 和随后的 `create-run`：重建会把容器删掉，第二次检查否则仍会拒绝。`create-start` 不读这个字段。字段设了但容器没在跑，`runningRecreate` 为假，仍然返回 `ErrWakeDenied`，不 `docker start`。不增加第三种公开的 `WakeReason`，也不把 `EnforceWakeReason` 关掉。
 
-停着的桌面不进 pending，也不启动。下次带 `bot-desktop` 或 `human-wake` 的唤醒走 `ensureUnlocked`：`recreateReason` 非空就先 `requireWakeToStart`，再 `createUnlocked`，不会对旧容器 `docker start`。停着的 workspace 同样不启动；`ensureWorkspaceLocked` 在 `docker start` 之前看网络和代理标签。停着的 redroid 可以在停着的时候先 `network connect maclaw-redroid`，再 `network disconnect` 其它网。connect 成功时，下次 `openRedroidUnlocked` 的 `docker start` 已经在 `maclaw-redroid` 上。connect 没成功时它仍只挂在 `bridge` 上，而且不在 pending。下次打开不得先拆这唯一的网，要走下面那一段先 connect 再 disconnect 的修理。它没有 adbd。`docker port` 仍可能打印保存的映射，这不是「映射陈旧」，不得因为 adb 连不上就 `docker restart`。
+停着的桌面不进 pending，也不启动。下次带 `bot-desktop` 或 `human-wake` 的唤醒走 `ensureUnlocked`：`recreateReason` 非空就先 `requireWakeToStart`，再 `createUnlocked`，不会对旧容器 `docker start`。开关不是 `on` 且容器只挂默认桥时，这条网络原因为空，短路仍在，不会拆掉再以不带 `--network` 的 argv 建回去。停着的 workspace 同样不启动。开关为 `on` 时，`ensureWorkspaceLocked` 在 `docker start` 之前看网络和代理标签，空标签是不符。开关不是 `on` 时不看空标签：没有 `maclaw.desktop-proxy` 不 `rm`。开关关掉且 workspace 仍在 `maclaw-desktops` 上时，只看「不在默认桥」，不得同时是 `not on maclaw-desktops`。停着的 redroid 可以在停着的时候先 `network connect maclaw-redroid`，再 `network disconnect` 其它网。connect 成功时，下次 `openRedroidUnlocked` 的 `docker start` 已经在 `maclaw-redroid` 上。connect 没成功时它仍只挂在 `bridge` 上，而且不在 pending。下次打开不得先拆这唯一的网，要走下面那一段先 connect 再 disconnect 的修理。它没有 adbd。`docker port` 仍可能打印保存的映射，这不是「映射陈旧」，不得因为 adb 连不上就 `docker restart`。
 
 pending 是本进程里的容器名集合，不是扫完就冻结的计数。成员只有正在跑、并且仍在错误网络上、veth 没锁上、或代理没写上的容器。后来的唤醒做完一只，就在同一进程里把它拿掉。手机的「做完」是 sweep 的四条加上 `redroidProxyURL()` 那次写入，不是「锁成功并且写了代理」。双宿主留在集合里。sweep 这一遍结束之后，集合空则关旧监听，非空则留着。之后每次集合变化都按同一条再判断，包括后来的唤醒把最后一只做完。全是停着的容器时集合为空，旧监听关掉。这些停着的容器仍挂在默认桥上，但没有 veth，不互拨。`icc=false` 盖不住还留在默认桥上的正在跑的桌面，所以那些必须在 sweep 里搬走。不另存「搬迁已完成」文件。进程重启先绑旧监听，再重新数这个集合。
 
@@ -121,7 +121,7 @@ pending 是本进程里的容器名集合，不是扫完就冻结的计数。成
 11. **第 1 段不 chown。第 3 段是一次 dockerd 维护窗口，不是按账号翻转守护进程开关。** `userns-remap` 是整个 dockerd 的一个映射用户（常见是 `/etc/subuid` 里的 `dockremap`），不是每个 MaClaw 账号一段。容器里的 uid 0 都变成同一个宿主机 uid（常见从 100000 起）。打开这个开关会作用于下一次启动的、没有 `--userns=host` 的每一个容器。redroid 必须先用带 `--userns=host` 的 argv 重建（`/data` 保留），再重启 dockerd。同一个账号的桌面和 workspace 必须同进同出，因为它们挂同一批八块卷；这句话不是「未迁移的账号也禁止 `--userns=host`」。还没迁的账号要么在同一窗口迁完，要么显式 `--userns=host` 直到轮到它们。chown 用宿主机命名空间（或 `--userns=host`）的 `cp`/`chown`，公式是 `host_uid = file_uid + subuid_base`，对卷上每一个 uid 都加，包括 apt 建出来的系统用户，不能 `chown -R <base>` 把所有文件收成一个 uid，也不能在已经 remap 的容器里再加一次。逃出之后不再是宿主机 root；若它还能打开 `/var/lib/docker/volumes`，同一个映射 uid 仍然读得到所有按这个基址改过属主的卷。第 3 段不把账号在磁盘上彼此隔开。
 12. **第 4 段以前，redroid 逃逸等于宿主机 root。** 网络策略只在逃出之前成立。降权前提是宿主机内核 ≥ 5.4（18.04 HWE 即可），用 binderfs 和具体设备节点替换 `--privileged` 和整份 `/dev`。这份设备清单现在还不存在：binderfs、ashmem、`androidboot.redroid_gpu_mode=guest` 实际打开的 GPU 节点，以及 `RedroidVirtualCameraPath`（`/dev/video100`）若它是宿主机节点。PR 7 先阻塞，另写设计再改 argv。低于 5.4 继续 `--privileged`，不半降权。
 13. **进程数 4096，只给 Linux。** 一个账号里有多块 bot 屏幕，Chromium 进程数会上去。今天的 `docker run` 没有 `--pids-limit`（等于守护进程的缺省，通常是不限制）。1024 对多屏偏紧。redroid 不加，避免在还没看过真实 `maclaw-gui` 能力之前顺手收紧 privileged 容器。
-14. **开关缺省关闭。** `DESKTOPD_USER_ISOLATION=on` 才建桥、写规则、换监听、改容器。未设置或其它值保持今天的默认桥和单个代理监听。生产在第 1 段的 sweep 合并之前不要打开。
+14. **开关缺省关闭。** `DESKTOPD_USER_ISOLATION=on` 才建桥、写规则、换监听、改容器 argv。未设置或其它值不改今天的 argv，不重建已经只在默认桥上的容器，不因为 workspace 没有 `maclaw.desktop-proxy` 而 `rm`，也不调用 `lockBridgeVethSource`。唯一的例外是回退：开关关掉且容器仍只挂在 `maclaw-desktops` 上时，重建原因只有「不在默认桥」，不得同时是 `not on maclaw-desktops`。生产在第 1 段的 sweep 合并之前不要打开。
 
 ## Proposed Design
 
@@ -202,7 +202,7 @@ Linux 桌面（`runContainer`）和 workspace（`ensureWorkspaceLocked`）在开
 --sysctl net.ipv6.conf.default.disable_ipv6=1
 ```
 
-代理环境仍由 `s.desktopProxy()` 填，但返回值的主机换成 `br-maclaw` 的网关，端口不变。标签仍是已有的 `maclaw.desktop-proxy`（`desktopProxyLabel`）。workspace 今天不写这个标签；打开隔离后要写，重建条件才比得了。不要给 workspace 加 `maclaw.tenant`，否则 `reaper.go` 会把它当成桌面，去 `exec desktop_supervisor.py idle`。
+代理环境仍由 `s.desktopProxy()` 填。开关为 `on` 时，返回值的主机换成 `br-maclaw` 的网关，端口不变；标签仍是已有的 `maclaw.desktop-proxy`（`desktopProxyLabel`）。workspace 今天不写这个标签。只有开关为 `on` 时才写，并且只有那时空标签才算代理不符。开关不是 `on` 时不写，没有这个标签也不构成重建。不要给 workspace 加 `maclaw.tenant`，否则 `reaper.go` 会把它当成桌面，去 `exec desktop_supervisor.py idle`。
 
 workspace 继续不发布端口，继续 `--restart no`。桌面继续 `--restart unless-stopped`。两者都不加 `no-new-privileges`，都不加 `NET_ADMIN` / `SYS_ADMIN` 的 drop（那些能力本来就不在默认集里）。
 
@@ -219,7 +219,7 @@ UsernsHost bool
 
 `runRedroid` 在开关打开时填 `Network: "maclaw-redroid"`。第 3 段之前 `UsernsHost` 保持 false。
 
-没有 `NET_RAW` 的 Linux 容器改不了 `disable_ipv6`（那要 `NET_ADMIN`）。redroid 改得了。redroid 的 IPv6 边界是「帧真的进了 ip6tables」之后的全丢规则，不是这条 sysctl，也不是「ip6tables 二进制和 IPv4 同一族」。sysctl 仍然要加，让守规矩的栈不要先发出 IPv6。`runContainer` 和 workspace 创建返回前还要调用下面的 IPv4 源地址锁；锁失败时画面可以起来，但 pending 不清，见搬迁。
+没有 `NET_RAW` 的 Linux 容器改不了 `disable_ipv6`（那要 `NET_ADMIN`）。redroid 改得了。redroid 的 IPv6 边界是「帧真的进了 ip6tables」之后的全丢规则，不是这条 sysctl，也不是「ip6tables 二进制和 IPv4 同一族」。sysctl 仍然要加，让守规矩的栈不要先发出 IPv6。只有开关为 `on` 时，`runContainer` 和 workspace 创建返回前才调用下面的 IPv4 源地址锁；锁失败时画面可以起来，但 pending 不清，见搬迁。开关不是 `on` 时不调用 `lockBridgeVethSource`，也不装 `raw PREROUTING`。pending 和旧监听要到 PR 5 才存在，开关关闭的创建不得因为锁失败留下 pending。
 
 #### 为什么重建条件必须看「恰好这一座网」
 
@@ -229,14 +229,24 @@ UsernsHost bool
 - `ensureWorkspaceLocked` 只在镜像标签或包装包卷不对时 `rm -f`。代理变了，停着的 workspace 被 `docker start` 起来，环境还是旧的。
 - `redroidRecreateReason` 只看机型、镜像、adb 端口。注释写明代理变化不重建。
 
-`inspect` 的格式要带上网络名列表（`NetworkSettings.Networks` 的键）。判定是「集合恰好等于 `{maclaw-desktops}`」，不是「包含 `maclaw-desktops`」。多出来的 `bridge` 就是旁路。
+`inspect` 的格式要带上网络名列表（`NetworkSettings.Networks` 的键）。开关为 `on` 时，判定是「集合恰好等于 `{maclaw-desktops}`」，不是「包含 `maclaw-desktops`」。多出来的 `bridge` 就是旁路。
 
-桌面的新原因用现有日志句式（`recreating %s (%s); private volumes are kept`）：
+两条网络原因互斥。PR 3 写明，PR 5 的 sweep 和回退只选用其中当时生效的一条：
+
+- 开关不是 `on`，并且容器不在 `maclaw-desktops` 上（还没开过，或已经回到默认桥）：`recreateReason` 和 `ensureWorkspaceLocked` 保持今天的检查。只挂 `bridge` 的桌面不产生网络原因，不重建。workspace 没有 `maclaw.desktop-proxy` 也不 `rm`，随后的 `docker start` 与今天相同。不调用 `lockBridgeVethSource`。若这时仍给出 `not on maclaw-desktops`，`runContainer` 又不传 `--network`，新容器回到默认桥，原因仍为真，`ensureWithoutExclusiveGate` 也不再短路，会一直拆。
+- 开关为 `on`：原因是网络集合不是恰好 `{maclaw-desktops}`，或代理标签不等于 `desktopProxy()`（`br-maclaw` 的网关）。空的 workspace 标签就是这个不符，新容器写入该标签。`ensureWorkspaceLocked` 在 `docker start` 之前做这次判断。创建返回前调用 `lockBridgeVethSource`。锁失败时画面可以起来，名字留在 pending（记账随 PR 5），ensure 仍可返回。
+- 开关在回退之后关掉：唯一新增的原因是「仍在 `maclaw-desktops` 上」（不在默认桥）。不得同时给出 `not on maclaw-desktops`。已经只在默认桥上的不重建。没有代理标签、也不在 `maclaw-desktops` 上的 workspace 不 `rm`。这条用于正在跑的 sweep，以及下次合法唤醒 / `ensureWorkspaceLocked`，仍不对停着的容器 `docker start`。回退创建不调用 `lockBridgeVethSource`。
+
+桌面在开关为 `on` 时的原因用现有日志句式（`recreating %s (%s); private volumes are kept`）：
 
 - `not on maclaw-desktops`
 - 已有的 `desktop proxy changed from ... to ...`（网关替换会自然触发）
 
-workspace 同样两条。它今天没有代理标签。第一次打开隔离时，停着的 workspace 会在下次 `ensureWorkspaceLocked` 里因为标签为空而重建，判定在 `docker start` 之前。这是期望行为。sweep 不把停着的 workspace 拉起来。登录在卷上，不在容器可写层里。正在跑的桌面 sweep 必须走 `createUnlocked` 的整段，不能只做 flush、stop、`rm`、`runContainer`。`service.go` 里的顺序是：inspect、`recreateReason`、`requireWakeToStart`、`installImage`（拆之前）、打日志、`flushBrowser`、`stopContainer`、`keepUserLayer`（`docker commit` 成 `maclaw-desktop-user-<key>:state`，在 `rm` 之前）、需要时 `migrateLiveFiles`、`docker rm -f`、`runContainer`。可写层里还没进八块卷的包装包和 supervisor 状态靠这次 commit。`requireWakeToStart` 这一步对「已经在跑」的 sweep 用 Key Decision 7 的 `sweepRunningRecreate` 跳过同一次调用里的 `create-recreate` 和 `create-run`；停着的桌面不进入这条路径。workspace 的 `rm -f` 不 commit，它用桌面的镜像 id，没有这个洞。`ensureWithoutExclusiveGate`（`sleep.go`）在「正在跑且 `recreateReason` 为空」时短路；把网络写进原因之后，下次合法唤醒会重建。手写的 `docker start` 仍能绕过它，所以不要另加一条不看 `recreateReason` 的 start。
+回退、开关关掉、集合恰好只有 `maclaw-desktops` 时，原因字符串是「不在默认桥」。测试不得同时看到 `not on maclaw-desktops`。
+
+workspace 在开关为 `on` 时同样两条。它今天没有代理标签。第一次打开隔离之后，停着的 workspace 会在下次 `ensureWorkspaceLocked` 里因为标签为空而重建，判定在 `docker start` 之前。这只在开关为 `on` 时期望发生。开关不是 `on` 时，空标签不构成重建。sweep 不把停着的 workspace 拉起来。登录在卷上，不在容器可写层里。正在跑的桌面 sweep 必须走 `createUnlocked` 的整段，不能只做 flush、stop、`rm`、`runContainer`。`service.go` 里的顺序是：inspect、`recreateReason`、`requireWakeToStart`、`installImage`（拆之前）、打日志、`flushBrowser`、`stopContainer`、`keepUserLayer`（`docker commit` 成 `maclaw-desktop-user-<key>:state`，在 `rm` 之前）、需要时 `migrateLiveFiles`、`docker rm -f`、`runContainer`。可写层里还没进八块卷的包装包和 supervisor 状态靠这次 commit。`requireWakeToStart` 这一步对「已经在跑」的 sweep 用 Key Decision 7 的 `sweepRunningRecreate` 跳过同一次调用里的 `create-recreate` 和 `create-run`；停着的桌面不进入这条路径。workspace 的 `rm -f` 不 commit，它用桌面的镜像 id，没有这个洞。`ensureWithoutExclusiveGate`（`sleep.go`）在「正在跑且 `recreateReason` 为空」时短路。开关不是 `on` 且容器只在 `bridge` 上时，网络原因保持为空，这条短路仍在。只有开关为 `on` 的「不是恰好 `{maclaw-desktops}`」，或开关关掉后的「仍在 `maclaw-desktops`」，才会让下次合法唤醒重建。手写的 `docker start` 仍能绕过它，所以不要另加一条不看 `recreateReason` 的 start。
+
+三支测试钉住互斥（`migration_test.go` / `workspace_test.go`，归 PR 3，PR 5 引用同一条）：开关关闭且网络只有 `bridge`，网络原因为空，不 `rm` workspace；开关打开且集合是其它任何值，原因是 `not on maclaw-desktops`；开关关闭且网络只有 `maclaw-desktops`，原因是离开该桥，并且不同时是 `not on maclaw-desktops`。
 
 redroid 不把这些写成 `redroidRecreateReason`。见下面的搬迁。
 
@@ -291,13 +301,13 @@ func IsolationProxyURL(raw, gateway string) (string, error)
 - 桌面和它的 workspace：`withUserContext(tenant, owner)`。键是 `tenantID + "\x00" + userID`（`service.go` 的 `userGate`）。workspace 在这把锁里面再进已有的 `workspaceGates`，和 bash 同一条路径。调用方本来就被要求先持有用户锁。
 - 每一台 redroid：`withUserContext(tenant, BotDesktopUser(owner, botID))`。`BotDesktopUser` 是 `owner + "::desk::" + bot`（`corelib/desktop/botdesktop.go` 的 `BotUserSep`）。`openRedroidSession` 拿的就是这把，不是主人那把。不要把 redroid 锁嵌进主人锁，也不要反序再嵌，免得和以后的调用者 ABBA。
 
-这样 `openRedroidUnlocked` 不能在 sweep 正在 `network disconnect` 时另起一只 `docker run` 回到默认桥。精确的网络集合仍然是成功条件，但没有这把锁它不和创建者串行。第二次 sweep 拿同样的锁。桌面和 workspace 网络与代理标签已经对的，跳过。redroid 已经在 `maclaw-redroid` 上不是跳过理由：发布的 adb 映射陈旧仍要 `docker restart` 再锁，四条或 `redroidProxyURL()` 没写上仍要再走开机等待、短探测和写代理。20 秒循环只补被 dockerd 换掉的 veth，不 restart，也不写代理。
+这样 `openRedroidUnlocked` 不能在 sweep 正在 `network disconnect` 时另起一只 `docker run` 回到默认桥。精确的网络集合仍然是成功条件，但没有这把锁它不和创建者串行。第二次 sweep 拿同样的锁。开关为 `on` 时，桌面和 workspace 的网络已经恰好是 `{maclaw-desktops}`、并且代理标签等于 `desktopProxy()` 的，跳过。开关关掉时，已经只在默认桥上的同样跳过，不因为「不在 `maclaw-desktops`」再拆。redroid 已经在 `maclaw-redroid` 上不是跳过理由：发布的 adb 映射陈旧仍要 `docker restart` 再锁，四条或 `redroidProxyURL()` 没写上仍要再走开机等待、短探测和写代理。20 秒循环只补被 dockerd 换掉的 veth，不 restart，也不写代理。
 
-下面这套是每一次开关为 on 的进程启动，包括「上一轮已经搬完」之后的重启。不另存「搬迁已完成」文件。pending 是本进程的容器名集合。启动时清空再数，不读上次留在内存里的零。后来的唤醒做完一只，就从集合里拿掉。手机按本步第 4 条的四条和 `redroidProxyURL()`，不能只凭锁和代理。
+下面这套是每一次开关为 on 的进程启动，包括「上一轮已经搬完」之后的重启。开关不是 on 时不跑「不是恰好 `{maclaw-desktops}`」这一套；开关关掉后的回退只使用「仍在 `maclaw-desktops`」这一条，见回退。不另存「搬迁已完成」文件。pending 是本进程的容器名集合。启动时清空再数，不读上次留在内存里的零。后来的唤醒做完一只，就从集合里拿掉。手机按本步第 4 条的四条和 `redroidProxyURL()`，不能只凭锁和代理。
 
 1. URL 已设置时，先听两个新网关，再听旧网关。此时不要关旧的。URL 未设置则一个匿名端口都不绑，见失败姿态。
-2. 只对 `State.Running` 的 `maclaw-desktop-*`：若网络不是恰好 `{maclaw-desktops}` 或代理标签不是新 URL，调用 `sweepRecreateRunningDesktop`。它确认正在跑，设上 `sweepRunningRecreate`，再走 `createUnlocked` 整段（含 `installImage` 和 `keepUserLayer`，并按 Key Decision 7 跳过同一次调用里的两次 `requireWakeToStart`）。新容器只有一座网。创建返回前做 `br-maclaw` 的 IPv4 源地址锁。锁不上：容器可以留下（画面已经起来），名字留在 pending，20 秒对账再试。不要把它算成已经锁好。停着的桌面不调用 `createUnlocked`，不进 pending，不 `docker start`。下次带 `bot-desktop` 或 `human-wake` 的 `ensureUnlocked` 看到 `recreateReason` 再重建。历史上发布在 `0.0.0.0` 的停着的桌面也等到那一次；正在跑的这一次重建收成回环。
-3. 只对正在跑的 `maclaw-work-*` 做同样的重建，判定本来就该放在 `docker start` 之前。workspace 不 commit 可写层，也不走 `requireWakeToStart`。源地址锁失败把这只正在跑的 workspace 留在 pending，不挡住这次 ensure 的返回。停着的 workspace 不 `rm`、不 `docker run`。下次 `ensureWorkspaceLocked` 在 `docker start` 之前因网络或空的代理标签重建，免得把旧环境拉起来。
+2. 只对 `State.Running` 的 `maclaw-desktop-*`：若网络不是恰好 `{maclaw-desktops}` 或代理标签不是新 URL，调用 `sweepRecreateRunningDesktop`。它确认正在跑，设上 `sweepRunningRecreate`，再走 `createUnlocked` 整段（含 `installImage` 和 `keepUserLayer`，并按 Key Decision 7 跳过同一次调用里的两次 `requireWakeToStart`）。新容器只有一座网。创建返回前做 `br-maclaw` 的 IPv4 源地址锁。锁不上：容器可以留下（画面已经起来），名字留在 pending，20 秒对账再试。不要把它算成已经锁好。停着的桌面不调用 `createUnlocked`，不进 pending，不 `docker start`。下次带 `bot-desktop` 或 `human-wake` 的 `ensureUnlocked` 看到开关为 on 的 `recreateReason`（不是恰好 `{maclaw-desktops}`，或代理标签不等于 `desktopProxy()`）再重建。开关不是 on 时，只挂默认桥的这一条为空。历史上发布在 `0.0.0.0` 的停着的桌面也等到那一次；正在跑的这一次重建收成回环。
+3. 只对正在跑的 `maclaw-work-*` 做同样的重建，判定本来就该放在 `docker start` 之前。workspace 不 commit 可写层，也不走 `requireWakeToStart`。源地址锁失败把这只正在跑的 workspace 留在 pending，不挡住这次 ensure 的返回。停着的 workspace 不 `rm`、不 `docker run`。开关仍为 on 时，下次 `ensureWorkspaceLocked` 在 `docker start` 之前因网络或空的代理标签重建，免得把旧环境拉起来。开关不是 on 时，空标签不 `rm`。
 4. 对每个 `maclaw-redroid-*`：不 `rm`。持 `BotDesktopUser` 那把锁。`docker network connect maclaw-redroid <name>`，再 `docker network disconnect bridge <name>`。顺序不能反：先拆掉旧桥会让容器在空窗里没有地址。停着的手机到此为止。它没有 adbd，不得调用 adb，也不得 `docker restart`。`docker port` 打印保存的映射不算映射陈旧。disconnect 失败只打日志；它还没在跑，不进 pending。容器已经在跑之后，sweep 里的正在跑的手机，和 `openRedroidUnlocked` 的 `docker start` 分支、已经在跑的分支，走同一段，不再各写一套。打开可以先 `docker start`（已有的 `requireWakeToStart`）；sweep 不把停着的手机开机。今天这个函数在两支之后都会调用未拆开的 `connectRedroidADB`（`redroid.go` 约 281–329 行）：它在 `RedroidFirstBootWait` 内等到 `boot_completed`，并在返回前用 `desktopProxy()` 调用 `applyRedroidProxy`。开关打开后不调用这个未拆开的函数。顺序只有这一条：若还没有 `maclaw-redroid`，先 `network connect`，再拆掉其它每一座网，不得先拆掉唯一的 `bridge`。然后 `lockRedroidVeth`，集合事先已经恰好也要锁。锁失败，或集合不是恰好 `{maclaw-redroid}`，就返回，不做后面的 adb，不写代理，名字留在 pending。正在跑且发布的 adb 映射陈旧（常见是 disconnect 之后 docker-proxy 还指着旧地址）时，`docker restart` 这一只，卷和 `/data` 不动，然后再次 `lockRedroidVeth`，在任何 adb 之前。停着的手机不得因为 `docker port` 仍打印保存的映射就重启。然后才跑拆出来的开机等待，上限 `RedroidFirstBootWait`。这次等待之前的 10 秒探测不得中止打开，也不得中止正在跑的手机的这一段：刚 `docker start` 的 adbd 还没起来，短探测失败是预期，要等开机。等待结束之后才评四条。第三条是 `RedroidADBConnectArgs`，用和 `refreshRedroidProxiesOnce` 同一档的短超时（10 秒），看 `redroidConnectOK`。它不是开机等待本身，也不是「调用过 `connectRedroidADB`」。四条是：网络集合恰好 `{maclaw-redroid}`；`docker port` 仍能看到 adb；这次短 connect 成功；容器默认路由经过 `br-redroid` 的网关。四条都成立才 `applyRedroidProxy`（`redroidProxyURL()`）。任一失败就返回，不写 Android 的代理，名字留在 pending，也不要起一个「政策已经装上」的计时器。只有四条成立并且这次写入用的是 `redroidProxyURL()`，才从 pending 拿掉。只锁上再写上代理不能拿掉。双宿主（`bridge` 的 veth 还在）即使锁了 `br-redroid` 并写了代理，也留在 pending，旧监听不因此关掉。已经在 `maclaw-redroid` 上的正在跑的手机，第二次 sweep 不因此跳过：映射陈旧仍要 restart 再锁，四条或代理没写上仍要再等开机、再评短探测、再写代理。
 5. sweep 这一遍结束时看 pending 集合。空则关掉旧网关上的匿名监听，非空则留着。之后每次集合变化都按这一条再判断：后来的唤醒把最后一只做完，同一进程里关掉旧监听；集合又变成非空，就把旧监听绑回来。判断只看这个集合，不另存标记。稳态是集合为空之后只剩两个新监听。重启时若正在跑的容器都已经在新桥上并且锁和代理都写上了，旧监听会先绑上再关掉。集合非空就留着旧监听，避免还在默认桥上的 `HTTP_PROXY` 指到一个空地址（apt 的 `DIRECT` 和 Android 不走代理的连接这时仍然通，看起来会像「只有代理坏了」）。全是停着的容器时集合为空，旧监听关掉。
 6. 卷复制容器不在此列。
@@ -306,7 +316,7 @@ func IsolationProxyURL(raw, gateway string) (string, error)
 
 正在跑的桌面重建会断一次画面。登录卷还在。`PublishBind` 若是回环，这次重建把正在跑、历史上发布在 `0.0.0.0` 的旧容器收成回环（字段注释说这种旧容器要等别的重建才会换）。
 
-停着的桌面没有 veth，不构成互拨，也不进 pending。下次唤醒走 `ensureUnlocked`：`recreateReason` 非空时先 `requireWakeToStart`（这次 spec 上有 `bot-desktop` 或 `human-wake`），再 `createUnlocked`，不会对旧容器 `docker start`。做完之后若网络和源地址锁都好，从 pending 集合里拿掉这个名字（它本来也不在里面，拿掉是空操作）。锁失败则把这个已经在跑的名字放进集合。不要另写一条绕过 `recreateReason` 的 start。停着的容器留给下次合法唤醒，不是把替代 C 当成正在跑的容器的唯一路径。
+停着的桌面没有 veth，不构成互拨，也不进 pending。开关为 on 时，下次唤醒走 `ensureUnlocked`：`recreateReason` 非空（不是恰好 `{maclaw-desktops}`，或代理标签不符）时先 `requireWakeToStart`（这次 spec 上有 `bot-desktop` 或 `human-wake`），再 `createUnlocked`，不会对旧容器 `docker start`。开关不是 on 且只挂默认桥时，不因网络原因走进这条重建。做完之后若网络和源地址锁都好，从 pending 集合里拿掉这个名字（它本来也不在里面，拿掉是空操作）。锁失败则把这个已经在跑的名字放进集合。不要另写一条绕过 `recreateReason` 的 start。停着的容器留给下次合法唤醒，不是把替代 C 当成正在跑的容器的唯一路径。
 
 #### 宿主机防火墙
 
@@ -371,7 +381,7 @@ bridge fdb replace <容器 MAC> dev <veth> master static
 
 容器重建、dockerd 重启都会换 veth。20 秒对账把「接口、isolated、learning、FDB、源地址规则、ARP 规则」放进同一份校验和。没变不打日志。变了就补，并打一行：容器名、veth、IP、MAC，不打业务内容。
 
-`br-maclaw` 的每个 veth 做同样的 IPv4 `raw PREROUTING` physdev 源地址锁，只允许 Docker 分给该口的地址。调用点是 `runContainer` 和 workspace 创建返回前，外加同一份 20 秒对账。Linux 口不加 ARP 锁、不加 `isolated`、不加 `learning off`：`--cap-drop NET_RAW` 已经去掉 `AF_PACKET` / `SOCK_RAW`，改 MAC 还要默认集里没有的 `NET_ADMIN`。源地址锁补的是 `IP_FREEBIND`。这个套接字选项从 Linux 2.4 起就没有能力检查，4.15 上有。进程可以 `bind` 一个非本机 IPv4，发出源地址是同桥另一只容器的包。同子网的严格 `rp_filter` 不会丢掉它，回程接口就是进来的那块桥。Key Decision 5 里「来回在同一块网卡上」只说明代理回包不会被反向路径过滤丢掉，不是源地址 ACL。
+`br-maclaw` 的每个 veth 做同样的 IPv4 `raw PREROUTING` physdev 源地址锁，只允许 Docker 分给该口的地址。调用点只在开关为 `on` 时：`runContainer` 和 workspace 创建返回前，外加同一份 20 秒对账。开关不是 `on` 时不调用 `lockBridgeVethSource`。Linux 口不加 ARP 锁、不加 `isolated`、不加 `learning off`：`--cap-drop NET_RAW` 已经去掉 `AF_PACKET` / `SOCK_RAW`，改 MAC 还要默认集里没有的 `NET_ADMIN`。源地址锁补的是 `IP_FREEBIND`。这个套接字选项从 Linux 2.4 起就没有能力检查，4.15 上有。进程可以 `bind` 一个非本机 IPv4，发出源地址是同桥另一只容器的包。同子网的严格 `rp_filter` 不会丢掉它，回程接口就是进来的那块桥。Key Decision 5 里「来回在同一块网卡上」只说明代理回包不会被反向路径过滤丢掉，不是源地址 ACL。
 
 匿名代理是 TCP，`modeForIP` 在 accept 之后才看源地址。没有 ARP 欺骗时，SYN-ACK 送到受害者的 MAC，受害者 RST，所以只靠 `NET_RAW` 多半挡得住「冒用别人的代理模式」。它挡不住单向伪造的数据报。不要把后一句写成已经被 `NET_RAW` 收住。Linux 地址本来就在模式表里，这条锁不是等 redroid 进表之后才有意义。锁失败时桌面可以已经起来，pending 留着，对账再试。
 
@@ -519,7 +529,7 @@ type RedroidResolved struct {
 }
 ```
 
-`recreateReason` 增加网络集合的判断，不改变它对其它字段的顺序：卷、shm、镜像先于代理，网络放在代理旁边。原因字符串稳定，测试可以精确匹配 `not on maclaw-desktops`。
+`recreateReason` 的两条网络原因互斥，由开关决定，不改变它对其它字段的顺序：卷、shm、镜像先于代理，网络放在代理旁边。开关不是 `on`：不增加 `not on maclaw-desktops`；只挂 `bridge` 时网络原因为空，没有 `maclaw.desktop-proxy` 的 workspace 不 `rm`。开关为 `on`：集合不是恰好 `{maclaw-desktops}` 时原因字符串是 `not on maclaw-desktops`；代理标签不等于 `desktopProxy()`（`br-maclaw` 网关）时用已有的代理变化句。开关关掉且集合恰好只有 `maclaw-desktops`：只给出「不在默认桥」，不得同时给出 `not on maclaw-desktops`。测试可以精确匹配这三句。
 
 `inspectFormat` 增加网络名。`parseInspect` 把它们放进 `containerState`。名字里不会有 `|`（Docker 网络名不允许）。
 
@@ -540,7 +550,7 @@ workspace 增加已有常量 `maclaw.desktop-proxy`。不增加 `maclaw.tenant`�
 第 1 段：
 
 - Docker 网络对象 `maclaw-desktops`、`maclaw-redroid` 是新状态，存在 dockerd 里。
-- 容器标签 `maclaw.desktop-proxy` 的值从 `http://172.17.0.1:<port>` 变成 `http://<br-maclaw 网关>:<port>`。这会触发既有的重建。
+- 开关为 `on` 时，桌面已有的 `maclaw.desktop-proxy` 从 `http://172.17.0.1:<port>` 变成 `http://<br-maclaw 网关>:<port>`，既有的「代理变了」会重建。开关不是 `on` 时这个值不变，不因此重建。workspace 在开关为 `on` 之前没有这个标签；空标签只在开关为 `on` 时算不符。
 - 卷名不变，属主不变。
 
 第 3 段（另窗口）：
@@ -597,7 +607,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 5. **元数据和宿主机管理口。** 代理层已经拒绝字面私网和解析到私网的名字（`proxyTargetAllowed`、拨号时的解析）。不走代理的 TCP（apt `DIRECT` 只该打到选中的公网镜像，Android 应用，以及任何自己 `connect` 的进程）靠防火墙。严重度：高。`169.254.0.0/16` 比只写 `169.254.169.254/32` 宽，是故意的。
 6. **逃出的 privileged 容器改防火墙。** 第 1 段不缓解。严重度：高。缓解在第 4 段，且有内核前提。文档和启动日志都要说「redroid 隔离只在容器内成立」。
 7. **匿名代理被绑到 `0.0.0.0`。** `DesktopProxyBind` 已经拒绝非私网。新的监听地址来自 `docker network inspect` 的网关，还必须再查一次 `IsPrivate`。探测到 `0.0.0.0` 就退出。严重度：高。
-8. **`docker0` 在正在跑的容器搬走之前仍能互拨。** 不修改默认桥的 ICC，避免伤到同机其它容器。窗口的长度等于这些正在跑的容器还留在 pending 里的时间。旧监听在这个集合非空时还在，所以它们的代理不会先黑。停着的容器没有 veth，不在这个窗口里互拨；下次合法唤醒经 `recreateReason` 离开默认桥。严重度：中，仅在打开开关的那一次。
+8. **`docker0` 在正在跑的容器搬走之前仍能互拨。** 不修改默认桥的 ICC，避免伤到同机其它容器。窗口的长度等于这些正在跑的容器还留在 pending 里的时间。旧监听在这个集合非空时还在，所以它们的代理不会先黑。停着的容器没有 veth，不在这个窗口里互拨。开关为 `on` 时，下次合法唤醒经 `recreateReason` 的「不是恰好 `{maclaw-desktops}`」离开默认桥。开关不是 `on` 时，只挂默认桥的不因此重建。严重度：中，仅在打开开关的那一次。
 9. **令牌和登录。** 本方案不读、不搬浏览器 profile 的内容。重建前的 `flushBrowser` 是已有行为。日志不包含代理密钥、门禁令牌、页面内容。模式文件权限保持现有的 `0o600`。
 10. **sudoers。** 本方案不改 `SUDOERS_PROXY_ENV`。它只 `env_keep`，不是 `NOPASSWD` 的扩大。不要为了「加固」删掉它，否则 `sudo apt` 丢失代理，supervisor 会改走 `DIRECT`，看起来像隔离把出站弄断了。
 
@@ -655,7 +665,8 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 - 卷复制容器的 argv 仍含 `--network none`。
 - 宿主机经 `127.0.0.1` 打开 noVNC。容器里 `serve_gate` 仍是 `0.0.0.0`（现有测试）。
 - `docker inspect` 里正在跑的三类长寿命容器的 `Networks` 只有一座新桥，没有 `bridge`。停着的容器可以仍挂在默认桥上，直到下次合法唤醒。
-- 桌面睡眠后新拉起的 workspace，`HTTP_PROXY` 和 `maclaw.desktop-proxy` 是 `br-maclaw` 的网关。
+- 桌面睡眠后、开关为 `on` 时新拉起的 workspace，`HTTP_PROXY` 和 `maclaw.desktop-proxy` 是 `br-maclaw` 的网关。开关不是 `on` 时，没有这个标签的 workspace 不被 `rm`。
+- 三条互斥：开关关闭且网络只有 `bridge`，网络原因为空，不 `rm` workspace；开关打开且集合不是恰好 `{maclaw-desktops}`，原因是 `not on maclaw-desktops`；开关关闭且网络只有 `maclaw-desktops`，原因是离开该桥，并且不同时是 `not on maclaw-desktops`。
 - redroid 的 `settings get global http_proxy` 是 `br-redroid` 的网关，而不是 Linux 那座。
 
 开发机是 Windows 时，测试只比较 argv 和规则文本，不调用本机 iptables。
@@ -666,7 +677,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 
 | 阶段 | 开关 | 行为 |
 |---|---|---|
-| 合并第 1、2 段的 PR，尚未打开环境变量 | 关 | 与今天一致。单测覆盖 argv 和规则文本。 |
+| 合并第 1 段的 PR（含 PR 3 的 argv 与重建条件），环境变量仍未设置 | 关 | 与今天一致。不追加 `--network` / `--cap-drop` / `--pids-limit` / sysctl。`recreateReason` 和 `ensureWorkspaceLocked` 不加「不在 `maclaw-desktops`」：只挂默认桥的容器不重建，没有 `maclaw.desktop-proxy` 的 workspace 不 `rm`。不调用 `lockBridgeVethSource`，不装 `raw PREROUTING`，没有 pending。单测覆盖这三条互斥原因，以及 argv 和规则文本。 |
 | 维护窗口，打开 `DESKTOPD_USER_ISOLATION=on` | 开 | 建桥、装规则、先听旧网关和两个新网关、串行 sweep。只重建正在跑的桌面和 workspace。停着的不开机。pending 集合为空后关闭旧监听，后来做完最后一只时同一进程里也关。正在跑的画面会断一次。以后每次重启重复这套，不读「已经搬完」标记。 |
 | 第 3 段 | 与第 1 段开关无关 | 一次 dockerd 窗口。先给 redroid `--userns=host` 并保留 `/data`，再在宿主机命名空间里按基址 chown，最后才重启 dockerd。 |
 | 第 4 段 | 无关 | 另写带设备清单的设计之后。内核低于 5.4 拒绝执行，保持 `--privileged`。 |
@@ -687,7 +698,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 ### 回退
 
 1. 环境变量改回非 `on`，重启 desktopd。
-2. 启动路径在开关关闭时，只搬正在跑的容器。还在 `maclaw-desktops` 上并且正在跑的桌面和 workspace 走 `createUnlocked` 整段重建回默认桥（不写 `--network`，即今天的 argv），用同一个 `sweepRunningRecreate` 跳过 `requireWakeToStart`。代理标签和 `HTTP_PROXY` 回到 `DesktopProxyBind` 的原始 URL。停着的桌面和 workspace 不启动。开关关掉之后，`recreateReason` 对仍在 `maclaw-desktops` 上的容器给出「不在默认桥」这一条，下次合法唤醒或下次 `ensureWorkspaceLocked` 再重建，不会对旧容器直接 `docker start`。redroid 不 `rm`：`network connect bridge`，再 `network disconnect maclaw-redroid`。停着的手机到此为止，不 adb，不 `docker restart`。正在跑的回退用同一段的反向网络（先 connect `bridge`，再 disconnect `maclaw-redroid`），不装 `lockRedroidVeth`；第 3 步删掉旧 veth 上的规则。映射陈旧且正在跑时，在开机等待之前 `docker restart` 这一只，卷和 `/data` 不动。然后跑拆出来的开机等待。等待之前的 10 秒探测不得中止。等待之后才评四条：网络集合恰好默认桥一座、`docker port` 仍有 adb、10 秒 `RedroidADBConnectArgs` / `redroidConnectOK`、默认路由经过 `docker0` 的网关。四条之后才 `applyRedroidProxy`（开关关掉时 `redroidProxyURL()` 等于 `desktopProxy()`）。不调用仍会在返回前写代理的旧 `connectRedroidADB`。不要对还路由不到的地址写代理。已经在默认桥上但四条或代理没写上的，第二次不跳过。
+2. 启动路径在开关关闭时，只搬正在跑的容器。还在 `maclaw-desktops` 上并且正在跑的桌面和 workspace 走 `createUnlocked` 整段重建回默认桥（不写 `--network`，即今天的 argv），用同一个 `sweepRunningRecreate` 跳过 `requireWakeToStart`。代理标签和 `HTTP_PROXY` 回到 `DesktopProxyBind` 的原始 URL。停着的桌面和 workspace 不启动。开关关掉之后，唯一新增的网络原因是仍在 `maclaw-desktops` 上的容器「不在默认桥」。不得同时给出 `not on maclaw-desktops`。已经只在默认桥上的桌面不重建。没有 `maclaw.desktop-proxy`、也不在 `maclaw-desktops` 上的 workspace 不 `rm`。不调用 `lockBridgeVethSource`。下次合法唤醒或下次 `ensureWorkspaceLocked` 只重建仍在该桥上的，不会对旧容器直接 `docker start`。停着的容器不因此开机。redroid 不 `rm`：`network connect bridge`，再 `network disconnect maclaw-redroid`。停着的手机到此为止，不 adb，不 `docker restart`。正在跑的回退用同一段的反向网络（先 connect `bridge`，再 disconnect `maclaw-redroid`），不装 `lockRedroidVeth`；第 3 步删掉旧 veth 上的规则。映射陈旧且正在跑时，在开机等待之前 `docker restart` 这一只，卷和 `/data` 不动。然后跑拆出来的开机等待。等待之前的 10 秒探测不得中止。等待之后才评四条：网络集合恰好默认桥一座、`docker port` 仍有 adb、10 秒 `RedroidADBConnectArgs` / `redroidConnectOK`、默认路由经过 `docker0` 的网关。四条之后才 `applyRedroidProxy`（开关关掉时 `redroidProxyURL()` 等于 `desktopProxy()`）。不调用仍会在返回前写代理的旧 `connectRedroidADB`。不要对还路由不到的地址写代理。已经在默认桥上但四条或代理没写上的，第二次不跳过。
 3. 容器都搬回之后，删除 `MACLAW-INPUT`、`MACLAW-ISOLATION`、`MACLAW-ISOLATION6`，以及 IPv4/IPv6 的 `DOCKER-USER` / `INPUT` / `raw PREROUTING` 上指向它们的跳转。若 `FORWARD` → `DOCKER-USER` 的 ip6tables 跳转是我们建的、Docker 自己没有别的规则，一并去掉我们加的那条，不要清空 Docker 后来放进 `DOCKER-USER` 的其它规则。删掉两座桥 veth 上我们加的源地址规则和 redroid 的 ebtables/nft 规则。
 4. 匿名监听只绑原始 URL。
 5. 卷不动。网络对象可以留着，没有容器之后再 `network rm`。不要在还有容器时删桥。
@@ -739,6 +750,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 | 风险 | 严重度 | 缓解 |
 |---|---|---|
 | sweep 重建正在使用的桌面，画面中断 | 中 | 维护窗口。只重建 `State.Running` 的桌面，持主人锁并走 `createUnlocked`（含 `keepUserLayer`），用 `sweepRunningRecreate` 过 `requireWakeToStart`。停着的不开机。pending 集合非空时不摘旧代理。 |
+| 开关关闭时仍用「不在 `maclaw-desktops`」重建，和回退的「离开该桥」叠在一起 | 高 | 两条网络原因互斥，PR 3 写明。开关不是 `on`：今天的检查，只挂默认桥的不重建，空代理标签的 workspace 不 `rm`，不调用 `lockBridgeVethSource`。开关为 `on`：不是恰好 `{maclaw-desktops}`，或标签不等于 `desktopProxy()`。回退之后开关关掉：唯一新原因是仍在 `maclaw-desktops` 上，不得同时给出 `not on maclaw-desktops`。 |
 | 规则写在 Docker 没用的 iptables 后端上，或 IPv6 链没人跳 | 高 | IPv4 探测 `DOCKER-USER`。IPv6 要求 `br_netfilter` 和 `FORWARD` 跳转。失败则进程退出。 |
 | 只 connect 不 disconnect，或先拆掉唯一的网；等待之前的短探测把刚开机的手机判失败；未拆开的 `connectRedroidADB` 在四条之前写代理；映射陈旧却不 restart；已经在目标网上就跳过第二次 sweep；锁加上代理就把双宿主清出 pending；停着的手机被 adb 失败重启 | 高 | 先 connect `maclaw-redroid`，再拆其它网，再锁。映射陈旧且正在跑，在开机等待之前 `docker restart` 并再锁。然后才是 `RedroidFirstBootWait`。四条在等待之后，第三条是 10 秒 `RedroidADBConnectArgs`。`applyRedroidProxy`（`redroidProxyURL()`）只在四条之后。失败不写代理，留在 pending。已经在 `maclaw-redroid` 上不是跳过 restart 和写入的理由。停着的手机只改网络成员。 |
 | privileged redroid 改掉容器内 IPv6 sysctl | 中 | 帧经 `br_netfilter` 进入 ip6tables 后丢掉。只写 sysctl 或一条没人跳的链不算。 |
@@ -749,7 +761,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 
 ## PR Plan
 
-开关在全部第 1 段 PR 合并并且 sweep 接上之前，生产保持关闭。每一支 PR 在开关关闭时都不改变现网 argv。开发机上的测试是规则文本和 `docker` argv 的字符串断言，好让 Windows 开发机不用 iptables。这些断言不能代替验收里要在 4.15 宿主上做的 fe80、发夹修复和源地址伪造，也不能单独作为打开开关的依据。
+开关在全部第 1 段 PR 合并并且 sweep 接上之前，生产保持关闭。每一支 PR 在开关关闭时都不改变现网 argv，也不重建已经只在默认桥上的容器，也不因为 workspace 没有 `maclaw.desktop-proxy` 而 `rm`。开发机上的测试是规则文本和 `docker` argv 的字符串断言，好让 Windows 开发机不用 iptables。这些断言不能代替验收里要在 4.15 宿主上做的 fe80、发夹修复和源地址伪造，也不能单独作为打开开关的依据。
 
 ### PR 1 — 隔离开关、桥和防火墙的纯渲染
 
@@ -769,22 +781,22 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 
 - 标题：`desktopd: place desktop and workspace containers on maclaw-desktops`
 - 文件：`desktopd/service.go`（`runContainer`、`recreateReason`、`inspectFormat`、`parseInspect`）、`desktopd/workspace.go`、`desktopd/migration_test.go`、`desktopd/workspace_test.go`、`desktopd/desktopproxy_test.go`。
-- 依赖：PR 2 的 `desktopProxy()` 替换结果。开关关闭时 `desktopProxy()` 与今天相同，所以本 PR 在开关关闭时不得追加 `--network` / `--cap-drop` / `--pids-limit` / sysctl。
-- 内容：开关打开时追加第 1 段的 Linux 参数和 `--pids-limit 4096`。重建原因是网络集合恰好 `{maclaw-desktops}`，不是「包含」。workspace 写入 `maclaw.desktop-proxy`，不写 `maclaw.tenant`。`ensureWorkspaceLocked` 在 `docker start` 之前判断。断言卷复制 argv 仍含 `--network none`（若该断言还没有，补在 `computer_ops_test.go`，只读现有字符串）。本 PR 不宣称 `--cap-drop NET_RAW` 挡住了 `IP_FREEBIND`。源地址锁的调用点写在 `runContainer` 和 workspace 创建返回前，函数体在 PR 4；锁失败时 pending 留下，ensure 仍可返回画面。不要在这一支里 chown。
+- 依赖：PR 2 的 `desktopProxy()` 替换结果。开关关闭时 `desktopProxy()` 与今天相同，所以本 PR 在开关关闭时不得追加 `--network` / `--cap-drop` / `--pids-limit` / sysctl，也不得调用 `lockBridgeVethSource`。
+- 内容：开关打开时追加第 1 段的 Linux 参数和 `--pids-limit 4096`。两条网络原因在本 PR 互斥，不只留到 PR 5。开关不是 `on`：`recreateReason` 和 `ensureWorkspaceLocked` 保持今天的检查。只挂 `bridge` 的容器不重建，没有 `maclaw.desktop-proxy` 的 workspace 不 `rm`，不调用 `lockBridgeVethSource`，也不装 `raw PREROUTING`。pending 还没出现，锁失败不得发明 pending。开关为 `on`：原因是集合不是恰好 `{maclaw-desktops}`（不是「包含」），或代理标签不等于 `desktopProxy()`（`br-maclaw` 的网关）。空的 workspace 标签就是这个不符，新容器写入该标签，不写 `maclaw.tenant`。`ensureWorkspaceLocked` 在 `docker start` 之前做这次判断。开关在回退之后关掉：唯一新增的原因是仍在 `maclaw-desktops` 上（不在默认桥），不得同时给出 `not on maclaw-desktops`；已经只在默认桥上的不重建；空标签本身不 `rm`。三支测试：开关关闭且只有 `bridge`，网络原因为空且不 `rm` workspace；开关打开且集合是其它任何值，原因是 `not on maclaw-desktops`；开关关闭且只有 `maclaw-desktops`，原因是离开该桥，并且不同时是 `not on maclaw-desktops`。断言卷复制 argv 仍含 `--network none`（若该断言还没有，补在 `computer_ops_test.go`，只读现有字符串）。本 PR 不宣称 `--cap-drop NET_RAW` 挡住了 `IP_FREEBIND`。源地址锁的调用点只在开关为 `on` 时写在 `runContainer` 和 workspace 创建返回前，函数体在 PR 4；锁失败时 pending 留下（记账随 PR 5），ensure 仍可返回画面。不要在这一支里 chown。
 
 ### PR 4 — redroid 搬上网桥并同步锁 veth
 
 - 标题：`desktopd: move redroid onto maclaw-redroid and lock veths`
 - 文件：`corelib/desktop/redroid.go`、`corelib/desktop/redroid_test.go`、`desktopd/redroid.go`、`desktopd/redroid_test.go`、新 `desktopd/redroid_veth.go` 与测试。20 秒修补循环放在 `main.go` 旁边，不放进 `bootwatch.go` 的 `once`。
-- 依赖：PR 1 的规则渲染，PR 2 的 `redroidProxyURL()`。源地址锁函数由本 PR 提供，PR 3 在 `runContainer` 和 workspace 创建返回前调用它。两支一起评审时以调用真的接上为准，不要在 PR 3 里留一个「函数不存在则跳过」。
-- 内容：`RedroidResolved.Network` 为空时 argv 与今天一致（现有 `TestRedroidRunArgs` 不改语义）。非空时追加 `--network` 和 IPv6 sysctl，不追加 `--pids-limit`、`--cap-drop`、`--userns`。`UsernsHost` 保持 false，留到 PR 6。`lockRedroidVeth` 在 `runRedroid` 返回前调用。本支把 `connectRedroidADB` 拆开：开机等待（connect 重试、`RedroidWaitBootADBArgs`、方向，预算 `RedroidFirstBootWait`）不再调用 `applyRedroidProxy`。开关关闭时，打开仍在这次等待之后写代理，主机经 `redroidProxyURL()` 等于 `desktopProxy()`。开关打开时，`docker start` 和已经在跑的两支在容器跑起来之后走与 PR 5 相同的一段：缺 `maclaw-redroid` 先 connect 再拆其它网；不论集合是否已经恰好都先 `lockRedroidVeth`。锁失败或集合不是恰好 `{maclaw-redroid}` 就返回，不做 adb，不写代理，名字留在 pending。正在跑且发布的 adb 映射陈旧时，`docker restart`（卷和 `/data` 不动）后再锁，然后才做任何 adb。然后开机等待。等待之前的 10 秒探测不得中止打开。等待之后才用 `RedroidADBConnectArgs`（10 秒、`redroidConnectOK`）评第三条。四条都成立才 `applyRedroidProxy`（PR 2 的 `redroidProxyURL()`）。四条失败不写代理。这一支不把 sweep 接上，但打开不得调用仍会在返回前写代理的旧函数，也不得把短探测放在开机等待之前当成失败。对不上唯一 veth 就返回错误，调用方留 pending，不把手机标成已搬完，也不写代理。`lockBridgeVethSource` 覆盖 `br-maclaw` 和 `br-redroid` 的 IPv4 源地址；redroid 另外 `isolated on`、`learning off`、静态 FDB 和 ARP。20 秒循环只修补 dockerd 换过的 veth，不 `docker start` 停着的手机。不把 redroid 塞进 `bootWatcher.once`。`redroidRecreateReason` 不增加代理或网络原因。ARP 后端缺失的退出已经在 PR 1。生产上的伪造源验收不由本 PR 的 argv 测试代替。
+- 依赖：PR 1 的规则渲染，PR 2 的 `redroidProxyURL()`。源地址锁函数由本 PR 提供，PR 3 只在开关为 `on` 时，在 `runContainer` 和 workspace 创建返回前调用它。开关不是 `on` 时不调用，也不装 `raw PREROUTING`。两支一起评审时以调用真的接上为准，不要在 PR 3 里留一个「函数不存在则跳过」。
+- 内容：`RedroidResolved.Network` 为空时 argv 与今天一致（现有 `TestRedroidRunArgs` 不改语义）。非空时追加 `--network` 和 IPv6 sysctl，不追加 `--pids-limit`、`--cap-drop`、`--userns`。`UsernsHost` 保持 false，留到 PR 6。`lockRedroidVeth` 在 `runRedroid` 返回前调用。本支把 `connectRedroidADB` 拆开：开机等待（connect 重试、`RedroidWaitBootADBArgs`、方向，预算 `RedroidFirstBootWait`）不再调用 `applyRedroidProxy`。开关关闭时，打开仍在这次等待之后写代理，主机经 `redroidProxyURL()` 等于 `desktopProxy()`。开关打开时，`docker start` 和已经在跑的两支在容器跑起来之后走与 PR 5 相同的一段：缺 `maclaw-redroid` 先 connect 再拆其它网；不论集合是否已经恰好都先 `lockRedroidVeth`。锁失败或集合不是恰好 `{maclaw-redroid}` 就返回，不做 adb，不写代理，名字留在 pending。正在跑且发布的 adb 映射陈旧时，`docker restart`（卷和 `/data` 不动）后再锁，然后才做任何 adb。然后开机等待。等待之前的 10 秒探测不得中止打开。等待之后才用 `RedroidADBConnectArgs`（10 秒、`redroidConnectOK`）评第三条。四条都成立才 `applyRedroidProxy`（PR 2 的 `redroidProxyURL()`）。四条失败不写代理。这一支不把 sweep 接上，但打开不得调用仍会在返回前写代理的旧函数，也不得把短探测放在开机等待之前当成失败。对不上唯一 veth 就返回错误，调用方留 pending，不把手机标成已搬完，也不写代理。`lockBridgeVethSource` 覆盖 `br-maclaw` 和 `br-redroid` 的 IPv4 源地址，Linux 的调用只在开关为 `on`；redroid 另外 `isolated on`、`learning off`、静态 FDB 和 ARP。20 秒循环只修补 dockerd 换过的 veth，不 `docker start` 停着的手机。不把 redroid 塞进 `bootWatcher.once`。`redroidRecreateReason` 不增加代理或网络原因。ARP 后端缺失的退出已经在 PR 1。生产上的伪造源验收不由本 PR 的 argv 测试代替。
 
 ### PR 5 — 串行 sweep、每次启动的旧监听、健康检查和回退
 
 - 标题：`desktopd: sweep existing containers onto isolation bridges`
 - 文件：新 `desktopd/isolation_sweep.go` 与测试、`desktopd/cmd/desktopd/main.go`（去掉 PR 1 的闸，改为真的调用 sweep，并启动 20 秒防火墙校验和循环）、`desktopd/http.go`（`GET /v1/health` 增加 `isolation`）、回退路径。
 - 依赖：PR 3 和 PR 4。
-- 内容：锁按键。桌面和 workspace 是 `withUserContext(tenant, owner)`（`tenant + "\x00" + user`），workspace 再进已有的 `workspaceGates`。每台 redroid 是 `withUserContext(tenant, BotDesktopUser(owner, bot))`，即 `owner + "::desk::" + bot`，不嵌在主人锁里。只重建正在跑的桌面：`sweepRecreateRunningDesktop` 确认 `State.Running`，设未导出的 `sweepRunningRecreate`，再走 `createUnlocked` 整段，包括拆之前的 `installImage` 和 `rm` 之前的 `keepUserLayer`。`createUnlocked` 仅当 `spec.sweepRunningRecreate && current.Running` 时跳过同一次调用的 `create-recreate` 和 `create-run`。不给 spec 填 `human-wake`，不把 `EnforceWakeReason` 设成 false。停着的桌面不调用 `createUnlocked`，不进 pending。正在跑的 workspace 同样重建，不 commit；停着的留给 `ensureWorkspaceLocked` 在 `docker start` 之前的网络判断。redroid：停着的先 `network connect maclaw-redroid` 再 `network disconnect` 其它网，不 adb，不 `docker restart`。connect 失败则仍只在 `bridge` 上，不进 pending。正在跑的手机和 `openRedroidUnlocked` 的两支走同一段，使用 PR 4 拆开的开机等待，不调用仍会在返回前写代理的 `connectRedroidADB`。先 connect `maclaw-redroid`（若还没有）再 disconnect 其它网，然后 `lockRedroidVeth`，集合已经恰好也要锁。锁失败或集合不是恰好 `{maclaw-redroid}` 就返回，不做 adb，不写代理，名字留在 pending。正在跑且发布的 adb 映射陈旧时，在开机等待之前 `docker restart`（禁止 `rm`，卷和 `/data` 不动），再锁一次，然后才做任何 adb。停着的不因此重启。然后开机等待，上限 `RedroidFirstBootWait`。等待之前的 10 秒探测不得中止这一段。等待之后才评四条：恰好一座网、`docker port` 仍有 adb、10 秒 `RedroidADBConnectArgs` / `redroidConnectOK`（不是开机等待本身）、默认路由经过新网关。四条都成立才 `applyRedroidProxy`（`redroidProxyURL()`）。任一失败不写代理。veth 对不上的正在跑的手机留在 pending，不写代理。只锁上再写代理不能拿掉；双宿主留着。已经在 `maclaw-redroid` 上不是跳过第二次 sweep 的理由：映射陈旧仍要 restart，四条或代理没写上仍要再等、再探测、再写。开关关掉时，`recreateReason` 对仍在 `maclaw-desktops` 上的容器给出离开该桥的原因，回退同样只搬正在跑的，并使用同一个未导出字段。回退的正在跑的手机用同一段的反向网络，不装 veth 锁：映射陈旧则先 `docker restart`，再开机等待，再评四条（第三条仍是 10 秒 `RedroidADBConnectArgs`），然后才 `applyRedroidProxy`。已经在默认桥上但四条或代理没写上的不跳过。停着的不重启。pending 是容器名集合。后来的唤醒做完一只就拿掉。手机的完成条件是 sweep 的四条加上 `redroidProxyURL()` 的写入，不是锁加上代理。sweep 结束以及每次集合变化：空则关旧监听，非空则保持或绑回。不写「搬迁已完成」文件。测试：第二次 `Start` 仍有正在跑的容器在 `bridge` 上时，监听集合含旧地址；第二次 `Start` 且集合为空时关掉它；只有停着的桌面和手机时集合为空、旧监听关掉、没有 `docker start` 也没有对手机的 `docker restart`；`EnforceWakeReason` 打开且没有唤醒原因时，停着的桌面得到 `ErrWakeDenied`，正在跑的桌面经 `sweepRunningRecreate` 重建；停着且只在 `bridge` 上的手机，下次打开先 connect `maclaw-redroid` 再拆 `bridge`，不得因为 `docker port` 仍打印映射就 `docker restart`；集合已经恰好 `{maclaw-redroid}` 的打开仍然先锁；锁失败或集合不是恰好这一座时不做 adb、不写代理，名字留在 pending；刚 `docker start` 的手机，等待之前的 10 秒探测失败不中止打开；映射陈旧的正在跑的手机在 `RedroidFirstBootWait` 之前 `docker restart` 并再锁；等待之后的第三条是 10 秒 `RedroidADBConnectArgs`，四条失败不调用 `applyRedroidProxy`；已经在 `maclaw-redroid` 上但代理没写上的手机，第二次 sweep 不跳过，映射陈旧仍 restart，四条之后才写 `redroidProxyURL()`；双宿主在锁和代理之后 pending 仍大于 0，旧监听不关；四条和这次 `redroidProxyURL()` 写入都成立时，同一进程里 pending 变为 0 并关掉旧监听。`isolation` 对象含 `enabled`、`pending`、`rollback_pending`、`legacy_listener`。周期日志保留。不新增 Prometheus。失败的正在跑的容器留下名字，不 `Fatalf` 整个进程。这一支还启动 20 秒防火墙校验和循环，并去掉 PR 1 的闸。合并之后，生产才可以在维护窗口打开开关。
+- 内容：锁按键。桌面和 workspace 是 `withUserContext(tenant, owner)`（`tenant + "\x00" + user`），workspace 再进已有的 `workspaceGates`。每台 redroid 是 `withUserContext(tenant, BotDesktopUser(owner, bot))`，即 `owner + "::desk::" + bot`，不嵌在主人锁里。开关为 `on` 时，只重建正在跑、并且网络不是恰好 `{maclaw-desktops}` 或代理标签不等于 `desktopProxy()` 的桌面：`sweepRecreateRunningDesktop` 确认 `State.Running`，设未导出的 `sweepRunningRecreate`，再走 `createUnlocked` 整段，包括拆之前的 `installImage` 和 `rm` 之前的 `keepUserLayer`。`createUnlocked` 仅当 `spec.sweepRunningRecreate && current.Running` 时跳过同一次调用的 `create-recreate` 和 `create-run`。不给 spec 填 `human-wake`，不把 `EnforceWakeReason` 设成 false。停着的桌面不调用 `createUnlocked`，不进 pending。开关为 `on` 时，正在跑的 workspace 同样重建，不 commit。停着的在开关为 `on` 时留给 `ensureWorkspaceLocked`，在 `docker start` 之前按「不是恰好 `{maclaw-desktops}` 或代理标签不等于 `desktopProxy()`」判断，空标签算不符。开关关掉时，停着的只在仍挂 `maclaw-desktops` 时按「不在默认桥」重建，空标签不 `rm`，已经只在 `bridge` 上的不重建。redroid：停着的先 `network connect maclaw-redroid` 再 `network disconnect` 其它网，不 adb，不 `docker restart`。connect 失败则仍只在 `bridge` 上，不进 pending。正在跑的手机和 `openRedroidUnlocked` 的两支走同一段，使用 PR 4 拆开的开机等待，不调用仍会在返回前写代理的 `connectRedroidADB`。先 connect `maclaw-redroid`（若还没有）再 disconnect 其它网，然后 `lockRedroidVeth`，集合已经恰好也要锁。锁失败或集合不是恰好 `{maclaw-redroid}` 就返回，不做 adb，不写代理，名字留在 pending。正在跑且发布的 adb 映射陈旧时，在开机等待之前 `docker restart`（禁止 `rm`，卷和 `/data` 不动），再锁一次，然后才做任何 adb。停着的不因此重启。然后开机等待，上限 `RedroidFirstBootWait`。等待之前的 10 秒探测不得中止这一段。等待之后才评四条：恰好一座网、`docker port` 仍有 adb、10 秒 `RedroidADBConnectArgs` / `redroidConnectOK`（不是开机等待本身）、默认路由经过新网关。四条都成立才 `applyRedroidProxy`（`redroidProxyURL()`）。任一失败不写代理。veth 对不上的正在跑的手机留在 pending，不写代理。只锁上再写代理不能拿掉；双宿主留着。已经在 `maclaw-redroid` 上不是跳过第二次 sweep 的理由：映射陈旧仍要 restart，四条或代理没写上仍要再等、再探测、再写。开关关掉时，唯一新增的网络原因是仍在 `maclaw-desktops` 上（不在默认桥），不得同时给出 `not on maclaw-desktops`。已经只在默认桥上的桌面不重建，没有 `maclaw.desktop-proxy` 的 workspace 不 `rm`。这条互斥在 PR 3 写明，本支的 sweep 按当时的开关选用其中一条。回退同样只搬正在跑的，并使用同一个未导出字段。不调用 `lockBridgeVethSource`。回退的正在跑的手机用同一段的反向网络，不装 veth 锁：映射陈旧则先 `docker restart`，再开机等待，再评四条（第三条仍是 10 秒 `RedroidADBConnectArgs`），然后才 `applyRedroidProxy`。已经在默认桥上但四条或代理没写上的不跳过。停着的不重启。pending 是容器名集合。后来的唤醒做完一只就拿掉。手机的完成条件是 sweep 的四条加上 `redroidProxyURL()` 的写入，不是锁加上代理。sweep 结束以及每次集合变化：空则关旧监听，非空则保持或绑回。不写「搬迁已完成」文件。测试引用 PR 3 的三条互斥：开关关闭且只有 `bridge` 时网络原因为空且不 `rm` workspace；开关打开且集合是其它值时原因是 `not on maclaw-desktops`；开关关闭且只有 `maclaw-desktops` 时是离开该桥，并且不同时是 `not on maclaw-desktops`。另测：第二次 `Start` 仍有正在跑的容器在 `bridge` 上时，监听集合含旧地址；第二次 `Start` 且集合为空时关掉它；只有停着的桌面和手机时集合为空、旧监听关掉、没有 `docker start` 也没有对手机的 `docker restart`；`EnforceWakeReason` 打开且没有唤醒原因时，停着的桌面得到 `ErrWakeDenied`，正在跑的桌面经 `sweepRunningRecreate` 重建；停着且只在 `bridge` 上的手机，下次打开先 connect `maclaw-redroid` 再拆 `bridge`，不得因为 `docker port` 仍打印映射就 `docker restart`；集合已经恰好 `{maclaw-redroid}` 的打开仍然先锁；锁失败或集合不是恰好这一座时不做 adb、不写代理，名字留在 pending；刚 `docker start` 的手机，等待之前的 10 秒探测失败不中止打开；映射陈旧的正在跑的手机在 `RedroidFirstBootWait` 之前 `docker restart` 并再锁；等待之后的第三条是 10 秒 `RedroidADBConnectArgs`，四条失败不调用 `applyRedroidProxy`；已经在 `maclaw-redroid` 上但代理没写上的手机，第二次 sweep 不跳过，映射陈旧仍 restart，四条之后才写 `redroidProxyURL()`；双宿主在锁和代理之后 pending 仍大于 0，旧监听不关；四条和这次 `redroidProxyURL()` 写入都成立时，同一进程里 pending 变为 0 并关掉旧监听。`isolation` 对象含 `enabled`、`pending`、`rollback_pending`、`legacy_listener`。周期日志保留。不新增 Prometheus。失败的正在跑的容器留下名字，不 `Fatalf` 整个进程。这一支还启动 20 秒防火墙校验和循环，并去掉 PR 1 的闸。合并之后，生产才可以在维护窗口打开开关。
 
 ### PR 6 — 第 3 段用户命名空间（独立窗口，不跟第 1 段一起开）
 

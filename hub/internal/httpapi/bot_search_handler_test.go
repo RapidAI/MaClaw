@@ -1,13 +1,74 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/websearch"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 )
+
+// The probe runs on the Hub, so the answer is what the provider said about
+// the key. The key itself never comes back in the answer.
+func TestBotSearchEngineTestHandlerProbesOnTheHub(t *testing.T) {
+	svc := grantedBotService(t, botViewerStub(t))
+	restore := botmgmt.SetOwnerWebSearchProbeForTest(func(_ context.Context, _ string, _ int, engine corelib.WebSearchEngineConfig, _ bool) (websearch.SearchResponse, error) {
+		return websearch.SearchResponse{
+			Results: []websearch.SearchResult{{Title: "Go", URL: "https://go.dev/"}},
+		}, nil
+	})
+	defer restore()
+	alice := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/search-engines/test", strings.NewReader(`{"engine_id":"brave","api_key":"sk-secret"}`))
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotSearchEngineTestHandler(svc, alice).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("test body=%s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"preview_url":"https://go.dev/"`) {
+		t.Fatalf("the answer carries no preview: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sk-secret") {
+		t.Fatalf("the answer leaked the key: %s", rec.Body.String())
+	}
+}
+
+// A free engine searches through the bot desktop network, so the Hub
+// refuses to pretend it can prove one.
+func TestBotSearchEngineTestHandlerRefusesAFreeEngine(t *testing.T) {
+	svc := grantedBotService(t, botViewerStub(t))
+	alice := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/search-engines/test", strings.NewReader(`{"engine_id":"bing_cn"}`))
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotSearchEngineTestHandler(svc, alice).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("free engine status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// An engine without a key cannot be probed.
+func TestBotSearchEngineTestHandlerRefusesAnEngineWithoutAKey(t *testing.T) {
+	svc := grantedBotService(t, botViewerStub(t))
+	alice := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/search-engines/test", strings.NewReader(`{"engine_id":"tavily"}`))
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotSearchEngineTestHandler(svc, alice).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("keyless engine status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
 
 // The search engines are one team-wide setting in the MBot settings: it reads
 // the default, saves a paid engine key, reads it back without ever showing

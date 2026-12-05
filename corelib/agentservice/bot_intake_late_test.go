@@ -234,6 +234,8 @@ func TestIntakeFallbackPromptKeepsTheContract(t *testing.T) {
 		"Neither one is kind new",
 		"Do not point at a position in a list",
 		"do not summarize the request back",
+		"Do not promise a later report",
+		"say it in that persona's voice",
 	} {
 		if !strings.Contains(system, want) {
 			t.Fatalf("the late decision prompt lacks %q:\n%s", want, system)

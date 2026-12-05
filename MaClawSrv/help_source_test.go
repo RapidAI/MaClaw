@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -893,6 +895,10 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if strings.Contains(string(schedRaw), helpSourceTestToken) {
 		t.Fatal("schedule file contained the docs token")
 	}
+	docTokenRaw := mustRead(t, filepath.Join(inst.RuntimeDir, helpDocTokenFileName))
+	if strings.TrimSpace(string(docTokenRaw)) != helpSourceTestToken {
+		t.Fatalf("docs token file = %q", docTokenRaw)
+	}
 	docsMirror := filepath.Join(inst.RuntimeDir, helpDocsMirrorName)
 	docsFile := filepath.Join(docsMirror, "faq.md")
 	got, err := os.ReadFile(docsFile)
@@ -1608,7 +1614,25 @@ func seedHelpDocsOrigin(t *testing.T) (string, string) {
 	run("", "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	run("", "--git-dir", bare, "config", "uploadpack.allowFilter", "true")
 	run("", "--git-dir", bare, "config", "uploadpack.allowAnySHA1InWant", "true")
-	return bare, work
+	// The schedule PUT only accepts http(s) remotes, so the fixture advertises
+	// a fake docs URL and maps it onto the local bare repository. The source
+	// fixture may already have installed one url.insteadOf mapping, so append a
+	// second config entry instead of replacing GIT_CONFIG_COUNT.
+	remoteURL := "https://docs-mirror.invalid/maclaw-doc.git"
+	slash := filepath.ToSlash(bare)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	index := 0
+	if raw := strings.TrimSpace(os.Getenv("GIT_CONFIG_COUNT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			index = n
+		}
+	}
+	t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(index+1))
+	t.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", index), "url.file://"+slash+".insteadof")
+	t.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", index), remoteURL)
+	return remoteURL, work
 }
 
 func writeHelpDocsFixture(t *testing.T, work, name, body string) {

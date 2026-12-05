@@ -20328,7 +20328,57 @@ export class VEApprovalCapabilityStatus {
 	        this.api_key = source["api_key"];
 	    }
 	}
-	export class SaveBotSearchEnginesRequest {
+	export class BotSearchEngineTestRequest {
+    engine_id: string;
+    api_key: string;
+    query: string;
+
+    static createFrom(source: any = {}) {
+        return new BotSearchEngineTestRequest(source);
+    }
+
+    constructor(source: any = {}) {
+        if ('string' === typeof source) source = JSON.parse(source);
+        this.engine_id = source["engine_id"];
+        this.api_key = source["api_key"];
+        this.query = source["query"];
+    }
+}
+export class BotSearchEngineTestResult {
+    engine_id: string;
+    name: string;
+    transport: string;
+    ok: boolean;
+    duration_ms: number;
+    result_count: number;
+    retry_count: number;
+    message: string;
+    error: string;
+    preview_title: string;
+    preview_url: string;
+    preview_snippet: string;
+
+    static createFrom(source: any = {}) {
+        return new BotSearchEngineTestResult(source);
+    }
+
+    constructor(source: any = {}) {
+        if ('string' === typeof source) source = JSON.parse(source);
+        this.engine_id = source["engine_id"];
+        this.name = source["name"];
+        this.transport = source["transport"];
+        this.ok = source["ok"];
+        this.duration_ms = source["duration_ms"];
+        this.result_count = source["result_count"];
+        this.retry_count = source["retry_count"];
+        this.message = source["message"];
+        this.error = source["error"];
+        this.preview_title = source["preview_title"];
+        this.preview_url = source["preview_url"];
+        this.preview_snippet = source["preview_snippet"];
+    }
+}
+export class SaveBotSearchEnginesRequest {
 	    engines: BotSearchEngineSave[];
 	    clear_api_key_engine_ids: string[];
 	

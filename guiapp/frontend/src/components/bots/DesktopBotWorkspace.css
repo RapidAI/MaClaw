@@ -4730,9 +4730,7 @@ button.desktop-bot-feed__file {
 }
 
 .bot-search-engine__row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+    display: block;
     padding: 10px 12px;
     border: 1px solid var(--theme-border, #d0d5dd);
     border-radius: 10px;
@@ -4741,6 +4739,13 @@ button.desktop-bot-feed__file {
 
 .bot-search-engine__row[data-enabled="false"] {
     opacity: 0.72;
+}
+
+/* 序号 + 开关 + 说明 + API Key 同一行；测试结果另起一行，不被挤成窄列。 */
+.bot-search-engine__main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
 }
 
 .bot-search-engine__rank {
@@ -4781,6 +4786,31 @@ button.desktop-bot-feed__file {
 
 .bot-search-engine__key input {
     width: 200px;
+}
+
+/* 搜索引擎：每个付费引擎的测试按钮与测试结果。 */
+.bot-search-engine__test {
+    white-space: nowrap;
+}
+
+.bot-search-engine__test-result {
+    margin: 6px 0 0 30px;
+    font-size: 12px;
+}
+
+.bot-search-engine__test-result[data-state="success"] {
+    color: var(--theme-success, #12b76a);
+}
+
+.bot-search-engine__test-result[data-state="error"] {
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-search-engine__test-preview,
+.bot-search-engine__test-source {
+    display: block;
+    margin-top: 2px;
+    color: var(--theme-text-muted, #667085);
 }
 
 .bot-search-engine__footer-status {

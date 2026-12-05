@@ -3219,6 +3219,17 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 与桌面 GUI 自己的搜索设置是两套：GUI 用本机 `AppConfig.WebSearchStrategy`
   （`guiapp/app_websearch.go`，含 maclaw_hub 和浏览器兜底），MBot 用 Hub 上团队级
   那份。不要把两者混成同一个配置项。
+- **探测在 Hub 侧跑**（`POST /api/v1/bots/search-engines/test` →
+  `botmgmt.TestOwnerWebSearchEngine` → `websearch.ProbeWebSearchEngineCtx`）：
+  Key 只存在 Hub，前端拿不到已存 Key，也就无法自己测。请求带 `api_key` 就测
+  新输入的 Key（可在保存前测），空则测 Hub 存的那份。**只有付费引擎可测**：
+  免费引擎走 Bot 桌面网络，从 Hub 探测等于测了 Hub 的网络，因此一律拒绝。
+  base_url 同样由目录决定，探测请求里不带，伪造请求改不了地址。
+- 探测**结果不是请求失败**：provider 拒 Key 时仍回 HTTP 200，`ok=false` + 脱敏
+  原因（`websearch.SafeSearchErrorDetail` / diagnostics.detail，不回显 provider
+  body）。只有请求本身不合法（未知引擎 / 免费引擎 / 没有 Key）才回 400。
+- 探测走 Hub 的出口，不是 Bot 机器的出口：它证明 Key 有效，不证明 Bot 那侧的
+  网络路径可达。
 
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
@@ -3229,10 +3240,17 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   任何目录）。`RunHelpSync` 先同步源码仓，再同步文档仓；两个仓库各自维护
   `MirrorReady/LastSuccessRevision/LastSyncAt` 与 `DocMirrorReady/Doc*` 状态，
   文档同步失败不会撤销已发布的源码树（反之亦然）。
-- 源码仓沿用 schedule 里的 git remote/branch；文档仓用
-  `helpDocsGitURL`/`helpDocsGitBranch`（测试把它们清空以避免联网）。只有
-  文档仓与源码仓同主机时才复用源码仓的 askpass token，避免把 token 发给
-  别的 host。文档仓 clone 用同样的 partial clone，但 sparseExclude 为空。
+- 源码仓沿用 schedule 里的 git remote/branch；文档仓**每个租户可配置**：
+  Hub 管理页的「文档仓库/分支/文档令牌」写入 Hub settings 的
+  `DocGitURL/DocGitBranch`（令牌单独存 `online_help_doc_git_token`），经
+  `HelpScheduleInput` 下发到 MaClawSrv schedule 的
+  `doc_git_url/doc_git_branch/doc_git_token`（令牌落盘为
+  `help-doc-git-token`）。空 URL 用部署默认 `helpDocsDefaultGitURL`（默认
+  `https://github.com/rapidai/maclaw-doc`；测试清空它以禁止联网），空分支用
+  默认分支。令牌优先用文档令牌；没有文档令牌时，只有文档仓与源码仓同 host
+  才复用源码 token，避免把 token 发给别的 host。Hub 把空的 `doc_git_url`
+  视为“不修改”，旧客户端保存不会清掉已配置的文档仓。文档仓 clone 用同样的
+  partial clone，但 sparseExclude 为空。
 - 帮助员工的工具面固定为 `knowledge_search/read_file/list_directory/ripgrep/
   Glob`。四个文件工具的启用条件**不再是 workspace 是否为空**：它们只在镜像
   路径可解析时启用（`onlineHelpMirrorAvailable`），镜像根从

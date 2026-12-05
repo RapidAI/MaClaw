@@ -2948,6 +2948,17 @@ func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string
 			return agent.ToolExecutionResult{Result: text, Outcome: agent.ToolExecutionOutcomeOK, ModelImages: images}
 		}
 	}
+	// bot_schedule and repo are the bot control plane: finishToolSurface
+	// appends them to the model's list after the semantic plan closed, so they
+	// hold no invocation grant. The managed surface below only executes
+	// grants and would answer a name the model can see with "unknown semantic
+	// tool" (a desktop bot told the person it had no timer capability while
+	// its schedule row was armed). A grant keeps its authority, but an
+	// ungranted control name goes to the structured path where its own
+	// handler admits it.
+	if c != nil && botControlPlaneTool(strings.TrimSpace(name)) && !c.managedSurfaceHandles(name) {
+		return c.ExecuteToolStructured(name, argsJSON)
+	}
 	if c != nil && c.dynamicSemanticManaged && c.dynamicSemanticSurface != nil {
 		if result, handled := c.dynamicSemanticSurface.Execute(c.ctx, c.principal, c.mcpProvider, c.skillProvider, strings.TrimSpace(name), argsJSON, callID); handled {
 			c.markSessionGovernedAfterDynamicResult(result)
@@ -3212,9 +3223,11 @@ func (c *coreAgentCallbacks) IsToolAllowedForPromptProfile(name string, profile 
 	}
 	// A short bot command is classified as a light turn. The cloud desktop is
 	// still how that bot does the work, so the module tool stays visible even
-	// when a semantic grant uses the same name. ssh stays for the same reason
+	// when a semantic grant uses the same name. A bot with no computer keeps
+	// the same name only on a group-room turn, where action=say is the
+	// transcript and does not open a desktop. ssh stays for the same reason
 	// when this account can open a remote host.
-	if c != nil && strings.TrimSpace(name) == "desktop" && c.runtimeToolExposed(name) && !c.botHasNoDesktop() {
+	if c != nil && strings.TrimSpace(name) == "desktop" && c.runtimeToolExposed(name) && (!c.botHasNoDesktop() || c.noDesktopRoomTurn()) {
 		return true
 	}
 	// PDF delivery is a bot runtime capability, not a host filesystem tool.
@@ -3304,7 +3317,7 @@ func (c *coreAgentCallbacks) IsToolCallAllowed(name, argsJSON string) (bool, str
 	if c != nil && c.hubBotDropsInProcessDelegate(name) {
 		return false, "这个 bot 不在本机另开一个子任务"
 	}
-	if c != nil && c.botHasNoDesktop() && noneDesktopDropsTool(name) {
+	if c != nil && c.botHasNoDesktop() && noneDesktopDropsTool(name) && !c.noDesktopRoomSay(name, argsJSON) {
 		return false, "这个 bot 没有电脑"
 	}
 	if c != nil && c.botMissesContainer(name) {

@@ -33,13 +33,13 @@ import (
 const helpSourceEmployeeID = agentservice.OnlineHelpEmployeeID
 
 const (
-	helpScheduleFileName  = "help-sync.json"
-	helpTokenFileName     = "help-git-token"
-	helpDocTokenFileName  = "help-doc-git-token"
-	helpMirrorDirName     = agentservice.OnlineHelpMirrorDirName
-	helpDocsMirrorName    = agentservice.OnlineHelpDocsDirName
-	helpAskpassName       = "help-askpass"
-	helpMinFreeBytes      = 2 << 30
+	helpScheduleFileName = "help-sync.json"
+	helpTokenFileName    = "help-git-token"
+	helpDocTokenFileName = "help-doc-git-token"
+	helpMirrorDirName    = agentservice.OnlineHelpMirrorDirName
+	helpDocsMirrorName   = agentservice.OnlineHelpDocsDirName
+	helpAskpassName      = "help-askpass"
+	helpMinFreeBytes     = 2 << 30
 )
 
 // helpDocsDefaultGitURL is the documentation repository cloned beside the
@@ -188,13 +188,13 @@ type helpScheduleFile struct {
 	// The documentation mirror (help-docs) is a second read-only clone. Its
 	// state is reported beside the source mirror so one bad repo cannot hide
 	// the other: a finished source sync still publishes while docs retries.
-	DocGitURL             string `json:"doc_git_url,omitempty"`
-	DocGitBranch          string `json:"doc_git_branch,omitempty"`
-	DocGitTokenSet        bool   `json:"doc_git_token_set,omitempty"`
-	DocOK                 bool   `json:"doc_ok,omitempty"`
-	DocMirrorReady        bool   `json:"doc_mirror_ready,omitempty"`
-	DocKeptPreviousTree   bool   `json:"doc_kept_previous_tree,omitempty"`
-	DocLastError          string `json:"doc_last_error,omitempty"`
+	DocGitURL              string `json:"doc_git_url,omitempty"`
+	DocGitBranch           string `json:"doc_git_branch,omitempty"`
+	DocGitTokenSet         bool   `json:"doc_git_token_set,omitempty"`
+	DocOK                  bool   `json:"doc_ok,omitempty"`
+	DocMirrorReady         bool   `json:"doc_mirror_ready,omitempty"`
+	DocKeptPreviousTree    bool   `json:"doc_kept_previous_tree,omitempty"`
+	DocLastError           string `json:"doc_last_error,omitempty"`
 	DocLastSuccessRevision string `json:"doc_last_success_revision,omitempty"`
 	DocLastSyncAt          string `json:"doc_last_sync_at,omitempty"`
 }

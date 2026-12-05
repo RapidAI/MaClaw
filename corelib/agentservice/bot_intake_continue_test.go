@@ -19,6 +19,8 @@ func TestIntakePromptAsksForTheWorkBeingContinued(t *testing.T) {
 		"the running task or the open commitment you matched",
 		"Do not point at a position in a list",
 		"do not summarize the request back",
+		"Do not promise a later report",
+		"say it in that persona's voice",
 		// Several jobs running and the words do not say which one: the
 		// model asks instead of picking, and 继续 never starts a job.
 		"the ack asks which one they mean",

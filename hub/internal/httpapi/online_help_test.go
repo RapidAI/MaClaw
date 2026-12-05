@@ -1882,6 +1882,89 @@ func TestOnlineHelpSavePushesChangedGitRemote(t *testing.T) {
 	}
 }
 
+// TestOnlineHelpSavePushesChangedDocRemote pins the configurable docs mirror:
+// a changed docs remote reaches the armed schedule without a fetch, the save
+// response exposes the effective values without the token, and clearing the
+// docs token sends an empty one so MaClawSrv deletes the file.
+func TestOnlineHelpSavePushesChangedDocRemote(t *testing.T) {
+	zeroOnlineHelpSyncWait(t)
+	settings := &testSystemSettingsRepo{}
+	fake, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	enable := doTenantAdminJSON(t, PostOnlineHelpEnableHandler(settings, nil, nil), http.MethodPost, "/api/admin/online-help/enable", "tenant-a", map[string]any{})
+	if enable.Code != http.StatusOK {
+		t.Fatalf("enable: %d %s", enable.Code, enable.Body.String())
+	}
+	const remote = "https://example.com/help.git"
+	const docsRemote = "https://docs.example.com/maclaw-doc.git"
+	before := len(fake.schedulePutBodies())
+	saved := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"description":    "docs moved",
+		"git_url":        remote,
+		"git_branch":     "main",
+		"doc_git_url":    docsRemote,
+		"doc_git_branch": "docs-main",
+		"doc_git_token":  onlineHelpTestGitToken,
+	})
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", saved.Code, saved.Body.String())
+	}
+	var view struct {
+		DocGitURL      string `json:"doc_git_url"`
+		DocGitBranch   string `json:"doc_git_branch"`
+		DocGitTokenSet bool   `json:"doc_git_token_set"`
+	}
+	if err := json.Unmarshal(saved.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.DocGitURL != docsRemote || view.DocGitBranch != "docs-main" || !view.DocGitTokenSet {
+		t.Fatalf("docs view = %+v body = %s", view, saved.Body.String())
+	}
+	assertNoOnlineHelpSecrets(t, saved.Body.String())
+	puts := fake.schedulePutBodies()
+	if len(puts) != before+1 {
+		t.Fatalf("docs save did not push exactly once: %v", puts)
+	}
+	last := puts[len(puts)-1]
+	if !strings.Contains(last, docsRemote) || !strings.Contains(last, `"doc_git_branch":"docs-main"`) || !strings.Contains(last, `"sync":false`) {
+		t.Fatalf("docs push = %s", last)
+	}
+
+	cleared := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"description":    "docs moved",
+		"git_url":        remote,
+		"git_branch":     "main",
+		"doc_git_url":    docsRemote,
+		"doc_git_branch": "docs-main",
+		"doc_git_token":  "",
+	})
+	if cleared.Code != http.StatusOK || !strings.Contains(cleared.Body.String(), `"doc_git_token_set":false`) {
+		t.Fatalf("clear docs token: %d %s", cleared.Code, cleared.Body.String())
+	}
+	assertNoOnlineHelpSecrets(t, cleared.Body.String())
+	after := fake.schedulePutBodies()
+	if len(after) != len(puts)+1 {
+		t.Fatalf("clear did not push exactly once: %v", after)
+	}
+	if !strings.Contains(after[len(after)-1], `"doc_git_token":""`) || !strings.Contains(after[len(after)-1], `"sync":false`) {
+		t.Fatalf("clear docs token push = %s", after[len(after)-1])
+	}
+
+	// A client that predates the docs fields leaves the configured docs
+	// remote alone (no accidental reset to the deployment default).
+	quiet := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"description": "renamed only",
+		"git_url":     remote,
+		"git_branch":  "main",
+	})
+	if quiet.Code != http.StatusOK || !strings.Contains(quiet.Body.String(), docsRemote) {
+		t.Fatalf("old-client save: %d %s", quiet.Code, quiet.Body.String())
+	}
+	if len(fake.schedulePutBodies()) != len(after) {
+		t.Fatalf("old-client save pushed the schedule: %v", fake.schedulePutBodies())
+	}
+}
+
 func TestOnlineHelpSaveKeepsPageWhenSchedulePushFails(t *testing.T) {
 	zeroOnlineHelpSyncWait(t)
 	settings := &testSystemSettingsRepo{}

@@ -48,6 +48,51 @@ func GetBotSearchEnginesHandler(svc *botmgmt.Service, identity botAuthenticator)
 	}
 }
 
+// PostBotSearchEngineTestHandler POST /api/v1/bots/search-engines/test
+// {"engine_id":"brave","api_key":"sk-…","query":"…"} probes one
+// engine so the person can prove the key works before a bot relies on it.
+//
+// The probe runs on the Hub because the Hub is where the key lives: the
+// frontend only learns whether a key exists, so it cannot test a saved key
+// by itself. A typed key wins over the stored one; an empty api_key tests
+// the stored key.
+//
+// A rejected key is not a failed request: the answer is HTTP 200 with
+// ok=false and the redacted reason, so the settings can show what the
+// provider said.
+func PostBotSearchEngineTestHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			EngineID string `json:"engine_id"`
+			APIKey   string `json:"api_key"`
+			Query    string `json:"query"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, botPreferenceBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			return
+		}
+		result, err := svc.TestOwnerWebSearchEngine(r.Context(), principal.TenantID, principal.UserID, in.EngineID, in.APIKey, in.Query)
+		if err != nil {
+			// The reason names the engine that was refused. It never
+			// carries a key.
+			if errors.Is(err, botmgmt.ErrInvalidInput) {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+				return
+			}
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
+}
+
 // PutBotSearchEnginesHandler PUT /api/v1/bots/search-engines saves the
 // team-wide search-engine setting and pushes it into the bot runtime.
 //

@@ -89,6 +89,68 @@ func TestNoneDesktopBotDropsDesktopToolsAndKeepsServerWeb(t *testing.T) {
 	}
 }
 
+func TestNoneDesktopRoomKeepsSayAndRefusesTheComputer(t *testing.T) {
+	room := &coreAgentCallbacks{
+		messageMetadata: map[string]string{"bot_desktop": "none", "bot_room": "1"},
+		runtimeTools:    []agentruntime.ToolDefinition{{Name: "desktop"}},
+		runtimeRequest: ExecuteRequest{Instance: Instance{Metadata: map[string]string{
+			"hub_bot": "1", "hub_bot_desktop": "none",
+		}}},
+	}
+	kept := map[string]bool{}
+	for _, tool := range room.finishToolSurface([]map[string]interface{}{
+		functionToolDefinition("desktop", "say only", nil),
+		functionToolDefinition("bash", "host shell", nil),
+		functionToolDefinition("local_computer", "the person's computer", nil),
+		functionToolDefinition("screenshot", "the screen", nil),
+		functionToolDefinition("web_search", "search", nil),
+		functionToolDefinition("local_task", "work on the person's computer", nil),
+	}) {
+		kept[tooldef.Name(tool)] = true
+	}
+	if !kept["desktop"] || !kept["web_search"] || !kept["local_task"] {
+		t.Fatalf("room say was dropped: %#v", kept)
+	}
+	if kept["bash"] || kept["local_computer"] || kept["screenshot"] {
+		t.Fatalf("the computer stayed on a bot that has none: %#v", kept)
+	}
+	if !room.IsToolAllowedForPromptProfile("desktop", agent.PromptProfileLight) {
+		t.Fatal("a light room turn hid say")
+	}
+	if allowed, reason := room.IsToolCallAllowed("desktop", `{"action":"say","message":"你好","room":"room_1"}`); !allowed {
+		t.Fatalf("say denied: %s", reason)
+	}
+	if allowed, reason := room.IsToolCallAllowed("desktop", `{"action":"bash","command":"id"}`); allowed || reason != "这个 bot 没有电脑" {
+		t.Fatalf("bash allowed=%v reason=%q", allowed, reason)
+	}
+	if allowed, reason := room.IsToolCallAllowed("desktop", `{`); allowed || reason != "这个 bot 没有电脑" {
+		t.Fatalf("bad args allowed=%v reason=%q", allowed, reason)
+	}
+	if allowed, reason := room.IsToolCallAllowed("screenshot", `{}`); allowed || reason != "这个 bot 没有电脑" {
+		t.Fatalf("screenshot allowed=%v reason=%q", allowed, reason)
+	}
+	quiet := &coreAgentCallbacks{
+		messageMetadata: map[string]string{"bot_desktop": "none"},
+		runtimeTools:    []agentruntime.ToolDefinition{{Name: "desktop"}},
+		runtimeRequest: ExecuteRequest{Instance: Instance{Metadata: map[string]string{
+			"hub_bot": "1", "hub_bot_desktop": "none",
+		}}},
+	}
+	for _, tool := range quiet.finishToolSurface([]map[string]interface{}{
+		functionToolDefinition("desktop", "cloud desktop", nil),
+	}) {
+		if tooldef.Name(tool) == "desktop" {
+			t.Fatal("a none bot without a room kept the desktop tool")
+		}
+	}
+	if quiet.IsToolAllowedForPromptProfile("desktop", agent.PromptProfileLight) {
+		t.Fatal("a light none turn without a room kept the desktop")
+	}
+	if allowed, _ := quiet.IsToolCallAllowed("desktop", `{"action":"say","message":"hi"}`); allowed {
+		t.Fatal("say without a room was allowed")
+	}
+}
+
 func TestBotPDFStaysVisibleOnLightTurnsOnlyWhenModuleIsBound(t *testing.T) {
 	bot := &coreAgentCallbacks{
 		instance:           Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},

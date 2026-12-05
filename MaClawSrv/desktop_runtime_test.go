@@ -76,7 +76,7 @@ func TestNoneDesktopTurnOmitsDesktopAndLocalComputer(t *testing.T) {
 	// local_task schedules work there and local_knowledge_search reads its
 	// knowledge base. Neither needs a desktop of this bot's own.
 	relay, err := localRelayModule{}.Tools(context.Background(), none)
-	if err != nil || len(relay) != 2 || relay[0].Name != localTaskToolName || relay[1].Name != localKnowledgeToolName {
+	if err != nil || len(relay) != 3 || relay[0].Name != localTaskToolName || relay[1].Name != localKnowledgeToolName || relay[2].Name != localDataAskToolName {
 		t.Fatalf("relay tools=%v err=%v", relay, err)
 	}
 	normal := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
@@ -87,8 +87,79 @@ func TestNoneDesktopTurnOmitsDesktopAndLocalComputer(t *testing.T) {
 		t.Fatalf("ordinary turn tools=%v err=%v", got, err)
 	}
 	relay, err = localRelayModule{}.Tools(context.Background(), normal)
-	if err != nil || len(relay) != 3 || relay[0].Name != localRelayToolName || relay[1].Name != localTaskToolName || relay[2].Name != localKnowledgeToolName {
+	if err != nil || len(relay) != 4 || relay[0].Name != localRelayToolName || relay[1].Name != localTaskToolName || relay[2].Name != localKnowledgeToolName || relay[3].Name != localDataAskToolName {
 		t.Fatalf("ordinary relay tools=%v err=%v", relay, err)
+	}
+}
+
+func TestNoneDesktopRoomTurnOffersSayOnly(t *testing.T) {
+	room := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
+		Instance: agentservice.Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},
+		Message:  agentservice.Message{Metadata: map[string]string{"bot_desktop": "none", "bot_room": "1", "bot_room_id": "room_a"}},
+	}}
+	t.Setenv(desktopCDPEnv, "")
+	if tools, err := (desktopRuntimeModule{}).Tools(context.Background(), room); err != nil || len(tools) != 0 {
+		t.Fatalf("say without a hub or desktop endpoint: tools=%v err=%v", tools, err)
+	}
+	if prompt, err := (desktopRuntimeModule{}).ContributePrompt(context.Background(), room); err != nil || prompt != "" {
+		t.Fatalf("room prompt without an endpoint = %q err=%v", prompt, err)
+	}
+	t.Setenv(desktopCDPEnv, "http://127.0.0.1:9222/")
+	tools, err := (desktopRuntimeModule{}).Tools(context.Background(), room)
+	if err != nil || len(tools) != 1 || tools[0].Name != desktopToolName {
+		t.Fatalf("room tools=%v err=%v", tools, err)
+	}
+	enum := desktopActionEnum(t, tools[0])
+	if len(enum) != 1 || enum[0] != "say" {
+		t.Fatalf("action enum=%v", enum)
+	}
+	required, _ := tools[0].Parameters["required"].([]string)
+	if len(required) != 2 || required[0] != "action" || required[1] != "message" {
+		t.Fatalf("required=%v", required)
+	}
+	desc := strings.ToLower(tools[0].Description)
+	for _, banned := range []string{"never say", "screenshot", "notify_main", "action=bash", "open_screen"} {
+		if strings.Contains(desc, banned) {
+			t.Fatalf("say-only tool still offers %q: %s", banned, tools[0].Description)
+		}
+	}
+	if !strings.Contains(tools[0].Description, "action=say") {
+		t.Fatalf("description=%s", tools[0].Description)
+	}
+	props, _ := tools[0].Parameters["properties"].(map[string]any)
+	message, _ := props["message"].(map[string]any)
+	if text, _ := message["description"].(string); strings.Contains(text, "notify_main") || !strings.Contains(text, "reply") {
+		t.Fatalf("message description=%q", text)
+	}
+	prompt, err := (desktopRuntimeModule{}).ContributePrompt(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "action=say") || !strings.Contains(prompt, "Group room, last rule") {
+		t.Fatalf("room prompt=%s", prompt)
+	}
+	for _, banned := range []string{"action=bash", "open_screen", "shop_buy", "never say"} {
+		if strings.Contains(strings.ToLower(prompt), banned) {
+			t.Fatalf("no-desktop room prompt still offers %q", banned)
+		}
+	}
+	quiet := room
+	quiet.Input = agentservice.ExecuteRequest{
+		Instance: agentservice.Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},
+		Message:  agentservice.Message{Metadata: map[string]string{"bot_desktop": "none"}},
+	}
+	if tools, err = (desktopRuntimeModule{}).Tools(context.Background(), quiet); err != nil || len(tools) != 0 {
+		t.Fatalf("none turn without a room kept tools=%v err=%v", tools, err)
+	}
+	if prompt, err = (desktopRuntimeModule{}).ContributePrompt(context.Background(), quiet); err != nil || prompt != "" {
+		t.Fatalf("none prompt without a room = %q err=%v", prompt, err)
+	}
+	previous := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = previous })
+	relay, err := localRelayModule{}.Tools(context.Background(), room)
+	if err != nil || len(relay) != 3 || relay[0].Name != localTaskToolName || relay[1].Name != localKnowledgeToolName || relay[2].Name != localDataAskToolName {
+		t.Fatalf("room relay tools=%v err=%v", relay, err)
 	}
 }
 

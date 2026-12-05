@@ -193,12 +193,37 @@ func botHostSystemTool(name string) bool {
 	return false
 }
 
+// noDesktopRoomTurn is a group-room wake for a bot created with
+// desktop_mode=none. The room can still show action=say. It cannot show
+// a screenshot or a shell from a computer this bot does not have.
+func (c *coreAgentCallbacks) noDesktopRoomTurn() bool {
+	return c != nil && c.botHasNoDesktop() && strings.TrimSpace(c.messageMetadata["bot_room"]) == "1"
+}
+
+// noDesktopRoomSay is that room's only desktop call. Any other action,
+// or arguments that do not parse, stays refused.
+func (c *coreAgentCallbacks) noDesktopRoomSay(name, argsJSON string) bool {
+	if !c.noDesktopRoomTurn() || strings.TrimSpace(name) != "desktop" {
+		return false
+	}
+	args, err := parseCoreAgentToolArguments(argsJSON)
+	if err != nil {
+		return false
+	}
+	action, _ := args["action"].(string)
+	return strings.EqualFold(strings.TrimSpace(action), "say")
+}
+
 func (c *coreAgentCallbacks) finishToolSurface(tools []map[string]interface{}) []map[string]interface{} {
 	tools = c.withBotScheduleTool(tools)
 	if c.botHasNoDesktop() {
 		kept := make([]map[string]interface{}, 0, len(tools))
 		for _, tool := range tools {
 			name := tooldef.Name(tool)
+			if name == "desktop" && c.noDesktopRoomTurn() {
+				kept = append(kept, tool)
+				continue
+			}
 			if noneDesktopDropsTool(name) || c.hubBotDropsInProcessDelegate(name) {
 				continue
 			}
@@ -258,6 +283,27 @@ func (c *coreAgentCallbacks) finishToolSurface(tools []map[string]interface{}) [
 		}
 	}
 	return c.withRepoTool(kept)
+}
+
+// botControlPlaneTool reports a bot tool that finishToolSurface appends
+// outside the semantic plan. The closed managed surface has no invocation
+// grant for these names, so dispatch must reach ExecuteToolStructured;
+// otherwise a tool the model can see is rejected as an unknown semantic tool.
+func botControlPlaneTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "bot_schedule", "repo":
+		return true
+	default:
+		return false
+	}
+}
+
+// managedSurfaceHandles reports a name the managed semantic surface can
+// execute itself, live or retired. An installed plugin may render under a
+// control tool's spelling, and that grant must keep its authority.
+func (c *coreAgentCallbacks) managedSurfaceHandles(name string) bool {
+	return c != nil && c.dynamicSemanticManaged && c.dynamicSemanticSurface != nil &&
+		c.dynamicSemanticSurface.HasKnownGrant(strings.TrimSpace(name))
 }
 
 // withBotScheduleTool keeps bot_schedule on a desktop-bot turn, including a

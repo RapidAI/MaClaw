@@ -159,6 +159,25 @@ function shimApp(): any {
                 { id: 'tavily', name: 'Tavily', enabled: false, priority: 8, transport: 'api', needs_api_key: true, has_api_key: false },
             ],
         }),
+        // The probe runs on the Hub: it answers with the outcome, never
+        // with the key. ?searchTest=fail answers with a rejected key so
+        // the error state is reachable in the preview.
+        TestBotSearchEngine: async (req: { engine_id?: string; api_key?: string }) => {
+            const failed = params.get('searchTest') === 'fail';
+            return {
+                engine_id: req?.engine_id ?? 'brave',
+                name: 'Brave Search API',
+                transport: 'api',
+                ok: !failed,
+                duration_ms: 412,
+                result_count: failed ? 0 : 3,
+                message: failed ? 'Brave Search API test failed: credentials were rejected' : 'Brave Search API test passed with 3 results',
+                error: failed ? 'credentials were rejected' : '',
+                preview_title: failed ? '' : 'Go - The Programming Language',
+                preview_url: failed ? '' : 'https://go.dev/',
+                preview_snippet: failed ? '' : 'Build simple, secure, scalable systems with Go.',
+            };
+        },
     }
     const handler: ProxyHandler<Record<string, any>> = {
         get(target, prop: string) {

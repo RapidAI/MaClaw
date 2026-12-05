@@ -2788,6 +2788,8 @@ export function GetBotSearchEngines():Promise<main.BotSearchEnginesView>;
 
 export function SetBotSearchEngines(arg1:main.SaveBotSearchEnginesRequest):Promise<main.BotSearchEnginesView>;
 
+export function TestBotSearchEngine(arg1:main.BotSearchEngineTestRequest):Promise<main.BotSearchEngineTestResult>;
+
 export function ApproveDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;
 
 export function RejectDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;

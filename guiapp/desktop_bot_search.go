@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -54,6 +55,62 @@ type SaveBotSearchEnginesRequest struct {
 
 // botSearchEnginesPath is the team-wide search-engine route on the Hub.
 const botSearchEnginesPath = "/api/v1/bots/search-engines"
+
+// botSearchEnginesTestPath is the route that probes one engine. The Hub
+// runs the probe because the Hub is where the key lives.
+const botSearchEnginesTestPath = "/api/v1/bots/search-engines/test"
+
+// BotSearchEngineTestRequest asks the Hub to probe one engine. An empty
+// APIKey tests the key the Hub already stores for that engine.
+type BotSearchEngineTestRequest struct {
+	EngineID string `json:"engine_id"`
+	APIKey   string `json:"api_key,omitempty"`
+	Query    string `json:"query,omitempty"`
+}
+
+// BotSearchEngineTestResult is the outcome of one probe. It reports whether
+// the key worked; the key itself never appears here.
+type BotSearchEngineTestResult struct {
+	EngineID       string `json:"engine_id"`
+	Name           string `json:"name"`
+	Transport      string `json:"transport"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms"`
+	ResultCount    int    `json:"result_count"`
+	RetryCount     int    `json:"retry_count,omitempty"`
+	Message        string `json:"message,omitempty"`
+	Error          string `json:"error,omitempty"`
+	PreviewTitle   string `json:"preview_title,omitempty"`
+	PreviewURL     string `json:"preview_url,omitempty"`
+	PreviewSnippet string `json:"preview_snippet,omitempty"`
+}
+
+// TestBotSearchEngine probes one paid engine on the Hub so the person can
+// see that the key works. A typed key is tested before it is saved; an
+// empty key tests the one the Hub already stores.
+//
+// The Hub holds the key, so the probe runs there: the request carries the
+// key to the Hub and only the outcome comes back.
+func (a *App) TestBotSearchEngine(req BotSearchEngineTestRequest) (BotSearchEngineTestResult, error) {
+	if a == nil {
+		return BotSearchEngineTestResult{}, errDesktopBotUnavailable
+	}
+	body := BotSearchEngineTestRequest{
+		EngineID: strings.TrimSpace(req.EngineID),
+		APIKey:   strings.TrimSpace(req.APIKey),
+		Query:    strings.TrimSpace(req.Query),
+	}
+	if body.EngineID == "" {
+		return BotSearchEngineTestResult{}, fmt.Errorf("engine id is required")
+	}
+	var out BotSearchEngineTestResult
+	// The probe itself may take up to thirty seconds, so the call waits
+	// longer than an ordinary settings round trip.
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, botSearchEnginesTestPath, body, &out, 60*time.Second); err != nil {
+		return BotSearchEngineTestResult{}, redactBotSearchEngineKeys(err, []BotSearchEngineSave{{ID: body.EngineID, APIKey: body.APIKey}})
+	}
+	return out, nil
+}
 
 // GetBotSearchEngines reads the team's search-engine setting: which
 // engines exist, which of them need a key, and which already have one.
