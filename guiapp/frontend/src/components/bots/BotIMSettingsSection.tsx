@@ -21,6 +21,13 @@ const platformKeys: Record<Platform, string[]> = {
     weixin: ['weixin_enabled', 'weixin_token', 'weixin_account_id', 'weixin_base_url', 'weixin_cdn_url'],
 };
 
+const platformClearKeys: Record<Platform, string[]> = {
+    telegram: ['telegram_bot_token', 'telegram_owner_chat_id'],
+    qq: ['qqbot_app_id', 'qqbot_app_secret', 'qqbot_owner_openid'],
+    lansenger: ['lansenger_app_id', 'lansenger_app_secret'],
+    weixin: ['weixin_token', 'weixin_account_id'],
+};
+
 function text(lang: string, en: string, zh: string, hant?: string) {
     return localizeText(lang, en, zh, hant);
 }
@@ -176,6 +183,24 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         }
     };
 
+    const clearBinding = async () => {
+        if (!configured[platform]) return;
+        if (!window.confirm(L('Unbind this channel and delete its saved cloud credential?', '要解绑此通道并删除云端保存的凭据吗？', '要解綁此通道並刪除雲端儲存的憑據嗎？'))) return;
+        setSaving(true);
+        setNotice('');
+        try {
+            const patch: Record<string, any> = { [enabledKey]: false };
+            for (const key of platformClearKeys[platform]) patch[key] = null;
+            const next = await SetBotIMSettings(patch) as View;
+            applyView(next);
+            setNotice(L('IM channel unbound.', 'IM 通道已解绑。', 'IM 通道已解綁。'));
+        } catch (error) {
+            setNotice(errorText(error));
+        } finally {
+            setSaving(false);
+        }
+    };
+
     const startWeixinQR = async () => {
         setQrStarting(true);
         setQrMessage('');
@@ -323,7 +348,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                                     </button>
                                     {configured.weixin ? <span className="bot-llm-dialog__subhint">{L('WeChat credential saved in the cloud.', '云端已保存微信凭据。', '雲端已儲存微信憑據。')}</span> : null}
                                 </div>
-                                {qrValue ? <div className="bot-im-qr" data-testid="bot-im-weixin-qr"><QRCodeSVG value={qrValue} size={168} includeMargin /></div> : null}
+                                {qrPlatform === 'weixin' && qrValue ? <div className="bot-im-qr" data-testid="bot-im-weixin-qr"><QRCodeSVG value={qrValue} size={168} includeMargin /></div> : null}
                                 {qrPlatform !== 'qq' && qrMessage ? <p className="bot-llm-dialog__subhint">{qrMessage}</p> : null}
                             </>
                         ) : null}
@@ -334,6 +359,11 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                         <button type="button" className="btn-primary" disabled={saving} data-testid="bot-im-save" onClick={() => { void save(); }}>
                             {saving ? L('Saving…', '保存中…', '儲存中…') : L('Save IM binding', '保存 IM 绑定', '儲存 IM 綁定')}
                         </button>
+                        {configured[platform] ? (
+                            <button type="button" className="btn-secondary" disabled={saving || qrStarting} data-testid="bot-im-unbind" onClick={() => { void clearBinding(); }}>
+                                {L('Unbind', '解绑', '解綁')}
+                            </button>
+                        ) : null}
                         <button type="button" className="btn-secondary" disabled={saving} onClick={() => { setLoading(true); void load(); }}>
                             {L('Refresh status', '刷新状态', '重新整理狀態')}
                         </button>

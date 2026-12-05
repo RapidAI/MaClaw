@@ -170,6 +170,30 @@ func TestUpdateOwnerIMSettingsPatchesOnlyAllowlistedKeysAndPreservesBlankSecret(
 	}
 }
 
+func TestUpdateOwnerIMSettingsNullClearsSecret(t *testing.T) {
+	svc, recorder := newBotIMFixture(t)
+	_, err := svc.UpdateOwnerIMSettings(context.Background(), "tenant-a", "alice", map[string]any{
+		"telegram_bot_enabled":   false,
+		"telegram_bot_token":     nil,
+		"telegram_owner_chat_id": nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if len(recorder.writes) != 1 {
+		t.Fatalf("writes = %d", len(recorder.writes))
+	}
+	written := recorder.writes[0]
+	if written["telegram_bot_token"] != "" || written["telegram_owner_chat_id"] != "" {
+		t.Fatalf("null patch must clear binding fields: %#v", written)
+	}
+	if written["language"] != "zh" {
+		t.Fatalf("unrelated visible config dropped: %#v", written)
+	}
+}
+
 func TestOwnerIMQQBotQRProxy(t *testing.T) {
 	svc, recorder := newBotIMFixture(t)
 	start, err := svc.OwnerIMQQBotQRStart(context.Background(), "tenant-a", "alice")

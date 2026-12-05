@@ -146,6 +146,10 @@ func (s *Service) UpdateOwnerIMSettings(ctx context.Context, tenantID, ownerUser
 		envelope.AppConfig = map[string]any{}
 	}
 	for key, value := range patch {
+		if value == nil {
+			envelope.AppConfig[key] = ""
+			continue
+		}
 		if _, secret := ownerIMSecretKeys[key]; secret {
 			text, _ := value.(string)
 			if strings.TrimSpace(text) == "" {
