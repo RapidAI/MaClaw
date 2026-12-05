@@ -83,10 +83,10 @@ func TestRedroidScreenCtlCaptureReturnsTheFrame(t *testing.T) {
 	}
 	raw, _ := out["image_base64"].(string)
 	got, decErr := base64.StdEncoding.DecodeString(raw)
-	if decErr != nil || desktop.SniffImageMIME(got) != "image/png" {
+	if decErr != nil || desktop.SniffImageMIME(got) != "image/jpeg" {
 		t.Fatalf("viewer frame %q", raw)
 	}
-	if out["mime"] != "image/png" {
+	if out["mime"] != "image/jpeg" {
 		t.Fatalf("mime %#v", out["mime"])
 	}
 	if redroidViewerJPEGQuality < 70 || redroidViewerJPEGQuality > 80 {
@@ -98,20 +98,21 @@ func TestRedroidScreenCtlCaptureReturnsTheFrame(t *testing.T) {
 	if _, err := redroidViewerJPEG([]byte("\xff\xd8\xffnot-a-png"), redroidViewerJPEGQuality); err == nil {
 		t.Fatal("jpeg bytes skipped the png signature check")
 	}
-	// The requested format no longer decides the bytes: the picture is
-	// the device's own PNG. A Hub that still asks for jpeg gets the PNG
-	// and the mime says so.
+	// The picture is the JPEG of the capture. A Hub that asks for
+	// jpeg gets it; a request for the raw PNG is refused, because the
+	// PNG of an animating phone screen is an 878 KB picture against a
+	// 163 KB JPEG (measured on the production phone) and this route
+	// crosses the internet to the viewer.
 	out, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlScreen, "capture": true, "format": "jpeg", "quality": 75.0,
 	})
-	if err != nil || out["mime"] != "image/png" {
+	if err != nil || out["mime"] != "image/jpeg" {
 		t.Fatalf("hub jpeg request err=%v mime=%#v", err, out["mime"])
 	}
-	out, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+	if _, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlScreen, "capture": true, "format": "png",
-	})
-	if err != nil || out["mime"] != "image/png" {
-		t.Fatalf("png request err=%v mime=%#v", err, out["mime"])
+	}); err == nil {
+		t.Fatal("the viewer asked for a png the route cannot afford to send")
 	}
 	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlScreen, "capture": true, "format": "gif",
@@ -266,7 +267,7 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["mime"] != "image/png" {
+	if out["mime"] != "image/jpeg" {
 		t.Fatalf("frame %#v", out["mime"])
 	}
 	joined := strings.Join(hostCalls, "\n")

@@ -77,14 +77,19 @@ var redroidFrameRefreshAllowed = !testing.Testing()
 
 // redroidFrame is one picture of a redroid display.
 type redroidFrame struct {
-	// png is the screencap as the device made it. It goes to the viewer
-	// as it is: the re-encode to JPEG this route used to do cost the host
-	// about a third of a second per picture and produced a bigger frame
-	// than the PNG it came from (measured on the production phone: a
-	// 113 KB PNG against a 166 KB JPEG), so the bytes are not encoded
-	// again.
-	png []byte
-	at  time.Time
+	// jpeg is the picture the viewer gets. The screencap is a PNG and
+	// the PNG of an animating phone screen is much bigger than the same
+	// picture in JPEG (measured on the production phone: an 878 KB PNG
+	// against a 163 KB JPEG). This route crosses the internet to the
+	// viewer, so the smaller picture arrives sooner. The encode runs
+	// inside the capture, so it is paid once per capture and never per
+	// poll.
+	jpeg []byte
+	// quality is the JPEG quality of the picture in hand. A viewer that
+	// asks for another quality gets another picture, so the cache does
+	// not answer one viewer with the bytes of another.
+	quality int
+	at      time.Time
 	// port is the adb port the picture was taken from. A capture that
 	// was already running when the device changed must not publish its
 	// picture for the new device.
@@ -170,10 +175,11 @@ func (st *redroidFrameStore) snapshot() redroidFrame {
 // unchanged reports whether the captured screen is the one already in hand.
 // The picture is then not encoded again: the bytes the viewer holds are
 // still the right ones.
-func (st *redroidFrameStore) unchanged(digest string) bool {
+func (st *redroidFrameStore) unchanged(digest string, quality int) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return len(st.frame.png) > 0 && digest != "" && st.frame.digest == digest
+	return len(st.frame.jpeg) > 0 && digest != "" &&
+		st.frame.digest == digest && st.frame.quality == quality
 }
 
 // publish records the outcome of one capture. A failed capture keeps the
@@ -195,7 +201,8 @@ func (st *redroidFrameStore) publish(frame redroidFrame) {
 		st.frame.failures++
 		return
 	}
-	if st.frame.png != nil && frame.digest != "" && st.frame.digest == frame.digest {
+	if st.frame.jpeg != nil && frame.digest != "" &&
+		st.frame.digest == frame.digest && st.frame.quality == frame.quality {
 		st.frame.at = frame.at
 		st.frame.err = nil
 		st.frame.capture = frame.capture
@@ -280,18 +287,18 @@ func (st *redroidFrameStore) noteFailure(serial string, err error) {
 // once and asks the device for the next picture in the background, so the
 // viewer never waits for a screencap that costs more than the poll
 // interval.
-func (s *Service) redroidViewerFrame(ctx context.Context, spec Spec, view redroidDisplay) (redroidFrame, error) {
+func (s *Service) redroidViewerFrame(ctx context.Context, spec Spec, view redroidDisplay, quality int) (redroidFrame, error) {
 	key := redroidDisplayKey(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))
 	store := s.redroidFrameStoreFor(key, view.ADBPort)
 	if store == nil {
-		return s.captureRedroidViewerFrame(ctx, nil, view, false)
+		return s.captureRedroidViewerFrame(ctx, nil, view, false, quality)
 	}
 	frame := store.snapshot()
 	switch {
-	case len(frame.png) == 0:
+	case len(frame.jpeg) == 0:
 		// Nothing has been photographed yet. The viewer waits for the
 		// first picture once.
-		fresh, err := s.captureRedroidViewerFrame(ctx, store, view, false)
+		fresh, err := s.captureRedroidViewerFrame(ctx, store, view, false, quality)
 		if err != nil {
 			return redroidFrame{}, err
 		}
@@ -312,7 +319,7 @@ func (s *Service) redroidViewerFrame(ctx context.Context, spec Spec, view redroi
 		// refresh hurries instead, and a failed capture stays in the
 		// frame so the viewer is told the screen stopped refreshing.
 		if redroidFrameRefreshAllowed && store.startRefresh() {
-			go s.refreshRedroidViewerFrame(store, view)
+			go s.refreshRedroidViewerFrame(store, view, quality)
 		}
 		return frame, nil
 	}
@@ -321,7 +328,7 @@ func (s *Service) redroidViewerFrame(ctx context.Context, spec Spec, view redroi
 // refreshRedroidViewerFrame is the background capture behind one poll. It
 // runs the device's screencap at a lower priority than a person or a
 // Computer Use shot, and it only runs while somebody is polling.
-func (s *Service) refreshRedroidViewerFrame(store *redroidFrameStore, view redroidDisplay) {
+func (s *Service) refreshRedroidViewerFrame(store *redroidFrameStore, view redroidDisplay, quality int) {
 	defer store.endRefresh()
 	ctx, cancel := context.WithTimeout(context.Background(), redroidCaptureTimeout)
 	defer cancel()
@@ -346,7 +353,7 @@ func (s *Service) refreshRedroidViewerFrame(store *redroidFrameStore, view redro
 		return
 	case <-time.After(delay):
 	}
-	frame, err := s.captureRedroidViewerFrame(ctx, store, view, true)
+	frame, err := s.captureRedroidViewerFrame(ctx, store, view, true, quality)
 	if err != nil {
 		store.noteFailure(view.Serial, err)
 		store.publish(redroidFrame{err: err, port: view.ADBPort})
@@ -402,32 +409,49 @@ func RedroidFrameGapFromEnv(raw string) time.Duration {
 // for the viewer. A screen that did not change keeps the picture the
 // viewer already has: the capture is compared first, so a still screen is
 // not encoded again.
-func (s *Service) captureRedroidViewerFrame(ctx context.Context, store *redroidFrameStore, view redroidDisplay, background bool) (redroidFrame, error) {
+func (s *Service) captureRedroidViewerFrame(ctx context.Context, store *redroidFrameStore, view redroidDisplay, background bool, quality int) (redroidFrame, error) {
 	started := time.Now()
 	png, err := s.captureRedroidScreenAs(ctx, view.ADBPort, background)
 	if err != nil {
 		return redroidFrame{err: err, port: view.ADBPort, capture: time.Since(started)}, err
 	}
+	// captured is how long the device took to be photographed. The
+	// encode below is not part of it: the viewer reads the capture time
+	// as the device's cost.
+	captured := time.Since(started)
 	digest := redroidFrameHash(png)
 	at := time.Now()
-	if store != nil && store.unchanged(digest) {
+	if store != nil && store.unchanged(digest, quality) {
 		// The screen did not change. The bytes the viewer holds are
 		// still the right ones, so nothing is encoded and nothing is
 		// sent.
 		return redroidFrame{
 			digest:  digest,
+			quality: quality,
 			at:      at,
 			port:    view.ADBPort,
-			capture: time.Since(started),
+			capture: captured,
 		}, nil
 	}
+	// The viewer gets a JPEG of the capture. The PNG of an animating
+	// phone screen is much bigger than the same picture in JPEG
+	// (measured on the production phone: an 878 KB PNG against a 163 KB
+	// JPEG), and this route crosses the internet to the viewer: the
+	// smaller picture arrives sooner, so the viewer shows a fresher
+	// screen. The encode runs here, inside the capture, so it is paid
+	// once per capture and never per poll.
+	encoded, err := redroidViewerJPEG(png, quality)
+	if err != nil {
+		return redroidFrame{err: err, port: view.ADBPort, capture: captured}, err
+	}
 	return redroidFrame{
-		png:     png,
+		jpeg:    encoded,
+		quality: quality,
 		at:      at,
 		port:    view.ADBPort,
 		digest:  digest,
-		token:   redroidFrameHash(png),
-		capture: time.Since(started),
+		token:   redroidFrameHash(encoded),
+		capture: captured,
 	}, nil
 }
 
@@ -456,7 +480,7 @@ func redroidFrameHash(data []byte) string {
 // refreshing. A stale picture is still delivered: the viewer keeps the
 // last thing it saw and says so.
 func redroidFrameState(frame redroidFrame) string {
-	if len(frame.png) == 0 {
+	if len(frame.jpeg) == 0 {
 		return "unavailable"
 	}
 	if frame.err != nil {
