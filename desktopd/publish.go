@@ -123,7 +123,7 @@ func tunnelEndpoint(base, userKey, kind, token, tail, rawQuery string) (string, 
 	if err != nil || parsed.Host == "" {
 		return "", fmt.Errorf("%w: public desktop url is invalid", ErrInvalid)
 	}
-	if !desktop.ValidUserKey(userKey) || (kind != "cdp" && kind != "vnc") {
+	if !desktop.ValidUserKey(userKey) || (kind != "cdp" && kind != "vnc" && kind != redroidH264Kind) {
 		return "", fmt.Errorf("%w: desktop tunnel is invalid", ErrInvalid)
 	}
 	if strings.Contains(tail, "..") || strings.Contains(tail, `\`) || strings.Contains(tail, "?") {
@@ -214,6 +214,12 @@ func (s *Service) serveTunnel(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		kind = rest
 		restPath = ""
+	}
+	if kind == redroidH264Kind {
+		// The redroid stream is served by this process, not by a
+		// container: the device has no gate to forward to.
+		s.serveRedroidH264(w, r, userKey, restPath)
+		return
 	}
 	var containerPort string
 	switch kind {

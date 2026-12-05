@@ -449,6 +449,14 @@ func RedroidScreencapArgs(hostPort int) []string {
 	return RedroidADBArgs(hostPort, "exec-out", "screencap", "-p")
 }
 
+// RedroidScreencapRawArgs captures the Android screen as raw pixels on
+// stdout: a 16 byte header followed by the RGBA bytes. The device does no
+// PNG encoding on this path, which is the only reason it is fast enough
+// for a video stream.
+func RedroidScreencapRawArgs(hostPort int) []string {
+	return RedroidADBArgs(hostPort, "exec-out", "screencap")
+}
+
 // redroidOrientationGeometry returns the width/height the display must be
 // set to for an orientation, given the device profile's natural frame. A
 // portrait orientation is the smaller edge first; landscape is the larger

@@ -141,7 +141,7 @@ func TestViewStateAnswersTheRedroidContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.State != DesktopRunning || session.Novnc != "" {
+	if session.State != DesktopRunning || !strings.HasSuffix(session.Novnc, "/h264/h264.html") {
 		t.Fatalf("redroid view state=%q novnc=%q", session.State, session.Novnc)
 	}
 	if session.DesktopType != desktop.BotDesktopTypeAndroidPhone || session.DeviceName != "手机" {
@@ -226,7 +226,7 @@ func TestViewStateRunningContainerWithoutADBIsNotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.State != DesktopRunning || session.Novnc != "" {
+	if session.State != DesktopRunning || !strings.HasSuffix(session.Novnc, "/h264/h264.html") {
 		t.Fatalf("adb-ready view state=%q novnc=%q", session.State, session.Novnc)
 	}
 }

@@ -132,10 +132,23 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 	s.rememberRedroidDisplay(spec, resolved)
 	log.Printf("[desktopd] redroid ready tenant=%s user=%s bot=%s kind=%s serial=%s",
 		spec.TenantID, spec.UserID, spec.BotID, resolved.Kind, desktop.RedroidADBSerial(resolved.ADBPort))
+	// The device has no browser page, so the picture it publishes is
+	// its H.264 stream. Hub gates that URL like a noVNC page and the
+	// player streams it instead of polling frames.
+	novnc := ""
+	view, viewOK := s.redroidDisplayOf(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))
+	if viewOK {
+		if url, err := s.redroidH264URL(view.UserKey); err == nil {
+			novnc = url
+		} else {
+			log.Printf("[desktopd] redroid %s has no h264 url: %v", view.Serial, err)
+		}
+	}
 	return Session{
 		Display:   desktop.RedroidADBSerial(resolved.ADBPort),
 		Container: resolved.Container,
 		State:     "running",
+		Novnc:     novnc,
 	}, nil
 }
 
@@ -461,6 +474,13 @@ func redroidConnectOK(out string) bool {
 // updated when the container opens and again after a rotation, so a later
 // screen_info does not have to wait on adb.
 type redroidDisplay struct {
+	// TenantID and DesktopUser name the display. The H.264 stream
+	// publishes it under a derived key, so the stream route can find the
+	// device again.
+	TenantID    string
+	DesktopUser string
+	// UserKey is the published identity of this display.
+	UserKey     string
 	DesktopType string
 	Kind        desktop.RedroidDeviceKind
 	Orientation desktop.RedroidOrientation
@@ -487,7 +507,12 @@ func (s *Service) rememberRedroidDisplay(spec Spec, resolved desktop.RedroidReso
 	if s.redroidDisplays == nil {
 		s.redroidDisplays = map[string]redroidDisplay{}
 	}
-	s.redroidDisplays[redroidDisplayKey(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))] = redroidDisplay{
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	userKey, _ := desktop.UserKey(spec.TenantID, desktopUser)
+	s.redroidDisplays[redroidDisplayKey(spec.TenantID, desktopUser)] = redroidDisplay{
+		TenantID:    spec.TenantID,
+		DesktopUser: desktopUser,
+		UserKey:     userKey,
 		DesktopType: resolved.Spec.DesktopType,
 		Kind:        resolved.Kind,
 		Orientation: resolved.Orient,
@@ -570,6 +595,23 @@ func (s *Service) redroidDisplayOf(tenantID, desktopUser string) (redroidDisplay
 	defer s.redroidMu.Unlock()
 	view, ok := s.redroidDisplays[redroidDisplayKey(tenantID, desktopUser)]
 	return view, ok
+}
+
+// redroidDisplayByUserKey finds a display by the key it is published
+// under. The H.264 stream route carries that key and nothing else, so the
+// device is found without the tenant and the bot travelling in the path.
+func (s *Service) redroidDisplayByUserKey(userKey string) (redroidDisplay, bool) {
+	if s == nil || strings.TrimSpace(userKey) == "" {
+		return redroidDisplay{}, false
+	}
+	s.redroidMu.Lock()
+	defer s.redroidMu.Unlock()
+	for _, view := range s.redroidDisplays {
+		if view.UserKey == userKey {
+			return view, true
+		}
+	}
+	return redroidDisplay{}, false
 }
 
 // redroidScreenCtl answers screen_info, and a rotation, for one bot's redroid

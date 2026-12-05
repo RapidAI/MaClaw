@@ -1,0 +1,304 @@
+package desktopd
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+)
+
+// testAnnexBStream is one encoder's output: a parameter set, a picture and
+// a delta. The SPS says baseline, level 3.1, so the codec string is
+// avc1.42C01F.
+func testAnnexBStream() []byte {
+	var out []byte
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xAA)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10)
+	out = append(out, 0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x00, 0x20)
+	return out
+}
+
+// The splitter must hand out whole access units: the parameter sets and
+// the picture in front of them, and the delta on its own.
+func TestRedroidH264SplitterSplitsAccessUnits(t *testing.T) {
+	splitter := &redroidH264Splitter{}
+	units := splitter.feed(testAnnexBStream())
+	units = append(units, splitter.close()...)
+	if len(units) != 2 {
+		t.Fatalf("got %d units, want 2", len(units))
+	}
+	if !units[0].Key || units[1].Key {
+		t.Fatalf("key flags %v %v", units[0].Key, units[1].Key)
+	}
+	if units[0].Codec != "avc1.42C01F" {
+		t.Fatalf("codec %q", units[0].Codec)
+	}
+	first := units[0].Data
+	if !bytes.Contains(first, []byte{0x67, 0x42, 0xC0, 0x1F}) {
+		t.Fatalf("the key frame has no parameter set: %x", first)
+	}
+	if !bytes.Contains(first, []byte{0x65, 0x88, 0x84}) {
+		t.Fatalf("the key frame has no picture: %x", first)
+	}
+	if bytes.Contains(units[1].Data, []byte{0x67}) {
+		t.Fatalf("the delta carries a parameter set: %x", units[1].Data)
+	}
+	if !bytes.HasPrefix(units[1].Data, redroidH264StartCode) {
+		t.Fatalf("the delta has no start code: %x", units[1].Data)
+	}
+}
+
+// A frame that is split across two reads must come out once, whole.
+func TestRedroidH264SplitterKeepsAFrameSplitAcrossReads(t *testing.T) {
+	stream := testAnnexBStream()
+	splitter := &redroidH264Splitter{}
+	var units []redroidH264Unit
+	for _, chunk := range [][]byte{stream[:7], stream[7:19], stream[19:]} {
+		units = append(units, splitter.feed(chunk)...)
+	}
+	units = append(units, splitter.close()...)
+	if len(units) != 2 {
+		t.Fatalf("got %d units, want 2", len(units))
+	}
+	if !units[0].Key || !bytes.Contains(units[0].Data, []byte{0x65, 0x88, 0x84}) {
+		t.Fatalf("the split key frame is broken: %x", units[0].Data)
+	}
+}
+
+// An encoder that writes the parameter sets only once still leaves a
+// playable stream: every key frame carries them.
+func TestRedroidH264SplitterPutsTheParameterSetsInFrontOfEveryKeyFrame(t *testing.T) {
+	stream := testAnnexBStream()
+	// A second key frame without its own parameter sets.
+	stream = append(stream, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x11)
+	splitter := &redroidH264Splitter{}
+	units := splitter.feed(stream)
+	units = append(units, splitter.close()...)
+	if len(units) != 3 {
+		t.Fatalf("got %d units, want 3", len(units))
+	}
+	if !units[2].Key || !bytes.Contains(units[2].Data, []byte{0x67, 0x42, 0xC0, 0x1F}) {
+		t.Fatalf("the second key frame has no parameter set: %x", units[2].Data)
+	}
+}
+
+// The binary envelope is the one the player reads: u32 header length, u32
+// payload length, the JSON header, then the Annex B bytes.
+func TestRedroidH264MessageLayout(t *testing.T) {
+	payload := []byte{0, 0, 0, 1, 0x65, 0x11}
+	msg, err := redroidH264Message(redroidH264Header{Seq: 7, Key: true, TS: 1234, Codec: "avc1.42C01F", W: 540, H: 1200}, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headerLen := binary.BigEndian.Uint32(msg[0:4])
+	payloadLen := binary.BigEndian.Uint32(msg[4:8])
+	if int(payloadLen) != len(payload) {
+		t.Fatalf("payload length %d", payloadLen)
+	}
+	if int(headerLen)+8+len(payload) != len(msg) {
+		t.Fatalf("message length %d", len(msg))
+	}
+	var head redroidH264Header
+	if err := json.Unmarshal(msg[8:8+headerLen], &head); err != nil {
+		t.Fatal(err)
+	}
+	if head.Seq != 7 || !head.Key || head.Codec != "avc1.42C01F" || head.W != 540 || head.H != 1200 {
+		t.Fatalf("header %+v", head)
+	}
+	if !bytes.Equal(msg[8+headerLen:], payload) {
+		t.Fatalf("payload %x", msg[8+headerLen:])
+	}
+}
+
+// The encoder must read raw pixels and write Annex B, and the picture must
+// be yuv420p: baseline has no 4:4:4.
+func TestRedroidH264FFmpegArgs(t *testing.T) {
+	args := redroidH264FFmpegArgs(1080, 2400, 540, 1200, redroidH264FPS)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-f rawvideo", "-pix_fmt rgba", "-s 1080x2400", "-i pipe:0",
+		"scale=540:1200,format=yuv420p", "-c:v libx264", "-profile:v baseline",
+		"-f h264", "pipe:1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args are missing %q: %s", want, joined)
+		}
+	}
+}
+
+// The encoded picture keeps the device's aspect ratio.
+func TestRedroidH264ScaleKeepsTheAspectRatio(t *testing.T) {
+	w, h := redroidH264Scale(1080, 2400, 0)
+	if w != 540 || h != 1200 {
+		t.Fatalf("scale %dx%d", w, h)
+	}
+	w, h = redroidH264Scale(1080, 2400, 300)
+	if w != 300 || h != 666 {
+		t.Fatalf("scale %dx%d", w, h)
+	}
+}
+
+// The stream credential is stable for one display and worthless on
+// another.
+func TestRedroidH264TokenIsStableAndScoped(t *testing.T) {
+	svc := &Service{h264Key: "desktopd-key"}
+	first := svc.redroidH264Token("0123456789abcdef")
+	if first == "" {
+		t.Fatal("no token")
+	}
+	if first != svc.redroidH264Token("0123456789abcdef") {
+		t.Fatal("the token is not stable")
+	}
+	if first == svc.redroidH264Token("fedcba9876543210") {
+		t.Fatal("the token is not scoped to a display")
+	}
+	if (&Service{}).redroidH264Token("0123456789abcdef") != "" {
+		t.Fatal("a service without a key hands out a token")
+	}
+}
+
+// nopWriteCloser is a stdin the fake encoder throws away.
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// newRedroidH264Service builds a service with one remembered phone and a
+// stand-in device and encoder.
+func newRedroidH264Service(t *testing.T) (*Service, string) {
+	t.Helper()
+	const tenantID = "t1"
+	const desktopUser = "u1::desk::bot_b1"
+	userKey, err := desktop.UserKey(tenantID, desktopUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{
+		redroidDisplays: map[string]redroidDisplay{},
+	}
+	svc.redroidDisplays[redroidDisplayKey(tenantID, desktopUser)] = redroidDisplay{
+		TenantID:    tenantID,
+		DesktopUser: desktopUser,
+		UserKey:     userKey,
+		DesktopType: desktop.BotDesktopTypeAndroidPhone,
+		Width:       64,
+		Height:      32,
+		Serial:      desktop.RedroidADBSerial(43285),
+		ADBPort:     43285,
+		ADBReady:    true,
+	}
+	svc.RunHostBytes = func(ctx context.Context, args ...string) ([]byte, string, error) {
+		time.Sleep(5 * time.Millisecond)
+		return make([]byte, redroidH264RawHeader+64*32*4), "", nil
+	}
+	svc.RunHostStream = func(ctx context.Context, name string, args []string) (io.WriteCloser, io.ReadCloser, error) {
+		return nopWriteCloser{io.Discard}, io.NopCloser(bytes.NewReader(testAnnexBStream())), nil
+	}
+	return svc, userKey
+}
+
+// The stream route answers the player page and the video socket, and only
+// for the display's own credential.
+func TestRedroidH264StreamServesThePictureOverTheSocket(t *testing.T) {
+	svc, userKey := newRedroidH264Service(t)
+	srv := httptest.NewServer(Handler(svc, "desktopd-key", "", nil, nil))
+	defer srv.Close()
+	base := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// A wrong credential is refused before the upgrade.
+	bad := http.Header{}
+	bad.Set("Authorization", "Bearer wrong")
+	if _, resp, err := websocket.DefaultDialer.Dial(base+"/v1/desktops/tunnel/"+userKey+"/h264/h264", bad); err == nil {
+		t.Fatal("a wrong credential was accepted")
+	} else if resp != nil && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+
+	// The player page is a document.
+	page, err := http.Get(srv.URL + "/v1/desktops/tunnel/" + userKey + "/h264/h264.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Body.Close()
+	if page.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the page without a credential answered %d", page.StatusCode)
+	}
+
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+svc.redroidH264Token(userKey))
+	conn, _, err := websocket.DefaultDialer.Dial(base+"/v1/desktops/tunnel/"+userKey+"/h264/h264", header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+
+	kind, data, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != websocket.TextMessage {
+		t.Fatalf("first message kind %d", kind)
+	}
+	var hello map[string]any
+	if err := json.Unmarshal(data, &hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello["proto"] != "maclaw-h264/1" {
+		t.Fatalf("hello %v", hello)
+	}
+	if hello["display_state"] != "running" {
+		t.Fatalf("display state %v", hello["display_state"])
+	}
+
+	kind, data, err = conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != websocket.BinaryMessage {
+		t.Fatalf("frame kind %d", kind)
+	}
+	headerLen := binary.BigEndian.Uint32(data[0:4])
+	payloadLen := binary.BigEndian.Uint32(data[4:8])
+	var head redroidH264Header
+	if err := json.Unmarshal(data[8:8+headerLen], &head); err != nil {
+		t.Fatal(err)
+	}
+	if !head.Key || head.Codec != "avc1.42C01F" {
+		t.Fatalf("frame header %+v", head)
+	}
+	if int(payloadLen) == 0 || !bytes.Contains(data[8+headerLen:], []byte{0x65}) {
+		t.Fatalf("frame payload %x", data[8+headerLen:])
+	}
+}
+
+// The published URL carries the tunnel shape the Hub handoff proxy
+// expects, and the credential the proxy hands back.
+func TestRedroidH264URLUsesTheTunnelShape(t *testing.T) {
+	svc := &Service{h264Key: "desktopd-key"}
+	svc.PublicURL = "https://desktop.example.com"
+	userKey, err := desktop.UserKey("t1", "u1::desk::bot_b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, err := svc.redroidH264URL(userKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(url, "/v1/desktops/tunnel/"+userKey+"/h264/h264.html") {
+		t.Fatalf("url %q", url)
+	}
+	if !strings.Contains(url, "desktop:"+svc.redroidH264Token(userKey)+"@") {
+		t.Fatalf("url %q carries no credential", url)
+	}
+}
