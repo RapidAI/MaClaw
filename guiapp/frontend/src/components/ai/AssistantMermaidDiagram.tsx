@@ -2,10 +2,23 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { localizeText } from "./aiAssistantI18n";
 import { Z } from "../ui/zIndex";
-import { relativeLuminance, type Theme } from "./aiAssistantPanelTheme";
+import { type Theme } from "./aiAssistantPanelTheme";
 import { chatCodeWellStyle, codeFenceInnerStyle, codeFenceScrollUnderLangStyle } from "./assistantCodeFence";
 import { copyTextToClipboard } from "./AssistantReplyCopyButton";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
+import {
+    getMermaidTheme,
+    mermaidIsDark,
+    MERMAID_FONT,
+    MERMAID_STYLE_COLOR,
+    paintMermaidKatexInk,
+    reinforceMermaidSvg,
+} from "./mermaidDiagramStyle";
+
+// The diagram style lives in one module so the chat card and the document
+// preview paint the same picture. These re-exports keep the older import
+// paths working.
+export { getMermaidTheme, paintMermaidKatexInk, reinforceMermaidSvg };
 
 let mermaidModule: any = null;
 let mermaidModulePromise: Promise<any> | null = null;
@@ -464,335 +477,6 @@ function getMermaid(): Promise<any> {
     return mermaidModulePromise;
 }
 
-type Rgb = { r: number; g: number; b: number };
-
-function parseHexColor(color: string): Rgb | null {
-    const match = color.trim().match(/^#([\da-f]{3}|[\da-f]{6})$/i);
-    if (!match) return null;
-    const hex = match[1].length === 3 ? match[1].split("").map((channel) => channel + channel).join("") : match[1];
-    return {
-        r: Number.parseInt(hex.slice(0, 2), 16),
-        g: Number.parseInt(hex.slice(2, 4), 16),
-        b: Number.parseInt(hex.slice(4, 6), 16),
-    };
-}
-
-function hexColor(rgb: Rgb): string {
-    const channel = (value: number) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0");
-    return `#${channel(rgb.r)}${channel(rgb.g)}${channel(rgb.b)}`;
-}
-
-function mixRgb(base: Rgb, accent: Rgb, accentShare: number): Rgb {
-    const keep = 1 - accentShare;
-    return {
-        r: base.r * keep + accent.r * accentShare,
-        g: base.g * keep + accent.g * accentShare,
-        b: base.b * keep + accent.b * accentShare,
-    };
-}
-
-function colorSpread(rgb: Rgb): number {
-    return Math.max(rgb.r, rgb.g, rgb.b) - Math.min(rgb.r, rgb.g, rgb.b);
-}
-
-/** A blue seed for themes whose own accent is gray. Hue rotation of gray stays gray. */
-const MERMAID_COLOR_SEED = "#3b82f6";
-
-function mermaidAccent(theme: Theme): Rgb {
-    for (const candidate of [theme.linkColor, theme.btnColor, theme.sendBtnBg]) {
-        const rgb = parseHexColor(candidate);
-        if (rgb && colorSpread(rgb) >= 28) return rgb;
-    }
-    return parseHexColor(MERMAID_COLOR_SEED) as Rgb;
-}
-
-function mermaidIsDark(theme: Theme): boolean {
-    if (typeof theme.isDark === "boolean") return theme.isDark;
-    const bg = parseHexColor(theme.fieldBg) || parseHexColor(theme.bg);
-    if (!bg) return false;
-    return (0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b) / 255 < 0.45;
-}
-
-function contrastRatio(foreground: string, background: string): number {
-    const fg = relativeLuminance(foreground);
-    const bg = relativeLuminance(background);
-    if (fg == null || bg == null) return 1;
-    const lighter = Math.max(fg, bg);
-    const darker = Math.min(fg, bg);
-    return (lighter + 0.05) / (darker + 0.05);
-}
-
-/** Bubble text is tuned for the chat surface. On a node or note fill it often
- *  falls under 4.5:1, so keep it only when it still clears that bar. */
-function readableInk(fill: string, preferred: string): string {
-    const background = relativeLuminance(fill);
-    const foreground = relativeLuminance(preferred);
-    if (background != null && foreground != null) {
-        const lighter = Math.max(background, foreground);
-        const darker = Math.min(background, foreground);
-        if ((lighter + 0.05) / (darker + 0.05) >= 4.5) return preferred;
-    }
-    const darkInk = relativeLuminance("#111111") ?? 0;
-    if (background == null) return "#111111";
-    const onDark = (background + 0.05) / (darkInk + 0.05);
-    const onLight = 1.05 / (background + 0.05);
-    return onDark >= onLight ? "#111111" : "#ffffff";
-}
-
-/** Node strokes share the fill's hue, so the raw accent can disappear into it.
- *  Nudge toward black or white only until the stroke clears `minimum` on the fill. */
-function strokeColor(accent: Rgb, fill: string, dark: boolean, minimum = 3): string {
-    const toward: Rgb = dark ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
-    const accentHex = hexColor(accent);
-    if (contrastRatio(accentHex, fill) >= minimum) return accentHex;
-    let lo = 0;
-    let hi = 1;
-    let best = hexColor(toward);
-    for (let step = 0; step < 14; step++) {
-        const mid = (lo + hi) / 2;
-        const candidate = hexColor(mixRgb(accent, toward, mid));
-        if (contrastRatio(candidate, fill) >= minimum) {
-            best = candidate;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    return best;
-}
-
-/** Arrows cross the page and the group fill. A line in the node hue merges
- *  with the box border, so this is a gray of the page that still clears 4.5:1
- *  on every surface it crosses. */
-function neutralLine(surfaces: string[], dark: boolean): string {
-    const toward: Rgb = dark ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
-    const anchor = parseHexColor(surfaces[0]) ?? (dark ? { r: 20, g: 20, b: 20 } : { r: 255, g: 255, b: 255 });
-    const clears = (candidate: string) => surfaces.every((surface) => contrastRatio(candidate, surface) >= 4.5);
-    let lo = 0;
-    let hi = 1;
-    let best = hexColor(toward);
-    for (let step = 0; step < 14; step++) {
-        const mid = (lo + hi) / 2;
-        const candidate = hexColor(mixRgb(anchor, toward, mid));
-        if (clears(candidate)) {
-            best = candidate;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    return best;
-}
-
-/** The quietest neutral that still clears `minimum` against the bubble. */
-function visibleOn(surface: string, dark: boolean, minimum: number): string {
-    const parsed = parseHexColor(surface);
-    const base = parsed ?? (dark ? { r: 15, g: 23, b: 42 } : { r: 255, g: 255, b: 255 });
-    const field = parsed ? surface : hexColor(base);
-    const toward: Rgb = dark ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
-    let lo = 0;
-    let hi = 1;
-    let best = hexColor(toward);
-    for (let step = 0; step < 14; step++) {
-        const mid = (lo + hi) / 2;
-        const candidate = hexColor(mixRgb(base, toward, mid));
-        if (contrastRatio(candidate, field) >= minimum) {
-            best = candidate;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    return best;
-}
-
-function rotateHue(rgb: Rgb, degrees: number): Rgb {
-    const r = rgb.r / 255;
-    const g = rgb.g / 255;
-    const b = rgb.b / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const lightness = (max + min) / 2;
-    const delta = max - min;
-    if (delta === 0) return rgb;
-    const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
-    let hue = 0;
-    if (max === r) hue = ((g - b) / delta) % 6;
-    else if (max === g) hue = (b - r) / delta + 2;
-    else hue = (r - g) / delta + 4;
-    hue = ((hue * 60 + degrees) % 360 + 360) % 360;
-    const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-    const x = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
-    const match = lightness - chroma / 2;
-    let red = 0;
-    let green = 0;
-    let blue = 0;
-    if (hue < 60) { red = chroma; green = x; }
-    else if (hue < 120) { red = x; green = chroma; }
-    else if (hue < 180) { green = chroma; blue = x; }
-    else if (hue < 240) { green = x; blue = chroma; }
-    else if (hue < 300) { red = x; blue = chroma; }
-    else { red = chroma; blue = x; }
-    return { r: (red + match) * 255, g: (green + match) * 255, b: (blue + match) * 255 };
-}
-
-/** Pull a hue-shifted fill toward the page only until the node ink still reads. */
-function holdInk(fill: Rgb, ink: string, paper: Rgb): string {
-    const plain = hexColor(fill);
-    if (contrastRatio(ink, plain) >= 4.5) return plain;
-    let lo = 0;
-    let hi = 1;
-    let best = hexColor(paper);
-    for (let step = 0; step < 14; step++) {
-        const mid = (lo + hi) / 2;
-        const candidate = hexColor(mixRgb(fill, paper, mid));
-        if (contrastRatio(ink, candidate) >= 4.5) {
-            best = candidate;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    return best;
-}
-
-/** A hue can land where neither black nor white quite reaches 4.5:1.
- *  Nudge that fill toward the ink's opposite until the chosen ink clears. */
-function liftContrast(fill: Rgb, ink: string): string {
-    const plain = hexColor(fill);
-    if (contrastRatio(ink, plain) >= 4.5) return plain;
-    const toward: Rgb = (relativeLuminance(ink) ?? 0) > 0.5 ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 };
-    let lo = 0;
-    let hi = 1;
-    let best = hexColor(toward);
-    for (let step = 0; step < 14; step++) {
-        const mid = (lo + hi) / 2;
-        const candidate = hexColor(mixRgb(fill, toward, mid));
-        if (contrastRatio(ink, candidate) >= 4.5) {
-            best = candidate;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    return best;
-}
-
-export function getMermaidTheme(theme: Theme) {
-    const dark = mermaidIsDark(theme);
-    const accent = mermaidAccent(theme);
-    const paper = dark ? { r: 15, g: 23, b: 42 } : { r: 255, g: 255, b: 255 };
-    // A light wash, then a hairline in the same hue. A heavier mix plus a
-    // near-black rim is what makes the boxes look coarse.
-    const primary = hexColor(mixRgb(paper, accent, dark ? 0.38 : 0.22));
-    const note = hexColor(mixRgb(paper, { r: 234, g: 179, b: 8 }, dark ? 0.42 : 0.55));
-    // Groups and edge chips stay in this hue. A full complement turns an
-    // architecture diagram into orange panels and neon green labels.
-    // The active bar is the strongest surface this ink is painted on.
-    const active = hexColor(mixRgb(paper, accent, dark ? 0.72 : 0.62));
-    const ink = readableInk(active, theme.text);
-    const secondary = holdInk(mixRgb(paper, rotateHue(accent, -28), dark ? 0.3 : 0.2), ink, paper);
-    const tertiary = holdInk(mixRgb(paper, accent, dark ? 0.22 : 0.16), ink, paper);
-    const border = strokeColor(accent, primary, dark);
-    const line = neutralLine([theme.fieldBg, tertiary, primary], dark);
-    const done = hexColor(mixRgb(paper, accent, dark ? 0.34 : 0.28));
-    const critAccent: Rgb = { r: 220, g: 38, b: 38 };
-    const crit = hexColor(mixRgb(paper, critAccent, dark ? 0.62 : 0.5));
-    const grid = visibleOn(theme.fieldBg, dark, 3);
-    const themeVariables: Record<string, string | boolean> = {
-            darkMode: dark,
-            background: theme.fieldBg,
-            primaryColor: primary,
-            secondaryColor: secondary,
-            tertiaryColor: tertiary,
-            // The HTML label plate is this field. Left unset, a dark chat
-            // darkens it by 30% after the contrast check.
-            edgeLabelBackground: secondary,
-            secondaryBorderColor: strokeColor(accent, secondary, dark),
-            tertiaryBorderColor: strokeColor(accent, tertiary, dark),
-            fontFamily: MERMAID_FONT,
-            fontSize: "14px",
-            primaryTextColor: ink,
-            classText: ink,
-            primaryBorderColor: border,
-            textColor: theme.text,
-            titleColor: ink,
-            lineColor: line,
-            arrowheadColor: line,
-            // Architecture edges and group boxes default to gray and black.
-            // Black dashes disappear on a dark bubble.
-            archEdgeColor: line,
-            archEdgeArrowColor: line,
-            archGroupBorderColor: line,
-            // Sequence messages read signalColor, which otherwise copies textColor
-            // and stays the bubble gray while flowchart arrows follow lineColor.
-            signalColor: line,
-            sequenceNumberColor: readableInk(line, theme.text),
-            noteBkgColor: note,
-            noteTextColor: readableInk(note, theme.text),
-            // State transition labels otherwise copy textColor and sit on the
-            // hue-shifted chip. Alternate composite regions otherwise stay #efefef.
-            transitionLabelColor: ink,
-            altBackground: theme.fieldBg,
-            // Slice labels use one ink on every wedge. Later wedges are held
-            // to that ink; the default stroke is black and vanishes on a dark wedge.
-            pieSectionTextColor: ink,
-            pieStrokeColor: line,
-            pieOuterStrokeColor: line,
-            pieOpacity: "1",
-            // Task labels sit on the bar. Mermaid's done-bar default is lightgrey,
-            // so in a dark chat the light bubble text disappears on it.
-            taskTextColor: ink,
-            taskTextDarkColor: ink,
-            taskTextClickableColor: ink,
-            activeTaskBkgColor: active,
-            activeTaskBorderColor: strokeColor(accent, active, dark),
-            doneTaskBkgColor: done,
-            doneTaskBorderColor: strokeColor(accent, done, dark),
-            critBkgColor: crit,
-            critBorderColor: strokeColor(critAccent, crit, dark),
-            excludeBkgColor: hexColor(mixRgb(paper, accent, dark ? 0.16 : 0.1)),
-            gridColor: grid,
-            vertLineColor: line,
-    };
-    // Mindmap sections use cScale. Mermaid then darkens that scale by 75% in
-    // dark mode, which turns an already-dark fill black. These overrides are
-    // copied again after that pass. Hue shifts change luminance, so each
-    // section gets its own label color.
-    for (let i = 0; i < 12; i++) {
-        const rotated = mixRgb(paper, rotateHue(accent, i * 30), dark ? 0.4 : 0.22);
-        const label = readableInk(hexColor(rotated), ink);
-        const fill = liftContrast(rotated, label);
-        themeVariables[`cScale${i}`] = fill;
-        themeVariables[`cScaleLabel${i}`] = label;
-        // One label color is painted on every pie wedge.
-        themeVariables[`pie${i + 1}`] = holdInk(rotated, ink, paper);
-        if (i < 8) {
-            themeVariables[`git${i}`] = fill;
-            themeVariables[`gitBranchLabel${i}`] = themeVariables[`cScaleLabel${i}`];
-            // Journey task labels are white, and a section title shares the
-            // bar class, so the stylesheet paints that title with the bar fill.
-            // Hold every bar until the one node ink still reads on it.
-            themeVariables[`fillType${i}`] = holdInk(rotated, ink, paper);
-        }
-    }
-    return {
-        startOnLoad: false,
-        theme: "base",
-        // Chat responses are untrusted model output. Strict mode asks Mermaid to
-        // sanitise diagram labels and disables executable click handlers.
-        securityLevel: "strict",
-        // WebView2 reports MathML support, so Mermaid would emit bare MathML.
-        // Inside a label's foreignObject that MathML does not take KaTeX's
-        // layout. HTML output uses the KaTeX stylesheet already on the page.
-        legacyMathML: true,
-        forceLegacyMathML: true,
-        suppressErrorRendering: true,
-        fontFamily: MERMAID_FONT,
-        themeVariables,
-    };
-}
-
 /**
  * Canonical diagram-type keywords, keyed by lower-case alias.
  *
@@ -891,9 +575,6 @@ function errorMessage(reason: unknown, lang?: string): string {
         : localizeText(lang, "Unable to render this Mermaid diagram.", "无法渲染此 Mermaid 图表。", "無法渲染此 Mermaid 圖表。");
 }
 
-const MERMAID_FONT = 'system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-const MERMAID_STYLE_COLOR = /^#[0-9a-fA-F]{6}$/;
-
 /** The bitmap behind a diagram. Arrows are a gray of this surface. */
 export function mermaidRasterPaper(fieldBg: string | undefined): string {
     return fieldBg && MERMAID_STYLE_COLOR.test(fieldBg) ? fieldBg : "#ffffff";
@@ -914,60 +595,6 @@ export function mermaidHairlineStroke(viewBoxWidth: number, displayWidth: number
     const unit = viewBoxWidth / displayWidth;
     const rounded = Math.round(unit * 100) / 100;
     return rounded > 0 ? rounded : unit;
-}
-
-function nodeRim(nodeStroke: number): number {
-    if (!Number.isFinite(nodeStroke) || !(nodeStroke > 0) || nodeStroke > 1) return 1;
-    return nodeStroke;
-}
-
-function mermaidKatexInkCss(scope: string, ink: string): string {
-    // Mermaid paints every .node path, including KaTeX glyph strokes, and then
-    // forces those strokes black at 1px. The formula follows the node ink.
-    return `${scope} .katex{color:inherit}${scope} .node .katex path{fill:${ink};stroke:${ink};stroke-width:0.04em}`;
-}
-
-/** Same KaTeX ink override for a diagram that does not go through reinforceMermaidSvg. */
-export function paintMermaidKatexInk(svg: string, ink: string): string {
-    if (!MERMAID_STYLE_COLOR.test(ink)) return svg;
-    const id = svg.match(/<svg\b[^>]*\sid="([^"]+)"/)?.[1];
-    const close = svg.lastIndexOf("</svg>");
-    if (!id || close < 0 || !/^[A-Za-z_][\w-]*$/.test(id)) return svg;
-    const css = mermaidKatexInkCss(`#${id}`, ink);
-    return `${svg.slice(0, close)}<style>${css}</style>${svg.slice(close)}`;
-}
-
-/** Mermaid prefixes every diagram rule with the svg id. One id beats any
- *  number of classes on the page, so the overrides have to live in the svg. */
-export function reinforceMermaidSvg(svg: string, theme: Theme, nodeStroke = 1): string {
-    const id = svg.match(/<svg\b[^>]*\sid="([^"]+)"/)?.[1];
-    const close = svg.lastIndexOf("</svg>");
-    if (!id || close < 0 || !/^[A-Za-z_][\w-]*$/.test(id)) return svg;
-    const variables = getMermaidTheme(theme).themeVariables;
-    const ink = String(variables.primaryTextColor);
-    const chip = String(variables.secondaryColor);
-    const line = String(variables.lineColor);
-    const paper = theme.fieldBg;
-    if (![ink, chip, line, paper].every((color) => MERMAID_STYLE_COLOR.test(color))) return svg;
-    const scope = `#${id}`;
-    const css = [
-        `${scope} .statediagram .edgeLabel{color:${ink}}`,
-        `${scope} .stateGroup .alt-composit{fill:${paper}}`,
-        `${scope} [class*="section-edge-"]{stroke:${line}}`,
-        `${scope} .edgeLabel .label rect,${scope} .edgeLabel .labelBkg,${scope} .labelBkg>.edgeLabel{opacity:1;background-color:${chip};fill:${chip};color:${ink}}`,
-        `${scope} .arrowMarkerPath:not([fill]){fill:${line}}`,
-        `${scope} .arrowMarkerPath:not([stroke]){stroke:${line}}`,
-        `${scope} text.journey-section,${scope} [class*="task-type-"]~text.task{fill:${ink}}`,
-        // Mindmap depth connectors are 17px, 14px, 11px. Section lines are 3px.
-        // Only those. A blanket .edge rule would also thin architecture and timeline.
-        `${scope} [class*="edge-depth-"],${scope} .mindmap-node line{stroke-width:1.25px}`,
-        `${scope} .edgePath .path{stroke-width:1px}`,
-        // Node rims use the column's pixel in drawing units. Connector lines
-        // stay at 1 unit so they keep the same scale as their arrowheads.
-        `${scope} .node rect,${scope} .node circle,${scope} .node ellipse,${scope} .node polygon,${scope} .node path,${scope} .cluster rect,${scope} .stateGroup rect,${scope} .entityBox,${scope} .transition{stroke-width:${nodeRim(nodeStroke)}px}`,
-        mermaidKatexInkCss(scope, ink),
-    ].join("");
-    return `${svg.slice(0, close)}<style>${css}</style>${svg.slice(close)}`;
 }
 
 async function renderDiagram(

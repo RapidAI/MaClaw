@@ -4,7 +4,8 @@ import { normalizeWorkflowPhaseID, FALLBACK_NON_DOCUMENT_PHASE_IDS } from "./wor
 import { isChineseLang, localizeText, normalizeLang } from "../../i18n";
 import { WORKFLOW_PHASE_META } from "./workflowPhaseMeta.generated";
 import { withMarkdownProseTheme } from "./markdownPreviewInk";
-import { canonicalMermaidDiagramKeyword, paintMermaidKatexInk } from "./AssistantMermaidDiagram";
+import { canonicalMermaidDiagramKeyword } from "./AssistantMermaidDiagram";
+import { getMermaidTheme, reinforceMermaidSvg, type MermaidThemeSource } from "./mermaidDiagramStyle";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
 
 // ── Mermaid (local npm package, no network required) ──
@@ -26,28 +27,21 @@ function getMermaid(): Promise<any> {
     return mermaidInitPromise;
 }
 
-function mermaidThemeConfig(theme: DocPreviewTheme) {
+/** The chat card and this preview share one diagram style. Only the
+ *  surface and the accent come from this panel, so both read as the same
+ *  picture in the same light or dark mode. */
+export function mermaidDiagramSource(theme: DocPreviewTheme): MermaidThemeSource {
     return {
-        startOnLoad: false,
-        theme: "base",
-        securityLevel: "strict",
-        legacyMathML: true,
-        forceLegacyMathML: true,
-        suppressErrorRendering: true,
-        themeVariables: {
-            background: theme.bg,
-            primaryColor: theme.accentBg,
-            primaryTextColor: theme.text,
-            primaryBorderColor: theme.accentColor,
-            secondaryColor: theme.codeBg,
-            tertiaryColor: theme.headerBg,
-            lineColor: theme.border,
-            textColor: theme.text,
-            mainBkg: theme.codeBg,
-            nodeBorder: theme.border,
-            clusterBkg: theme.headerBg,
-            clusterBorder: theme.border,
-        },
+        bg: theme.bg,
+        fieldBg: theme.bg,
+        text: theme.text,
+        linkColor: theme.linkColor,
+        accentColor: theme.diagramAccent || theme.accentColor,
+        // The panel's own flag collapses to a plain false when the app theme
+        // does not set one, and the dark schemes do not. The surface knows
+        // better than that flag, so an unset flag is left unset and the
+        // diagram reads its own background.
+        isDark: theme.isDark === true ? true : undefined,
     };
 }
 
@@ -76,9 +70,10 @@ async function renderMermaid(
                     resolveRender(null);
                     return;
                 }
-                m.initialize(mermaidThemeConfig(theme));
+                const source = mermaidDiagramSource(theme);
+                m.initialize(getMermaidTheme(source));
                 const { svg } = await m.render(id, typesetMermaidLabelMath(code), container);
-                resolveRender(paintMermaidKatexInk(svg, theme.text));
+                resolveRender(reinforceMermaidSvg(svg, source));
             } catch (error) {
                 rejectRender(error);
             }
@@ -242,6 +237,9 @@ export interface DocPreviewTheme {
     headerBg: string;
     accentColor: string;
     accentBg: string;
+    /** The app accent, kept out of the greyscale prose recolouring so a
+     *  diagram in this panel still follows the interface it sits in. */
+    diagramAccent?: string;
     accentText?: string;
     successColor?: string;
     successBg?: string;

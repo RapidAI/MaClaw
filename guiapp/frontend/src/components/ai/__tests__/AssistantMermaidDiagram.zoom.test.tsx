@@ -41,6 +41,7 @@ import {
     shiftMermaidPreviewPan,
     stepMermaidZoom,
 } from "../AssistantMermaidDiagram";
+import { mermaidDiagramPalette } from "../mermaidDiagramStyle";
 
 // The shape Mermaid 11 emits for `flowchart` with the default config: the root
 // carries width="100%" plus an inline max-width cap. The cap is Mermaid's
@@ -863,8 +864,74 @@ describe("reinforceMermaidSvg", () => {
         const hairline = reinforceMermaidSvg(svg, lightTheme, 0.5);
         expect(hairline).toContain("stroke-width:0.5px");
         expect(hairline).toContain("#mermaid-1 .transition{stroke-width:0.5px}");
-        expect(hairline).toContain(".edgePath .path{stroke-width:1px}");
+        expect(hairline).toContain(".edgePath .path{stroke-width:1.5px}");
         expect(next.endsWith("</svg>")).toBe(true);
+    });
+
+    it("paints the nodes from the shared palette", () => {
+        const svg = '<svg id="mermaid-2" width="10" height="10"></svg>';
+        const next = reinforceMermaidSvg(svg, lightTheme);
+        const palette = mermaidDiagramPalette(lightTheme);
+        expect(palette.length).toBeGreaterThan(1);
+        // One gradient per colourway, all scoped to this diagram.
+        for (let index = 0; index < palette.length; index++) {
+            expect(next).toContain(`id="mermaid-2-grad${index}"`);
+            expect(next).toContain(`#mermaid-2 .nodes > g:nth-child(${palette.length}n+${index + 1})`);
+            expect(next).toContain(palette[index].rim);
+        }
+        // The nodes sit on the page with a soft shadow under them.
+        expect(next).toContain("filter:url(#mermaid-2-shadow)");
+        expect(next).toContain("<feDropShadow");
+    });
+
+    it("paints the fill path and the rim path of a node separately", () => {
+        const svg = '<svg id="mermaid-3" width="10" height="10"></svg>';
+        const next = reinforceMermaidSvg(svg, lightTheme);
+        // Mermaid draws a rounded node as a group of two paths: one carries
+        // the fill, the other the rim. Painting both on both paths doubles
+        // the rim and lets the fill show through it.
+        expect(next).toContain('#mermaid-3 .nodes > g > .label-container > path[stroke="none"]{fill:');
+        expect(next).toContain('#mermaid-3 .nodes > g > .label-container > path[fill="none"]{fill:none;stroke:');
+        // One shadow for the node, not one for every path inside it.
+        expect(next).toContain("#mermaid-3 .nodes > g > .label-container{filter:url(#mermaid-3-shadow)}");
+        expect(next).not.toContain(".label-container > path{filter:");
+        // A square node and a rounded one are both rectangles in Mermaid's
+        // output, so they take the same radius.
+        expect(next).toContain("rx:10px");
+        // The shape list repeated the container selectors that the group
+        // already covers.
+        expect(next).not.toContain("rect.label-container");
+        expect(next).not.toContain("polygon.label-container");
+    });
+
+    it("gives the ER row bands their own tints", () => {
+        const light = getMermaidTheme(lightTheme).themeVariables;
+        const dark = getMermaidTheme({ ...darkTheme, isDark: true }).themeVariables;
+        // Mermaid derives the row bands of an ER entity from the node colour
+        // by forcing the lightness to 100%, which turns a soft accent tint
+        // into a saturated cyan. The rows take their own tints instead.
+        for (const variables of [light, dark]) {
+            expect(String(variables.rowOdd)).toMatch(/^#[0-9a-f]{6}$/);
+            expect(String(variables.rowEven)).toMatch(/^#[0-9a-f]{6}$/);
+            expect(String(variables.rowOdd)).not.toBe(String(variables.rowEven));
+            expect(String(variables.rowOdd)).not.toBe(String(variables.primaryColor));
+        }
+        expect(String(light.rowOdd)).not.toBe(String(dark.rowOdd));
+    });
+
+    it("keeps the gradient and the shadow when the preview copy is renamed", () => {
+        const svg = reinforceMermaidSvg('<svg id="mermaid-9" width="10" height="10"></svg>', lightTheme);
+        const copy = namespaceSvgIds(svg, "pv");
+        // The full-screen preview renames every id. A gradient or a shadow
+        // that keeps the old name silently drops the node back to a flat
+        // fill, so the references have to follow the rename.
+        expect(copy).toContain('id="mermaid-9-grad0-pv"');
+        expect(copy).toContain("url(#mermaid-9-grad0-pv)");
+        expect(copy).toContain('id="mermaid-9-shadow-pv"');
+        expect(copy).toContain("filter:url(#mermaid-9-shadow-pv)");
+        expect(copy).toContain("#mermaid-9-pv .nodes > g:nth-child");
+        expect(copy).not.toContain("url(#mermaid-9-grad0)");
+        expect(copy).not.toContain("url(#mermaid-9-shadow)");
     });
 
     it("leaves a diagram without an id untouched", () => {
@@ -897,15 +964,18 @@ describe("getMermaidTheme", () => {
         const light = getMermaidTheme(lightTheme).themeVariables;
         const dark = getMermaidTheme({ ...darkTheme, isDark: true }).themeVariables;
         expect(light.primaryColor).toMatch(/^#[0-9a-f]{6}$/);
-        expect(spread(light.primaryColor)).toBeGreaterThan(24);
-        expect(spread(dark.primaryColor)).toBeGreaterThan(24);
+        // The node surface is a soft tint of the accent, not a flat block,
+        // so it stays light enough for the panel ink to read on it.
+        expect(spread(light.primaryColor)).toBeGreaterThan(8);
+        expect(spread(dark.primaryColor)).toBeGreaterThan(8);
         expect(light.primaryColor).not.toBe(lightTheme.fieldBg);
         expect(light).not.toHaveProperty("mainBkg");
-        expect(light).not.toHaveProperty("clusterBkg");
-        expect(spread(String(light.secondaryColor))).toBeGreaterThan(24);
-        expect(spread(String(light.tertiaryColor))).toBeGreaterThan(24);
-        expect(spread(String(dark.secondaryColor))).toBeGreaterThan(24);
-        expect(spread(String(dark.tertiaryColor))).toBeGreaterThan(24);
+        // A group box is a tinted panel of its own.
+        expect(light).toHaveProperty("clusterBkg");
+        expect(spread(String(light.secondaryColor))).toBeGreaterThan(8);
+        expect(spread(String(light.tertiaryColor))).toBeGreaterThan(8);
+        expect(spread(String(dark.secondaryColor))).toBeGreaterThan(8);
+        expect(spread(String(dark.tertiaryColor))).toBeGreaterThan(8);
         expect(contrast(light.primaryTextColor, String(light.secondaryColor))).toBeGreaterThanOrEqual(4.5);
         expect(contrast(light.primaryTextColor, String(light.tertiaryColor))).toBeGreaterThanOrEqual(4.5);
         expect(contrast(dark.primaryTextColor, String(dark.secondaryColor))).toBeGreaterThanOrEqual(4.5);
@@ -933,14 +1003,25 @@ describe("getMermaidTheme", () => {
         expect(light.arrowheadColor).toBe(light.lineColor);
         expect(light.signalColor).toBe(light.lineColor);
         expect(dark.signalColor).toBe(dark.lineColor);
+        // The message text used to copy the connector gray, which left the
+        // sequence labels unreadable on a dark bubble.
+        expect(light.signalTextColor).toBe(light.primaryTextColor);
+        expect(dark.signalTextColor).toBe(dark.primaryTextColor);
+        // The sequence actors read like the nodes next to them.
+        expect(light.actorBkg).toBe(light.primaryColor);
+        expect(light.actorBorder).toBe(light.primaryBorderColor);
+        expect(light.labelTextColor).toBe(light.primaryTextColor);
+        expect(dark.labelTextColor).toBe(dark.primaryTextColor);
         expect(contrast(light.lineColor, light.primaryColor)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(dark.lineColor, dark.primaryColor)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(light.lineColor, lightTheme.fieldBg)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(dark.lineColor, darkTheme.fieldBg)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(light.lineColor, String(light.tertiaryColor))).toBeGreaterThanOrEqual(4.5);
         expect(contrast(dark.lineColor, String(dark.tertiaryColor))).toBeGreaterThanOrEqual(4.5);
-        expect(spread(String(light.lineColor))).toBeLessThanOrEqual(spread(lightTheme.fieldBg) + 2);
-        expect(spread(String(dark.lineColor))).toBeLessThanOrEqual(spread(darkTheme.fieldBg) + 2);
+        // The connector stays a quiet neutral that only leans toward the
+        // accent; it must never become a second node colour.
+        expect(spread(String(light.lineColor))).toBeLessThan(80);
+        expect(spread(String(dark.lineColor))).toBeLessThan(80);
         expect(light.primaryBorderColor).not.toBe(light.lineColor);
         expect(contrast(String(light.primaryBorderColor), String(light.primaryColor))).toBeGreaterThanOrEqual(3);
         expect(contrast(String(dark.primaryBorderColor), String(dark.primaryColor))).toBeGreaterThanOrEqual(3);
@@ -1021,5 +1102,38 @@ describe("getMermaidTheme", () => {
         expect(light.textColor).toBe(lightTheme.text);
         expect(dark.darkMode).toBe(true);
         expect(light.darkMode).toBe(false);
+    });
+
+    it("gives every node a colourway that reads in both modes", () => {
+        const light = mermaidDiagramPalette(lightTheme);
+        const dark = mermaidDiagramPalette({ ...darkTheme, isDark: true });
+        expect(light.length).toBeGreaterThanOrEqual(4);
+        expect(dark.length).toBe(light.length);
+        for (const entry of light) {
+            expect(entry.fill).toMatch(/^#[0-9a-f]{6}$/);
+            expect(entry.fillTo).toMatch(/^#[0-9a-f]{6}$/);
+            expect(entry.rim).toMatch(/^#[0-9a-f]{6}$/);
+            // The rim carries the colour; the fill stays a tint of it.
+            expect(spread(entry.rim)).toBeGreaterThan(24);
+            expect(entry.rim).not.toBe(entry.fill);
+            // The label ink reads on both ends of the gradient.
+            expect(contrast(entry.ink, entry.fill)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(entry.ink, entry.fillTo)).toBeGreaterThanOrEqual(4.5);
+        }
+        // Every colourway is a colour of its own, not a shade of the first.
+        const rims = new Set(light.map((entry) => entry.rim));
+        expect(rims.size).toBe(light.length);
+        // The palette follows the accent, so the first colourway is the
+        // accent's own hue.
+        const channels = (hex: string) => ({
+            r: Number.parseInt(hex.slice(1, 3), 16),
+            g: Number.parseInt(hex.slice(3, 5), 16),
+            b: Number.parseInt(hex.slice(5, 7), 16),
+        });
+        const first = channels(light[0].rim);
+        expect(first.b).toBeGreaterThan(first.r);
+        // The dark palette is a different set of surfaces, not the same ones.
+        expect(dark[0].fill).not.toBe(light[0].fill);
+        expect(dark[0].rim).not.toBe(light[0].rim);
     });
 });

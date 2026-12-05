@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CodePreviewPanel, createCodePreviewTheme, LIGHT_EDITOR_CHROME_BORDER, maximumContrastInkOnFill, type CodePreviewTheme } from "./CodePreviewPanel";
 import { WorkflowDocPreview } from "./WorkflowDocPreview";
 import { contrastingInkOnFill, type Theme } from "./aiAssistantPanelTheme";
+import { mermaidAccentHex } from "./mermaidDiagramStyle";
 import { markdownPreviewIsDark } from "./markdownPreviewInk";
 import { AgentTaskPanel } from "./AgentTaskPanel";
 import { AgentBrowserStage, type AgentBrowserStageState } from "./AgentBrowserStage";
@@ -482,6 +483,9 @@ export function AssistantPreviewPane({
         border: theme.divider,
         headerBg: theme.titleBarBg,
         accentColor: theme.btnColor,
+        // The prose below is recoloured to greyscale; a diagram is an app
+        // artefact, so it keeps the accent of the panel it lives in.
+        diagramAccent: mermaidAccentHex(theme),
         accentBg: `color-mix(in srgb, ${theme.btnColor} ${theme.isDark ? 12 : 8}%, ${theme.fieldBg})`,
         accentText: contrastingInkOnFill(theme.btnColor),
         successColor: theme.isDark ? "#7aa89a" : "#3f685b",
