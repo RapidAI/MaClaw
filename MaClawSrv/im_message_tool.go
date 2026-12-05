@@ -156,6 +156,7 @@ func deliverSrvIMText(ctx context.Context, svc *agentservice.Service, principal 
 	}
 	store := srvDeliveryStateForPrincipal(svc, principal)
 	_, err = scheduler.FanOutDeliveryTargets(targets, func(i int, target scheduler.DeliveryTarget) error {
+		target = srvResolveOwnerConfiguredPeer(svc, principal, channel, target)
 		peer, sendErr := send(ctx, target, text)
 		if sendErr != nil {
 			log.Printf("[MaClawSrv-IM] delivery failed channel=%s target=%d: %v", channel, i, sendErr)

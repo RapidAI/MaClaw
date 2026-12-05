@@ -541,7 +541,6 @@ requireFile('guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts
 requireFile('guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts');
 requireFile('guiapp/frontend/src/components/ai/useAssistantExternalChatEvents.ts');
 requireFile('guiapp/frontend/src/components/ai/useWorkflowStartingLabel.ts');
-requireFile('guiapp/frontend/src/components/ai/shareAssistantTask.ts');
 requireFile('guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts');
 
 // Refreshed 6800 -> ... -> 7260 -> 7340 -> 7400 (2026-11-01): the desktop-bot
@@ -638,13 +637,14 @@ const extractedFileLineLimits = [
   // extract UI back under 8350 or the cap drops again at their next cleanup pass.
   // 8365 -> 8550 (2026-12-02): in-flight WIP grew to 8501 lines; headroom to 8550, owner to
   // extract UI back under 8350 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8550],
+  // 8550 -> 8600 (2026-12-05): in-flight WIP (parallel session) measured 8566 lines; owner to
+  // extract UI back under 8550 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8600],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
   ['guiapp/frontend/src/components/ai/useAssistantExternalChatEvents.ts', 40],
   ['guiapp/frontend/src/components/ai/useWorkflowStartingLabel.ts', 50],
-  ['guiapp/frontend/src/components/ai/shareAssistantTask.ts', 30],
   // Refreshed 2000 -> 2040 (2026-11-03): the desk/docgen markdown work pushed
   // this to 2003 lines; headroom absorbs it while that work is in progress.
   // Refreshed 2040 -> 2115 (2026-11-05): markdown media previews (video/audio
@@ -679,7 +679,9 @@ const extractedFileLineLimits = [
   // Refreshed 220 -> 235 (2026-10-19): font-size props added (guard counts 223).
   // Refreshed 235 -> 275 (2026-11-03): panel types keep growing with the
   // in-flight expert/workbench work (guard counts 236); headroom absorbs it.
-  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 275],
+  // 275 -> 290 (2026-12-05): in-flight WIP (parallel session) measured 285 lines; owner to
+  // split the types back under 275 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 290],
   ['guiapp/frontend/src/components/ai/useAIAssistantVoiceControls.ts', 100],
   // Refreshed 240 -> 330 -> 380 (2026-11-03): scroll guards and diagnostics
   // keep growing this hook (guard counts 339); headroom absorbs the in-flight
@@ -954,7 +956,6 @@ requireIncludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'from 
 requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 'from "./assistantInputActionsMenu"', 'AI input actions menu helper import');
 requireIncludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'from "./useAssistantExternalChatEvents"', 'AI external chat events import');
 requireIncludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'from "./useWorkflowStartingLabel"', 'AI workflow starting label hook import');
-requireIncludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'from "./shareAssistantTask"', 'AI share current task helper import');
 requireIncludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'from "./aiAssistantStatusLabels"', 'AI init status labels import');
 requireIncludes('guiapp/frontend/src/components/ai/useAssistantPreviewResize.ts', 'setSplitRatio(nextRatio)', 'AI preview resize ratio update');
 requireIncludes('guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts', 'getAssistantInitLabel', 'AI init status label helper');

@@ -12,7 +12,7 @@ import (
 
 const botMailboxPermissionBodyLimit = 1 << 20
 
-// GetBotMailboxPermissionsHandler GET /api/v1/bots/mailbox-permissions returns
+// GetBotMailboxPermissionsHandler GET /api/v1/mailbox-permissions returns
 // the redacted team-wide mailbox permission rows. Secrets never leave Hub here.
 func GetBotMailboxPermissionsHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +32,7 @@ func GetBotMailboxPermissionsHandler(svc *botmgmt.Service, identity botAuthentic
 	}
 }
 
-// PutBotMailboxPermissionHandler PUT /api/v1/bots/mailbox-permissions/{id}
+// PutBotMailboxPermissionHandler PUT /api/v1/mailbox-permissions/{id}
 // grants or repairs one mailbox. This is the only bot user endpoint whose body
 // carries mailbox secrets; Hub relays it to MaClawSrv and stores only metadata.
 func PutBotMailboxPermissionHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
@@ -65,7 +65,7 @@ func PutBotMailboxPermissionHandler(svc *botmgmt.Service, identity botAuthentica
 	}
 }
 
-// DeleteBotMailboxPermissionHandler DELETE /api/v1/bots/mailbox-permissions/{id}
+// DeleteBotMailboxPermissionHandler DELETE /api/v1/mailbox-permissions/{id}
 // revokes one mailbox and deletes the execution-plane secret before the Hub row
 // is removed.
 func DeleteBotMailboxPermissionHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {

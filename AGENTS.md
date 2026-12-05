@@ -1376,8 +1376,15 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   child ids fail closed. The chip polls the binding every 2s (and refreshes
   on `coding-workbench-steps`), so the popover's elapsed timers ride the
   poll — no dedicated event protocol exists.
-- The remote/cloud mirror does NOT mount the chip; remote children surface
-  through the mirrored progress stream only.
+- `coding-workbench-steps` has exactly ONE EventsOn subscriber: the panel.
+  The chip and the preview views refresh via the in-process nudge bus
+  (`codingWorkbenchStepsBus.ts`: panel's handler calls
+  `notifyCodingWorkbenchSteps()`, consumers `onCodingWorkbenchStepsNudge`).
+  Never subscribe a second consumer to the raw event name: the panel tests
+  grab the `coding-workbench-steps` handler with
+  `runtimeEventsOnMock.mock.calls.filter(...).at(-1)` — a second registration
+  steals the dispatch and silently re-opens the plan gate / freezes step
+  updates in 10+ panel tests (this exact regression shipped once).
 
 - Preview tabs (2026-12): a chip ROW TITLE click and the catalog footer's `›`
   affordance (`coding-subagents-open-{id}` / `coding-subagents-catalog-open`,

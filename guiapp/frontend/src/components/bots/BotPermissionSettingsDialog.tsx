@@ -5,6 +5,7 @@ import { localizeText } from '../../i18n';
 import { BotMailboxPermissionList, GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotMailboxPermission, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
 import { MATERIAL_SETTING_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
 import { openSettingsTab } from '../../utils/settingsNavigation';
+import { BotIMSettingsSection } from './BotIMSettingsSection';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -252,6 +253,52 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                             {notice ? <p className="bot-llm-dialog__subhint" data-testid="bot-permission-notice">{notice}</p> : null}
                         </>
                     )}
+                    <h4 className="bot-llm-dialog__section">{w.mailboxTitle}</h4>
+                    <p className="bot-llm-dialog__hint">{w.mailboxHint}</p>
+                    {mailboxLoading ? <p className="bot-llm-dialog__subhint" data-testid="bot-mailbox-loading">{w.loading}</p> : (
+                        <>
+                            {mailboxRows.length === 0 ? <p className="bot-llm-dialog__subhint" data-testid="bot-mailbox-empty">{w.mailboxEmpty}</p> : mailboxRows.map(row => {
+                                const needsInbound = row.can_receive && !row.has_inbound_secret;
+                                const needsOutbound = row.can_send && !row.has_outbound_secret;
+                                const missingSecret = row.local && (needsInbound || needsOutbound);
+                                const canGrant = row.local && !missingSecret;
+                                const busyRow = mailboxBusyID === row.id;
+                                return (
+                                    <div className="bot-setting-row bot-mailbox-row" key={row.id} data-testid={`bot-mailbox-${row.id}`}>
+                                        <div className="bot-setting-row__text">
+                                            <span className="bot-setting-row__title">{row.name || row.address}</span>
+                                            <p className="bot-setting-row__hint">
+                                                {row.address}
+                                                {row.can_receive ? ` · ${w.mailboxReceive}` : ''}
+                                                {row.can_send ? ` · ${w.mailboxSend}` : ''}
+                                                {!row.enabled ? ` · ${w.mailboxDisabled}` : ''}
+                                                {!row.local ? ` · ${w.mailboxLocalDeleted}` : ''}
+                                                {missingSecret ? ` · ${w.mailboxMissingSecret}` : ''}
+                                            </p>
+                                        </div>
+                                        <label className="bot-switch">
+                                            <input
+                                                type="checkbox"
+                                                checked={row.granted}
+                                                disabled={mailboxBusy || (!row.granted && !canGrant)}
+                                                aria-label={`${w.mailboxTitle}: ${row.name || row.address}`}
+                                                data-testid={`bot-mailbox-grant-${row.id}`}
+                                                onChange={e => { void flipMailbox(row, e.target.checked); }}
+                                            />
+                                            <span className="bot-switch__track" aria-hidden="true" />
+                                        </label>
+                                        {busyRow ? <span className="bot-mailbox-row__busy">{w.loading}</span> : null}
+                                    </div>
+                                );
+                            })}
+                            <div className="bot-mailbox-actions">
+                                <button type="button" className="btn-secondary" data-testid="bot-mailbox-add" disabled={mailboxBusy} onClick={openEmailSettings}>{w.mailboxAdd}</button>
+                            </div>
+                            <p className="bot-llm-dialog__subhint">{w.mailboxOAuthHint}</p>
+                            {mailboxNotice ? <p className="bot-llm-dialog__subhint" data-testid="bot-mailbox-notice">{mailboxNotice}</p> : null}
+                        </>
+                    )}
+                    <BotIMSettingsSection lang={lang} active />
                     <h4 className="bot-llm-dialog__section">{w.uploadTitle}</h4>
                     <p className="bot-llm-dialog__hint">{w.uploadHint}</p>
                     {uploadLoading ? <p className="bot-llm-dialog__subhint" data-testid="bot-upload-limit-loading">{w.loading}</p> : uploadMB === null ? (

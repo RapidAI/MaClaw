@@ -5555,6 +5555,30 @@ export function GetBotControlMode() {
   return window['go']['main']['App']['GetBotControlMode']();
 }
 
+export function BotIMSettings() {
+  return window['go']['main']['App']['BotIMSettings']();
+}
+
+export function SetBotIMSettings(patch) {
+  return window['go']['main']['App']['SetBotIMSettings'](patch);
+}
+
+export function StartBotIMWeixinQRLogin() {
+  return window['go']['main']['App']['StartBotIMWeixinQRLogin']();
+}
+
+export function PollBotIMWeixinQRLogin(qrToken) {
+  return window['go']['main']['App']['PollBotIMWeixinQRLogin'](qrToken);
+}
+
+export function StartBotIMQQBotQRLogin() {
+  return window['go']['main']['App']['StartBotIMQQBotQRLogin']();
+}
+
+export function PollBotIMQQBotQRLogin(qrToken) {
+  return window['go']['main']['App']['PollBotIMQQBotQRLogin'](qrToken);
+}
+
 export function BotMailboxPermissionList() {
   return window['go']['main']['App']['BotMailboxPermissionList']();
 }

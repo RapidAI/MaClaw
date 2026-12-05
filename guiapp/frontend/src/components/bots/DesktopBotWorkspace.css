@@ -4691,6 +4691,24 @@ button.desktop-bot-feed__file {
     color: var(--theme-text-muted, #667085);
 }
 
+.bot-mailbox-row {
+    margin-top: 8px;
+    position: relative;
+}
+
+.bot-mailbox-row__busy {
+    position: absolute;
+    right: 48px;
+    font-size: 11px;
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-mailbox-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 10px;
+}
+
 /* 上传上限：数字输入 + MB 单位 + 保存按钮，跟在「权限」页的设置行右缘。 */
 .bot-upload-limit__control {
     display: flex;
@@ -7367,4 +7385,115 @@ button.desktop-bot-feed__file {
 
 .desktop-bot-android.is-expanded .desktop-bot-android__picture.is-stale::after {
     box-shadow: inset 0 0 0 3px #ffb4a8;
+}
+
+
+/* Team-wide cloud IM binding inside the shared bot permission dialog. */
+.bot-im-settings {
+  margin-top: 18px;
+}
+
+.bot-im-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+
+.bot-im-tab {
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.28));
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-im-tab[data-active="true"] {
+  border-color: var(--accent-color, #4f8cff);
+  background: color-mix(in srgb, var(--accent-color, #4f8cff) 12%, transparent);
+}
+
+.bot-im-tab__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22a06b;
+}
+
+.bot-im-heading {
+  align-items: center;
+}
+
+.bot-im-status {
+  flex: none;
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  background: rgba(127, 127, 127, 0.14);
+}
+
+.bot-im-status--ok {
+  color: #14855a;
+  background: rgba(34, 160, 107, 0.13);
+}
+
+.bot-im-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 10px 0 12px;
+}
+
+.bot-im-enable {
+  grid-column: 1 / -1;
+}
+
+.bot-im-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.bot-im-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.32));
+  border-radius: 8px;
+  background: var(--input-bg, transparent);
+  color: inherit;
+  padding: 8px 10px;
+}
+
+.bot-im-field input[readonly] {
+  opacity: 0.72;
+}
+
+.bot-im-weixin-actions,
+.bot-im-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bot-im-qr {
+  grid-column: 1 / -1;
+  width: max-content;
+  padding: 10px;
+  border-radius: 12px;
+  background: white;
+}
+
+@media (max-width: 680px) {
+  .bot-im-form {
+    grid-template-columns: 1fr;
+  }
 }

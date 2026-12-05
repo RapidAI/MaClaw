@@ -621,9 +621,19 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/bots/search-engines", GetBotSearchEnginesHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/search-engines", PutBotSearchEnginesHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/search-engines/test", PostBotSearchEngineTestHandler(botSvc, identity))
-	mux.HandleFunc("GET /api/v1/bots/mailbox-permissions", GetBotMailboxPermissionsHandler(botSvc, identity))
-	mux.HandleFunc("PUT /api/v1/bots/mailbox-permissions/{accountID}", PutBotMailboxPermissionHandler(botSvc, identity))
-	mux.HandleFunc("DELETE /api/v1/bots/mailbox-permissions/{accountID}", DeleteBotMailboxPermissionHandler(botSvc, identity))
+	// The mailbox permissions are team-wide, not a bot sub-resource: they
+	// live outside the /bots/ subtree on purpose. A wildcard route next to
+	// the /bots/{id}/... family panics the mux before it listens -- the
+	// failure that took the hub down once already.
+	mux.HandleFunc("GET /api/v1/mailbox-permissions", GetBotMailboxPermissionsHandler(botSvc, identity))
+	mux.HandleFunc("PUT /api/v1/mailbox-permissions/{accountID}", PutBotMailboxPermissionHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/mailbox-permissions/{accountID}", DeleteBotMailboxPermissionHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/im-settings", GetBotIMSettingsHandler(botSvc, identity))
+	mux.HandleFunc("PUT /api/v1/bots/im-settings", PutBotIMSettingsHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/im-settings/weixin/qr/start", PostBotIMWeixinQRStartHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/im-settings/weixin/qr/poll", PostBotIMWeixinQRPollHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/im-settings/qqbot/qr/start", PostBotIMQQBotQRStartHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/im-settings/qqbot/qr/poll", PostBotIMQQBotQRPollHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross", PostBotCrossHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross-notes/{noteID}/start", PostBotCrossStartHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross-notes/{noteID}/approve", PostBotCrossApproveHandler(botSvc, identity))

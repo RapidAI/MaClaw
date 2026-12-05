@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
+
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 )
@@ -149,5 +151,26 @@ func TestShouldDeliverAbortPartial_SrvPath(t *testing.T) {
 	}(), nil)
 	if !d.ShouldDeliver(runErr, "partial report") {
 		t.Fatal("expected deliver on abort+partial")
+	}
+}
+
+func TestSrvApplyOwnerConfiguredPeerForSelfNotification(t *testing.T) {
+	cfg := corelib.AppConfig{QQBotOwnerOpenID: "owner-openid"}
+	cfg.TelegramBotOwnerChatID.SetString("123456789")
+	qq := srvApplyOwnerConfiguredPeer(cfg, scheduler.DeliveryChannelQQ, scheduler.DeliveryTarget{Kind: scheduler.DeliveryKindUser, UserID: "self"})
+	if qq.UserID != "owner-openid" {
+		t.Fatalf("qq self target = %#v", qq)
+	}
+	tg := srvApplyOwnerConfiguredPeer(cfg, scheduler.DeliveryChannelTelegram, scheduler.DeliveryTarget{Kind: scheduler.DeliveryKindUser, UserID: "self"})
+	if tg.UserID != "123456789" {
+		t.Fatalf("telegram self target = %#v", tg)
+	}
+	explicit := srvApplyOwnerConfiguredPeer(cfg, scheduler.DeliveryChannelQQ, scheduler.DeliveryTarget{Kind: scheduler.DeliveryKindUser, UserID: "other"})
+	if explicit.UserID != "other" {
+		t.Fatalf("explicit target overwritten: %#v", explicit)
+	}
+	group := srvApplyOwnerConfiguredPeer(cfg, scheduler.DeliveryChannelTelegram, scheduler.DeliveryTarget{Kind: scheduler.DeliveryKindGroup, GroupID: "-100"})
+	if group.GroupID != "-100" || group.UserID != "" {
+		t.Fatalf("group target overwritten: %#v", group)
 	}
 }

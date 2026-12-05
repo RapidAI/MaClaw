@@ -130,6 +130,7 @@ func deliverScheduledTaskBody(svc *agentservice.Service, principal agentservice.
 	store := srvDeliveryStateForPrincipal(svc, principal)
 	body = scheduler.TruncateDeliveryBody(body)
 	_, err = scheduler.FanOutDeliveryTargets(d.Targets, func(i int, target scheduler.DeliveryTarget) error {
+		target = srvResolveOwnerConfiguredPeer(svc, principal, d.Channel, target)
 		peer, sendErr := send(ctx, target, body)
 		audit := DeliveryAuditEntry{
 			TaskID:      task.ID,
@@ -191,6 +192,47 @@ func deliveryStateForChannelSender(svc *agentservice.Service, principal agentser
 	return srvDeliveryStateForPrincipal(svc, principal)
 }
 
+// srvOwnerConfiguredPeer is the notification identity the owner explicitly
+// bound in the MBot IM settings. It lets user_id=self work before the cloud
+// runtime has learned a peer from an incoming chat.
+func srvOwnerConfiguredPeer(cfg corelib.AppConfig, channel string) string {
+	switch scheduler.DefaultDeliveryChannel(channel) {
+	case scheduler.DeliveryChannelTelegram:
+		return cfg.TelegramBotOwnerChatID.String()
+	case scheduler.DeliveryChannelQQ:
+		return strings.TrimSpace(cfg.QQBotOwnerOpenID)
+	default:
+		return ""
+	}
+}
+
+func srvApplyOwnerConfiguredPeer(cfg corelib.AppConfig, channel string, target scheduler.DeliveryTarget) scheduler.DeliveryTarget {
+	if target.Kind == scheduler.DeliveryKindGroup || strings.TrimSpace(target.GroupID) != "" {
+		return target
+	}
+	uid := strings.TrimSpace(target.UserID)
+	if uid != "" && !scheduler.IsSelfPeerID(uid) {
+		return target
+	}
+	if owner := srvOwnerConfiguredPeer(cfg, channel); owner != "" {
+		target.Kind = scheduler.DeliveryKindUser
+		target.UserID = owner
+	}
+	return target
+}
+
+func srvResolveOwnerConfiguredPeer(svc *agentservice.Service, principal agentservice.Principal, channel string, target scheduler.DeliveryTarget) scheduler.DeliveryTarget {
+	uid := strings.TrimSpace(target.UserID)
+	if target.Kind == scheduler.DeliveryKindGroup || strings.TrimSpace(target.GroupID) != "" || (uid != "" && !scheduler.IsSelfPeerID(uid)) {
+		return target
+	}
+	cfg, err := appConfigForPrincipal(svc, principal)
+	if err != nil {
+		return target
+	}
+	return srvApplyOwnerConfiguredPeer(cfg, channel, target)
+}
+
 // deliverSrvIMFileToTarget sends one file to exactly one resolved target. It
 // deliberately has no broadcast or active-channel fallback: an explicit target
 // must either receive the file or return an error to the Agent.
@@ -203,6 +245,7 @@ func deliverSrvIMFileToTarget(ctx context.Context, svc *agentservice.Service, pr
 		fileName = "file"
 	}
 	channel = scheduler.DefaultDeliveryChannel(channel)
+	target = srvResolveOwnerConfiguredPeer(svc, principal, channel, target)
 	store := deliveryStateForChannelSender(svc, principal)
 	switch channel {
 	case scheduler.DeliveryChannelLansenger:

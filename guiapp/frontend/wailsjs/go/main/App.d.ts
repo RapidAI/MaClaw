@@ -2786,6 +2786,18 @@ export function ArmDesktopBotCrossRun(arg1:string,arg2:string):Promise<void>;
 
 export function GetBotControlMode():Promise<string>;
 
+export function BotIMSettings(): Promise<Record<string, any>>;
+
+export function SetBotIMSettings(patch: Record<string, any>): Promise<Record<string, any>>;
+
+export function StartBotIMWeixinQRLogin(): Promise<Record<string, any>>;
+
+export function PollBotIMWeixinQRLogin(qrToken: string): Promise<Record<string, any>>;
+
+export function StartBotIMQQBotQRLogin(): Promise<Record<string, any>>;
+
+export function PollBotIMQQBotQRLogin(qrToken: string): Promise<Record<string, any>>;
+
 export function BotMailboxPermissionList():Promise<Array<Record<string, any>>>;
 
 export function SetBotMailboxPermission(arg1:string,arg2:boolean):Promise<Array<Record<string, any>>>;

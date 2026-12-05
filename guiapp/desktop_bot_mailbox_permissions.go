@@ -25,7 +25,7 @@ func (a *App) BotMailboxPermissionList() ([]map[string]interface{}, error) {
 		return nil, err
 	}
 	var view botmailbox.View
-	if err := a.desktopBotCall(context.Background(), http.MethodGet, "/api/v1/bots/mailbox-permissions", nil, &view, 20*time.Second); err != nil {
+	if err := a.desktopBotCall(context.Background(), http.MethodGet, "/api/v1/mailbox-permissions", nil, &view, 20*time.Second); err != nil {
 		return nil, err
 	}
 	grants := map[string]botmailbox.Grant{}
@@ -84,7 +84,7 @@ func (a *App) SetBotMailboxPermission(id string, granted bool) ([]map[string]int
 	if !mailbox.ValidID(id) {
 		return nil, errors.New("邮箱标识无效")
 	}
-	path := "/api/v1/bots/mailbox-permissions/" + url.PathEscape(id)
+	path := "/api/v1/mailbox-permissions/" + url.PathEscape(id)
 	if !granted {
 		if err := a.desktopBotCall(context.Background(), http.MethodDelete, path, nil, nil, 30*time.Second); err != nil {
 			return nil, err
