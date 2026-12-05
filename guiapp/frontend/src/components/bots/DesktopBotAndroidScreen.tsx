@@ -3,15 +3,17 @@ import { DesktopBotAndroidInput, DesktopBotDesktopFrame, DesktopBotIOSSimulatorF
 import { DesktopBotH264Player } from './DesktopBotH264Player';
 
 // DesktopBotAndroidScreen is the 电脑-tab viewer of a phone or tablet bot.
-// A redroid container has no browser page to stream (no noVNC, no h264), so
-// the picture is a medium JPEG polled from Hub's frame route — about one
-// frame per poll, only while the tab is visible. A 1920×1200 PNG is too
-// large for this lane. A failed read keeps the last frame. The red chip
-// waits for two misses in a row, same as the workspace watch
-// (watchMisses < 2): one misread must not flash over a frame that is still
-// good. A successful read clears that count and the chip. Switching bots
-// drops the previous picture before paint. The watch state (asleep, 唤醒)
-// stays with the workspace above this component.
+// A redroid container has no browser page to stream, so the picture comes
+// from the device itself: the H.264 stream the desktop published, and the
+// medium JPEG polled from Hub's frame route when there is no stream or the
+// stream does not paint. The frame route is about one frame per poll, only
+// while the tab is visible. A 1920×1200 PNG is too large for this lane. A
+// failed read keeps the last frame. The red chip waits for two misses in a
+// row, same as the workspace watch (watchMisses < 2): one misread must not
+// flash over a frame that is still good. A successful read clears that
+// count and the chip. Switching bots drops the previous picture before
+// paint. The watch state (asleep, 唤醒) stays with the workspace above this
+// component.
 //
 // 取得控制权 injects touches over adb. A tap is a press that barely moved
 // on the glass; the pixels sent are the screencap's own, which is the box
