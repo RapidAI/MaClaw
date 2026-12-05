@@ -5555,6 +5555,14 @@ export function GetBotControlMode() {
   return window['go']['main']['App']['GetBotControlMode']();
 }
 
+export function BotMailboxPermissionList() {
+  return window['go']['main']['App']['BotMailboxPermissionList']();
+}
+
+export function SetBotMailboxPermission(arg1, arg2) {
+  return window['go']['main']['App']['SetBotMailboxPermission'](arg1, arg2);
+}
+
 export function SetBotControlMode(arg1) {
   return window['go']['main']['App']['SetBotControlMode'](arg1);
 }

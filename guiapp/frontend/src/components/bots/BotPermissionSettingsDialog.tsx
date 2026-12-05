@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
+import { BotMailboxPermissionList, GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotMailboxPermission, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
 import { MATERIAL_SETTING_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
+import { openSettingsTab } from '../../utils/settingsNavigation';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -44,10 +45,40 @@ function words(lang: string) {
             'This Hub version does not support the upload limit setting.',
             '当前 Hub 版本不支持上传上限设置。',
             '目前 Hub 版本不支援上傳上限設定。'),
+        mailboxTitle: L('Mailbox permission', '邮箱许可', '郵箱許可'),
+        mailboxHint: L(
+            'Choose which authenticated MaClaw mailboxes the whole MBot team may use for registration, receiving, searching, and sending mail. Sending or deleting mail still asks for confirmation when the action requires it.',
+            '选择允许整个 MBot 团队使用哪些已在 MaClaw 认证过的邮箱，用于注册、接收/搜索和发送邮件。需要确认的发信、删信仍会单独确认。',
+            '選擇允許整個 MBot 團隊使用哪些已在 MaClaw 認證過的郵箱，用於註冊、接收/搜尋和發送郵件。需要確認的發信、刪信仍會單獨確認。'),
+        mailboxAdd: L('Add mailbox', '添加邮箱', '添加郵箱'),
+        mailboxEmpty: L('No authenticated mailbox yet.', '还没有已认证的邮箱。', '還沒有已認證的郵箱。'),
+        mailboxDisabled: L('Paused', '已停用', '已停用'),
+        mailboxMissingSecret: L('Missing password/auth', '缺少密码或授权', '缺少密碼或授權'),
+        mailboxLocalDeleted: L('Deleted locally; revoke to clean the cloud copy', '本地已删除；请取消许可清理云端副本', '本地已刪除；請取消許可清理雲端副本'),
+        mailboxReceive: L('Receive', '可收信', '可收信'),
+        mailboxSend: L('Send', '可发信', '可發信'),
+        mailboxOAuthHint: L(
+            'OAuth mailboxes are copied with their current login token. If the provider rotates that token, grant the permission here again or sign in again.',
+            '网页登录邮箱会复制当前登录令牌。服务商轮换令牌导致失效时，请在这里重新授权或重新登录。',
+            '網頁登入郵箱會複製目前登入令牌。服務商輪換令牌導致失效時，請在這裡重新授權或重新登入。'),
         loading: L('Loading…', '加载中…', '載入中…'),
         close: L('Close', '关闭', '關閉'),
     };
 }
+
+type MailboxPermissionRow = {
+    id: string;
+    name: string;
+    address: string;
+    enabled: boolean;
+    can_receive: boolean;
+    can_send: boolean;
+    has_inbound_secret: boolean;
+    has_outbound_secret: boolean;
+    local: boolean;
+    granted: boolean;
+    updated_at?: string;
+};
 
 type Props = {
     heading: string;
@@ -80,8 +111,13 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     const [uploadDraft, setUploadDraft] = useState('');
     const [uploadBusy, setUploadBusy] = useState(false);
     const [uploadNotice, setUploadNotice] = useState('');
-    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy && !uploadBusy });
-    const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy && !uploadBusy) onClose(); } });
+    const [mailboxLoading, setMailboxLoading] = useState(true);
+    const [mailboxRows, setMailboxRows] = useState<MailboxPermissionRow[]>([]);
+    const [mailboxNotice, setMailboxNotice] = useState('');
+    const [mailboxBusyID, setMailboxBusyID] = useState('');
+    const mailboxBusy = mailboxBusyID !== '';
+    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy && !uploadBusy && !mailboxBusy });
+    const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy && !uploadBusy && !mailboxBusy) onClose(); } });
 
     useEffect(() => {
         let live = true;
@@ -110,6 +146,17 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
         return () => { live = false; };
     }, []);
 
+    useEffect(() => {
+        let live = true;
+        BotMailboxPermissionList()
+            .then(rows => { if (live) setMailboxRows((rows || []) as MailboxPermissionRow[]); })
+            .catch((error: unknown) => {
+                if (live) setMailboxNotice(error instanceof Error ? error.message : String(error));
+            })
+            .finally(() => { if (live) setMailboxLoading(false); });
+        return () => { live = false; };
+    }, []);
+
     const flip = async (full: boolean) => {
         const prev = mode;
         const next = full ? 'full' : 'ask';
@@ -124,6 +171,24 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
         } finally {
             setBusy(false);
         }
+    };
+
+    const flipMailbox = async (row: MailboxPermissionRow, granted: boolean) => {
+        setMailboxNotice('');
+        setMailboxBusyID(row.id);
+        try {
+            const rows = await SetBotMailboxPermission(row.id, granted);
+            setMailboxRows((rows || []) as MailboxPermissionRow[]);
+        } catch (error) {
+            setMailboxNotice(error instanceof Error ? error.message : String(error));
+        } finally {
+            setMailboxBusyID('');
+        }
+    };
+
+    const openEmailSettings = () => {
+        openSettingsTab('email');
+        onClose();
     };
 
     const saveUpload = async () => {

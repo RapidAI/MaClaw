@@ -2,7 +2,6 @@ package botmgmt
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -174,4 +173,35 @@ func (s *Service) pushOwnerMailboxGrant(ctx context.Context, tenantID, ownerUser
 
 func (s *Service) deleteOwnerMailboxOnSrv(ctx context.Context, tenantID, ownerUserID, accountID string) error {
 	rec, principal, err := s.ownerMailboxDestination(ctx, tenantID, ownerUserID)
-	if err != n
+	if err != nil {
+		return err
+	}
+	if err := s.doAdmin(ctx, rec, http.MethodDelete, ownerMailboxPath(principal, accountID), nil, nil); err != nil {
+		return fmt.Errorf("%w: delete bot mailbox: %s", ErrSrv, err.Error())
+	}
+	return nil
+}
+
+func ownerMailboxPath(principal *ownerPrincipal, accountID string) string {
+	return "/api/v1/admin/tenants/" + url.PathEscape(principal.TenantID) + "/users/" + url.PathEscape(principal.UserID) + "/mailbox-accounts/" + url.PathEscape(accountID)
+}
+
+// ownerMailboxDestination is the public cloud MaClawSrv account for this
+// owner. Team-wide cloud permissions deliberately do not follow a local
+// desktop-node pin; cloud bots continue to run on the public srv.
+func (s *Service) ownerMailboxDestination(ctx context.Context, tenantID, ownerUserID string) (record, *ownerPrincipal, error) {
+	// ownerTokenPublic provisions the owner when needed. The bearer itself is
+	// not used because this control-plane endpoint requires the admin secret.
+	rec, _, err := s.ownerTokenPublic(ctx, tenantID, ownerUserID)
+	if err != nil {
+		return record{}, nil, err
+	}
+	if strings.TrimSpace(rec.AdminSecret) == "" {
+		return record{}, nil, fmt.Errorf("%w: %s", ErrAdminSecretMissing, AdminSecretHint)
+	}
+	principal := findPrincipal(rec.Principals, ownerUserID)
+	if principal == nil {
+		return record{}, nil, fmt.Errorf("%w: MBot account is not provisioned yet", ErrSrv)
+	}
+	return rec, principal, nil
+}
