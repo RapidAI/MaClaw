@@ -150,6 +150,17 @@ func writeRelayFailure(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": localrelay.CodeOf(err), "error": err.Error()})
 }
 
+// relayMachineField adds the computer that answered to a relay reply. The
+// person may have several computers online, on different networks, and a
+// result that does not say which one answered cannot be told apart from a
+// result about the computer the person is sitting in front of.
+func relayMachineField(out map[string]any, machine string) map[string]any {
+	if machine = strings.TrimSpace(machine); machine != "" {
+		out["machine"] = machine
+	}
+	return out
+}
+
 // PostLocalRelayHandler is MaClawSrv's side: status, listing, and minting
 // tokens after the GUI approved the file or target. Each answer is the
 // GUI's own result, or the exact reason it could not be reached.
@@ -237,7 +248,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeRelayFailure(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": resp.Path, "entries": resp.Entries, "truncated": resp.Truncated, "summary": resp.Summary})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "path": resp.Path, "entries": resp.Entries, "truncated": resp.Truncated, "summary": resp.Summary}, resp.Machine))
 		case "grant_to_cloud":
 			req := base
 			req.Op, req.Path = localrelay.OpCheckRead, in.Path
@@ -248,7 +259,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			}
 			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToCloud, LocalPath: resp.Path, Name: resp.Name, Size: resp.Size, Remote: base.Remote, Machine: resp.Machine})
 			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine))
 		case "grant_to_local":
 			sum, _, err := ping()
 			if err != nil {
@@ -265,7 +276,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			max := int64(sum.MaxTransferMB) << 20
 			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToLocal, LocalPath: resp.Path, Name: resp.Name, MaxSize: max, Remote: base.Remote, Machine: resp.Machine})
 			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "folder": resp.Path, "name": resp.Name, "max_bytes": max})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "folder": resp.Path, "name": resp.Name, "max_bytes": max}, resp.Machine))
 		case "fetch_to_local":
 			// The cloud file is already in Hub's bot file store; the person's
 			// computer pulls it over HTTP (Range, resume) into the folder.
@@ -288,7 +299,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				return
 			}
 			out := map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": m.Size}
-			writeJSON(w, http.StatusOK, out)
+			writeJSON(w, http.StatusOK, relayMachineField(out, resp.Machine))
 		case "grant_forward", "grant_socks":
 			sum, _, err := ping()
 			if err != nil {
@@ -324,7 +335,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				g.Machine = machine
 			}
 			g = localRelay.Mint(g)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)}, g.Machine))
 		case "lan_copy":
 			// The computer pulls bytes directly from the SSH host. This Hub
 			// process forwards only the small control request and result.
@@ -339,7 +350,26 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeRelayFailure(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": resp.Size})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine))
+		case "reach_check":
+			// Which of the person's computers can reach this address? They
+			// may sit on different networks, and an address learned on one
+			// of them is unreachable from another, so the bot has to know
+			// the owner of the address before it opens a tunnel there. The
+			// computer is named in the request: a named computer answers or
+			// nobody does, so the answer never lands on another one.
+			req := base
+			req.Op, req.Host, req.Port = localrelay.OpDial, strings.TrimSpace(in.Host), in.Port
+			resp, err := localRelay.Call(ctx, key, req)
+			if err != nil {
+				// The computer is named when it answered and refused: the
+				// broker fills the machine in before it reads the refusal.
+				// When nobody answered there is no machine to name, and the
+				// error text says which computer was asked for.
+				writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": false, "code": localrelay.CodeOf(err), "error": err.Error()}, resp.Machine))
+				return
+			}
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "addr": resp.Addr}, resp.Machine))
 		case "mcp_call":
 			req := base
 			req.Op = localrelay.OpMCP
@@ -349,7 +379,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeRelayFailure(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "text": resp.Text})
+			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "text": resp.Text}, resp.Machine))
 		case "close":
 			found := localRelay.Revoke(key, strings.TrimSpace(in.ID))
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "closed": found})

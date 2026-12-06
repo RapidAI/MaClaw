@@ -64,6 +64,10 @@ type SQLiteStore struct {
 	// desktopOwnerStamp, when set, writes an empty owner_id as that user.
 	// It is stored before the store is shared. Empty means do not stamp.
 	desktopOwnerStamp atomic.Value // string
+	// machineStamp is the id of the computer this store belongs to. Every
+	// source written through it is stamped with that computer, so a note
+	// keeps the identity of the machine it was written on.
+	machineStamp atomic.Value // string
 	// dataOntologyEnabled is the dataset-ontology switch. False, the zero
 	// value, does not create the ontology working tables.
 	dataOntologyEnabled atomic.Bool
@@ -700,6 +704,7 @@ func isSQLiteLockedError(err error) bool {
 
 func createTables(db *sql.DB) error {
 	stmts := []string{
+		sourceMachinesTable,
 		`CREATE TABLE IF NOT EXISTS knowledge_sources (
 			id TEXT PRIMARY KEY,
 			kind TEXT NOT NULL,
@@ -1259,6 +1264,9 @@ func (s *SQLiteStore) ListSources(ctx context.Context, opts ListSourcesOptions) 
 	if err := s.hydrateSourceLabels(ctx, sources); err != nil {
 		return nil, err
 	}
+	if err := s.hydrateSourceMachines(ctx, sources); err != nil {
+		return nil, err
+	}
 	return sources, nil
 }
 
@@ -1282,6 +1290,12 @@ func (s *SQLiteStore) GetSource(ctx context.Context, id string) (Source, error) 
 		return Source{}, err
 	}
 	if err := s.hydrateSourceLabels(ctx, sources); err != nil {
+		return Source{}, err
+	}
+	// The computer a note was written on is part of the note: a note that
+	// mentions an intranet address only means something on the computer it
+	// was written on.
+	if err := s.hydrateSourceMachines(ctx, sources); err != nil {
 		return Source{}, err
 	}
 	return sources[0], nil
@@ -3045,6 +3059,11 @@ func (s *SQLiteStore) Search(ctx context.Context, opts SearchOptions) ([]SearchR
 			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
 		}
 	}
+	if err := s.hydrateSearchResultMachines(ctx, results); err != nil {
+		if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
+		}
+	}
 	return results, nil
 }
 
@@ -4160,6 +4179,9 @@ func (s *SQLiteStore) suggestionSources(ctx context.Context, opts SearchOptions,
 		return nil, err
 	}
 	if err := s.hydrateSourceLabels(ctx, sources); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateSourceMachines(ctx, sources); err != nil {
 		return nil, err
 	}
 	return sources, nil
@@ -6313,6 +6335,12 @@ func (s *SQLiteStore) insertSource(ctx context.Context, tx *sql.Tx, source Sourc
 func writeInsertedSource(ctx context.Context, tx *sql.Tx, store *SQLiteStore, source Source) error {
 	source = normalizeSource(source)
 	source = store.applyDesktopOwnerStamp(source)
+	// The computer the note says it came from. A source that states it is
+	// the truth and replaces a wrong one; a source that states nothing gets
+	// this store's own computer, which never replaces a computer that is
+	// already on record.
+	authoritative := source.machineKnown
+	source = store.applyMachineStamp(source)
 	_, err := tx.ExecContext(ctx, insertSourceSQL,
 		source.ID, source.Kind, source.URI, source.CanonicalURI, source.Title, source.Author, source.SiteName,
 		formatTime(source.PublishedAt), formatTime(source.FetchedAt), source.ContentHash, source.OwnerID, source.TenantID,
@@ -6320,6 +6348,9 @@ func writeInsertedSource(ctx context.Context, tx *sql.Tx, store *SQLiteStore, so
 		source.ErrorMessage, formatTime(source.CreatedAt), formatTime(source.UpdatedAt),
 	)
 	if err != nil {
+		return err
+	}
+	if err := writeSourceMachine(ctx, tx, source.ID, source.MachineID, authoritative); err != nil {
 		return err
 	}
 	return assignSourceMembershipsTx(ctx, tx, source)

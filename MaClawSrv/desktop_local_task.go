@@ -97,7 +97,7 @@ func localComputerRelayPrompt(hostOff bool) string {
 	if hostOff {
 		facts = "use local_knowledge_search for those facts."
 	}
-	return " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; " + facts + " One local_knowledge_search searches the person's own computer AND the cloud library, so a fact the person saved anywhere is one call away. If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person, and if its local_status says the computer was offline, say so instead of repeating the question."
+	return " local_computer is the controlled relay into the person's own computer and LAN. It answers on the computer the person is talking from; when the work must happen on another of their computers — the one that sits on the network with the machine you want to reach — pass machine=<id> from action=status; use action=find_host host= to learn which of their computers reaches an intranet address. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; " + facts + " One local_knowledge_search searches the person's own computer AND the cloud library, so a fact the person saved anywhere is one call away. If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person, and if its local_status says the computer was offline, say so instead of repeating the question."
 }
 
 func localTaskTool() agentruntime.ToolDefinition {
@@ -106,6 +106,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 		Description: "Create and follow programming tasks on the person's own MaClaw app (the computer where that app is open). " +
 			"This calls that app's MCP tools over the app's outbound connection to Hub. It works when this bot runs on the public server and when MaclawSrv is installed on the person's intranet: never dial the computer's MCP address, and do not open a tunnel to its port. Loopback, a private IP, and a firewall do not matter. " +
 			"The app must be signed in to the same Hub, and the person must turn the MCP service on in the app. If the app is offline or MCP is off, the result says so and nothing is created. " +
+			"The computer the person is talking from answers, unless machine= names another one of their computers (local_computer action=status lists them); the result names the computer that answered. " +
 			"tool=create_task starts a task. location=local is that computer. location=cloud creates a cloud agent (chat or coding_dev) and does not take grant_id, cloud_workspace_id, provider, or model. cloud_workspace_id is only the working directory of a chat task on that computer, not a location and not a cloud agent. location=remote_device with grant_id creates the task on an authorized computer; mode is chat or coding_dev, and working_dir is a folder on that computer. Omit location and a grant_id means remote_device, otherwise local. mode=coding_dev with working_dir is a programming task in a folder on that computer. A local coding_dev without working_dir is refused and does not fall back to the home directory. mode=remote_coding_dev with ssh_host, ssh_user and remote_work_dir is a programming task on a machine that computer can reach by SSH. mode=chat is a conversation. prompt is the instruction. Omit mode when a working_dir is set and location is local and it is treated as a programming task. Do not pass provider or model for a remote device or a cloud agent. " +
 			"The call returns project_path and run_id as soon as the task has started, even when wait is set. A call that starts or changes work also returns this server's own tools, as fields on a JSON result. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. A task still running when you finish needs a bot_schedule timer so a later run keeps checking and reports. A timed-out call may still have started the work: call this same server's read or status tool before starting another. The same rule applies to every MCP server. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. needs_confirmation is an approval you can give with send_command when the work is what the person already asked for. tool=stop_task stops the current round. tool=cancel_task is that same stop. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. dry_run confirms the task, and for retry_steps the named steps, before it returns a preview. " +
 			"Pass client_request_id on create_task so a retry does not create a second task. " +
@@ -123,6 +124,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 					"type":        "object",
 					"description": "Arguments for that MCP tool. The same fields may be set at the top level; a value inside arguments wins.",
 				},
+				"machine":                 map[string]any{"type": "string", "description": "which of the person's computers to run this on; empty = the computer the person is talking from. local_computer action=status lists the computers that are online."},
 				"query":                   map[string]any{"type": "string", "description": "knowledge_search: local knowledge-base query."},
 				"limit":                   map[string]any{"type": "integer", "description": "knowledge_search: maximum results. Default 8, maximum 50."},
 				"name":                    map[string]any{"type": "string", "description": "create_task: task name. Empty uses the first line of prompt."},
@@ -163,12 +165,14 @@ func localKnowledgeTool() agentruntime.ToolDefinition {
 			"Use it whenever the answer may already exist in the person's own materials before asking them again or searching the public web. " +
 			"Each result carries origin=local (their computer) or origin=cloud, and local_status says whether their computer answered; if it did not, their own notes were NOT searched, so say the computer was unreachable instead of concluding the information does not exist. " +
 			"The call rides the MaClaw app's outbound Hub connection (never dial the computer's IP); if the app is offline the answer is plain text saying so. " +
-			"query is required. limit defaults to 8, maximum 50. Results are excerpts with source titles you can cite.",
+			"query is required. limit defaults to 8, maximum 50. Results are excerpts with source titles you can cite. " +
+			"The computer the person is talking from answers, unless machine= names another one of their computers; the payload names the computer that answered in local_machine.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "Question, topic or keywords to look up in the person's local knowledge base."},
-				"limit": map[string]any{"type": "integer", "description": "Maximum results. Default 8, maximum 50."},
+				"query":   map[string]any{"type": "string", "description": "Question, topic or keywords to look up in the person's local knowledge base."},
+				"limit":   map[string]any{"type": "integer", "description": "Maximum results. Default 8, maximum 50."},
+				"machine": map[string]any{"type": "string", "description": "which of the person's computers to search; empty = the computer the person is talking from. local_computer action=status lists the computers that are online."},
 			},
 			"required": []string{"query"},
 		},
@@ -216,27 +220,26 @@ func (m localRelayModule) invokeLocalKnowledge(ctx context.Context, request agen
 	if err != nil {
 		return "", err
 	}
-	// The bridge is the computer the person is talking from. Its knowledge
-	// base is the one the person means: another computer of the same account
-	// answers with another library, and the person then reads that library
-	// as their own.
-	if machine := desktopSenderMachine(request); machine != "" {
-		ctx = withLocalRelayMachine(ctx, machine)
-	}
-	localText, localErr := localTaskCall(ctx, scope, "knowledge_search", string(payload), nil)
-	return localKnowledgeSearch(ctx, request, query, limit, localText, localErr)
+	// The bridge is the computer the person is talking from, unless the
+	// call names another one. Its knowledge base is the one the person means:
+	// another computer of the same account answers with another library, and
+	// the person then reads that library as their own.
+	ctx = withLocalRelayMachine(ctx, localRelayTargetMachine(request, args))
+	localText, localMachine, localErr := localTaskCall(ctx, scope, "knowledge_search", string(payload), nil)
+	return localKnowledgeSearch(ctx, request, query, limit, localText, localMachine, localErr)
 }
 
 func localDataAskTool() agentruntime.ToolDefinition {
 	return agentruntime.ToolDefinition{
 		Name: localDataAskToolName,
 		Description: "Ask the data ontology on the person's OWN computer for one number from a confirmed metric. " +
-			"Pass only question. The call relays once to data_ontology_ask. It does not search documents. " +
+			"Pass the question. The call relays once to data_ontology_ask, to the computer the person is talking from, or to the one named by machine=. It does not search documents. " +
 			"An unanswerable number must not be mixed into local_knowledge_search.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"question": map[string]any{"type": "string", "description": "The original question. Pass only this."},
+				"question": map[string]any{"type": "string", "description": "The original question."},
+				"machine":  map[string]any{"type": "string", "description": "which of the person's computers to ask; empty = the computer the person is talking from."},
 			},
 			"required": []string{"question"},
 		},
@@ -262,7 +265,14 @@ func (m localRelayModule) invokeLocalDataAsk(ctx context.Context, request agentr
 	if err != nil {
 		return "", err
 	}
-	return localTaskCall(ctx, scope, "data_ontology_ask", string(payload), nil)
+	// The computer the person is talking from answers, unless the call
+	// names another one.
+	ctx = withLocalRelayMachine(ctx, localRelayTargetMachine(request, args))
+	out, machine, err := localTaskCall(ctx, scope, "data_ontology_ask", string(payload), nil)
+	if err != nil {
+		return "", err
+	}
+	return localRelayAnnotateMachine(out, machine), nil
 }
 
 func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
@@ -293,7 +303,14 @@ func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentrunt
 	if tool == "" {
 		return localTaskCatalog(), nil
 	}
-	return localTaskCall(ctx, scope, tool, payload, secrets)
+	// The computer the person is talking from answers, unless the call
+	// names another one.
+	ctx = withLocalRelayMachine(ctx, localRelayTargetMachine(request, args))
+	out, machine, err := localTaskCall(ctx, scope, tool, payload, secrets)
+	if err != nil {
+		return "", err
+	}
+	return localRelayAnnotateMachine(out, machine), nil
 }
 
 // desktopBuiltinHostDisabled reports the MBot settings switch for the
@@ -1233,7 +1250,7 @@ func localTaskCopyArg(dst map[string]any, args map[string]any, key string) {
 // localTaskBodyLimit is Hub's relay body cap. Tests shrink it.
 var localTaskBodyLimit = 256 << 10
 
-func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload string, secrets []string) (string, error) {
+func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload string, secrets []string) (string, string, error) {
 	body := localRelayBase(scope, "mcp_call")
 	body["server"] = mcpHostRelayServerName
 	body["tool"] = tool
@@ -1247,14 +1264,14 @@ func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload 
 	// push the body past the cap even when the prompt itself fits.
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if len(raw) > localTaskBodyLimit {
-		return "", fmt.Errorf("the task request is too large to send over Hub. Shorten the prompt and try again")
+		return "", "", fmt.Errorf("the task request is too large to send over Hub. Shorten the prompt and try again")
 	}
 	reply, err := localRelayPost(ctx, body)
 	if err != nil {
-		return "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
+		return "", "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
 	}
 	if !reply.OK {
 		msg := strings.TrimSpace(reply.Error)
@@ -1262,10 +1279,12 @@ func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload 
 			msg = "the person's computer refused the request"
 		}
 		err = &localrelay.Err{Code: reply.Code, Message: msg}
-		return "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
+		return "", "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
 	}
 	text := localTaskRedact(strings.TrimSpace(reply.Text), secrets)
-	return attachMCPFollow(text, tool, localTaskFollowTools()), nil
+	// The computer that answered travels with the result. The person may
+	// have several computers online, on different networks.
+	return attachMCPFollow(text, tool, localTaskFollowTools()), reply.Machine, nil
 }
 
 // localTaskUnanswered tells the model a mutating call may have started

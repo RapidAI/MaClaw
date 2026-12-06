@@ -127,6 +127,16 @@ type Source struct {
 	CardCount    int       `json:"card_count,omitempty"`
 	FactCount    int       `json:"fact_count,omitempty"`
 	Labels       []string  `json:"labels,omitempty"`
+	// MachineID is the computer this source came from. The person may have
+	// several computers, each with its own library and its own network, and
+	// a note has to say which one it was written on. It is stored beside the
+	// source row, not in it.
+	MachineID string `json:"machine_id,omitempty"`
+	// machineKnown says the caller knows which computer the note came
+	// from, including when it knows there is none. It is transient (not
+	// persisted): it decides whether the machine of this write is the
+	// caller's answer or this store's own guess.
+	machineKnown bool
 	// SaveStatus is set by SaveText/SaveURL to indicate whether this was a new
 	// creation ("created") or an update of an existing duplicate ("duplicate").
 	// It is transient (not persisted) and only meaningful in the return value of save operations.
@@ -774,6 +784,17 @@ type URLSaveRequest struct {
 	MaxBytes    int64    `json:"max_bytes,omitempty"`
 	TimeoutSec  int      `json:"timeout_sec,omitempty"`
 	BatchID     string   `json:"batch_id,omitempty"`
+	// MachineID is the computer the content came from. The person may have
+	// several computers, each with its own library and its own network, and
+	// a note has to keep the identity of the machine it was written on.
+	MachineID string `json:"machine_id,omitempty"`
+	// MachineKnown says the request knows which computer the content came
+	// from. True makes MachineID the answer of the content itself: it is
+	// kept as it is (even when it is empty, which says the origin is
+	// unknown), and it replaces a computer that is already on record. False
+	// leaves the question to the store, and the store's own computer never
+	// replaces a computer that is already on record.
+	MachineKnown bool `json:"machine_known,omitempty"`
 
 	// PrefetchedHTML allows callers (e.g. deep crawl) to supply already-fetched HTML content.
 	// When non-empty, SaveURL skips the HTTP fetch and uses this content directly.
@@ -883,6 +904,16 @@ type TextSaveRequest struct {
 	ForceID string `json:"force_id,omitempty"`
 	// ForceCreatedAt preserves original created_at when ForceID is used.
 	ForceCreatedAt time.Time `json:"force_created_at,omitempty"`
+	// MachineID is the computer the content came from. Empty means the
+	// computer this store belongs to.
+	MachineID string `json:"machine_id,omitempty"`
+	// MachineKnown says the request knows which computer the content came
+	// from. True makes MachineID the answer of the content itself: it is
+	// kept as it is (even when it is empty, which says the origin is
+	// unknown), and it replaces a computer that is already on record. False
+	// leaves the question to the store, and the store's own computer never
+	// replaces a computer that is already on record.
+	MachineKnown bool `json:"machine_known,omitempty"`
 }
 
 type SourceUpdateRequest struct {

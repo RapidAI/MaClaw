@@ -232,6 +232,10 @@ func ProjectImageSourceForTool(source Source) Source {
 		Title:  SafeImageDisplayText(source.Title),
 		Labels: append([]string(nil), source.Labels...),
 		Status: source.Status,
+		// The computer the note came from is not host bookkeeping: it says
+		// which of the person's computers the note belongs to. The path-like
+		// fields are dropped, this one stays.
+		MachineID: source.MachineID,
 	}
 }
 

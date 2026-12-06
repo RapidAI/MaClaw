@@ -62,6 +62,9 @@ func ensureCurrentKnowledgeMaintenance(ctx context.Context, db *sql.DB) error {
 	if err := ensureKnowledgeOrganizationSchema(ctx, db); err != nil {
 		return err
 	}
+	if err := ensureKnowledgeSourceMachines(ctx, db); err != nil {
+		return err
+	}
 	incomplete, err := knowledgeSchemaV2Incomplete(ctx, db)
 	if err != nil {
 		return err

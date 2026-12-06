@@ -55,20 +55,29 @@ const (
 // The two halves are searched independently and merged into one page, and the
 // payload states which halves answered: an empty result from a bridge that
 // never reached the computer must not read as "the person has no such note".
-func localKnowledgeSearch(ctx context.Context, request agentruntime.TurnRequest, query string, limit int, localText string, localErr error) (string, error) {
+func localKnowledgeSearch(ctx context.Context, request agentruntime.TurnRequest, query string, limit int, localText, localMachine string, localErr error) (string, error) {
 	localResults, localRecall, localStatus, localMessage := localKnowledgeLocalHalf(localText, localErr)
 	cloudResults, cloudStatus, cloudErr := localKnowledgeCloudHalf(ctx, request, query, limit)
 	merged := mergeLocalKnowledgeHits(localResults, cloudResults, limit)
 
+	guidance := localKnowledgeGuidance(len(merged), localStatus, localMessage, cloudStatus, cloudErr)
+	// The computer that answered is named: the person may have several, on
+	// different networks, and a note without its computer cannot be told
+	// apart from one about the machine in front of them.
+	machine := strings.TrimSpace(localMachine)
+	if machine != "" && localStatus == localKnowledgeStatusAnswered {
+		guidance += " The local hits come from the person's computer " + machine + "."
+	}
 	payload := map[string]any{
-		"ok":           true,
-		"query":        query,
-		"count":        len(merged),
-		"results":      merged,
-		"sources":      map[string]any{localKnowledgeOriginLocal: len(localResults), localKnowledgeOriginCloud: len(cloudResults)},
-		"local_status": localStatus,
-		"cloud_status": cloudStatus,
-		"guidance":     localKnowledgeGuidance(len(merged), localStatus, localMessage, cloudStatus, cloudErr),
+		"ok":            true,
+		"query":         query,
+		"count":         len(merged),
+		"results":       merged,
+		"sources":       map[string]any{localKnowledgeOriginLocal: len(localResults), localKnowledgeOriginCloud: len(cloudResults)},
+		"local_status":  localStatus,
+		"local_machine": machine,
+		"cloud_status":  cloudStatus,
+		"guidance":      guidance,
 	}
 	if localMessage != "" {
 		payload["local_error"] = localMessage
@@ -243,6 +252,12 @@ func mergeLocalKnowledgeHits(localResults, cloudResults []knowledge.SearchResult
 			continue
 		}
 		row["origin"] = origin
+		// Which computer a hit came from is a fact about the note, not
+		// about the computer that answered: the payload's local_machine
+		// names the answerer, this names the library the note lives on.
+		if machine := strings.TrimSpace(hit.Source.MachineID); machine != "" {
+			row["source_machine"] = machine
+		}
 		out = append(out, row)
 	}
 	return out

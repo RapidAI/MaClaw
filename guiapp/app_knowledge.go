@@ -240,9 +240,14 @@ type guiKnowledgePackageSource struct {
 	FactCount    int      `json:"fact_count,omitempty"`
 	CreatedAt    string   `json:"created_at,omitempty"`
 	UpdatedAt    string   `json:"updated_at,omitempty"`
-	Content      string   `json:"content,omitempty"`
-	ContentBytes int      `json:"content_bytes,omitempty"`
-	Truncated    bool     `json:"content_truncated,omitempty"`
+	// MachineID is the computer the note was written on. The person may
+	// have several computers, and a note that does not say which one it
+	// came from cannot be told apart from a note about the computer in
+	// front of them.
+	MachineID    string `json:"machine_id,omitempty"`
+	Content      string `json:"content,omitempty"`
+	ContentBytes int    `json:"content_bytes,omitempty"`
+	Truncated    bool   `json:"content_truncated,omitempty"`
 }
 
 type guiKnowledgePackage struct {
@@ -366,6 +371,16 @@ func (a *App) openKnowledgeStore() (*knowledge.SQLiteStore, error) {
 	return a.openKnowledgeStoreWithRetry(a.knowledgeContext())
 }
 
+// knowledgeMachineID names the computer this app runs on. It is the id the
+// Hub knows this computer by, and the id a bot passes as machine= to address
+// it. A viewer id is the fallback for an app that was never registered with
+// a Hub: the note still belongs to one computer, and the viewer id is that
+// computer.
+func (a *App) knowledgeMachineID() string {
+	cfg := a.peekConfigOrEmpty()
+	return firstNonEmptyGroupString(cfg.RemoteMachineID, cfg.RemoteClientID)
+}
+
 func (a *App) openKnowledgeStoreWithRetry(ctx context.Context) (*knowledge.SQLiteStore, error) {
 	return openKnowledgeStoreWithRetry(ctx, func() (*knowledge.SQLiteStore, error) {
 		store, err := knowledge.NewSQLiteStore(a.knowledgeDBPath())
@@ -375,6 +390,18 @@ func (a *App) openKnowledgeStoreWithRetry(ctx context.Context) (*knowledge.SQLit
 		// Stamp this desktop database once. Servers never take this path, so
 		// empty owners stay empty outside the desktop library.
 		store.SetDesktopOwnerStamp(desktopUserID)
+		// Name this computer on every note it holds. The id is the one the
+		// Hub knows this computer by, and the one a bot passes as machine=
+		// to address it.
+		machine := a.knowledgeMachineID()
+		if machine != "" {
+			store.SetMachineID(machine)
+			// The notes that were in this library before any computer was
+			// recorded were written here.
+			if _, err := store.StampUnnamedSources(ctx, machine); err != nil {
+				a.log("knowledge: could not name the computer of the older notes: " + err.Error())
+			}
+		}
 		if err := store.EnsureMembershipBackfill(ctx, desktopUserID); err != nil {
 			_ = store.Close()
 			return nil, err
@@ -1726,6 +1753,7 @@ func (a *App) KnowledgeImportHubShare(req KnowledgeHubShareImportRequest) (Knowl
 			Content:          item.Content,
 			ContentHash:      item.ContentHash,
 			ContentTruncated: item.Truncated,
+			MachineID:        item.MachineID,
 		})
 	}
 	if req.DryRun {
@@ -1926,6 +1954,7 @@ func (a *App) KnowledgeSyncDownload(req KnowledgeSyncRequest) (KnowledgeSyncResu
 			Labels:           item.Labels,
 			Content:          item.Content,
 			ContentTruncated: item.Truncated,
+			MachineID:        item.MachineID,
 		})
 	}
 	store, err := a.openKnowledgeStore()
@@ -2307,6 +2336,23 @@ func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore,
 	items := make([]guiKnowledgePackageSource, 0, len(sources))
 	warnings := make([]string, 0)
 	remainingContentBytes := maxGUIKnowledgePackageTotalContentBytes
+	// The computer a note was written on travels with the note. The caller
+	// may not have read it yet, so ask the store.
+	machines := map[string]string{}
+	if store != nil {
+		ids := make([]string, 0, len(sources))
+		for _, source := range sources {
+			if id := strings.TrimSpace(source.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		loaded, err := store.SourceMachines(ctx, ids)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("knowledge package could not read the computer of every source: %v", err))
+		} else {
+			machines = loaded
+		}
+	}
 	for _, source := range sources {
 		item := guiKnowledgePackageSource{
 			ID:           source.ID,
@@ -2327,6 +2373,7 @@ func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore,
 			FactCount:    source.FactCount,
 			CreatedAt:    knowledgeShareTime(source.CreatedAt),
 			UpdatedAt:    knowledgeShareTime(source.UpdatedAt),
+			MachineID:    firstNonEmptyGroupString(source.MachineID, machines[source.ID]),
 		}
 		content, truncated, contentWarnings, err := guiKnowledgePackageSourceContent(ctx, store, source, redactSensitive, remainingContentBytes)
 		warnings = append(warnings, contentWarnings...)

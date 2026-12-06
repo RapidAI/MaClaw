@@ -617,26 +617,30 @@ type knowledgePackageManifest struct {
 }
 
 type knowledgePackageSource struct {
-	ID               string   `json:"id,omitempty"`
-	Kind             string   `json:"kind,omitempty"`
-	URI              string   `json:"uri,omitempty"`
-	CanonicalURI     string   `json:"canonical_uri,omitempty"`
-	Title            string   `json:"title,omitempty"`
-	Author           string   `json:"author,omitempty"`
-	SiteName         string   `json:"site_name,omitempty"`
-	TopicHint        string   `json:"topic_hint,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	Status           string   `json:"status,omitempty"`
-	RelativePath     string   `json:"relative_path,omitempty"`
-	BatchID          string   `json:"batch_id,omitempty"`
-	ContentHash      string   `json:"content_hash,omitempty"`
-	NodeCount        int      `json:"node_count,omitempty"`
-	CardCount        int      `json:"card_count,omitempty"`
-	FactCount        int      `json:"fact_count,omitempty"`
-	CreatedAt        string   `json:"created_at,omitempty"`
-	UpdatedAt        string   `json:"updated_at,omitempty"`
-	Content          string   `json:"content,omitempty"`
-	ContentTruncated bool     `json:"content_truncated,omitempty"`
+	ID           string   `json:"id,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	URI          string   `json:"uri,omitempty"`
+	CanonicalURI string   `json:"canonical_uri,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Author       string   `json:"author,omitempty"`
+	SiteName     string   `json:"site_name,omitempty"`
+	TopicHint    string   `json:"topic_hint,omitempty"`
+	Labels       []string `json:"labels,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	RelativePath string   `json:"relative_path,omitempty"`
+	BatchID      string   `json:"batch_id,omitempty"`
+	ContentHash  string   `json:"content_hash,omitempty"`
+	NodeCount    int      `json:"node_count,omitempty"`
+	CardCount    int      `json:"card_count,omitempty"`
+	FactCount    int      `json:"fact_count,omitempty"`
+	CreatedAt    string   `json:"created_at,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+	// MachineID is the computer the note was written on. The cloud library
+	// holds notes from every computer of the person, and a note has to say
+	// which one it came from.
+	MachineID        string `json:"machine_id,omitempty"`
+	Content          string `json:"content,omitempty"`
+	ContentTruncated bool   `json:"content_truncated,omitempty"`
 }
 
 type knowledgePackage struct {
@@ -777,6 +781,31 @@ func (s *HTTPServer) handleKnowledgeImportShare(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"job_id": job.ID, "status": string(job.Status), "knowledge_id": knowledgeID, "api_url": apiURL, "package_url": packageURL, "package_id": pkg.Manifest.PackageID, "share": share, "idempotent_replay": job.IdempotentReplay, "idempotency_digest": job.IdempotencyDigest, "request_digest": job.RequestDigest})
 }
 
+// knowledgePackageSources converts the package sources to the canonical
+// shared type.
+//
+// The computer of a note travels with it. The person may have several
+// computers, and a note that mentions an intranet address only means
+// something on the computer it was written on, so the library that receives
+// the note has to keep the name of that computer.
+func knowledgePackageSources(pkg knowledgePackage) []knowledge.PackageSource {
+	sources := make([]knowledge.PackageSource, 0, len(pkg.Sources))
+	for _, item := range pkg.Sources {
+		sources = append(sources, knowledge.PackageSource{
+			ID:               item.ID,
+			Kind:             item.Kind,
+			URI:              item.URI,
+			CanonicalURI:     item.CanonicalURI,
+			Title:            item.Title,
+			TopicHint:        item.TopicHint,
+			Labels:           item.Labels,
+			Content:          item.Content,
+			ContentTruncated: item.ContentTruncated,
+			MachineID:        item.MachineID,
+		})
+	}
+	return sources
+}
 func validateKnowledgePackage(pkg knowledgePackage) error {
 	if strings.TrimSpace(pkg.Manifest.Format) != "maclaw.knowledge.package" {
 		return fmt.Errorf("unsupported knowledge package format")
@@ -793,10 +822,7 @@ func (s *HTTPServer) startKnowledgePackageImportJob(r *http.Request, kind string
 		return executeRecordedJobEffect(ctx, "knowledge.import.package", map[string]any{"operation": "import_package", "package_id": pkg.Manifest.PackageID}, true, func(ctx context.Context) (any, string, error) {
 			store := s.knowledgeMgr.Store()
 			// Convert package sources to the canonical shared type.
-			sources := make([]knowledge.PackageSource, 0, len(pkg.Sources))
-			for _, item := range pkg.Sources {
-				sources = append(sources, knowledge.PackageSource{ID: item.ID, Kind: item.Kind, URI: item.URI, CanonicalURI: item.CanonicalURI, Title: item.Title, TopicHint: item.TopicHint, Labels: item.Labels, Content: item.Content, ContentTruncated: item.ContentTruncated})
-			}
+			sources := knowledgePackageSources(pkg)
 			importResult := knowledge.ImportPackageSources(ctx, store, sources, knowledge.PackageImportOptions{OwnerID: p.UserID, TenantID: p.TenantID, TopicHint: pkg.Manifest.Title, RootPath: "share://" + pkg.Manifest.PackageID})
 			result := map[string]interface{}{"import_status": importResult.Status, "package_id": pkg.Manifest.PackageID, "title": pkg.Manifest.Title, "imported": importResult.Imported, "skipped": importResult.Skipped, "failed": importResult.Failed, "total": importResult.Total, "imported_source_ids": importResult.ImportedSourceIDs, "skipped_source_ids": importResult.SkippedSourceIDs, "failed_source_ids": importResult.FailedSourceIDs, "retry_source_ids": importResult.RetrySourceIDs, "warnings": importResult.Warnings}
 			return sanitizeKnowledgeJobResult(s.svc.DataRoot(), result), knowledgeEffectResourceID(importResult), nil
@@ -965,6 +991,7 @@ func buildKnowledgeExportPackageWithStore(ctx context.Context, store *knowledge.
 			FactCount:    source.FactCount,
 			CreatedAt:    knowledgePackageTime(source.CreatedAt),
 			UpdatedAt:    knowledgePackageTime(source.UpdatedAt),
+			MachineID:    source.MachineID,
 		}
 		// Include inline content from document nodes so the package is self-contained.
 		// URL sources that fail to re-fetch on import will fall back to this content.
@@ -1844,6 +1871,9 @@ func projectKnowledgePackageImageSource(item knowledgePackageSource) knowledgePa
 		Status:    item.Status,
 		CreatedAt: item.CreatedAt,
 		UpdatedAt: item.UpdatedAt,
+		// Which computer the note belongs to is not host bookkeeping. The
+		// path-like fields are dropped, this one stays.
+		MachineID: item.MachineID,
 	}
 }
 

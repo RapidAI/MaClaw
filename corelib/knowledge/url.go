@@ -46,6 +46,11 @@ func (s *SQLiteStore) SaveURL(ctx context.Context, req URLSaveRequest) (Source, 
 		return Source{}, err
 	}
 	source = s.applyDesktopOwnerStamp(source)
+	// The computer the content came from travels with it. An empty request
+	// leaves it to the store's own computer; a request that says it knows
+	// the origin keeps that answer, even when the answer is "no computer".
+	source.MachineID = strings.TrimSpace(req.MachineID)
+	source.machineKnown = req.MachineKnown
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Source{}, err

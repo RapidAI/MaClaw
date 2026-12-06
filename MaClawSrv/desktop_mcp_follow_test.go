@@ -18,7 +18,7 @@ func TestLocalTaskCreateFollowsWithThatServersTools(t *testing.T) {
 	}
 	t.Cleanup(func() { localRelayPost = prev })
 	scope := agentruntime.Scope{TenantID: "t1", UserID: "user-a"}
-	text, err := localTaskCall(context.Background(), scope, "create_task", `{"prompt":"build"}`, nil)
+	text, _, err := localTaskCall(context.Background(), scope, "create_task", `{"prompt":"build"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,14 +33,14 @@ func TestLocalTaskCreateFollowsWithThatServersTools(t *testing.T) {
 	if strings.Contains(mcpFollowMustNote, "get_task") || strings.Contains(mcpFollowOnceNote, "get_task") || strings.Contains(mcpFollowMustFieldNote, "get_task") || strings.Contains(mcpFollowOnceFieldNote, "get_task") {
 		t.Fatal("shared note names one server's tool")
 	}
-	read, err := localTaskCall(context.Background(), scope, "get_task", `{"project_path":"D:\\work"}`, nil)
+	read, _, err := localTaskCall(context.Background(), scope, "get_task", `{"project_path":"D:\\work"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(read, "This call started or changed work") || strings.Contains(read, "Tools on this MCP server") {
 		t.Fatalf("read appended a drive note:\n%s", read)
 	}
-	stopped, err := localTaskCall(context.Background(), scope, "stop_task", `{"project_path":"D:\\work"}`, nil)
+	stopped, _, err := localTaskCall(context.Background(), scope, "stop_task", `{"project_path":"D:\\work"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestLocalTaskJSONResultKeepsTheFollowInsideTheObject(t *testing.T) {
 		return localRelayReply{OK: true, Text: body}, nil
 	}
 	t.Cleanup(func() { localRelayPost = prev })
-	text, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "create_task", `{"prompt":"build"}`, nil)
+	text, _, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "create_task", `{"prompt":"build"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLocalTaskJSONResultKeepsTheFollowInsideTheObject(t *testing.T) {
 	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
 		return localRelayReply{OK: true, Text: failedBody}, nil
 	}
-	failed, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "send_command", `{"project_path":"D:\\missing"}`, nil)
+	failed, _, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "send_command", `{"project_path":"D:\\missing"}`, nil)
 	if err != nil || failed != failedBody || strings.Contains(failed, "server_tools") || strings.Contains(failed, mcpFollowMustNote) {
 		t.Fatalf("failure decorated: %q %v", failed, err)
 	}

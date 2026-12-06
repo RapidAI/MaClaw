@@ -1296,7 +1296,7 @@ func TestLocalTaskTimeoutHintOnlyWhenTheCallWasInFlight(t *testing.T) {
 		localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
 			return reply, postErr
 		}
-		_, err := localTaskCall(context.Background(), scope, tool, payload, secrets)
+		_, _, err := localTaskCall(context.Background(), scope, tool, payload, secrets)
 		if err == nil {
 			t.Fatalf("%s: nil error", name)
 		}
@@ -1340,7 +1340,7 @@ func TestLocalTaskSaysWhenTheAppIsOffline(t *testing.T) {
 	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
 		return localRelayReply{Code: localrelay.CodeOffline, Error: localrelay.ErrOffline.Message}, nil
 	}
-	_, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "get_task", `{"project_path":"D:\\work"}`, nil)
+	_, _, err := localTaskCall(context.Background(), agentruntime.Scope{TenantID: "t1", UserID: "user-a"}, "get_task", `{"project_path":"D:\\work"}`, nil)
 	if err == nil || localrelay.CodeOf(err) != localrelay.CodeOffline {
 		t.Fatalf("offline: %v", err)
 	}

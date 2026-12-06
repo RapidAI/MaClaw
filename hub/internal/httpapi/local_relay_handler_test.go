@@ -172,7 +172,11 @@ func TestLocalRelayStatusListsComputersWhenTheNamedOneIsOffline(t *testing.T) {
 func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
 	old := localRelay
-	localRelay = &localrelay.Broker{}
+	// The broker is kept in a local variable: a goroutine that reads the
+	// package variable may start after another test swapped it, and would
+	// then attach to that test's broker under the same key.
+	broker := &localrelay.Broker{}
+	localRelay = broker
 	defer func() { localRelay = old }()
 	h := PostLocalRelayHandler(nil)
 
@@ -191,28 +195,31 @@ func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		go agent.ServeGUI(ctx, guiSide)
-		go localRelay.Attach(ctx, key, machine, hubSide)
+		go broker.Attach(ctx, key, machine, hubSide)
 	}
 	// The broker answers on the newest link and keeps the links in attach
 	// order, so one computer at a time has to come up before the next one
 	// attaches. Attaching both at once left the order to the scheduler: the
 	// newest computer was sometimes the old one and the grant landed on it.
-	waitFor := func(want int) {
+	// The wait names the computer that has to be the newest: a count alone
+	// can be met by a link left over from another test, and then the two
+	// attaches race, and the order they land in decides who answers.
+	waitFor := func(wantNewest string) {
 		deadline := time.Now().Add(2 * time.Second)
 		for {
-			if got := len(localRelay.Machines(key)); got >= want {
+			if list := broker.Machines(key); len(list) > 0 && list[0] == wantNewest {
 				return
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("link did not come up: %v", localRelay.Machines(key))
+				t.Fatalf("link did not come up: %v", broker.Machines(key))
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	attach("m-old")
-	waitFor(1)
+	waitFor("m-old")
 	attach("m-new")
-	waitFor(2)
+	waitFor("m-new")
 
 	out := postRelay(t, h, map[string]any{
 		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "grant_socks", "machine": "m-old",
@@ -220,7 +227,10 @@ func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 	if out["ok"] != true {
 		t.Fatalf("grant_socks: %v", out)
 	}
-	grants := localRelay.List(key, "bot-a")
+	if out["machine"] != "m-old" {
+		t.Fatalf("the answer did not name the computer that gave it: %v", out)
+	}
+	grants := broker.List(key, "bot-a")
 	if len(grants) != 1 || grants[0].Machine != "m-old" {
 		t.Fatalf("named socks grant = %+v, want it bound to m-old", grants)
 	}
@@ -231,7 +241,10 @@ func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 	if out["ok"] != true {
 		t.Fatalf("grant_socks without a name: %v", out)
 	}
-	grants = localRelay.List(key, "bot-a")
+	if out["machine"] != "m-new" {
+		t.Fatalf("the answer did not name the computer that gave it: %v", out)
+	}
+	grants = broker.List(key, "bot-a")
 	if len(grants) != 2 {
 		t.Fatalf("grants = %+v, want two", grants)
 	}

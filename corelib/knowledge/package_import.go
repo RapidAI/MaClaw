@@ -51,6 +51,10 @@ type PackageSource struct {
 	// ContentHash is the publisher workbook hash for package round-trip only.
 	// ImportPackageSources must not pass it to SaveText or TextSaveRequest.
 	ContentHash string
+	// MachineID is the computer the note was written on. The person may
+	// have several computers, and the note keeps the identity of the one
+	// it came from.
+	MachineID string
 }
 
 // PackageImportOptions configures the import behavior.
@@ -264,13 +268,15 @@ func ImportPackageSources(ctx context.Context, store PackageImportStore, sources
 			// URL source — try re-fetch for freshness, fall back to inline content.
 			sourceCtx, cancelSource := context.WithTimeout(ctx, perSourceTimeout)
 			savedSource, err := store.SaveURL(sourceCtx, URLSaveRequest{
-				URL:       uri,
-				OwnerID:   opts.OwnerID,
-				TenantID:  opts.TenantID,
-				TopicHint: item.TopicHint,
-				Labels:    item.Labels,
-				SaveScope: opts.SaveScope,
-				BatchID:   batchID,
+				URL:          uri,
+				OwnerID:      opts.OwnerID,
+				TenantID:     opts.TenantID,
+				TopicHint:    item.TopicHint,
+				Labels:       item.Labels,
+				SaveScope:    opts.SaveScope,
+				BatchID:      batchID,
+				MachineID:    item.MachineID,
+				MachineKnown: true,
 			})
 			if err == nil {
 				cancelSource()
@@ -308,14 +314,16 @@ func ImportPackageSources(ctx context.Context, store PackageImportStore, sources
 				// Re-fetch and inline fallback share one per-source budget. Giving each
 				// stage a fresh timeout would let one source consume up to 2x the limit.
 				fallbackSource, saveErr := store.SaveText(sourceCtx, TextSaveRequest{
-					Text:      content,
-					Title:     firstNonEmpty(item.Title, uri),
-					OwnerID:   opts.OwnerID,
-					TenantID:  opts.TenantID,
-					TopicHint: item.TopicHint,
-					Labels:    item.Labels,
-					SaveScope: opts.SaveScope,
-					BatchID:   batchID,
+					Text:         content,
+					Title:        firstNonEmpty(item.Title, uri),
+					OwnerID:      opts.OwnerID,
+					TenantID:     opts.TenantID,
+					TopicHint:    item.TopicHint,
+					Labels:       item.Labels,
+					SaveScope:    opts.SaveScope,
+					BatchID:      batchID,
+					MachineID:    item.MachineID,
+					MachineKnown: true,
 				})
 				cancelSource()
 				if saveErr != nil {
@@ -368,14 +376,16 @@ func ImportPackageSources(ctx context.Context, store PackageImportStore, sources
 			// Text source with inline content — import directly.
 			sourceCtx, cancelSource := context.WithTimeout(ctx, perSourceTimeout)
 			savedSource, err := store.SaveText(sourceCtx, TextSaveRequest{
-				Text:      content,
-				Title:     item.Title,
-				OwnerID:   opts.OwnerID,
-				TenantID:  opts.TenantID,
-				TopicHint: item.TopicHint,
-				Labels:    item.Labels,
-				SaveScope: opts.SaveScope,
-				BatchID:   batchID,
+				Text:         content,
+				Title:        item.Title,
+				OwnerID:      opts.OwnerID,
+				TenantID:     opts.TenantID,
+				TopicHint:    item.TopicHint,
+				Labels:       item.Labels,
+				SaveScope:    opts.SaveScope,
+				BatchID:      batchID,
+				MachineID:    item.MachineID,
+				MachineKnown: true,
 			})
 			cancelSource()
 			if err != nil {

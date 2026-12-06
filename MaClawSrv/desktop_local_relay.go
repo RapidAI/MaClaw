@@ -198,7 +198,7 @@ func localRelayAvailable(request agentruntime.TurnRequest) bool {
 // localRelayTestEnabled offers the tool without Hub (tests).
 var localRelayTestEnabled bool
 
-var localRelayActions = []string{"status", "list", "upload", "download", "lan_copy", "transfer_status", "tunnel_open", "socks_open", "tunnel_close", "tunnel_list"}
+var localRelayActions = []string{"status", "find_host", "list", "upload", "download", "lan_copy", "transfer_status", "tunnel_open", "socks_open", "tunnel_close", "tunnel_list"}
 
 func (localRelayModule) Tools(_ context.Context, request agentruntime.TurnRequest) ([]agentruntime.ToolDefinition, error) {
 	var tools []agentruntime.ToolDefinition
@@ -221,7 +221,8 @@ func localComputerTool() agentruntime.ToolDefinition {
 		Description: "Reach the person's OWN computer (where their MaClaw app runs) and the network it sits on, relayed through that app. " +
 			"Use it when the person mentions a file on their computer, wants a result saved to their computer, or wants you to work on a machine in their office/home network (an intranet GPU server, a NAS, a lab web page) that this cloud desktop cannot reach directly. " +
 			"action=status first: whether the app is connected, which folders are allowed, size limit, and which of the person's computers are online. " +
-			"The person may have several computers online; pass machine=<id> (from action=status) when the work must happen on one of them, for example the computer that sits on the network with the machine you want to reach. " +
+			"action=find_host host= port= asks which of the person's computers can reach an address (port= default 22): the person may have computers on different networks, and an address learned on one of them is unreachable from another. Find the owner of the address first, then pass machine=<id> to the tunnel, the task or the file on that network. Every computer comes back as CAN REACH, CANNOT REACH or UNKNOWN; a computer that did not answer is UNKNOWN, so report it as unknown and never as a computer that cannot reach the address. " +
+			"The person may have several computers online; the computer they are talking from answers unless the call names another one with machine=<id> (from action=status), for example the computer that sits on the network with the machine you want to reach. " +
 			"action=list path= lists a folder (empty path lists the allowed folders). " +
 			"action=upload local_path= copies one file from their computer into this cloud desktop (remote_path= optional; default is this run's project folder). " +
 			"action=download remote_path= copies one file from this cloud desktop to their computer (local_folder= optional, default their MaClaw/<bot> folder; an existing file is never overwritten, a new name is chosen). Folders: zip/tar them first. " +
@@ -238,15 +239,15 @@ func localComputerTool() agentruntime.ToolDefinition {
 				"remote_path":          map[string]any{"type": "string", "description": "upload: destination in this cloud desktop (file or folder ending in /). download: the file in this cloud desktop to send. lan_copy: the file on the SSH source machine."},
 				"local_folder":         map[string]any{"type": "string", "description": "download/lan_copy: destination folder on the person's computer; empty = their MaClaw/<bot> folder."},
 				"name":                 map[string]any{"type": "string", "description": "download/lan_copy: file name to save as (default: the remote file's name)."},
-				"host":                 map[string]any{"type": "string", "description": "tunnel_open/lan_copy: host name or IP on the person's network."},
-				"port":                 map[string]any{"type": "integer", "description": "tunnel_open/lan_copy: TCP port on that host (22 for ssh)."},
+				"host":                 map[string]any{"type": "string", "description": "tunnel_open/lan_copy/find_host: host name or IP on the person's network."},
+				"port":                 map[string]any{"type": "integer", "description": "tunnel_open/lan_copy/find_host: TCP port on that host (22 for ssh)."},
 				"user":                 map[string]any{"type": "string", "description": "lan_copy: SSH user on the source machine."},
 				"password":             map[string]any{"type": "string", "description": "lan_copy: SSH password, passed only through the relay call and never persisted."},
 				"private_key":          map[string]any{"type": "string", "description": "lan_copy: PEM private key instead of password, passed only through the relay call and never persisted."},
 				"key_passphrase":       map[string]any{"type": "string", "description": "lan_copy: optional passphrase for private_key."},
 				"host_key_fingerprint": map[string]any{"type": "string", "description": "lan_copy: optional SHA256 host-key fingerprint to pin the SSH server."},
 				"local_port":           map[string]any{"type": "integer", "description": "tunnel_open/socks_open: port to listen on in this desktop (default: a free one)."},
-				"machine":              map[string]any{"type": "string", "description": "which of the person's computers to use; empty = the newest one that is online. action=status lists them."},
+				"machine":              map[string]any{"type": "string", "description": "which of the person's computers to use; empty = the computer the person is talking from. action=status lists the computers that are online."},
 				"id":                   map[string]any{"type": "string", "description": "transfer_status/tunnel_close: the id from an earlier result."},
 			},
 			"required": []string{"action"},
@@ -276,6 +277,10 @@ func (m localRelayModule) InvokeTool(ctx context.Context, request agentruntime.T
 	if strings.TrimSpace(scope.RunID) == "" {
 		scope.RunID = strings.TrimSpace(request.Scope.RunID)
 	}
+	// The computer the person is talking from answers this call, unless it
+	// names another one.
+	ctx = withLocalRelayMachine(ctx, localRelayTargetMachine(request, args))
+	ctx, _ = withLocalRelayAnswer(ctx)
 	action := strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))
 	if botPhaseFromTurn(request) == "plan" {
 		switch action {
@@ -287,7 +292,11 @@ func (m localRelayModule) InvokeTool(ctx context.Context, request agentruntime.T
 	started := time.Now()
 	out, err := localRelayRun(ctx, scope, action, args)
 	log.Printf("[local-relay] run=%s action=%s ms=%d err=%v", scope.RunID, action, time.Since(started).Milliseconds(), err)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// The work happened on one of the person's computers; say which one.
+	return localRelayAnnotateMachine(out, localRelayAnswer(ctx)), nil
 }
 
 func localRelayBase(scope agentruntime.Scope, op string) map[string]any {
@@ -318,6 +327,75 @@ func localRelayMachine(ctx context.Context) string {
 	return machine
 }
 
+// localRelayAnswerKey carries the computer that answered back from the call
+// that asked. Hub names it in every reply, so the result can say which of the
+// person's computers actually did the work.
+type localRelayAnswerKey struct{}
+
+func withLocalRelayAnswer(ctx context.Context) (context.Context, *string) {
+	cell := new(string)
+	return context.WithValue(ctx, localRelayAnswerKey{}, cell), cell
+}
+
+func localRelayAnswer(ctx context.Context) string {
+	cell, _ := ctx.Value(localRelayAnswerKey{}).(*string)
+	if cell == nil {
+		return ""
+	}
+	return strings.TrimSpace(*cell)
+}
+
+// localRelayTargetMachine decides which of the person's computers answers a
+// local call.
+//
+// An explicit machine= wins: the person may have several computers online,
+// and the one that sits on the network with the machine the bot needs is
+// named explicitly. Without a name the computer the person is TALKING FROM
+// answers. Another computer of the same account holds another library and
+// reaches another network, so answering in its place moves the work without
+// saying so (2026-12-06: Bot 7 read the other computer's library and told
+// the person that a Mac mini was unknown).
+func localRelayTargetMachine(request agentruntime.TurnRequest, args map[string]any) string {
+	if machine := strings.TrimSpace(desktopArg(args, "machine")); machine != "" {
+		return machine
+	}
+	return desktopSenderMachine(request)
+}
+
+// localRelayAnnotateMachine says which computer answered. The person may
+// have several, on different networks: a result that does not name its
+// computer cannot be told apart from one about the machine in front of them.
+func localRelayAnnotateMachine(text, machine string) string {
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return text
+	}
+	// A JSON result stays a JSON result: the computer that answered becomes
+	// a field of it, so the caller can still read the object it asked for.
+	// A line of text appended to a JSON object would make it unreadable.
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		// The numbers keep their exact form: a task result can carry a 64-bit
+		// id, and a float64 would round it on the way through.
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		var obj map[string]any
+		if err := dec.Decode(&obj); err == nil {
+			obj["answered_by_machine"] = machine
+			if raw, err := json.Marshal(obj); err == nil {
+				return string(raw)
+			}
+		}
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		// A JSON array has no field to put the computer in, and a line of
+		// text after it would make it unreadable. The result stays JSON;
+		// the computer is left out rather than the answer broken.
+		return text
+	}
+	return text + "\n[answered by the person's computer " + machine + "]"
+}
+
 func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, extra map[string]any) (localRelayReply, error) {
 	body := localRelayBase(scope, op)
 	for k, v := range extra {
@@ -331,6 +409,9 @@ func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, ex
 	reply, err := localRelayPost(ctx, body)
 	if err != nil {
 		return reply, err
+	}
+	if cell, ok := ctx.Value(localRelayAnswerKey{}).(*string); ok {
+		*cell = reply.Machine
 	}
 	if !reply.OK {
 		msg := strings.TrimSpace(reply.Error)
@@ -417,12 +498,17 @@ func localRelayProtectedLocalPath(p string) string {
 }
 
 func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) (string, error) {
-	// The computer the caller named travels with every call of this turn,
-	// so one action picks the computer and the rest of the turn stays on it.
-	ctx = withLocalRelayMachine(ctx, desktopArg(args, "machine"))
+	// The computer the caller named travels with every call of this turn, so
+	// one action picks the computer and the rest of the turn stays on it. An
+	// empty name keeps the computer the turn is already pinned to.
+	if machine := strings.TrimSpace(desktopArg(args, "machine")); machine != "" {
+		ctx = withLocalRelayMachine(ctx, machine)
+	}
 	switch action {
 	case "status":
 		return localRelayStatus(ctx, scope)
+	case "find_host":
+		return localRelayFindHost(ctx, scope, args)
 	case "list":
 		return localRelayList(ctx, scope, desktopArg(args, "path"))
 	case "upload":
@@ -443,6 +529,214 @@ func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string,
 		return localRelayTunnels(ctx, scope)
 	}
 	return "", fmt.Errorf("action must be one of %s", strings.Join(localRelayActions, ", "))
+}
+
+// localRelayProbeOp posts one relay request without touching the turn's
+// answer cell: a probe asks several computers at once, and that cell holds
+// one computer.
+func localRelayProbeOp(ctx context.Context, scope agentruntime.Scope, op string, extra map[string]any) (localRelayReply, error) {
+	body := localRelayBase(scope, op)
+	for k, v := range extra {
+		body[k] = v
+	}
+	reply, err := localRelayPost(ctx, body)
+	if err != nil {
+		return reply, err
+	}
+	if !reply.OK {
+		msg := strings.TrimSpace(reply.Error)
+		if msg == "" {
+			msg = "the person's computer refused the request"
+		}
+		return reply, &localrelay.Err{Code: reply.Code, Message: msg}
+	}
+	return reply, nil
+}
+
+// localRelayFindHost asks every computer of the person which of them can
+// reach an address. The person may have computers on different networks, and
+// an address learned on one of them is unreachable from another, so the bot
+// has to know the owner of the address before it opens a tunnel there or
+// runs a task on that network. The probes run at the same time: a computer
+// that cannot reach the address waits for the connect to time out, and the
+// person should not wait for that one after the others have answered.
+func localRelayFindHost(ctx context.Context, scope agentruntime.Scope, args map[string]any) (string, error) {
+	host := strings.TrimSpace(desktopArg(args, "host"))
+	if host == "" {
+		return "", fmt.Errorf("host is required (for ssh, port=22)")
+	}
+	port := localRelayIntArg(args, "port")
+	if port <= 0 {
+		port = 22
+	}
+	if port > 65535 {
+		return "", fmt.Errorf("port must be between 1 and 65535")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	status, err := localRelayProbeOp(ctx, scope, "status", nil)
+	if err != nil {
+		return "", err
+	}
+	machines := status.Machines
+	if len(machines) == 0 {
+		// A Hub that does not list the computers still names the one that
+		// answered: that computer is worth asking.
+		if answering := strings.TrimSpace(status.Machine); answering != "" {
+			machines = []string{answering}
+		}
+	}
+	// A computer the caller named is the only one worth asking: the point
+	// of the probe is to find the owner of an address, and the caller
+	// already said which computer it means.
+	if named := strings.TrimSpace(desktopArg(args, "machine")); named != "" {
+		machines = []string{named}
+	}
+	if len(machines) == 0 {
+		return "", localrelay.ErrOffline
+	}
+	type reach struct {
+		machine string
+		addr    string
+		err     error
+	}
+	reached := make(chan reach, len(machines))
+	for _, machine := range machines {
+		go func(machine string) {
+			pctx, pcancel := context.WithTimeout(ctx, 40*time.Second)
+			defer pcancel()
+			reply, err := localRelayProbeOp(pctx, scope, "reach_check", map[string]any{
+				"machine": machine, "host": host, "port": port,
+			})
+			r := reach{machine: machine}
+			if err != nil {
+				r.err = err
+			} else {
+				r.addr = reply.Addr
+			}
+			reached <- r
+		}(machine)
+	}
+	var lines []string
+	var owners []string
+	var unknown []string
+	var unreachable []string
+	for range machines {
+		r := <-reached
+		if r.err != nil {
+			verdict := localRelayProbeVerdict(r.err)
+			if verdict.unknown {
+				// The cause says why nothing was learned; the computer's own
+				// words would only repeat it.
+				cause := verdict.cause
+				if cause == "" {
+					cause = localRelayProbeError(r.err)
+				}
+				unknown = append(unknown, r.machine)
+				lines = append(lines, fmt.Sprintf("- %s: UNKNOWN (%s): whether it can reach the address is unknown", r.machine, cause))
+				continue
+			}
+			// The computer answered and could not connect: that is a proved
+			// conclusion, and the computer's own words are the proof.
+			detail := localRelayProbeError(r.err)
+			if detail == "" {
+				detail = verdict.cause
+			} else if verdict.cause != "" {
+				detail = verdict.cause + ": " + detail
+			}
+			unreachable = append(unreachable, r.machine)
+			lines = append(lines, fmt.Sprintf("- %s: CANNOT REACH (%s)", r.machine, detail))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s: CAN REACH (%s)", r.machine, r.addr))
+		owners = append(owners, r.machine)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Address %s:%d on the person's computers:\n", host, port)
+	b.WriteString(strings.Join(lines, "\n"))
+	switch len(owners) {
+	case 1:
+		fmt.Fprintf(&b, "\nThe computer that can reach it is %s. Use machine=%s for the tunnel, the task or the file on that network.", owners[0], owners[0])
+	case 0:
+		if len(unknown) > 0 {
+			b.WriteString("\nNo computer said it can reach it. The address may be on a network none of them is on, or the person may have to turn the network relay on.")
+		} else {
+			b.WriteString("\nNone of the person's computers can reach it right now. The address may be on a network none of them is on, or the person may have to turn the network relay on.")
+		}
+	default:
+		fmt.Fprintf(&b, "\nThese computers can reach it: %s. Name the one that owns the network with machine=<id>.", strings.Join(owners, ", "))
+	}
+	if len(unreachable) > 0 {
+		fmt.Fprintf(&b, "\n%s answered and could not connect, so the address is out of reach from %s.", strings.Join(unreachable, ", "), strings.Join(unreachable, ", "))
+	}
+	if len(unknown) > 0 {
+		// A computer that did not answer has a third state, and the bot
+		// must keep it: it may be asleep, offline, or its network may be
+		// off for bots. Saying "cannot reach" would be a conclusion the
+		// probe never made, and the bot would act on it.
+		fmt.Fprintf(&b, "\n%s did not answer: report %s as UNKNOWN, not as a computer that cannot reach the address.", strings.Join(unknown, ", "), strings.Join(unknown, ", "))
+	}
+	return b.String(), nil
+}
+
+// localRelayProbeOutcome is what one probe learned about one computer.
+type localRelayProbeOutcome struct {
+	// cause says why the probe ended the way it did, in the words the
+	// bot can hand to the person: the computer did not answer, it is not
+	// connected, the probe never reached it.
+	cause string
+	// unknown says the probe did NOT learn whether the computer can reach
+	// the address: nobody answered, or the answer came too late.
+	unknown bool
+}
+
+// localRelayProbeVerdict says what a failed probe actually learned.
+//
+// A computer that did not answer is not a computer that cannot reach the
+// address: the answer may have been too late, the computer may be asleep,
+// or the person may have turned its network off for bots. Saying "cannot
+// reach it" would be a claim the probe never proved, and the bot would act
+// on it. A computer that ANSWERED that it could not connect is the only
+// case that proves the address is out of reach.
+func localRelayProbeVerdict(err error) localRelayProbeOutcome {
+	if err == nil {
+		return localRelayProbeOutcome{cause: "the computer answered and could reach it"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return localRelayProbeOutcome{cause: "the computer did not answer in time", unknown: true}
+	}
+	var relayErr *localrelay.Err
+	if !errors.As(err, &relayErr) {
+		// The probe never reached the computer: the server could not talk
+		// to Hub, or Hub answered with something the server cannot read.
+		// Nothing was learned about the address.
+		return localRelayProbeOutcome{cause: "the probe never reached the computer", unknown: true}
+	}
+	switch localrelay.CodeOf(err) {
+	case localrelay.CodeOffline:
+		return localRelayProbeOutcome{cause: "the app on that computer is not connected right now", unknown: true}
+	case localrelay.CodeTimeout:
+		return localRelayProbeOutcome{cause: "the computer did not answer in time", unknown: true}
+	case localrelay.CodeDisabled:
+		return localRelayProbeOutcome{cause: "the person turned network access for bots off on that computer", unknown: true}
+	case localrelay.CodeDenied:
+		return localRelayProbeOutcome{cause: "the computer refused the probe", unknown: true}
+	default:
+		return localRelayProbeOutcome{cause: "the computer answered and could not connect"}
+	}
+}
+
+// localRelayProbeError keeps a failure short enough to read on one line.
+func localRelayProbeError(err error) string {
+	msg := strings.TrimSpace(err.Error())
+	msg = strings.ReplaceAll(msg, "\n", " ")
+	if msg == "" {
+		return "no answer"
+	}
+	if runes := []rune(msg); len(runes) > 160 {
+		msg = string(runes[:160]) + "..."
+	}
+	return msg
 }
 
 func localRelayStatus(ctx context.Context, scope agentruntime.Scope) (string, error) {

@@ -29,6 +29,12 @@ func (s *SQLiteStore) SaveText(ctx context.Context, req TextSaveRequest) (Source
 	// Dedup has to look up the owner this save will store. The desktop stamp
 	// fills an empty owner, and a repeat save must find that row.
 	source = s.applyDesktopOwnerStamp(source)
+	// The computer the note was written on travels with the note. An empty
+	// request leaves it to the store's own computer; a request that says it
+	// knows the origin keeps that answer, even when the answer is "no
+	// computer".
+	source.MachineID = strings.TrimSpace(req.MachineID)
+	source.machineKnown = req.MachineKnown
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Source{}, err

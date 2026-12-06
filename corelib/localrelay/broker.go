@@ -73,6 +73,11 @@ type Grant struct {
 	BytesUp    int64  `json:"bytes_to_lan"`
 	BytesDown  int64  `json:"bytes_from_lan"`
 	LastTarget string `json:"last_target,omitempty"`
+	// seq is the order the grant was minted in. Two grants minted in the
+	// same clock tick share their timestamp, and sorting by time alone
+	// then leaves their order to the sort, so the same two tunnels
+	// changed places from one listing to the next.
+	seq uint64
 }
 
 type hubLink struct {
@@ -90,6 +95,8 @@ type Broker struct {
 	// may have more than one computer online at the same time.
 	links  map[string][]*hubLink
 	grants map[string]*Grant
+	// nextSeq numbers the grants in the order they are minted.
+	nextSeq uint64
 	// Now is replaced by tests.
 	Now func() time.Time
 	// OpenTimeout bounds waiting for the GUI's first answer, which includes
@@ -447,6 +454,8 @@ func (b *Broker) Mint(g Grant) Grant {
 	if b.grants == nil {
 		b.grants = map[string]*Grant{}
 	}
+	b.nextSeq++
+	g.seq = b.nextSeq
 	cp := g
 	b.grants[g.Token] = &cp
 	return g
@@ -542,7 +551,11 @@ func (b *Broker) List(key, botID string) []Grant {
 		cp.Token = ""
 		out = append(out, cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created.Before(out[j].Created) })
+	// The order the grants were minted in, not the order the map
+	// happens to walk: two grants minted in the same clock tick have the
+	// same timestamp, and the caller reads this list as "first tunnel
+	// first".
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
 }
 

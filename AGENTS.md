@@ -1742,6 +1742,15 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   `localRelayProbeVerdict` (MaClawSrv/desktop_local_relay.go) tells the two
   apart, and a probe that learned nothing is reported as unknown, not as a
   negative.
+- A PROBE ANSWER HAS THREE STATES, AND THE MODEL IS TOLD WHICH ONE IT IS. The
+  reach probe answers CAN REACH, CANNOT REACH or UNKNOWN, and the tool writes
+  that state in capitals on every computer line plus a summary that names the
+  computers that did not answer. A soft sentence ("is not online right now, so
+  it is unknown whether it can reach it") is lost the moment the person asks
+  the model for a two-way answer ("can it reach it or not"): the model then
+  reports a computer that was never asked as unable to reach the address. The
+  state goes where the model cannot drop it -- the per-computer line, the
+  summary, and the tool description all carry it.
 - A RESULT THAT IS JSON STAYS JSON. The relay says which computer answered by
   adding ONE FIELD to a JSON result (`answered_by_machine`,
   `localRelayAnnotateMachine`), not by appending a line of text: a line
