@@ -910,6 +910,156 @@ func desktopOrderReadbackShowsPaidOrder(rb browser.ShopReadback) bool {
 	}
 }
 
+// desktopNarrowOrderListToPurchase reduces an order-LIST readback to the one
+// order that belongs to this purchase.
+//
+// The order centre lists every past order of the account, so its rows are
+// not this purchase's rows: the 2026-12-05 receipt rendered a whole order
+// list as one drink, and the 2026-12-06 receipt of a paid drink carried no
+// order number at all, because the page prints the 「订单号」 label and the
+// number on two lines.
+//
+// The purchase is still identifiable. The payment episode remembers what
+// this payment was for and when it started, and every order of the list
+// carries its own time and its own items. Only a single matching order may
+// be narrowed to; anything else keeps the page as it is, and an unnarrowed
+// list stays refused by desktopOrderScopedReadback.
+func desktopNarrowOrderListToPurchase(scope agentruntime.Scope, rb browser.ShopReadback) browser.ShopReadback {
+	if len(rb.Orders) < 2 {
+		return rb
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		return rb
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	if episode.ContinuationRun == "" || episode.ContinuationRun != runID {
+		// Only the run that owns the verification may claim one of the
+		// account's orders as this purchase's.
+		return rb
+	}
+	if len(episode.Items) == 0 {
+		// The episode does not know what this payment was for. Without the
+		// product there is no evidence that any order of the page is this
+		// purchase, and an order of another shop would be claimed.
+		return rb
+	}
+	candidates := make([]browser.ShopOrder, 0, len(rb.Orders))
+	for _, order := range rb.Orders {
+		for _, item := range episode.Items {
+			if desktopOrderHasProduct(order, item.Title) {
+				candidates = append(candidates, order)
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		// The product this payment was for is on no order of the page: the
+		// list is not about this purchase.
+		return rb
+	}
+	candidates = desktopOrderListWithinPaymentWindow(candidates, episode)
+	if len(candidates) != 1 {
+		return rb
+	}
+	order := candidates[0]
+	out := rb
+	out.Orders = []browser.ShopOrder{order}
+	out.OrderIDs = nil
+	if id := strings.TrimSpace(order.ID); id != "" {
+		out.OrderIDs = []string{id}
+	}
+	out.Lines = order.Items
+	out.Total = order.Total
+	out.Address = order.Address
+	out.ItemCount = order.ItemCount
+	// The page's own payment status is the stronger fact: it survived the
+	// multi-order rule, so it belongs to the page and not to one row.
+	if strings.TrimSpace(out.PaymentStatus) == "" {
+		out.PaymentStatus = order.PaymentStatus
+	}
+	// The page's own chrome belongs to the page, not to this order: a
+	// 去结算 button or a submit control printed around the order list
+	// must not make this one order look like a cart or a confirm page.
+	out.CheckoutControl = false
+	out.SubmitControl = false
+	// The affordance belongs to this order, not to the page it came from.
+	out.Next = browser.ShopOrderNext(out.PaymentStatus)
+	return out
+}
+
+// desktopOrderHasProduct reports whether the order carries the product.
+func desktopOrderHasProduct(order browser.ShopOrder, title string) bool {
+	for _, item := range order.Items {
+		if desktopSameShoppingTitle(item.Title, title) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopOrderListGrace is how much before the payment started an order
+// may still be this purchase: the order can be created a moment before the
+// payment step is held.
+const desktopOrderListGrace = 15 * time.Minute
+
+// desktopOrderListWindow is how long after the payment started an order may
+// still be this purchase.
+const desktopOrderListWindow = 24 * time.Hour
+
+// desktopOrderListWithinPaymentWindow keeps the orders that could be this
+// purchase: the payment episode's own time window. An order whose time
+// cannot be read cannot be placed in that window, so a page whose orders
+// carry no time is left alone rather than guessed.
+func desktopOrderListWithinPaymentWindow(orders []browser.ShopOrder, episode desktopPaymentEpisode) []browser.ShopOrder {
+	if episode.CreatedAt.IsZero() {
+		return orders
+	}
+	loc := episode.CreatedAt.Location()
+	readable := false
+	for _, order := range orders {
+		if _, ok := desktopOrderPlacedAt(order.Time, loc); ok {
+			readable = true
+			break
+		}
+	}
+	if !readable {
+		return orders
+	}
+	out := make([]browser.ShopOrder, 0, len(orders))
+	for _, order := range orders {
+		placed, ok := desktopOrderPlacedAt(order.Time, loc)
+		if !ok {
+			// No readable time is not evidence against: the order may
+			// simply not print one.
+			out = append(out, order)
+			continue
+		}
+		if placed.Before(episode.CreatedAt.Add(-desktopOrderListGrace)) || placed.After(episode.CreatedAt.Add(desktopOrderListWindow)) {
+			continue
+		}
+		out = append(out, order)
+	}
+	return out
+}
+
+// desktopOrderPlacedAt reads the time an order carries.
+func desktopOrderPlacedAt(raw string, loc *time.Location) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006/01/02 15:04:05", "2006/01/02 15:04"} {
+		if v, err := time.ParseInLocation(layout, raw, loc); err == nil {
+			return v, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // desktopNoteOrderReadback keeps the structured action=shop_readback result.
 // The model-facing JSON serialization is not reparsed as evidence: a script
 // can print the same shape, but only this host call proves the browser was

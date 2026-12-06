@@ -23,17 +23,47 @@ type ShopTracking struct {
 	Status  string `json:"status,omitempty"`
 }
 
+// ShopOrderNext is the affordance of an order page that carries payment
+// evidence. The page reader gives the same sentence, so a narrowed order
+// speaks with the same voice as the page it came from.
+func ShopOrderNext(paymentStatus string) string {
+	switch paymentStatus {
+	case "支付成功", "待发货", "下单成功":
+		return "payment evidence is on the page: report the order number, amount and status; do not click anything further"
+	}
+	return ""
+}
+
+// ShopOrder is one order read back from an order page. An order centre
+// lists every past order of the account, so its rows belong to several
+// orders and only the order that matches this purchase may be rendered as
+// this purchase's receipt.
+type ShopOrder struct {
+	ID            string     `json:"id,omitempty"`
+	Time          string     `json:"time,omitempty"`
+	Status        string     `json:"status,omitempty"`
+	PaymentStatus string     `json:"payment_status,omitempty"`
+	Items         []ShopLine `json:"items,omitempty"`
+	Total         string     `json:"total,omitempty"`
+	Address       string     `json:"address,omitempty"`
+	ItemCount     int        `json:"item_count,omitempty"`
+}
+
 // ShopReadback is a read-only summary of what a shopping page shows.
 type ShopReadback struct {
-	Site          string         `json:"site"`
-	Kind          string         `json:"kind"` // cart | review | orders | tracking | page
-	Lines         []ShopLine     `json:"lines,omitempty"`
-	Total         string         `json:"total,omitempty"`
-	Tracking      []ShopTracking `json:"tracking,omitempty"`
-	Address       string         `json:"address,omitempty"`
-	OrderIDs      []string       `json:"order_ids,omitempty"`
-	ItemCount     int            `json:"item_count,omitempty"`
-	PaymentStatus string         `json:"payment_status,omitempty"`
+	Site     string         `json:"site"`
+	Kind     string         `json:"kind"` // cart | review | orders | tracking | page
+	Lines    []ShopLine     `json:"lines,omitempty"`
+	Total    string         `json:"total,omitempty"`
+	Tracking []ShopTracking `json:"tracking,omitempty"`
+	Address  string         `json:"address,omitempty"`
+	OrderIDs []string       `json:"order_ids,omitempty"`
+	// Orders are the individual orders of an order page. An order centre
+	// shows one card per past order, and each card keeps its own number,
+	// time, status and items.
+	Orders        []ShopOrder `json:"orders,omitempty"`
+	ItemCount     int         `json:"item_count,omitempty"`
+	PaymentStatus string      `json:"payment_status,omitempty"`
 	// Structured facts, not conclusions: the model decides what they mean.
 	// These exist because a bare kind label ("orders") once sent the model
 	// bouncing between cart and review pages — the facts below are what it
@@ -102,15 +132,48 @@ var (
 	shopItemCountRe = regexp.MustCompile(`共\s*(\d{1,3})\s*件`)
 	shopOrderTextRe = regexp.MustCompile(`(?i)(?:订单号|order(?:\s*id|\s*number)?)\s*[:：#]?\s*([A-Z0-9]{8,32})`)
 	shopOrderURLRe  = regexp.MustCompile(`(?i)(?:orderid|order_id|ordernumber|order_number)=([A-Za-z0-9_-]{6,40})`)
+	// shopOrderLabelOnlyRe matches a line that carries nothing but the
+	// order-number label. JD's order centre prints 「订单号」 and the
+	// number as two blocks, so the number is on the next line and never
+	// shares a line with its label.
+	shopOrderLabelOnlyRe = regexp.MustCompile(`^(?:订单号|order(?:\s*id|\s*number)?)\s*[:：#]?\s*$`)
+	// shopOrderIDTokenRe is a standalone order number: one run of letters
+	// and digits and nothing else.
+	shopOrderIDTokenRe = regexp.MustCompile(`^[A-Za-z0-9]{8,32}$`)
+	// shopOrderTimeRe is the time the order itself carries.
+	shopOrderTimeRe = regexp.MustCompile(`\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(?::\d{2})?`)
 )
 
 func noteShopOrderID(seen map[string]bool, ids *[]string, id string) {
 	id = strings.Trim(strings.TrimSpace(id), "\"'，,。;；")
-	if id == "" || seen[id] {
+	if id == "" || seen[id] || !shopOrderIDLooksLikeNumber(id) {
 		return
 	}
 	seen[id] = true
 	*ids = append(*ids, id)
+}
+
+// shopOrderIDLooksLikeNumber reports whether a candidate is an order number
+// and not an ordinary word. The order-number labels are read
+// case-insensitively and the capture accepts letters, so an English heading
+// like 「Order Tracking」 would otherwise hand the model the word
+// "Tracking" as this purchase's order number.
+func shopOrderIDLooksLikeNumber(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	digit := false
+	for _, r := range id {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return digit
 }
 
 // shopTabClusterRe matches an order-center filter tab bar: two or more tab
@@ -167,6 +230,15 @@ func shopPaymentStatus(text string) string {
 // ParseShopPage extracts cart lines, totals and tracking from page text.
 // It is best effort: each line is the nearest non-price text above a price.
 func ParseShopPage(rawURL, text string) ShopReadback {
+	return parseShopPage(rawURL, text, 0)
+}
+
+// shopOrderCardDepth is how deep the order cards of a page are read. A
+// card is read with the ordinary page reader, so the guard keeps a page
+// whose cards carry order numbers of their own from reading cards forever.
+const shopOrderCardDepth = 1
+
+func parseShopPage(rawURL, text string, depth int) ShopReadback {
 	rb := ShopReadback{Site: ShopSite(rawURL), Kind: shopKind(rawURL, text)}
 	text = shopStripFilterTabs(text)
 	rb.PaymentStatus = shopPaymentStatus(text)
@@ -185,7 +257,7 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 	case rb.Kind == "cart" && rb.CheckoutControl && rb.SelectedCount > 0:
 		rb.Next = "cart with selected rows: call shop_checkout once — do not click the checkout control yourself"
 	case rb.PaymentStatus == "支付成功" || rb.PaymentStatus == "待发货" || rb.PaymentStatus == "下单成功":
-		rb.Next = "payment evidence is on the page: report the order number, amount and status; do not click anything further"
+		rb.Next = ShopOrderNext(rb.PaymentStatus)
 	}
 	if m := shopSelectedRe.FindStringSubmatch(text); m != nil {
 		for _, g := range m[1:] {
@@ -264,6 +336,17 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 			break
 		}
 	}
+	// The order numbers are read again over the whole page: a shop may
+	// print the label and the number on two lines, and a page with several
+	// numbers is a list of orders that must not be flattened into one row
+	// per past purchase.
+	anchors := shopOrderAnchors(rows)
+	for _, a := range anchors {
+		noteShopOrderID(seenIDs, &rb.OrderIDs, a.id)
+	}
+	if len(anchors) >= 2 && depth < shopOrderCardDepth {
+		rb.Orders = shopOrderCards(rawURL, rows, anchors, depth)
+	}
 	for _, m := range shopTrackRe.FindAllStringSubmatchIndex(text, 10) {
 		t := ShopTracking{Number: text[m[2]:m[3]]}
 		lo, hi := m[0]-80, m[1]+80
@@ -321,4 +404,119 @@ func (s *BrowserAgentSession) ShopReadback() (ShopReadback, error) {
 		return ShopReadback{}, err
 	}
 	return ParseShopPage(strings.Trim(href, `"`), s.checkoutPageText()), nil
+}
+
+// shopOrderAnchor is one order number on the page: the line that carries
+// the label and the number itself.
+type shopOrderAnchor struct {
+	row int
+	id  string
+}
+
+// shopOrderAnchors finds the order numbers on the page. A shop may print
+// the label and the number on one line (「订单号：3704476006118436」) or on
+// two: JD's order centre renders the label and the number as separate
+// blocks, so the number never shares a line with its label and a per-line
+// match alone loses every order of that page.
+func shopOrderAnchors(rows []string) []shopOrderAnchor {
+	var out []shopOrderAnchor
+	for i, row := range rows {
+		row = strings.TrimSpace(row)
+		if row == "" {
+			continue
+		}
+		matched := false
+		for _, m := range shopOrderTextRe.FindAllStringSubmatch(row, -1) {
+			if !shopOrderIDLooksLikeNumber(m[1]) {
+				continue
+			}
+			out = append(out, shopOrderAnchor{row: i, id: m[1]})
+			matched = true
+		}
+		if matched || !shopOrderLabelOnlyRe.MatchString(row) {
+			continue
+		}
+		// The label owns its line; the number is the next one.
+		for j := i + 1; j < len(rows) && j <= i+2; j++ {
+			next := strings.TrimSpace(rows[j])
+			if next == "" {
+				continue
+			}
+			if shopOrderIDTokenRe.MatchString(next) && shopOrderIDLooksLikeNumber(next) {
+				out = append(out, shopOrderAnchor{row: i, id: next})
+			}
+			break
+		}
+	}
+	return out
+}
+
+// shopOrderCards reads an order page as the list of orders it shows. Every
+// order carries its own number, its own status and its own items, so the
+// page is split at the order numbers instead of being flattened into one
+// row per past purchase (2026-12-05: an order centre was rendered as the
+// receipt of a single drink).
+func shopOrderCards(rawURL string, rows []string, anchors []shopOrderAnchor, depth int) []ShopOrder {
+	// A page may print one order number twice (a header and its row) or two
+	// numbers on one line. That is one order, not two.
+	starts := make([]shopOrderAnchor, 0, len(anchors))
+	for _, a := range anchors {
+		if len(starts) > 0 && (starts[len(starts)-1].id == a.id || starts[len(starts)-1].row == a.row) {
+			continue
+		}
+		starts = append(starts, a)
+	}
+	out := make([]ShopOrder, 0, len(starts))
+	for i, a := range starts {
+		end := len(rows)
+		if i+1 < len(starts) {
+			end = starts[i+1].row
+		}
+		out = append(out, parseShopOrderCard(rawURL, rows, a, end, depth))
+	}
+	return out
+}
+
+// parseShopOrderCard reads one order of an order page: its number, the time
+// it was placed, its status and its own items. The card is read with the
+// ordinary page reader, so a card of one order yields the rows an order
+// detail page of that order would.
+func parseShopOrderCard(rawURL string, rows []string, a shopOrderAnchor, end int, depth int) ShopOrder {
+	// The card starts after the line that carried the label: the number
+	// itself is the card's id, and a card that started on its own
+	// label would read itself again.
+	chunk := rows[a.row+1 : end]
+	card := ShopOrder{ID: a.id, Time: shopOrderTimeBefore(rows, a.row)}
+	rb := parseShopPage(rawURL, strings.Join(chunk, "\n"), depth+1)
+	card.Items = rb.Lines
+	card.Total = rb.Total
+	card.Address = rb.Address
+	card.ItemCount = rb.ItemCount
+	card.PaymentStatus = rb.PaymentStatus
+	card.Status = shopOrderCardStatus(chunk)
+	return card
+}
+
+// shopOrderCardStatus is the order's own status word: the first status the
+// card prints. It is a fact of that order, not of the page.
+func shopOrderCardStatus(chunk []string) string {
+	for _, row := range chunk {
+		if m := shopStatusRe.FindString(row); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+// shopOrderTimeBefore is the time the order carries. Shops print it on the
+// line above the order number.
+func shopOrderTimeBefore(rows []string, idx int) string {
+	for j := idx - 1; j >= 0 && j >= idx-3; j-- {
+		t := strings.TrimSpace(rows[j])
+		if t == "" {
+			continue
+		}
+		return shopOrderTimeRe.FindString(t)
+	}
+	return ""
 }

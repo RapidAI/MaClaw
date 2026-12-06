@@ -330,6 +330,12 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 	if err != nil {
 		return "", err
 	}
+	// An order centre lists every past order of the account. Narrow it to
+	// this purchase's order before anything reads it, so the model and the
+	// receipt both see one order and its number instead of a history.
+	page := rb
+	rb = desktopNarrowOrderListToPurchase(scope, rb)
+	narrowed := len(page.Orders) > 1 && len(rb.Orders) == 1
 	desktopObservePaymentReadback(scope, rb)
 	desktopNoteOrderReadback(scope, rb)
 	body, _ := json.Marshal(rb)
@@ -351,6 +357,9 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 		scopeNote := "VERIFY_SCOPE: 汇报只含本次这一笔订单；不得罗列购物车内容、其它历史订单或候选商品——订单列表页上的其它订单看一眼就够，不要抄进汇报。"
 		if !episode.CreatedAt.IsZero() {
 			scopeNote += "本次支付发起时间约为 " + episode.CreatedAt.Local().Format("2006-01-02 15:04") + "；下单时间明显早于此的订单一定不是本次订单。"
+		}
+		if narrowed {
+			scopeNote += "本次订单已由 host 机械收窄到这一单，readback 里只有它和它的订单号；订单号、商品、金额以 readback 为准。"
 		}
 		text += "\n" + scopeNote
 		switch episode.State {

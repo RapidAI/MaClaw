@@ -106,8 +106,19 @@ type desktopPaymentEpisode struct {
 	ApprovalHash    string                     `json:"approval_hash,omitempty"`
 	ApprovalID      string                     `json:"approval_id,omitempty"`
 	Evidence        string                     `json:"evidence,omitempty"`
-	CreatedAt       time.Time                  `json:"created_at"`
-	UpdatedAt       time.Time                  `json:"updated_at"`
+	// Items is what this payment was for. The episode is the only state
+	// that survives the hand-back run boundary, so the verification run
+	// needs the product here to pick this purchase's order out of an
+	// account's order list.
+	Items     []desktopPaymentEpisodeItem `json:"items,omitempty"`
+	CreatedAt time.Time                   `json:"created_at"`
+	UpdatedAt time.Time                   `json:"updated_at"`
+}
+
+// desktopPaymentEpisodeItem is the product a payment episode was made for.
+type desktopPaymentEpisodeItem struct {
+	Title string `json:"title"`
+	Price string `json:"price,omitempty"`
 }
 
 // Payment transitions are read-modify-write steps of one state machine. The
@@ -184,6 +195,14 @@ func desktopStorePaymentEpisodeForKey(key, runID string, episode desktopPaymentE
 	if episode.CreatedAt.IsZero() {
 		episode.CreatedAt = now
 	}
+	// What this payment was for is recorded while the run that bought it
+	// still knows it. A later transition (the hand-back, the settlement)
+	// carries no product of its own and must not erase what is there.
+	if len(episode.Items) == 0 {
+		if items := desktopEpisodePurchaseItems(runID); len(items) > 0 {
+			episode.Items = items
+		}
+	}
 	body, err := json.Marshal(episode)
 	if err != nil {
 		return
@@ -203,6 +222,21 @@ func desktopStorePaymentEpisodeForKey(key, runID string, episode desktopPaymentE
 	if runID = strings.TrimSpace(runID); runID != "" {
 		desktopLedgerRunKeys.Store(runID, key)
 	}
+}
+
+// desktopEpisodePurchaseItems is what the run had committed when the
+// payment step was opened: the products it bought, with their prices.
+func desktopEpisodePurchaseItems(runID string) []desktopPaymentEpisodeItem {
+	list := desktopBoughtExpectations(desktopPurchaseExpectations(runID))
+	out := make([]desktopPaymentEpisodeItem, 0, len(list))
+	for _, exp := range list {
+		title := desktopCompactShoppingText(exp.Title)
+		if title == "" {
+			continue
+		}
+		out = append(out, desktopPaymentEpisodeItem{Title: title, Price: strings.TrimSpace(exp.Price)})
+	}
+	return out
 }
 
 // desktopBeginPaymentEpisode is the passive observation of a payment page.

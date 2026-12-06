@@ -81,6 +81,9 @@ func formatShopReadback(rb ShopReadback) string {
 	if len(rb.OrderIDs) > 0 {
 		fmt.Fprintf(&b, ", order %s", strings.Join(rb.OrderIDs, "/"))
 	}
+	if len(rb.Orders) > 0 {
+		fmt.Fprintf(&b, ", %d orders on the page", len(rb.Orders))
+	}
 	if rb.Address != "" {
 		fmt.Fprintf(&b, ", address %s", rb.Address)
 	}
