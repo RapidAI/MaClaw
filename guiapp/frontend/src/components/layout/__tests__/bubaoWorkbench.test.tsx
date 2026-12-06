@@ -785,6 +785,77 @@ describe('布宝工作台', () => {
         expect(replyText()).not.toContain('事项');
     });
 
+    it('does not continue a steward task whose status word says the run failed', async () => {
+        const { showCatalog, updateDesk } = renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        const row = await taskByGoal('安排周报');
+        const recency = row.getAttribute('data-recency');
+        showCatalog([{
+            name: '安排周报',
+            project_path: 'D:/work/tasks/made',
+            has_output: true,
+            active_workflow: { status: 'failed', phase: 'execute', pending_review: true },
+        }]);
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+        bubaoSendCommandMock.mockClear();
+        sendDraft('继续推进');
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(replyText()).toContain('没有未完成');
+        expect(replyText()).toContain('任务');
+        expect(replyText()).not.toContain('事项');
+        expect(bubaoSendCommandMock).not.toHaveBeenCalled();
+        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+        updateDesk({ livePaths: ['D:/work/tasks/made'] });
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+        sendDraft('继续推进');
+        expect(replyText()).toContain('「安排周报」现在是进行中');
+        await waitFor(() => expect(bubaoSendCommandMock).toHaveBeenCalledWith('D:/work/tasks/made', '继续推进'));
+        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+    });
+
+    it('does not keep a cancelled run going because its phase still says execute', async () => {
+        const { showCatalog, updateDesk } = renderDesk({ livePaths: ['D:/work/tasks/made'] });
+        await openWorkbench();
+        sendDraft('安排周报');
+        const row = await taskByGoal('安排周报');
+        const recency = row.getAttribute('data-recency');
+        showCatalog([{
+            name: '安排周报',
+            project_path: 'D:/work/tasks/made',
+            has_output: true,
+            active_workflow: { status: 'cancelled', phase: 'execute', pending_review: true },
+        }]);
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+        updateDesk({ livePaths: [] });
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已取消'));
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+        bubaoSendCommandMock.mockClear();
+        bubaoCreateTaskMock.mockClear();
+        sendDraft('继续推进');
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(replyText()).toContain('没有未完成');
+        expect(replyText()).toContain('任务');
+        expect(replyText()).not.toContain('事项');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(bubaoSendCommandMock).not.toHaveBeenCalled();
+        updateDesk({ livePaths: ['D:/work/tasks/made'] });
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已取消');
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+    });
+
     it('opens the task agent from a board row and leaves the underlying task in place', async () => {
         const { onOpenTask, updateDesk } = renderDesk({
             catalog: [{ name: '只有名字', project_path: 'D:/catalog/named' }],
@@ -1185,6 +1256,98 @@ describe('布宝工作台', () => {
         expect(bubaoSendCommandMock).not.toHaveBeenCalled();
     });
 
+    it('does not continue a catalog task whose status word is failed while its phase still says execute', async () => {
+        renderDesk({
+            catalog: [
+                {
+                    name: '门禁失败',
+                    project_path: 'D:/work/tasks/failed',
+                    has_output: true,
+                    active_workflow: { status: 'failed', phase: 'execute', pending_review: true },
+                    last_activity: '2026-12-07T09:00:00Z',
+                },
+                {
+                    name: '还在写',
+                    project_path: 'D:/work/tasks/live',
+                    active_workflow: { status: 'running', phase: 'execute' },
+                    last_activity: '2026-12-07T08:00:00Z',
+                },
+                {
+                    name: '报错了',
+                    project_path: 'D:/work/tasks/errored',
+                    has_output: true,
+                    active_workflow: { status: 'error', phase: 'active' },
+                    last_activity: '2026-12-07T07:00:00Z',
+                },
+                {
+                    name: '堵住了',
+                    project_path: 'D:/work/tasks/stuck',
+                    active_workflow: { status: 'blocked', phase: 'running' },
+                    last_activity: '2026-12-07T06:00:00Z',
+                },
+                {
+                    name: '阶段里提到失败',
+                    project_path: 'D:/work/tasks/phase-fail',
+                    active_workflow: { status: 'running', phase: '失败' },
+                    last_activity: '2026-12-07T05:00:00Z',
+                },
+                keptTask,
+            ],
+        });
+        await openWorkbench();
+        sendDraft('继续推进');
+        expect(replyText()).toContain('「还在写」现在是进行中');
+        expect(replyText()).toContain('「阶段里提到失败」现在是进行中');
+        expect(replyText()).not.toContain('门禁失败');
+        expect(replyText()).not.toContain('报错了');
+        expect(replyText()).not.toContain('堵住了');
+        expect(replyText()).not.toContain('Kept task');
+        expect(replyText()).not.toContain('事项');
+        await waitFor(() => expect(bubaoSendCommandMock.mock.calls.map((call) => call[0])).toEqual([
+            'D:/work/tasks/live',
+            'D:/work/tasks/phase-fail',
+        ]));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(screen.getAllByTestId('bubao-task').some((row) => row.getAttribute('data-goal') === '门禁失败')).toBe(false);
+        expect(screen.getAllByTestId('bubao-task').some((row) => row.getAttribute('data-goal') === '报错了')).toBe(false);
+        expect(screen.getAllByTestId('bubao-task').some((row) => row.getAttribute('data-goal') === '堵住了')).toBe(false);
+        expect((await taskByGoal('还在写'))).toHaveAttribute('data-status', '进行中');
+        expect((await taskByGoal('阶段里提到失败'))).toHaveAttribute('data-status', '进行中');
+    });
+
+    it('does not continue a catalog task the workflow already cancelled', async () => {
+        renderDesk({
+            catalog: [
+                {
+                    name: '已经取消',
+                    project_path: 'D:/work/tasks/gone',
+                    has_output: true,
+                    active_workflow: { status: 'canceled', phase: 'running', pending_review: true },
+                    last_activity: '2026-12-07T09:00:00Z',
+                },
+                {
+                    name: '还在写',
+                    project_path: 'D:/work/tasks/live',
+                    active_workflow: { status: 'running', phase: 'execute' },
+                    last_activity: '2026-12-07T08:00:00Z',
+                },
+                keptTask,
+            ],
+        });
+        await openWorkbench();
+        sendDraft('继续推进');
+        expect(replyText()).toContain('「还在写」现在是进行中');
+        expect(replyText()).not.toContain('已经取消');
+        expect(replyText()).not.toContain('Kept task');
+        expect(replyText()).not.toContain('事项');
+        await waitFor(() => expect(bubaoSendCommandMock.mock.calls.map((call) => call[0])).toEqual([
+            'D:/work/tasks/live',
+        ]));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(screen.getAllByTestId('bubao-task').some((row) => row.getAttribute('data-goal') === '已经取消')).toBe(false);
+        expect((await taskByGoal('还在写'))).toHaveAttribute('data-status', '进行中');
+    });
+
     it('resumes a paused steward task in place', async () => {
         renderDesk();
         await openWorkbench();
@@ -1242,6 +1405,37 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
         updateDesk({ livePaths: [] });
         await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已完成'));
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+    });
+
+    it('does not cancel a just-resumed task while its earlier finish snapshot is on hold', async () => {
+        const { showCatalog, updateDesk } = renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        sendDraft('暂停这项工作');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已暂停'));
+        const recency = screen.getByTestId('bubao-task').getAttribute('data-recency');
+        showCatalog([{ name: '安排周报', project_path: 'D:/work/tasks/made', has_output: true, status: '' }]);
+        await settleTurn();
+        sendDraft('继续推进');
+        await waitFor(() => expect(bubaoSendCommandMock).toHaveBeenCalledWith('D:/work/tasks/made', '继续推进'));
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        showCatalog([{
+            name: '安排周报',
+            project_path: 'D:/work/tasks/made',
+            has_output: true,
+            active_workflow: { status: 'cancelled', phase: 'execute' },
+        }]);
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
+        updateDesk({ livePaths: ['D:/work/tasks/made'] });
+        await settleTurn();
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        updateDesk({ livePaths: [] });
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已取消'));
         expect(screen.getByTestId('bubao-task').getAttribute('data-recency')).toBe(recency);
     });
 

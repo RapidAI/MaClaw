@@ -10,6 +10,7 @@ import {
     applyStewardTaskStatus,
     attachStewardProjectPath,
     attachStewardScheduleId,
+    catalogTaskLooksCancelled,
     catalogTaskLooksFinished,
     clipStewardDraft,
     commitStewardPlan,
@@ -58,14 +59,16 @@ function fileNameFromPath(path: string): string {
     return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 }
 
-/** Status-pill tone: running is live, the four settled words each get a
-    quieter distinct wash; anything unrecognized stays the neutral settle. */
+/** Status-pill tone: running is live, the settled words each get a quieter
+    distinct wash, and 需要处理 is the one genuine needs-action state (amber);
+    anything unrecognized stays the neutral settle. */
 function bubaoStatusTone(status: string): string {
     if (status === "进行中") return "running";
     if (status === "待处理") return "pending";
     if (status === "已暂停") return "paused";
     if (status === "已取消") return "cancelled";
     if (status === "已完成") return "done";
+    if (status === "需要处理") return "attention";
     return "settle";
 }
 
@@ -143,6 +146,12 @@ export function BubaoWorkbench({
             // is the earlier run, so it waits until the path has been live again.
             if (stewardFinishHeldUntilLive(task.projectPath)) continue;
             const hit = catalog.find((item) => sameStewardPath(item.project_path, task.projectPath));
+            // Cancel is terminal. A resume hold still blocks it, and the live
+            // branch above does not turn 已取消 back into 进行中.
+            if (hit && catalogTaskLooksCancelled(hit)) {
+                applyStewardTaskStatus(task.id, "已取消");
+                continue;
+            }
             if (hit && catalogTaskLooksFinished(hit)) applyStewardTaskStatus(task.id, "已完成");
         }
     }, [catalog, stewardTasks, livePaths]);
@@ -235,7 +244,12 @@ export function BubaoWorkbench({
                 applyStewardTaskStatus(task.id, "需要处理");
                 setBubbles((prev) => [
                     ...prev,
-                    { role: "assistant", text: "这项任务没有建起来，所以我把它标成需要处理。" },
+                    { role: "assistant", text: localizeText(
+                        lang,
+                        "That task did not come up, so I marked it needs attention.",
+                        "这项任务没有建起来，所以我把它标成需要处理。",
+                        "這項任務沒有建起來，所以我把它標成需要處理。",
+                    ) },
                 ]);
             }
         }
@@ -507,7 +521,7 @@ export function BubaoWorkbench({
                                 type="button"
                                 className="bubao-composer__send"
                                 data-testid="bubao-send"
-                                disabled={(!draft.trim() && attached.length === 0) || pending != null}
+                                disabled={(!draft.trim() && attached.length === 0) || pending != null || working}
                                 onClick={() => { void send(); }}
                             >
                                 {localizeText(lang, "Send", "发送", "傳送")}
@@ -519,6 +533,7 @@ export function BubaoWorkbench({
                     <h2>{localizeText(lang, "Tasks", "任务", "任務")}</h2>
                     {board.length === 0 ? (
                         <div className="bubao-board__idle">
+                            <img className="bubao-board__pet" src={getPetSkinOption(pet.skin).image} alt="" />
                             <p className="bubao-board__empty">{localizeText(lang, "Tasks I am stewarding show up here", "交给我的任务会出现在这里", "交給我的任務會出現在這裡")}</p>
                             <button type="button" className="bubao-board__new" data-testid="bubao-new-task" onClick={() => draftRef.current?.focus()}>
                                 {localizeText(lang, "New task", "新建任务", "新建任務")}

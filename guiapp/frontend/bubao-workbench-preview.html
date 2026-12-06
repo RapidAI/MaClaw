@@ -39,7 +39,14 @@
     if (name === 'ListLatexTemplates') return Promise.resolve('{"templates":[]}');
     if (name === 'CloudWorkspaceEntitlement') return Promise.resolve({ enabled: false });
     if (name === 'GetMaclawLLMProfilePanelState') return Promise.resolve({ providers: [], profiles: {}, revision: 'preview' });
-    if (name === 'BubaoCreateTask') return Promise.resolve({ project_path: 'D:/work/tasks/preview', name: 'preview', status: 'running' });
+    if (name === 'BubaoCreateTask') {
+      // ?fail=1 exercises the create-failure path: the row stays and is
+      // marked 需要处理 (amber attention pill) instead of a live path.
+      if (new URLSearchParams(window.location.search).get('fail') === '1') {
+        return Promise.reject(new Error('preview create failure'));
+      }
+      return Promise.resolve({ project_path: 'D:/work/tasks/preview', name: 'preview', status: 'running' });
+    }
     return Promise.resolve(undefined);
   }
   window.go = { main: { App: new Proxy({}, { get: function (_target, prop) {

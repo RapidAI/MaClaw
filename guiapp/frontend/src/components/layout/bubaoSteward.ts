@@ -245,6 +245,30 @@ export function catalogTaskLooksFinished(item: {
     return item.has_output === true && status === '';
 }
 
+/** True when the catalog status word is the terminal cancel enum.
+ * The task list files `cancelled` / `canceled` before it reads the phase,
+ * so a leftover execute, running, or review phase does not keep the task open.
+ * A live run is decided by the caller, not here. */
+export function catalogTaskLooksCancelled(item: {
+    status?: string;
+    active_workflow?: { status?: string } | null;
+}): boolean {
+    const statusWord = String(item.active_workflow?.status || item.status || '').trim().toLowerCase();
+    return statusWord === 'cancelled' || statusWord === 'canceled';
+}
+
+/** True when the catalog status word is a failure.
+ * The task list files that word before it reads the phase, so a leftover
+ * execute or running phase does not keep the task open. A phase that only
+ * mentions 失败 does not count: the status word is the signal. */
+function catalogTaskLooksFailed(item: {
+    status?: string;
+    active_workflow?: { status?: string } | null;
+}): boolean {
+    const statusWord = String(item.active_workflow?.status || item.status || '').trim().toLowerCase();
+    return /(fail|error|blocked|失败|错误|阻塞)/.test(statusWord);
+}
+
 export interface ResumeTarget {
     name: string;
     projectPath: string;
@@ -292,7 +316,12 @@ export function resumeLimit(text: string): number {
 function catalogOpenStatus(item: ResumeCatalogRow, live = false): string {
     // A live run stays open even when the catalog only remembers earlier output.
     if (live) return '进行中';
+    // Terminal cancel wins over a stale execute/review phase and over leftover output.
+    if (catalogTaskLooksCancelled(item)) return '';
     if (catalogTaskLooksFinished(item)) return '';
+    // A failure status word is closed even when the phase still says execute.
+    // The board pill stays as it is; only this resume reading treats the word as terminal.
+    if (catalogTaskLooksFailed(item)) return '';
     const raw = `${item.active_workflow?.status || ''} ${item.active_workflow?.phase || ''} ${item.status || ''}`.toLowerCase();
     const statusWord = String(item.active_workflow?.status || item.status || '').trim().toLowerCase();
     if (/^(paused|pause|已暂停|暂停|暫停)$/.test(statusWord)) return '已暂停';
@@ -348,6 +377,10 @@ export function unfinishedResumeTargets(
         .sort((a, b) => b.recency - a.recency);
     for (const task of boardOpen) {
         if (out.length >= cap) break;
+        const twin = catalog.find((item) => sameStewardPath(item.project_path, task.projectPath));
+        // The pill can still say 进行中. A failure status word is not work to arrange,
+        // unless that path is live right now.
+        if (twin && catalogTaskLooksFailed(twin) && !stewardPathIsLive(task.projectPath, livePaths)) continue;
         if (!rememberPath(seen, task.projectPath)) continue;
         out.push({ name: (task.name || task.goal).trim(), projectPath: task.projectPath.trim(), status: task.status });
     }

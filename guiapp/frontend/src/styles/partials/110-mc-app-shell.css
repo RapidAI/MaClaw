@@ -1203,6 +1203,12 @@
     min-height: 0;
     text-align: center;
 }
+.bubao-board__pet {
+    width: 46px;
+    height: 46px;
+    object-fit: contain;
+    opacity: 0.92;
+}
 .bubao-board__empty {
     margin: 0;
     max-width: 16em;
@@ -1285,6 +1291,12 @@
 .bubao-task__status[data-tone="done"] {
     background: color-mix(in srgb, var(--theme-success, #11813a) 12%, transparent);
     color: var(--theme-success, #11813a);
+}
+/* 需要处理 is the one genuine needs-action word: amber stays reserved for it
+   (same vocabulary as the plan-gate chips). */
+.bubao-task__status[data-tone="attention"] {
+    background: color-mix(in srgb, var(--theme-warning, #aa5d05) 10%, transparent);
+    color: var(--theme-warning, #aa5d05);
 }
 @media (max-width: 1024px) {
     .bubao-board { width: 264px; flex-basis: 264px; }
