@@ -120,6 +120,33 @@ describe('useRemoteAssistantChatNodes', () => {
         expect(goals[1].textContent || '').toContain('把测试跑一遍');
     });
 
+    it('does not let a mirrored host row with a kind become the goal', () => {
+        // The controlled machine's panel keeps a few host rows when it
+        // persists its transcript: a guide injection, a goal checklist, a
+        // /btw side query. The kind says the words are the host's — without
+        // it such a row reads as a request the person typed and becomes the
+        // goal of the round after it.
+        const base = session();
+        const withKind = {
+            ...base,
+            messages: [
+                ...base.messages,
+                { role: 'user', content: '目标清单\n正在继续当前步骤', kind: 'goalChecklist' },
+                {
+                    role: 'assistant',
+                    content: '',
+                    codingTimeline: [
+                        { id: 't5', sequence: 1, kind: 'thinking', content: '继续。', timestamp: 5 },
+                    ],
+                },
+            ],
+        } as unknown as RemoteAssistantSession;
+        render(<Harness session={withKind} />);
+        const goals = screen.getAllByTestId('coding-agent-process-goal');
+        expect(goals).toHaveLength(2);
+        expect(goals[1].textContent || '').toContain('帮我把远端的构建脚本修好');
+    });
+
     it('does not let a mirrored host task with a marked display text inherit the request', () => {
         // The same host task as the panel shows it: the host's own words
         // behind its own marker. It opens a task of its own either way.

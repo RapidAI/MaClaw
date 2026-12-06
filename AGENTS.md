@@ -4798,6 +4798,33 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **bot 在别处运行要说清楚，不能让本地助手抢答**：`srvIMBotLabel` 区分「不在这个运行环境里」
   （`Instance` 为空）和「在你的电脑上」（local）；通道这时只回原因。
 
+## 远端 transcript 改用「面板视角」（guiapp, 2026-12-06）
+
+- **远端看不见镜像轮次，根因是取错了来源**：`remoteControlTaskHistory` 走
+  `LoadProjectConversationHistory`，而它**优先用 conversation memory**（模型层那份），
+  内存里有轮次时就不用标签页快照 → 镜像轮次（〔MCP〕/〔ACP〕）在远端永远不出现。
+- **现在远端先读面板自己的 transcript**：新 helper `loadProjectTabSnapshotHistory`
+  （该工程最近活跃的标签页快照 = 面板存下来的那份），没有轮次才回落 memory，再没有才
+  回落 `.coding_agent_state.json`。理由：远端是**镜像那台电脑的面板** —— 面板上看到
+  什么，远端就该看到什么；模型层那份是**模型看到的**（MCP 那一行是包装体
+  `[MCP task] … User request: …`，不是给人读的显示行）。
+  **本地还原路径的优先级没动**（本地先读自己的标签页文件，memory 兜底）。
+- **面板的 transcript 里也有宿主的行，所以 wire 必须带 `kind`**：面板落盘时会保留
+  `guideInjection`/`goalChecklist`/`btwQuery`/`chatTask` 这几类行
+  （`guideReceipt`/`guideRejection`/`taskContext` 落盘前就被过滤掉了）。没有
+  `kind`，远端会把它们当成「人写的一行请求」→ 变成下一轮的目标行。
+  `ProjectConversationHistoryItem` 加了 `kind` 字段，前端 `useTaskRemoteControl` →
+  `TaskMachineBar` → `remoteAssistantSession` → `remoteAssistantChatNodes` 一路带到
+  `ChatMessage.kind`，`codingRoundGoalTexts` 的 `HOST_REQUEST_KINDS` 就认得出它们。
+- **还没闭合的是 ACP Mode B 那一轮**：它的标签页**不落盘**
+  （`isACPMirrorTab` 把 `desktop-user:acp:` 的标签页排除在持久化之外），那些行只在
+  UI state（sqlite）里、且挂在 ACP 会话键下 —— 远端按工程路径够不到。要补得先建立
+  「工程路径 → ACP 会话」的映射（`acpSessionWorkingDirs` 只有正向的 owner→目录），
+  那是另一个改法。
+- 用例：`guiapp/remote_control_history_test.go`（镜像行可见 / memory 兜底 / kind 过线）
+  + `remoteAssistantChatNodes.test.tsx`「does not let a mirrored host row with a kind
+  become the goal」。
+
 ## 云端 MBot 的 IM 面板状态（guiapp/frontend + hub botmgmt，2026-12-06）
 
 - **运行状态在 `runtime` 里，不在 `status`**：`GET /api/v1/im/weixin/status`（Hub 透传 srv 的

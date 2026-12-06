@@ -39,6 +39,13 @@ export type RemoteTaskMessage = {
     /** Files this turn produced on the controlled machine. Fetch bytes via the fetch_file op; they are not local paths. */
     local_file_paths?: string[];
     /**
+     * The panel's own row kind on the controlled machine: a guide injection,
+     * a goal checklist, a /btw side query, a task card. The words in those
+     * rows are the host's, so they are never the goal of the round they
+     * land in.
+     */
+    kind?: string;
+    /**
      * The controlled machine opened this turn as a host task of its own (a
      * deploy, an ops run). The row is the host's, not a request the person
      * typed, so the round it opens must not inherit the request in progress.

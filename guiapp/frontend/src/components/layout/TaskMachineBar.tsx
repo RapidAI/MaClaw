@@ -286,6 +286,11 @@ export function TaskMachineBar({
                     content,
                     reasoning,
                     localFilePaths,
+                    // The controlled machine's own row kind. Without it a
+                    // host row (a guide injection, a goal checklist, a
+                    // /btw side query) reads as a request the person
+                    // typed and becomes the goal of the round after it.
+                    kind: message.kind,
                     hostTask: message.host_task === true,
                     // A host task is a row the reader did not type here; the
                     // other marks say whose words these are and whether the

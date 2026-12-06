@@ -35,6 +35,12 @@ export type RemoteAssistantTranscriptMessage = {
     hostAuthored?: boolean;
     /** The row opens a task of its own. */
     hostOpensOwnTask?: boolean;
+    /**
+     * The controlled machine's own row kind: a guide injection, a goal
+     * checklist, a /btw side query, a task card. Those rows are the host's
+     * words, so they are never the goal of the round they land in.
+     */
+    kind?: string;
     /** Tool calls folded from styled progress lines, same as a local turn. */
     toolCalls?: AssistantToolCall[];
     /** Ordered thinking+tool trail of the mirrored coding round (frame order). */
