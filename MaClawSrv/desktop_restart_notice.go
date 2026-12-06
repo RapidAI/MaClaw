@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"hash/fnv"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
@@ -67,25 +65,19 @@ func desktopRestartNoticeSay(ctx context.Context, svc *agentservice.Service, run
 		"message_kind": "outcome",
 		"key":          restartNoticeKey(run.ID, attempt, text),
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var sayErr error
-	switch {
-	case desktopRemoteAssign != nil:
-		_, sayErr = desktopRemoteAssign(cctx, "/api/v1/desktop-services/say", body)
-	default:
-		client := desktopHubClientFromEnv()
-		if client == nil {
-			return fmt.Errorf("Hub is not configured on this server")
-		}
-		out := map[string]any{}
-		sayErr = client.post(cctx, "/api/v1/desktop-services/say", body, &out)
-	}
-	if sayErr != nil && (strings.Contains(sayErr.Error(), "ALREADY_SAID") || strings.Contains(sayErr.Error(), "409")) {
+	err = desktopSayToHub(ctx, body)
+	if err != nil && (strings.Contains(err.Error(), "ALREADY_SAID") || strings.Contains(err.Error(), "409")) {
 		// Hub refused a line the person already read. The notice is done:
 		// a failed delivery is not a reason to retry a sentence that is
 		// already in the feed.
 		return nil
 	}
-	return sayErr
+	return err
+}
+
+// desktopSayToHub posts one say into the person's feed. The restart notice
+// and the commitment notification share the transport, so the post lives in
+// one place.
+func desktopSayToHub(ctx context.Context, body map[string]any) error {
+	return desktopCommitmentSayFunc(ctx, body)
 }

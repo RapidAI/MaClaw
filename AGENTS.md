@@ -3558,7 +3558,7 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   + `restart_attempt` on the notice and skips a notice the session already
   carries for that run, attempt and text. The run state and the commitment
   projection still happen; only the second copy of the sentence is dropped.
-  The same markers ride the "接着做" notice (`sayRestart`), so a duplicate
+  The same markers ride the "接着做" notice (`writeRestartNotice`), so a duplicate
   can be audited in `as_messages.v` like the other resume markers.
 - Tests (`corelib/agentservice/restart_continuity_test.go`):
   `TestFinishInterruptedKeepsTheTrajectoryThisProcessProduced`,
@@ -3574,15 +3574,24 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 
 - A service restart speaks ONE line to the person, and it has to reach the
   CHAT. The session record (`as_messages`) is the durable receipt nobody
-  reads; the chat is the hub's say channel. `sayRestart` used to write the
-  session record only, so a restart looked like silence until the continued
-  task finally reported.
+  reads; the chat is the hub's say channel. The restart notice used to
+  write the session record only, so a restart looked like silence until the
+  continued task finally reported.
 - The host owns the chat, so the service exposes a hook:
   `Service.RestartNoticeDeliverer func(ctx context.Context, run Run, attempt int, text string) error`
-  (`corelib/agentservice/service.go`). `sayRestart` (the resume line) and
-  `endInterrupted` (the stop line) both call it through
-  `offerRestartNotice`. A failed delivery is logged and NEVER stops the
-  continuation — the line is a courtesy, the task does not depend on it.
+  (`corelib/agentservice/service.go`). `writeRestartNotice` records the
+  line in the session (the durable receipt) and `offerRestartNotice` hands
+  it to the host, which speaks it into the chat; `endInterrupted` (the stop
+  line) calls the same offer. A failed delivery is logged and NEVER stops
+  the continuation — the line is a courtesy, the task does not depend on it.
+- The chat only says what is TRUE. The resume line is offered AFTER the
+  continuation is admitted (`PostMessageAsync` returned no error); before
+  that it is only a session receipt. An admission that fails leaves the stop
+  line as the only sentence the person reads, so one interruption never
+  produces both a promise and its retraction.
+- The restart line is best effort: it has no durable outbox row of its own,
+  so a hub that is unreachable at that moment swallows the line (and logs
+  it). The commitment's own notifications keep their outbox retry.
 - The chat key mirrors the session-side dedup identity (run, attempt, text):
   `restart-notice:<runId>:<attempt>:<fnv32a(text)>` in
   `MaClawSrv/desktop_restart_notice.go`. The same line offered twice lands
@@ -3590,9 +3599,12 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   (a different attempt, or a different sentence) gets its own key, because
   that is a real event and not a repeat.
 - The stop line depends on whether the DUTY is still alive:
-  `commitmentKeepsGoing` (the commitment is neither completed nor closed, and
-  it is not waiting on the person — `user_pause`/`user_input`/`manual_review`
-  — so it is open, in progress, or waiting for the worker or a timer) →
+  `commitmentStillAlive` (the commitment is neither completed nor closed, and
+  the person has not paused it). A duty that waits for the PERSON (a manual
+  review, a question) is alive too — the person unblocks it — so it is not
+  announced as lost. That matters because the run's own recovery projection
+  parks a restart-stopped duty in manual_review: the wording has to agree
+  with the commitment the person will see in their task list. → 
   `restartNoticeKeptGoing`
   (「服务刚重启，这项任务没丢。要我接着做的话说一声。」). Otherwise the final
   `restartNoticeStopped` (「这项任务被服务重启打断了，没法接着做。」) stays.
@@ -3610,6 +3622,17 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   commitment notice — the one that says the task is done. The restart line
   rides the restart notice, and the final result rides the commitment
   notice.
+- A row that an OLDER build queued for an interruption is dropped WHOLE when
+  it is delivered: `commitmentNoticeSupersededByRestartNotice` recognises a
+  restart sentence (`restartNoticeText`) for a run whose session already
+  carries a restart notice. The SESSION is the evidence, not the run row:
+  the resume flips the run row to running before the outbox row is read, so
+  a row-derived check races with it, while a session message does not change.
+- A failed delivery is retried in the BACKGROUND (`retryRestartNotice`,
+  250ms then 900ms): a hub that is unreachable for a moment would otherwise
+  swallow the only sentence the person gets about an interruption. The retry
+  uses the same key, so it lands on the bubble the hub already wrote instead
+  of a second one, and it never holds up the continuation.
 - A resume that is DEFERRED (the person paused the duty, or the duty is under
   manual review) stays silent on purpose: the person already knows why, and
   the ask was delivered when the commitment entered that state. Nothing about
@@ -3630,10 +3653,13 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 - Tests: `corelib/agentservice/restart_notice_test.go`
   (`TestTheRestartNoticeIsOfferedToTheChat`,
   `TestTheStopLineIsOfferedToTheChat`,
+  `TestARefusedContinuationSpeaksTheStopLineOnly`,
   `TestTheStopLineSaysTheTaskIsNotLostWhenTheCommitmentIsAlive`,
   `TestTheStopLineStaysFinalWithoutALiveCommitment`,
   `TestARestartEndedRunDoesNotAlsoProduceACommitmentNotice`,
-  `TestARestartEndedRunIsNotDeliveredByTheCommitmentChannel`) and
+  `TestARestartLineIsNotDeliveredTwice`,
+  `TestTheStopLineKeepsAliveADutyThatWaitsForThePerson`,
+  `TestTheRestartNoticeIsRetried`) and
   `MaClawSrv/desktop_restart_notice_test.go`
   (`TestDesktopRestartNoticePostsStableKey`,
   `TestDesktopRestartNoticeKeyMirrorsTheSessionDedupIdentity`,

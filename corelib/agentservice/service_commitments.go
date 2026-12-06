@@ -1201,6 +1201,11 @@ func (s *Service) recordCommitmentVerificationForRun(db *SQLiteStore, lease Work
 	}
 }
 
+// commitmentWaitingWorkerOfflineText is the line the commitment says when
+// its worker went away. A restart notice replaces it, so a row that still
+// carries it can be recognized as the old, retracted bubble.
+const commitmentWaitingWorkerOfflineText = "任务执行中断，服务会尝试恢复；如果仍无法继续，会明确告诉你。"
+
 func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 	if run != nil && run.Metadata != nil {
 		if text := strings.TrimSpace(run.Metadata["send_to_user"]); text != "" {
@@ -1234,7 +1239,7 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 		case CommitmentWaitManualReview:
 			return "任务需要你确认后再继续。"
 		case CommitmentWaitWorkerOffline:
-			return "任务执行中断，服务会尝试恢复；如果仍无法继续，会明确告诉你。"
+			return commitmentWaitingWorkerOfflineText
 		}
 	}
 	return "任务状态有更新。"
@@ -1356,6 +1361,15 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 	}
 	_ = json.Unmarshal([]byte(n.Payload), &payload)
 	sessionID := strings.TrimSpace(c.SessionID)
+	instanceID := firstNonEmpty(payload.InstanceID, c.BotID)
+	// A row an older build queued for an interruption the restart notice
+	// already spoke about is dropped whole: neither the session nor the
+	// chat may show that line again. The run row cannot answer this (the
+	// resume flips it to running before the outbox row is read), so the
+	// SESSION does — it is durable, and a resume does not change it.
+	if s.commitmentNoticeSupersededByRestartNotice(c, n, payload.RunID, instanceID) {
+		return nil
+	}
 	stored := false
 	if strings.TrimSpace(payload.AssistantMessageID) != "" && sessionID != "" {
 		if msg, err := s.store.GetMessage(sessionID, payload.AssistantMessageID); err == nil {
@@ -1378,7 +1392,6 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 			}
 		}
 	}
-	instanceID := firstNonEmpty(payload.InstanceID, c.BotID)
 	if sessionID == "" || strings.TrimSpace(instanceID) == "" {
 		return fmt.Errorf("notification destination incomplete")
 	}
@@ -1421,6 +1434,27 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 	return nil
 }
 
+// commitmentNoticeSupersededByRestartNotice reports whether this
+// notification is a restart line that the restart notice already spoke. The
+// rows of an older build still carry the old waiting line, and the restart
+// notice replaces it: the person must not read both.
+func (s *Service) commitmentNoticeSupersededByRestartNotice(c Commitment, n NotificationOutbox, runID, instanceID string) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	if !restartNoticeText(n.Body) {
+		return false
+	}
+	if strings.TrimSpace(runID) == "" || strings.TrimSpace(instanceID) == "" {
+		return false
+	}
+	run, err := s.store.GetRun(c.TenantID, c.UserID, instanceID, runID)
+	if err != nil {
+		return false
+	}
+	return s.restartNoticeSpokeForRun(run.SessionID, run.ID)
+}
+
 // commitmentNotificationNeedsDelivery reports whether nobody is waiting on
 // this notification's turn: reminders have no run at all, and internal turns
 // mint their own client message ids (commitment-…, sched-…) instead of
@@ -1435,13 +1469,6 @@ func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, insta
 	run, err := s.store.GetRun(c.TenantID, c.UserID, instanceID, runID)
 	if err != nil {
 		return true
-	}
-	// A run that ended because of a restart is not queued for this notice
-	// at all (queueCommitmentRunNotification): the restart notice speaks
-	// for it. This guard covers a row that was queued before that rule
-	// existed.
-	if restartRunSpokeForItself(&run) {
-		return false
 	}
 	if strings.TrimSpace(run.UserMessageID) == "" {
 		return true

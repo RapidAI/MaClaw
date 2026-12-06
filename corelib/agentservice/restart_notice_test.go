@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,46 @@ func TestTheRestartNoticeIsOfferedToTheChat(t *testing.T) {
 	}
 	if gotAttempt < 1 {
 		t.Fatalf("the continuation count was not carried: %d", gotAttempt)
+	}
+}
+
+// One interruption speaks ONE line. A continuation that is never
+// admitted must not leave the chat with a promise ("接着做") the service
+// cannot keep: the stop line is the only true sentence then.
+func TestARefusedContinuationSpeaksTheStopLineOnly(t *testing.T) {
+	svc, principal, inst := setupCaptureAgentService(t, EchoExecutor{})
+	defer svc.Close()
+	updated, err := svc.UpdateInstance(context.Background(), principal, inst.ID, UpdateInstanceInput{Metadata: map[string]string{"hub_bot": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst = *updated
+	// The session the checkpoint names is gone, so the continuation can
+	// never be admitted.
+	run := Run{
+		ID: NewID("run"), TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID, SessionID: "sess_gone",
+		Status: RunStatusInterrupted, Error: runInterruptedError, StartedAt: time.Now().Add(-time.Minute),
+		Metadata: map[string]string{
+			metaRestartCheckpoint: `{"session_id":"sess_gone","instance_id":"` + inst.ID + `"}`,
+			metaRestartTrajectory: `{"entries":[{"role":"user","content":"keep going"}]}`,
+		},
+	}
+	if err := svc.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	var offered []string
+	svc.RestartNoticeDeliverer = func(_ context.Context, _ Run, _ int, text string) error {
+		offered = append(offered, text)
+		return nil
+	}
+	svc.ResumeInterruptedRuns(context.Background())
+	for _, text := range offered {
+		if text == restartNoticeContinue {
+			t.Fatalf("the chat was promised a continuation that was never admitted: %q", offered)
+		}
+	}
+	if len(offered) != 1 {
+		t.Fatalf("the interruption spoke %d lines: %q", len(offered), offered)
 	}
 }
 
@@ -187,36 +228,109 @@ func TestARestartEndedRunDoesNotAlsoProduceACommitmentNotice(t *testing.T) {
 	}
 }
 
-// The delivery-time guard covers a row that was queued before the queue-time
-// rule existed: a restart-ended run is not repeated by the commitment
-// channel either.
-func TestARestartEndedRunIsNotDeliveredByTheCommitmentChannel(t *testing.T) {
+// A row that carries a restart line for a run that already spoke in the
+// session is dropped whole: the restart notice is the only line about that
+// interruption. The run row cannot answer this (the resume flips it to
+// running before the outbox row is read), so the session does.
+func TestARestartLineIsNotDeliveredTwice(t *testing.T) {
 	fixture := newRestartDurableFixture(t, "把今天的日程发到邮箱", EchoExecutor{})
-	fixture.run.Status = RunStatusFailed
-	fixture.run.Error = runRestartStoppedError
-	if err := fixture.store.SaveRun(fixture.run); err != nil {
+	// The session already carries the restart notice for this run.
+	if err := fixture.store.SaveMessage(Message{
+		ID: NewID("msg"), SessionID: fixture.session.ID, TenantID: fixture.principal.TenantID, UserID: fixture.principal.UserID,
+		InstanceID: fixture.instance.ID, Role: MessageRoleAssistant, Content: restartNoticeStopped,
+		Metadata:  map[string]string{"restart_notice": "1", "restart_run_id": fixture.run.ID, "restart_attempt": "0"},
+		CreatedAt: time.Now(),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.svc.commitmentNotificationNeedsDelivery(fixture.commitment, fixture.run.ID, fixture.instance.ID) {
-		t.Fatal("the stop line was also queued as a commitment notice")
+	delivered := 0
+	fixture.svc.CommitmentNotificationDeliverer = func(_ context.Context, _ NotificationOutbox, _ Commitment, _ string) error {
+		delivered++
+		return nil
 	}
-	fixture.run.Status = RunStatusInterrupted
-	fixture.run.Error = runInterruptedError
-	if err := fixture.store.SaveRun(fixture.run); err != nil {
+	row := NotificationOutbox{
+		ID: "notice:" + fixture.commitment.ID + ":" + fixture.run.ID, CommitmentID: fixture.commitment.ID,
+		TenantID: fixture.principal.TenantID, UserID: fixture.principal.UserID, BotID: fixture.instance.ID,
+		Kind: "waiting", Body: commitmentWaitingWorkerOfflineText,
+		Payload: `{"run_id":"` + fixture.run.ID + `","instance_id":"` + fixture.instance.ID + `"}`,
+	}
+	if err := fixture.svc.deliverCommitmentNotification(fixture.store, row); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.svc.commitmentNotificationNeedsDelivery(fixture.commitment, fixture.run.ID, fixture.instance.ID) {
-		t.Fatal("the interruption was also queued as a commitment notice")
+	if delivered != 0 {
+		t.Fatalf("the restart line was delivered %d times", delivered)
 	}
-	// A run that ended for another reason still speaks through the
-	// commitment's own notice.
-	fixture.run.Status = RunStatusFailed
-	fixture.run.Error = "the model gave up"
-	if err := fixture.store.SaveRun(fixture.run); err != nil {
+	// A row that is not about the interruption still reaches the chat.
+	row.ID = "notice:other:" + fixture.run.ID
+	row.Body = "任务已完成。"
+	if err := fixture.svc.deliverCommitmentNotification(fixture.store, row); err != nil {
 		t.Fatal(err)
 	}
-	if !fixture.svc.commitmentNotificationNeedsDelivery(fixture.commitment, fixture.run.ID, fixture.instance.ID) {
-		t.Fatal("a run that did not end in a restart lost its commitment notice")
+	if delivered != 1 {
+		t.Fatalf("the final result was delivered %d times", delivered)
+	}
+}
+
+// A duty that waits for the person is alive: the person unblocks it. It must
+// not be announced as lost, and the run's own recovery projection parks a
+// restart-stopped duty exactly there.
+func TestTheStopLineKeepsAliveADutyThatWaitsForThePerson(t *testing.T) {
+	fixture := newRestartDurableFixture(t, "把今天的日程发到邮箱", EchoExecutor{})
+	if _, err := fixture.store.db.ExecContext(context.Background(),
+		"UPDATE commitments SET status='waiting', wait_reason='manual_review' WHERE id=?",
+		fixture.commitment.ID); err != nil {
+		t.Fatal(err)
+	}
+	fixture.svc.endInterrupted(fixture.principal, fixture.run, restartNoticeStopped)
+	msgs, err := fixture.store.ListMessages(fixture.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept bool
+	for _, msg := range msgs {
+		if strings.Contains(msg.Content, restartNoticeStopped) {
+			t.Fatalf("a duty waiting for the person was announced as lost: %q", msg.Content)
+		}
+		if strings.Contains(msg.Content, restartNoticeKeptGoing) {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("the kept-going line is missing: %+v", msgs)
+	}
+}
+
+// A hub that is unreachable for a moment must not swallow the only line the
+// person gets about an interruption: the service offers it again, under the
+// same key, so a retry cannot become a second bubble.
+func TestTheRestartNoticeIsRetried(t *testing.T) {
+	svc, principal, inst := setupCaptureAgentService(t, EchoExecutor{})
+	defer svc.Close()
+	updated, err := svc.UpdateInstance(context.Background(), principal, inst.ID, UpdateInstanceInput{Metadata: map[string]string{"hub_bot": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst = *updated
+	sess, err := svc.CreateSession(context.Background(), principal, inst.ID, CreateSessionInput{Title: "retry"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offers := make(chan int, 8)
+	svc.RestartNoticeDeliverer = func(_ context.Context, _ Run, _ int, _ string) error {
+		offers <- 1
+		return fmt.Errorf("hub is not reachable")
+	}
+	run := Run{ID: NewID("run"), TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID, SessionID: sess.ID}
+	svc.offerRestartNotice(run, 1, restartNoticeContinue)
+	select {
+	case <-offers:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the line was not offered at all")
+	}
+	select {
+	case <-offers:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the line was not retried")
 	}
 }
 
