@@ -1162,6 +1162,13 @@
     color: var(--theme-text-primary, #1a1a1a);
     font-size: 12px;
 }
+.bubao-files li > span {
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .bubao-files button {
     display: inline-flex;
     align-items: center;
@@ -1278,6 +1285,25 @@
 .bubao-task__status[data-tone="running"] {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
     color: var(--theme-primary, #2e75cb);
+}
+/* A breathing dot inside the running pill: the row reads "alive" at a
+   glance. CSS-only ::before keeps the pill's textContent (test-pinned). */
+.bubao-task__status[data-tone="running"]::before {
+    content: "";
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 1px;
+    animation: bubao-running-pulse 1.6s ease-in-out infinite;
+}
+@keyframes bubao-running-pulse {
+    50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-task__status[data-tone="running"]::before { animation: none; }
 }
 .bubao-task__status[data-tone="paused"] {
     /* Inset ring, not a border: the dashed outline must not make the paused

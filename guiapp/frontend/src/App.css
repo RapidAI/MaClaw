@@ -30125,7 +30125,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* :where() keeps this rule's specificity identical to the old plain-selector
    form (0,2,1) so every other header button resolves exactly as before; the
    sidebar toggle cluster stays ghost-styled by .sb-toggle-btn (110 partial). */
-.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
+/* .mc-task-pane__bubao excluded: the steward entry keeps a quiet transparent
+   tile (its own hover wash), not the solid accent paint the other header
+   buttons use. */
+.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
 .mc-task-pane .sidebar-task-row { margin: 2px; padding: 4px 6px 4px 8px !important; border-radius: var(--radius-md); }
 .mc-task-pane [data-task-kind] { margin-bottom: 0; }
 
@@ -32116,6 +32119,13 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     color: var(--theme-text-primary, #1a1a1a);
     font-size: 12px;
 }
+.bubao-files li > span {
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .bubao-files button {
     display: inline-flex;
     align-items: center;
@@ -32232,6 +32242,25 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .bubao-task__status[data-tone="running"] {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
     color: var(--theme-primary, #2e75cb);
+}
+/* A breathing dot inside the running pill: the row reads "alive" at a
+   glance. CSS-only ::before keeps the pill's textContent (test-pinned). */
+.bubao-task__status[data-tone="running"]::before {
+    content: "";
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 1px;
+    animation: bubao-running-pulse 1.6s ease-in-out infinite;
+}
+@keyframes bubao-running-pulse {
+    50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-task__status[data-tone="running"]::before { animation: none; }
 }
 .bubao-task__status[data-tone="paused"] {
     /* Inset ring, not a border: the dashed outline must not make the paused

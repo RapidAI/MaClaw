@@ -162,6 +162,14 @@ export function BubaoWorkbench({
         log.scrollTop = log.scrollHeight;
     }, [bubbles]);
 
+    // Opening the cover must land focus inside it: keyboard users otherwise
+    // stay on body, and focusing the composer means the first message can be
+    // typed immediately. The confirm dialog re-routes focus when it appears.
+    useEffect(() => {
+        draftRef.current?.focus({ preventScroll: true });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     useEffect(() => {
         if (!pending) return;
         const onKey = (event: globalThis.KeyboardEvent) => {
@@ -456,7 +464,7 @@ export function BubaoWorkbench({
                         </button>
                     </header>
                     <div className="bubao-chat__log" ref={logRef} role="log" aria-live="polite">
-                        <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "I am Bubao, the steward of MaClaw.", "我是布宝，MaClaw 的管理家。", "我是布寶，MaClaw 的管理家。")}</p>
+                        <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "I am Bubao, the steward of MaClaw.", "我是布宝，MaClaw 的管家。", "我是布寶，MaClaw 的管家。")}</p>
                         <p className="bubao-bubble" data-role="assistant">{localizeText(
                             lang,
                             "Hand me task arrangement, system settings, the local assistant, cloud agents, and MBot. I arrange the work. Writing code, editing files, and running commands happen inside the task. I ask before a deletion, a key change, a deploy, or spending.",
