@@ -54,7 +54,8 @@ func TestLoggedInPageAnswersAfterTheShortProbe(t *testing.T) {
 				return
 			}
 			var msg struct {
-				ID int64 `json:"id"`
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
 			}
 			if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
 				continue
@@ -290,7 +291,8 @@ func TestVisibleDesktopPageKeepsTheOnlyNetworkError(t *testing.T) {
 				return
 			}
 			var msg struct {
-				ID int64 `json:"id"`
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
 			}
 			if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
 				continue
@@ -744,8 +746,18 @@ func TestLoggedInPageIsNotReloaded(t *testing.T) {
 			mu.Lock()
 			methods = append(methods, msg.Method)
 			mu.Unlock()
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(
-				`{"id":%d,"result":{"result":{"type":"string","value":"https://mail.example/inbox"}}}`, msg.ID)))
+			// The current URL is read in an isolated world, so the fake
+			// browser has to answer the calls that world needs: without a
+			// frame id and an execution context the read fails and the
+			// "do not reload the page the person is on" check is skipped.
+			result := `{"result":{"type":"string","value":"https://mail.example/inbox"}}`
+			switch msg.Method {
+			case "Page.getFrameTree":
+				result = `{"frameTree":{"frame":{"id":"frame-1"}}}`
+			case "Page.createIsolatedWorld":
+				result = `{"executionContextId":42}`
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, msg.ID, result)))
 		}
 	})
 	srv := httptest.NewServer(mux)
@@ -793,8 +805,18 @@ func TestNavigateDoesNotReplaceTheLoggedInDocument(t *testing.T) {
 			mu.Lock()
 			methods = append(methods, msg.Method)
 			mu.Unlock()
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(
-				`{"id":%d,"result":{"result":{"type":"string","value":"https://mail.example/inbox"}}}`, msg.ID)))
+			// The current URL is read in an isolated world, so the fake
+			// browser has to answer the calls that world needs: without a
+			// frame id and an execution context the read fails and the
+			// "do not reload the page the person is on" check is skipped.
+			result := `{"result":{"type":"string","value":"https://mail.example/inbox"}}`
+			switch msg.Method {
+			case "Page.getFrameTree":
+				result = `{"frameTree":{"frame":{"id":"frame-1"}}}`
+			case "Page.createIsolatedWorld":
+				result = `{"executionContextId":42}`
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, msg.ID, result)))
 		}
 	})
 	srv := httptest.NewServer(mux)
@@ -890,13 +912,24 @@ func TestFollowsTheLiveLoggedInPageNotTheOldProbe(t *testing.T) {
 				return
 			}
 			var msg struct {
-				ID int64 `json:"id"`
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
 			}
 			if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
 				continue
 			}
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(
-				`{"id":%d,"result":{"result":{"type":"string","value":"https://mail.example/inbox"}}}`, msg.ID)))
+			// The current URL is read in an isolated world, so the fake
+			// browser has to answer the calls that world needs: without a
+			// frame id and an execution context the read fails and the
+			// "do not reload the page the person is on" check is skipped.
+			result := `{"result":{"type":"string","value":"https://mail.example/inbox"}}`
+			switch msg.Method {
+			case "Page.getFrameTree":
+				result = `{"frameTree":{"frame":{"id":"frame-1"}}}`
+			case "Page.createIsolatedWorld":
+				result = `{"executionContextId":42}`
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, msg.ID, result)))
 		}
 	}
 	mux.HandleFunc("/devtools/page/", answer)
@@ -950,13 +983,24 @@ func TestFollowsTheLoggedInWindowOnceItIsListed(t *testing.T) {
 				return
 			}
 			var msg struct {
-				ID int64 `json:"id"`
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
 			}
 			if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
 				continue
 			}
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(
-				`{"id":%d,"result":{"result":{"type":"string","value":"https://mail.example/inbox"}}}`, msg.ID)))
+			// The current URL is read in an isolated world, so the fake
+			// browser has to answer the calls that world needs: without a
+			// frame id and an execution context the read fails and the
+			// "do not reload the page the person is on" check is skipped.
+			result := `{"result":{"type":"string","value":"https://mail.example/inbox"}}`
+			switch msg.Method {
+			case "Page.getFrameTree":
+				result = `{"frameTree":{"frame":{"id":"frame-1"}}}`
+			case "Page.createIsolatedWorld":
+				result = `{"executionContextId":42}`
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, msg.ID, result)))
 		}
 	}
 	mux.HandleFunc("/devtools/page/", answer)
@@ -1031,7 +1075,8 @@ func TestActionRecoveryStaysOnTheLoggedInPage(t *testing.T) {
 				return
 			}
 			var msg struct {
-				ID int64 `json:"id"`
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
 			}
 			if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
 				continue

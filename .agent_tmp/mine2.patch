@@ -1,0 +1,10 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index ee6436d6..488cc925 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -4719,0 +4801,5 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
++- 独立入口挂在**主机的出口代理**上（`SetEgressProxy`）：主机没配出口代理
++  （`DESKTOPD_DESKTOP_PROXY_URL` 为空）就开不出这个端口，此时 `applied=false` +
++  `reason=proxy_entry_unavailable`，这个 bot 只能跟账号一起出网（Android/redroid bot 不受影响）。
++- 入口只服务**持有该 bot 屏幕的那个账号容器**（源 IP 校验，跨租户容器 403）：同一座桥上的
++  别的容器拿不到这个 bot 的出口，也拿不到它的 relay 凭据。

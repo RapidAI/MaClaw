@@ -1,0 +1,213 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+)
+
+// desktopBotMetadataKey is set by Hub on an isolated bot's instance
+// (desktop_mode=isolated). That bot drives its own display, so its desktop
+// user is the owner plus the bot id; every per-desktop lock, hold, and
+// handoff here is then that bot's alone.
+const desktopBotMetadataKey = "hub_desktop_bot"
+
+func desktopBotUser(owner string, metadata map[string]string) string {
+	bot := strings.TrimSpace(metadata[desktopBotMetadataKey])
+	if bot == "" || !desktop.ValidBotID(bot) {
+		owner, _ = desktop.SplitDesktopUser(owner)
+		return owner
+	}
+	return desktop.BotDesktopUser(owner, bot)
+}
+
+// A takeover only so the person clicks 发布 is not needed once publishing is
+// approved for this task: the bot finishes with action=publish itself.
+var desktopPublishOnlyTakeoverRe = regexp.MustCompile(`(?i)(亲自|手动|帮忙|自行)?\s*[点按](击|下)?[^。，,.]{0,16}?[「“"']?(发布|发表|发送)|click (the )?(publish|post|submit)`)
+
+// desktopElementMissingRe: a takeover asked because the bot could not find a
+// control. 10-31 05:55 Xiaohongshu: 「页面里我拿不到"发布"按钮的元素」 then a
+// takeover the person saw as a login prompt, while a site overlay covered the
+// button. Missing elements are not a login wall.
+var desktopElementMissingRe = regexp.MustCompile(`(?i)找不到|拿不到|定位不到|没找到|未找到|看不到|被(遮挡|挡住|覆盖)|弹窗|浮层|not found|can(no|')t find|could not find|no element|covered|overlay|popup`)
+
+const desktopElementMissingRefusal = "refused: takeover_for_missing_element — a control you cannot find is not a login wall. A site popup or overlay (tips, 效率工具/标签 guide, cookie banner, dialog) often covers it: press Escape, click its 关闭/×/我知道了/跳过 (a #topic or @mention dropdown opened by typing closes with Escape or a click on a blank area), scroll, then probe the CURRENT page again without a filter. Do not navigate or reload; the filled content stays. Ask for a takeover only with positive evidence on the page of a login form, QR code, captcha or verification."
+
+var desktopPublishLoginRe = regexp.MustCompile(`(?i)登录|验证码|扫码|验证|captcha|log ?in|sign ?in|2fa`)
+
+const desktopPublishTakeoverRefusal = "refused: takeover_for_publish — publishing is approved for this task, so do not ask the person to click 发布. The editor is open: finish with ONE call action=publish (title, body, and upload/verify params as needed); it fills, clicks publish, confirms and reads the post back. Only ask for a takeover for a login, captcha or verification."
+
+func desktopIsolatedBot(scope agentruntime.Scope) bool {
+	_, bot := desktop.SplitDesktopUser(scope.UserID)
+	return bot != ""
+}
+
+// requestDesktopTakeover asks the person to do what the bot must not (log
+// in, 2FA, captcha). The bot's display is marked as taken over, so its own
+// later actions yield, and the reply carries the usual handoff: the GUI shows
+// the noVNC view of this bot's display and a hand back button.
+func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", fmt.Errorf("request_takeover requires reason")
+	}
+	// A run whose own way is blocked (method blocked, goal blocked or out
+	// of budget, last step failed) may always hand the step to the person:
+	// refusing that too left run_854d0758 with no permitted way forward. A
+	// submit that already went out unconfirmed is still never handed over
+	// as "please publish" (that could post twice).
+	hardImpaired, _ := desktopRunHardImpaired(desktopOwner(scope))
+	if hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && desktopRunSubmittedUnconfirmed(scope) {
+		hardImpaired = false
+	}
+	if !hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) && desktopPublishAllowed(ctx) {
+		return "", fmt.Errorf("%s", desktopPublishTakeoverRefusal)
+	}
+	if !hardImpaired && desktopElementMissingRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
+		return "", fmt.Errorf("%s", desktopElementMissingRefusal)
+	}
+	if desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
+		if refusal := desktopLedgerTakeoverRefusal(scope); refusal != "" {
+			return "", fmt.Errorf("%s", refusal)
+		}
+		desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "publish_takeover", Host: desktopLedgerHost(desktopTaskSpecFor(scope.RunID).EditorURL), Run: scope.RunID, Detail: reason})
+	}
+	// Hand back is automatic now (signed in / published / idle): the person
+	// is not told to press 交还.
+	reason = strings.TrimSpace(desktopHandBackAskRe.ReplaceAllString(reason, ""))
+	if len([]rune(reason)) > 300 {
+		reason = string([]rune(reason)[:300])
+	}
+	if desktopIsolatedBot(scope) {
+		if _, err := desktopCtlCall(ctx, scope, "", map[string]any{"op": desktop.CtlTakeoverBegin, "reason": reason}); err != nil {
+			return "", fmt.Errorf("request_takeover failed: %w", err)
+		}
+	}
+	desktopEmitNote(scope, "takeover_request", "human", reason)
+	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
+	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
+	desktopNoteAskOrTakeover(scope.RunID)
+	return "Takeover requested. The person now sees this desktop with your reason: " + reason +
+		". Do not use the desktop any more in this turn. End your turn now with one short, friendly sentence in your own voice telling them what to do. Do not tell them to press 交还: the desktop comes back to you by itself once they are signed in, have published, or stop touching it, and you continue then.", nil
+}
+
+// desktopQRScanAsker is the MaClaw GUI popup. Production leaves it nil and
+// records the request for the GUI poll. Tests set it so a scan request is
+// proven not to write a camera frame through desktopd.
+var desktopQRScanAsker func(ctx context.Context, scope agentruntime.Scope, reason, direction string) (string, error)
+
+// requestDesktopQRScan asks the MaClaw GUI to open the scan popup. It does
+// not write a frame and does not call the Android virtual camera. The person
+// chooses a movable screenshot box or this computer's camera; the GUI then
+// posts that JPEG. direction=to_gui only asks the GUI to show the bot screen.
+// Linux desktops keep request_takeover.
+func requestDesktopQRScan(ctx context.Context, scope agentruntime.Scope, reason, direction string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", fmt.Errorf("request_scan requires reason")
+	}
+	if !desktopIsolatedBot(scope) {
+		return "", fmt.Errorf("request_scan is only for an android tablet or phone; a linux desktop uses request_takeover")
+	}
+	direction = strings.TrimSpace(direction)
+	if direction == "" {
+		direction = "to_android"
+	}
+	if direction != "to_android" && direction != "to_gui" {
+		return "", fmt.Errorf("request_scan direction must be to_android or to_gui")
+	}
+	if desktopQRScanAsker != nil {
+		return desktopQRScanAsker(ctx, scope, reason, direction)
+	}
+	noteDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID, reason, direction)
+	desktopEmitNote(scope, "qr_scan_request", "human", reason)
+	if direction == "to_gui" {
+		return "Scan popup opened in MaClaw. The bot screen is shown there so another device can scan it. Android is not choosing the source.", nil
+	}
+	return "Scan popup opened in MaClaw. The person chooses a movable screenshot box or this computer's camera. Only that chosen frame is sent to the Android virtual camera.", nil
+}
+
+func desktopCtlText(out map[string]any) string {
+	if out == nil {
+		return ""
+	}
+	for _, key := range []string{"message", "output", "error"} {
+		if text, ok := out[key].(string); ok && strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
+}
+
+// desktopBotYield stops an isolated bot's desktop action while the person
+// has its display: a takeover is open, or someone typed or clicked there in
+// the last seconds (auto-yield).
+func desktopBotYield(ctx context.Context, scope agentruntime.Scope) error {
+	if !desktopIsolatedBot(scope) {
+		return nil
+	}
+	req := map[string]any{"op": desktop.CtlBotState}
+	// The supervisor tags its events with these so they join the run file.
+	if _, bot := desktop.SplitDesktopUser(scope.UserID); bot != "" {
+		req["srv_bot"] = bot
+	}
+	if scope.RunID != "" {
+		req["srv_run"] = scope.RunID
+	}
+	out, err := desktopCtlCall(ctx, scope, "", req)
+	if err != nil {
+		return nil // older supervisor or no display yet: the action itself will tell
+	}
+	// lease is the supervisor's input lease between the person and the bot
+	// ("human" or "bot"); an older supervisor only reports yield.
+	lease, _ := out["lease"].(string)
+	desktopNoteAutoHandback(scope, out)
+	desktopNoteLease(scope, lease, out)
+	if yield, _ := out["yield"].(bool); !yield && lease != "human" {
+		return nil
+	}
+	if takeover, _ := out["takeover"].(bool); takeover {
+		return fmt.Errorf("用户正在接管这个桌面（%v），请等用户交还后再操作；现在结束本轮并告诉用户完成后点交还", out["reason"])
+	}
+	return fmt.Errorf("用户刚刚在这个桌面上输入，正在操作；请暂停桌面动作，结束本轮并告诉用户完成后点交还")
+}
+
+var desktopHandBackAskRe = regexp.MustCompile(`[，,。；;、 ]*(完成|弄好|登录|操作|做完|处理)?(后|之后|以后|好了)?(请)?(再)?(点|按|点击)(一下)?(右上角)?(「|“|")?交还(」|”|")?(按钮)?(给我|一下)?[。！!]?`)
+
+// desktopNoteAutoHandback shows in the feed that a human takeover ended by
+// itself after the supervisor saw no person input for its idle limit.
+func desktopNoteAutoHandback(scope agentruntime.Scope, out map[string]any) {
+	if handed, _ := out["auto_handback"].(bool); !handed {
+		return
+	}
+	idle := 0
+	if v, ok := out["auto_handback_idle"].(float64); ok {
+		idle = int(v)
+	}
+	trig, _ := out["auto_handback_trigger"].(string)
+	desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "handback", Run: scope.RunID, Detail: trig})
+	// Persist where we left the page so a restart/offline stretch does not
+	// wipe progress: compute stays in the container; state lives in the ledger.
+	if ed := desktopTaskSpecFor(scope.RunID).EditorURL; ed != "" {
+		desktopLedgerRememberProgress(scope, ed, "", "", "page_state")
+	}
+	if trig == "published" {
+		desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "posted", Host: desktopLedgerHost(desktopTaskSpecFor(scope.RunID).EditorURL), Run: scope.RunID, Detail: "seen_after_takeover"})
+	}
+	if trigger, _ := out["auto_handback_trigger"].(string); trigger == "published" {
+		desktopEmitNote(scope, "takeover_auto_handback", "bot", "看到已经发出去了，我来收个尾")
+		return
+	}
+	if trigger, _ := out["auto_handback_trigger"].(string); trigger == "signed_in" {
+		log.Printf("[desktop] takeover auto hand back: page shows signed in")
+		desktopEmitNote(scope, "takeover_auto_handback", "bot", "看到你已经登录好了，我接着做")
+		return
+	}
+	log.Printf("[desktop] takeover auto hand back after %ds without human input", idle)
+	desktopEmitNote(scope, "takeover_auto_handback", "bot", fmt.Sprintf("你有 %d 秒没动桌面了，我先接着做；还要操作的话随时接管", idle))
+}

@@ -1658,6 +1658,12 @@ export function KnowledgeCheckURLDomainPolicy(arg1:string):Promise<knowledge.URL
 
 export function KnowledgeClearAll():Promise<void>;
 
+export function KnowledgeCloudSyncNow():Promise<void>;
+
+export function KnowledgeCloudSyncSetEnabled(arg1:boolean):Promise<void>;
+
+export function KnowledgeCloudSyncStatus():Promise<main.KnowledgeCloudSyncStatus>;
+
 export function KnowledgeContextPack(arg1:knowledge.ContextPackOptions):Promise<knowledge.ContextPackResult>;
 
 export function KnowledgeDeepCrawl(arg1:knowledge.DeepCrawlRequest):Promise<knowledge.DeepCrawlResult>;
@@ -2844,6 +2850,10 @@ export function SaveDesktopBotOrder(arg1:string,arg2:Array<string>):Promise<void
 export function ClearDesktopBotOrder(arg1:string):Promise<void>;
 
 export function MarkDesktopBotLookMigrated(arg1:string,arg2:string):Promise<void>;
+
+export function SaveDesktopBotLocalStore(arg1:string):Promise<void>;
+
+export function LoadDesktopBotLocalStore(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function UnmarkDesktopBotLookMigrated(arg1:string,arg2:string):Promise<void>;
 

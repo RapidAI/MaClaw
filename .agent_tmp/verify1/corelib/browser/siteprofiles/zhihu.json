@@ -1,0 +1,51 @@
+{
+  "id": "zhihu",
+  "hosts": [
+    "zhihu.com"
+  ],
+  "request_words": [
+    "知乎",
+    "zhihu"
+  ],
+  "editor_url": "https://zhuanlan.zhihu.com/write",
+  "edit_url": "{url}/edit",
+  "image_mode": "input_paste",
+  "submit_texts": [
+    "发布"
+  ],
+  "update_texts": [
+    "更新",
+    "发布"
+  ],
+  "success_texts": [
+    "发布成功",
+    "已发布",
+    "发表成功"
+  ],
+  "success_url": "^https://zhuanlan\\.zhihu\\.com/p/\\d+/?([?#].*)?$",
+  "risky_submit_selectors": [
+    "button--blue"
+  ],
+  "plain_bold": "【$1】",
+  "playbook": [
+    "write articles at https://zhuanlan.zhihu.com/write; if it shows a sign-in form, 安全验证 or stays blank, call request_takeover at once (do not wait)",
+    "DEFAULT FLOW = prepare the title, the whole body and the image files, then ONE action=publish. Do not use action=batch, page scripts, rich_fill or manual clicks as the normal Zhihu flow: action=publish opens the editor, fills the title and Draft.js body, inserts every picture through the editor image input, reads everything back, handles the 发布设置/话题 panel, presses 发布, and verifies the final /p/<id> page. If it names a stuck step, fix only that input and call action=publish again",
+    "article with pictures: save the images as files first, then ONE action=publish with files=[...], title= and a structured body= (## section headings, **bold** key points and numbers, lists) with [[img:N|图N：caption]] on its own line right after the paragraph each picture illustrates; publish inserts each picture at its anchor and checks pictures, order and bold on the published page (do not insert images by hand with scripts or keys)",
+    "retry without duplicates: when an earlier action=publish in this task failed after filling the editor, call action=publish again with the same full title, body and files; it resumes the draft it left automatically. Never navigate to /write again for that retry. To continue a draft the person or an earlier result explicitly names, pass draft_url=https://zhuanlan.zhihu.com/p/<id>/edit and reuse_draft=true; never open a second draft",
+    "decide the final title before you fill it: when the person named a date (e.g. 10.18), the title carries that date as they wrote it; if you used an earlier day's data, say so in the body's first paragraph, not by putting the other date in the title. A title once published is final: never go back to /edit to reword it, change its date or re-publish (that is an update, which only the person can ask for)",
+    "the body is a Draft.js rich-text editor: never write it with a page script or DOM (innerHTML/textContent/dispatchEvent paste are dropped and refused), never type it key by key, and never append a second copy. action=publish performs the paste and read-back; if it reports 字数 0, a short body or missing formatting, retry action=publish with the full corrected body rather than patching the DOM",
+    "topics: choose topics that match what the article is about (for AI/ML paper digests: 人工智能, 机器学习, 深度学习, 大语言模型, 计算机视觉, 论文) and pass them as tags=[...] to action=publish; never pick a topic because it shares a literal token (e.g. Hf → 铪 is wrong). Two topics are enough, and topics never hold up 发布",
+    "publishing is public: when the person asked in this task to publish it (发到知乎/发布到知乎/直接发布), action=publish presses 发布 itself once the title, body and pictures are in place; do not call request_takeover merely for the publish click. Takeover is only for login, captcha or verification",
+    "image upload failure is a file/site fact, not a reason to hand-edit the page: read the exact failed request and HTTP status in the publish error, fix only the images with bash when needed (for example convert WebP/oversized images to PNG or JPEG and reduce dimensions), then retry ONE action=publish with the new files and the same title/body. Never publish silently without the planned pictures",
+    "after 发布 the page must move to zhuanlan.zhihu.com/p/<id> (not /edit); report a Zhihu article as published only with the /p/<id> URL action=publish verified. If the result is draft_only, submitted_unconfirmed or an upload/panel error, say that state exactly and do not claim success If evidence is missing, check the account list at https://www.zhihu.com/creator/manage/creation/article (never the obsolete zhuanlan.zhihu.com/myposts/posts/all, which is a 404).",
+    "verify the published article in the browser tab — never with curl/wget/python from the shell: zhihu answers those with a ~650-byte anti-bot page, which says nothing about the article. action=publish already does the browser read-back; do not add shell checks that contradict it",
+    "once /p/<id> shows the title and body, the article is published: do not open /edit, select-all or paste again, and do not press 更新",
+    "finish right after the verified publish: one reply with what was published, the title and the /p/<id> link — no screenshot, no closing the 发布成功 popup, no docx/export/deliver and no further tool calls unless the person asked for a file",
+    "each new request to publish (发到知乎/发布到知乎) means a NEW article made in this task, even if a tab, the 创作中心 list or your notes already show a published article with the same or a similar title. Only open an existing article or draft when the person explicitly asks to continue/update it, or when retrying this task's own failed publish draft"
+  ],
+  "verify_url": "https://www.zhihu.com/creator/manage/creation/article",
+  "bad_verify_urls": [
+    "https://zhuanlan.zhihu.com/myposts/posts/all",
+    "https://zhuanlan.zhihu.com/myposts"
+  ]
+}

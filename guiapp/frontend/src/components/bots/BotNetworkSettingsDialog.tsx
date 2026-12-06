@@ -336,6 +336,10 @@ export type BotNetworkSettingsLabels = {
     close: string;
     /** The per-MBot section. */
     botTitle: string;
+    /** Names the bot in the section title: 「本 MBot」 alone cannot say
+     * WHICH bot is being configured. Optional — without it (or without a
+     * botName) the section falls back to botTitle. */
+    botTitleFor?: (name: string) => string;
     botHint: string;
     botCurrent: (mode: string) => string;
     /** Shown instead of the per-MBot choices when the bot drives the
@@ -353,6 +357,10 @@ export type BotNetworkSettingsLabels = {
     proxyUrlPort: string;
     /** Shown when the desktop is one the user installed. */
     intranetHint: string;
+    /** Marks the account route list as the DEFAULT the MBots follow.
+     * Rendered as a small chip beside the section title in the account
+     * variant only; without it no chip renders. */
+    defaultMark?: string;
 };
 
 type Props = {
@@ -362,33 +370,44 @@ type Props = {
     saving: boolean;
     noticeTone?: 'success' | 'error';
     tabs?: ReactNode;
-    /** The bot this dialog belongs to. Empty means the account-level entry point. */
-    botId?: string;
+    /** 'account' (default) configures the account desktop and renders no
+     * per-MBot section — the shared settings surface is account-wide only.
+     * 'bot' configures ONE MBot's own route (opened from the bot's row
+     * menu) and renders no account section. */
+    variant?: 'account' | 'bot';
+    /** The bot's display name, shown in the section title. The dialog is
+     * opened for the bot the reader has on screen, so the title names it. */
+    botName?: string;
     /** This bot's own network view. */
     botState?: BotNetworkState | null;
     botSaving?: boolean;
     botNotice?: string;
     botNoticeTone?: 'success' | 'error';
     onClose: () => void;
+    /** The account submit, used by the 'account' variant. */
     onSubmit: (route: DesktopProxyModeValue, proxyUrl: string) => void;
+    /** The per-MBot submit, used by the 'bot' variant. */
     onSubmitBot?: (route: BotNetworkRouteValue, proxyUrl: string) => void;
 };
 
 /** One radio list of routes, drawn as one inset group: the rows share a
  * single border and are separated by hairlines, and each row carries its
  * description on the same line. The whole row is the control: clicking the
- * description selects it, not just the radio. */
-function RouteOptionList<T extends string>({ options, selected, disabled, group, testId, onSelect, extra }: {
+ * description selects it, not just the radio. The group carries the section
+ * title as its accessible name — the visible heading above is not
+ * programmatically linked to the radios without it. */
+function RouteOptionList<T extends string>({ options, selected, disabled, group, testId, groupLabel, onSelect, extra }: {
     options: { value: T; name: string; hint: string }[];
     selected: T;
     disabled: boolean;
     group: string;
     testId: string;
+    groupLabel: string;
     onSelect: (value: T) => void;
     extra?: (value: T) => ReactNode;
 }) {
     return (
-        <div className="bot-net-group">
+        <div className="bot-net-group" role="radiogroup" aria-label={groupLabel}>
             {options.map(option => (
                 <div
                     className={`bot-llm-dialog__option${selected === option.value ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}`}
@@ -416,12 +435,15 @@ function RouteOptionList<T extends string>({ options, selected, disabled, group,
 }
 
 /**
- * Network tab: how this account's cloud desktop reaches the internet, and
- * what this MBot does on its own. The switch applies to the running desktop
- * (no restart). A tenant lock shows the forced route with the reason and
- * disables the choice.
+ * The network settings surface, in two variants. 'account' (the settings
+ * dialog's network tab) configures how the account's desktop reaches the
+ * internet and renders NO per-MBot section — MBot-specific routes live in
+ * their own dialog ('bot' variant), opened from the bot's row menu. The
+ * switch applies to the running desktop (no restart). A tenant lock shows
+ * the forced route with the reason and disables the choice.
  */
-export function BotNetworkSettingsDialog({ labels, state, notice, saving, noticeTone = 'error', tabs, botId, botState, botSaving, botNotice, botNoticeTone = 'error', onClose, onSubmit, onSubmitBot }: Props) {
+export function BotNetworkSettingsDialog({ labels, state, notice, saving, noticeTone = 'error', tabs, variant = 'account', botName, botState, botSaving, botNotice, botNoticeTone = 'error', onClose, onSubmit, onSubmitBot }: Props) {
+    const isBot = variant === 'bot';
     const titleId = useId();
     const accountCurrent = accountEffectiveRoute(state);
     const accountPicked = accountPickedRoute(state);
@@ -501,44 +523,10 @@ export function BotNetworkSettingsDialog({ labels, state, notice, saving, notice
                     {tabs}
                 </div>
                 <div className="modal-body custom-dialog__body">
-                    <h4 className="bot-llm-dialog__section">
-                        <span>{labels.title}</span>
-                        <span className="bot-llm-dialog__status" data-testid="bot-network-current">{labels.current(labels.modes[accountCurrent].name)}</span>
-                    </h4>
-                    <p className="bot-llm-dialog__hint">{labels.hint}</p>
-                    {intranet ? <p className="bot-llm-dialog__note" data-testid="bot-network-intranet">{labels.intranetHint}</p> : null}
-                    <RouteOptionList
-                        options={accountOptions}
-                        selected={route}
-                        disabled={saving || locked}
-                        group="bot-network-mode"
-                        testId="bot-network-mode"
-                        onSelect={value => setRoute(value)}
-                        extra={value => value === 'custom' && route === 'custom' ? (
-                            <div className="bot-llm-dialog__fields">
-                                <label className="bot-llm-dialog__label" htmlFor={`${titleId}-account-proxy`}>{labels.proxyUrlLabel}</label>
-                                <input
-                                    id={`${titleId}-account-proxy`}
-                                    className="form-input bot-llm-dialog__select"
-                                    type="text"
-                                    value={proxyUrl}
-                                    placeholder={labels.proxyUrlPlaceholder}
-                                    disabled={saving || locked}
-                                    onChange={event => { setProxyUrl(event.target.value); setProxyTouched(true); }}
-                                    onClick={event => event.stopPropagation()}
-                                    data-testid="bot-network-proxy-url"
-                                />
-                                {proxyTouched && proxyError ? <p className="bot-llm-dialog__notice" role="alert" data-testid="bot-network-proxy-error">{proxyErrorText}</p> : null}
-                            </div>
-                        ) : null}
-                    />
-                    {locked ? <p className="bot-llm-dialog__note" role="status" data-testid="bot-network-locked">{labels.locked}</p> : null}
-                    {notice ? <p className={noticeTone === 'success' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} role={noticeTone === 'success' ? 'status' : 'alert'}>{notice}</p> : null}
-                    {botNotice ? <p className={botNoticeTone === 'success' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} role={botNoticeTone === 'success' ? 'status' : 'alert'} data-testid="bot-network-bot-notice">{botNotice}</p> : null}
-                    {botId && botState ? (
-                        <div className="bot-net-bot">
+                    {isBot ? (
+                        <>
                             <h4 className="bot-llm-dialog__section">
-                                <span>{labels.botTitle}</span>
+                                <span>{botName && labels.botTitleFor ? labels.botTitleFor(botName) : labels.botTitle}</span>
                                 <span className="bot-llm-dialog__status" data-testid="bot-network-bot-current">{labels.botCurrent(labels.modes[botEffectiveRoute(botState, state)].name)}</span>
                             </h4>
                             <p className="bot-llm-dialog__hint">{labels.botHint}</p>
@@ -552,6 +540,7 @@ export function BotNetworkSettingsDialog({ labels, state, notice, saving, notice
                                 disabled={saving || botSaving || botLocked}
                                 group="bot-network-bot-mode"
                                 testId="bot-network-bot-mode"
+                                groupLabel={botName && labels.botTitleFor ? labels.botTitleFor(botName) : labels.botTitle}
                                 onSelect={value => setBotRoute(value)}
                                 extra={value => {
                                     // The consequence of following the account
@@ -585,44 +574,83 @@ export function BotNetworkSettingsDialog({ labels, state, notice, saving, notice
                             />
                             )}
                             {botLocked ? <p className="bot-llm-dialog__note" role="status" data-testid="bot-network-bot-locked">{labels.locked}</p> : null}
-                            {/* Locked or shared: no route of its own to save. A
-                               permanently dead button next to the lock note is
-                               one more thing to read past. */}
-                            {botShared || botLocked ? null : (
-                                <div className="bot-net-actions">
-                                    <button
-                                        type="button"
-                                        className="btn-primary"
-                                        data-testid="bot-network-bot-save"
-                                        onClick={() => {
-                                            if (!canSaveBot) return;
-                                            if (botProxyError) { setBotProxyTouched(true); return; }
-                                            onSubmitBot?.(botRoute, botRoute === 'custom' ? botProxyUrl.trim() : '');
-                                        }}
-                                        disabled={!canSaveBot}
-                                    >
-                                        {labels.save}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    ) : null}
+                            {botNotice ? <p className={botNoticeTone === 'success' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} role={botNoticeTone === 'success' ? 'status' : 'alert'} data-testid="bot-network-bot-notice">{botNotice}</p> : null}
+                        </>
+                    ) : (
+                        <>
+                            <h4 className="bot-llm-dialog__section">
+                                <span>{labels.title}{labels.defaultMark ? <span className="bot-net-default-mark">{labels.defaultMark}</span> : null}</span>
+                                <span className="bot-llm-dialog__status" data-testid="bot-network-current">{labels.current(labels.modes[accountCurrent].name)}</span>
+                            </h4>
+                            <p className="bot-llm-dialog__hint">{labels.hint}</p>
+                            {intranet ? <p className="bot-llm-dialog__note" data-testid="bot-network-intranet">{labels.intranetHint}</p> : null}
+                            <RouteOptionList
+                                options={accountOptions}
+                                selected={route}
+                                disabled={saving || locked}
+                                group="bot-network-mode"
+                                testId="bot-network-mode"
+                                groupLabel={labels.title}
+                                onSelect={value => setRoute(value)}
+                                extra={value => value === 'custom' && route === 'custom' ? (
+                                    <div className="bot-llm-dialog__fields">
+                                        <label className="bot-llm-dialog__label" htmlFor={`${titleId}-account-proxy`}>{labels.proxyUrlLabel}</label>
+                                        <input
+                                            id={`${titleId}-account-proxy`}
+                                            className="form-input bot-llm-dialog__select"
+                                            type="text"
+                                            value={proxyUrl}
+                                            placeholder={labels.proxyUrlPlaceholder}
+                                            disabled={saving || locked}
+                                            onChange={event => { setProxyUrl(event.target.value); setProxyTouched(true); }}
+                                            onClick={event => event.stopPropagation()}
+                                            data-testid="bot-network-proxy-url"
+                                        />
+                                        {proxyTouched && proxyError ? <p className="bot-llm-dialog__notice" role="alert" data-testid="bot-network-proxy-error">{proxyErrorText}</p> : null}
+                                    </div>
+                                ) : null}
+                            />
+                            {locked ? <p className="bot-llm-dialog__note" role="status" data-testid="bot-network-locked">{labels.locked}</p> : null}
+                            {notice ? <p className={noticeTone === 'success' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} role={noticeTone === 'success' ? 'status' : 'alert'}>{notice}</p> : null}
+                        </>
+                    )}
                 </div>
                 <div className="modal-footer custom-dialog__footer">
-                    <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>{labels.cancel}</button>
-                    <button
-                        type="button"
-                        className="btn-primary"
-                        data-testid="bot-network-save"
-                        onClick={() => {
-                            if (!canSave) return;
-                            if (proxyError) { setProxyTouched(true); return; }
-                            onSubmit(route, route === 'custom' ? proxyUrl.trim() : '');
-                        }}
-                        disabled={!canSave}
-                    >
-                        {labels.save}
-                    </button>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={saving || botSaving}>{labels.cancel}</button>
+                    {isBot ? (
+                        // Locked or shared: no route of its own to save. A
+                        // permanently dead button next to the lock note is
+                        // one more thing to read past.
+                        botShared || botLocked ? null : (
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                data-testid="bot-network-bot-save"
+                                onClick={() => {
+                                    if (!canSaveBot) return;
+                                    if (botProxyError) { setBotProxyTouched(true); return; }
+                                    onSubmitBot?.(botRoute, botRoute === 'custom' ? botProxyUrl.trim() : '');
+                                }}
+                                disabled={!canSaveBot}
+                            >
+                                {labels.save}
+                            </button>
+                        )
+                    ) : (
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            data-testid="bot-network-save"
+                            onClick={() => {
+                                if (!canSave) return;
+                                if (proxyError) { setProxyTouched(true); return; }
+                                onSubmit(route, route === 'custom' ? proxyUrl.trim() : '');
+                            }}
+                            disabled={!canSave}
+                        >
+                            {labels.save}
+                        </button>
+                    )}
                 </div>
             </div>
         </div>

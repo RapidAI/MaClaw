@@ -1,0 +1,75 @@
+schema_version: 3
+id: clawmate
+name: ClawMate
+version: 3.0.0
+author: MaClaw Official
+license: proprietary
+description: "A calm, figurative mechanical crab companion for focused work"
+tier: figurative
+min_maclaw_version: "0.0.0"
+label:
+  en: ClawMate
+  zh-Hans: 爪伴
+  zh-Hant: 爪伴
+description_i18n:
+  en: "A calm, figurative mechanical crab companion for focused work"
+  zh-Hans: "安静、具像的小型机械螃蟹工作助手"
+preview: preview.png
+default_size: 88
+tone: balanced
+tags: ["official", "default"]
+renderer: native-character
+face_overlay: false
+assets:
+  preview: preview.png
+  native:
+    idle: native/idle.png
+    listening: native/listening.png
+    thinking: native/thinking.png
+    speaking: native/speaking.png
+    done: native/done.png
+    alert: native/alert.png
+    quiet: native/quiet.png
+  rig:
+    definition: rig/clawmate.pet-rig.json
+    textures: [rig/shell.png, rig/legs.png, rig/left-claw.png, rig/right-claw.png, rig/eyes.png]
+  character:
+    definition: character/clawmate.performer.json
+fallback:
+  renderer: native-skeleton
+  idle: native/idle.png
+variants:
+  - id: default
+    tier: figurative
+    renderer: native-character
+    face_overlay: false
+    assets:
+      native:
+        idle: native/idle.png
+        listening: native/listening.png
+        thinking: native/thinking.png
+        speaking: native/speaking.png
+        done: native/done.png
+        alert: native/alert.png
+        quiet: native/quiet.png
+      rig:
+        definition: rig/clawmate.pet-rig.json
+        textures: [rig/shell.png, rig/legs.png, rig/left-claw.png, rig/right-claw.png, rig/eyes.png]
+      character:
+        definition: character/clawmate.performer.json
+  - id: classic
+    tier: classic
+    renderer: procedural-fallback
+    face_overlay: true
+motion:
+  idle_ms: 4000
+  listening_ms: 1200
+  thinking_ms: 1800
+  speaking_ms: 950
+  amplitude: 0.85
+  sound_profile: classic
+  pitch: 1
+capabilities:
+  supports_done_state: true
+  supports_alert_state: true
+  pet_performance_v3: true

@@ -1563,15 +1563,93 @@ function offerTranscriptSync(userId: string, botId: string, messages: DesktopBot
     }
 }
 
+// The sqlite local store registers here (desktopBotLocalStore.ts) so every
+// transcript write also reaches the durable local database without this
+// module importing it. The offered list is what the reload cache kept — the
+// same 80-bubble, screenshot-free cut.
+type DesktopBotLocalStoreHook = (userId: string, botId: string, messages: DesktopBotMessage[]) => void;
+let desktopBotLocalStoreHook: DesktopBotLocalStoreHook | null = null;
+
+export function setDesktopBotLocalStoreHook(hook: DesktopBotLocalStoreHook | null) {
+    desktopBotLocalStoreHook = hook;
+}
+
+function offerDesktopBotLocalStore(userId: string, botId: string, messages: DesktopBotMessage[]) {
+    if (!desktopBotLocalStoreHook) return;
+    try {
+        desktopBotLocalStoreHook(userId, botId, messages);
+    } catch {
+        // The database copy is best effort; the cache is already written.
+    }
+}
+
+// The raw reload-cache document, for the local store's one-time legacy import.
+export function desktopBotTranscriptCacheRaw(): string {
+    const store = storage();
+    if (!store) return '';
+    try {
+        return store.getItem(MESSAGE_KEY) || '';
+    } catch {
+        return '';
+    }
+}
+
+// Overlay a transcript row the durable database holds into the reload cache.
+// The row lands only when it is fresher than what the cache already has (the
+// cache write used to lose to a full localStorage quota, freezing it stale or
+// empty while the database kept up). Returns true when the cache changed.
+export function overlayDesktopBotTranscriptCache(userId: string, botId: string, messages: DesktopBotMessage[]): boolean {
+    if (!Array.isArray(messages)) return false;
+    const key = desktopUserKey(userId);
+    const current = messagesForBot(userId, botId);
+    if (!transcriptRowIsFresh(current, messages)) return false;
+    const store = storage();
+    if (!store) return false;
+    try {
+        const all = readMessages();
+        all[key] = { ...(all[key] || {}), [botId]: messages };
+        store.setItem(MESSAGE_KEY, JSON.stringify(all));
+        return true;
+    } catch {
+        // A full quota keeps the old cache; the database copy still seeds the
+        // next boot attempt and the journal replay rebuilds the rest.
+        return false;
+    }
+}
+
+// The last message clock is the freshness signal: ids are `m-<base36 time>-…`.
+function transcriptRowIsFresh(current: DesktopBotMessage[], incoming: DesktopBotMessage[]): boolean {
+    if (incoming.length === 0) return false;
+    if (current.length === 0) return true;
+    const incomingAt = transcriptFreshness(incoming);
+    const currentAt = transcriptFreshness(current);
+    if (incomingAt !== currentAt) return incomingAt > currentAt;
+    return incoming.length > current.length;
+}
+
+function transcriptFreshness(messages: DesktopBotMessage[]): number {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const at = botMessageStartedAt(messages[i].id);
+        if (at > 0) return at;
+    }
+    return 0;
+}
+
+// A seeded or restored transcript must recompute the unread counts, which
+// listen to this event.
+export function noteDesktopBotTranscriptRefreshed(userId: string, botId: string) {
+    noteTranscriptWrite(userId, botId);
+}
+
 export function saveBotMessages(userId: string, botId: string, messages: DesktopBotMessage[]) {
     const key = desktopUserKey(userId);
     const memoryKey = transcriptMemoryKey(key, botId);
     failedTranscriptMemory.set(memoryKey, messages);
+    const kept = messages.slice(-80).map(withoutImageBytes);
     let persisted = false;
     const store = storage();
     if (store) {
         const all = readMessages();
-        const kept = messages.slice(-80).map(withoutImageBytes);
         all[key] = { ...(all[key] || {}), [botId]: kept };
         let payload = JSON.stringify(all);
         while (payload.length > MESSAGE_BUDGET && dropOldestShot(all, key, botId)) {
@@ -1597,6 +1675,7 @@ export function saveBotMessages(userId: string, botId: string, messages: Desktop
     // inherit localStorage's quota failure: Hub is the authoritative copy.
     noteTranscriptWrite(userId, botId);
     offerTranscriptSync(userId, botId, messages);
+    offerDesktopBotLocalStore(userId, botId, kept);
 }
 
 // notePendingBotDesktop keeps the live desktop on the pending reply.
@@ -1936,6 +2015,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
 function clearBotMessages(userId: string, botId: string) {
     const key = desktopUserKey(userId);
     failedTranscriptMemory.delete(transcriptMemoryKey(key, botId));
+    offerDesktopBotLocalStore(userId, botId, []);
     const store = storage();
     if (!store) return;
     const all = readMessages();

@@ -1,0 +1,1151 @@
+package guiapp
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+)
+
+func formatCodingAgentUserFinish(results []v2.TaskRunResult, cancelled bool) string {
+	if len(results) == 0 {
+		if cancelled {
+			return codingExecText("Stopped before any coding step ran.", "在任何编程步骤运行前已停止。", "在任何編程步驟運行前已停止。")
+		}
+		return ""
+	}
+	parts := make([]string, 0, len(results)+2)
+	multiStep := len(results) > 1
+	if multiStep {
+		parts = append(parts, codingAgentMultiStepOutcomeLine(results, cancelled))
+	} else if cancelled && results[0].Status != v2.TaskPassed {
+		parts = append(parts, codingExecText("Stopped before finishing.", "未完成便已停止。", "未完成便已停止。"))
+	}
+	for i, result := range results {
+		if paragraph := formatCodingAgentResultParagraph(result); paragraph != "" {
+			if multiStep {
+				paragraph = codingAgentStepResultHeading(result, i+1) + "\n\n" + paragraph
+			}
+			parts = append(parts, paragraph)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool) string {
+	passed, failed, skipped, blocked := 0, 0, 0, 0
+	for _, result := range results {
+		switch result.Status {
+		case v2.TaskPassed:
+			passed++
+		case v2.TaskFailed:
+			failed++
+		case v2.TaskSkipped:
+			skipped++
+		case v2.TaskBlocked:
+			blocked++
+		}
+	}
+	total := len(results)
+	if passed == total {
+		return fmt.Sprintf(codingExecText(
+			"Finished all %d steps.",
+			"已完成全部 %d 个步骤。",
+			"已完成全部 %d 個步驟。",
+		), total)
+	}
+	if failed == total {
+		return fmt.Sprintf(codingExecText(
+			"Not finished: all %d steps failed.",
+			"未完成：%d 个步骤均失败。",
+			"未完成：%d 個步驟均失敗。",
+		), total)
+	}
+	details := make([]string, 0, 3)
+	if failed > 0 {
+		details = append(details, fmt.Sprintf(codingExecText("%d failed", "%d 个失败", "%d 個失敗"), failed))
+	}
+	if skipped > 0 {
+		details = append(details, fmt.Sprintf(codingExecText("%d skipped", "%d 个跳过", "%d 個跳過"), skipped))
+	}
+	if blocked > 0 {
+		details = append(details, fmt.Sprintf(codingExecText("%d not started", "%d 个未开始", "%d 個未開始"), blocked))
+	}
+	detail := ""
+	if len(details) > 0 {
+		detail = "; " + strings.Join(details, "; ")
+	}
+	if cancelled {
+		return fmt.Sprintf(codingExecText(
+			"Stopped: finished %d of %d steps%s.",
+			"已停止：完成 %d/%d 个步骤%s。",
+			"已停止：完成 %d/%d 個步驟%s。",
+		), passed, total, detail)
+	}
+	return fmt.Sprintf(codingExecText(
+		"Finished %d of %d steps%s.",
+		"完成 %d/%d 个步骤%s。",
+		"完成 %d/%d 個步驟%s。",
+	), passed, total, detail)
+}
+
+func codingAgentStepResultHeading(result v2.TaskRunResult, ordinal int) string {
+	number := result.TaskIndex
+	if number <= 0 {
+		number = ordinal
+	}
+	if title := codingAgentResultTitle(result.Title); title != "" {
+		return fmt.Sprintf(codingExecText("### Step %d: %s", "### 步骤 %d：%s", "### 步驟 %d：%s"), number, title)
+	}
+	return fmt.Sprintf(codingExecText("### Step %d", "### 步骤 %d", "### 步驟 %d"), number)
+}
+
+func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
+	summary := stripCodingAgentAuditSections(result.Summary)
+	summary = codingagent.AppendFinalAnswerHostFactsWithFileChanges(summary, result.FilesCreated, result.FilesModified, codingTaskRunFileChangeFacts(result.FileChanges), codingTaskRunVerificationFacts(result.CommandsRun))
+	err := formatCodingAgentVisibleError(result.Error)
+	title := codingAgentResultTitle(result.Title)
+	files := formatCodingAgentTouchedFiles(result.FilesCreated, result.FilesModified)
+	switch result.Status {
+	case v2.TaskFailed:
+		if codingGoalTurnStillOpen(result.Error) {
+			// The host keeps this step open and arms the next goal turn
+			// itself. The budget handoff used to be shown here even though no
+			// budget was spent, and it asked the person to send the message
+			// the host was already about to send. Keep the turn's own progress
+			// text; say nothing about limits.
+			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) {
+				return summary
+			}
+			return codingGoalStepContinuesParagraph()
+		}
+		if codingLoopIterationExhausted(result.Error) {
+			limit := codingIterationLimitParagraph()
+			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryLooksSuccessful(summary) {
+				return summary + "\n\n" + limit
+			}
+			return limit
+		}
+		if err != "" && codingAgentSummaryLooksSuccessful(summary) {
+			if files != "" {
+				return files + "\n\n" + err
+			}
+			return err
+		}
+		if summary != "" {
+			if err != "" && !strings.Contains(summary, err) && !strings.Contains(summary, result.Error) {
+				return summary + "\n\n" + err
+			}
+			return summary
+		}
+		if files != "" && err != "" {
+			return files + "\n\n" + err
+		}
+		if title == "" {
+			title = codingExecText("The step", "The step", "The step")
+		}
+		if err != "" {
+			return fmt.Sprintf("%s did not finish.\n\n%s", title, err)
+		}
+		return title + " did not finish."
+	case v2.TaskSkipped:
+		if mcpSkipIsReviewHandoff(result.Error) || mcpSkipIsReviewHandoff(summary) || mcpSkipIsReviewHandoff(err) {
+			return mcpReviewHandoffErrorText
+		}
+		if err != "" {
+			// A workspace-probe failure is already one sentence. Prefixing the
+			// phase title repeats the objective and brings "Skipped" back.
+			if strings.HasPrefix(err, "工作区检查失败") {
+				return err
+			}
+			if title == "" {
+				title = codingExecText("this step", "this step", "this step")
+			}
+			return fmt.Sprintf("Skipped %s: %s", title, err)
+		}
+		if summary != "" {
+			return summary
+		}
+		if title == "" {
+			return codingExecText("Skipped this step.", "Skipped this step.", "Skipped this step.")
+		}
+		return fmt.Sprintf("Skipped %s.", title)
+	case v2.TaskBlocked:
+		// A blocked step never ran; the report must not call it skipped or
+		// finished. The dependency reason tells the user why it is open.
+		if err != "" {
+			if title == "" {
+				title = codingExecText("this step", "this step", "this step")
+			}
+			return fmt.Sprintf("Not started %s: %s", title, err)
+		}
+		if title == "" {
+			return codingExecText("This step was not started.", "这一步还没有开始。", "這一步還沒有開始。")
+		}
+		return fmt.Sprintf("Not started %s.", title)
+	default:
+		if summary != "" {
+			return summary
+		}
+		if files != "" {
+			return files
+		}
+		if title != "" {
+			return fmt.Sprintf("Finished %s.", title)
+		}
+		return codingExecText("Finished.", "Finished.", "Finished.")
+	}
+}
+
+// codingWorkbenchStickyCarry is what the next turn reads as the previous
+// delivery. The user already saw every finished step. Sticky memory used to
+// keep only the last executor Summary, so a later turn had to rediscover the
+// earlier steps from the tree. The carry is those step paragraphs, not the
+// chat wrapper around them (the read-only note, the finished-count line).
+// A single step whose visible paragraph is that summary stays unchanged.
+// The stored text has no recovery marker: the next prompt would treat the
+// marker as a missing measurement.
+func codingWorkbenchStickyCarry(results []v2.TaskRunResult, lastStep string) string {
+	lastStep = strings.TrimSpace(lastStep)
+	steps := codingWorkbenchCarrySteps(results)
+	if len(steps) == 0 {
+		return lastStep
+	}
+	if len(steps) == 1 {
+		one := steps[0]
+		strippedLast := strings.TrimSpace(strings.ReplaceAll(stripCodingAgentAuditSections(lastStep), codingSubAgentRecoveryMarker, ""))
+		if lastStep != "" && (one == lastStep || one == strippedLast) {
+			return lastStep
+		}
+		if utf8.RuneCountInString(one) <= codingSubAgentModelSummaryMaxRunes {
+			return one
+		}
+		// The verify line and the latest numbers sit at the end.
+		return truncateRunesV2Tail(one, codingSubAgentModelSummaryMaxRunes)
+	}
+	return codingFitStepCarry(steps, codingSubAgentModelSummaryMaxRunes)
+}
+
+func codingWorkbenchCarrySteps(results []v2.TaskRunResult) []string {
+	steps := make([]string, 0, len(results))
+	for _, result := range results {
+		// A skip or block notice is host bookkeeping. Keeping it as the
+		// protected tail pushes out the step that actually ran.
+		if result.Status == v2.TaskSkipped || result.Status == v2.TaskBlocked {
+			continue
+		}
+		paragraph := strings.TrimSpace(strings.ReplaceAll(formatCodingAgentResultParagraph(result), codingSubAgentRecoveryMarker, ""))
+		// The host limit sentence is not a delivery. Storing it alone replaces
+		// the previous turn's results with "send another message".
+		if paragraph == "" || paragraph == codingIterationLimitParagraph() || paragraph == codingGoalStepContinuesParagraph() {
+			continue
+		}
+		steps = append(steps, paragraph)
+	}
+	return steps
+}
+
+// codingFitStepCarry keeps the latest step whole inside the summary cap.
+// Earlier steps are packed from the newest backward, so a long first step
+// does not crowd out a later measurement. A step that only partly fits keeps
+// its ending. When the latest step itself exceeds the cap, its ending stays
+// and half the cap remains for the earlier steps. The cut is a hard rune
+// trim and does not add a recovery marker.
+func codingFitStepCarry(steps []string, max int) string {
+	if max <= 0 || len(steps) == 0 {
+		return ""
+	}
+	tail := steps[len(steps)-1]
+	if len(steps) == 1 {
+		return truncateRunesV2Tail(tail, max)
+	}
+	sep := "\n\n"
+	sepN := utf8.RuneCountInString(sep)
+	tailN := utf8.RuneCountInString(tail)
+	// A tail that fills the cap, or leaves no room for the separator, used to
+	// be stored alone. The earlier measurement then disappeared.
+	if tailN >= max || max-tailN-sepN < 1 {
+		return codingFitOversizedTail(steps, max)
+	}
+	budget := max - tailN - sepN
+	earlier := steps[:len(steps)-1]
+	picked := make([]string, len(earlier))
+	used := 0
+	for i := len(earlier) - 1; i >= 0; i-- {
+		step := earlier[i]
+		gap := 0
+		if used > 0 {
+			gap = sepN
+		}
+		need := gap + utf8.RuneCountInString(step)
+		if used+need <= budget {
+			picked[i] = step
+			used += need
+			continue
+		}
+		room := budget - used - gap
+		if room > 0 {
+			picked[i] = truncateRunesV2Tail(step, room)
+		}
+		break
+	}
+	var b strings.Builder
+	for _, part := range picked {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString(sep)
+		}
+		b.WriteString(part)
+	}
+	head := strings.TrimSpace(b.String())
+	if head == "" {
+		return tail
+	}
+	return head + sep + tail
+}
+
+// codingFitOversizedTail keeps the ending of a last step that does not fit
+// in the cap, and still leaves room for the earlier deliveries. Giving the
+// whole cap to that step would drop a measurement the next turn needs.
+func codingFitOversizedTail(steps []string, max int) string {
+	tail := steps[len(steps)-1]
+	sep := "\n\n"
+	sepN := utf8.RuneCountInString(sep)
+	older := codingFitStepCarry(steps[:len(steps)-1], max/2)
+	if older == "" {
+		return truncateRunesV2Tail(tail, max)
+	}
+	room := max - utf8.RuneCountInString(older) - sepN
+	if room < 1 {
+		return truncateRunesV2Tail(tail, max)
+	}
+	return older + sep + truncateRunesV2Tail(tail, room)
+}
+
+func truncateRunesV2Tail(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(string(runes[len(runes)-max:]))
+}
+
+// codingRoundConclusion makes the streamed finish name the blocker the
+// checklist still holds. A review wait is not a skip and not a failure.
+// A real failed step stays in the text, and so does the open review.
+// "Stopped before finishing." is left as the goal bar reads it.
+func codingRoundConclusion(report string, steps []codingWorkbenchStepStatus) string {
+	report = strings.TrimSpace(report)
+	failed := false
+	review := false
+	for _, st := range steps {
+		switch strings.TrimSpace(st.Status) {
+		case codingStepFailed, codingStepVerifyFail:
+			failed = true
+		}
+		if codingPlanStepIsReviewHandoff(st) || strings.TrimSpace(st.BlockReason) == "等待子任务审阅" {
+			review = true
+		}
+	}
+	if review || failed {
+		// A review-only tally's "still failed" is not a failed step. A real
+		// failure keeps that count. Skip lines that only restate a review or
+		// a prior step are not the blocker, with or without that failure.
+		report = codingDropReviewSkipTally(report, review && !failed)
+	}
+	notes := []string(nil)
+	if failed {
+		notes = codingRoundOpenFailureNotes(steps)
+		genericCovered := strings.Contains(report, "still failed") || strings.Contains(report, "did not finish")
+		for _, note := range notes {
+			if note == "" || strings.Contains(report, note) {
+				continue
+			}
+			if genericCovered && codingRoundNoteIsGenericFailure(note) {
+				continue
+			}
+			report = codingAppendRoundParagraph(report, note)
+		}
+	}
+	if review && !strings.Contains(report, mcpReviewHandoffErrorText) && !strings.Contains(report, "等待子任务审阅") {
+		report = codingAppendRoundParagraph(report, mcpReviewHandoffErrorText)
+	}
+	// Only notes that are actually in the text can lead. A generic
+	// "did not finish" line that the tally already covers was not added.
+	leadNotes := make([]string, 0, len(notes))
+	for _, note := range notes {
+		if note != "" && strings.Contains(report, note) {
+			leadNotes = append(leadNotes, note)
+		}
+	}
+	return codingLeadRoundBlocker(report, failed, review, leadNotes)
+}
+
+func codingAppendRoundParagraph(report, paragraph string) string {
+	paragraph = strings.TrimSpace(paragraph)
+	if paragraph == "" {
+		return strings.TrimSpace(report)
+	}
+	report = strings.TrimSpace(report)
+	if report == "" {
+		return paragraph
+	}
+	return report + "\n\n" + paragraph
+}
+
+// codingLeadRoundBlocker puts the open blocker in the first paragraph.
+// A step's own failure summary leads. The "still failed" count stays after
+// that summary. A generic "did not finish" note does not replace the count.
+// "Stopped before finishing." stays first: the goal bar reads that sentence.
+func codingLeadRoundBlocker(report string, failed, review bool, notes []string) string {
+	report = strings.TrimSpace(report)
+	if report == "" || (!failed && !review) {
+		return report
+	}
+	parts := codingRoundParagraphs(report)
+	if len(parts) == 0 {
+		return report
+	}
+	if strings.Contains(parts[0], "Stopped before finishing.") {
+		return report
+	}
+	var leads []string
+	if failed {
+		if codingOpeningNamesFailure(parts[0], notes) {
+			return report
+		}
+		leads = notes
+	} else {
+		if strings.Contains(parts[0], mcpReviewHandoffErrorText) || strings.Contains(parts[0], "等待子任务审阅") {
+			return report
+		}
+		leads = []string{mcpReviewHandoffErrorText}
+	}
+	return codingMoveParagraphsFirst(parts, leads)
+}
+
+// codingOpeningNamesFailure reports whether the first paragraph already
+// states the blocker. A count such as "still failed" does not name a step
+// whose own summary is still later in the text.
+func codingOpeningNamesFailure(opening string, notes []string) bool {
+	named := false
+	for _, note := range notes {
+		if note == "" {
+			continue
+		}
+		if strings.Contains(opening, note) {
+			named = true
+			continue
+		}
+		if !codingRoundNoteIsGenericFailure(note) {
+			return false
+		}
+	}
+	if named {
+		return true
+	}
+	return strings.Contains(opening, "still failed") || strings.Contains(opening, "did not finish")
+}
+
+func codingRoundNoteIsGenericFailure(note string) bool {
+	note = strings.TrimSpace(note)
+	return note == "A step did not finish." || strings.HasSuffix(note, " did not finish.")
+}
+
+func codingRoundParagraphs(report string) []string {
+	raw := strings.Split(report, "\n\n")
+	parts := make([]string, 0, len(raw))
+	for _, part := range raw {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func codingMoveParagraphsFirst(parts, leads []string) string {
+	lead := make(map[string]bool, len(leads))
+	for _, item := range leads {
+		item = strings.TrimSpace(item)
+		if item != "" {
+			lead[item] = true
+		}
+	}
+	front := make([]string, 0, len(leads))
+	rest := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(leads))
+	for _, part := range parts {
+		if lead[part] {
+			if !seen[part] {
+				front = append(front, part)
+				seen[part] = true
+			}
+			continue
+		}
+		rest = append(rest, part)
+	}
+	for _, item := range leads {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		front = append(front, item)
+		seen[item] = true
+	}
+	return strings.TrimSpace(strings.Join(append(front, rest...), "\n\n"))
+}
+
+// codingRoundOpenFailureNotes is the failure the checklist still holds when
+// this round's own tally only described the steps it executed.
+func codingRoundOpenFailureNotes(steps []codingWorkbenchStepStatus) []string {
+	notes := make([]string, 0, 1)
+	for _, st := range steps {
+		switch strings.TrimSpace(st.Status) {
+		case codingStepFailed, codingStepVerifyFail:
+		default:
+			continue
+		}
+		note := strings.TrimSpace(st.Summary)
+		if note == "" {
+			title := strings.TrimSpace(st.Title)
+			if title == "" && st.Index > 0 {
+				title = fmt.Sprintf("T%d", st.Index)
+			}
+			if title == "" {
+				note = "A step did not finish."
+			} else {
+				note = title + " did not finish."
+			}
+		}
+		notes = append(notes, note)
+	}
+	return notes
+}
+
+func codingDropReviewSkipTally(report string, dropFailureTally bool) string {
+	parts := strings.Split(report, "\n\n")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trim := strings.TrimSpace(part)
+		if trim == "" {
+			continue
+		}
+		if dropFailureTally && strings.Contains(trim, "still failed") {
+			continue
+		}
+		if strings.HasPrefix(trim, "Skipped ") || trim == "Skipped this step." {
+			if strings.Contains(trim, mcpReviewHandoffErrorText) || strings.Contains(trim, "prior step") || strings.Contains(trim, "等待子任务审阅") || strings.Contains(strings.ToLower(trim), "waiting_child") {
+				continue
+			}
+		}
+		kept = append(kept, trim)
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+func formatCodingWorkbenchUserAnswer(kind codingRequestKind, results []v2.TaskRunResult, cancelled bool) string {
+	finish := strings.TrimSpace(formatCodingAgentUserFinish(results, cancelled))
+	if kind != codingRequestInquiry {
+		return finish
+	}
+	note := codingExecText("Read-only check: no files were modified.", "Read-only check: no files were modified.", "Read-only check: no files were modified.")
+	if finish == "" {
+		return note
+	}
+	if strings.Contains(finish, note) {
+		return finish
+	}
+	return finish + "\n\n" + note
+}
+
+func codingAgentFinishNeedsToken(finish string, _ *CodingSubAgentResult, _ []v2.TaskRunResult, _ bool) bool {
+	// Mid-turn model tokens go to the collapsed thinking pane. The visible
+	// answer is this finish text, even when it matches Summary.
+	return strings.TrimSpace(finish) != ""
+}
+
+func emitCodingAgentFinishToken(onToken func(string), report string, results []v2.TaskRunResult, cancelled bool) {
+	if onToken == nil || !codingAgentFinishNeedsToken(report, nil, results, cancelled) {
+		return
+	}
+	onToken("\n\n" + report)
+}
+
+func codingAgentSummaryIsIterationFallback(summary string) bool {
+	summary = strings.TrimSpace(summary)
+	return strings.HasPrefix(summary, "任务运行错误") ||
+		strings.Contains(strings.ToLower(summary), "max iterations reached") ||
+		summary == codingGoalStepContinuesParagraph()
+}
+
+func codingIterationLimitParagraph() string {
+	return codingExecText(
+		"This round hit the iteration limit. Send another message to continue.",
+		"这一轮到了迭代上限。再发一条消息可以接着做。",
+		"這一輪到了迭代上限。再發一條消息可以接著做。",
+	)
+}
+
+// codingGoalStepContinuesParagraph is the whole answer for a goal turn whose
+// step the host keeps open. It is host bookkeeping, not work, so the sticky
+// carry must not store it as the turn's result.
+func codingGoalStepContinuesParagraph() string {
+	return codingExecText(
+		"This step continues in the next round.",
+		"这一步还没交付，系统会继续推进。",
+		"這一步還沒交付，系統會繼續推進。",
+	)
+}
+
+// codingWorkbenchResultsForReport drops an iteration-cap handoff from the
+// visible answer once the next round is already queued. A real failure in
+// the same turn stays.
+func codingWorkbenchResultsForReport(results []v2.TaskRunResult, continuing bool) []v2.TaskRunResult {
+	kept := make([]v2.TaskRunResult, 0, len(results))
+	for _, result := range results {
+		if strings.TrimSpace(string(result.Status)) == "" {
+			continue
+		}
+		if continuing && result.Status == v2.TaskFailed && codingLoopIterationExhausted(result.Error) {
+			continue
+		}
+		kept = append(kept, result)
+	}
+	return kept
+}
+
+func codingAgentResultTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if isGoalSystemContinuation(title) {
+		return goalContinuationDisplayTitle(title)
+	}
+	return strings.TrimSpace(compactSubAgentTaskTitle(title))
+}
+
+func formatCodingAgentVisibleError(err string) string {
+	err = strings.TrimSpace(compactSubAgentErrorSummary(err))
+	if err == "" {
+		return ""
+	}
+	if condensed := condenseGitWorkspaceProbeError(err); condensed != "" {
+		return condensed
+	}
+	stripped := stripCodingAgentAuditErrorPrefix(err)
+	if detail, ok := codingAgentFailedCommandDetail(stripped); ok {
+		return formatCodingAgentFailedCommand(detail)
+	}
+	if stripped == "" {
+		return codingExecText("Checks did not pass.", "Checks did not pass.", "Checks did not pass.")
+	}
+	return stripped
+}
+
+// condenseGitWorkspaceProbeError replaces a git status dump (the phase
+// contract plus one warning per unreadable directory) with one sentence.
+func condenseGitWorkspaceProbeError(err string) string {
+	// Only the probe's own error. A later command that says "Permission denied"
+	// or "could not open directory" is a real step failure and must stay.
+	if !strings.Contains(err, "read-only git status") {
+		return ""
+	}
+	if strings.Contains(err, "could not open directory") || strings.Contains(err, "Permission denied") || strings.Contains(err, "unable to access") {
+		return "工作区检查失败：git 无法读取工作目录中的部分文件夹，这一步没有开始。"
+	}
+	line := err
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	return capGoalPromptRunes(line, 180)
+}
+
+func stripCodingAgentAuditErrorPrefix(err string) string {
+	lower := strings.ToLower(strings.TrimSpace(err))
+	err = strings.TrimSpace(err)
+	for _, prefix := range []string{
+		"coding subagent quality audit failed: ",
+		"coding subagent quality audit failed",
+		"quality audit failed: ",
+		"quality audit failed",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return strings.TrimSpace(err[len(prefix):])
+		}
+	}
+	return err
+}
+
+func codingAgentFailedCommandDetail(err string) (string, bool) {
+	lower := strings.ToLower(err)
+	const marker = "command(s) failed:"
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return "", false
+	}
+	detail := strings.TrimSpace(err[idx+len(marker):])
+	if detail == "" {
+		return "", false
+	}
+	return detail, true
+}
+
+func formatCodingAgentFailedCommand(detail string) string {
+	cmd, diag, found := strings.Cut(detail, " -> ")
+	cmd = strings.TrimSpace(cmd)
+	diag = strings.TrimSpace(diag)
+	if cmd == "" {
+		return codingExecText("A command failed.", "A command failed.", "A command failed.")
+	}
+	if found && diag != "" {
+		return fmt.Sprintf("`%s` failed: %s", cmd, diag)
+	}
+	return fmt.Sprintf("`%s` failed.", cmd)
+}
+
+func codingTaskRunFileChangeFacts(changes []v2.TaskFileChange) []codingagent.FinalAnswerFileChangeFact {
+	if len(changes) == 0 {
+		return nil
+	}
+	out := make([]codingagent.FinalAnswerFileChangeFact, 0, len(changes))
+	for _, change := range changes {
+		path := strings.TrimSpace(change.Path)
+		if path == "" {
+			continue
+		}
+		out = append(out, codingagent.FinalAnswerFileChangeFact{
+			Path:      path,
+			Created:   change.Created,
+			Deleted:   change.Deleted,
+			Added:     change.Added,
+			Removed:   change.Removed,
+			HasCounts: change.HasCounts,
+		})
+	}
+	return out
+}
+
+func codingSubAgentTaskFileChanges(stat *SubAgentDiffStat, filesCreated []string) []v2.TaskFileChange {
+	if stat == nil || len(stat.FileStats) == 0 {
+		return nil
+	}
+	out := make([]v2.TaskFileChange, 0, len(stat.FileStats))
+	for _, file := range stat.FileStats {
+		path := strings.TrimSpace(file.Path)
+		if path == "" {
+			continue
+		}
+		created := false
+		for _, createdPath := range filesCreated {
+			if subAgentDiffEvidencePathsMatch(path, createdPath) {
+				created = true
+				break
+			}
+		}
+		out = append(out, v2.TaskFileChange{
+			Path:      path,
+			Created:   created,
+			Deleted:   file.Deleted,
+			Added:     file.Insertions,
+			Removed:   file.Deletions,
+			HasCounts: file.HasCounts,
+		})
+	}
+	return out
+}
+
+func stripCodingAgentAuditSections(text string) string {
+	return codingagent.StripFinalAnswerAuditSections(text)
+}
+
+func formatCodingSubAgentUserAnswer(result *CodingSubAgentResult) string {
+	if result == nil {
+		return ""
+	}
+	return formatCodingAgentResultParagraph(v2.TaskRunResult{
+		Status:        taskExecStatusToRunResult(result.Status),
+		Summary:       result.Summary,
+		Error:         result.Error,
+		FilesCreated:  result.FilesCreated,
+		FilesModified: result.FilesModified,
+		FileChanges:   codingSubAgentTaskFileChanges(result.DiffStat, result.FilesCreated),
+		CommandsRun:   codingSubAgentVerificationEvidence(result.CommandsRun, result.lastEditSeq),
+	})
+}
+
+// codingFailedStepSummary is the text a failed step keeps. An empty model
+// answer leaves the interruption on Error. A success-shaped summary is not
+// that failure. The checklist and the finish both read this text.
+func codingFailedStepSummary(summary, errText string) string {
+	summary = strings.TrimSpace(summary)
+	if strings.TrimSpace(errText) == "" {
+		return summary
+	}
+	visible := strings.TrimSpace(formatCodingAgentVisibleError(errText))
+	if visible == "" {
+		return summary
+	}
+	if codingStepChecklistNote(summary) == "" || codingAgentSummaryLooksSuccessful(summary) {
+		return visible
+	}
+	return summary
+}
+
+func codingAgentSummaryLooksSuccessful(summary string) bool {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return false
+	}
+	lower := strings.ToLower(summary)
+	if strings.Contains(lower, "fail") ||
+		strings.Contains(lower, "error") ||
+		strings.Contains(lower, "incomplete") ||
+		strings.Contains(summary, "\u5931\u8d25") ||
+		strings.Contains(summary, "\u672a\u5b8c\u6210") ||
+		strings.Contains(summary, "\u9519\u8bef") ||
+		strings.Contains(summary, "\u65e0\u6cd5") {
+		return false
+	}
+	return strings.Contains(lower, "success") ||
+		strings.Contains(lower, "passed") ||
+		strings.Contains(lower, "compiled") ||
+		strings.Contains(lower, "complete") ||
+		strings.Contains(summary, "\u6210\u529f") ||
+		strings.Contains(summary, "\u5df2\u5b8c\u6210") ||
+		strings.Contains(summary, "\u7f16\u8bd1\u901a\u8fc7") ||
+		strings.Contains(summary, "\u7f16\u8bd1\u8fd0\u884c")
+}
+
+func codingTaskRunVerificationFacts(commands []v2.TaskCommandRun) []codingagent.FinalAnswerVerificationFact {
+	if len(commands) == 0 {
+		return nil
+	}
+	out := make([]codingagent.FinalAnswerVerificationFact, 0, len(commands))
+	for _, cmd := range commands {
+		out = append(out, codingagent.FinalAnswerVerificationFact{
+			Command:        cmd.Command,
+			Succeeded:      cmd.Succeeded,
+			AfterFinalEdit: cmd.AfterFinalEdit,
+		})
+	}
+	return out
+}
+
+// codingSubAgentVerificationEvidence projects the bounded command audit into
+// workflow result facts. Only verifier-shaped commands are exported; reads,
+// probes and implementation commands remain internal audit detail.
+func codingSubAgentVerificationEvidence(commands []CodingSubAgentCommandResult, lastEditSeq uint64) []v2.TaskCommandRun {
+	if len(commands) == 0 {
+		return nil
+	}
+	out := make([]v2.TaskCommandRun, 0, len(commands))
+	for _, cmd := range commands {
+		if !isSubAgentVerificationCommand(cmd.Command) {
+			continue
+		}
+		afterFinalEdit := lastEditSeq == 0 || (cmd.seq > 0 && cmd.seq >= lastEditSeq)
+		out = append(out, v2.TaskCommandRun{
+			Command:        strings.TrimSpace(cmd.Command),
+			WorkingDir:     strings.TrimSpace(cmd.WorkingDir),
+			Summary:        strings.Join(strings.Fields(cmd.Summary), " "),
+			Succeeded:      cmd.Succeeded,
+			AfterFinalEdit: afterFinalEdit,
+		})
+	}
+	if len(out) > 4 {
+		out = out[len(out)-4:]
+	}
+	return out
+}
+
+func formatCodingAgentTouchedFiles(created, modified []string) string {
+	created = uniqueSortedSubAgentStrings(created)
+	modified = uniqueSortedSubAgentStrings(modified)
+	if len(created) == 0 && len(modified) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	if len(created) > 0 {
+		parts = append(parts, fmt.Sprintf("Created %s.", compactSubAgentFileList(created, codingSubAgentFileChangeSummaryMax)))
+	}
+	if existing := codingAgentExistingModifiedFiles(modified, created); len(existing) > 0 {
+		parts = append(parts, fmt.Sprintf("Updated %s.", compactSubAgentFileList(existing, codingSubAgentFileChangeSummaryMax)))
+	}
+	return strings.Join(parts, " ")
+}
+
+func codingAgentExistingModifiedFiles(modified, created []string) []string {
+	createdSet := make(map[string]bool, len(created))
+	for _, path := range created {
+		createdSet[path] = true
+	}
+	var existing []string
+	for _, path := range modified {
+		if !createdSet[path] {
+			existing = append(existing, path)
+		}
+	}
+	return existing
+}
+
+func formatCodingAgentRunnerFinish(o *TaskExecutionOrchestrator, notes []string) string {
+	if o == nil {
+		return strings.Join(codingAgentRunnerNotes(notes), "\n\n")
+	}
+	finish := strings.TrimSpace(o.FinalReport())
+	extra := codingAgentRunnerNotes(notes)
+	if finish == "" {
+		return strings.Join(extra, "\n\n")
+	}
+	var unseen []string
+	for _, note := range extra {
+		if !strings.Contains(finish, note) {
+			unseen = append(unseen, note)
+		}
+	}
+	if len(unseen) == 0 {
+		return finish
+	}
+	return finish + "\n\n" + strings.Join(unseen, "\n\n")
+}
+
+func codingAgentRunnerNotes(notes []string) []string {
+	out := make([]string, 0, len(notes))
+	for _, note := range notes {
+		note = strings.TrimSpace(note)
+		if note == "" || !codingAgentRunnerNoteVisible(note) {
+			continue
+		}
+		out = append(out, note)
+	}
+	return out
+}
+
+func codingAgentRunnerNoteVisible(note string) bool {
+	lower := strings.ToLower(note)
+	return strings.Contains(lower, "stopped after") ||
+		strings.Contains(lower, "cancelled") ||
+		// Transient provider pause ("paused to avoid retry storms") is a
+		// user-actionable stop reason and must survive into the final report.
+		strings.Contains(lower, "paused") ||
+		strings.Contains(lower, "deadlock") ||
+		strings.Contains(lower, "no runnable") ||
+		strings.Contains(lower, "blocked by")
+}
+
+func taskItemsToCodingAgentResults(tasks []*TaskItem) []v2.TaskRunResult {
+	results := make([]v2.TaskRunResult, 0, len(tasks))
+	for _, task := range tasks {
+		if task == nil {
+			continue
+		}
+		results = append(results, v2.TaskRunResult{
+			TaskIndex:     taskDisplayNumber(task),
+			Title:         compactSubAgentTaskTitle(task.Title),
+			Status:        taskExecStatusToRunResult(task.Status),
+			Summary:       task.ResultSummary,
+			Error:         task.ErrorSummary,
+			FilesCreated:  append([]string{}, task.ActualCreatedFiles...),
+			FilesModified: append([]string{}, task.ActualFiles...),
+		})
+	}
+	return results
+}
+
+func remoteCodingStepToRunResult(step *v2.TaskItem, result *RemoteCodingSubAgentResult) v2.TaskRunResult {
+	rr := v2.TaskRunResult{}
+	if step != nil {
+		rr.TaskIndex = step.Index
+		rr.Title = compactSubAgentTaskTitle(step.Title)
+	}
+	if result == nil {
+		rr.Status = v2.TaskFailed
+		rr.Error = "nil result"
+		return rr
+	}
+	switch result.Status {
+	case "success":
+		rr.Status = v2.TaskPassed
+	case "cancelled":
+		rr.Status = v2.TaskSkipped
+		rr.Error = strings.TrimSpace(result.Error)
+		if rr.Error == "" {
+			rr.Error = "cancelled"
+		}
+	case "waiting_child":
+		rr.Status = v2.TaskSkipped
+		rr.RuntimeHandoff = true
+		rr.Error = result.Error
+	case "waiting_approval":
+		// Scope approval has not started the work. A failed row would close
+		// the plan and skip the tail. Keep a resumable confirmation skip.
+		rr.Status = v2.TaskSkipped
+		rr.Error = strings.TrimSpace(result.Error)
+		if rr.Error == "" {
+			rr.Error = "scope_approval_required"
+		}
+	default:
+		rr.Status = v2.TaskFailed
+		rr.Error = result.Error
+	}
+	if result.RuntimeHandoff || rr.RuntimeHandoff {
+		rr.Status = v2.TaskSkipped
+		rr.RuntimeHandoff = true
+		reason, _ := mcpHandoffReason(rr.Error, true)
+		rr.Error = reason
+	}
+	rr.Summary = result.Summary
+	rr.FilesCreated = append([]string{}, result.FilesCreated...)
+	rr.FilesModified = append([]string{}, result.FilesModified...)
+	rr.FileChanges = codingSubAgentTaskFileChanges(result.DiffStat, result.FilesCreated)
+	rr.CommandsRun = codingSubAgentVerificationEvidence(result.CommandsRun, result.lastEditSeq)
+	rr.RuntimeTaskID = result.RuntimeTaskID
+	rr.Children = cloneChildTaskViews(result.Children)
+	return rr
+}
+
+// remoteCodingStickyStep is the checklist row for one remote plan step.
+// The runner result stays skipped. The row matches a local handoff:
+// waiting_review, plus the child this review is about. A later step must
+// not store the handoff sentence as its own error. That sentence is how a
+// step is recognized as the handoff, so a dependent would never reopen.
+func remoteCodingStickyStep(result *RemoteCodingSubAgentResult) (stepStatus, summary, childID string) {
+	stepStatus = codingStepFailed
+	if result == nil {
+		return codingStepFailed, "nil result", ""
+	}
+	summary = strings.TrimSpace(result.Summary)
+	if result.Status == "success" {
+		stepStatus = codingStepPassed
+	}
+	if result.RuntimeHandoff || strings.EqualFold(strings.TrimSpace(result.Status), "waiting_child") || mcpSkipIsReviewHandoff(result.Error) {
+		stepStatus = mcpStepWaiting
+		summary = mcpReviewHandoffErrorText
+	}
+	if stepStatus == codingStepFailed && (strings.EqualFold(strings.TrimSpace(result.Status), "waiting_approval") || mcpSkipIsApprovalWait(result.Error)) {
+		stepStatus = mcpStatusNeedsConfirmation
+		summary = mcpApprovalWaitErrorText
+	}
+	if stepStatus == codingStepFailed && codingLoopIterationExhausted(result.Error) {
+		stepStatus = codingStepRunning
+		summary = stickyCodingCarrySummary(result.Summary, result.Error)
+	}
+	// The run result for this status is a cancel skip. The checklist must
+	// use the same row, or the workbench reports a program failure while
+	// the task query reports a user stop. A review handoff keeps its row:
+	// the run result prefers that handoff over the cancel spelling.
+	if stepStatus != mcpStepWaiting && remoteCodingResultIsUserCancel(result.Status) {
+		stepStatus = codingStepInterrupted
+		summary = "cancelled"
+	} else if stepStatus == codingStepFailed {
+		summary = codingFailedStepSummary(summary, result.Error)
+	}
+	if len(result.Children) > 0 {
+		childID = strings.TrimSpace(result.Children[0].TaskID)
+	}
+	return stepStatus, summary, childID
+}
+
+// remoteCodingResultIsUserCancel is the remote step status that the run
+// result stores as a cancel skip. Both spellings show up on the wire.
+func remoteCodingResultIsUserCancel(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+// remoteCodingDependentsAfterStop is the note for steps that did not start
+// after this one. A user cancel leaves them pending so the turn can record
+// interrupted; a prior-step skip would count them done. An iteration cap
+// leaves them for the next round. A real failure still records the skip.
+func remoteCodingDependentsAfterStop(status, errText string) string {
+	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) {
+		return ""
+	}
+	// A scope-approval pause has not failed the step. Later rows stay open
+	// so approval can resume them; a prior-step skip would count them done.
+	if strings.EqualFold(strings.TrimSpace(status), "waiting_approval") || mcpSkipIsApprovalWait(errText) {
+		return ""
+	}
+	return "blocked: prior step failed"
+}
+
+// remoteCodingTurnNeedsInterrupt reports a turn whose still-open rows are a
+// user stop. The loop flag covers a cancel noticed between steps. The result
+// status covers a step that already returned cancelled.
+func remoteCodingTurnNeedsInterrupt(loopCancelled bool, result *RemoteCodingSubAgentResult) bool {
+	if loopCancelled {
+		return true
+	}
+	return result != nil && remoteCodingResultIsUserCancel(result.Status)
+}
+
+func appendCodingWorkbenchSkippedResults(results []v2.TaskRunResult, tasks []*v2.TaskItem, steps []codingWorkbenchStepStatus) []v2.TaskRunResult {
+	seen := make(map[int]bool, len(results))
+	for _, result := range results {
+		seen[result.TaskIndex] = true
+	}
+	statusByIndex := make(map[int]codingWorkbenchStepStatus, len(steps))
+	for _, step := range steps {
+		statusByIndex[step.Index] = step
+	}
+	for _, task := range tasks {
+		if task == nil || seen[task.Index] {
+			continue
+		}
+		st := statusByIndex[task.Index]
+		// Pending and running steps are still open. Only a step the plan
+		// actually finished as skipped or blocked belongs in the report. An
+		// iteration cap used to leave the rest pending and this loop then
+		// called that a failure.
+		if st.Status != codingStepSkipped && st.Status != codingStepBlocked {
+			continue
+		}
+		summary := strings.TrimSpace(st.Summary)
+		err := summary
+		status := v2.TaskSkipped
+		if st.Status == codingStepBlocked {
+			status = v2.TaskBlocked
+			if err == "" {
+				err = "blocked: prior step failed"
+			}
+		} else if err == "" {
+			err = "skipped: prior step failed"
+		}
+		results = append(results, v2.TaskRunResult{
+			TaskIndex: task.Index,
+			Title:     compactSubAgentTaskTitle(task.Title),
+			Status:    status,
+			Summary:   summary,
+			Error:     err,
+		})
+	}
+	return results
+}
+
+func taskExecStatusToRunResult(status TaskExecStatus) v2.TaskRunStatus {
+	switch status {
+	case TaskExecFailed:
+		return v2.TaskFailed
+	case TaskExecSkipped:
+		return v2.TaskSkipped
+	case TaskExecBlocked:
+		// A dependency-blocked task never ran. Projecting it as skipped would
+		// report open work as finished; the runner already uses TaskBlocked.
+		return v2.TaskBlocked
+	case TaskExecPassed:
+		return v2.TaskPassed
+	default:
+		return v2.TaskSkipped
+	}
+}

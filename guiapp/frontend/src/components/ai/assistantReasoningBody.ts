@@ -76,6 +76,28 @@ function dropUnbalancedFence(tail: string): string {
 }
 
 /**
+ * A cut that lands between the two code units of a surrogate pair (an emoji,
+ * a rare ideograph) leaves half a character at the seam, which renders as a
+ * replacement glyph. Extend the cut by one code unit so the pair stays whole
+ * — the budget is a display bound, not an exact count, and one extra unit
+ * cannot matter.
+ */
+function sliceHeadAtCharBoundary(source: string, cut: number): string {
+    if (cut <= 0 || cut >= source.length) return source.slice(0, cut);
+    const code = source.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) return source.slice(0, cut + 1);
+    return source.slice(0, cut);
+}
+
+function sliceTailAtCharBoundary(source: string, length: number): string {
+    const start = source.length - length;
+    if (start <= 0) return source;
+    const code = source.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) return source.slice(start - 1);
+    return source.slice(start);
+}
+
+/**
  * Truncates an over-long reasoning trail, keeping its head and its tail.
  * The middle is dropped and marked, so the reader sees the plan and the
  * conclusion and knows something was left out.
@@ -84,8 +106,8 @@ export function capReasoningForDisplay(reasoning: string): string {
     if (!reasoning || reasoning.length <= REASONING_DISPLAY_MAX_CHARS) return reasoning;
     const headLength = Math.floor(REASONING_DISPLAY_MAX_CHARS * REASONING_DISPLAY_HEAD_RATIO);
     const tailLength = REASONING_DISPLAY_MAX_CHARS - headLength;
-    const head = trimDanglingFence(reasoning.slice(0, headLength));
-    const tail = dropUnbalancedFence(reasoning.slice(reasoning.length - tailLength));
+    const head = trimDanglingFence(sliceHeadAtCharBoundary(reasoning, headLength));
+    const tail = dropUnbalancedFence(sliceTailAtCharBoundary(reasoning, tailLength));
     return head + "\n…\n" + tail;
 }
 

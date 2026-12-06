@@ -1,0 +1,476 @@
+build/bin
+/dist/
+node_modules
+guiapp/frontend/dist
+hub/web/dist/
+build/windows/installer/tmp
+.kode/
+# Root-only scratch dir. A bare "dev/" matched EVERY directory named dev in
+# the tree, silently dropping real sources: guiapp/frontend/src/dev/*.tsx
+# (mounted by tracked *-preview.html pages) and the vendored
+# third_party/wails3/internal/dev Go package (imported by tracked
+# internal/commands code). Those are committed; only a root-level dev/
+# scratch dir stays ignored.
+/dev/
+nul
+.codex_tmp/
+.venv*/
+.gocache/
+.gomodcache/
+.gocache-*/
+.gotmp-*/
+tmp/
+output/
+.last_remote_demo.json
+.last_remote_smoke.json
+hub/.gocache/
+hub/.gomodcache/
+hub/dist/
+hub/data/
+# Runtime data dirs resolved relative to CWD (e.g. mobile-agent data root)
+# land here when hub code runs from hub/internal/httpapi.
+hub/internal/httpapi/data/
+hub/package/
+hubcenter/.gocache/
+hubcenter/.gomodcache/
+hubcenter/dist/
+hubcenter/data/
+hubcenter/package/
+hub/bin/
+hubcenter/bin/
+hubcenter.exe
+CodeClaw.exe
+build/deploy/*.tar.gz
+build/deploy/stage/
+build/deploy/*.exe
+build/deploy/maclawsrv
+build/deploy/maclaw-hub
+build/deploy/desktopd
+build/deploy_last.log
+build/windows/*.tmp
+mobile/.gradle-user-home/
+mobile/.gradle/
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/terminal/android/.gradle/
+mobile/terminal/android/app/build/
+mobile/terminal/ipa/
+mobile/dist/
+mobile/android/codeclaw-release.jks
+mobile/android/maclaw-release.jks
+mobile/android/signing.env.cmd
+mobile/maclaw_mobile/android/key.properties
+mobile/maclaw_mobile/android/*.jks
+mobile/maclaw_mobile/android/*.keystore
+# 2026-09-09 review: the rules above only match files directly under
+# android/, so a keystore placed in a subdirectory (e.g.
+# android/qa-signing/maclaw-mobile-qa.jks) was still committable. Signing
+# keys and their passwords must never be tracked anywhere under mobile/.
+mobile/**/key.properties
+mobile/**/*.jks
+mobile/**/*.keystore
+mobile/maclaw_mobile/qa-signing/
+mobile/maclaw_mobile/docs/qa-builds/*
+!mobile/maclaw_mobile/docs/qa-builds/README.md
+!mobile/maclaw_mobile/docs/qa-builds/handoff-0.1.0+1.md
+!mobile/maclaw_mobile/docs/qa-builds/release-gates-notification-pending-final-20260710.log
+!mobile/maclaw_mobile/docs/qa-builds/runtime-boundary-20260706-backend-ssh-realtime.log
+!mobile/maclaw_mobile/docs/qa-builds/final-release-evidence-20260706-backend-ssh-realtime.log
+!mobile/maclaw_mobile/docs/qa-builds/android-api35-0.1.0+1/
+!mobile/maclaw_mobile/docs/qa-builds/android-api35-0.1.0+1/**
+guiapp/LegacyTaskOutput.csv
+RapidSpeech.cpp/*.rar
+tmp-hub-admin-check.js
+tmp-hubcenter-admin-check.js
+temp_fix_app.ps1
+hub/web/admin/.tmp-check.js
+hub/web/admin/_syntax_check.js
+gui.exe
+/gui
+guiapp/gui
+*.test.exe
+site/
+
+# RapidSpeech model files (large GGUF/ONNX)
+RapidSpeech.cpp/models/
+
+# AI coding tool temp files
+.aicoder/
+.claude/
+.maclaw/
+.tmp-*/
+**/.tmp-*/
+tmp_*.jsonl
+
+# Deploy HA artifacts and logs
+build/deploy-ha/*.tar.gz
+build/deploy-ha/stage/
+build/deploy-ha/run-*/
+build/deploy-ha/rendered-configs/
+build/deploy-ha/remote_deploy.sh
+build/deploy-ha/*.log
+build/deploy-ha-*.log
+build/deploy-single-hub/
+deploy/rendered-configs-temp/
+deploy/*.generated.*
+
+# MaClawSrv deploy artifacts (tarball + compiled binary)
+build/maclawsrv_deploy/*.tar.gz
+build/maclawsrv_deploy/stage/
+
+# Binary and resource files — covers hub.exe, hub/hub.exe, *.syso, etc.
+hub.exe
+hub/audit_program.exe
+hub/cmd/hub/hub.exe
+*.syso
+**/build/bin/*.exe
+
+# Recurring 1GB-scale build binaries that must never be re-committed
+# (filter-branch strips keep these out of history; this stops them re-entering).
+build/maclawsrv-*
+build/maclaw-hub*
+MaClawSrv/MaClawSrv
+# `go build -o MaClawSrv.exe ./MaClawSrv` collapses onto the source DIRECTORY
+# on a case-insensitive filesystem, so the binary lands here (147MB observed).
+MaClawSrv/*.exe
+maclaw-image-*.tar.gz
+
+# YOLO model weights (large binary files)
+corelib/yolo/weights/
+
+# npm cache in all frontend dirs — covers guiapp/frontend, etc.
+**/frontend/.npm_cache/
+
+# Build temp files
+build/windows/installer/*.nsh.tmp
+
+# TTS model and test data (large binary files)
+corelib/tts/testdata/*.gguf
+corelib/tts/testdata/*.wav
+corelib/tts/testdata/*.bin
+corelib/tts/testdata/*.npz
+corelib/tts/testdata/*.npy
+corelib/tts/testdata/ref_*
+corelib/tts/testdata/pyref_*
+corelib/tts/testdata/pyweight_*
+corelib/tts/testdata/*.tar.bz2
+corelib/tts/testdata/cmudict.dict
+corelib/tts/testdata/espeak-ng-data/
+corelib/tts/testdata/__pycache__/
+
+# Root-level binaries and temp files
+maclaw-tool.exe
+synthesize.exe
+tts_asr_test.exe
+tui.exe
+cpu.prof
+*.prof
+tmp_gguf_tensors.txt
+_tmptest/
+_tmp_*.py
+*.pptx
+TigerProxy.exe
+TigerProxy/*.exe
+TigerProxy/TigerProxy
+TigerProxy/bin/
+$prof
+*.gguf
+asr_bench.exe
+knowledge.test
+hub/maclaw-hub.linux
+hubcenter/maclaw-hubcenter.linux
+hubcenter/maclaw-hubcenter.new.exe
+build/deploy-hub-bin/
+nsis_stderr.log
+nsis_stdout.log
+pip_err.txt
+pip_install.log
+pip_out.txt
+rs_err.txt
+rs_out.txt
+rs_result.txt
+datasrv/test_final.txt
+
+# Property test rapid cache
+corelib/memory/testdata/rapid/
+corelib/agent/testdata/rapid/
+corelib/intent/testdata/rapid/
+corelib/oauth/testdata/rapid/
+guiapp/testdata/rapid/
+
+# Official F-Droid APK cache. desktopd downloads and verifies it at runtime.
+# The pinned digest lives in corelib/desktop; the APK itself must not be committed.
+desktopd/data/
+
+# Local test and generated artifacts
+.testhome/
+__pycache__/
+*.m4a
+*.wav
+!guiapp/hello-maclaw.wav
+.claude/worktrees/
+.tmp_echoear_reference/
+tts_eval/
+hub/internal/httpapi/data/ve-files/
+
+# Spec screenshot attachments (binary images)
+.kiro/specs/**/*.png
+.kiro/specs/**/*.jpg
+.kiro/specs/**/*.jpeg
+/srvdemo.exe
+/MaClawSrv.exe
+/MaClawSrv/maclawsrv_local.exe
+/MaClawSrv/maclaw_srv_linux*
+/maclawsrv_linux
+# NOTE: a bare "/maclawsrv" used to sit here. On Windows (core.ignorecase=true)
+# it matched the MaClawSrv/ SOURCE directory and silently swallowed every new
+# srv source and test file (git add refused them). The root build artifacts are
+# already covered by /MaClawSrv.exe and /maclawsrv-linux* below.
+/datasrv/maclaw-data-srv.exe
+build/deploy-ha/debug-*
+build/deploy-ha/agentnet.patch
+build/deploy-ha/manual-test/
+deploy/build-temp/
+
+# Unrelated third-party reference project
+xpay-code/
+
+# UI screenshots dumped in root
+datasrv-ui-*.png
+*-ui-*.png
+
+# Race detector output files
+race*.log*
+race_out*.txt
+*.test.exe
+gui_test.exe
+
+build/maclaw-gui-compat-test.exe
+
+# Temp working files
+.tmp/
+.codex-go-cache/
+
+# --- Scratch/diagnostic artifacts (2026-08 cleanup) ---
+# Root scratch scripts, logs, dumps and one-off probes
+/_*
+/.tmp-*
+/.tmp_*
+/*.log
+/*.exe
+/live_probe*
+/tmp_hub_com3_preview.go
+/sv_cpu
+/campplus-cn-common.cmpg
+/official-sensevoice/
+/test_funasr.py
+/run_cache_tests.cmd
+/asr_eval_results.txt
+/esptool.spec
+# Research/reference clones and analysis caches
+/.research-*/
+/.impeccable/
+graphify-out/
+# Generated wails runtime at repo root
+/frontend/
+# Tool-local caches/dumps
+/tui/Microsoft/
+/vscode-ext/.npm_cache/
+/third_party/shine-mp3/*.exe
+/mobile/maclaw_mobile/account2.xml
+# ClawMateMaker build outputs and icon scratch
+/ClawMateMaker/*.exe
+/ClawMateMaker/*.png
+/ClawMateMaker/build/
+/ClawMateMaker/dist/
+/ClawMateMaker/frontend/wailsjs/
+# Deploy/build artifacts
+/deploy/logs/
+/build/deploy-ha/
+/build/diag-hubcenter
+/build/esptool/
+/build/meeting_asr_worker-linux-amd64
+/build/verify/
+# ESP32 scratch: verify logs, tmp captures, device backups
+/iot-agentos/*.log
+/iot-agentos/*.err
+/iot-agentos/*.out
+/iot-agentos/.tmp-*
+/iot-agentos/.device-backup/
+/iot-agentos/button-diagnostic/build*/
+# NV3023 test project build dirs/logs/fetched components
+/esp32-nv3023-lcd-test/build*/
+/esp32-nv3023-lcd-test/*.log
+/esp32-nv3023-lcd-test/managed_components/
+# GUI scratch runners and generated frontend artifacts
+/guiapp/_run_*
+/guiapp/frontend/*.tsbuildinfo
+/guiapp/frontend/vite.config.js
+/guiapp/frontend/vite.config.d.ts
+/guiapp/frontend/apps-page-vitest-after.json
+/guiapp/frontend/.*.log
+# Embedded GUI resources must stay tracked (go:embed build/... in package guiapp);
+# only local build outputs are ignored here.
+/guiapp/build/bin/
+/guiapp/build/windows/*.exe
+/scripts/_*
+*.local-backup.bin
+.tmp-*
+/iot-agentos/hub-com3-*-result.json
+/iot-agentos/review-hotspots.txt
+
+# guiapp junk (build copy scratch files)
+guiapp/LegacyTask*
+guiapp/*.csv
+guiapp/Microsoft/
+guiapp/_*
+
+# --- Recurring non-source artifacts (2026-09-24) ---
+# Compiled object files must never be tracked (gemm_arm64.o incident)
+*.o
+
+# Linux build outputs
+/build/linux/
+/build/maclawsrv_linux_amd64
+
+# Workflow GUI test fixtures (dozens of dated dirs per week)
+/guiapp/docs/workflow/
+
+# Third-party reference clones (contain their own .git)
+/esp-wifi-connect-reference/
+/xiaozhi-esp32-server-ref/
+
+# Local tool/workspace data and temp dirs
+/.maclaw-tmp*
+/.wbapp_*
+/.workbuddy*/
+/.workbuddy-ai/
+/.audit-mobile/
+/build-host-tests/
+/tmp-tail-check/
+
+# Root-level probe / scratch outputs
+/plink_*.txt
+/*_probe*.txt
+/proc_*.txt
+/pw_direct*
+/ssh_probe*
+/env_probe*
+/build_exit.txt
+/deploy_exit.txt
+/*.log.err
+/tmp_*.png
+/about-*.png
+/about-*.html
+/about-*.css
+
+# More build artifacts
+/build/windows/icon-resource-test/
+/iot-agentos/logs/
+/iot-agentos/*.png
+/iot-agentos/.maclaw-idf-tools/
+/build/ppt_*probe*/
+/tmp_pprof/
+
+deploy/run_deploy_run*.ps1
+
+/deploy/run[0-9][0-9]_*
+/deploy/sed*
+
+# iot-agentos 刷新备份与一次性锁备份
+iot-agentos/.stray-lock-*.badbak
+iot-agentos/managed_components_orphan_backup_*/
+# desktopd 部署打包产物
+build/desktopd_deploy/*.tar.gz
+build/desktopd_deploy/stage/
+
+# desktopd 部署工作目录（打包产物与宿主配置）
+build/desktopd_deploy/
+
+# --- Local tool state files (2026-10-07 cleanup) ---
+/jobs_tmp.json
+/guiapp/todo-debounce/
+
+.build_win_lock/
+
+# r17: CI 构建流水日志存档
+r17/
+
+# Ins-maclaw 本地构建产物
+/Ins-maclaw/Ins-maclaw.exe
+
+# Retired mobile line: ignore local Flutter build leftovers so deletion commits do not hit MAX_PATH
+mobile/maclaw_mobile/build/
+mobile/maclaw_mobile/.dart_tool/
+
+# scratch from CI log analysis
+/j.json
+/j2.json
+/rl.zip
+/build_number.bak
+mobile/maclaw_mobile/.tmp_*.log
+mobile/maclaw_mobile/android/*.iml
+mobile/maclaw_mobile/*.iml
+mobile/maclaw_mobile/.idea/
+
+# 部署/积分任务构建产物（带时间戳的临时目录）
+/build/deploy-*/
+/build/usercredits-*/
+
+# Host-side firmware test binaries (built next to their .c sources).
+buddy/firmware/tools/host_tests/*.exe
+
+# i18n 抽取过程产生的日志（含 NUL 字节，不能作为源码提交）。
+hubcenter/web/i18n/_extract_log.txt
+
+# 运行时诊断日志与轨迹（本地排查用，不入库）。
+.diag/
+
+# ZCode 工具会话产物（plans 等），不入库。
+.zcode/
+
+# cursor 观察工具的本地构建产物
+tools/cursorwatch/
+
+# Android voice engine .so — built from native/voiceffi by tool/build_voice.* (CI and local), not committed
+mobilebot/android/app/src/main/jniLibs/
+
+# Local debug/scratch tools: not part of the build, and may embed SSH helpers
+/build/cua_probe/
+/build/scp_up.py
+
+
+# 本地调试与临时诊断目录
+/.devin-tmp/
+
+# cursor 验证工具本地二进制
+tools/cursorverify/*.exe
+
+# Recurring build-binary/artifact variants (keep out of releases)
+/maclawsrv-linux*
+build/deploytmp/
+build/xhsinspect/
+# Local dev/debug artifacts (CI encoding check)
+BR-7888/
+BR-*/
+bash.exe.stackdump
+tmp-diag/
+tmp-review-wrapper.txt
+.deploy-tools/
+.git-index-br20
+.r4-review/
+.repowiki/
+.build_win_lock/
+.maclaw-tmp/
+
+# Stray root build output: Linux hub binary built without the .exe suffix
+/maclaw-hub
+
+# maclawsrv deploy staging (binaries + remote deploy script), regenerated by deploy_all.cmd
+/build/maclawsrv_deploy/
+maclaw-hub-linux
+build/linux_deploy/
+
+# 本地 deploy 产物目录（hub/maclawsrv/desktopd 二进制，184MB 级），不得入库
+/build/deploy/bin/
+/build/maclawsrv_local/

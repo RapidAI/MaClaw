@@ -5157,19 +5157,32 @@ button.desktop-bot-feed__file {
     flex-shrink: 0;
 }
 
-/* 「本 MBot」段与账号段之间一条发丝线，配上右对齐的本段保存按钮。 */
-.bot-net-bot {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 2px;
-    padding-top: 12px;
-    border-top: 1px solid var(--theme-border-subtle, #dde9fa);
+/* 段标题的第一个 span 可能插值用户数据（MBot「名字」）：允许收缩折行，
+   长名字不把右侧的药丸/按钮挤出行。模型页的标题是文本节点 + 按钮，
+   没有 span first-child，不受影响。 */
+.bot-llm-dialog__section > span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
-.bot-net-actions {
-    display: flex;
-    justify-content: flex-end;
+/* 「默认方式」徽标：全局设置里的路由表是 MBot 未单独设置时的缺省跟随对象，
+   这个角色由一枚主色描边小徽标钉在标题旁（仅账号段渲染）。inline-block
+   保证标题折行时徽标整体换行、内边距不被劈开。 */
+.bot-net-default-mark {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 32%, transparent);
+    border-radius: var(--radius-pill, 999px);
+    color: var(--theme-primary, #2e75cb);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+
+[data-ai-theme='dark'] .bot-net-default-mark {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 44%, transparent);
 }
 
 /* ── 设置行：标题/说明居左，iOS 风格开关居右 ─────────────────────────
@@ -5551,10 +5564,6 @@ button.desktop-bot-feed__file {
 [data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected,
 [data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected:hover {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, var(--theme-surface, #1c1c1c));
-}
-
-[data-ai-theme='dark'] .bot-net-bot {
-    border-top-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 16%, transparent);
 }
 
 /* 暗色下输入框底色由 App.css 的 .form-input 强制为 surface，比选中卡片暗一档。

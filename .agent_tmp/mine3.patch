@@ -1,0 +1,14 @@
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -4717,6 +4717,11 @@
+     supervisor 按 display 注入这个 URL（`ensure <key> [proxy_url]` / `bot-proxy <key> <url>`），
+     只有该 bot 的浏览器用它，账号自己的浏览器和其他 bot 仍走容器级代理。
+ - 隔离模式下 INPUT 链放行 per-bot 端口段（`IsolationBotProxyPorts`），只在配置了出口代理端口时生效。
++- 独立入口挂在**主机的出口代理**上（`SetEgressProxy`）：主机没配出口代理
++  （`DESKTOPD_DESKTOP_PROXY_URL` 为空）就开不出这个端口，此时 `applied=false` +
++  `reason=proxy_entry_unavailable`，这个 bot 只能跟账号一起出网（Android/redroid bot 不受影响）。
++- 入口只服务**持有该 bot 屏幕的那个账号容器**（源 IP 校验，跨租户容器 403）：同一座桥上的
++  别的容器拿不到这个 bot 的出口，也拿不到它的 relay 凭据。
+ - desktopd **如实回答**：`POST /v1/desktops/proxy-mode` 对带 bot 段的 user_id 返回
+   `{"applied":true|false,"reason":...,"proxy_url":...}` —— 独立入口开不出来时 `applied=false` +
+   `reason=proxy_entry_unavailable`，不再谎称已生效，也不再谎称「共享容器」。

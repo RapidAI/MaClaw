@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Development builds need network access for MaClaw service smoke checks. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+</manifest>

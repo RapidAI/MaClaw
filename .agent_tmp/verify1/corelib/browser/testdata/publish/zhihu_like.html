@@ -1,0 +1,46 @@
+<!doctype html><html><head><meta charset="utf-8"><title>写文章 - 知乎 (fixture)</title>
+<!-- Structure captured read-only from zhuanlan.zhihu.com/write on 2026-10-23:
+     textarea title (placeholder 请输入标题（最多 100 个字）), Draft.js body
+     div.public-DraftEditor-content[contenteditable], decoy 发布设置 buttons,
+     button.Button--primary 发布. -->
+<style>.public-DraftEditor-content{min-height:300px;width:690px;border:1px solid #ccc}</style></head><body>
+<div class="WriteIndex-titleInput"><textarea class="Input" placeholder="请输入标题（最多 100 个字）"></textarea></div>
+<div class="DraftEditor-editorContainer"><div class="notranslate public-DraftEditor-content" contenteditable="true" role="textbox"></div></div>
+<button class="css-9dyic7">发布设置</button><div class="RadioButtonSet-label">发布到专栏</div>
+<div class="PublishSettings-inline">
+  <div class="TopicRow"><label>文章话题</label><span class="topics"></span><button type="button" id="addtopic">添加话题</button><input id="topicin" placeholder="搜索话题" style="display:none"></div>
+</div>
+<div id="topicerr"></div>
+<button class="Button Button--primary" id="pub">发布</button>
+<script>
+const ed = document.querySelector('.public-DraftEditor-content');
+const topics = [];
+document.getElementById('addtopic').addEventListener('click', () => { const i = document.getElementById('topicin'); i.style.display = 'inline-block'; i.focus(); });
+function addTopic(v) { topics.push(v); const c = document.createElement('span'); c.className = 'tag-chip'; c.textContent = v; document.querySelector('.topics').appendChild(c); document.getElementById('topicin').value = ''; const s = document.getElementById('topicsuggest'); if (s) s.remove(); }
+// Like Zhihu's real autocomplete, Enter alone does not choose the topic;
+// the visible suggestion button must be clicked.
+document.getElementById('topicin').addEventListener('input', e => {
+  const v = e.target.value.trim(); const old = document.getElementById('topicsuggest'); if (old) old.remove(); if (!v) return;
+  const s = document.createElement('div'); s.id = 'topicsuggest'; s.className = 'Popover-content'; s.innerHTML = '<button type="button" id="topicchoice"></button>';
+  s.querySelector('button').textContent = v; s.querySelector('button').addEventListener('click', () => addTopic(v)); document.body.appendChild(s);
+});
+document.getElementById('topicin').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+// Draft.js keeps its own model: DOM writes that bypass input events are lost.
+let model = ''; ed.addEventListener('input', () => { model = ed.innerText; if (!location.pathname.endsWith('/p/123/edit')) history.replaceState(null, '', '/p/123/edit'); });
+// Autosave moves the URL into a draft editor; that is not a publish.
+document.getElementById('pub').addEventListener('click', ev => {
+  if (!ev.isTrusted || document.getElementById('dlg')) return;
+  if (!topics.length) { document.getElementById('topicerr').textContent = '请至少添加一个话题'; return; }
+  // The first click opens a panel whose own 发布 does the publish.
+  const d = document.createElement('div'); d.id = 'dlg'; d.innerHTML = '<div>发布设置</div><button class="Button Button--primary" id="pub2">发布</button>';
+  document.body.appendChild(d);
+  document.getElementById('pub2').addEventListener('click', go);
+});
+async function go(ev) {
+  if (!ev.isTrusted) return;
+  const t = document.querySelector('textarea').value;
+  if (!t || !model.trim()) { alert('empty'); return; }
+  const r = await fetch('/publish', {method: 'POST', body: JSON.stringify({title: t, body: model})});
+  location.href = await r.text();
+}
+</script></body></html>

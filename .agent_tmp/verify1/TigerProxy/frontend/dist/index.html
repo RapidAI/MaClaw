@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodexProxy</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <button id="hideBtn" class="window-hide" type="button" title="隐藏主界面" aria-label="隐藏主界面">×</button>
+
+  <main id="onboarding" class="shell onboarding" hidden>
+    <div class="chooser">
+      <div class="chooser-head">
+        <div>
+          <h1>选择登录方式</h1>
+          <p class="sub">第一次使用请选一种上游。之后可在主界面切换，已保存的登录立即生效。</p>
+        </div>
+      </div>
+      <div id="authModeGrid" class="method-grid"></div>
+      <section id="onboardingForm" class="panel config-panel onboarding-form" hidden></section>
+      <div class="chooser-foot">
+        <button id="onboardingContinue" class="primary" type="button">继续</button>
+      </div>
+    </div>
+  </main>
+
+  <main id="main" class="shell">
+    <section class="topbar">
+      <div><h1>CodexProxy</h1></div>
+      <div id="tokenStats" class="token-stats">
+        <span title="实际输入 / 原始输入 tokens">↑ <strong id="promptTokens">0</strong><small id="promptBefore" class="before-cache"></small></span>
+        <span title="实际输出 / 原始输出 tokens">↓ <strong id="completionTokens">0</strong><small id="completionBefore" class="before-cache"></small></span>
+        <span title="实际总计 / 原始总计 tokens">Σ <strong id="totalTokens">0</strong><small id="totalBefore" class="before-cache"></small></span>
+        <span title="缓存节省率" class="cache-stat">💾 <strong id="cacheSaving">-</strong></span>
+        <span class="token-period-switcher">
+          <button class="period-btn active" data-period="today" title="今天" type="button">日</button>
+          <button class="period-btn" data-period="week" title="本周" type="button">周</button>
+          <button class="period-btn" data-period="month" title="本月" type="button">月</button>
+          <button class="period-btn" data-period="all" title="累计" type="button">全</button>
+        </span>
+      </div>
+      <div class="status-group">
+        <span class="author">作者：Daniel 博士</span>
+        <span id="loginChip" class="chip muted">未登录</span>
+      </div>
+    </section>
+
+    <div class="topbar-actions">
+      <div class="runtime-status" aria-live="polite">
+        <span class="runtime-status-label">运行状态</span>
+        <span id="statusBadge" class="badge">启动中</span>
+      </div>
+      <div class="actions">
+        <button id="installCodexBtn" class="ghost codex-btn" type="button" style="display:none;">安装 Codex Desktop</button>
+        <button id="configCodexBtn" class="ghost codex-btn" type="button">配置 Codex</button>
+        <button id="restoreCodexBtn" class="ghost codex-btn" type="button">恢复 Codex</button>
+        <button id="loginActionBtn" class="primary" type="button">登录</button>
+        <button id="logoutBtn" class="ghost danger" type="button" style="display:none;">退出登录</button>
+      </div>
+      <div id="codexProgress" class="codex-progress" style="display:none;">
+        <div class="codex-progress-info">
+          <span id="codexProgressMsg">准备下载...</span>
+          <span id="codexProgressPct">0%</span>
+        </div>
+        <div class="codex-progress-track">
+          <div id="codexProgressFill" class="codex-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <section class="panel quick-guide-panel">
+      <h3>快速使用指南</h3>
+      <ol id="guideSteps" class="guide-steps" role="list"></ol>
+    </section>
+
+    <section class="layout-grid">
+      <section class="panel config-panel">
+        <div class="section-head">
+          <h2>配置</h2>
+          <button id="saveBtn" class="primary compact" type="button">保存</button>
+        </div>
+        <div class="field-stack">
+          <div class="field">
+            <label>登录方式 <span class="label-hint">切换后立即生效</span></label>
+            <select id="authMode"></select>
+          </div>
+          <div id="modeFields"></div>
+          <div class="field">
+            <label for="agentType">User-Agent <span class="label-hint">上游请求使用的编程工具身份，也可自定义</span></label>
+            <select id="agentType"></select>
+          </div>
+          <div class="field" id="customAgentField" hidden>
+            <label for="customAgentType">自定义 User-Agent</label>
+            <input id="customAgentType" spellcheck="false" maxlength="128" placeholder="输入要发送的 User-Agent" />
+          </div>
+          <div class="divider"></div>
+          <div class="local-head">本地服务</div>
+          <div class="field">
+            <label>监听地址 <span class="label-hint">默认监听全部地址，可用 127.0.0.1 或局域网 IP 访问</span></label>
+            <input id="listenAddress" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label>本地 API Key <span class="label-hint">OpenAI 与 Anthropic 共用，给 Codex 用</span></label>
+            <div class="inline"><input id="apiKey" spellcheck="false" /><button id="genKeyBtn" class="ghost" type="button">生成</button></div>
+          </div>
+          <label class="check-row" for="autoStart">
+            <input id="autoStart" type="checkbox" />
+            <span>
+              <strong>开机自动启动</strong>
+              <small>登录 Windows 时自动启动 CodexProxy</small>
+            </span>
+          </label>
+          <div class="codex-context-settings" aria-labelledby="codexContextTitle">
+            <div class="codex-context-settings__head">
+              <strong id="codexContextTitle">Codex 上下文与压缩</strong>
+              <span>保存后，点击“配置 Codex”写入 ~/.codex/config.toml</span>
+            </div>
+            <div class="two-fields">
+              <div class="field">
+                <label for="codexContextWindow">上下文长度 <span class="label-hint">Token</span></label>
+                <input id="codexContextWindow" type="number" min="1" max="2147483647" step="1000" inputmode="numeric" />
+              </div>
+              <div class="field">
+                <label for="codexAutoCompactTokenLimit">压缩启动长度 <span class="label-hint">Token</span></label>
+                <input id="codexAutoCompactTokenLimit" type="number" min="1" max="2147483647" step="1000" inputmode="numeric" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="modelAlias">模型别名 <span class="label-hint">写入 Codex，默认 auto</span></label>
+              <input id="modelAlias" spellcheck="false" maxlength="128" placeholder="auto" />
+            </div>
+            <p class="codex-context-settings__hint">未配置时使用程序默认值。压缩启动长度必须小于上下文长度。Codex 配置里写的是模型别名，保存新的默认模型后 Codex 仍请求这个别名。修改别名后，再点一次“配置 Codex”才会生效。</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel endpoint-panel">
+        <div class="section-head endpoints-head"><h2>协议地址</h2></div>
+        <div class="endpoint-list">
+          <div class="endpoint"><span>OpenAI</span><code id="openaiURL" class="full-url clickable" title="点击复制"></code></div>
+          <div class="endpoint"><span>Anthropic</span><code id="anthropicURL" class="full-url clickable" title="点击复制"></code></div>
+          <div class="endpoint"><span>Health</span><code id="healthURL" class="full-url clickable" title="点击复制"></code></div>
+        </div>
+        <div class="lan-block">
+          <h3>局域网地址</h3>
+          <div id="lanURLs" class="lan"></div>
+        </div>
+        <div class="cache-block">
+          <h3>响应缓存</h3>
+          <div class="cache-info">
+            <span>条目: <strong id="cacheEntries">0</strong></span>
+            <span>占用: <strong id="cacheBytes">0 B</strong></span>
+            <span>命中: <strong id="cacheHits">0</strong></span>
+            <span>未命中: <strong id="cacheMisses">0</strong></span>
+            <span>命中率: <strong id="cacheHitRate">-</strong></span>
+          </div>
+          <div class="cache-diagnostic" id="cacheDiagnostic" title="">
+            <div class="cache-diagnostic-line">最近一次 <strong id="cacheDecisionSummary">-</strong><span id="cacheDecisionExtra" class="cache-diagnostic-extra"></span></div>
+          </div>
+          <button id="clearCacheBtn" class="ghost compact" type="button">清除缓存</button>
+        </div>
+      </aside>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="dialogMask" class="dialog-mask" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <h3 id="dialogTitle">请确认</h3>
+      <p id="dialogMessage"></p>
+      <div class="dialog-actions">
+        <button id="dialogCancel" class="ghost" type="button">取消</button>
+        <button id="dialogOk" class="primary" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

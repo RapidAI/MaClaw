@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en" id="html-root">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SkillHub</title>
+  <style>
+    :root{--bg:#f5f7fb;--panel:#fff;--text:#162033;--muted:#667085;--line:#dbe2ea;--primary:#2563eb;--official:#16a34a;--official-soft:#dcfce7;--community:#7c3aed;--community-soft:#ede9fe;--unknown:#64748b;--unknown-soft:#e2e8f0;--star:#f59e0b;--shadow:0 10px 30px rgba(22,32,51,.08);--radius:16px}
+    *{box-sizing:border-box} body{margin:0;background:linear-gradient(180deg,#fbfcff 0%,var(--bg) 100%);color:var(--text);font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .wrap{max-width:1180px;margin:0 auto;padding:32px 20px 40px}.hero{text-align:center;margin-bottom:24px}.hero h1{margin:0 0 8px;font-size:34px}.hero p{margin:0;color:var(--muted);font-size:14px}
+    .toolbar{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:20px}.toolbar input{width:min(540px,100%);height:44px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit}.toolbar button{height:44px;padding:0 18px;border:0;border-radius:12px;background:linear-gradient(135deg,#2563eb,#1d4ed8);color:#fff;font:inherit;font-weight:700;cursor:pointer}.toolbar button:disabled{opacity:.6;cursor:default}
+    .summary{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}.summary-card{min-width:140px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.86);box-shadow:var(--shadow);text-align:center}.summary-card strong{display:block;font-size:24px}.summary-card span{font-size:12px;color:var(--muted)}
+    .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.card{display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow)}.card-name{font-size:16px;font-weight:800;line-height:1.35}.card-desc{color:var(--muted);font-size:13px;line-height:1.65;min-height:42px}.card-tags{display:flex;gap:6px;flex-wrap:wrap}.tag{display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;font-size:11px;background:#f8fafc;border:1px solid var(--line);color:#475467}.meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto;padding-top:10px;border-top:1px solid #eef2f6;font-size:12px;color:var(--muted)}
+    .trust{display:inline-flex;align-items:center;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:700}.trust-official{background:var(--official-soft);color:var(--official)}.trust-community{background:var(--community-soft);color:var(--community)}.trust-unknown{background:var(--unknown-soft);color:var(--unknown)}
+    .pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:22px}.pager button{height:38px;padding:0 16px;border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit;cursor:pointer}.pager button:disabled{opacity:.45;cursor:default}.pager span{font-size:13px;color:var(--muted)}
+    .state{padding:42px 18px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:var(--radius);background:rgba(255,255,255,.72)}
+    body{background:#f6f7f9;color:#303541}.wrap{max-width:1180px}.hero{text-align:left;padding:22px 24px;margin-bottom:18px;border:1px solid #e3e7ee;border-radius:14px;background:#fff;box-shadow:0 10px 26px rgba(35,41,55,.05)}.hero h1,.card-name,.summary-card strong{color:#262b36}.hero h1,.card-name{display:flex;align-items:center;gap:10px;position:relative}.hero h1::before,.card-name::before{content:"";display:inline-block;flex:0 0 auto;width:28px;height:28px;border-radius:9px;background:#f3f5f8;border:1px solid #e2e6ee}.hero h1::after,.card-name::after{content:"";position:absolute;top:50%;width:15px;height:15px;transform:translateY(-50%);background:#747b88;-webkit-mask:var(--skillhub-icon) center/15px 15px no-repeat;mask:var(--skillhub-icon) center/15px 15px no-repeat}.hero h1::after{left:7px}.card-name::before{width:24px;height:24px;border-radius:8px}.card-name::after{left:6px;width:13px;height:13px;-webkit-mask-size:13px 13px;mask-size:13px 13px}.hero h1,.card-name{--skillhub-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 3.8 6.8 3.7V16L12 20.2 5.2 16V7.5L12 3.8Z'/%3E%3Cpath d='M12 11.9 5.2 7.5'/%3E%3Cpath d='M12 11.9V20.2'/%3E%3Cpath d='m18.8 7.5-6.8 4.4'/%3E%3C/svg%3E")}.hero p,.card-desc,.meta,.footer,.pager span{color:#707684}.toolbar{justify-content:flex-start;padding:12px;border:1px solid #e3e7ee;border-radius:14px;background:#fff;box-shadow:0 8px 20px rgba(35,41,55,.035)}.toolbar input{border-color:#dfe4ec;border-radius:10px;color:#303541}.toolbar input:focus{outline:none;border-color:#aab3c2;box-shadow:0 0 0 3px rgba(116,123,136,.12)}.toolbar button{border-radius:10px;background:linear-gradient(135deg,#f06a7b,#e55468);box-shadow:0 10px 22px rgba(239,106,124,.16)}.summary{justify-content:flex-start}.summary-card,.card,.pager button,.state{background:#fff;border-color:#e3e7ee;border-radius:12px;box-shadow:0 8px 20px rgba(35,41,55,.035);color:#303541}.card{transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}.card:hover{transform:translateY(-1px);border-color:#cfd5df;box-shadow:0 14px 28px rgba(35,41,55,.06)}.tag{background:#f7f9fc;border-color:#e3e7ee;color:#596170}.trust-official{background:#edf8f2;color:#1d9365}.trust-community{background:#f3f5f8;color:#596170}.trust-unknown{background:#eef1f5;color:#707684}.footer{border-top-color:#e8ebf1}.state{border-style:dashed;background:#fbfcfe}
+    .card-actions{display:flex;justify-content:flex-end;margin-top:auto}.history-button{min-height:32px;padding:0 11px;border:1px solid var(--line);border-radius:9px;background:#fff;color:#344054;font:inherit;font-size:12px;font-weight:650;cursor:pointer}.history-button:hover{border-color:#98a2b3;background:#f8fafc}.history-button:focus-visible{outline:3px solid rgba(37,99,235,.24);outline-offset:2px}.version-overlay{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.42)}.version-dialog{width:min(680px,100%);max-height:min(720px,calc(100vh - 40px));overflow:auto;padding:22px;border-radius:14px;background:#fff;box-shadow:0 8px 16px rgba(15,23,42,.2)}.version-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.version-dialog h2{margin:0;font-size:20px;color:#162033}.version-dialog p{margin:6px 0 18px;color:#475467;font-size:13px;line-height:1.55}.version-close{min-width:34px;height:34px;border:1px solid var(--line);border-radius:9px;background:#fff;color:#344054;font-size:20px;line-height:1;cursor:pointer}.version-list{display:grid;gap:8px}.version-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#162033;text-align:left;font:inherit;cursor:pointer}.version-row:hover{border-color:#98a2b3;background:#f8fafc}.version-row:focus-visible{outline:3px solid rgba(37,99,235,.24);outline-offset:2px}.version-row strong{font-size:14px}.version-row span{font-size:12px;color:#667085}.version-detail{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}.version-detail h3{margin:0 0 8px;font-size:16px;color:#162033}.version-detail dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;margin:0;font-size:13px}.version-detail dt{color:#667085}.version-detail dd{margin:0;color:#344054;overflow-wrap:anywhere}
+    @media (max-width:1000px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media (max-width:640px){.wrap{padding:22px 14px 30px}.hero h1{font-size:28px}.toolbar{justify-content:stretch}.toolbar input,.toolbar button{width:100%}.grid{grid-template-columns:1fr}}
+  
+    /* Softer text hierarchy */
+    :root{--text:#4b5563;--muted:#8a93a0}body{color:#4b5563}h1,.card-name,.summary strong{color:#4b5563}.summary,.card-desc,.card-tags,.state,.pager,select,input{color:#8a93a0}h1::after,.card-name::after{background:#8a93a0}
+    /* Softer text hierarchy */
+    :root{--text:#59636f;--muted:#9aa3ad}body{color:#59636f}h1,.card-name,.summary strong{color:#5b6470}.summary,.card-desc,.card-tags,.state,.pager,select,input{color:#9aa3ad}h1::after,.card-name::after{background:#9aa3ad}
+    /* Softer text hierarchy */
+    :root{--text:#626c78;--muted:#a5adb6}body{color:#626c78}h1,.card-name,.summary strong{color:#66707c}.summary,.card-desc,.card-tags,.state,.pager,select,input{color:#a5adb6}h1::after,.card-name::after{background:#a5adb6}
+    /* Professional density polish */
+    h1,.card-name,.summary strong,button{font-weight:650;letter-spacing:0}.card,.summary,.toolbar{box-shadow:0 6px 18px rgba(35,41,55,.03);border-color:#e7ebf1}.toolbar input,.toolbar select,.toolbar button{border-color:#e5e9f0}.grid{gap:14px}.card-desc{line-height:1.6}h1::before,.card-name::before{background:#fafbfc;border-color:#e8ebf1}h1::after,.card-name::after{opacity:.92}.card-tags{font-weight:500}
+    /* Softer text hierarchy */
+    :root{--text:#59636f;--muted:#667386}body{color:#59636f}h1,.card-name,.summary strong{color:#5b6470}.summary,.card-desc,.card-tags,.state,.pager,select,input{color:#667386}h1::after,.card-name::after{background:#667386}
+    .lang-switch{display:inline-flex;gap:4px;margin-top:12px}
+    .lang-switch button{height:32px;padding:0 10px;border:1px solid #dfe4ec;border-radius:8px;background:#fff;color:#344054;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+    .lang-switch button.active{background:#303744;border-color:#303744;color:#fff}
+  </style>
+  <link rel="stylesheet" href="/pro-ui.css?v=modern-polish-20261028-5">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <h1 id="pageTitle">SkillHub</h1>
+      <p id="pageDesc"></p>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" id="lang-en" onclick="setLanguage('en')">EN</button>
+        <button type="button" id="lang-zh" onclick="setLanguage('zh')">中文</button>
+        <button type="button" id="lang-mn" onclick="setLanguage('mn')">Монгол</button>
+      </div>
+    </div>
+
+    <div class="toolbar" role="search" aria-label="Skill search">
+      <input id="searchInput" type="search" autocomplete="off" aria-label="Search skill name, description, tags">
+      <button id="searchBtn" type="button" onclick="doSearch(1)"></button>
+    </div>
+
+    <div class="summary">
+      <div class="summary-card"><strong id="summaryTotal">0</strong><span id="summaryTotalLabel"></span></div>
+      <div class="summary-card"><strong id="summaryDownloads">0</strong><span id="summaryDownloadsLabel"></span></div>
+    </div>
+
+    <div id="content" class="state" role="status" aria-live="polite" aria-busy="false"></div>
+
+    <div id="pager" class="pager" style="display:none">
+      <button id="prevBtn" type="button" onclick="doSearch(currentPage-1)"></button>
+      <span id="pageInfo" aria-live="polite"></span>
+      <button id="nextBtn" type="button" onclick="doSearch(currentPage+1)"></button>
+    </div>
+  </div>
+
+  <script src="/i18n/lang.js"></script>
+  <script>
+    var currentPage = 1;
+    var pageSize = 40;
+    var currentItems = [];
+    var currentTotal = 0;
+    var LANG = (function() {
+      var saved = '';
+      try { saved = localStorage.getItem('skillhub_lang') || ''; } catch (e) {}
+      var langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
+      return window.HubCenterI18n.detectHubLang(langs, saved);
+    })();
+    document.getElementById('html-root').lang = LANG === 'mn' ? window.HubCenterI18n.htmlLang('mn') : window.HubCenterI18n.htmlLang(LANG);
+
+    var I18N = {
+      title: { zh: '\u6280\u80fd\u76ee\u5f55', en: 'SkillHub', mn: "Ур чадварын каталог"},
+      desc: { zh: '\u641c\u7d22\u3001\u53d1\u73b0\u5e76\u6d4f\u89c8\u53ef\u516c\u5f00\u8bbf\u95ee\u7684\u6280\u80fd\u3002', en: 'Search, discover, and browse publicly available skills.', mn: "Нийтийн ур чадварыг хайж, олж, үзээрэй."},
+      searchPlaceholder: { zh: '\u641c\u7d22\u6280\u80fd\u540d\u79f0\u3001\u63cf\u8ff0\u6216\u6807\u7b7e', en: 'Search skill name, description, tags', mn: "Ур чадварын нэр, тайлбар эсвэл шошгоор хайх"},
+      search: { zh: '搜索', en: 'Search', mn: "Хайх"},
+      loading: { zh: '加载中...', en: 'Loading...', mn: "Ачаалж байна..."},
+      emptyInitial: { zh: '\u8f93\u5165\u5173\u952e\u8bcd\u5f00\u59cb\u641c\u7d22\uff0c\u6216\u76f4\u63a5\u70b9\u51fb\u641c\u7d22\u6d4f\u89c8\u5168\u90e8\u6280\u80fd\u3002', en: 'Enter keywords to search, or click search to browse all skills.', mn: "Хайх үг оруулна уу, эсвэл хайлтаар бүх ур чадварыг үзнэ үү."},
+      emptyResult: { zh: '\u6ca1\u6709\u627e\u5230\u5339\u914d\u7684\u6280\u80fd\u3002', en: 'No matching skills found.', mn: "Тохирох ур чадвар олдсонгүй."},
+      loadFailed: { zh: '加载失败: {error}', en: 'Load failed: {error}', mn: "Ачаалж чадсангүй: {error}"},
+      page: { zh: '第 {current} / {total} 页，共 {count} 条', en: 'Page {current} / {total}, {count} items', mn: "{current} / {total}-р хуудас, нийт {count}"},
+      prev: { zh: '上一页', en: 'Previous', mn: "Өмнөх"},
+      next: { zh: '下一页', en: 'Next', mn: "Дараах"},
+      total: { zh: '结果总数', en: 'Total Results', mn: "Нийт үр дүн"},
+      downloadsSummary: { zh: '总下载量', en: 'Total Downloads', mn: "Нийт таталт"},
+      downloads: { zh: '下载', en: 'Downloads', mn: "Таталт"},
+      rating: { zh: '评分', en: 'Rating', mn: "Үнэлгээ"},
+      ratings: { zh: '条评分', en: 'ratings', mn: "үнэлгээ"},
+      noDescription: { zh: '暂无描述', en: 'No description', mn: "Тайлбар байхгүй"},
+      updated: { zh: '更新于', en: 'Updated', mn: "Шинэчилсэн"},
+      official: { zh: '官方', en: 'Official', mn: "Албан"},
+      trusted: { zh: '可信', en: 'Trusted', mn: "Итгэлтэй"},
+      community: { zh: '社区', en: 'Community', mn: "Нийгэмлэг"},
+      unknown: { zh: '未知', en: 'Unknown', mn: "Тодорхойгүй"}
+    };
+
+    Object.assign(I18N, { historyVersions:{zh:'历史版本 ({count})',en:'Version history ({count})', mn: "Хувилбарын түүх ({count})"}, historyTitle:{zh:'历史版本',en:'Version history', mn: "Хувилбарын түүх"}, historyDesc:{zh:'选择一个版本查看完整详情。',en:'Select a version to view its complete details.', mn: "Бүрэн дэлгэрэнгүйг үзэхийн тулд хувилбар сонгоно уу."}, close:{zh:'关闭',en:'Close', mn: "Хаах"}, version:{zh:'版本',en:'Version', mn: "Хувилбар"}, status:{zh:'状态',en:'Status', mn: "Төлөв"}, visible:{zh:'已显示',en:'Visible', mn: "Харуулсан"}, hidden:{zh:'已隐藏',en:'Hidden', mn: "Нуусан"}, detailLoading:{zh:'正在加载详情…',en:'Loading details…', mn: "Дэлгэрэнгүйг ачаалж байна…"} });
+
+    I18N.currentVersion = { zh: '当前版本', en: 'Current', mn: 'Одоогийн хувилбар' };
+
+    function t(key, vars) {
+      var row = I18N[key];
+      var text = (row && window.HubCenterI18n.pick(row, LANG)) || key;
+      return String(text).replace(/\{(\w+)\}/g, function(_, name) {
+        return vars && vars[name] != null ? vars[name] : '';
+      });
+    }
+
+    function escapeHtml(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
+        return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
+      });
+    }
+
+    function formatDate(value) {
+      if (!value) return '-';
+      try {
+        var dt = new Date(value);
+        if (isNaN(dt)) return String(value);
+        var loc = LANG === 'zh' ? 'zh-CN' : (LANG === 'mn' ? 'mn-MN' : 'en-US');
+        return dt.toLocaleDateString(loc, { year:'numeric', month:'2-digit', day:'2-digit' });
+      } catch (_) {
+        return String(value);
+      }
+    }
+
+    function formatCompactNumber(value) {
+      var n = Number(value || 0);
+      // мянга is 1,000 and сая is 1,000,000. The 10,000 divisor belongs to 万 / w.
+      if (LANG === 'mn') {
+        if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + ' сая';
+        if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + ' мянга';
+        return String(n);
+      }
+      if (n >= 10000) {
+        return (n / 10000).toFixed(1).replace(/\.0$/, '') + (LANG === 'zh' ? '万' : 'w');
+      }
+      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+      return String(n);
+    }
+
+    function trustMeta(level) {
+      var raw = String(level || '').toLowerCase();
+      if (raw === 'official' || raw === 'builtin') return { cls:'trust-official', text:t('official') };
+      if (raw === 'trusted' || raw === 'enterprise') return { cls:'trust-official', text:t('trusted') };
+      if (raw === 'community') return { cls:'trust-community', text:t('community') };
+      if (raw === 'agent-created') return { cls:'trust-community', text:'Agent' };
+      if (!raw || raw === 'unknown') return { cls:'', text:'' };
+      return { cls:'trust-community', text:raw };
+    }
+
+    function applyI18n() {
+      document.title = t('title');
+      document.getElementById('pageTitle').textContent = t('title');
+      document.getElementById('pageDesc').textContent = t('desc');
+      document.getElementById('searchInput').placeholder = t('searchPlaceholder');
+      document.getElementById('searchInput').setAttribute('aria-label', t('searchPlaceholder'));
+      document.getElementById('searchBtn').textContent = t('search');
+      document.getElementById('prevBtn').textContent = t('prev');
+      document.getElementById('nextBtn').textContent = t('next');
+      document.getElementById('summaryTotalLabel').textContent = t('total');
+      document.getElementById('summaryDownloadsLabel').textContent = t('downloadsSummary');
+      ['en', 'zh', 'mn'].forEach(function(code) {
+        var btn = document.getElementById('lang-' + code);
+        if (!btn) return;
+        var on = LANG === code;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      if (!currentItems.length && !currentTotal) document.getElementById('content').textContent = t('emptyInitial');
+    }
+
+    function setLanguage(lang) {
+      LANG = window.HubCenterI18n.normalizeHubLang(lang);
+      try { localStorage.setItem('skillhub_lang', LANG); } catch (e) {}
+      document.getElementById('html-root').lang = LANG === 'mn' ? window.HubCenterI18n.htmlLang('mn') : window.HubCenterI18n.htmlLang(LANG);
+      applyI18n();
+      if (currentItems.length) renderList(currentItems, currentTotal);
+      renderPager(currentPage, currentTotal);
+    }
+
+    function renderSummary(items, total) {
+      var downloads = 0;
+      for (var i = 0; i < items.length; i++) downloads += Number(items[i].downloads || 0);
+      document.getElementById('summaryTotal').textContent = String(total || 0);
+      document.getElementById('summaryDownloads').textContent = formatCompactNumber(downloads);
+    }
+
+    function renderCard(skill) {
+      var trust = trustMeta(skill.trust_level);
+      var tags = Array.isArray(skill.tags) ? skill.tags.slice(0, 4).map(function(tag) { return '<span class="tag">' + escapeHtml(tag) + '</span>'; }).join('') : '';
+      var ratingCount = Number(skill.rating_count || 0);
+      var ratingText = ratingCount > 0 ? (Number(skill.avg_rating || 0).toFixed(1) + ' (' + ratingCount + ' ' + t('ratings') + ')') : '-';
+      var desc = escapeHtml(skill.description || t('noDescription'));
+      var dateText = skill.updated_at && skill.updated_at !== skill.created_at ? t('updated') + ': ' + formatDate(skill.updated_at) : formatDate(skill.created_at);
+      // Prefer human-readable display name over internal ID-like name
+      var displayName = skill.maclaw_app_name || skill.display_name || skill.name || '-';
+      if (/^[a-z0-9_-]+\.[a-z0-9_-]+$/.test(displayName) && displayName === (skill.skill_id || skill.name)) {
+        var parts = displayName.split('.');
+        displayName = parts[parts.length - 1];
+      }
+      var skillIdHtml = skill.skill_id ? '<div style="font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(skill.skill_id) + '</div>' : '';
+      var versionCount = Number(skill.version_count || 1);
+      var historyButton = versionCount > 1 ? '<div class="card-actions"><button class="history-button" type="button" data-version-history="' + escapeHtml(skill.id) + '">' + escapeHtml(t('historyVersions', { count: versionCount })) + '</button></div>' : '';
+      return '<article class="card" role="listitem" aria-label="' + escapeHtml(displayName) + '">'
+        + '<div class="card-name">' + escapeHtml(displayName) + (skill.version ? ' <span style="font-size:12px;color:var(--muted);font-weight:500">v' + escapeHtml(skill.version) + '</span>' : '') + '</div>'
+        + skillIdHtml
+        + '<div><span class="trust ' + trust.cls + '">' + trust.text + '</span></div>'
+        + '<div class="card-desc">' + desc + '</div>'
+        + (tags ? '<div class="card-tags">' + tags + '</div>' : '')
+        + '<div class="meta"><span>' + t('downloads') + ': ' + formatCompactNumber(skill.downloads || 0) + '</span><span>' + t('rating') + ': ' + ratingText + '</span></div>'
+        + '<div class="footer"><span>' + escapeHtml(dateText) + '</span><span>' + escapeHtml(skill.source_url || '') + '</span></div>' + historyButton
+      + '</article>';
+    }
+
+    function renderList(items, total) {
+      currentItems = items;
+      currentTotal = total;
+      renderSummary(items, total);
+      var content = document.getElementById('content');
+      if (!items.length) {
+        content.className = 'state';
+        content.setAttribute('role', 'status');
+        content.textContent = t('emptyResult');
+        document.getElementById('pager').style.display = 'none';
+        return;
+      }
+      content.className = 'grid';
+      content.setAttribute('role', 'list');
+      content.innerHTML = items.map(renderCard).join('');
+      content.querySelectorAll('[data-version-history]').forEach(function(button) { button.addEventListener('click', function() { var skill = items.find(function(item) { return item.id === button.dataset.versionHistory; }); if (skill) openVersionHistory(skill, button); }); });
+    }
+
+    function openVersionHistory(skill, trigger) {
+      var priorFocus = trigger || document.activeElement, overlay = document.createElement('div'), dialog = document.createElement('section');
+      overlay.className = 'version-overlay'; dialog.className = 'version-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+      var title = document.createElement('h2'); title.textContent = (skill.maclaw_app_name || skill.display_name || skill.name || '-') + ' · ' + t('historyTitle');
+      var close = document.createElement('button'); close.type = 'button'; close.className = 'version-close'; close.setAttribute('aria-label', t('close')); close.textContent = '×';
+      var head = document.createElement('div'); head.className = 'version-dialog-head'; head.append(title, close);
+      var desc = document.createElement('p'); desc.textContent = t('historyDesc'); var list = document.createElement('div'); list.className = 'version-list'; var detail = document.createElement('div'); detail.className = 'version-detail'; detail.hidden = true;
+      (skill.version_history || []).forEach(function(version, index) { var row = document.createElement('button'); row.type = 'button'; row.className = 'version-row'; var label = version.semver || version.version || '-'; row.innerHTML = '<strong>v' + escapeHtml(label) + (index === 0 ? ' · ' + escapeHtml(t('currentVersion')) : '') + '</strong><span>' + escapeHtml(formatDate(version.updated_at || version.created_at)) + '</span>'; row.addEventListener('click', function() { loadVersionDetail(version, detail); }); list.appendChild(row); });
+      dialog.append(head, desc, list, detail); overlay.appendChild(dialog); document.body.appendChild(overlay);
+      function dismiss() { document.removeEventListener('keydown', onKey); overlay.remove(); if (priorFocus && priorFocus.focus) priorFocus.focus(); } function onKey(event) { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } }
+      close.addEventListener('click', dismiss); overlay.addEventListener('click', function(event) { if (event.target === overlay) dismiss(); }); document.addEventListener('keydown', onKey); close.focus();
+    }
+    function loadVersionDetail(version, target) { target.hidden = false; target.textContent = t('detailLoading'); fetch('/api/v1/skills/' + encodeURIComponent(version.id)).then(function(response) { if (!response.ok) throw new Error(response.statusText); return response.json(); }).then(function(detail) { var displayVersion = detail.semver || detail.version || version.semver || version.version || '-'; target.innerHTML = '<h3>v' + escapeHtml(displayVersion) + '</h3><p>' + escapeHtml(detail.description || t('noDescription')) + '</p><dl><dt>' + escapeHtml(t('status')) + '</dt><dd>' + escapeHtml(detail.status || '-') + '</dd><dt>' + escapeHtml(t('version')) + '</dt><dd>' + escapeHtml(displayVersion) + '</dd><dt>' + escapeHtml(t('updated')) + '</dt><dd>' + escapeHtml(formatDate(detail.updated_at || detail.created_at)) + '</dd><dt>' + escapeHtml(t('visible')) + '</dt><dd>' + escapeHtml(detail.visible === false ? t('hidden') : t('visible')) + '</dd></dl>'; }).catch(function(error) { target.textContent = t('loadFailed', { error: error.message || String(error) }); }); }
+
+    function renderPager(page, total) {
+      var totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
+      document.getElementById('pager').style.display = totalPages > 1 ? 'flex' : 'none';
+      document.getElementById('pageInfo').textContent = t('page', { current: page, total: totalPages, count: total || 0 });
+      document.getElementById('prevBtn').disabled = page <= 1;
+      document.getElementById('nextBtn').disabled = page >= totalPages;
+    }
+
+    function setLoading() {
+      document.getElementById('content').className = 'state';
+      document.getElementById('content').setAttribute('role', 'status');
+      document.getElementById('content').setAttribute('aria-busy', 'true');
+      document.getElementById('content').textContent = t('loading');
+      document.getElementById('searchBtn').disabled = true;
+    }
+
+    function setLoadError(error) {
+      document.getElementById('content').className = 'state';
+      document.getElementById('content').setAttribute('role', 'status');
+      document.getElementById('content').textContent = t('loadFailed', { error: error && error.message ? error.message : String(error || '') });
+      document.getElementById('pager').style.display = 'none';
+    }
+
+    function doSearch(page) {
+      if (page < 1) return;
+      currentPage = page;
+      var q = document.getElementById('searchInput').value.trim();
+      setLoading();
+      fetch('/api/v1/skills/search?page=' + currentPage + '&q=' + encodeURIComponent(q))
+        .then(function(res) { return res.json(); })
+        .then(function(data) {
+          var items = data.skills || [];
+          var total = Number(data.total || 0);
+          document.getElementById('searchBtn').disabled = false;
+          document.getElementById('content').setAttribute('aria-busy', 'false');
+          renderList(items, total);
+          renderPager(currentPage, total);
+        })
+        .catch(function(err) {
+          document.getElementById('searchBtn').disabled = false;
+          document.getElementById('content').setAttribute('aria-busy', 'false');
+          setLoadError(err);
+        });
+    }
+
+    document.getElementById('searchInput').addEventListener('keydown', function(event) {
+      if (event.key === 'Enter') doSearch(1);
+    });
+
+    applyI18n();
+  </script>
+</body>
+</html>

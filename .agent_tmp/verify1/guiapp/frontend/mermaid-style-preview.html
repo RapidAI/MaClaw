@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Mermaid diagram style preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* #App 只作主题令牌载体（App.css 的产品级 #App 规则管不到内层布局）。 */
+      .msp-page { box-sizing: border-box; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 28px; width: 100%; }
+      .msp-section { width: 720px; max-width: 100%; }
+      .msp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 12px 0 8px 2px; letter-spacing: 0.02em; }
+      .msp-surface { box-sizing: border-box; padding: 16px; border-radius: 14px; border: 1px solid var(--theme-border, #d5e0ef); background: var(--theme-surface, #fff); }
+      .msp-wdp { margin: 8px 0; overflow: auto; }
+      .msp-png { max-width: 100%; display: block; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/mermaidStylePreview.tsx" type="module"></script>
+</body>
+</html>

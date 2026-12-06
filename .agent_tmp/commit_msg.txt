@@ -1,0 +1,24 @@
+feat(hub+desktopd+gui): MBot 两级出网路由与回退链 —— 账号默认 + 每个 MBot 覆盖
+
+账号级路由（direct/smart/proxy/custom/relay）与每个 MBot 的覆盖，由 Hub
+编排成一条链、desktopd 按链执行：链首是所选路由，其后依次是账号、租户
+默认、内置默认。所以 GUI 没运行、relay 的人不在机器上时，流量一路回退到
+hub 上的配置，不会断网。
+
+- corelib/desktop/network.go：路由词表与旧数据（裸 mode 字符串）的兼容解析。
+- hub/internal/desktoppool：账号级路由存储、链的编排；relay 凭据只在推送
+  路径铸造，读路径不铸（否则轮询 GUI 每次轮询都铸一份 24h grant）。
+- hub/internal/botmgmt + httpapi：每个 MBot 的覆盖；共享账号桌面的 MBot
+  不允许单独设路由，租户锁定时返回 403。
+- desktopd：按链执行。relay 连不上（人没运行、grant 过期）或 custom 代理
+  服务器不可达才换下一条；目标站本身不可达不换路由（502 视为目标失败）。
+- guiapp：网络页的两级设置（三语文案），并如实显示"这条路由是否已生效"。
+
+每个 MBot 的独立出口目前还做不到：desktopd 按源 IP 判定容器，而隔离 MBot
+的显示跑在账号自己的容器里，源 IP 是共享的。桌面主机对此主动回答
+applied=false，Hub 把这个回答带到界面，不再谎称已生效；真正分开需要给
+MBot 独立的网络身份（独立 IP，或独立代理入口 + 按 display 注入代理），
+另开一轮做。
+
+内网桌面（自装 desktopd）不再锁死直连：它和别的桌面一样可以选代理、
+自定义代理与 relay，流量仍从那台机器出去。

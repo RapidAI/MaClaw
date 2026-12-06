@@ -1377,6 +1377,83 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   名字序，就不该留一份自定义顺序，后来新建的 MBot 才落在名字位置而不是末尾。
   （早期版本把名字序写成本机顺序，列表从此不再按名字排，新建的 MBot 全跑到
   末尾，标题旁还凭空冒出「按名字排序」。）
+
+## localStorage 是单配额：一个超限键悄悄拖垮所有键的写盘 (guiapp/frontend)
+
+- **整站 localStorage 共享一个 per-origin 配额（约 10MiB 存储字节）**：
+  一个键长到配额边缘，其它**不相干**键的 `setItem`（尤其任何需要**增长**的
+  写入）就开始抛 QuotaExceededError。同尺寸替换还能成，增长必失败——这使
+  故障高度隐蔽：页面行为一切正常（内存里都在），只有重启后丢状态。
+- 实锤案例（2026-12-06，MBot 未读角标）：`ai_assistant_project_tab_histories`
+  长到 10.35MB 存储字节（5.18M 字符）——**一条消息最多 575K 字符，全是
+  `reasoning` + `codingTimeline`**（显示侧本来就有 16000 字上限，持久化侧没
+  上限）。于是 `maclaw.desktopBotUnread.v1` 的 seen-marks 写不进去
+  （`memoryDirty` 只留在内存）：点开 bot 角标消失，重启后 Hub journal 回放
+  重建 transcript，所有 seen 之外的旧回复全部重新计数（89/13/4/1），点掉又
+  复发。同一时刻 bot transcript 缓存也冻在旧快照上。
+- **规矩：任何往 localStorage 写「会增长的数据」的路径都要有字节预算，消息
+  条数上限不等于字节上限。** 现在的护栏在 `aiAssistantProjectTabState.ts`：
+  `capPersistedProjectMessage`（reasoning 按显示上限 16000 截断——视觉无损，
+  codingTimeline/pendingCodingThoughts 序列化后 48K、丢最旧行）+
+  `trimProjectTabHistoriesToBudget`（整份 histories 键 1M 字符，从最大的 tab
+  砍最旧的一半，每 tab 至少留 1 条），`persistProjectTabHistories` 写盘前
+  两者都过。localStorage 只是重载缓存，durable 副本在后端 session 文件
+  （`SaveProjectTabConversation` → sqlite `sessions.db`），砍缓存不丢真数据。
+- **桌面 bot 家族（transcript 缓存 / 未读 seen-marks / /clear 水位）的
+  durable 副本在本机 sqlite**（2026-12-06 第二步）：
+  `guiapp/desktop_bot_local_store_sqlite.go`（`desktop_bot_local_store.db`，
+  与 desktop_bot_order.db 同族，WAL + open-per-op，表
+  bot_transcript/bot_seen/bot_cleared，每 (account, bot) 一行）。前端
+  `desktopBotLocalStore.ts` 三条路：
+  ① 每个 transcript 写经 `setDesktopBotLocalStoreHook`（`startDesktopBotSync`
+  注册）、每次 `markBotSeen`/adoption、每次 `noteDesktopBotCleared` 推一行，
+  300ms 去抖、失败 15s 重试；
+  ② 启动时 `seedDesktopBotLocalStore()` 在 journal 回放**之前**跑（挂在
+  `startDesktopBotSync` 的 promise 链上），把库里的行回灌进 localStorage：
+  transcript 行**更新者赢**（比最后一条消息的 id 时钟
+  `transcriptRowIsFresh`），seen 并集（`mergeBotSeenMarks`）、cleared 取
+  最大；被回灌的 transcript 若该 bot 从无 seen 条目，按「历史」自动 adopt
+  （`adoptBotRepliesIfUnmarked`），不会把回灌的旧回复计成未读；
+  ③ 首次 Load 顺带做 legacy localStorage 文档的 insert-if-absent 导入
+  （外观库 `LoadDesktopBotLooks` 同款，Go 侧三个 importDesktopBotLegacy*）。
+  **wire 两侧都是 snake_case**（`user_id`/`bot_id`）——前端曾发 camelCase 被
+  Go 的 json tag 静默丢行，是模拟测试抓出来的。合并 handler（seen/cleared）
+  靠 `setDesktopBotSeedHandlers` 注册——botUnread 和 desktopBotSync 都要
+  注册，**必须合并不能整对象覆盖**（曾把先注册的 seen handler 冲掉）。
+  localStorage 缓存键**保留不删**——它仍是同步渲染路径。
+  **handler 注册必须随启动加载**：botUnread 注册 seen 合并/adopt handler，但
+  它住在 DesktopBotWorkspace 这个 **lazy chunk** 里——只在 bots 页第一次渲染
+  时才初始化，启动种子会扑空（回灌的 transcript 全计成未读，角标 bug 重现）。
+  所以 `desktopBotResultStore.ts`（App 启动即加载）里有一条显式的
+  `import './botUnread'` 副作用导入。往这个家族加新模块时先确认它的模块
+  init 在 eager 链上。
+  **flush 挂起到 seed 落地（`holdDesktopBotLocalStoreFlush`）**：
+  `startDesktopBotSync` 在绑事件**之前**挂起 flush——seed 的异步窗口里一个
+  结果事件会按 pre-seed（冻结的）缓存推行，把库里更全的行覆盖成短列表
+  （seen 尤其危险，等于把角标 bug 又带回来）。seed 落地（成功或失败）时
+  **丢弃**排队的行并放行——那些行是旧快照，seed 后的下一次 transcript 写入
+  读的是回灌后的缓存，推的就是合并列表。**不要**改成放行它们。
+  **migrated 标记**（`maclaw.desktopBotLocalStoreMigrated.v1`）：一次成功的
+  Load 之后，后续启动不再把最多 3.5MB 的 legacy localStorage 文档跨绑定传给
+  Go 解析（外观库 migrated marker 同款取舍：库被删则导入跳过）。
+  **表有界**：每次 Save 末尾按 `updated_at` 保留每表最新 600 行
+  （`pruneDesktopBotLocalStoreTable`，同批次同时间戳整组存活，界是近似值）。
+  被 Hub 删掉的 bot 不再推送，其行会永久滞留——transcript 行最大可到 4MB，
+  不剪会无界增长；被剪掉的 bot 若再用，journal 回放会重建。
+- `botUnread.saveUnread` 失败现在会一次性上报
+  `LogFrontendDiagnostic({tag:'desktop-bot-storage', ev:'unread-write-failed'})`
+  ——这类故障不再无声。
+- 排查这类「重启后状态回退」问题：先 dump WebView2 的 Local Storage
+  leveldb（`%APPDATA%\<brand>.exe\EBWebView\Default\Local Storage\leveldb`，
+  复制出来用 `goleveldb` 只读打开；键格式 `_http://wails.localhost\x00\x01<名>`，
+  值首字节 `\x00`=UTF-16LE、`\x01`=Latin1），对比磁盘上的 seen/缓存与内存该有
+  的状态——磁盘明显偏旧就是写盘在失败。
+- 修复上线后是**自愈**的：下一次 persist 会把超限键砍进预算、释放 ~9MB；
+  sqlite 种子也会把丢掉的 seen/transcript 回灌。但**已丢的旧 seen 标记找不
+  回来**，升级后第一轮每个 bot 的角标可能显一次旧计数，点一次即重新落盘，
+  此后重启不再复发。
+
+
 - **重排之后要把焦点还给手柄**：React 重排时搬动的是那一行自己的 DOM 节点，
   浏览器按 HTML 的 focus fixup 规则会把焦点丢到 `<body>`，方向键于是只能按
   一次（`pendingGripFocusRef` + `useLayoutEffect` 在重排后 `focus()` 回那一
@@ -1483,20 +1560,26 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
 - 「跟随账号默认」行的结果说明（`bot-network-bot-account`）渲染在该行行内
   （`RouteOptionList` 的 `extra`，`.bot-net-note`），只在选中 default 时出现——
   它是选择的结果，不是列表之上又一行 chrome。自定义代理表单同理住在行内。
-- 「本 MBot」段由 `.bot-net-bot` 包住（发丝线与账号段分隔），本段保存按钮
-  右对齐（`.bot-net-actions`）。两段各存各的（每页签独立保存是既有设计，
-  页脚保存只管账号段）。锁定（`botLocked`）或共用桌面时本段**不渲染保存
-  按钮**——锁说明已经在说「无法修改」，旁边再放一颗永久禁用的保存是死控件。
+- **账号段与 MBot 段是两个入口**（2026-12-06 用户定案）：公用设置（设置 →
+  网络页签）只渲染账号段（`variant="account"`，默认值）——组件里已经**没有**
+  账号+MBot 叠排的形态。MBot 自己的路由是独立弹窗（`variant="bot"`），从
+  MBot 行 ⋯ 菜单的「网络设置」进入（`openBotNetworkSettings(bot)`，
+  `netScope==='bot'` 时传 `botName`/`botState`，无页签，标题 `netBotDialogTitle`
+  「网络设置」）。`openNetworkSettings` 只取 `GetDesktopProxyMode`，不再加载
+  bot state；账号 state 照取，因为「跟随账号默认」的说明要报账号当前的路由。
+  保存按钮在 bot 形态下住页脚（testid 仍是 `bot-network-bot-save`），锁定
+  （`botLocked`）或共用桌面（`botShared`）时**不渲染保存**——锁说明已经在说
+  「无法修改」，旁边再放一颗永久禁用的保存是死控件。`.bot-net-bot` /
+  `.bot-net-actions` 两个类已随叠排形态删除，别再引用。
 - **段标题带 MBot 的名字**（2026-12-06 用户指出「本 MBot」不知道是哪个）：
   标题走 `labels.botTitleFor(name)`（zh: `MBot「名字」`，en: `MBot "name"`），
-  工作区从 `bots` 里按 `netBotId` 查 `title` 传 `botName` prop；查不到名字
+  工作区在打开弹窗时记下 `bot.title` 传 `botName` prop；查不到名字
   或没传时回退 `botTitle`（「本 MBot」）。名字是用户数据，标题 span 靠
   `.bot-llm-dialog__section > span:first-child { min-width:0; overflow-wrap:anywhere }`
   收缩折行，长名字不把右侧药丸挤出行（60 字名实测折行、药丸不动；模型页
   标题是文本节点 + 按钮，不匹配这条选择器）。**决定不做弹窗内的 MBot 列表**：
-  这个弹窗总是从「当前打开的那个 MBot」进入（`openNetworkSettings` 里的
-  `selectedId`），没选 MBot 时只有账号段；弹窗内换对象会把另一份未保存的
-  表单状态搅进同一个弹窗，歧义用名字消除，不靠选择器。
+  MBot 设置从行菜单按 bot 进入，一个弹窗只服务一个 bot；弹窗内换对象会把
+  另一份未保存的表单状态搅进来，歧义用名字消除，不靠选择器。
 - 行悬停淡底只给可点的行：`:hover:not(.is-disabled)`（亮暗两套都有）。行上
   `user-select: none`（连点换路由不误选说明文字），行内代理表单区例外
   （`user-select: text`，地址要能复制）。
@@ -1513,9 +1596,20 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   （BotSettingsDialog.test.tsx 的 networkLabels）镜像产品文案，改名字要
   连动 `getByText` 的**精确匹配**断言（「代理」→「海外代理」那次就是漏了
   它先红的）。
+- **全局=默认方式，MBot 缺省=走全局设置**（2026-12-06 用户定案，对齐
+  Hub 上 MBot 设置的网络设计）：账号段的路由表就是 MBot 的缺省跟随对象，
+  标题旁一枚主色描边徽标「默认方式」（`labels.defaultMark`，
+  `.bot-net-default-mark`，仅账号段渲染，`bot` 形态没有徽标），说明文字点明
+  双角色（「云桌面访问网站的方式，也是 MBot 的默认出网方式…」）。MBot 弹窗
+  的第一个选项叫**「走全局设置」**（`netFollowDefault`，替换「跟随账号默认」；
+  Hant「走全域設定」、en "Use global settings"），选中时的跟随说明是
+  「走全局设置，全局当前是${mode}。」；MBot 的 hint 用「优先于全局设置」的
+  说法。改这些词要连动测试夹具与 `bot-network-bot-account` 的 textContent
+  断言。
 - 视觉验证：`bot-network-preview.html` + `src/dev/botNetworkPreview.tsx`
-  （vite dev，`?theme=dark` 暗色）。三个舞台：常态（账号+MBot）、自定义代理
-  行内表单、租户锁定+内网提示。预览 HTML 用 `html body / body #root / #root #App`
+  （vite dev，`?theme=dark` 暗色）。四个舞台：账号常态、自定义代理行内表单、
+  租户锁定+内网提示、MBot 独立弹窗（bot 形态）。预览 HTML 用
+  `html body / body #root / #root #App`
   前缀解除 App.css 钉死的固定视口（html/body/#root/#App 全是 height:100% +
   overflow:hidden，多舞台会被裁进一屏），并把 `.modal-backdrop` 圈进舞台陈列
   （absolute + 顶端对齐）——这些只活在预览页，别搬进产品样式。
@@ -1810,6 +1904,61 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   the receiving computer's guess writes only where nothing is on record. A
   note written here that then arrives again from a computer which cannot say
   where it was written keeps this computer.
+
+## Knowledge cloud sync (guiapp → hub → MaClawSrv library)
+
+- The pusher (`guiapp/knowledge_cloud_sync.go`) copies this computer's
+  knowledge updates into the account's MaClawSrv library
+  (`knowledgeMgr.AgentStore()`, the cloud half of `local_knowledge_search`)
+  so bots can answer while this computer is offline. Default ON; the switch
+  is 设置 → 知识库 → MBot 云端 (`knowledge/cloud-sync-settings.json`, absent
+  file = enabled — do not flip that default).
+- THE BOOK IS THE MAPPING, not a watermark. `knowledge/cloud-push-state.json`
+  holds localSourceID → {cloudID, contentHash, pushedAt}; additions are
+  unmapped locals, updates are hash-moved rows, deletions are mapped rows
+  whose local source is gone. Cloud content is NEVER compared — an URL
+  MaClawSrv re-fetched drifts by design, and comparing would loop. The
+  mapping's hash is compared against the LOCAL hash only.
+- SaveText DEDUPES BY CONTENT HASH: editing a note creates a NEW source id
+  and the old row keeps living in the local library (this is store semantics,
+  not a bug). Both are real notes, so both sync; nothing is deleted until the
+  row is deleted locally. Do not "fix" the sync into update-in-place.
+- Rows are pushed only when this computer can NAME them
+  (`SourceMachines` == own machine id). Empty-machine rows (origin-unknown
+  imports) and other-machine rows are skipped with a warning — pushing them
+  would claim them, which the three-case origin rule forbids. A machine-id
+  change starts a fresh book; MaClawSrv dedupes the re-push by URI/hash.
+- THE HUB IS A PROXY, NOT A STORE. `POST/GET/DELETE /api/v1/knowledge/cloud/...`
+  (`hub/internal/botmgmt/knowledge_cloud.go`) mint the owner principal's
+  bearer (`exchangeToken` on the provisioned credential) and forward to the
+  existing srv user knowledge APIs; the hub stores nothing. Not-provisioned
+  accounts answer `412 KNOWLEDGE_CLOUD_NOT_PROVISIONED` (steady state — the
+  pusher backs off at the 30min cap, it is not an error to escalate).
+  `DeleteKnowledgeSource` swallows the srv 404: "already gone" deletes as
+  success, or the reconcile would retry forever. `responseBodyLimit` gives
+  `/knowledge/` paths 24MB (5000 sanitized sources exceed 1MB).
+- IMPORTS ARE IDEMPOTENT BY KEY, NOT BY RETRY: each batch carries
+  `Idempotency-Key = sha256(machineID + ids@hashes)`, and the book records a
+  batch only after its import job reaches `succeeded`. A crash between import
+  and record re-pushes the SAME batch under the SAME key and the srv replays
+  it. Job polling treats `failed/canceled/unknown/""` as terminal failure.
+- MAPPING ASSIGNMENT re-reads the cloud list once per batch and claims an
+  unclaimed row of ours by content hash, or by `scheme://host/path` for URLs
+  (the sanitizer keeps that shape through `redactEndpointForAPI`; file paths
+  do not survive, which is why text matching never uses URIs). An unmapped
+  push retries next cycle — bounded by the same idempotency key.
+- PACING: writes call `triggerKnowledgeCloudSync` (non-blocking) at the
+  completion funnels only — `finishKnowledgeImportJob` (both Start import
+  jobs), sync `KnowledgeImportFiles`, `KnowledgeSaveText`,
+  `finishKnowledgeFolderWatchImport`, hub-share import, deep crawl, and
+  `KnowledgeClearAll`. The loop reconciles at ≥2min intervals with 5min→30min
+  backoff; startup nudges once. The loop itself NEVER starts under
+  `testing.Testing()` — write triggers fire in unit tests with half-built
+  Apps, and a reconcile there would read the real data directory's
+  knowledge.db (same guard as startCompanionProcess). The reconcile core
+  `runKnowledgeCloudSyncCycle` is App-free and testable against a stub.
+  Tests: `TestKnowledgeCloudSync*` (guiapp, stateful fake srv) and
+  `TestKnowledgeCloud*` (hub, service + handler).
 - Windows c: full + go test link failures: cmd/link writes its go.o to
   `os.MkdirTemp` (%TMP%), NOT GOTMPDIR — set TEMP+TMP+GOTMPDIR together to a
   drive with space (D:\gotmp) or the guiapp test binary link dies with
@@ -4717,6 +4866,9 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
     supervisor 按 display 注入这个 URL（`ensure <key> [proxy_url]` / `bot-proxy <key> <url>`），
     只有该 bot 的浏览器用它，账号自己的浏览器和其他 bot 仍走容器级代理。
 - 隔离模式下 INPUT 链放行 per-bot 端口段（`IsolationBotProxyPorts`），只在配置了出口代理端口时生效。
+- per-bot 端口段里**别的进程占着的端口会被跳过**，不是直接失败：Windows 的 bind 冲突报的是
+  WSAEADDRINUSE（10048），不是 Go 的 `syscall.EADDRINUSE`，判定在 `addressInUse`。
+  bot 因此换下一个端口，不会因为一个外来占用就丢掉自己的路由。
 - 独立入口挂在**主机的出口代理**上（`SetEgressProxy`）：主机没配出口代理
   （`DESKTOPD_DESKTOP_PROXY_URL` 为空）就开不出这个端口，此时 `applied=false` +
   `reason=proxy_entry_unavailable`，这个 bot 只能跟账号一起出网（Android/redroid bot 不受影响）。
@@ -4746,6 +4898,3 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 租户默认改动后，Hub 会把新链推给**能点名的账号**（`rec.ProxyModes` 的键、user 级 assignment、
   server 的 owner），并发推送（上限 `tenantRouteRepushLimit` = 32），管理端响应返回 `reapplied`；
   点不到名的账号（部门/全局 assignment 覆盖）保留旧链，下一次 desktop session 重建时生效。
-- per-bot 端口段里**别的进程占着的端口会被跳过**，不是直接失败：Windows 的 bind 冲突报的是
-  WSAEADDRINUSE（10048），不是 Go 的 `syscall.EADDRINUSE`，判定在 `addressInUse`。
-  bot 因此换下一个端口，不会因为一个外来占用就丢掉自己的路由。

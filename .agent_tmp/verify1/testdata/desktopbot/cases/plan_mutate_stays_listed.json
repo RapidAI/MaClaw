@@ -1,0 +1,5 @@
+{
+  "id": "plan_mutate_stays_listed",
+  "mutating": ["file_write", "bash", "navigate", "deliver", "computer"],
+  "expect": "这一阶段只核对，不改桌面。要做的事写进安排。不要为了开机、唤醒或继续而问这个人，也不要用别的动作代替"
+}

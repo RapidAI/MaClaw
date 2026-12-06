@@ -286,6 +286,24 @@ describe('CodingAgentProgressStatus', () => {
         expect(files.files).toEqual([{ path: 'a.go', added: 12, removed: 2 }]);
     });
 
+    it('caches one parse per progress row content', () => {
+        // The summary bar re-walks the trail every second while a turn
+        // streams; the cache keeps that walk from re-reading every row's
+        // JSON. Same content must hand back the same parsed object.
+        const content = 'Coding Agent Event: ' + JSON.stringify({
+            version: 1, agent: 'coding', phase: 'running', event: 'tool_started',
+            detail: 'bash', command: 'go test ./...',
+        });
+        const first = parseCodingAgentProgress(content);
+        const second = parseCodingAgentProgress(content);
+        expect(second).toBe(first);
+
+        // Non-matching lines cache their null, so a trail of plain rows does
+        // not re-run the regex match every second either.
+        expect(parseCodingAgentProgress('普通的一行进度')).toBeNull();
+        expect(parseCodingAgentProgress('普通的一行进度')).toBeNull();
+    });
+
     it('treats a missing exploratory file as a neutral lookup result', () => {
         const progress = parseCodingAgentProgress(`Coding Agent Event: ${JSON.stringify({
             version: 1,

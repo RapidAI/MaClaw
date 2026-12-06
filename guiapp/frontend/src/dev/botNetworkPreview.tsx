@@ -27,31 +27,33 @@ const isDark = new URLSearchParams(window.location.search).get('theme') === 'dar
 const labels: BotNetworkSettingsLabels = {
     heading: '设置',
     title: '云桌面网络',
-    hint: '云桌面访问网站的方式。切换后立即生效，桌面不会重启，登录状态保留。',
+    hint: '云桌面访问网站的方式，也是 MBot 的默认出网方式。切换后立即生效，桌面不会重启，登录状态保留。',
+    defaultMark: '默认方式',
     current: (mode: string) => `当前：${mode}`,
     modes: {
-        proxy: { name: '代理', hint: '所有网站都经海外代理访问。' },
-        direct: { name: '直连', hint: '所有网站都由桌面主机直接访问。' },
+        proxy: { name: '海外代理', hint: '所有网站都经内置的海外代理访问。' },
+        direct: { name: '直连', hint: '所有网站都不经代理，由桌面直接访问。' },
         smart: { name: '智能', hint: '国内网站（京东、淘宝、百度等）直连，其余走代理。推荐。' },
         custom: { name: '自定义代理', hint: '所有网站都走你填写的代理服务器。' },
-        relay: { name: '经我的 Mac 出网', hint: '流量从你自己的 MaClaw 机器出去，看起来就像你本机的网络。' },
+        relay: { name: '经当前桌面出网', hint: '流量从你正在用的这台电脑出去，网站看到的就是你本机的网络。' },
     },
-    followDefault: { name: '跟随账号默认', hint: '这个 MBot 跟着账号当前的出网方式。' },
+    followDefault: { name: '走全局设置', hint: '没有单独设置时，跟着全局设置的出网方式。' },
     locked: '管理员已统一设置该项，这里无法修改。',
     save: '保存',
     cancel: '取消',
     close: '关闭',
     botTitle: '本 MBot',
-    botHint: '只作用于这个 MBot 的出网方式，优先于账号设置。',
-    botShared: '这个 MBot 共用账号的那台电脑，路由跟随账号默认。',
-    botCurrent: (mode: string) => `现在生效：${mode}`,
-    botAccountRoute: (mode: string) => `跟随账号默认，账号当前是 ${mode}。`,
+    botTitleFor: (name: string) => `MBot「${name}」`,
+    botHint: '只作用于这个 MBot 的出网方式，优先于全局设置。',
+    botShared: '这个 MBot 与账号共用一台电脑，出网方式跟随账号。',
+    botCurrent: (mode: string) => `当前生效：${mode}`,
+    botAccountRoute: (mode: string) => `走全局设置，全局当前是${mode}。`,
     proxyUrlLabel: '代理服务器',
     proxyUrlPlaceholder: 'http://127.0.0.1:7890',
     proxyUrlRequired: '请填写代理服务器地址。',
     proxyUrlInvalid: '这不是有效的代理地址，请填写 http://主机:端口。',
     proxyUrlPort: '代理地址需要带端口，例如 http://127.0.0.1:7890。',
-    intranetHint: '这是你在「桌面」里安装的 desktopd，流量从那台机器出去。',
+    intranetHint: '这是你在「桌面」里安装的内网桌面，流量从那台机器出去。',
 }
 
 const tabLabels = { model: '模型', network: '网络', computer: '电脑', desktop: '桌面', local: '本地访问', tools: 'MCP 与技能', voice: '语音', permission: '权限', im: 'IM', search: '搜索引擎' }
@@ -60,16 +62,33 @@ const unlockedState: DesktopProxyModeState = { mode: 'smart', locked: false, use
 const lockedState: DesktopProxyModeState = { mode: 'direct', locked: true }
 const botFollowing: BotNetworkState = { route: 'default', account_route: 'smart', effective_route: 'smart', locked: false }
 
-function renderDialog(state: DesktopProxyModeState, botState: BotNetworkState | null) {
+// 公用设置（账号）与 MBot 独立设置已是两个入口：设置 → 网络页签只渲染账号段
+// （variant="account"），MBot 自己的路由从行 ⋯ 菜单的「网络设置」进入
+// （variant="bot"，标题就是 MBot 名字，无页签）。
+function renderAccountDialog(state: DesktopProxyModeState) {
     return (
         <BotNetworkSettingsDialog
             labels={labels}
             state={state}
             notice=""
             saving={false}
-            botId={botState ? 'bot-1' : undefined}
-            botState={botState ?? undefined}
             tabs={<BotSettingsTabs active="network" labels={tabLabels} onSelect={() => {}} />}
+            onClose={() => {}}
+            onSubmit={() => {}}
+        />
+    )
+}
+
+function renderBotDialog(state: DesktopProxyModeState, botState: BotNetworkState) {
+    return (
+        <BotNetworkSettingsDialog
+            variant="bot"
+            labels={{ ...labels, heading: '网络设置' }}
+            state={state}
+            notice=""
+            saving={false}
+            botName="小圆"
+            botState={botState}
             onClose={() => {}}
             onSubmit={() => {}}
             onSubmitBot={() => {}}
@@ -86,16 +105,20 @@ createRoot(rootEl).render(
     <div id="App" data-ai-theme={isDark ? 'dark' : 'light'}>
         <div className="bnp-page">
             <div>
-                <p className="bnp-label">账号 + 本 MBot（跟随账号默认）—— 常态</p>
-                <div className="bnp-stage">{renderDialog(unlockedState, botFollowing)}</div>
+                <p className="bnp-label">公用设置 · 账号段（常态）</p>
+                <div className="bnp-stage">{renderAccountDialog(unlockedState)}</div>
             </div>
             <div>
-                <p className="bnp-label">自定义代理（行内表单）</p>
-                <div className="bnp-stage">{renderDialog({ ...unlockedState, mode: 'custom', user_route: 'custom', proxy_url: 'http://127.0.0.1:7890' }, null)}</div>
+                <p className="bnp-label">公用设置 · 自定义代理（行内表单）</p>
+                <div className="bnp-stage">{renderAccountDialog({ ...unlockedState, mode: 'custom', user_route: 'custom', proxy_url: 'http://127.0.0.1:7890' })}</div>
             </div>
             <div>
-                <p className="bnp-label">租户锁定 + 内网桌面提示</p>
-                <div className="bnp-stage">{renderDialog({ ...lockedState, intranet: true }, null)}</div>
+                <p className="bnp-label">公用设置 · 租户锁定 + 内网桌面提示</p>
+                <div className="bnp-stage">{renderAccountDialog({ ...lockedState, intranet: true })}</div>
+            </div>
+            <div>
+                <p className="bnp-label">MBot 独立设置（行 ⋯ 菜单 → 网络设置）</p>
+                <div className="bnp-stage">{renderBotDialog(unlockedState, botFollowing)}</div>
             </div>
         </div>
     </div>,

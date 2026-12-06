@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MaClaw startup window theme shown before the first app frame. -->
+    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <!-- Shows the MaClaw logo splash and is removed when the app draws. -->
+        <item name="android:windowBackground">@drawable/launch_background</item>
+    </style>
+    <!-- Normal app window background after startup. -->
+    <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">?android:colorBackground</item>
+    </style>
+</resources>

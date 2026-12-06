@@ -1,4 +1,5 @@
-import type { ChatMessage } from "./useAIAssistant";
+import { capReasoningForDisplay } from "./assistantReasoningBody";
+import type { ChatMessage, CodingAgentTimelineItem } from "./useAIAssistant";
 
 const resolvedUnfinishedSlotStatuses = new Set(["resumed", "completed", "dismissed"]);
 
@@ -366,4 +367,104 @@ export function withoutProjectContextMessages(history: unknown[] | undefined): C
         if (!message || typeof message !== "object") return false;
         return !(message as ChatMessage & { isProjectContext?: boolean }).isProjectContext;
     });
+}
+
+// ---- persisted reload-cache budget ----------------------------------------
+//
+// localStorage is a per-origin quota (~10MB of stored bytes). One coding
+// turn's thinking trail plus process timeline reaches several hundred KB of
+// text, so the 50-message cap alone does not bound the write: a real
+// machine's `ai_assistant_project_tab_histories` grew past 10MB of stored
+// bytes and pinned the whole origin at quota. Every OTHER key's writes then
+// failed silently — the desktop-bot unread seen-marks most visibly: clicking
+// a bot row cleared its badge in memory, and every restart counted the same
+// replies as unread again. The persisted copy is only the reload cache (the
+// backend session file from SaveProjectTabConversation is the durable copy),
+// and the display already caps thinking at REASONING_DISPLAY_MAX_CHARS, so
+// capping those fields here does not change what a reload renders.
+
+/** Serialized coding-timeline rows a persisted message may carry. */
+export const PERSISTED_PROJECT_TIMELINE_MAX_CHARS = 48_000;
+
+/** Whole serialized map of tab histories this key aims to stay under. */
+export const PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS = 1_000_000;
+
+// Thinking rows are the megabytes. Cap each row's thought first — the display
+// cap makes that lossless — then drop the oldest rows while the serialized
+// list is over budget. The newest rows carry the conclusion; the durable
+// transcript keeps the full trail.
+function timelineWithinChars(items: CodingAgentTimelineItem[], maxChars: number): CodingAgentTimelineItem[] {
+    if (!Array.isArray(items) || items.length === 0) return items;
+    let changed = false;
+    const capped = items.map(item => {
+        if (!item || typeof item !== "object") return item;
+        if (typeof item.content !== "string" || item.content.length <= 16_000) return item;
+        changed = true;
+        return { ...item, content: capReasoningForDisplay(item.content) };
+    });
+    if (!changed) return items;
+    let text = JSON.stringify(capped);
+    let start = 0;
+    while (text.length > maxChars && capped.length - start > 1) {
+        start += 1;
+        text = JSON.stringify(capped.slice(start));
+    }
+    return start > 0 ? capped.slice(start) : capped;
+}
+
+// capPersistedProjectMessage returns the same object when nothing had to be
+// cut, so a caller that compares identities keeps its fast path.
+export function capPersistedProjectMessage<T>(message: T): T {
+    if (!message || typeof message !== "object") return message;
+    const current = message as unknown as ChatMessage;
+    let next = current;
+    if (typeof current.reasoning === "string" && current.reasoning.length > 16_000) {
+        next = { ...next, reasoning: capReasoningForDisplay(current.reasoning) };
+    }
+    if (Array.isArray(current.codingTimeline) && current.codingTimeline.length > 0) {
+        const capped = timelineWithinChars(current.codingTimeline, PERSISTED_PROJECT_TIMELINE_MAX_CHARS);
+        if (capped !== current.codingTimeline) next = { ...next, codingTimeline: capped };
+    }
+    if (Array.isArray(current.pendingCodingThoughts) && current.pendingCodingThoughts.length > 0) {
+        const capped = timelineWithinChars(current.pendingCodingThoughts, PERSISTED_PROJECT_TIMELINE_MAX_CHARS);
+        if (capped !== current.pendingCodingThoughts) next = { ...next, pendingCodingThoughts: capped };
+    }
+    return next === current ? message : (next as T);
+}
+
+// trimProjectTabHistoriesToBudget halves the biggest tab's history until the
+// whole serialized map fits the budget. Each pass drops at least half of one
+// tab, so the loop is bounded by the message count; a floor of one message per
+// tab keeps every tab restorable. Messages should already be capped through
+// capPersistedProjectMessage, so one capped message fits the budget alone and
+// the floor is reachable.
+export function trimProjectTabHistoriesToBudget<T>(serialized: Record<string, T[]>, budget = PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS): Record<string, T[]> {
+    const sizes = new Map<string, number>();
+    let total = 0;
+    for (const [tab, history] of Object.entries(serialized)) {
+        const size = JSON.stringify(history ?? []).length;
+        sizes.set(tab, size);
+        total += size;
+    }
+    if (total <= budget) return serialized;
+    const trimmed = { ...serialized };
+    while (total > budget) {
+        let biggest = "";
+        let biggestSize = 0;
+        for (const [tab, size] of sizes) {
+            if (size > biggestSize) {
+                biggest = tab;
+                biggestSize = size;
+            }
+        }
+        if (!biggest) break;
+        const history = trimmed[biggest] ?? [];
+        if (history.length <= 1) break;
+        const kept = history.slice(-Math.max(1, Math.floor(history.length / 2)));
+        const size = JSON.stringify(kept).length;
+        total -= biggestSize - size;
+        sizes.set(biggest, size);
+        trimmed[biggest] = kept;
+    }
+    return trimmed;
 }

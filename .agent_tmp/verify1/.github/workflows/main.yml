@@ -1,0 +1,3313 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - '[Vv]*'
+  workflow_dispatch:
+    inputs:
+      BRAND:
+        description: 'Brand to build: empty = all (maclaw + tigerclaw + metastaff), "maclaw" = maclaw only, "qianxin" = tigerclaw only, "metastaff" = metastaff only'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+# The release job mutates latest manifests and the stable rollback catalogue;
+# serialising it prevents simultaneous tags from publishing inconsistent state.
+concurrency:
+  group: desktop-release-publication-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  APP_NAME: MaClaw
+  GO_VERSION: '1.26.5'
+  NODE_VERSION: '22'
+  RELEASE_CHANNEL: stable
+  MANIFEST_NAME: latest.json
+  # Temporary release switch. It controls step-level release publication.
+  # The firmware job uses a literal false below because job-level `if` does
+  # not support the `env` context in GitHub Actions.
+  ESP32_FIRMWARE_ENABLED: 'false'
+
+jobs:
+  # ============================================================
+  # Verify: pure Go embedding build path compiles and tests pass
+  # ============================================================
+  # Keep the GUI/headless convergence rules as a required, cheap gate. This
+  # job is part of the release dependency chain so an accidental second
+  # Runtime composition root or transport-owned Agent behavior blocks publish.
+  verify-agent-architecture:
+    runs-on: ubuntu-latest
+    # Bounds a stuck mirror without cutting off the 15-minute GTK install
+    # budget plus the race-enabled compile that follows it.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check shared Runtime architecture
+        run: node scripts/check-agent-architecture.mjs
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Run Runtime/service/HTTP contract tests
+        run: >-
+          go test ./corelib/agentruntime ./corelib/agentservice ./MaClawSrv
+          -run 'Test(ModuleRegistry|RuntimeExecutor|RuntimeSurfaceDigest|DescribeRuntimeCapabilities|RuntimeCapabilitiesEndpoint|RuntimeCallbacks|CoreAgentCallbacks|RegisterBuiltinModules|ResolveRole|AdaptiveRetry|HeadlessScreenshot|GUIAndSrv|SQLiteRunEventStoreConcurrent|RunEventsStream|OpenAPIDocument)'
+          -count=1 -race
+
+      # guiapp's linux pet/floating files are cgo with pkg-config gtk+-3.0, and
+      # the wails v2 runtime needs webkit2gtk: install them (4.1 + build tag
+      # on 24.04/26.04) or the compile step dies on pkg-config.
+      - name: Install GTK for GUI host compile
+        run: |
+          # Ubuntu mirrors occasionally accept the connection and never
+          # answer, which used to hang a job indefinitely. Bound each
+          # attempt and retry a few times before giving up.
+          for attempt in 1 2 3; do
+            sudo timeout 180 apt-get update -o Acquire::Retries=2 && break
+            echo "apt-get update failed (attempt $attempt/3); retrying in 10s"
+            sleep 10
+          done
+          # The GTK dev packages pull ~200MB of dependencies; on a slow mirror
+          # 420s was not enough (exit 124). Allow 15 minutes, and give the 4.1
+          # variant its own budget rather than sharing a spent deadline.
+          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
+            echo "GUIHOST_TAGS=webkit2_41" >> $GITHUB_ENV
+          else
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev && break || sleep 10; done
+            echo "GUIHOST_TAGS=" >> $GITHUB_ENV
+          fi
+          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
+          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
+          # its gtk4 default unless the gtk3 tag is set, so install it on every
+          # linux runner (guard: older runners may lack the package).
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+          fi
+
+      - name: Compile GUI host package
+        run: GOFLAGS="-tags=$GUIHOST_TAGS" go test ./guiapp -run 'Test(SharedAgentLoopCallbacksEmitRuntimeEvents|RunAgentLoopSharedDelegatesThroughRuntimeContract|GUIRuntimeDescribesDeterministicToolSurface|GUIAndSrv)' -count=1 -race
+
+  verify-noembedding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Verify build compiles (pure Go, no CGO)
+        run: |
+          echo "=== Verifying pure Go build compiles ==="
+          CGO_ENABLED=0 go build ./corelib/embedding/...
+          CGO_ENABLED=0 go build ./corelib/memory/...
+
+      - name: Run tests (pure Go, no CGO)
+        run: |
+          echo "=== Running tests for embedding and memory packages ==="
+          CGO_ENABLED=0 go test ./corelib/embedding/... ./corelib/memory/...
+
+  # ============================================================
+  # Database integration: real MySQL/PostgreSQL/SQL Server containers
+  # ============================================================
+  # Drives the corelib/database Manager/Profile path (connect, inspect,
+  # parameterized query with cursor paging, dry-run/commit with one-time
+  # approval, rollback on max_affected_rows, metadata-only audit) against
+  # throwaway tables in ephemeral service containers. The Access fixture test
+  # stays in the Windows job because it needs the ACE ODBC driver.
+  database-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dbtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: dbtest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 3
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          SA_PASSWORD: Test!Passw0rd123
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Test!Passw0rd123' -Q 'SELECT 1' -C -No || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # Health-check options only gate the containers themselves; wait for
+      # each engine to answer before the tests connect. Client tools run via
+      # docker exec so the step does not depend on runner-installed clients.
+      - name: Wait for database services
+        run: |
+          set -e
+          PG=$(docker ps --filter ancestor=postgres:16 --format '{{.ID}}' | head -1)
+          MY=$(docker ps --filter ancestor=mysql:8 --format '{{.ID}}' | head -1)
+          MS=$(docker ps --filter ancestor=mcr.microsoft.com/mssql/server:2022-latest --format '{{.ID}}' | head -1)
+          for i in $(seq 1 30); do
+            docker exec "$PG" pg_isready -U postgres -d dbtest >/dev/null 2>&1 && break
+            [ "$i" = 30 ] && { echo "postgres did not become ready"; exit 1; }
+            sleep 2
+          done
+          for i in $(seq 1 30); do
+            docker exec "$MY" mysqladmin ping -uroot -ptest --silent >/dev/null 2>&1 && break
+            [ "$i" = 30 ] && { echo "mysql did not become ready"; exit 1; }
+            sleep 2
+          done
+          for i in $(seq 1 60); do
+            docker exec "$MS" bash -c 'if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -No -l 2 -Q "SELECT 1"; else /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -l 2 -Q "SELECT 1"; fi' >/dev/null 2>&1 && break
+            [ "$i" = 60 ] && { echo "sqlserver did not become ready"; exit 1; }
+            sleep 2
+          done
+          # DB_ID must receive SQL-quoted 'dbtest': inside the single-quoted bash -c
+          # string that is '\''dbtest'\'', NOT dbtest (a bare word parses as a column
+          # name and the CREATE DATABASE silently never runs).
+          docker exec "$MS" bash -c 'if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -No -Q "IF DB_ID('\''dbtest'\'') IS NULL CREATE DATABASE dbtest"; else /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -Q "IF DB_ID('\''dbtest'\'') IS NULL CREATE DATABASE dbtest"; fi'
+
+      - name: Run database integration tests
+        env:
+          MACLAW_DBTEST_MYSQL_DSN: root:test@tcp(127.0.0.1:3306)/dbtest
+          MACLAW_DBTEST_PG_DSN: postgres://postgres:postgres@127.0.0.1:5432/dbtest?sslmode=disable
+          MACLAW_DBTEST_MSSQL_DSN: sqlserver://sa:Test!Passw0rd123@127.0.0.1:1433?database=dbtest
+        run: go test -tags dbintegration ./corelib/database/ -run Integration -count=1 -v
+
+  # Keep the firmware publication contract cheap and early: a mismatch among
+  # the desktop catalog, board matrix, release allow-list, or mirror manifest
+  # must not consume four ESP-IDF builds or request protected signing secrets.
+  verify-firmware-release-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test four-board firmware publication contract
+        run: python3 .github/scripts/test_firmware_release_contract.py
+
+  # ============================================================
+  # Windows: GUI (amd64/arm64) + TUI + maclaw-tool + NSIS installer
+  # ============================================================
+  build-windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute brand variables
+        shell: pwsh
+        run: |
+          $brand = "${{ matrix.brand }}"
+          if ($brand -ne "") {
+            # Brand display name mapping
+            $appNames = @{ "qianxin" = "TigerClaw"; "metastaff" = "MetaStaff" }
+            $displayNames = @{ "qianxin" = "TigerClaw"; "metastaff" = "鏅哄憳 MetaStaff" }
+            $iconIcoPaths = @{ "qianxin" = "assets/tigerclaw.ico"; "metastaff" = "build/windows/icon.ico" }
+            $iconPngPaths = @{ "qianxin" = "assets/qianxin.png"; "metastaff" = "build/appicon.png" }
+            $appName = if ($appNames.ContainsKey($brand)) { $appNames[$brand] } else { $brand }
+            $displayName = if ($displayNames.ContainsKey($brand)) { $displayNames[$brand] } else { $brand }
+            $iconIcoPath = if ($iconIcoPaths.ContainsKey($brand)) { $iconIcoPaths[$brand] } else { "assets/${brand}.ico" }
+            $iconPngPath = if ($iconPngPaths.ContainsKey($brand)) { $iconPngPaths[$brand] } else { "assets/${brand}.png" }
+            echo "BRAND_TAG=oem_${brand}" >> $env:GITHUB_ENV
+            echo "BRAND_ICON_ICO=${iconIcoPath}" >> $env:GITHUB_ENV
+            echo "BRAND_ICON_PNG=${iconPngPath}" >> $env:GITHUB_ENV
+            echo "BRAND_APP_NAME=${appName}" >> $env:GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${displayName}" >> $env:GITHUB_ENV
+          } else {
+            echo "BRAND_TAG=" >> $env:GITHUB_ENV
+            echo "BRAND_ICON_ICO=build/windows/icon.ico" >> $env:GITHUB_ENV
+            echo "BRAND_ICON_PNG=build/appicon.png" >> $env:GITHUB_ENV
+            echo "BRAND_APP_NAME=$env:APP_NAME" >> $env:GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=$env:APP_NAME" >> $env:GITHUB_ENV
+          }
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            guiapp/frontend/package-lock.json
+            vscode-ext/package-lock.json
+
+      - name: Check source encoding
+        run: npm run check:encoding
+
+      - name: Extract version (prefer git tag, then version.ts, then wails.json)
+        shell: pwsh
+        run: |
+          # Shared resolver: tag > version.ts > wails.json(+build_number).
+          # Avoids stale wails.json productVersion on workflow_dispatch builds.
+          $lines = & node scripts/resolve-release-version.mjs "${{ github.ref_name }}"
+          if ($LASTEXITCODE -ne 0) { throw "resolve-release-version.mjs failed with exit $LASTEXITCODE" }
+          foreach ($line in $lines) {
+            if ($line -match '^(VERSION|VERSION_SOURCE)=') {
+              # ASCII append keeps GITHUB_ENV free of UTF-16/BOM surprises.
+              Add-Content -LiteralPath $env:GITHUB_ENV -Value $line -Encoding ascii
+              Write-Host $line
+            }
+          }
+      - name: Build frontend
+        shell: pwsh
+        run: |
+          # Keep CI aligned with build_win*.bat: never reuse an old Vite output.
+          # This is especially important because the directory is embedded into
+          # the GUI binary in the next step.
+          Remove-Item guiapp/frontend/dist -Recurse -Force -ErrorAction SilentlyContinue
+          cd guiapp/frontend
+          npm ci --cache ./.npm_cache
+          npm run build
+          cd ../..
+          # Stamp forces //go:embed to invalidate even when GOCACHE is warm.
+          $stamp = "$env:VERSION`n${{ github.sha }}"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'guiapp/frontend/dist/.build-stamp'), $stamp)
+          # OEM brands (TigerClaw/MetaStaff) share this embed; fail if welcome page is stale/old.
+          node scripts/verify-frontend-welcome.mjs --dist guiapp/frontend/dist
+
+      - name: Build VS Code extension VSIX
+        shell: pwsh
+        run: |
+          # Refresh the first-party VS Code extension asset (guiapp/vscode_ext_asset/)
+          # before the Go build embeds it. Required in CI (Node is guaranteed):
+          # a packaging break must fail the release, not ship a stale VSIX.
+          cd vscode-ext
+          npm ci --cache ./.npm_cache
+          npm run package
+          cd ..
+
+      - name: Install goversioninfo
+        shell: pwsh
+        run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+
+      - name: Generate ICO from PNG if needed
+        shell: pwsh
+        run: |
+          $ico = $env:BRAND_ICON_ICO
+          if ($ico -and -not (Test-Path $ico)) {
+            $png = $ico -replace '\.ico$', '.png'
+            if (-not (Test-Path $png)) {
+              Write-Error "Neither $ico nor $png found"; exit 1
+            }
+            Write-Host "Converting $png -> $ico (multi-size)"
+            Add-Type -AssemblyName System.Drawing
+            $src = [System.Drawing.Bitmap]::FromFile((Resolve-Path $png))
+            # Build ICO binary: header + directory entries + PNG data for each size
+            $sizes = @(256, 128, 64, 48, 32, 16)
+            $ms = New-Object System.IO.MemoryStream
+            $bw = New-Object System.IO.BinaryWriter($ms)
+            # ICO header: reserved(2) + type=1(2) + count(2)
+            $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+            # Collect PNG data first to calculate offsets
+            $pngDataList = @()
+            foreach ($sz in $sizes) {
+              $resized = New-Object System.Drawing.Bitmap($src, $sz, $sz)
+              $pngMs = New-Object System.IO.MemoryStream
+              $resized.Save($pngMs, [System.Drawing.Imaging.ImageFormat]::Png)
+              $pngDataList += ,($pngMs.ToArray())
+              $pngMs.Dispose(); $resized.Dispose()
+            }
+            # Directory entries offset starts after header(6) + entries(16 * count)
+            $dataOffset = 6 + 16 * $sizes.Count
+            for ($i = 0; $i -lt $sizes.Count; $i++) {
+              $sz = $sizes[$i]; $data = $pngDataList[$i]
+              $bw.Write([byte]$(if ($sz -ge 256) { 0 } else { $sz }))  # width
+              $bw.Write([byte]$(if ($sz -ge 256) { 0 } else { $sz }))  # height
+              $bw.Write([byte]0)       # color palette
+              $bw.Write([byte]0)       # reserved
+              $bw.Write([uint16]1)     # color planes
+              $bw.Write([uint16]32)    # bits per pixel
+              $bw.Write([uint32]$data.Length)  # image data size
+              $bw.Write([uint32]$dataOffset)   # offset
+              $dataOffset += $data.Length
+            }
+            # Write PNG data
+            foreach ($data in $pngDataList) { $bw.Write($data) }
+            [System.IO.File]::WriteAllBytes($ico, $ms.ToArray())
+            $bw.Dispose(); $ms.Dispose(); $src.Dispose()
+            Write-Host "Created $ico with sizes: $($sizes -join ', ')"
+          }
+
+      - name: Install MinGW-w64 for CGO
+        shell: pwsh
+        run: choco install mingw -y --no-progress
+
+      # Runs the corelib/database unit suite plus the Access ODBC fixture
+      # test (integration_access_windows_test.go). The fixture test skips
+      # cleanly on runners without the Access Database Engine installed.
+      - name: Test database tool package
+        shell: pwsh
+        run: go test ./corelib/database/ -count=1
+
+      - name: Generate Windows resources & build GUI
+        shell: pwsh
+        run: |
+          $cfg = Get-Content wails.json -Raw | ConvertFrom-Json
+          # Prepare manifest
+          $manifest = Get-Content build/windows/wails.exe.manifest -Raw
+          $manifestName = if ($env:BRAND_APP_NAME) { $env:BRAND_APP_NAME } else { $cfg.name }
+          $productDisplayName = if ($env:BRAND_DISPLAY_NAME) { $env:BRAND_DISPLAY_NAME } else { $cfg.info.productName }
+          $manifest = $manifest.Replace('{{.Name}}', $manifestName).Replace('{{.Info.ProductVersion}}', $env:VERSION)
+          [System.IO.File]::WriteAllText("build/windows/wails.exe.manifest.tmp", $manifest, [System.Text.UTF8Encoding]::new($false))
+          # Prepare versioninfo.json
+          $parts = $env:VERSION.Split('.')
+          $major = [int]$parts[0]; $minor = [int]$parts[1]; $patch = [int]$parts[2]
+          $build = if ($parts.Length -ge 4) { [int]$parts[3] } else { 0 }
+          $versionInfo = @{
+            FixedFileInfo = @{
+              FileVersion    = @{ Major=$major; Minor=$minor; Patch=$patch; Build=$build }
+              ProductVersion = @{ Major=$major; Minor=$minor; Patch=$patch; Build=$build }
+            }
+            StringFileInfo = @{
+              CompanyName     = $cfg.info.companyName
+              FileDescription = $productDisplayName
+              FileVersion     = $env:VERSION
+              ProductName     = $productDisplayName
+              ProductVersion  = $env:VERSION
+              LegalCopyright  = $cfg.info.copyright
+            }
+            VarFileInfo = @{ Translation = @{ LangID='0409'; CharsetID='04B0' } }
+          } | ConvertTo-Json -Depth 6
+          [System.IO.File]::WriteAllText("build/windows/versioninfo.json.tmp", $versionInfo, [System.Text.UTF8Encoding]::new($false))
+
+          $goversioninfo = Join-Path (go env GOPATH) "bin/goversioninfo.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # Determine build tags
+          $guiTagsBase = "desktop,production"
+          if ($env:BRAND_TAG -ne "") { $guiTagsBase = "$guiTagsBase,$($env:BRAND_TAG)" }
+          $outName = $env:BRAND_APP_NAME
+
+          # --- amd64 (CGO enabled for Wails WebView) ---
+          & $goversioninfo -64 -icon $env:BRAND_ICON_ICO -manifest build/windows/wails.exe.manifest.tmp -o guiapp/resource_windows_amd64.syso build/windows/versioninfo.json.tmp
+          $env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='1'
+          $env:CC='gcc'
+          # .build-stamp (written after npm build) invalidates //go:embed without full -a rebuild.
+          go build -tags $guiTagsBase -ldflags "-s -w -H windowsgui -X main.version=$env:VERSION" -o "dist/${outName}_amd64.exe" ./cmd/maclaw-gui/
+          Remove-Item guiapp/resource_windows_amd64.syso -ErrorAction SilentlyContinue
+          # Catch embed regressions (e.g. empty/stale dist) for MaClaw and OEM brands alike.
+          # The installer can select either architecture, so each final GUI
+          # binary must be checked instead of validating amd64 alone.
+          node scripts/verify-frontend-welcome.mjs --binary "dist/${outName}_amd64.exe"
+
+          # --- arm64 (no CGO, NoopEmbedder 鈥?cross-compile CGO not supported) ---
+          & $goversioninfo -64 -arm -icon $env:BRAND_ICON_ICO -manifest build/windows/wails.exe.manifest.tmp -o guiapp/resource_windows_arm64.syso build/windows/versioninfo.json.tmp
+          $env:GOARCH='arm64'; $env:CGO_ENABLED='0'
+          go build -tags $guiTagsBase -ldflags "-s -w -H windowsgui -X main.version=$env:VERSION" -o "dist/${outName}_arm64.exe" ./cmd/maclaw-gui/
+          Remove-Item guiapp/resource_windows_arm64.syso -ErrorAction SilentlyContinue
+          node scripts/verify-frontend-welcome.mjs --binary "dist/${outName}_arm64.exe"
+
+          Remove-Item build/windows/wails.exe.manifest.tmp, build/windows/versioninfo.json.tmp
+
+          # GUI-subsystem binaries still return an exit code for --version.
+          # This proves the CGO WebView2-linked amd64 artifact actually starts.
+          $ver = Start-Process -FilePath "dist/${outName}_amd64.exe" -ArgumentList "--version" -Wait -PassThru -NoNewWindow
+          if ($ver.ExitCode -ne 0) { throw "Windows GUI --version smoke failed: $($ver.ExitCode)" }
+
+      - name: Build TUI, CLI & VS Code ACP bridge
+        shell: pwsh
+        run: |
+          $ldflags = "-s -w -X main.version=$env:VERSION"
+          $tuiTags = ""
+          if ($env:BRAND_TAG -ne "") { $tuiTags = $env:BRAND_TAG }
+          $outPrefix = $env:BRAND_APP_NAME.ToLower()
+          foreach ($arch in @('amd64','arm64')) {
+            $env:GOOS='windows'; $env:GOARCH=$arch; $env:CGO_ENABLED='0'
+            if ($tuiTags -ne "") {
+              go build -tags $tuiTags -ldflags $ldflags -o "dist/${outPrefix}-tui_${arch}.exe" ./tui/
+              go build -tags $tuiTags -ldflags $ldflags -o "dist/${outPrefix}-tool_${arch}.exe" ./cmd/maclaw-tool/
+              go build -tags $tuiTags -ldflags $ldflags -o "dist/${outPrefix}-cli_${arch}.exe" ./maclaw-cli/
+            } else {
+              go build -ldflags $ldflags -o "dist/maclaw-tui_${arch}.exe" ./tui/
+              go build -ldflags $ldflags -o "dist/maclaw-tool_${arch}.exe" ./cmd/maclaw-tool/
+              go build -ldflags $ldflags -o "dist/maclaw-cli_${arch}.exe" ./maclaw-cli/
+            }
+            # The desktop app launches this process for the VS Code ACP plugin.
+            # Keep its name brand-neutral because the GUI resolves this exact filename.
+            go build -ldflags $ldflags -o "dist/maclaw-acp-bridge_${arch}.exe" ./cmd/maclaw-acp-bridge/
+          }
+
+      - name: Verify VS Code ACP bridge payload (Windows)
+        shell: pwsh
+        run: |
+          foreach ($arch in @('amd64', 'arm64')) {
+            $bridge = "dist/maclaw-acp-bridge_${arch}.exe"
+            if (-not (Test-Path $bridge -PathType Leaf) -or (Get-Item $bridge).Length -le 0) {
+              throw "Required VS Code ACP bridge is missing or empty: $bridge"
+            }
+          }
+          & "dist/maclaw-acp-bridge_amd64.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "ACP bridge smoke check failed" }
+
+      - name: Build maclawsrv, datasrv & srvdemo (default brand only)
+        if: matrix.brand == ''
+        shell: pwsh
+        run: |
+          $commit = git rev-parse --short HEAD
+          $builtAt = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
+          $srvLdflags = "-s -w -X main.serviceVersion=$env:VERSION -X main.serviceCommit=$commit -X main.serviceBuiltAt=$builtAt"
+          $dataSrvLdflags = "-s -w -X main.serviceVersion=$env:VERSION"
+          # maclawsrv: pure Go server, CGO_ENABLED=0, cross-compile all arches
+          foreach ($arch in @('amd64','arm64')) {
+            $env:GOOS='windows'; $env:GOARCH=$arch; $env:CGO_ENABLED='0'
+            go build -ldflags $srvLdflags -o "dist/maclawsrv_${arch}.exe" ./MaClawSrv/
+            # datasrv is a separate Go module under datasrv/, build from that directory
+            Push-Location datasrv
+            go build -ldflags $dataSrvLdflags -o "../dist/maclaw-data-srv_${arch}.exe" ./cmd/maclaw-data-srv/
+            Pop-Location
+          }
+          # srvdemo: Wails GUI app (pre-committed frontend, no npm build needed)
+          # amd64 with CGO (native WebView)
+          $env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='1'; $env:CC='gcc'
+          go build -tags "desktop,production" -ldflags "-s -w -H windowsgui" -o "dist/srvdemo_amd64.exe" ./srvdemo/
+          # arm64 without CGO (cross-compile, NoopEmbedder)
+          $env:GOARCH='arm64'; $env:CGO_ENABLED='0'
+          go build -tags "desktop,production" -ldflags "-s -w -H windowsgui" -o "dist/srvdemo_arm64.exe" ./srvdemo/
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          # community.chocolatey.org answers 504 under load, and a run where
+          # choco reports success can still leave makensis invisible (PATH not
+          # refreshed, or the package feed dropped the install). Retry the
+          # install AND the discovery together, and fall back to a direct
+          # download so a flaky feed cannot fail the whole release.
+          $nsisPath = $null
+          for ($attempt = 1; $attempt -le 3 -and -not $nsisPath; $attempt++) {
+            # The community feed returns 503/504 wholesale during incidents;
+            # the second and third passes skip it and go straight to the
+            # direct download below, so a dead feed costs one wait, not three.
+            if ($attempt -eq 1) {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "choco install nsis failed (attempt $attempt/3)"
+              }
+            }
+            Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1" -ErrorAction SilentlyContinue
+            refreshenv
+            $nsisPath = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+            if (-not $nsisPath) {
+              $nsisPath = @(
+                "C:\Program Files (x86)\NSIS\makensis.exe",
+                "C:\Program Files\NSIS\makensis.exe",
+                (Join-Path $env:ChocolateyInstall "bin\makensis.exe")
+              ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            }
+            if (-not $nsisPath) {
+              Write-Host "makensis not visible yet (attempt $attempt/3); retrying in 20s"
+              Start-Sleep -Seconds 20
+            }
+          }
+          if (-not $nsisPath) {
+            # Last resort: the official SourceForge build, pinned by version.
+            # curl.exe ships with the Windows runner and follows the mirror
+            # redirect without Invoke-WebRequest's progress/stream quirks.
+            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
+            $dst = Join-Path $env:RUNNER_TEMP "nsis"
+            $url = "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10.zip"
+            Write-Host "choco route failed; downloading NSIS 3.10 directly"
+            for ($dl = 1; $dl -le 3 -and -not (Test-Path $zip); $dl++) {
+              curl.exe -L --fail --retry 2 --connect-timeout 20 --max-time 180 -o $zip $url
+              if (-not (Test-Path $zip)) {
+                Write-Host "NSIS download failed (attempt $dl/3); retrying in 10s"
+                Start-Sleep -Seconds 10
+              }
+            }
+            if (Test-Path $zip) {
+              Expand-Archive -Path $zip -DestinationPath $dst -Force
+              $nsisPath = (Get-ChildItem -Path $dst -Recurse -Filter makensis.exe | Select-Object -First 1).FullName
+            }
+          }
+          if (-not $nsisPath) { Write-Error "NSIS makensis.exe not found after install"; exit 1 }
+          Write-Host "NSIS found at: $nsisPath"
+          echo "NSIS_PATH=$nsisPath" >> $env:GITHUB_ENV
+
+      # Build the Computer Use UIA sidecar so the installer embeds it instead
+      # of logging the /nonfatal "no files found" warning (build_win.bat does
+      # the same locally, Step 11b). Uses the runner's Framework64 csc.
+      - name: Build UIA sidecar
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_uia_sidecar.ps1 -OutDir dist
+
+      - name: Create NSIS installer
+        shell: pwsh
+        run: |
+          $cfg = Get-Content wails.json -Raw | ConvertFrom-Json
+          $nsis = $env:NSIS_PATH
+          $root = (Get-Location).Path
+          $outName = $env:BRAND_APP_NAME
+          $cliPrefix = $env:BRAND_APP_NAME.ToLower()
+          & $nsis /DINFO_PROJECTNAME="${outName}" `
+                  /DPRODUCT_EXECUTABLE="${outName}.exe" `
+                  /DCLI_EXECUTABLE="${cliPrefix}-cli.exe" `
+                  /DINFO_PRODUCTNAME="$($env:BRAND_DISPLAY_NAME)" `
+                  /DINFO_COMPANYNAME="$($cfg.info.companyName)" `
+                  /DINFO_COPYRIGHT="$($cfg.info.copyright)" `
+                  /DINFO_PRODUCTVERSION="$env:VERSION" `
+                  /DARG_WAILS_AMD64_BINARY="$root\dist\${outName}_amd64.exe" `
+                  /DARG_WAILS_ARM64_BINARY="$root\dist\${outName}_arm64.exe" `
+                  /DARG_MACLAWCLI_AMD64_BINARY="$root\dist\${cliPrefix}-cli_amd64.exe" `
+                  /DARG_MACLAWCLI_ARM64_BINARY="$root\dist\${cliPrefix}-cli_arm64.exe" `
+                  /DARG_ACPBRIDGE_AMD64_BINARY="$root\dist\maclaw-acp-bridge_amd64.exe" `
+                  /DARG_ACPBRIDGE_ARM64_BINARY="$root\dist\maclaw-acp-bridge_arm64.exe" `
+                  /DMUI_ICON_PATH="$root\$($env:BRAND_ICON_ICO)" `
+                  build/windows/installer/multiarch.nsi 2>&1 | ForEach-Object {
+            # The /NONFATAL include of build_params.nsh.tmp (a local-only
+            # build_win*.bat artifact) always logs "warning 7000" on CI where
+            # the file is intentionally absent; filter that known line so the
+            # step surfaces only real NSIS warnings.
+            if ($_ -notmatch 'warning 7000: !include: could not find: "build_params\.nsh\.tmp"') { $_ }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installer build failed: $LASTEXITCODE" }
+
+      - name: Verify NSIS installer leaves system PATH untouched
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installerSource = Get-Content 'build/windows/installer/multiarch.nsi' -Raw
+          # The installer must never read, replace, append to, or remove entries
+          # from either the machine or user PATH. Updating it can destroy existing
+          # entries if the source value is truncated or read from the wrong view.
+          # The only exception is RestoreCorruptedMachinePath: it repairs the
+          # exact legacy state where the entire machine PATH equals $INSTDIR.
+          $repairMatch = [regex]::Match(
+            $installerSource,
+            '(?ms)^Function RestoreCorruptedMachinePath\r?\n.*?^FunctionEnd\r?\n'
+          )
+          if (-not $repairMatch.Success) {
+            throw 'NSIS installer is missing the legacy machine PATH repair function.'
+          }
+          $repairSource = $repairMatch.Value
+          if ($repairSource -notmatch '(?ms)ReadRegStr \$0 HKLM "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment" "Path".*?System::Call ''kernel32::lstrcmpi\(t r0, t r1\) i \.r2''.*?StrCmp \$2 0 restorePath_match restorePath_done.*?restorePath_match:.*?WriteRegExpandStr HKLM "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment" "Path" "\$\{DEFAULT_MACHINE_PATH\}"') {
+            throw 'Legacy machine PATH repair must only replace an exact $INSTDIR corruption with the defined Windows baseline.'
+          }
+          $initMatch = [regex]::Match(
+            $installerSource,
+            '(?ms)^Function \.onInit\r?\n.*?^FunctionEnd\r?\n'
+          )
+          if (-not $initMatch.Success -or
+              $initMatch.Value -notmatch '(?ms)^\s*installed:.*?ReadRegStr \$R1 HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\$\{INFO_PRODUCTNAME\}" "InstallLocation".*?Call RestoreCorruptedMachinePath') {
+            throw 'Legacy machine PATH repair must run only after an existing installation is confirmed and its install directory is resolved.'
+          }
+          if ($initMatch.Value -match '(?ms)^\s*appNotRunning:.*?Call RestoreCorruptedMachinePath.*?^\s*SetRegView 64') {
+            throw 'Legacy machine PATH repair must not run before existing-install detection.'
+          }
+          $installerSourceWithoutRepair = $installerSource.Remove($repairMatch.Index, $repairMatch.Length)
+          $pathMutationPatterns = @(
+            '(?im)^\s*(ReadRegStr|WriteReg(?:Expand)?Str|DeleteRegValue)\s+(HKLM|HKCU)\s+"(?:SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment|Environment)"\s+"Path"',
+            '(?im)^\s*(?:nsExec::Exec(?:ToLog|ToStack)?|ExecWait|Exec)\b.*\bsetx(?:\.exe)?\s+Path\b',
+            '(?im)^\s*(?:nsExec::Exec(?:ToLog|ToStack)?|ExecWait|Exec)\b.*\bSetEnvironmentVariable\s*\(\s*["'']Path["'']',
+            '(?im)^\s*(?:nsExec::Exec(?:ToLog|ToStack)?|ExecWait|Exec)\b.*\b(?:reg(?:\.exe)?\s+(?:add|delete)|Set-ItemProperty|New-ItemProperty)\b.*\\Environment\b.*\bPath\b'
+          )
+          foreach ($pattern in $pathMutationPatterns) {
+            if ($installerSourceWithoutRepair -match $pattern) {
+              throw 'NSIS installer must not modify the machine or user PATH environment variable.'
+            }
+          }
+
+      - name: Verify NSIS installer includes the VS Code ACP bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = "dist/$($env:BRAND_APP_NAME)-Setup.exe"
+          if (-not (Test-Path $installer -PathType Leaf)) { throw "Installer not found: $installer" }
+          # NSIS File commands are compile-time assertions. Since the bridge
+          # directive is required (not /nonfatal), a successful makensis run
+          # proves it was embedded. Avoid executing an admin-level installer or
+          # relying on 7-Zip's incomplete view of NSIS solid payloads.
+          foreach ($arch in @('amd64', 'arm64')) {
+            $sourceBridge = "dist/maclaw-acp-bridge_${arch}.exe"
+            if (-not (Test-Path $sourceBridge -PathType Leaf) -or (Get-Item $sourceBridge).Length -le 0) {
+              throw "Expected NSIS source payload is missing or empty: $sourceBridge"
+            }
+          }
+          & 'dist/maclaw-acp-bridge_amd64.exe' --version
+          if ($LASTEXITCODE -ne 0) { throw "ACP bridge source payload smoke check failed" }
+
+      - name: Create DataSrv NSIS installer (default brand only)
+        if: matrix.brand == ''
+        shell: pwsh
+        run: |
+          $cfg = Get-Content wails.json -Raw | ConvertFrom-Json
+          $nsis = $env:NSIS_PATH
+          $root = (Get-Location).Path
+          & $nsis /DINFO_PRODUCTNAME="MaClaw Data Service" `
+                  /DINFO_COMPANYNAME="$($cfg.info.companyName)" `
+                  /DINFO_COPYRIGHT="$($cfg.info.copyright)" `
+                  /DINFO_PRODUCTVERSION="$env:VERSION" `
+                  /DPRODUCT_EXECUTABLE="maclaw-data-srv.exe" `
+                  /DARG_DATASRV_AMD64_BINARY="$root\dist\maclaw-data-srv_amd64.exe" `
+                  /DARG_DATASRV_ARM64_BINARY="$root\dist\maclaw-data-srv_arm64.exe" `
+                  build/windows/installer/datasrv.nsi
+
+      - name: Create MaClawSrv NSIS installer (default brand only)
+        if: matrix.brand == ''
+        shell: pwsh
+        run: |
+          $cfg = Get-Content wails.json -Raw | ConvertFrom-Json
+          $nsis = $env:NSIS_PATH
+          $root = (Get-Location).Path
+          & $nsis /DINFO_PRODUCTNAME="MaClaw Service" `
+                  /DINFO_COMPANYNAME="$($cfg.info.companyName)" `
+                  /DINFO_COPYRIGHT="$($cfg.info.copyright)" `
+                  /DINFO_PRODUCTVERSION="$env:VERSION" `
+                  /DPRODUCT_EXECUTABLE="maclawsrv.exe" `
+                  /DARG_MACLAWSRV_AMD64_BINARY="$root\dist\maclawsrv_amd64.exe" `
+                  /DARG_MACLAWSRV_ARM64_BINARY="$root\dist\maclawsrv_arm64.exe" `
+                  build/windows/installer/maclawsrv.nsi
+
+      - name: Create portable zip
+        shell: pwsh
+        run: |
+          $outName = $env:BRAND_APP_NAME
+          $outPrefix = $env:BRAND_APP_NAME.ToLower()
+          Copy-Item "dist/${outName}_amd64.exe" "dist/${outName}.exe"
+          # Evergreen WebView2 bootstrapper so a remote Windows host without
+          # Edge WebView2 can still launch the portable GUI.
+          $wv2 = "dist/MicrosoftEdgeWebview2Setup.exe"
+          try {
+            Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $wv2 -UseBasicParsing
+          } catch {
+            Write-Warning "WebView2 bootstrapper download failed: $_"
+          }
+          @"
+          Portable $($outName) for Windows.
+          The GUI needs the Microsoft Edge WebView2 Runtime (usually already
+          present on Windows 10/11). If the window fails to open, run
+          MicrosoftEdgeWebview2Setup.exe from this zip, or install
+          https://go.microsoft.com/fwlink/p/?LinkId=2124703
+          "@ | Set-Content -Path "dist/README-WINDOWS.txt" -Encoding ascii
+          $zipItems = @("dist/${outName}.exe", "dist/README-WINDOWS.txt")
+          if (Test-Path $wv2) { $zipItems += $wv2 }
+          if ($env:BRAND_TAG -ne "") {
+            Copy-Item "dist/${outPrefix}-tui_amd64.exe" "dist/${outPrefix}-tui.exe"
+            Copy-Item "dist/${outPrefix}-tool_amd64.exe" "dist/${outPrefix}-tool.exe"
+            Copy-Item "dist/${outPrefix}-cli_amd64.exe" "dist/${outPrefix}-cli.exe"
+            Copy-Item "dist/maclaw-acp-bridge_amd64.exe" "dist/maclaw-acp-bridge.exe"
+            $zipItems += @(
+              "dist/${outPrefix}-tui.exe",
+              "dist/${outPrefix}-tool.exe",
+              "dist/${outPrefix}-cli.exe",
+              "dist/maclaw-acp-bridge.exe"
+            )
+          } else {
+            Copy-Item "dist/maclaw-tui_amd64.exe" "dist/maclaw-tui.exe"
+            Copy-Item "dist/maclaw-tool_amd64.exe" "dist/maclaw-tool.exe"
+            Copy-Item "dist/maclaw-cli_amd64.exe" "dist/maclaw-cli.exe"
+            Copy-Item "dist/maclaw-acp-bridge_amd64.exe" "dist/maclaw-acp-bridge.exe"
+            $zipItems += @(
+              "dist/maclaw-tui.exe",
+              "dist/maclaw-tool.exe",
+              "dist/maclaw-cli.exe",
+              "dist/maclaw-acp-bridge.exe"
+            )
+          }
+          Compress-Archive -Path $zipItems -DestinationPath "dist/${outName}-Windows-Portable.zip" -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-artifacts-${{ matrix.brand || 'default' }}
+          path: |
+            dist/${{ env.BRAND_APP_NAME }}-Setup.exe
+            dist/${{ env.BRAND_APP_NAME }}-Windows-Portable.zip
+            dist/${{ env.BRAND_APP_NAME }}_amd64.exe
+            dist/${{ env.BRAND_APP_NAME }}_arm64.exe
+            dist/*-tui_amd64.exe
+            dist/*-tui_arm64.exe
+            dist/*-tool_amd64.exe
+            dist/*-tool_arm64.exe
+            dist/*-cli_amd64.exe
+            dist/*-cli_arm64.exe
+            dist/maclaw-tui_amd64.exe
+            dist/maclaw-tui_arm64.exe
+            dist/maclaw-tool_amd64.exe
+            dist/maclaw-tool_arm64.exe
+            dist/maclaw-cli_amd64.exe
+            dist/maclaw-cli_arm64.exe
+            dist/maclaw-acp-bridge_amd64.exe
+            dist/maclaw-acp-bridge_arm64.exe
+            dist/maclawsrv-Setup.exe
+            dist/maclawsrv_amd64.exe
+            dist/maclawsrv_arm64.exe
+            dist/maclaw-data-srv-Setup.exe
+            dist/maclaw-data-srv_amd64.exe
+            dist/maclaw-data-srv_arm64.exe
+            dist/srvdemo_amd64.exe
+            dist/srvdemo_arm64.exe
+            vscode-ext/maclaw-acp-*.vsix
+
+
+
+  # ============================================================
+  # Ins-maclaw: small native bootstrap installer for all platforms
+  # ============================================================
+  build-ins-maclaw:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install goversioninfo
+        shell: pwsh
+        run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+
+      - name: Sync Ins-maclaw assets
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ./Ins-maclaw/sync-assets.ps1
+
+      - name: Test Ins-maclaw bootstrap app
+        shell: pwsh
+        run: go test ./Ins-maclaw -count=1
+
+      - name: Vet Ins-maclaw bootstrap app
+        shell: pwsh
+        run: go vet ./Ins-maclaw
+
+      - name: Build Ins-maclaw bootstrap installers
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ./Ins-maclaw/build.ps1
+
+      - name: Upload Ins-maclaw bootstrap artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ins-maclaw-artifacts
+          if-no-files-found: error
+          path: dist/Ins-maclaw/*
+
+  # ============================================================
+  # TigerProxy: Windows NSIS + macOS PKG + Linux AppImage
+  # ============================================================
+  build-tigerproxy:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            goos: windows
+          - os: macos-latest
+            goos: darwin
+          - os: ubuntu-24.04
+            goos: linux
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Extract version
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [[ "$TAG" =~ ^[Vv]([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            PYTHON_BIN="${PYTHON:-}"
+            if [ -z "$PYTHON_BIN" ]; then
+              if command -v python3 >/dev/null 2>&1; then
+                PYTHON_BIN=python3
+              elif command -v python >/dev/null 2>&1; then
+                PYTHON_BIN=python
+              else
+                echo "Python is required to read TigerProxy/wails.json" >&2
+                exit 1
+              fi
+            fi
+            VERSION=$("$PYTHON_BIN" -c "import json; print(json.load(open('TigerProxy/wails.json', encoding='utf-8'))['info']['productVersion'])")
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "TigerProxy version: $VERSION"
+
+      # ---- Windows ----
+      - name: Install goversioninfo (Windows)
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+
+      - name: Build TigerProxy Windows
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $iconPath = "TigerProxy/assets/maclaw.ico"
+          $manifest = Get-Content build/windows/wails.exe.manifest -Raw
+          $manifest = $manifest.Replace('{{.Name}}', 'TigerProxy').Replace('{{.Info.ProductVersion}}', $env:VERSION)
+          [System.IO.File]::WriteAllText("build/windows/wails.exe.manifest.tmp", $manifest, [System.Text.UTF8Encoding]::new($false))
+          $parts = $env:VERSION.Split('.')
+          $major = [int]$parts[0]; $minor = [int]$parts[1]; $patch = [int]$parts[2]
+          $build = if ($parts.Length -ge 4) { [int]$parts[3] } else { 0 }
+          $versionInfo = @{
+            FixedFileInfo = @{
+              FileVersion    = @{ Major=$major; Minor=$minor; Patch=$patch; Build=$build }
+              ProductVersion = @{ Major=$major; Minor=$minor; Patch=$patch; Build=$build }
+            }
+            StringFileInfo = @{
+              CompanyName='QianXin'; FileDescription='TigerProxy'; FileVersion=$env:VERSION
+              ProductName='TigerProxy'; ProductVersion=$env:VERSION; LegalCopyright='Copyright (C) 2026 QianXin'
+            }
+            VarFileInfo = @{ Translation = @{ LangID='0409'; CharsetID='04B0' } }
+          } | ConvertTo-Json -Depth 6
+          [System.IO.File]::WriteAllText("build/windows/versioninfo.json.tmp", $versionInfo, [System.Text.UTF8Encoding]::new($false))
+
+          $goversioninfo = Join-Path (go env GOPATH) "bin/goversioninfo.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # amd64
+          & $goversioninfo -64 -icon $iconPath -manifest build/windows/wails.exe.manifest.tmp -o TigerProxy/resource_windows_amd64.syso build/windows/versioninfo.json.tmp
+          $env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
+          go build -tags "desktop,production,oem_qianxin" -ldflags "-s -w -H windowsgui" -o "dist/TigerProxy_amd64.exe" ./TigerProxy/
+          Remove-Item TigerProxy/resource_windows_amd64.syso -ErrorAction SilentlyContinue
+
+          # arm64
+          & $goversioninfo -64 -arm -icon $iconPath -manifest build/windows/wails.exe.manifest.tmp -o TigerProxy/resource_windows_arm64.syso build/windows/versioninfo.json.tmp
+          $env:GOARCH='arm64'
+          go build -tags "desktop,production,oem_qianxin" -ldflags "-s -w -H windowsgui" -o "dist/TigerProxy_arm64.exe" ./TigerProxy/
+          Remove-Item TigerProxy/resource_windows_arm64.syso -ErrorAction SilentlyContinue
+          Remove-Item build/windows/wails.exe.manifest.tmp, build/windows/versioninfo.json.tmp -ErrorAction SilentlyContinue
+
+      - name: Install NSIS (Windows)
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          # Same resilience as the desktop job: try the community feed once,
+          # then fall back to the pinned SourceForge build. During feed
+          # incidents the CDN route is the only one that works.
+          $nsisPath = $null
+          choco install nsis -y --no-progress
+          Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1" -ErrorAction SilentlyContinue
+          refreshenv
+          $nsisPath = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $nsisPath) {
+            $nsisPath = @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe",
+              (Join-Path $env:ChocolateyInstall "bin\makensis.exe")
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $nsisPath) {
+            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
+            $dst = Join-Path $env:RUNNER_TEMP "nsis"
+            $url = "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10.zip"
+            Write-Host "choco route failed; downloading NSIS 3.10 directly"
+            for ($dl = 1; $dl -le 3 -and -not (Test-Path $zip); $dl++) {
+              curl.exe -L --fail --retry 2 --connect-timeout 20 --max-time 180 -o $zip $url
+              if (-not (Test-Path $zip)) {
+                Write-Host "NSIS download failed (attempt $dl/3); retrying in 10s"
+                Start-Sleep -Seconds 10
+              }
+            }
+            if (Test-Path $zip) {
+              Expand-Archive -Path $zip -DestinationPath $dst -Force
+              $nsisPath = (Get-ChildItem -Path $dst -Recurse -Filter makensis.exe | Select-Object -First 1).FullName
+            }
+          }
+          if (-not $nsisPath) { Write-Error "NSIS not found"; exit 1 }
+          echo "NSIS_PATH=$nsisPath" >> $env:GITHUB_ENV
+
+      - name: Create TigerProxy NSIS installer (Windows)
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          & $env:NSIS_PATH /DINFO_PROJECTNAME="TigerProxy" `
+                  /DPRODUCT_EXECUTABLE="TigerProxy.exe" `
+                  /DINFO_PRODUCTNAME="TigerProxy" `
+                  /DINFO_COMPANYNAME="QianXin" `
+                  /DINFO_COPYRIGHT="Copyright (C) 2026 QianXin" `
+                  /DINFO_PRODUCTVERSION="$env:VERSION" `
+                  /DARG_WAILS_AMD64_BINARY="$root\dist\TigerProxy_amd64.exe" `
+                  /DARG_WAILS_ARM64_BINARY="$root\dist\TigerProxy_arm64.exe" `
+                  /DMUI_ICON_PATH="$root\TigerProxy\assets\maclaw.ico" `
+                  build/windows/installer/tigerproxy.nsi
+
+      # ---- macOS ----
+      - name: Build TigerProxy macOS
+        if: matrix.goos == 'darwin'
+        run: |
+          mkdir -p dist build/bin
+          # macos-latest is an ARM runner. Force clang to compile each CGO
+          # object for the target architecture before lipo joins the binaries.
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          for ARCH in amd64 arm64; do
+            CLANG_ARCH=$([ "$ARCH" = "amd64" ] && echo x86_64 || echo arm64)
+            CC="clang -arch $CLANG_ARCH" \
+            CXX="clang++ -arch $CLANG_ARCH" \
+            CGO_CFLAGS="-arch $CLANG_ARCH" \
+            CGO_LDFLAGS="-arch $CLANG_ARCH -weak_framework UniformTypeIdentifiers" \
+            CGO_ENABLED=1 GOOS=darwin GOARCH="$ARCH" \
+              go build -tags "desktop,production,oem_qianxin" -ldflags "-s -w" -o "build/bin/TigerProxy_$ARCH" ./TigerProxy/
+          done
+          lipo -create -output "build/bin/TigerProxy" "build/bin/TigerProxy_amd64" "build/bin/TigerProxy_arm64"
+
+      - name: Create TigerProxy macOS App Bundle & PKG
+        if: matrix.goos == 'darwin'
+        run: |
+          BUNDLE="dist/TigerProxy.app"
+          mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
+          cp "build/bin/TigerProxy" "$BUNDLE/Contents/MacOS/TigerProxy"
+          chmod +x "$BUNDLE/Contents/MacOS/TigerProxy"
+
+          # Generate icns if source PNG is available
+          if [ -f "build/appicon.png" ]; then
+            ICONSET=build/tp_iconset.iconset
+            mkdir -p "$ICONSET"
+            for sz in 16 32 128 256 512; do
+              sips -z $sz $sz "build/appicon.png" --out "$ICONSET/icon_${sz}x${sz}.png" > /dev/null
+            done
+            cp "$ICONSET/icon_32x32.png" "$ICONSET/icon_16x16@2x.png"
+            cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+            cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+            iconutil -c icns "$ICONSET" -o "$BUNDLE/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+            rm -rf "$ICONSET"
+          fi
+
+          cat > "$BUNDLE/Contents/Info.plist" <<PEOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleName</key><string>TigerProxy</string>
+            <key>CFBundleExecutable</key><string>TigerProxy</string>
+            <key>CFBundleIdentifier</key><string>com.qianxin.tigerproxy</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSUIElement</key><true/>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+          </dict></plist>
+          PEOF
+
+          # PKG with postinstall script for LaunchAgent autostart
+          mkdir -p build/tp_pkg_scripts build/tp_pkg_root/Applications
+          cp -R "$BUNDLE" "build/tp_pkg_root/Applications/"
+
+          cat > build/tp_pkg_scripts/postinstall <<'SCRIPT'
+          #!/bin/bash
+          CURRENT_USER=$(stat -f "%Su" /dev/console)
+          CURRENT_HOME=$(dscl . -read /Users/$CURRENT_USER NFSHomeDirectory | awk '{print $2}')
+          LA_DIR="$CURRENT_HOME/Library/LaunchAgents"
+          mkdir -p "$LA_DIR"
+          cat > "$LA_DIR/com.qianxin.tigerproxy.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>Label</key><string>com.qianxin.tigerproxy</string>
+            <key>ProgramArguments</key><array>
+              <string>/Applications/TigerProxy.app/Contents/MacOS/TigerProxy</string>
+              <string>--hidden</string>
+            </array>
+            <key>RunAtLoad</key><true/>
+            <key>KeepAlive</key><false/>
+          </dict></plist>
+          PLIST
+          chown $CURRENT_USER "$LA_DIR/com.qianxin.tigerproxy.plist"
+          su $CURRENT_USER -c "launchctl load '$LA_DIR/com.qianxin.tigerproxy.plist'" 2>/dev/null || true
+          exit 0
+          SCRIPT
+          chmod +x build/tp_pkg_scripts/postinstall
+
+          pkgbuild --root build/tp_pkg_root \
+                   --scripts build/tp_pkg_scripts \
+                   --identifier com.qianxin.tigerproxy \
+                   --version "$VERSION" \
+                   --install-location / \
+                   "dist/TigerProxy-Universal.pkg"
+
+      # ---- Linux ----
+      - name: Install TigerProxy Linux GUI build dependencies
+        if: matrix.goos == 'linux'
+        run: |
+          # Ubuntu mirrors occasionally accept the connection and never
+          # answer, which used to hang a job indefinitely. Bound each
+          # attempt and retry a few times before giving up.
+          for attempt in 1 2 3; do
+            sudo timeout 180 apt-get update -o Acquire::Retries=2 && break
+            echo "apt-get update failed (attempt $attempt/3); retrying in 10s"
+            sleep 10
+          done
+          sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
+          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
+            echo "TP_WAILS_TAGS=desktop,production,oem_qianxin,webkit2_41" >> $GITHUB_ENV
+          else
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev && break || sleep 10; done
+            echo "TP_WAILS_TAGS=desktop,production,oem_qianxin" >> $GITHUB_ENV
+          fi
+          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
+          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
+          # its gtk4 default unless the gtk3 tag is set, so install it on every
+          # linux runner (guard: older runners may lack the package).
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+          fi
+
+      - name: Build TigerProxy Linux
+        if: matrix.goos == 'linux'
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
+            go build -tags "${TP_WAILS_TAGS}" -ldflags "-s -w" -o "dist/TigerProxy_linux_amd64" ./TigerProxy/
+
+      - name: Create TigerProxy AppImage (Linux)
+        if: matrix.goos == 'linux'
+        run: |
+          wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -O appimagetool
+          chmod +x appimagetool
+
+          APPDIR="dist/TigerProxy.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+
+          cp dist/TigerProxy_linux_amd64 "$APPDIR/usr/bin/tigerproxy"
+          chmod +x "$APPDIR/usr/bin/tigerproxy"
+
+          cat > "$APPDIR/tigerproxy.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=TigerProxy
+          Exec=tigerproxy
+          Icon=tigerproxy
+          Terminal=false
+          Categories=Network;Utility;
+          Comment=CodeGen protocol proxy
+          X-AppImage-Version=${VERSION}
+          EOF
+          # Strip leading whitespace from heredoc
+          sed -i 's/^          //' "$APPDIR/tigerproxy.desktop"
+          cp "$APPDIR/tigerproxy.desktop" "$APPDIR/usr/share/applications/"
+
+          # Icon
+          if [ -f "build/appicon.png" ]; then
+            cp build/appicon.png "$APPDIR/tigerproxy.png"
+          else
+            # Minimal placeholder
+            convert -size 256x256 xc:navy "$APPDIR/tigerproxy.png" 2>/dev/null || printf '' > "$APPDIR/tigerproxy.png"
+          fi
+          cp "$APPDIR/tigerproxy.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/tigerproxy.png"
+
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/bash
+          SELF=$(readlink -f "$0")
+          HERE=${SELF%/*}
+          exec "${HERE}/usr/bin/tigerproxy" "$@"
+          EOF
+          sed -i 's/^          //' "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream "$APPDIR" "dist/TigerProxy-x86_64.AppImage"
+
+      # ---- Upload ----
+      - name: Upload TigerProxy Windows installer
+        if: matrix.goos == 'windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tigerproxy-windows-installer
+          if-no-files-found: error
+          path: dist/TigerProxy-Setup.exe
+
+      - name: Upload TigerProxy macOS installer
+        if: matrix.goos == 'darwin'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tigerproxy-macos-installer
+          if-no-files-found: error
+          path: dist/TigerProxy-Universal.pkg
+
+      - name: Upload TigerProxy Linux installer
+        if: matrix.goos == 'linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tigerproxy-linux-installer
+          if-no-files-found: error
+          path: dist/TigerProxy-x86_64.AppImage
+
+  # ============================================================
+  # macOS: GUI universal binary + PKG + TUI/tool (darwin)
+  # ============================================================
+  build-macos:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute brand variables
+        run: |
+          BRAND="${{ matrix.brand }}"
+          if [ -n "$BRAND" ]; then
+            BRAND_FILE_NAME=""
+            # Brand display name mapping (case instead of declare -A for macOS bash 3.x compat)
+            case "$BRAND" in
+              qianxin) DISPLAY_NAME="TigerClaw"; ICON_PNG="assets/qianxin.png" ;;
+              metastaff) BRAND_FILE_NAME="MetaStaff"; DISPLAY_NAME="鏅哄憳 MetaStaff"; ICON_PNG="build/appicon.png" ;;
+              *)       DISPLAY_NAME="$BRAND"; ICON_PNG="assets/${BRAND}.png" ;;
+            esac
+            [ -n "$BRAND_FILE_NAME" ] || BRAND_FILE_NAME="$DISPLAY_NAME"
+            echo "BRAND_TAG=oem_${BRAND}" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=${ICON_PNG}" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${BRAND_FILE_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${DISPLAY_NAME}" >> $GITHUB_ENV
+          else
+            echo "BRAND_TAG=" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=build/appicon.png" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${APP_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${APP_NAME}" >> $GITHUB_ENV
+          fi
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            guiapp/frontend/package-lock.json
+            vscode-ext/package-lock.json
+
+      - name: Extract version (prefer git tag, then version.ts, then wails.json)
+        run: |
+          # Shared resolver: tag > version.ts > wails.json(+build_number).
+          node scripts/resolve-release-version.mjs "${{ github.ref_name }}" >> "$GITHUB_ENV"
+          # shellcheck: VERSION is loaded for subsequent steps via GITHUB_ENV
+          grep -E '^(VERSION|VERSION_SOURCE)=' "$GITHUB_ENV" || true
+
+      - name: Build frontend
+        run: |
+          # Match the Windows batch builds and prevent stale chunks entering go:embed.
+          rm -rf guiapp/frontend/dist
+          cd guiapp/frontend
+          npm ci --cache ./.npm_cache
+          npm run build
+          cd ../..
+          printf '%s\n%s\n' "$VERSION" "${{ github.sha }}" > guiapp/frontend/dist/.build-stamp
+          # OEM brands (TigerClaw/MetaStaff) share this embed; fail if welcome page is stale/old.
+          node scripts/verify-frontend-welcome.mjs --dist guiapp/frontend/dist
+
+      - name: Build VS Code extension VSIX
+        run: |
+          # Same embedded-asset refresh as the Windows job; must run before the
+          # Go GUI build below (go:embed guiapp/vscode_ext_asset).
+          cd vscode-ext
+          npm ci --cache ./.npm_cache
+          npm run package
+          cd ..
+
+      - name: Build macOS GUI binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          mkdir -p dist build/bin
+          GUI_TAGS="desktop,production"
+          if [ -n "$BRAND_TAG" ]; then GUI_TAGS="${GUI_TAGS},${BRAND_TAG}"; fi
+          OUT_NAME="${BRAND_APP_NAME}"
+          # .build-stamp invalidates //go:embed without full -a rebuild.
+          CGO_ENABLED=1 CGO_LDFLAGS="-weak_framework UniformTypeIdentifiers" \
+            GOOS=darwin GOARCH=amd64 \
+            go build -tags "${GUI_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o "build/bin/${OUT_NAME}_amd64" ./cmd/maclaw-gui/
+          CGO_ENABLED=1 CGO_LDFLAGS="-weak_framework UniformTypeIdentifiers" \
+            GOOS=darwin GOARCH=arm64 \
+            go build -tags "${GUI_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o "build/bin/${OUT_NAME}_arm64" ./cmd/maclaw-gui/
+          node scripts/verify-frontend-welcome.mjs --binary "build/bin/${OUT_NAME}_arm64"
+          # Native arch smoke: the binary must load and print its version.
+          "build/bin/${OUT_NAME}_arm64" --version
+
+      - name: Build TUI, CLI & VS Code ACP bridge (darwin)
+        run: |
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+          TUI_TAGS=""
+          if [ -n "$BRAND_TAG" ]; then TUI_TAGS="$BRAND_TAG"; fi
+          OUT_PREFIX=$(echo "$BRAND_APP_NAME" | tr '[:upper:]' '[:lower:]')
+          for ARCH in amd64 arm64; do
+            if [ -n "$TUI_TAGS" ]; then
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-tui_${ARCH}_darwin" ./tui/
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-tool_${ARCH}_darwin" ./cmd/maclaw-tool/
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-cli_${ARCH}_darwin" ./maclaw-cli/
+            else
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-tui_${ARCH}_darwin" ./tui/
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-tool_${ARCH}_darwin" ./cmd/maclaw-tool/
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-cli_${ARCH}_darwin" ./maclaw-cli/
+            fi
+            # The bundled VS Code extension and ACP client both require this helper.
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+              go build -ldflags "$LDFLAGS" -o "dist/maclaw-acp-bridge_${ARCH}_darwin" ./cmd/maclaw-acp-bridge/
+          done
+
+      - name: Build maclawsrv, datasrv & srvdemo (default brand only, darwin)
+        if: matrix.brand == ''
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          COMMIT=$(git rev-parse --short HEAD)
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SRV_LDFLAGS="-s -w -X main.serviceVersion=${VERSION} -X main.serviceCommit=${COMMIT} -X main.serviceBuiltAt=${BUILT_AT}"
+          DATA_SRV_LDFLAGS="-s -w -X main.serviceVersion=${VERSION}"
+          # maclawsrv: pure Go server, CGO_ENABLED=0
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+              go build -ldflags "$SRV_LDFLAGS" -o "dist/maclawsrv_${ARCH}_darwin" ./MaClawSrv/
+            # datasrv is a separate Go module under datasrv/, build from that directory
+            (cd datasrv && CGO_ENABLED=0 GOOS=darwin GOARCH=$ARCH \
+              go build -ldflags "$DATA_SRV_LDFLAGS" -o "../dist/maclaw-data-srv_${ARCH}_darwin" ./cmd/maclaw-data-srv/)
+          done
+          # srvdemo: Wails GUI app (pre-committed frontend)
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=1 CGO_LDFLAGS="-weak_framework UniformTypeIdentifiers" \
+              GOOS=darwin GOARCH=$ARCH \
+              go build -tags "desktop,production" -ldflags "-s -w" -o "dist/srvdemo_${ARCH}_darwin" ./srvdemo/
+          done
+
+      - name: Generate .icns
+        run: |
+          ICON_SRC="${BRAND_ICON_PNG}"
+          if [ -f "$ICON_SRC" ]; then
+            ICONSET=build/appicon.iconset
+            mkdir -p "$ICONSET"
+            for sz in 16 32 64 128 256 512 1024; do
+              sips -z $sz $sz "$ICON_SRC" --out "$ICONSET/icon_${sz}x${sz}.png" > /dev/null
+            done
+            # Retina variants
+            cp "$ICONSET/icon_32x32.png"   "$ICONSET/icon_16x16@2x.png"
+            cp "$ICONSET/icon_64x64.png"   "$ICONSET/icon_32x32@2x.png"
+            cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+            cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+            cp "$ICONSET/icon_1024x1024.png" "$ICONSET/icon_512x512@2x.png"
+            rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"
+            iconutil -c icns "$ICONSET" -o build/AppIcon.icns
+            cp build/AppIcon.icns build/iconfile.icns
+            rm -rf "$ICONSET"
+          fi
+
+      - name: Create App Bundles & Universal Binary
+        run: |
+          IDENTIFIER="com.wails.MaClaw"
+          OUT_NAME="${BRAND_APP_NAME}"
+          DISPLAY_NAME="${BRAND_DISPLAY_NAME}"
+          for ARCH in amd64 arm64; do
+            BUNDLE="dist/${OUT_NAME}_${ARCH}.app"
+            mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
+            cp "build/bin/${OUT_NAME}_${ARCH}" "$BUNDLE/Contents/MacOS/${OUT_NAME}"
+            cp "dist/maclaw-acp-bridge_${ARCH}_darwin" "$BUNDLE/Contents/MacOS/maclaw-acp-bridge"
+            chmod +x "$BUNDLE/Contents/MacOS/${OUT_NAME}"
+            chmod +x "$BUNDLE/Contents/MacOS/maclaw-acp-bridge"
+            [ -f build/AppIcon.icns ] && cp build/AppIcon.icns "$BUNDLE/Contents/Resources/"
+            cat > "$BUNDLE/Contents/Info.plist" <<PEOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleName</key><string>${DISPLAY_NAME}</string>
+            <key>CFBundleExecutable</key><string>${OUT_NAME}</string>
+            <key>CFBundleIdentifier</key><string>${IDENTIFIER}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><string>true</string>
+            <key>NSDesktopFolderUsageDescription</key><string>${DISPLAY_NAME} needs access to your Desktop folder to manage project files.</string>
+            <key>NSDocumentsFolderUsageDescription</key><string>${DISPLAY_NAME} needs access to your Documents folder to manage project files.</string>
+            <key>NSDownloadsFolderUsageDescription</key><string>${DISPLAY_NAME} needs access to your Downloads folder to install tools and updates.</string>
+            <key>NSLocalNetworkUsageDescription</key><string>${DISPLAY_NAME} uses local network to discover and connect to Hub services.</string>
+            <key>NSScreenCaptureUsageDescription</key><string>${DISPLAY_NAME} needs screen recording permission to capture screenshots for remote coding sessions.</string>
+          </dict></plist>
+          PEOF
+            # Strip leading whitespace from plist (heredoc indentation artifact)
+            sed -i '' 's/^[[:space:]]*//' "$BUNDLE/Contents/Info.plist"
+          done
+          # Universal
+          UBUNDLE="dist/${OUT_NAME}.app"
+          mkdir -p "$UBUNDLE/Contents/MacOS" "$UBUNDLE/Contents/Resources"
+          lipo -create "build/bin/${OUT_NAME}_amd64" "build/bin/${OUT_NAME}_arm64" \
+            -output "$UBUNDLE/Contents/MacOS/${OUT_NAME}"
+          lipo -create "dist/maclaw-acp-bridge_amd64_darwin" "dist/maclaw-acp-bridge_arm64_darwin" \
+            -output "$UBUNDLE/Contents/MacOS/maclaw-acp-bridge"
+          chmod +x "$UBUNDLE/Contents/MacOS/maclaw-acp-bridge"
+          cp "dist/${OUT_NAME}_arm64.app/Contents/Info.plist" "$UBUNDLE/Contents/Info.plist"
+          cp -R "dist/${OUT_NAME}_arm64.app/Contents/Resources/" "$UBUNDLE/Contents/Resources/"
+
+      - name: Verify VS Code ACP bridge payload (macOS)
+        run: |
+          OUT_NAME="${BRAND_APP_NAME}"
+          for ARCH in amd64 arm64; do
+            BRIDGE="dist/${OUT_NAME}_${ARCH}.app/Contents/MacOS/maclaw-acp-bridge"
+            test -x "$BRIDGE"
+            if [ "$ARCH" = "amd64" ]; then EXPECTED_ARCH="x86_64"; else EXPECTED_ARCH="arm64"; fi
+            test "$(lipo -archs "$BRIDGE")" = "$EXPECTED_ARCH"
+          done
+          BRIDGE="dist/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
+          test -x "$BRIDGE"
+          ARCHS="$(lipo -archs "$BRIDGE")"
+          test "$ARCHS" = "x86_64 arm64" -o "$ARCHS" = "arm64 x86_64"
+          "$BRIDGE" --version
+
+      - name: Check code signing availability
+        id: check-signing
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE_BASE64" ]; then
+            echo "available=true" >> $GITHUB_OUTPUT
+          else
+            echo "available=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Code Sign macOS App Bundles
+        if: steps.check-signing.outputs.available == 'true'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          IDENTIFIER="com.wails.MaClaw"
+          OUT_NAME="${BRAND_APP_NAME}"
+          # Setup temporary keychain
+          KEYCHAIN_PWD="$(openssl rand -hex 16)"
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          echo "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
+            -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Sign all bundles
+          for BUNDLE in "dist/${OUT_NAME}_amd64.app" "dist/${OUT_NAME}_arm64.app" "dist/${OUT_NAME}.app"; do
+            if [ -d "$BUNDLE" ]; then
+              xattr -cr "$BUNDLE" 2>/dev/null || true
+              codesign --force --sign "MaClaw Dev" --identifier "$IDENTIFIER" \
+                --options runtime --entitlements build/darwin/entitlements.plist \
+                --deep "$BUNDLE"
+              codesign --verify --deep --strict --verbose=2 "$BUNDLE"
+              echo "Signed: $BUNDLE"
+            fi
+          done
+
+      - name: Create PKGs
+        run: |
+          set -euo pipefail
+          IDENTIFIER="com.wails.MaClaw"
+          OUT_NAME="${BRAND_APP_NAME}"
+          for ARCH in amd64 arm64 universal; do
+            if [ "$ARCH" = "universal" ]; then
+              BUNDLE="dist/${OUT_NAME}.app"
+              PKG_NAME="${OUT_NAME}-Universal.pkg"
+              SCRIPTS_DIR="build/scripts_universal"
+            else
+              BUNDLE="dist/${OUT_NAME}_${ARCH}.app"
+              PKG_NAME="${OUT_NAME}-${ARCH}.pkg"
+              [ "$ARCH" = "arm64" ] && SCRIPTS_DIR="build/scripts_arm64" || SCRIPTS_DIR="build/scripts_x64"
+            fi
+            TEMP_ROOT="build/pkg_root_${ARCH}"
+            rm -rf "$TEMP_ROOT"
+            mkdir -p "$TEMP_ROOT/Applications"
+            cp -R "$BUNDLE" "$TEMP_ROOT/Applications/${OUT_NAME}.app"
+            BRIDGE="$TEMP_ROOT/Applications/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
+            test -x "$BRIDGE"
+            chmod +x "$SCRIPTS_DIR/preinstall" "$SCRIPTS_DIR/postinstall"
+            pkgbuild --root "$TEMP_ROOT" --identifier "$IDENTIFIER" --version "$VERSION" \
+              --install-location "/" --scripts "$SCRIPTS_DIR" "dist/${PKG_NAME}"
+            rm -rf "$TEMP_ROOT"
+          done
+
+      - name: Verify VS Code ACP bridge payload in macOS PKGs
+        run: |
+          set -euo pipefail
+          OUT_NAME="${BRAND_APP_NAME}"
+          for ARCH in amd64 arm64 Universal; do
+            PKG="dist/${OUT_NAME}-${ARCH}.pkg"
+            EXPANDED="$RUNNER_TEMP/${OUT_NAME}-${ARCH}-pkg"
+            rm -rf "$EXPANDED"
+            pkgutil --expand-full "$PKG" "$EXPANDED"
+            # `pkgutil --expand-full` on hosted macOS runners fully expands the
+            # component payload, so inspect the installed filesystem directly.
+            # This avoids coupling release checks to private Payload compression.
+            BRIDGE="$EXPANDED/Payload/Applications/${OUT_NAME}.app/Contents/MacOS/maclaw-acp-bridge"
+            if [ ! -x "$BRIDGE" ]; then
+              echo "ACP bridge missing from $PKG: $BRIDGE" >&2
+              find "$EXPANDED" -maxdepth 7 -print >&2
+              exit 1
+            fi
+            if [ "$ARCH" = "Universal" ]; then
+              EXPECTED_ARCHS="x86_64 arm64"
+              ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
+              if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCHS" ] && [ "$ACTUAL_ARCHS" != "arm64 x86_64" ]; then
+                echo "Unexpected universal bridge architectures: $ACTUAL_ARCHS" >&2
+                exit 1
+              fi
+            else
+              [ "$ARCH" = "amd64" ] && EXPECTED_ARCH="x86_64" || EXPECTED_ARCH="arm64"
+              ACTUAL_ARCHS=$(lipo -archs "$BRIDGE")
+              if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCH" ]; then
+                echo "Unexpected $ARCH bridge architectures: $ACTUAL_ARCHS" >&2
+                exit 1
+              fi
+            fi
+            echo "Verified ACP bridge in $PKG ($ACTUAL_ARCHS)"
+          done
+
+      - name: Create DataSrv PKGs (default brand only)
+        if: matrix.brand == ''
+        run: |
+          IDENTIFIER="com.rapidai.maclaw.datasrv"
+          for ARCH in amd64 arm64 universal; do
+            if [ "$ARCH" = "universal" ]; then
+              SRC_BINARY="dist/maclaw-data-srv_universal_darwin"
+              PKG_NAME="maclaw-data-srv-Universal.pkg"
+              if [ ! -f "$SRC_BINARY" ]; then
+                lipo -create "dist/maclaw-data-srv_amd64_darwin" "dist/maclaw-data-srv_arm64_darwin" \
+                  -output "$SRC_BINARY"
+              fi
+            else
+              SRC_BINARY="dist/maclaw-data-srv_${ARCH}_darwin"
+              PKG_NAME="maclaw-data-srv-${ARCH}.pkg"
+            fi
+
+            TEMP_ROOT="build/datasrv_pkg_root_${ARCH}"
+            rm -rf "$TEMP_ROOT"
+            mkdir -p "$TEMP_ROOT/usr/local/bin"
+            cp "$SRC_BINARY" "$TEMP_ROOT/usr/local/bin/maclaw-data-srv"
+            chmod 755 "$TEMP_ROOT/usr/local/bin/maclaw-data-srv"
+            pkgbuild --root "$TEMP_ROOT" --identifier "$IDENTIFIER" --version "$VERSION" \
+              --install-location "/" "dist/${PKG_NAME}"
+            rm -rf "$TEMP_ROOT"
+          done
+
+      - name: Create MaClawSrv PKGs (default brand only)
+        if: matrix.brand == ''
+        run: |
+          IDENTIFIER="com.rapidai.maclaw.srv"
+          for ARCH in amd64 arm64 universal; do
+            if [ "$ARCH" = "universal" ]; then
+              SRC_BINARY="dist/maclawsrv_universal_darwin"
+              PKG_NAME="maclawsrv-Universal.pkg"
+              if [ ! -f "$SRC_BINARY" ]; then
+                lipo -create "dist/maclawsrv_amd64_darwin" "dist/maclawsrv_arm64_darwin" \
+                  -output "$SRC_BINARY"
+              fi
+            else
+              SRC_BINARY="dist/maclawsrv_${ARCH}_darwin"
+              PKG_NAME="maclawsrv-${ARCH}.pkg"
+            fi
+
+            TEMP_ROOT="build/maclawsrv_pkg_root_${ARCH}"
+            SCRIPTS_DIR="build/maclawsrv_pkg_scripts_${ARCH}"
+            rm -rf "$TEMP_ROOT" "$SCRIPTS_DIR"
+            mkdir -p "$TEMP_ROOT/usr/local/bin"
+            cp "$SRC_BINARY" "$TEMP_ROOT/usr/local/bin/maclawsrv"
+            chmod 755 "$TEMP_ROOT/usr/local/bin/maclawsrv"
+            mkdir -p "$SCRIPTS_DIR"
+            cat > "$SCRIPTS_DIR/postinstall" <<'EOF'
+          #!/bin/sh
+          set -e
+
+          LABEL="com.rapidai.maclaw.srv"
+          PLIST="/Library/LaunchDaemons/${LABEL}.plist"
+          DATA_ROOT="/Library/Application Support/MaClawSrv"
+          LOG_DIR="/Library/Logs/MaClawSrv"
+
+          make_secret() {
+              BYTES="$1"
+              if command -v openssl >/dev/null 2>&1; then
+                  openssl rand -hex "$BYTES"
+                  return
+              fi
+              uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]'
+          }
+
+          ADMIN_SECRET="$(make_secret 24)"
+          TOKEN_SECRET="$(make_secret 32)"
+          if [ -f "$PLIST" ]; then
+              OLD_ADMIN_SECRET="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:MACLAW_ADMIN_SECRET' "$PLIST" 2>/dev/null || true)"
+              OLD_TOKEN_SECRET="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:MACLAW_TOKEN_SECRET' "$PLIST" 2>/dev/null || true)"
+              [ -n "$OLD_ADMIN_SECRET" ] && ADMIN_SECRET="$OLD_ADMIN_SECRET"
+              [ -n "$OLD_TOKEN_SECRET" ] && TOKEN_SECRET="$OLD_TOKEN_SECRET"
+          fi
+
+          mkdir -p "$DATA_ROOT" "$LOG_DIR"
+          chown root:wheel "$DATA_ROOT" "$LOG_DIR"
+          chmod 700 "$DATA_ROOT"
+          chmod 755 "$LOG_DIR"
+
+          if launchctl print "system/${LABEL}" >/dev/null 2>&1; then
+              launchctl bootout system "$PLIST" >/dev/null 2>&1 || true
+          fi
+
+          cat > "$PLIST" <<PLIST_EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>Label</key>
+              <string>${LABEL}</string>
+              <key>ProgramArguments</key>
+              <array>
+                  <string>/usr/local/bin/maclawsrv</string>
+              </array>
+              <key>RunAtLoad</key>
+              <true/>
+              <key>KeepAlive</key>
+              <true/>
+              <key>EnvironmentVariables</key>
+              <dict>
+                  <key>MACLAW_ADMIN_SECRET</key>
+                  <string>${ADMIN_SECRET}</string>
+                  <key>MACLAW_TOKEN_SECRET</key>
+                  <string>${TOKEN_SECRET}</string>
+                  <key>MACLAW_DATA_ROOT</key>
+                  <string>${DATA_ROOT}</string>
+              </dict>
+              <key>StandardOutPath</key>
+              <string>/Library/Logs/MaClawSrv/maclawsrv.log</string>
+              <key>StandardErrorPath</key>
+              <string>/Library/Logs/MaClawSrv/maclawsrv.err.log</string>
+          </dict>
+          </plist>
+          PLIST_EOF
+
+          chown root:wheel "$PLIST"
+          chmod 600 "$PLIST"
+          launchctl bootstrap system "$PLIST"
+          launchctl enable "system/${LABEL}"
+          launchctl kickstart -k "system/${LABEL}"
+          exit 0
+          EOF
+            sed -i '' 's/^[[:space:]]*//' "$SCRIPTS_DIR/postinstall"
+            chmod 755 "$SCRIPTS_DIR/postinstall"
+            pkgbuild --root "$TEMP_ROOT" --scripts "$SCRIPTS_DIR" --identifier "$IDENTIFIER" --version "$VERSION" \
+              --install-location "/" "dist/${PKG_NAME}"
+            rm -rf "$TEMP_ROOT" "$SCRIPTS_DIR"
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-artifacts-${{ matrix.brand || 'default' }}
+          path: |
+            dist/${{ env.BRAND_APP_NAME }}-Universal.pkg
+            dist/${{ env.BRAND_APP_NAME }}-amd64.pkg
+            dist/${{ env.BRAND_APP_NAME }}-arm64.pkg
+            dist/*-tui_amd64_darwin
+            dist/*-tui_arm64_darwin
+            dist/*-tool_amd64_darwin
+            dist/*-tool_arm64_darwin
+            dist/*-cli_amd64_darwin
+            dist/*-cli_arm64_darwin
+            dist/maclaw-tui_amd64_darwin
+            dist/maclaw-tui_arm64_darwin
+            dist/maclaw-tool_amd64_darwin
+            dist/maclaw-tool_arm64_darwin
+            dist/maclaw-cli_amd64_darwin
+            dist/maclaw-cli_arm64_darwin
+            dist/maclaw-acp-bridge_amd64_darwin
+            dist/maclaw-acp-bridge_arm64_darwin
+            dist/maclawsrv-Universal.pkg
+            dist/maclawsrv-amd64.pkg
+            dist/maclawsrv-arm64.pkg
+            dist/maclawsrv_amd64_darwin
+            dist/maclawsrv_arm64_darwin
+            dist/maclaw-data-srv-Universal.pkg
+            dist/maclaw-data-srv-amd64.pkg
+            dist/maclaw-data-srv-arm64.pkg
+            dist/maclaw-data-srv_amd64_darwin
+            dist/maclaw-data-srv_arm64_darwin
+            dist/srvdemo_amd64_darwin
+            dist/srvdemo_arm64_darwin
+
+
+  # ============================================================
+  # Linux: GUI (amd64, CGO native) + TUI/tool + AppImage
+  # Build on multiple Ubuntu versions to produce binaries for:
+  #   - Ubuntu 24.04 (webkit2gtk-4.1)
+  #   - Ubuntu 26.04 (webkit2gtk-4.1)
+  #
+  # AppImages bundle WebKit/GTK (see build/linux/package_appimage.sh) so a
+  # remote host — especially a typical Ubuntu 24.04/26.04 hub/VPS — can run the
+  # matching *-u2404.AppImage / *-u2604.AppImage without installing the runner's libwebkit2gtk.
+  # Each job smokes --version and an xvfb window start after packaging.
+  # ============================================================
+  build-linux:
+    strategy:
+      # A single-brand smoke failure must not cancel the sibling builds.
+      fail-fast: false
+      matrix:
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        os_version: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os_version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute brand variables
+        run: |
+          BRAND="${{ matrix.brand }}"
+          if [ -n "$BRAND" ]; then
+            BRAND_FILE_NAME=""
+            case "$BRAND" in
+              qianxin) DISPLAY_NAME="TigerClaw"; ICON_PNG="assets/qianxin.png" ;;
+              metastaff) BRAND_FILE_NAME="MetaStaff"; DISPLAY_NAME="鏅哄憳 MetaStaff"; ICON_PNG="build/appicon.png" ;;
+              *)       DISPLAY_NAME="$BRAND"; ICON_PNG="assets/${BRAND}.png" ;;
+            esac
+            [ -n "$BRAND_FILE_NAME" ] || BRAND_FILE_NAME="$DISPLAY_NAME"
+            echo "BRAND_TAG=oem_${BRAND}" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=${ICON_PNG}" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${BRAND_FILE_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${DISPLAY_NAME}" >> $GITHUB_ENV
+          else
+            echo "BRAND_TAG=" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=build/appicon.png" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${APP_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${APP_NAME}" >> $GITHUB_ENV
+          fi
+
+      - name: Compute OS suffix for artifact naming
+        run: |
+          # Extract Ubuntu version number (e.g. "24.04" from "ubuntu-24.04")
+          OS_VER="${{ matrix.os_version }}"
+          UBUNTU_VER="${OS_VER#ubuntu-}"
+          # Short label for filenames: "u2404", "u2604", etc.
+          UBUNTU_LABEL="u${UBUNTU_VER/./}"
+          echo "UBUNTU_VER=${UBUNTU_VER}" >> $GITHUB_ENV
+          echo "UBUNTU_LABEL=${UBUNTU_LABEL}" >> $GITHUB_ENV
+          # Only build TUI/tool/maclawsrv on the newest runner (avoid duplicate pure-Go artifacts)
+          if [ "${{ matrix.os_version }}" = "ubuntu-26.04" ]; then
+            echo "BUILD_PURE_GO=true" >> $GITHUB_ENV
+          else
+            echo "BUILD_PURE_GO=false" >> $GITHUB_ENV
+          fi
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            guiapp/frontend/package-lock.json
+            vscode-ext/package-lock.json
+
+      - name: Install Linux GUI dependencies
+        run: |
+          # Ubuntu mirrors occasionally accept the connection and never
+          # answer, which used to hang a job indefinitely. Bound each
+          # attempt and retry a few times before giving up.
+          for attempt in 1 2 3; do
+            sudo timeout 180 apt-get update -o Acquire::Retries=2 && break
+            echo "apt-get update failed (attempt $attempt/3); retrying in 10s"
+            sleep 10
+          done
+          sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
+          # Prefer 4.1 (Ubuntu 24.04/26.04), fall back to 4.0 (legacy)
+          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
+            TAGS="desktop,production,webkit2_41"
+            echo "WEBKIT_API=4.1" >> $GITHUB_ENV
+            echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkit2gtk-4.1-0" >> $GITHUB_ENV
+          else
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev && break || sleep 10; done
+            TAGS="desktop,production"
+            echo "WEBKIT_API=4.0" >> $GITHUB_ENV
+            echo "WEBKIT_SONAME=libwebkit2gtk-4.0.so.37" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkit2gtk-4.0-37" >> $GITHUB_ENV
+          fi
+          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
+          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
+          # its gtk4 default unless the gtk3 tag is set, so install it on every
+          # linux runner (guard: older runners may lack the package).
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+          fi
+          if [ -n "$BRAND_TAG" ]; then TAGS="${TAGS},${BRAND_TAG}"; fi
+          echo "WEBKIT_TAGS=${TAGS}" >> $GITHUB_ENV
+          # patchelf: RPATH on the AppDir copy. xvfb + file: smoke the artifact.
+          for attempt in 1 2 3; do sudo apt-get install -y patchelf xvfb file desktop-file-utils && break || sleep 10; done
+
+      - name: Extract version (prefer git tag, then version.ts, then wails.json)
+        run: |
+          # Shared resolver: tag > version.ts > wails.json(+build_number).
+          node scripts/resolve-release-version.mjs "${{ github.ref_name }}" >> "$GITHUB_ENV"
+          # shellcheck: VERSION is loaded for subsequent steps via GITHUB_ENV
+          grep -E '^(VERSION|VERSION_SOURCE)=' "$GITHUB_ENV" || true
+
+      - name: Build frontend
+        run: |
+          # Match the Windows batch builds and prevent stale chunks entering go:embed.
+          rm -rf guiapp/frontend/dist
+          cd guiapp/frontend
+          npm ci --cache ./.npm_cache
+          npm run build
+          cd ../..
+          printf '%s\n%s\n' "$VERSION" "${{ github.sha }}" > guiapp/frontend/dist/.build-stamp
+          # OEM brands (TigerClaw/MetaStaff) share this embed; fail if welcome page is stale/old.
+          node scripts/verify-frontend-welcome.mjs --dist guiapp/frontend/dist
+
+      - name: Build VS Code extension VSIX
+        run: |
+          # Same embedded-asset refresh as the Windows/macOS jobs; must run
+          # before the Go GUI build below (go:embed guiapp/vscode_ext_asset).
+          cd vscode-ext
+          npm ci --cache ./.npm_cache
+          npm run package
+          cd ..
+
+      - name: Build Linux GUI (amd64)
+        run: |
+          mkdir -p dist build/bin
+          OUT_NAME="${BRAND_APP_NAME}"
+          # Include Ubuntu label in binary name so both versions coexist in artifacts
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
+            go build -tags "${WEBKIT_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" \
+            -o "build/bin/${OUT_NAME}_amd64_linux_${UBUNTU_LABEL}" ./cmd/maclaw-gui/
+          # Also copy to the generic name for AppImage packaging
+          cp "build/bin/${OUT_NAME}_amd64_linux_${UBUNTU_LABEL}" "build/bin/${OUT_NAME}_amd64_linux"
+          node scripts/verify-frontend-welcome.mjs --binary "build/bin/${OUT_NAME}_amd64_linux"
+
+      - name: Build TUI & maclaw-tool & maclaw-cli (linux, pure Go 閳?only on newest runner)
+        if: env.BUILD_PURE_GO == 'true'
+        run: |
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+          TUI_TAGS=""
+          if [ -n "$BRAND_TAG" ]; then TUI_TAGS="$BRAND_TAG"; fi
+          OUT_PREFIX=$(echo "$BRAND_APP_NAME" | tr '[:upper:]' '[:lower:]')
+          for ARCH in amd64 arm64; do
+            if [ -n "$TUI_TAGS" ]; then
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-tui_${ARCH}_linux" ./tui/
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-tool_${ARCH}_linux" ./cmd/maclaw-tool/
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -tags "$TUI_TAGS" -ldflags "$LDFLAGS" -o "dist/${OUT_PREFIX}-cli_${ARCH}_linux" ./maclaw-cli/
+            else
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-tui_${ARCH}_linux" ./tui/
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-tool_${ARCH}_linux" ./cmd/maclaw-tool/
+              CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+                go build -ldflags "$LDFLAGS" -o "dist/maclaw-cli_${ARCH}_linux" ./maclaw-cli/
+            fi
+          done
+
+      - name: Build maclawsrv, datasrv & srvdemo (default brand, newest runner only)
+        if: matrix.brand == '' && env.BUILD_PURE_GO == 'true'
+        run: |
+          COMMIT=$(git rev-parse --short HEAD)
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SRV_LDFLAGS="-s -w -X main.serviceVersion=${VERSION} -X main.serviceCommit=${COMMIT} -X main.serviceBuiltAt=${BUILT_AT}"
+          DATA_SRV_LDFLAGS="-s -w -X main.serviceVersion=${VERSION}"
+          # maclawsrv: pure Go server, CGO_ENABLED=0
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+              go build -ldflags "$SRV_LDFLAGS" -o "dist/maclawsrv_${ARCH}_linux" ./MaClawSrv/
+            # datasrv is a separate Go module under datasrv/, build from that directory
+            (cd datasrv && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH \
+              go build -ldflags "$DATA_SRV_LDFLAGS" -o "../dist/maclaw-data-srv_${ARCH}_linux" ./cmd/maclaw-data-srv/)
+          done
+          # srvdemo: Wails GUI app (pre-committed frontend), needs CGO for WebView
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
+            go build -tags "${WEBKIT_TAGS}" -ldflags "-s -w" -o "dist/srvdemo_amd64_linux" ./srvdemo/
+
+      - name: Create AppImage (amd64)
+        run: |
+          # Bundle WebKit/GTK into the AppImage so a remote host can run it.
+          # Artifact names stay MaClaw|TigerClaw|MetaStaff-x86_64-u2404|u2604.AppImage.
+          mkdir -p dist
+          cp "build/bin/${BRAND_APP_NAME}_amd64_linux" \
+            "dist/${BRAND_APP_NAME}_amd64_linux_${UBUNTU_LABEL}"
+          build/linux/package_appimage.sh \
+            --binary "build/bin/${BRAND_APP_NAME}_amd64_linux" \
+            --app-name "${BRAND_APP_NAME}" \
+            --display-name "${BRAND_DISPLAY_NAME}" \
+            --icon "${BRAND_ICON_PNG}" \
+            --arch x86_64 \
+            --ubuntu-ver "${UBUNTU_VER}" \
+            --ubuntu-label "${UBUNTU_LABEL}" \
+            --webkit-api "${WEBKIT_API}" \
+            --webkit-soname "${WEBKIT_SONAME}" \
+            --webkit-pkg "${WEBKIT_PKG}" \
+            --appdir "build/linux/AppDir_amd64" \
+            --output "dist/${BRAND_APP_NAME}-x86_64-${UBUNTU_LABEL}.AppImage"
+
+      - name: Smoke-test Linux GUI AppImage (amd64)
+        env:
+          MACLAW_GUI_SMOKE_REQUIRE_XVFB: "1"
+        run: |
+          build/linux/smoke_gui.sh \
+            --appimage "dist/${BRAND_APP_NAME}-x86_64-${UBUNTU_LABEL}.AppImage" \
+            --binary "build/bin/${BRAND_APP_NAME}_amd64_linux"
+
+      - name: Upload Linux GUI artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-gui-${{ matrix.os_version }}-${{ matrix.brand || 'default' }}
+          path: |
+            dist/${{ env.BRAND_APP_NAME }}-x86_64-${{ env.UBUNTU_LABEL }}.AppImage
+            dist/${{ env.BRAND_APP_NAME }}_amd64_linux_${{ env.UBUNTU_LABEL }}
+            build/linux/README.md
+
+      - name: Upload Linux TUI & tool artifacts (newest runner only)
+        if: env.BUILD_PURE_GO == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-tui-${{ matrix.brand || 'default' }}
+          path: |
+            dist/*-tui_amd64_linux
+            dist/*-tui_arm64_linux
+            dist/*-tool_amd64_linux
+            dist/*-tool_arm64_linux
+            dist/*-cli_amd64_linux
+            dist/*-cli_arm64_linux
+            dist/maclaw-tui_amd64_linux
+            dist/maclaw-tui_arm64_linux
+            dist/maclaw-tool_amd64_linux
+            dist/maclaw-tool_arm64_linux
+            dist/maclaw-cli_amd64_linux
+            dist/maclaw-cli_arm64_linux
+
+      - name: Upload Linux server artifacts (default brand, newest runner only)
+        if: matrix.brand == '' && env.BUILD_PURE_GO == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-server
+          path: |
+            dist/maclawsrv_amd64_linux
+            dist/maclawsrv_arm64_linux
+            dist/maclaw-data-srv_amd64_linux
+            dist/maclaw-data-srv_arm64_linux
+            dist/srvdemo_amd64_linux
+
+  # ============================================================
+  # Linux ARM64: GUI (arm64, CGO native) + AppImage
+  # Build on multiple Ubuntu versions for webkit2gtk compatibility.
+  # Same bundling + xvfb smoke as build-linux (see build/linux/README.md).
+  # ============================================================
+  build-linux-arm64:
+    strategy:
+      # A single-brand smoke failure must not cancel the sibling builds:
+      # every arm64 job's log is needed to diagnose GUI startup on arm.
+      fail-fast: false
+      matrix:
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        os_version: [ubuntu-24.04-arm, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.os_version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute brand variables
+        run: |
+          BRAND="${{ matrix.brand }}"
+          if [ -n "$BRAND" ]; then
+            BRAND_FILE_NAME=""
+            case "$BRAND" in
+              qianxin) DISPLAY_NAME="TigerClaw"; ICON_PNG="assets/qianxin.png" ;;
+              metastaff) BRAND_FILE_NAME="MetaStaff"; DISPLAY_NAME="鏅哄憳 MetaStaff"; ICON_PNG="build/appicon.png" ;;
+              *)       DISPLAY_NAME="$BRAND"; ICON_PNG="assets/${BRAND}.png" ;;
+            esac
+            [ -n "$BRAND_FILE_NAME" ] || BRAND_FILE_NAME="$DISPLAY_NAME"
+            echo "BRAND_TAG=oem_${BRAND}" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=${ICON_PNG}" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${BRAND_FILE_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${DISPLAY_NAME}" >> $GITHUB_ENV
+          else
+            echo "BRAND_TAG=" >> $GITHUB_ENV
+            echo "BRAND_ICON_PNG=build/appicon.png" >> $GITHUB_ENV
+            echo "BRAND_APP_NAME=${APP_NAME}" >> $GITHUB_ENV
+            echo "BRAND_DISPLAY_NAME=${APP_NAME}" >> $GITHUB_ENV
+          fi
+
+      - name: Compute OS suffix for artifact naming
+        run: |
+          # Extract Ubuntu version number (e.g. "24.04" from "ubuntu-24.04-arm")
+          OS_VER="${{ matrix.os_version }}"
+          UBUNTU_VER=$(echo "$OS_VER" | sed 's/ubuntu-//;s/-arm//')
+          UBUNTU_LABEL="u${UBUNTU_VER/./}"
+          echo "UBUNTU_VER=${UBUNTU_VER}" >> $GITHUB_ENV
+          echo "UBUNTU_LABEL=${UBUNTU_LABEL}" >> $GITHUB_ENV
+          # Only build srvdemo on the newest runner (avoid duplicate artifacts)
+          if [ "${{ matrix.os_version }}" = "ubuntu-26.04-arm" ]; then
+            echo "BUILD_SRVDEMO=true" >> $GITHUB_ENV
+          else
+            echo "BUILD_SRVDEMO=false" >> $GITHUB_ENV
+          fi
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            guiapp/frontend/package-lock.json
+            vscode-ext/package-lock.json
+
+      - name: Install Linux GUI dependencies
+        run: |
+          # Ubuntu mirrors occasionally accept the connection and never
+          # answer, which used to hang a job indefinitely. Bound each
+          # attempt and retry a few times before giving up.
+          for attempt in 1 2 3; do
+            sudo timeout 180 apt-get update -o Acquire::Retries=2 && break
+            echo "apt-get update failed (attempt $attempt/3); retrying in 10s"
+            sleep 10
+          done
+          sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
+          # Prefer 4.1 (Ubuntu 24.04/26.04), fall back to 4.0 (legacy)
+          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+            sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+            TAGS="desktop,production,webkit2_41"
+            echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkit2gtk-4.1-0" >> $GITHUB_ENV
+            echo "WEBKIT_API=4.1" >> $GITHUB_ENV
+          else
+            sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
+            TAGS="desktop,production"
+            echo "WEBKIT_SONAME=libwebkit2gtk-4.0.so.37" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkit2gtk-4.0-37" >> $GITHUB_ENV
+            echo "WEBKIT_API=4.0" >> $GITHUB_ENV
+          fi
+          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
+          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
+          # its gtk4 default unless the gtk3 tag is set, so install it on every
+          # linux runner (guard: older runners may lack the package).
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+          fi
+          if [ -n "$BRAND_TAG" ]; then TAGS="${TAGS},${BRAND_TAG}"; fi
+          echo "WEBKIT_TAGS=${TAGS}" >> $GITHUB_ENV
+          # patchelf: RPATH on the AppDir copy. xvfb + file: smoke the artifact.
+          sudo apt-get install -y patchelf xvfb file desktop-file-utils
+
+      - name: Extract version (prefer git tag, then version.ts, then wails.json)
+        run: |
+          # Shared resolver: tag > version.ts > wails.json(+build_number).
+          node scripts/resolve-release-version.mjs "${{ github.ref_name }}" >> "$GITHUB_ENV"
+          grep -E '^(VERSION|VERSION_SOURCE)=' "$GITHUB_ENV" || true
+
+      - name: Build frontend
+        run: |
+          # Match the Windows batch builds and prevent stale chunks entering go:embed.
+          rm -rf guiapp/frontend/dist
+          cd guiapp/frontend
+          npm ci --cache ./.npm_cache
+          npm run build
+          cd ../..
+          printf '%s\n%s\n' "$VERSION" "${{ github.sha }}" > guiapp/frontend/dist/.build-stamp
+          # OEM brands (TigerClaw/MetaStaff) share this embed; fail if welcome page is stale/old.
+          node scripts/verify-frontend-welcome.mjs --dist guiapp/frontend/dist
+
+      - name: Build VS Code extension VSIX
+        run: |
+          # Same embedded-asset refresh as the Windows/macOS jobs; must run
+          # before the Go GUI build below (go:embed guiapp/vscode_ext_asset).
+          cd vscode-ext
+          npm ci --cache ./.npm_cache
+          npm run package
+          cd ..
+
+      - name: Build Linux GUI (arm64)
+        run: |
+          mkdir -p dist build/bin
+          OUT_NAME="${BRAND_APP_NAME}"
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
+            go build -tags "${WEBKIT_TAGS}" -ldflags "-s -w -X main.version=${VERSION}" \
+            -o "build/bin/${OUT_NAME}_arm64_linux_${UBUNTU_LABEL}" ./cmd/maclaw-gui/
+          cp "build/bin/${OUT_NAME}_arm64_linux_${UBUNTU_LABEL}" "build/bin/${OUT_NAME}_arm64_linux"
+          node scripts/verify-frontend-welcome.mjs --binary "build/bin/${OUT_NAME}_arm64_linux"
+
+      - name: Build srvdemo (default brand, newest runner only)
+        if: matrix.brand == '' && env.BUILD_SRVDEMO == 'true'
+        run: |
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
+            go build -tags "${WEBKIT_TAGS}" -ldflags "-s -w" -o "dist/srvdemo_arm64_linux" ./srvdemo/
+
+      - name: Create AppImage (arm64)
+        run: |
+          mkdir -p dist
+          cp "build/bin/${BRAND_APP_NAME}_arm64_linux" \
+            "dist/${BRAND_APP_NAME}_arm64_linux_${UBUNTU_LABEL}"
+          build/linux/package_appimage.sh \
+            --binary "build/bin/${BRAND_APP_NAME}_arm64_linux" \
+            --app-name "${BRAND_APP_NAME}" \
+            --display-name "${BRAND_DISPLAY_NAME}" \
+            --icon "${BRAND_ICON_PNG}" \
+            --arch aarch64 \
+            --ubuntu-ver "${UBUNTU_VER}" \
+            --ubuntu-label "${UBUNTU_LABEL}" \
+            --webkit-api "${WEBKIT_API}" \
+            --webkit-soname "${WEBKIT_SONAME}" \
+            --webkit-pkg "${WEBKIT_PKG}" \
+            --appdir "build/linux/AppDir_arm64" \
+            --output "dist/${BRAND_APP_NAME}-aarch64-${UBUNTU_LABEL}.AppImage"
+
+      - name: Smoke-test Linux GUI AppImage (arm64)
+        env:
+          MACLAW_GUI_SMOKE_REQUIRE_XVFB: "1"
+        run: |
+          build/linux/smoke_gui.sh \
+            --appimage "dist/${BRAND_APP_NAME}-aarch64-${UBUNTU_LABEL}.AppImage" \
+            --binary "build/bin/${BRAND_APP_NAME}_arm64_linux"
+
+      - name: Upload Linux ARM64 GUI artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-gui-${{ matrix.os_version }}-${{ matrix.brand || 'default' }}
+          path: |
+            dist/${{ env.BRAND_APP_NAME }}-aarch64-${{ env.UBUNTU_LABEL }}.AppImage
+            dist/${{ env.BRAND_APP_NAME }}_arm64_linux_${{ env.UBUNTU_LABEL }}
+            build/linux/README.md
+
+      - name: Upload Linux ARM64 srvdemo (default brand, newest runner only)
+        if: matrix.brand == '' && env.BUILD_SRVDEMO == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-srvdemo
+          path: |
+            dist/srvdemo_arm64_linux
+
+  # ============================================================
+  # ESP32-S3: build and package complete flash images per board profile
+  # ============================================================
+  build-esp32-firmware:
+    # A manual dispatch has a branch ref rather than an immutable release tag.
+    # Never mint production-signed firmware from that mutable reference.
+    # Temporarily disabled: keep the full pipeline below for later, but never
+    # schedule an ESP32 build, Docker pull, package, or firmware publication.
+    if: false
+    needs: [verify-firmware-release-contract]
+    runs-on: ubuntu-latest
+    # Firmware signing material is scoped to this protected environment. The
+    # package-build job must enter it too; otherwise an environment-level
+    # signing key is unavailable before the later mirror publication gate.
+    environment: firmware-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: echoear-2st
+            firmware_board: echoear-2st-r8
+            layout_id: maclaw-s3-16m-factory-v2
+            flash_bytes: 16777216
+            sdkconfig_defaults: sdkconfig.defaults
+            firmware_name: MaClaw-ESP32S3-EchoEar-2ST-firmware
+            profile: echoear-2st
+            extra_component_dirs: profile_components/echoear_deps
+          - device: bread-compact
+            firmware_board: bread-compact-wifi-lcd-v1
+            layout_id: maclaw-s3-16m-factory-v2
+            flash_bytes: 16777216
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.bread-compact
+            firmware_name: MaClaw-ESP32S3-Bread-Compact-firmware
+            profile: bread-compact
+            extra_component_dirs: ''
+          - device: fangtang-4g
+            firmware_board: fangtang-4g-v1
+            layout_id: maclaw-s3-16m-factory-v2
+            flash_bytes: 16777216
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.fangtang-4g
+            firmware_name: MaClaw-ESP32S3-Fangtang-4G-firmware
+            profile: fangtang-4g
+            extra_component_dirs: profile_components/fangtang_deps
+          - device: waveshare-amoled-1.75c
+            firmware_board: waveshare-s3-touch-amoled-1.75c-v1
+            layout_id: maclaw-s3-32m-factory-v1
+            flash_bytes: 33554432
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.waveshare-amoled-1.75c
+            firmware_name: MaClaw-ESP32S3-Waveshare-AMOLED-1.75C-firmware
+            profile: waveshare-amoled-1.75c
+            extra_component_dirs: profile_components/waveshare_deps
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Do not request recursive submodules here. The repository contains
+          # a legacy gitlink without a .gitmodules mapping; checkout otherwise
+          # fails before any of the four signed firmware packages are built.
+          # This ESP-IDF project has no declared submodule dependency.
+          submodules: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ClawMateMaker/go.mod
+
+      - name: Build ${{ matrix.device }} firmware
+        env:
+          SDKCONFIG_DEFAULTS: ${{ matrix.sdkconfig_defaults }}
+          FIRMWARE_NAME: ${{ matrix.firmware_name }}
+          MACLAW_PROFILE: ${{ matrix.profile }}
+          EXTRA_COMPONENT_DIRS: ${{ matrix.extra_component_dirs }}
+          IDF_TARGET: esp32s3
+          CLAWMATE_FIRMWARE_SIGNING_KEY: ${{ secrets.CLAWMATE_FIRMWARE_SIGNING_KEY }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY_ID: ${{ vars.CLAWMATE_FIRMWARE_SIGNING_KEY_ID }}
+          CLAWMATE_FIRMWARE_PUBLIC_KEY: ${{ vars.CLAWMATE_FIRMWARE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          project_dir="$GITHUB_WORKSPACE/iot-agentos"
+          release_dir="$project_dir/release"
+          build_dir="build-release-${{ matrix.device }}"
+          mkdir -p "$release_dir"
+          printf 'CONFIG_MACLAW_RELEASE_SEQUENCE=%s\n' "${{ github.run_number }}" > "$project_dir/sdkconfig.clawmate-release"
+          export SDKCONFIG_DEFAULTS="${SDKCONFIG_DEFAULTS};sdkconfig.clawmate-release"
+
+          # Keep each board configuration in a fresh, isolated build directory.
+          # merge-bin creates a complete image beginning at flash offset 0x0,
+          # including the bootloader, partition table, application and every
+          # FLASH_IN_PROJECT partition required by this profile.
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -w /project/iot-agentos \
+            -e SDKCONFIG_DEFAULTS \
+            -e FIRMWARE_NAME \
+            -e MACLAW_PROFILE \
+            -e IDF_TARGET \
+            -e EXTRA_COMPONENT_DIRS \
+            espressif/idf:v6.0.2 \
+            bash -lc '
+              set -euo pipefail
+              build_dir="build-release-${{ matrix.device }}"
+              # uart-uhci 0.3.2 forward-declares uhci_dev_t as a struct, while
+              # ESP-IDF 6 declares it as a volatile typedef. Resolve managed
+              # dependencies first, then apply the one-line IDF 6 compatibility
+              # patch before compiling any board image.
+              # Component Manager reads IDF_TARGET from the environment during
+              # its preliminary manifest-resolution pass, before SDKCONFIG_DEFAULTS
+              # is applied. Keep it exported into the container for S3-only drivers.
+              test "$IDF_TARGET" = esp32s3
+              idf.py -B "$build_dir" -D MACLAW_PROFILE="$MACLAW_PROFILE" -D EXTRA_COMPONENT_DIRS="$EXTRA_COMPONENT_DIRS" -D SDKCONFIG_DEFAULTS="$SDKCONFIG_DEFAULTS" reconfigure
+              grep -qx "#define CONFIG_IDF_TARGET_ESP32S3 1" "$build_dir/config/sdkconfig.h"
+              if [ "$MACLAW_PROFILE" = fangtang-4g ]; then
+                test -f managed_components/78__esp_lcd_nv3023/CMakeLists.txt
+                test -f managed_components/78__esp-ml307/CMakeLists.txt
+                header="managed_components/78__uart-uhci/include/uart_uhci.h"
+                grep -qx 'struct uhci_dev_t;' "$header" || grep -qx 'typedef volatile struct uhci_dev_s uhci_dev_t;' "$header"
+                sed -i 's/^struct uhci_dev_t;$/typedef volatile struct uhci_dev_s uhci_dev_t;/' "$header"
+              fi
+              idf.py -B "$build_dir" -D MACLAW_PROFILE="$MACLAW_PROFILE" -D EXTRA_COMPONENT_DIRS="$EXTRA_COMPONENT_DIRS" -D SDKCONFIG_DEFAULTS="$SDKCONFIG_DEFAULTS" build
+              if [ "$MACLAW_PROFILE" = fangtang-4g ]; then
+                test -f "$build_dir/esp-idf/78__esp_lcd_nv3023/lib78__esp_lcd_nv3023.a"
+                test -f "$build_dir/esp-idf/78__esp-ml307/lib78__esp-ml307.a"
+              fi
+              # The desktop tool's nonce-bound IDENTIFY and BOOT_STATUS
+              # protocol runs on the secondary USB Serial/JTAG console. Do
+              # not publish an otherwise-valid image that cannot prove a
+              # post-flash boot to ClawMate Maker.
+              grep -qx "#define CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG 1" "$build_dir/config/sdkconfig.h"
+              grep -qx "#define CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED 1" "$build_dir/config/sdkconfig.h"
+              idf.py -B "$build_dir" merge-bin -f raw -o "release/${FIRMWARE_NAME}.bin"
+
+              package_dir="release/${FIRMWARE_NAME}"
+              mkdir -p "$package_dir"
+              cp "release/${FIRMWARE_NAME}.bin" "$package_dir/"
+              cp "$build_dir/flasher_args.json" "$package_dir/"
+              cp "$build_dir/project_description.json" "$package_dir/"
+              cat > "$package_dir/README.txt" <<EOF
+              Full flash image for $FIRMWARE_NAME.
+
+              Flash the .bin at offset 0x0, for example:
+                esptool.py --chip esp32s3 write_flash 0x0 ${FIRMWARE_NAME}.bin
+
+              This image is board-specific. Do not flash it to another board profile.
+              EOF
+              cd release
+              zip -qr "${FIRMWARE_NAME}.zip" "${FIRMWARE_NAME}"
+              rm -rf "${FIRMWARE_NAME}"
+            '
+
+          # Run this on the GitHub runner, where actions/setup-go supplies Go.
+          # The ESP-IDF image is intentionally limited to the toolchain and
+          # does not guarantee a Go installation.
+          (
+            cd ClawMateMaker
+            go run ./tools/protocolcheck \
+              --firmware-source "$project_dir/main/firmware_identity.c" \
+              --sdkconfig-header "$project_dir/$build_dir/config/sdkconfig.h" \
+              --protocol 2
+          )
+
+          # The user-facing flasher accepts only signed .clawfw archives. The
+          # signing key is a protected release secret and never becomes an
+          # artifact or is printed in CI output.
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          # fwverify is the same public-key verification boundary used by an
+          # official desktop build. Check it explicitly so a missing Actions
+          # variable fails with a clear release-gate error rather than after
+          # the expensive firmware build and packaging work.
+          test -n "$CLAWMATE_FIRMWARE_PUBLIC_KEY"
+          FIRMWARE_CHANNEL="stable"
+          if [[ "${{ github.ref_name }}" == *-beta* ]] || [[ "${{ github.ref_name }}" == *-alpha* ]] || [[ "${{ github.ref_name }}" == *-rc* ]]; then
+            FIRMWARE_CHANNEL="beta"
+          fi
+          (
+            cd ClawMateMaker
+            go run ./tools/fwpack \
+              --board '${{ matrix.device }}' \
+              --firmware-board '${{ matrix.firmware_board }}' \
+               --layout-id '${{ matrix.layout_id }}' \
+               --flash-bytes '${{ matrix.flash_bytes }}' \
+               --mode full \
+              --channel "$FIRMWARE_CHANNEL" \
+              --release '${{ github.ref_name }}' \
+              --release-sequence '${{ github.run_number }}' \
+              --flasher-args "$project_dir/$build_dir/flasher_args.json" \
+              --partition-table "$project_dir/$build_dir/partition_table/partition-table.bin" \
+              --project-description "$project_dir/$build_dir/project_description.json" \
+              --sdkconfig-header "$project_dir/$build_dir/config/sdkconfig.h" \
+              --output "$release_dir/${FIRMWARE_NAME}.clawfw" \
+              --key-id "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          )
+
+          test -s "$release_dir/${FIRMWARE_NAME}.bin"
+          test -s "$release_dir/${FIRMWARE_NAME}.zip"
+          test -s "$release_dir/${FIRMWARE_NAME}.clawfw"
+
+          # Verify exactly what will be uploaded, using the same public trust
+          # root and catalog binding enforced by the desktop application. The
+          # evidence is later published with the Release assets for incident
+          # triage without exposing signing material.
+          (
+            cd ClawMateMaker
+            go run ./tools/fwverify \
+              --input "$release_dir/${FIRMWARE_NAME}.clawfw" \
+              --board '${{ matrix.device }}' \
+              --key-id "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID" \
+              --require-split-full \
+              --evidence "$release_dir/${FIRMWARE_NAME}.clawfw.evidence.json"
+          )
+          test -s "$release_dir/${FIRMWARE_NAME}.clawfw.evidence.json"
+
+      - name: Upload ${{ matrix.device }} firmware package
+        uses: actions/upload-artifact@v7
+        with:
+          name: esp32-firmware-${{ matrix.device }}
+          compression-level: 0
+          path: |
+            iot-agentos/release/${{ matrix.firmware_name }}.bin
+            iot-agentos/release/${{ matrix.firmware_name }}.zip
+            iot-agentos/release/${{ matrix.firmware_name }}.clawfw
+            iot-agentos/release/${{ matrix.firmware_name }}.clawfw.evidence.json
+          if-no-files-found: error
+
+  # ============================================================
+  # ClawMate Maker: signed desktop flasher for Windows/macOS/Linux
+  # ============================================================
+  build-clawmate-maker:
+    # The desktop trust root and managed sidecar are release artifacts too;
+    # keep their protected signing environment tag-only with the firmware.
+    if: github.ref_type == 'tag'
+    runs-on: ${{ matrix.os }}
+    environment: firmware-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows/amd64
+            executable: ClawMateMaker.exe
+            output_name: ClawMateMaker.exe
+            package_name: ClawMateMaker
+            package_executable: ClawMateMaker.exe
+            package_kind: executable
+            package_requires_exec_bits: false
+            sidecar_binary: esptool.exe
+            sidecar_dir: tools
+            sidecar_arch: native
+            venv_python: Scripts/python.exe
+            release_name: ClawMateMaker-windows-amd64.zip
+          # Build each macOS variant natively.  Wails links native WebKit
+          # dependencies, so a single runner must not cross-compile both
+          # architectures and then publish an untested binary/sidecar pair.
+          # macos-13 and macos-14 were retired from GitHub-hosted runners
+          # (macos-14 legs sat cancelled with no runner ever allocated).
+          # macos-latest is arm64, and the amd64 target was already built
+          # via GOARCH cross-compile on that arm64 image.
+          - os: macos-latest
+            platform: darwin/amd64
+            executable: ClawMate Maker.app/Contents/MacOS/ClawMateMaker
+            output_name: ClawMateMaker-darwin-amd64
+            package_name: ClawMateMaker-darwin-amd64.app
+            package_executable: Contents/MacOS/ClawMateMaker
+            package_kind: app-bundle
+            package_requires_exec_bits: true
+            sidecar_binary: esptool
+            sidecar_dir: ClawMate Maker.app/Contents/MacOS/tools
+            sidecar_arch: x86_64
+            venv_python: bin/python
+            release_name: ClawMateMaker-darwin-amd64.zip
+          - os: macos-latest
+            platform: darwin/arm64
+            executable: ClawMate Maker.app/Contents/MacOS/ClawMateMaker
+            output_name: ClawMateMaker-darwin-arm64
+            package_name: ClawMateMaker-darwin-arm64.app
+            package_executable: Contents/MacOS/ClawMateMaker
+            package_kind: app-bundle
+            package_requires_exec_bits: true
+            sidecar_binary: esptool
+            sidecar_dir: ClawMate Maker.app/Contents/MacOS/tools
+            sidecar_arch: arm64
+            venv_python: bin/python
+            release_name: ClawMateMaker-darwin-arm64.zip
+          - os: ubuntu-24.04
+            platform: linux/amd64
+            executable: ClawMateMaker
+            output_name: ClawMateMaker
+            package_name: ClawMateMaker
+            package_executable: ClawMateMaker
+            package_kind: executable
+            package_requires_exec_bits: true
+            sidecar_binary: esptool
+            sidecar_dir: tools
+            sidecar_arch: native
+            venv_python: bin/python
+            release_name: ClawMateMaker-linux-amd64.zip
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: ClawMateMaker/go.mod
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Ubuntu mirrors occasionally accept the connection and never
+          # answer, which used to hang a job indefinitely. Bound each
+          # attempt and retry a few times before giving up.
+          for attempt in 1 2 3; do
+            sudo timeout 180 apt-get update -o Acquire::Retries=2 && break
+            echo "apt-get update failed (attempt $attempt/3); retrying in 10s"
+            sleep 10
+          done
+          sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
+          # Wails v2 defaults to WebKitGTK 4.0, but current Ubuntu runners (24.04/26.04)
+          # expose 4.1. Keep the installed development package and Wails
+          # build tag in lockstep so CGO asks pkg-config for the right API.
+          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
+            webkit_pkg=webkit2gtk-4.1
+            wails_tags=webkit2_41
+          else
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev && break || sleep 10; done
+            webkit_pkg=webkit2gtk-4.0
+            wails_tags=""
+          fi
+          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
+          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
+          # its gtk4 default unless the gtk3 tag is set, so install it on every
+          # linux runner (guard: older runners may lack the package).
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+          fi
+          pkg-config --modversion gtk+-3.0 gio-unix-2.0 "$webkit_pkg"
+          echo "CLAWMATE_WAILS_BUILD_TAGS=$wails_tags" >> "$GITHUB_ENV"
+      - name: Test desktop flasher safety boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ClawMateMaker
+          go test ./...
+      - name: Build signed desktop flasher
+        shell: bash
+        env:
+          CLAWMATE_FIRMWARE_PUBLIC_KEY: ${{ vars.CLAWMATE_FIRMWARE_PUBLIC_KEY }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY_ID: ${{ vars.CLAWMATE_FIRMWARE_SIGNING_KEY_ID }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY: ${{ secrets.CLAWMATE_FIRMWARE_SIGNING_KEY }}
+          CLAWMATE_DESKTOP_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -n "$CLAWMATE_FIRMWARE_PUBLIC_KEY"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY"
+          cd ClawMateMaker
+          # Tags are commonly prefixed with V/v, while workflow_dispatch has
+          # no immutable tag. Keep that distinction visible rather than
+          # labelling an official package as a local development build.
+          desktop_version="${CLAWMATE_DESKTOP_VERSION#v}"
+          desktop_version="${desktop_version#V}"
+          if [ -z "$desktop_version" ] || [ "$desktop_version" = "main" ]; then
+            desktop_version="0.1.0-ci.${GITHUB_RUN_NUMBER}"
+          fi
+          # ClawMateMaker is a wails v3 module (go.mod replaces wails/v3 ->
+          # ../third_party/wails3); the wails v2 CLI above can't build it
+          # ("Unable to find Wails in go.mod"). The frontend is a pre-built
+          # single index.html embedded via go:embed, so build the Go binary
+          # directly with per-platform CGO settings that mirror the green
+          # build-windows / build-macos toolchains (msys2 mingw gcc on
+          # windows-latest, system WebKit + clang on macos-latest).
+          platform="${{ matrix.platform }}"
+          goos="${platform%%/*}"
+          goarch="${platform##*/}"
+          go_build_tags=""
+          if [ -n "${CLAWMATE_WAILS_BUILD_TAGS:-}" ]; then
+            go_build_tags="-tags ${CLAWMATE_WAILS_BUILD_TAGS}"
+          fi
+          ldflags="-X main.releaseBuild=true -X main.buildVersion=$desktop_version -X main.releaseKeyID=$CLAWMATE_FIRMWARE_SIGNING_KEY_ID -X main.releasePublicKeyBase64=$CLAWMATE_FIRMWARE_PUBLIC_KEY"
+          exec_path="build/bin/${{ matrix.executable }}"
+          rm -rf build/bin
+          case "$goos" in
+            linux)
+              mkdir -p "$(dirname "$exec_path")"
+              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" \
+                go build $go_build_tags -ldflags "$ldflags" -o "$exec_path" .
+              ;;
+            windows)
+              mkdir -p "$(dirname "$exec_path")"
+              CGO_ENABLED=1 CC="C:/msys64/mingw64/bin/gcc.exe" GOOS=windows GOARCH="$goarch" \
+                go build $go_build_tags -ldflags "$ldflags" -o "$exec_path" .
+              ;;
+            darwin)
+              # macOS ships as an .app bundle (matrix.executable = <App>.app/Contents/MacOS/<bin>).
+              exec_dir="$(dirname "$exec_path")"
+              # exec_path = build/bin/<App>.app/Contents/MacOS/<bin>; the .app
+              # bundle root is three levels up from the binary.
+              app_bundle="$(dirname "$(dirname "$(dirname "$exec_path")")")"
+              mkdir -p "$exec_dir" "$app_bundle/Contents/Resources"
+              bin_name="$(basename "$exec_path")"
+              {
+                echo '<?xml version="1.0" encoding="UTF-8"?>'
+                echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+                echo '<plist version="1.0"><dict>'
+                echo "  <key>CFBundleExecutable</key><string>${bin_name}</string>"
+                echo '  <key>CFBundleIdentifier</key><string>ai.clawmate.maker</string>'
+                echo '  <key>CFBundleName</key><string>ClawMate Maker</string>'
+                echo '  <key>CFBundlePackageType</key><string>APPL</string>'
+                echo "  <key>CFBundleShortVersionString</key><string>${desktop_version}</string>"
+                echo '  <key>LSMinimumSystemVersion</key><string>11.0</string>'
+                echo '  <key>NSHighResolutionCapable</key><true/>'
+                echo '</dict></plist>'
+              } > "$app_bundle/Contents/Info.plist"
+              CGO_ENABLED=1 CGO_LDFLAGS="-weak_framework UniformTypeIdentifiers" \
+                MACOSX_DEPLOYMENT_TARGET=11.0 GOOS=darwin GOARCH="$goarch" \
+                go build $go_build_tags -ldflags "$ldflags" -o "$exec_path" .
+              chmod +x "$exec_path"
+              ;;
+          esac
+          test -s "$exec_path"
+      - name: Build managed esptool sidecar
+        shell: bash
+        env:
+          CLAWMATE_FIRMWARE_SIGNING_KEY: ${{ secrets.CLAWMATE_FIRMWARE_SIGNING_KEY }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY_ID: ${{ vars.CLAWMATE_FIRMWARE_SIGNING_KEY_ID }}
+        run: |
+          set -euo pipefail
+          # Wails --clean above owns build/bin, so package the sidecar only
+          # after it has created the signed desktop executable.
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          python -m venv "$RUNNER_TEMP/clawmate-esptool-venv"
+          venv_python="$RUNNER_TEMP/clawmate-esptool-venv/${{ matrix.venv_python }}"
+          "$venv_python" -m pip install --disable-pip-version-check --no-cache-dir 'esptool==5.3.1' pyinstaller
+          pyinstaller_args=(--clean --onefile --collect-data esptool --name esptool)
+          if [ '${{ matrix.sidecar_arch }}' != 'native' ]; then
+            pyinstaller_args+=(--target-architecture '${{ matrix.sidecar_arch }}')
+          fi
+          "$venv_python" -m PyInstaller "${pyinstaller_args[@]}" ClawMateMaker/tools/sidecar/esptool_entry.py
+          sidecar_dir="ClawMateMaker/build/bin/${{ matrix.sidecar_dir }}"
+          mkdir -p "$sidecar_dir"
+          cp "dist/${{ matrix.sidecar_binary }}" "$sidecar_dir/${{ matrix.sidecar_binary }}"
+          chmod 0755 "$sidecar_dir/${{ matrix.sidecar_binary }}" || true
+          if [ "$(uname)" = "Darwin" ]; then
+            file "$sidecar_dir/${{ matrix.sidecar_binary }}" | grep -q '${{ matrix.sidecar_arch }}'
+          fi
+          go -C ClawMateMaker run ./tools/sidecarsign \
+            --dir "build/bin/${{ matrix.sidecar_dir }}" \
+            --binary '${{ matrix.sidecar_binary }}' \
+            --version 'esptool 5.3.1' \
+            --key-id "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          "$sidecar_dir/${{ matrix.sidecar_binary }}" version
+          test -s "$sidecar_dir/${{ matrix.sidecar_binary }}"
+          test -s "$sidecar_dir/sidecar-manifest.json"
+      - name: Verify signed managed sidecar against desktop release trust root
+        shell: bash
+        env:
+          CLAWMATE_FIRMWARE_PUBLIC_KEY: ${{ vars.CLAWMATE_FIRMWARE_PUBLIC_KEY }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY_ID: ${{ vars.CLAWMATE_FIRMWARE_SIGNING_KEY_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLAWMATE_FIRMWARE_PUBLIC_KEY"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          go -C ClawMateMaker run ./tools/sidecarverify "build/bin/${{ matrix.executable }}"
+      - name: Package desktop flasher
+        shell: bash
+        env:
+          CLAWMATE_FIRMWARE_PUBLIC_KEY: ${{ vars.CLAWMATE_FIRMWARE_PUBLIC_KEY }}
+          CLAWMATE_FIRMWARE_SIGNING_KEY_ID: ${{ vars.CLAWMATE_FIRMWARE_SIGNING_KEY_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLAWMATE_FIRMWARE_PUBLIC_KEY"
+          test -n "$CLAWMATE_FIRMWARE_SIGNING_KEY_ID"
+          executable='${{ matrix.executable }}'
+          package_dir="ClawMateMaker/build/package/${{ matrix.package_name }}"
+          package_executable='${{ matrix.package_executable }}'
+          source_dir="ClawMateMaker/build/bin"
+          source_tool_dir="$source_dir/${{ matrix.sidecar_dir }}"
+          tool_dir="$package_dir/$(dirname "$package_executable")/tools"
+          if [[ "$executable" == *.app/* ]]; then
+            bundle="${executable%%/*}"
+          fi
+          archive="ClawMateMaker/build/release/${{ matrix.release_name }}"
+          rm -rf "$package_dir"
+          mkdir -p "$tool_dir" "$(dirname "$archive")"
+          if [[ "$executable" == *.app/* ]]; then
+            # A macOS desktop app is a bundle, not a standalone executable.
+            # Retain Info.plist and Resources alongside the Mach-O binary.
+            cp -R "$source_dir/$bundle/." "$package_dir"
+          else
+            cp "$source_dir/$executable" "$package_dir/$package_executable"
+            cp "$source_tool_dir/${{ matrix.sidecar_binary }}" "$tool_dir/${{ matrix.sidecar_binary }}"
+            cp "$source_tool_dir/sidecar-manifest.json" "$tool_dir/sidecar-manifest.json"
+          fi
+          # Verify the final runtime layout rather than only the pre-package tree.
+          go -C ClawMateMaker run ./tools/sidecarverify "build/package/${{ matrix.package_name }}/${{ matrix.package_executable }}"
+          python - "$package_dir" "$archive" <<'PY'
+          from pathlib import Path
+          import os
+          import sys
+          import zipfile
+
+          source = Path(sys.argv[1])
+          destination = Path(sys.argv[2])
+          root = source.name
+          with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+              for path in sorted(source.rglob("*")):
+                  if not path.is_file():
+                      continue
+                  entry = Path(root) / path.relative_to(source)
+                  info = zipfile.ZipInfo.from_file(path, entry.as_posix())
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  # Preserve executable bits for macOS/Linux after extraction.
+                  info.external_attr = (path.stat().st_mode & 0o777) << 16
+                  archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          PY
+          test -s "$archive"
+          python - "$archive" '${{ matrix.package_name }}' '${{ matrix.package_executable }}' '${{ matrix.sidecar_binary }}' '${{ matrix.package_kind }}' '${{ matrix.package_requires_exec_bits }}' <<'PY'
+          from pathlib import PurePosixPath
+          import sys
+          import zipfile
+
+          archive_path, package_name, executable, sidecar, package_kind, require_exec_bits = sys.argv[1:]
+          with zipfile.ZipFile(archive_path) as archive:
+              bad = archive.testzip()
+              entries = {entry.filename: entry for entry in archive.infolist()}
+          if bad:
+              raise SystemExit(f"invalid zip member: {bad}")
+          root = PurePosixPath(package_name)
+          executable_path = root / PurePosixPath(executable)
+          tools = executable_path.parent / "tools"
+          required = {str(executable_path), str(tools / sidecar), str(tools / "sidecar-manifest.json")}
+          if package_kind == "app-bundle":
+              if root.suffix != ".app":
+                  raise SystemExit(f"macOS package root is not an app bundle: {root}")
+              required.add(str(root / "Contents/Info.plist"))
+          missing = sorted(required - entries.keys())
+          if missing:
+              raise SystemExit(f"distribution archive is missing required payload: {missing}")
+          if require_exec_bits == "true":
+              non_executable = sorted(
+                  path for path in (str(executable_path), str(tools / sidecar))
+                  if not ((entries[path].external_attr >> 16) & 0o111)
+              )
+              if non_executable:
+                  raise SystemExit(f"distribution archive lost executable permissions: {non_executable}")
+          PY
+      - name: Upload desktop flasher distribution
+        uses: actions/upload-artifact@v7
+        with:
+          name: clawmate-maker-${{ matrix.release_name }}
+          path: ClawMateMaker/build/release/${{ matrix.release_name }}
+          if-no-files-found: error
+
+  # ============================================================
+  # MaClawBot Android: signed release APK
+  # ============================================================
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Same single-source pin as mobilebot.yml — read it from the repo so a
+      # Flutter bump touches one file.
+      - id: flutter-pin
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("mobilebot/.fvmrc"))["flutter"])')" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ steps.flutter-pin.outputs.version }}
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('mobilebot/android/**/*.gradle*', 'mobilebot/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      # build.gradle.kts signs the release build with the upload key only when
+      # android/key.properties + the keystore exist; without the secrets the
+      # APK falls back to debug signing (workflow_dispatch validation on forks).
+      - name: Write Android signing config
+        env:
+          MOBILEBOT_KEYSTORE_BASE64: ${{ secrets.MOBILEBOT_KEYSTORE_BASE64 }}
+          MOBILEBOT_KEYSTORE_PASSWORD: ${{ secrets.MOBILEBOT_KEYSTORE_PASSWORD }}
+          MOBILEBOT_KEY_ALIAS: ${{ secrets.MOBILEBOT_KEY_ALIAS }}
+          MOBILEBOT_KEY_PASSWORD: ${{ secrets.MOBILEBOT_KEY_PASSWORD }}
+          # A tag build publishes MaClawGo.apk — release signing is enforced
+          # when vars.REQUIRE_MOBILEBOT_RELEASE_SIGNING is set to true; otherwise
+          # invalid or missing keystore secrets fall back to debug signing with
+          # a warning so desktop release publishing is not blocked.
+          REQUIRE_SIGNING: ${{ github.ref_type == 'tag' && vars.REQUIRE_MOBILEBOT_RELEASE_SIGNING == 'true' }}
+        working-directory: mobilebot/android
+        run: |
+          set -euo pipefail
+          fail_or_warn() {
+            if [ "$REQUIRE_SIGNING" = "true" ]; then
+              echo "::error::$1 — tag builds must ship a release-signed APK"
+              exit 1
+            fi
+            echo "::warning::$1 — release APK falls back to debug signing"
+          }
+          if [ -z "$MOBILEBOT_KEYSTORE_BASE64" ]; then
+            fail_or_warn "MOBILEBOT_KEYSTORE_BASE64 is not set"
+            exit 0
+          fi
+          # A pasted secret often carries line wraps or spaces from the copy
+          # source — strip all whitespace before decoding instead of failing.
+          # A secret that exists but is not decodable (placeholder text,
+          # truncated paste) must degrade to debug signing too rather than
+          # fail the whole release; build.gradle.kts checks both files below.
+          if ! printf '%s' "$MOBILEBOT_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > app/upload-keystore.jks 2>/dev/null; then
+            fail_or_warn "MOBILEBOT_KEYSTORE_BASE64 is not valid base64"
+            rm -f app/upload-keystore.jks
+            exit 0
+          fi
+          # Decodable-but-garbage (e.g. pasted the wrong file's text) fails
+          # later inside Gradle with a cryptic keystore error — catch it now:
+          # JKS starts FEEDFEED, PKCS12 starts 3082 (ASN.1 SEQUENCE).
+          magic=$(head -c2 app/upload-keystore.jks | od -An -tx1 | tr -d '[:space:]')
+          if [ "$magic" != "feed" ] && [ "$magic" != "3082" ]; then
+            fail_or_warn "upload-keystore.jks is neither JKS nor PKCS12 (magic=$magic)"
+            rm -f app/upload-keystore.jks
+            exit 0
+          fi
+          if [ -z "$MOBILEBOT_KEYSTORE_PASSWORD" ] || [ -z "$MOBILEBOT_KEY_ALIAS" ] || [ -z "$MOBILEBOT_KEY_PASSWORD" ]; then
+            fail_or_warn "keystore decoded but MOBILEBOT_KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD incomplete"
+            rm -f app/upload-keystore.jks
+            exit 0
+          fi
+          {
+            echo "storeFile=upload-keystore.jks"
+            echo "storePassword=$MOBILEBOT_KEYSTORE_PASSWORD"
+            echo "keyAlias=$MOBILEBOT_KEY_ALIAS"
+            echo "keyPassword=$MOBILEBOT_KEY_PASSWORD"
+          } > key.properties
+      - name: Build voice native library
+        run: bash mobilebot/tool/build_voice.sh
+      - name: Build release APK
+        working-directory: mobilebot
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          # Report the release version inside the APK — pubspec's 1.0.0+1 is
+          # only a fallback. Strip leading V/v/Ｖ from tags like VV5.8.1.x or
+          # Ｖ6.2.0.x; a non-version ref (workflow_dispatch on a branch) keeps
+          # the pubspec default.
+          ver="${RELEASE_TAG#V}"; ver="${ver#v}"; ver="${ver#V}"; ver="${ver#Ｖ}"
+          args=(--build-number "${{ github.run_number }}")
+          if [[ "$ver" =~ [0-9] ]]; then
+            args+=(--build-name "$ver")
+          fi
+          flutter build apk --release "${args[@]}"
+      - name: Stage release asset
+        run: |
+          mkdir -p dist/mobilebot
+          cp mobilebot/build/app/outputs/flutter-apk/app-release.apk dist/mobilebot/MaClawGo.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mobilebot-release-apk
+          if-no-files-found: error
+          path: dist/mobilebot/*
+
+  # ============================================================
+  # Release: collect all artifacts and create GitHub Release
+  # ============================================================
+  release:
+    # Every publication step below uses github.ref_name as its release tag.
+    # workflow_dispatch supplies a branch name, so it may validate builds but
+    # must never publish or enter the release boundary.
+    if: github.ref_type == 'tag'
+    needs: [verify-agent-architecture, build-windows, build-ins-maclaw, build-tigerproxy, build-macos, build-linux, build-linux-arm64, build-clawmate-maker, build-android]
+    runs-on: ubuntu-latest
+    # The R2 credentials and firmware release keys may be environment
+    # secrets. Keep asset generation, mirror upload and public read-back under
+    # the same protected release boundary as the desktop flasher build.
+    environment: firmware-release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: find artifacts -type f | sort
+
+      - name: Prepare release assets
+        run: |
+          rm -rf release-assets
+          mkdir -p release-assets
+          find artifacts -type f -print0 | sort -z | while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            dest="release-assets/${base}"
+            if [ -e "$dest" ]; then
+              parent="$(basename "$(dirname "$file")")"
+              dest="release-assets/${parent}-${base}"
+              echo "warning: duplicate asset basename ${base}; using $(basename "$dest")" >&2
+            fi
+            cp "$file" "$dest"
+          done
+          echo "Release assets:"
+          find release-assets -type f -printf '%f (%s bytes)\n' | sort
+
+      - name: Prepare release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Fallback notes: the annotated tag message, else a one-line title.
+          git tag -l --format='%(contents)' "$RELEASE_TAG" > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "Release $RELEASE_TAG" > release_notes.md
+          fi
+          # softprops/action-gh-release overwrites the release body with
+          # body_path whenever that file is non-empty ("body = workflowBody
+          # || existingReleaseBody"). To keep notes a human already published
+          # on this tag, re-fetch the existing body and reuse it verbatim.
+          existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body' 2>/dev/null || true)"
+          # "--jq '.body'" prints the literal "null" for an API-created
+          # release that has no body; treat that as empty too.
+          if [ "$existing_body" != "null" ] && [ -n "$(printf '%s' "$existing_body" | tr -d '[:space:]')" ]; then
+            printf '%s\n' "$existing_body" > release_notes.md
+            echo "Preserving existing GitHub Release body for $RELEASE_TAG"
+          else
+            echo "No existing GitHub Release body for $RELEASE_TAG; using tag annotation notes"
+          fi
+
+      - name: Detect release channel from tag
+        id: channel
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [[ "$TAG" == *-beta* ]] || [[ "$TAG" == *-alpha* ]] || [[ "$TAG" == *-rc* ]]; then
+            echo "RELEASE_CHANNEL=beta" >> $GITHUB_ENV
+            echo "MANIFEST_NAME=beta.json" >> $GITHUB_ENV
+            echo "Detected pre-release tag: channel=beta manifest=beta.json"
+          else
+            echo "RELEASE_CHANNEL=stable" >> $GITHUB_ENV
+            echo "MANIFEST_NAME=latest.json" >> $GITHUB_ENV
+            echo "Stable release tag: channel=stable manifest=latest.json"
+          fi
+
+      - name: Compute release asset allowlist
+        env:
+          BRAND_FILTER: ${{ inputs.BRAND }}
+          ESP32_FIRMWARE_ENABLED: ${{ env.ESP32_FIRMWARE_ENABLED }}
+        run: |
+          python3 - <<'PY' > release_only_assets.txt
+          import os
+
+          brand = (os.environ.get("BRAND_FILTER") or "").strip().lower()
+          include_all = brand == ""
+          supported_brands = {"", "maclaw", "qianxin", "metastaff"}
+          if brand not in supported_brands:
+              raise SystemExit(f"Unsupported BRAND value for release assets: {brand!r}")
+
+          def wants(name):
+              return include_all or brand == name
+
+          assets = []
+          if wants("maclaw"):
+              assets += [
+                  "MaClaw-aarch64-u2404.AppImage",
+                  "MaClaw-aarch64-u2604.AppImage",
+                  "MaClaw-x86_64-u2404.AppImage",
+                  "MaClaw-x86_64-u2604.AppImage",
+                  "MaClaw-Setup.exe",
+                  "MaClawGo.apk",
+                  "MaClaw-Universal.pkg",
+                  "maclawsrv-Setup.exe",
+                  "maclawsrv-Universal.pkg",
+                  "maclaw-data-srv-Setup.exe",
+                  "maclaw-data-srv-Universal.pkg",
+              ]
+          if wants("qianxin"):
+              assets += [
+                  "TigerClaw-aarch64-u2404.AppImage",
+                  "TigerClaw-aarch64-u2604.AppImage",
+                  "TigerClaw-x86_64-u2404.AppImage",
+                  "TigerClaw-x86_64-u2604.AppImage",
+                  "TigerClaw-Setup.exe",
+                  "TigerClaw-Universal.pkg",
+              ]
+          if wants("metastaff"):
+              assets += [
+                  "MetaStaff-aarch64-u2404.AppImage",
+                  "MetaStaff-aarch64-u2604.AppImage",
+                  "MetaStaff-x86_64-u2404.AppImage",
+                  "MetaStaff-x86_64-u2604.AppImage",
+                  "MetaStaff-Setup.exe",
+                  "MetaStaff-Universal.pkg",
+              ]
+
+          assets += [
+              "Ins-maclaw-windows-amd64.exe",
+              "Ins-maclaw-windows-arm64.exe",
+              "Ins-maclaw-windows-amd64-tui.exe",
+              "Ins-maclaw-windows-arm64-tui.exe",
+              "Ins-maclaw-darwin-amd64",
+              "Ins-maclaw-darwin-arm64",
+              "Ins-maclaw-linux-amd64",
+              "Ins-maclaw-linux-arm64",
+              "TigerProxy-Setup.exe",
+              "TigerProxy-Universal.pkg",
+              "TigerProxy-x86_64.AppImage",
+              "ClawMateMaker-windows-amd64.zip",
+              "ClawMateMaker-darwin-amd64.zip",
+              "ClawMateMaker-darwin-arm64.zip",
+              "ClawMateMaker-linux-amd64.zip",
+          ]
+          if os.environ.get("ESP32_FIRMWARE_ENABLED") == "true":
+              assets += [
+              "MaClaw-ESP32S3-EchoEar-2ST-firmware.bin",
+              "MaClaw-ESP32S3-Bread-Compact-firmware.bin",
+              "MaClaw-ESP32S3-Fangtang-4G-firmware.bin",
+              "MaClaw-ESP32S3-Waveshare-AMOLED-1.75C-firmware.bin",
+              "MaClaw-ESP32S3-EchoEar-2ST-firmware.zip",
+              "MaClaw-ESP32S3-Bread-Compact-firmware.zip",
+              "MaClaw-ESP32S3-Fangtang-4G-firmware.zip",
+              "MaClaw-ESP32S3-Waveshare-AMOLED-1.75C-firmware.zip",
+              "MaClaw-ESP32S3-EchoEar-2ST-firmware.clawfw",
+              "MaClaw-ESP32S3-Bread-Compact-firmware.clawfw",
+              "MaClaw-ESP32S3-Fangtang-4G-firmware.clawfw",
+              "MaClaw-ESP32S3-Waveshare-AMOLED-1.75C-firmware.clawfw",
+              "MaClaw-ESP32S3-EchoEar-2ST-firmware.clawfw.evidence.json",
+              "MaClaw-ESP32S3-Bread-Compact-firmware.clawfw.evidence.json",
+              "MaClaw-ESP32S3-Fangtang-4G-firmware.clawfw.evidence.json",
+              "MaClaw-ESP32S3-Waveshare-AMOLED-1.75C-firmware.clawfw.evidence.json",
+              ]
+
+          print("\n".join(assets))
+          PY
+          {
+            echo "RELEASE_ONLY_ASSETS<<EOF"
+            cat release_only_assets.txt
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+          echo "Release asset allowlist for BRAND=${BRAND_FILTER:-all}:"
+          cat release_only_assets.txt
+
+      - name: Test four-board firmware manifest contract
+        run: python3 .github/scripts/test_firmware_release_contract.py
+
+      - name: Generate release manifest
+        env:
+          R2_PUBLIC_BASE_URL: https://pub-c837069cbe31469590a5fea6235b436b.r2.dev
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSETS_DIR: release-assets
+          RELEASE_CHANNEL: ${{ env.RELEASE_CHANNEL }}
+          MANIFEST_OUTPUT_NAME: ${{ env.MANIFEST_NAME }}
+          RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+          REQUIRE_FIRMWARE_MANIFEST: ${{ env.ESP32_FIRMWARE_ENABLED }}
+        run: |
+          python3 .github/scripts/sync_release.py --manifest-name "${MANIFEST_NAME}"
+          echo "${MANIFEST_NAME} preview:"
+          cat "release-assets/${MANIFEST_NAME}"
+
+      # 149 assets in one action run trip GitHub's secondary rate limit (the
+      # upload is a plain REST call per asset). This step replaces the action
+      # with a shell loop that (1) creates the release via the REST API,
+      # (2) uploads each asset with per-call retry + inter-asset sleep, and
+      # (3) resumes cleanly when re-run (existing assets are overwritten by
+      # the API's duplicate-name replace semantics).
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_NOTES: release_notes.md
+          RELEASE_ASSETS_DIR: release-assets
+          RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+        run: |
+          set -e
+          prerelease="false"
+          case "${RELEASE_TAG}" in *-*) prerelease="true";; esac
+          args=(-F draft=false -F prerelease="${prerelease}")
+          [ -s "${RELEASE_NOTES}" ] && args+=(-F body="@${RELEASE_NOTES}")
+          # Create (or reuse) the release: POST first; on "already_exists"
+          # look the release up BY TAG (GET releases/tags/<tag>) and PATCH it.
+          if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -F tag_name="${RELEASE_TAG}" "${args[@]}" > release.json 2>/dev/null; then
+            echo "release exists; patching"
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/releases/$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq .id)" \
+              "${args[@]}" > release.json
+          fi
+          release_id=$(python3 -c "import json;print(json.load(open('release.json'))['id'])")
+          echo "release id=${release_id}"
+          upload_url="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?name="
+          printf '%s\n' "$RELEASE_ONLY_ASSETS" | while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            path="${RELEASE_ASSETS_DIR}/$name"
+            [ -f "$path" ] || { echo "asset missing: $name" >&2; exit 1; }
+            for attempt in 1 2 3 4 5; do
+              # Re-runs: a stale asset from an earlier attempt makes the
+              # POST return 422. Delete-then-upload; --jq tolerates a
+              # missing asset by yielding empty.
+              asset_id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" --jq ".[] | select(.name == \"$name\") | .id" 2>/dev/null)
+              if [ -n "$asset_id" ]; then
+                echo "asset $name exists (id=$asset_id); replacing"
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" > /dev/null
+              fi
+              encoded_name=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1], safe='-._~'))" "$name")
+              if curl --fail --silent --show-error \
+                   --header "Authorization: Bearer ${GH_TOKEN}" \
+                   --header "Content-Type: application/octet-stream" \
+                   --data-binary "@${path}" \
+                   "${upload_url}${encoded_name}" > /dev/null 2>asset-err.log; then
+                echo "uploaded $name ($(stat -c%s "$path") bytes)"
+                break
+              fi
+              echo "asset $name attempt $attempt failed:" >&2; cat asset-err.log >&2
+              [ "$attempt" = 5 ] && exit 1
+              # Secondary rate limits ask for minutes; grow 30s/60s/90s/120s.
+              sleep $((attempt * 30))
+            done
+            sleep 2
+          done
+
+          # The update manifest is not in RELEASE_ONLY_ASSETS (that list is
+          # the mirror allowlist); the softprops action used to upload it as
+          # part of release-assets/*. Upload it explicitly so
+          # releases/latest/download/<manifest> resolves.
+          manifest_path="${RELEASE_ASSETS_DIR}/${MANIFEST_NAME}"
+          if [ -f "$manifest_path" ]; then
+            manifest_id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" --jq ".[] | select(.name == \"${MANIFEST_NAME}\") | .id" 2>/dev/null)
+            if [ -n "$manifest_id" ]; then
+              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${manifest_id}" > /dev/null
+            fi
+            curl --fail --silent --show-error \
+                 --header "Authorization: Bearer ${GH_TOKEN}" \
+                 --header "Content-Type: application/octet-stream" \
+                 --data-binary "@${manifest_path}" \
+                 "${upload_url}${MANIFEST_NAME}" > /dev/null
+            echo "uploaded ${MANIFEST_NAME} ($(stat -c%s "$manifest_path") bytes)"
+          else
+            echo "manifest missing: $manifest_path" >&2; exit 1
+          fi
+
+      - name: Verify GitHub update manifest is published
+        # MaClaw GUI reads this exact stable endpoint before falling back to
+        # R2. Validate the published Release asset, rather than merely the
+        # workspace file passed to the upload action.
+        if: env.RELEASE_CHANNEL == 'stable'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          MANIFEST_NAME: ${{ env.MANIFEST_NAME }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.request
+
+          tag = os.environ["RELEASE_TAG"]
+          manifest_name = os.environ["MANIFEST_NAME"]
+          url = f"https://github.com/RapidAI/MaClaw/releases/latest/download/{manifest_name}"
+          required = {"MaClaw-Setup.exe", "MaClaw-Universal.pkg"}
+          last_error = None
+          verified = False
+          for attempt in range(1, 6):
+              try:
+                  request = urllib.request.Request(url, headers={"User-Agent": "MaClaw-release-verifier"})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      manifest = json.load(response)
+                  if manifest.get("tag") != tag or manifest.get("version") != tag:
+                      raise RuntimeError(f"manifest tag/version is not {tag!r}")
+                  assets = manifest.get("assets")
+                  if not isinstance(assets, dict):
+                      raise RuntimeError("manifest has no assets map")
+                  missing = sorted(required - assets.keys())
+                  if missing:
+                      raise RuntimeError(f"manifest is missing GUI update assets: {missing}")
+                  print(f"published GitHub manifest verified: {url} tag={tag}")
+                  verified = True
+                  break
+              except Exception as exc:
+                  last_error = exc
+                  if attempt == 5:
+                      raise
+                  print(f"manifest not ready (attempt {attempt}/5): {exc}")
+                  time.sleep(5)
+          if not verified:
+              raise RuntimeError(last_error)
+          PY
+
+      - name: Verify GitHub rollback installer attachments are published
+        # Rollback downloads prefer the deterministic per-tag GitHub attachment
+        # before falling back to R2. Confirm the attachment exists and has
+        # the exact local size after GitHub finishes publishing the release.
+        if: env.RELEASE_CHANNEL == 'stable'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSETS_DIR: release-assets
+          RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          tag = os.environ["RELEASE_TAG"]
+          assets_dir = pathlib.Path(os.environ["RELEASE_ASSETS_DIR"])
+          names = [name.strip() for name in os.environ["RELEASE_ONLY_ASSETS"].splitlines() if name.strip()]
+          # These are the GUI package names the update client can select based
+          # on its active brand. Do not make this rollback gate depend on
+          # unrelated service/TigerProxy installers that happen to use the
+          # same filename suffix.
+          rollback_installers = {
+              "MaClaw-Setup.exe", "MaClaw-Universal.pkg",
+              "TigerClaw-Setup.exe", "TigerClaw-Universal.pkg",
+              "MetaStaff-Setup.exe", "MetaStaff-Universal.pkg",
+          }
+          installers = [name for name in names if name in rollback_installers]
+          if not installers:
+              raise RuntimeError("release contains no desktop rollback installers")
+
+          def public_content_length(url):
+              # GitHub Release downloads redirect to a short-lived object URL;
+              # some edges reject HEAD. Fall back to a one-byte Range GET so
+              # this gate proves the same anonymous read path as the client.
+              try:
+                  request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "MaClaw-release-verifier"})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      value = response.headers.get("Content-Length")
+                  return int(value)
+              except (urllib.error.HTTPError, urllib.error.URLError, TypeError, ValueError):
+                  request = urllib.request.Request(
+                      url,
+                      headers={"User-Agent": "MaClaw-release-verifier", "Range": "bytes=0-0"},
+                  )
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      if response.status not in (200, 206):
+                          raise RuntimeError(f"GitHub installer returned HTTP {response.status}")
+                      if not response.read(1):
+                          raise RuntimeError("GitHub installer is empty")
+                      content_range = response.headers.get("Content-Range", "")
+                      value = content_range.rsplit("/", 1)[-1] if "/" in content_range else response.headers.get("Content-Length")
+                  return int(value)
+
+          for name in installers:
+              path = assets_dir / name
+              if not path.is_file():
+                  raise RuntimeError(f"local rollback installer is missing: {name}")
+              url = "https://github.com/RapidAI/MaClaw/releases/download/{}/{}".format(
+                  urllib.parse.quote(tag, safe="$&+-.0123456789:=@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"),
+                  urllib.parse.quote(name, safe="$&+-.0123456789:=@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"),
+              )
+              for attempt in range(1, 6):
+                  try:
+                      length = public_content_length(url)
+                      if length != path.stat().st_size:
+                          raise RuntimeError(f"published installer size {length} does not match local {path.stat().st_size}")
+                      print(f"published GitHub rollback installer verified: {url} bytes={length}")
+                      break
+                  except Exception as exc:
+                      if attempt == 5:
+                          raise
+                      print(f"rollback installer not ready (attempt {attempt}/5): {exc}")
+                      time.sleep(5)
+          PY
+
+      - name: Set up Node.js for Cloudflare R2
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Upload release assets to Cloudflare R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || '67e0c3cc0a7fe73a0025b2de4711f649' }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET || 'maclaw' }}
+          RELEASE_ASSETS_DIR: release-assets
+          R2_RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ]; then
+            echo "Cloudflare R2 credentials are required for an official firmware release." >&2
+            exit 1
+          fi
+          node --version
+          npm --version
+          npm install -g wrangler@latest
+          wrangler --version
+          echo "Uploading release assets to Cloudflare R2 bucket=$R2_BUCKET"
+          # Determine asset prefix based on release channel (stable 閳?latest/, beta 閳?beta/)
+          ASSET_PREFIX="latest"
+          if [ "${RELEASE_CHANNEL}" = "beta" ]; then
+            ASSET_PREFIX="beta"
+          fi
+          echo "Channel=${RELEASE_CHANNEL} prefix=${ASSET_PREFIX}/ manifest=${MANIFEST_NAME}"
+            # r2_put retries transient Cloudflare API 5xx (520s observed in
+            # production runs) so one blip does not fail a finished release.
+            r2_put() {
+              for attempt in 1 2 3 4; do
+                if wrangler r2 object put "$1" --file "$2" --remote ${3:+--cache-control "$3"}; then
+                  return 0
+                fi
+                echo "wrangler put failed (attempt $attempt/4): $1" >&2
+                [ "$attempt" = 4 ] && return 1
+                sleep $((attempt * 5))
+              done
+            }
+
+          printf '%s\n' "$R2_RELEASE_ONLY_ASSETS" | while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            path="$RELEASE_ASSETS_DIR/$name"
+            if [ ! -f "$path" ]; then
+              echo "R2 release asset not found: $name" >&2
+              exit 1
+            fi
+            echo "R2 upload $name size=$(stat -c%s "$path") key=$ASSET_PREFIX/$name"
+            r2_put "$R2_BUCKET/$ASSET_PREFIX/$name" "$path" "public, max-age=31536000, immutable"
+            if [ "${RELEASE_CHANNEL}" = "stable" ]; then
+              # Object keys are raw; only the public history URL is escaped.
+              r2_put "$R2_BUCKET/releases/${RELEASE_TAG}/$name" "$path" "public, max-age=31536000, immutable"
+            fi
+          done
+          r2_put "$R2_BUCKET/${MANIFEST_NAME}" "release-assets/${MANIFEST_NAME}" "public, max-age=60"
+
+      # Tencent COS mirror upload RETIRED (2026-10-08): the GHA -> COS egress
+      # link stalled for hours and repeatedly failed the whole release job, and
+      # the bucket no longer serves anonymous reads. All clients now discover
+      # downloads via GitHub Releases and the Cloudflare R2 mirror only.
+
+      - name: Publish stable rollback history to Cloudflare R2
+        if: env.RELEASE_CHANNEL == 'stable'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || '67e0c3cc0a7fe73a0025b2de4711f649' }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET || 'maclaw' }}
+          R2_PUBLIC_BASE_URL: https://pub-c837069cbe31469590a5fea6235b436b.r2.dev
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSETS_DIR: release-assets
+          RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+        run: |
+          # Keep up to five formal builds. A new tag used to fail
+          # history_first_build_is.py and reseed a one-entry catalogue, so OEM
+          # clients that fell back to this file could see only the build they
+          # had just installed.
+          rm -f stable-history.json stable-history.remote.json
+          if ! curl --fail --silent --show-error --retry 2 --output stable-history.remote.json "https://pub-c837069cbe31469590a5fea6235b436b.r2.dev/stable-history.json"; then
+            echo "R2 stable-history.json unavailable; starting from this release"
+            rm -f stable-history.remote.json
+          fi
+          python3 .github/scripts/update_stable_history.py
+          wrangler r2 object put "$R2_BUCKET/stable-history.json" --file stable-history.json --remote --cache-control "public, max-age=60"
+      - name: Verify desktop update publication on Cloudflare R2
+        env:
+          R2_PUBLIC_BASE_URL: https://pub-c837069cbe31469590a5fea6235b436b.r2.dev
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSETS_DIR: release-assets
+          RELEASE_ONLY_ASSETS: ${{ env.RELEASE_ONLY_ASSETS }}
+          MANIFEST_NAME: ${{ env.MANIFEST_NAME }}
+          RELEASE_CHANNEL: ${{ env.RELEASE_CHANNEL }}
+        run: python3 .github/scripts/verify_update_mirror.py
+
+      - name: Verify firmware publication on Cloudflare R2
+        if: env.ESP32_FIRMWARE_ENABLED == 'true'
+        env:
+          R2_PUBLIC_BASE_URL: https://pub-c837069cbe31469590a5fea6235b436b.r2.dev
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_ASSETS_DIR: release-assets
+          MANIFEST_NAME: ${{ env.MANIFEST_NAME }}
+          RELEASE_CHANNEL: ${{ env.RELEASE_CHANNEL }}
+        run: python3 .github/scripts/verify_firmware_mirrors.py
+
+      # Do not publish the GitHub Release until the public mirror contains
+      # the same manifest and all four signed firmware archives. This keeps
+      # the desktop client's GitHub/R2 discovery contract truthful.

@@ -8,7 +8,7 @@ import { consumePendingKnowledgeSearch, KNOWLEDGE_SEARCH_EVENT, peekPendingKnowl
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { DeepCrawlConfig, DeepCrawlPanel, DeepCrawlPreviewResult, DeepCrawlRunResult } from './DeepCrawlPanel';
 import { buildHubCardStoreURL } from '../../utils/hubCredits';
-import { EnterpriseKnowledgeListLibraries, EnterpriseKnowledgeSetLibraryUserSync, EnterprisePurgeRevokedLibrary, EnterpriseSetSyncPaused, EnterpriseSyncNow, EnterpriseSyncStatus, GetHubLLMServiceStatus, KnowledgeBackfillSourceAutoLabels, KnowledgeBrowseAddFolderWatch, KnowledgeCapabilities, KnowledgeClearAll, KnowledgeContextPack, KnowledgeDeepCrawl, KnowledgeDeepCrawlPreview, KnowledgeDeleteHubShare, KnowledgeDeleteFragment, KnowledgeDeleteSource, KnowledgeDisableSensitiveSources, KnowledgeDisableSource, KnowledgeDisableSources, KnowledgeDisableSourcesByFilter, KnowledgeDiscoverURLs, KnowledgeDoctor, KnowledgeEnableSource, KnowledgeEnableSourcesByFilter, KnowledgeEntityProfile, KnowledgeExecuteSourceQualityMaintenancePlan, KnowledgeExplain, KnowledgeExportSnapshotWithOptions, KnowledgeFactGraph, KnowledgeFactIndex, KnowledgeGetImageAssetPaths, KnowledgeHealth, KnowledgeImportDirectory, KnowledgeImportFiles, KnowledgeImportHubShare, KnowledgeImportSnapshot, KnowledgeLinkSources, KnowledgeListCardsBySource, KnowledgeListDuplicateCards, KnowledgeListFactsBySource, KnowledgeListFolderWatches, KnowledgeListImportBatches, KnowledgeListImportItems, KnowledgeListMyHubShares, KnowledgeListSourceLabels, KnowledgeListSourceLinkEvents, KnowledgeListSourceLinks, KnowledgeListSourceVersions, KnowledgeListSources, KnowledgeListCollections, KnowledgeCreateCollection, KnowledgeListCollectionMembers, KnowledgeAddCollectionMember, KnowledgeRemoveCollectionMember, KnowledgeListUnassignedSources, KnowledgeListSourceCollectionRefs, KnowledgeListSuppressedCards, KnowledgeListURLDomainPolicies, KnowledgeMaintain, KnowledgeOpenImageAsset, KnowledgePreviewNodesBySource, KnowledgePreviewSourceRefresh, KnowledgePreviewSourceTopicLinks, KnowledgePreviewSourcesRefreshByFilter, KnowledgeQualityMaintenancePolicies, KnowledgeRebuildSourceDerived, KnowledgeRebuildSourcesDerived, KnowledgeRebuildSourcesDerivedByFilter, KnowledgeRefreshChangedSources, KnowledgeRefreshChangedSourcesByFilter, KnowledgeRefreshSource, KnowledgeRefreshSourceTopicLinks, KnowledgeRefreshSourceTopicLinksByFilter, KnowledgeRefreshSources, KnowledgeRefreshSourcesByFilter, KnowledgeRemoveFolderWatch, KnowledgeRestoreSuppressedCards, KnowledgeRetryImportBatch, KnowledgeSaveText, KnowledgeSaveURL, KnowledgeSaveURLs, KnowledgeScanDirectory, KnowledgeScanFiles, KnowledgeScanSensitiveContent, KnowledgeSearch, KnowledgeSearchFacets, KnowledgeSearchStructured, DigitalAssetListContributableLibraries, DigitalAssetListMySubmissions, DigitalAssetWithdrawSubmission, KnowledgeContributeToOrg, KnowledgeShareToHub, KnowledgeSourceDigest, KnowledgeSourceGraph, KnowledgeSourceNeighborhood, KnowledgeSourcePath, KnowledgeSourceQualityMaintenancePlan, KnowledgeSourceQualityReport, KnowledgeSourceTimeline, KnowledgeStartImportDirectory, KnowledgeStructuredCatalog, KnowledgeSuggest, KnowledgeSuppressDuplicateCards, KnowledgeSyncDelete, KnowledgeSyncDownload, KnowledgeSyncStatus, KnowledgeSyncUpload, KnowledgeSyncVerifyPassword, KnowledgeTopicRelevance, KnowledgeUnlinkSources, KnowledgeUpdateHubShare, KnowledgeUpdateSourceLabels, KnowledgeUpdateSourceMetadata, KnowledgeUpdateURLDomainPolicies, LoadConfig, OpenFileOrShowInFolder, OpenSystemUrl, SelectKnowledgeDirectory, SelectKnowledgeFiles, SelectKnowledgeSnapshotExportPath, SelectKnowledgeSnapshotFile } from '../../../wailsjs/go/main/App';
+import { EnterpriseKnowledgeListLibraries, EnterpriseKnowledgeSetLibraryUserSync, EnterprisePurgeRevokedLibrary, EnterpriseSetSyncPaused, EnterpriseSyncNow, EnterpriseSyncStatus, GetHubLLMServiceStatus, KnowledgeBackfillSourceAutoLabels, KnowledgeBrowseAddFolderWatch, KnowledgeCapabilities, KnowledgeClearAll, KnowledgeCloudSyncNow, KnowledgeCloudSyncSetEnabled, KnowledgeCloudSyncStatus, KnowledgeContextPack, KnowledgeDeepCrawl, KnowledgeDeepCrawlPreview, KnowledgeDeleteHubShare, KnowledgeDeleteFragment, KnowledgeDeleteSource, KnowledgeDisableSensitiveSources, KnowledgeDisableSource, KnowledgeDisableSources, KnowledgeDisableSourcesByFilter, KnowledgeDiscoverURLs, KnowledgeDoctor, KnowledgeEnableSource, KnowledgeEnableSourcesByFilter, KnowledgeEntityProfile, KnowledgeExecuteSourceQualityMaintenancePlan, KnowledgeExplain, KnowledgeExportSnapshotWithOptions, KnowledgeFactGraph, KnowledgeFactIndex, KnowledgeGetImageAssetPaths, KnowledgeHealth, KnowledgeImportDirectory, KnowledgeImportFiles, KnowledgeImportHubShare, KnowledgeImportSnapshot, KnowledgeLinkSources, KnowledgeListCardsBySource, KnowledgeListDuplicateCards, KnowledgeListFactsBySource, KnowledgeListFolderWatches, KnowledgeListImportBatches, KnowledgeListImportItems, KnowledgeListMyHubShares, KnowledgeListSourceLabels, KnowledgeListSourceLinkEvents, KnowledgeListSourceLinks, KnowledgeListSourceVersions, KnowledgeListSources, KnowledgeListCollections, KnowledgeCreateCollection, KnowledgeListCollectionMembers, KnowledgeAddCollectionMember, KnowledgeRemoveCollectionMember, KnowledgeListUnassignedSources, KnowledgeListSourceCollectionRefs, KnowledgeListSuppressedCards, KnowledgeListURLDomainPolicies, KnowledgeMaintain, KnowledgeOpenImageAsset, KnowledgePreviewNodesBySource, KnowledgePreviewSourceRefresh, KnowledgePreviewSourceTopicLinks, KnowledgePreviewSourcesRefreshByFilter, KnowledgeQualityMaintenancePolicies, KnowledgeRebuildSourceDerived, KnowledgeRebuildSourcesDerived, KnowledgeRebuildSourcesDerivedByFilter, KnowledgeRefreshChangedSources, KnowledgeRefreshChangedSourcesByFilter, KnowledgeRefreshSource, KnowledgeRefreshSourceTopicLinks, KnowledgeRefreshSourceTopicLinksByFilter, KnowledgeRefreshSources, KnowledgeRefreshSourcesByFilter, KnowledgeRemoveFolderWatch, KnowledgeRestoreSuppressedCards, KnowledgeRetryImportBatch, KnowledgeSaveText, KnowledgeSaveURL, KnowledgeSaveURLs, KnowledgeScanDirectory, KnowledgeScanFiles, KnowledgeScanSensitiveContent, KnowledgeSearch, KnowledgeSearchFacets, KnowledgeSearchStructured, DigitalAssetListContributableLibraries, DigitalAssetListMySubmissions, DigitalAssetWithdrawSubmission, KnowledgeContributeToOrg, KnowledgeShareToHub, KnowledgeSourceDigest, KnowledgeSourceGraph, KnowledgeSourceNeighborhood, KnowledgeSourcePath, KnowledgeSourceQualityMaintenancePlan, KnowledgeSourceQualityReport, KnowledgeSourceTimeline, KnowledgeStartImportDirectory, KnowledgeStructuredCatalog, KnowledgeSuggest, KnowledgeSuppressDuplicateCards, KnowledgeSyncDelete, KnowledgeSyncDownload, KnowledgeSyncStatus, KnowledgeSyncUpload, KnowledgeSyncVerifyPassword, KnowledgeTopicRelevance, KnowledgeUnlinkSources, KnowledgeUpdateHubShare, KnowledgeUpdateSourceLabels, KnowledgeUpdateSourceMetadata, KnowledgeUpdateURLDomainPolicies, LoadConfig, OpenFileOrShowInFolder, OpenSystemUrl, SelectKnowledgeDirectory, SelectKnowledgeFiles, SelectKnowledgeSnapshotExportPath, SelectKnowledgeSnapshotFile } from '../../../wailsjs/go/main/App';
 import { knowledge } from '../../../wailsjs/go/models';
 import { SuggestCombobox } from '../ui/SuggestCombobox';
 import { knowledgeEnterpriseLabel, knowledgeHitPreview, knowledgeHitTitle, knowledgeResultKey } from '../ai/unifiedHeaderSearch';
@@ -1553,7 +1553,7 @@ export function knowledgeSearchFragmentMatchesDeleted(item: SearchResult, delete
     return false;
 }
 
-type KnowledgeSubTab = 'overview' | 'ingest' | 'export' | 'sync' | 'enterprise' | 'search' | 'sources' | 'watch' | 'quality';
+type KnowledgeSubTab = 'overview' | 'ingest' | 'export' | 'sync' | 'cloud' | 'enterprise' | 'search' | 'sources' | 'watch' | 'quality';
 
 type KnowledgeFolderWatch = {
     id?: string;
@@ -2052,6 +2052,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         { id: 'ingest' as const, label: t('Ingest', '导入'), desc: t('Text, URL, files, and crawl', '文本、URL、文件与抓取') },
         { id: 'export' as const, label: t('Export', '导出'), desc: t('Snapshots, Hub sharing, and share links', '快照、Hub 分享与分享链接') },
         { id: 'sync' as const, label: t('Sync', '同步'), desc: t('Encrypted manual sync through Hub', '通过 Hub 中转的加密手动同步') },
+        { id: 'cloud' as const, label: t('MBot Cloud', 'MBot 云端'), desc: t('Auto-sync local updates to the cloud library bots read', '本机更新自动同步到 MBot 的云端知识库') },
         { id: 'enterprise' as const, label: t('Enterprise digital assets', '企业数字资产'), desc: t('Synced tenant digital assets from Hub', '从 Hub 同步的租户企业数字资产') },
         { id: 'search' as const, label: t('Search', '检索'), desc: t('Query and facets', '查询与分面') },
         { id: 'sources' as const, label: t('Sources', '来源'), desc: t('Inspect and manage source records', '查看并管理来源') },
@@ -4271,6 +4272,10 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                 </div>
             )}
 
+            {activeTab === 'cloud' && (
+                <KnowledgeCloudSyncPanel t={t} />
+            )}
+
             {activeTab === 'search' && (
                 <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-search" aria-labelledby="knowledge-tab-search">
                     <div className="knowledge-search-hero">
@@ -5136,6 +5141,104 @@ function FolderWatchImportProgress({ t, watch }: {
                     {step ? <span className="knowledge-watch-progress-step">{step}</span> : null}
                 </div>
             ) : null}
+        </div>
+    );
+}
+
+// KnowledgeCloudSyncPanel shows the automatic local→cloud library sync:
+// what MBot reads while this computer is offline. The backend emits
+// knowledge:cloud-sync-status after every reconcile, so the panel only
+// refreshes on events and on mount.
+function KnowledgeCloudSyncPanel({ t }: { t: (en: string, zhHans: string, zhHant?: string) => string }) {
+    const [status, setStatus] = useState<any>(null);
+    const [busy, setBusy] = useState('');
+    const [error, setError] = useState('');
+
+    const refresh = useCallback(async () => {
+        try {
+            setStatus(await KnowledgeCloudSyncStatus());
+        } catch {
+            // A status read failing is rare and self-heals on the next event.
+        }
+    }, []);
+
+    useEffect(() => {
+        void refresh();
+        const off = EventsOn('knowledge:cloud-sync-status', () => {
+            void refresh();
+        });
+        return () => {
+            if (typeof off === 'function') off();
+        };
+    }, [refresh]);
+
+    const toggle = async (enabled: boolean) => {
+        setBusy('toggle');
+        setError('');
+        try {
+            await KnowledgeCloudSyncSetEnabled(enabled);
+            await refresh();
+        } catch (err: any) {
+            setError(String(err?.message || err || ''));
+        } finally {
+            setBusy('');
+        }
+    };
+
+    const syncNow = async () => {
+        setBusy('now');
+        setError('');
+        try {
+            await KnowledgeCloudSyncNow();
+            await refresh();
+        } catch (err: any) {
+            setError(String(err?.message || err || ''));
+        } finally {
+            setBusy('');
+        }
+    };
+
+    const enabled = !!status?.enabled;
+    const lines = [
+        status?.last_sync_at ? `${t('Last sync', '上次同步')} ${knowledgeFolderWatchTime(status.last_sync_at)}` : '',
+        typeof status?.mapped === 'number' ? `${t('Synced sources', '已同步来源')} ${status.mapped}` : '',
+        typeof status?.pending_push === 'number' && status.pending_push > 0 ? `${t('Waiting to push', '待推送')} ${status.pending_push}` : '',
+        status?.running ? t('Syncing now...', '同步中...') : '',
+        status?.last_error || '',
+    ].filter(Boolean);
+
+    return (
+        <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-cloud" aria-labelledby="knowledge-tab-cloud" data-testid="knowledge-cloud-panel">
+            <PanelBlock title={t('MBot cloud library sync', 'MBot 云端知识库同步')}>
+                <p className="knowledge-muted-line">
+                    {t(
+                        'New, changed, and deleted knowledge on this computer is pushed to the account cloud library automatically, so MBot can answer from it even while this computer is offline. The live search on this computer keeps working as before.',
+                        '本机知识库的新增、修改和删除会自动推送到账号云端库，MBot 在这台电脑离线时也能查到。本机的实时检索不受影响。',
+                    )}
+                </p>
+                <div className="knowledge-inline-actions">
+                    <label className="knowledge-checkbox">
+                        <input
+                            type="checkbox"
+                            checked={enabled}
+                            disabled={busy === 'toggle'}
+                            onChange={event => void toggle(event.target.checked)}
+                            data-testid="knowledge-cloud-toggle"
+                        />
+                        {t('Sync local updates to the cloud library', '把本机更新同步到云端库')}
+                    </label>
+                    <button type="button" className="knowledge-button knowledge-button--secondary" disabled={busy === 'now' || !enabled} onClick={() => void syncNow()}>
+                        {busy === 'now' ? t('Syncing...', '同步中...') : t('Sync now', '立即同步')}
+                    </button>
+                </div>
+                {!enabled ? (
+                    <div className="knowledge-alert knowledge-alert--info">
+                        <span>{t('Sync is off: MBot can only read this computer\'s knowledge live, while the computer is online.', '同步已关闭：MBot 只能在本机在线时实时读到这台电脑的知识。')}</span>
+                    </div>
+                ) : null}
+                {error ? <div className="knowledge-alert knowledge-alert--error">{error}</div> : null}
+                {lines.length ? <KeyValueList values={lines} empty="" /> : null}
+            </PanelBlock>
         </div>
     );
 }

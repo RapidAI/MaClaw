@@ -3,6 +3,12 @@ import { AckDesktopBotDelivery, PostDesktopBotCross, SpeakDesktopBotReply } from
 import { desktopBotLine } from './desktopBotAck';
 import { startDesktopBotSync } from './desktopBotSync';
 import { desktopTurnFromPayload, isDesktopBotFiller } from './visibleDesktopTurn';
+// botUnread registers the unread seed handlers (seen merge, adopt-if-unmarked,
+// legacy raw) at its module init, but the workspace that imports it is a lazy
+// chunk. This side-effect import loads it eagerly with the boot bindings, so
+// the boot seed finds the handlers instead of skipping the seen merge and
+// counting the seeded history as unread (2026-12-06).
+import './botUnread';
 import {
     appendDesktopBotReport,
     desktopBotCommandText,

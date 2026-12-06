@@ -479,7 +479,36 @@ export function resolveCodingAgentFeedTone(
     return resolveCodingAgentStatusTone({ phase: "failed", title: header.title || "" }, isDark);
 }
 
+/**
+ * One JSON parse per progress row, remembered by content.
+ *
+ * The same row's JSON is re-read many times over a turn's life: the
+ * visibility pass on every row event, the summary bar's per-second tick
+ * while the round streams, the goal scan, the header and open-tool
+ * lookups. A long turn re-walks its whole trail every second, so each of
+ * those re-reads paid a JSON.parse per row. Progress rows never mutate
+ * their content and this parse is pure (its callers only read fields), so
+ * a bounded content-keyed cache turns every later read into a map hit.
+ * Entries hold the row text (small JSON); FIFO keeps the map bounded on a
+ * trail that grows for hours.
+ */
+const CODING_PROGRESS_PARSE_CACHE_MAX = 1024;
+const codingProgressParseCache = new Map<string, CodingAgentProgress | null>();
+
 export function parseCodingAgentProgress(content: string): CodingAgentProgress | null {
+    const source = content || "";
+    const cached = codingProgressParseCache.get(source);
+    if (cached !== undefined) return cached;
+    const progress = parseCodingAgentProgressUncached(source);
+    if (codingProgressParseCache.size >= CODING_PROGRESS_PARSE_CACHE_MAX) {
+        const oldest = codingProgressParseCache.keys().next();
+        if (!oldest.done) codingProgressParseCache.delete(oldest.value);
+    }
+    codingProgressParseCache.set(source, progress);
+    return progress;
+}
+
+function parseCodingAgentProgressUncached(content: string): CodingAgentProgress | null {
     const event = parseCodingAgentEventProgress(content);
     if (event) return event;
     const match = content.trim().match(/^Coding Agent:\s*([a-z]+)(?:\s+(T\d+))?(?:\s+-\s*(.*))?$/i);

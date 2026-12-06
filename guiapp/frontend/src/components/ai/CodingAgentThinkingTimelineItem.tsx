@@ -55,6 +55,10 @@ function renderGrowingThought(
         : renderContentWithCodeBlocks(text, theme, reasoningTrailMarkdownOptions);
     if (!extend) trailState.current = createIncrementalRenderState();
     rendered.current = nodes;
+    // The tree above is for exactly this text. Recording it lets the settle
+    // transition (open → folded) reuse the tree: the folded branch reparses
+    // only when the text really changed since the last render.
+    renderedText.current = text;
     return nodes;
 }
 

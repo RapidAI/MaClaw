@@ -508,6 +508,22 @@ func preferAsync(ctx context.Context) context.Context {
 	return context.WithValue(ctx, asyncPreferKey{}, true)
 }
 
+// knowledgeIdempotencyKey carries the Idempotency-Key header of one MaClawSrv
+// call. The desktop's knowledge push reuses a stable key per batch, so a
+// retried forward cannot admit the same package twice.
+type knowledgeIdempotencyKey struct{}
+
+func withKnowledgeIdempotencyKey(ctx context.Context, key string) context.Context {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, knowledgeIdempotencyKey{}, key)
+}
+
 // desktopWatch is the noVNC page for a user's running desktop.
 // The gated path stays the same while that desktop stays up, so the chat
 // picture does not reconnect on every poll. A restarted container changes
@@ -1200,6 +1216,12 @@ func responseBodyLimit(path string) int64 {
 	if strings.Contains(path, "/messages") || strings.Contains(path, "/runs/") {
 		return 1<<20 + 1_200_000
 	}
+	// The knowledge cloud relay lists whole libraries: MaClawSrv caps one
+	// scope at 5000 sanitized sources, and a several-megabyte list truncated
+	// at 1 MiB would fail JSON decoding on every reconcile.
+	if strings.Contains(path, "/knowledge/") {
+		return 24 << 20
+	}
 	return 1 << 20
 }
 
@@ -1292,6 +1314,11 @@ func (s *Service) callReader(ctx context.Context, rec record, bearer, adminSecre
 		}
 		if strings.TrimSpace(adminSecret) != "" {
 			req.Header.Set("X-MaClaw-Admin-Secret", adminSecret)
+		}
+		if ctx != nil {
+			if key, _ := ctx.Value(knowledgeIdempotencyKey{}).(string); key != "" {
+				req.Header.Set("Idempotency-Key", key)
+			}
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)

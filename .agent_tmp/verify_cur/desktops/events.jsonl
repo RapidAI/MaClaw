@@ -1,0 +1,3 @@
+{"ts":"2026-12-06T19:23:07+0800","event":"takeover_begin","key":"abababababababab3333333333333333","reason":"需要登录小红书","source":"bot","bot":"3333333333333333"}
+{"ts":"2026-12-06T19:23:07+0800","event":"takeover_auto_handback","key":"abababababababab3333333333333333","trigger":"signed_in","url":"https://creator.xiaohongshu.com/new/home","reason":"需要登录小红书","bot":"3333333333333333"}
+{"ts":"2026-12-06T19:23:07+0800","event":"takeover_end","key":"abababababababab3333333333333333","source":"handback","viewers":0,"bot":"3333333333333333"}

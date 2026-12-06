@@ -1,0 +1,381 @@
+diff --git a/guiapp/frontend/src/components/ai/task-config/useTaskConfigWiring.ts b/guiapp/frontend/src/components/ai/task-config/useTaskConfigWiring.ts
+index 093a12ac..cd764015 100644
+--- a/guiapp/frontend/src/components/ai/task-config/useTaskConfigWiring.ts
++++ b/guiapp/frontend/src/components/ai/task-config/useTaskConfigWiring.ts
+@@ -14,35 +14,38 @@ import {
+     ListLatexTemplates,
+     ListManagedIndustryExperts,
+     GetCloudSrvChoice,
+     GetMaclawLLMProfilePanelState,
+     ListWorkflowTemplateSummaries,
+     SelectWorkingDir,
+     SetTabWorkingDir,
+ } from "../../../../wailsjs/go/main/App";
+ import {
+     EVENT_EXPERT_INSTALLED,
+     EVENT_EXPERTS_CHANGED,
+     EVENT_NEW_TASK_WIZARD_BLOCKED,
++    EVENT_OPEN_CREATE_TASK_LINK,
+     EVENT_OPEN_NEW_TASK_WIZARD,
+     EVENT_OPEN_TASK_LAUNCH,
+     type OpenTaskLaunchDetail,
+ } from "../../../constants/events";
++import type { CreateTaskLink } from "../../../utils/createTaskLink";
+ import { openExpertConversation } from "../../../utils/expertConversationNavigation";
+ import type { WelcomePromptSubmitMeta } from "../AssistantWelcomeView";
+ import { isCloudWorkspacePath } from "../codingTaskMode";
+ import { builtinExpertIcon, expertDefinitionFromInstallResult, expertTabId, overlayInstalledItems, parseExpertListJSON, parseInstalledManagedIndustryExpertsJSON } from "../expertTypes";
+ import { extractErrorMessage } from "../participantAddError";
+ import { applyComposeActionToText, goalCreateCommand, hopCreateCommand, isBtwCommandText, isConversationBranchCommandText, isHistoryResetCommandText, normalizeInstallCommandText, type ComposeAction } from "../composeAction";
+ import { buildOutgoingMessageMulti } from "../useAIAssistant";
++import { draftFromCreateTaskLink } from "./createTaskLinkDraft";
+ import { codingDirectoryRequired, defaultTaskDraft, draftFromWizardSeed, hasWizardSeedContent, isDraftDefault, withCloudWorkspace, withExpert, withMachine, withTaskPlace, withTaskType, type MachineTarget, type NewTaskWizardSeed, type TaskDraft } from "./taskDraft";
+ import { startCloudAgentFromNewTask } from "../../layout/cloudAgentAssistant";
+ import { cloudTaskPlaceSnapshot } from "../../layout/taskPlace";
+ import { remoteAssistantActive, remoteMachineTargetSnapshot, remoteOpenTask, useRemoteMachineTarget } from "../../layout/remoteAssistantSession";
+ import { suggestedExpertForDraft, type NewTaskExpertSuggestion } from "./taskExpertSuggest";
+ import { mismatchedTaskType, taskTypeMismatchCopy, type NewTaskTypeSuggestion } from "./taskTypeSuggest";
+ import { isRunWindowScheduled, runWindowCreatedNotice, runWindowCreateRequest, validateRunWindow } from "./runWindow";
+ import { dispatchDueRunWindows, launchRunWindowTask } from "./runWindowDispatch";
+ import { bindNewTaskCoverDismiss, setNewTaskCoverHeld } from "./newTaskCoverHold";
+ import {
+     createLatexDocumentForTask,
+     isLatexExpertId,
+@@ -136,24 +139,30 @@ export interface TaskConfigWiringOptions {
+     guideInputRef?: { current: HTMLTextAreaElement | null };
+     /** Files the new-task screen itself is holding. Empty unless that screen added them. */
+     guidePendingAttachments?: readonly unknown[];
+     guideSelectedFilePaths?: readonly string[];
+     /**
+      * Waits until a clipboard or drop save finishes, then returns that
+      * composer's attachment paths. The React list is still stale until paint.
+      */
+     settleGuideAttachments?: () => Promise<readonly string[]>;
+     settleSessionAttachments?: () => Promise<readonly string[]>;
+     /** Clears the new-task draft only. */
+     clearGuideDraft?: () => void;
++    /** Writes the guide box. That box is visible only when this tab is not the local one. */
++    updateGuideDraft?: (next: string, options?: { deferParent?: boolean }) => void;
++    /** Hold the remote-cover flag so a seed clear stays on the local composer. */
++    holdWizardComposer?: () => void;
++    /** Write the local composer while that cover flag stays held. */
++    fillLocalComposer?: (text: string) => void;
+     replacePendingAttachments?: (items: unknown[]) => void;
+     /** Picker files, restored with the covered conversation's composer. */
+     replaceSelectedFilePaths?: (paths: string[]) => void;
+     /**
+      * The active tab's own transcript has a user or assistant turn.
+      * Raw session messages are not a signal: other tabs' chats stay in that list.
+      */
+     activeChatVisible?: boolean;
+     handleSend: (command?: string) => void;
+     handleWelcomePromptSend: (text: string, meta?: WelcomePromptSubmitMeta) => unknown;
+     clearComposerDraft: (options?: { clearAttachments?: boolean; focus?: boolean }) => void;
+     getTabs: () => Array<{ id: string; type?: string }>;
+@@ -211,25 +220,25 @@ export interface TaskConfigWiring {
+     dismissWizardOverlay: () => void;
+ }
+ 
+ /**
+  * Owns new-task wizard (TaskConfigBar) state plus the send orchestration that
+  * both the composer Enter path and the welcome-card path funnel through.
+  * Extracted out of AIAssistantPanel to keep the panel under its line budget.
+  */
+ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfigWiring {
+     const {
+         activeTab, isLocalTabActive, lang, taskListProp,
+         inputRef, inputValue, composeAction, inputLocked, assistantBusy = false, keepExecutionSurface = false, localGuideVisible = false,
+-        pendingAttachments, selectedFilePaths, showComposerText, guideInputValue = "", guideInputRef, guidePendingAttachments, guideSelectedFilePaths, settleGuideAttachments, settleSessionAttachments, clearGuideDraft, replacePendingAttachments, replaceSelectedFilePaths, activeChatVisible = false,
++        pendingAttachments, selectedFilePaths, showComposerText, guideInputValue = "", guideInputRef, guidePendingAttachments, guideSelectedFilePaths, settleGuideAttachments, settleSessionAttachments, clearGuideDraft, updateGuideDraft, holdWizardComposer, fillLocalComposer, replacePendingAttachments, replaceSelectedFilePaths, activeChatVisible = false,
+         handleSend, handleWelcomePromptSend, clearComposerDraft,
+         getTabs, getTabState, saveTabState,
+         setQueueInteractionStarted, setQueueEditDraftActive, setEditingEntryId,
+         showAlert, showConfirm,
+     } = options;
+ 
+     // --- New-task wizard (TaskConfigBar) wiring ---
+     // Draft lives here — above both the composer Enter path and the welcome
+     // card click path — so a non-default draft intercepts every send.
+     const [taskConfigDraft, setTaskConfigDraft] = useState<TaskDraft>(() => defaultTaskDraft());
+     const taskConfigDraftRef = useRef(taskConfigDraft);
+     taskConfigDraftRef.current = taskConfigDraft;
+@@ -240,24 +249,26 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
+     // Only the read already in flight when the install returned may omit the
+     // new expert. Later reads replace this, so uninstall does not bring it back.
+     const freshlyInstalledExpertsRef = useRef<Array<{ item: ExpertOption; stamp: number }>>([]);
+     const [taskConfigWorkflows, setTaskConfigWorkflows] = useState<WorkflowOption[]>([]);
+     const [taskConfigLatexTemplates, setTaskConfigLatexTemplates] = useState<LatexTemplate[]>([]);
+     const latexListGenRef = useRef(0);
+     const [taskConfigCloudWorkspaces, setTaskConfigCloudWorkspaces] = useState<CloudWorkspaceOption[]>([]);
+     const cloudListGenRef = useRef(0);
+     const [taskConfigError, setTaskConfigError] = useState("");
+     const [taskModelCatalog, setTaskModelCatalog] = useState<TaskModelCatalog | null>(null);
+     const [taskConfigSending, setTaskConfigSending] = useState(false);
+     const taskConfigSendingRef = useRef(false);
++    /** Failure from the latest banner launch. A second click clears it before send. */
++    const lastTaskConfigSendErrorRef = useRef("");
+     // The new-task screen is showing. The conversation underneath stays mounted.
+     const [wizardOverlay, setWizardOverlay] = useState(false);
+     // 远控被控机器候选（SidebarTaskManagement 的 useTaskRemoteControl 发布）。
+     const machineTarget = useRemoteMachineTarget();
+     const wizardOverlayRef = useRef(false);
+     wizardOverlayRef.current = wizardOverlay;
+     /** Unsent composer captured when the welcome page covers a live turn. */
+     const composerStashRef = useRef<{ text: string; attachments: unknown[]; selectedPaths: string[] } | null>(null);
+     const dismissWizardOverlayRef = useRef<() => void>(() => {});
+ 
+     // Experts + workflows load once per panel mount; failures degrade to empty
+     // lists (the bar itself tolerates missing sources). Experts re-load when
+@@ -648,39 +659,44 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
+             }) ?? false);
+         } catch (err) {
+             console.warn("[task-type] confirm failed", err);
+             accepted = false;
+         }
+         if (!accepted) return draft;
+         const updated = withTaskType(draft, next);
+         taskConfigDraftRef.current = updated;
+         setTaskConfigDraft(updated);
+         return updated;
+     }, [lang, showConfirm]);
+ 
+-    const runConfiguredTaskSend = useCallback(async (rawText: string, sendOptions?: { force?: boolean; initialMessage?: string; classifyText?: string }): Promise<boolean> => {
++    const runConfiguredTaskSend = useCallback(async (rawText: string, sendOptions?: { force?: boolean; initialMessage?: string; classifyText?: string; preserveDraft?: boolean }): Promise<boolean> => {
+         const force = sendOptions?.force === true;
+         const initialMessage = (sendOptions?.initialMessage || "").trim();
+         // In-flight guard covers the force path too: a wizard tab with an
+         // all-default draft would otherwise double-create tasks on a quick
+         // double-Enter (default drafts reach this function only via force).
+         // Ref, not the state closure: a second Enter before re-render must not
+         // start another create.
+         if (taskConfigSendingRef.current) return false;
+         taskConfigSendingRef.current = true;
+         setTaskConfigSending(true);
+         setTaskConfigError("");
+         try {
+-            const expertDraft = await alignTaskExpertWithCommand(sendOptions?.classifyText ?? rawText, taskConfigDraftRef.current);
+-            const draft = await alignTaskTypeWithCommand(sendOptions?.classifyText ?? rawText, expertDraft);
++            // A banner launch already chose type and place. Re-reading the
++            // command would ask the user to switch, which drops that choice.
++            let draft = taskConfigDraftRef.current;
++            if (sendOptions?.preserveDraft !== true) {
++                const expertDraft = await alignTaskExpertWithCommand(sendOptions?.classifyText ?? rawText, draft);
++                draft = await alignTaskTypeWithCommand(sendOptions?.classifyText ?? rawText, expertDraft);
++            }
+             const result = await runTaskConfigSend({
+                 text: rawText,
+                 draft,
+                 force,
+                 initialMessage: initialMessage || undefined,
+                 isZh: !!lang?.startsWith("zh"),
+                 lang: lang || undefined,
+                 bindings: {
+                     createTaskUnified: (opts) => CreateTaskUnified(opts as unknown as Parameters<typeof CreateTaskUnified>[0]),
+                     abandonFreshLatexTask: (projectPath) => AbandonUnopenedFreshLatexTask(projectPath),
+                     ensureCodingArmed: (projectPath) => EnsureCodingWorkbenchArmed(projectPath),
+                     openTaskLaunch: (nav) => {
+@@ -758,37 +774,41 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
+                         }
+                         return {
+                             relativePath: document.relative_path,
+                             initialMessage: latexPaperTaskMessage(lang || "zh-Hans", {
+                                 id: document.template_id || templateId,
+                                 name: document.template_name || templateName,
+                             }, document, userText),
+                         };
+                     },
+                 },
+             });
+             if (!result.ok) {
+-                setTaskConfigError(result.error || (tailText(lang ?? "", "Failed to create task", "创建任务失败")));
++                const message = result.error || (tailText(lang ?? "", "Failed to create task", "创建任务失败"));
++                lastTaskConfigSendErrorRef.current = message;
++                setTaskConfigError(message);
+                 return false;
+             }
+             // Success: the launch/expert handoff owns the first message. Reset
+             // the composer and the wizard draft. The local guide stays the
+             // new-task page — there is no default task to fall back to.
+             // The empty guide stays a new-task page, so the next send creates
+             // another task. A cover over a live conversation does not: that
+             // chat's later sends must stay in the conversation.
+             handoffComposer();
+             return true;
+         } catch (err) {
+-            setTaskConfigError(extractErrorMessage(err) || (tailText(lang ?? "", "Failed to create task", "创建任务失败")));
++            const message = extractErrorMessage(err) || (tailText(lang ?? "", "Failed to create task", "创建任务失败"));
++            lastTaskConfigSendErrorRef.current = message;
++            setTaskConfigError(message);
+             return false;
+         } finally {
+             taskConfigSendingRef.current = false;
+             setTaskConfigSending(false);
+         }
+     }, [alignTaskExpertWithCommand, alignTaskTypeWithCommand, handoffComposer, lang]);
+ 
+     // The local assistant guide is the new-task page. There is no default
+     // task: a send from that page creates a task even when every chip stays
+     // on its default. A live local conversation, and project-tab welcomes,
+     // keep the legacy path.
+     const isNewTaskWizardTabActive = useCallback((): boolean => {
+@@ -1067,31 +1087,49 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
+     const openNewTaskWizard = useCallback(() => {
+         const seed = pendingWizardSeedRef.current;
+         pendingWizardSeedRef.current = null;
+         const localTab = getTabs().find(tab => tab.type === "local");
+         if (!localTab) return;
+         const separate = !isLocalTabActive;
+         // A remote/cloud session covers whatever tab is active, including the
+         // local guide. The guide-focus paths below only work when the guide is
+         // actually on screen, so a covered panel always gets the overlay.
+         const covering = remoteAssistantActive();
+         const applySeed = () => {
+             if (hasWizardSeedContent(seed)) {
+-                setTaskConfigDraft(draftFromWizardSeed(seed));
++                let next = draftFromWizardSeed(seed);
++                if (seed?.place === "local" || seed?.place === "cloud") next = withTaskPlace(next, seed.place);
++                if (seed?.placeLocked) taskConfigDraftRef.current = next;
++                setTaskConfigDraft(next);
+                 setTaskConfigError("");
++                const command = String(seed?.launchCommand || "").trim();
+                 // A template must not keep leftover guide text as its first message.
+                 // The other tab's composer is a different box and stays put.
+-                if (separate) clearGuideDraft?.();
+-                else clearComposerDraft({ clearAttachments: true });
++                // The guide box is the one on screen only off the local tab.
++                if (separate) {
++                    clearGuideDraft?.();
++                    if (command) {
++                        updateGuideDraft?.(command);
++                        if (guideInputRef?.current) guideInputRef.current.value = command;
++                    }
++                } else {
++                    // Hold before the clear. The clear writes the local draft only
++                    // while the cover flag is up; otherwise a remote cover eats it.
++                    holdWizardComposer?.();
++                    clearComposerDraft({ clearAttachments: true });
++                    if (command) fillLocalComposer?.(command);
++                }
+             }
++            // A banner place must not follow the sidebar tab the user happens to be on.
++            if (seed?.placeLocked) return;
+             // 位置默认跟随任务栏页签：远控机器、云端（已开通且停在云端页签）、否则本机。
+             const target = remoteMachineTargetSnapshot();
+             const sel = target.machines.find(m => m.grantId === target.selectedGrantId && m.operate && m.online);
+             const machine: MachineTarget | null = sel ? { grantId: sel.grantId, machineName: sel.machineName } : null;
+             const cloud = cloudTaskPlaceSnapshot();
+             setTaskConfigDraft(d => {
+                 if (machine) {
+                     return d.machine?.grantId === machine.grantId && d.place !== 'cloud' ? d : withMachine(d, machine);
+                 }
+                 if (cloud.enabled && cloud.selected) {
+                     return d.place === 'cloud' && !d.machine ? d : withTaskPlace(d, 'cloud');
+                 }
+@@ -1131,65 +1169,106 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
+         }
+         // One draft slot. Move the follow-up out so the new task starts empty.
+         const coverLocalConversation = isLocalTabActive && (localHasConversation || assistantBusy || covering);
+         if (coverLocalConversation) {
+             if (!composerStashRef.current) {
+                 composerStashRef.current = {
+                     text: inputRef.current?.value ?? inputValue,
+                     attachments: [...(pendingAttachments ?? [])],
+                     selectedPaths: [...(selectedFilePaths ?? [])],
+                 };
+                 setTaskConfigDraft(defaultTaskDraft());
+                 setTaskConfigError("");
++                if (hasWizardSeedContent(seed)) holdWizardComposer?.();
+                 clearComposerDraft({ clearAttachments: true });
+             }
+             setWizardOverlay(true);
+             saveTabState(localTab.id, { newTaskWizard: true });
+             applySeed();
+             focusGuide();
+             return;
+         }
+         if (!isLocalTabActive) {
+             setWizardOverlay(true);
+             saveTabState(localTab.id, { newTaskWizard: true });
+             applySeed();
+             focusGuide();
+             return;
+         }
+         setQueueInteractionStarted(false);
+         setQueueEditDraftActive(false);
+         setEditingEntryId(null);
++        if (hasWizardSeedContent(seed)) holdWizardComposer?.();
+         clearComposerDraft({ clearAttachments: true });
+         saveTabState(localTab.id, { newTaskWizard: true });
+         applySeed();
+         focusGuide();
+-    }, [activeChatVisible, assistantBusy, clearComposerDraft, clearGuideDraft, getTabState, getTabs, guideInputRef, inputRef, inputValue, isLocalTabActive, keepExecutionSurface, localGuideVisible, pendingAttachments, saveTabState, selectedFilePaths, setEditingEntryId, setQueueEditDraftActive, setQueueInteractionStarted]);
++    }, [activeChatVisible, assistantBusy, clearComposerDraft, clearGuideDraft, fillLocalComposer, getTabState, getTabs, guideInputRef, holdWizardComposer, inputRef, inputValue, isLocalTabActive, keepExecutionSurface, localGuideVisible, pendingAttachments, saveTabState, selectedFilePaths, setEditingEntryId, setQueueEditDraftActive, setQueueInteractionStarted, updateGuideDraft]);
+     useEffect(() => {
+         const handler = (event: Event) => {
+             const detail = (event as CustomEvent<NewTaskWizardSeed | undefined>).detail;
+             const seed: NewTaskWizardSeed | null = detail && hasWizardSeedContent(detail) ? {
+                 expertId: String(detail.expertId || "").trim() || null,
+                 expertName: detail.expertName ?? null,
+                 workflowTemplateId: String(detail.workflowTemplateId || "").trim() || null,
+                 latexTemplateId: detail.latexTemplateId ?? null,
+                 latexTemplateName: detail.latexTemplateName ?? null,
+                 taskType: detail.taskType,
+                 workspace: detail.workspace,
++                place: detail.place,
++                placeLocked: detail.placeLocked,
++                launchCommand: detail.launchCommand,
+             } : null;
+             pendingWizardSeedRef.current = seed;
+             openNewTaskWizard();
+         };
+         window.addEventListener(EVENT_OPEN_NEW_TASK_WIZARD, handler);
+         return () => window.removeEventListener(EVENT_OPEN_NEW_TASK_WIZARD, handler);
+     }, [openNewTaskWizard]);
++    const openCreateTaskLinkRef = useRef<(link: CreateTaskLink) => void>(() => {});
++    openCreateTaskLinkRef.current = (link) => {
++        const command = String(link?.command || "").trim();
++        if (!command || (link.place !== "local" && link.place !== "cloud" && link.place !== "remote")) return;
++        if (link.place === "local" && link.type === "coding") {
++            pendingWizardSeedRef.current = {
++                taskType: "coding",
++                place: "local",
++                placeLocked: true,
++                launchCommand: command,
++            };
++            openNewTaskWizard();
++            return;
++        }
++        const draft = draftFromCreateTaskLink(link);
++        taskConfigDraftRef.current = draft;
++        setTaskConfigDraft(draft);
++        lastTaskConfigSendErrorRef.current = "";
++        void runConfiguredTaskSend(command, {
++            force: true,
++            initialMessage: command,
++            classifyText: "",
++            preserveDraft: true,
++        }).then((ok) => {
++            if (!ok && lastTaskConfigSendErrorRef.current) void showAlert?.(lastTaskConfigSendErrorRef.current);
++        });
++    };
++    useEffect(() => {
++        const handler = (event: Event) => {
++            const detail = (event as CustomEvent<CreateTaskLink | undefined>).detail;
++            if (!detail || typeof detail !== "object") return;
++            openCreateTaskLinkRef.current(detail);
++        };
++        window.addEventListener(EVENT_OPEN_CREATE_TASK_LINK, handler);
++        return () => window.removeEventListener(EVENT_OPEN_CREATE_TASK_LINK, handler);
++    }, []);
+     useEffect(() => {
+         let stopped = false;
+         let ticking = false;
+         const tick = async () => {
+             if (stopped || ticking) return;
+             ticking = true;
+             try {
+                 await dispatchDueRunWindows((task) => launchRunWindowTask(task, lang || "zh-Hans"));
+             } catch (err) {
+                 console.warn("[run-window] dispatch failed", err);
+             } finally {
+                 ticking = false;

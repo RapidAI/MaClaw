@@ -1,0 +1,830 @@
+package memory
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type archiveTransitionEvent struct {
+	Timestamp time.Time `json:"timestamp"`
+	Action    string    `json:"action"`
+	IDs       []string  `json:"ids"`
+	Count     int       `json:"count"`
+}
+
+// ArchiveStore manages cold storage for evicted memory entries.
+// Live reads use the in-memory slice. Durable rows live in SQLite. archive.json
+// is only the pre-migration file: the first open copies it once and does not
+// rewrite it. An empty database after that stays empty.
+type ArchiveStore struct {
+	mu          sync.RWMutex
+	entries     []Entry
+	path        string
+	dbPath      string
+	db          *sql.DB
+	auditPath   string
+	dirty       bool
+	rewriteAll  bool
+	dirtyUpsert map[string]struct{}
+	dirtyDelete map[string]struct{}
+	saveCh      chan struct{}
+	stopCh      chan struct{}
+	stopOnce    sync.Once
+	maxItems    int
+}
+
+// NewArchiveStore creates an ArchiveStore that persists to the given path.
+func NewArchiveStore(path string) (*ArchiveStore, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("archive_store: resolve path: %w", err)
+	}
+
+	a := &ArchiveStore{
+		entries:     make([]Entry, 0),
+		path:        absPath,
+		dbPath:      archiveDBPath(absPath),
+		auditPath:   absPath + ".transitions.jsonl",
+		dirtyUpsert: make(map[string]struct{}),
+		dirtyDelete: make(map[string]struct{}),
+		saveCh:      make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
+		maxItems:    1000,
+	}
+
+	if err := a.load(); err != nil {
+		if a.db != nil {
+			_ = a.db.Close()
+			a.db = nil
+		}
+		return nil, err
+	}
+
+	go a.persistLoop()
+	return a, nil
+}
+
+// Add appends entries to the archive. If the archive exceeds maxItems,
+// the oldest entries (by UpdatedAt) are evicted first.
+func (a *ArchiveStore) Add(entries ...Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.addLocked(entries)
+	a.dirty = true
+	a.signalSave()
+	return nil
+}
+
+// AddDurable adds entries and flushes archive storage before returning. Cross
+// store transitions use this so an active tombstone never precedes cold storage.
+func (a *ArchiveStore) AddDurable(entries ...Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.addLocked(entries)
+	if err := a.flushLocked(); err != nil {
+		return err
+	}
+	if err := a.appendTransition("archive_add_durable", entryIDs(entries)); err != nil {
+		log.Printf("[archive_store] WARNING: transition audit add failed: %v", err)
+	}
+	return nil
+}
+
+func (a *ArchiveStore) addLocked(entries []Entry) {
+	before := archiveIDSet(a.entries)
+	byID := make(map[string]int, len(a.entries)+len(entries))
+	for i := range a.entries {
+		if a.entries[i].ID != "" {
+			byID[a.entries[i].ID] = i
+		}
+	}
+	for _, entry := range entries {
+		if entry.ID != "" {
+			if idx, ok := byID[entry.ID]; ok {
+				a.entries[idx] = entry
+				continue
+			}
+			byID[entry.ID] = len(a.entries)
+		}
+		a.entries = append(a.entries, entry)
+	}
+
+	// Enforce capacity: evict oldest entries by UpdatedAt.
+	evicted := false
+	if len(a.entries) > a.maxItems {
+		evicted = true
+		sort.SliceStable(a.entries, func(i, j int) bool {
+			return a.entries[i].UpdatedAt.Before(a.entries[j].UpdatedAt)
+		})
+		a.entries = a.entries[len(a.entries)-a.maxItems:]
+	}
+	a.noteArchiveWrite(before, entries, evicted)
+}
+
+// RemoveIDs removes and returns all archived entries whose IDs are present.
+// The returned entries follow the requested ID order; missing IDs are skipped.
+func (a *ArchiveStore) RemoveIDs(ids []string) ([]Entry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	removed := a.removeIDsLocked(ids)
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	a.dirty = true
+	a.signalSave()
+	return removed, nil
+}
+
+// RemoveIDsDurable removes archived entries and flushes archive storage before
+// returning. It is used after active restore succeeds; failure leaves a harmless
+// duplicate in cold storage instead of losing active memory.
+func (a *ArchiveStore) RemoveIDsDurable(ids []string) ([]Entry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	removed := a.removeIDsLocked(ids)
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := a.flushLocked(); err != nil {
+		return nil, err
+	}
+	if err := a.appendTransition("archive_remove_durable", entryIDs(removed)); err != nil {
+		log.Printf("[archive_store] WARNING: transition audit remove failed: %v", err)
+	}
+	return removed, nil
+}
+
+// ReplaceEntriesDurable replaces the complete archive and persists it in one transaction.
+func (a *ArchiveStore) ReplaceEntriesDurable(entries []Entry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous := a.entries
+	a.entries = append([]Entry(nil), entries...)
+	a.rewriteAll = true
+	a.dirty = true
+	if err := a.flushLocked(); err != nil {
+		a.entries = previous
+		a.rewriteAll = true
+		a.dirty = true
+		_ = a.flushLocked()
+		return err
+	}
+	return nil
+}
+
+func (a *ArchiveStore) removeIDsLocked(ids []string) []Entry {
+	requested := make(map[string]int, len(ids))
+	ordered := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := requested[id]; ok {
+			continue
+		}
+		requested[id] = len(ordered)
+		ordered = append(ordered, id)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+
+	removedByID := make(map[string]Entry, len(ordered))
+	kept := a.entries[:0]
+	for _, entry := range a.entries {
+		if _, ok := requested[entry.ID]; ok {
+			removedByID[entry.ID] = entry
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(removedByID) == 0 {
+		return nil
+	}
+	a.entries = kept
+	removed := make([]Entry, 0, len(removedByID))
+	for _, id := range ordered {
+		if entry, ok := removedByID[id]; ok {
+			removed = append(removed, entry)
+			a.noteArchiveDelete(entry.ID)
+		}
+	}
+	return removed
+}
+
+// EntriesByIDs returns archived entries in requested ID order without removing
+// them. Missing IDs and duplicate requests are skipped.
+func (a *ArchiveStore) EntriesByIDs(ids []string) []Entry {
+	if len(ids) == 0 {
+		return nil
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	byID := make(map[string]Entry, len(a.entries))
+	for _, entry := range a.entries {
+		if entry.ID != "" {
+			byID[entry.ID] = entry
+		}
+	}
+	seen := make(map[string]struct{}, len(ids))
+	entries := make([]Entry, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		if entry, ok := byID[id]; ok {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// Remove removes and returns the entry with the given ID from the archive.
+// Used for restoring entries back to active memory.
+func (a *ArchiveStore) Remove(id string) (*Entry, error) {
+	removed, err := a.RemoveIDs([]string{id})
+	if err != nil {
+		return nil, err
+	}
+	if len(removed) > 0 {
+		return &removed[0], nil
+	}
+	return nil, fmt.Errorf("archive_store: entry %q not found", id)
+}
+
+// List returns archived entries filtered by category and keyword.
+func (a *ArchiveStore) List(category Category, keyword string) []Entry {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	kw := strings.ToLower(keyword)
+	var result []Entry
+	for _, e := range a.entries {
+		if category != "" && e.Category != category {
+			continue
+		}
+		if kw != "" && !containsKeyword(e, kw) {
+			continue
+		}
+		result = append(result, e)
+	}
+	return result
+}
+
+// FindRelevant returns archived entries that match any of the given tags or
+// categories, limited to `limit` results. Used by GC to revive relevant
+// archived entries.
+// ownerID is used for multi-tenant isolation: only entries belonging to the
+// specified owner (or shared entries with empty OwnerID) are returned.
+func (a *ArchiveStore) FindRelevant(tags []string, categories []Category, limit int, ownerID string) []Entry {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	if limit <= 0 {
+		limit = 10
+	}
+
+	tagSet := make(map[string]bool, len(tags))
+	for _, t := range tags {
+		tagSet[strings.ToLower(t)] = true
+	}
+	catSet := make(map[Category]bool, len(categories))
+	for _, c := range categories {
+		catSet[c] = true
+	}
+
+	var result []Entry
+	for _, e := range a.entries {
+		if len(result) >= limit {
+			break
+		}
+		// 多租户隔离：跳过不属于该用户的记忆
+		// 空 OwnerID 表示共享记忆，对所有用户可见
+		if !namedOwnerVisible(e.OwnerID, ownerID) {
+			continue
+		}
+		// Match by category.
+		if catSet[e.Category] {
+			result = append(result, e)
+			continue
+		}
+		// Match by tag overlap.
+		for _, et := range e.Tags {
+			if tagSet[strings.ToLower(et)] {
+				result = append(result, e)
+				break
+			}
+		}
+	}
+	return result
+}
+
+// Count returns the number of archived entries.
+func (a *ArchiveStore) Count() int {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return len(a.entries)
+}
+
+// Stop gracefully shuts down the persistence loop.
+func (a *ArchiveStore) Stop() {
+	a.stopOnce.Do(func() {
+		a.mu.RLock()
+		dirty := a.dirty
+		a.mu.RUnlock()
+
+		if dirty {
+			_ = a.flush()
+		}
+
+		close(a.stopCh)
+		a.mu.Lock()
+		if a.db != nil {
+			_ = a.db.Close()
+			a.db = nil
+		}
+		a.mu.Unlock()
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Persistence internals
+// ---------------------------------------------------------------------------
+
+func archiveDBPath(jsonPath string) string {
+	ext := filepath.Ext(jsonPath)
+	if strings.EqualFold(ext, ".json") {
+		return strings.TrimSuffix(jsonPath, ext) + ".db"
+	}
+	return jsonPath + ".db"
+}
+
+func (a *ArchiveStore) load() error {
+	if err := a.openDB(); err != nil {
+		return err
+	}
+	done, err := a.legacyImportDone()
+	if err != nil {
+		return err
+	}
+	n, err := a.countDB()
+	if err != nil {
+		return err
+	}
+	if done || n > 0 {
+		// Rows without a marker were imported by an older build. Mark them
+		// and do not merge archive.json back in, or a deleted row returns.
+		if !done {
+			if err := a.markLegacyImportDone(); err != nil {
+				return err
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		return a.loadDB()
+	}
+	if err := a.loadJSON(); err != nil {
+		return err
+	}
+	if len(a.entries) > 0 {
+		a.rewriteAll = true
+		a.dirty = true
+		if err := a.flushLocked(); err != nil {
+			return err
+		}
+	}
+	return a.markLegacyImportDone()
+}
+
+func (a *ArchiveStore) legacyImportDone() (bool, error) {
+	var n int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM archive_meta WHERE key = 'legacy_json_imported'`).Scan(&n); err != nil {
+		return false, fmt.Errorf("archive_store: import marker: %w", err)
+	}
+	return n > 0, nil
+}
+
+func (a *ArchiveStore) markLegacyImportDone() error {
+	if _, err := a.db.Exec(`INSERT INTO archive_meta(key, value) VALUES('legacy_json_imported', '1') ON CONFLICT(key) DO NOTHING`); err != nil {
+		return fmt.Errorf("archive_store: mark import: %w", err)
+	}
+	return nil
+}
+
+func (a *ArchiveStore) openDB() error {
+	if err := os.MkdirAll(filepath.Dir(a.dbPath), 0o755); err != nil {
+		return fmt.Errorf("archive_store: create dir: %w", err)
+	}
+	db, err := sql.Open("sqlite", a.dbPath)
+	if err != nil {
+		return fmt.Errorf("archive_store: open db: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA synchronous=NORMAL",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			_ = db.Close()
+			return fmt.Errorf("archive_store: pragma: %w", err)
+		}
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS archive_entries (
+		id TEXT PRIMARY KEY,
+		position INTEGER NOT NULL,
+		updated_at TEXT NOT NULL DEFAULT '',
+		entry_json TEXT NOT NULL
+	)`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("archive_store: schema: %w", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS archive_meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("archive_store: schema: %w", err)
+	}
+	a.db = db
+	return nil
+}
+
+func (a *ArchiveStore) countDB() (int, error) {
+	if a.db == nil {
+		return 0, fmt.Errorf("archive_store: database is closed")
+	}
+	var n int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM archive_entries`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("archive_store: count: %w", err)
+	}
+	return n, nil
+}
+
+func (a *ArchiveStore) loadDB() error {
+	rows, err := a.db.Query(`SELECT entry_json FROM archive_entries ORDER BY position ASC, id ASC`)
+	if err != nil {
+		return fmt.Errorf("archive_store: read db: %w", err)
+	}
+	defer rows.Close()
+	entries := make([]Entry, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var entry Entry
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			log.Printf("[archive_store] WARNING: skipped unreadable archived row: %v", err)
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	a.entries = entries
+	return nil
+}
+
+func (a *ArchiveStore) loadJSON() error {
+	data, err := os.ReadFile(a.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("archive_store: read file: %w", err)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	var entries []Entry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		backupPath := a.path + ".corrupt." + time.Now().Format("20060102_150405")
+		_ = os.WriteFile(backupPath, data, 0o644)
+		log.Printf("[archive_store] WARNING: corrupted archive file backed up to %s, starting with empty archive", backupPath)
+		a.entries = make([]Entry, 0)
+		return nil
+	}
+	a.entries = entries
+	return nil
+}
+
+func (a *ArchiveStore) flush() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.flushLocked()
+}
+
+func (a *ArchiveStore) flushLocked() error {
+	if a.db == nil {
+		return fmt.Errorf("archive_store: database is closed")
+	}
+	full := a.rewriteAll || archiveSliceNeedsFullRewrite(a.entries)
+	if !full && len(a.dirtyDelete) == 0 && len(a.dirtyUpsert) == 0 {
+		a.dirty = false
+		return nil
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		return fmt.Errorf("archive_store: begin: %w", err)
+	}
+	if full {
+		if _, err := tx.Exec(`DELETE FROM archive_entries`); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("archive_store: clear: %w", err)
+		}
+		for i := range a.entries {
+			if err := insertArchiveEntry(tx, i, a.entries[i]); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+	} else {
+		if err := deleteArchiveIDs(tx, a.dirtyDelete); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if len(a.dirtyUpsert) > 0 {
+			var nextPos int
+			if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1) FROM archive_entries`).Scan(&nextPos); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("archive_store: next position: %w", err)
+			}
+			nextPos++
+			for i := range a.entries {
+				id := strings.TrimSpace(a.entries[i].ID)
+				if _, ok := a.dirtyUpsert[id]; !ok {
+					continue
+				}
+				// A conflict keeps the row's position. New rows append. Unused
+				// position numbers from an update are only gaps.
+				if err := upsertArchiveEntry(tx, nextPos, a.entries[i]); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+				nextPos++
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("archive_store: commit: %w", err)
+	}
+	a.dirty = false
+	a.rewriteAll = false
+	a.dirtyUpsert = make(map[string]struct{})
+	a.dirtyDelete = make(map[string]struct{})
+	return nil
+}
+
+func deleteArchiveIDs(tx *sql.Tx, ids map[string]struct{}) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	list := make([]any, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	const chunk = 200
+	for start := 0; start < len(list); start += chunk {
+		end := start + chunk
+		if end > len(list) {
+			end = len(list)
+		}
+		part := list[start:end]
+		query := `DELETE FROM archive_entries WHERE id IN (?` + strings.Repeat(",?", len(part)-1) + `)`
+		if _, err := tx.Exec(query, part...); err != nil {
+			return fmt.Errorf("archive_store: delete: %w", err)
+		}
+	}
+	return nil
+}
+
+func upsertArchiveEntry(tx *sql.Tx, position int, entry Entry) error {
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return fmt.Errorf("archive_store: marshal: %w", err)
+	}
+	id := strings.TrimSpace(entry.ID)
+	if id == "" {
+		return fmt.Errorf("archive_store: entry id is required")
+	}
+	updated := ""
+	if !entry.UpdatedAt.IsZero() {
+		updated = entry.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	_, err = tx.Exec(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			updated_at = excluded.updated_at,
+			entry_json = excluded.entry_json`,
+		id, position, updated, string(raw))
+	if err != nil {
+		return fmt.Errorf("archive_store: write %s: %w", id, err)
+	}
+	return nil
+}
+
+func insertArchiveEntry(tx *sql.Tx, position int, entry Entry) error {
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return fmt.Errorf("archive_store: marshal: %w", err)
+	}
+	id := strings.TrimSpace(entry.ID)
+	if id == "" {
+		id = fmt.Sprintf("~anon~%d", position)
+	}
+	updated := ""
+	if !entry.UpdatedAt.IsZero() {
+		updated = entry.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	_, err = tx.Exec(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			position = excluded.position,
+			updated_at = excluded.updated_at,
+			entry_json = excluded.entry_json`,
+		id, position, updated, string(raw))
+	if err != nil {
+		return fmt.Errorf("archive_store: write %s: %w", id, err)
+	}
+	return nil
+}
+
+func archiveIDSet(entries []Entry) map[string]struct{} {
+	ids := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if id := strings.TrimSpace(entry.ID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids
+}
+
+func archiveSliceNeedsFullRewrite(entries []Entry) bool {
+	for _, entry := range entries {
+		if strings.TrimSpace(entry.ID) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *ArchiveStore) noteArchiveWrite(before map[string]struct{}, added []Entry, evicted bool) {
+	if a.dirtyUpsert == nil {
+		a.dirtyUpsert = make(map[string]struct{})
+	}
+	if a.dirtyDelete == nil {
+		a.dirtyDelete = make(map[string]struct{})
+	}
+	if evicted || archiveSliceNeedsFullRewrite(a.entries) || archiveSliceNeedsFullRewrite(added) {
+		a.rewriteAll = true
+		a.dirty = true
+		return
+	}
+	after := archiveIDSet(a.entries)
+	for id := range before {
+		if _, ok := after[id]; !ok {
+			a.dirtyDelete[id] = struct{}{}
+			delete(a.dirtyUpsert, id)
+		}
+	}
+	for _, entry := range added {
+		id := strings.TrimSpace(entry.ID)
+		if id == "" {
+			a.rewriteAll = true
+			a.dirty = true
+			return
+		}
+		a.dirtyUpsert[id] = struct{}{}
+		delete(a.dirtyDelete, id)
+	}
+	a.dirty = true
+}
+
+func (a *ArchiveStore) noteArchiveDelete(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		a.rewriteAll = true
+		a.dirty = true
+		return
+	}
+	if a.dirtyDelete == nil {
+		a.dirtyDelete = make(map[string]struct{})
+	}
+	a.dirtyDelete[id] = struct{}{}
+	if a.dirtyUpsert != nil {
+		delete(a.dirtyUpsert, id)
+	}
+	a.dirty = true
+}
+
+func (a *ArchiveStore) persistLoop() {
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case <-a.saveCh:
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-a.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			select {
+			case <-a.saveCh:
+			default:
+			}
+			_ = a.flush()
+		}
+	}
+}
+
+func (a *ArchiveStore) signalSave() {
+	select {
+	case a.saveCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *ArchiveStore) appendTransition(action string, ids []string) error {
+	if a == nil || a.auditPath == "" || action == "" || len(ids) == 0 {
+		return nil
+	}
+	event := archiveTransitionEvent{
+		Timestamp: time.Now().UTC(),
+		Action:    action,
+		IDs:       ids,
+		Count:     len(ids),
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("archive_store: marshal transition: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(a.auditPath), 0o755); err != nil {
+		return fmt.Errorf("archive_store: transition dir: %w", err)
+	}
+	f, err := os.OpenFile(a.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("archive_store: transition open: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("archive_store: transition write: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("archive_store: transition sync: %w", err)
+	}
+	return nil
+}
+
+func entryIDs(entries []Entry) []string {
+	ids := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		id := strings.TrimSpace(entry.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// Flush writes current entries to disk immediately.
+func (a *ArchiveStore) Flush() error { return a.flush() }

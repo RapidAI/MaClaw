@@ -1,0 +1,290 @@
+// Package plugin is the sidecar SDK. Plugin mains import only the standard
+// library and this package. The host embeds these sources and replaces the
+// module at compile time. This file is stored as .gosrc so the MaClaw module
+// does not compile it.
+package plugin
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+)
+
+// Tool is one callable the host publishes after list_tools.
+type Tool struct {
+	Name        string
+	Description string
+	InputSchema map[string]any
+	Required    []string
+	Call        func(ctx context.Context, args map[string]any) (string, error)
+}
+
+// Hook is an observer. Observe errors are logged. They do not change the host result.
+type Hook struct {
+	Event   string
+	Observe func(ctx context.Context, ev Event) error
+}
+
+// Grants holds advanced callbacks. A nil func means the host must not call it.
+// Shipping the field does not grant the permission.
+type Grants struct {
+	Deny           func(ctx context.Context, ev Event) (bool, error)
+	RewriteArgs    func(ctx context.Context, ev Event, args map[string]any) (map[string]any, error)
+	RewriteResult  func(ctx context.Context, ev Event, text string) (string, error)
+	PromptAppend   func(ctx context.Context) (string, error)
+	SessionContext func(ctx context.Context) (string, error)
+}
+
+// Event is an observer or grant payload. Observers do not receive argument text.
+type Event struct {
+	Name    string
+	Phase   string
+	Tool    string
+	Outcome string
+}
+
+// Config is the process config the plugin main passes to Serve.
+type Config struct {
+	DataDir  string
+	Settings map[string]string
+	UI       *UIConfig
+}
+
+// UIConfig asks the SDK to listen on 127.0.0.1:0 and emit ui_ready.
+// The plugin does not choose the address.
+type UIConfig struct {
+	Enabled bool
+	Handler http.Handler
+}
+
+type wire struct {
+	ID     string         `json:"id"`
+	Method string         `json:"method,omitempty"`
+	OK     bool           `json:"ok,omitempty"`
+	Error  string         `json:"error,omitempty"`
+	Name   string         `json:"name,omitempty"`
+	Args   map[string]any `json:"args,omitempty"`
+	Event  *wireEvent     `json:"event,omitempty"`
+	Text   string         `json:"text,omitempty"`
+	Tools  []wireTool     `json:"tools,omitempty"`
+	Status string         `json:"status,omitempty"`
+	Deny   *bool          `json:"deny,omitempty"`
+	Port   int            `json:"port,omitempty"`
+}
+
+type wireEvent struct {
+	Name    string `json:"name"`
+	Phase   string `json:"phase"`
+	Tool    string `json:"tool"`
+	Outcome string `json:"outcome,omitempty"`
+}
+
+type wireTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+	Required    []string       `json:"required,omitempty"`
+}
+
+var stdoutMu sync.Mutex
+
+// Serve reads NDJSON requests until shutdown or stdin EOF.
+// call_tool runs on its own goroutine so health can be answered during a call.
+func Serve(cfg Config, tools []Tool, hooks []Hook, grants Grants) {
+	if cfg.UI != nil && cfg.UI.Enabled {
+		if err := listenUI(cfg.UI.Handler); err != nil {
+			fmt.Fprintf(os.Stderr, "ui: %v\n", err)
+		}
+	}
+	byName := map[string]Tool{}
+	for _, t := range tools {
+		byName[t.Name] = t
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		raw := append([]byte(nil), line...)
+		var msg wire
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			fmt.Fprintf(os.Stderr, "stdin json: %v\n", err)
+			os.Exit(1)
+		}
+		if msg.Method == "call_tool" {
+			go handleCall(msg, byName)
+			continue
+		}
+		if msg.Method == "shutdown" {
+			writeWire(wire{ID: msg.ID, OK: true})
+			os.Exit(0)
+		}
+		handleSync(msg, tools, hooks, grants)
+	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintf(os.Stderr, "stdin: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func handleSync(msg wire, tools []Tool, hooks []Hook, grants Grants) {
+	switch msg.Method {
+	case "list_tools":
+		out := make([]wireTool, 0, len(tools))
+		for _, t := range tools {
+			out = append(out, wireTool{
+				Name: t.Name, Description: t.Description,
+				InputSchema: t.InputSchema, Required: t.Required,
+			})
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Tools: out})
+	case "health":
+		writeWire(wire{ID: msg.ID, OK: true, Status: "healthy"})
+	case "hook_event":
+		ev := eventFrom(msg.Event)
+		for _, h := range hooks {
+			if h.Event == ev.Name && h.Observe != nil {
+				if err := h.Observe(context.Background(), ev); err != nil {
+					fmt.Fprintf(os.Stderr, "observe %s: %v\n", h.Event, err)
+				}
+			}
+		}
+		writeWire(wire{ID: msg.ID, OK: true})
+	case "hook_decide":
+		if grants.Deny == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		deny, err := grants.Deny(context.Background(), eventFrom(msg.Event))
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Deny: &deny})
+	case "hook_rewrite_args":
+		if grants.RewriteArgs == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		args, err := grants.RewriteArgs(context.Background(), eventFrom(msg.Event), msg.Args)
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Args: args})
+	case "hook_rewrite_result":
+		if grants.RewriteResult == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		text, err := grants.RewriteResult(context.Background(), eventFrom(msg.Event), msg.Text)
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Text: text})
+	case "prompt_append":
+		if grants.PromptAppend == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		text, err := grants.PromptAppend(context.Background())
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		if len(text) > 4*1024 {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "prompt exceeds 4KiB"})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Text: text})
+	case "session_context":
+		if grants.SessionContext == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		text, err := grants.SessionContext(context.Background())
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		if len(text) > 2*1024 {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "session context exceeds 2KiB"})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Text: text})
+	default:
+		writeWire(wire{ID: msg.ID, OK: false, Error: "unknown method"})
+	}
+}
+
+func handleCall(msg wire, byName map[string]Tool) {
+	t, ok := byName[msg.Name]
+	if !ok || t.Call == nil {
+		writeWire(wire{ID: msg.ID, OK: false, Error: "unknown tool"})
+		return
+	}
+	text, err := t.Call(context.Background(), msg.Args)
+	if err != nil {
+		writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+		return
+	}
+	writeWire(wire{ID: msg.ID, OK: true, Text: text})
+}
+
+func eventFrom(ev *wireEvent) Event {
+	if ev == nil {
+		return Event{}
+	}
+	return Event{Name: ev.Name, Phase: ev.Phase, Tool: ev.Tool, Outcome: ev.Outcome}
+}
+
+func listenUI(h http.Handler) error {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	tcp, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcp.Port < 1 {
+		ln.Close()
+		return errors.New("listener is not a loopback port")
+	}
+	if h == nil {
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><title>plugin</title><p>plugin</p>")
+		})
+	}
+	go func() { _ = http.Serve(ln, h) }()
+	writeWire(wire{ID: "ui-1", Method: "ui_ready", Port: tcp.Port})
+	return nil
+}
+
+func writeWire(msg wire) {
+	blob, err := json.Marshal(msg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "marshal: %v\n", err)
+		return
+	}
+	stdoutMu.Lock()
+	_, _ = os.Stdout.Write(append(blob, '\n'))
+	stdoutMu.Unlock()
+}
+
+func clipErr(err error) string {
+	s := err.Error()
+	if len(s) > 4*1024 {
+		return s[:4*1024]
+	}
+	return s
+}

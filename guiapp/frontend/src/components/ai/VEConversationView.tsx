@@ -11,6 +11,8 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { AssistantInputStack } from "./AssistantInputStack";
 import { AssistantReplyCopyButton } from "./AssistantReplyCopyButton";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
+import { capReasoningForDisplay } from "./assistantReasoningBody";
+import { reasoningTrailMarkdownOptions, renderContentWithCodeBlocks } from "./aiAssistantMarkdown";
 import { MentionPopover, useMentionKeyboard, type MentionParticipant } from "./MentionPopover";
 import { getParticipantColor } from "./VEGroupChat";
 import { LEGACY_LOCAL_AI_PARTICIPANT_ID, LOCAL_AI_DISPLAY_NAME_EN, LOCAL_AI_DISPLAY_NAME_ZH_HANS, LOCAL_AI_DISPLAY_NAME_ZH_HANT, isLocalAIName, looksLikeRawParticipantId, normalizeParticipantId } from "./localAIIdentity";
@@ -2662,7 +2664,11 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
                 label={veReasoningPanelLabel(lang, true)}
                 theme={theme}
             >
-                {state.streamReasoning}
+                {renderContentWithCodeBlocks(
+                    capReasoningForDisplay(sanitizeVisibleChatText(state.streamReasoning)),
+                    theme,
+                    reasoningTrailMarkdownOptions,
+                )}
             </AssistantReasoningPanel>
         </div>
     ) : null;
@@ -3144,7 +3150,11 @@ const MessageBubble = memo(function MessageBubble({ message, sessionId, theme, i
                         label={veReasoningPanelLabel(lang, false)}
                         theme={theme}
                     >
-                        {message.reasoning}
+                        {renderContentWithCodeBlocks(
+                            capReasoningForDisplay(sanitizeVisibleChatText(reasoningText)),
+                            theme,
+                            reasoningTrailMarkdownOptions,
+                        )}
                     </AssistantReasoningPanel>
                 </div>
             )}

@@ -1,0 +1,870 @@
+package guiapp
+
+// Knowledge cloud sync: the person's own knowledge base on this computer is
+// pushed into the account's MaClawSrv library (knowledgeMgr.AgentStore()), so
+// an MBot can answer from it while this computer is offline. The live relay
+// (local_knowledge_search) keeps working as before; this is the copy that
+// makes the cloud half of that search tell the truth about what the person
+// saved here.
+//
+// The design rests on one authoritative book: a local source id → cloud
+// source id mapping in cloud-push-state.json. Additions are local rows the
+// book does not know; updates are rows whose content hash moved; deletions
+// are book rows whose local source is gone. Cloud-side content drift (an URL
+// MaClawSrv re-fetched) is deliberately invisible to this book: reconciliation
+// never compares against cloud content, only against what this computer
+// pushed.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/knowledge"
+)
+
+const (
+	knowledgeCloudSyncSettingsFileName = "knowledge/cloud-sync-settings.json"
+	knowledgeCloudSyncStateFileName    = "knowledge/cloud-push-state.json"
+	// knowledgeCloudSyncBodyLimit is how much of a hub relay answer this
+	// client reads. MaClawSrv caps one scope at 5000 sanitized sources, so
+	// the list can reach several megabytes.
+	knowledgeCloudSyncBodyLimit = 24 << 20
+	// knowledgeCloudSyncMinInterval batches bursts: a folder-watch import
+	// lands as a wave of writes, and one reconcile after the wave is enough.
+	knowledgeCloudSyncMinInterval = 2 * time.Minute
+	// Backoff after failures: 5 minutes doubling to the cap.
+	knowledgeCloudSyncRetryFloor = 5 * time.Minute
+	knowledgeCloudSyncRetryCap   = 30 * time.Minute
+	// Push pace: a few batches per cycle keeps the sync background-gentle on
+	// a first run of a large library.
+	knowledgeCloudSyncMaxBatchesPerCycle = 4
+	knowledgeCloudSyncMaxSourcesPerBatch = 50
+	knowledgeCloudSyncMaxBatchBytes      = 16 << 20
+	// One source may map only if the cloud row carries this computer's name;
+	// rows the store never named are not claimed (see the three-case origin
+	// rule in AGENTS.md).
+	knowledgeCloudSyncStateVersion = 1
+)
+
+// errKnowledgeCloudNotProvisioned says the Hub account has no MaClawSrv
+// principal yet. It is a steady state, not an outage: the syncer waits and
+// tries again on the next trigger.
+var errKnowledgeCloudNotProvisioned = errors.New("云端知识库尚未开通（账号还没有 MaClawSrv 空间）")
+
+// KnowledgeCloudSyncStatus is what the settings page shows.
+type KnowledgeCloudSyncStatus struct {
+	Enabled         bool      `json:"enabled"`
+	MachineID       string    `json:"machine_id,omitempty"`
+	Running         bool      `json:"running"`
+	Mapped          int       `json:"mapped"`
+	PendingPush     int       `json:"pending_push"`
+	PendingDelete   int       `json:"pending_delete"`
+	LastSyncAt      time.Time `json:"last_sync_at,omitempty"`
+	LastReconcileAt time.Time `json:"last_reconcile_at,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	LastErrorAt     time.Time `json:"last_error_at,omitempty"`
+}
+
+// knowledgeCloudSyncSettings is the persisted switch. A missing file means
+// enabled: the sync is the default behaviour, and the settings file exists to
+// turn it off.
+type knowledgeCloudSyncSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
+// knowledgeCloudMapping is one line of the book: what this computer pushed
+// and where it landed in the cloud library.
+type knowledgeCloudMapping struct {
+	CloudID     string    `json:"cloud_id"`
+	ContentHash string    `json:"content_hash"`
+	PushedAt    time.Time `json:"pushed_at"`
+}
+
+// knowledgeCloudSyncState is the book plus the status fields the settings
+// page shows after a restart.
+type knowledgeCloudSyncState struct {
+	Version         int                            `json:"version"`
+	MachineID       string                         `json:"machine_id"`
+	Mappings        map[string]knowledgeCloudMapping `json:"mappings"`
+	LastReconcileAt time.Time                      `json:"last_reconcile_at,omitempty"`
+	LastSyncAt      time.Time                      `json:"last_sync_at,omitempty"`
+	LastError       string                         `json:"last_error,omitempty"`
+	LastErrorAt     time.Time                      `json:"last_error_at,omitempty"`
+	PendingPush     int                            `json:"pending_push,omitempty"`
+	PendingDelete   int                            `json:"pending_delete,omitempty"`
+}
+
+func (a *App) knowledgeCloudSyncSettingsPath() string {
+	return filepath.Join(a.GetDataDir(), knowledgeCloudSyncSettingsFileName)
+}
+
+func (a *App) knowledgeCloudSyncStatePath() string {
+	return filepath.Join(a.GetDataDir(), knowledgeCloudSyncStateFileName)
+}
+
+func loadKnowledgeCloudSyncSettings(path string) knowledgeCloudSyncSettings {
+	enabled := knowledgeCloudSyncSettings{Enabled: true}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return enabled
+	}
+	var parsed knowledgeCloudSyncSettings
+	if json.Unmarshal(raw, &parsed) != nil {
+		return enabled
+	}
+	return parsed
+}
+
+func saveKnowledgeCloudSyncSettings(path string, settings knowledgeCloudSyncSettings) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o644)
+}
+
+func loadKnowledgeCloudSyncState(path string) knowledgeCloudSyncState {
+	state := knowledgeCloudSyncState{Version: knowledgeCloudSyncStateVersion, Mappings: map[string]knowledgeCloudMapping{}}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return state
+	}
+	var parsed knowledgeCloudSyncState
+	if json.Unmarshal(raw, &parsed) != nil {
+		return state
+	}
+	if parsed.Mappings == nil {
+		parsed.Mappings = map[string]knowledgeCloudMapping{}
+	}
+	return parsed
+}
+
+func saveKnowledgeCloudSyncState(path string, state knowledgeCloudSyncState) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	state.Version = knowledgeCloudSyncStateVersion
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o644)
+}
+
+// knowledgeCloudSourceRow is one sanitized cloud source row. The relay strips
+// content and file paths; id, machine attribution, hash, and status survive,
+// and those are all the book needs.
+type knowledgeCloudSourceRow struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind,omitempty"`
+	URI         string `json:"uri,omitempty"`
+	Status      string `json:"status,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+	MachineID   string `json:"machine_id,omitempty"`
+}
+
+// knowledgeCloudSyncAPI is the hub relay surface. Tests stub it; production
+// runs knowledgeCloudHubAPI over the viewer-authenticated hub routes.
+type knowledgeCloudSyncAPI interface {
+	ListSources(ctx context.Context) ([]knowledgeCloudSourceRow, error)
+	ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (jobID string, err error)
+	JobStatus(ctx context.Context, jobID string) (status string, err error)
+	DeleteSource(ctx context.Context, cloudID string) error
+}
+
+// knowledgeCloudHubAPI runs the relay calls against this app's Hub.
+type knowledgeCloudHubAPI struct {
+	app *App
+}
+
+func (k knowledgeCloudHubAPI) call(ctx context.Context, method, path, idempotencyKey string, body []byte, dest any) error {
+	hub, viewer, err := k.app.fileCompanionHubLogin()
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, hub+path, reader)
+	if err != nil {
+		return err
+	}
+	fileCompanionShareAuthorize(req, viewer, "")
+	req.Header.Set("X-Machine-Id", k.app.knowledgeMachineID())
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := fileCompanionDirectClient(90*time.Second)
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("暂时无法连接云端")
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, knowledgeCloudSyncBodyLimit))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			return errKnowledgeCloudNotProvisioned
+		}
+		msg := strings.TrimSpace(string(respBody))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("hub 中继返回 %d: %s", resp.StatusCode, msg)
+	}
+	if dest == nil || len(respBody) == 0 {
+		return nil
+	}
+	return json.Unmarshal(respBody, dest)
+}
+
+func (k knowledgeCloudHubAPI) ListSources(ctx context.Context) ([]knowledgeCloudSourceRow, error) {
+	var out struct {
+		Sources []knowledgeCloudSourceRow `json:"sources"`
+	}
+	if err := k.call(ctx, http.MethodGet, "/api/v1/knowledge/cloud/sources", "", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Sources, nil
+}
+
+func (k knowledgeCloudHubAPI) ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (string, error) {
+	var out struct {
+		JobID string `json:"job_id"`
+	}
+	if err := k.call(ctx, http.MethodPost, "/api/v1/knowledge/cloud/import/package", idempotencyKey, pkg, &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.JobID) == "" {
+		return "", errors.New("hub 没有返回导入任务 id")
+	}
+	return out.JobID, nil
+}
+
+func (k knowledgeCloudHubAPI) JobStatus(ctx context.Context, jobID string) (string, error) {
+	var out struct {
+		Status string `json:"status"`
+	}
+	path := "/api/v1/knowledge/cloud/import/jobs/" + url.PathEscape(jobID)
+	if err := k.call(ctx, http.MethodGet, path, "", nil, &out); err != nil {
+		return "", err
+	}
+	return strings.ToLower(strings.TrimSpace(out.Status)), nil
+}
+
+func (k knowledgeCloudHubAPI) DeleteSource(ctx context.Context, cloudID string) error {
+	path := "/api/v1/knowledge/cloud/sources/" + url.PathEscape(cloudID)
+	return k.call(ctx, http.MethodDelete, path, "", nil, nil)
+}
+
+// knowledgeCloudSyncBudget bounds one reconcile. Production uses the
+// constants; tests shrink them.
+type knowledgeCloudSyncBudget struct {
+	MaxBatchesPerCycle int
+	MaxSourcesPerBatch int
+	MaxBatchBytes      int
+	JobPollInterval    time.Duration
+	JobPollTimeout     time.Duration
+}
+
+func defaultKnowledgeCloudSyncBudget() knowledgeCloudSyncBudget {
+	return knowledgeCloudSyncBudget{
+		MaxBatchesPerCycle: knowledgeCloudSyncMaxBatchesPerCycle,
+		MaxSourcesPerBatch: knowledgeCloudSyncMaxSourcesPerBatch,
+		MaxBatchBytes:      knowledgeCloudSyncMaxBatchBytes,
+		JobPollInterval:    2 * time.Second,
+		JobPollTimeout:     3 * time.Minute,
+	}
+}
+
+// knowledgeCloudSyncCycle carries one reconcile's inputs. The state is
+// mutated in place; the caller persists it.
+type knowledgeCloudSyncCycle struct {
+	API       knowledgeCloudSyncAPI
+	Store     *knowledge.SQLiteStore
+	Cfg       corelib.AppConfig
+	MachineID string
+	State     *knowledgeCloudSyncState
+	Budget    knowledgeCloudSyncBudget
+	Now       func() time.Time
+}
+
+func (c *knowledgeCloudSyncCycle) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// knowledgeCloudSyncResult is what one reconcile did, for logs and status.
+type knowledgeCloudSyncResult struct {
+	Pushed   int
+	Deleted  int
+	Pruned   int
+	Warnings []string
+}
+
+// runKnowledgeCloudSyncCycle reconciles one round: deletions, then pushes,
+// then the mapping prune. Every network failure leaves the book untouched for
+// the rows it concerned, so a retried cycle re-does exactly the missing part.
+func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCycle) (knowledgeCloudSyncResult, error) {
+	var result knowledgeCloudSyncResult
+	if cycle.API == nil || cycle.Store == nil || cycle.State == nil {
+		return result, errors.New("knowledge cloud sync is not wired")
+	}
+	if strings.TrimSpace(cycle.MachineID) == "" {
+		return result, errors.New("尚未登录 Hub，云端知识库不知道这台电脑的名字")
+	}
+	now := cycle.now()
+	cloudRows, err := cycle.API.ListSources(ctx)
+	if err != nil {
+		return result, err
+	}
+	cloudByID := make(map[string]knowledgeCloudSourceRow, len(cloudRows))
+	for _, row := range cloudRows {
+		cloudByID[strings.TrimSpace(row.ID)] = row
+	}
+
+	localSources, err := cycle.Store.ListSources(ctx, knowledge.ListSourcesOptions{Limit: 5000, IncludeDisabled: true})
+	if err != nil {
+		return result, err
+	}
+	ids := make([]string, 0, len(localSources))
+	for _, source := range localSources {
+		ids = append(ids, source.ID)
+	}
+	machines, err := cycle.Store.SourceMachines(ctx, ids)
+	if err != nil {
+		return result, err
+	}
+	// Ours are the rows this computer can name as its own. A row with no
+	// machine on record is an origin-unknown import: pushing it here would
+	// claim it, and the three-case rule forbids the guess.
+	localByID := make(map[string]knowledge.Source, len(localSources))
+	var ours []knowledge.Source
+	var unknownOrigin int
+	for _, source := range localSources {
+		localByID[source.ID] = source
+		machine := source.MachineID
+		if machine == "" {
+			machine = machines[source.ID]
+		}
+		switch machine {
+		case "":
+			unknownOrigin++
+		case cycle.MachineID:
+			ours = append(ours, source)
+		}
+	}
+	if unknownOrigin > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 条来源不明的笔记没有推送（不冒认归属）", unknownOrigin))
+	}
+
+	// Deletions: book rows whose local source is gone. A cloud row that is
+	// already missing deletes as success — the goal is only that it is gone.
+	for localID, mapping := range cycle.State.Mappings {
+		if _, ok := localByID[localID]; ok {
+			continue
+		}
+		if _, ok := cloudByID[mapping.CloudID]; !ok {
+			delete(cycle.State.Mappings, localID)
+			continue
+		}
+		if err := cycle.API.DeleteSource(ctx, mapping.CloudID); err != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("删除云端 %s 失败：%v", mapping.CloudID, err))
+			continue
+		}
+		delete(cycle.State.Mappings, localID)
+		result.Deleted++
+	}
+
+	// Prune: book rows whose cloud row vanished (deleted on the server, or a
+	// database restore). Removing the line re-queues the push below.
+	for localID, mapping := range cycle.State.Mappings {
+		if _, ok := cloudByID[mapping.CloudID]; !ok {
+			delete(cycle.State.Mappings, localID)
+			result.Pruned++
+		}
+	}
+
+	// Push list: sources the book does not know, and sources whose content
+	// moved since the push.
+	var pending []knowledge.Source
+	for _, source := range ours {
+		mapping, ok := cycle.State.Mappings[source.ID]
+		if !ok || mapping.ContentHash != source.ContentHash {
+			pending = append(pending, source)
+		}
+	}
+	cycle.State.PendingPush = len(pending)
+	cycle.State.PendingDelete = 0
+	if len(pending) > 0 {
+		pushed, warnings, err := cycle.pushPending(ctx, pending, now)
+		result.Pushed = pushed
+		result.Warnings = append(result.Warnings, warnings...)
+		// The status reads the persisted book: keep the leftover count true
+		// for this cycle (batches that failed or hit the per-cycle cap).
+		cycle.State.PendingPush = len(pending) - pushed
+		if err != nil {
+			return result, err
+		}
+	} else {
+		cycle.State.PendingPush = 0
+	}
+
+	cycle.State.LastReconcileAt = now
+	if result.Pushed > 0 || result.Deleted > 0 {
+		cycle.State.LastSyncAt = now
+	}
+	return result, nil
+}
+
+// pushPending builds idempotent packages from the pending list and waits for
+// each import job. The book only records a batch after its job succeeded, so
+// a crash between import and record re-pushes the same batch under the same
+// key, and MaClawSrv replays it.
+func (c *knowledgeCloudSyncCycle) pushPending(ctx context.Context, pending []knowledge.Source, now time.Time) (int, []string, error) {
+	warnings := []string{}
+	batches, err := c.chunkPending(ctx, pending)
+	if err != nil {
+		return 0, warnings, err
+	}
+	pushed := 0
+	for i, batch := range batches {
+		if i >= c.Budget.MaxBatchesPerCycle {
+			warnings = append(warnings, fmt.Sprintf("本轮推送了 %d 批，剩余 %d 条下轮继续", i, len(pending)-pushed))
+			break
+		}
+		if err := c.pushOneBatch(ctx, batch); err != nil {
+			warnings = append(warnings, fmt.Sprintf("第 %d 批推送失败：%v", i+1, err))
+			return pushed, warnings, nil
+		}
+		pushed += len(batch)
+	}
+	// Re-read the cloud list once and give every pushed source its cloud id.
+	if pushed > 0 {
+		warnings = append(warnings, c.assignMappings(ctx, pending[:pushed])...)
+	}
+	return pushed, warnings, nil
+}
+
+// chunkPending splits the pending list under both the source-count and the
+// content-byte budget, so one huge document gets a batch of its own instead
+// of squeezing later sources past the packager's truncation budget.
+func (c *knowledgeCloudSyncCycle) chunkPending(ctx context.Context, pending []knowledge.Source) ([][]knowledge.Source, error) {
+	ids := make([]string, 0, len(pending))
+	for _, source := range pending {
+		ids = append(ids, source.ID)
+	}
+	sizes, err := c.Store.SourceContentSizes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	batches := [][]knowledge.Source{}
+	var current []knowledge.Source
+	var currentBytes int
+	flush := func() {
+		if len(current) > 0 {
+			batches = append(batches, current)
+			current = nil
+			currentBytes = 0
+		}
+	}
+	for _, source := range pending {
+		size := sizes[source.ID]
+		if len(current) >= c.Budget.MaxSourcesPerBatch ||
+			(len(current) > 0 && currentBytes+size > c.Budget.MaxBatchBytes) {
+			flush()
+		}
+		current = append(current, source)
+		currentBytes += size
+	}
+	flush()
+	return batches, nil
+}
+
+func (c *knowledgeCloudSyncCycle) pushOneBatch(ctx context.Context, batch []knowledge.Source) error {
+	pkg, warnings, err := buildGUIKnowledgePackage(ctx, c.Store, c.Cfg, "Knowledge Cloud Sync", "Automatic sync from the person's computer", batch, false, false)
+	if err != nil {
+		return err
+	}
+	for _, warning := range warnings {
+		// Truncated content is a real loss for a sync copy; anything else is
+		// bookkeeping noise worth a log line only.
+		if strings.Contains(warning, "truncated") || strings.Contains(warning, "budget") {
+			return fmt.Errorf("知识包超出预算：%s", warning)
+		}
+	}
+	raw, err := json.Marshal(pkg)
+	if err != nil {
+		return err
+	}
+	key := knowledgeCloudIdempotencyKey(c.MachineID, batch)
+	jobID, err := c.API.ImportPackage(ctx, key, raw)
+	if err != nil {
+		return err
+	}
+	return c.waitJob(ctx, jobID)
+}
+
+func (c *knowledgeCloudSyncCycle) waitJob(ctx context.Context, jobID string) error {
+	deadline := time.Now().Add(c.Budget.JobPollTimeout)
+	for {
+		status, err := c.API.JobStatus(ctx, jobID)
+		if err == nil {
+			switch status {
+			case "succeeded":
+				return nil
+			case "failed", "canceled", "unknown", "":
+				return fmt.Errorf("云端导入任务 %s 结束于 %s", jobID, status)
+			}
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// A poll error is retried until the deadline: the job may still be
+		// running while the relay blinks.
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待云端导入任务 %s 超时", jobID)
+		}
+		timer := time.NewTimer(c.Budget.JobPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// assignMappings refreshes the cloud list once and claims, for each pushed
+// source, the unclaimed cloud row that carries the same content (text) or the
+// same address shape (an URL MaClawSrv may have re-fetched). A mapping that
+// MOVES to a new cloud id — a same-id text refresh whose re-push deduped into
+// a fresh row — deletes the old cloud row first, so refreshes do not leak
+// orphaned copies server-side.
+func (c *knowledgeCloudSyncCycle) assignMappings(ctx context.Context, pushed []knowledge.Source) []string {
+	var warnings []string
+	cloudRows, err := c.API.ListSources(ctx)
+	if err != nil {
+		return []string{fmt.Sprintf("推送成功但回读云端清单失败，下轮补记映射：%v", err)}
+	}
+	claimed := map[string]bool{}
+	for _, localID := range pushedIDs(pushed) {
+		if _, ok := c.State.Mappings[localID]; ok {
+			claimed[c.State.Mappings[localID].CloudID] = true
+		}
+	}
+	now := c.now()
+	for _, source := range pushed {
+		row, ok := claimKnowledgeCloudRow(cloudRows, source, c.MachineID, claimed)
+		if !ok {
+			continue
+		}
+		claimed[row.ID] = true
+		if existing, mapped := c.State.Mappings[source.ID]; mapped && existing.CloudID != "" && existing.CloudID != row.ID {
+			if err := c.API.DeleteSource(ctx, existing.CloudID); err != nil {
+				// The stale row survives this cycle; the mapping moved, so it
+				// is no longer reachable from the book — leave a warning.
+				warnings = append(warnings, fmt.Sprintf("清理旧云端副本 %s 失败：%v", existing.CloudID, err))
+			}
+		}
+		c.State.Mappings[source.ID] = knowledgeCloudMapping{
+			CloudID:     row.ID,
+			ContentHash: source.ContentHash,
+			PushedAt:    now,
+		}
+	}
+	return warnings
+}
+
+func pushedIDs(pushed []knowledge.Source) []string {
+	out := make([]string, 0, len(pushed))
+	for _, source := range pushed {
+		out = append(out, source.ID)
+	}
+	return out
+}
+
+// claimKnowledgeCloudRow finds the cloud row a pushed source landed on.
+// Text matches on the content hash both sides compute the same way; an URL
+// matches on scheme://host/path because MaClawSrv re-fetches the page and its
+// content hash then differs from the local snapshot by design.
+func claimKnowledgeCloudRow(cloudRows []knowledgeCloudSourceRow, source knowledge.Source, machineID string, claimed map[string]bool) (knowledgeCloudSourceRow, bool) {
+	wantShape := knowledgeCloudURIShape(source.URI)
+	if wantShape == "" {
+		wantShape = knowledgeCloudURIShape(source.CanonicalURI)
+	}
+	for _, row := range cloudRows {
+		if claimed[row.ID] || row.MachineID != machineID {
+			continue
+		}
+		if row.ContentHash != "" && row.ContentHash == source.ContentHash {
+			return row, true
+		}
+		if wantShape != "" && knowledgeCloudURIShape(row.URI) == wantShape {
+			return row, true
+		}
+	}
+	return knowledgeCloudSourceRow{}, false
+}
+
+// knowledgeCloudURIShape reduces an URI to scheme://host/path. It mirrors the
+// shape MaClawSrv's sanitizer keeps for http(s) endpoints, so the pusher can
+// match its own rows through the sanitized list.
+func knowledgeCloudURIShape(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Host)
+	path := parsed.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	return scheme + "://" + host + path
+}
+
+// knowledgeCloudIdempotencyKey is stable per batch content: the same batch
+// pushed again after a lost answer admits once on MaClawSrv.
+func knowledgeCloudIdempotencyKey(machineID string, batch []knowledge.Source) string {
+	digest := sha256.New()
+	digest.Write([]byte(machineID))
+	for _, source := range batch {
+		digest.Write([]byte("\n" + source.ID + "@" + source.ContentHash))
+	}
+	return "kcx_" + hex.EncodeToString(digest.Sum(nil))[:32]
+}
+
+// --- App wiring: loop, triggers, bindings ---
+
+func (a *App) knowledgeCloudSyncEnabled() bool {
+	if a == nil {
+		return false
+	}
+	return loadKnowledgeCloudSyncSettings(a.knowledgeCloudSyncSettingsPath()).Enabled
+}
+
+// ensureKnowledgeCloudSyncLoop starts the one sync goroutine. It wakes on
+// triggers, not on a timer: a quiet knowledge base costs nothing. Under the
+// test binary the loop never starts — write triggers fire in unit tests with
+// half-built Apps, and a reconcile here would read the real data directory's
+// knowledge.db (the same guard as startCompanionProcess).
+func (a *App) ensureKnowledgeCloudSyncLoop() {
+	if a == nil || testing.Testing() {
+		return
+	}
+	a.knowledgeCloudSyncMu.Lock()
+	defer a.knowledgeCloudSyncMu.Unlock()
+	if a.knowledgeCloudSyncStarted {
+		return
+	}
+	a.knowledgeCloudSyncStarted = true
+	a.knowledgeCloudSyncWake = make(chan struct{}, 1)
+	a.knowledgeCloudSyncRunning.Store(false)
+	go a.runKnowledgeCloudSyncLoop()
+}
+
+// triggerKnowledgeCloudSync asks for a reconcile after a local write. It is
+// safe to call from any goroutine and never blocks the writer.
+func (a *App) triggerKnowledgeCloudSync() {
+	if a == nil {
+		return
+	}
+	a.ensureKnowledgeCloudSyncLoop()
+	a.knowledgeCloudSyncMu.Lock()
+	wake := a.knowledgeCloudSyncWake
+	a.knowledgeCloudSyncMu.Unlock()
+	if wake == nil {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) runKnowledgeCloudSyncLoop() {
+	for range a.knowledgeCloudSyncWake {
+		a.runKnowledgeCloudSyncGuarded(false)
+	}
+}
+
+// runKnowledgeCloudSyncGuarded runs one reconcile under the pace rules. A
+// forced run (立即同步) skips the interval but keeps the failure backoff off
+// when the user asks explicitly.
+func (a *App) runKnowledgeCloudSyncGuarded(force bool) {
+	if !a.knowledgeCloudSyncEnabled() {
+		return
+	}
+	a.knowledgeCloudSyncMu.Lock()
+	now := time.Now()
+	if !force && now.Before(a.knowledgeCloudSyncNextAllowedAt) {
+		a.knowledgeCloudSyncMu.Unlock()
+		return
+	}
+	if a.knowledgeCloudSyncRunning.Load() {
+		a.knowledgeCloudSyncMu.Unlock()
+		return
+	}
+	a.knowledgeCloudSyncRunning.Store(true)
+	a.knowledgeCloudSyncMu.Unlock()
+	defer a.knowledgeCloudSyncRunning.Store(false)
+
+	err := a.runKnowledgeCloudSyncOnce(context.Background())
+	a.knowledgeCloudSyncMu.Lock()
+	if err == nil {
+		a.knowledgeCloudSyncFailures = 0
+		a.knowledgeCloudSyncNextAllowedAt = time.Now().Add(knowledgeCloudSyncMinInterval)
+	} else if errors.Is(err, errKnowledgeCloudNotProvisioned) {
+		a.knowledgeCloudSyncNextAllowedAt = time.Now().Add(knowledgeCloudSyncRetryCap)
+	} else {
+		a.knowledgeCloudSyncFailures++
+		delay := knowledgeCloudSyncRetryFloor << (a.knowledgeCloudSyncFailures - 1)
+		if delay > knowledgeCloudSyncRetryCap || delay <= 0 {
+			delay = knowledgeCloudSyncRetryCap
+		}
+		a.knowledgeCloudSyncNextAllowedAt = time.Now().Add(delay)
+	}
+	a.knowledgeCloudSyncMu.Unlock()
+	a.emitKnowledgeCloudSyncStatus()
+}
+
+// runKnowledgeCloudSyncOnce runs the reconcile with the production API and
+// persists the book.
+func (a *App) runKnowledgeCloudSyncOnce(ctx context.Context) error {
+	if a == nil {
+		return errors.New("app 未就绪")
+	}
+	statePath := a.knowledgeCloudSyncStatePath()
+	state := loadKnowledgeCloudSyncState(statePath)
+	machine := a.knowledgeMachineID()
+	if state.MachineID != machine || state.Version != knowledgeCloudSyncStateVersion {
+		// A machine id change (re-registration) starts a fresh book: the
+		// cloud rows of the old id stay (that computer still owns them), and
+		// MaClawSrv dedupes the re-push by URI and content hash.
+		state = knowledgeCloudSyncState{Version: knowledgeCloudSyncStateVersion, Mappings: map[string]knowledgeCloudMapping{}}
+		state.MachineID = machine
+	}
+	store, err := a.openKnowledgeStore()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	cycle := knowledgeCloudSyncCycle{
+		API:       knowledgeCloudHubAPI{app: a},
+		Store:     store,
+		Cfg:       a.peekConfigOrEmpty(),
+		MachineID: machine,
+		State:     &state,
+		Budget:    defaultKnowledgeCloudSyncBudget(),
+	}
+	result, err := runKnowledgeCloudSyncCycle(ctx, cycle)
+	state.LastError = ""
+	state.LastErrorAt = time.Time{}
+	if err != nil {
+		state.LastError = err.Error()
+		state.LastErrorAt = time.Now()
+	}
+	saveErr := saveKnowledgeCloudSyncState(statePath, state)
+	if err != nil {
+		if saveErr != nil {
+			a.log("knowledge cloud sync: " + err.Error() + "; state save failed: " + saveErr.Error())
+		}
+		return err
+	}
+	if saveErr != nil {
+		a.log("knowledge cloud sync: state save failed: " + saveErr.Error())
+	}
+	if len(result.Warnings) > 0 {
+		a.log("knowledge cloud sync: " + strings.Join(result.Warnings, "; "))
+	}
+	if result.Pushed > 0 || result.Deleted > 0 || result.Pruned > 0 {
+		a.log(fmt.Sprintf("knowledge cloud sync: pushed %d, deleted %d, pruned %d", result.Pushed, result.Deleted, result.Pruned))
+	}
+	return nil
+}
+
+// KnowledgeCloudSyncStatus is the settings-page binding.
+func (a *App) KnowledgeCloudSyncStatus() KnowledgeCloudSyncStatus {
+	if a == nil {
+		return KnowledgeCloudSyncStatus{}
+	}
+	enabled := a.knowledgeCloudSyncEnabled()
+	state := loadKnowledgeCloudSyncState(a.knowledgeCloudSyncStatePath())
+	status := KnowledgeCloudSyncStatus{
+		Enabled:         enabled,
+		MachineID:       a.knowledgeMachineID(),
+		Running:         a.knowledgeCloudSyncRunning.Load(),
+		Mapped:          len(state.Mappings),
+		PendingPush:     state.PendingPush,
+		PendingDelete:   state.PendingDelete,
+		LastSyncAt:      state.LastSyncAt,
+		LastReconcileAt: state.LastReconcileAt,
+		LastError:       state.LastError,
+		LastErrorAt:     state.LastErrorAt,
+	}
+	return status
+}
+
+// KnowledgeCloudSyncSetEnabled flips the persisted switch. Turning it on
+// wakes the loop immediately.
+func (a *App) KnowledgeCloudSyncSetEnabled(enabled bool) error {
+	if a == nil {
+		return errors.New("app 未就绪")
+	}
+	if err := saveKnowledgeCloudSyncSettings(a.knowledgeCloudSyncSettingsPath(), knowledgeCloudSyncSettings{Enabled: enabled}); err != nil {
+		return err
+	}
+	if enabled {
+		a.triggerKnowledgeCloudSync()
+	}
+	a.emitKnowledgeCloudSyncStatus()
+	return nil
+}
+
+// KnowledgeCloudSyncNow runs one reconcile immediately, skipping the pace
+// interval but not the running guard.
+func (a *App) KnowledgeCloudSyncNow() error {
+	if a == nil {
+		return errors.New("app 未就绪")
+	}
+	if !a.knowledgeCloudSyncEnabled() {
+		return errors.New("云端知识库同步已关闭")
+	}
+	a.ensureKnowledgeCloudSyncLoop()
+	go a.runKnowledgeCloudSyncGuarded(true)
+	return nil
+}
+
+func (a *App) emitKnowledgeCloudSyncStatus() {
+	if a == nil {
+		return
+	}
+	a.emitEvent("knowledge:cloud-sync-status", a.KnowledgeCloudSyncStatus())
+}

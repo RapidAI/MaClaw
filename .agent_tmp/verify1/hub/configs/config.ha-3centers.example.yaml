@@ -1,0 +1,47 @@
+server:
+  listen_host: 0.0.0.0
+  listen_port: 9399
+  public_base_url: https://hub.example.com
+
+database:
+  driver: sqlite
+  dsn: ./data/maclaw-hub.db
+  wal: true
+  busy_timeout_ms: 5000
+  max_read_open_conns: 8
+  max_read_idle_conns: 4
+  max_write_open_conns: 1
+  max_write_idle_conns: 1
+
+identity:
+  enrollment_mode: open
+  allow_self_enroll: true
+
+center:
+  enabled: true
+  base_url: https://hc-1.example.com
+  base_urls:
+    - https://hc-1.example.com
+    - https://hc-2.example.com
+    - https://hc-3.example.com
+  register_on_startup: true
+  heartbeat_interval_sec: 30
+
+hub:
+  name: MaClaw Hub
+  description: Self-hosted MaClaw remote hub
+  visibility: private
+
+mail:
+  enabled: false
+  provider: smtp
+  smtp_host: smtp.example.com
+  smtp_port: 587
+  smtp_username: no-reply@example.com
+  smtp_password: change-me
+  from_name: MaClaw Hub
+  from_email: no-reply@example.com
+
+logging:
+  level: info
+  dir: ./data/logs

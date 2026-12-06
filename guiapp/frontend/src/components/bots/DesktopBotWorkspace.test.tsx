@@ -39,6 +39,23 @@ const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
 const fillSecret = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string) => ({ filled: 'SITE_PASSWORD' })));
 type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string; desktop_type?: string };
 const listBots = vi.hoisted(() => vi.fn(async (): Promise<HubDesktopBot[]> => []));
+// 网络设置的保存：bot 段走 SaveBotNetwork，账号段走 SaveDesktopProxyMode，
+// 两条链各存各的（用例要断言「本段的保存不会碰到另一条」）。
+const saveBotNetwork = vi.hoisted(() => vi.fn(async (_botId?: string, _route?: string, _proxyUrl?: string) => ({
+    bot_id: _botId ?? '',
+    route: _route ?? '',
+    proxy_url: _proxyUrl ?? '',
+    effective_route: _route || 'smart',
+    account_route: 'smart',
+    locked: false,
+})));
+const saveDesktopProxyMode = vi.hoisted(() => vi.fn(async (_route?: string, _proxyUrl?: string) => ({
+    mode: _route || 'smart',
+    route: _route || 'smart',
+    user_route: _route || '',
+    proxy_url: _proxyUrl || '',
+    locked: false,
+})));
 const loadBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string): Promise<string[]> => []));
 const saveBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string, _ids?: string[]) => undefined));
 const clearBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string) => undefined));
@@ -245,13 +262,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     UploadDesktopBotMaterialChunk: (...args: unknown[]) => uploadMaterialChunk(...args as [string, string, string, number, number, string, boolean]),
     RouteDesktopBotFollowUp: (botId: string, content: string) => routeFollowUp(botId, content),
     GetDesktopProxyMode: async () => ({ mode: 'smart', route: 'smart', user_route: '', locked: false }),
-    SaveDesktopProxyMode: async (route: string, proxyUrl: string) => ({
-        mode: route || 'smart',
-        route: route || 'smart',
-        user_route: route || '',
-        proxy_url: proxyUrl || '',
-        locked: false,
-    }),
+    SaveDesktopProxyMode: (route: string, proxyUrl: string) => saveDesktopProxyMode(route, proxyUrl),
     GetBotNetwork: async (botId: string) => ({
         bot_id: botId,
         route: '',
@@ -259,14 +270,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
         account_route: 'smart',
         locked: false,
     }),
-    SaveBotNetwork: async (botId: string, route: string, proxyUrl: string) => ({
-        bot_id: botId,
-        route,
-        proxy_url: proxyUrl || '',
-        effective_route: route || 'smart',
-        account_route: 'smart',
-        locked: false,
-    }),
+    SaveBotNetwork: (botId: string, route: string, proxyUrl: string) => saveBotNetwork(botId, route, proxyUrl),
     GetDesktopComputer: (...args: unknown[]) => getDesktopComputer(...args as []),
     ResetDesktopComputer: (force: boolean, kind?: string) => resetDesktopComputer(force, kind),
     RestartDesktopComputer: async () => ({ busy: false }),
@@ -3432,6 +3436,7 @@ describe('DesktopBotWorkspace', () => {
         const menu = screen.getByRole('menu');
         expect(within(menu).getByTestId('desktop-bot-edit-bot_1').textContent).toBe('编辑信息');
         expect(within(menu).getByTestId('desktop-bot-style-bot_1').textContent).toBe('性格与说话风格');
+        expect(within(menu).getByTestId('desktop-bot-network-bot_1').textContent).toBe('网络设置');
         expect(within(menu).getByTestId('desktop-bot-delete-bot_1').textContent).toBe('删除');
 
         // Escape 关闭，并把焦点还给触发器。
@@ -3444,6 +3449,42 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.getByRole('menu')).toBeTruthy();
         fireEvent.pointerDown(document.body);
         await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    });
+
+    // MBot 自己的网络设置从行菜单进入：弹窗标题是「网络设置」，段标题带
+    // MBot 名字，缺省选中「走全局设置」，页脚是本段的保存按钮——公用设置的
+    // 账号段不在里面。
+    it('opens the per-MBot network dialog from the row menu', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '值班', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        expect(await screen.findByText('Bot 1')).toBeTruthy();
+        openBotRowMenu('bot_1');
+        fireEvent.click(screen.getByTestId('desktop-bot-network-bot_1'));
+        expect(await screen.findByTestId('bot-network-dialog')).toBeTruthy();
+        expect(screen.getByText('MBot「Bot 1」')).toBeTruthy();
+        expect(screen.getByTestId('bot-network-bot-current').textContent).toBe('当前生效：智能');
+        expect(screen.getByTestId('bot-network-bot-mode-default')).toHaveProperty('checked', true);
+        expect(screen.getByTestId('bot-network-bot-save')).toHaveProperty('disabled', true);
+        expect(screen.queryByTestId('bot-network-current')).toBeNull();
+        expect(screen.queryByTestId('bot-network-mode-smart')).toBeNull();
+    });
+
+    // 保存链路：MBot 弹窗的保存只走 SaveBotNetwork，账号的 SaveDesktopProxyMode
+    // 不被碰到——两段各存各的，别让改一个 MBot 的路由动了全局默认。
+    it('saves one MBot route through SaveBotNetwork only', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '值班', instance_id: 'inst_1' }]);
+        saveBotNetwork.mockClear();
+        saveDesktopProxyMode.mockClear();
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        expect(await screen.findByText('Bot 1')).toBeTruthy();
+        openBotRowMenu('bot_1');
+        fireEvent.click(screen.getByTestId('desktop-bot-network-bot_1'));
+        expect(await screen.findByTestId('bot-network-dialog')).toBeTruthy();
+        const direct = screen.getByTestId('bot-network-bot-mode-direct').closest('.bot-llm-dialog__option') as HTMLElement;
+        fireEvent.click(within(direct).getByText('直连'));
+        fireEvent.click(screen.getByTestId('bot-network-bot-save'));
+        await waitFor(() => expect(saveBotNetwork).toHaveBeenCalledWith('bot_1', 'direct', ''));
+        expect(saveDesktopProxyMode).not.toHaveBeenCalled();
     });
 
     it('keeps only one row menu open at a time', async () => {

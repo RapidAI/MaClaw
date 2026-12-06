@@ -1,0 +1,104 @@
+server:
+  listen_host: 0.0.0.0
+  listen_port: 9399
+  public_base_url: https://hub.example.com
+
+# Desktop/CLI clients verify HTTPS/WSS certificates by default. For a private
+# CA or self-signed Hub, set MACLAW_HUB_CA_FILE on each client to the explicitly
+# trusted PEM CA/certificate. MACLAW_HUB_TLS_INSECURE=1 is a legacy-only opt-out.
+# Desktop/CLI/A2A require HTTPS/WSS outside loopback. MACLAW_HUB_ALLOW_HTTP=1
+# explicitly permits a legacy cleartext deployment (not recommended).
+# Cross-Hub relay requires HTTPS outside loopback; the same CA setting applies.
+# MACLAW_HUB_FEDERATION_ALLOW_HTTP=1 is an explicit legacy-only HTTP opt-out.
+tls:
+  enabled: true # Set false only when TLS terminates at a trusted reverse proxy.
+  cert_file: ./data/tls/hub.crt
+  key_file: ./data/tls/hub.key
+  auto_generate: true
+
+database:
+  driver: sqlite
+  dsn: ./data/maclaw-hub.db
+  wal: true
+  busy_timeout_ms: 5000
+  max_read_open_conns: 8
+  max_read_idle_conns: 4
+  max_write_open_conns: 1
+  max_write_idle_conns: 1
+
+identity:
+  enrollment_mode: open
+  allow_self_enroll: true
+
+center:
+  enabled: true
+  base_url: https://hubs.maclaw.top
+  base_urls:
+    - https://hubs.maclaw.top
+    - https://hc-2.example.com
+    - https://hc-3.example.com
+  # Generated once after first registration. Keep this value when rebuilding
+  # Hub's local data directory so existing ESP32 hardware bindings recover.
+  installation_id: ""
+  # Saved after the first registration. Retain it together with installation_id
+  # if rebuilding the Hub data directory so recovery can re-register itself.
+  owner_email: ""
+  register_on_startup: true
+  heartbeat_interval_sec: 30
+
+hub:
+  name: MaClaw Hub
+  description: Self-hosted MaClaw remote hub
+  visibility: private
+  corporate_email_domain: ""
+
+# Enterprise digital asset libraries (Admin "Digital Assets" + client one-way sync).
+# Process-level seed only: when true, tenants start with the feature on until an admin toggles it.
+# Tenant admins can enable/disable anytime under System Settings → Digital Assets (no restart).
+# Env MACLAW_DIGITAL_ASSETS_ENABLED=true also seeds enabled=true for tenants without a saved setting.
+digital_assets:
+  enabled: false
+
+mail:
+  enabled: false
+  provider: smtp
+  smtp_host: smtp.example.com
+  smtp_port: 587
+  smtp_username: no-reply@example.com
+  smtp_password: change-me
+  from_name: MaClaw Hub
+  from_email: no-reply@example.com
+
+logging:
+  level: info
+  # Runtime logs: hub.log (all) and registration.log (onboarding/registration only).
+  dir: ./data/logs
+
+# Optional continuous disaster-recovery worker. Disabled by default. An
+# offsite_dir is only a filesystem destination; production should inject an
+# ArchiveDestination backed by immutable object storage.
+backup:
+  enabled: false
+  interval_seconds: 86400
+  output_dir: ./data/backups
+  include_logs: false
+  retain_local: 7
+  retain_offsite: 30
+  offsite_dir: ""
+  require_offsite_for_deletion: true
+  dry_run_interval_seconds: 604800
+  alert_rpo_seconds: 172800
+  alert_write_pause_ms: 5000
+  alert_restore_duration_ms: 30000
+  # Durable SQLite lease used to prevent duplicate backups from same install.
+  # A crashed process is eligible for takeover after this interval. Keep it
+  # longer than the worst observed backup writer barrier.
+  distributed_lock_lease_seconds: 1800
+# Optional same-install Hub replicas for tenant classification-head distribution.
+# Single process can omit this block (node_id defaults to local).
+replica:
+  node_id: hub-a
+  shared_secret: ""
+  peers:
+    - id: hub-b
+      url: https://hub-b.example.com

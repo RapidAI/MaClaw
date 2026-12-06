@@ -365,3 +365,29 @@ describe('codingRoundRequestText', () => {
         expect(codingRoundRequestText('〔远控〕北京天气，生成pdf')).toBe('北京天气，生成pdf');
     });
 });
+
+// The row predicates run per user row on every transcript pass, so a huge
+// row must never flip the verdict — and the shapes they look for keep
+// working after leading whitespace.
+describe('huge user rows stay ordinary requests', () => {
+    it('treats a megabyte path dump as the request, not host machinery', () => {
+        const dump = '- ' + '/srv/data/'.repeat(60_000);
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: dump },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        expect(goals.get('a1')).toBe(codingRoundRequestText(dump));
+        expect(goals.get('a1')!.length).toBeLessThanOrEqual(600);
+    });
+
+    it('still reads the checklist prefix after leading whitespace', () => {
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: '\n 目标清单\n正在继续当前步骤' },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        // The checklist row is host state, not a request: the round keeps
+        // whatever request came before it (here: none), and the assistant
+        // row gets no goal text.
+        expect(goals.has('a1')).toBe(false);
+    });
+});

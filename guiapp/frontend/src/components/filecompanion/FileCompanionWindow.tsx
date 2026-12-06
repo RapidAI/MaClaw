@@ -72,7 +72,8 @@ import { lightTheme } from "../ai/aiAssistantPanelTheme";
 import type { Theme as AssistantTheme } from "../ai/aiAssistantPanelTheme";
 import { isMermaidCodeFence, renderMermaidFenceToPNGDataURL } from "../ai/AssistantMermaidDiagram";
 import { isHistoryResetCommandText } from "../ai/composeAction";
-import { cleanReasoningTrailForBody, resolveVisibleAssistantReply } from "../ai/assistantReasoningBody";
+import { capReasoningForDisplay, cleanReasoningTrailForBody, resolveVisibleAssistantReply } from "../ai/assistantReasoningBody";
+import { createReasoningTrailCleanCache, rememberReasoningTrailClean } from "../ai/reasoningTrailCleanCache";
 import { stripAssistantToolCallMarkers } from "../ai/assistantToolCall";
 import { useAssistantOutputScroll } from "../ai/useAssistantOutputScroll";
 import { CompanionStatus } from "./CompanionNoteStatus";
@@ -1507,7 +1508,18 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
     raised: boolean;
 }) {
     const mine = message.role === "user";
-    const cleanedReasoning = mine ? "" : cleanReasoningTrailForBody(message.reasoning || "");
+    // Same treatment as the main panel's thinking trail: cap first (the
+    // sanitize pipeline and the markdown parse below are per-flush costs,
+    // and a megabyte trail made transcript restore multi-second there),
+    // then clean incrementally — streaming only appends, so each message's
+    // cursor reuses its stable prefix instead of re-walking the whole
+    // thought on every token.
+    const trailCleanRef = useRef(createReasoningTrailCleanCache());
+    const cleanedReasoning = mine ? "" : rememberReasoningTrailClean(
+        trailCleanRef.current,
+        message.id,
+        capReasoningForDisplay(message.reasoning || ""),
+    );
     const visibleReply = mine
         ? { content: message.text, reasoning: "" }
         : resolveVisibleAssistantReply(message.text, cleanedReasoning, { live: streaming });

@@ -1,0 +1,67 @@
+server:
+  listen_host: 0.0.0.0
+  listen_port: 9388
+  public_base_url: http://127.0.0.1:9388
+
+ha:
+  enabled: false
+  node_id: hc-1
+  node_name: hubcenter-1
+  advertise_url: http://127.0.0.1:9388
+  cluster_secret: change-me
+  sync_interval_seconds: 180
+  push_debounce_seconds: 180
+  pull_batch_size: 200
+  heartbeat_sync_min_interval_seconds: 600
+  history_retention_days: 0.5
+  history_max_retained_ops: 4000
+  history_prune_interval_minutes: 10
+  history_prune_batch_size: 1000
+  history_peer_lag_grace_minutes: 360
+  peers:
+    - node_id: hc-2
+      name: hubcenter-2
+      base_url: http://127.0.0.1:9389
+      enabled: true
+    - node_id: hc-3
+      name: hubcenter-3
+      base_url: http://127.0.0.1:9390
+      enabled: true
+
+database:
+  driver: sqlite
+  dsn: ./data/maclaw-hubcenter.db
+  wal: true
+  auto_vacuum: incremental
+  maintenance:
+    enabled: true
+    incremental_vacuum_pages: 32
+    window_start: "03:00"
+    window_end: "05:00"
+    free_headroom_bytes: 536870912
+    metrics_interval_minutes: 30
+    warn_pending_ops: 20000
+    warn_db_bytes: 1073741824
+  busy_timeout_ms: 10000
+  max_read_open_conns: 4
+  max_read_idle_conns: 4
+  max_write_open_conns: 1
+  max_write_idle_conns: 1
+
+mail:
+  enabled: false
+  provider: smtp
+  smtp_host: smtp.example.com
+  smtp_port: 587
+  smtp_username: no-reply@example.com
+  smtp_password: change-me
+  from_name: MaClaw Hub Center
+  from_email: no-reply@example.com
+
+logging:
+  level: info
+  dir: ./data/logs
+
+runtime:
+  # Go soft memory limit for an 8GB host. Set -1 to disable.
+  soft_memory_limit_mb: 1536

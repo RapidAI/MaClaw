@@ -106,6 +106,15 @@ type App struct {
 	// knowledgeFolderWatch tracks user-selected folders and imports document changes.
 	knowledgeFolderWatchOnce sync.Once
 	knowledgeFolderWatch     *knowledgeFolderWatchState
+	// knowledgeCloudSync pushes local knowledge updates into the account's
+	// MaClawSrv library. One goroutine, woken by write triggers; the mutex
+	// guards the pace fields, never network I/O.
+	knowledgeCloudSyncMu           sync.Mutex
+	knowledgeCloudSyncStarted      bool
+	knowledgeCloudSyncWake         chan struct{}
+	knowledgeCloudSyncRunning      atomic.Bool
+	knowledgeCloudSyncNextAllowedAt time.Time
+	knowledgeCloudSyncFailures     int
 	// llmProfileHealth holds only non-sensitive, effective-profile probe
 	// results. It is deliberately separate from AppConfig: connection health is
 	// ephemeral and must never be persisted alongside credentials.
@@ -3143,6 +3152,10 @@ func (a *App) startup(ctx context.Context) {
 			log.Printf("[knowledge-watch] start failed: %v", err)
 		}
 	}()
+	// The knowledge cloud sync reconciles once at startup so a library
+	// changed while the app was closed reaches the bots' cloud library, then
+	// goes quiet until a local write wakes it.
+	a.triggerKnowledgeCloudSync()
 	// Platform specific initialization
 	a.platformStartup()
 	a.startConfigWatcher()

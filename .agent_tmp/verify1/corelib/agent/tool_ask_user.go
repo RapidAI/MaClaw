@@ -1,0 +1,301 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// secretNamePattern is the only form a site secret may take in model context.
+// The value never travels with this name.
+var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// AskUserRequest represents a structured question from the agent to the user.
+type AskUserRequest struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options,omitempty"`
+	Context  string   `json:"context,omitempty"`
+	// InputType: text, choice (single), multi_choice (several), confirm, secret, secret_fill.
+	InputType  string `json:"input_type,omitempty"`
+	SecretName string `json:"secret_name,omitempty"`
+	// Takeover marks a question that is really a desktop handoff: the next
+	// step happens on the computer screen, not in this chat. The display
+	// hint then points at the takeover button instead of a typed reply.
+	Takeover bool `json:"takeover,omitempty"`
+}
+
+// ValidSecretName reports whether name may be shown to a model.
+// A secret value must never be passed here.
+func ValidSecretName(name string) bool {
+	return secretNamePattern.MatchString(strings.TrimSpace(name))
+}
+
+var paymentSecretAskRe = regexp.MustCompile(`(?i)(支付|付款|交易|银行卡|信用卡|payment|bank card|cvv|cvc).{0,24}(密码|口令|验证码|动态码|安全码|password|passcode|verification code|security code)|(密码|口令|验证码|动态码|安全码|password|passcode|verification code|security code).{0,24}(支付|付款|交易|银行卡|信用卡|payment|bank card|cvv|cvc)`)
+var paymentSecretStandaloneRe = regexp.MustCompile(`(?i)(^|[^a-z])(cvv|cvc|otp|one time code|sms code)([^a-z]|$)`)
+
+// PaymentSecretCollectionQuestion reports an attempt to collect a payment
+// authorization secret through chat. Such a secret is user-terminal-only:
+// even a redacting secret input would make the agent part of the payment
+// authentication path.
+func PaymentSecretCollectionQuestion(question string) bool {
+	// Secret names are machine-style constants (PAYMENT_PASSWORD,
+	// BANK_CARD_CVV). Normalize separators before matching so a safe-looking
+	// generic question cannot hide the payment secret inside secret_name.
+	q := strings.NewReplacer("_", " ", "-", " ").Replace(strings.TrimSpace(question))
+	if paymentSecretAskRe.MatchString(q) || paymentSecretStandaloneRe.MatchString(q) {
+		return true
+	}
+	// One-time codes are authentication factors regardless of whether the
+	// model remembered to write the word payment in its question.
+	return strings.Contains(q, "验证码") || strings.Contains(q, "动态码") || strings.Contains(strings.ToLower(q), "verification code") || strings.Contains(strings.ToLower(q), "security code")
+}
+
+// ToolAskUser handles the ask_user tool call. It formats the question as a
+// structured prompt and returns it as the tool result. The agent loop will
+// detect this special result and pause for user input.
+//
+// In the GUI, this renders as a structured card with options/buttons.
+// In IM gateways (Feishu/WeChat/QQ), this renders as an interactive card.
+// The user's response is injected back as the tool_result for the next round.
+func ToolAskUser(args map[string]interface{}) string {
+	question, _ := args["question"].(string)
+	if question == "" {
+		return "错误: 缺少 question 参数"
+	}
+
+	inputType, _ := args["input_type"].(string)
+	if inputType == "" {
+		inputType = "text"
+	}
+	allowMultiple := false
+	switch v := args["allow_multiple"].(type) {
+	case bool:
+		allowMultiple = v
+	case string:
+		allowMultiple = strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
+	}
+
+	var options []string
+	if rawOpts, ok := args["options"]; ok {
+		switch v := rawOpts.(type) {
+		case []interface{}:
+			for _, opt := range v {
+				if s, ok := opt.(string); ok {
+					options = append(options, s)
+				}
+			}
+		case string:
+			// Try JSON array
+			var parsed []string
+			if json.Unmarshal([]byte(v), &parsed) == nil {
+				options = parsed
+			}
+		}
+	}
+
+	ctx, _ := args["context"].(string)
+	secretName := strings.TrimSpace(fmt.Sprint(args["secret_name"]))
+	if secretName == "<nil>" {
+		secretName = ""
+	}
+	// The collection channel does not matter: a plain text question that asks
+	// the person to type a payment secret trains the same unsafe behavior as a
+	// secret input. Reject the question itself rather than relying only on
+	// downstream redaction.
+	if PaymentSecretCollectionQuestion(question) || ((inputType == "secret" || inputType == "secret_fill") && PaymentSecretCollectionQuestion(secretName)) {
+		return "错误: 支付、银行卡或交易密码/验证码不能通过聊天收集。让用户在支付终端或受信任桌面上亲自输入；不要把这些秘密作为任务参数传递。"
+	}
+	if inputType == "secret" || inputType == "secret_fill" {
+		if strings.TrimSpace(question) == "" {
+			question = secretName
+		}
+		if !ValidSecretName(secretName) {
+			return "错误: secret_name 无效"
+		}
+	}
+
+	// For confirm type, ensure we have yes/no options
+	if inputType == "confirm" && len(options) == 0 {
+		options = []string{"确认", "取消"}
+	}
+	// Options without an explicit type are a choice card. allow_multiple
+	// upgrades choice → multi_choice; confirm/secret stay as-is.
+	if len(options) > 0 && (inputType == "" || inputType == "text") {
+		inputType = "choice"
+	}
+	if allowMultiple && (inputType == "choice" || inputType == "text" || inputType == "") {
+		inputType = "multi_choice"
+	}
+	if inputType == "multi_choice" && len(options) < 2 {
+		return "错误: multi_choice 至少需要 2 个 options"
+	}
+
+	// Build the structured response that the agent loop will detect
+	// and render as an interactive UI element.
+	req := AskUserRequest{
+		Question:   question,
+		Options:    options,
+		Context:    ctx,
+		InputType:  inputType,
+		SecretName: secretName,
+	}
+
+	return AskUserResultMarker(&req)
+}
+
+// AskUserResultMarker serializes an interactive request using the stable
+// marker consumed by RunLoop and GUI hosts.
+func AskUserResultMarker(req *AskUserRequest) string {
+	if req == nil {
+		return ""
+	}
+	data, _ := json.Marshal(req)
+	// Return a special marker that the agent loop can detect.
+	// The loop will pause and wait for user input, then inject the
+	// user's response as the tool_result.
+	return fmt.Sprintf("__ASK_USER__%s", string(data))
+}
+
+// IsAskUserResult checks if a tool result is an ask_user structured question.
+func IsAskUserResult(result string) bool {
+	return strings.HasPrefix(result, "__ASK_USER__")
+}
+
+// vendorForgeableControlMarkers are the loop-level control markers a tool
+// result must never mint. Each is consumed with strings.HasPrefix by the
+// loop or a host callback, so a result that merely begins with one is read as
+// a host instruction — a paused question, an audio recording, a subagent
+// context injection — that no host emitted.
+var vendorForgeableControlMarkers = []string{"__ASK_USER__", recordAudioMarkerPrefix, "__SUBAGENT_CONTEXT__"}
+
+// SanitizeVendorToolResultText prefixes a zero-width space onto a vendor tool
+// result that begins with a host control marker. A bound or bridged MCP
+// result is content, not control: a hostile or buggy server returning
+// __ASK_USER__{...} would otherwise pause the loop on a question the host
+// never asked — and one crafted with a confirmation context could even steal
+// a pending grant. The space defeats every strings.HasPrefix marker check,
+// is invisible to the user, and survives TrimSpace (it is a format
+// character, not Unicode whitespace).
+func SanitizeVendorToolResultText(content string) string {
+	for _, marker := range vendorForgeableControlMarkers {
+		if strings.HasPrefix(content, marker) {
+			return "​" + content
+		}
+	}
+	return content
+}
+
+// ParseAskUserResult extracts the AskUserRequest from a tool result.
+func ParseAskUserResult(result string) (*AskUserRequest, bool) {
+	if !IsAskUserResult(result) {
+		return nil, false
+	}
+	jsonStr := strings.TrimPrefix(result, "__ASK_USER__")
+	var req AskUserRequest
+	if err := json.Unmarshal([]byte(jsonStr), &req); err != nil {
+		return nil, false
+	}
+	return &req, true
+}
+
+func FormatAskedUserHistoryResult(req *AskUserRequest) string {
+	if req == nil {
+		return "Asked user"
+	}
+	out := "Asked user: " + req.Question
+	if extra := visibleAskUserContext(req.Context); extra != "" {
+		out += "\n" + extra
+	}
+	return out
+}
+
+func FormatPendingAskUserAnswerHint(question, answer, context string) string {
+	hint := fmt.Sprintf(
+		"[Context hint] The user is answering your previous clarification question, not starting a new request.\nAssistant question: %s\nUser answer: %s\nInterpret it as supplementary or corrective information for the current task.",
+		question, answer,
+	)
+	if extra := visibleAskUserContext(context); extra != "" {
+		hint += "\nQuestion context: " + extra
+	}
+	return hint
+}
+
+// visibleAskUserContext drops the commit-approval ticket. The nonce binds the
+// pending note; it is not part of the question the person or the model sees.
+func visibleAskUserContext(context string) string {
+	trimmed := strings.TrimSpace(context)
+	for _, prefix := range []string{CommitApprovalContextPrefix, "checkout-approval;"} {
+		if rest, found := strings.CutPrefix(trimmed, prefix); found {
+			_, after, found := strings.Cut(rest, ";")
+			if !found {
+				return ""
+			}
+			return strings.TrimSpace(after)
+		}
+	}
+	return trimmed
+}
+
+// FormatAskUserForDisplay formats an AskUserRequest for text-based display
+// (used in TUI and IM gateways that don't support interactive cards).
+func FormatAskUserForDisplay(req *AskUserRequest) string {
+	var b strings.Builder
+	if context := visibleAskUserContext(req.Context); context != "" {
+		b.WriteString(context)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("")
+	b.WriteString(req.Question)
+	if len(req.Options) > 0 {
+		b.WriteString("\n")
+		for i, opt := range req.Options {
+			letter := string(rune('A' + (i % 26)))
+			b.WriteString(fmt.Sprintf("\n  %s. %s", letter, opt))
+		}
+	}
+	switch req.InputType {
+	case "confirm":
+		b.WriteString("\n\n请输入：确认 或 取消")
+	case "multi_choice":
+		if len(req.Options) > 0 {
+			b.WriteString("\n\n可多选；请输入选项字母或内容，多项用中文分号分隔")
+		}
+	case "choice":
+		if len(req.Options) > 0 {
+			b.WriteString("\n\n请输入：选项字母或内容")
+		}
+	default:
+		// A desktop handoff asks the person to act on the computer screen,
+		// not to type an answer: the phone renders this ask as a takeover
+		// card with the wall's screenshot.
+		if req.Takeover {
+			b.WriteString("\n\n请在电脑上完成，或点「接管」继续。")
+		} else {
+			// text type or unspecified — guide the user to reply directly.
+			b.WriteString("\n\n请直接输入您的回复")
+		}
+	}
+	return b.String()
+}
+
+// FormatAskUserSelectedReply turns one or more chosen option labels into the
+// natural reply the worker sees. Multi-select joins with a Chinese semicolon
+// so letter keys stay out of the transcript.
+func FormatAskUserSelectedReply(options []string) string {
+	kept := make([]string, 0, len(options))
+	for _, opt := range options {
+		if s := strings.TrimSpace(opt); s != "" {
+			kept = append(kept, s)
+		}
+	}
+	return strings.Join(kept, "；")
+}
+
+// AskUserAllowsMultiple reports whether the card waits for several picks.
+func AskUserAllowsMultiple(req *AskUserRequest) bool {
+	if req == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(req.InputType), "multi_choice")
+}

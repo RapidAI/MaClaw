@@ -14161,6 +14161,36 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class KnowledgeCloudSyncStatus {
+	    enabled: boolean;
+	    machine_id?: string;
+	    running: boolean;
+	    mapped: number;
+	    pending_push: number;
+	    pending_delete: number;
+	    last_sync_at?: string;
+	    last_reconcile_at?: string;
+	    last_error?: string;
+	    last_error_at?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new KnowledgeCloudSyncStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.machine_id = source["machine_id"];
+	        this.running = source["running"];
+	        this.mapped = source["mapped"];
+	        this.pending_push = source["pending_push"];
+	        this.pending_delete = source["pending_delete"];
+	        this.last_sync_at = source["last_sync_at"];
+	        this.last_reconcile_at = source["last_reconcile_at"];
+	        this.last_error = source["last_error"];
+	        this.last_error_at = source["last_error_at"];
+	    }
+	}
 	export class KnowledgeSyncStatus {
 	    owner_user_id?: string;
 	    tenant_id?: string;
