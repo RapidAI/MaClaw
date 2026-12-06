@@ -698,7 +698,10 @@ func desktopDriftCheck(scope agentruntime.Scope, action string, args map[string]
 		return err
 	}
 	if hasRec || desktopPublishAskRe.MatchString(request) {
-		phase := desktopPublishPhaseOf(rec, hasRec, lastURL)
+		// The phase follows the whole run, not only the site being worked
+		// on: a multi-site run parks every settled site, so the current
+		// record is gone exactly when the task is finished.
+		phase := desktopPublishRunPhase(scope.RunID, lastURL)
 		if err := desktopPublishPlanCheck(phase, action, args); err != nil {
 			if hasRec {
 				return fmt.Errorf("%v. %s", err, desktopPublishRecordText(rec))

@@ -659,7 +659,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 			// and a failure read as two different failures (run_9c232bcd: the
 			// game was built and running, and the person was told it failed
 			// twice).
-			msg.Content = desktopFailedRunReceipt(run, msg.Content, runErr, confirmed)
+			msg.Content = desktopFailedRunReceipt(run, msg.Content, runErr, confirmed, key)
 		}
 		if !applied || outcome != before {
 			desktopApplyOutcome(msg, outcome, why)
@@ -687,11 +687,11 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	text := ""
 	if failed {
 		// One receipt for a failed run, like the reply above.
-		text = desktopFailedRunReceipt(run, "", runErr, confirmed)
+		text = desktopFailedRunReceipt(run, "", runErr, confirmed, key)
 	}
 	if text == "" {
 		if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
-			if recs := desktopPublishRunRecords(run.ID); len(recs) > 0 {
+			if recs := desktopPublishRunPostRecords(run.ID, key); len(recs) > 0 {
 				text = desktopReplyMulti(base, recs, desktopTaskSitesPending(run.ID), "")
 			}
 		} else if r, ok := desktopPublishRecordOf(run.ID); ok {
@@ -772,6 +772,16 @@ func desktopFailedRunConfirmed(run *agentservice.Run, key string) string {
 	if run == nil {
 		return ""
 	}
+	if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
+		// A task that named several sites gets one line per site: the
+		// person asked about all of them, and one link (Bot 5: only the
+		// last one) left the other posts unsaid.
+		recs := desktopPublishRunPostRecords(run.ID, key)
+		if len(recs) == 0 {
+			return ""
+		}
+		return desktopReplyMulti(base, recs, desktopTaskSitesPending(run.ID), "")
+	}
 	if e, ok := desktopLedgerRunPost(desktopLedgerEntries(key), run.ID); ok {
 		text := "已经发出去了"
 		if e.Title != "" {
@@ -782,16 +792,41 @@ func desktopFailedRunConfirmed(run *agentservice.Run, key string) string {
 		}
 		return text
 	}
-	if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
-		if recs := desktopPublishRunRecords(run.ID); len(recs) > 0 && len(desktopTaskSitesPending(run.ID)) == 0 {
-			return desktopReplyMulti(base, recs, nil, "")
-		}
-		return ""
-	}
 	if r, ok := desktopPublishRecordOf(run.ID); ok && r.State == browser.PublishLive {
 		return desktopReplyTemplate(r)
 	}
 	return ""
+}
+
+// desktopPublishTaskComplete reports that every site the task named is
+// out. The receipt says so: a receipt that lists the links and then claims
+// the rest is unfinished reads as the failure of a finished task (Bot 5,
+// 2026-12-06: three posts were up and the receipt said the rest was not
+// finished).
+func desktopPublishTaskComplete(run *agentservice.Run, key string) bool {
+	if run == nil {
+		return false
+	}
+	base := desktopTaskSpecBase(run.ID)
+	if len(base.Sites) == 0 {
+		return false
+	}
+	recs := desktopPublishRunPostRecords(run.ID, key)
+	if len(recs) == 0 {
+		return false
+	}
+	up := map[string]bool{}
+	for _, r := range recs {
+		if r.State == browser.PublishLive || r.State == browser.PublishLiveIncomplete {
+			up[r.Site] = true
+		}
+	}
+	for _, p := range base.Sites {
+		if !up[p.ID] {
+			return false
+		}
+	}
+	return true
 }
 
 // desktopFailedRunReceipt is the one result a failed run leaves. It says what
@@ -800,8 +835,13 @@ func desktopFailedRunConfirmed(run *agentservice.Run, key string) string {
 // about one run are what made a finished task read as a failure and a
 // failure read as two different failures (run_9c232bcd: the game was built
 // and running, and the person was told it failed twice).
-func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error, confirmed string) string {
+func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error, confirmed string, key string) string {
 	if confirmed != "" {
+		if desktopPublishTaskComplete(run, key) {
+			// Everything the task asked for is out. Saying that the rest is
+			// unfinished contradicted the links right above it.
+			return confirmed
+		}
 		// The task's result is out. Only what the broken turn left undone is
 		// still open, and the receipt says that without denying the
 		// delivery.

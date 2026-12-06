@@ -31,6 +31,10 @@ type desktopPublishRecord struct {
 	Evidence string `json:"evidence,omitempty"`
 	// Notice: a blocking notice the page showed.
 	Notice string `json:"notice,omitempty"`
+	// Reported: the person was told about this post. The publish line is
+	// used once, but the record stays: a run that was interrupted and then
+	// continued must still know what it published (Bot 5, 2026-12-06).
+	Reported bool `json:"reported,omitempty"`
 	// Pending: the site says the post is under review (审核中).
 	Pending string `json:"pending,omitempty"`
 	// Errors and NetLog: the last calls' errors and the page's writes,
@@ -164,6 +168,142 @@ func desktopPublishRunTake(runID string) []desktopPublishRecord {
 	return out
 }
 
+// desktopPublishMarkReported remembers that the person was told about the
+// run's posts. The publish line is used once; the records stay, so a run
+// that was interrupted and then continued still knows what it published.
+//
+// Taking the records away here lost that state: the phase fell back to
+// "research", action=finish was refused, and the bot kept re-reading the
+// same page until the drift guard ended the turn (Bot 5, 2026-12-06).
+func desktopPublishMarkReported(runID string) {
+	desktopPublishRecordsMu.Lock()
+	defer desktopPublishRecordsMu.Unlock()
+	done := desktopPublishDone[runID]
+	for i := range done {
+		done[i].Reported = true
+	}
+	if r := desktopPublishRecords[runID]; r != nil {
+		r.Reported = true
+	}
+}
+
+// desktopRecordAlreadyPosted marks the site's record as the post the task
+// ledger already holds: the article is up, so the run reports the link
+// instead of posting it again. Without this the run's phase stayed
+// "compose", action=finish stayed illegal, and the bot kept re-reading
+// the page it had already read (Bot 5's resumed run, 2026-12-06 17:11).
+func desktopRecordAlreadyPosted(scope agentruntime.Scope, e desktopLedgerEntry) {
+	if e.URL == "" {
+		return
+	}
+	site := ""
+	if p := desktopProfileForLink(e.URL); p != nil {
+		site = p.ID
+	}
+	if site == "" {
+		if p := desktopProfileForLink("https://" + e.Host); p != nil {
+			site = p.ID
+		}
+	}
+	if site == "" {
+		return
+	}
+	desktopPublishUseSite(scope.RunID, site)
+	desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		if r.Site == "" {
+			r.Site = site
+		}
+		r.State = browser.PublishLive
+		r.URL = e.URL
+		if e.Title != "" {
+			r.Title = e.Title
+		}
+		r.Evidence = "task_ledger"
+		// The person has not heard about this post yet.
+		r.Reported = false
+	})
+}
+
+// desktopLedgerPostRecords: the posts of a run as publish records, read
+// from the durable ledger. The ledger outlives the run's in-memory
+// records, so this is what a receipt can still say after the run was
+// interrupted and its records were lost.
+func desktopLedgerPostRecords(base desktopTaskSpec, entries []desktopLedgerEntry, runID string) []desktopPublishRecord {
+	byHost := map[string]desktopLedgerEntry{}
+	var posts []desktopLedgerEntry
+	for _, e := range entries {
+		if e.Kind != "posted" || e.URL == "" {
+			continue
+		}
+		// An unconfirmed submit is not "sent": reporting it as published
+		// is how a run told the person a post was out when it was not.
+		if e.Detail == "submitted_unconfirmed" {
+			continue
+		}
+		if runID != "" && e.Run != runID {
+			continue
+		}
+		byHost[e.Host] = e
+		posts = append(posts, e)
+	}
+	var out []desktopPublishRecord
+	for _, p := range base.Sites {
+		e, ok := byHost[desktopLedgerHost(p.EditorURL)]
+		if !ok {
+			// The article host is often not the editor host
+			// (blog.csdn.net, editor.csdn.net), so the site of the
+			// article decides. The ledger order keeps the answer stable.
+			for _, le := range posts {
+				if prof := desktopProfileForLink(le.URL); prof != nil && prof.ID == p.ID {
+					e, ok = le, true
+					break
+				}
+			}
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, desktopPublishRecord{
+			Site:     p.ID,
+			State:    browser.PublishLive,
+			URL:      e.URL,
+			Title:    e.Title,
+			Evidence: "task_ledger",
+		})
+	}
+	return out
+}
+
+// desktopPublishRunPostRecords: what the run published, from its own
+// records first and from the durable ledger after them. The ledger is the
+// fallback because a receipt is written after the run's records were
+// taken.
+func desktopPublishRunPostRecords(runID, key string) []desktopPublishRecord {
+	recs := desktopPublishRunRecords(runID)
+	if len(recs) > 0 {
+		return recs
+	}
+	base := desktopTaskSpecBase(runID)
+	if len(base.Sites) == 0 {
+		return nil
+	}
+	return desktopLedgerPostRecords(base, desktopLedgerEntries(key), runID)
+}
+
+// desktopPublishRecordsReported reports that every record was already
+// reported to the person.
+func desktopPublishRecordsReported(recs []desktopPublishRecord) bool {
+	if len(recs) == 0 {
+		return false
+	}
+	for _, r := range recs {
+		if !r.Reported {
+			return false
+		}
+	}
+	return true
+}
+
 // desktopPublishRecordOf returns a copy of the run's record (ok=false: none).
 func desktopPublishRecordOf(runID string) (desktopPublishRecord, bool) {
 	desktopPublishRecordsMu.Lock()
@@ -215,6 +355,8 @@ func desktopRecordPublish(scope agentruntime.Scope, spec browser.PublishSpec, re
 	rec := desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
 		r.Calls++
 		r.Title = spec.Title
+		// A new publish action has to be reported to the person again.
+		r.Reported = false
 		if r.Site == "" {
 			if p := browser.ProfileForURL(spec.EditorURL); p != nil {
 				r.Site = p.ID

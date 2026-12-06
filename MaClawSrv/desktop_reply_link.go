@@ -17,22 +17,32 @@ func desktopReplyWithLink(runID, content string) string {
 	}
 	if base := desktopTaskSpecBase(runID); len(base.Sites) > 1 {
 		pend := desktopTaskSitesPending(runID)
-		recs := desktopPublishRunTake(runID)
-		if len(recs) == 0 {
+		recs := desktopPublishRunRecords(runID)
+		if len(recs) == 0 || desktopPublishRecordsReported(recs) {
 			return desktopReplyKeep(content)
 		}
-		return desktopReplyMulti(base, recs, pend, content)
+		out := desktopReplyMulti(base, recs, pend, content)
+		desktopPublishMarkReported(runID)
+		return out
 	}
-	rec, ok := desktopPublishRecordTake(runID)
+	rec, ok := desktopPublishRecordOf(runID)
 	if !ok {
 		return desktopReplyKeep(content)
 	}
+	if rec.Reported {
+		// The person already has the publish line, so this turn answers in
+		// its own words. The record stays: the run still has to know what
+		// it published when it continues after an interruption.
+		return desktopReplyKeep(content)
+	}
 	if r := desktopReplyTemplate(rec); r != "" {
+		desktopPublishMarkReported(runID)
 		return r
 	}
 	if rec.State == browser.PublishDraftOnly {
 		// The page was still the editor. The model's own "已发布" plus that
 		// URL is how CSDN's editor homepage was reported as the article.
+		desktopPublishMarkReported(runID)
 		return "还在编辑器里，没有发布成功页，这篇还没发出去"
 	}
 	return desktopReplyKeep(content)

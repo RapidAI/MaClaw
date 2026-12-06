@@ -68,6 +68,53 @@ func desktopPublishPhaseOf(rec desktopPublishRecord, hasRec bool, url string) de
 	return phaseResearch
 }
 
+// desktopPublishRunPhase derives the phase of a publish task from every
+// record the run has — the site being worked on and the sites already
+// parked — and from what the task still owes.
+//
+// The current record alone is not enough. A multi-site run parks each
+// settled site (desktopPublishParkCurrent), so the last site is parked as
+// well and the run has no current record exactly when everything is
+// published: the phase fell back to compose/research, action=finish was
+// refused, and the bot kept re-reading the same page until the drift
+// guard ended the turn (Bot 5, 2026-12-06: Zhihu, CSDN and Xiaohongshu
+// were all published and the run reported a failure).
+func desktopPublishRunPhase(runID, url string) desktopPublishPhase {
+	recs := desktopPublishRunRecords(runID)
+	cur, hasCur := desktopPublishRecordOf(runID)
+	live, incomplete := false, false
+	for _, r := range recs {
+		switch r.State {
+		case browser.PublishLive:
+			live = true
+		case browser.PublishLiveIncomplete:
+			live, incomplete = true, true
+		}
+	}
+	pend := desktopTaskSitesPending(runID)
+	// The task is finished when nothing is left to do and one of the sites
+	// is live: the answer is the links, not another call.
+	if live && len(pend) == 0 {
+		if incomplete {
+			return phaseIncomplete
+		}
+		return phaseLive
+	}
+	// A site is still to do. The phase is the one of the site being worked
+	// on: a settled record of an earlier site must not make the run look
+	// finished while another site still owes its post.
+	if hasCur && !cur.settled() {
+		return desktopPublishPhaseOf(cur, true, url)
+	}
+	if len(pend) > 0 {
+		return desktopPublishPhaseOf(desktopPublishRecord{}, false, url)
+	}
+	if hasCur {
+		return desktopPublishPhaseOf(cur, true, url)
+	}
+	return desktopPublishPhaseOf(desktopPublishRecord{}, false, url)
+}
+
 // desktopPublishPlanCheck refuses an action the current phase does not allow.
 // A batch is checked step by step; a click on the publish button by script
 // counts as a hand publish in every phase.

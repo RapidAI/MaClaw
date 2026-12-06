@@ -532,6 +532,9 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 			if e.URL != "" {
 				out += ", link " + e.URL
 			}
+			// The article is up: the site's record says so, so the run can
+			// report the link instead of posting it a second time.
+			desktopRecordAlreadyPosted(scope, e)
 			return out + ". Nothing was filled or posted. Tell the person it is already up (with the link); post again only if they explicitly ask, with republish=true.", true, nil
 		}
 	}
