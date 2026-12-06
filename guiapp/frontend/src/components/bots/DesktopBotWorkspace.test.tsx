@@ -1034,6 +1034,134 @@ describe('DesktopBotWorkspace', () => {
         expect(listRowOrder()).toEqual(['bot_1', 'bot_2']);
     });
 
+    // 头像：形状决定动作，忙起来快一倍并亮一圈琥珀光晕。
+    it('gives every bot shape its own motion and speeds it up while the bot works', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+        ]);
+        const view = renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const avatar = view.container.querySelector('.desktop-bot-workspace__avatar');
+        expect(avatar?.getAttribute('data-shape')).toBeTruthy();
+        // 柔光：身体之上再叠一层渐变路径，形状还认得出来。
+        expect(avatar?.querySelectorAll('svg > path').length).toBe(2);
+        expect(avatar?.querySelector('radialGradient')).toBeTruthy();
+        const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
+        const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
+        const css = readFileSync(cssPath, 'utf8');
+        for (const shape of ['blob', 'cloud', 'leaf', 'square', 'pill', 'circle']) {
+            expect(css).toContain('.bot-avatar[data-shape="' + shape + '"]');
+            expect(css).toContain('@keyframes bot-avatar-' + shape);
+        }
+        // 忙起来：动作快一倍 + 琥珀光晕。钩子挂在行上的 is-busy——行尾那颗点
+        // 已经改说「有新消息」了，工作状态改由头像自己讲。
+        expect(css).toContain('.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar');
+        expect(css).toContain(':has(.desktop-bot-chat__status.is-working)');
+        expect(css).toContain('animation-duration: var(--bot-avatar-fast)');
+        // 减动效果下动作停、光晕留。
+        expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]{0,600}\.bot-avatar\[data-shape="blob"\]/);
+    });
+
+    // 幅度：头像只有 36px，动作必须一眼看得出来（2026-12-06 用户反馈
+    // 「动作不明显、幅度太小」）。这里把每种形状换算成"36px 上的可见位移"，
+    // 钉住下限，免得以后又被调回 2~3px 的看不出来的小动作。
+    it('keeps every avatar motion big enough to read on a 36px badge', () => {
+        const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
+        const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
+        const css = readFileSync(cssPath, 'utf8');
+
+        const keyframe = (shape: string) => {
+            const start = css.indexOf('@keyframes bot-avatar-' + shape);
+            expect(start).toBeGreaterThan(-1);
+            const next = css.indexOf('@keyframes', start + 10);
+            return css.slice(start, next === -1 ? css.length : next);
+        };
+        const numbers = (block: string, unit: string) => {
+            const out: number[] = [];
+            for (const m of block.matchAll(new RegExp('calc\\(\\s*(-?[\\d.]+)' + unit, 'g'))) out.push(Math.abs(parseFloat(m[1])));
+            return out;
+        };
+        // 36px 徽章上的可见位移：平移 px、缩放带来的半径变化、旋转带来的弦长。
+        const visibleShift = (block: string) => {
+            const px = numbers(block, 'px').concat(
+                Array.from(block.matchAll(/translate(?:Y)?\(\s*(-?[\d.]+)px/g)).map(m => Math.abs(parseFloat(m[1]))),
+            );
+            const deg = numbers(block, 'deg');
+            let scale = 1;
+            for (const m of block.matchAll(/scale\(\s*calc\(\s*1\s*([+-])\s*([\d.]+)\s*\*/g)) {
+                scale = Math.max(scale, 1 + (m[1] === '-' ? -1 : 1) * parseFloat(m[2]));
+            }
+            for (const m of block.matchAll(/scale\(\s*(-?[\d.]+)/g)) scale = Math.max(scale, parseFloat(m[1]));
+            const shift = px.length ? Math.max(...px) : 0;
+            const grow = (scale - 1) * 36;
+            const swing = deg.length ? 36 * Math.sin((deg[0] * Math.PI) / 180) : 0;
+            return Math.max(shift, grow, swing);
+        };
+
+        for (const shape of ['blob', 'cloud', 'leaf', 'square', 'pill', 'circle']) {
+            const block = keyframe(shape);
+            expect(visibleShift(block), shape + ' 的动作在 36px 头像上要看得见').toBeGreaterThanOrEqual(4);
+            // 幅度走总闸，聊天标题栏那枚药丸按钮才折得动。
+            expect(block, shape + ' 的幅度要能按 --bot-avatar-amp 折算').toContain('var(--bot-avatar-amp)');
+        }
+        expect(css).toContain('--bot-avatar-amp: 1');
+        expect(css).toMatch(/\.desktop-bot-chat__identity-btn \.bot-avatar\s*\{\s*--bot-avatar-amp: 0?\.5;\s*\}/);
+    });
+
+    // 行尾那颗点现在说的是「这个 bot 有你还没看过的新消息」：
+    // 工作状态交给头像，这里只管没看过的回复。
+    it('lights the row dot only for the bots whose replies the user has not seen', async () => {
+        const hasFocus = document.hasFocus.bind(document);
+        document.hasFocus = () => false;
+        try {
+            adoptExistingBotReplies();
+            listBots.mockResolvedValue([
+                { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+                { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+            ]);
+            renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+            await screen.findByText('Bot 1');
+            expect(screen.queryByTestId('desktop-bot-row-unread-bot_1')).toBeNull();
+            expect(screen.queryByTestId('desktop-bot-row-unread-bot_2')).toBeNull();
+
+            // 窗口在后面时 bot_1 来了两条回复：没人看过，行上要点出来。
+            await act(async () => {
+                appendDesktopBotReport('alice', 'bot_1', { content: '第一条。', failed: false, requestId: 'desktop-bot-sched-dot-1' });
+                appendDesktopBotReport('alice', 'bot_1', { content: '第二条。', failed: false, requestId: 'desktop-bot-sched-dot-2' });
+            });
+            await waitFor(() => expect(screen.getByTestId('desktop-bot-row-unread-bot_1')).toBeTruthy());
+            const dot = screen.getByTestId('desktop-bot-row-unread-bot_1');
+            expect(dot.querySelector('b')?.textContent).toBe('2');
+            // 读屏听到的是完整的一句，不是一个孤零零的数字。
+            expect(dot.textContent).toContain('2 条未看消息');
+            expect(screen.queryByTestId('desktop-bot-row-unread-bot_2')).toBeNull();
+
+            // 打开这个 bot 的对话就算看过了，点消失。
+            await act(async () => { window.dispatchEvent(new Event('focus')); });
+            fireEvent.click(screen.getByText('Bot 1'));
+            await waitFor(() => expect(screen.queryByTestId('desktop-bot-row-unread-bot_1')).toBeNull());
+        } finally {
+            document.hasFocus = hasFocus;
+            setBotWindowForeground(false);
+        }
+    });
+
+    // 忙碌的行：钩子从「行尾那颗点」搬到了行身上的 is-busy，头像的加速和
+    // 琥珀光晕靠它——搬错了不会报错，只会静悄悄地失效，所以要钉住。
+    it('marks a working row busy so the avatar carries the working state', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' }]);
+        listTaskRuns.mockResolvedValue([{ run_id: 'run_1', status: 'running', phase: 'execute' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const row = await waitFor(() => {
+            const element = screen.getByTestId('desktop-bot-bot_1');
+            expect(element.className).toContain('is-busy');
+            return element;
+        });
+        // 忙碌没有颜色可看，得有一句给读屏的话。
+        expect(within(row).getByText('工作中')).toBeTruthy();
+    });
+
     // 创建后的欢迎态：空会话先问候并给引导卡；回答即第一条真实消息，跳过只收卡片。
     it('greets a fresh bot with the onboarding card and sends the picked first task', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
@@ -5021,7 +5149,10 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-stage')).toBeNull();
         expect(androidFrame).toHaveBeenCalledWith('bot_phone');
         expect(screen.getByText('1080×2400')).toBeTruthy();
-        expect(document.querySelector('.desktop-bot-android__chip')?.textContent).toBe('手机');
+        // Device facts are plain text now (the fact/chip split); the pill
+        // class only ever belongs to an alarm chip (stale / lost keystroke).
+        expect(document.querySelector('.desktop-bot-android__fact')?.textContent).toBe('手机');
+        expect(document.querySelector('.desktop-bot-android__chip')).toBeNull();
         // A phone panel gets the same caption shape as a tablet: the caption
         // describes the screen, it is not one more pill in the stack.
         expect(document.querySelector('.desktop-bot-screen__caption')?.className).toContain('desktop-bot-screen__caption--device');

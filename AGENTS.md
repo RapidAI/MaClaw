@@ -1196,17 +1196,72 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   同步 `wailsjs/go/main/App.js` 与 `App.d.ts`，并跑
   `go run scripts/check_wails_bindings.go`。
 
-## MBot 列表的工作灯 (guiapp/frontend)
+## MBot 列表行尾的未读点 (guiapp/frontend)
 
-- 列表里那盏灯（`.desktop-bot-workspace__state.is-working i`）表示这个 MBot
-  正在做事：实心内核 + 一圈向外扩散的环（`desktop-bot-live-ring`），内核同时
-  轻轻呼吸（`desktop-bot-live-core`）。聊天标题栏那盏灯用同一套动效
-  （`.desktop-bot-chat__status.is-working i`），两处说的是同一件事。
-- 旧写法是 7px 的点做 opacity 闪烁（`desktop-bot-pulse`），在一列名字里几乎
-  看不见；换成环 + 呼吸后一眼能认出「它在动」。内核从 7px 提到 8px。
-- 「减少动态效果」（`prefers-reduced-motion: reduce`）下**动效停、光晕留**：
-  环不扩散、内核不呼吸，改成一层静止的 halo。「哪个 MBot 在忙」必须一眼看得
-  出来，所以灯不能直接关掉；但扩散的环本身也是动，同样要去掉。
+- 行尾那颗点（`.desktop-bot-workspace__state.is-unread`）说的是**这个 MBot 有你
+  还没看过的新消息**，不再说「正在工作」。工作状态交给头像：身体动作快一倍
+  + 一圈琥珀光晕（见下面「MBot 头像的质感与动作」）。一盏灯只讲一件事，看的
+  人才不用猜它是「在忙」还是「有新话」。
+- 未读的数来自 `botUnread.ts` 的 seen 表（按 userKey + botId 记每个回复 id 看
+  没看过）：`unreadBotReplyCounts(userId)` 给每个 bot 的未读条数，
+  `unreadBotReplyCount(userId)` 是总数（任务栏角标用的那个）。列表用
+  `subscribeBotUnread` 订阅通知——**通知里就带着算好的未读数**
+  （`UnreadSnapshot`），别在组件里自己再扫一遍 transcript：那玩意几 MB，
+  一条回复多扫一遍就是白扫一遍。
+- 看过就消：那个 bot 的对话在屏幕上、窗口在前台时，`watchBotReplies` 把它
+  的回复标成已看，行上的点随之消失；窗口在后面时新到的回复没人看，点就留着。
+- 点的样子：主色（`--mc-accent`）的 8px 圆点 + 一圈薄光晕 + 慢呼吸
+  （`desktop-bot-unread-core`），旁边跟一个条数。主色和呼吸**只挂在
+  `.is-unread` 上**：这个类将来再被复用，不会白捡一套未读样式。
+  「减少动态效果」下不呼吸，但点和光晕留着——消息不会因此看不见。
+- 工作状态没有颜色可看，所以行里另有一段只给读屏的
+  （`.desktop-bot-workspace__sr`），写「工作中」或「安排中」。未读那颗点同理：
+  看得见的点和数字对读屏是噪音（会念成一个孤零零的「2」），`aria-hidden` 掉，
+  完整的一句（「2 条未看消息」）放进 sr-only，按钮的名字里才说得全。
+- **忙碌钩子挂在行身上，不在点上**：`.desktop-bot-workspace__row.is-busy
+  .desktop-bot-workspace__avatar`（`is-busy` 是 `<li>` 上的类，`plan` 和
+  `execute` 两种状态都算）。以前写的是 `:has(.desktop-bot-workspace__state
+  .is-working)`——那颗点改了用途，钩子必须跟着搬家，否则忙碌光晕会静悄悄地
+  失效（而测试里那条 CSS 断言也会变成假绿）。
+
+## MBot 头像的质感与动作 (guiapp/frontend)
+
+- 头像是 `BotAvatar.tsx` 画的：32 格画布里一条身体路径 + 两只白眼睛。身体之上
+  **再叠一条同样的路径**，填一层径向渐变（顶部 30% 白），就是那层"柔光"；投影走
+  CSS 的 `drop-shadow`。两者都跟着形状走，所以 blob/cloud/leaf/square/pill/circle
+  六个形状都成立。渐变 id 必须每个实例唯一：React 18 的 `useId()` 给的是
+  `:r0:`，冒号进 CSS 片段会被当成伪类，所以要先洗掉非字母数字。
+- **动作跟着形状走**（`.bot-avatar[data-shape=...]`）：圆团果冻晃动、云朵横向
+  漂移、水滴挤压拉伸、方块机械微跳、胶囊一鼓一扁、圆球呼吸缩放。形状是用户
+  自己挑的，挑形状就是挑性格。全部走 transform，不碰布局，名字那一列不会因为
+  动而抖。
+- **幅度按 `--bot-avatar-amp` 折算**：头像是 36px 的小图标，幅度必须给到
+  一眼能看出在动——2026-12-06 用户反馈「动作不明显、幅度太小」，原先压在
+  3px / 1.05 缩放在那个尺寸下几乎等于没动。现在按形状给到 **4~6px 位移、
+  12~16% 形变**：blob ±7° 与 12%、cloud ±4px 外加 6% 涨缩、leaf 5px 与 12%、
+  square 6px 分档跳、pill 16%/16%、circle 16% 外加 3px 上浮。
+  `--bot-avatar-amp` 默认 1（列表行全力）；聊天标题栏那枚药丸按钮上下只有
+  4px 余量，用 `.desktop-bot-chat__identity-btn .bot-avatar { --bot-avatar-amp: 0.5 }`
+  折半，免得头像跳出边框。**改幅度时记得同步
+  `guiapp/frontend/desktop-bot-avatar-motion.html` 对照页里的同款 keyframes
+  与幅度表**（那页是给用户看的设计说明，不是产品代码）。
+- **忙起来**：同一种动作快一倍（`--bot-avatar-fast`），再加一圈琥珀光晕。
+  钩子：列表行看行身上的 `is-busy`（`.desktop-bot-workspace__row.is-busy`），
+  聊天标题栏看身份按钮里的状态（`.desktop-bot-chat__status.is-working`，用
+  `:has()`）。行尾那颗点已经改说「有新消息」了，工作状态全由头像讲。
+- 形状选择器里那六个小图标（`.bot-edit-dialog__shapes`）和聊天行文里的小头像
+  （`.desktop-bot-chat__notice-avatar`）**不动**：那是菜单和正文，不是角色。
+  排除规则**必须带上 `[data-shape]`**：形状规则是 `.bot-avatar[data-shape]`
+  （0,2,0），只写 `.desktop-bot-chat__notice-avatar`（0,1,0）压不住它，正文里
+  那个小头像会跟着一起动。
+- 同一列的头像不要齐步走：形状各有基准相位（`--bot-avatar-phase`），行再按
+  `:nth-child(4n+1..4)` 错开一档（`--bot-avatar-row-phase`），delay 写成
+  `calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s))`——不在列表里
+  的头像（聊天标题栏那种）没有行相位，靠 `0s` 兜底。
+- 减动效果下动作全停，但忙着的那个留一圈**静止**的琥珀光晕，"它在忙"这条信息
+  一点不丢（光晕本身不是动画，不受这条限制）。
+- 眼睛保持两只白点（不改脸）：改脸是全局动作，而"在忙"已经有身体加速 + 光晕 +
+  状态灯三重在说。对照页在 `guiapp/frontend/desktop-bot-avatar-motion.html`。
 
 ## Top header chrome: bot 群聊/故障报告 cluster (guiapp/frontend)
 

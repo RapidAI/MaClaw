@@ -21,8 +21,13 @@ type UnreadFile = {
 
 type Watch = { userKey: string; botId: string };
 
+// Every user, every bot: how many replies nobody has looked at yet. The
+// count comes out of the same transcript read that the mark does, so one
+// arriving reply does not parse the store twice.
+export type UnreadSnapshot = Record<string, Record<string, number>>;
+
 let watch: Watch | null = null;
-const listeners = new Set<() => void>();
+const listeners = new Set<(snapshot: UnreadSnapshot) => void>();
 
 type TranscriptRow = { userKey: string; botId: string; messages: DesktopBotMessage[] };
 
@@ -205,8 +210,29 @@ function markBotSeen(userId: string, botId: string): boolean {
     return true;
 }
 
+function unreadSnapshot(): UnreadSnapshot {
+    const seen = loadUnread().seen || {};
+    const snapshot: UnreadSnapshot = {};
+    for (const row of transcriptRows()) {
+        const known = new Set(seenIdList(seen[row.userKey]?.[row.botId]));
+        let total = 0;
+        for (const message of row.messages) {
+            if (isBotReply(message) && !known.has(message.id)) total += 1;
+        }
+        if (total === 0) continue;
+        if (!snapshot[row.userKey]) snapshot[row.userKey] = {};
+        snapshot[row.userKey][row.botId] = total;
+    }
+    return snapshot;
+}
+
+// The snapshot comes out of the transcript read this handler already made,
+// so a reply arriving costs one parse, not two. Nobody listening (the bots
+// page is closed) means nobody needs the count at all.
 function notifyUnread() {
-    for (const listener of listeners) listener();
+    if (!listeners.size) return;
+    const snapshot = unreadSnapshot();
+    for (const listener of listeners) listener(snapshot);
 }
 
 function onTranscript(event: Event) {
@@ -236,21 +262,25 @@ export function watchBotReplies(userId: string, botId: string | null) {
     });
 }
 
+// Per bot: how many replies this person has not looked at yet. The list row
+// dot uses this; the taskbar badge uses the total.
+export function unreadBotReplyCounts(userId: string): Record<string, number> {
+    return unreadSnapshot()[desktopUserKey(userId)] || {};
+}
+
+// The same counts, taken from a snapshot the module already pushed.
+export function unreadSnapshotFor(userId: string, snapshot: UnreadSnapshot): Record<string, number> {
+    return snapshot[desktopUserKey(userId)] || {};
+}
+
 export function unreadBotReplyCount(userId: string): number {
-    const key = desktopUserKey(userId);
-    const seen = loadUnread().seen?.[key] || {};
+    const counts = unreadBotReplyCounts(userId);
     let total = 0;
-    for (const row of transcriptRows()) {
-        if (row.userKey !== key) continue;
-        const known = new Set(seenIdList(seen[row.botId]));
-        for (const message of row.messages) {
-            if (isBotReply(message) && !known.has(message.id)) total += 1;
-        }
-    }
+    for (const botId of Object.keys(counts)) total += counts[botId];
     return total;
 }
 
-export function subscribeBotUnread(listener: () => void): () => void {
+export function subscribeBotUnread(listener: (snapshot: UnreadSnapshot) => void): () => void {
     listeners.add(listener);
     return () => {
         listeners.delete(listener);

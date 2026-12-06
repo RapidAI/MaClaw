@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { BotShape } from './botAppearance';
 
 // Body outlines in a 32x32 box. Each keeps the face area (y 12..18) inside.
@@ -21,6 +22,15 @@ type Props = {
 /** A colored badge body with two white eyes. Decorative unless title is set. */
 export function BotAvatar({ color, shape, className, title, testId }: Props) {
     const eyeY = shape === 'cloud' ? 19 : shape === 'leaf' ? 19.5 : 16;
+    // The top light: the same body path once more, filled with a soft radial
+    // gradient. It follows whatever shape the body has, so a 36px badge reads
+    // as a little character instead of a flat blob of color.
+    //
+    // The gradient id has to be unique per badge (React's useId hands out
+    // ":r0:", and a colon inside a CSS fragment reads as a pseudo-class), so
+    // the id is built here and the colons are washed out.
+    const glossId = 'bot-avatar-gloss-' + useId().replace(/[^a-zA-Z0-9]/g, '');
+    const body = PATHS[shape] || PATHS.circle;
     return (
         <span
             className={'bot-avatar ' + (className || '')}
@@ -32,7 +42,15 @@ export function BotAvatar({ color, shape, className, title, testId }: Props) {
             aria-hidden={title ? undefined : true}
         >
             <svg viewBox="0 0 32 32" width="100%" height="100%" aria-hidden="true">
-                <path d={PATHS[shape] || PATHS.circle} fill={color} />
+                <defs>
+                    <radialGradient id={glossId} cx="34%" cy="24%" r="66%">
+                        <stop offset="0" stopColor="#fff" stopOpacity=".3" />
+                        <stop offset=".55" stopColor="#fff" stopOpacity=".07" />
+                        <stop offset="1" stopColor="#fff" stopOpacity="0" />
+                    </radialGradient>
+                </defs>
+                <path d={body} fill={color} />
+                <path d={body} fill={`url(#${glossId})`} />
                 <circle cx="12.5" cy={eyeY} r="2" fill="#fff" />
                 <circle cx="19.5" cy={eyeY} r="2" fill="#fff" />
             </svg>

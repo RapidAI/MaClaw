@@ -214,7 +214,7 @@ import {
     type DesktopBotMessage,
     type DesktopBotNoReading,
 } from './desktopBots';
-import { botWindowIsForeground, setBotWindowForeground, watchBotReplies } from './botUnread';
+import { botWindowIsForeground, setBotWindowForeground, subscribeBotUnread, unreadBotReplyCounts, unreadSnapshotFor, watchBotReplies } from './botUnread';
 import { applyBotOrder, botOrderIds, dropIndexForPointer, moveBotToIndex, sameBotOrder, sortBotsByName } from './desktopBotOrder';
 import { desktopBotCorrectAttachClaim } from './desktopBotDelivery';
 import { activeRunsOccupy, botBusyPhase, reattachStalePending } from './desktopBotBusy';
@@ -1682,6 +1682,7 @@ function copy(lang: string) {
             workingTag: 'Working',
             arrangingTag: 'Arranging',
             idleTag: 'Idle',
+            unreadTag: (count: number) => `${count} new message${count === 1 ? '' : 's'}`,
             confirm: 'Run this arrangement',
             secretHint: 'Use the password box below. Do not paste it into the chat.',
             secretSave: 'Save',
@@ -2065,6 +2066,7 @@ ${command}`,
             workingTag: '工作中',
             arrangingTag: '安排中',
             idleTag: '有空',
+            unreadTag: (count: number) => `${count} 條未看訊息`,
             confirm: '按這個安排執行',
             secretHint: '密碼請用下面的密碼框，不要貼進對話。',
             secretSave: '儲存',
@@ -2451,6 +2453,7 @@ ${command}`,
         workingTag: '工作中',
         arrangingTag: '安排中',
         idleTag: '有空',
+        unreadTag: (count: number) => `${count} 条未看消息`,
         confirm: '按这个安排执行',
         secretHint: '密码请用下面的密码框，不要贴进对话。',
         secretSave: '保存',
@@ -5112,6 +5115,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     }, []);
     const statusPhase = selected ? busyPhase(selected.id, messages) : '';
     const statusText = statusPhase === 'execute' ? text.workingTag : statusPhase === 'plan' ? text.arrangingTag : text.idleTag;
+
+    // 行尾那颗点说的是「这个 bot 有你还没看过的新消息」。数字跟着 bot 的
+    // 回复实时变：botUnread 在它本来就要做的那一次 transcript 读取里把每个
+    // bot 的未读数算好，一并推过来——这里不自己再扫一遍盘。
+    const [unreadByBot, setUnreadByBot] = useState<Record<string, number>>({});
+    useEffect(() => {
+        if (!userId) {
+            setUnreadByBot({});
+            return;
+        }
+        setUnreadByBot(unreadBotReplyCounts(userId));
+        return subscribeBotUnread(snapshot => {
+            setUnreadByBot(unreadSnapshotFor(userId, snapshot));
+        });
+    }, [userId]);
 
     // Looking means this conversation is on screen and the window is in front.
     // The right-hand tabs keep the chat mounted, so the selected bot is enough.
@@ -10100,10 +10118,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             const description = botDescriptionOf(bot, text);
                             const rowPhase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
                             const modeLabel = desktopModeLabelOf(bot, text);
+                            const unreadCount = unreadByBot[bot.id] || 0;
                             return (
                                 <li
                                     key={bot.id}
-                                    className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '') + (draggingBotId === bot.id ? ' is-dragging' : '')}
+                                    className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '') + (draggingBotId === bot.id ? ' is-dragging' : '') + (rowPhase ? ' is-busy' : '')}
                                     data-testid={`desktop-bot-${bot.id}`}
                                     data-bot-row=""
                                 >
@@ -10139,8 +10158,19 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                             <span>{description}</span>
                                         </span>
                                         {rowPhase ? (
-                                            <span className="desktop-bot-workspace__state is-working" data-testid={`desktop-bot-row-state-${bot.id}`} aria-label={rowPhase === 'execute' ? text.workingTag : text.arrangingTag}>
-                                                <i />
+                                            <span className="desktop-bot-workspace__sr">{rowPhase === 'execute' ? text.workingTag : text.arrangingTag}</span>
+                                        ) : null}
+                                        {unreadCount > 0 ? (
+                                            <span
+                                                className="desktop-bot-workspace__state is-unread"
+                                                data-testid={`desktop-bot-row-unread-${bot.id}`}
+                                                title={text.unreadTag(unreadCount)}
+                                            >
+                                                {/* 看得见的点和数字对读屏是噪音（会念成一个孤零零的
+                                                    "2"），真正要说的话放进 sr-only，名字里才完整。 */}
+                                                <i aria-hidden="true" />
+                                                <b aria-hidden="true">{unreadCount > 99 ? '99+' : unreadCount}</b>
+                                                <span className="desktop-bot-workspace__sr">{' '}{text.unreadTag(unreadCount)}</span>
                                             </span>
                                         ) : null}
                                     </button>

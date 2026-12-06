@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>MBot 头像：六种形状，六种动作</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<style>
+  :root{
+    --page:#f5f7fa; --card:#ffffff; --line:#e6e9ef; --line-soft:#eef0f4;
+    --ink:#14171e; --ink-2:#3a4256; --muted:#7c7a72;
+    --accent:#2f6fbc; --accent-soft:rgba(47,111,188,.09);
+    --busy:#b45309; --busy-soft:rgba(180,83,9,.10);
+    --ui:"Segoe UI", system-ui, sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--page); color:var(--ink);
+    font-family:'Outfit','Segoe UI',system-ui,sans-serif;
+    font-size:15px; line-height:1.62; -webkit-font-smoothing:antialiased;
+  }
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(60vw 40vh at 12% -6%, rgba(47,111,188,.07), transparent 70%),
+      radial-gradient(50vw 36vh at 92% 4%, rgba(217,119,6,.06), transparent 70%);
+  }
+  .wrap{position:relative; z-index:1; max-width:1060px; margin:0 auto; padding:52px 24px 80px}
+  .kicker{
+    font-family:'JetBrains Mono',monospace; font-size:12px; letter-spacing:.13em;
+    text-transform:uppercase; color:var(--accent); margin:0 0 10px;
+  }
+  h1{font-size:34px; line-height:1.24; font-weight:600; letter-spacing:-.018em; margin:0 0 12px}
+  h2{font-size:22px; font-weight:600; letter-spacing:-.012em; margin:0 0 6px}
+  h3{font-size:16px; font-weight:600; margin:0}
+  .lede{color:var(--ink-2); font-size:15px; margin:0; max-width:78ch}
+  section{margin-top:56px}
+  .sec-note{color:var(--muted); font-size:14px; margin:0 0 22px; max-width:80ch}
+
+  /* ---------- 形状板 ---------- */
+  .board{display:grid; grid-template-columns:repeat(auto-fit,minmax(138px,1fr)); gap:13px}
+  .tile{
+    background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px 14px 16px;
+    display:flex; flex-direction:column; align-items:center; gap:2px; text-align:center;
+    box-shadow:0 2px 8px rgba(0,0,0,.04); transition:transform .2s ease, box-shadow .2s ease;
+  }
+  .tile:hover{transform:translateY(-3px); box-shadow:0 10px 26px -8px rgba(0,0,0,.14)}
+  .tile__stage{
+    width:92px; height:92px; border-radius:50%; display:grid; place-items:center; margin-bottom:12px;
+    background:radial-gradient(circle at 50% 42%, #fff, #f1f3f7 72%, #eceff4);
+    border:1px solid var(--line-soft);
+  }
+  .tile__name{font-size:14.5px; font-weight:600}
+  .tile__motion{font-size:13px; color:var(--accent); font-weight:500}
+  .tile__amp{font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); margin-top:4px}
+
+  /* ---------- 头本身 ---------- */
+  .av{display:inline-flex; width:36px; height:36px; flex:0 0 auto}
+  .av svg{display:block; width:100%; height:100%; overflow:visible}
+  .av--flat svg{filter:none}
+  .av--gloss svg{filter:drop-shadow(0 1px 2px rgba(15,23,42,.26))}
+  .av--lg{width:76px; height:76px}
+
+  /* ---------- 真实列表 ---------- */
+  .ml{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:2px}
+  .ml__row{display:flex; align-items:center; gap:10px; padding:10px; border-radius:12px}
+  .ml__row.is-busy{background:var(--accent-soft)}
+  .ml__grip{width:9px; height:16px; flex:0 0 auto; color:#c8cdd6}
+  .ml__who{flex:1; min-width:0; display:flex; flex-direction:column; gap:1px}
+  .ml__who b{font-family:var(--ui); font-size:13px; font-weight:600; color:var(--ink); line-height:1.35}
+  .ml__who i{font-family:var(--ui); font-size:12px; font-style:normal; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .ml__lamp{width:8px; height:8px; border-radius:50%; flex:0 0 auto; background:var(--busy)}
+
+  .panel{
+    background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px;
+    box-shadow:0 4px 16px -2px rgba(0,0,0,.06);
+  }
+  .panel--app{background:#f7f9fc}
+  .split{display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:26px; align-items:start}
+
+  /* ---------- 表 ---------- */
+  table{width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden}
+  th,td{text-align:left; padding:11px 16px; font-size:14px; border-bottom:1px solid var(--line-soft); vertical-align:top}
+  th{font-weight:600; font-size:12.5px; color:var(--muted); background:#f8f8f7; letter-spacing:.02em}
+  tr:last-child td{border-bottom:none}
+  td.mono{font-family:'JetBrains Mono',monospace; font-size:12.5px; color:var(--ink-2)}
+  td b{font-weight:600}
+
+  /* ---------- 对比条 ---------- */
+  .versus{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px}
+  .vs{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; box-shadow:0 2px 8px rgba(0,0,0,.04)}
+  .vs__head{display:flex; align-items:center; gap:10px; margin-bottom:14px}
+  .vs__head h3{flex:1}
+  .chip{font-family:'JetBrains Mono',monospace; font-size:10.5px; letter-spacing:.06em; text-transform:uppercase;
+    color:var(--accent); background:var(--accent-soft); border-radius:5px; padding:3px 7px}
+  .vs__stage{display:flex; align-items:center; gap:14px; background:#f7f9fc; border:1px solid var(--line-soft);
+    border-radius:12px; padding:16px; margin-bottom:12px}
+  .vs p{margin:0; font-size:13.5px; color:var(--ink-2)}
+
+  /* ---------- 规则 ---------- */
+  .notes{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px}
+  .note{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px}
+  .note h4{margin:0 0 6px; font-size:14.5px; font-weight:600; display:flex; align-items:center; gap:8px}
+  .note h4 svg{width:16px; height:16px; color:var(--accent); flex:0 0 auto}
+  .note p{margin:0; font-size:13.5px; color:var(--ink-2)}
+  .note code{font-family:'JetBrains Mono',monospace; font-size:12px; background:#f2f3f5; border-radius:4px; padding:1px 5px}
+
+  @media (max-width:880px){
+    .split,.versus,.notes{grid-template-columns:minmax(0,1fr)}
+    .wrap{padding:34px 16px 60px}
+    h1{font-size:26px}
+  }
+
+  /* ================= 六种形状的性格动作 ================= */
+  .m-blob{--fast:1.9s;animation-name:blob-wobble;animation-duration:3.6s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.4s}
+  @keyframes blob-wobble{
+    0%,100%{transform:rotate(-7deg) scale(1,1)}
+    50%{transform:rotate(7deg) scale(1.12,.9)}
+  }
+  .m-cloud{--fast:2.6s;animation-name:cloud-drift;animation-duration:5.2s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-1.1s}
+  @keyframes cloud-drift{
+    0%,100%{transform:translate(-4px,3px) scale(.96,1.04)}
+    50%{transform:translate(4px,-4px) scale(1.06,.94)}
+  }
+  .m-leaf{--fast:1.5s;animation-name:leaf-squash;animation-duration:2.9s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.8s}
+  @keyframes leaf-squash{
+    0%,100%{transform:translateY(0) rotate(-4deg) scale(1,1)}
+    38%{transform:translateY(-5px) rotate(5deg) scale(.9,1.12)}
+    72%{transform:translateY(1px) rotate(-3deg) scale(1.12,.9)}
+  }
+  .m-square{--fast:1.2s;animation-name:square-step;animation-duration:2.4s;animation-timing-function:steps(1,end);animation-iteration-count:infinite;animation-delay:-.3s}
+  @keyframes square-step{
+    0%,24%,100%{transform:translateY(0) scale(1,1)}
+    12%,18%{transform:translateY(-6px) scale(1.07,.93)}
+  }
+  .m-pill{--fast:1.7s;animation-name:pill-breathe;animation-duration:3.2s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-1.6s}
+  @keyframes pill-breathe{
+    0%,100%{transform:translateY(0) scale(1,1)}
+    50%{transform:translateY(2px) scale(1.16,.84)}
+  }
+  .m-circle{--fast:2s;animation-name:circle-breathe;animation-duration:3.9s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-2.1s}
+  @keyframes circle-breathe{
+    0%,100%{transform:translateY(0) scale(1)}
+    50%{transform:translateY(-3px) scale(1.16)}
+  }
+  /* 忙起来：同一种动作，快一点，再加一圈琥珀光晕 */
+  .is-busy .m-blob,.is-busy .m-cloud,.is-busy .m-leaf,
+  .is-busy .m-square,.is-busy .m-pill,.is-busy .m-circle{animation-duration:var(--fast)}
+  .is-busy .av{filter:drop-shadow(0 0 7px rgba(180,83,9,.42))}
+
+  /* 眼睛：所有形状共用，都是两只白点 */
+  .eye{transform-box:fill-box; transform-origin:center}
+
+  /* Grok 式三点波浪（备选脸） */
+  .face-wave .e1{animation-name:wave;animation-duration:1.1s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.18s}
+  .face-wave .e2{animation-name:wave;animation-duration:1.1s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.55s}
+  .face-wave .e3{animation-name:wave;animation-duration:1.1s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.92s}
+  @keyframes wave{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.4px)}}
+  /* 忙时眯眼 */
+  .is-busy .face-squint .eye{transform:scaleY(.32)}
+
+  /* 行尾状态灯：与真实界面同一套 */
+  .is-busy .ml__lamp{animation-name:lamp-ring, lamp-core;animation-duration:1.8s, 1.8s;animation-timing-function:ease-out, ease-in-out;animation-iteration-count:infinite, infinite}
+  @keyframes lamp-ring{
+    0%{box-shadow:0 0 0 0 rgba(180,83,9,.55)}
+    70%{box-shadow:0 0 0 8px rgba(180,83,9,0)}
+    100%{box-shadow:0 0 0 0 rgba(180,83,9,0)}
+  }
+  @keyframes lamp-core{0%,100%{transform:scale(1)}50%{transform:scale(1.28)}}
+
+  /* 减动效果：动作全停，光晕留着 */
+  @media (prefers-reduced-motion:reduce){
+    .m-blob,.m-cloud,.m-leaf,.m-square,.m-pill,.m-circle,
+    .face-wave .e1,.face-wave .e2,.face-wave .e3,
+    .is-busy .ml__lamp{animation:none !important}
+    .is-busy .av{filter:drop-shadow(0 0 6px rgba(180,83,9,.42))}
+    .is-busy .ml__lamp{box-shadow:0 0 0 3px rgba(180,83,9,.34)}
+  }
+</style>
+</head>
+<body>
+
+<!-- 共享的柔光渐变（顶部一层高光），头像都引用它 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <radialGradient id="gloss" cx="34%" cy="24%" r="66%">
+    <stop offset="0" stop-color="#fff" stop-opacity=".30"/>
+    <stop offset=".55" stop-color="#fff" stop-opacity=".07"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </radialGradient>
+</defs></svg>
+
+<div class="wrap">
+
+  <header>
+    <p class="kicker">MBot 列表 · 行首头像</p>
+    <h1>六种形状，六种动作</h1>
+    <p class="lede">
+      形状是用户自己挑的，那就让动作也跟着形状走——同一只 bot 的性格和它的动效对得上：
+      云会飘、水滴会颤、方块一顿一顿、果冻会晃。同时把头本身做得更有质感（顶部一层柔光 + 一层薄投影）。
+      脸还是那两只白点，形状和颜色仍然完全是用户的。
+    </p>
+  </header>
+
+  <section>
+    <h2>先把头做得好看点</h2>
+    <p class="sec-note">同一只 bot、同一套眼睛：左边是现在的平涂，右边是加了柔光和投影的版本。</p>
+    <div class="panel">
+      <div class="split">
+        <div class="vs__stage" style="justify-content:center;gap:40px">
+          <figure style="margin:0;display:flex;flex-direction:column;align-items:center;gap:8px">
+            <span class="av av--lg av--flat">
+              <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><circle cx="12.5" cy="16" r="2" fill="#fff"/><circle cx="19.5" cy="16" r="2" fill="#fff"/></svg>
+            </span>
+            <figcaption style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--muted)">现在 · 平涂</figcaption>
+          </figure>
+          <figure style="margin:0;display:flex;flex-direction:column;align-items:center;gap:8px">
+            <span class="av av--lg av--gloss">
+              <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="url(#gloss)"/><circle cx="12.5" cy="16" r="2" fill="#fff"/><circle cx="19.5" cy="16" r="2" fill="#fff"/></svg>
+            </span>
+            <figcaption style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--accent)">改后 · 柔光 + 投影</figcaption>
+          </figure>
+        </div>
+        <div>
+          <p class="sec-note" style="margin:0">
+            顶部一层 30% 的白色柔光沿身体形状铺开，再压一层 2px 的投影把它从背景上"抬"起来。
+            两行代码的事，但 36px 的小图标一下就从"色块"变成了"角色"。
+            这一层对所有形状、所有颜色都成立。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>每个形状自己的动作</h2>
+    <p class="sec-note">下面是六个形状各自在动（闲时也动，慢、克制）。忙起来时同一种动作会加快一倍，再加一圈琥珀光晕。</p>
+    <div class="board" id="board"></div>
+  </section>
+
+  <section>
+    <h2>对照表</h2>
+    <table>
+      <thead><tr><th>形状</th><th>动作</th><th>幅度</th><th>为什么这样动</th><th>忙起来</th></tr></thead>
+      <tbody>
+        <tr><td><b>圆团</b> blob</td><td>果冻晃动</td><td class="mono">±7° / 12%</td><td>软软的团子没有骨头，只会晃</td><td class="mono">3.6s → 1.9s</td></tr>
+        <tr><td><b>云朵</b> cloud</td><td>横向漂移 + 涨缩</td><td class="mono">±4px / 6%</td><td>云本来就该飘着，不该原地抖</td><td class="mono">5.2s → 2.6s</td></tr>
+        <tr><td><b>水滴</b> leaf</td><td>挤压拉伸后回弹</td><td class="mono">5px / 12%</td><td>液体会颤，落下还要弹一下</td><td class="mono">2.9s → 1.5s</td></tr>
+        <tr><td><b>方块</b> square</td><td>机械微跳</td><td class="mono">6px · 分档</td><td>方块很硬，动起来一顿一顿的</td><td class="mono">2.4s → 1.2s</td></tr>
+        <tr><td><b>胶囊</b> pill</td><td>一鼓一扁</td><td class="mono">16% / 16%</td><td>像在呼吸，横着鼓就纵向扁</td><td class="mono">3.2s → 1.7s</td></tr>
+        <tr><td><b>圆球</b> circle</td><td>呼吸缩放</td><td class="mono">16% + 3px</td><td>圆的只会鼓，没有别的花样</td><td class="mono">3.9s → 2s</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>在列表里长什么样</h2>
+    <p class="sec-note">各自动各的，一列看下来仍然是同一套语言：都在动，但动得不一样；忙的那个更快，也更亮。</p>
+    <div class="panel panel--app">
+      <ul class="ml" id="listDemo"></ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>眼睛的两种语言</h2>
+    <p class="sec-note">身体动作解决"有性格"，眼睛解决"在忙"。这一层可以单独选。</p>
+    <div class="versus">
+      <div class="vs">
+        <div class="vs__head">
+          <h3>A · 两只白点（保持现状）</h3>
+          <span class="chip">零改动</span>
+        </div>
+        <div class="vs__stage">
+          <span class="av av--gloss">
+            <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="url(#gloss)"/><circle class="eye" cx="12.5" cy="16" r="2" fill="#fff"/><circle class="eye" cx="19.5" cy="16" r="2" fill="#fff"/></svg>
+          </span>
+          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">脸一点不变。<b>在忙</b>由身体动作加快 + 琥珀光晕 + 行尾状态灯一起说。</p>
+        </div>
+        <p>所有 bot 的脸都保持用户熟悉的样子，形状选择器里的预览也不用改。</p>
+      </div>
+      <div class="vs">
+        <div class="vs__head">
+          <h3>B · 三点波浪（Grok 那种）</h3>
+          <span class="chip">脸要改</span>
+        </div>
+        <div class="vs__stage">
+          <span class="av av--gloss face-wave">
+            <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="url(#gloss)"/><circle class="eye e1" cx="11" cy="16" r="2" fill="#fff"/><circle class="eye e2" cx="16" cy="16" r="2" fill="#fff"/><circle class="eye e3" cx="21" cy="16" r="2" fill="#fff"/></svg>
+          </span>
+          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">三点错相起伏 ≈ 2.9px，闲着时静止，<b>接活那一刻起波</b>——"在动"直接等于"在忙"。</p>
+        </div>
+        <p>代价是所有 bot 的脸从两只眼变成三个点，形状选择器里的预览也跟着变。</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>三条规则</h2>
+    <div class="notes">
+      <div class="note">
+        <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 6v12"/></svg>不碰布局</h4>
+        <p>所有动作都走 <code>transform</code>，不碰宽高和位置，所以名字一列不会因为动而抖；幅度按形状给到 4~6px 位移、12~16% 形变，36px 的小图标也一眼能看出在动。</p>
+      </div>
+      <div class="note">
+        <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>减动效果下怎么退</h4>
+        <p>系统关了动画时，动作全停，但忙着的那个留一圈静态琥珀光晕、行尾状态灯也留静态光晕——"它在忙"这条信息一点不丢。</p>
+      </div>
+      <div class="note">
+        <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/></svg>选形状就是选性格</h4>
+        <p>动作跟着 <code>data-shape</code> 走：用户在建 bot 时挑了云朵，之后它就一直是一只会飘的云；换成方块，它就变成一顿一顿的。</p>
+      </div>
+      <div class="note">
+        <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/></svg>别把话说满</h4>
+        <p>幅度再大就成噪音了。眼高 4.5px 的脸撑不起大动作，所以聊天标题栏那枚药丸按钮里的头像按一半幅度折算（<code>--bot-avatar-amp: 0.5</code>），列表行才是全力；"在忙"的强度另外靠光晕和状态灯补。</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  var PATHS = {
+    blob:   'M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z',
+    cloud:  'M9 27.5a6.5 6.5 0 0 1-1.2-12.9A8.5 8.5 0 0 1 24 11.6a7.6 7.6 0 0 1 .6 15.9z',
+    leaf:   'M16 2.5c5 5.5 13.5 13 13.5 18.2A8.8 8.8 0 0 1 20.7 29.5H11.3a8.8 8.8 0 0 1-8.8-8.8C2.5 15.5 11 8 16 2.5z',
+    square: 'M9 3h14a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6V9a6 6 0 0 1 6-6z',
+    pill:   'M10 6.5h12a9.5 9.5 0 0 1 0 19H10a9.5 9.5 0 0 1 0-19z',
+    circle: 'M16 3a13 13 0 1 1 0 26 13 13 0 0 1 0-26z'
+  };
+  var SHAPES = [
+    { key:'blob',   name:'圆团', motion:'果冻晃动', amp:'±3.5°' },
+    { key:'cloud',  name:'云朵', motion:'横向漂移', amp:'±1.5px' },
+    { key:'leaf',   name:'水滴', motion:'挤压拉伸', amp:'1.6px' },
+    { key:'square', name:'方块', motion:'机械微跳', amp:'1.8px' },
+    { key:'pill',   name:'胶囊', motion:'一鼓一扁', amp:'5%' },
+    { key:'circle', name:'圆球', motion:'呼吸缩放', amp:'5%' }
+  ];
+  var TINTS = { blob:'#4f46e5', cloud:'#0891b2', leaf:'#0891b2', square:'#7c3aed', pill:'#db2777', circle:'#4f46e5' };
+
+  function eyeY(shape){ return shape === 'cloud' ? 19 : shape === 'leaf' ? 19.5 : 16; }
+  function eyes(shape, cls){
+    var y = eyeY(shape), out = '';
+    for (var i = 0; i < 2; i++) {
+      out += '<circle class="eye ' + cls + '" cx="' + (i === 0 ? 12.5 : 19.5) + '" cy="' + y + '" r="2" fill="#fff"/>';
+    }
+    return out;
+  }
+  function avatar(shape, cls, size){
+    var p = PATHS[shape], c = TINTS[shape];
+    return '<span class="av ' + (cls || '') + ' ' + (size === 'lg' ? 'av--lg' : '') + '"><svg viewBox="0 0 32 32">'
+      + '<path d="' + p + '" fill="' + c + '"/>'
+      + '<path d="' + p + '" fill="url(#gloss)"/>'
+      + eyes(shape, '') + '</svg></span>';
+  }
+
+  /* 形状板 */
+  var board = '';
+  for (var i = 0; i < SHAPES.length; i++) {
+    var s = SHAPES[i];
+    board += '<div class="tile"><div class="tile__stage">'
+      + avatar(s.key, 'av--gloss m-' + s.key).replace('class="av ', 'class="av av--lg ')
+      + '</div><div class="tile__name">' + s.name + '</div><div class="tile__motion">' + s.motion + '</div>'
+      + '<div class="tile__amp">' + s.amp + '</div></div>';
+  }
+  document.getElementById('board').innerHTML = board;
+
+  /* 真实列表 */
+  var ROWS = [
+    { name:'Data Assistant', desc:'Pull web reports into Excel every morning.', shape:'blob',   color:'#0f766e' },
+    { name:'Forum Handy',    desc:'Community moderation: refresh the queue, clear the backlog.', shape:'cloud', color:'#b91c1c' },
+    { name:'Scheduler Sister', desc:'Travel and schedule portals, all day long.', shape:'leaf', color:'#be185d', busy:true },
+    { name:'Night Watch',    desc:'Keeps an eye on the build machine overnight.', shape:'square', color:'#7c3aed' }
+  ];
+  var GRIP = '<svg class="ml__grip" viewBox="0 0 6 16" fill="currentColor" aria-hidden="true">'
+    + '<circle cx="1" cy="3" r="1"/><circle cx="5" cy="3" r="1"/><circle cx="1" cy="8" r="1"/>'
+    + '<circle cx="5" cy="8" r="1"/><circle cx="1" cy="13" r="1"/><circle cx="5" cy="13" r="1"/></svg>';
+
+  function rowFor(r){
+    var p = PATHS[r.shape], y = eyeY(r.shape);
+    var av = '<span class="av av--gloss m-' + r.shape + '"><svg viewBox="0 0 32 32">'
+      + '<path d="' + p + '" fill="' + r.color + '"/>'
+      + '<path d="' + p + '" fill="url(#gloss)"/>'
+      + '<circle class="eye" cx="12.5" cy="' + y + '" r="2" fill="#fff"/>'
+      + '<circle class="eye" cx="19.5" cy="' + y + '" r="2" fill="#fff"/></svg></span>';
+    return '<li class="ml__row' + (r.busy ? ' is-busy' : '') + '">' + GRIP + av
+      + '<span class="ml__who"><b>' + r.name + '</b><i>' + r.desc + '</i></span>'
+      + (r.busy ? '<span class="ml__lamp"></span>' : '') + '</li>';
+  }
+  var list = '';
+  for (var j = 0; j < ROWS.length; j++) list += rowFor(ROWS[j]);
+  document.getElementById('listDemo').innerHTML = list;
+</script>
+</body>
+</html>

@@ -120,9 +120,23 @@ function shimApp(): any {
         FetchProviderModels: async () => [],
         // ?netlocked=1 shows the tenant-locked network tab.
         GetDesktopProxyMode: async () => (params.get('netlocked') === '1'
-            ? { mode: 'direct', user_mode: 'smart', tenant_default: 'direct', locked: true }
-            : { mode: 'smart', locked: false }),
-        SaveDesktopProxyMode: async (mode: string) => ({ mode, locked: false }),
+            ? { mode: 'direct', route: 'direct', user_route: 'smart', tenant_default: 'direct', proxy_url: '', locked: true }
+            : { mode: 'smart', route: 'smart', user_route: 'smart', tenant_default: 'smart', proxy_url: '', locked: false }),
+        SaveDesktopProxyMode: async (route: string, proxyUrl: string) => ({ mode: route, route, user_route: route, tenant_default: 'smart', proxy_url: proxyUrl || '', locked: false }),
+        // ?netbot=direct gives this MBot its own route; the default follows the account.
+        GetBotNetwork: async () => (params.get('netbot') === 'direct'
+            ? { bot_id: 'bot-preview', route: 'direct', proxy_url: '', effective_route: 'direct', effective_proxy_url: '', account_route: 'smart', tenant_default: 'smart', locked: false }
+            : { bot_id: 'bot-preview', route: 'default', proxy_url: '', effective_route: 'smart', effective_proxy_url: '', account_route: 'smart', tenant_default: 'smart', locked: false }),
+        SaveBotNetwork: async (botId: string, route: string, proxyUrl: string) => ({
+            bot_id: botId,
+            route,
+            proxy_url: proxyUrl || '',
+            effective_route: route === 'default' ? 'smart' : route,
+            effective_proxy_url: '',
+            account_route: 'smart',
+            tenant_default: 'smart',
+            locked: false,
+        }),
         // ?pcruns=N seeds a running-task count; ?pcreset=0 hides the reset action.
         GetDesktopComputer: async () => ({
             restart_allowed: true,
@@ -209,6 +223,21 @@ function fakeDesktopHtml(): string {
 
 // Seed the transcript so the conversation has content to style.
 localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({ preview: messagesByBot }))
+
+// ?unread=bot_ops leaves that bot's replies unseen, so the row dot can be
+// looked at; every other bot's replies are written as already seen.
+const unreadBot = (params.get('unread') || '').trim()
+if (unreadBot) {
+    const replyIds = (items: any[]) => items
+        .filter(item => item.role === 'assistant' && !item.pending && !item.understood)
+        .map(item => item.id)
+    const seen: Record<string, string[]> = {}
+    for (const [botId, items] of Object.entries(messagesByBot)) {
+        if (botId === unreadBot) continue
+        seen[botId] = replyIds(items)
+    }
+    localStorage.setItem('maclaw.desktopBotUnread.v1', JSON.stringify({ adopted: true, seen: { preview: seen } }))
+}
 
 const host = document.getElementById('root')!
 host.setAttribute('data-ai-theme', theme)

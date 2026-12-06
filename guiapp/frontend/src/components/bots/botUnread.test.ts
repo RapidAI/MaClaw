@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import { appendDesktopBotReport, messagesForBot, saveBotMessages, settlePendingBotReply } from './desktopBots';
-import { adoptExistingBotReplies, botWindowIsForeground, discardBotUnreadMemory, setBotWindowForeground, unreadBotReplyCount, watchBotReplies } from './botUnread';
+import { adoptExistingBotReplies, botWindowIsForeground, discardBotUnreadMemory, setBotWindowForeground, unreadBotReplyCount, unreadBotReplyCounts, watchBotReplies } from './botUnread';
 
 beforeEach(() => {
     localStorage.clear();
@@ -58,6 +58,22 @@ describe('bot unread replies', () => {
 
         watchBotReplies('alice', 'bot_2');
         expect(unreadBotReplyCount('alice')).toBe(1);
+    });
+
+    it('counts the unseen replies per bot, so one row can say which bot spoke', () => {
+        adoptExistingBotReplies();
+        appendDesktopBotReport('alice', 'bot_1', { content: '第一句。', failed: false, requestId: 'desktop-bot-sched-p1' });
+        appendDesktopBotReport('alice', 'bot_1', { content: '第二句。', failed: false, requestId: 'desktop-bot-sched-p2' });
+        appendDesktopBotReport('alice', 'bot_2', { content: '另一个 bot 的回复。', failed: false, requestId: 'desktop-bot-sched-p3' });
+        appendDesktopBotReport('bob', 'bot_9', { content: '别人的回复。', failed: false, requestId: 'desktop-bot-sched-p4' });
+
+        expect(unreadBotReplyCounts('alice')).toEqual({ bot_1: 2, bot_2: 1 });
+        expect(unreadBotReplyCounts('bob')).toEqual({ bot_9: 1 });
+        expect(unreadBotReplyCount('alice')).toBe(3);
+
+        // 看着哪个 bot，哪个 bot 的未读就清掉；别的照旧。
+        watchBotReplies('alice', 'bot_1');
+        expect(unreadBotReplyCounts('alice')).toEqual({ bot_2: 1 });
     });
 
     it('counts a pending reply once, when it settles', () => {

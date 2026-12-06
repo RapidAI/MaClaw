@@ -502,35 +502,57 @@
     white-space: nowrap;
 }
 
+/* 行尾那颗点说的是「这个 bot 有你还没看过的新消息」。
+   工作状态交给头像的动作和光晕去说（下面 .is-busy 那条）：
+   一盏灯只讲一件事，看的人才不用猜它是「在忙」还是「有新话」。
+   主色和呼吸只挂在 .is-unread 上：将来这个类再被复用，
+   不会白捡一套未读样式。 */
 .desktop-bot-workspace__state {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     font-size: 11px;
+    font-weight: 600;
     color: var(--theme-text-muted, #98a2b3);
+}
+
+.desktop-bot-workspace__state.is-unread {
+    color: var(--mc-accent, #2f6fbc);
 }
 
 .desktop-bot-workspace__state i {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--theme-success, #12b76a);
+    background: currentColor;
     flex: 0 0 auto;
 }
 
-/* 正在干活的那盏灯：实心内核 + 一圈向外扩散的环，内核同时轻轻呼吸。
-   单靠一个 7px 的点在整列名字里几乎看不见，环把「它在动」这件事说出来，
-   内核的呼吸让静止的一眼也认得出。 */
-.desktop-bot-workspace__state.is-working i {
-    background: var(--theme-warning, #b45309);
-    animation:
-        desktop-bot-live-ring 1.8s ease-out infinite,
-        desktop-bot-live-core 1.8s ease-in-out infinite;
+/* 一圈薄光晕 + 慢呼吸：画面静止时也认得出这是个提示点，不是噪点。 */
+.desktop-bot-workspace__state.is-unread i {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--mc-accent, #2f6fbc) 22%, transparent);
+    animation: desktop-bot-unread-core 2.6s ease-in-out infinite;
 }
 
-.desktop-bot-workspace__state.is-working {
-    color: var(--theme-warning, #b45309);
+.desktop-bot-workspace__state b {
+    font-weight: 600;
+    line-height: 1;
+}
+
+/* 只给读屏用：工作状态没有颜色可看，得有一句话说清楚；
+   未读那颗点也用它——看得见的点和数字对读屏是噪音（会念成
+   一个孤零零的「2」），完整的那一句放这里，按钮的名字才说得全。 */
+.desktop-bot-workspace__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 @keyframes desktop-bot-pulse {
@@ -551,11 +573,21 @@
     50% { transform: scale(1.28); }
 }
 
+/* 未读提示的呼吸：慢、弱，只是让余光扫到，不抢注意力。 */
+@keyframes desktop-bot-unread-core {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.18); opacity: 0.72; }
+}
+
 /* 「减少动态效果」下：环不扩散、内核不呼吸，改成一层静止的光晕。
    灯不能直接关掉——「哪个 MBot 在忙」必须一眼看得出来；
    但扩散的环本身也是动，同样要去掉。 */
 @media (prefers-reduced-motion: reduce) {
-    .desktop-bot-workspace__state.is-working i,
+    /* 未读点不呼吸，但点还在、光晕还在：消息不会因此看不见。 */
+    .desktop-bot-workspace__state.is-unread i {
+        animation: none;
+    }
+
     .desktop-bot-chat__status.is-working i {
         animation: none;
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-warning, #b45309) 35%, transparent);
@@ -4511,6 +4543,9 @@
 /* Shaped bot badge (BotAvatar): the SVG paints the body, so the host span
    drops its round fill. */
 .bot-avatar {
+    /* 动作幅度总闸：1 = 列表行里的全力动作。聊天标题栏那枚药丸按钮
+       上下只有 4px 余量，用 0.5 把幅度折半，免得头像跳出边框。 */
+    --bot-avatar-amp: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -4523,6 +4558,143 @@
     display: block;
     width: 100%;
     height: 100%;
+    /* 一点点投影，把头从背景上抬起来。柔光在 SVG 里（跟着形状走）。 */
+    filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.26));
+}
+
+/* 动作跟着形状走：形状是用户自己挑的，每种形状就有自己的性格——
+   圆团软所以晃，云会飘，水滴会颤，方块很硬所以一顿一顿，胶囊会鼓，
+   圆球只会呼吸。
+   幅度：头像是 36px 的小图标，早先压到 3px / 1.05 缩放在那个尺寸下几乎
+   看不出在动（用户反馈「动作不明显、幅度太小」）。现在放大到 4~6px 位移、
+   1.12~1.16 形变。仍然全部走 transform，不碰布局，名字那一列不会因为
+   动而抖。实际幅度 = 下面写死的值 × --bot-avatar-amp。 */
+.bot-avatar[data-shape="blob"] {
+    --bot-avatar-fast: 1.9s;
+    --bot-avatar-phase: -0.4s;
+    animation-name: bot-avatar-blob;
+    animation-duration: 3.6s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+.bot-avatar[data-shape="cloud"] {
+    --bot-avatar-fast: 2.6s;
+    --bot-avatar-phase: -1.1s;
+    animation-name: bot-avatar-cloud;
+    animation-duration: 5.2s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+.bot-avatar[data-shape="leaf"] {
+    --bot-avatar-fast: 1.5s;
+    --bot-avatar-phase: -0.8s;
+    animation-name: bot-avatar-leaf;
+    animation-duration: 2.9s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+.bot-avatar[data-shape="square"] {
+    --bot-avatar-fast: 1.2s;
+    --bot-avatar-phase: -0.3s;
+    animation-name: bot-avatar-square;
+    animation-duration: 2.4s;
+    animation-timing-function: steps(1, end);
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+.bot-avatar[data-shape="pill"] {
+    --bot-avatar-fast: 1.7s;
+    --bot-avatar-phase: -1.6s;
+    animation-name: bot-avatar-pill;
+    animation-duration: 3.2s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+.bot-avatar[data-shape="circle"] {
+    --bot-avatar-fast: 2s;
+    --bot-avatar-phase: -2.1s;
+    animation-name: bot-avatar-circle;
+    animation-duration: 3.9s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    animation-delay: calc(var(--bot-avatar-phase) + var(--bot-avatar-row-phase, 0s));
+}
+
+/* 同一列的头像不要齐刷刷地动：行与行再错开一点相位，一列看下来才像
+   一堆各自活着的小家伙，而不是整列一起呼吸。 */
+.desktop-bot-workspace__row:nth-child(4n+1) .bot-avatar { --bot-avatar-row-phase: -0.2s; }
+.desktop-bot-workspace__row:nth-child(4n+2) .bot-avatar { --bot-avatar-row-phase: -1.5s; }
+.desktop-bot-workspace__row:nth-child(4n+3) .bot-avatar { --bot-avatar-row-phase: -2.8s; }
+.desktop-bot-workspace__row:nth-child(4n+4) .bot-avatar { --bot-avatar-row-phase: -3.9s; }
+
+/* 聊天标题栏：头像镶在一枚药丸按钮里，上下各 4px、左右 8px 余量，
+   全力幅度会让它跳出边框，所以这里的幅度折半。 */
+.desktop-bot-chat__identity-btn .bot-avatar {
+    --bot-avatar-amp: 0.5;
+}
+
+/* 六个动作的幅度（× --bot-avatar-amp）：
+   列表行 36px 的头上是 4~6px 位移 + 1.12~1.16 形变，一眼能看出在动；
+   聊天标题栏 38px 的头像按 0.5 折算，跳不出药丸按钮的边框。 */
+@keyframes bot-avatar-blob {
+    0%, 100% { transform: rotate(calc(-7deg * var(--bot-avatar-amp))) scale(1, 1); }
+    50% { transform: rotate(calc(7deg * var(--bot-avatar-amp))) scale(calc(1 + 0.12 * var(--bot-avatar-amp)), calc(1 - 0.1 * var(--bot-avatar-amp))); }
+}
+@keyframes bot-avatar-cloud {
+    0%, 100% { transform: translate(calc(-4px * var(--bot-avatar-amp)), calc(3px * var(--bot-avatar-amp))) scale(0.96, 1.04); }
+    50% { transform: translate(calc(4px * var(--bot-avatar-amp)), calc(-4px * var(--bot-avatar-amp))) scale(1.06, 0.94); }
+}
+@keyframes bot-avatar-leaf {
+    0%, 100% { transform: translateY(0) rotate(calc(-4deg * var(--bot-avatar-amp))) scale(1, 1); }
+    38% { transform: translateY(calc(-5px * var(--bot-avatar-amp))) rotate(calc(5deg * var(--bot-avatar-amp))) scale(calc(1 - 0.1 * var(--bot-avatar-amp)), calc(1 + 0.12 * var(--bot-avatar-amp))); }
+    72% { transform: translateY(calc(1px * var(--bot-avatar-amp))) rotate(calc(-3deg * var(--bot-avatar-amp))) scale(calc(1 + 0.12 * var(--bot-avatar-amp)), calc(1 - 0.1 * var(--bot-avatar-amp))); }
+}
+@keyframes bot-avatar-square {
+    0%, 24%, 100% { transform: translateY(0) scale(1, 1); }
+    12%, 18% { transform: translateY(calc(-6px * var(--bot-avatar-amp))) scale(calc(1 + 0.07 * var(--bot-avatar-amp)), calc(1 - 0.07 * var(--bot-avatar-amp))); }
+}
+@keyframes bot-avatar-pill {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    50% { transform: translateY(calc(2px * var(--bot-avatar-amp))) scale(calc(1 + 0.16 * var(--bot-avatar-amp)), calc(1 - 0.16 * var(--bot-avatar-amp))); }
+}
+@keyframes bot-avatar-circle {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(calc(-3px * var(--bot-avatar-amp))) scale(calc(1 + 0.16 * var(--bot-avatar-amp))); }
+}
+
+/* 形状选择器里那六个小图标和聊天行文里的小头像不动：
+   那是菜单和正文，不是角色，动了会吵。
+   选择器必须带上 [data-shape]：形状规则是 .bot-avatar[data-shape]（0,2,0），
+   只写 .desktop-bot-chat__notice-avatar（0,1,0）压不住它。 */
+.bot-edit-dialog__shapes .bot-avatar[data-shape],
+.bot-avatar[data-shape].desktop-bot-chat__notice-avatar {
+    animation: none;
+}
+
+/* 正在做事：同一种动作快一倍，再加一圈琥珀光晕——行尾那颗点已经改说
+   「有新消息」了，工作状态就由头像自己讲。列表行直接带 is-busy（在行
+   身上，不在点上），聊天标题栏用 :has() 看身份按钮里的状态。 */
+.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar,
+.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar {
+    animation-duration: var(--bot-avatar-fast);
+    filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
+}
+
+/* 减动效果：动作全停，但忙着的那个留一圈静止的琥珀光晕，
+   "它在忙"这条信息一点不丢（光晕本身不是动画，不受这条限制）。 */
+@media (prefers-reduced-motion: reduce) {
+    .bot-avatar[data-shape="blob"],
+    .bot-avatar[data-shape="cloud"],
+    .bot-avatar[data-shape="leaf"],
+    .bot-avatar[data-shape="square"],
+    .bot-avatar[data-shape="pill"],
+    .bot-avatar[data-shape="circle"] {
+        animation: none;
+    }
 }
 
 /* 外观卡片：色板为 30px 色点（选中环走色点自己的颜色，与实时预览一致），
