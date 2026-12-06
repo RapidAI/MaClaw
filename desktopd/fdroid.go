@@ -31,18 +31,6 @@ const (
 // half-written file or delete each other's verified cache.
 var fdroidCacheMu sync.Mutex
 
-// fdroidHTTP is the GET used to fetch the pinned APK. Tests replace it.
-// Production uses http.DefaultClient with a per-call timeout.
-var fdroidHTTPClient = &http.Client{CheckRedirect: officialHostCheckRedirect}
-
-var fdroidHTTP = func(ctx context.Context, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	return fdroidHTTPClient.Do(req)
-}
-
 // fdroidCheckRedirect keeps a compromised redirect from leaving the official
 // host. The SHA256 gate still refuses a bad body; this only stops the GET.
 func fdroidCheckRedirect(req *http.Request, via []*http.Request) error {
@@ -129,11 +117,14 @@ func (s *Service) ensureRedroidFDroid(ctx context.Context, adbPort int) error {
 }
 
 func (s *Service) fdroidInstalledVersion(ctx context.Context, adbPort int) (bool, int, error) {
-	pathOut, err := s.hostCommand(ctx, desktop.FDroidPackagePathADBArgs(adbPort)...)
+	// `pm list packages` is the presence probe: `pm path` exits
+	// non-zero when the package is absent and the adb client reports
+	// that as a failed command.
+	pathOut, err := s.hostCommand(ctx, desktop.FDroidPackageListADBArgs(adbPort)...)
 	if err != nil {
 		return false, 0, err
 	}
-	if !fdroidPackagePresent(pathOut) {
+	if !desktop.ParseAPKPackageListed(pathOut, desktop.FDroidPackage) {
 		return false, 0, nil
 	}
 	dump, err := s.hostCommand(ctx, desktop.FDroidVersionCodeADBArgs(adbPort)...)
@@ -159,13 +150,13 @@ func (s *Service) fdroidVerifiedAPK(ctx context.Context) (string, error) {
 }
 
 // fdroidGet is the GET of the pinned APK. Tests replace it through the
-// FDroidHTTP field.
+// FDroidHTTP field. Production goes through the egress proxy: the APK is
+// fetched from f-droid.org, which a mainland host cannot reach directly.
 func (s *Service) fdroidGet(ctx context.Context, rawURL string) (*http.Response, error) {
-	get := fdroidHTTP
 	if s != nil && s.FDroidHTTP != nil {
-		get = s.FDroidHTTP
+		return s.FDroidHTTP(ctx, rawURL)
 	}
-	return get(ctx, rawURL)
+	return s.apkHTTPGet(ctx, rawURL)
 }
 
 // fdroidPin is the pinned official F-Droid client.
@@ -208,10 +199,6 @@ func fdroidFileMatches(path string) (bool, error) {
 // mismatch still refuses install and never calls adb install.
 var fdroidDigestOK = func(sum string) bool {
 	return strings.EqualFold(sum, desktop.FDroidAPKSHA256)
-}
-
-func fdroidPackagePresent(pmPathOut string) bool {
-	return desktop.ParseFDroidPackagePresent(pmPathOut)
 }
 
 func copyFile(src, dst string) error {

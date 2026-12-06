@@ -132,6 +132,16 @@ type Service struct {
 	adbKeyboardMu         sync.Mutex
 	adbKeyboardInstalling map[int]struct{}
 	adbKeyboardReady      map[int]time.Time
+	// adbKeyboardAbsent marks the ports whose IME package is known to be
+	// missing. The install runs in the background; without this answer the
+	// keystroke path would probe the device for every character while it
+	// waits for a download that cannot finish in that time.
+	adbKeyboardAbsent map[int]time.Time
+	// apkHTTPMu guards apkHTTP. The pinned APK downloads share one client,
+	// rebuilt only when the egress upstream changes.
+	apkHTTPMu       sync.Mutex
+	apkHTTP         *http.Client
+	apkHTTPUpstream string
 	RunCommand            CommandRunner
 	AdvertiseHost         string
 	// PublishBind is the host address docker uses for the CDP and noVNC

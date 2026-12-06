@@ -47,6 +47,9 @@ func newRedroidViewService() *Service {
 			}
 			return "", nil
 		},
+		// The IME install never runs in these tests: it would fetch the
+		// pinned APK from the network.
+		adbKeyboardHook: func(int) {},
 	}
 }
 
@@ -438,8 +441,8 @@ func TestRedroidInputCtlCarriesUnicodeOverTheIME(t *testing.T) {
 		line := strings.Join(args, " ")
 		hostCalls = append(hostCalls, line)
 		switch {
-		case strings.Contains(line, "pm path com.android.adbkeyboard"):
-			return "package:/data/app/com.android.adbkeyboard-1/base.apk", nil
+		case strings.Contains(line, "pm list packages com.android.adbkeyboard"):
+			return "package:com.android.adbkeyboard", nil
 		case strings.Contains(line, "settings get secure default_input_method"):
 			return "com.android.adbkeyboard/.AdbIME", nil
 		}
@@ -480,5 +483,43 @@ func TestRedroidInputCtlCarriesUnicodeOverTheIME(t *testing.T) {
 	}
 	if !strings.Contains(joined, "am broadcast -a ADB_INPUT_B64") {
 		t.Fatalf("ime broadcast missing: %v", hostCalls)
+	}
+}
+
+// ASCII rides the IME too once it is there. `input text` costs a shell
+// round trip per character and the per-character cost is the device's
+// current input method, so a page of text takes seconds; the broadcast is
+// one round trip for the whole text.
+func TestRedroidInputCtlCarriesAsciiOverTheIMEWhenItIsReady(t *testing.T) {
+	var hostCalls []string
+	svc := newRedroidViewService()
+	svc.RunHost = func(_ context.Context, args ...string) (string, error) {
+		line := strings.Join(args, " ")
+		hostCalls = append(hostCalls, line)
+		switch {
+		case strings.Contains(line, "pm list packages com.android.adbkeyboard"):
+			return "package:com.android.adbkeyboard", nil
+		case strings.Contains(line, "settings get secure default_input_method"):
+			return "com.android.adbkeyboard/.AdbIME", nil
+		}
+		return "", nil
+	}
+	rememberPhoneDisplay(t, svc)
+	perBotUser := desktop.BotDesktopUser("alice", "bot_1")
+	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlAndroidInput, "action": "text", "text": "hello world",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(hostCalls, "\n")
+	if !strings.Contains(joined, "am broadcast -a ADB_INPUT_B64 --es msg ") {
+		t.Fatalf("the IME broadcast was not used: %v", hostCalls)
+	}
+	if strings.Contains(joined, "shell input text") {
+		t.Fatalf("ascii text used the per-character channel: %v", hostCalls)
+	}
+	// The text itself must not reach the device shell.
+	if strings.Contains(joined, "hello world") {
+		t.Fatalf("raw text reached the device shell: %v", hostCalls)
 	}
 }

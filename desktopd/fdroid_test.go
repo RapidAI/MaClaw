@@ -43,7 +43,7 @@ type hostLog struct {
 func (h *hostLog) run(_ context.Context, args ...string) (string, error) {
 	line := strings.Join(args, " ")
 	h.calls = append(h.calls, line)
-	if strings.Contains(line, "pm path") {
+	if strings.Contains(line, "pm list packages") {
 		return h.pm, nil
 	}
 	if strings.Contains(line, "dumpsys package") {
@@ -76,7 +76,7 @@ func withPin(t *testing.T, sum string) {
 func TestEnsureSkipsDownloadWhenVersionEnough(t *testing.T) {
 	var gets int
 	h := &hostLog{
-		pm:   "package:/data/app/org.fdroid.fdroid-1/base.apk",
+		pm:   "package:org.fdroid.fdroid",
 		dump: "    versionCode=2000053 minSdk=21 targetSdk=34",
 	}
 	svc := &Service{
@@ -415,7 +415,7 @@ func TestLowerVersionCodeReinstalls(t *testing.T) {
 	body := []byte("upgrade-bytes")
 	withPin(t, shaOf(body))
 	h := &hostLog{
-		pm:      "package:/data/app/org.fdroid.fdroid/base.apk",
+		pm:      "package:org.fdroid.fdroid",
 		dump:    "versionCode=1000000",
 		install: "Success",
 	}

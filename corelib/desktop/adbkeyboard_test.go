@@ -24,6 +24,10 @@ func TestADBKeyboardIMEArgs(t *testing.T) {
 	if len(path) != 7 || path[4] != "pm" || path[5] != "path" || path[6] != ADBKeyboardPackage {
 		t.Fatalf("package path args %v", path)
 	}
+	list := ADBKeyboardPackageListADBArgs(5555)
+	if len(list) != 8 || list[4] != "pm" || list[5] != "list" || list[6] != "packages" || list[7] != ADBKeyboardPackage {
+		t.Fatalf("package list args %v", list)
+	}
 }
 
 func TestADBKeyboardTextBroadcastCarriesBase64(t *testing.T) {
@@ -64,6 +68,24 @@ func TestADBKeyboardInstallArgsRejectABadPath(t *testing.T) {
 	}
 	if len(args) != 6 || args[3] != "install" || args[4] != "-r" || args[5] != apk {
 		t.Fatalf("install args %v", args)
+	}
+}
+
+func TestParseAPKPackageListed(t *testing.T) {
+	// `pm list packages` is the presence probe: it exits zero whether or
+	// not the package is there, so the caller learns "missing" instead of
+	// "the command failed".
+	if !ParseAPKPackageListed("package:com.android.adbkeyboard\n", ADBKeyboardPackage) {
+		t.Fatal("a listed package was read as missing")
+	}
+	if ParseAPKPackageListed("", ADBKeyboardPackage) {
+		t.Fatal("nothing was read as present")
+	}
+	if ParseAPKPackageListed("Error: package not found\n", ADBKeyboardPackage) {
+		t.Fatal("an error was read as present")
+	}
+	if ParseAPKPackageListed("package:com.android.adbkeyboard.extra\n", ADBKeyboardPackage) {
+		t.Fatal("another package was read as present")
 	}
 }
 

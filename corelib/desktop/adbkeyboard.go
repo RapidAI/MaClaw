@@ -56,6 +56,19 @@ const (
 // metacharacter. The standard base64 alphabet cannot.
 var androidIMEPayloadRE = regexp.MustCompile(`^[A-Za-z0-9+/=]+$`)
 
+// ParseAPKPackageListed reports whether `pm list packages` printed exactly
+// this package name. The name must match whole: a package whose name only
+// starts with the wanted one is a different package.
+func ParseAPKPackageListed(out, name string) bool {
+	want := "package:" + name
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseAPKPackagePresent reports whether `pm path` printed a package path.
 // "package:/data/app/.../base.apk" is present. Empty, "Error", or an
 // unrelated line is not.
@@ -78,6 +91,16 @@ func ParseAPKPackagePresent(out string) bool {
 // installed.
 func ADBKeyboardPackagePathADBArgs(hostPort int) []string {
 	return RedroidADBArgs(hostPort, "shell", "pm", "path", ADBKeyboardPackage)
+}
+
+// ADBKeyboardPackageListADBArgs is `adb -s <serial> shell pm list packages
+// com.android.adbkeyboard`. This is the presence probe to use: `pm path`
+// exits non-zero when the package is absent, and the adb client reports
+// that as a failed command, so a caller cannot tell "the package is
+// missing" from "the device did not answer". `pm list packages` exits zero
+// either way and prints the name when the package is there.
+func ADBKeyboardPackageListADBArgs(hostPort int) []string {
+	return RedroidADBArgs(hostPort, "shell", "pm", "list", "packages", ADBKeyboardPackage)
 }
 
 // ADBKeyboardIMEEnableADBArgs is `adb -s <serial> shell ime enable

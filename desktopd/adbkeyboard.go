@@ -41,18 +41,23 @@ var adbKeyboardCacheMu sync.Mutex
 // no IME. The answer cannot be kept forever.
 const adbKeyboardReadyTTL = time.Minute
 
-// adbKeyboardHTTPClient fetches the pinned APK. It refuses a redirect off
-// the official host: ADBKeyBoard is served by F-Droid, like the client.
-var adbKeyboardHTTPClient = &http.Client{CheckRedirect: officialHostCheckRedirect}
+// adbKeyboardAbsentTTL is how long the "the IME package is not on this
+// device" answer is trusted. The install that follows runs in the
+// background and takes minutes; re-probing the device on every keystroke
+// would cost a round trip per character for an answer that cannot have
+// changed. It is shorter than the install takes on purpose: a failed
+// install must be retried soon, not in half an hour.
+const adbKeyboardAbsentTTL = 2 * time.Minute
 
-// adbKeyboardHTTP is the GET used to fetch the pinned APK. Tests replace it.
-var adbKeyboardHTTP = func(ctx context.Context, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	return adbKeyboardHTTPClient.Do(req)
-}
+// adbKeyboardIMEAttempts is how many times the `ime enable` and `ime set`
+// commands are tried. The package manager registers a freshly installed
+// input method a moment after the install lands, and until the system
+// rescanned its list the device answers "Unknown input method".
+const adbKeyboardIMEAttempts = 6
+
+// adbKeyboardIMERetryGap is the pause between those tries. It is a var so
+// a test can shrink it.
+var adbKeyboardIMERetryGap = 1500 * time.Millisecond
 
 // adbKeyboardDigestOK is the install gate. Production compares against the
 // pinned official digest, which F-Droid's own signed index lists as well. A
@@ -151,13 +156,13 @@ func (s *Service) adbKeyboardVerifiedAPK(ctx context.Context) (string, error) {
 }
 
 // adbKeyboardGet is the GET of the pinned APK. Tests replace it through the
-// ADBKeyboardHTTP field.
+// ADBKeyboardHTTP field. Production goes through the egress proxy: the APK
+// is fetched from f-droid.org, which a mainland host cannot reach directly.
 func (s *Service) adbKeyboardGet(ctx context.Context, rawURL string) (*http.Response, error) {
-	get := adbKeyboardHTTP
 	if s != nil && s.ADBKeyboardHTTP != nil {
-		get = s.ADBKeyboardHTTP
+		return s.ADBKeyboardHTTP(ctx, rawURL)
 	}
-	return get(ctx, rawURL)
+	return s.apkHTTPGet(ctx, rawURL)
 }
 
 func (s *Service) adbKeyboardCachePath() (string, error) {
@@ -185,31 +190,44 @@ func adbKeyboardFileMatches(path string) (bool, error) {
 
 // adbKeyboardInstalled reports whether the ADBKeyBoard package is present on
 // the device.
+//
+// The probe is `pm list packages`, not `pm path`: `pm path` exits
+// non-zero when the package is absent and the adb client reports that as a
+// failed command, so the answer was "the device did not answer" instead of
+// "the package is missing" — and the install that follows never started.
 func (s *Service) adbKeyboardInstalled(ctx context.Context, adbPort int) (bool, error) {
-	out, err := s.hostCommand(ctx, desktop.ADBKeyboardPackagePathADBArgs(adbPort)...)
+	out, err := s.hostCommand(ctx, desktop.ADBKeyboardPackageListADBArgs(adbPort)...)
 	if err != nil {
 		return false, err
 	}
-	return desktop.ParseAPKPackagePresent(out), nil
+	return desktop.ParseAPKPackageListed(out, desktop.ADBKeyboardPackage), nil
 }
 
 // adbKeyboardMakeCurrent enables ADBKeyBoard and makes it the current input
 // method. The IME only receives a broadcast while it is current, so this is
 // the gate of the whole text channel.
+//
+// The commands are retried: the package manager registers a freshly
+// installed input method a moment after the install lands, and until the
+// system rescanned its list `ime enable` answers "Unknown input method".
+// The install path can afford to wait for that; the keystroke path cannot,
+// so it asks for fewer attempts.
 func (s *Service) adbKeyboardMakeCurrent(ctx context.Context, adbPort int) error {
-	enabled, err := s.hostCommand(ctx, desktop.ADBKeyboardIMEEnableADBArgs(adbPort)...)
-	if err != nil {
-		return fmt.Errorf("%w: adbkeyboard ime enable: %w", ErrDocker, err)
+	return s.adbKeyboardMakeCurrentWith(ctx, adbPort, adbKeyboardIMEAttempts)
+}
+
+// adbKeyboardMakeCurrentWith is adbKeyboardMakeCurrent with an attempt
+// budget. One attempt is enough when the IME is installed and merely not
+// current; the install path waits for the registration.
+func (s *Service) adbKeyboardMakeCurrentWith(ctx context.Context, adbPort int, attempts int) error {
+	if attempts < 1 {
+		attempts = 1
 	}
-	if !adbKeyboardIMEOutputOK(enabled) {
-		return fmt.Errorf("%w: adbkeyboard ime enable: %s", ErrDocker, clipHostOutput(enabled))
+	if err := s.adbKeyboardIMECommand(ctx, adbPort, "enable", attempts, desktop.ADBKeyboardIMEEnableADBArgs); err != nil {
+		return err
 	}
-	set, err := s.hostCommand(ctx, desktop.ADBKeyboardIMESetADBArgs(adbPort)...)
-	if err != nil {
-		return fmt.Errorf("%w: adbkeyboard ime set: %w", ErrDocker, err)
-	}
-	if !adbKeyboardIMEOutputOK(set) {
-		return fmt.Errorf("%w: adbkeyboard ime set: %s", ErrDocker, clipHostOutput(set))
+	if err := s.adbKeyboardIMECommand(ctx, adbPort, "set", attempts, desktop.ADBKeyboardIMESetADBArgs); err != nil {
+		return err
 	}
 	current, err := s.adbKeyboardIMECurrent(ctx, adbPort)
 	if err != nil {
@@ -220,6 +238,63 @@ func (s *Service) adbKeyboardMakeCurrent(ctx context.Context, adbPort int) error
 	}
 	s.markADBKeyboardReady(adbPort)
 	return nil
+}
+
+// adbKeyboardIMECommand runs one `ime` command until it is accepted.
+//
+// Only the registration lag is worth another try: the package manager
+// registers a freshly installed input method a moment after the install
+// lands, and until the system rescanned its list the device answers
+// "Unknown input method". A device that is offline, or a command the
+// system refused for any other reason, is not going to change, so those
+// fail at once instead of waiting out the whole budget.
+func (s *Service) adbKeyboardIMECommand(ctx context.Context, adbPort int, action string, attempts int, args func(int) []string) error {
+	var last error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(adbKeyboardIMERetryGap):
+			}
+		}
+		out, err := s.hostCommand(ctx, args(adbPort)...)
+		if err == nil && adbKeyboardIMEOutputOK(out) {
+			return nil
+		}
+		if err != nil {
+			last = err
+		} else {
+			last = fmt.Errorf("%w: %s", ErrDocker, clipHostOutput(out))
+		}
+		if !adbKeyboardIMERegistrationPending(out, last) {
+			break
+		}
+	}
+	return fmt.Errorf("%w: adbkeyboard ime %s: %w", ErrDocker, action, last)
+}
+
+// adbKeyboardIMERegistrationPending reports whether the device said it does
+// not know the input method yet.
+//
+// The wording differs between Android builds ("Unknown input method",
+// "cannot be enabled"), so the test looks for the input method and a
+// refusal together. A transport failure never mentions the input method
+// and is not retried: an offline device will not answer the next try.
+func adbKeyboardIMERegistrationPending(out string, err error) bool {
+	text := strings.ToLower(out)
+	if err != nil {
+		text += " " + strings.ToLower(err.Error())
+	}
+	if !strings.Contains(text, "input method") {
+		return false
+	}
+	for _, marker := range []string{"unknown input method", "cannot be enabled", "not found", "does not exist"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // adbKeyboardIMECurrent reports whether ADBKeyBoard is the device's current
@@ -238,7 +313,12 @@ func adbKeyboardIMEOutputOK(out string) bool {
 	lowered := strings.ToLower(out)
 	return !strings.Contains(lowered, "error") &&
 		!strings.Contains(lowered, "exception") &&
-		!strings.Contains(lowered, "not installed")
+		!strings.Contains(lowered, "not installed") &&
+		// The system does not know the method yet: the package manager
+		// registers a freshly installed input method a moment after the
+		// install lands. The wording differs between Android builds.
+		!strings.Contains(lowered, "unknown input method") &&
+		!strings.Contains(lowered, "cannot be enabled")
 }
 
 // adbKeyboardTextReady reports whether the IME channel can carry text right
@@ -254,6 +334,12 @@ func (s *Service) adbKeyboardTextReady(ctx context.Context, adbPort int) (bool, 
 	if s.adbKeyboardIsReady(adbPort) {
 		return true, nil
 	}
+	// The package is missing and the background install has not finished
+	// yet. That answer is cached: the keystroke path must not probe the
+	// device for every character while it waits for a download.
+	if s.adbKeyboardIsAbsent(adbPort) {
+		return false, nil
+	}
 	// One cheap read says whether the device still runs the IME.
 	if current, err := s.adbKeyboardIMECurrent(ctx, adbPort); err == nil && current {
 		s.markADBKeyboardReady(adbPort)
@@ -264,10 +350,14 @@ func (s *Service) adbKeyboardTextReady(ctx context.Context, adbPort int) (bool, 
 		return false, err
 	}
 	if !installed {
+		s.markADBKeyboardAbsent(adbPort)
 		s.scheduleRedroidADBKeyboard(adbPort)
 		return false, nil
 	}
-	if err := s.adbKeyboardMakeCurrent(ctx, adbPort); err != nil {
+	// The package is there but the device does not run it yet. One
+	// attempt: the keystroke path must not wait for the system to
+	// register a freshly installed input method.
+	if err := s.adbKeyboardMakeCurrentWith(ctx, adbPort, 1); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -294,5 +384,33 @@ func (s *Service) markADBKeyboardReady(adbPort int) {
 		s.adbKeyboardReady = map[int]time.Time{}
 	}
 	s.adbKeyboardReady[adbPort] = time.Now()
+	// The IME is here now: the "missing" answer is stale.
+	delete(s.adbKeyboardAbsent, adbPort)
+	s.adbKeyboardMu.Unlock()
+}
+
+// adbKeyboardIsAbsent reports whether the IME package was recently found
+// missing on this port.
+func (s *Service) adbKeyboardIsAbsent(adbPort int) bool {
+	if s == nil {
+		return false
+	}
+	s.adbKeyboardMu.Lock()
+	defer s.adbKeyboardMu.Unlock()
+	seen, ok := s.adbKeyboardAbsent[adbPort]
+	return ok && time.Since(seen) < adbKeyboardAbsentTTL
+}
+
+// markADBKeyboardAbsent records that the IME package is missing on this
+// port, so the keystroke path stops probing for it.
+func (s *Service) markADBKeyboardAbsent(adbPort int) {
+	if s == nil {
+		return
+	}
+	s.adbKeyboardMu.Lock()
+	if s.adbKeyboardAbsent == nil {
+		s.adbKeyboardAbsent = map[int]time.Time{}
+	}
+	s.adbKeyboardAbsent[adbPort] = time.Now()
 	s.adbKeyboardMu.Unlock()
 }

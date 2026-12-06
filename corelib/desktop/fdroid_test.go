@@ -10,6 +10,10 @@ func TestFDroidADBArgs(t *testing.T) {
 	if got := strings.Join(path, " "); got != "adb -s 127.0.0.1:23456 shell pm path org.fdroid.fdroid" {
 		t.Fatalf("pm path: %s", got)
 	}
+	list := FDroidPackageListADBArgs(23456)
+	if got := strings.Join(list, " "); got != "adb -s 127.0.0.1:23456 shell pm list packages org.fdroid.fdroid" {
+		t.Fatalf("pm list packages: %s", got)
+	}
 	ver := FDroidVersionCodeADBArgs(23456)
 	if got := strings.Join(ver, " "); got != "adb -s 127.0.0.1:23456 shell dumpsys package org.fdroid.fdroid" {
 		t.Fatalf("dumpsys: %s", got)

@@ -26,6 +26,13 @@ type adbKeyboardHost struct {
 	// sticky is a device that keeps its own input method: the ime set
 	// command reports success and nothing changes.
 	sticky bool
+	// enableFailures is how many `ime enable` commands answer "the device
+	// does not know this input method yet", the way a freshly installed
+	// input method behaves before the system rescanned its list.
+	enableFailures int
+	// enableError is what `ime enable` answers instead of accepting the
+	// method, e.g. a device that is not reachable any more.
+	enableError error
 }
 
 func (h *adbKeyboardHost) run(_ context.Context, args ...string) (string, error) {
@@ -34,9 +41,9 @@ func (h *adbKeyboardHost) run(_ context.Context, args ...string) (string, error)
 	line := strings.Join(args, " ")
 	h.calls = append(h.calls, line)
 	switch {
-	case strings.Contains(line, "pm path com.android.adbkeyboard"):
+	case strings.Contains(line, "pm list packages com.android.adbkeyboard"):
 		if h.installed {
-			return "package:/data/app/com.android.adbkeyboard-1/base.apk", nil
+			return "package:com.android.adbkeyboard", nil
 		}
 		return "", nil
 	case strings.Contains(line, "settings get secure default_input_method"):
@@ -46,6 +53,15 @@ func (h *adbKeyboardHost) run(_ context.Context, args ...string) (string, error)
 		return h.current, nil
 	case strings.Contains(line, "install -r"):
 		return h.install, nil
+	case strings.Contains(line, "ime enable com.android.adbkeyboard"):
+		if h.enableFailures > 0 {
+			h.enableFailures--
+			return "", errors.New("Unknown input method com.android.adbkeyboard/.AdbIME cannot be enabled for user #0")
+		}
+		if h.enableError != nil {
+			return "", h.enableError
+		}
+		return "Package com.android.adbkeyboard/.AdbIME new or enabled", nil
 	case strings.Contains(line, "ime set com.android.adbkeyboard"):
 		if !h.sticky {
 			h.current = "com.android.adbkeyboard/.AdbIME"
@@ -174,6 +190,77 @@ func TestADBKeyboardIMEOutputRejectsARefusal(t *testing.T) {
 	if adbKeyboardIMEOutputOK("Error: com.android.adbkeyboard/.AdbIME is not installed") != false {
 		t.Fatal("an ime refusal was accepted")
 	}
+	// The system does not know the method yet: the package manager
+	// registers a freshly installed input method a moment after the
+	// install lands.
+	if adbKeyboardIMEOutputOK("Unknown input method com.android.adbkeyboard/.AdbIME cannot be enabled for user #0") != false {
+		t.Fatal("an unknown input method was accepted")
+	}
+}
+
+// The package manager registers a freshly installed input method a moment
+// after the install lands. Without the retry the install lands and the IME
+// still never becomes current, and the text channel stays closed.
+func TestADBKeyboardMakeCurrentRetriesUntilTheDeviceKnowsTheIME(t *testing.T) {
+	prevGap := adbKeyboardIMERetryGap
+	adbKeyboardIMERetryGap = time.Millisecond
+	t.Cleanup(func() { adbKeyboardIMERetryGap = prevGap })
+
+	h := &adbKeyboardHost{installed: true, current: "com.android.inputmethod.latin/.LatinIME", enableFailures: 2}
+	svc := &Service{RunHost: h.run}
+	if err := svc.adbKeyboardMakeCurrent(context.Background(), 23456); err != nil {
+		t.Fatalf("the IME was not made current after the registration: %v", err)
+	}
+	joined := h.joined()
+	if got := strings.Count(joined, "ime enable com.android.adbkeyboard"); got != 3 {
+		t.Fatalf("enable was tried %d times, want 3: %s", got, joined)
+	}
+	if !svc.adbKeyboardIsReady(23456) {
+		t.Fatal("the port was not marked ready")
+	}
+}
+
+// The wording differs between Android builds. A refusal that does not
+// use the phrase "unknown input method" is still the registration lag.
+func TestADBKeyboardIMERegistrationPendingAcceptsEveryWording(t *testing.T) {
+	cases := []string{
+		"Unknown input method com.android.adbkeyboard/.AdbIME cannot be enabled for user #0",
+		"Input method com.android.adbkeyboard/.AdbIME cannot be enabled for user #0",
+		"com.android.adbkeyboard/.AdbIME: input method not found",
+	}
+	for _, text := range cases {
+		if !adbKeyboardIMERegistrationPending(text, nil) {
+			t.Fatalf("not treated as a registration lag: %q", text)
+		}
+	}
+	// A device that is not reachable is not a registration lag.
+	for _, text := range []string{
+		"error: device '127.0.0.1:23456' not found",
+		"error: device offline",
+		"",
+	} {
+		if adbKeyboardIMERegistrationPending(text, nil) {
+			t.Fatalf("treated as a registration lag: %q", text)
+		}
+	}
+}
+
+// The wait is for the registration lag, not for a broken device: a device
+// that is not reachable any more will not answer the next try either.
+func TestADBKeyboardMakeCurrentDoesNotRetryABrokenDevice(t *testing.T) {
+	prevGap := adbKeyboardIMERetryGap
+	adbKeyboardIMERetryGap = time.Millisecond
+	t.Cleanup(func() { adbKeyboardIMERetryGap = prevGap })
+
+	h := &adbKeyboardHost{installed: true, enableError: errors.New("error: device '127.0.0.1:23456' not found")}
+	svc := &Service{RunHost: h.run}
+	if err := svc.adbKeyboardMakeCurrent(context.Background(), 23456); err == nil {
+		t.Fatal("an unreachable device reported a current IME")
+	}
+	joined := h.joined()
+	if got := strings.Count(joined, "ime enable com.android.adbkeyboard"); got != 1 {
+		t.Fatalf("enable was tried %d times, want 1: %s", got, joined)
+	}
 }
 
 func TestScheduleRedroidADBKeyboardDoesNotStackInstalls(t *testing.T) {
@@ -296,5 +383,72 @@ func TestADBKeyboardHTTPFailureIsNotAnInstall(t *testing.T) {
 	}
 	if strings.Contains(h.joined(), "install -r") {
 		t.Fatal("a failed download installed something")
+	}
+}
+
+// The presence probe must be the list form. `pm path` exits non-zero when
+// the package is absent and the adb client reports that as a failed
+// command: the install that follows then never starts, and the text
+// channel stays closed for good.
+func TestADBKeyboardInstalledProbesWithTheListCommand(t *testing.T) {
+	h := &adbKeyboardHost{installed: true}
+	svc := &Service{RunHost: h.run}
+	installed, err := svc.adbKeyboardInstalled(context.Background(), 23456)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		t.Fatal("an installed package was read as missing")
+	}
+	joined := h.joined()
+	if !strings.Contains(joined, "pm list packages com.android.adbkeyboard") {
+		t.Fatalf("the probe is not the list form: %s", joined)
+	}
+}
+
+func TestADBKeyboardInstalledReadsAMissingPackageAsAbsent(t *testing.T) {
+	// A missing package is an answer, not a failure. Read as a failure the
+	// install never starts.
+	h := &adbKeyboardHost{}
+	svc := &Service{RunHost: h.run}
+	installed, err := svc.adbKeyboardInstalled(context.Background(), 23456)
+	if err != nil {
+		t.Fatalf("a missing package was read as a failure: %v", err)
+	}
+	if installed {
+		t.Fatal("a missing package was read as installed")
+	}
+}
+
+// The keystroke path must not probe the device for every character while
+// the background install is still running.
+func TestADBKeyboardTextReadyDoesNotReprobeWhileTheInstallRuns(t *testing.T) {
+	h := &adbKeyboardHost{}
+	svc := &Service{
+		RunHost:         h.run,
+		adbKeyboardHook: func(int) {},
+	}
+	for i := 0; i < 3; i++ {
+		ready, err := svc.adbKeyboardTextReady(context.Background(), 23456)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready {
+			t.Fatal("a missing IME reported ready")
+		}
+	}
+	joined := h.joined()
+	if got := strings.Count(joined, "pm list packages com.android.adbkeyboard"); got != 1 {
+		t.Fatalf("the device was probed %d times, want 1: %s", got, joined)
+	}
+	// The answer goes stale on its own: a failed install must be retried.
+	svc.adbKeyboardMu.Lock()
+	svc.adbKeyboardAbsent[23456] = time.Now().Add(-2 * adbKeyboardAbsentTTL)
+	svc.adbKeyboardMu.Unlock()
+	if _, err := svc.adbKeyboardTextReady(context.Background(), 23456); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(h.joined(), "pm list packages com.android.adbkeyboard"); got != 2 {
+		t.Fatalf("the stale answer was trusted: %s", h.joined())
 	}
 }

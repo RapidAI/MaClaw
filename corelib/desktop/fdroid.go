@@ -33,6 +33,14 @@ func FDroidPackagePathADBArgs(hostPort int) []string {
 	return RedroidADBArgs(hostPort, "shell", "pm", "path", FDroidPackage)
 }
 
+// FDroidPackageListADBArgs is `adb -s <serial> shell pm list packages
+// org.fdroid.fdroid`. This is the presence probe to use: `pm path` exits
+// non-zero when the package is absent and the adb client reports that as a
+// failed command. `pm list packages` exits zero either way.
+func FDroidPackageListADBArgs(hostPort int) []string {
+	return RedroidADBArgs(hostPort, "shell", "pm", "list", "packages", FDroidPackage)
+}
+
 // FDroidVersionCodeADBArgs is `adb -s <serial> shell dumpsys package
 // org.fdroid.fdroid`. Callers parse versionCode from the text; dumpsys is
 // used because `pm dump` is not stable across the redroid images we boot.

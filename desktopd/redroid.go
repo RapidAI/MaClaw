@@ -879,28 +879,39 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 		if err := validateAndroidInputText(text); err != nil {
 			return nil, true, err
 		}
-		// A space travels as %s, the one escape `input text` defines; the
+		// The IME carries the text in one broadcast: one adb round trip
+		// and one commit, whatever the length is. `input text` costs a
+		// shell round trip per character, and the per-character cost is
+		// the device's current input method: the stock Latin IME spends
+		// tens of milliseconds on every character, so a page of text
+		// takes seconds. The broadcast carries CJK and every character
+		// the device shell would refuse to parse as well.
+		//
+		// The request cap (2000 runes, 4000 bytes) keeps the base64
+		// payload under the length the device's commit takes; a longer
+		// text would arrive truncated.
+		ready, readyErr := s.adbKeyboardTextReady(ctx, view.ADBPort)
+		if readyErr == nil && ready {
+			broadcast, err := desktop.ADBKeyboardTextBroadcastADBArgs(view.ADBPort, text)
+			if err != nil {
+				return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			adbArgs = broadcast
+			break
+		}
+		// The IME is not ready. ASCII still rides `input text`; a text
+		// the device shell could not parse waits for the install. A space
+		// travels as %s, the one escape `input text` defines; the
 		// pattern then validates the escaped form.
 		escaped := strings.ReplaceAll(text, " ", "%s")
 		if len(escaped) <= androidInputTextFastMaxBytes && androidInputTextRE.MatchString(escaped) {
 			adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "text", escaped)
 			break
 		}
-		// Everything else rides the ADBKeyBoard IME: CJK, and any character
-		// the device shell would refuse to parse. The text is base64, so
-		// not one byte of it reaches the device shell.
-		ready, err := s.adbKeyboardTextReady(ctx, view.ADBPort)
-		if err != nil {
-			return nil, true, err
+		if readyErr != nil {
+			return nil, true, readyErr
 		}
-		if !ready {
-			return nil, true, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME, which is still being installed on this device", ErrInvalid)
-		}
-		broadcast, err := desktop.ADBKeyboardTextBroadcastADBArgs(view.ADBPort, text)
-		if err != nil {
-			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
-		}
-		adbArgs = broadcast
+		return nil, true, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME, which is still being installed on this device", ErrInvalid)
 	case "key":
 		code, err := androidInputCoord(request["code"])
 		if err != nil || code > androidInputKeyMax {
