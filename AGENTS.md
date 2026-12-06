@@ -2677,6 +2677,40 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   （`payment_confirm`），渲染时才用当前 `lang` 调 `visibleDesktopText`——存已翻译的句子
   会让切换语言后旧语言留在屏幕上。
 
+- **订单号要跨行读，订单列表要收敛到本次这一单**（2026-12-06 现场：Bot 5 京东
+  下单已付款成功，聊天汇总里订单号却写「未显示（订单列表页未取到订单号文本）」）：
+  JD 的订单中心把「订单号」和号码渲染成**两个块**，innerText 里是**两行**，而
+  `shopOrderTextRe` 是**逐行**匹配的 → 12 笔历史订单一个号码都读不出来 →
+  `rb.OrderIDs` 为空 → `desktopOrderScopedReadback` 按「多行且无订单号」判 false →
+  `desktopOrderSnapshots` 不写 → 收尾没有机械的「订单核对」表 → 模型只好自己编
+  「未显示」。修法两层：(1) `corelib/browser` 的 `shopOrderAnchors` 在「标签独占一行」
+  时读**下一行**的独立号码 token，并把整页按订单号切成卡片（`ShopReadback.Orders`，
+  每张卡带自己的 id/时间/状态/商品）；(2) `MaClawSrv` 的
+  `desktopNarrowOrderListToPurchase` 在**核验阶段**把订单列表收敛成这一单：支付
+  episode 现在持久化本次购买的商品名（`Items`），收窄用「商品名匹配」+「支付发起
+  时间窗」（`CreatedAt` 前 15 分钟 ~ 后 24h）**且必须唯一**，不唯一就保持原样。
+  **不要**放宽 `len(rb.OrderIDs) > 1 → false` 那条 2026-12-05 的保护——它防的正是
+  「把 22 件历史商品当成本次购买」。商品名必须存在 episode 里：run 本地的
+  `desktopBoughtProducts` 在 run 结束时就删了，而核验 run 是另一个 run id。
+  回归样本：`corelib/browser/testdata/jd_order_center.txt`（真实订单中心 innerText，
+  12 笔订单）。
+- **订单号必须含数字，订单卡片不能读自己**（2026-12-06 自查补的坑）：`shopOrderTextRe`
+  带 `(?i)` 且捕获组允许字母，英文页的「Order Tracking」「Order Information」会把**单词**
+  当成订单号——以前只是多一个垃圾 id，现在它还是**卡片锚点**，会把整页切错。所以订单号
+  必须过 `shopOrderIDLooksLikeNumber`（**至少一个数字**，只允许字母数字和 `-`/`_`，
+  Amazon 的 `114-3941689-8777223` 仍可读）。另一条：**卡片区块从「标签行之后」开始**
+  （`rows[a.row+1:end]`）——从标签行开始的话，递归读卡片时又会读到自己的标签行 →
+  **无限递归 → 栈溢出**（`TestRepeatedOrderNumberIsOneOrder` 抓到的），递归另有硬上限
+  `shopOrderCardDepth=1`。收窄成单订单后还要**丢掉整页的 `去结算`/`提交订单` 标志**
+  （`CheckoutControl`/`SubmitControl`）：那是页面的装饰，不属于这一单，留着会让
+  `desktopOrderScopedReadback` 把这一单误判成购物车而拒绝。
+- **收窄到这一单必须有「商品」证据**（2026-12-06 自查第二轮）：
+  `desktopNarrowOrderListToPurchase` 只在**支付 episode 记得本次买的商品**（`Items` 非空）
+  时才收窄。少了商品这一步，核验 run 若读到**别的店铺**的订单列表，那笔落在时间窗内的
+  订单会被当成「本次购买」写进回执。收窄后还有三条规矩：**页面级支付状态优先**于行级
+  状态（页面的「支付成功」过了多订单那关，是页面事实；行级只属于那一行）；**没有可读
+  时间的订单不算反证**（时间只用来排除，不能用来否定）；`Next`（下一步动作）按这一单
+  重算（`browser.ShopOrderNext`），不要继承整页的（比如购物车的「去结算」）。
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 
 - `useConversationRenderWindow` unmounts history rows above a screen-based
@@ -3253,6 +3287,32 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 - The desktop step journal is still the hard-kill floor. An unknown side
   effect stops the resume for manual review, so a SIGKILL never replays a
   half-performed effect (`restart_kill_test.go`).
+- Proven in production (2026-12-06, srv 12836): the durable continuation fired
+  twice on a restart that lost the trajectory (the srv log shows the runs
+  orphaned at startup, so the process died without draining). Both runs carried
+  `restart_recovery_without_trajectory=1`
+  and a `[任务恢复检查点]` brief built from persisted facts, and both commitments
+  ended `completed`. One run finished `succeeded`/`task_outcome=done`; the other
+  resumed and then stopped in `waiting_for_user` (a payment the person had to
+  confirm) — the success there belongs to the LATER run the person handed the
+  desktop back for, not to the resumed run.
+- The refusal path is production behaviour, not a defect (observed on
+  12835 and 12836 alike). A schedule commitment is not continued by the restart
+  path: the scheduler's projection (`schedule_projection_updated`) lands just
+  before the attempt and rewrites the row — it always sets
+  `execution_health=healthy`, and when the commitment is no longer
+  `in_progress`/`verifying` it also sets `waiting` + `timer` wait and clears
+  `active_run_id` (`commitment_schedule.go`). The durable continuation needs the
+  commitment to be in progress for THAT run and not healthy (a healthy row means
+  a live worker holds the lease), so it refuses, ends the run with
+  「这项任务被服务重启打断了，没法接着做。」 and queues one notification. The duty
+  is not stranded: the schedule's own next-timer edge fires the next occurrence
+  on time.
+- To audit resumes on a live server, query the MESSAGE table, not the run table:
+  the `restart_resume` / `restart_from` / `restart_recovery_without_trajectory`
+  markers live in `as_messages.v` (JSON `metadata`), and the run row only carries
+  `restart_notice`. A `grep` of `as_runs` for `restart_resume` returns 0 even when
+  the continuation ran, and reads as "the improvement never fired".
 - Display-layer belt-and-braces (guiapp): `placeChatSays` drops a say whose
   key is `run-result:<runId>` when the transcript already carries that
   runId, so duplicate says written before v12809 also render once. The say
@@ -3359,6 +3419,42 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   The forward-path scan runs every minute over every non-terminal duty, and
   both tables only ever grow, so an unindexed `commitment_id`/`run_id`
   filter made that scan a full table scan per duty.
+- A commitment that is only waiting for its next timer tick
+  (`wait_reason=timer`) is not a task row. `mergeCommitmentProjections`
+  (`hub/internal/botmgmt/desktop_active_runs.go`) drops it before it can
+  become a row of its own and before it can paint a live run row: a scheduled
+  future is not work in flight and not a question the person is being asked,
+  so it must not occupy the task list (decided 2026-12-06). A duty that is
+  still executing (`in_progress`/`verifying`) is never hidden, whatever wait
+  reason a projection left on it. This is a display decision only — the
+  commitment stays open in MaClawSrv, the schedule's own edge still fires the
+  next occurrence, and the 定时任务 tab still lists and deletes the schedule.
+  Every other wait keeps its row: `user_input`, `manual_review`,
+  `external_job`, `resource`, `user_pause`. In this repo the only writers
+  of `wait_reason=timer` are the schedule path
+  (`corelib/agentservice/commitment_schedule.go`), and a running occurrence
+  holds `wait_reason=none` (`BeginExecution`), so the filter can only hide a
+  series that is between its occurrences. The policy lives in Hub, the
+  one source the desktop GUI and the phone both read; the GUI keeps its
+  renderer branch for a timer wait an older Hub may still send. Tests:
+  `hub/internal/botmgmt/desktop_active_runs_test.go`
+  (`TestActiveDesktopRunsMergesCommitmentProjection`,
+  `TestActiveDesktopRunsKeepsALiveRunWhenItsCommitmentWaitsOnTimer`,
+  `TestActiveDesktopRunsKeepsADutyThatIsExecutingWhileItsWaitReasonSaysTimer`).
+- **定时承诺的暂停/继续入口搬到「定时任务」标签页**（2026-12-06 补回的能力）：任务
+  列表不再显示只等下一次唤醒的承诺，那一行原本带的「暂停」按钮也随之消失——整个 GUI
+  就没有地方能停一个定时承诺了（srv/hub 侧的能力一直都在：承诺置 `user_pause` →
+  镜像把时钟行 `mgr.Pause` → 下一次不再触发，被暂停吃掉唤醒边）。现在「定时任务」
+  标签页每行多一个暂停/继续按钮：`guiapp/desktop_bot_schedule.go` 的
+  `PauseDesktopBotSchedule`/`ResumeDesktopBotSchedule` 由 task id 派生承诺 id
+  （`agentservice.ScheduleCommitmentID`，前缀 `commitment_schedule_`），复用既有
+  `POST /api/v1/bots/{id}/commitments/{cid}/pause|resume`（Hub 路由早已在线），所以
+  **不用改 hub 或 srv，也不用部署服务端**；没有 hub 的机器改走本机 scheduler 行
+  （`mgr.Pause`/`mgr.Resume`），正在跑的那一轮不取消（`mgr.Running` 时拒绝暂停）。
+  手机端本来就没有定时承诺的暂停入口（它的任务列表只取有 run id 的行），这次不受影响。
+  测试：`guiapp/desktop_bot_schedule_pause_test.go`、
+  `DesktopBotWorkspace.test.tsx`「holds a schedule from the schedules tab and lets it
+  run again」。
 
 ## A terminal long-job receipt that leaves the duty waiting closes it (v12835, 2026-12-06)
 
@@ -3646,4 +3742,44 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   两条规则同为一个类深度，只写修饰类就靠源码顺序决胜负，谁把基础规则挪到后面，字号会静默回退成 12px。
 - 回归测试：`DesktopBotWorkspace.test.tsx`「keeps the device screen caption apart from the mode pills」
   （平板）+ 手机用例里的修饰类断言；Linux 用例反向断言**不带**修饰类。
+
+## IM 通道接到账号的 bot 团队（MaClawSrv + hub botmgmt，2026-12-06）
+
+- **IM 来信归账号的 bot 团队管，不再由账号自带的 default agent 回答**：微信/QQ/Telegram 等通道在
+  `handleIncomingMessage` 里先走 `srvIMDeliverToBot`（`MaClawSrv/im_bot_team.go`），
+  它 `handled=true` 时本地助手不再抢答（避免两个人格各答一遍）。
+- **名册在实例 metadata 里，不回 Hub 查**：`hub_bot_team`（整队 TSV：id/名字/是否主 bot/位置/
+  桌面模式/机型）和 `hub_bot_id`（这个实例是谁）由 Hub 写进 MaClawSrv 实例。srv 用
+  `svc.ListInstances(ctx, p)` 读**本 srv 上**的实例——IM 运行时和 bot 实例必须是同一个
+  (tenant,user) 主体，否则读不到名册，通道退回旧助手。云端 MBot 的 IM 配置走
+  `ownerTokenPublic`，和 bot 实例是同一个 srv 用户，主体天然一致。
+- **默认当前 bot = 主 bot**：`srvIMBotPrimary` 取名册里 primary 的那个；`/bot <名字>` 切换，
+  `/bot reset|main|主bot` 回主 bot，`/bots` 列队，`/use`/`/switch` 同义。选择按
+  `platform:contact` 记，**只在内存**（`srvIMBotSelectionStore`），重启回主 bot。
+  普通句子不拦——只有 `/` 开头的命令由通道自己回答。
+- **名册必须新鲜**：Hub 建 bot 时就把 `hub_bot_id` 和**含自己的**名册写进实例 metadata
+  （`createBot`，`hub/internal/botmgmt/access.go`）；团队一变（新建/改名/删除/换主 bot/
+  改桌面模式/本机 bot 注册或注销）就把名册重新推到该 owner 的每个实例
+  （`bot_team_metadata.go` 的 `refreshBotTeamMetadataNow`，复用 `desktopIdentityMetadata` 的
+  GET+PATCH 范式，实例已经一样就不写）。推送**必须在 `s.mu` 之外**：`createBot`/`UpdateBot`/
+  `removeBot`/`RegisterLocalBot`/`RemoveLocalBot` 先注册刷新再注册 `s.mu.Unlock()`
+  （defer 是 LIFO，刷新因此在解锁之后跑），`SetPrimaryBot` 改成显式解锁后再推。
+  本机 bot 的**心跳只更新能力和 last seen，不在名册里**，所以心跳不触发刷新。
+  刷新整体 10s、**每个实例 4s**：一台离线的节点不能把整次刷新耗光。
+- **名册写在每个实例上，所以各实例可能不一致**：srv 合并时**优先选 primary bot 就在本机的那份名册**，
+  再选条目最多的那份；落选的只补名字（`srvIMBotRoster`）。否则一份旧名册会把通道送回上一个 bot。
+- **bot 在别处运行要说清楚，不能让本地助手抢答**：`srvIMBotLabel` 区分「不在这个运行环境里」
+  （`Instance` 为空）和「在你的电脑上」（local）；通道这时只回原因。
+
+## 云端 MBot 的 IM 面板状态（guiapp/frontend + hub botmgmt，2026-12-06）
+
+- **运行状态在 `runtime` 里，不在 `status`**：`GET /api/v1/im/weixin/status`（Hub 透传 srv 的
+  同一个接口）返回 `{enabled,bound,account_id,runtime,last_error,updated_at}`，连接状态在
+  `runtime` 里。面板 `statusText()` 只认 `status`/`state`/`connected` → 落到
+  `disconnected` → 扫码绑定成功后徽标仍显示「未连接」。修法：先读 `raw.runtime`。
+- **「未连接」和「状态未知」是两件事**：云端没给状态但已配置 → 「状态未知」
+  （`configured ? 'unknown' : 'disconnected'`）；`session_expired` 归「异常」；
+  `last_error` 要显示出来，别让人以为只是没连上。
+- **Hub 读不到微信状态不能静默**：`bot_im.go` 里两条 warning 合并（`strings.Join(warnings, "; ")`）。
+  之前失败被丢掉，面板看上去就是「没状态」，和「未连接」读起来一样。
 

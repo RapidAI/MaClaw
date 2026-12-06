@@ -3428,6 +3428,43 @@
     -webkit-line-clamp: 3;
 }
 
+/* The schedules tab carries two text actions: hold the timer and delete
+   it. The row is a two-column grid, so the actions share one column. */
+.desktop-bot-schedule__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-end;
+}
+
+/* Quiet neutral button for the schedules tab (暂停/继续). */
+.desktop-bot-schedule__action-btn {
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 80%, transparent);
+    border-radius: 999px;
+    background: transparent;
+    padding: 3px 12px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #546479);
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.desktop-bot-schedule__action-btn:hover {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 9%, transparent);
+}
+
+.desktop-bot-schedule__action-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.desktop-bot-schedule__action-btn:focus-visible {
+    outline: 2px solid var(--mc-accent, #2f6fbc);
+    outline-offset: 2px;
+}
+
 /* Quiet danger button for the schedules tab (删除) and other text actions. */
 .desktop-bot-schedule__delete {
     border: 1px solid color-mix(in srgb, var(--theme-danger, #b42318) 28%, transparent);

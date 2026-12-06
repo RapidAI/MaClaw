@@ -2738,6 +2738,10 @@ export function PauseDesktopBotCommitment(arg1:string,arg2:string):Promise<void>
 
 export function ResumeDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
 
+export function PauseDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
+
+export function ResumeDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
+
 export function AnswerDesktopBotCommitment(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ReprioritizeDesktopBotCommitment(arg1:string,arg2:string,arg3:number):Promise<void>;

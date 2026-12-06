@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 )
@@ -343,6 +344,109 @@ func (a *App) deleteLocalDesktopBotSchedule(owner, id, taskID string) error {
 		err = mgr.ForceDelete(taskID)
 	}
 	return err
+}
+
+// PauseDesktopBotSchedule holds one timer of this bot.
+//
+// The clock that matters is the host's. The schedule's commitment is the
+// control-plane identity of the series, and MaClawSrv's mirror stops the
+// next occurrence when that commitment is paused. A row this computer still
+// owns (a leftover of a machine with no hub) is paused here.
+func (a *App) PauseDesktopBotSchedule(botID, taskID string) error {
+	return a.setDesktopBotSchedulePaused(botID, taskID, true)
+}
+
+// ResumeDesktopBotSchedule releases a paused timer. It does not create a
+// replacement occurrence: the next one happens on the stored clock.
+func (a *App) ResumeDesktopBotSchedule(botID, taskID string) error {
+	return a.setDesktopBotSchedulePaused(botID, taskID, false)
+}
+
+func (a *App) setDesktopBotSchedulePaused(botID, taskID string, paused bool) error {
+	if a == nil {
+		return fmt.Errorf("scheduler unavailable")
+	}
+	owner, id, err := desktopBotIdentity(a.desktopBotAccountUserID(), botID)
+	if err != nil {
+		return err
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return fmt.Errorf("no desktop bot schedule matched")
+	}
+	action := "resume"
+	if paused {
+		action = "pause"
+	}
+	// The host clock owns the row, so the command travels to the commitment
+	// instead of this computer's copy of it.
+	if a.desktopBotHubReachable() {
+		commitmentID := agentservice.ScheduleCommitmentID(taskID)
+		if commitmentID != "" {
+			if err := a.postDesktopBotCommitmentCommand(id, commitmentID, action, map[string]string{}); err != nil {
+				return err
+			}
+			log.Printf("[desktop-bot-schedule] %s id=%s bot=%q via commitment", action, taskID, id)
+			a.noteDesktopBotSchedulesChanged()
+			return nil
+		}
+	}
+	// No hub to ask: this computer still holds the clock row.
+	return a.setLocalDesktopBotSchedulePaused(owner, id, taskID, paused)
+}
+
+// desktopBotHubReachable reports whether this process can talk to a hub at
+// all. The list path uses the same rule: a machine without a hub shows its
+// own clock rows.
+func (a *App) desktopBotHubReachable() bool {
+	if desktopBotExchangeOverride != nil {
+		return true
+	}
+	if testing.Testing() {
+		return false
+	}
+	if _, _, err := a.getHubCredentials(); err != nil {
+		return false
+	}
+	return true
+}
+
+func (a *App) setLocalDesktopBotSchedulePaused(owner, id, taskID string, paused bool) error {
+	mgr := a.scheduledTaskManagerForIMHandler()
+	if mgr == nil {
+		return fmt.Errorf("scheduler unavailable")
+	}
+	matched := false
+	for _, task := range mgr.List() {
+		if task.ID != taskID {
+			continue
+		}
+		if task.DesktopBotID != id || task.DesktopBotOwner != owner {
+			return fmt.Errorf("no desktop bot schedule matched")
+		}
+		matched = true
+		break
+	}
+	if !matched {
+		return fmt.Errorf("no desktop bot schedule matched")
+	}
+	// A running occurrence owns the turn it started, and pausing the clock
+	// row would cancel that turn. The person is asked to wait for it.
+	if mgr.Running(taskID) {
+		return fmt.Errorf("the timer is running; pause it after this turn finishes")
+	}
+	var err error
+	if paused {
+		err = mgr.Pause(taskID)
+	} else {
+		err = mgr.Resume(taskID)
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("[desktop-bot-schedule] paused=%v id=%s bot=%q local", paused, taskID, id)
+	a.noteDesktopBotSchedulesChanged()
+	return nil
 }
 
 // desktopBotBusySink records schedule runs on that bot's own desktop.

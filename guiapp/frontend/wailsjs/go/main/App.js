@@ -5459,6 +5459,14 @@ export function ResumeDesktopBotCommitment(arg1, arg2) {
   return window['go']['main']['App']['ResumeDesktopBotCommitment'](arg1, arg2);
 }
 
+export function PauseDesktopBotSchedule(arg1, arg2) {
+  return window['go']['main']['App']['PauseDesktopBotSchedule'](arg1, arg2);
+}
+
+export function ResumeDesktopBotSchedule(arg1, arg2) {
+  return window['go']['main']['App']['ResumeDesktopBotSchedule'](arg1, arg2);
+}
+
 export function AnswerDesktopBotCommitment(arg1, arg2, arg3) {
   return window['go']['main']['App']['AnswerDesktopBotCommitment'](arg1, arg2, arg3);
 }

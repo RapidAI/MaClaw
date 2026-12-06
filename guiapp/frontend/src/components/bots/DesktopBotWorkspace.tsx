@@ -59,6 +59,8 @@ import {
     CancelDesktopBotQueueItem,
     PauseDesktopBotCommitment,
     ResumeDesktopBotCommitment,
+    PauseDesktopBotSchedule,
+    ResumeDesktopBotSchedule,
     AnswerDesktopBotCommitment,
     ReprioritizeDesktopBotCommitment,
     AppendDesktopBotSupplement,
@@ -1823,6 +1825,10 @@ ${command}`,
             scheduleRemoveTitle: 'Delete schedule',
             scheduleRemoveAsk: (name: string) => `Delete schedule "${name}"?`,
             schedulePaused: 'Paused',
+            schedulePause: 'Pause',
+            scheduleResume: 'Resume',
+            schedulePausedNotice: 'Schedule paused.',
+            scheduleResumedNotice: 'Schedule resumed.',
             accountChanged: 'This message was not sent. The account changed before it went out.',
             llmSettings: 'Settings',
             llmSettingsHint: 'Model and network settings for these MBots',
@@ -2176,6 +2182,10 @@ ${command}`,
             scheduleRemoveTitle: '刪除定時任務',
             scheduleRemoveAsk: (name: string) => `確定刪除定時任務「${name}」？`,
             schedulePaused: '已暫停',
+            schedulePause: '暫停',
+            scheduleResume: '繼續',
+            schedulePausedNotice: '定時任務已暫停。',
+            scheduleResumedNotice: '定時任務已繼續。',
             accountChanged: '這條沒有發出。發出前帳號已經切換。',
             llmSettings: '設定',
             llmSettingsHint: 'MBot 的模型與網路設定',
@@ -2536,6 +2546,10 @@ ${command}`,
         scheduleRemoveTitle: '删除定时任务',
         scheduleRemoveAsk: (name: string) => `确定删除定时任务「${name}」？`,
         schedulePaused: '已暂停',
+        schedulePause: '暂停',
+        scheduleResume: '继续',
+        schedulePausedNotice: '定时任务已暂停。',
+        scheduleResumedNotice: '定时任务已继续。',
         accountChanged: '这条没有发出。发出前账号已经切换。',
         llmSettings: '设置',
         llmSettingsHint: 'MBot 的模型与网络设置',
@@ -3704,6 +3718,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [sectionByBot, setSectionByBot] = useState<Record<string, PanelSection>>({});
     const [schedulesByBot, setSchedulesByBot] = useState<Record<string, DesktopBotScheduleInfo[]>>({});
     const [scheduleNotice, setScheduleNotice] = useState('');
+    const [scheduleBusy, setScheduleBusy] = useState<Record<string, boolean>>({});
     const [artifactNotice, setArtifactNotice] = useState('');
     const [artifactNoticeError, setArtifactNoticeError] = useState(false);
     const [pathSizes, setPathSizes] = useState<Record<string, number>>({});
@@ -6627,6 +6642,33 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             setScheduleNotice(missedSchedule(error) ? text.scheduleNone : message || text.unavailable);
         } finally {
             scheduleDeleteLock.current = false;
+        }
+    };
+
+    // The 定时任务 tab is where a timer is held. The task list does not show
+    // a duty that is only waiting for its next tick, so the pause entry lives
+    // here: the backend holds the schedule's commitment and stops the next
+    // occurrence. The row turns right away; the poll confirms it.
+    const setSchedulePaused = async (botId: string, task: DesktopBotScheduleInfo, paused: boolean) => {
+        if (scheduleBusy[task.id]) return;
+        setScheduleBusy(prev => ({ ...prev, [task.id]: true }));
+        try {
+            if (paused) await PauseDesktopBotSchedule(botId, task.id);
+            else await ResumeDesktopBotSchedule(botId, task.id);
+            if (userIdRef.current !== userId) return;
+            setSchedulesByBot(prev => ({
+                ...prev,
+                [botId]: (prev[botId] || []).map(item => item.id === task.id ? { ...item, status: paused ? 'paused' : 'active' } : item),
+            }));
+            setScheduleNotice(paused ? text.schedulePausedNotice : text.scheduleResumedNotice);
+        } catch (error) {
+            if (userIdRef.current === userId) setScheduleNotice(friendlyFailure(failureMessage(error), lang) || text.unavailable);
+        } finally {
+            setScheduleBusy(prev => {
+                const next = { ...prev };
+                delete next[task.id];
+                return next;
+            });
         }
     };
 
@@ -10284,7 +10326,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                                     <div className="desktop-bot-schedule__when">{when}{next ? ` · ${next}` : ''}{paused ? ` · ${text.schedulePaused}` : ''}</div>
                                                     {task.action && task.action !== task.name ? <p className="desktop-bot-schedule__action">{task.action}</p> : null}
                                                 </div>
-                                                <button type="button" className="desktop-bot-schedule__delete" data-testid={`desktop-bot-schedule-delete-${task.id}`} onClick={() => { void removeSchedule(selected.id, task); }}>{text.remove}</button>
+                                                <div className="desktop-bot-schedule__actions">
+                                                    <button type="button" className="desktop-bot-schedule__action-btn" data-testid={`desktop-bot-schedule-pause-${task.id}`} disabled={!!scheduleBusy[task.id]} onClick={() => { void setSchedulePaused(selected.id, task, !paused); }}>{paused ? text.scheduleResume : text.schedulePause}</button>
+                                                    <button type="button" className="desktop-bot-schedule__delete" data-testid={`desktop-bot-schedule-delete-${task.id}`} onClick={() => { void removeSchedule(selected.id, task); }}>{text.remove}</button>
+                                                </div>
                                             </li>
                                         );
                                     })}

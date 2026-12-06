@@ -20,6 +20,8 @@ const classifyWorkStop = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
 const armSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string, _rest?: unknown): Promise<string> => 'task-1'));
 const listSchedules = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<{ id: string; name: string; action: string; interval_minutes: number; hour: number; minute: number; day_of_week: number; next_run_at?: string; status?: string }>));
 const deleteSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
+const pauseSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
+const resumeSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
 type WatchMock = { novnc_url: string; user_control: boolean; attention_reason?: string; scan_reason?: string; scan_direction?: string; desktop_mode?: string; desktop_state?: string; desktop_type?: string; code?: string; input_granted?: boolean };
 const wakeBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
 const watchBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
@@ -145,6 +147,8 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     CloseDesktopBotSSHSession: (botId: string, sessionId: string) => closeSSHSession(botId, sessionId),
     KillDesktopBotSSHBackgroundTask: (botId: string, taskId: string) => killSSHTask(botId, taskId),
     DeleteDesktopBotSchedule: (botId: string, taskId: string) => deleteSchedule(botId, taskId),
+    PauseDesktopBotSchedule: (botId: string, taskId: string) => pauseSchedule(botId, taskId),
+    ResumeDesktopBotSchedule: (botId: string, taskId: string) => resumeSchedule(botId, taskId),
     WatchDesktopBot: (arg: string, epoch?: number) => watchBot(arg, epoch),
     DesktopBotDesktopFrame: (arg: string) => androidFrame(arg),
     DesktopBotAndroidInput: vi.fn(async () => ({ ok: true })),
@@ -3783,6 +3787,29 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(screen.queryByText('每分钟问好')).toBeNull());
         expect(screen.getByText('早间简报')).toBeTruthy();
         expect(screen.getByText('周一 08:30')).toBeTruthy();
+    });
+
+    // The task list does not show a duty that is only waiting for its next
+    // tick, so the 定时任务 tab is where a timer is held and released.
+    it('holds a schedule from the schedules tab and lets it run again', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listSchedules.mockResolvedValue([
+            { id: 'sched-1', name: '每分钟问好', action: '向用户问好一次。', interval_minutes: 1, hour: 0, minute: 0, day_of_week: -1, status: 'active' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-schedules'));
+
+        const hold = await screen.findByTestId('desktop-bot-schedule-pause-sched-1');
+        expect(hold.textContent).toBe('暂停');
+        fireEvent.click(hold);
+        await waitFor(() => expect(pauseSchedule).toHaveBeenCalledWith('bot_1', 'sched-1'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-schedule-pause-sched-1').textContent).toBe('继续'));
+
+        fireEvent.click(screen.getByTestId('desktop-bot-schedule-pause-sched-1'));
+        await waitFor(() => expect(resumeSchedule).toHaveBeenCalledWith('bot_1', 'sched-1'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-schedule-pause-sched-1').textContent).toBe('暂停'));
     });
 
     it('lists ongoing tasks and stops, cancels queued and closes stale ones', async () => {
