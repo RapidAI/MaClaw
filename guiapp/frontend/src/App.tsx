@@ -13,6 +13,8 @@ import lobsterHalf from './assets/images/lobster_half.svg';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { a2a, corelib } from '../wailsjs/go/models';
 import { EVENT_CLOUD_WORKSPACE_SHARE_PASSWORD, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_PROBLEM_REPORT, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_INDEX_CHANGED, EVENT_PROJECT_TASK_ACTIVATE, EVENT_TASKS_CHANGED, EVENT_TOKEN_BANK_CREDIT, type OpenTaskLaunchDetail } from './constants/events';
+import { BubaoWorkbenchHost } from './components/layout/BubaoWorkbenchHost';
+import { bubaoLiveProjectPaths } from './components/layout/bubaoLivePaths';
 import { CloudWorkspaceShareJoinDialog } from './components/layout/CloudWorkspaceShareDialog';
 import { hasLoadedOnboardingFlag, shouldReopenOnboardingForInactiveHub, shouldReopenOnboardingForOfflineLLM } from './components/remote/onboardingFlow';
 import { useRemotePanel } from './components/remote/useRemotePanel';
@@ -5421,6 +5423,11 @@ function App() {
         () => buildBuddySnapshot(taskItems, { busyTaskRuns, activeAssistantTaskRunning, activeAssistantTask }),
         [taskItems, busyTaskRuns, activeAssistantTaskRunning, activeAssistantTask],
     );
+    // Leftover has_output must not finish a steward task whose run is still live.
+    const bubaoLivePaths = useMemo(
+        () => bubaoLiveProjectPaths(taskItems, { busyTaskRuns, activeAssistantTaskRunning, activeAssistantTask }),
+        [taskItems, busyTaskRuns, activeAssistantTaskRunning, activeAssistantTask],
+    );
     useEffect(() => {
         const payload = JSON.stringify(buddySnapshot);
         let tries = 0;
@@ -6522,6 +6529,13 @@ ${instruction}`;
                                 onTogglePane: toggleTaskPaneCollapsed,
                                 onToggleRail: toggleNavRailCollapsed,
                             }}
+                    />
+                    <BubaoWorkbenchHost
+                        lang={lang}
+                        underlyingTabId={activeAssistantTask?.projectPath || null}
+                        tasks={taskItems}
+                        livePaths={bubaoLivePaths}
+                        onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
                     />
                     </div>
                     </Suspense>

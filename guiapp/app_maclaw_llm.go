@@ -584,6 +584,9 @@ func maclawLLMProviderReferencedByProfiles(profiles corelib.MaclawLLMProfiles, p
 	if maclawLLMProfileAssigned(profiles.Caption) && match(profiles.Caption.ProviderID) {
 		return true
 	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) && match(profiles.Bubao.ProviderID) {
+		return true
+	}
 	for _, row := range cloudProfileRows(&profiles) {
 		if row != nil && !row.InheritAssistant &&
 			maclawLLMProfileAssigned(*row) && match(row.ProviderID) {
@@ -1539,6 +1542,11 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 					return fmt.Errorf("cannot remove provider used by the caption profile; select another caption model or clear it in model assignments first")
 				}
 			}
+			if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+				if _, exists := resolveMaclawLLMProviderByID(providers, profiles.Bubao.ProviderID); !exists {
+					return fmt.Errorf("cannot remove provider used by the bubao profile; select another bubao model or clear it in model assignments first")
+				}
+			}
 			return err
 		}
 	}
@@ -1952,6 +1960,9 @@ func remapLegacyXAIProfileModels(profiles *corelib.MaclawLLMProfiles, raw []core
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		remap(profiles.Bubao)
+	}
 	for _, row := range cloudProfileRows(profiles) {
 		if row != nil && !row.InheritAssistant && maclawLLMProfileAssigned(*row) {
 			remap(row)
@@ -1991,6 +2002,9 @@ func remapLegacyZhipuCodingProfileModels(profiles *corelib.MaclawLLMProfiles, pr
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
 	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		remap(profiles.Bubao)
+	}
 	for _, row := range cloudProfileRows(profiles) {
 		if row != nil && maclawLLMProfileAssigned(*row) {
 			remap(row)
@@ -2017,6 +2031,9 @@ func remapOpenCodeProfileModels(profiles *corelib.MaclawLLMProfiles, providers [
 	remap(&profiles.CodingImplement)
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		remap(&profiles.Caption)
+	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		remap(profiles.Bubao)
 	}
 	for _, row := range cloudProfileRows(profiles) {
 		if row != nil && maclawLLMProfileAssigned(*row) {
@@ -2290,6 +2307,14 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 			return fmt.Errorf("caption references an unavailable provider")
 		}
 	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		if strings.TrimSpace(profiles.Bubao.ProviderID) == "" || strings.TrimSpace(profiles.Bubao.Model) == "" {
+			return fmt.Errorf("bubao provider and model are required when a bubao model is selected")
+		}
+		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.Bubao.ProviderID); !ok {
+			return fmt.Errorf("bubao references an unavailable provider")
+		}
+	}
 	// Cloud rows keep the pointer tri-state per kind: nil follows the parent
 	// chain, InheritAssistant follows explicitly, an assigned row needs a
 	// resolvable provider + model, and an unassigned non-inherit row is the
@@ -2388,6 +2413,15 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 			return err
 		}
 	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		previousID := ""
+		if previous.Bubao != nil {
+			previousID = previous.Bubao.ProviderID
+		}
+		if err := requireTested("bubao", profiles.Bubao.ProviderID, previousID); err != nil {
+			return err
+		}
+	}
 	// A cloud custom push hands the provider's endpoint and key to the user's
 	// own maclawsrv, so a hub-service row (this Hub's own API, no real key of
 	// its own) can never serve it. Per kind: each row enforces the same rule
@@ -2467,6 +2501,11 @@ func remapLegacyProfileProviderIDs(profiles *corelib.MaclawLLMProfiles, before, 
 	}
 	if mapped := durableByLegacyID[strings.TrimSpace(profiles.Caption.ProviderID)]; mapped != "" {
 		profiles.Caption.ProviderID = mapped
+	}
+	if profiles.Bubao != nil {
+		if mapped := durableByLegacyID[strings.TrimSpace(profiles.Bubao.ProviderID)]; mapped != "" {
+			profiles.Bubao.ProviderID = mapped
+		}
 	}
 	for _, row := range cloudProfileRows(profiles) {
 		if row == nil {
@@ -2964,6 +3003,7 @@ func rewriteQoderAssignedModels(providers []corelib.MaclawLLMProvider, profiles 
 	rewriteProfile(&profiles.Coding)
 	rewriteProfile(&profiles.CodingImplement)
 	rewriteProfile(&profiles.Caption)
+	rewriteProfile(profiles.Bubao)
 	rewriteProfile(&profiles.Horizon.Manager)
 	rewriteProfile(&profiles.Horizon.Auditor)
 	rewriteProfile(&profiles.Horizon.Executor)
@@ -3026,6 +3066,9 @@ func mergeProfileModelsIntoProviderCatalogs(providers []corelib.MaclawLLMProvide
 	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		add(profiles.Caption.ProviderID, profiles.Caption.Model)
+	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		add(profiles.Bubao.ProviderID, profiles.Bubao.Model)
 	}
 }
 
@@ -3096,6 +3139,9 @@ func uniqueAssignedProfileModels(profiles corelib.MaclawLLMProfiles) []assignedP
 	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		add(maclawLLMProfileCaption, profiles.Caption.ProviderID, profiles.Caption.Model)
+	}
+	if profiles.Bubao != nil && maclawLLMProfileAssigned(*profiles.Bubao) {
+		add("bubao", profiles.Bubao.ProviderID, profiles.Bubao.Model)
 	}
 	for _, row := range []struct {
 		profile string
@@ -3225,6 +3271,7 @@ func (a *App) SaveMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, revision
 	remapLegacyProfileProviderIDs(&profiles, cfg.MaclawLLMProviders, previewProviders)
 	remapLegacyZhipuCodingProfileModels(&profiles, previewProviders)
 	remapOpenCodeProfileModels(&profiles, previewProviders)
+	profiles.Bubao = normalizeBubaoProfile(profiles.Bubao, previewProviders)
 	visionOutcomes, err := a.probeUntestedAssignedProfileModels(profiles, previewProviders)
 	if err != nil {
 		return err
@@ -3248,6 +3295,7 @@ func (a *App) SaveMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, revision
 		remapLegacyProfileProviderIDs(&profiles, beforeIDs, providers)
 		remapLegacyZhipuCodingProfileModels(&profiles, providers)
 		remapOpenCodeProfileModels(&profiles, providers)
+		profiles.Bubao = normalizeBubaoProfile(profiles.Bubao, providers)
 		if err := validateMaclawLLMProfiles(profiles, providers); err != nil {
 			validationErr = err
 			return false

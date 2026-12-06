@@ -3,7 +3,8 @@ import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
 import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
 import { EventsEmit } from '../../../wailsjs/runtime';
-import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
+import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
+import { getPetSkinOption } from '../petSkins';
 import { localizeText } from '../../i18n';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore } from '../../utils/cloudWorkspaceTaskRestore';
@@ -5930,7 +5931,8 @@ export const SidebarTaskManagement = ({
                 pane gets the restore cluster back in the window headers. */}
             {sidebarToggles && <SidebarToggleCluster {...sidebarToggles} lang={lang} />}
             </div>
-            <div className="mc-task-pane__toolbar">
+            <div className="mc-task-pane__toolbar" data-bubao="on" data-tool-gap="1">
+            <span className="mc-task-pane__create-cluster">
             <button
                 type="button"
                 className="mc-task-pane__create-group"
@@ -5952,6 +5954,19 @@ export const SidebarTaskManagement = ({
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
                 <span>{textForLang(lang, 'New task', '新建任务', '新建任務')}</span>
             </button>
+            <button
+                type="button"
+                className="mc-task-pane__bubao"
+                data-testid="task-pane-bubao"
+                aria-label={textForLang(lang, 'Bubao workbench', '布宝工作台', '布寶工作台')}
+                title={textForLang(lang, 'Bubao workbench', '布宝工作台', '布寶工作台')}
+                onClick={() => {
+                    window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH));
+                }}
+            >
+                <img src={getPetSkinOption('ragdoll').image} alt="" />
+            </button>
+            </span>
             <span className="mc-task-pane__toolbar-end">
                 <span className="mc-task-pane__tool-group">
                     <button

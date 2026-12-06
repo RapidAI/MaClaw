@@ -5958,6 +5958,26 @@ export function SetDesktopPetState(arg1, arg2) {
   return window['go']['main']['App']['SetDesktopPetState'](arg1, arg2);
 }
 
+export function SetBubaoPetWorking(arg1) {
+  return window['go']['main']['App']['SetBubaoPetWorking'](arg1);
+}
+
+export function BubaoCreateTask(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['BubaoCreateTask'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function BubaoStopTask(arg1) {
+  return window['go']['main']['App']['BubaoStopTask'](arg1);
+}
+
+export function BubaoSendTaskCommand(arg1, arg2) {
+  return window['go']['main']['App']['BubaoSendTaskCommand'](arg1, arg2);
+}
+
+export function ResolveBubaoAssistantModel(arg1) {
+  return window['go']['main']['App']['ResolveBubaoAssistantModel'](arg1);
+}
+
 export function SetDiarizationEnabled(arg1) {
   return window['go']['main']['App']['SetDiarizationEnabled'](arg1);
 }

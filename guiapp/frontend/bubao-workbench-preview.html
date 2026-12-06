@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>布宝工作台 preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background: #eef3f8; }
+      html body, body #root, #root #App { height: auto; min-height: 100%; overflow: visible; }
+      .bwp-page { box-sizing: border-box; padding: 16px; }
+      .bwp-stage { display: flex; width: 1100px; height: 720px; background: #fff; border: 1px solid #d5e0ef; border-radius: 12px; overflow: hidden; }
+      .bwp-side { width: 380px; flex: 0 0 380px; min-width: 0; height: 100%; overflow: auto; }
+      .bwp-side .mc-task-pane { height: 100%; }
+      .bwp-main { position: relative; flex: 1; min-width: 0; min-height: 0; background: #f7f9fc; }
+      #preview-hint { max-width: 720px; margin: 48px auto; padding: 18px 20px; border: 1px solid #d5e0ef; border-radius: 14px; background: #fff; color: #24364e; font: 14px/1.6 system-ui, sans-serif; }
+    </style>
+</head>
+<body>
+<div id="root"></div>
+<div id="preview-hint" hidden>
+  <strong>请用 vite dev 打开这个预览</strong>
+  <p>本页挂的是 src/dev/bubaoWorkbenchPreview.tsx。在 guiapp/frontend 下运行 npx.cmd vite --port 5190 --strictPort，然后打开 http://localhost:5190/bubao-workbench-preview.html。</p>
+</div>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+  window.__maclawV3Runtime = {
+    Events: { OnMultiple: function () { return function () {}; }, Off: function () {}, Emit: function () {} },
+    Call: { ByName: function () { return Promise.resolve(undefined); } },
+    Window: {},
+    Clipboard: {},
+    Browser: { OpenURL: function () {} },
+  };
+  function bubaoPreviewReply(name) {
+    if (name === 'LoadConfig') return Promise.resolve({});
+    if (name === 'ListExperts' || name === 'ListManagedIndustryExperts') return Promise.resolve('[]');
+    if (name === 'ListLatexTemplates') return Promise.resolve('{"templates":[]}');
+    if (name === 'CloudWorkspaceEntitlement') return Promise.resolve({ enabled: false });
+    if (name === 'GetMaclawLLMProfilePanelState') return Promise.resolve({ providers: [], profiles: {}, revision: 'preview' });
+    if (name === 'BubaoCreateTask') return Promise.resolve({ project_path: 'D:/work/tasks/preview', name: 'preview', status: 'running' });
+    return Promise.resolve(undefined);
+  }
+  window.go = { main: { App: new Proxy({}, { get: function (_target, prop) {
+    if (prop === 'then') return undefined;
+    return function () { return bubaoPreviewReply(String(prop)); };
+  } }) } };
+  (function () {
+    var hint = document.getElementById('preview-hint');
+    var root = document.getElementById('root');
+    if (!hint || !root) return;
+    var moduleState = 'pending';
+    var timer = 0;
+    var observer = new MutationObserver(function () {
+      if (root.children.length > 0) { hint.hidden = true; clearInterval(timer); }
+    });
+    observer.observe(root, { childList: true });
+    var ticks = 0;
+    timer = setInterval(function () {
+      ticks += 1;
+      if (root.children.length > 0) { hint.hidden = true; clearInterval(timer); return; }
+      if (moduleState === 'failed' || moduleState === 'loaded' || ticks > 8) {
+        hint.hidden = false;
+        clearInterval(timer);
+      }
+    }, 1000);
+    window.__MACLAW_PREVIEW_MODULE_FAILED = function () { moduleState = 'failed'; hint.hidden = false; clearInterval(timer); };
+    window.__MACLAW_PREVIEW_MODULE_LOADED = function () { moduleState = 'loaded'; };
+  })();
+</script>
+<script src="./src/dev/bubaoWorkbenchPreview.tsx" type="module"
+        onload="window.__MACLAW_PREVIEW_MODULE_LOADED && window.__MACLAW_PREVIEW_MODULE_LOADED();"
+        onerror="window.__MACLAW_PREVIEW_MODULE_FAILED && window.__MACLAW_PREVIEW_MODULE_FAILED();"></script>
+</body>
+</html>

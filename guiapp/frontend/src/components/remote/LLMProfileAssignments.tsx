@@ -8,6 +8,7 @@ import { panelText } from "../../i18n/mnPanel";
 import { presetProviderDisplayName } from "./presetProviderLabel";
 import { isQoderProvider } from "./providerLogos";
 import type { AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
+import { BubaoModelAssignment } from "./BubaoModelAssignment";
 
 type Profile = { provider_id?: string; model?: string; inherit_assistant?: boolean };
 type RoleAssignment = { provider_id?: string; model?: string; inherit_hub?: boolean };
@@ -51,6 +52,9 @@ type PanelState = {
         cloud_chat?: Profile | null;
         cloud_coding_review?: Profile | null;
         cloud_coding_implement?: Profile | null;
+        // Nil means MaClaw official auto. A custom pin is kept, and runtime
+        // fallback to official auto does not write this row.
+        bubao?: Profile | null;
         foreground?: RoleAssignment;
         background?: RoleAssignment;
         computer_use?: RoleAssignment;
@@ -138,6 +142,7 @@ const cloneProfiles = (profiles: PanelState["profiles"]): PanelState["profiles"]
     cloud_chat: profiles.cloud_chat ? { ...profiles.cloud_chat } : undefined,
     cloud_coding_review: profiles.cloud_coding_review ? { ...profiles.cloud_coding_review } : undefined,
     cloud_coding_implement: profiles.cloud_coding_implement ? { ...profiles.cloud_coding_implement } : undefined,
+    bubao: profiles.bubao ? { ...profiles.bubao } : undefined,
     foreground: { ...(profiles.foreground || {}) },
     background: { ...(profiles.background || {}) },
     computer_use: { ...(profiles.computer_use || {}) },
@@ -1094,6 +1099,16 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     {renderProbeAction("caption")}
                 </div>
             </section>
+
+            {section !== "roles" && (
+                <BubaoModelAssignment
+                    lang={lang}
+                    providers={providers}
+                    profile={draft.bubao}
+                    disabled={controlsLocked}
+                    onChange={(next) => setDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
+                />
+            )}
 
             {showCloudAgent && (
                 <section className="llm-profile-band">
