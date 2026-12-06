@@ -100,6 +100,17 @@ export function desktopStreamWidthOverride(src: string, width: number): string {
     return `${path}?${next.join('&')}${hash}`;
 }
 
+// desktopStreamPageURL keeps only an address that is a player page. The
+// owner's shared desktop is published as a noVNC page, and a device may be
+// named by a raw address (an adb serial); the player paints nothing for
+// anything else, so such an address must never become a stream source.
+export function desktopStreamPageURL(url: string): string {
+    const src = (url || '').trim();
+    if (!src) return '';
+    const page = src.split(/[?#]/)[0];
+    return /\/(vnc|h264)\.html$/.test(page) ? src : '';
+}
+
 export function desktopViewerSrc(vncSrc: string, viewer: DesktopViewer, stream?: DesktopStreamSpec): string {
     return viewer === 'h264' ? h264FrameSrc(vncSrc, stream) : vncSrc;
 }

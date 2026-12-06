@@ -436,12 +436,11 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     noteMiss();
                     return;
                 }
-                if (String(out?.frame_state || '') === 'stale') {
-                    // The device says the screen stopped refreshing. The
-                    // last picture stays; the chip says it is not live.
-                    setStale(true);
-                    return;
-                }
+                // The device's word about the picture. A stale answer may
+                // still carry the picture: those bytes are the last thing
+                // the device showed, and dropping them leaves the panel
+                // empty until the next capture lands.
+                const staleAnswer = String(out?.frame_state || '') === 'stale';
                 if (!out?.image_base64) {
                     if (out?.unchanged) {
                         // The screen did not move. The picture in hand is
@@ -449,7 +448,15 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                         // is missing.
                         missRef.current = 0;
                         shownAtRef.current = Date.now();
-                        setStale(prev => (prev ? false : prev));
+                        if (staleAnswer) setStale(true);
+                        else setStale(prev => (prev ? false : prev));
+                        return;
+                    }
+                    if (staleAnswer) {
+                        // The device says the screen stopped refreshing and
+                        // sent no picture. The last picture stays; the chip
+                        // says it is not live.
+                        setStale(true);
                         return;
                     }
                     noteMiss();
@@ -472,7 +479,8 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     if (sameAsShown) heldRef.current = null;
                     shownAtRef.current = Date.now();
                     missRef.current = 0;
-                    setStale(prev => prev ? false : prev);
+                    if (staleAnswer) setStale(true);
+                    else setStale(prev => prev ? false : prev);
                     return;
                 }
                 const url = `data:${out.mime || 'image/jpeg'};base64,${b64}`;
@@ -500,7 +508,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     // redrawn, so a drag that keeps receiving frames is not
                     // a failed refresh.
                     shownAtRef.current = Date.now();
-                    setStale(false);
+                    setStale(staleAnswer);
                     return;
                 }
                 heldRef.current = null;
@@ -508,7 +516,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 shownSizeRef.current = size;
                 shownAtRef.current = Date.now();
                 tokenRef.current = token;
-                setStale(false);
+                setStale(staleAnswer);
                 setFrame(url);
                 setInfo(nextInfo);
             } catch {

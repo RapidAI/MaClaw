@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DESKTOP_VIEWER_KEY, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer } from './desktopViewer';
+import { DESKTOP_VIEWER_KEY, desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer } from './desktopViewer';
 
 describe('desktop viewer', () => {
     afterEach(() => localStorage.removeItem(DESKTOP_VIEWER_KEY));
@@ -37,6 +37,18 @@ describe('desktop viewer', () => {
         // noVNC ignores the spec, and a non-vnc page never gains params.
         expect(desktopViewerSrc(vnc, 'vnc', { w: 800, fps: 5 })).toBe(vnc);
         expect(desktopViewerSrc('http://x/other.html?a=1', 'h264', { w: 800 })).toBe('http://x/other.html?a=1');
+    });
+
+    it('keeps only a player page as a stream source', () => {
+        expect(desktopStreamPageURL('http://hub.example/api/v1/desktop-handoff/abc/vnc.html?view_only=1'))
+            .toBe('http://hub.example/api/v1/desktop-handoff/abc/vnc.html?view_only=1');
+        expect(desktopStreamPageURL('http://hub.example/api/v1/desktop-handoff/abc/h264.html'))
+            .toBe('http://hub.example/api/v1/desktop-handoff/abc/h264.html');
+        // An adb serial or any other raw address is not a page: the player
+        // would paint nothing for it.
+        expect(desktopStreamPageURL('127.0.0.1:28006')).toBe('');
+        expect(desktopStreamPageURL('http://x/other.html?a=1')).toBe('');
+        expect(desktopStreamPageURL('')).toBe('');
     });
 
     it('normalizes the native surface width to an even bounded encoder width', () => {

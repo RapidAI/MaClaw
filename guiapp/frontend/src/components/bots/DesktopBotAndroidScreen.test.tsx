@@ -100,6 +100,20 @@ describe('DesktopBotAndroidScreen', () => {
         expect(screen.getByText('1080×2400')).toBeTruthy();
     });
 
+    it('paints the picture a stale answer carries', async () => {
+        // A device that stopped refreshing still sends the last picture.
+        // Dropping those bytes leaves the panel empty until the next
+        // capture lands, so the tablet looked black on every reopen
+        // (2026-12-06).
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame({ frame_state: 'stale', age_ms: 263828 }));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
+        const img = screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement;
+        expect(img.src).toContain('data:image/jpeg;base64,aGVsbG8=');
+        // The picture is on screen, and the chip says it is not live.
+        expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy();
+    });
+
     it('polls again well before the old 1500ms PNG interval', async () => {
         vi.useFakeTimers();
         vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());

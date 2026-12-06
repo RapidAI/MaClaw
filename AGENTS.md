@@ -3830,3 +3830,22 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **Hub 读不到微信状态不能静默**：`bot_im.go` 里两条 warning 合并（`strings.Join(warnings, "; ")`）。
   之前失败被丢掉，面板看上去就是「没状态」，和「未连接」读起来一样。
 
+## 平板/手机泳道的画面只认设备自己（guiapp, 2026-12-06）
+
+- 手机/平板 bot 的画面是**那台设备自己的轮询帧**（`POST /api/v1/bots/<id>/desktop/frame`）。
+  Hub 对 android bot 的 watch 一律回空 `novnc_url`——"an adb serial must never travel as
+  novnc_url; the GUI starts its frame polling"（`hub/internal/botmgmt/desktop_picture.go`）。
+  这条泳道没有页面地址可用，不要给它找一个。
+- 泳道**不许借**共享屏幕簿（`screenByBot`）里的地址：`GET /api/v1/bots/<id>/desktop`、
+  handoff 通知、模式切换写进去的都是**owner 的共享桌面**，不是那台设备。借了有两层坏处：
+  画面里出现别人的屏幕；而且 `streamURL` 一非空，观看器就停掉帧轮询（`streamOnRef`），
+  唯一能拿到设备的通道被掐断，面板只剩一块空灰舞台（2026-12-06 平板不显示）。
+- 设备自己的地址单放在 `androidDeviceByBot`（只由该 bot 的 watch 写，设备睡着/停屏时清掉），
+  且必须经 `desktopStreamPageURL` 判定为播放器页面（`vnc.html`/`h264.html`）才允许当流地址。
+  adb serial 这类原始地址不是页面，喂给播放器只会画不出东西。
+- `frame_state:"stale"` 的应答**照样画出它带的图片字节**（同时标 stale）。丢掉这些字节，
+  重开面板的头几秒就是空白（2026-12-06）。
+- 回归测试：`DesktopBotWorkspace.test.tsx`「shows the tablet itself, not the shared desktop
+  the screen route answers with」「keeps a raw device address out of the tablet lane」；
+  `DesktopBotAndroidScreen.test.tsx`「paints the picture a stale answer carries」；
+  `desktopViewer.test.ts`「keeps only a player page as a stream source」。

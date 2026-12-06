@@ -4786,6 +4786,52 @@ describe('DesktopBotWorkspace', () => {
         expect(caption?.querySelector('svg')).toBeTruthy();
     });
 
+    it('shows the tablet itself, not the shared desktop the screen route answers with', async () => {
+        // The screen route answers with the owner's shared desktop for a bot
+        // that has no page of its own. A tablet lane that streamed that
+        // address showed a different screen and stopped the frame poll, so
+        // the panel stayed empty (2026-12-06).
+        listBots.mockResolvedValue([
+            { id: 'bot_tab', title: '平板Bot', description: '', instance_id: 'inst_t', desktop_mode: 'isolated', desktop_type: 'android_tablet' },
+            { id: 'bot_lin', title: '值班', description: '', instance_id: 'inst_l', desktop_mode: 'shared' },
+        ]);
+        watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'running', desktop_type: 'android_tablet' });
+        getScreen.mockResolvedValue({ novnc_url: 'https://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1', user_control: false, desktop_mode: 'shared' });
+        androidFrame.mockResolvedValue({ desktop_state: 'running', desktop_type: 'android_tablet', device_name: 'Android 平板', orientation_name: '横屏', width: 1920, height: 1200, image_base64: 'aGVsbG8=', mime: 'image/png' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_tab');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-computer'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
+        // The borrowed address is not the device: no video stream in this
+        // lane, and the polled frame is the picture.
+        expect(screen.queryByTestId('desktop-bot-android-stream')).toBeNull();
+        expect(androidFrame).toHaveBeenCalledWith('bot_tab');
+    });
+
+    it('keeps a raw device address out of the tablet lane', async () => {
+        // Hub answers an android watch with no page at all — an adb serial
+        // must never travel as one. If a raw address ever arrives, it is
+        // not a player page: the stream would paint nothing and the lane
+        // would go dark again (2026-12-06).
+        listBots.mockResolvedValue([
+            { id: 'bot_tab', title: '平板Bot', description: '', instance_id: 'inst_t', desktop_mode: 'isolated', desktop_type: 'android_tablet' },
+        ]);
+        watchBot.mockResolvedValue({ novnc_url: '127.0.0.1:28006', user_control: false, desktop_mode: 'isolated', desktop_state: 'running', desktop_type: 'android_tablet' });
+        getScreen.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated' });
+        androidFrame.mockResolvedValue({ desktop_state: 'running', desktop_type: 'android_tablet', device_name: 'Android 平板', orientation_name: '横屏', width: 1920, height: 1200, image_base64: 'aGVsbG8=', mime: 'image/png' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_tab');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-computer'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
+        // The polled frame is the picture: no stream box over it.
+        expect(screen.queryByTestId('desktop-bot-android-stream')).toBeNull();
+        expect(androidFrame).toHaveBeenCalledWith('bot_tab');
+    });
+
     it('renders the device default, not the saved pre-device computer default', async () => {
         // Bots created before a bot could be a phone or tablet carry the
         // computer default description; the list says what the bot is now.

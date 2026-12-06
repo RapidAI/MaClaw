@@ -135,7 +135,7 @@ import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopCo
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
 import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
 import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
-import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
+import { desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
 import { wakeFailureReason } from './desktopWake';
@@ -3745,6 +3745,21 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         onboardingByBot[botId] ?? desktopBotOnboardingPhase(userId, botId);
     const [liveDesktop, setLiveDesktop] = useState<Record<string, LiveDesktop | undefined>>({});
     const [screenByBot, setScreenByBot] = useState<Record<string, BotScreen>>({});
+    // The address of the device behind a phone or tablet bot, taken from
+    // that bot's own watch. It is kept apart from screenByBot on purpose:
+    // screenByBot is the shared-screen book, and the screen route, a
+    // handoff notice or a mode flip can put the owner's desktop there. A
+    // tablet lane that read that address streamed a different screen and,
+    // because a live stream stops the frame poll, also stopped the poll
+    // that carries the device (2026-12-06).
+    const [androidDeviceByBot, setAndroidDeviceByBot] = useState<Record<string, string>>({});
+    // The device is asleep or its screen stopped: its address goes with it.
+    const forgetAndroidDevice = (botId: string) => setAndroidDeviceByBot(prev => {
+        if (!(botId in prev)) return prev;
+        const next = { ...prev };
+        delete next[botId];
+        return next;
+    });
     const [screenPick, setScreenPick] = useState('mine');
     const [screenPickTouched, setScreenPickTouched] = useState(false);
     const [handoffNotice, setHandoffNotice] = useState<{ botId: string; reason: string; url: string } | null>(null);
@@ -4599,13 +4614,19 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             : stageRef.current?.clientWidth || embedded || globalThis.innerWidth || 1280;
         return desktopStreamWidthForSurface(cssWidth * px);
     };
-    // A phone or tablet picture is its H.264 stream when the desktop
-    // published one. The frame route stays the fallback: the viewer falls
-    // back to it when the stream keeps failing.
+    // A phone or tablet picture is the polled frame of that device.
+    //
+    // The lane may stream only the address the bot's OWN watch named, and
+    // only when that address is a player page. The shared screen book
+    // holds the owner's desktop for a bot that has no page of its own: a
+    // tablet lane that read it streamed a different screen and, because a
+    // live stream stops the frame poll, also stopped the poll that
+    // carries the device (2026-12-06).
+    const androidDeviceURL = selectedAndroid ? (androidDeviceByBot[selected?.id || ''] || '') : '';
     const androidStreamSource = useMemo(() => {
-        if (!selectedAndroid || !shownDesktopUrl) return '';
-        return h264FrameSrc(shownDesktopUrl);
-    }, [selectedAndroid, shownDesktopUrl]);
+        const page = desktopStreamPageURL(androidDeviceURL);
+        return page ? h264FrameSrc(page) : '';
+    }, [androidDeviceURL]);
 
     const desktopFrameSource = useMemo(() => {
         const stream = { w: desktopStageStreamWidth(false), ...(stageInteractive ? {} : { fps: 10 }) };
@@ -5437,6 +5458,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         if (!existing?.url) return prev;
                         return { ...prev, [botId]: { ...existing, url: '' } };
                     });
+                    // The device is not up: its own address is dead too.
+                    forgetAndroidDevice(botId);
                     return;
                 }
                 if (picture.state !== 'running' || (!picture.url && !picture.android)) {
@@ -5459,6 +5482,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         if (!existing?.url) return prev;
                         return { ...prev, [botId]: { ...existing, url: '' } };
                     });
+                    // The screen is not running: the device's own address
+                    // would point at a picture that is gone.
+                    forgetAndroidDevice(botId);
                     setAsleepByBot(prev => {
                         const down = picture.state === 'asleep' || picture.state === 'display_stopped';
                         if (!!prev[botId] === down) return prev;
@@ -5551,8 +5577,29 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 }
                 if (view?.desktop_mode === 'isolated' || view?.desktop_mode === 'shared') {
                     const mode = desktopModeOf(view.desktop_mode);
+                    // A phone or tablet has no page at all: its picture is
+                    // the polled frame of that device. A page address here
+                    // would be another screen (the owner's shared desktop),
+                    // and the tablet lane would show it instead of the
+                    // device.
+                    const android = isAndroidDesktopType(view?.desktop_type);
+                    if (android) {
+                        // The watch names this bot's own device, and nothing
+                        // else does. Hub answers an android watch with no
+                        // page at all — an adb serial must never travel as
+                        // novnc_url — so this is empty today and the lane
+                        // runs on the polled frame.
+                        setAndroidDeviceByBot(prev => (prev[botId] === (url || '') ? prev : { ...prev, [botId]: url || '' }));
+                    }
                     setScreenByBot(prev => {
                         const existing = prev[botId];
+                        if (android) {
+                            // The shared-screen book keeps the mode only. A
+                            // phone or tablet has no page, and the address
+                            // that would land here is the owner's desktop.
+                            if (existing && existing.mode === mode && !existing.url) return prev;
+                            return { ...prev, [botId]: { url: '', mode } };
+                        }
                         if (existing && existing.mode === mode && (existing.url === url || !url)) return prev;
                         return { ...prev, [botId]: { url: url || existing?.url || '', mode } };
                     });
@@ -5614,6 +5661,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         void (async () => {
             const loaded = await Promise.all(ids.map(async id => {
                 try {
+                    // A phone or tablet has no page: this route answers with
+                    // the owner's shared desktop, which is not that device.
+                    // Its picture is the polled frame of the device itself.
+                    if (isAndroidDesktopType(botsRef.current.find(item => item.id === id)?.desktopType)) return null;
                     const view = await GetDesktopBotScreen(id) as { novnc_url?: string; desktop_mode?: string } | undefined;
                     const saved = desktopModeOf(botsRef.current.find(item => item.id === id)?.desktopMode);
                     return [id, { url: await desktopPictureURL(view), mode: view?.desktop_mode ? desktopModeOf(view.desktop_mode) : saved }] as const;
@@ -6686,6 +6737,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setScreenPick(pick);
         setHandBackError('');
         if (pick === 'mine' || screenByBot[pick]?.url) return;
+        // A phone or tablet has no page of its own: the screen route would
+        // answer with the owner's shared desktop, which is not that device.
+        // Its picture is the polled frame of the device itself.
+        if (isAndroidDesktopType(botsRef.current.find(item => item.id === pick)?.desktopType)) {
+            setScreenByBot(prev => (prev[pick]?.url ? { ...prev, [pick]: { ...prev[pick], url: '' } } : prev));
+            return;
+        }
         void GetDesktopBotScreen(pick).then(async view => {
             const url = await desktopPictureURL(view);
             setScreenByBot(prev => ({
