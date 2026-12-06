@@ -137,6 +137,16 @@ type Service struct {
 	// so the implementation must be idempotent on n.ID.
 	CommitmentNotificationDeliverer func(ctx context.Context, n NotificationOutbox, c Commitment, sendToUser string) error
 
+	// RestartNoticeDeliverer publishes the one line the person sees when a
+	// restart interrupts a task and the task continues by itself. The
+	// session record the service writes is a receipt nobody reads; the
+	// chat is the hub's say channel, so without this the person sees
+	// nothing until the continued task finally reports. Hosts install this
+	// hook; a failed delivery is logged and never stops the continuation.
+	// attempt is the continuation count of this run, so a later restart of
+	// the same run is a new line and not a repeat of the first one.
+	RestartNoticeDeliverer func(ctx context.Context, run Run, attempt int, text string) error
+
 	// CommitmentControlHandler mirrors a successful user control command into
 	// host-owned executors. MaClawSrv uses it to pause/resume/delete the durable
 	// scheduler row behind a timer commitment. It is best-effort after the

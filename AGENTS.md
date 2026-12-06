@@ -3570,6 +3570,76 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   `TestTheContinuationAdoptsTheFreshTrajectory`,
   `TestAnAdmittedRunContinuesFromDurableMaterialAfterAnotherRestart`.
 
+## The restart line reaches the chat (2026-12-06)
+
+- A service restart speaks ONE line to the person, and it has to reach the
+  CHAT. The session record (`as_messages`) is the durable receipt nobody
+  reads; the chat is the hub's say channel. `sayRestart` used to write the
+  session record only, so a restart looked like silence until the continued
+  task finally reported.
+- The host owns the chat, so the service exposes a hook:
+  `Service.RestartNoticeDeliverer func(ctx context.Context, run Run, attempt int, text string) error`
+  (`corelib/agentservice/service.go`). `sayRestart` (the resume line) and
+  `endInterrupted` (the stop line) both call it through
+  `offerRestartNotice`. A failed delivery is logged and NEVER stops the
+  continuation — the line is a courtesy, the task does not depend on it.
+- The chat key mirrors the session-side dedup identity (run, attempt, text):
+  `restart-notice:<runId>:<attempt>:<fnv32a(text)>` in
+  `MaClawSrv/desktop_restart_notice.go`. The same line offered twice lands
+  on the same key and stays one bubble; a LATER interruption of the same run
+  (a different attempt, or a different sentence) gets its own key, because
+  that is a real event and not a repeat.
+- The stop line depends on whether the DUTY is still alive:
+  `commitmentKeepsGoing` (the commitment is neither completed nor closed, and
+  it is not waiting on the person — `user_pause`/`user_input`/`manual_review`
+  — so it is open, in progress, or waiting for the worker or a timer) →
+  `restartNoticeKeptGoing`
+  (「服务刚重启，这项任务没丢。要我接着做的话说一声。」). Otherwise the final
+  `restartNoticeStopped` (「这项任务被服务重启打断了，没法接着做。」) stays.
+  A live duty announced as lost was the second half of the original bug.
+- A run that ended because of a restart NEVER speaks through the commitment
+  channel: `restartRunSpokeForItself` (run status `interrupted` +
+  `runInterruptedError`, or `failed` + `runRestartStoppedError`) makes
+  `queueCommitmentRunNotification` skip it, and
+  `commitmentNotificationNeedsDelivery` refuses a row queued before that
+  rule existed. The decision MUST be made at QUEUE time: the resume flips
+  the same run row to running before the outbox row is read, so a
+  delivery-time decision would race with it.
+- The commitment channel could not carry the restart line anyway: the outbox
+  row id is `notice:<commitment>:<run>`, so a run has exactly ONE
+  commitment notice — the one that says the task is done. The restart line
+  rides the restart notice, and the final result rides the commitment
+  notice.
+- A resume that is DEFERRED (the person paused the duty, or the duty is under
+  manual review) stays silent on purpose: the person already knows why, and
+  the ask was delivered when the commitment entered that state. Nothing about
+  the interruption is repeated for it.
+- The hub collapses a line it already said within `sayWindow` (30 minutes)
+  and caps a bot at `sayPerHour` (12) says an hour. Several tasks interrupted
+  by ONE restart therefore leave ONE line in the chat, and a rate-limited line
+  (429) is a real failure, not a finished notice.
+- MaClawSrv installs the hook next to the commitment one
+  (`installDesktopRestartNotice(svc)` in `MaClawSrv/main.go`): it posts
+  `POST /api/v1/desktop-services/say` with `message_kind=outcome`, an empty
+  room, and the key above. A bot without `hub_user_id` is skipped (no feed
+  to read a say in), and an `ALREADY_SAID`/409 from the hub is a FINISHED
+  notice, not a failed delivery.
+- A host that does not install the hook keeps the line in the session record
+  only: the person reads nothing until the task reports on its own. The hook
+  is therefore required for a person-visible restart line.
+- Tests: `corelib/agentservice/restart_notice_test.go`
+  (`TestTheRestartNoticeIsOfferedToTheChat`,
+  `TestTheStopLineIsOfferedToTheChat`,
+  `TestTheStopLineSaysTheTaskIsNotLostWhenTheCommitmentIsAlive`,
+  `TestTheStopLineStaysFinalWithoutALiveCommitment`,
+  `TestARestartEndedRunDoesNotAlsoProduceACommitmentNotice`,
+  `TestARestartEndedRunIsNotDeliveredByTheCommitmentChannel`) and
+  `MaClawSrv/desktop_restart_notice_test.go`
+  (`TestDesktopRestartNoticePostsStableKey`,
+  `TestDesktopRestartNoticeKeyMirrorsTheSessionDedupIdentity`,
+  `TestDesktopRestartNoticeToleratesTheHubSayingAlreadySaid`,
+  `TestDesktopRestartNoticeSkipsNonHub`).
+
 ## Commitment forward-path recovery (v12817, 2026-12-04)
 
 - A commitment is not finished merely because its run row ended: it must keep

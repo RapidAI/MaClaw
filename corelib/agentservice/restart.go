@@ -136,6 +136,17 @@ func restartPersonAsk(s *Service, run Run) string {
 // restartNoticeStopped is the sentence when that task cannot be continued.
 const restartNoticeStopped = "这项任务被服务重启打断了，没法接着做。"
 
+// restartNoticeKeptGoing is the sentence when THIS run cannot continue but
+// the duty is still open: the task was not lost, and the person can ask for
+// the continuation. Saying "没法接着做" there is what made a task that was
+// still alive read as dead.
+const restartNoticeKeptGoing = "服务刚重启，这项任务没丢。要我接着做的话说一声。"
+
+// runRestartStoppedError marks a run that a restart ended on purpose. The
+// commitment's own waiting notice is not repeated for such a run: the run
+// speaks for itself, with the resume line or the stop line.
+const runRestartStoppedError = "interrupted by restart"
+
 // RunHaltedError ends a run with a sentence the person can see. It is not a
 // cancel and not a model retry.
 type RunHaltedError struct {
@@ -588,7 +599,10 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 		return false
 	}
 	_ = inst
-	s.sayRestart(p, cp.InstanceID, cp.SessionID, run.ID, cp.Attempts, restartNoticeContinue)
+	notice := run
+	notice.InstanceID = cp.InstanceID
+	notice.SessionID = cp.SessionID
+	s.sayRestart(p, notice, cp.Attempts, restartNoticeContinue)
 	meta := map[string]string{"restart_resume": "1", "restart_from": run.ID}
 	// A timer firing is its own recovery task. Dropping bot_origin here made
 	// the continuation look like the long-lived chat, so the 90-minute span
@@ -957,17 +971,35 @@ func commitmentEnvironmentRecoveryBrief(raw string) string {
 	return strings.Join(parts, "；")
 }
 
-func (s *Service) sayRestart(p Principal, instanceID, sessionID, runID string, attempt int, text string) {
+// sayRestart writes the one line the person sees when a task goes on after
+// the service process comes back. The session record is the durable receipt;
+// the CHAT is the hub's say channel, so the line is offered to the host as
+// well. Without that the person sees nothing until the continued task
+// finally reports, and a restart looks like silence.
+func (s *Service) sayRestart(p Principal, run Run, attempt int, text string) {
 	msg := Message{
-		ID: NewID("msg"), SessionID: sessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID,
+		ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
 		Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
 		Metadata: map[string]string{
 			"send_to_user": text, "restart_notice": "1",
-			"restart_run_id": runID, "restart_attempt": strconv.Itoa(attempt),
+			"restart_run_id": run.ID, "restart_attempt": strconv.Itoa(attempt),
 		},
 		CreatedAt: s.now(),
 	}
 	_ = s.store.SaveMessage(msg)
+	s.offerRestartNotice(run, attempt, text)
+}
+
+// offerRestartNotice hands the restart line to the host, which speaks it
+// into the chat. A failed delivery is logged and never stops anything: the
+// line is a courtesy, the task does not depend on it.
+func (s *Service) offerRestartNotice(run Run, attempt int, text string) {
+	if s == nil || s.RestartNoticeDeliverer == nil {
+		return
+	}
+	if err := s.RestartNoticeDeliverer(context.Background(), run, attempt, text); err != nil {
+		log.Printf("[agentservice] restart notice for run %s was not delivered: %v", run.ID, err)
+	}
 }
 
 // restartAttemptOf is the number of continuations this run already had.
@@ -1005,6 +1037,52 @@ func (s *Service) restartNoticeSent(sessionID, runID string, attempt int, text s
 		return m.ID, true
 	}
 	return "", false
+}
+
+// restartRunSpokeForItself reports whether this run already spoke to the
+// person about its own interruption. The restart notice carries that line
+// (the resume line or the stop line), so the commitment's own notification
+// would be a second bubble about the same interruption.
+func restartRunSpokeForItself(run *Run) bool {
+	if run == nil {
+		return false
+	}
+	switch run.Status {
+	case RunStatusInterrupted:
+		return strings.TrimSpace(run.Error) == runInterruptedError
+	case RunStatusFailed:
+		return strings.TrimSpace(run.Error) == runRestartStoppedError
+	}
+	return false
+}
+
+// commitmentKeepsGoing reports whether the duty this run belonged to is still
+// live: the commitment is neither completed nor closed, and it is not waiting
+// on the person (user_pause, user_input, manual_review). Such a duty is
+// open, in progress, or waiting for the worker or a timer, so it is picked up
+// again and the task continues even when THIS run cannot. A duty the person
+// paused, or one that waits for the person, is not continuing on its own and
+// must not be announced as if it were.
+func (s *Service) commitmentKeepsGoing(run Run) bool {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return false
+	}
+	commitment, err := db.CommitmentForRun(context.Background(), run.ID)
+	if err != nil {
+		return false
+	}
+	switch commitment.Status {
+	case CommitmentStatusCompleted, CommitmentStatusClosed:
+		return false
+	}
+	if commitment.Status == CommitmentStatusWaiting {
+		switch commitment.WaitReason {
+		case CommitmentWaitUserPause, CommitmentWaitUserInput, CommitmentWaitManualReview:
+			return false
+		}
+	}
+	return true
 }
 
 // interruptedCompletionAssessment asks whether the interrupted run had, in
@@ -1053,7 +1131,7 @@ func (s *Service) interruptedCompletionAssessment(run *Run) (CommitmentVerificat
 
 func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	outcome := TaskOutcomeBlocked
-	evidence := "interrupted by restart"
+	evidence := runRestartStoppedError
 	verificationFacts := ""
 	var recoveredVerification CommitmentVerificationInput
 	if assessment, complete := s.interruptedCompletionAssessment(&run); complete {
@@ -1065,6 +1143,13 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 			evidence = "host measurements show the commitment was already complete"
 		}
 		verificationFacts = MarshalVerificationFacts(s.durableRunVerificationFacts(run))
+	}
+	if text == restartNoticeStopped && s.commitmentKeepsGoing(run) {
+		// The duty is still open: the commitment keeps a forward edge, so
+		// the task was not lost even though THIS run cannot continue.
+		// Saying "没法接着做" here is what made a task that was still
+		// alive read as dead.
+		text = restartNoticeKeptGoing
 	}
 	attempt := restartAttemptOf(run)
 	msg := Message{
@@ -1090,7 +1175,7 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	}
 	completed := s.now()
 	run.Status = RunStatusFailed
-	run.Error = "interrupted by restart"
+	run.Error = runRestartStoppedError
 	run.CompletedAt = &completed
 	run.AssistantMessageID = msg.ID
 	if run.Metadata == nil {
@@ -1103,6 +1188,12 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	}
 	run.Metadata["send_to_user"] = text
 	_ = s.store.SaveRun(run)
+	// The line the person reads is the chat, not this session record. The
+	// restart notice is the ONLY channel for it: the commitment's own
+	// notification is skipped for a run that ended because of a restart
+	// (queueCommitmentRunNotification), so without this the person would
+	// read nothing at all about the interruption.
+	s.offerRestartNotice(run, attempt, text)
 	// A restart resume can itself fail before another execution attempt is
 	// admitted. The original lease has usually been expired by startup
 	// reconciliation, so project the terminal outcome through the recovery

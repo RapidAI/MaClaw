@@ -1248,6 +1248,17 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	if db == nil || run == nil {
 		return
 	}
+	// A run that ended because of a restart speaks through the restart
+	// notice: the resume line ("服务刚重启，这项任务接着做。") or the stop
+	// line. The commitment's own notification ("任务执行中断，服务会尝试
+	// 恢复…", or the same sentence a second time) would be a second
+	// bubble about the same interruption, so it is never queued. The
+	// decision is made HERE, where the run's terminal state is known:
+	// deciding it at delivery time would race with the resume, which flips
+	// the same row to running before the outbox row is read.
+	if restartRunSpokeForItself(run) {
+		return
+	}
 	c, err := db.GetCommitment(context.Background(), lease.CommitmentID)
 	if err != nil {
 		return
@@ -1422,7 +1433,17 @@ func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, insta
 		return true
 	}
 	run, err := s.store.GetRun(c.TenantID, c.UserID, instanceID, runID)
-	if err != nil || strings.TrimSpace(run.UserMessageID) == "" {
+	if err != nil {
+		return true
+	}
+	// A run that ended because of a restart is not queued for this notice
+	// at all (queueCommitmentRunNotification): the restart notice speaks
+	// for it. This guard covers a row that was queued before that rule
+	// existed.
+	if restartRunSpokeForItself(&run) {
+		return false
+	}
+	if strings.TrimSpace(run.UserMessageID) == "" {
 		return true
 	}
 	msg, err := s.store.GetMessage(run.SessionID, run.UserMessageID)
