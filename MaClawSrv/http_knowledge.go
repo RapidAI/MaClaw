@@ -27,7 +27,12 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
-const maxReadableKnowledgeSourcesPerScope = 5000
+// maxReadableKnowledgeSourcesPerScope caps one scope of the readable
+// source list. A scope that reaches the cap may hold more rows than were
+// shown, and the list says so instead of letting a caller read a missing
+// row as a deleted note.
+var maxReadableKnowledgeSourcesPerScope = 5000
+
 const maxKnowledgeArchiveFiles = 2000
 const maxKnowledgeUploadFiles = 20
 const maxKnowledgePackageJSONBodyBytes int64 = 50 << 20
@@ -1587,7 +1592,7 @@ func (s *HTTPServer) handleKnowledgeListSources(w http.ResponseWriter, r *http.R
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	sources, err := s.listReadableKnowledgeSources(ctx, p)
+	sources, truncated, err := s.listReadableKnowledgeSourcesWithTruncation(ctx, p)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), fmt.Sprintf("list sources failed: %v", err))})
 		return
@@ -1595,6 +1600,10 @@ func (s *HTTPServer) handleKnowledgeListSources(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"sources": sanitizeKnowledgeSourcesForAPI(s.svc.DataRoot(), sources),
 		"total":   len(sources),
+		// A truncated list is not evidence that the rows it does not show
+		// are gone: the desktop's sync must not read a missing row as a
+		// deleted note.
+		"truncated": truncated,
 	})
 }
 
@@ -2023,12 +2032,23 @@ func (s *HTTPServer) canReadSource(ctx context.Context, source knowledge.Source,
 }
 
 func (s *HTTPServer) listReadableKnowledgeSources(ctx context.Context, p agentservice.Principal) ([]knowledge.Source, error) {
+	sources, _, err := s.listReadableKnowledgeSourcesWithTruncation(ctx, p)
+	return sources, err
+}
+
+// listReadableKnowledgeSourcesWithTruncation reads the readable sources and
+// says whether the list was cut short by the per-scope cap. A scope that
+// returned exactly the cap may hold more rows than were shown, and a caller
+// that treats a missing row as a deleted one would then delete a note that
+// is still there.
+func (s *HTTPServer) listReadableKnowledgeSourcesWithTruncation(ctx context.Context, p agentservice.Principal) ([]knowledge.Source, bool, error) {
 	store := s.knowledgeMgr.Store()
 	if store == nil {
-		return nil, fmt.Errorf("knowledge store is not configured")
+		return nil, false, fmt.Errorf("knowledge store is not configured")
 	}
 	var merged []knowledge.Source
 	seen := map[string]struct{}{}
+	truncated := false
 	scopes := []knowledgeScope(nil)
 	tenantID := strings.TrimSpace(p.TenantID)
 	userID := strings.TrimSpace(p.UserID)
@@ -2045,7 +2065,10 @@ func (s *HTTPServer) listReadableKnowledgeSources(ctx context.Context, p agentse
 		}
 		sources, err := store.ListSources(ctx, opts)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(sources) >= maxReadableKnowledgeSourcesPerScope {
+			truncated = true
 		}
 		for _, source := range sources {
 			if _, ok := seen[source.ID]; ok {
@@ -2058,7 +2081,7 @@ func (s *HTTPServer) listReadableKnowledgeSources(ctx context.Context, p agentse
 	sort.SliceStable(merged, func(i, j int) bool {
 		return merged[i].UpdatedAt.After(merged[j].UpdatedAt)
 	})
-	return merged, nil
+	return merged, truncated, nil
 }
 
 // canAccessSource checks if the principal owns the given source.

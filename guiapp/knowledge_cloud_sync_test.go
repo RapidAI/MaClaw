@@ -9,6 +9,7 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,13 +22,22 @@ import (
 )
 
 type fakeKnowledgeCloud struct {
-	mu         sync.Mutex
-	rows       []knowledgeCloudSourceRow
-	imports    [][]knowledgeCloudSourceRow
-	idemKeys   []string
-	deleted    []string
-	nextID     int
-	importJobs map[string]string // job id -> status
+	mu       sync.Mutex
+	rows     []knowledgeCloudSourceRow
+	imports  [][]knowledgeCloudSourceRow
+	idemKeys []string
+	deleted  []string
+	nextID   int
+	jobSeq   int
+	// importJobs holds what the server reports about one import job: its
+	// status and the cloud ids the package entries landed on.
+	importJobs map[string]knowledgeCloudJobStatus
+	// truncated makes the fake report that the list it shows is only part
+	// of the library, the way a library past the server's page cap does.
+	truncated bool
+	// importSkips makes the fake report that the last entries of the batch
+	// did not land, the way a skipped or cancelled import does.
+	importSkips int
 }
 
 func (f *fakeKnowledgeCloud) serveImport(idempotencyKey string, body []byte) string {
@@ -39,43 +49,66 @@ func (f *fakeKnowledgeCloud) serveImport(idempotencyKey string, body []byte) str
 	defer f.mu.Unlock()
 	f.imports = append(f.imports, pkg.Sources)
 	f.idemKeys = append(f.idemKeys, idempotencyKey)
-	for _, item := range pkg.Sources {
+	status := knowledgeCloudJobStatus{Status: "succeeded"}
+	status.Result.Total = len(pkg.Sources)
+	landed := pkg.Sources
+	if f.importSkips > 0 && len(landed) > 0 {
+		drop := f.importSkips
+		if drop > len(landed) {
+			drop = len(landed)
+		}
+		for _, item := range landed[len(landed)-drop:] {
+			status.Result.SkippedSourceIDs = append(status.Result.SkippedSourceIDs, item.ID)
+		}
+		landed = landed[:len(landed)-drop]
+		status.Result.Skipped = drop
+	}
+	for _, item := range landed {
 		f.nextID++
+		cloudID := fmt.Sprintf("srv_%d", f.nextID)
 		f.rows = append(f.rows, knowledgeCloudSourceRow{
-			ID:          "srv_" + string(rune('a'+f.nextID-1)),
-			Kind:        item.Kind,
-			Title:       item.Title,
-			URI:         item.URI,
-			Status:      "active",
-			ContentHash: item.ContentHash,
+			ID:     cloudID,
+			Kind:   item.Kind,
+			Title:  item.Title,
+			URI:    item.URI,
+			Status: "active",
+			// MaClawSrv rewrites the row on the way in, so the hash the
+			// server reports is not the hash this computer knows.
+			ContentHash: "srv-" + item.ContentHash,
 			MachineID:   item.MachineID,
 		})
+		status.Result.ImportedSourceIDs = append(status.Result.ImportedSourceIDs, cloudID)
 	}
-	job := "job_" + string(rune('a'+f.nextID-1))
+	status.Result.Imported = len(landed)
+	f.jobSeq++
+	job := fmt.Sprintf("job_%d", f.jobSeq)
 	if f.importJobs == nil {
-		f.importJobs = map[string]string{}
+		f.importJobs = map[string]knowledgeCloudJobStatus{}
 	}
-	f.importJobs[job] = "succeeded"
+	f.importJobs[job] = status
 	return job
 }
 
-func (f *fakeKnowledgeCloud) ListSources(ctx context.Context) ([]knowledgeCloudSourceRow, error) {
+func (f *fakeKnowledgeCloud) ListSources(ctx context.Context) (knowledgeCloudSourceList, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]knowledgeCloudSourceRow{}, f.rows...), nil
+	return knowledgeCloudSourceList{
+		Rows:      append([]knowledgeCloudSourceRow{}, f.rows...),
+		Truncated: f.truncated,
+	}, nil
 }
 
 func (f *fakeKnowledgeCloud) ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (string, error) {
 	return f.serveImport(idempotencyKey, pkg), nil
 }
 
-func (f *fakeKnowledgeCloud) JobStatus(ctx context.Context, jobID string) (string, error) {
+func (f *fakeKnowledgeCloud) JobStatus(ctx context.Context, jobID string) (knowledgeCloudJobStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if status, ok := f.importJobs[jobID]; ok {
 		return status, nil
 	}
-	return "failed", nil
+	return knowledgeCloudJobStatus{Status: "failed"}, nil
 }
 
 func (f *fakeKnowledgeCloud) DeleteSource(ctx context.Context, cloudID string) error {
@@ -113,6 +146,19 @@ func saveSyncText(t *testing.T, store *knowledge.SQLiteStore, machine, text stri
 	t.Helper()
 	source, err := store.SaveText(context.Background(), knowledge.TextSaveRequest{
 		Text: text, Title: text, MachineID: machine, MachineKnown: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// saveSyncTitle saves a note with a title of its own, so two notes can
+// share a title while their content differs.
+func saveSyncTitle(t *testing.T, store *knowledge.SQLiteStore, machine, title, text string) knowledge.Source {
+	t.Helper()
+	source, err := store.SaveText(context.Background(), knowledge.TextSaveRequest{
+		Text: text, Title: title, MachineID: machine, MachineKnown: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +409,143 @@ func TestKnowledgeCloudSyncClaimsARewrittenRowByItsTitle(t *testing.T) {
 	}
 	if _, ok := claimKnowledgeCloudRow(foreign, source, "m_self", map[string]bool{}); ok {
 		t.Fatal("claimed a foreign machine's row by title")
+	}
+}
+
+// The import job is the authority on where a note landed. A note whose
+// content changed lands on a NEW cloud row, and the old row keeps the same
+// title — so guessing by title would find two rows with one title and
+// refuse to pick. Without the job's answer the mapping never converges and
+// the note is pushed again every cycle.
+func TestKnowledgeCloudSyncTakesTheMappingFromTheImportJob(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	first := saveSyncTitle(t, store, "m_self", "同一个标题", "第一版")
+	api := &fakeKnowledgeCloud{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	if _, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget()); err != nil {
+		t.Fatal(err)
+	}
+	second := saveSyncTitle(t, store, "m_self", "同一个标题", "第二版")
+	if second.ID == first.ID {
+		t.Fatal("expected a new local row for new content")
+	}
+	result, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pushed != 1 {
+		t.Fatalf("the edited note was not pushed: %+v", result)
+	}
+	mapping, ok := state.Mappings[second.ID]
+	if !ok || mapping.CloudID == "" {
+		t.Fatalf("the edited note got no mapping: %#v", state.Mappings)
+	}
+	api.mu.Lock()
+	rows := append([]knowledgeCloudSourceRow{}, api.rows...)
+	api.mu.Unlock()
+	if len(rows) != 2 || rows[0].Title != rows[1].Title {
+		t.Fatalf("the fake should hold two rows with one title: %#v", rows)
+	}
+	// Both rows carry the title, so only the job could tell them apart.
+	if mapping.CloudID != rows[1].ID {
+		t.Fatalf("the mapping points at %q, the job named %q", mapping.CloudID, rows[1].ID)
+	}
+	// And the book is settled: the next cycle has nothing to push.
+	quiet, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil || quiet.Pushed != 0 {
+		t.Fatalf("the book did not settle: %+v (%v)", quiet, err)
+	}
+}
+
+// A job that did not land the whole batch cannot be read as the mapping:
+// the ids that did land would be read against the wrong notes. The claim in
+// the cloud list is the fallback, and it only fires where the title is
+// unambiguous.
+func TestKnowledgeCloudSyncFallsBackToTheClaimWhenTheJobIsIncomplete(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	saveSyncTitle(t, store, "m_self", "甲笔记", "甲")
+	saveSyncTitle(t, store, "m_self", "乙笔记", "乙")
+	api := &fakeKnowledgeCloud{importSkips: 1}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	result, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pushed != 2 {
+		t.Fatalf("push: %+v", result)
+	}
+	api.mu.Lock()
+	job := api.importJobs["job_1"]
+	api.mu.Unlock()
+	skipped := job.Result.SkippedSourceIDs
+	if len(skipped) != 1 {
+		t.Fatalf("the fake did not report the entry that did not land: %#v", job.Result)
+	}
+	if _, ok := state.Mappings[skipped[0]]; ok {
+		t.Fatalf("a note that did not land got a mapping: %#v", state.Mappings)
+	}
+	// The note that did land is still claimed by its unique title.
+	if len(state.Mappings) != 1 {
+		t.Fatalf("mappings: %#v", state.Mappings)
+	}
+	for localID, mapping := range state.Mappings {
+		if localID == skipped[0] {
+			t.Fatal("the note that did not land was mapped")
+		}
+		if mapping.CloudID == "" {
+			t.Fatalf("a mapping without a cloud id: %#v", state.Mappings)
+		}
+	}
+}
+
+// A cloud list the server says is incomplete cannot prove that a row is
+// gone. Pruning on that evidence would drop the mapping of a note that is
+// still in the cloud, and the note would be pushed all over again.
+func TestKnowledgeCloudSyncDoesNotPruneOnATruncatedCloudList(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	source := saveSyncTitle(t, store, "m_self", "云端还在的笔记", "内容")
+	api := &fakeKnowledgeCloud{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	if _, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget()); err != nil {
+		t.Fatal(err)
+	}
+	// The row is past the page the server showed.
+	api.mu.Lock()
+	api.rows = nil
+	api.truncated = true
+	api.mu.Unlock()
+	result, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pruned != 0 {
+		t.Fatalf("pruned %d rows on an incomplete list", result.Pruned)
+	}
+	if _, ok := state.Mappings[source.ID]; !ok {
+		t.Fatal("the mapping of a live note was dropped")
+	}
+	if result.Pushed != 0 {
+		t.Fatalf("a live note was pushed again: %+v", result)
+	}
+}
+
+// The local library is read page by page: a library that outgrows one page
+// must still be pushed in full, and every note must still be mapped.
+func TestKnowledgeCloudSyncReadsTheLocalLibraryPageByPage(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	for _, text := range []string{"甲", "乙", "丙"} {
+		saveSyncTitle(t, store, "m_self", text, text)
+	}
+	api := &fakeKnowledgeCloud{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	budget := syncTestBudget()
+	budget.LocalPageSize = 1
+	result, err := runSyncCycle(store, "m_self", &state, api, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pushed != 3 || len(state.Mappings) != 3 {
+		t.Fatalf("paged push: %d pushed, %d mappings (%v)", result.Pushed, len(state.Mappings), result.Warnings)
 	}
 }
 

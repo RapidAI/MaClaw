@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -180,12 +181,37 @@ type knowledgeCloudSourceRow struct {
 	MachineID   string `json:"machine_id,omitempty"`
 }
 
+// knowledgeCloudSourceList is the owner's cloud source list plus what the
+// server said about its completeness. A truncated list is not evidence that
+// the rows it does not show are gone.
+type knowledgeCloudSourceList struct {
+	Rows      []knowledgeCloudSourceRow
+	Truncated bool
+}
+
+// knowledgeCloudJobStatus is the relay's view of one import job. Its result
+// carries the cloud ids the package entries landed on: the server's own
+// answer to "which cloud row is this note now".
+type knowledgeCloudJobStatus struct {
+	Status string `json:"status"`
+	Result struct {
+		Imported          int      `json:"imported"`
+		Skipped           int      `json:"skipped"`
+		Failed            int      `json:"failed"`
+		Total             int      `json:"total"`
+		ImportedSourceIDs []string `json:"imported_source_ids"`
+		SkippedSourceIDs  []string `json:"skipped_source_ids"`
+		FailedSourceIDs   []string `json:"failed_source_ids"`
+		RetrySourceIDs    []string `json:"retry_source_ids"`
+	} `json:"result"`
+}
+
 // knowledgeCloudSyncAPI is the hub relay surface. Tests stub it; production
 // runs knowledgeCloudHubAPI over the viewer-authenticated hub routes.
 type knowledgeCloudSyncAPI interface {
-	ListSources(ctx context.Context) ([]knowledgeCloudSourceRow, error)
+	ListSources(ctx context.Context) (knowledgeCloudSourceList, error)
 	ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (jobID string, err error)
-	JobStatus(ctx context.Context, jobID string) (status string, err error)
+	JobStatus(ctx context.Context, jobID string) (knowledgeCloudJobStatus, error)
 	DeleteSource(ctx context.Context, cloudID string) error
 }
 
@@ -241,14 +267,15 @@ func (k knowledgeCloudHubAPI) call(ctx context.Context, method, path, idempotenc
 	return json.Unmarshal(respBody, dest)
 }
 
-func (k knowledgeCloudHubAPI) ListSources(ctx context.Context) ([]knowledgeCloudSourceRow, error) {
+func (k knowledgeCloudHubAPI) ListSources(ctx context.Context) (knowledgeCloudSourceList, error) {
 	var out struct {
-		Sources []knowledgeCloudSourceRow `json:"sources"`
+		Sources   []knowledgeCloudSourceRow `json:"sources"`
+		Truncated bool                      `json:"truncated"`
 	}
 	if err := k.call(ctx, http.MethodGet, "/api/v1/knowledge/cloud/sources", "", nil, &out); err != nil {
-		return nil, err
+		return knowledgeCloudSourceList{}, err
 	}
-	return out.Sources, nil
+	return knowledgeCloudSourceList{Rows: out.Sources, Truncated: out.Truncated}, nil
 }
 
 func (k knowledgeCloudHubAPI) ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (string, error) {
@@ -264,15 +291,14 @@ func (k knowledgeCloudHubAPI) ImportPackage(ctx context.Context, idempotencyKey 
 	return out.JobID, nil
 }
 
-func (k knowledgeCloudHubAPI) JobStatus(ctx context.Context, jobID string) (string, error) {
-	var out struct {
-		Status string `json:"status"`
-	}
+func (k knowledgeCloudHubAPI) JobStatus(ctx context.Context, jobID string) (knowledgeCloudJobStatus, error) {
+	var out knowledgeCloudJobStatus
 	path := "/api/v1/knowledge/cloud/import/jobs/" + url.PathEscape(jobID)
 	if err := k.call(ctx, http.MethodGet, path, "", nil, &out); err != nil {
-		return "", err
+		return knowledgeCloudJobStatus{}, err
 	}
-	return strings.ToLower(strings.TrimSpace(out.Status)), nil
+	out.Status = strings.ToLower(strings.TrimSpace(out.Status))
+	return out, nil
 }
 
 func (k knowledgeCloudHubAPI) DeleteSource(ctx context.Context, cloudID string) error {
@@ -286,8 +312,11 @@ type knowledgeCloudSyncBudget struct {
 	MaxBatchesPerCycle int
 	MaxSourcesPerBatch int
 	MaxBatchBytes      int
-	JobPollInterval    time.Duration
-	JobPollTimeout     time.Duration
+	// LocalPageSize is how many local sources one page reads. The store
+	// caps a page, so a library larger than this is read page by page.
+	LocalPageSize   int
+	JobPollInterval time.Duration
+	JobPollTimeout  time.Duration
 }
 
 func defaultKnowledgeCloudSyncBudget() knowledgeCloudSyncBudget {
@@ -295,6 +324,7 @@ func defaultKnowledgeCloudSyncBudget() knowledgeCloudSyncBudget {
 		MaxBatchesPerCycle: knowledgeCloudSyncMaxBatchesPerCycle,
 		MaxSourcesPerBatch: knowledgeCloudSyncMaxSourcesPerBatch,
 		MaxBatchBytes:      knowledgeCloudSyncMaxBatchBytes,
+		LocalPageSize:      knowledgeCloudLocalPageSize,
 		JobPollInterval:    2 * time.Second,
 		JobPollTimeout:     3 * time.Minute,
 	}
@@ -339,24 +369,17 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 		return result, errors.New("尚未登录 Hub，云端知识库不知道这台电脑的名字")
 	}
 	now := cycle.now()
-	cloudRows, err := cycle.API.ListSources(ctx)
+	cloudList, err := cycle.API.ListSources(ctx)
 	if err != nil {
 		return result, err
 	}
+	cloudRows := cloudList.Rows
 	cloudByID := make(map[string]knowledgeCloudSourceRow, len(cloudRows))
 	for _, row := range cloudRows {
 		cloudByID[strings.TrimSpace(row.ID)] = row
 	}
 
-	localSources, err := cycle.Store.ListSources(ctx, knowledge.ListSourcesOptions{Limit: 5000, IncludeDisabled: true})
-	if err != nil {
-		return result, err
-	}
-	ids := make([]string, 0, len(localSources))
-	for _, source := range localSources {
-		ids = append(ids, source.ID)
-	}
-	machines, err := cycle.Store.SourceMachines(ctx, ids)
+	localSources, machines, err := knowledgeCloudLocalSources(ctx, cycle.Store, knowledgeCloudMappedLocalIDs(cycle.State.Mappings), cycle.Budget.LocalPageSize)
 	if err != nil {
 		return result, err
 	}
@@ -383,18 +406,25 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 条来源不明的笔记没有推送（不冒认归属）", unknownOrigin))
 	}
 
-	// Deletions: book rows whose local source is gone. A cloud row that is
-	// already missing deletes as success — the goal is only that it is gone.
+	// Deletions: book rows whose local source is gone. The local list was
+	// confirmed above, so a source that is not in it really is gone. A cloud
+	// row that is already missing deletes as success — the goal is only that
+	// it is gone.
+	failedDeletes := 0
 	for localID, mapping := range cycle.State.Mappings {
 		if _, ok := localByID[localID]; ok {
 			continue
 		}
-		if _, ok := cloudByID[mapping.CloudID]; !ok {
+		// A truncated list cannot prove the cloud row is gone, so the delete
+		// is asked for anyway: the server treats a row that is already gone
+		// as deleted.
+		if _, ok := cloudByID[mapping.CloudID]; !ok && !cloudList.Truncated {
 			delete(cycle.State.Mappings, localID)
 			continue
 		}
 		if err := cycle.API.DeleteSource(ctx, mapping.CloudID); err != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("删除云端 %s 失败：%v", mapping.CloudID, err))
+			failedDeletes++
 			continue
 		}
 		delete(cycle.State.Mappings, localID)
@@ -402,9 +432,12 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 	}
 
 	// Prune: book rows whose cloud row vanished (deleted on the server, or a
-	// database restore). Removing the line re-queues the push below.
+	// database restore). Removing the line re-queues the push below. A
+	// truncated list cannot prove that a row vanished — it may simply be
+	// past the page the server showed — so nothing is pruned while the list
+	// is incomplete.
 	for localID, mapping := range cycle.State.Mappings {
-		if _, ok := cloudByID[mapping.CloudID]; !ok {
+		if _, ok := cloudByID[mapping.CloudID]; !ok && !cloudList.Truncated {
 			delete(cycle.State.Mappings, localID)
 			result.Pruned++
 		}
@@ -420,7 +453,7 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 		}
 	}
 	cycle.State.PendingPush = len(pending)
-	cycle.State.PendingDelete = 0
+	cycle.State.PendingDelete = failedDeletes
 	if len(pending) > 0 {
 		pushed, warnings, err := cycle.pushPending(ctx, pending, now)
 		result.Pushed = pushed
@@ -453,20 +486,27 @@ func (c *knowledgeCloudSyncCycle) pushPending(ctx context.Context, pending []kno
 		return 0, warnings, err
 	}
 	pushed := 0
+	authoritative := map[string]string{}
 	for i, batch := range batches {
 		if i >= c.Budget.MaxBatchesPerCycle {
 			warnings = append(warnings, fmt.Sprintf("本轮推送了 %d 批，剩余 %d 条下轮继续", i, len(pending)-pushed))
 			break
 		}
-		if err := c.pushOneBatch(ctx, batch); err != nil {
+		job, err := c.pushOneBatch(ctx, batch)
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("第 %d 批推送失败：%v", i+1, err))
 			return pushed, warnings, nil
 		}
 		pushed += len(batch)
+		for localID, cloudID := range knowledgeCloudJobMapping(batch, job) {
+			authoritative[localID] = cloudID
+		}
 	}
-	// Re-read the cloud list once and give every pushed source its cloud id.
+	// Give every pushed source its cloud id. The import job says where each
+	// note landed; only the notes the job could not speak for are looked up
+	// in the cloud list.
 	if pushed > 0 {
-		warnings = append(warnings, c.assignMappings(ctx, pending[:pushed])...)
+		warnings = append(warnings, c.assignMappings(ctx, pending[:pushed], authoritative)...)
 	}
 	return pushed, warnings, nil
 }
@@ -506,96 +546,126 @@ func (c *knowledgeCloudSyncCycle) chunkPending(ctx context.Context, pending []kn
 	return batches, nil
 }
 
-func (c *knowledgeCloudSyncCycle) pushOneBatch(ctx context.Context, batch []knowledge.Source) error {
+func (c *knowledgeCloudSyncCycle) pushOneBatch(ctx context.Context, batch []knowledge.Source) (knowledgeCloudJobStatus, error) {
 	pkg, warnings, err := buildGUIKnowledgePackage(ctx, c.Store, c.Cfg, "Knowledge Cloud Sync", "Automatic sync from the person's computer", batch, false, false)
 	if err != nil {
-		return err
+		return knowledgeCloudJobStatus{}, err
 	}
 	for _, warning := range warnings {
 		// Truncated content is a real loss for a sync copy; anything else is
 		// bookkeeping noise worth a log line only.
 		if strings.Contains(warning, "truncated") || strings.Contains(warning, "budget") {
-			return fmt.Errorf("知识包超出预算：%s", warning)
+			return knowledgeCloudJobStatus{}, fmt.Errorf("知识包超出预算：%s", warning)
 		}
 	}
 	raw, err := json.Marshal(pkg)
 	if err != nil {
-		return err
+		return knowledgeCloudJobStatus{}, err
 	}
 	key := knowledgeCloudIdempotencyKey(c.MachineID, batch)
 	jobID, err := c.API.ImportPackage(ctx, key, raw)
 	if err != nil {
-		return err
+		return knowledgeCloudJobStatus{}, err
 	}
 	return c.waitJob(ctx, jobID)
 }
 
-func (c *knowledgeCloudSyncCycle) waitJob(ctx context.Context, jobID string) error {
+func (c *knowledgeCloudSyncCycle) waitJob(ctx context.Context, jobID string) (knowledgeCloudJobStatus, error) {
 	deadline := time.Now().Add(c.Budget.JobPollTimeout)
 	for {
 		status, err := c.API.JobStatus(ctx, jobID)
 		if err == nil {
-			switch status {
+			switch status.Status {
 			case "succeeded":
-				return nil
+				return status, nil
 			case "failed", "canceled", "unknown", "":
-				return fmt.Errorf("云端导入任务 %s 结束于 %s", jobID, status)
+				return status, fmt.Errorf("云端导入任务 %s 结束于 %s", jobID, status.Status)
 			}
 		} else if ctx.Err() != nil {
-			return ctx.Err()
+			return status, ctx.Err()
 		}
 		// A poll error is retried until the deadline: the job may still be
 		// running while the relay blinks.
 		if time.Now().After(deadline) {
-			return fmt.Errorf("等待云端导入任务 %s 超时", jobID)
+			return status, fmt.Errorf("等待云端导入任务 %s 超时", jobID)
 		}
 		timer := time.NewTimer(c.Budget.JobPollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return status, ctx.Err()
 		case <-timer.C:
 		}
 	}
 }
 
-// assignMappings refreshes the cloud list once and claims, for each pushed
-// source, the unclaimed cloud row that carries the same content (text) or the
-// same address shape (an URL MaClawSrv may have re-fetched). A mapping that
-// MOVES to a new cloud id — a same-id text refresh whose re-push deduped into
-// a fresh row — deletes the old cloud row first, so refreshes do not leak
-// orphaned copies server-side.
-func (c *knowledgeCloudSyncCycle) assignMappings(ctx context.Context, pushed []knowledge.Source) []string {
+// assignMappings gives every pushed source its cloud id.
+//
+// The import job is the authority: it names the cloud row each note landed
+// on, so a note whose content changed moves to the new row instead of
+// staying on the stale one. Only the notes the job could not speak for are
+// looked up in the cloud list, where the row is claimed by the same content
+// (text) or the same address shape (an URL MaClawSrv may have re-fetched).
+func (c *knowledgeCloudSyncCycle) assignMappings(ctx context.Context, pushed []knowledge.Source, authoritative map[string]string) []string {
 	var warnings []string
-	cloudRows, err := c.API.ListSources(ctx)
-	if err != nil {
-		return []string{fmt.Sprintf("推送成功但回读云端清单失败，下轮补记映射：%v", err)}
-	}
 	claimed := map[string]bool{}
+	// A source does not claim the row it already owns: a note whose content
+	// changed must find its NEW row, not the old copy it is leaving behind.
 	for _, localID := range pushedIDs(pushed) {
-		if _, ok := c.State.Mappings[localID]; ok {
-			claimed[c.State.Mappings[localID].CloudID] = true
+		if existing, ok := c.State.Mappings[localID]; ok && existing.CloudID != "" {
+			claimed[existing.CloudID] = true
 		}
 	}
 	now := c.now()
+	needLookup := false
 	for _, source := range pushed {
-		row, ok := claimKnowledgeCloudRow(cloudRows, source, c.MachineID, claimed)
+		localID := strings.TrimSpace(source.ID)
+		cloudID := strings.TrimSpace(authoritative[localID])
+		if cloudID == "" {
+			needLookup = true
+			continue
+		}
+		claimed[cloudID] = true
+		warnings = append(warnings, c.recordMapping(ctx, localID, cloudID, source, now)...)
+	}
+	if !needLookup {
+		return warnings
+	}
+	cloudRows, err := c.API.ListSources(ctx)
+	if err != nil {
+		return append(warnings, fmt.Sprintf("推送成功但回读云端清单失败，下轮补记映射：%v", err))
+	}
+	for _, source := range pushed {
+		localID := strings.TrimSpace(source.ID)
+		if strings.TrimSpace(authoritative[localID]) != "" {
+			continue
+		}
+		row, ok := claimKnowledgeCloudRow(cloudRows.Rows, source, c.MachineID, claimed)
 		if !ok {
 			continue
 		}
 		claimed[row.ID] = true
-		if existing, mapped := c.State.Mappings[source.ID]; mapped && existing.CloudID != "" && existing.CloudID != row.ID {
-			if err := c.API.DeleteSource(ctx, existing.CloudID); err != nil {
-				// The stale row survives this cycle; the mapping moved, so it
-				// is no longer reachable from the book — leave a warning.
-				warnings = append(warnings, fmt.Sprintf("清理旧云端副本 %s 失败：%v", existing.CloudID, err))
-			}
+		warnings = append(warnings, c.recordMapping(ctx, localID, row.ID, source, now)...)
+	}
+	return warnings
+}
+
+// recordMapping writes one line of the book. A mapping that MOVES to a new
+// cloud id deletes the old cloud row first, so refreshes do not leak
+// orphaned copies server-side.
+func (c *knowledgeCloudSyncCycle) recordMapping(ctx context.Context, localID, cloudID string, source knowledge.Source, now time.Time) []string {
+	var warnings []string
+	if existing, mapped := c.State.Mappings[localID]; mapped && existing.CloudID != "" && existing.CloudID != cloudID {
+		if err := c.API.DeleteSource(ctx, existing.CloudID); err != nil {
+			// The stale row survives this cycle; the mapping moved, so it
+			// is no longer reachable from the book — leave a warning.
+			warnings = append(warnings, fmt.Sprintf("清理旧云端副本 %s 失败：%v", existing.CloudID, err))
 		}
-		c.State.Mappings[source.ID] = knowledgeCloudMapping{
-			CloudID:     row.ID,
-			ContentHash: source.ContentHash,
-			PushedAt:    now,
-		}
+	}
+	c.State.Mappings[localID] = knowledgeCloudMapping{
+		CloudID:     cloudID,
+		ContentHash: source.ContentHash,
+		PushedAt:    now,
 	}
 	return warnings
 }
@@ -654,6 +724,147 @@ func claimKnowledgeCloudRow(cloudRows []knowledgeCloudSourceRow, source knowledg
 		}
 	}
 	return knowledgeCloudSourceRow{}, false
+}
+
+// knowledgeCloudJobMapping reads the authoritative local→cloud mapping out
+// of the import job's result: the server says which cloud row each package
+// entry landed on, so the book does not have to guess it from titles.
+//
+// The correspondence is only trusted when the whole batch landed. A skipped,
+// failed or cancelled entry leaves the imported list shorter than the batch,
+// and the remaining ids would then be read against the wrong notes — so the
+// claim in the cloud list stays the fallback for those.
+func knowledgeCloudJobMapping(batch []knowledge.Source, job knowledgeCloudJobStatus) map[string]string {
+	result := job.Result
+	if result.Imported != len(batch) || result.Total != len(batch) {
+		return nil
+	}
+	if result.Skipped != 0 || result.Failed != 0 {
+		return nil
+	}
+	if len(result.SkippedSourceIDs) != 0 || len(result.FailedSourceIDs) != 0 || len(result.RetrySourceIDs) != 0 {
+		return nil
+	}
+	if len(result.ImportedSourceIDs) != len(batch) {
+		return nil
+	}
+	out := make(map[string]string, len(batch))
+	for i, source := range batch {
+		localID := strings.TrimSpace(source.ID)
+		cloudID := strings.TrimSpace(result.ImportedSourceIDs[i])
+		if localID == "" || cloudID == "" {
+			return nil
+		}
+		out[localID] = cloudID
+	}
+	return out
+}
+
+// knowledgeCloudLocalPageSize is how many local sources one page reads. The
+// store caps a page, so a library larger than that is read page by page.
+const knowledgeCloudLocalPageSize = 1000
+
+// knowledgeCloudLocalConfirmBatchSize is how many ids one targeted query
+// asks about.
+const knowledgeCloudLocalConfirmBatchSize = 500
+
+// knowledgeCloudMappedLocalIDs lists the local sources the book knows about.
+func knowledgeCloudMappedLocalIDs(mappings map[string]knowledgeCloudMapping) []string {
+	out := make([]string, 0, len(mappings))
+	for localID := range mappings {
+		if id := strings.TrimSpace(localID); id != "" {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// knowledgeCloudLocalSources reads every local source, page by page, and
+// confirms the mapped ids the pages did not show.
+//
+// A local library that outgrows one page must not look like a library whose
+// notes were deleted: the pages are read by offset, and a note written while
+// the pages were read can slip between them. Every mapped id the pages did
+// not show is therefore asked about directly before the cloud copy of a
+// "missing" note is deleted. Deleting the cloud copy of a note that still
+// exists is worse than pushing it twice.
+func knowledgeCloudLocalSources(ctx context.Context, store *knowledge.SQLiteStore, mappedIDs []string, pageSize int) ([]knowledge.Source, map[string]string, error) {
+	if pageSize <= 0 {
+		pageSize = knowledgeCloudLocalPageSize
+	}
+	sources := []knowledge.Source{}
+	seen := map[string]bool{}
+	for offset := 0; ; offset += pageSize {
+		page, err := store.ListSources(ctx, knowledge.ListSourcesOptions{Limit: pageSize, Offset: offset, IncludeDisabled: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, source := range page {
+			if seen[source.ID] {
+				continue
+			}
+			seen[source.ID] = true
+			sources = append(sources, source)
+		}
+		if len(page) < pageSize {
+			break
+		}
+	}
+	machines, err := knowledgeCloudSourceMachines(ctx, store, sources)
+	if err != nil {
+		return nil, nil, err
+	}
+	var missing []string
+	for _, id := range mappedIDs {
+		if !seen[id] {
+			missing = append(missing, id)
+		}
+	}
+	for start := 0; start < len(missing); start += knowledgeCloudLocalConfirmBatchSize {
+		end := start + knowledgeCloudLocalConfirmBatchSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		chunk := missing[start:end]
+		found, err := store.ListSources(ctx, knowledge.ListSourcesOptions{SourceIDs: chunk, Limit: len(chunk), IncludeDisabled: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(found) == 0 {
+			continue
+		}
+		extra, err := knowledgeCloudSourceMachines(ctx, store, found)
+		if err != nil {
+			return nil, nil, err
+		}
+		for id, machine := range extra {
+			machines[id] = machine
+		}
+		for _, source := range found {
+			if seen[source.ID] {
+				continue
+			}
+			seen[source.ID] = true
+			sources = append(sources, source)
+		}
+	}
+	return sources, machines, nil
+}
+
+// knowledgeCloudSourceMachines reads the computer every source was written
+// on.
+func knowledgeCloudSourceMachines(ctx context.Context, store *knowledge.SQLiteStore, sources []knowledge.Source) (map[string]string, error) {
+	ids := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if id := strings.TrimSpace(source.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return map[string]string{}, nil
+	}
+	return store.SourceMachines(ctx, ids)
 }
 
 // knowledgeCloudURIShape reduces an URI to scheme://host/path. It mirrors the

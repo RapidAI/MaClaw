@@ -1957,11 +1957,30 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   batch only after its import job reaches `succeeded`. A crash between import
   and record re-pushes the SAME batch under the SAME key and the srv replays
   it. Job polling treats `failed/canceled/unknown/""` as terminal failure.
-- MAPPING ASSIGNMENT re-reads the cloud list once per batch and claims an
-  unclaimed row of ours by content hash, or by `scheme://host/path` for URLs
-  (the sanitizer keeps that shape through `redactEndpointForAPI`; file paths
-  do not survive, which is why text matching never uses URIs). An unmapped
-  push retries next cycle — bounded by the same idempotency key.
+- MAPPING ASSIGNMENT READS THE SERVER'S ANSWER FIRST. The import job's
+  result names the cloud row every package entry landed on
+  (`imported_source_ids`), so the book does not have to guess: a note whose
+  content changed lands on a NEW row, and matching by title alone would find
+  two rows with one title and refuse to pick — the mapping would never
+  converge and the note would be pushed again every cycle. The guess (claim
+  an unclaimed row of ours by content hash, or by `scheme://host/path` for
+  URLs — the sanitizer keeps that shape through `redactEndpointForAPI`, file
+  paths do not survive, which is why text matching never uses URIs, and a
+  note the server rewrote is claimed by its title when the title is UNIQUE)
+  is the fallback, and it only runs where the job could not speak for the
+  whole batch. The correspondence is trusted only when every entry landed
+  (`imported == total == batch`, nothing skipped, failed or left for a
+  retry): a cancelled import shortens the imported list, and the remaining
+  ids would then be read against the wrong notes. An unmapped push retries
+  next cycle — bounded by the same idempotency key.
+- A LIST THAT IS CUT SHORT IS NOT EVIDENCE THAT A ROW IS GONE. The srv caps
+  one scope of the readable source list and says so (`truncated`), so the
+  pusher must not prune a mapping, nor skip a delete, over a row the
+  truncated list does not show. The LOCAL list is read page by page (the
+  store caps a page), and a mapped id the pages did not show is confirmed
+  with a targeted query before the cloud copy of a "missing" note is
+  deleted: deleting the cloud copy of a note that still exists is worse than
+  pushing it twice.
 - PACING: writes call `triggerKnowledgeCloudSync` (non-blocking) at the
   completion funnels only — `finishKnowledgeImportJob` (both Start import
   jobs), sync `KnowledgeImportFiles`, `KnowledgeSaveText`,
