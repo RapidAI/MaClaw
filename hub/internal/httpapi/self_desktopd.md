@@ -23,16 +23,59 @@
 
 ## 1. 源码
 
-用 GitHub 上最新一个 Release 的 tag，不要用 `main`。先读 Release 接口里的 `tag_name`。接口没有这个字段时，再看 `https://github.com/RapidAI/MaClaw/releases/latest` 跳转后的地址，最后一段就是 tag。两个都没有就停。不要在全部 git tag 里按版本号取最后一个：仓库里有比最新 Release 更新、但还没有发布的 tag。tag 保持接口返回的大小写。
+源码的 tag 不能比当前 Hub 老。Hub 的 `GET /version` 里的 `version` 就是它的构建号，desktopd 源码 tag 的构建号必须 ≥ 这个数：Hub 比 desktopd 新的时候，装上去的旧 desktopd 接不上 Hub 现在的协议，隔离桌面、H.264 画面流这些直接没有，桌面上会是一片黑。
+
+取 tag 的顺序：
+
+1. 先读 GitHub 上最新一个 Release 的 tag。Release 的构建号 ≥ Hub 的构建号就用它。
+2. Release 比 Hub 老（发版流水线落后于 Hub，或者压根没有 Release），就在仓库的 tag 里取构建号 ≥ Hub 构建号的最大那个。构建号是版本号的最后一段，`V8.6.0.12842` 的构建号是 `12842`。
+3. 一个都没有就停。不要退回 `main`，也不要拿比 Hub 老的 tag 硬装。
+
+Hub 的 `/version` 取不到（Hub 太旧、没有这个接口、网络不通），退回第 1 步：只用最新一个 Release 的 tag，并在日志里说明没有校验版本。tag 保持接口返回的大小写。
 
 ```sh
-tag=$(curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: maclaw-desktop-install" https://api.github.com/repos/RapidAI/MaClaw/releases/latest | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p')
-if [ -z "$tag" ]; then
+hub_build=""
+if [ -n "${HUB_URL:-}" ]; then
+  hub_build=$(curl -fsSL --max-time 15 "$HUB_URL/version" 2>/dev/null | grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+"' | head -n 1 | sed -n 's/.*"\([0-9][0-9]*\)"$/\1/p')
+fi
+if [ -z "$hub_build" ]; then
+  echo "warning: hub build number unknown, falling back to the latest release tag"
+fi
+release_tag=$(curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: maclaw-desktop-install" https://api.github.com/repos/RapidAI/MaClaw/releases/latest | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p')
+if [ -z "$release_tag" ]; then
   rel=$(curl -fsSL --max-time 20 -o /dev/null -w '%{url_effective}' https://github.com/RapidAI/MaClaw/releases/latest || true)
-  tag=${rel##*/}
-  if [ "$tag" = "latest" ]; then
-    tag=""
+  release_tag=${rel##*/}
+  if [ "$release_tag" = "latest" ]; then
+    release_tag=""
   fi
+fi
+case "$release_tag" in
+  "") ;;
+  *[!A-Za-z0-9._-]*) release_tag="" ;;
+esac
+tag=""
+if [ -n "$release_tag" ]; then
+  release_build=$(printf '%s' "$release_tag" | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p')
+  if [ -z "$hub_build" ] || { [ -n "$release_build" ] && [ "$release_build" -ge "$hub_build" ]; }; then
+    tag="$release_tag"
+    printf 'source tag: %s (latest release)\n' "$tag"
+  fi
+fi
+if [ -z "$tag" ] && [ -n "$hub_build" ]; then
+  tag=$(git ls-remote --tags https://github.com/RapidAI/MaClaw.git \
+    | awk '$2 !~ /\^\{\}$/ { sub("^refs/tags/", "", $2); print $2 }' \
+    | grep -E '^[Vv]?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+    | while IFS= read -r t; do
+        b=$(printf '%s' "$t" | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p')
+        printf '%s %s\n' "$b" "$t"
+      done \
+    | sort -n -k1,1 \
+    | awk -v min="$hub_build" '$1 >= min { last = $2 } END { if (last != "") print last }')
+  if [ -z "$tag" ]; then
+    echo "no source tag at or above hub build $hub_build"
+    exit 1
+  fi
+  printf 'source tag: %s (latest release %s is older than hub build %s)\n' "$tag" "${release_tag:-none}" "$hub_build"
 fi
 if [ -z "$tag" ]; then
   echo "no release tag"
@@ -41,7 +84,6 @@ fi
 case "$tag" in
   *[!A-Za-z0-9._-]*) echo "bad release tag"; exit 1 ;;
 esac
-printf 'source tag: %s\n' "$tag"
 origin=$(git -c safe.directory=/opt/maclaw-src -C /opt/maclaw-src remote get-url origin 2>/dev/null || true)
 case "$origin" in
   https://github.com/RapidAI/MaClaw|https://github.com/RapidAI/MaClaw.git) ;;
@@ -200,7 +242,7 @@ MACLAW_DESKTOP_API_TOKEN=<desktopd 注册后得到的 hub_token>
 - `/data/soft/maclaw_desktopd/state`（里面有这台 desktopd 自己保存的 Hub 连接）
 - 已有桌面容器和用户数据。不要 `docker rm` 它们
 
-按第 1 节取最新源码，再按第 2 节重新打包。安装脚本改用 `DESKTOPD_IMAGE_FROM=build`，并仍然带 `DESKTOPD_INTRANET=1`。不要设置对外地址。脚本会保留已有 `.env`。
+按第 1 节选源码（tag 的构建号不能比 Hub 老），再按第 2 节重新打包。安装脚本改用 `DESKTOPD_IMAGE_FROM=build`，并仍然带 `DESKTOPD_INTRANET=1`。不要设置对外地址。脚本会保留已有 `.env`。
 
 健康检查通过之后，才写入调用方给的完成标记。调用方没给标记就不要写。
 
