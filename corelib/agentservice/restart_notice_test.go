@@ -243,6 +243,9 @@ func TestARestartLineIsNotDeliveredTwice(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if commitmentWaitingWorkerOfflineText != "任务执行中断，服务会尝试恢复；如果仍无法继续，会明确告诉你。" {
+		t.Fatalf("the waiting line changed: %q", commitmentWaitingWorkerOfflineText)
+	}
 	delivered := 0
 	fixture.svc.CommitmentNotificationDeliverer = func(_ context.Context, _ NotificationOutbox, _ Commitment, _ string) error {
 		delivered++
@@ -251,7 +254,7 @@ func TestARestartLineIsNotDeliveredTwice(t *testing.T) {
 	row := NotificationOutbox{
 		ID: "notice:" + fixture.commitment.ID + ":" + fixture.run.ID, CommitmentID: fixture.commitment.ID,
 		TenantID: fixture.principal.TenantID, UserID: fixture.principal.UserID, BotID: fixture.instance.ID,
-		Kind: "waiting", Body: commitmentWaitingWorkerOfflineText,
+		Kind: "waiting", Body: "任务执行中断，服务会尝试恢复；如果仍无法继续，会明确告诉你。",
 		Payload: `{"run_id":"` + fixture.run.ID + `","instance_id":"` + fixture.instance.ID + `"}`,
 	}
 	if err := fixture.svc.deliverCommitmentNotification(fixture.store, row); err != nil {

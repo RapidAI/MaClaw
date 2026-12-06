@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"strconv"
 	"strings"
@@ -66,13 +67,22 @@ func desktopRestartNoticeSay(ctx context.Context, svc *agentservice.Service, run
 		"key":          restartNoticeKey(run.ID, attempt, text),
 	}
 	err = desktopSayToHub(ctx, body)
-	if err != nil && (strings.Contains(err.Error(), "ALREADY_SAID") || strings.Contains(err.Error(), "409")) {
+	if err != nil && desktopSaidAlready(err) {
 		// Hub refused a line the person already read. The notice is done:
 		// a failed delivery is not a reason to retry a sentence that is
 		// already in the feed.
 		return nil
 	}
 	return err
+}
+
+// desktopSaidAlready reports whether the hub refused the line because the
+// person already read it. The hub's CODE is the contract: a rate-limited
+// line (429) is a real failure and must not be swallowed as a finished
+// notice, and the message text is only for logs.
+func desktopSaidAlready(err error) bool {
+	var api *desktopAPIError
+	return errors.As(err, &api) && api.Code == "ALREADY_SAID"
 }
 
 // desktopSayToHub posts one say into the person's feed. The restart notice

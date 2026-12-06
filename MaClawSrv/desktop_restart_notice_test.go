@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -73,7 +72,7 @@ func TestDesktopRestartNoticeToleratesTheHubSayingAlreadySaid(t *testing.T) {
 	calls := 0
 	desktopRemoteAssign = func(_ context.Context, _ string, _ map[string]any) (map[string]any, error) {
 		calls++
-		return nil, fmt.Errorf("ALREADY_SAID: the person already read this")
+		return nil, &desktopAPIError{Status: 409, Code: "ALREADY_SAID", Msg: "ALREADY_SAID by bot"}
 	}
 	defer func() { desktopRemoteAssign = nil }()
 
@@ -83,6 +82,21 @@ func TestDesktopRestartNoticeToleratesTheHubSayingAlreadySaid(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("posts=%d", calls)
+	}
+}
+
+// A rate-limited line is a real failure, not a finished notice: swallowing
+// it would leave the person with nothing and nobody with a reason.
+func TestDesktopRestartNoticeKeepsARateLimitAsAFailure(t *testing.T) {
+	svc, c := commitmentSayTestService(t, map[string]string{"hub_tenant_id": "hub_t", "hub_user_id": "hub_u"})
+	desktopRemoteAssign = func(_ context.Context, _ string, _ map[string]any) (map[string]any, error) {
+		return nil, &desktopAPIError{Status: 429, Code: "RATE_LIMITED", Msg: "too many reports from this MBot; wait a little"}
+	}
+	defer func() { desktopRemoteAssign = nil }()
+
+	run := agentservice.Run{ID: "run_x", TenantID: c.TenantID, UserID: c.UserID, InstanceID: c.BotID}
+	if err := desktopRestartNoticeSay(context.Background(), svc, run, 1, "服务刚重启，这项任务接着做。"); err == nil {
+		t.Fatal("a rate-limited notice was swallowed")
 	}
 }
 

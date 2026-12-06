@@ -3645,8 +3645,9 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   (`installDesktopRestartNotice(svc)` in `MaClawSrv/main.go`): it posts
   `POST /api/v1/desktop-services/say` with `message_kind=outcome`, an empty
   room, and the key above. A bot without `hub_user_id` is skipped (no feed
-  to read a say in), and an `ALREADY_SAID`/409 from the hub is a FINISHED
-  notice, not a failed delivery.
+  to read a say in). The hub's CODE is the contract: `ALREADY_SAID` is a
+  FINISHED notice (not a failed delivery), while a rate-limited line (429) is
+  a real failure and is logged and retried.
 - A host that does not install the hook keeps the line in the session record
   only: the person reads nothing until the task reports on its own. The hook
   is therefore required for a person-visible restart line.
@@ -3664,6 +3665,7 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   (`TestDesktopRestartNoticePostsStableKey`,
   `TestDesktopRestartNoticeKeyMirrorsTheSessionDedupIdentity`,
   `TestDesktopRestartNoticeToleratesTheHubSayingAlreadySaid`,
+  `TestDesktopRestartNoticeKeepsARateLimitAsAFailure`,
   `TestDesktopRestartNoticeSkipsNonHub`).
 
 ## Commitment forward-path recovery (v12817, 2026-12-04)
