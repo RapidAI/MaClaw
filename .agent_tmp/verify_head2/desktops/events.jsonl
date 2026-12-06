@@ -1,5 +1,0 @@
-{"ts":"2026-12-06T19:23:18+0800","event":"takeover_begin","key":"abababababababab3333333333333333","reason":"需要登录小红书","source":"bot","bot":"3333333333333333"}
-{"ts":"2026-12-06T19:23:18+0800","event":"takeover_auto_handback","key":"abababababababab3333333333333333","trigger":"signed_in","url":"https://creator.xiaohongshu.com/new/home","reason":"需要登录小红书","bot":"3333333333333333"}
-{"ts":"2026-12-06T19:23:18+0800","event":"takeover_end","key":"abababababababab3333333333333333","source":"handback","viewers":0,"bot":"3333333333333333"}
-{"ts":"2026-12-06T19:23:18+0800","event":"takeover_begin","key":"abababababababab3333333333333333","reason":"拿不到发布按钮，请帮忙点发布","source":"bot","bot":"3333333333333333"}
-{"ts":"2026-12-06T19:23:18+0800","event":"takeover_begin","key":"abababababababab3333333333333333","reason":"标题、正文、4 张图已填好，请点右下角红色「发布」按钮","source":"bot","bot":"3333333333333333"}

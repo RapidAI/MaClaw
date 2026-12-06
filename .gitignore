@@ -249,6 +249,7 @@ build/maclaw-gui-compat-test.exe
 
 # Temp working files
 .tmp/
+.agent_tmp/
 .codex-go-cache/
 
 # --- Scratch/diagnostic artifacts (2026-08 cleanup) ---
@@ -267,6 +268,9 @@ build/maclaw-gui-compat-test.exe
 /run_cache_tests.cmd
 /asr_eval_results.txt
 /esptool.spec
+# Root scratch patches and disabled-test stubs
+/*.patch
+*.off
 # Research/reference clones and analysis caches
 /.research-*/
 /.impeccable/
