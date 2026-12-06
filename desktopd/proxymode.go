@@ -228,12 +228,16 @@ type ProxyModeStore struct {
 	// forced listing an unknown source IP may trigger, so a refused
 	// connection cannot become one docker listing per request.
 	lastOwnerRefresh time.Time
-	appliedAt        time.Time // last time a listing was stored
-	refreshGen       uint64    // started attempts
-	appliedGen       uint64    // last attempt whose result was stored
-	releaseSeq       uint64    // observed releases; stale listings must not undo them
-	releasing        int       // open releases; listings must not apply
-	proxies          []*ForwardProxy
+	// ownerRefresh is the owner listing in flight. A caller that finds
+	// one waits for it instead of starting a second listing or refusing
+	// the connection while the first one is still running.
+	ownerRefresh chan struct{}
+	appliedAt    time.Time // last time a listing was stored
+	refreshGen   uint64    // started attempts
+	appliedGen   uint64    // last attempt whose result was stored
+	releaseSeq   uint64    // observed releases; stale listings must not undo them
+	releasing    int       // open releases; listings must not apply
+	proxies      []*ForwardProxy
 }
 
 type proxyModeFile struct {
@@ -446,11 +450,13 @@ func (s *ProxyModeStore) chainForUser(tenantID, userID string) []NetworkRoute {
 
 // composeBotChainLocked is the route chain of one bot: the route the bot
 // chose itself first, then the account's chain as it is right now, then
-// the routes the Hub sent with the bot's own chain.
+// the built-in default.
 //
 // The account's chain is read live on purpose: the account's route may
 // change while the bot keeps the one it chose, and a bot that follows the
-// account must follow it without a push of its own.
+// account must follow it without a push of its own. The routes the Hub
+// sent with the bot are not read here: they name the same chain, and the
+// account's own copy is the one that is current.
 func (s *ProxyModeStore) composeBotChainLocked(botKey, accountKey string) []NetworkRoute {
 	out := []NetworkRoute{}
 	seen := map[string]bool{}
@@ -458,10 +464,17 @@ func (s *ProxyModeStore) composeBotChainLocked(botKey, accountKey string) []Netw
 		name := strings.TrimSpace(entry.Route)
 		// The default route is not a route of its own: it means the
 		// host's default, and the chain below says what to use.
-		if name == "" || name == desktop.RouteDefault || seen[name] {
+		if name == "" || name == desktop.RouteDefault {
 			return
 		}
-		seen[name] = true
+		// The same route with another server is another way out: the
+		// bot's own custom proxy and the account's are both kept, the
+		// way the Hub keeps them.
+		key := name + "\x00" + strings.TrimSpace(entry.ProxyURL)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
 		out = append(out, entry)
 	}
 	add(s.botOwnRouteLocked(botKey, accountKey))
@@ -531,12 +544,6 @@ func (s *ProxyModeStore) routeForUser(tenantID, userID string) NetworkRoute {
 		return accountRoute
 	}
 	return NetworkRoute{Route: DefaultProxyMode}
-}
-
-// hasStoredRouteLocked reports whether one desktop has a route of its own:
-// a stored route, or a chain of routes below it.
-func (s *ProxyModeStore) hasStoredRouteLocked(name string) bool {
-	return s.modes[name] != "" || len(s.fallbacks[name]) > 0
 }
 
 // recordLocked is the stored route of one container: the route plus the
@@ -1142,16 +1149,35 @@ func (s *ProxyModeStore) refreshOwner(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	fresh := s.now().Sub(s.lastOwnerRefresh) < proxyModeRefreshGap
-	s.mu.Unlock()
-	if fresh {
-		return
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	s.mu.Lock()
+	if s.ownerRefresh != nil {
+		// A listing is already running. The caller waits for it
+		// instead of starting a second one: the address it is
+		// looking for is in the listing that is running.
+		done := s.ownerRefresh
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return
+	}
+	if s.now().Sub(s.lastOwnerRefresh) < proxyModeRefreshGap {
+		s.mu.Unlock()
+		return
+	}
+	s.ownerRefresh = make(chan struct{})
+	done := s.ownerRefresh
 	s.lastOwnerRefresh = s.now()
 	s.mu.Unlock()
 	s.refreshForced(ctx)
+	s.mu.Lock()
+	s.ownerRefresh = nil
+	s.mu.Unlock()
+	close(done)
 }
 
 // Snapshot lists stored non-default routes by container name (admin view).

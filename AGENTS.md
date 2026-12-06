@@ -4721,7 +4721,10 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   （`DESKTOPD_DESKTOP_PROXY_URL` 为空）就开不出这个端口，此时 `applied=false` +
   `reason=proxy_entry_unavailable`，这个 bot 只能跟账号一起出网（Android/redroid bot 不受影响）。
 - 入口只服务**持有该 bot 屏幕的那个账号容器**（源 IP 校验，跨租户容器 403）：同一座桥上的
-  别的容器拿不到这个 bot 的出口，也拿不到它的 relay 凭据。
+  别的容器拿不到这个 bot 的出口，也拿不到它的 relay 凭据。源 IP 不在最新一次 docker 列举里时
+  会触发一次列举（5s 一次），**同时到来的连接等这一次列举**，不会在列举跑完之前被 403。
+- bot 的链按 **(路由名 + proxy_url)** 去重，和 Hub 的 `RouteChain` 同一把尺：bot 自己的 custom
+  代理和账号的 custom 代理是两条不同的路，账号那条要留在链里当回退。
 - desktopd **如实回答**：`POST /v1/desktops/proxy-mode` 对带 bot 段的 user_id 返回
   `{"applied":true|false,"reason":...,"proxy_url":...}` —— 独立入口开不出来时 `applied=false` +
   `reason=proxy_entry_unavailable`，不再谎称已生效，也不再谎称「共享容器」。
@@ -4743,3 +4746,6 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 租户默认改动后，Hub 会把新链推给**能点名的账号**（`rec.ProxyModes` 的键、user 级 assignment、
   server 的 owner），并发推送（上限 `tenantRouteRepushLimit` = 32），管理端响应返回 `reapplied`；
   点不到名的账号（部门/全局 assignment 覆盖）保留旧链，下一次 desktop session 重建时生效。
+- per-bot 端口段里**别的进程占着的端口会被跳过**，不是直接失败：Windows 的 bind 冲突报的是
+  WSAEADDRINUSE（10048），不是 Go 的 `syscall.EADDRINUSE`，判定在 `addressInUse`。
+  bot 因此换下一个端口，不会因为一个外来占用就丢掉自己的路由。

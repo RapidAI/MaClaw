@@ -2,6 +2,7 @@ package desktopd
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -321,5 +322,66 @@ func TestBotProxyWaitsForItsScreen(t *testing.T) {
 	// The entry is remembered, so the screen gets it when it opens.
 	if svc.botProxyURL(botUser) != url {
 		t.Fatalf("the bot's entry is %q, want %q", svc.botProxyURL(botUser), url)
+	}
+}
+
+// A port another process on this host holds is skipped: the bot still gets
+// an entry of its own on the next free port instead of losing its route.
+func TestBotProxySkipsAPortAnotherProcessHolds(t *testing.T) {
+	store := NewProxyModeStore(t.TempDir(), nil)
+	proxy := NewForwardProxy(ProxyConfig{Addr: "127.0.0.1:0", Anonymous: true, Modes: store})
+	if err := proxy.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proxy.Stop() }()
+	svc := &Service{ProxyModes: store, DesktopProxyURL: "http://127.0.0.1:18083"}
+	svc.SetEgressProxy(proxy)
+	// Another process holds a port of the segment.
+	held, err := net.Listen("tcp", "127.0.0.1:19250")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	bot := "alice" + desktop.BotUserSep + "bot1"
+	entry, err := svc.ensureBotProxyOn("t1", bot, desktop.BotDesktopTypeLinux, "19250")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Port == "19250" {
+		t.Fatalf("the bot took the port another process holds: %+v", entry)
+	}
+	if entry.Port == "" || entry.URL == "" {
+		t.Fatalf("the bot has no entry of its own: %+v", entry)
+	}
+}
+
+// A bot with a custom proxy of its own and an account with another custom
+// proxy keeps both: the account's proxy is the bot's fallback, the way the
+// Hub builds the chain.
+func TestBotChainKeepsTheAccountCustomProxyBelowTheBotsOwn(t *testing.T) {
+	store := NewProxyModeStore(t.TempDir(), nil)
+	botUser := "alice" + desktop.BotUserSep + "bot1"
+	if _, err := store.SetRouteChain(context.Background(), "t1", "alice", []NetworkRoute{
+		{Route: desktop.RouteCustom, ProxyURL: "http://account.example:8080"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetRouteChain(context.Background(), "t1", botUser, []NetworkRoute{
+		{Route: desktop.RouteCustom, ProxyURL: "http://bot.example:8080"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chain := store.chainForUser("t1", botUser)
+	if len(chain) != 3 {
+		t.Fatalf("bot chain = %+v", chain)
+	}
+	if chain[0].Route != desktop.RouteCustom || chain[0].ProxyURL != "http://bot.example:8080" {
+		t.Fatalf("the bot's own route is not first: %+v", chain)
+	}
+	if chain[1].Route != desktop.RouteCustom || chain[1].ProxyURL != "http://account.example:8080" {
+		t.Fatalf("the account's route is not the bot's fallback: %+v", chain)
+	}
+	if chain[2].Route != DefaultProxyMode {
+		t.Fatalf("the built-in default is not the last resort: %+v", chain)
 	}
 }

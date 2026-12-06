@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -494,5 +495,42 @@ func TestProxyModeHTTPEndpointAcceptsRoute(t *testing.T) {
 	// The legacy mode field still works and maps onto the same routes.
 	if rec := post(`{"tenant_id":"t1","user_id":"bob","mode":"direct"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"direct"`) {
 		t.Fatalf("legacy mode = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The first connection of a bot triggers the listing that finds the owner's
+// address. The connections that arrive while it runs wait for it instead of
+// being refused: the address they are looking for is in that listing.
+func TestOwnerCheckWaitsForTheListingItStarted(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	owner := containerName("t1", "alice")
+	store := NewProxyModeStore(t.TempDir(), func(context.Context) (map[string]string, error) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return map[string]string{"172.17.0.2": owner}, nil
+	})
+	botUser := "alice" + desktop.BotUserSep + "bot1"
+	first := make(chan bool, 1)
+	go func() { first <- store.OwnerAllows(context.Background(), "t1", botUser, "172.17.0.2") }()
+	<-started
+	// A second check arrives while the listing runs: it waits for it
+	// rather than refusing the connection.
+	second := make(chan bool, 1)
+	go func() { second <- store.OwnerAllows(context.Background(), "t1", botUser, "172.17.0.2") }()
+	select {
+	case allowed := <-second:
+		t.Fatalf("the second check answered %v while the listing was running", allowed)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if !<-first {
+		t.Fatal("the first check was refused")
+	}
+	if !<-second {
+		t.Fatal("the second check was refused")
 	}
 }

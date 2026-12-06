@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -112,6 +113,21 @@ type proxyRouteOwnerKey struct{}
 // this proxy. A bot's own entry must not share a port with another bot, so
 // the caller takes the next free port instead.
 var errProxyAddrInUse = errors.New("forward proxy address is already in use")
+
+// addressInUse reports whether a bind failed because the address is taken.
+// Linux reports EADDRINUSE (98); Windows reports WSAEADDRINUSE (10048),
+// which Go's syscall package does not name EADDRINUSE, so the number is
+// checked as well.
+func addressInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	return errno == syscall.EADDRINUSE || errno == 10048
+}
 
 // routeListener is a listener that knows which desktop the traffic on it
 // belongs to. The connections it accepts carry that key.
@@ -410,6 +426,11 @@ func (p *ForwardProxy) AddRouteListener(addr string, key ProxyRouteKey) (string,
 	}
 	ln, err := p.listenOne(addr)
 	if err != nil {
+		if addressInUse(err) {
+			// Something else on this host holds the port. The caller
+			// takes the next free one instead of giving the bot up.
+			return "", fmt.Errorf("%w: %s", errProxyAddrInUse, addr)
+		}
 		return "", err
 	}
 	route := &routeListener{Listener: ln, key: key}
