@@ -3318,6 +3318,53 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   runId, so duplicate says written before v12809 also render once. The say
   `key` rides the existing `/api/v1/bots/said` payload (`BotSaidItem.Key`).
 
+## Task continuity across a service restart (2026-12-06)
+
+- The rule the person asked for: **a service restart must not stop a task.**
+  The old one-shot claim (`cp.Resumed || cp.Attempts >= 1` in
+  `corelib/agentservice/restart.go`) stopped the task at the SECOND
+  interruption, and `finishInterrupted` deleted the conversation of a run
+  that had already resumed once — so the restart lost the conversation and
+  the person was told 「这项任务被服务重启打断了，没法接着做。」 while the duty
+  actually stayed alive. Production evidence (2026-12-06, srv 12838): the
+  service was restarted 8 times in 70 minutes and the same sentence appeared
+  three times in one transcript.
+- The claim is now about what ACTUALLY RAN, not about the run:
+  - `restart_trajectory_fresh` (run metadata) marks a stored trajectory that
+    THIS process produced at the moment of the interrupt. `finishInterrupted`
+    writes it whenever the process holds the run's own conversation, and
+    deletes the stored trajectory when it holds none (a SIGKILL, an OOM, or a
+    run this process never executed), so no stale conversation is replayed.
+  - `restart_checkpoint.running` says the run was really executing when the
+    process stopped. A claim that was stored but never admitted leaves it
+    false.
+  - A continuation is admitted when the trajectory is fresh OR the run was
+    admitted (running). A start that never ran is still refused: that is
+    exactly the case the claim was written for, and the safe direction.
+- The fresh marker is SPENT when the continuation is admitted
+  (`resumeOneWithOptions` deletes it before the run row is saved), so a later
+  hard kill cannot leave a "continue from here" claim behind.
+- `restartResumeAttemptCeiling` (32) bounds how often ONE run may be
+  continued across restarts. Every continuation costs a model turn, and a
+  service in a crash-restart loop must not keep one task alive forever. The
+  duty is not stranded: it goes back to its own edge (the commitment
+  recovery wakeup).
+- One interruption is ONE sentence. `endInterrupted` writes `restart_run_id`
+  + `restart_attempt` on the notice and skips a notice the session already
+  carries for that run, attempt and text. The run state and the commitment
+  projection still happen; only the second copy of the sentence is dropped.
+  The same markers ride the "接着做" notice (`sayRestart`), so a duplicate
+  can be audited in `as_messages.v` like the other resume markers.
+- Tests (`corelib/agentservice/restart_continuity_test.go`):
+  `TestFinishInterruptedKeepsTheTrajectoryThisProcessProduced`,
+  `TestFinishInterruptedDropsATrajectoryThisProcessNeverProduced`,
+  `TestAResumedRunContinuesAgainWithItsConversation`,
+  `TestAClaimWithoutAFreshTrajectoryIsStillRefused`,
+  `TestOneInterruptionWritesOneSentence`,
+  `TestADifferentStopSentenceIsNotSwallowed`,
+  `TestTheContinuationAdoptsTheFreshTrajectory`,
+  `TestAnAdmittedRunContinuesFromDurableMaterialAfterAnotherRestart`.
+
 ## Commitment forward-path recovery (v12817, 2026-12-04)
 
 - A commitment is not finished merely because its run row ended: it must keep

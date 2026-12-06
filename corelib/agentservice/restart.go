@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,20 @@ import (
 
 const metaRestartCheckpoint = "restart_checkpoint"
 const metaRestartTrajectory = "restart_trajectory"
+
+// metaRestartTrajectoryFresh marks a stored trajectory that THIS process
+// produced at the moment the run was interrupted. It is the difference
+// between "the conversation this run was having" and "a conversation an
+// earlier attempt left behind", and it is what lets a restart continue a
+// task that was already continued once.
+const metaRestartTrajectoryFresh = "restart_trajectory_fresh"
+
+// restartResumeAttemptCeiling bounds how often ONE run may be continued
+// across restarts. Every continuation has to carry a fresh trajectory or an
+// admitted execution, so a run that keeps making progress is not stopped by
+// this bound; a run that is restarted over and over is, because every
+// attempt costs a model turn and the task is not getting anywhere.
+const restartResumeAttemptCeiling = 32
 
 // restartTrajectory is the conversation the loop had committed at the last
 // step boundary, plus the task workspace. It is the checkpoint a restart
@@ -179,11 +194,15 @@ type RestartInFlight struct {
 const restartOutcomeUnknown = "outcome unknown: interrupted by restart, verify before repeating"
 
 type restartCheckpoint struct {
-	SessionID  string           `json:"session_id"`
-	InstanceID string           `json:"instance_id"`
-	Resumed    bool             `json:"resumed,omitempty"`
-	Attempts   int              `json:"attempts,omitempty"`
-	InFlight   *RestartInFlight `json:"in_flight,omitempty"`
+	SessionID  string `json:"session_id"`
+	InstanceID string `json:"instance_id"`
+	Resumed    bool   `json:"resumed,omitempty"`
+	Attempts   int    `json:"attempts,omitempty"`
+	// Running says the run was really executing when the process stopped.
+	// A claim that was stored but never admitted leaves it false, so a
+	// start that never ran is not started a second time.
+	Running  bool             `json:"running,omitempty"`
+	InFlight *RestartInFlight `json:"in_flight,omitempty"`
 }
 
 // ResumeProbe is one read of the world at the start of a resumed turn.
@@ -260,6 +279,9 @@ func (s *Service) mergedCheckpoint(run Run) restartCheckpoint {
 			if disk.Attempts > cp.Attempts {
 				cp.Attempts = disk.Attempts
 			}
+			if disk.Running {
+				cp.Running = true
+			}
 			if cp.InFlight == nil {
 				cp.InFlight = disk.InFlight
 			}
@@ -276,6 +298,10 @@ func (s *Service) finishInterrupted(run *Run) {
 	if run == nil {
 		return
 	}
+	// The run was executing when the process stopped. That fact decides
+	// whether the next start may continue it again: a claim that was
+	// stored but never admitted leaves it false.
+	executing := run.Status == RunStatusRunning
 	completed := s.now()
 	run.Status = RunStatusInterrupted
 	run.Error = runInterruptedError
@@ -287,18 +313,26 @@ func (s *Service) finishInterrupted(run *Run) {
 		run.Metadata = map[string]string{}
 	}
 	cp := s.mergedCheckpoint(*run)
+	cp.Running = executing
 	raw, _ := json.Marshal(cp)
 	run.Metadata[metaRestartCheckpoint] = string(raw)
-	// A run that already resumed once is not offered a second trajectory.
-	// A fresh interrupt replaces the trajectory, or deletes it when this
-	// process has none, so the next start cannot continue from a stale one.
-	if cp.Resumed || cp.Attempts >= 1 {
-		delete(run.Metadata, metaRestartTrajectory)
-		restartTrajectories.Delete(run.ID)
-	} else if v, ok := restartTrajectories.LoadAndDelete(run.ID); ok {
+	// The trajectory this process holds IS the run's own conversation up
+	// to the interrupt, so it replaces whatever an earlier attempt stored:
+	// that one is behind the world now. A process that holds none (a
+	// SIGKILL, an OOM, or a run it never executed) drops the stored
+	// trajectory instead, so no stale conversation is ever replayed.
+	//
+	// The fresh marker is what makes the difference visible to the next
+	// start: a trajectory this process produced may be continued again,
+	// even when the run was already continued once.
+	delete(run.Metadata, metaRestartTrajectoryFresh)
+	if v, ok := restartTrajectories.LoadAndDelete(run.ID); ok {
 		if traj, ok := v.(restartTrajectory); ok && len(traj.Entries) > 0 {
 			if body, err := json.Marshal(traj); err == nil {
 				run.Metadata[metaRestartTrajectory] = string(body)
+				run.Metadata[metaRestartTrajectoryFresh] = "1"
+			} else {
+				delete(run.Metadata, metaRestartTrajectory)
 			}
 		} else {
 			delete(run.Metadata, metaRestartTrajectory)
@@ -450,21 +484,51 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 			return false
 		}
 	}
-	var cp restartCheckpoint
-	if run.Metadata != nil {
-		_ = json.Unmarshal([]byte(run.Metadata[metaRestartCheckpoint]), &cp)
-	}
-	if cp.Resumed || cp.Attempts >= 1 {
+	// The checkpoint is read through the merged view: a concurrent
+	// interrupt may have stored a higher attempt count on the row than
+	// the copy this call carries.
+	cp := s.mergedCheckpoint(run)
+	// The one-shot claim says: do not start this run a second time. It
+	// exists for the process that died after storing the claim but before
+	// the continuation was running again — starting it twice would run the
+	// same task twice.
+	//
+	// Two facts lift the claim, and both are about what actually ran:
+	//
+	//   - a FRESH trajectory: the process that stored the claim also
+	//     produced the conversation the run was having when it was
+	//     interrupted, so the restart continues that conversation instead
+	//     of starting the task over.
+	//   - an ADMITTED run: the run was really executing when the process
+	//     stopped, so the conversation may be gone (a SIGKILL took it) but
+	//     the durable facts still carry the task.
+	//
+	// The claim is not ignored, it is spent: the fresh marker is cleared
+	// when the continuation is admitted, so a later hard kill cannot leave
+	// a "continue from here" claim behind.
+	fresh := strings.TrimSpace(run.Metadata[metaRestartTrajectoryFresh]) != ""
+	if (cp.Resumed || cp.Attempts >= 1) && !fresh && !cp.Running {
 		// The flag was stored and the process died before the run was
-		// executing again, or a resumed run was interrupted. Continuing
-		// now would be a second start.
+		// executing again. Continuing now would be a second start.
+		if run.Status == RunStatusInterrupted {
+			s.endInterrupted(p, run, restartNoticeStopped)
+		}
+		return false
+	}
+	if cp.Attempts >= restartResumeAttemptCeiling {
+		// Too many restarts already carried this run. The duty goes back
+		// to its own edge instead of being continued again here.
+		log.Printf("[agentservice] resume run %s: refused, %d continuations already happened", run.ID, cp.Attempts)
 		if run.Status == RunStatusInterrupted {
 			s.endInterrupted(p, run, restartNoticeStopped)
 		}
 		return false
 	}
 	cp.Resumed = true
-	cp.Attempts = 1
+	cp.Attempts++
+	// The continuation is not running yet: until it is, a start that
+	// never ran must not be started again.
+	cp.Running = false
 	cp.SessionID = firstNonEmpty(cp.SessionID, run.SessionID)
 	cp.InstanceID = firstNonEmpty(cp.InstanceID, run.InstanceID)
 	if run.Metadata == nil {
@@ -511,6 +575,10 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	}
 	raw, _ := json.Marshal(cp)
 	run.Metadata[metaRestartCheckpoint] = string(raw)
+	// The fresh marker is spent here: from this moment on this process
+	// owns the trajectory. A hard kill would leave a stored trajectory that
+	// is behind the world, and the next start must not treat it as current.
+	delete(run.Metadata, metaRestartTrajectoryFresh)
 	// Stored before the run is admitted again, so a crash cannot start it twice.
 	_ = s.store.SaveRun(run)
 	instLive, err := s.store.GetInstance(p.TenantID, p.UserID, cp.InstanceID)
@@ -520,7 +588,7 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 		return false
 	}
 	_ = inst
-	s.sayRestart(p, cp.InstanceID, cp.SessionID, restartNoticeContinue)
+	s.sayRestart(p, cp.InstanceID, cp.SessionID, run.ID, cp.Attempts, restartNoticeContinue)
 	meta := map[string]string{"restart_resume": "1", "restart_from": run.ID}
 	// A timer firing is its own recovery task. Dropping bot_origin here made
 	// the continuation look like the long-lived chat, so the 90-minute span
@@ -889,14 +957,54 @@ func commitmentEnvironmentRecoveryBrief(raw string) string {
 	return strings.Join(parts, "；")
 }
 
-func (s *Service) sayRestart(p Principal, instanceID, sessionID, text string) {
+func (s *Service) sayRestart(p Principal, instanceID, sessionID, runID string, attempt int, text string) {
 	msg := Message{
 		ID: NewID("msg"), SessionID: sessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID,
 		Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
-		Metadata:  map[string]string{"send_to_user": text, "restart_notice": "1"},
+		Metadata: map[string]string{
+			"send_to_user": text, "restart_notice": "1",
+			"restart_run_id": runID, "restart_attempt": strconv.Itoa(attempt),
+		},
 		CreatedAt: s.now(),
 	}
 	_ = s.store.SaveMessage(msg)
+}
+
+// restartAttemptOf is the number of continuations this run already had.
+func restartAttemptOf(run Run) int {
+	if run.Metadata == nil {
+		return 0
+	}
+	var cp restartCheckpoint
+	_ = json.Unmarshal([]byte(run.Metadata[metaRestartCheckpoint]), &cp)
+	return cp.Attempts
+}
+
+// restartNoticeSent reports whether this session already carries this exact
+// notice for this run at this attempt. One interruption is one sentence: two
+// paths can end the same run (the startup resume and the reconciliation that
+// follows it), and the person must not read the same line three times.
+func (s *Service) restartNoticeSent(sessionID, runID string, attempt int, text string) (string, bool) {
+	if s == nil || s.store == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(runID) == "" {
+		return "", false
+	}
+	msgs, err := s.store.ListMessages(sessionID)
+	if err != nil {
+		return "", false
+	}
+	for _, m := range msgs {
+		if m.Metadata == nil || m.Metadata["restart_notice"] != "1" {
+			continue
+		}
+		if m.Metadata["restart_run_id"] != runID || m.Metadata["restart_attempt"] != strconv.Itoa(attempt) {
+			continue
+		}
+		if m.Content != text {
+			continue
+		}
+		return m.ID, true
+	}
+	return "", false
 }
 
 // interruptedCompletionAssessment asks whether the interrupted run had, in
@@ -958,13 +1066,28 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 		}
 		verificationFacts = MarshalVerificationFacts(s.durableRunVerificationFacts(run))
 	}
+	attempt := restartAttemptOf(run)
 	msg := Message{
 		ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
 		Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
-		Metadata:  map[string]string{"send_to_user": text, "restart_notice": "1", "task_outcome": outcome, "task_outcome_evidence": evidence},
+		Metadata: map[string]string{
+			"send_to_user": text, "restart_notice": "1",
+			"task_outcome": outcome, "task_outcome_evidence": evidence,
+			"restart_run_id": run.ID, "restart_attempt": strconv.Itoa(attempt),
+		},
 		CreatedAt: s.now(),
 	}
-	_ = s.store.SaveMessage(msg)
+	// One interruption is one sentence. Two paths can end the same run (the
+	// startup resume and the reconciliation that follows it), and the person
+	// must not read the same line three times. The run state and the
+	// commitment projection still happen; only the second copy of the
+	// sentence is dropped, and the run points at the sentence that was
+	// actually written.
+	if existing, sent := s.restartNoticeSent(run.SessionID, run.ID, attempt, text); sent {
+		msg.ID = existing
+	} else {
+		_ = s.store.SaveMessage(msg)
+	}
 	completed := s.now()
 	run.Status = RunStatusFailed
 	run.Error = "interrupted by restart"
