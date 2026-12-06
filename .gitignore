@@ -268,9 +268,11 @@ build/maclaw-gui-compat-test.exe
 /run_cache_tests.cmd
 /asr_eval_results.txt
 /esptool.spec
-# Root scratch patches and disabled-test stubs
+# Root scratch patches, disabled-test stubs and per-batch commit drafts
 /*.patch
 *.off
+/.commit-msg-*.txt
+/.agents-*.md
 # Research/reference clones and analysis caches
 /.research-*/
 /.impeccable/
