@@ -3143,6 +3143,9 @@ func (a *App) startup(ctx context.Context) {
 			log.Printf("[knowledge-watch] start failed: %v", err)
 		}
 	}()
+	// The person's own notes are mirrored to the Hub as they change, so a bot
+	// can read them while this computer cannot be reached.
+	a.startKnowledgeCloudSync()
 	// Platform specific initialization
 	a.platformStartup()
 	a.startConfigWatcher()

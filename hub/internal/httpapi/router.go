@@ -176,6 +176,9 @@ func NewRouter(
 	}
 	knowledgeSharePackageDir := filepath.Join(runtimeDataDir, "knowledge-packages")
 	knowledgeSyncPackageDir := filepath.Join(runtimeDataDir, "knowledge-sync")
+	// The cloud knowledge mirror: the copy of the person's own notes the Hub
+	// keeps so a bot can read them when their computer cannot be reached.
+	knowledgeCloudPackageDir := filepath.Join(runtimeDataDir, "knowledge-cloud")
 	welcomeSyncPackageDir := filepath.Join(runtimeDataDir, "welcome-sync")
 	virtualRepositorySyncDir := filepath.Join(runtimeDataDir, "virtual-repository-sync")
 	StartKnowledgeSyncCleanup(knowledgeSyncPackageDir)
@@ -799,6 +802,11 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/knowledge/sync/package", UploadKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir, centerSvc))
 	mux.HandleFunc("GET /api/knowledge/sync/package", DownloadKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir, centerSvc))
 	mux.HandleFunc("DELETE /api/knowledge/sync/package", DeleteKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir))
+	// Cloud knowledge mirror: the person's own notes, mirrored so the bots can
+	// read them without reaching the computer they were written on.
+	mux.HandleFunc("PUT /api/knowledge/cloud/package", PublishKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
+	mux.HandleFunc("GET /api/knowledge/cloud/package", GetKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
+	mux.HandleFunc("DELETE /api/knowledge/cloud/package", DeleteKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
 	// Welcome templates / role / recent — small JSON blob per signed-in Hub user.
 	mux.HandleFunc("GET /api/welcome/sync/status", WelcomeSyncStatusHandler(identity, welcomeSyncPackageDir))
 	mux.HandleFunc("PUT /api/welcome/sync", UploadWelcomeSyncHandler(identity, welcomeSyncPackageDir))

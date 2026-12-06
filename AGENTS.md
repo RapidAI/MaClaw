@@ -1818,6 +1818,47 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   filesystem collapses onto the MaClawSrv/ DIRECTORY — the binary lands inside
   it as MaClawSrv/maclawsrv; check there, not the repo root.
 
+## Knowledge cloud mirror: the notes update themselves (2026-12-06)
+
+- A bot that runs where the person's computer cannot be reached still has to
+  answer "what did I write about that machine", and it can only answer it
+  from a copy. The copy is the CLOUD KNOWLEDGE MIRROR: the person's own
+  notes, published to the Hub as they change and pulled into the library the
+  bot searches. Nobody presses anything.
+- Three ends, one protocol:
+  - WRITE: `guiapp/knowledge_cloud_sync.go`. A note that is written or
+    changed on the person's computer is published to the Hub
+    (`PUT /api/knowledge/cloud/package`) with the computer it was written on
+    (`machine_id`). The trigger is the write itself: `KnowledgeSaveText`
+    kicks the loop, and a 60s ticker is the safety net for changes that
+    happen elsewhere (an import, an edit in another window). Only the notes
+    that CHANGED travel (`data/knowledge_cloud_sync.json` remembers what was
+    published), at most 200 per cycle; a note the person deleted travels as
+    `removed_source_ids`, and a disabled note is not published at all.
+  - HOLD: `hub/internal/httpapi/knowledge_cloud_handler.go`. One document
+    per owner (`knowledge-cloud/_email/<owner>/cloud-package.json`), merged
+    by source id, served to the owner's own desktops only (viewer token).
+    `GET` answers 304 when the desktop already has the current mirror
+    (`If-None-Match` on the digest), so an idle library costs nothing.
+  - READ: `MaClawSrv/knowledge_cloud_sync.go`. A 60s pull per account with
+    Hub credentials, into the srv's own knowledge store, filed under the
+    person's Hub account (`manifest.owner_id`/`tenant_id`). Only the notes
+    that changed are written, and they are written IN PLACE
+    (`PackageImportOptions.KeepSourceIDs` -> `ForceID`), so a note that
+    changed on the computer replaces the note the mirror already holds
+    instead of sitting next to it.
+- THE MIRROR IS NOT THE ENCRYPTED SYNC PACKAGE and not a share. The sync
+  package in the settings is a password-encrypted backup the person moves
+  by hand; a share is for other people. The mirror is the person's own
+  library, for their own bots, and it keeps the note's computer.
+- The cloud half of a bot's search asks under the HUB ACCOUNT as well as
+  the desktop account (`localKnowledgeCloudOwners`,
+  MaClawSrv/desktop_local_knowledge.go): the mirrored notes are filed under
+  the Hub account, and a bot that asked only under the desktop account would
+  read an empty library and say the person never wrote the note down.
+- Operator switch: `MACLAW_KNOWLEDGE_CLOUD_SYNC=off` turns both ends off
+  (GUI publish and srv pull).
+
 ## Bot 间委派确认门与唤醒纪律 (2026-12-04, user-decided)
 
 - Install is NOT person-gated for bot-to-bot delegates: the order executes

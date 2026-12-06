@@ -4270,6 +4270,11 @@ func (a *App) KnowledgeSaveText(req knowledge.TextSaveRequest) (knowledge.Source
 		req.ProjectPath = ""
 	}
 	source, err := store.SaveText(a.knowledgeContext(), req)
+	if err == nil {
+		// The note is new or changed: the cloud mirror must learn about it, so
+		// the bot can read it without reaching this computer.
+		a.kickKnowledgeCloudSync()
+	}
 	return source, err
 }
 
