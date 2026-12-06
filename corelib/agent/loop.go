@@ -4893,6 +4893,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			} else if obs, ok := cb.(RepeatObservation); ok {
 				record.poll = obs.IdenticalSuccessIsPoll(tc.Function.Name)
 			}
+			if obs, ok := cb.(RepeatObservationByArgs); ok && !record.skipped {
+				// The host answered for this call: it only looked, so the
+				// same summary coming back is not proof that the world
+				// stood still.
+				record.observed = obs.IdenticalSuccessIsPollArgs(tc.Function.Name, argsJSON)
+			}
 			// A spilled page is a stored blob. The same arguments cannot
 			// observe anything new. Hosts that do not implement
 			// RepeatObservation, and hosts that treat every read as a live
@@ -5193,6 +5199,17 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		if rid, rseen := mostRepeatedImmutableRead(recentCalls, toolBatchSequence); rseen > seen {
 			id, seen = rid, rseen
 		}
+		// An observation the host classified as such may come back the same
+		// without the world standing still: the bot re-reads a page to
+		// confirm a publish. It gets a note, not the end of the turn.
+		obsID, obsSeen := repeatedObservedCall(recentCalls)
+		// The host answered that the last call only looked, so that is
+		// what the window is judged by: it cannot be a commit at the same
+		// time.
+		observed := obsID != ""
+		if observed {
+			id, seen = obsID, obsSeen
+		}
 		if seen >= 2 && !llmReplanAlreadyRequested(cb) {
 			// Two identical commits get one warning so the model can move on.
 			// A third, including three in the same batch, is the loop. A page
@@ -5215,7 +5232,14 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			if spentReadContinuations == nil {
 				spentReadContinuations = map[string]struct{}{}
 			}
-			if repeatedCommitStops(notedCommits, id, seen) &&
+			stop := repeatedCommitStops(notedCommits, id, seen)
+			if observed {
+				// Only a long chain of the same read ends the turn. An
+				// identical observation is a re-read: the model is told to
+				// move on, and the run keeps the work it already did.
+				stop = stop && obsSeen > observedRepeatLimit
+			}
+			if stop &&
 				!(ImmutableToolResultRead(name) && takeFreshReadContinuation(recentCalls, toolBatchSequence, notedCommits, readContinuations, spentReadContinuations)) {
 				log.Printf("[agent-loop] drift detected: commit %q repeated with the same arguments", name)
 				disposeSurface(ToolSurfaceToolBatchSettled)
@@ -5246,6 +5270,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			if !alreadyNoted && (ImmutableToolResultRead(name) || !last.skipped) {
 				log.Printf("[agent-loop] commit %q repeated with the same arguments; telling the model the result stands", name)
 				note := fmt.Sprintf("[系统] 工具 %s 已用相同参数成功执行，该结果仍然有效。不要用相同参数再调用它。若任务还要继续，改参数或做下一步；若已经完成，直接回答。", name)
+				if observed {
+					note = "[系统] 你已经用相同的参数做了同一个读取，结果没有变化。不要再用相同的参数重复读取；换一种方式，或者直接汇报你已经完成的工作。"
+				}
 				if ImmutableToolResultRead(name) {
 					note = "[系统] read_tool_result 这一页已经返回。没有 query 时，不要用相同的 id 和 offset 再读。有 query 时，不要用相同的 id、query 和 offset 再读；换一个 query 是另一次搜索。结果里 truncated 为 false 时，用已有内容继续任务。为 true 时，把 offset 设成结果里 next_offset 那一行的整数，保留 header 里的 query，并省略 limit。丢掉 query 会改成字节翻页，不是这次搜索的下一页。"
 				}
@@ -5527,6 +5554,25 @@ type RepeatWaveOpener interface {
 type RepeatObservation interface {
 	IdenticalSuccessIsPoll(name string) bool
 }
+
+// RepeatObservationByArgs separates an observation from a commit by the
+// call's arguments. One tool can carry both (the desktop tool reads a page
+// and posts an article), and a name-only answer cannot tell them apart.
+//
+// The host answers for one call: true when the call only looked at the
+// world, so repeating it with the same arguments observes it again and an
+// identical result is not proof that nothing happened. The drift guard
+// uses this: ending a whole turn on an identical read threw away a run
+// whose work was already done (Bot 5, 2026-12-06: three posts were
+// published and the turn was killed by a repeated action=navigate).
+type RepeatObservationByArgs interface {
+	IdenticalSuccessIsPollArgs(name, argsJSON string) bool
+}
+
+// observedRepeatLimit: how often one observation may come back the same
+// before the turn ends. A read may be repeated to confirm a publish; a
+// chain this long is a loop, not a confirmation.
+const observedRepeatLimit = 5
 
 // ImmutableToolResultRead reports a tool whose success is a stored page.
 // Repeating the arguments cannot observe a new state, so the call is a
@@ -5980,6 +6026,10 @@ type toolCallRecord struct {
 	poll    bool
 	skipped bool
 	batch   uint64
+	// observed: the host said this call only looked at the world. An
+	// identical result is then a re-observation, not proof that nothing
+	// changed, so the drift guard must not end the turn on it.
+	observed bool
 }
 
 // noProgressFailedRepeat reports whether an executed-but-failed tool call made
@@ -6025,7 +6075,9 @@ func repeatedStalledContinuousCall(calls []toolCallRecord) (id string, seen int)
 		return "", 0
 	}
 	last := calls[len(calls)-1]
-	if !last.success || !continuousRepeatTool(last.name) {
+	if !last.success || !continuousRepeatTool(last.name) || last.observed {
+		// A call the host classified as an observation is not a stalled
+		// continuous call: the same summary is not the same state.
 		return "", 0
 	}
 	canonical, ok := canonicalCallArgs(last.args)
@@ -6040,6 +6092,37 @@ func repeatedStalledContinuousCall(calls []toolCallRecord) (id string, seen int)
 	}
 	for _, call := range calls {
 		if !call.success || call.name != last.name || !sameCallArgs(call.args, last.args) || !sameContinuousRepeatResult(call.result, last.result) {
+			continue
+		}
+		seen++
+	}
+	return id, seen
+}
+
+// repeatedObservedCall reports that the latest call is an observation the
+// host classified as such, with the same arguments and the same result as
+// an earlier one. The identity is the tool name plus canonical arguments
+// plus result, so key order cannot hide the repeat.
+func repeatedObservedCall(calls []toolCallRecord) (id string, seen int) {
+	if len(calls) == 0 {
+		return "", 0
+	}
+	last := calls[len(calls)-1]
+	if !last.success || !last.observed {
+		return "", 0
+	}
+	canonical, ok := canonicalCallArgs(last.args)
+	if !ok {
+		canonical = last.args
+	}
+	id = last.name + "\n" + canonical + "\n" + continuousRepeatResultIdentity(last.result)
+	if continuousRepeatResultTruncated(last.result) {
+		// The preview is not the observation. Count this call so the window
+		// still sees it, and do not match it to any earlier cut.
+		return id, 1
+	}
+	for _, call := range calls {
+		if !call.success || !call.observed || call.name != last.name || !sameCallArgs(call.args, last.args) || !sameContinuousRepeatResult(call.result, last.result) {
 			continue
 		}
 		seen++

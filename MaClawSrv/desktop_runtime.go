@@ -101,6 +101,24 @@ func desktopRoomSayTool() agentruntime.ToolDefinition {
 	}
 }
 
+// desktopCallIsObservation reports whether one desktop call only looked at
+// the world. The desktop tool carries reads and writes in one call
+// (action=navigate reads a page, action=publish posts), and the drift
+// guard has to know which one it was: an identical read is a
+// re-observation, and ending the whole turn on it threw away a run whose
+// work was already done (Bot 5, 2026-12-06: three posts were published
+// and the turn was killed by a repeated action=navigate).
+func desktopCallIsObservation(args map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))) {
+	case "navigate", "probe", "screenshot", "script", "wait", "open_screen",
+		"file_read", "file_list", "clipboard_get", "app_probe", "app_list",
+		"window_list", "screen_info", "skill_list", "cap_list", "cap_skill",
+		"cap_mcp", "job_status", "job_list", "check_inbox":
+		return true
+	}
+	return false
+}
+
 func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRequest) ([]agentruntime.ToolDefinition, error) {
 	if !desktopAvailable() {
 		return nil, nil
@@ -116,6 +134,9 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 	description := "Operate this user's cloud desktop. "
 	def := agentruntime.ToolDefinition{
 		Name: desktopToolName,
+		// The drift guard asks what one call did before it counts an
+		// identical repeat as a dead loop.
+		Observation: desktopCallIsObservation,
 		Description: description +
 			desktopReplyLead(request) +
 			"When the user asked for a file, action=deliver. A file already on this desktop, including a pdf, uses path, and the chat receives that file. name and content send the supplied text under that name. A name ending in .docx is a Word file built from that text. Say that it is attached to this message, or say what failed. Do not ask the user to choose a delivery method or to save the file themselves. Do not refuse a file because of its type. Any size is delivered as is (a large file reaches the person as a download from the server, up to 2 GB); never shrink or re-render a file to get it delivered. Check a generated document by its text and size (pdftotext, ls -l), not by opening it on screen or taking screenshots, unless the person asked about how it looks. " +

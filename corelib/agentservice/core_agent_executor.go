@@ -2803,6 +2803,32 @@ func inFlightCutOff(ctx context.Context) bool {
 	return ctx != nil && ctx.Err() != nil
 }
 
+// IdenticalSuccessIsPollArgs implements agent.RepeatObservationByArgs.
+// The tool definition knows what one call does, so the drift guard can tell
+// an observation (a read that may come back the same) from a write (a
+// change that must not happen twice).
+func (c *coreAgentCallbacks) IdenticalSuccessIsPollArgs(name, argsJSON string) bool {
+	if c == nil {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	for _, def := range c.runtimeTools {
+		if strings.TrimSpace(def.Name) != name || def.Observation == nil {
+			continue
+		}
+		args := map[string]any{}
+		if strings.TrimSpace(argsJSON) != "" {
+			parsed, err := agentruntime.ParseToolArgumentsObject(argsJSON)
+			if err != nil {
+				return false
+			}
+			args = parsed
+		}
+		return def.Observation(args)
+	}
+	return false
+}
+
 func (c *coreAgentCallbacks) toolChangesState(name, argsJSON string) bool {
 	if c == nil {
 		return true

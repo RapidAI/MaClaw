@@ -63,6 +63,12 @@ type ToolDefinition struct {
 	// process. The host reads it before dispatch and does not send it to the
 	// model. Nil means the host has not classified the tool.
 	ChangesState func(args map[string]any) bool `json:"-"`
+	// Observation reports whether one call only looked at the world:
+	// repeating it with the same arguments observes it again instead of
+	// changing something a second time. The drift guard needs it: one
+	// tool can read a page and post an article, and an identical read is
+	// not a dead loop. Nil means the host has not classified the tool.
+	Observation func(args map[string]any) bool `json:"-"`
 }
 
 // ModuleRegistry is the single deterministic registration point shared by GUI
