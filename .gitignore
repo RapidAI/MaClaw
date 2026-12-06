@@ -273,6 +273,7 @@ build/maclaw-gui-compat-test.exe
 *.off
 /.commit-msg-*.txt
 /.agents-*.md
+/.vitest-out*.txt
 # Research/reference clones and analysis caches
 /.research-*/
 /.impeccable/
