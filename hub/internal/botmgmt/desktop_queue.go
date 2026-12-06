@@ -1001,7 +1001,12 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		}
 		kind = "new"
 	case "reply", "ask", "status", "schedule":
-		if kind == "reply" && item.CommitmentID != "" {
+		// An ask naming the same commitment is the same situation as a
+		// reply: the person wrote while the commitment was waiting for
+		// them, and the live path records those words against it. The
+		// replay keeps the same rule, so a parked message cannot wait for
+		// an answer that already arrived.
+		if (kind == "reply" || kind == "ask") && item.CommitmentID != "" {
 			if _, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID); answerErr != nil {
 				return answerErr
 			}
