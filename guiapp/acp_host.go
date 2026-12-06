@@ -1178,6 +1178,10 @@ func (a *App) appendHostRoundToUIState(userDisplay, requestID, uiSession, source
 			"sessionKey": uiSession,
 			"timestamp":  now,
 			"source":     source,
+			// The reader did not type this row in the composer. Without the
+			// mark a restored MCP round reads as a person request and becomes
+			// the goal of the round that follows.
+			"hostInitiated": true,
 		},
 		map[string]interface{}{
 			"id":         idPrefix + "-asst-" + requestID,

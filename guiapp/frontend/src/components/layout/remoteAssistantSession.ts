@@ -29,6 +29,12 @@ export type RemoteAssistantTranscriptMessage = {
      * typed.
      */
     hostTask?: boolean;
+    /** The reader did not type this row in the composer. */
+    hostInitiated?: boolean;
+    /** The words are the host's, not a request the person typed. */
+    hostAuthored?: boolean;
+    /** The row opens a task of its own. */
+    hostOpensOwnTask?: boolean;
     /** Tool calls folded from styled progress lines, same as a local turn. */
     toolCalls?: AssistantToolCall[];
     /** Ordered thinking+tool trail of the mirrored coding round (frame order). */

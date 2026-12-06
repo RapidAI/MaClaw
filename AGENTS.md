@@ -4585,9 +4585,37 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **镜像 transcript 里宿主任务的真实形状**（测试钉住）：远端镜像过去的是**存档的提示词**
   （`historyContentForPersistence(userContent)`），**没有**〔…〕标记 —— 所以远端那条只能靠
   `host_task` 标志认，本地那条才靠〔…〕标记认。两种形状各有用例。
-- **仍未闭合**：〔MCP〕镜像那条路走的是 UI state 不是 conversation memory，远端 transcript 拿不到
-  那一行，`host_task` 覆盖不到它；群聊 `VEConversationView` 与文件助手 `FileCompanionWindow`
-  仍只有思考块、没有工具轨迹，目标行/统计行无处可挂。
+- **仍未闭合**：群聊 `VEConversationView` 与文件助手 `FileCompanionWindow`
+  仍只有思考块、没有工具轨迹，目标行/统计行无处可挂。（〔MCP〕那条已在下一节收口。）
+
+## 宿主标记要活过「存盘 → 解码 → 上线」这一段（guiapp + guiapp/frontend, 2026-12-06）
+
+- **〔MCP〕镜像那条路的缺口不在 MCP 本身，在标记被扔了**：〔MCP〕/〔ACP〕镜像行由宿主写进
+  **UI state**（`acp_host.go` 的 `appendHostRoundToUIState`，sqlite），同时也进面板的实时
+  历史；面板存盘时把标记一起存了（`hostInitiated`/`hostAuthored`/`hostOpensOwnTask` 是
+  ChatMessage 的字段，`serializePersistedMessages` 保留 `...rest`），**但 Go 的标签页快照
+  解码（`projectConversationHistoryFromTabSession`）只认 `host_continuation`/`host_task`**，
+  三个标记全丢 → 还原出来的那行变成「人写的一行普通请求」→ 它会变成下一轮的目标行，
+  而且**不会**结束上一条请求。
+- **现在标记活过整条链**：Go 的 `ProjectConversationHistoryItem` 多三个 wire 字段
+  （`host_initiated`/`host_authored`/`host_opens_own_task`）；标签页快照解码两种拼写都认
+  （面板存的 camelCase + wire 的 snake_case）；前端 `assistantPreviewState.ts` 的
+  `loadRestoredProjectConversationHistory` 把它们映射回 ChatMessage（`host_task` 也算
+  hostInitiated）；远端那条路 `useTaskRemoteControl` → `TaskMachineBar` →
+  `remoteAssistantSession` → `remoteAssistantChatNodes` 同样带过去。
+- **宿主写进 UI state 的镜像行也补上 `hostInitiated: true`**（`appendHostRoundToUIState`）：
+  面板启动时是从 UI state 还原的（`LoadAIAssistantUIState` → `backendStateMessages`），
+  没有标记的话，重启后那一轮又变成「人写的请求」。
+- **两种镜像行的归因不同，靠标记内容区分**：〔MCP〕不是人物来源标记 → 它是宿主自己的任务
+  → 不是请求、并且结束上一条请求；〔VS Code / ACP〕是人物来源标记 → 那句话是**人**在
+  别的界面写的 → 它就是那一轮的目标。用例：`remoteAssistantChatNodes.test.tsx`
+  「does not let a mirrored MCP round inherit the request in progress」+
+  「keeps an editor request from a mirror round as the goal」；Go 侧
+  `TestTabSnapshotDecodeKeepsTheHostMarks`。
+- **仍然没闭合的是「远端看不见镜像轮次」，不是归因**：`LoadProjectConversationHistory`
+  **优先用 conversation memory**（模型层那份），镜像轮次只存在于标签页快照/UI state，
+  所以内存里有轮次时远端根本不显示镜像轮次。要显示就得合并两个来源（去重、按时间排序），
+  那是另一个改法，本轮没做。
   本机 bot 的**心跳只更新能力和 last seen，不在名册里**，所以心跳不触发刷新。
   刷新整体 8s、**每个实例 3s**：一台离线的节点不能把整次刷新耗光；整体预算要留在
   GUI「设置主 bot」的 20s 之内（`guiapp/desktop_bot_cross.go` 给这个请求 20s，Hub 之后还要再列一次 bot）。
@@ -4670,18 +4698,34 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   **目标站本身不可达不换路由**（502 视为目标失败）。
 - 读路径不铸 relay 凭据：`pool.RouteChain` 不带凭据，只有推送路径 `NetworkChain` 铸造，
   否则轮询 GUI 会每次轮询铸一份 24h grant。
-- **每个 MBot 的独立路由目前无法生效**（设计边界，不是 bug）：desktopd 的出口按**源 IP** 判定容器
-  （`containerForIP`），而隔离 bot 的显示跑在**账号自己的容器**里（同一个源 IP），redroid 容器也被
-  `redroidOwnerDesktop` 归到账号的容器键 —— 按 `owner::desk::bot` 推下去的路由会变成"死条目"
-  （写进 `proxy_modes.json`，但没有任何容器的 IP 映射到它）。
-- 因此 desktopd **主动拒绝**这类路由：`POST /v1/desktops/proxy-mode` 对带 bot 段的 user_id 返回
-  `{"applied":false,"reason":"shared_container"}` 且**不存储**；create/session 同理跳过。
-  Hub 把这个回答原样带到 GUI（`applied=false` + `reason`），GUI 用本地化文案说明
-  "这个 MBot 的流量跟账号一起出去"，不再谎称已生效。
+- **每个 MBot 现在真的有自己的出口**（2026-12-06 第二轮，从「死条目」变成真生效）。两种网络身份：
+  - **Android / redroid bot**：容器本来就是 per-bot（`maclaw-redroid-<botkey>`），源 IP 就是这个 bot 的。
+    桌面主机把该 IP 映射到 **bot 自己的路由键**（`redroidRouteKeys`），bot 没有自有路由时回退到
+    **账号**的链（IP 映射额外带一个 fallback 键）。
+  - **Linux 隔离 bot**：显示跑在**账号自己的容器**里，源 IP 与账号共享 → 桌面主机给它开
+    **独立代理入口**：`desktopd/botproxy.go` 给每个 bot 分配一个专属主机端口（19200–19399，
+    按 bot 键散列 + 探测空闲），该监听器带 `ProxyRouteKey`，代理按**端口**而不是源 IP 决定路由；
+    supervisor 按 display 注入这个 URL（`ensure <key> [proxy_url]` / `bot-proxy <key> <url>`），
+    只有该 bot 的浏览器用它，账号自己的浏览器和其他 bot 仍走容器级代理。
+- 隔离模式下 INPUT 链放行 per-bot 端口段（`IsolationBotProxyPorts`），只在配置了出口代理端口时生效。
+- desktopd **如实回答**：`POST /v1/desktops/proxy-mode` 对带 bot 段的 user_id 返回
+  `{"applied":true|false,"reason":...,"proxy_url":...}` —— 独立入口开不出来时 `applied=false` +
+  `reason=proxy_entry_unavailable`，不再谎称已生效，也不再谎称「共享容器」。
+- Hub 推送体新增 `desktop_type`（`""`=Linux，`android_tablet`/`android_phone`），desktopd 据此决定
+  走「独立 IP」还是「独立端口」；`RouteSeparable` 现在对 bot 返回 true，路由真的按 bot 的键存。
+- **Hub 推给 bot 的是「bot 自己选的路由」**（没有就是空），不是解析后的整条链：desktopd 自己组链，
+  组法是 **bot 自有路由 → 账号的实时链 → 内置默认**（`composeBotChainLocked`）。账号改路由时不必
+  逐 bot 扇出：bot 立刻跟着账号走。账号的链是**实时读**的，所以「bot 跟着账号」不会停在旧路由上。
+- supervisor 侧契约：`ensure <key> [proxy_url]` 与 `bot-proxy <key> <proxy_url>`。bot 的代理存在
+  registry（容器里的 `/desktops/registry.json`），**容器重启后仍在**（`boot_restore` 用
+  `stored_bot_proxy` 复原）；Chromium 只在启动时读 `--proxy-server`，所以路由变了要重启该 bot 的
+  Chromium（只杀它那一个进程，profile / 登录 / token 都在）。
+- desktopd 把 per-bot 入口持久化在 `proxy_modes.json` 的 `bot_proxies` 里，**主机重启后用同一个端口
+  重新打开**（bot 的浏览器还握着那个 URL）；端口被占才换，并把新 URL 交给 bot。
 - 账号级路由不受影响：它推给**账号自己的容器**，账号下的所有 bot（共享桌面 / 隔离 bot / redroid）
-  都从那个容器出网，所以账号默认对全账号生效。
-- 要真正做到 per-bot 出口，必须给 bot **独立的网络身份**（独立 IP / netns，或独立代理入口 +
-  supervisor 按 display 注入代理），只改查表键无效。
+  都从那个容器出网，所以账号默认对全账号生效；bot 自有路由的链首之下仍带着账号路由。
+- 共享桌面（shared 模式）的 bot 仍然没有自己的出口：Hub 直接 403（`DESKTOP_NETWORK_SHARED_DESKTOP`），
+  它和账号共用一块屏幕，出网也只能跟账号一起。
 - 租户默认改动后，Hub 会把新链推给**能点名的账号**（`rec.ProxyModes` 的键、user 级 assignment、
   server 的 owner），并发推送（上限 `tenantRouteRepushLimit` = 32），管理端响应返回 `reapplied`；
   点不到名的账号（部门/全局 assignment 覆盖）保留旧链，下一次 desktop session 重建时生效。

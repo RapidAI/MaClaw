@@ -471,6 +471,14 @@ export async function loadRestoredProjectConversationHistory(projectPath: string
                 localFilePath: entry.localFilePath ?? entry.local_file_path,
                 localFilePaths: entry.localFilePaths ?? entry.local_file_paths,
                 actions: entry.actions,
+                // The host marks say what a restored row is: a request the
+                // person typed, a row the host opened, a row that opens a
+                // task of its own. Without them a host row (a deploy, an
+                // MCP round) reads as a person request and becomes the goal
+                // of the round that follows.
+                hostInitiated: entry.hostInitiated ?? entry.host_initiated ?? entry.hostTask ?? entry.host_task,
+                hostAuthored: entry.hostAuthored ?? entry.host_authored,
+                hostOpensOwnTask: entry.hostOpensOwnTask ?? entry.host_opens_own_task,
                 sessionKey,
                 timestamp: baseTimestamp + index,
             };

@@ -72,6 +72,54 @@ describe('useRemoteAssistantChatNodes', () => {
         expect(goals[0].textContent || '').toContain('帮我把远端的构建脚本修好');
     });
 
+    it('does not let a mirrored MCP round inherit the request in progress', () => {
+        // The mirror row carries the host mark: the reader did not type it,
+        // and the words behind 〔MCP〕 are the host's own task.
+        const base = session();
+        const withMirror = {
+            ...base,
+            messages: [
+                ...base.messages,
+                { role: 'user', content: '〔MCP · base〕帮我查一下设备状态', hostInitiated: true },
+                {
+                    role: 'assistant',
+                    content: '',
+                    codingTimeline: [
+                        { id: 't3', sequence: 1, kind: 'thinking', content: '查设备。', timestamp: 3 },
+                    ],
+                },
+            ],
+        } as unknown as RemoteAssistantSession;
+        render(<Harness session={withMirror} />);
+        const goals = screen.getAllByTestId('coding-agent-process-goal');
+        expect(goals).toHaveLength(1);
+        expect(goals[0].textContent || '').toContain('帮我把远端的构建脚本修好');
+    });
+
+    it('keeps an editor request from a mirror round as the goal', () => {
+        // 〔VS Code / ACP〕 is a person on another surface: the words are
+        // theirs, so that round's goal is the request they made.
+        const base = session();
+        const withMirror = {
+            ...base,
+            messages: [
+                ...base.messages,
+                { role: 'user', content: '〔VS Code / ACP〕把测试跑一遍', hostInitiated: true },
+                {
+                    role: 'assistant',
+                    content: '',
+                    codingTimeline: [
+                        { id: 't4', sequence: 1, kind: 'thinking', content: '跑测试。', timestamp: 4 },
+                    ],
+                },
+            ],
+        } as unknown as RemoteAssistantSession;
+        render(<Harness session={withMirror} />);
+        const goals = screen.getAllByTestId('coding-agent-process-goal');
+        expect(goals).toHaveLength(2);
+        expect(goals[1].textContent || '').toContain('把测试跑一遍');
+    });
+
     it('does not let a mirrored host task with a marked display text inherit the request', () => {
         // The same host task as the panel shows it: the host's own words
         // behind its own marker. It opens a task of its own either way.

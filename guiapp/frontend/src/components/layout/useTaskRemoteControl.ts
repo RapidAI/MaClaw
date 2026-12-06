@@ -44,6 +44,15 @@ export type RemoteTaskMessage = {
      * typed, so the round it opens must not inherit the request in progress.
      */
     host_task?: boolean;
+    /**
+     * The reader did not type this row in the composer: a remote round, a
+     * mirror round (MCP, ACP), a host continuation.
+     */
+    host_initiated?: boolean;
+    /** The words are the host's (a card action label, a machine payload). */
+    host_authored?: boolean;
+    /** The row opens a task of its own, so the request in progress ends. */
+    host_opens_own_task?: boolean;
 };
 
 export type RemoteTaskArtifact = {

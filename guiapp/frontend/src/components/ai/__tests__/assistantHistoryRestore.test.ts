@@ -88,6 +88,26 @@ describe('restored project history outcome', () => {
         expect(restoredProjectHistoryResultStatus(undefined)).toBeUndefined();
     });
 
+    it('keeps the host marks of a restored row', async () => {
+        // A host row that loses its marks reads as a person request again,
+        // and then it becomes the goal of the round that follows.
+        const load = vi.fn().mockResolvedValue([
+            { role: 'user', content: '原来的请求' },
+            { role: 'user', content: '〔MCP · base〕帮我查一下设备状态', host_initiated: true },
+            { role: 'user', content: '开始一个新任务', host_authored: true, host_opens_own_task: true },
+            { role: 'user', content: '〔运维〕重启服务', host_task: true },
+        ]);
+        (window as any).go = { main: { App: { LoadProjectConversationHistory: load } } };
+        const messages = await loadRestoredProjectConversationHistory('D:/work/deck');
+        expect(messages).toHaveLength(4);
+        expect(messages[0].hostInitiated).toBeUndefined();
+        expect(messages[1].hostInitiated).toBe(true);
+        expect(messages[2].hostAuthored).toBe(true);
+        expect(messages[2].hostOpensOwnTask).toBe(true);
+        expect(messages[3].hostInitiated).toBe(true);
+        delete (window as any).go;
+    });
+
     it('keeps rich recovery payloads during backend history restore', async () => {
         const load = vi.fn().mockResolvedValue([{
             role: 'assistant', content: '', unfinished_slot: { slot_id: 'shutdown-1' },

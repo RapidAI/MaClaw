@@ -281,7 +281,19 @@ export function TaskMachineBar({
                 const content = (message.content || '').trim();
                 const reasoning = (message.reasoning_content || '').trim();
                 const localFilePaths = (message.local_file_paths || []).map(path => String(path || '').trim()).filter(Boolean);
-                return { role: message.role, content, reasoning, localFilePaths, hostTask: message.host_task === true };
+                return {
+                    role: message.role,
+                    content,
+                    reasoning,
+                    localFilePaths,
+                    hostTask: message.host_task === true,
+                    // A host task is a row the reader did not type here; the
+                    // other marks say whose words these are and whether the
+                    // row opens a task of its own.
+                    hostInitiated: message.host_initiated === true || message.host_task === true,
+                    hostAuthored: message.host_authored === true,
+                    hostOpensOwnTask: message.host_opens_own_task === true,
+                };
             }).filter(message => message.content !== '' || (message.reasoning || '') !== '' || (message.localFilePaths?.length || 0) > 0),
         });
         bindRemoteAssistantActions({

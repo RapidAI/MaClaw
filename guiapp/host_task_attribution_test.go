@@ -33,6 +33,45 @@ func TestHostTaskReachesTheLoopContext(t *testing.T) {
 	}
 }
 
+// A tab snapshot keeps the host marks. The panel stores them with the row,
+// so the decoder must hand them back: a host row that loses its marks reads
+// as a person request again and becomes the goal of the round that follows.
+func TestTabSnapshotDecodeKeepsTheHostMarks(t *testing.T) {
+	items := projectConversationHistoryFromTabSession([]interface{}{
+		map[string]interface{}{
+			"role":          "user",
+			"content":       "〔MCP · base〕帮我查一下设备状态",
+			"hostInitiated": true,
+		},
+		map[string]interface{}{
+			"role":             "user",
+			"content":          "开始一个新任务",
+			"hostAuthored":     true,
+			"hostOpensOwnTask": true,
+		},
+	})
+	if len(items) != 2 {
+		t.Fatalf("decoded %d rows, want 2", len(items))
+	}
+	if !items[0].HostInitiated {
+		t.Fatal("the mirror row lost its host mark")
+	}
+	if !items[1].HostAuthored || !items[1].HostOpensOwnTask {
+		t.Fatalf("the new-task row lost its marks: %+v", items[1])
+	}
+	// The remote wire spells the marks in snake_case; both decode.
+	snake := projectConversationHistoryFromTabSession([]interface{}{
+		map[string]interface{}{
+			"role":           "user",
+			"content":        "〔运维〕重启服务",
+			"host_initiated": true,
+		},
+	})
+	if len(snake) != 1 || !snake[0].HostInitiated {
+		t.Fatalf("the snake_case spelling did not decode: %+v", snake)
+	}
+}
+
 // The mark reaches the stored row: the user entry the loop persists carries
 // it, so a mirrored transcript can tell a host task from a request.
 func TestHostTaskReachesTheStoredUserRow(t *testing.T) {

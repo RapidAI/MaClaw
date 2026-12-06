@@ -287,6 +287,16 @@ type ProjectConversationHistoryItem struct {
 	// deploy, an ops run). The controlling desktop reads it to end the
 	// request in progress instead of presenting the row as a request.
 	HostTask bool `json:"host_task,omitempty"`
+	// HostInitiated marks a row the reader did not type in this composer:
+	// a remote round, a mirror round (MCP, ACP), a host continuation. It
+	// says who did NOT type it, not whose words these are.
+	HostInitiated bool `json:"host_initiated,omitempty"`
+	// HostAuthored marks a row whose words are the host's (a card action
+	// label, a machine payload). It is never the goal of a round.
+	HostAuthored bool `json:"host_authored,omitempty"`
+	// HostOpensOwnTask marks a row that opens a task of its own, so the
+	// request in progress ends there.
+	HostOpensOwnTask bool `json:"host_opens_own_task,omitempty"`
 }
 
 // ProjectWorkflowState is a compact workflow snapshot attached to a
@@ -6735,10 +6745,18 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			ToolCallsCamel    interface{} `json:"toolCalls"`
 			HostContinuation  bool        `json:"host_continuation"`
 			HostTask          bool        `json:"host_task"`
-			LocalFilePath     string      `json:"localFilePath"`
-			LocalFilePathAlt  string      `json:"local_file_path"`
-			LocalFilePaths    []string    `json:"localFilePaths"`
-			LocalFilePathsAlt []string    `json:"local_file_paths"`
+			// The panel stores the host marks with the row (camelCase); the
+			// remote wire spells them in snake_case. Both spellings decode.
+			HostInitiated         bool     `json:"host_initiated"`
+			HostInitiatedCamel    bool     `json:"hostInitiated"`
+			HostAuthored          bool     `json:"host_authored"`
+			HostAuthoredCamel     bool     `json:"hostAuthored"`
+			HostOpensOwnTask      bool     `json:"host_opens_own_task"`
+			HostOpensOwnTaskCamel bool     `json:"hostOpensOwnTask"`
+			LocalFilePath         string   `json:"localFilePath"`
+			LocalFilePathAlt      string   `json:"local_file_path"`
+			LocalFilePaths        []string `json:"localFilePaths"`
+			LocalFilePathsAlt     []string `json:"local_file_paths"`
 		}
 		if json.Unmarshal(data, &entry) != nil {
 			continue
@@ -6780,6 +6798,11 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, finish, calls),
 			hostContinuation: entry.HostContinuation,
 			HostTask:         entry.HostTask,
+			// A host row that loses its marks becomes a request again: it
+			// would be shown as the goal of the round that follows.
+			HostInitiated:    entry.HostInitiated || entry.HostInitiatedCamel,
+			HostAuthored:     entry.HostAuthored || entry.HostAuthoredCamel,
+			HostOpensOwnTask: entry.HostOpensOwnTask || entry.HostOpensOwnTaskCamel,
 		}, entry.TerminalClass, status))
 	}
 	return visibleProjectConversationHistory(items)
