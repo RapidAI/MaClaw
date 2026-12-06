@@ -23,23 +23,23 @@
 
 ## 1. 源码
 
-源码的 tag 不能比当前 Hub 老。Hub 的 `GET /version` 里的 `version` 就是它的构建号，desktopd 源码 tag 的构建号必须 ≥ 这个数：Hub 比 desktopd 新的时候，装上去的旧 desktopd 接不上 Hub 现在的协议，隔离桌面、H.264 画面流这些直接没有，桌面上会是一片黑。
+源码的 tag 不能比当前 Hub 老。Hub 的 `GET /version` 里 `version` 是它的构建号、`commit` 是它的代码提交。装上去的 desktopd 要跟 Hub 配套：Hub 比 desktopd 新的时候，旧的 desktopd 接不上 Hub 现在的协议，隔离桌面、H.264 画面流这些直接没有，桌面上会是一片黑。
 
 取 tag 的顺序：
 
-1. 先读 GitHub 上最新一个 Release 的 tag。Release 的构建号 ≥ Hub 的构建号就用它。
-2. Release 比 Hub 老（发版流水线落后于 Hub，或者压根没有 Release），就在仓库的 tag 里取构建号 ≥ Hub 构建号的最大那个。构建号是版本号的最后一段，`V8.6.0.12842` 的构建号是 `12842`。
-3. 一个都没有就停。不要退回 `main`，也不要拿比 Hub 老的 tag 硬装。
+1. 在仓库的 tag 里取构建号 ≥ Hub 构建号的最大那个。构建号是版本号的最后一段，`V8.6.0.12842` 的构建号是 `12842`。
+2. 找不到就取最新的那个 tag，再用 GitHub 的 compare 接口确认 Hub 的提交在它里面（`status` 是 `ahead` 或 `identical`）。发版流水线只推代码不推 tag 时，Hub 的构建号会跑在所有 tag 前面，靠这一条兜住。
+3. 两条都不满足就停：这时 Hub 比仓库里任何一个 tag 都新，装出来的 desktopd 与 Hub 不配套。不要退回 `main`，也不要拿比 Hub 老的 Release 硬装。
 
-Hub 的 `/version` 取不到（Hub 太旧、没有这个接口、网络不通），退回第 1 步：只用最新一个 Release 的 tag，并在日志里说明没有校验版本。tag 保持接口返回的大小写。
+Hub 的 `/version` 取不到（Hub 太旧、没有这个接口、网络不通），只能用最新一个 Release 的 tag，并在日志里说明没有校验版本。tag 保持接口返回的大小写。
 
 ```sh
 hub_build=""
+hub_commit=""
 if [ -n "${HUB_URL:-}" ]; then
-  hub_build=$(curl -fsSL --max-time 15 "$HUB_URL/version" 2>/dev/null | grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+"' | head -n 1 | sed -n 's/.*"\([0-9][0-9]*\)"$/\1/p')
-fi
-if [ -z "$hub_build" ]; then
-  echo "warning: hub build number unknown, falling back to the latest release tag"
+  hub_ver=$(curl -fsSL --max-time 15 "$HUB_URL/version" 2>/dev/null)
+  hub_build=$(printf '%s' "$hub_ver" | grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+"' | head -n 1 | sed -n 's/.*"\([0-9][0-9]*\)"$/\1/p')
+  hub_commit=$(printf '%s' "$hub_ver" | grep -oE '"commit"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p' | sed 's/-dirty$//')
 fi
 release_tag=$(curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: maclaw-desktop-install" https://api.github.com/repos/RapidAI/MaClaw/releases/latest | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p')
 if [ -z "$release_tag" ]; then
@@ -53,32 +53,41 @@ case "$release_tag" in
   "") ;;
   *[!A-Za-z0-9._-]*) release_tag="" ;;
 esac
+tag_builds=$(git ls-remote --tags https://github.com/RapidAI/MaClaw.git \
+  | awk '$2 !~ /\^\{\}$/ { sub("^refs/tags/", "", $2); print $2 }' \
+  | grep -E '^[Vv]?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+  | while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      printf '%s %s\n' "$(printf '%s' "$t" | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p')" "$t"
+    done \
+  | sort -n -k1,1)
 tag=""
-if [ -n "$release_tag" ]; then
-  release_build=$(printf '%s' "$release_tag" | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p')
-  if [ -z "$hub_build" ] || { [ -n "$release_build" ] && [ "$release_build" -ge "$hub_build" ]; }; then
-    tag="$release_tag"
+if [ -z "$hub_build" ]; then
+  echo "warning: hub version unknown, using the latest release tag"
+  tag="$release_tag"
+  if [ -n "$tag" ]; then
     printf 'source tag: %s (latest release)\n' "$tag"
   fi
-fi
-if [ -z "$tag" ] && [ -n "$hub_build" ]; then
-  tag=$(git ls-remote --tags https://github.com/RapidAI/MaClaw.git \
-    | awk '$2 !~ /\^\{\}$/ { sub("^refs/tags/", "", $2); print $2 }' \
-    | grep -E '^[Vv]?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
-    | while IFS= read -r t; do
-        b=$(printf '%s' "$t" | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p')
-        printf '%s %s\n' "$b" "$t"
-      done \
-    | sort -n -k1,1 \
-    | awk -v min="$hub_build" '$1 >= min { last = $2 } END { if (last != "") print last }')
-  if [ -z "$tag" ]; then
-    echo "no source tag at or above hub build $hub_build"
-    exit 1
+else
+  tag=$(printf '%s\n' "$tag_builds" | awk -v min="$hub_build" '$1 >= min { last = $2 } END { if (last != "") print last }')
+  if [ -n "$tag" ]; then
+    printf 'source tag: %s (build >= hub build %s)\n' "$tag" "$hub_build"
+  elif [ -n "$hub_commit" ]; then
+    newest=$(printf '%s\n' "$tag_builds" | tail -n 1 | cut -d' ' -f2)
+    if [ -n "$newest" ]; then
+      rel_status=$(curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: maclaw-desktop-install" "https://api.github.com/repos/RapidAI/MaClaw/compare/${hub_commit}...${newest}" 2>/dev/null | grep -oE '"status"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p')
+      case "$rel_status" in
+        ahead|identical)
+          tag="$newest"
+          printf 'source tag: %s (contains hub commit %s)\n' "$tag" "$hub_commit"
+          ;;
+        *) echo "hub commit $hub_commit is not in tag $newest" ;;
+      esac
+    fi
   fi
-  printf 'source tag: %s (latest release %s is older than hub build %s)\n' "$tag" "${release_tag:-none}" "$hub_build"
 fi
 if [ -z "$tag" ]; then
-  echo "no release tag"
+  echo "no source tag at or above hub build $hub_build"
   exit 1
 fi
 case "$tag" in
