@@ -912,6 +912,7 @@
     gap: 8px;
     overflow: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
 }
 .bubao-confirm {
     position: absolute;
@@ -1107,6 +1108,34 @@
     font-weight: 500;
     cursor: pointer;
 }
+.bubao-composer__tool--icon {
+    position: relative;
+    width: 30px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+/* Recording affordance: a pulsing red corner dot while the mic is live
+   (listening/transcribing), stronger than the pressed wash alone. */
+.bubao-composer__tool--icon[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--theme-danger, #dc1f25);
+    animation: bubao-mic-pulse 1.4s ease-in-out infinite;
+}
+@keyframes bubao-mic-pulse {
+    50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-composer__tool--icon[aria-pressed="true"]::after { animation: none; }
+}
+.bubao-composer__tool--icon svg { display: block; }
 .bubao-composer__tool {
     background: transparent;
     color: var(--theme-text-secondary, #5b6b80);
@@ -1126,10 +1155,32 @@
 }
 .bubao-composer__send {
     margin-left: auto;
+    width: 32px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-pill, 999px);
     background: var(--theme-primary, #2e75cb);
     color: var(--theme-on-primary, #fff);
     font-weight: 600;
     transition: background 120ms ease, box-shadow 120ms ease;
+}
+.bubao-composer__send svg { display: block; }
+.bubao-send-spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--theme-on-primary, #fff) 42%, transparent);
+    border-top-color: transparent;
+    animation: bubao-send-spin 0.8s linear infinite;
+}
+@keyframes bubao-send-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-send-spinner { animation: none; }
 }
 .bubao-composer__send:hover:not(:disabled) {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
@@ -1240,12 +1291,19 @@
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+.bubao-task-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
 .bubao-task {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     text-align: left;
     padding: 9px 12px;
     border: 1px solid var(--theme-border, #e6edf5);
@@ -1267,11 +1325,60 @@
     outline-offset: 1px;
 }
 .bubao-task > span:first-child {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+}
+/* Path-less rows (待处理 schedules, 需要处理 failures) can be dropped
+   outright: the × reveals on row hover, and stays visible while focused. */
+.bubao-task__delete {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-muted, #94a3b8);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bubao-task-row:hover .bubao-task__delete,
+.bubao-task__delete:focus-visible {
+    opacity: 1;
+}
+.bubao-task__delete:hover {
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+    color: var(--theme-danger, #dc1f25);
+}
+.bubao-task__delete:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-task__delete svg { display: block; }
+.bubao-task__files {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 11px;
+    line-height: 1;
+}
+.bubao-task__files svg { display: block; }
+.bubao-task__time {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
 }
 .bubao-task__status {
     flex: 0 0 auto;

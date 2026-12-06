@@ -2,6 +2,8 @@
 // inside a task this module records; it never edits files, runs a shell, or
 // deploys by itself.
 
+import { localizeText } from "../../i18n";
+
 export type StewardKind =
     | 'delete'
     | 'secret'
@@ -148,6 +150,13 @@ export function attachStewardProjectPath(id: string, projectPath: string) {
     replaceTasks(tasks.map((task) => (task.id === id ? { ...task, projectPath } : task)));
 }
 
+/** Drop a board row outright. Only rows that never became a real task
+ * (待处理 schedules, 需要处理 create failures) use this; a path row is
+ * cancelled through BubaoStopTask instead. */
+export function removeStewardTask(id: string) {
+    replaceTasks(tasks.filter((task) => task.id !== id));
+}
+
 export function attachStewardScheduleId(id: string, scheduleId: string) {
     const idText = scheduleId.trim();
     if (!idText) return;
@@ -182,7 +191,7 @@ export function stewardFileKind(name: string, mime?: string): StewardFileKind {
 
 /** Prompt text for the task 布宝 creates. Reference files ride here because the
  * create call has no separate files field. */
-export function stewardCreatePrompt(goal: string, files: StewardFile[]): string {
+export function stewardCreatePrompt(goal: string, files: StewardFile[], lang?: string): string {
     const body = goal.trim();
     const lines: string[] = [];
     for (const file of files) {
@@ -192,7 +201,10 @@ export function stewardCreatePrompt(goal: string, files: StewardFile[]): string 
         if (path && path !== name) lines.push(path);
     }
     if (lines.length === 0) return body;
-    const block = ['参考文件：', ...lines.map((line) => `- ${line}`)].join('\n');
+    const block = [
+        localizeText(lang, 'Reference files:', '参考文件：', '參考檔案：'),
+        ...lines.map((line) => `- ${line}`),
+    ].join('\n');
     return body ? `${body}\n\n${block}` : block;
 }
 
@@ -275,6 +287,9 @@ export interface ResumeTarget {
     status: string;
     /** Short human phase from the catalog, when that field is one. */
     standing?: string;
+    /** Set for schedule rows: continuing means ResumeScheduledTask, not a
+     * task command (a schedule row has no project path to command). */
+    scheduleId?: string;
 }
 
 export interface ResumeCatalogRow {
@@ -294,6 +309,8 @@ export function resumeUtterance(text: string): boolean {
     if (/继续推进|接着推进/.test(trimmed)) return true;
     if (/推进/.test(trimmed) && /未完成/.test(trimmed)) return true;
     if (/\bcontinue\b/i.test(trimmed) && /\bunfinished\b/i.test(trimmed)) return true;
+    // Same bar in English: an explicit "continue" aimed at open work.
+    if (/\bcontinue\b/i.test(trimmed) && /\btask\b|\bwork\b/i.test(trimmed)) return true;
     return false;
 }
 
@@ -304,9 +321,22 @@ const ZH_COUNT: Record<string, number> = {
 /** How many open tasks this sentence names. Unnumbered requests take three.
  * 「一个」 is one. A trailing 一 after 十 stays unnumbered, so 「十一个」
  * does not collapse to a single task. */
+const EN_COUNT: Record<string, number> = {
+    one: 1, two: 2, three: 3, four: 4, five: 5,
+    six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+};
+
 export function resumeLimit(text: string): number {
     const match = text.match(/([0-9]{1,2}|[两二三四五六七八九十])\s*个/) || text.match(/(?<!十)(一)\s*个/);
-    if (!match) return 3;
+    if (!match) {
+        // English counts: 「continue one task」 continues one, not the
+        // default three. 「a single」 reads as one as well.
+        const en = text.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/i)
+            || text.match(/\ba single\b/i);
+        if (!en) return 3;
+        if (/\ba single\b/i.test(en[0])) return 1;
+        return EN_COUNT[en[1].toLowerCase()] ?? 3;
+    }
     const raw = match[1];
     const count = /^\d+$/.test(raw) ? Number(raw) : ZH_COUNT[raw];
     if (!count || count < 1 || count > 20) return 3;
@@ -371,18 +401,27 @@ export function unfinishedResumeTargets(
 ): ResumeTarget[] {
     const cap = limit > 0 ? limit : 3;
     const seen = new Set<string>();
+    const seenSchedules = new Set<string>();
     const out: ResumeTarget[] = [];
+    // Schedule rows have no project path; continuing them means resuming
+    // their scheduler entry, so they count as open work too.
     const boardOpen = board
-        .filter((task) => OPEN_BOARD_STATUS.has(task.status) && task.projectPath.trim())
+        .filter((task) => OPEN_BOARD_STATUS.has(task.status) && (task.projectPath.trim() || task.scheduleId))
         .sort((a, b) => b.recency - a.recency);
     for (const task of boardOpen) {
         if (out.length >= cap) break;
+        if (!task.projectPath.trim()) {
+            if (!task.scheduleId || seenSchedules.has(task.scheduleId)) continue;
+            seenSchedules.add(task.scheduleId);
+            out.push({ name: (task.name || task.goal).trim(), projectPath: '', status: task.status, scheduleId: task.scheduleId });
+            continue;
+        }
         const twin = catalog.find((item) => sameStewardPath(item.project_path, task.projectPath));
         // The pill can still say 进行中. A failure status word is not work to arrange,
         // unless that path is live right now.
         if (twin && catalogTaskLooksFailed(twin) && !stewardPathIsLive(task.projectPath, livePaths)) continue;
         if (!rememberPath(seen, task.projectPath)) continue;
-        out.push({ name: (task.name || task.goal).trim(), projectPath: task.projectPath.trim(), status: task.status });
+        out.push({ name: (task.name || task.goal).trim(), projectPath: task.projectPath.trim(), status: task.status, scheduleId: task.scheduleId });
     }
     const catalogOpen = catalog
         .map((item) => ({ item, status: catalogOpenStatus(item, stewardPathIsLive(item.project_path, livePaths)) }))
@@ -402,18 +441,34 @@ export function unfinishedResumeTargets(
     return out;
 }
 
-function resumeStandingLine(target: ResumeTarget): string {
-    const line = `「${target.name}」现在是${target.status}`;
+function resumeStandingLine(target: ResumeTarget, lang?: string): string {
+    const line = localizeText(
+        lang,
+        `"${target.name}" is now ${target.status}`,
+        `「${target.name}」现在是${target.status}`,
+        `「${target.name}」現在是${target.status}`,
+    );
     const where = (target.standing || '').trim();
-    return where ? `${line}，停在${where}` : line;
+    const at = localizeText(lang, `, waiting at ${where}`, `，停在${where}`, `，停在${where}`);
+    return where ? `${line}${at}` : line;
 }
 
-export function resumeReply(targets: readonly ResumeTarget[]): string {
+export function resumeReply(targets: readonly ResumeTarget[], lang?: string): string {
     if (targets.length === 0) {
-        return '我收到了。现在没有未完成的任务可以接着推进。';
+        return localizeText(
+            lang,
+            'Got it. There is no unfinished task to continue right now.',
+            '我收到了。现在没有未完成的任务可以接着推进。',
+            '我收到了。現在沒有未完成的任務可以接著推進。',
+        );
     }
-    const named = targets.map(resumeStandingLine).join('\n');
-    return `我收到了。我找出还没完成的任务，安排它们接着做：\n${named}\n具体的事仍由这些任务自己做。`;
+    const named = targets.map((target) => resumeStandingLine(target, lang)).join('\n');
+    return localizeText(
+        lang,
+        `Got it. I found the unfinished tasks and arranged them to continue:\n${named}\nThe work itself stays inside those tasks.`,
+        `我收到了。我找出还没完成的任务，安排它们接着做：\n${named}\n具体的事仍由这些任务自己做。`,
+        `我收到了。我找出還沒完成的任務，安排它們接著做：\n${named}\n具體的事仍由這些任務自己做。`,
+    );
 }
 
 /** Mark the resumed rows 进行中. Catalog tasks that were not on the board join it under their own name. */
@@ -428,6 +483,10 @@ export function noteResumedTasks(targets: readonly ResumeTarget[]): void {
     });
     const added: StewardTask[] = [];
     for (const target of targets) {
+        // A schedule target continues its own row in place (the caller flips
+        // it back to 待处理). The path-based known check cannot see it — a
+        // schedule has no project path — so it must not be re-added here.
+        if (target.scheduleId && !target.projectPath) continue;
         const known = next.some((task) => sameStewardPath(task.projectPath, target.projectPath))
             || added.some((task) => sameStewardPath(task.projectPath, target.projectPath));
         if (known) continue;
@@ -475,19 +534,32 @@ function clipRunes(text: string, max: number): string {
     return Array.from(text).slice(0, max).join('');
 }
 
-function taskNameFromGoal(goal: string): string {
+function taskNameFromGoal(goal: string, lang?: string): string {
     const line = (goal.split(/\r?\n/)[0] || '').trim();
-    if (!line) return '新任务';
+    if (!line) return localizeText(lang, 'New task', '新任务', '新任務');
     return clipRunes(line, 40);
 }
 
 function parseClock(text: string): { hour?: number; minute?: number } {
     const clock = text.match(/(\d{1,2}):(\d{2})/) || text.match(/(\d{1,2})点(?:(\d{1,2})分)?/);
-    if (!clock) return {};
-    const hour = Number(clock[1]);
-    const minute = clock[2] == null || clock[2] === '' ? 0 : Number(clock[2]);
-    if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return {};
-    return { hour, minute };
+    if (clock) {
+        const hour = Number(clock[1]);
+        const minute = clock[2] == null || clock[2] === '' ? 0 : Number(clock[2]);
+        if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return {};
+        return { hour, minute };
+    }
+    // English am/pm: "8:30 pm" → 20:30, "9 am" → 9, "12 am" → 0, "12 pm" → 12.
+    const meridiem = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    if (meridiem) {
+        let hour = Number(meridiem[1]);
+        const minute = meridiem[2] == null ? 0 : Number(meridiem[2]);
+        const pm = /pm/i.test(meridiem[3]);
+        if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour < 1 || hour > 12 || minute > 59) return {};
+        if (pm && hour !== 12) hour += 12;
+        if (!pm && hour === 12) hour = 0;
+        return { hour, minute };
+    }
+    return {};
 }
 
 function isCommandUtterance(text: string): boolean {
@@ -506,11 +578,11 @@ function classify(text: string): StewardKind {
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
     if (/部署|\bdeploy\b/i.test(text)) return 'deploy';
     if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(text)) return 'spend';
-    if (/定时|定時|排期|每天|每晚|\bschedule\b|\bcron\b/i.test(text)) return 'schedule';
+    if (/定时|定時|排期|每天|每晚|\bschedule\b|\bcron\b|\bdaily\b|\bweekly\b|\bevery day\b|\bremind me\b/i.test(text)) return 'schedule';
     if (/\bmbot\b/i.test(text)) return 'manage_mbot';
     if (/云端|雲端|\bcloud\b/i.test(text)) return 'manage_cloud';
     if (/本机|本地助手|本機|local agent/i.test(text)) return 'manage_local';
-    if (/配置|设置|設定|\bsettings\b/i.test(text)) return 'config';
+    if (/配置|设置|設定|\bsettings?\b|\bconfigure\b/i.test(text)) return 'config';
     if (/暂停|暫停|\bpause\b/i.test(text)) return 'pause';
     if (isCommandUtterance(text)) return 'command';
     if (resumeUtterance(text)) return 'resume';
@@ -527,53 +599,128 @@ function quoteOf(text: string): string {
     return clipRunes(text.trim(), 80);
 }
 
-export function stewardFirstReply(kind: StewardKind, text: string, files: StewardFile[]): string {
+export function stewardFirstReply(kind: StewardKind, text: string, files: StewardFile[], lang?: string): string {
     const quoted = quoteOf(text);
     const names = files.map((file) => file.name).join('、');
     if (!text.trim() && files.length === 0) {
-        return '我收到了。我按你刚才的话去安排，具体的事交给对应的任务。';
+        return localizeText(
+            lang,
+            'Got it. I will arrange that as you said; the work itself happens inside the task.',
+            '我收到了。我按你刚才的话去安排，具体的事交给对应的任务。',
+            '我收到了。我按你剛才的話去安排，具體的事交給對應的任務。',
+        );
     }
     if (!text.trim() && files.length > 0) {
-        return `我收到了。这些附件交给这项任务做参考：${names}。`;
+        return localizeText(
+            lang,
+            `Got it. These attachments go to the task as reference: ${names}.`,
+            `我收到了。这些附件交给这项任务做参考：${names}。`,
+            `我收到了。這些附件交給這項任務做參考：${names}。`,
+        );
     }
     switch (kind) {
         case 'delete':
-            return '我收到了。删除这项任务要先等你确认。确认前我不会取消它。';
+            return localizeText(
+                lang,
+                'Got it. Deleting this task needs your confirmation first. I will not cancel it until you confirm.',
+                '我收到了。删除这项任务要先等你确认。确认前我不会取消它。',
+                '我收到了。刪除這項任務要先等你確認。確認前我不會取消它。',
+            );
         case 'secret':
-            return '我收到了。改密钥要先等你确认。确认前我不会写入这项任务的密钥，现在还没改。';
+            return localizeText(
+                lang,
+                'Got it. Changing the key needs your confirmation first. Nothing is written until you confirm.',
+                '我收到了。改密钥要先等你确认。确认前我不会写入这项任务的密钥，现在还没改。',
+                '我收到了。改密鑰要先等你確認。確認前我不會寫入這項任務的密鑰，現在還沒改。',
+            );
         case 'deploy':
-            return '我收到了。部署要先等你确认。确认前我不会安排这项任务去部署。';
+            return localizeText(
+                lang,
+                'Got it. Deploying needs your confirmation first. I will not schedule the deployment until you confirm.',
+                '我收到了。部署要先等你确认。确认前我不会安排这项任务去部署。',
+                '我收到了。部署要先等你確認。確認前我不會安排這項任務去部署。',
+            );
         case 'spend':
-            return '我收到了。花钱要先等你确认。确认前我不会安排这项任务。';
+            return localizeText(
+                lang,
+                'Got it. Spending needs your confirmation first. I will not arrange this task until you confirm.',
+                '我收到了。花钱要先等你确认。确认前我不会安排这项任务。',
+                '我收到了。花錢要先等你確認。確認前我不會安排這項任務。',
+            );
         case 'pause':
-            return `我收到了。我按你刚才的话暂停这项任务：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Pausing a task as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话暂停这项任务：「${quoted}」。`,
+                `我收到了。我按你剛才的話暫停這項任務：「${quoted}」。`,
+            );
         case 'schedule':
-            return `我收到了。我按你刚才的话排期这项任务：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Scheduling a task as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话排期这项任务：「${quoted}」。`,
+                `我收到了。我按你剛才的話排期這項任務：「${quoted}」。`,
+            );
         case 'manage_mbot':
-            return `我收到了。我按你刚才的话安排这项任务，去看 MBot：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Arranging a task to check MBot as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话安排这项任务，去看 MBot：「${quoted}」。`,
+                `我收到了。我按你剛才的話安排這項任務，去看 MBot：「${quoted}」。`,
+            );
         case 'manage_cloud':
-            return `我收到了。我按你刚才的话安排这项任务，去管云端 Agent：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Arranging a task to manage cloud agents as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话安排这项任务，去管云端 Agent：「${quoted}」。`,
+                `我收到了。我按你剛才的話安排這項任務，去管雲端 Agent：「${quoted}」。`,
+            );
         case 'manage_local':
-            return `我收到了。我按你刚才的话安排这项任务，去管本机助手：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Arranging a task to manage the local assistant as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话安排这项任务，去管本机助手：「${quoted}」。`,
+                `我收到了。我按你剛才的話安排這項任務，去管本機助手：「${quoted}」。`,
+            );
         case 'config':
-            return `我收到了。我按你刚才的话安排这项任务的配置：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Arranging this task's configuration as you said: "${quoted}".`,
+                `我收到了。我按你刚才的话安排这项任务的配置：「${quoted}」。`,
+                `我收到了。我按你剛才的話安排這項任務的配置：「${quoted}」。`,
+            );
         case 'command':
-            return `我收到了。我按你刚才的话给这项任务发命令：「${quoted}」。`;
+            return localizeText(
+                lang,
+                `Got it. Sending your command to the task: "${quoted}".`,
+                `我收到了。我按你刚才的话给这项任务发命令：「${quoted}」。`,
+                `我收到了。我按你剛才的話給這項任務發命令：「${quoted}」。`,
+            );
         case 'resume':
-            return '我收到了。我找出还没完成的任务，安排它们接着做。具体的事仍由这些任务自己做。';
+            return localizeText(
+                lang,
+                'Got it. I found the unfinished tasks and arranged them to continue. The work itself stays inside those tasks.',
+                '我收到了。我找出还没完成的任务，安排它们接着做。具体的事仍由这些任务自己做。',
+                '我收到了。我找出還沒完成的任務，安排它們接著做。具體的事仍由這些任務自己做。',
+            );
         default:
-            return `我收到了。我按你刚才的话安排一个任务：「${quoted}」。具体的事交给这个任务去做。`;
+            return localizeText(
+                lang,
+                `Got it. I arranged a task for what you said: "${quoted}". The work itself happens inside the task.`,
+                `我收到了。我按你刚才的话安排一个任务：「${quoted}」。具体的事交给这个任务去做。`,
+                `我收到了。我按你剛才的話安排一個任務：「${quoted}」。具體的事交給這個任務去做。`,
+            );
     }
 }
 
-export function planStewardTurn(text: string, files: StewardFile[] = [], resumeTargets: ResumeTarget[] = []): StewardPlan {
+export function planStewardTurn(text: string, files: StewardFile[] = [], resumeTargets: ResumeTarget[] = [], lang?: string): StewardPlan {
     const trimmed = text.trim();
     const attachmentOnly = !trimmed && files.length > 0;
     const kind: StewardKind = attachmentOnly || !trimmed ? 'create_task' : classify(trimmed);
     const needsConfirm = kind === 'delete' || kind === 'secret' || kind === 'deploy' || kind === 'spend';
     let goal = trimmed;
-    if (kind === 'secret') goal = '更新密钥';
-    else if (attachmentOnly) goal = '处理附上的文件';
+    if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
+    else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
     const clock = kind === 'schedule' ? parseClock(trimmed) : {};
     const continuing = kind === 'resume';
@@ -582,11 +729,26 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     // A command addresses an existing task. With nobody to receive it, say so
     // before any board row could be invented.
     const commandWithoutTarget = kind === 'command' && !latestStewardTaskWithPath();
-    let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files);
-    if (continuing) reply = resumeReply(resumeTargets);
-    else if (scheduleWithoutClock) reply = '我收到了。排期要有具体时间，例如每天 8:30。我还没有排这项任务。';
-    else if (pauseWithoutVictim) reply = '我收到了。现在没有进行中或待处理的任务可以暂停。';
-    else if (commandWithoutTarget) reply = '我收到了。现在没有可以发命令的任务。我还没有发出这条命令。';
+    let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang);
+    if (continuing) reply = resumeReply(resumeTargets, lang);
+    else if (scheduleWithoutClock) reply = localizeText(
+        lang,
+        'Got it. Scheduling needs a specific time, like 8:30 daily. Nothing was scheduled yet.',
+        '我收到了。排期要有具体时间，例如每天 8:30。我还没有排这项任务。',
+        '我收到了。排期要有具體時間，例如每天 8:30。我還沒排這項任務。',
+    );
+    else if (pauseWithoutVictim) reply = localizeText(
+        lang,
+        'Got it. There is no running or waiting task to pause.',
+        '我收到了。现在没有进行中或待处理的任务可以暂停。',
+        '我收到了。現在沒有進行中或待處理的任務可以暫停。',
+    );
+    else if (commandWithoutTarget) reply = localizeText(
+        lang,
+        'Got it. There is no task to receive the command. Nothing was sent.',
+        '我收到了。现在没有可以发命令的任务。我还没有发出这条命令。',
+        '我收到了。現在沒有可以發命令的任務。我還沒發出這條命令。',
+    );
     return {
         kind,
         needsConfirm,
@@ -597,7 +759,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         minute: clock.minute,
         mode: modeFor(kind, trimmed),
         location: '',
-        name: taskNameFromGoal(goal),
+        name: taskNameFromGoal(goal, lang),
         resumeTargets: continuing ? resumeTargets : undefined,
     };
 }
@@ -642,7 +804,7 @@ function statusFor(kind: StewardKind): string {
 export function commitStewardPlan(
     plan: StewardPlan,
     opts: { confirmed: boolean; files?: StewardFile[] },
-): { effects: StewardEffect[]; task: StewardTask | null } {
+): { effects: StewardEffect[]; task: StewardTask | null; droppedRow?: StewardTask | null } {
     if (plan.needsConfirm && !opts.confirmed) {
         return { effects: [], task: null };
     }
@@ -666,10 +828,20 @@ export function commitStewardPlan(
         return { effects: [effect], task: null };
     }
     // A delete addresses an existing task. A second 已取消 row would sit
-    // beside the one that was stopped. With nobody to stop, the receipt row
+    // beside the one that was stopped. A 待处理 (or 需要处理) row never became
+    // a real task, so deleting it just drops the row — no receipt beside it,
+    // and nothing for the caller to stop. With nobody at all, the receipt row
     // below is the whole record.
-    if (plan.kind === 'delete' && latestStewardTaskWithPath()) {
-        return { effects: [effect], task: null };
+    if (plan.kind === 'delete') {
+        if (latestStewardTaskWithPath()) return { effects: [effect], task: null };
+        const pendingVictim = newestWithStatus('待处理') || newestWithStatus('需要处理');
+        if (pendingVictim) {
+            removeStewardTask(pendingVictim.id);
+            // The row may own a live scheduler entry; the caller deletes it
+            // through DeleteScheduledTask so the schedule does not outlive
+            // the row it came from.
+            return { effects: [], task: null, droppedRow: pendingVictim };
+        }
     }
     const task: StewardTask = {
         id: `bubao-${++seq}`,

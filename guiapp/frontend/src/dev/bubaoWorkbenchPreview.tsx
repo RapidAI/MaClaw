@@ -27,6 +27,10 @@ const resumeCatalog = new URLSearchParams(window.location.search).get('resume') 
     ]
     : [keptTask]
 
+// ?lang= overrides the preview's interface language (zh default) so the
+// steward replies can be checked in en without the product app.
+const previewLang = new URLSearchParams(window.location.search).get('lang') || 'zh'
+
 function Preview() {
     useEffect(() => {
         const timer = window.setTimeout(() => {
@@ -40,7 +44,7 @@ function Preview() {
                 <div className="bwp-stage">
                     <div className="bwp-side">
                         <SidebarTaskManagement
-                            lang="zh"
+                            lang={previewLang}
                             tasks={[keptTask]}
                             renamingTaskPath={null}
                             setRenamingTaskPath={() => {}}
@@ -59,7 +63,7 @@ function Preview() {
                     </div>
                     <div className="bwp-main">
                         <BubaoWorkbenchHost
-                            lang="zh"
+                            lang={previewLang}
                             underlyingTabId={keptTask.project_path}
                             tasks={resumeCatalog}
                             savedPet={{ skin: 'penguin', enabled: false }}

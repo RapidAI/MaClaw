@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { BubaoCreateTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, PauseScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoCreateTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit } from "../../../wailsjs/runtime";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
+import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
 import { EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { getPetSkinOption } from "../petSkins";
@@ -20,6 +21,7 @@ import {
     latestStewardTaskWithPath,
     noteResumedTasks,
     planStewardTurn,
+    removeStewardTask,
     resolveBubaoModel,
     resumeLimit,
     resumeUtterance,
@@ -70,6 +72,29 @@ function bubaoStatusTone(status: string): string {
     if (status === "已完成") return "done";
     if (status === "需要处理") return "attention";
     return "settle";
+}
+
+/** The raw status word is protocol vocabulary (catalog matching, tests);
+    the pill DISPLAYS the interface word while data-status keeps the raw one. */
+const BUBAO_STATUS_LABELS: Record<string, [string, string, string]> = {
+    "进行中": ["Running", "进行中", "進行中"],
+    "待处理": ["Waiting", "待处理", "待處理"],
+    "已暂停": ["Paused", "已暂停", "已暫停"],
+    "已取消": ["Cancelled", "已取消", "已取消"],
+    "已完成": ["Done", "已完成", "已完成"],
+    "需要处理": ["Needs attention", "需要处理", "需要處理"],
+};
+
+function bubaoStatusLabel(status: string, lang?: string): string {
+    const entry = BUBAO_STATUS_LABELS[status];
+    if (!entry) return status;
+    return localizeText(lang, entry[0], entry[1], entry[2]);
+}
+
+/** Daily schedule clock on a board row, zero-padded so digits do not jitter. */
+function bubaoTaskClock(hour: number, minute?: number | null): string {
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${pad(hour)}:${pad(minute ?? 0)}`;
 }
 
 interface Bubble {
@@ -187,21 +212,82 @@ export function BubaoWorkbench({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pending]);
 
+    // Without a confirm dialog, Escape closes the cover — the standard
+    // full-surface affordance. With one up, the pending effect above owns
+    // Escape (cancel first), and this listener is not mounted meanwhile.
+    useEffect(() => {
+        if (pending) return;
+        const onKey = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            requestClose();
+        };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+        // requestClose reads refs only; pending flips ownership of Escape.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pending]);
+
     async function finish(plan: StewardPlan, files: StewardFile[]) {
         const result = commitStewardPlan(plan, { confirmed: true, files });
         setEffects(result.effects);
+        // A dropped 待处理/需要处理 row may own a live scheduler entry; delete
+        // it so the schedule does not outlive the row it came from.
+        if (result.droppedRow?.scheduleId) {
+            try {
+                await DeleteScheduledTask(result.droppedRow.scheduleId);
+            } catch {
+                // The entry stays listed in the scheduler; the row still left.
+            }
+        }
         if (result.effects.includes("resume")) {
             const targets = plan.resumeTargets || [];
             for (const target of targets) {
+                if (!target.projectPath) continue;
                 const hit = catalog.find((item) => sameStewardPath(item.project_path, target.projectPath));
                 if (hit && catalogTaskLooksFinished(hit)) holdStewardFinishUntilLive(target.projectPath);
             }
             noteResumedTasks(targets);
             for (const target of targets) {
+                // A schedule row continues by resuming its scheduler entry;
+                // the row goes back to 待处理 (waiting to fire), not 进行中.
+                if (target.scheduleId && !target.projectPath) {
+                    try {
+                        await ResumeScheduledTask(target.scheduleId);
+                        for (const row of getStewardTasks()) {
+                            if (row.scheduleId === target.scheduleId) {
+                                applyStewardTaskStatus(row.id, "待处理");
+                                break;
+                            }
+                        }
+                    } catch {
+                        // The row stays 已暂停 — the schedule really did not resume.
+                        setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                            lang,
+                            `The schedule for "${target.name}" did not resume. Try again shortly.`,
+                            `「${target.name}」的排期没能恢复，稍后再试一次。`,
+                            `「${target.name}」的排期沒能恢復，稍後再試一次。`,
+                        ) }]);
+                    }
+                    continue;
+                }
                 try {
                     await BubaoSendTaskCommand(target.projectPath, plan.goal);
                 } catch {
-                    // The board already shows the task continuing.
+                    // The message did not land, so the row must not keep claiming 进行中.
+                    // 需要处理 is the truthful word, and the board says so directly.
+                    for (const row of getStewardTasks()) {
+                        if (sameStewardPath(row.projectPath, target.projectPath)) {
+                            applyStewardTaskStatus(row.id, "需要处理");
+                            break;
+                        }
+                    }
+                    setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                        lang,
+                        `"${target.name}" did not pick the message up, so I marked it needs attention.`,
+                        `「${target.name}」没能接上，我把它标成需要处理。`,
+                        `「${target.name}」沒能接上，我把它標成需要處理。`,
+                    ) }]);
                 }
             }
             return;
@@ -212,7 +298,14 @@ export function BubaoWorkbench({
                 try {
                     await BubaoSendTaskCommand(victim.projectPath, plan.goal);
                 } catch {
-                    // The existing task stays as it was.
+                    // The row keeps its own status (no row was invented); say
+                    // plainly that the command did not land.
+                    setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                        lang,
+                        "The command did not reach the task. Try again shortly.",
+                        "这条命令没有送达到任务，稍后再试一次。",
+                        "這條命令沒有送達到任務，稍後再試一次。",
+                    ) }]);
                 }
             }
             return;
@@ -240,7 +333,7 @@ export function BubaoWorkbench({
         ));
         if (createsTask) {
             try {
-                const view = await BubaoCreateTask(plan.name, stewardCreatePrompt(plan.goal, files), plan.mode, "", plan.location);
+                const view = await BubaoCreateTask(plan.name, stewardCreatePrompt(plan.goal, files, lang), plan.mode, "", plan.location);
                 const path = String(view?.project_path || "");
                 if (path) attachStewardProjectPath(task.id, path);
                 if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
@@ -307,6 +400,19 @@ export function BubaoWorkbench({
         void SetBubaoPetWorking(false);
     }
 
+    /** Board-side drop of a never-started row: its scheduler entry (a
+     * 待处理 row already registered with the scheduler) goes with it. */
+    async function dropBoardRow(task: StewardTask) {
+        if (task.scheduleId) {
+            try {
+                await DeleteScheduledTask(task.scheduleId);
+            } catch {
+                // The entry stays listed in the scheduler; the row still leaves.
+            }
+        }
+        removeStewardTask(task.id);
+    }
+
     async function send() {
         if (pendingRef.current || busyRef.current) return;
         const text = draft;
@@ -316,7 +422,7 @@ export function BubaoWorkbench({
         const resumeTargets = resumeUtterance(text)
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
-        const plan = planStewardTurn(text, files, resumeTargets);
+        const plan = planStewardTurn(text, files, resumeTargets, lang);
         setBubbles((prev) => [
             ...prev,
             { role: "user", text },
@@ -513,26 +619,39 @@ export function BubaoWorkbench({
                             onKeyDown={onDraftKey}
                         />
                         <div className="bubao-composer__actions">
-                            <button type="button" className="bubao-composer__tool" data-testid="bubao-file" onClick={() => { void pickFiles(); }}>
-                                {localizeText(lang, "Choose file", "选择文件", "選擇檔案")}
+                            <button
+                                type="button"
+                                className="bubao-composer__tool bubao-composer__tool--icon"
+                                data-testid="bubao-file"
+                                aria-label={localizeText(lang, "Choose file", "选择文件", "選擇檔案")}
+                                title={localizeText(lang, "Choose file", "选择文件", "選擇檔案")}
+                                onClick={() => { void pickFiles(); }}
+                            >
+                                <AssistantInputIcon name="paperclip" size={16} />
                             </button>
                             <button
                                 type="button"
-                                className="bubao-composer__tool"
+                                className="bubao-composer__tool bubao-composer__tool--icon"
                                 data-testid="bubao-voice"
                                 aria-pressed={voice.state !== "idle"}
+                                aria-label={localizeText(lang, "Voice", "语音", "語音")}
+                                title={localizeText(lang, "Voice", "语音", "語音")}
                                 onClick={() => { void voice.toggle(); }}
                             >
-                                {localizeText(lang, "Voice", "语音", "語音")}
+                                <AssistantInputIcon name="mic" size={16} />
                             </button>
                             <button
                                 type="button"
                                 className="bubao-composer__send"
                                 data-testid="bubao-send"
+                                aria-label={localizeText(lang, "Send", "发送", "傳送")}
+                                title={localizeText(lang, "Send", "发送", "傳送")}
                                 disabled={(!draft.trim() && attached.length === 0) || pending != null || working}
                                 onClick={() => { void send(); }}
                             >
-                                {localizeText(lang, "Send", "发送", "傳送")}
+                                {working
+                                    ? <span className="bubao-send-spinner" aria-hidden="true" />
+                                    : <AssistantInputIcon name="cornerDownLeft" size={16} />}
                             </button>
                         </div>
                     </div>
@@ -548,25 +667,51 @@ export function BubaoWorkbench({
                             </button>
                         </div>
                     ) : board.map((task) => (
-                        <button
-                            key={task.id}
-                            type="button"
-                            className="bubao-task"
-                            data-testid="bubao-task"
-                            data-id={task.id}
-                            data-goal={task.goal}
-                            data-status={task.status}
-                            data-recency={String(task.recency)}
-                            data-files={task.referenceFiles.map((file) => file.name).join(",")}
-                            data-project-path={task.projectPath}
-                            data-host-authored="false"
-                            data-hour={task.hour == null ? undefined : String(task.hour)}
-                            data-minute={task.minute == null ? undefined : String(task.minute)}
-                            onClick={() => activate(task)}
-                        >
-                            <span>{task.name}</span>
-                            <span className="bubao-task__status" data-tone={bubaoStatusTone(task.status)}>{task.status}</span>
-                        </button>
+                        <div key={task.id} className="bubao-task-row">
+                            <button
+                                type="button"
+                                className="bubao-task"
+                                title={task.name}
+                                data-testid="bubao-task"
+                                data-id={task.id}
+                                data-goal={task.goal}
+                                data-status={task.status}
+                                data-recency={String(task.recency)}
+                                data-files={task.referenceFiles.map((file) => file.name).join(",")}
+                                data-project-path={task.projectPath}
+                                data-host-authored="false"
+                                data-hour={task.hour == null ? undefined : String(task.hour)}
+                                data-minute={task.minute == null ? undefined : String(task.minute)}
+                                onClick={() => activate(task)}
+                            >
+                                <span>{task.name}</span>
+                                {task.referenceFiles.length > 0 && (
+                                    <span
+                                        className="bubao-task__files"
+                                        title={task.referenceFiles.map((file) => file.name).join(", ")}
+                                    >
+                                        <AssistantInputIcon name="paperclip" size={11} />
+                                        {task.referenceFiles.length}
+                                    </span>
+                                )}
+                                {task.hour != null && (
+                                    <span className="bubao-task__time">{bubaoTaskClock(task.hour, task.minute)}</span>
+                                )}
+                                <span className="bubao-task__status" data-tone={bubaoStatusTone(task.status)}>{bubaoStatusLabel(task.status, lang)}</span>
+                            </button>
+                            {!task.projectPath && (
+                                <button
+                                    type="button"
+                                    className="bubao-task__delete"
+                                    data-testid="bubao-task-delete"
+                                    aria-label={localizeText(lang, `Remove "${task.name}"`, `删除「${task.name}」`, `刪除「${task.name}」`)}
+                                    title={localizeText(lang, "Remove from the board", "从板移除", "從板移除")}
+                                    onClick={() => { void dropBoardRow(task); }}
+                                >
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                                </button>
+                            )}
+                        </div>
                     ))}
                 </aside>
             </section>

@@ -39,6 +39,12 @@
     if (name === 'ListLatexTemplates') return Promise.resolve('{"templates":[]}');
     if (name === 'CloudWorkspaceEntitlement') return Promise.resolve({ enabled: false });
     if (name === 'GetMaclawLLMProfilePanelState') return Promise.resolve({ providers: [], profiles: {}, revision: 'preview' });
+    if (name === 'CreateScheduledTask') {
+      // A counter id lets schedule rows carry a scheduleId so pause/resume
+      // flows can be exercised in the preview.
+      window.__BUBAO_PREVIEW_SCHED_SEQ = (window.__BUBAO_PREVIEW_SCHED_SEQ || 0) + 1;
+      return Promise.resolve('sched-preview-' + window.__BUBAO_PREVIEW_SCHED_SEQ);
+    }
     if (name === 'BubaoCreateTask') {
       // ?fail=1 exercises the create-failure path: the row stays and is
       // marked 需要处理 (amber attention pill) instead of a live path.
