@@ -288,6 +288,12 @@ func (h *IMMessageHandler) buildAgentLoopConversationStart(loopID, userID, userT
 		// host's own task. The stored row says so, so a mirrored transcript
 		// does not present it as a request the person typed.
 		HostTask: ctx != nil && ctx.HostTask,
+		// The host's own words (a card action label, a gate command) and a
+		// turn that opens its own task. Both are stored with the row, so a
+		// transcript restored from this memory does not present them as
+		// requests the person typed.
+		HostAuthored:     ctx != nil && ctx.HostAuthored,
+		HostOpensOwnTask: ctx != nil && ctx.HostOpensOwnTask,
 	})
 	consentNote := shortConsentContinuesHere(semantic, history[:len(history)-1], planClosed)
 	if consentNote != "" {

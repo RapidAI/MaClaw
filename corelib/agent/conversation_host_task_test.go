@@ -29,3 +29,25 @@ func TestConversationEntryHostTaskStaysOutOfTheModel(t *testing.T) {
 		t.Fatalf("the model saw the host task mark: %+v", message)
 	}
 }
+
+// The host marks are display bookkeeping. They are stored with the row so a
+// transcript can tell a host row from a request, and they must never reach
+// the model.
+func TestConversationEntryHostMarksStayOutOfTheModel(t *testing.T) {
+	entry := ConversationEntry{
+		Role:             "user",
+		Content:          "开始一个新任务",
+		HostTask:         true,
+		HostAuthored:     true,
+		HostOpensOwnTask: true,
+	}
+	message, ok := entry.ToMessage().(map[string]interface{})
+	if !ok {
+		t.Fatalf("ToMessage returned %T", entry.ToMessage())
+	}
+	for _, key := range []string{"host_task", "host_authored", "host_opens_own_task"} {
+		if _, found := message[key]; found {
+			t.Fatalf("the model message carries %s: %+v", key, message)
+		}
+	}
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FocusEvent as ReactFocus
 import { localizeText } from '../../i18n';
 import type { RemotePermission, useTaskRemoteControl } from './useTaskRemoteControl';
 import { cloudAssistantActive, releaseCloudAssistant } from './cloudAgentAssistant';
-import { bindRemoteAssistantActions, publishRemoteAssistantSession, bindRemoteTaskOpener } from './remoteAssistantSession';
+import { bindRemoteAssistantActions, bindRemoteTaskOpener, publishRemoteAssistantSession, remoteTranscriptMessagesFromWire } from './remoteAssistantSession';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 
@@ -277,24 +277,7 @@ export function TaskMachineBar({
             // Keep thinking in `reasoning` so it renders as a 思考过程 block
             // like a local task. A turn that is still thinking has no content
             // yet; promoting the trail to content painted it as plain prose.
-            messages: (detail?.messages || []).map(message => {
-                const content = (message.content || '').trim();
-                const reasoning = (message.reasoning_content || '').trim();
-                const localFilePaths = (message.local_file_paths || []).map(path => String(path || '').trim()).filter(Boolean);
-                return {
-                    role: message.role,
-                    content,
-                    reasoning,
-                    localFilePaths,
-                    hostTask: message.host_task === true,
-                    // A host task is a row the reader did not type here; the
-                    // other marks say whose words these are and whether the
-                    // row opens a task of its own.
-                    hostInitiated: message.host_initiated === true || message.host_task === true,
-                    hostAuthored: message.host_authored === true,
-                    hostOpensOwnTask: message.host_opens_own_task === true,
-                };
-            }).filter(message => message.content !== '' || (message.reasoning || '') !== '' || (message.localFilePaths?.length || 0) > 0),
+            messages: remoteTranscriptMessagesFromWire(detail?.messages),
         });
         bindRemoteAssistantActions({
             send: text => sendMessage(detailPath, text),

@@ -168,6 +168,58 @@ export type RemoteAssistantActivity = {
     busySince?: number;
 };
 
+/**
+ * One transcript row as the wire spells it. The remote detail endpoint
+ * returns the controlled machine's transcript; the host marks ride along in
+ * snake_case.
+ */
+export type RemoteTranscriptWireMessage = {
+    role?: string;
+    content?: string;
+    reasoning_content?: string;
+    local_file_paths?: string[];
+    host_task?: boolean;
+    host_initiated?: boolean;
+    host_authored?: boolean;
+    host_opens_own_task?: boolean;
+};
+
+/**
+ * The wire rows as transcript rows.
+ *
+ * The host marks are the attribution of the row: whose words these are, and
+ * whether the row opens a task of its own. A row that loses them reads as a
+ * request the person typed, so the mapping is the only place that decides
+ * it — and it is exported so the wire spelling can be pinned by a test.
+ */
+export function remoteTranscriptMessagesFromWire(
+    messages: RemoteTranscriptWireMessage[] | null | undefined,
+): RemoteAssistantTranscriptMessage[] {
+    const rows = Array.isArray(messages) ? messages : [];
+    return rows
+        .map((message) => {
+            const content = (message.content || '').trim();
+            const reasoning = (message.reasoning_content || '').trim();
+            const localFilePaths = (message.local_file_paths || [])
+                .map(path => String(path || '').trim())
+                .filter(Boolean);
+            return {
+                role: message.role || "",
+                content,
+                reasoning,
+                localFilePaths,
+                hostTask: message.host_task === true,
+                // A host task is a row the reader did not type here; the
+                // other marks say whose words these are and whether the
+                // row opens a task of its own.
+                hostInitiated: message.host_initiated === true || message.host_task === true,
+                hostAuthored: message.host_authored === true,
+                hostOpensOwnTask: message.host_opens_own_task === true,
+            };
+        })
+        .filter(message => message.content !== '' || message.reasoning !== '' || (message.localFilePaths?.length || 0) > 0);
+}
+
 export type RemoteAssistantSession = {
     grantId: string;
     machineName: string;
@@ -1108,7 +1160,7 @@ function sessionKey(session: RemoteAssistantSession | null) {
         session.syncing ? 'sync' : '',
         session.workbench ? JSON.stringify(session.workbench) : '',
         session.cloudWorkflow ? JSON.stringify(session.cloudWorkflow) : '',
-        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
+        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${message.hostInitiated ? 'host-initiated' : ''}\n${message.hostAuthored ? 'host-authored' : ''}\n${message.hostOpensOwnTask ? 'host-own-task' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
     ].join('\n');
 }
 

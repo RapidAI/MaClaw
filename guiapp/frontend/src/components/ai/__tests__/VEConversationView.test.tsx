@@ -4219,3 +4219,25 @@ describe("VEConversationView", () => {
         });
     });
 });
+
+describe("VEConversationView thinking process", () => {
+    it("renders a settled thought as prose, not one run-on line", () => {
+        renderConversation({
+            initialMessages: [
+                {
+                    id: "ve-thought-1",
+                    role: "assistant",
+                    content: "查完了。",
+                    timestamp: 2,
+                    reasoning: "先确认入口文件的位置。\n\n再决定改动范围。",
+                },
+            ],
+        });
+        const body = screen.getByTestId("assistant-reasoning-body");
+        const leaves = Array.from(body.querySelectorAll("div")).filter(node => node.children.length === 0);
+        // The paragraph break survives: two thoughts are two blocks.
+        expect(leaves.length).toBe(2);
+        expect(leaves[0].textContent).toContain("先确认入口文件的位置。");
+        expect(leaves[1].textContent).toContain("再决定改动范围。");
+    });
+});

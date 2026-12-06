@@ -72,7 +72,7 @@ import { lightTheme } from "../ai/aiAssistantPanelTheme";
 import type { Theme as AssistantTheme } from "../ai/aiAssistantPanelTheme";
 import { isMermaidCodeFence, renderMermaidFenceToPNGDataURL } from "../ai/AssistantMermaidDiagram";
 import { isHistoryResetCommandText } from "../ai/composeAction";
-import { cleanReasoningTrailForBody, resolveVisibleAssistantReply } from "../ai/assistantReasoningBody";
+import { capReasoningForDisplay, cleanReasoningTrailForBody, resolveVisibleAssistantReply } from "../ai/assistantReasoningBody";
 import { stripAssistantToolCallMarkers } from "../ai/assistantToolCall";
 import { useAssistantOutputScroll } from "../ai/useAssistantOutputScroll";
 import { CompanionStatus } from "./CompanionNoteStatus";
@@ -994,7 +994,10 @@ function useCompanionActionState(): [CompanionActionState, (next: CompanionActio
  * claims nothing was produced.
  */
 function companionMessageExportText(message: ChatMessage, streaming: boolean): string {
-    const cleanedReasoning = cleanReasoningTrailForBody(message.reasoning || "");
+    // The cap runs first: the cleaner walks the text with several regex
+    // passes, and a megabyte-long thought would make that the dominant
+    // cost of an export.
+    const cleanedReasoning = cleanReasoningTrailForBody(capReasoningForDisplay(message.reasoning || ""));
     const visible = resolveVisibleAssistantReply(message.text, cleanedReasoning, { live: streaming });
     // Copy, share and PDF export receive the same formula form the bubble
     // shows; a code-wrapped formula would otherwise leave the answer as source.
@@ -1507,7 +1510,10 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
     raised: boolean;
 }) {
     const mine = message.role === "user";
-    const cleanedReasoning = mine ? "" : cleanReasoningTrailForBody(message.reasoning || "");
+    // The thought body is capped like every other surface: a megabyte-long
+    // thought must not become a megabyte of DOM, and the cleaner walks the
+    // text with several regex passes.
+    const cleanedReasoning = mine ? "" : cleanReasoningTrailForBody(capReasoningForDisplay(message.reasoning || ""));
     const visibleReply = mine
         ? { content: message.text, reasoning: "" }
         : resolveVisibleAssistantReply(message.text, cleanedReasoning, { live: streaming });

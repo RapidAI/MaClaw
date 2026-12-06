@@ -1887,6 +1887,18 @@ func conversationEntriesFromTabSnapshot(conversation []interface{}) []agent.Conv
 		if json.Unmarshal(data, &entry) != nil {
 			continue
 		}
+		// The panel stores the host marks with the row in camelCase; the
+		// wire spells them in snake_case. Both spellings decode.
+		var camel struct {
+			HostInitiated    bool `json:"hostInitiated"`
+			HostAuthored     bool `json:"hostAuthored"`
+			HostOpensOwnTask bool `json:"hostOpensOwnTask"`
+		}
+		if json.Unmarshal(data, &camel) == nil {
+			entry.HostInitiated = entry.HostInitiated || camel.HostInitiated
+			entry.HostAuthored = entry.HostAuthored || camel.HostAuthored
+			entry.HostOpensOwnTask = entry.HostOpensOwnTask || camel.HostOpensOwnTask
+		}
 		role := strings.ToLower(strings.TrimSpace(entry.Role))
 		switch role {
 		case "user", "assistant", "system", "tool":
@@ -6640,6 +6652,11 @@ func (a *App) LoadProjectConversationHistory(projectPath string) []ProjectConver
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, entry.FinishReason, entry.ToolCalls),
 			hostContinuation: entry.HostContinuation,
 			HostTask:         entry.HostTask,
+			// A host row that loses its marks becomes a request again: it
+			// would be shown as the goal of the round that follows.
+			HostInitiated:    entry.HostInitiated,
+			HostAuthored:     entry.HostAuthored,
+			HostOpensOwnTask: entry.HostOpensOwnTask,
 		}, entry.TerminalClass, ""))
 	}
 	items = visibleProjectConversationHistory(items)
@@ -6745,6 +6762,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			ToolCallsCamel    interface{} `json:"toolCalls"`
 			HostContinuation  bool        `json:"host_continuation"`
 			HostTask          bool        `json:"host_task"`
+			HostTaskCamel     bool        `json:"hostTask"`
 			// The panel stores the host marks with the row (camelCase); the
 			// remote wire spells them in snake_case. Both spellings decode.
 			HostInitiated         bool     `json:"host_initiated"`
@@ -6797,7 +6815,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			LocalFilePaths:   localPaths,
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, finish, calls),
 			hostContinuation: entry.HostContinuation,
-			HostTask:         entry.HostTask,
+			HostTask:         entry.HostTask || entry.HostTaskCamel,
 			// A host row that loses its marks becomes a request again: it
 			// would be shown as the goal of the round that follows.
 			HostInitiated:    entry.HostInitiated || entry.HostInitiatedCamel,

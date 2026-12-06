@@ -28,6 +28,13 @@ type LoopContext struct {
 	// deploy, an ops run). The row belongs to the host, not to the person,
 	// so the transcript must not present it as a request.
 	HostTask bool
+	// HostAuthored marks this turn's row as host-written text (a card
+	// action label, a plan-gate command). It is not a request the person
+	// typed, so the transcript must not present it as one.
+	HostAuthored bool
+	// HostOpensOwnTask marks this turn as one that opens a task of its
+	// own, so the round it opens does not inherit the request in progress.
+	HostOpensOwnTask bool
 
 	mu            sync.RWMutex
 	maxIterations int // current max iterations for this loop

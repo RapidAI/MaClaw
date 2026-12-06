@@ -1,7 +1,8 @@
 import React from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
-import { useAssistantReasoningFold } from "./assistantReasoningFold";
+import { ReasoningFoldContext, useAssistantReasoningFold } from "./assistantReasoningFold";
+import type { ReasoningTextBody } from "./assistantReasoningStream";
 
 /**
  * MiniMax Code style: the thought is a static title row (brain mark + label)
@@ -110,6 +111,7 @@ export function AssistantReasoningPanel({
             {...panelAttrs}
         >
             <summary className="assistant-reasoning-summary" {...fold.titleProps}>{head}</summary>
+            <ReasoningFoldContext.Provider value={fold.isOpen}>
             <div
                 className="assistant-reasoning-body"
                 data-testid="assistant-reasoning-body"
@@ -123,6 +125,7 @@ export function AssistantReasoningPanel({
             >
                 <div>{children}</div>
             </div>
+            </ReasoningFoldContext.Provider>
         </details>
     );
 }
@@ -131,8 +134,17 @@ function hasRenderableReasoningBody(children: React.ReactNode): boolean {
     if (children == null || children === false || children === true) return false;
     if (typeof children === "string") return children.trim().length > 0;
     if (Array.isArray(children)) return children.some(hasRenderableReasoningBody);
-    if (React.isValidElement(children) && children.type === React.Fragment) {
-        return hasRenderableReasoningBody((children.props as { children?: React.ReactNode }).children);
+    if (React.isValidElement(children)) {
+        if (children.type === React.Fragment) {
+            return hasRenderableReasoningBody((children.props as { children?: React.ReactNode }).children);
+        }
+        // A body that carries its own text can say whether it is blank, so a
+        // blank thought does not become an empty disclosure widget.
+        const body = children.type as unknown as ReasoningTextBody;
+        if (typeof body?.reasoningTextIsBlank === "function") {
+            const text = (children.props as { text?: unknown }).text;
+            return !body.reasoningTextIsBlank(typeof text === "string" ? text : "");
+        }
     }
     return true;
 }

@@ -2,61 +2,14 @@ import React from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { createReasoningTrailCleanCache, rememberReasoningTrailClean } from "./reasoningTrailCleanCache";
-import { createIncrementalRenderState, renderContentIncremental, streamingMarkdownUsesIncremental, type IncrementalRenderState } from "./IncrementalMarkdownRenderer";
-import { reasoningTrailMarkdownOptions, renderContentWithCodeBlocks } from "./aiAssistantMarkdown";
 import { codingThoughtTextIsBlank, stripCodingThoughtChrome } from "./assistantLiveActivity";
 import { capReasoningForDisplay } from "./assistantReasoningBody";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { useAssistantReasoningFold } from "./assistantReasoningFold";
+import { createGrowingThoughtState, renderGrowingThought } from "./assistantReasoningStream";
 import { formatCodingAgentDuration } from "./CodingAgentProgressStatus";
 
-/**
- * Open thoughts re-parse on every token. Once the cleaned text only grows,
- * freeze the stable prefix and re-parse the tail. A repair that rewrites the
- * prefix, or a folded thought, falls back to one full parse.
- */
-function renderGrowingThought(
-    text: string,
-    theme: Theme,
-    expanded: boolean,
-    live: boolean,
-    previousText: React.MutableRefObject<string>,
-    rendered: React.MutableRefObject<React.ReactNode>,
-    renderedText: React.MutableRefObject<string>,
-    trailState: React.MutableRefObject<IncrementalRenderState>,
-): React.ReactNode {
-    const previous = previousText.current;
-    // A folded thought is not on screen. Keep the tree that is already
-    // rendered and do NOT reparse the text per token: a thought that keeps
-    // streaming while folded would otherwise cost one full markdown parse
-    // per token. Opening it reparses the new tail once.
-    if (!expanded) {
-        if (previous !== text) previousText.current = text;
-        // A running thought folded by hand keeps its tree: the text grows
-        // per token, and a parse per token is what the fold avoids. A settled
-        // thought is final, so a changed text is parsed once — otherwise the
-        // body would keep the words of the row it used to hold.
-        if (live && rendered.current != null) return rendered.current;
-        if (rendered.current == null || renderedText.current !== text) {
-            const nodes = renderContentWithCodeBlocks(text, theme, reasoningTrailMarkdownOptions);
-            rendered.current = nodes;
-            renderedText.current = text;
-            return nodes;
-        }
-        return rendered.current;
-    }
-    const extend = streamingMarkdownUsesIncremental(text.length)
-        && previous.length > 0
-        && text.startsWith(previous);
-    previousText.current = text;
-    const nodes = extend
-        ? renderContentIncremental(text, theme, trailState.current, reasoningTrailMarkdownOptions)
-        : renderContentWithCodeBlocks(text, theme, reasoningTrailMarkdownOptions);
-    if (!extend) trailState.current = createIncrementalRenderState();
-    rendered.current = nodes;
-    return nodes;
-}
 
 /**
  * One reasoning node in a coding turn. MiniMax Code style: the title is a
@@ -97,19 +50,19 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
         [readable, item.id],
     );
     const live = !!liveLabel;
-    const previousTextRef = React.useRef("");
-    const renderedRef = React.useRef<React.ReactNode>(null);
-    // The text the rendered tree holds. A settled thought that changed must
-    // be parsed again; a running one keeps its tree while it is folded.
-    const renderedTextRef = React.useRef("");
-    const trailStateRef = React.useRef(createIncrementalRenderState());
+    // The tree the body holds between renders: the text it was built from,
+    // the text it was built from the last time, and the incremental
+    // parser's cursor. A settled thought that changed must be parsed again;
+    // a running one keeps its tree while it is folded.
+    const growingRef = React.useRef<ReturnType<typeof createGrowingThoughtState> | null>(null);
+    if (growingRef.current == null) growingRef.current = createGrowingThoughtState();
     const blank = codingThoughtTextIsBlank(item.content);
     // A running thought is open; a settled one folds itself so the trail
     // shows the current thinking instead of a wall of finished thoughts.
     const fold = useAssistantReasoningFold(live);
     const body = React.useMemo(
         () => !blank && displayReasoning.trim()
-            ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, live, previousTextRef, renderedRef, renderedTextRef, trailStateRef)
+            ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, live, growingRef.current as ReturnType<typeof createGrowingThoughtState>)
             : null,
         [blank, displayReasoning, fold.isOpen, live, t],
     );

@@ -5900,6 +5900,29 @@ describe('useAIAssistant property tests', () => {
         expect(sent?.hostInitiated).toBeFalsy();
     });
 
+    it('tells the backend that a host-authored send is host-written', async () => {
+        // The stored row has to carry the mark too: the panel restores the
+        // transcript from the backend, and a row that comes back unmarked
+        // reads as a request the person typed.
+        const calls: any[] = [];
+        (SendAIAssistantMessage as any).mockImplementation(async (req: any) => {
+            calls.push(req);
+            return { text: 'ok', error: '', fields: null, actions: null, request_id: req.request_id || 'req' };
+        });
+        const { result } = renderAssistantHook({ lang: 'zh-Hans' });
+        await act(async () => { await Promise.resolve(); });
+
+        await act(async () => {
+            await result.current.sendMessage('/plan approve', { hostAuthored: true });
+        });
+        expect(calls[0]?.host_authored).toBe(true);
+
+        await act(async () => {
+            await result.current.sendMessage('把日志也打开');
+        });
+        expect(calls[1]?.host_authored).toBeUndefined();
+    });
+
     it('marks a start-new-task send so it cannot inherit the request in progress', async () => {
         // The reader chose to start a task of its own. The backend fences the
         // old task, so the round it opens must not show the request that was

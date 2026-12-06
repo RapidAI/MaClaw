@@ -10,6 +10,7 @@ import {
     bindRemoteStreamRecovery,
     publishRemoteAssistantSession,
     remoteAssistantSend,
+    remoteTranscriptMessagesFromWire,
     remoteAssistantSessionSnapshot,
     remoteLiveRoundPaintsRows,
 } from '../remoteAssistantSession';
@@ -971,5 +972,64 @@ describe('remoteAssistantSession cloud git binding', () => {
             live: { ...live, visualPreviews: shot },
         }));
         expect(remoteAssistantSessionSnapshot()?.live?.visualPreviews).toEqual(shot);
+    });
+});
+
+// The wire spells the host marks in snake_case. The mapping is the only
+// place that reads them, so the spelling belongs to a test: a rename on
+// either side would silently turn a host row back into a request.
+describe('remoteTranscriptMessagesFromWire', () => {
+    it('reads every host mark off the wire row', () => {
+        const rows = remoteTranscriptMessagesFromWire([
+            { role: 'user', content: '〔MCP · base〕查一下设备状态', host_initiated: true },
+            { role: 'user', content: '确认并开始', host_authored: true },
+            { role: 'user', content: '开始一个新任务', host_authored: true, host_opens_own_task: true },
+            { role: 'user', content: '〔一键部署〕部署 MaClawSrv', host_task: true },
+            { role: 'user', content: '把日志也打开' },
+        ]);
+        expect(rows).toHaveLength(5);
+        expect(rows[0].hostInitiated).toBe(true);
+        expect(rows[0].hostAuthored).toBeFalsy();
+        expect(rows[1].hostAuthored).toBe(true);
+        expect(rows[2].hostOpensOwnTask).toBe(true);
+        // A host task is a row the reader did not type here.
+        expect(rows[3].hostTask).toBe(true);
+        expect(rows[3].hostInitiated).toBe(true);
+        // A person request carries no mark.
+        expect(rows[4].hostInitiated).toBeFalsy();
+        expect(rows[4].hostAuthored).toBeFalsy();
+        expect(rows[4].hostOpensOwnTask).toBeFalsy();
+    });
+});
+
+// A publish that changes only a host mark is a change. The session key
+// decides what counts as a change, so a marker-only republish used to be
+// swallowed and the row kept its old, unmarked shape.
+describe('remoteAssistantSession host marks', () => {
+    beforeEach(() => {
+        bindRemoteAssistantActions(null);
+        bindRemoteStreamRecovery(null);
+        publishRemoteAssistantSession(null);
+    });
+
+    it('publishes a row whose host mark changed', () => {
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '继续' }],
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages?.[0]?.hostAuthored).toBeFalsy();
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '继续', hostAuthored: true }],
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages?.[0]?.hostAuthored).toBe(true);
+    });
+
+    it('publishes a row whose own-task mark changed', () => {
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '开始一个新任务' }],
+        }));
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '开始一个新任务', hostOpensOwnTask: true }],
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages?.[0]?.hostOpensOwnTask).toBe(true);
     });
 });

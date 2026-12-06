@@ -84,10 +84,23 @@ type ConversationEntry struct {
 	// deploy, an ops run). It is not a request the person typed. ToMessage
 	// omits it, so it never reaches the LLM. Visible history keeps it, so a
 	// mirrored host task still ends the request in progress.
-	HostTask  bool   `json:"host_task,omitempty"`
-	ID        string `json:"_id,omitempty"`
-	ParentID  string `json:"_parent_id,omitempty"`
-	Timestamp int64  `json:"_ts,omitempty"`
+	HostTask bool `json:"host_task,omitempty"`
+	// HostInitiated marks a user row the reader did not type in this
+	// composer (a mirrored host round). ToMessage omits it, so it never
+	// reaches the LLM. Visible history keeps it, so the row is not
+	// presented as a request of this composer.
+	HostInitiated bool `json:"host_initiated,omitempty"`
+	// HostAuthored marks a user row whose words are the host's (a card
+	// action label, a plan-gate command). ToMessage omits it, so it never
+	// reaches the LLM. Visible history keeps it, so the row does not
+	// become the goal of the round that follows.
+	HostAuthored bool `json:"host_authored,omitempty"`
+	// HostOpensOwnTask marks a user row that opens a task of its own, so
+	// the round it opens does not inherit the request in progress.
+	HostOpensOwnTask bool   `json:"host_opens_own_task,omitempty"`
+	ID               string `json:"_id,omitempty"`
+	ParentID         string `json:"_parent_id,omitempty"`
+	Timestamp        int64  `json:"_ts,omitempty"`
 	// CompactionID marks a context-checkpoint separator. An async summary
 	// replaces that entry in place and does not rewrite newer messages.
 	CompactionID string `json:"compaction_id,omitempty"`

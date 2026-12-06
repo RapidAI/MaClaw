@@ -1108,9 +1108,11 @@ func (h *IMMessageHandler) prepareIMLoopContext(provided *LoopContext, msg IMUse
 		// inherit a zero/stale fingerprint through a manually supplied context.
 		loopCtx.ingressFingerprint = incomingFingerprint
 	}
-	// A reused context must not keep the previous turn's host-task mark: the
+	// A reused context must not keep the previous turn's host marks: the
 	// next turn may be a person request again.
 	loopCtx.HostTask = msg.HostTask
+	loopCtx.HostAuthored = msg.HostAuthored
+	loopCtx.HostOpensOwnTask = msg.HostOpensOwnTask
 	// Leftover flags and leftover-stamped projections are turn-local. A reused
 	// Runtime must not keep the previous generate pin, privilege strip, or
 	// unknown+chat leftover identity that would look like a new miss.

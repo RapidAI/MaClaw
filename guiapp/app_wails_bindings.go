@@ -2298,14 +2298,19 @@ type AIAssistantSendRequest struct {
 	ResumeSessionID             string                      `json:"resume_session_id,omitempty"`
 	DismissRecoverableSessionID string                      `json:"dismiss_recoverable_session_id,omitempty"`
 	UIAction                    bool                        `json:"ui_action,omitempty"`
-	ProjectPath                 string                      `json:"project_path,omitempty"`
-	SessionOwnerID              string                      `json:"-"`
-	ExpertID                    string                      `json:"expert_id,omitempty"`
-	EventScopeID                string                      `json:"event_scope_id,omitempty"`
-	IMPlatform                  string                      `json:"im_platform,omitempty"`
-	IMTargetUID                 string                      `json:"im_target_uid,omitempty"`
-	IMTaskTitle                 string                      `json:"im_task_title,omitempty"`
-	IMIsGroup                   bool                        `json:"im_is_group,omitempty"`
+	// HostAuthored marks a row whose words are the host's. A card action
+	// already says so with ui_action; this field carries the commands the
+	// host sends on the person's behalf without the UI-action signal (a
+	// plan-gate /plan approve).
+	HostAuthored   bool   `json:"host_authored,omitempty"`
+	ProjectPath    string `json:"project_path,omitempty"`
+	SessionOwnerID string `json:"-"`
+	ExpertID       string `json:"expert_id,omitempty"`
+	EventScopeID   string `json:"event_scope_id,omitempty"`
+	IMPlatform     string `json:"im_platform,omitempty"`
+	IMTargetUID    string `json:"im_target_uid,omitempty"`
+	IMTaskTitle    string `json:"im_task_title,omitempty"`
+	IMIsGroup      bool   `json:"im_is_group,omitempty"`
 	// NoWorkflowInterception is set by the welcome-page wizard when the draft
 	// workflow = "none": the first message must skip workflow semantic
 	// interception/starts. Additive — absent/zero keeps the current behavior.
@@ -3364,6 +3369,13 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 		// host's own task, not a request the person typed. The display text is
 		// what tells the two apart: only a backend-opened turn carries one.
 		HostTask: strings.TrimSpace(req.BackendDisplayText) != "",
+		// The words of this row are the host's (a card action label, a
+		// gate command), so the stored row must not present them as a
+		// request the person typed.
+		HostAuthored: req.UIAction || req.HostAuthored,
+		// "Start a new task" opens a task of its own: the round it opens
+		// must not inherit the request that was in progress.
+		HostOpensOwnTask: req.StartNewTask,
 	}
 	if expertID := a.desktopTurnExpertID(req); expertID != "" {
 		msg.AssistantBinding = &agent.AssistantBinding{

@@ -1690,6 +1690,10 @@ function buildAIAssistantSendPayload(
     if (options?.dismissRecoverableSessionID) payload.dismiss_recoverable_session_id = options.dismissRecoverableSessionID;
     if (options?.lang) payload.lang = options.lang;
     if (options?.uiAction !== undefined) payload.ui_action = options.uiAction;
+    // The host sends some commands on the person's behalf (a plan-gate
+    // /plan approve) without the UI-action signal. The backend needs the
+    // mark too, or the stored row comes back as a request they typed.
+    if (options?.hostAuthored === true) payload.host_authored = true;
     if (options?.project_path) payload.project_path = normalizeProjectSessionPath(options.project_path);
     if (options?.expert_id) payload.expert_id = String(options.expert_id).trim();
     if (options?.tabId) payload.event_scope_id = options.tabId;

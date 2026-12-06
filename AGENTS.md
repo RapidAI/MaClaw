@@ -805,6 +805,40 @@ CodingAgentProcessTimeline）：
         `projectConversationHistoryFromTabSession`（约 6709 行）用的是它自己的
         匿名结构体（`host_continuation` 就在那儿），接 Go 的时候要一起加
         `host_task`，否则重启后从 tab 快照恢复的任务会丢这个标记。
+      - **第三条路径：会话记忆（2026-12-06 第七轮，独立评审发现的 blocker）**：
+        `LoadProjectConversationHistory` **优先**用 conversation memory，
+        只有它没有轮次时才回落到 tab 快照。而 `agent.ConversationEntry` 当时
+        只有 `HostTask` 一个标记 —— 于是「生产里真正赢的那条路」把
+        `hostAuthored` / `hostOpensOwnTask` 全丢了：卡片动作、「开始一个新任务」
+        这类行回到远端视图时又变成「人写的一行请求」，会变成下一轮的目标行。
+        现在补齐了：`corelib/agent/message.go` 的 `UserMessage` 加
+        `HostAuthored` / `HostOpensOwnTask` → `guiapp/agent_loop_context.go` 的
+        `LoopContext` → `guiapp/im_loop_control.go` 的 `prepareIMLoopContext`
+        （**每一轮**都从 msg 抄，复用的 ctx 不能留上一轮的标记）→
+        `guiapp/im_agent_loop_conversation.go` 的 `buildAgentLoopConversationStart`
+        写进存下来的用户行 → `corelib/agent/conversation_memory.go` 的
+        `ConversationEntry`（`host_authored` / `host_opens_own_task`，
+        `ToMessage` 是白名单，不会发给模型）→ `app_project_search.go` 的
+        内存解码路径。
+      - **前端要把标记告诉后端**（2026-12-06 第七轮）：`ui_action` 只能覆盖
+        卡片动作 —— 门控命令（`/plan approve`）按 AGENTS.md 的规矩**不**带
+        `ui_action`（那会把 `payload.ui_action` 打到后端去），所以后端以前
+        根本不知道这一行是宿主写的。现在 `AIAssistantSendRequest` 加了
+        `host_authored` 字段，前端 `sendMessage(..., { hostAuthored: true })`
+        会带上 `payload.host_authored`；后端 `HostAuthored` 的来源是
+        `req.UIAction || req.HostAuthored`，`HostOpensOwnTask` 的来源是
+        `req.StartNewTask`。**记住这两条**：只改前端标记不改后端，记忆路径
+        还是会丢；只改后端不改前端，门控命令还是会被当成人话。
+      - **远端会话的变更检测也要算标记**（2026-12-06 第七轮）：
+        `remoteAssistantSession.ts` 的 `sessionKey()` 决定「这次发布算不算
+        变了」，它原来只算 `hostTask`。所以**只有标记变了**的一次重发会被
+        `emit()` 当成「没变」吞掉，旧的没标记行留在屏幕上 —— 和当初
+        `host_task` 踩的是同一个坑。现在三个标记都进了 key。
+      - **wire → transcript 的映射要能测**（2026-12-06 第七轮）：那段映射
+        原来内联在 `TaskMachineBar.tsx` 的 fetch 里，改拼写没人会发现
+        （snake_case 少一个标记，测试全绿而远端静默丢标记）。现在抽成
+        `remoteTranscriptMessagesFromWire()`（`remoteAssistantSession.ts`），
+        用例直接拿 wire 形状的行喂它。
       - **云端那半边不用改**：`MaClawSrv/cloudagent/transcript.go` 的 book 用户行
         只由控制台自己的发送写入（`INSERT INTO messages ... role='user'`），
         每一行都是人写的话，标记本来就在；〔云端〕也是显示用的前缀。
@@ -918,6 +952,25 @@ CodingAgentProcessTimeline）：
   都会自己长高并跟随。别再把它当成「思考面板吸走了增长」的开关。
 - 文案走 `localizeText(lang, en, zhHans, zhHant)`；静态标签是
   「思考过程」/ "Thinking process" /「思考過程」（**没有**省略号）。
+- **所有界面的思考正文走同一条渲染管线**（2026-12-06 第七轮）：普通聊天、
+  编码轨迹、**群聊 VEConversationView**、**文件助手 FileCompanionWindow**
+  现在共用同一套「长度上限 → 轨迹清理 → markdown 渲染」：
+  - `AssistantReasoningText`（`src/components/ai/AssistantReasoningText.tsx`）
+    是思考正文的唯一组件：先 `capReasoningForDisplay`（16000 字，头尾都留）
+    再 `rememberReasoningTrailClean`（清掉宿主状态行、角色前缀、审计段），
+    最后走 markdown 渲染器。
+  - 改之前**群聊**把 `message.reasoning` 当裸字符串塞进面板：段落被压成
+    一行（`white-space` 默认 normal，换行全没了）、粗体与代码围栏显示成
+    源码、而且**没有长度上限**（一条兆字节的思考会整篇渲染）。文件助手有清理但
+    **没有上限**。现在这两处都接上了同一条管线。
+  - **流式增量解析**：`assistantReasoningStream.ts` 的 `renderGrowingThought`
+    是编码轨迹与新组件共用的实现（稳定前缀冻结、只重解析尾巴）。
+    `CodingAgentThinkingTimelineItem` 里那份拷贝已删掉 —— 改这条逻辑只改一处。
+  - **折叠时不重解析**：`AssistantReasoningPanel` 用 `ReasoningFoldContext`
+    把折叠状态交给正文：折叠的正文仍在 DOM 里，但折叠后不再按 token 重解析
+    （否则手动折叠一条仍在流式的思考，就是每 token 一次全量 markdown 解析）。
+    正文组件带 `reasoningTextIsBlank` 静态方法，空思考不会变成一个空的
+    可折叠控件。
 
 改 CSS 只改 `src/styles/partials/*.css`，然后跑
 `node scripts/assemble-app-css.mjs` 重新生成 `src/App.css`。

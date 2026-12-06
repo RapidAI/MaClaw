@@ -127,6 +127,17 @@ type UserMessage struct {
 	// the person typed, so a transcript must not present it as one.
 	HostTask bool `json:"host_task,omitempty"`
 
+	// HostAuthored marks a row whose words are the host's (a card action
+	// label, a plan-gate command). The person clicked a button, but the
+	// sentence is not one they typed, so a transcript must not present it
+	// as a request.
+	HostAuthored bool `json:"host_authored,omitempty"`
+
+	// HostOpensOwnTask marks a row that opens a task of its own ("start a
+	// new task"). The round it opens must not inherit the request that was
+	// in progress when it started.
+	HostOpensOwnTask bool `json:"host_opens_own_task,omitempty"`
+
 	// SlashCommand is set by Hub when it parses a slash command and forwards
 	// it to the device for handling (e.g. "workflow:status", "workflow:cancel").
 	SlashCommand string `json:"slash_command,omitempty"`

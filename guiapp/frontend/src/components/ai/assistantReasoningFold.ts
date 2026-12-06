@@ -58,3 +58,18 @@ export function useAssistantReasoningFold(live: boolean): {
         },
     };
 }
+
+/**
+ * Whether the thought body under this provider is on screen.
+ *
+ * A folded body stays in the DOM, so a thought that keeps streaming would
+ * otherwise be parsed again on every token — and the fold is exactly what
+ * the reader asked for, so it must also stop the work. A body rendered
+ * outside a reasoning panel has no fold state and is always expanded.
+ */
+export const ReasoningFoldContext = React.createContext<boolean | null>(null);
+
+/** The open state of the nearest reasoning panel, or null outside one. */
+export function useReasoningFoldOpen(): boolean | null {
+    return React.useContext(ReasoningFoldContext);
+}
