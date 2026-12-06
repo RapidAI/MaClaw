@@ -4162,3 +4162,61 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   the screen route answers with」「keeps a raw device address out of the tablet lane」；
   `DesktopBotAndroidScreen.test.tsx`「paints the picture a stale answer carries」；
   `desktopViewer.test.ts`「keeps only a player page as a stream source」。
+
+
+## MBot 网络设置：账号默认 + 每个 bot 覆盖 (2026-12-06)
+
+- 「网络」页签有两级：**账号默认**（该帐号所有 MBot 共用）与**本 MBot**（覆盖）。路由词表在
+  `corelib/desktop/network.go`：`default`（跟随上级）/ `direct`（桌面主机直出）/ `smart`
+  （国内直连、其余走主机上游代理）/ `proxy`（全部走主机上游代理，**没配上游就是直接出网**）/
+  `custom`（走本页填的代理服务器，可带 `user:pass@`）/ `relay`（**整台桌面的流量从人的
+  maclaw GUI 机器出网**，经 hub 本地中继）。
+- 存储：账号级在 `hub/internal/desktoppool` 的 `proxy_modes`（`map[string]desktop.NetworkSetting`，
+  旧的裸 mode 字符串仍能读）；租户默认仍是 `proxy_mode_default`（只允许 proxy/direct/smart）；
+  每个 bot 的覆盖在 `hub/internal/botmgmt` 的 bot 记录 `network` 字段。
+- 解析顺序：**bot 覆盖 → 账号 → 租户默认 → smart**。hub 把**生效路由**推给桌面主机
+  （`POST /v1/desktops/proxy-mode`，带 `route`/`proxy_url`/`relay_url`/`relay_token`），
+  create/session 也带同一组字段，所以 desktopd 重启后仍是这条路由。
+- **内网桌面不再锁死直连**：自己装的 desktopd 现在也能选代理/自定义/`relay`
+  （旧的 `ErrIntranetProxyDirect` 与 `applyIntranetProxy` 的强制直连已删除）。
+- `relay` 路由：hub 用本地中继的 grant 换出凭据（`relayRouteMinter`，走 `corelib/localrelay`
+  的 broker），桌面主机拿 grant token 调 `POST /api/v1/desktop-services/relay/connect`
+  （`X-Relay-Token` + `X-Relay-Target`，101 升级后原样传字节）。**人的机器必须在线且
+  「本地访问 → 网络」打开**，否则该路由不可用（视图 applied=false + 说明）。
+- bot 自己的路由随 `desktoppool.WithNetworkRoute(ctx, route, proxyURL)` 进 create/session：
+  `hub/internal/botmgmt/bot_network.go` 的 `withBotNetworkRoute` 在开 bot 桌面时挂上。
+- **降级链**：hub 推给桌面主机的不只是第一条路由，而是一条有序链（**bot 自己的 → 账号 → 租户默认 →
+  内置默认**）。`relay` 路由依赖人的 maclaw 桌面端在线；人不在时桌面按链往下退到 hub 上的配置，
+  而不是断网。链随 create/session 一起下发（`fallback_routes` 数组，每项可带 proxy_url / relay_url /
+  relay_token），desktopd 按顺序试：**relay 连不上（人没运行、grant 过期）或 custom 代理服务器不可达**
+  → 试下一条；**目标站本身不可达不算换路由**（那是目的地的问题）。
+  视图里 `route`/`user_route` 是「你选的」，`mode`/`effective_route` 是「现在生效」的那一级 ——
+  人不在时这两者会不同，GUI 的「现在生效」行显示的就是回退后的那一级。
+  hub 侧：`desktoppool.NetworkChain` 组链、`FirstUsableRoute` 选生效项、`RelayMinter.RelayAvailable`
+  问「人的机器在不在」。
+
+## MBot 出网路由：两级设置、回退链与 per-bot 路由的现实边界 (2026-12-06)
+
+- 两级设置：账号默认（该账号所有 MBot 共用）与每个 MBot 覆盖。词表在 `corelib/desktop/network.go`
+  （`default`/`direct`/`smart`/`proxy`/`custom`/`relay`）；解析顺序 *bot 覆盖 → 账号 → 租户默认 → 内置 smart*。
+- 降级链由 Hub 编排、desktopd 执行：链首是所选路由，其后依次是账号、租户默认、内置默认；
+  create/session 也带同一组字段（`fallback_routes` 数组），desktopd 按顺序试，
+  **relay 连不上（人没运行 / grant 过期）或 custom 代理服务器不可达**才换下一条，
+  **目标站本身不可达不换路由**（502 视为目标失败）。
+- 读路径不铸 relay 凭据：`pool.RouteChain` 不带凭据，只有推送路径 `NetworkChain` 铸造，
+  否则轮询 GUI 会每次轮询铸一份 24h grant。
+- **每个 MBot 的独立路由目前无法生效**（设计边界，不是 bug）：desktopd 的出口按**源 IP** 判定容器
+  （`containerForIP`），而隔离 bot 的显示跑在**账号自己的容器**里（同一个源 IP），redroid 容器也被
+  `redroidOwnerDesktop` 归到账号的容器键 —— 按 `owner::desk::bot` 推下去的路由会变成"死条目"
+  （写进 `proxy_modes.json`，但没有任何容器的 IP 映射到它）。
+- 因此 desktopd **主动拒绝**这类路由：`POST /v1/desktops/proxy-mode` 对带 bot 段的 user_id 返回
+  `{"applied":false,"reason":"shared_container"}` 且**不存储**；create/session 同理跳过。
+  Hub 把这个回答原样带到 GUI（`applied=false` + `reason`），GUI 用本地化文案说明
+  "这个 MBot 的流量跟账号一起出去"，不再谎称已生效。
+- 账号级路由不受影响：它推给**账号自己的容器**，账号下的所有 bot（共享桌面 / 隔离 bot / redroid）
+  都从那个容器出网，所以账号默认对全账号生效。
+- 要真正做到 per-bot 出口，必须给 bot **独立的网络身份**（独立 IP / netns，或独立代理入口 +
+  supervisor 按 display 注入代理），只改查表键无效。
+- 租户默认改动后，Hub 会把新链推给**能点名的账号**（`rec.ProxyModes` 的键、user 级 assignment、
+  server 的 owner），并发推送（上限 `tenantRouteRepushLimit` = 32），管理端响应返回 `reapplied`；
+  点不到名的账号（部门/全局 assignment 覆盖）保留旧链，下一次 desktop session 重建时生效。

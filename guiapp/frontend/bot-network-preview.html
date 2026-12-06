@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Bot network settings (MBot 网络设置) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* 解除产品级固定视口（App.css 把 html/body/#root/#App 都钉成
+         height:100% + overflow:hidden，多舞台预览会被裁进一屏）。
+         前缀提高优先级，不必改产品样式。 */
+      html body { height: auto; overflow: visible; }
+      body #root { height: auto; overflow: visible; }
+      #root #App { height: auto; min-height: 100%; overflow: visible; flex-direction: column; border: none; box-shadow: none; border-radius: 0; }
+      /* #App 只作主题令牌载体（App.css 的产品级 #App 规则管不到内层布局）。
+         NOTE: the bnp-page prefix is preview-only CSS; product layout rules
+         key off #App and must not be fought here. */
+      .bnp-page { box-sizing: border-box; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 28px; align-items: center; width: 100%; }
+      .bnp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 0 0 8px 2px; letter-spacing: 0.02em; }
+      .bnp-stage { position: relative; min-height: 940px; border-radius: 14px; border: 1px dashed var(--theme-border, #d5e0ef); padding: 12px; box-sizing: border-box; width: 620px; max-width: 100%; }
+      /* .modal-backdrop 在产品里是 position:fixed 铺满视口；预览里把它圈进
+         虚线舞台内逐个陈列，顶端对齐（居中的话高弹窗会两头出界），
+         其余样式一律用真的。 */
+      .bnp-stage .modal-backdrop { position: absolute; z-index: auto; align-items: flex-start; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/botNetworkPreview.tsx" type="module"></script>
+</body>
+</html>

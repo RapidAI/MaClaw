@@ -78,6 +78,7 @@ import {
     GetDesktopBotLLM,
     SyncDesktopBotLLM,
     GetDesktopProxyMode,
+    GetBotNetwork,
     GetDesktopComputer,
     RestartDesktopComputer,
     ResetDesktopComputer,
@@ -115,6 +116,7 @@ import {
     SetDesktopBotAppearance,
     SaveDesktopBotLLM,
     SaveDesktopProxyMode,
+    SaveBotNetwork,
     OpenFileOrShowInFolder,
     FetchDesktopBotAttachment,
     FetchDesktopBotContainerFile,
@@ -234,7 +236,7 @@ import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
-import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
+import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
@@ -1851,10 +1853,29 @@ ${command}`,
             netDirectHint: 'Every site is reached directly from the desktop host.',
             netSmart: 'Smart',
             netSmartHint: 'Mainland China sites (JD, Taobao, Baidu…) go direct, everything else through the proxy. Recommended.',
+            netCustom: 'Custom proxy',
+            netCustomHint: 'Every site goes through the proxy server you type in.',
+            netRelay: 'Through my Mac',
+            netRelayHint: 'The traffic leaves through your own MaClaw machine, so it looks like it comes from your network.',
+            netFollowDefault: 'Follow the account default',
+            netFollowDefaultHint: 'This MBot uses whatever route the account uses.',
+            netBotTitle: 'This MBot',
+            netBotHint: 'The route for this MBot alone. It overrides the account route.',
+            netBotShared: "This MBot drives the account's one desktop, so it follows the account route.",
+            netBotNotApplied: 'This MBot leaves the machine with the account, so a route of its own is not applied yet.',
+            netBotCurrent: (mode: string) => `In effect now: ${mode}`,
+            netBotAccountRoute: (mode: string) => `Following the account default, which is ${mode} right now.`,
+            netProxyUrlLabel: 'Proxy server',
+            netProxyUrlPlaceholder: 'http://127.0.0.1:7890',
+            netProxyUrlRequired: 'Type the proxy server address.',
+            netProxyUrlInvalid: 'That is not a proxy address. Use http://host:port.',
+            netProxyUrlPort: 'The proxy address needs a port, like http://127.0.0.1:7890.',
             netLocked: 'Your administrator fixed this setting for the organization, so it cannot be changed here.',
             netIntranetTitle: 'Intranet desktop network',
-            netIntranetHint: 'This is the desktopd you installed. Websites are reached from that machine. The cloud proxy does not apply.',
-            netIntranet: 'This is your intranet desktop, so traffic leaves from that machine. The cloud proxy choices do not apply.',
+            netIntranetHint: 'This is the desktopd you installed. Its traffic leaves from that machine, and the route you pick here is the one it uses.',
+            netIntranetRoute: 'This is the desktopd you installed, so its traffic leaves from that machine.',
+            netSaved: 'Network settings saved.',
+            netBotSaved: 'This MBot’s network settings saved.',
             settingsTabComputer: 'Computer',
             deviceTabPhone: 'Phone',
             deviceTabTablet: 'Tablet',
@@ -2211,10 +2232,29 @@ ${command}`,
             netDirectHint: '所有網站都由桌面主機直接存取。',
             netSmart: '智慧',
             netSmartHint: '國內網站（京東、淘寶、百度等）直連，其餘經代理。建議使用。',
+            netCustom: '自訂代理',
+            netCustomHint: '所有網站都走你填寫的代理伺服器。',
+            netRelay: '經我的 Mac 出網',
+            netRelayHint: '流量從你自己的 MaClaw 機器出去，看起來就像你本機的網路。',
+            netFollowDefault: '跟隨帳號預設',
+            netFollowDefaultHint: '這個 MBot 跟著帳號目前的出網方式。',
+            netBotTitle: '本 MBot',
+            netBotHint: '只作用於這個 MBot 的出網方式，優先於帳號設定。',
+            netBotShared: '這個 MBot 共用帳號的那台電腦，路由跟隨帳號預設。',
+            netBotNotApplied: '這個 MBot 的流量跟帳號一起從機器出去，所以單獨的路由暫時不會生效。',
+            netBotCurrent: (mode: string) => `現在生效：${mode}`,
+            netBotAccountRoute: (mode: string) => `跟隨帳號預設，帳號目前是 ${mode}。`,
+            netProxyUrlLabel: '代理伺服器',
+            netProxyUrlPlaceholder: 'http://127.0.0.1:7890',
+            netProxyUrlRequired: '請填寫代理伺服器網址。',
+            netProxyUrlInvalid: '這不是有效的代理網址，請填寫 http://主機:埠。',
+            netProxyUrlPort: '代理網址需要帶埠，例如 http://127.0.0.1:7890。',
             netLocked: '管理員已統一設定此項，這裡無法修改。',
             netIntranetTitle: '內網桌面網路',
-            netIntranetHint: '這是你在「桌面」裡安裝的 desktopd。網站從那台機器直接存取，不走雲端代理。',
-            netIntranet: '這是你的內網桌面，網路從那台機器直接出去，雲端代理選項不適用。',
+            netIntranetHint: '這是你在「桌面」裡安裝的 desktopd。流量從那台機器出去，在這裡選的出網方式就是它用的方式。',
+            netIntranetRoute: '這是你在「桌面」裡安裝的 desktopd，流量從那台機器出去。',
+            netSaved: '網路設定已儲存。',
+            netBotSaved: '本 MBot 的網路設定已儲存。',
             settingsTabComputer: '電腦',
             deviceTabPhone: '手機',
             deviceTabTablet: '平板',
@@ -2578,10 +2618,29 @@ ${command}`,
         netDirectHint: '所有网站都由桌面主机直接访问。',
         netSmart: '智能',
         netSmartHint: '国内网站（京东、淘宝、百度等）直连，其余走代理。推荐。',
+        netCustom: '自定义代理',
+        netCustomHint: '所有网站都走你填写的代理服务器。',
+        netRelay: '经我的 Mac 出网',
+        netRelayHint: '流量从你自己的 MaClaw 机器出去，看起来就像你本机的网络。',
+        netFollowDefault: '跟随账号默认',
+        netFollowDefaultHint: '这个 MBot 跟着账号当前的出网方式。',
+        netBotTitle: '本 MBot',
+        netBotHint: '只作用于这个 MBot 的出网方式，优先于账号设置。',
+        netBotShared: '这个 MBot 共用账号的那台电脑，路由跟随账号默认。',
+        netBotNotApplied: '这个 MBot 的流量跟账号一起从机器出去，所以单独的路由暂时不会生效。',
+        netBotCurrent: (mode: string) => `现在生效：${mode}`,
+        netBotAccountRoute: (mode: string) => `跟随账号默认，账号当前是 ${mode}。`,
+        netProxyUrlLabel: '代理服务器',
+        netProxyUrlPlaceholder: 'http://127.0.0.1:7890',
+        netProxyUrlRequired: '请填写代理服务器地址。',
+        netProxyUrlInvalid: '这不是有效的代理地址，请填写 http://主机:端口。',
+        netProxyUrlPort: '代理地址需要带端口，例如 http://127.0.0.1:7890。',
         netLocked: '管理员已统一设置该项，这里无法修改。',
         netIntranetTitle: '内网桌面网络',
-        netIntranetHint: '这是你在「桌面」里安装的 desktopd。网站从那台机器直接访问，不走云端代理。',
-        netIntranet: '这是你的内网桌面，网络从那台机器直接出去，云端代理选项不适用。',
+        netIntranetHint: '这是你在「桌面」里安装的 desktopd。流量从那台机器出去，在这里选的出网方式就是它用的方式。',
+        netIntranetRoute: '这是你在「桌面」里安装的 desktopd，流量从那台机器出去。',
+        netSaved: '网络设置已保存。',
+        netBotSaved: '本 MBot 的网络设置已保存。',
         settingsTabComputer: '电脑',
         settingsTabDesktop: '桌面',
         settingsTabLocal: '本地访问',
@@ -3699,6 +3758,13 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);
     const [netSaving, setNetSaving] = useState(false);
     const [netNotice, setNetNotice] = useState('');
+    const [netNoticeTone, setNetNoticeTone] = useState<'success' | 'error'>('error');
+    // This MBot's own route, next to the account route above it.
+    const [netBotId, setNetBotId] = useState('');
+    const [netBotState, setNetBotState] = useState<BotNetworkState | null>(null);
+    const [netBotSaving, setNetBotSaving] = useState(false);
+    const [netBotNotice, setNetBotNotice] = useState('');
+    const [netBotNoticeTone, setNetBotNoticeTone] = useState<'success' | 'error'>('error');
     // Computer tab: restart / reset the cloud computer shared with every bot.
     const [pcOpen, setPcOpen] = useState(false);
     const [pcState, setPcState] = useState<DesktopComputerState | null>(null);
@@ -7440,10 +7506,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setDesktopOpen(false);
         setImOpen(false);
         setNetNotice('');
+        setNetNoticeTone('error');
+        setNetBotNotice('');
+        setNetBotNoticeTone('error');
+        // The tab opens for the bot that is open; with no bot open it is the
+        // account-level entry point and only the account route is shown.
+        const botId = selectedId;
         try {
-            const current = await GetDesktopProxyMode();
+            const [current, bot] = await Promise.all([
+                GetDesktopProxyMode(),
+                botId ? GetBotNetwork(botId).catch(() => null) : Promise.resolve(null),
+            ]);
             if (gen !== loadGen.current) return;
             setNetState(current ?? { mode: 'smart', locked: false });
+            setNetBotId(botId);
+            setNetBotState(bot ?? null);
             setLlmOpen(false);
             setPcOpen(false);
             setNetOpen(true);
@@ -7595,25 +7672,70 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     };
     const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch };
 
-    const submitNetwork = async (mode: DesktopProxyModeValue) => {
+    const submitNetwork = async (route: DesktopProxyModeValue, proxyUrl: string) => {
         if (netSaving) return;
         const gen = loadGen.current;
         setNetSaving(true);
         setNetNotice('');
+        setNetNoticeTone('error');
         try {
-            const saved = await SaveDesktopProxyMode(mode);
+            const saved = await SaveDesktopProxyMode(route, proxyUrl);
             if (gen !== loadGen.current) return;
             setNetState(saved);
+            // The account route moved, so the route in effect for a bot that
+            // follows the account moved with it.
+            if (netBotId) {
+                const bot = await GetBotNetwork(netBotId).catch(() => null);
+                if (gen !== loadGen.current) return;
+                setNetBotState(bot ?? null);
+            }
             if (saved?.warning) {
                 setNetNotice(saved.warning);
                 return;
             }
-            setNetOpen(false);
+            setNetNoticeTone('success');
+            setNetNotice(text.netSaved);
         } catch (error) {
             if (gen !== loadGen.current) return;
+            setNetNoticeTone('error');
             setNetNotice(error instanceof Error && error.message ? error.message : text.unavailable);
         } finally {
             setNetSaving(false);
+        }
+    };
+
+    // This MBot's own route. It saves on its own, so the account route above
+    // stays as it is.
+    const submitBotNetwork = async (route: BotNetworkRouteValue, proxyUrl: string) => {
+        if (netBotSaving || !netBotId) return;
+        const gen = loadGen.current;
+        setNetBotSaving(true);
+        setNetBotNotice('');
+        setNetBotNoticeTone('error');
+        try {
+            const saved = await SaveBotNetwork(netBotId, route, proxyUrl);
+            if (gen !== loadGen.current) return;
+            setNetBotState(saved ?? null);
+            if (saved && saved.applied === false) {
+                // The desktop host could not give this MBot a route of
+                // its own: its traffic leaves the machine with the
+                // account. The GUI must not claim the route is in effect.
+                setNetBotNoticeTone('error');
+                setNetBotNotice(text.netBotNotApplied);
+                return;
+            }
+            if (saved?.warning) {
+                setNetBotNotice(saved.warning);
+                return;
+            }
+            setNetBotNoticeTone('success');
+            setNetBotNotice(text.netBotSaved);
+        } catch (error) {
+            if (gen !== loadGen.current) return;
+            setNetBotNoticeTone('error');
+            setNetBotNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+        } finally {
+            setNetBotSaving(false);
         }
     };
 
@@ -11179,18 +11301,40 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             proxy: { name: text.netProxy, hint: text.netProxyHint },
                             direct: { name: text.netDirect, hint: text.netDirectHint },
                             smart: { name: text.netSmart, hint: text.netSmartHint },
+                            custom: { name: text.netCustom, hint: text.netCustomHint },
+                            relay: { name: text.netRelay, hint: text.netRelayHint },
                         },
-                        locked: netState.intranet ? text.netIntranet : text.netLocked,
+                        followDefault: { name: text.netFollowDefault, hint: text.netFollowDefaultHint },
+                        locked: text.netLocked,
                         save: text.save,
                         cancel: text.cancel,
                         close: text.close,
+                        botTitle: text.netBotTitle,
+                        botShared: text.netBotShared,
+                        botNotApplied: text.netBotNotApplied,
+                        botHint: text.netBotHint,
+                        botCurrent: text.netBotCurrent,
+                        botAccountRoute: text.netBotAccountRoute,
+                        proxyUrlLabel: text.netProxyUrlLabel,
+                        proxyUrlPlaceholder: text.netProxyUrlPlaceholder,
+                        proxyUrlRequired: text.netProxyUrlRequired,
+                        proxyUrlInvalid: text.netProxyUrlInvalid,
+                        proxyUrlPort: text.netProxyUrlPort,
+                        intranetHint: text.netIntranetRoute,
                     }}
                     state={netState}
                     notice={netNotice}
+                    noticeTone={netNoticeTone}
                     saving={netSaving}
-                    tabs={<BotSettingsTabs active="network" labels={settingsTabLabels} disabled={netSaving} onSelect={switchSettingsTab} />}
+                    botId={netBotId}
+                    botState={netBotState}
+                    botSaving={netBotSaving}
+                    botNotice={netBotNotice}
+                    botNoticeTone={netBotNoticeTone}
+                    tabs={<BotSettingsTabs active="network" labels={settingsTabLabels} disabled={netSaving || netBotSaving} onSelect={switchSettingsTab} />}
                     onClose={() => setNetOpen(false)}
-                    onSubmit={mode => { void submitNetwork(mode); }}
+                    onSubmit={(route, proxyUrl) => { void submitNetwork(route, proxyUrl); }}
+                    onSubmitBot={(route, proxyUrl) => { void submitBotNetwork(route, proxyUrl); }}
                 />
             ) : null}
             {localOpen ? (

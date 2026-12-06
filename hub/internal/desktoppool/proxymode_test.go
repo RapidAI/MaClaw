@@ -8,18 +8,20 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 type proxyModeHost struct {
 	mu    sync.Mutex
-	calls []map[string]string
+	calls []map[string]any
 	paths []string
 }
 
 func newProxyModeHost(t *testing.T) (*proxyModeHost, *httptest.Server) {
 	host := &proxyModeHost{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		host.mu.Lock()
 		host.calls = append(host.calls, body)
@@ -29,7 +31,8 @@ func newProxyModeHost(t *testing.T) (*proxyModeHost, *httptest.Server) {
 		case "/v1/desktops":
 			_, _ = w.Write([]byte(`{"container":"c","status":"running"}`))
 		default:
-			_, _ = w.Write([]byte(`{"mode":"` + body["mode"] + `","changed":true}`))
+			mode, _ := body["mode"].(string)
+			_, _ = w.Write([]byte(`{"mode":"` + mode + `","changed":true}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -120,5 +123,51 @@ func TestSetUserProxyModeWithoutAssignmentStillSaves(t *testing.T) {
 	view, err := pool.SetUserProxyMode(context.Background(), "tenant-a", "alice", "proxy")
 	if err != nil || view.Mode != ProxyModeProxy || !view.Applied {
 		t.Fatalf("view=%+v err=%v", view, err)
+	}
+}
+
+// A custom route carries the proxy server the person typed, and the desktop
+// host is told about it.
+func TestSetUserNetworkCustomProxyPushesProxyServer(t *testing.T) {
+	host, srv := newProxyModeHost(t)
+	pool := assignedPool(t, srv.URL)
+	view, err := pool.SetUserNetwork(context.Background(), "tenant-a", "alice", desktop.NetworkSetting{
+		Route:    desktop.RouteCustom,
+		ProxyURL: "http://user:pass@proxy.example:8080",
+	})
+	if err != nil || view.Route != desktop.RouteCustom || view.ProxyURL != "http://user:pass@proxy.example:8080" || !view.Applied {
+		t.Fatalf("view=%+v err=%v", view, err)
+	}
+	if len(host.calls) != 1 || host.calls[0]["route"] != "custom" || host.calls[0]["proxy_url"] != "http://user:pass@proxy.example:8080" {
+		t.Fatalf("push = %v", host.calls)
+	}
+	// A custom route without a proxy server is refused.
+	if _, err := pool.SetUserNetwork(context.Background(), "tenant-a", "alice", desktop.NetworkSetting{Route: desktop.RouteCustom}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("custom without proxy err = %v", err)
+	}
+	// A route that is not one of ours is refused.
+	if _, err := pool.SetUserNetwork(context.Background(), "tenant-a", "alice", desktop.NetworkSetting{Route: "vpn"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad route err = %v", err)
+	}
+	// The account route follows the tenant default again once it is cleared.
+	view, err = pool.SetUserNetwork(context.Background(), "tenant-a", "alice", desktop.NetworkSetting{Route: desktop.RouteDefault})
+	if err != nil || view.Route != ProxyModeSmart || view.UserRoute != "" || view.ProxyURL != "" {
+		t.Fatalf("cleared view=%+v err=%v", view, err)
+	}
+}
+
+// A record written before the route model stored a bare mode string; it
+// still loads and means the same route.
+func TestProxyModeRecordStillLoadsTheLegacyModeString(t *testing.T) {
+	var rec record
+	if err := json.Unmarshal([]byte(`{"proxy_modes":{"alice":"smart"}}`), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.ProxyModes["alice"].Route != ProxyModeSmart {
+		t.Fatalf("legacy route = %+v", rec.ProxyModes["alice"])
+	}
+	view := resolveProxyMode(rec, "alice")
+	if view.Route != ProxyModeSmart || view.UserRoute != ProxyModeSmart {
+		t.Fatalf("legacy view = %+v", view)
 	}
 }

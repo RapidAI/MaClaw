@@ -95,13 +95,27 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			ShmSize  string `json:"shm_size"`
 			// ProxyMode is the Hub's effective mode for this user; it
 			// restores the mode after a host restart lost or never had it.
-			ProxyMode  string `json:"proxy_mode"`
-			WakeReason string `json:"wake_reason"`
+			ProxyMode string `json:"proxy_mode"`
+			// The egress route of this desktop. The legacy proxy_mode maps
+			// onto the same routes.
+			Route      string `json:"route"`
+			ProxyURL   string `json:"proxy_url"`
+			RelayURL   string `json:"relay_url"`
+			RelayToken string `json:"relay_token"`
+			// FallbackRoutes are the routes below the chosen one, in
+			// order: the account route, the tenant default, the built-in
+			// default. The desktop tries them one by one.
+			FallbackRoutes []NetworkRoute `json:"fallback_routes"`
+			WakeReason     string         `json:"wake_reason"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, in.ProxyMode) {
+		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, desktopRouteFields{
+			ProxyMode: in.ProxyMode, Route: in.Route, ProxyURL: in.ProxyURL,
+			RelayURL: in.RelayURL, RelayToken: in.RelayToken,
+			FallbackRoutes: in.FallbackRoutes,
+		}) {
 			return
 		}
 		desktop, err := svc.Create(r.Context(), Spec{
@@ -129,15 +143,29 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			ShmSize  string `json:"shm_size"`
 			// ProxyMode is the Hub's effective mode for this user; it
 			// restores the mode after a host restart lost or never had it.
-			ProxyMode   string `json:"proxy_mode"`
-			WakeReason  string `json:"wake_reason"`
-			DesktopType string `json:"desktop_type"`
-			Orientation string `json:"orientation"`
+			ProxyMode string `json:"proxy_mode"`
+			// The egress route of this desktop. The legacy proxy_mode maps
+			// onto the same routes.
+			Route      string `json:"route"`
+			ProxyURL   string `json:"proxy_url"`
+			RelayURL   string `json:"relay_url"`
+			RelayToken string `json:"relay_token"`
+			// FallbackRoutes are the routes below the chosen one, in
+			// order: the account route, the tenant default, the built-in
+			// default. The desktop tries them one by one.
+			FallbackRoutes []NetworkRoute `json:"fallback_routes"`
+			WakeReason     string         `json:"wake_reason"`
+			DesktopType    string         `json:"desktop_type"`
+			Orientation    string         `json:"orientation"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, in.ProxyMode) {
+		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, desktopRouteFields{
+			ProxyMode: in.ProxyMode, Route: in.Route, ProxyURL: in.ProxyURL,
+			RelayURL: in.RelayURL, RelayToken: in.RelayToken,
+			FallbackRoutes: in.FallbackRoutes,
+		}) {
 			return
 		}
 		session, err := svc.OpenSession(r.Context(), Spec{
@@ -202,9 +230,14 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
-	// POST /v1/desktops/proxy-mode switches one user's desktop egress mode.
-	// It takes effect on the next connection; open tunnels of that desktop
-	// are dropped so the browser reconnects on the new route.
+	// POST /v1/desktops/proxy-mode switches one user's desktop egress
+	// route. It takes the new route fields (route, proxy_url, relay_url,
+	// relay_token) and the legacy mode field of an older Hub. It takes
+	// effect on the next connection; open tunnels of that desktop are
+	// dropped so the browser reconnects on the new route. The
+	// fallback_routes array carries the routes below the chosen one, in
+	// order: the desktop tries them one by one when a route cannot be
+	// served.
 	mux.HandleFunc("POST /v1/desktops/proxy-mode", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
@@ -213,7 +246,17 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		var in struct {
 			TenantID string `json:"tenant_id"`
 			UserID   string `json:"user_id"`
-			Mode     string `json:"mode"`
+			// Mode is the legacy route field of an older Hub. It maps onto
+			// the same routes as route.
+			Mode       string `json:"mode"`
+			Route      string `json:"route"`
+			ProxyURL   string `json:"proxy_url"`
+			RelayURL   string `json:"relay_url"`
+			RelayToken string `json:"relay_token"`
+			// FallbackRoutes are the routes below the chosen one, in
+			// order: the account route, the tenant default, the built-in
+			// default. The desktop tries them one by one.
+			FallbackRoutes []NetworkRoute `json:"fallback_routes"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
@@ -222,12 +265,39 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			writeErr(w, http.StatusConflict, "proxy modes are not enabled on this host")
 			return
 		}
-		changed, err := svc.ProxyModes.Set(r.Context(), in.TenantID, in.UserID, in.Mode)
+		if separable, reason := svc.ProxyModes.RouteSeparable(in.TenantID, in.UserID); !separable {
+			// This desktop leaves the machine with another desktop, so a
+			// route of its own cannot be used. It is not stored: an entry
+			// no container reads would only look like it works.
+			writeJSON(w, http.StatusOK, map[string]any{"applied": false, "reason": reason})
+			return
+		}
+		fields := desktopRouteFields{
+			Route:          in.Route,
+			ProxyURL:       in.ProxyURL,
+			RelayURL:       in.RelayURL,
+			RelayToken:     in.RelayToken,
+			ProxyMode:      in.Mode,
+			FallbackRoutes: in.FallbackRoutes,
+		}
+		route, fallbacks, ok, err := fields.networkChain()
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !ok {
+			// A request without any route resets the desktop to the
+			// default route, like the legacy endpoint did.
+			route = NetworkRoute{Route: desktop.RouteDefault}
+			fallbacks = nil
+		}
+		chain := append([]NetworkRoute{route}, fallbacks...)
+		changed, err := svc.ProxyModes.SetRouteChain(r.Context(), in.TenantID, in.UserID, chain)
 		if err != nil {
 			writeServiceErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"mode": svc.ProxyModes.Mode(in.TenantID, in.UserID), "changed": changed})
+		writeJSON(w, http.StatusOK, map[string]any{"mode": svc.ProxyModes.Mode(in.TenantID, in.UserID), "changed": changed, "applied": true})
 	})
 
 	mux.HandleFunc("POST /v1/desktops/ensure", func(w http.ResponseWriter, r *http.Request) {
@@ -712,13 +782,81 @@ func requestTenantIDs(r *http.Request) (query, body string) {
 
 // decodeBody caps request bodies: the desktop API only ever carries small
 // JSON specs, so an oversized body is a client bug or an attack.
-// applyProxyMode stores a mode carried on a create/session request. An empty
-// mode leaves the stored one alone; hosts without a mode store ignore it.
-func applyProxyMode(w http.ResponseWriter, r *http.Request, svc *Service, tenantID, userID, mode string) bool {
-	if strings.TrimSpace(mode) == "" || svc == nil || svc.ProxyModes == nil {
+// desktopRouteFields are the egress route fields of a desktop request. The
+// legacy proxy_mode is still accepted so an older Hub keeps working: it maps
+// onto the same routes.
+type desktopRouteFields struct {
+	ProxyMode  string
+	Route      string
+	ProxyURL   string
+	RelayURL   string
+	RelayToken string
+	// FallbackRoutes are the routes below the chosen one, in order: the
+	// account route, the tenant default, the built-in default.
+	FallbackRoutes []NetworkRoute
+}
+
+// networkChain turns the route fields of a request into a stored route
+// chain: the route the request chose, then the routes below it. It reports
+// whether the request carried a route at all: a request without one leaves
+// the stored route alone.
+func (f desktopRouteFields) networkChain() (NetworkRoute, []NetworkRoute, bool, error) {
+	route := strings.TrimSpace(f.Route)
+	legacy := strings.TrimSpace(f.ProxyMode)
+	if route == "" && legacy == "" {
+		return NetworkRoute{}, nil, false, nil
+	}
+	if route == "" {
+		// The legacy field carries the same routes.
+		normalized, err := desktop.NormalizeNetworkRoute(legacy)
+		if err != nil {
+			return NetworkRoute{}, nil, false, err
+		}
+		route = normalized
+	}
+	normalized, err := NetworkRoute{
+		Route:      route,
+		ProxyURL:   f.ProxyURL,
+		RelayURL:   f.RelayURL,
+		RelayToken: f.RelayToken,
+	}.Normalized()
+	if err != nil {
+		return NetworkRoute{}, nil, false, err
+	}
+	fallbacks := make([]NetworkRoute, 0, len(f.FallbackRoutes))
+	for _, entry := range f.FallbackRoutes {
+		fallback, err := entry.Normalized()
+		if err != nil {
+			return NetworkRoute{}, nil, false, err
+		}
+		fallbacks = append(fallbacks, fallback)
+	}
+	return normalized, fallbacks, true, nil
+}
+
+// applyProxyMode stores the route carried on a create/session request. A
+// request without a route leaves the stored one alone; hosts without a mode
+// store ignore it.
+func applyProxyMode(w http.ResponseWriter, r *http.Request, svc *Service, tenantID, userID string, fields desktopRouteFields) bool {
+	if svc == nil || svc.ProxyModes == nil {
 		return true
 	}
-	if _, err := svc.ProxyModes.Set(r.Context(), tenantID, userID, mode); err != nil {
+	route, fallbacks, ok, err := fields.networkChain()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if !ok {
+		return true
+	}
+	// A bot that leaves the machine with the account cannot have a route of
+	// its own: the route is not stored, so the desktop keeps the
+	// account's route and the store holds no entry nothing reads.
+	if separable, _ := svc.ProxyModes.RouteSeparable(tenantID, userID); !separable {
+		return true
+	}
+	chain := append([]NetworkRoute{route}, fallbacks...)
+	if _, err := svc.ProxyModes.SetRouteChain(r.Context(), tenantID, userID, chain); err != nil {
 		writeServiceErr(w, err)
 		return false
 	}

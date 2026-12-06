@@ -705,8 +705,25 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/v1/bots/llm", PutBotLLMHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/capabilities", GetBotCapabilitiesHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/capabilities", PutBotCapabilitiesHandler(botSvc, identity))
+	// The relay route sends a desktop's traffic out through the person's
+	// own MaClaw machine, so the desktop host needs the hub's public
+	// address to reach it.
+	relayMinter := relayRouteMinter{publicBaseURL: func(ctx context.Context) string {
+		if centerSvc == nil {
+			return ""
+		}
+		return centerSvc.GetPublicBaseURL(ctx)
+	}}
+	if desktopPool != nil {
+		// The relay route sends a desktop's traffic out through the
+		// person's own MaClaw machine, so the pool needs someone who can
+		// mint those credentials.
+		desktopPool.Relay = relayMinter
+	}
 	mux.HandleFunc("GET /api/v1/bots/desktop-proxy-mode", GetUserDesktopProxyModeHandler(desktopPool, identity))
-	mux.HandleFunc("PUT /api/v1/bots/desktop-proxy-mode", PutUserDesktopProxyModeHandler(desktopPool, identity))
+	mux.HandleFunc("PUT /api/v1/bots/desktop-proxy-mode", PutUserDesktopProxyModeHandler(desktopPool, botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/{id}/network", GetBotNetworkHandler(desktopPool, botSvc, identity))
+	mux.HandleFunc("PUT /api/v1/bots/{id}/network", PutBotNetworkHandler(desktopPool, botSvc, identity))
 	if edgenode.Enabled() {
 		mux.HandleFunc("GET /api/v1/bots/desktop-node", GetSelfDesktopNodesHandler(desktopPool, edgeRegistry, edgeBroker, identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-node/code", PostSelfDesktopCodeHandler(edgeRegistry, identity))

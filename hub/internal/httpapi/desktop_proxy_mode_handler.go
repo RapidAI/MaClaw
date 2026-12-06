@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
 // writeProxyModeError maps desktop proxy mode errors; the rest go through
 // writeDesktopError.
 func writeProxyModeError(w http.ResponseWriter, err error) {
-	if errors.Is(err, desktoppool.ErrProxyModeLocked) || errors.Is(err, desktoppool.ErrIntranetProxyDirect) {
+	if errors.Is(err, desktoppool.ErrProxyModeLocked) {
 		writeError(w, http.StatusForbidden, "DESKTOP_PROXY_MODE_LOCKED", err.Error())
 		return
 	}
@@ -42,10 +45,14 @@ func GetUserDesktopProxyModeHandler(pool *desktoppool.Pool, identity botAuthenti
 }
 
 // PutUserDesktopProxyModeHandler PUT /api/v1/bots/desktop-proxy-mode
-// {"mode":"proxy"|"direct"|"smart"|""}. "" follows the tenant default. The
-// new mode applies without rebuilding the desktop: desktopd drops the
-// desktop's open tunnels and new connections take the new route.
-func PutUserDesktopProxyModeHandler(pool *desktoppool.Pool, identity botAuthenticator) http.HandlerFunc {
+//
+// {"route":"default|direct|smart|proxy|custom|relay","proxy_url":"http://..."}
+// "default" follows the tenant default. The legacy {"mode":"..."} still
+// works. The new route applies without rebuilding the desktop: desktopd
+// drops the desktop's open tunnels and new connections take the new route.
+// Every bot of the account follows it unless that bot has a route of its
+// own.
+func PutUserDesktopProxyModeHandler(pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := botMachine(w, r, identity)
 		if !ok {
@@ -56,17 +63,31 @@ func PutUserDesktopProxyModeHandler(pool *desktoppool.Pool, identity botAuthenti
 			return
 		}
 		var in struct {
-			Mode string `json:"mode"`
+			Route    string `json:"route"`
+			Mode     string `json:"mode"`
+			ProxyURL string `json:"proxy_url"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid proxy mode")
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid network setting")
 			return
 		}
-		view, err := pool.SetUserProxyMode(r.Context(), principal.TenantID, principal.UserID, in.Mode)
+		route := strings.TrimSpace(in.Route)
+		if route == "" {
+			route = strings.TrimSpace(in.Mode)
+		}
+		normalized, err := desktoppool.NormalizeNetworkSetting(desktop.NetworkSetting{Route: route, ProxyURL: strings.TrimSpace(in.ProxyURL)})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", err.Error())
+			return
+		}
+		view, err := pool.SetUserNetwork(r.Context(), principal.TenantID, principal.UserID, normalized)
 		if err != nil {
 			writeProxyModeError(w, err)
 			return
 		}
+		// The route was pushed to the account's own desktop, which every
+		// bot of the account leaves the machine with. Nothing is pushed
+		// again per bot.
 		writeJSON(w, http.StatusOK, view)
 	}
 }

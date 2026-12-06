@@ -5778,8 +5778,16 @@ export function GetDesktopProxyMode() {
   return window['go']['main']['App']['GetDesktopProxyMode']();
 }
 
-export function SaveDesktopProxyMode(arg1) {
-  return window['go']['main']['App']['SaveDesktopProxyMode'](arg1);
+export function SaveDesktopProxyMode(arg1, arg2) {
+  return window['go']['main']['App']['SaveDesktopProxyMode'](arg1, arg2);
+}
+
+export function GetBotNetwork(arg1) {
+  return window['go']['main']['App']['GetBotNetwork'](arg1);
+}
+
+export function SaveBotNetwork(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveBotNetwork'](arg1, arg2, arg3);
 }
 
 export function GetDesktopBotLLM() {

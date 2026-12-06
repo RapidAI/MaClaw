@@ -2481,6 +2481,7 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 	if owner, _ := desktop.SplitDesktopUser(userID); strings.TrimSpace(botID) != "" {
 		if bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID); ok {
 			ctx = desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot))
+			ctx = withBotNetworkRoute(ctx, bot)
 			if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
 				ctx = withDesktopKind(ctx, bot.DesktopType)
 			}

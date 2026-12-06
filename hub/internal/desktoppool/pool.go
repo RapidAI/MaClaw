@@ -335,8 +335,10 @@ type record struct {
 	// ComputerResetDisabled stops users of this tenant from resetting
 	// (recreating) their own desktop. Restart stays allowed.
 	ComputerResetDisabled bool `json:"computer_reset_disabled,omitempty"`
-	// ProxyModes is each user's own desktop_proxy_mode, by user id.
-	ProxyModes map[string]string `json:"proxy_modes,omitempty"`
+	// ProxyModes is each account's own desktop route, by user id. A route
+	// that is empty follows the tenant default. A record written before the
+	// route model stored a bare mode string there; it still loads.
+	ProxyModes map[string]desktop.NetworkSetting `json:"proxy_modes,omitempty"`
 }
 
 // Pool stores Docker services and calls the one assigned to a user.
@@ -355,6 +357,10 @@ type Pool struct {
 	// cloud computer. ok false leaves the user's current assignment. Desktop
 	// users that do not name a bot never call Home.
 	Home func(ctx context.Context, tenantID, ownerID, botID string) (nodeID string, ok bool)
+	// Relay mints the credentials a desktop host needs to send one
+	// desktop's traffic out through the person's own MaClaw machine. Nil
+	// leaves the relay route unavailable.
+	Relay RelayMinter
 
 	mu sync.Mutex
 
@@ -363,6 +369,13 @@ type Pool struct {
 	// not hold up a 电脑-tab poll.
 	useMu  sync.Mutex
 	botUse map[string]botGUIUse
+
+	// routeReports is the last answer of each desktop host about a route:
+	// the host says whether it could apply that route to that desktop. The
+	// GUI reads it to tell a route of a bot's own from one that follows
+	// the account.
+	routeMu      sync.Mutex
+	routeReports map[string]RouteReport
 }
 
 func New(system store.SystemSettingsRepository, directory Directory) *Pool {
@@ -665,7 +678,7 @@ func (p *Pool) CreateDesktop(ctx context.Context, tenantID, userID string) (Desk
 		CPUs      string `json:"cpus"`
 		ShmSize   string `json:"shm_size"`
 	}
-	body := map[string]string{
+	body := map[string]any{
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 		"image":     server.Image,
@@ -673,8 +686,8 @@ func (p *Pool) CreateDesktop(ctx context.Context, tenantID, userID string) (Desk
 		"cpus":      server.CPUs,
 		"shm_size":  server.ShmSize,
 	}
-	if mode := p.desktopEgressMode(ctx, tenantID, userID, server); mode != "" {
-		body["proxy_mode"] = mode
+	for name, value := range p.desktopRouteFields(ctx, tenantID, userID, server) {
+		body[name] = value
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops", body, &out); err != nil {
 		return Desktop{}, err
@@ -827,7 +840,7 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 	if reason == "" {
 		reason = WakeReasonBot
 	}
-	body := map[string]string{
+	body := map[string]any{
 		"tenant_id":   store.NormalizeTenantID(tenantID),
 		"user_id":     strings.TrimSpace(userID),
 		"image":       server.Image,
@@ -846,8 +859,8 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 			body["orientation"] = orient
 		}
 	}
-	if mode := p.desktopEgressMode(ctx, tenantID, userID, server); mode != "" {
-		body["proxy_mode"] = mode
+	for name, value := range p.desktopRouteFields(ctx, tenantID, userID, server) {
+		body[name] = value
 	}
 	// The session call is create-or-get for this (tenant, user): a service
 	// that never answered, or answered 5xx, is tried again rather than
@@ -857,7 +870,8 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 	}
 	// A redroid session has no CDP. Its display is the adb serial. A Linux
 	// session still has to return an http(s) CDP URL.
-	if desktop.BotDesktopTypeIsAndroid(body["desktop_type"]) {
+	desktopType, _ := body["desktop_type"].(string)
+	if desktop.BotDesktopTypeIsAndroid(desktopType) {
 		if !desktop.ValidRedroidADBSerial(out.Display) {
 			return DesktopSession{}, fmt.Errorf("%w: redroid adb serial is invalid", ErrService)
 		}

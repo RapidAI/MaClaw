@@ -4904,6 +4904,102 @@ button.desktop-bot-feed__file {
     color: var(--theme-text-muted, #667085);
 }
 
+/* ── 网络页：分组内嵌路由列表 ─────────────────────────────────────────
+   5+6 条路由原来各是一张独立卡片，每张两行（名称一行、说明缩进一行），
+   弹窗高过一屏。改成一个分组列表：整组只描一次边，行间用发丝线分隔，
+   说明与名称排在同一行（放不下时说明在行内折行），选中行用主色淡底标出。
+   11 个框的视觉噪音收敛成 2 个，高度约省一半。行仍是 .bot-llm-dialog__option，
+   选中/禁用状态与模型页同一套类名语言。 */
+.bot-net-group {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--theme-border-subtle, #dde9fa);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+    overflow: hidden;
+}
+
+/* 整行是控件：换路由的连点不该顺手选中说明文字。表单区例外——
+   代理地址要能复制。 */
+.bot-net-group .bot-llm-dialog__option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding: 9px 12px;
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    user-select: none;
+}
+
+.bot-net-group .bot-llm-dialog__option + .bot-llm-dialog__option {
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #dde9fa) 72%, transparent);
+}
+
+/* 悬停淡底只给可点的行：锁定/保存中禁用的行不暗示可点。 */
+.bot-net-group .bot-llm-dialog__option:hover:not(.is-disabled) {
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 5%, transparent);
+}
+
+.bot-net-group .bot-llm-dialog__option.is-selected,
+.bot-net-group .bot-llm-dialog__option.is-selected:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, var(--theme-surface, #fff));
+}
+
+.bot-net-group .bot-llm-dialog__radio {
+    flex: 0 0 auto;
+    min-width: 0;
+}
+
+/* 说明与名称同行，吃掉行内剩余宽度；窄弹窗里在行内折行，不挤名称。 */
+.bot-net-group .bot-llm-dialog__subhint {
+    flex: 1 1 180px;
+    min-width: 0;
+    margin: 0;
+    padding-left: 0;
+}
+
+/* 行内展开的从属内容（自定义代理表单、跟随说明）独占一行，
+   缩进到名称文字下，和卡片版同一套从属语言。 */
+.bot-net-group .bot-llm-dialog__fields {
+    flex: 1 0 100%;
+    margin-top: 8px;
+    user-select: text;
+}
+
+.bot-net-group .bot-net-note {
+    flex: 1 0 100%;
+    margin: 2px 0 0;
+    padding-left: 25px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 状态药丸住进区块标题行：标题居左、药丸居右，省一整行。 */
+.bot-llm-dialog__section .bot-llm-dialog__status {
+    align-self: center;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+/* 「本 MBot」段与账号段之间一条发丝线，配上右对齐的本段保存按钮。 */
+.bot-net-bot {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 2px;
+    padding-top: 12px;
+    border-top: 1px solid var(--theme-border-subtle, #dde9fa);
+}
+
+.bot-net-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
 /* ── 设置行：标题/说明居左，iOS 风格开关居右 ─────────────────────────
    「语音播报」「自动朗读」这类布尔设置用一行卡片承载，说明跟着标题走，
    开关永远在右缘 —— 不再是"复选框一行、说明又一行"的散排。开关样式
@@ -5265,6 +5361,28 @@ button.desktop-bot-feed__file {
     border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 62%, transparent);
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #1c1c1c));
     box-shadow: none;
+}
+
+/* 分组路由列表的暗色：组边框、行发丝线和选中淡底各降一档。 */
+[data-ai-theme='dark'] .bot-net-group {
+    border-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 16%, transparent);
+}
+
+[data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option + .bot-llm-dialog__option {
+    border-top-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 11%, transparent);
+}
+
+[data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option:hover:not(.is-disabled) {
+    background: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 6%, transparent);
+}
+
+[data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected,
+[data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, var(--theme-surface, #1c1c1c));
+}
+
+[data-ai-theme='dark'] .bot-net-bot {
+    border-top-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 16%, transparent);
 }
 
 /* 暗色下输入框底色由 App.css 的 .form-input 强制为 surface，比选中卡片暗一档。

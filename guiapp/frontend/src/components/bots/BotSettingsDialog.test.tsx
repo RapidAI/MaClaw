@@ -9,6 +9,7 @@ import {
     BotSettingsTabs,
     normalizeDesktopProxyMode,
     type BotNetworkSettingsLabels,
+    type BotNetworkState,
     type DesktopProxyModeState,
 } from './BotNetworkSettingsDialog';
 
@@ -87,11 +88,25 @@ const networkLabels: BotNetworkSettingsLabels = {
         proxy: { name: '代理', hint: '全部走代理。' },
         direct: { name: '直连', hint: '全部直连。' },
         smart: { name: '智能', hint: '按站点自动决定。' },
+        custom: { name: '自定义代理', hint: '全部走你填写的代理服务器。' },
+        relay: { name: '经我的 Mac 出网', hint: '流量从你自己的机器出去。' },
     },
+    followDefault: { name: '跟随账号默认', hint: '跟着账号当前的出网方式。' },
     locked: '管理员锁定了这一项。',
     save: '保存',
     cancel: '取消',
     close: '关闭',
+    botTitle: '本 MBot',
+    botHint: '只作用于这个 MBot 的出网方式。',
+    botCurrent: (mode: string) => `现在生效：${mode}`,
+    botAccountRoute: (mode: string) => `跟随账号默认，账号当前是 ${mode}。`,
+    botNotApplied: '这个 MBot 的流量跟账号一起出去，单独路由暂时不会生效。',
+    proxyUrlLabel: '代理服务器',
+    proxyUrlPlaceholder: 'http://127.0.0.1:7890',
+    proxyUrlRequired: '请填写代理服务器地址。',
+    proxyUrlInvalid: '这不是有效的代理地址，请填写 http://主机:端口。',
+    proxyUrlPort: '代理地址需要带端口，例如 http://127.0.0.1:7890。',
+    intranetHint: '这是你在「桌面」里安装的 desktopd，流量从那台机器出去。',
 };
 
 const unlockedState: DesktopProxyModeState = { mode: 'smart', locked: false };
@@ -367,7 +382,7 @@ describe('Bot network settings dialog', () => {
         fireEvent.click(within(direct).getByText('直连'));
         expect(direct.className).toContain('is-selected');
         fireEvent.click(screen.getByTestId('bot-network-save'));
-        expect(onSubmit).toHaveBeenCalledWith('direct');
+        expect(onSubmit).toHaveBeenCalledWith('direct', '');
     });
 
     it('leaves the cards alone when a tenant lock is in force', () => {
@@ -380,20 +395,130 @@ describe('Bot network settings dialog', () => {
         expect(onSubmit).not.toHaveBeenCalled();
     });
 
-    // A lock is a fact about the account, not a failure: it reads as a note.
-    it('hides the cloud choices on an intranet desktop', () => {
-        renderDialog({ mode: 'direct', intranet: true, locked: true });
-        expect(screen.queryByTestId('bot-network-mode-proxy')).toBeNull();
-        expect(screen.queryByTestId('bot-network-mode-smart')).toBeNull();
-        expect(screen.getByTestId('bot-network-locked')).toBeTruthy();
-        expect(screen.getByTestId('bot-network-save')).toHaveProperty('disabled', true);
+    // An intranet desktop is a desktopd the person installed: its traffic
+    // leaves from that machine, so the route is still theirs to pick.
+    it('keeps the choices on an intranet desktop and says where the traffic leaves', () => {
+        renderDialog({ mode: 'direct', intranet: true, locked: false });
+        expect(screen.getByTestId('bot-network-mode-proxy')).toBeTruthy();
+        expect(screen.getByTestId('bot-network-mode-smart')).toBeTruthy();
+        expect(screen.getByTestId('bot-network-intranet').textContent).toBe(networkLabels.intranetHint);
+        expect(screen.queryByTestId('bot-network-locked')).toBeNull();
     });
 
+    // A lock is a fact about the account, not a failure: it reads as a note.
     it('states the lock as a note instead of an error', () => {
         renderDialog({ mode: 'direct', locked: true });
         const locked = screen.getByTestId('bot-network-locked');
         expect(locked.className).toContain('bot-llm-dialog__note');
         expect(locked.className).not.toContain('bot-llm-dialog__notice');
+    });
+
+    it('picks the relay route and carries no proxy address with it', () => {
+        const onSubmit = renderDialog(unlockedState);
+        const relay = screen.getByTestId('bot-network-mode-relay').closest('.bot-llm-dialog__option') as HTMLElement;
+        fireEvent.click(within(relay).getByText('经我的 Mac 出网'));
+        expect(relay.className).toContain('is-selected');
+        fireEvent.click(screen.getByTestId('bot-network-save'));
+        expect(onSubmit).toHaveBeenCalledWith('relay', '');
+    });
+
+    // The custom route needs a proxy server, and the address is checked
+    // before anything is saved.
+    it('asks for the proxy server of the custom route and checks it before saving', () => {
+        const onSubmit = renderDialog(unlockedState);
+        expect(screen.queryByTestId('bot-network-proxy-url')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-network-mode-custom'));
+        expect(screen.getByTestId('bot-network-proxy-url')).toBeTruthy();
+        fireEvent.change(screen.getByTestId('bot-network-proxy-url'), { target: { value: 'http://proxy.local' } });
+        expect(screen.getByTestId('bot-network-proxy-error').textContent).toBe(networkLabels.proxyUrlPort);
+        fireEvent.click(screen.getByTestId('bot-network-save'));
+        expect(onSubmit).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByTestId('bot-network-proxy-url'), { target: { value: 'http://user:pass@proxy.local:8080' } });
+        expect(screen.queryByTestId('bot-network-proxy-error')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-network-save'));
+        expect(onSubmit).toHaveBeenCalledWith('custom', 'http://user:pass@proxy.local:8080');
+    });
+
+    // The per-MBot section: this bot's own route, under the account's.
+    function renderBotDialog(bot: BotNetworkState) {
+        const onSubmit = vi.fn();
+        const onSubmitBot = vi.fn();
+        render(
+            <BotNetworkSettingsDialog
+                labels={networkLabels}
+                state={unlockedState}
+                notice=""
+                saving={false}
+                botId="bot-1"
+                botState={bot}
+                tabs={<BotSettingsTabs active="network" labels={{ model: '模型', network: '网络', computer: '电脑' }} onSelect={() => {}} />}
+                onClose={() => {}}
+                onSubmit={onSubmit}
+                onSubmitBot={onSubmitBot}
+            />,
+        );
+        return { onSubmit, onSubmitBot };
+    }
+
+    it('shows the account route an MBot follows the account default to', () => {
+        renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false });
+        expect(screen.getByTestId('bot-network-bot-mode-default')).toHaveProperty('checked', true);
+        expect(screen.getByTestId('bot-network-bot-current').textContent).toBe('现在生效：智能');
+        expect(screen.getByTestId('bot-network-bot-account').textContent).toBe('跟随账号默认，账号当前是 智能。');
+    });
+
+    it('saves the route picked for this MBot', () => {
+        const { onSubmitBot } = renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false });
+        const direct = screen.getByTestId('bot-network-bot-mode-direct').closest('.bot-llm-dialog__option') as HTMLElement;
+        fireEvent.click(within(direct).getByText('直连'));
+        expect(direct.className).toContain('is-selected');
+        fireEvent.click(screen.getByTestId('bot-network-bot-save'));
+        expect(onSubmitBot).toHaveBeenCalledWith('direct', '');
+    });
+
+    it('keeps the account route out of the per-MBot save', () => {
+        const { onSubmit, onSubmitBot } = renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false });
+        const direct = screen.getByTestId('bot-network-bot-mode-direct').closest('.bot-llm-dialog__option') as HTMLElement;
+        fireEvent.click(within(direct).getByText('直连'));
+        fireEvent.click(screen.getByTestId('bot-network-bot-save'));
+        expect(onSubmitBot).toHaveBeenCalledWith('direct', '');
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('shows the route in effect while the account chose another one', () => {
+        // The account chose the relay route, but the person's machine is not
+        // running: the route in effect is the fallback below it.
+        renderDialog({ mode: 'smart', route: 'relay', user_route: 'relay', locked: false });
+        expect(screen.getByTestId('bot-network-current').textContent).toBe('当前：智能');
+    });
+
+    it('shows a bot that follows the account default as such', () => {
+        // The hub sends an empty route for a bot that follows the account.
+        renderBotDialog({ route: '', account_route: 'smart', effective_route: 'smart', locked: false });
+        expect(screen.getByTestId('bot-network-bot-mode-default')).toHaveProperty('checked', true);
+    });
+
+    it('says that a route of its own is not applied when the host could not give one', () => {
+        // The bot leaves the machine with the account: the desktop host
+        // could not give it a way out of its own.
+        renderBotDialog({ route: 'direct', account_route: 'smart', effective_route: 'smart', locked: false, applied: false, reason: 'shared_container' });
+        expect(screen.getByTestId('bot-network-bot-not-applied').textContent).toBe(networkLabels.botNotApplied);
+    });
+
+    it('does not warn about a bot that follows the account', () => {
+        renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false, applied: true });
+        expect(screen.queryByTestId('bot-network-bot-not-applied')).toBeNull();
+    });
+
+    it('does not offer a route to a bot that drives the account desktop', () => {
+        renderBotDialog({ route: '', account_route: 'smart', effective_route: 'smart', locked: false, shared_desktop: true });
+        expect(screen.getByTestId('bot-network-bot-shared')).toBeTruthy();
+        expect(screen.queryByTestId('bot-network-bot-save')).toBeNull();
+    });
+
+    it('keeps the proxy server the account typed while another route is in effect', () => {
+        renderDialog({ mode: 'smart', route: 'custom', user_route: 'custom', proxy_url: 'http://p.example:8080', locked: false });
+        expect((screen.getByTestId('bot-network-proxy-url') as HTMLInputElement).value).toBe('http://p.example:8080');
     });
 });
 

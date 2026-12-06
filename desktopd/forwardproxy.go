@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
@@ -444,30 +445,18 @@ func (p *ForwardProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	// the just-dialed backend socket mid-transfer.
 	dialCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var backend net.Conn
-	var err error
-	upstream, upstreamErr := p.currentUpstreamURL()
-	// A name on the direct list is dialed here even when the upstream file
-	// cannot be read: a broken panel must not take domestic sites down with it.
-	direct := p.routeDirect(r.RemoteAddr, target)
-	if upstreamErr != nil && !direct {
-		// Unreadable egress config denies the chain loudly.
-		log.Printf("[desktopd-proxy] upstream config unreadable: %v", upstreamErr)
-		http.Error(w, "upstream config unreadable", http.StatusBadGateway)
+	// The route chain of the desktop's container decides how this
+	// connection leaves the host: the route the person chose first, then
+	// the routes below it.
+	chain, err := p.routeChain(r.RemoteAddr, target)
+	if err != nil {
+		// Unreadable egress config and an unusable route deny the chain
+		// loudly; a direct target is never affected by either.
+		log.Printf("[desktopd-proxy] egress route unusable: %v", err)
+		http.Error(w, "egress route unusable: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	switch {
-	case (upstream != nil || upstreamErr != nil) && direct:
-		noteProxyDirect()
-		backend, err = p.dial(dialCtx, target)
-	case upstream != nil:
-		// Chained egress: CONNECT through the upstream proxy (a desktopd
-		// abroad) so this host does not need its own route to the target.
-		// 502s and timeouts are retried inside dialUpstreamWithRetry.
-		backend, err = p.dialUpstreamWithRetry(dialCtx, target, upstream)
-	default:
-		backend, err = p.dial(dialCtx, target)
-	}
+	backend, err := p.dialChain(dialCtx, target, chain)
 	if err != nil {
 		// Failures are logged for ops (successes never are: this proxy must
 		// not accumulate a record of what was browsed). Dialers never embed
@@ -522,7 +511,15 @@ func (p *ForwardProxy) serveHTTPProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proxy target is not allowed", http.StatusForbidden)
 		return
 	}
-	out := r.Clone(context.WithValue(r.Context(), proxyClientKey{}, r.RemoteAddr))
+	// The route chain of the desktop's container decides how this request
+	// leaves the host, exactly like the CONNECT path.
+	chain, err := p.routeChain(r.RemoteAddr, r.URL.Host)
+	if err != nil {
+		http.Error(w, "egress route unusable: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	ctx := context.WithValue(r.Context(), proxyClientKey{}, r.RemoteAddr)
+	out := r.Clone(ctx)
 	out.RequestURI = ""
 	// Connection names other hop-by-hop headers; read it before the loop
 	// deletes the header itself.
@@ -551,7 +548,7 @@ func (p *ForwardProxy) serveHTTPProxy(w http.ResponseWriter, r *http.Request) {
 			out.Header.Del("Authorization")
 		}
 	}
-	resp, err := p.transport.RoundTrip(out)
+	resp, err := p.roundTripChain(out, chain)
 	if err != nil {
 		http.Error(w, "upstream request failed: "+err.Error(), http.StatusBadGateway)
 		return
@@ -728,27 +725,96 @@ func (p *ForwardProxy) waitRetry(ctx context.Context, delay time.Duration) error
 	}
 }
 
-// proxyForRequest is the Transport proxy func. A direct-list name skips the
-// upstream (and still skips it when the upstream file is unreadable).
+// proxyForRequest is the Transport proxy func. The route of the client
+// decides the upstream: a direct target skips it (and still skips it when
+// the upstream file is unreadable).
 func (p *ForwardProxy) proxyForRequest(req *http.Request) (*url.URL, error) {
-	host := ""
-	if req != nil && req.URL != nil {
-		host = req.URL.Host
+	if req == nil {
+		return nil, nil
 	}
-	remote, _ := req.Context().Value(proxyClientKey{}).(string)
-	if p.routeDirect(remote, host) {
-		upstream, err := p.currentUpstreamURL()
-		if err != nil || upstream != nil {
-			noteProxyDirect()
-			return nil, nil
+	decision, ok := req.Context().Value(proxyRouteKey{}).(egressDecision)
+	if !ok {
+		host := ""
+		if req.URL != nil {
+			host = req.URL.Host
+		}
+		remote, _ := req.Context().Value(proxyClientKey{}).(string)
+		var err error
+		decision, err = p.routeDecision(remote, host)
+		if err != nil {
+			return nil, err
 		}
 	}
-	return p.currentUpstreamURL()
+	if decision.Route == desktop.RouteRelay {
+		// The relay route dials through the person's machine; it has its
+		// own transport and never chains to a proxy.
+		return nil, fmt.Errorf("the relay route needs the relay transport")
+	}
+	if decision.Direct {
+		noteProxyDirect()
+		return nil, nil
+	}
+	return decision.Upstream, nil
+}
+
+// roundTripChain sends the request with the first route of the chain that
+// can be served. A route that cannot be served moves to the route below it;
+// a failure of the target itself stops the walk, exactly like the CONNECT
+// path does.
+func (p *ForwardProxy) roundTripChain(out *http.Request, chain []egressDecision) (*http.Response, error) {
+	var last error
+	for i, decision := range chain {
+		attempt := out.Clone(context.WithValue(out.Context(), proxyRouteKey{}, decision))
+		attempt.RequestURI = ""
+		resp, err := p.roundTrip(attempt, decision)
+		if err == nil {
+			return resp, nil
+		}
+		last = err
+		if !routeUnavailable(decision, err) {
+			return nil, err
+		}
+		if i+1 < len(chain) {
+			log.Printf("[desktopd-proxy] egress route %s cannot be served, trying the next one: %v", decision.Route, err)
+		} else {
+			log.Printf("[desktopd-proxy] egress route %s cannot be served: %v", decision.Route, err)
+		}
+	}
+	if last == nil {
+		return nil, fmt.Errorf("%w: no egress route is configured", ErrInvalid)
+	}
+	return nil, last
+}
+
+// roundTrip sends the request with the transport that matches the route.
+// The relay route dials through the person's machine, so it needs its own
+// transport: the shared one would dial the target from this host.
+func (p *ForwardProxy) roundTrip(out *http.Request, decision egressDecision) (*http.Response, error) {
+	if decision.Route != desktop.RouteRelay {
+		return p.transport.RoundTrip(out)
+	}
+	return p.relayTransport(decision).RoundTrip(out)
+}
+
+// relayTransport is the transport of the relay route: every target is
+// dialled through the person's own machine.
+func (p *ForwardProxy) relayTransport(decision egressDecision) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return dialRelay(ctx, address, decision.Relay.RelayURL, decision.Relay.RelayToken)
+		},
+		ResponseHeaderTimeout: 2 * time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+	}
 }
 
 // proxyClientKey carries the proxied client's RemoteAddr from serveHTTPProxy
 // to proxyForRequest, which only sees the outgoing request.
 type proxyClientKey struct{}
+
+// proxyRouteKey carries the egress decision of a proxied request from
+// serveHTTPProxy to proxyForRequest, so both read the same route.
+type proxyRouteKey struct{}
 
 // remoteIP strips the port from a RemoteAddr.
 func remoteIP(remoteAddr string) string {
@@ -759,25 +825,257 @@ func remoteIP(remoteAddr string) string {
 	return strings.Trim(host, "[]")
 }
 
-// routeDirect decides whether target is dialed from this host rather than
-// through the upstream, for the desktop at remoteAddr. Without a mode store
-// only the host's direct list applies. It never relaxes proxyTargetAllowed:
-// callers check that before routing, and dial re-verifies public addresses.
-func (p *ForwardProxy) routeDirect(remoteAddr, target string) bool {
+// egressDecision is the routing decision for one connection: the route the
+// desktop's container uses and the upstream that carries the traffic.
+type egressDecision struct {
+	// Route is the desktop.Route* value of the container.
+	Route string
+	// Direct reports that the route wants the traffic dialed from this
+	// host instead of an upstream. It is the routing decision, not the
+	// outcome: the proxy route without an upstream still prefers the
+	// upstream and falls back to a direct dial.
+	Direct bool
+	// Upstream is the proxy server the traffic is chained to. nil means the
+	// traffic is dialed from this host.
+	Upstream *url.URL
+	// Relay is the stored route of the container, with the connect details
+	// of the relay route.
+	Relay NetworkRoute
+}
+
+// routeDecision decides how one connection leaves this host.
+//
+//	direct  dial from this host, never through an upstream
+//	smart   dial mainland sites and the host's direct list here, everything
+//	        else through the host's upstream
+//	proxy   chain to the host's upstream; a host without one dials directly
+//	custom  chain to the container's own proxy server
+//	relay   the person's own MaClaw machine makes the connection
+//	default the host's default behaviour (smart)
+//
+// A name on the host's direct list is dialed here even when the upstream
+// file cannot be read: a broken panel must not take domestic sites down
+// with it.
+func (p *ForwardProxy) routeDecision(remoteAddr, target string) (egressDecision, error) {
 	if p == nil {
+		return egressDecision{Route: desktop.RouteDefault}, nil
+	}
+	stored := NetworkRoute{Route: desktop.RouteDefault}
+	if p.cfg.Modes != nil {
+		stored = p.cfg.Modes.routeForIP(remoteIP(remoteAddr))
+	}
+	return p.routeDecisionFor(stored, target)
+}
+
+// routeDecisionFor decides how one connection leaves this host when the
+// route is already known: one entry of a desktop's route chain. Every entry
+// is decided on its own, so the route below the first one may leave through
+// another way than the first one.
+func (p *ForwardProxy) routeDecisionFor(stored NetworkRoute, target string) (egressDecision, error) {
+	if p == nil {
+		return egressDecision{Route: desktop.RouteDefault}, nil
+	}
+	decision := egressDecision{Route: stored.Route, Relay: stored}
+	switch stored.Route {
+	case desktop.RouteDirect:
+		decision.Direct = true
+		return decision, nil
+	case desktop.RouteCustom:
+		// The container's own proxy server. A URL that cannot be used is an
+		// error, never a silent fall back to a direct dial.
+		upstream, err := parseUpstreamURL(stored.ProxyURL)
+		if err != nil {
+			return egressDecision{}, fmt.Errorf("%w: the custom route needs a usable proxy server: %v", ErrInvalid, err)
+		}
+		decision.Upstream = upstream
+		return decision, nil
+	case desktop.RouteRelay:
+		return decision, nil
+	case desktop.RouteProxy:
+		// The host's direct list still skips the upstream: those names are
+		// the ones the overseas relay times out on.
+		if p.directTarget(target) {
+			decision.Direct = true
+			return decision, nil
+		}
+		upstream, err := p.currentUpstreamURL()
+		if err != nil {
+			return egressDecision{}, err
+		}
+		decision.Upstream = upstream
+		return decision, nil
+	default:
+		// smart, and the default route of a host without a mode store.
+		if p.directTarget(target) {
+			decision.Direct = true
+			return decision, nil
+		}
+		if p.cfg.Modes != nil && cnTarget(target) {
+			decision.Direct = true
+			return decision, nil
+		}
+		upstream, err := p.currentUpstreamURL()
+		if err != nil {
+			return egressDecision{}, err
+		}
+		decision.Upstream = upstream
+		return decision, nil
+	}
+}
+
+// routeChain is the ordered list of routes one connection may use: the
+// route the person chose for this desktop first, then the routes below it
+// (the account route, the tenant default, the built-in default). A route
+// that cannot be used at all does not end the chain: the entry below it may
+// still serve the connection.
+func (p *ForwardProxy) routeChain(remoteAddr, target string) ([]egressDecision, error) {
+	if p == nil {
+		return []egressDecision{{Route: desktop.RouteDefault}}, nil
+	}
+	var routes []NetworkRoute
+	if p.cfg.Modes != nil {
+		routes = p.cfg.Modes.chainForIP(remoteIP(remoteAddr))
+	}
+	if len(routes) == 0 {
+		routes = []NetworkRoute{{Route: desktop.RouteDefault}}
+	}
+	out := make([]egressDecision, 0, len(routes))
+	var lastErr error
+	for _, route := range routes {
+		decision, err := p.routeDecisionFor(route, target)
+		if err != nil {
+			log.Printf("[desktopd-proxy] egress route %s is unusable, trying the next one: %v", route.Route, err)
+			lastErr = err
+			continue
+		}
+		out = append(out, decision)
+	}
+	if len(out) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("%w: no egress route is configured", ErrInvalid)
+	}
+	return out, nil
+}
+
+// dialChain opens the backend of the first route of the chain that can be
+// served. A route that cannot be served (the relay could not be opened, the
+// custom route's proxy server could not be reached) moves to the route
+// below it. A failure of the target itself stops the walk: the site refused
+// the connection, and another route would not change that.
+func (p *ForwardProxy) dialChain(ctx context.Context, target string, chain []egressDecision) (net.Conn, error) {
+	var last error
+	for i, decision := range chain {
+		attemptCtx, cancel := chainAttemptContext(ctx, i, len(chain))
+		backend, err := p.dialChainEntry(attemptCtx, target, decision)
+		cancel()
+		if err == nil {
+			return backend, nil
+		}
+		last = err
+		if !routeUnavailable(decision, err) {
+			return nil, err
+		}
+		if i+1 < len(chain) {
+			log.Printf("[desktopd-proxy] egress route %s cannot be served, trying the next one: %v", decision.Route, err)
+		} else {
+			log.Printf("[desktopd-proxy] egress route %s cannot be served: %v", decision.Route, err)
+		}
+	}
+	if last == nil {
+		return nil, fmt.Errorf("%w: no egress route is configured", ErrInvalid)
+	}
+	return nil, last
+}
+
+// chainAttemptContext bounds one route of the chain: every route gets a
+// share of the time left, so a route that hangs does not use up the whole
+// budget of the connection and leave the route below it nothing. A chain
+// of one route keeps the whole budget.
+func chainAttemptContext(ctx context.Context, index, total int) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if total <= 1 {
+		return context.WithCancel(ctx)
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	remaining := time.Until(deadline)
+	share := remaining / time.Duration(total-index)
+	if share < 3*time.Second {
+		share = 3 * time.Second
+	}
+	if share > remaining {
+		share = remaining
+	}
+	return context.WithTimeout(ctx, share)
+}
+
+// dialChainEntry opens the backend of one route of the chain.
+func (p *ForwardProxy) dialChainEntry(ctx context.Context, target string, decision egressDecision) (net.Conn, error) {
+	switch {
+	case decision.Route == desktop.RouteRelay:
+		// The person's own machine makes the connection, so the traffic
+		// appears to come from their network.
+		return dialRelay(ctx, target, decision.Relay.RelayURL, decision.Relay.RelayToken)
+	case decision.Upstream != nil && decision.Direct:
+		noteProxyDirect()
+		return p.dial(ctx, target)
+	case decision.Upstream != nil:
+		// Chained egress: CONNECT through the upstream proxy (a desktopd
+		// abroad, or the container's own proxy server) so this host does
+		// not need its own route to the target. 502s and timeouts are
+		// retried inside dialUpstreamWithRetry.
+		return p.dialUpstreamWithRetry(ctx, target, decision.Upstream)
+	default:
+		// No upstream to chain to: the connection is dialed from this host.
+		return p.dial(ctx, target)
+	}
+}
+
+// routeUnavailable reports whether the failure of one route of the chain
+// means the route cannot be served, so the route below it may be tried.
+//
+// The relay route fails that way when the person's machine is not
+// connected, the grant expired or Hub refused: the relay itself is not
+// there. The custom route fails that way when its proxy server cannot be
+// reached. Everything else is about the target: the site refused the
+// connection, and another route would not change that.
+func routeUnavailable(decision egressDecision, err error) bool {
+	var unavailable *relayUnavailableError
+	if errors.As(err, &unavailable) {
+		return true
+	}
+	if decision.Route != desktop.RouteCustom {
 		return false
 	}
-	if p.cfg.Modes == nil {
-		return p.directTarget(target)
-	}
-	switch p.cfg.Modes.modeForIP(remoteIP(remoteAddr)) {
-	case ProxyModeDirect:
+	// The custom route chains through the container's own proxy server: a
+	// connection failure is the proxy server's, not the target's. A proxy
+	// that answered with a status is talking about the target.
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
 		return true
-	case ProxyModeSmart:
-		return p.directTarget(target) || cnTarget(target)
-	default:
-		return p.directTarget(target)
 	}
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
+}
+
+// routeDirect reports whether the connection is dialed from this host
+// instead of an upstream proxy. The relay route is not: the person's own
+// machine makes the connection.
+//
+// It never relaxes proxyTargetAllowed: callers check that before routing,
+// and dial re-verifies public addresses.
+func (p *ForwardProxy) routeDirect(remoteAddr, target string) bool {
+	decision, err := p.routeDecision(remoteAddr, target)
+	if err != nil {
+		return false
+	}
+	return decision.Direct
 }
 
 // closeTunnelsFrom closes every open tunnel whose client came from one of

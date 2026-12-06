@@ -1272,18 +1272,37 @@ func (a *App) putDesktopBotLLM(in DesktopBotLLMInput) (DesktopBotLLM, error) {
 }
 
 // DesktopProxyMode is the network route of this user's cloud desktop:
-// "proxy" (everything through the overseas proxy), "direct" (everything from
-// the desktop host) or "smart" (mainland sites direct, the rest proxied).
-// Locked means the tenant administrator fixed it and the user cannot change it.
+// "direct" (everything from the desktop host), "smart" (mainland sites
+// direct, the rest proxied), "proxy" (everything through the overseas
+// proxy), "custom" (everything through the proxy server in ProxyURL) and
+// "relay" (everything out through the person's MaClaw machine). Locked
+// means the tenant administrator fixed it and the user cannot change it.
 type DesktopProxyMode struct {
-	Mode          string `json:"mode"`
-	UserMode      string `json:"user_mode"`
+	// Mode is the legacy mode string Hub still reports.
+	Mode string `json:"mode"`
+	// Route is the route in effect for the account.
+	Route string `json:"route"`
+	// UserRoute is the account's own choice. Empty or "default" means the
+	// account follows the tenant default.
+	UserRoute string `json:"user_route"`
+	// UserMode is the legacy spelling of UserRoute.
+	UserMode string `json:"user_mode"`
+	// TenantDefault is the route the tenant fixed as the default.
 	TenantDefault string `json:"tenant_default"`
-	Locked        bool   `json:"locked"`
-	Applied       bool   `json:"applied"`
-	Warning       string `json:"warning,omitempty"`
+	// EffectiveRoute is the route in effect right now. It differs from
+	// Route while the person's machine is not running: the desktop falls
+	// back to the configuration below the relay route.
+	EffectiveRoute string `json:"effective_route"`
+	// ProxyURL is the proxy server the account configured for the custom
+	// route. It stays visible while another route is in effect.
+	ProxyURL string `json:"proxy_url"`
+	// EffectiveProxyURL is the proxy server in effect right now.
+	EffectiveProxyURL string `json:"effective_proxy_url"`
+	Locked            bool   `json:"locked"`
+	Applied           bool   `json:"applied"`
+	Warning           string `json:"warning,omitempty"`
 	// Intranet means the desktop is one the user installed. Its traffic
-	// leaves from that machine, so the cloud proxy choices do not apply.
+	// leaves from that machine, so it picks its route here as well.
 	Intranet bool `json:"intranet,omitempty"`
 }
 
@@ -1296,20 +1315,101 @@ func (a *App) GetDesktopProxyMode() (*DesktopProxyMode, error) {
 	if strings.TrimSpace(out.Mode) == "" {
 		out.Mode = "smart"
 	}
+	// A Hub that only reports the legacy mode still tells the GUI which
+	// route is in effect.
+	if strings.TrimSpace(out.Route) == "" {
+		out.Route = strings.TrimSpace(out.Mode)
+	}
+	// The route in effect right now. An older Hub does not report it, and
+	// the route it chose is the one in effect then.
+	if strings.TrimSpace(out.EffectiveRoute) == "" {
+		out.EffectiveRoute = strings.TrimSpace(out.Route)
+	}
 	return &out, nil
 }
 
-// SaveDesktopProxyMode switches this user's desktop network mode. It applies
-// to the running desktop without a restart.
-func (a *App) SaveDesktopProxyMode(mode string) (*DesktopProxyMode, error) {
+// SaveDesktopProxyMode switches this user's desktop network route. It applies
+// to the running desktop without a restart. The proxy server belongs to the
+// custom route only; the other routes carry no URL.
+func (a *App) SaveDesktopProxyMode(route string, proxyURL string) (*DesktopProxyMode, error) {
 	var out DesktopProxyMode
-	if err := a.desktopBotCall(context.Background(), http.MethodPut, "/api/v1/bots/desktop-proxy-mode", map[string]string{"mode": strings.TrimSpace(mode)}, &out, 30*time.Second); err != nil {
+	if err := a.desktopBotCall(context.Background(), http.MethodPut, "/api/v1/bots/desktop-proxy-mode", map[string]string{
+		"route":     strings.TrimSpace(route),
+		"proxy_url": strings.TrimSpace(proxyURL),
+	}, &out, 30*time.Second); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(out.Mode) == "" {
 		out.Mode = "smart"
 	}
+	if strings.TrimSpace(out.Route) == "" {
+		out.Route = strings.TrimSpace(out.Mode)
+	}
+	if strings.TrimSpace(out.EffectiveRoute) == "" {
+		out.EffectiveRoute = strings.TrimSpace(out.Route)
+	}
 	return &out, nil
+}
+
+// BotNetwork is one MBot's network route: the route it picked for itself,
+// the route in effect for it right now and the account route it falls back
+// to. An empty Route or "default" means the bot follows the account.
+type BotNetwork struct {
+	// BotID is the bot this route belongs to.
+	BotID string `json:"bot_id"`
+	// Route is this bot's own choice.
+	Route string `json:"route"`
+	// ProxyURL is the proxy server of the custom route.
+	ProxyURL string `json:"proxy_url"`
+	// EffectiveRoute is the route in effect for this bot right now.
+	EffectiveRoute string `json:"effective_route"`
+	// EffectiveProxyURL is the proxy server in effect for this bot.
+	EffectiveProxyURL string `json:"effective_proxy_url"`
+	// SharedDesktop means this bot drives the account's one desktop, so
+	// its traffic leaves with that desktop's. Such a bot cannot have a
+	// route of its own.
+	SharedDesktop bool `json:"shared_desktop,omitempty"`
+	// Reason names why this bot's own route is not in effect, for the
+	// GUI to say in the person's language.
+	Reason string `json:"reason,omitempty"`
+	// AccountRoute is the route the account uses.
+	AccountRoute string `json:"account_route"`
+	// TenantDefault is the route the tenant fixed as the default.
+	TenantDefault string `json:"tenant_default"`
+	Locked        bool   `json:"locked"`
+	Applied       bool   `json:"applied"`
+	Warning       string `json:"warning,omitempty"`
+	// Intranet means the bot runs on a desktop the user installed.
+	Intranet bool `json:"intranet,omitempty"`
+}
+
+// GetBotNetwork reads one MBot's network route from Hub.
+func (a *App) GetBotNetwork(botID string) (*BotNetwork, error) {
+	var out BotNetwork
+	if err := a.desktopBotCall(context.Background(), http.MethodGet, botNetworkPath(botID), nil, &out, 20*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SaveBotNetwork switches one MBot's network route. It applies to the running
+// desktop without a restart. The proxy server belongs to the custom route
+// only; the other routes carry no URL.
+func (a *App) SaveBotNetwork(botID string, route string, proxyURL string) (*BotNetwork, error) {
+	var out BotNetwork
+	body := map[string]string{
+		"route":     strings.TrimSpace(route),
+		"proxy_url": strings.TrimSpace(proxyURL),
+	}
+	if err := a.desktopBotCall(context.Background(), http.MethodPut, botNetworkPath(botID), body, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// botNetworkPath is the Hub endpoint of one bot's own network route.
+func botNetworkPath(botID string) string {
+	return "/api/v1/bots/" + url.PathEscape(strings.TrimSpace(botID)) + "/network"
 }
 
 // DesktopComputerInfo drives the Settings dialog's "电脑" tab.

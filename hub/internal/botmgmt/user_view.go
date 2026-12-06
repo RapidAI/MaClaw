@@ -640,6 +640,7 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 	defer cancel()
 	openCtx = WithDesktopWakeReason(openCtx, DesktopWakeHuman)
 	openCtx = desktoppool.WithComputer(withBotDesktopKind(openCtx, bot), s.desktopComputerFor(openCtx, tenantID, owner, bot))
+	openCtx = withBotNetworkRoute(openCtx, bot)
 	novnc, openErr := s.Desktop.Open(openCtx, tenantID, userID)
 	if openErr != nil {
 		return "", false, explainDesktopErr(openErr)

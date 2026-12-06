@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,9 +44,12 @@ func TestWriteProxyModeErrorLocked(t *testing.T) {
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "DESKTOP_PROXY_MODE_LOCKED") {
 		t.Fatalf("locked = %d %s", rec.Code, rec.Body.String())
 	}
+	// An intranet desktop is no longer locked: the person chooses the
+	// route for their own machine like for any other desktop, so there is
+	// no separate refusal left.
 	rec = httptest.NewRecorder()
-	writeProxyModeError(rec, desktoppool.ErrIntranetProxyDirect)
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "connects directly") || strings.Contains(rec.Body.String(), "administrator") {
-		t.Fatalf("intranet = %d %s", rec.Code, rec.Body.String())
+	writeProxyModeError(rec, errors.New("some other failure"))
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("a plain failure was refused: %d %s", rec.Code, rec.Body.String())
 	}
 }

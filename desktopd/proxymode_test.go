@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 func modeStoreWith(t *testing.T, dir string, ips map[string]string) *ProxyModeStore {
@@ -137,11 +139,18 @@ func TestProxyModePersistsAcrossRestart(t *testing.T) {
 	if got := again.Mode("t1", "bob"); got != DefaultProxyMode {
 		t.Fatalf("default mode = %q", got)
 	}
+	// An explicit route is stored; the default route is not.
 	if _, err := again.Set(context.Background(), "t1", "alice", "smart"); err != nil {
 		t.Fatal(err)
 	}
+	if got := len(modeStoreWith(t, dir, nil).Snapshot()); got != 1 {
+		t.Fatalf("explicit route stored %d entries", got)
+	}
+	if _, err := again.SetRoute(context.Background(), "t1", "alice", NetworkRoute{Route: desktop.RouteDefault}); err != nil {
+		t.Fatal(err)
+	}
 	if len(modeStoreWith(t, dir, nil).Snapshot()) != 0 {
-		t.Fatal("default mode should not be stored")
+		t.Fatal("the default route should not be stored")
 	}
 }
 
@@ -264,5 +273,226 @@ func TestProxyModeHTTPEndpoint(t *testing.T) {
 	}
 	if rec := post(`{"tenant_id":"t1","user_id":"alice","mode":"vpn"}`, "tok"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid mode = %d", rec.Code)
+	}
+}
+
+// TestProxyModeRouteIsPerDesktopUser checks that an isolated bot gets its
+// own route: the bot runs in its own container, so it must not collapse
+// onto the owner's container.
+func TestProxyModeRouteIsPerDesktopUser(t *testing.T) {
+	store := modeStoreWith(t, "", nil)
+	ctx := context.Background()
+	if _, err := store.SetRoute(ctx, "t1", "owner", NetworkRoute{Route: desktop.RouteDirect}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetRoute(ctx, "t1", "owner#bot", NetworkRoute{Route: desktop.RouteProxy}); err != nil {
+		t.Fatal(err)
+	}
+	ownerKey := containerName("t1", "owner")
+	botKey := containerName("t1", "owner#bot")
+	if ownerKey == "" || botKey == "" {
+		t.Fatalf("container keys are empty: %q %q", ownerKey, botKey)
+	}
+	if ownerKey == botKey {
+		t.Fatalf("the bot collapsed onto the owner's container: %q", botKey)
+	}
+	if got := store.Mode("t1", "owner"); got != desktop.RouteDirect {
+		t.Fatalf("owner route = %q", got)
+	}
+	if got := store.Mode("t1", "owner#bot"); got != desktop.RouteProxy {
+		t.Fatalf("bot route = %q", got)
+	}
+	store.mu.Lock()
+	entries := len(store.modes)
+	store.mu.Unlock()
+	if entries != 2 {
+		t.Fatalf("stored %d routes, want 2", entries)
+	}
+}
+
+// TestProxyModeRouteDecisionMatrix checks the routing table of the forward
+// proxy: which upstream each route picks for which target.
+func TestProxyModeRouteDecisionMatrix(t *testing.T) {
+	store := modeStoreWith(t, "", map[string]string{
+		"172.17.0.2": containerName("t1", "direct-user"),
+		"172.17.0.3": containerName("t1", "proxy-user"),
+		"172.17.0.4": containerName("t1", "smart-user"),
+		"172.17.0.5": containerName("t1", "custom-user"),
+	})
+	ctx := context.Background()
+	set := func(user string, route NetworkRoute) {
+		t.Helper()
+		if _, err := store.SetRoute(ctx, "t1", user, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("direct-user", NetworkRoute{Route: desktop.RouteDirect})
+	set("proxy-user", NetworkRoute{Route: desktop.RouteProxy})
+	set("smart-user", NetworkRoute{Route: desktop.RouteSmart})
+	set("custom-user", NetworkRoute{Route: desktop.RouteCustom, ProxyURL: "http://user:pass@custom.example:8888"})
+
+	p := NewForwardProxy(ProxyConfig{
+		Upstream:       "http://host-proxy.example:3128",
+		DirectSuffixes: []string{"xiaohongshu.com"},
+		Modes:          store,
+	})
+	decision := func(remote, target string) egressDecision {
+		t.Helper()
+		got, err := p.routeDecision(remote, target)
+		if err != nil {
+			t.Fatalf("routeDecision(%s, %s): %v", remote, target, err)
+		}
+		return got
+	}
+	// direct: dialed from this host, never through an upstream.
+	got := decision("172.17.0.2:5000", "www.google.com:443")
+	if !got.Direct || got.Upstream != nil {
+		t.Fatalf("direct route = %+v", got)
+	}
+	// proxy: the host's upstream.
+	got = decision("172.17.0.3:5000", "www.google.com:443")
+	if got.Upstream == nil || got.Upstream.Host != "host-proxy.example:3128" {
+		t.Fatalf("proxy route = %+v", got)
+	}
+	// smart: a mainland site is dialed here, a foreign one uses the upstream.
+	got = decision("172.17.0.4:5000", "www.jd.com:443")
+	if !got.Direct || got.Upstream != nil {
+		t.Fatalf("smart CN target = %+v", got)
+	}
+	got = decision("172.17.0.4:5000", "www.google.com:443")
+	if got.Direct || got.Upstream == nil || got.Upstream.Host != "host-proxy.example:3128" {
+		t.Fatalf("smart foreign target = %+v", got)
+	}
+	// custom: the container's own proxy server, credentials included.
+	got = decision("172.17.0.5:5000", "www.google.com:443")
+	if got.Upstream == nil || got.Upstream.Host != "custom.example:8888" {
+		t.Fatalf("custom route = %+v", got)
+	}
+	if got.Upstream.User == nil || got.Upstream.User.Username() != "user" {
+		t.Fatalf("custom route lost the credentials: %v", got.Upstream)
+	}
+}
+
+// TestProxyModeProxyRouteWithoutUpstreamDialsDirect checks the documented
+// "no proxy means direct egress": the route still prefers the upstream, but
+// a host without one dials the target itself instead of failing.
+func TestProxyModeProxyRouteWithoutUpstreamDialsDirect(t *testing.T) {
+	store := modeStoreWith(t, "", map[string]string{"172.17.0.2": containerName("t1", "alice")})
+	if _, err := store.SetRoute(context.Background(), "t1", "alice", NetworkRoute{Route: desktop.RouteProxy}); err != nil {
+		t.Fatal(err)
+	}
+	p := NewForwardProxy(ProxyConfig{Modes: store})
+	got, err := p.routeDecision("172.17.0.2:5000", "www.google.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Upstream != nil {
+		t.Fatalf("upstream = %v", got.Upstream)
+	}
+}
+
+// TestProxyModeCustomRouteNeedsAProxyServer checks that a custom route
+// without a usable proxy server is refused instead of falling back to a
+// direct dial.
+func TestProxyModeCustomRouteNeedsAProxyServer(t *testing.T) {
+	store := modeStoreWith(t, "", nil)
+	if _, err := store.SetRoute(context.Background(), "t1", "alice", NetworkRoute{Route: desktop.RouteCustom}); err == nil {
+		t.Fatal("the custom route without a proxy server was accepted")
+	}
+	if _, err := store.SetRoute(context.Background(), "t1", "alice", NetworkRoute{Route: desktop.RouteCustom, ProxyURL: "ftp://proxy.example:21"}); err == nil {
+		t.Fatal("the custom route with a bad proxy URL was accepted")
+	}
+}
+
+// TestProxyModeLoadsOldFormatFile checks that a file written before the
+// route model still loads: its values are bare mode strings.
+func TestProxyModeLoadsOldFormatFile(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"modes":{"maclaw-desktop-abc":"smart","maclaw-desktop-def":"proxy","maclaw-desktop-ghi":"direct","maclaw-desktop-jkl":"always"}}`
+	if err := os.WriteFile(filepath.Join(dir, "proxy_modes.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewProxyModeStore(dir, nil)
+	store.mu.Lock()
+	got := map[string]string{}
+	for name, route := range store.modes {
+		got[name] = route
+	}
+	store.mu.Unlock()
+	want := map[string]string{
+		"maclaw-desktop-abc": desktop.RouteSmart,
+		"maclaw-desktop-def": desktop.RouteProxy,
+		"maclaw-desktop-ghi": desktop.RouteDirect,
+		"maclaw-desktop-jkl": desktop.RouteProxy,
+	}
+	for name, route := range want {
+		if got[name] != route {
+			t.Fatalf("%s = %q, want %q", name, got[name], route)
+		}
+	}
+}
+
+// TestProxyModePersistsRouteServers checks that the servers a route needs
+// survive a restart.
+func TestProxyModePersistsRouteServers(t *testing.T) {
+	dir := t.TempDir()
+	store := modeStoreWith(t, dir, nil)
+	route := NetworkRoute{
+		Route:      desktop.RouteRelay,
+		RelayURL:   "https://hub.example/api/v1/desktop-services/relay/connect",
+		RelayToken: "grant-token",
+	}
+	if _, err := store.SetRoute(context.Background(), "t1", "alice", route); err != nil {
+		t.Fatal(err)
+	}
+	again := modeStoreWith(t, dir, nil)
+	got := again.Route("t1", "alice")
+	if got.Route != desktop.RouteRelay || got.RelayURL != route.RelayURL || got.RelayToken != route.RelayToken {
+		t.Fatalf("restored route = %+v", got)
+	}
+}
+
+// TestProxyModeHTTPEndpointAcceptsRoute checks the route fields of the
+// proxy-mode endpoint and the legacy mode field.
+func TestProxyModeHTTPEndpointAcceptsRoute(t *testing.T) {
+	svc := &Service{Run: func(context.Context, ...string) (string, error) { return "", nil }}
+	svc.ProxyModes = NewProxyModeStore(t.TempDir(), nil)
+	h := Handler(svc, "tok", "", nil, nil)
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/desktops/proxy-mode", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post(`{"tenant_id":"t1","user_id":"alice","route":"custom","proxy_url":"http://user:pass@proxy.example:8888"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"custom"`) {
+		t.Fatalf("custom route = %d %s", rec.Code, rec.Body.String())
+	}
+	setting := svc.ProxyModes.Setting("t1", "alice")
+	if setting.Route != desktop.RouteCustom || setting.ProxyURL != "http://user:pass@proxy.example:8888" {
+		t.Fatalf("stored setting = %+v", setting)
+	}
+	rec = post(`{"tenant_id":"t1","user_id":"alice","route":"relay","relay_url":"https://hub.example/api/v1/desktop-services/relay/connect","relay_token":"grant"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("relay route = %d %s", rec.Code, rec.Body.String())
+	}
+	stored := svc.ProxyModes.Route("t1", "alice")
+	if stored.Route != desktop.RouteRelay || stored.RelayURL == "" || stored.RelayToken != "grant" {
+		t.Fatalf("stored route = %+v", stored)
+	}
+	if rec := post(`{"tenant_id":"t1","user_id":"alice","route":"vpn"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad route = %d", rec.Code)
+	}
+	if rec := post(`{"tenant_id":"t1","user_id":"alice","route":"custom"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("custom route without a proxy server = %d", rec.Code)
+	}
+	if rec := post(`{"tenant_id":"t1","user_id":"alice","route":"relay"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("relay route without a relay URL = %d", rec.Code)
+	}
+	// The legacy mode field still works and maps onto the same routes.
+	if rec := post(`{"tenant_id":"t1","user_id":"bob","mode":"direct"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"direct"`) {
+		t.Fatalf("legacy mode = %d %s", rec.Code, rec.Body.String())
 	}
 }

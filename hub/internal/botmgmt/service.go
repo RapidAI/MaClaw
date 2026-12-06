@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
 	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -155,6 +156,10 @@ type Bot struct {
 	// the GUI then derives a default. See bot_appearance.go.
 	Color string `json:"color,omitempty"`
 	Shape string `json:"shape,omitempty"`
+	// Network is this bot's own desktop route. Nil means the account route
+	// applies, so one account default can serve every bot of that account
+	// while one bot may still leave the group. See bot_network.go.
+	Network *desktop.NetworkSetting `json:"network,omitempty"`
 }
 
 type record struct {
