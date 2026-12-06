@@ -4836,9 +4836,19 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   UI state（sqlite）里、且挂在 ACP 会话键下 —— 远端按工程路径够不到。要补得先建立
   「工程路径 → ACP 会话」的映射（`acpSessionWorkingDirs` 只有正向的 owner→目录），
   那是另一个改法。
+- **面板那一行带来源标记，实时轮次合并时要去掉标记再比对**：面板存的是
+  〔远控〕/〔MCP〕/〔VS Code / ACP〕xxx，实时轮次的 `display_text` 是同一个标记行。
+  两边比对必须**都去掉标记**（`stripRemoteOriginMarker`），否则手机会把同一轮显示两遍
+  （一遍带标记、一遍是裸文字）。
+- **远控会话的变更检测要看见归因标记**：session key 里只有 role/content/reasoning/files…，
+  只有 `host_task` 变了的重发会被当成「没变」吞掉 —— 现在 `kind`/`hostInitiated`/
+  `hostAuthored`/`hostOpensOwnTask` 也要进 key，否则受控端只改归因（换一种行类型）时，
+  手机留着旧的目标行。
 - 用例：`guiapp/remote_control_history_test.go`（镜像行可见 / memory 兜底 / kind 过线）
   + `remoteAssistantChatNodes.test.tsx`「does not let a mirrored host row with a kind
-  become the goal」。
+  become the goal」+ `remoteAssistantSession.test.ts`「does not paint the round twice when
+  the transcript already holds the marked row」「repaints when only the attribution mark
+  changed」。
 
 ## 云端 MBot 的 IM 面板状态（guiapp/frontend + hub botmgmt，2026-12-06）
 

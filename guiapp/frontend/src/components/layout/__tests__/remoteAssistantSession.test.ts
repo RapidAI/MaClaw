@@ -166,6 +166,37 @@ describe('remoteAssistantSession live mirror', () => {
         expect(texts()).toEqual(['user:继续', 'assistant:半句']);
     });
 
+    it('does not paint the round twice when the transcript already holds the marked row', () => {
+        // The controlled machine's panel keeps the row with its origin marker
+        // (〔远控〕/〔MCP〕/〔VS Code / ACP〕). The live round is that same
+        // round, so the phone must not show the request a second time as
+        // bare text.
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '〔远控〕继续', hostInitiated: true }],
+        }));
+        applyRemoteWatchSnapshot('g1', 'D:/tasks/a', {
+            request_id: 'r1',
+            project_path: 'D:/tasks/a',
+            display_text: '〔远控〕继续',
+            parts: [{ kind: 'text', seq: 1, text: '好' }],
+        });
+        expect(texts()).toEqual(['user:〔远控〕继续', 'assistant:好']);
+    });
+
+    it('repaints when only the attribution mark changed', () => {
+        // The controlled machine can re-classify a row without changing its
+        // words: a host row, a row kind. The session key has to see the mark,
+        // or the phone keeps the old attribution and the goal row stays wrong.
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '目标清单', kind: 'goalChecklist' }],
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages?.[0]?.kind).toBe('goalChecklist');
+        publishRemoteAssistantSession(session({
+            messages: [{ role: 'user', content: '目标清单' }],
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages?.[0]?.kind).toBeUndefined();
+    });
+
     it('keeps the live round when a response for an older request lands late', () => {
         publishRemoteAssistantSession(session());
         applyRemoteStreamPayload({ grant_id: 'g1', project_path: 'D:/tasks/a', request_id: 'r2', event: 'round_started', display_text: '第二轮', seq: 1 });
