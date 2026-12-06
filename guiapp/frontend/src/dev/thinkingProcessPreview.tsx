@@ -10,6 +10,7 @@ import '../style.css'
 import '../App.css'
 import { darkTheme, lightTheme, type Theme } from '../components/ai/aiAssistantPanelTheme'
 import { CodingAgentProcessTimeline } from '../components/ai/CodingAgentProcessTimeline'
+import { codingRoundGoalTexts } from '../components/ai/codingRoundGoal'
 import { renderMessage } from '../components/ai/aiAssistantMarkdown'
 import type { CodingAgentTimelineItem } from '../components/ai/useAIAssistant'
 
@@ -157,6 +158,59 @@ const sessionTrail: CodingAgentTimelineItem[] = [
     },
 ]
 
+// The goal row's attribution: which user row becomes the round's goal.
+// The preview runs the real `codingRoundGoalTexts`, so the rules are
+// visible here and not only in the unit tests.
+const goalTranscript = [
+    { id: 'u-typed', role: 'user', content: '帮我把渲染入口的缓存失效路径改成按版本号比较' },
+    { id: 'a-typed', role: 'assistant', content: '', codingTimeline: trail },
+    { id: 'u-card', role: 'user', hostAuthored: true, content: '确认并开始' },
+    { id: 'a-card', role: 'assistant', content: '', codingTimeline: trail },
+    { id: 'u-remote', role: 'user', hostInitiated: true, content: '〔远控〕再把日志也打开' },
+    { id: 'a-remote', role: 'assistant', content: '', codingTimeline: trail },
+    { id: 'u-btw', role: 'user', kind: 'btwQuery', content: '/btw 北京天气' },
+    { id: 'a-btw', role: 'assistant', content: '', codingTimeline: trail },
+    // A host task (a deploy, an ops run) is a task of its own: it does not
+    // inherit the request that was in progress.
+    { id: 'u-deploy', role: 'user', hostInitiated: true, content: '〔一键部署〕在 root@host 上部署 MaClawSrv' },
+    { id: 'a-deploy', role: 'assistant', content: '', codingTimeline: trail },
+    // A send that carried files and no words ends the request in progress.
+    { id: 'u-files', role: 'user', content: '', attachments: [{ filePath: 'D:\\work\\shot.png', fileName: 'shot.png', isImage: true }] },
+    { id: 'a-files', role: 'assistant', content: '', codingTimeline: trail },
+    // "Start a new task" fences the old task: the round it opens is about
+    // something else and must not inherit the request in progress.
+    { id: 'u-newtask', role: 'user', hostAuthored: true, hostOpensOwnTask: true, content: '开始一个新任务' },
+    { id: 'a-newtask', role: 'assistant', content: '', codingTimeline: trail },
+    // A remote turn that listed files and said nothing else ends the request
+    // in progress too.
+    { id: 'u-remote-files', role: 'user', hostInitiated: true, content: '〔远控〕附件（2 个）：\n- D:\\task\\a.txt\n- D:\\task\\b.txt' },
+    { id: 'a-remote-files', role: 'assistant', content: '', codingTimeline: trail },
+]
+const goalTexts = codingRoundGoalTexts(goalTranscript)
+// A round with no request of its own has no task title either, so no goal
+// row is drawn: an empty goal would be a wrong goal.
+const goalTrailNoTitle: CodingAgentTimelineItem[] = [
+    {
+        id: 'tool-only',
+        sequence: 1,
+        kind: 'progress',
+        content: '工具 · 执行命令 (bash)\nuptime -p',
+        timestamp: 500,
+        startedAt: 500,
+    },
+]
+// One goal row per shape, each on its own compact trail.
+const goalTrail: CodingAgentTimelineItem[] = [
+    {
+        id: 'goal-status',
+        sequence: 1,
+        kind: 'progress',
+        content: event({ event: 'task_status', phase: 'running', task_id: 'T1', title: '修复渲染入口的缓存失效路径', turn_id: 'turn-1' }),
+        timestamp: 500,
+        startedAt: 500,
+    },
+]
+
 const rootEl = document.getElementById('root')!
 rootEl.setAttribute('data-ai-theme', isDark ? 'dark' : 'light')
 
@@ -199,6 +253,68 @@ createRoot(rootEl).render(
                         lastThinkingIndex={-1}
                         live={true}
                         goalText="帮我看看为什么构建一直失败"
+                    />
+                </div>
+            </div>
+
+            <div className="tcp-section">
+                <p className="tcp-label">目标行归因：本地请求 / 卡片动作 / 远控请求 / /btw 旁问 / 宿主任务 / 只带附件的发送 / 开始新任务 / 远控只带附件</p>
+                <div className="tcp-trail">
+                    <CodingAgentProcessTimeline
+                        items={goalTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-typed')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-card')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-remote')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-btw')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrailNoTitle}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-deploy')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrailNoTitle}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-files')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrailNoTitle}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-newtask')}
+                    />
+                    <CodingAgentProcessTimeline
+                        items={goalTrailNoTitle}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText={goalTexts.get('a-remote-files')}
                     />
                 </div>
             </div>

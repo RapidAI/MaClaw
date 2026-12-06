@@ -12665,6 +12665,10 @@ describe('plan gate auto-approve countdown', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
             const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
             expect(approveCalls).toHaveLength(0);
+            // The gate command is the host's, not something the person typed.
+            const rejectCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan reject');
+            expect(rejectCalls).toHaveLength(1);
+            expect(rejectCalls[0][1]).toEqual(expect.objectContaining({ hostAuthored: true }));
         } finally {
             vi.useRealTimers();
         }
@@ -12718,7 +12722,7 @@ describe('plan gate auto-approve countdown', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
             const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
             expect(approveCalls).toHaveLength(1);
-            expect(approveCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath }));
+            expect(approveCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath, hostAuthored: true }));
         } finally {
             vi.useRealTimers();
         }
@@ -12739,7 +12743,7 @@ describe('plan gate auto-approve countdown', () => {
             expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(0);
             const skipCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan skip');
             expect(skipCalls).toHaveLength(1);
-            expect(skipCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath }));
+            expect(skipCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath, hostAuthored: true }));
         } finally {
             vi.useRealTimers();
         }

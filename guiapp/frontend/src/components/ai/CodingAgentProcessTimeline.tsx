@@ -1,5 +1,6 @@
 import React, { Fragment } from "react";
 import { localizeText } from "../../i18n";
+import { cutAtRune } from "../../utils/textClip";
 import { startVisibleInterval } from "../../utils/visibleInterval";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
@@ -83,10 +84,18 @@ function codingProcessTimelineGoal(items: CodingAgentTimelineItem[]): string {
 
 /** The hover tooltip of the goal row. A long request is cut so the tooltip stays readable. */
 const GOAL_TOOLTIP_MAX = 300;
+/**
+ * The goal row shows one line, but the request behind it can be huge — a
+ * path dump runs to megabytes — and the row re-renders on every token flush.
+ * The text that reaches the DOM is cut, so one long request cannot cost a
+ * megabyte-sized text node per frame.
+ */
+const GOAL_TEXT_MAX = 600;
 
+/** The hover tooltip of the goal row, cut so it stays readable. */
 function codingProcessGoalTooltip(text: string): string {
-    const runes = Array.from(text);
-    return runes.length > GOAL_TOOLTIP_MAX ? runes.slice(0, GOAL_TOOLTIP_MAX).join("") + "\u2026" : text;
+    if (text.length <= GOAL_TOOLTIP_MAX) return text;
+    return cutAtRune(text, GOAL_TOOLTIP_MAX) + "\u2026";
 }
 
 /**
@@ -100,8 +109,10 @@ function codingProcessToolObjectText(detail: string): string {
         .map((part) => part.trim())
         .find(Boolean);
     if (!line) return "";
-    const runes = Array.from(line);
-    return runes.length > TOOL_ROW_OBJECT_MAX ? runes.slice(0, TOOL_ROW_OBJECT_MAX - 1).join("") + "\u2026" : line;
+    // Cut without turning the whole line into an array of runes: the tool
+    // rows re-render on every token flush.
+    if (line.length <= TOOL_ROW_OBJECT_MAX) return line;
+    return cutAtRune(line, TOOL_ROW_OBJECT_MAX - 1) + "\u2026";
 }
 
 /**
@@ -358,12 +369,17 @@ export function CodingAgentProcessTimeline({
     // that has no user row.
     const trailGoal = React.useMemo(() => codingProcessTimelineGoal(items), [items]);
     const goal = (goalText || "").trim() || trailGoal;
+    // The row shows one line; the text behind it can be far longer.
+    const goalLine = React.useMemo(() => {
+        const cut = cutAtRune(goal, GOAL_TEXT_MAX);
+        return cut.length < goal.length ? cut + "\u2026" : cut;
+    }, [goal]);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={shown ? "true" : "false"}>
             {goal ? (
                 <div className="caps-process-goal" data-testid="coding-agent-process-goal">
                     <span className="caps-process-goal-label">{localizeText(lang, "Goal", "目标", "目標")}</span>
-                    <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goal}</span>
+                    <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goalLine}</span>
                 </div>
             ) : null}
             {shown ? items.map((item, index) => {

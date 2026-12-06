@@ -79,10 +79,15 @@ type ConversationEntry struct {
 	// HostContinuation is a loop-injected user row, such as a retry hint.
 	// It keeps the model going inside the same person turn. ToMessage omits
 	// it. Visible history does not treat it as a new request.
-	HostContinuation bool   `json:"host_continuation,omitempty"`
-	ID               string `json:"_id,omitempty"`
-	ParentID         string `json:"_parent_id,omitempty"`
-	Timestamp        int64  `json:"_ts,omitempty"`
+	HostContinuation bool `json:"host_continuation,omitempty"`
+	// HostTask marks a user row the host opened as a task of its own (a
+	// deploy, an ops run). It is not a request the person typed. ToMessage
+	// omits it, so it never reaches the LLM. Visible history keeps it, so a
+	// mirrored host task still ends the request in progress.
+	HostTask  bool   `json:"host_task,omitempty"`
+	ID        string `json:"_id,omitempty"`
+	ParentID  string `json:"_parent_id,omitempty"`
+	Timestamp int64  `json:"_ts,omitempty"`
 	// CompactionID marks a context-checkpoint separator. An async summary
 	// replaces that entry in place and does not rewrite newer messages.
 	CompactionID string `json:"compaction_id,omitempty"`

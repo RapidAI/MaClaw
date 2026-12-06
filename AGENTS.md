@@ -224,6 +224,16 @@
   (probe inherits repo context). `TestCheckYOLOModelKeepsLiveDownloadState`
   and `TestDirtyCacheCancelDeletesLeaseAndDoesNotOpen` pass in isolation —
   suite-state pollution, not logic bugs.
+- **`useAIAssistant.test.ts` 里挂着的 `LoadConfig` 调用会串味**：hook 挂载时
+  `useEffect` 调一次 `LoadConfig()`，这个 mock 是模块级的、跨用例共享的，
+  一次性的 `mockResolvedValueOnce` 队列也是共享的。新加的用例如果不把那次调用
+  **等它落地**（`await act(async () => { await Promise.resolve(); })`），
+  后面某个用例的一次性配置值就可能被别处的这次调用消费掉 —— 实测症状是
+  `shows trace fields and action when trace entry is enabled in config`
+  在单跑时通过、在全套 `src/components/ai` + `src/components/layout` 时失败；
+  把新用例摘掉再跑一遍全套就恢复正常。**这是观察到的现象，具体的消费路径没有
+  追到底**，所以规矩是「加了用例就补上那行等待」，而不是去猜机制。
+  排查这类问题先做**减法**：把新用例摘掉再跑一遍全套，就能确定是不是自己带的。
 - `knowledge.SaveText` runs verified-fact supersession post-commit:
   a new text whose factclaim-extracted claims contradict an existing
   rewritable source DELETES that source (`syncVerifiedTextFact` →
@@ -615,27 +625,209 @@ CodingAgentProcessTimeline）：
     用户定案），它在折叠区之外，折叠后仍然说明这轮在做什么。取值走
     `codingRoundGoalTexts`（`src/components/ai/codingRoundGoal.ts`）：一遍扫
     transcript，把「该回合之前最近的一条真人请求」记到这回合的助手行上。
-    - 判定「真人请求」：`role==='user'` 且**不是** `hostInitiated`（远控、目标
-      续跑）、**不是**宿主 kind（`guideInjection` / `goalChecklist` /
-      `guideReceipt` / `guideRejection` / `taskContext` / `chatTask`，见
-      `HOST_REQUEST_KINDS`）、**不是** `isHostGoalChecklistText` 的目标清单行
-      —— 和 `chatSessionLocatorModel` 的「用户发言」判定保持一致。
+    - **两个正交的标记，别混用**（2026-12-06 修正）：
+      - `hostInitiated`：这行**不是读者在这个输入框里敲的**（远控轮次、目标
+        续跑、ACP 镜像）。它只回答「读者有没有动手」。滚动跟随用它：新来一条
+        用户消息就把已上滚的读者拽回底部 —— 宿主轮次不能拽。
+      - `hostAuthored`：这行**字是宿主写的**（卡片动作标签、机器载荷、
+        `/plan approve` 这类门控命令）。它回答「这是不是人的话」。目标行只看它：
+        宿主的话永远不是这一轮的目标。
+      第九轮曾经拿 `hostInitiated` 一刀切当「不是人写的」，结果把远控 / ACP /
+      云端**用户自己在别的界面说的话**也排除了 —— 那些轮次的目标行退回上一条
+      本地请求，等于说错了这一轮在做什么。两个标记分开之后：卡片动作只带
+      `hostAuthored`（读者点了按钮，所以仍是「新的一轮」，滚动照旧跟到底部），
+      注入的机器载荷两个标记都带。
+    - 判定「真人请求」：`role==='user'` 且**不是** `hostAuthored`、**不是**宿主
+      kind（`guideInjection` / `goalChecklist` / `guideReceipt` /
+      `guideRejection` / `taskContext` / `chatTask`，见 `HOST_REQUEST_KINDS`）、
+      **不是** `kind==='btwQuery'`、**不是** `isHostGoalChecklistText` 的目标
+      清单行、且**不是**「宿主写的、又没有人在别处说过话」的行 ——
+      `hostInitiated` 且行首没有人物来源标记。
       宿主 kind 大多已经不再产出，但**老存档里可能还有** `role:'user'` 的引导回执
       行，它唯一的标记就是 kind —— 不排除的话，目标行会显示「已接收引导」这种
       宿主文字。
-    - **注入轮次的行必须打 `hostInitiated`**：`injectSupplementary` 会往正在跑
+    - **人物来源标记**（行首 `〔…〕`）：远控 / ACP / 云端轮次也是
+      `hostInitiated`，但标记后面是**用户自己在别的界面说的话**，那正是那一轮的
+      目标 —— 当成宿主行排除，目标行会退回**上一条本地请求**。来源标记由宿主
+      加上（`guiapp/app_wails_bindings.go` 的「〔远控〕」、
+      `guiapp/acp_host.go` 的「〔VS Code / ACP〕」、
+      `MaClawSrv/cloudagent/stream.go` 的「〔云端〕」），人物来源白名单 =
+      `PERSON_ORIGIN_MARKERS`（远控 / 云端 / VS Code / ACP）；白名单之外的标记
+      （〔一键部署〕〔运维〕〔MCP〕…）是宿主自己说话，仍然排除。目标文本要
+      **去掉这个标记**（`stripOriginMarker`）—— 标记是宿主对「从哪来的」的注记，
+      不是请求的一部分。
+    - **卡片动作发出去的行是宿主写的**：`sendMessage(..., { uiAction: true,
+      displayText })` 的 `displayText` 是宿主标签（「确认并开始」「提交结构化
+      数据」），那行带 `hostAuthored`，否则它会成为它开启的那一轮的目标。
+      注意它**不带** `hostInitiated`：读者点了按钮，那仍是「新的一轮」，
+      滚动跟随要照旧把读者带到底部。
+    - **注入轮次的机器载荷两个标记都带**：`injectSupplementary` 会往正在跑
       的回合里插一行 `role:'user'`。三种载荷是机器文字 —— `__agent_view_submit__`
       / `__agent_view_dismiss__` 的 JSON 载荷、后端续跑文本（`useAIAssistant.ts`
-      里那三处调用），**必须**带 `hostInitiated: true`，否则目标行会显示
-      「__agent_view_submit__ {...}」这种机器载荷。第四种载荷是**人自己排队等
+      里那三处调用），**必须**带 `hostAuthored`（目标行会显示
+      「__agent_view_submit__ {...}」这种机器载荷）。第四种载荷是**人自己排队等
       的 steer**（`AIAssistantPanel.tsx` 那处调用），那是人的话，**不能**打标，
       否则用户自己说的话会被当成宿主文字排除掉。所以「打不打标」按调用点分，
       不在 `injectSupplementary` 里一刀切。
-    - **`/btw` 不进目标行**：`/btw` 是工作旁边的旁问，不是这一轮的目标。判定里
-      用 `isBtwCommandText`（`composeAction.ts`）把它挡掉，上一条真人请求继续
-      留着 —— 旁问之后的续跑回合仍然显示原来那个请求。
+    - **门控命令 `/plan approve|skip|reject`**（`AIAssistantPanel.tsx` 的
+      `handleCodingPlanGate`）是宿主替人发的命令，那行必须带 `hostAuthored`，
+      否则它会变成它开启的那一轮的目标（显示「/plan approve」而不是人写的
+      请求）。用 `sendMessage` 的 `hostAuthored` 选项，**不要**用
+      `uiAction: true` —— 那个会把 `payload.ui_action` 打到后端去。
+    - **`/btw` 按 kind 挡，不按文本猜**：`sendBtwMessage` 的旁问行打
+      `kind:'btwQuery'`，目标行排除这个 kind，上一条真人请求继续留着 ——
+      旁问之后的续跑回合仍然显示原来那个请求。**不能**用「文本以 /btw 开头」
+      来判：新建任务页上输入的 `/btw xxx` 会**开成一个新任务**，那行字就是
+      那个任务的请求，必须进目标行。老存档里的 /btw 旁问行没有这个 kind，
+      会被当成请求（窄口，只影响后续宿主轮次的目标）。
+    - **宿主自己开的任务不继承上一条请求**（2026-12-06 第四轮修正）：〔一键部署〕
+      〔运维〕〔MCP〕〔升级〕这些轮次是宿主自己开的任务，它们开启的那一轮
+      **不是**对上一条请求的回答 —— 目标行会退回到上一条请求，等于说错了这一轮
+      在做什么。判定靠 `hostRowOpensOwnTask`（`codingRoundGoal.ts`）：
+      `hostInitiated` 且**不是** `hostAuthored`、**不是**宿主 kind、**不是**
+      `btwQuery`、**不是**目标清单文本、**不是**机器载荷。
+      机器载荷要单独认（`__agent_view_…`）：老存档里的载荷行只有
+      `hostInitiated` 没有 `hostAuthored`，认成新任务会把正在跑的那轮目标
+      清掉。目标清单续跑行（`goal-cont-`，走 `upsertGoalChecklistMessage` →
+      kind `goalChecklist`）**继续沿用**原请求 —— 那是同一个目标的下一步；
+      门控命令和卡片动作（`hostAuthored`）也沿用。
+    - **第三个标记 `hostOpensOwnTask`**（2026-12-06 第六轮）：「开始一个新
+      任务」/「忽略上次未完成任务」那两行是 `uiAction: true`，所以带
+      `hostAuthored`，而 `hostRowOpensOwnTask` 碰到 `hostAuthored` 就直接返回
+      false —— 上一条请求没被结束，而后端已经 `revokeDesktopCodingTaskRelation`
+      开新任务了，新任务第一轮的目标行会显示**上一个任务**的请求。
+      `hostAuthored` 表达不了这个区别（「确认并开始」「继续上次任务」也是
+      `hostAuthored`，但它们**不能**结束请求），所以单独第三个标记：
+      `sendMessage(..., { startNewTask: true })` 在 `useAIAssistant.ts` 的 userMsg
+      上打 `hostOpensOwnTask`，`hostRowOpensOwnTask` 看到它就返回 true
+      （判断在 `hostAuthored` **之前**）。这个标记随整条消息一起持久化。
+      **范围**：只有 `startNewTask: true` 算「自己开的任务」。`__resume_unfinished__`
+      （`resumeSlotID`）是**继续**上一次没做完的任务，沿用原请求；`resume_session_id`
+      是遗留字段（Go 侧 `agent_view_i18n.go` 写明「只作审计」）；`dismissRecoverableSessionID`
+      关掉的是别处的可恢复会话，当前任务继续 —— 这三个都**不**结束请求。
+    - **远控的「只带附件」那一轮**（2026-12-06 第六轮）：远控发的文件清单有两副
+      面孔 —— 本机面板那行是 `〔远控〕附件（N 个）：` 加每行一个路径（Go 侧
+      `remoteControlDisplayWithAttachments` 写的显示文本），镜像 transcript 那一行
+      可能是 agent 读到的指令原文 `【远控附件】…:\n- 路径\n\n对方的话：\n<人写的话>`
+      （`remoteAttachmentTurnPrompt`）。附件清单本身不是请求：
+      `stripRemoteAttachmentList` 把尾部清单从目标文本里去掉（留人写的话），
+      `stripRemoteInstruction` 把 agent 指令换成「对方的话：」后面的人话；
+      `isFilesOnlyTurn` 认「只有清单、没有话」的那一轮 —— 它结束上一条请求
+      （跟本地只发文件一样），不沿用上一轮的原话。
+      **按形状剥只对宿主合成的行生效**：带人物来源标记的行才剥尾部清单（那是宿主
+      在别的界面写的）；本机输入框里自己敲的「附件：\n- x」是人的话，保留原样。
+      镜像 transcript 那半边不需要标记 —— 它带的是 agent 指令原文（`UserText:
+      msg.Text`，`guiapp/im_system_prompt.go` 约 202 行，所以远控那轮的
+      `msg.Text` 就是 `remoteAttachmentTurnPrompt` 拼出来的指令），指令前缀
+      `【远控附件】` 本身就是宿主生成的形状。
     - **不能按 `requestId` 匹配**：用户行本身不带 `requestId`（只有助手占位行
-      带），所以只能按「回合之前最近的一条真人请求」来定位。
+      带），所以只能按「回合之前最近的一条真人请求」来定位。    - **标记会跟着消息存下来**：`hostAuthored` / `hostInitiated` 随整条消息
+      JSON 一起存（前端 localStorage 的 `ai-assistant-history`，后端
+      `ai_assistant_ui_state.json` 的 `messages` 是 `[]map[string]interface{}`），
+      `sanitizeChatMessageForDisplay` 对 user 行原样返回，所以重载后标记还在。
+      别在持久化路径上把这两个字段裁掉。
+    - **远控 transcript 的归因缺口（2026-12-06 第四轮核实过路径）**：
+      `RemoteAssistantTranscriptMessage`（`components/layout/remoteAssistantSession.ts`）
+      只有 role/content，**没有**这两个标记；`remoteAssistantChatNodes.tsx` 的
+      投影也丢它们。已核实的链路：远控的 wire 是 `RemoteControlTaskDetail.Messages`，
+      元素类型是 `ProjectConversationHistoryItem`（`guiapp/app_project_search.go`
+      约 259 行），它的 JSON 字段是 role/content/reasoning_content/terminal_class/
+      result_status/local_file_paths/tool_calls/tool_name/tool_outcome/failure_kind；
+      `hostContinuation` 是 `json:"-"`，**永远不上 wire**。所以对方电脑上产生的
+      宿主行在远端视图里仍可能进目标行。
+      - **前端能自己认出来的已经认了**（2026-12-06 第四轮）：机器载荷
+        （`__agent_view_submit__` / `__agent_view_dismiss__`）按内容形状排除 ——
+        镜像 transcript 没有标记，但载荷的形状就是信号。
+      - **认不出来的只剩「宿主自己开的任务」**（部署/运维那类）：它的正文是宿主
+        写的提示词，**不带任何标记**（〔一键部署〕只是前端显示用的），前端无从
+        区分。要闭合得让 Go 侧把标记带下来。**2026-12-06 第六轮已经接完**，
+        下面是落地记录（7 步都在）：
+        1. `corelib/agent/message.go` 的消息结构（`UIAction` 旁边）加
+           `HostTask bool`；
+        2. `guiapp/app_wails_bindings.go` 构造 msg 时置
+           `HostTask: strings.TrimSpace(req.BackendDisplayText) != ""` ——
+           只有后端替 GUI 开的轮次才带 display 文本，这就是「这是宿主自己开的
+           任务」的唯一信号；
+        3. `guiapp/agent_loop_context.go` 的 `LoopContext` 加 `HostTask`，
+           `guiapp/im_loop_control.go` 的 `prepareIMLoopContext` **每一轮**都从
+           msg 抄（复用的 ctx 不能留着上一轮的标记，下一轮可能又是人发的话）；
+        4. `corelib/agent/conversation_memory.go` 的 `ConversationEntry` 加
+           `HostTask bool json:"host_task,omitempty"`（`ToMessage` 是白名单拼装，
+           不会发给模型）；
+        5. `guiapp/im_agent_loop_conversation.go` 的 `buildAgentLoopConversationStart`
+           append 用户条目的地方置 `HostTask: ctx != nil && ctx.HostTask`（ctx
+           已经是参数，不用改签名，但 ctx 可能是 nil）；
+        6. `guiapp/app_project_search.go` 的 `ProjectConversationHistoryItem`
+           加 `HostTask bool json:"host_task,omitempty"`，**两条**解码路径都要抄：
+           内存 entry 那条（`LoadProjectConversationHistory`）和 tab 快照那条
+           （`projectConversationHistoryFromTabSession`）—— wire 自动带上；
+        7. 前端：**这一步已经做完**（2026-12-06 第六轮）——
+           `components/layout/useTaskRemoteControl.ts` 的 `RemoteTaskMessage`
+           加 `host_task?`（wire 是 snake_case，跟 `local_file_paths` 一致），
+           `components/layout/TaskMachineBar.tsx` 的远端消息映射把它读成
+           `hostTask`，`components/layout/remoteAssistantSession.ts` 的
+           `RemoteAssistantTranscriptMessage` 加 `hostTask?`，
+           `components/ai/remoteAssistantChatNodes.tsx` 的投影把它映射成
+           `hostInitiated: true`。**不要**顺带打 `hostAuthored` ——
+           `hostRowOpensOwnTask` 碰到 `hostAuthored` 会直接返回 false，标记
+           就白打了。Go 侧的字段还没接上之前这个标记恒为 false，行为不变。
+      - **接完之后还剩一条路**（2026-12-06 第六轮）：〔MCP〕走的是 ACP 镜像那条
+        （`guiapp/mcp_tasks.go` 的 `mirrorMCPMessage` →
+        `appendHostRoundToUIState`），它写的是 UI state、不是 conversation
+        memory，远端 transcript 根本拿不到这一行 —— 那条路要单独处理。
+      - **生产方核实过了**（2026-12-06 第六轮）：`BackendDisplayText` 只有两个
+        生产者 —— `guiapp/ops_agent.go`（〔运维〕）和
+        `guiapp/github_repo_maint_run.go`；〔一键部署〕〔升级〕〔Hub 部署〕
+        〔Bot 节点〕的 display 都挂在 ops job 的 `Display` 字段上，最后也走
+        这两个口子。**〔MCP〕是另一条路**（`guiapp/mcp_tasks.go` 的
+        `mirrorMCPMessage` → `appendHostRoundToUIState`），它写的是 UI state、
+        不是 conversation memory，远端 transcript 拿不到这一行 —— 那条路要单独
+        处理。
+      - **冲突风险核实过了**（2026-12-06 第六轮）：接线的 6 个 Go 文件
+        （`corelib/agent/message.go`、`corelib/agent/conversation_memory.go`、
+        `guiapp/app_wails_bindings.go`、`guiapp/agent_loop_context.go`、
+        `guiapp/im_loop_control.go`、`guiapp/im_agent_loop_conversation.go`、
+        `guiapp/app_project_search.go`）当时在工作树里**都没有**并行改动，
+        最近写入时间落在 11/17–12/5 之间。改动全是新增字段 + 复制，默认值
+        全是 false，既有行为不变。
+      - **测试**（2026-12-06 第六轮）：`guiapp/host_task_attribution_test.go`
+        （`TestHostTaskReachesTheLoopContext` 证明标记进得了 loop context、
+        复用的 ctx 不会留 stale 标记；`TestHostTaskReachesTheStoredUserRow` 证明
+        标记真的落到了存下来的那条用户行上、人发的话不会带；
+        `TestLoadProjectConversationHistoryKeepsHostTask` 证明内存那条解码
+        路径也带得上标记；`TestProjectConversationHistoryKeepsHostTask`
+        证明 tab 快照那条解码路径带得上标记）、
+        `corelib/agent/conversation_host_task_test.go`
+        （`TestConversationEntryHostTaskStaysOutOfTheModel` 证明标记能存下来、
+        但 `ToMessage` 不会把它发给模型）。前端用例在
+        `src/components/ai/__tests__/remoteAssistantChatNodes.test.tsx`。
+      - **还有第二条解码路径**（2026-12-06 第六轮）：`app_project_search.go` 的
+        `projectConversationHistoryFromTabSession`（约 6709 行）用的是它自己的
+        匿名结构体（`host_continuation` 就在那儿），接 Go 的时候要一起加
+        `host_task`，否则重启后从 tab 快照恢复的任务会丢这个标记。
+      - **云端那半边不用改**：`MaClawSrv/cloudagent/transcript.go` 的 book 用户行
+        只由控制台自己的发送写入（`INSERT INTO messages ... role='user'`），
+        每一行都是人写的话，标记本来就在；〔云端〕也是显示用的前缀。
+    - **导出 PDF 只导出人说过的**：`chatExportTurns`（`src/components/ai/chatExport.ts`）
+      按 `kind` 跳过宿主记账行（news/trace/taskContext/chatTask/goalChecklist/
+      guideReceipt/guideRejection），现在也跳过 `hostAuthored` 的用户行 ——
+      卡片动作标签（「确认并开始」）、`/plan approve`、机器载荷。导出的是
+      「读者和人说过的话」，宿主替人发的命令不属于它。传入的 `displayMessages`
+      这条链（`collapseHostGoalChecklist` 用 spread、`collapseDuplicatePendingUnfinishedSlots`
+      只 filter）不会丢 `hostAuthored`。
+      `guideInjection`（宿主引导注入，「改为优先验证回归」）也是 `role:'user'`
+      的宿主行，已经加进 `CHAT_EXPORT_SKIP_KINDS`（2026-12-06 第六轮）。
+    - **目标行的文本要截**（2026-12-06 第四轮）：目标行每次 token flush 都重渲染，
+      而请求可能大到上兆字节（路径 dump）。老写法 `Array.from(text)` 把整个
+      字符串变成逐字符数组 —— 一次渲染一次兆字节的分配。现在用 `cutAtRune` 在
+      字形边界切（不拆代理对），DOM 里只留 `GOAL_TEXT_MAX`（600）个字符，
+      tooltip 留 `GOAL_TOOLTIP_MAX`（300）个。视觉上没变化（CSS 本来就是一行
+      + 省略号），但 DOM 里不会挂一个兆字节的文本节点。
+      清理结果按内容缓存，**键就是那一行原文**：短请求（≤2000 字符）留 64 条，
+      长请求（path dump）单独一个缓存、只留 4 条 —— 键上挂着整份 dump，缓存活得
+      比 transcript 久，不限量就会把已丢弃的请求一直攥着（2026-12-06 第六轮）。
+      `cutAtRune` 的 limit ≤ 0 要先判：`slice(0, -1)` 会砍掉最后一个字符而不是
+      整条（2026-12-06 第六轮）。
     - 文本要过 `stripUserTurnPromptArtifacts`：composer 会把
       `[用户选择的本地文件路径]` 这类宿主块拼在用户文字后面，目标行只显示人
       写的部分。清理结果按内容缓存 —— transcript 每 80ms 换一次引用。
@@ -644,9 +836,20 @@ CodingAgentProcessTimeline）：
       退回时扫轨迹里的 coding 事件（最多 12 条；styled 工具行不占这份预算），
       所以一串工具行后面的目标事件仍然找得到。
       只带附件、没有文字的一轮同样算「没有请求」—— 它结束上一轮的目标，
-      不沿用上一轮的原话。
+      不沿用上一轮的原话。判定看**消息上的 `attachments`**：composer 对「只发
+      文件」的发送给的是 `buildAttachmentDisplayText` 算出的空文本，文件挂在
+      `attachments` 上（`AIAssistantPanel.tsx` 约 6623 行），所以
+      `codingRoundGoal.ts` 的消息类型里也有 `attachments` 字段。光看文本
+      认不出：`content:''` 和 `content:'   '` 长得一样，后者既没有文字也没有
+      文件，不是一次发送，所以不结束上一轮的目标。
     - 组件入口是 `CodingAgentProcessTimeline` 的 `goalText` prop：**有值优先于
-      轨迹标题**，空值才用 `codingProcessTimelineGoal(items)`。
+      轨迹标题**，空值才用 `codingProcessTimelineGoal(items)`。    - **目标行与统计行只在渲染编码轨迹的界面出现**：三层结构（目标行 → 过程
+      → 统计汇总行）长在 `CodingAgentProcessTimeline` 里，而它只有两个调用点：
+      `AIAssistantPanel`（主面板：普通聊天/项目/专家）和
+      `remoteAssistantChatNodes`（远端/云端镜像）。群聊 `VEConversationView` 和
+      文件助手 `FileCompanionWindow` 走的是共享的 `AssistantReasoningPanel`
+      （只有思考块），**根本不渲染工具轨迹**，所以那里没有目标行、也没有统计
+      汇总行 —— 要补得先给这两个界面一条轨迹，不是目标行自己能解决的。
 - **云端 watch 快照的 parts 序号不是帧游标**：`MaClawSrv/cloudagent/stream.go`
   给快照里的思考块写死 `Seq: 1`，进度行按自己的下标写 `1..N`，而实时帧用的是
   帧游标（`lane.cursor`）。快照重建（`rebuildTrailFromSnapshot`）若把这份序号
@@ -1263,6 +1466,60 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
 - 眼睛保持两只白点（不改脸）：改脸是全局动作，而"在忙"已经有身体加速 + 光晕 +
   状态灯三重在说。对照页在 `guiapp/frontend/desktop-bot-avatar-motion.html`。
 
+## MBot 设置网络页签：分组内嵌路由列表 (guiapp/frontend)
+
+- 网络页签的路由选择（`BotNetworkSettingsDialog.tsx` 的 `RouteOptionList`）
+  画成**一个分组内嵌列表**（`.bot-net-group`）：整组一次描边、行间发丝线分隔、
+  说明与名称同行。这是 2026-12-06 的紧凑化改版（原 11 张两行卡片弹窗高过一屏）。
+  行元素仍是 `.bot-llm-dialog__option`（带 `is-selected`/`is-disabled`）——
+  测试用 `.closest('.bot-llm-dialog__option')` 定位并断言选中态，**行类名不能换**；
+  但这个类的卡片样式是模型页/本地访问页共享的，网络页的紧凑化全部通过
+  `.bot-net-group` 前缀覆盖，**不要动共享类本身**。
+- 状态药丸（`bot-network-current` / `bot-network-bot-current`）住在区块标题行
+  （`.bot-llm-dialog__section` 本就是 flex space-between，药丸居右，
+  `.bot-llm-dialog__section .bot-llm-dialog__status` 只补 align-self:center），
+  不再是标题下独立一行。`.bot-llm-dialog__status` 基类还被本地访问页的
+  `bot-local-link` 独行使用，基类的 `align-self:flex-start` 别删。
+- 「跟随账号默认」行的结果说明（`bot-network-bot-account`）渲染在该行行内
+  （`RouteOptionList` 的 `extra`，`.bot-net-note`），只在选中 default 时出现——
+  它是选择的结果，不是列表之上又一行 chrome。自定义代理表单同理住在行内。
+- 「本 MBot」段由 `.bot-net-bot` 包住（发丝线与账号段分隔），本段保存按钮
+  右对齐（`.bot-net-actions`）。两段各存各的（每页签独立保存是既有设计，
+  页脚保存只管账号段）。锁定（`botLocked`）或共用桌面时本段**不渲染保存
+  按钮**——锁说明已经在说「无法修改」，旁边再放一颗永久禁用的保存是死控件。
+- **段标题带 MBot 的名字**（2026-12-06 用户指出「本 MBot」不知道是哪个）：
+  标题走 `labels.botTitleFor(name)`（zh: `MBot「名字」`，en: `MBot "name"`），
+  工作区从 `bots` 里按 `netBotId` 查 `title` 传 `botName` prop；查不到名字
+  或没传时回退 `botTitle`（「本 MBot」）。名字是用户数据，标题 span 靠
+  `.bot-llm-dialog__section > span:first-child { min-width:0; overflow-wrap:anywhere }`
+  收缩折行，长名字不把右侧药丸挤出行（60 字名实测折行、药丸不动；模型页
+  标题是文本节点 + 按钮，不匹配这条选择器）。**决定不做弹窗内的 MBot 列表**：
+  这个弹窗总是从「当前打开的那个 MBot」进入（`openNetworkSettings` 里的
+  `selectedId`），没选 MBot 时只有账号段；弹窗内换对象会把另一份未保存的
+  表单状态搅进同一个弹窗，歧义用名字消除，不靠选择器。
+- 行悬停淡底只给可点的行：`:hover:not(.is-disabled)`（亮暗两套都有）。行上
+  `user-select: none`（连点换路由不误选说明文字），行内代理表单区例外
+  （`user-select: text`，地址要能复制）。
+- **relay 路由的名字是「经当前桌面出网」**（用户定名 2026-12-06，替换
+  「经我的 Mac 出网」——MaClaw 也跑在 Windows 上，Mac 说不过去）。「当前
+  桌面」= 你正在用的、运行 MaClaw 的这台电脑，说明文字要把它定义出来
+  （「流量从你正在用的这台电脑出去，网站看到的就是你本机的网络。」）。
+  同一轮文案改造：内置代理叫「海外代理」（与「自定义代理」对仗）、直连的
+  说明用**不绑桌面类型的中性说法**（「由桌面直接访问」——这份选项列表在内网
+  桌面下也会出现，写「云桌面」在那里是错的）、内网提示不再出现 desktopd 术语
+  （与电脑页签的「内网桌面」同一词汇；桌面页签的节点管理面面向部署者，保留
+  desktopd 是合理的）、MBot 段药丸统一为「当前生效：X」。`${mode}` 插值的
+  中文模板里不放半角空格（「账号当前是${mode}。」）。测试夹具
+  （BotSettingsDialog.test.tsx 的 networkLabels）镜像产品文案，改名字要
+  连动 `getByText` 的**精确匹配**断言（「代理」→「海外代理」那次就是漏了
+  它先红的）。
+- 视觉验证：`bot-network-preview.html` + `src/dev/botNetworkPreview.tsx`
+  （vite dev，`?theme=dark` 暗色）。三个舞台：常态（账号+MBot）、自定义代理
+  行内表单、租户锁定+内网提示。预览 HTML 用 `html body / body #root / #root #App`
+  前缀解除 App.css 钉死的固定视口（html/body/#root/#App 全是 height:100% +
+  overflow:hidden，多舞台会被裁进一屏），并把 `.modal-backdrop` 圈进舞台陈列
+  （absolute + 顶端对齐）——这些只活在预览页，别搬进产品样式。
+
 ## Top header chrome: bot 群聊/故障报告 cluster (guiapp/frontend)
 
 - The bots tab hosts 群聊 + `BugReportButton` in `MainTopHeader` (a
@@ -1423,6 +1680,127 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   whose knowledge store never came up reports `skipped`, so "searched the
   cloud library and found nothing" is never claimed for a search that never
   ran.
+- ONE computer answers, and it is named. The person may have several
+  MaClaw apps online, on different intranets, and each holds its own
+  knowledge library and its own LAN. Every local tool
+  (`local_knowledge_search`, `local_task`, `local_data_ask`,
+  `local_computer`) answers on the computer the person is TALKING FROM,
+  which the Hub stamps on the turn as `bot_sender_machine`; a call may
+  name another of their computers with `machine=` (the ids come from
+  `local_computer action=status`), and that named computer answers or
+  nobody does. Never fall back to "the newest online computer" for a
+  library read or for a tunnel: the newest computer is often the wrong
+  LAN, and an address learned on one LAN is unreachable from another.
+  The result names the computer that answered — `local_machine` in the
+  knowledge payload, and a trailing "[answered by the person's computer
+  m_...]" on a task, data-ask or local_computer result — so the bot can
+  tell the person which of their computers a note came from, and which
+  computer a tunnel was opened on. Hub fills the answering machine into
+  every relay reply (`relayMachineField`), so the srv never has to
+  guess.
+- A LIST IS IN THE ORDER IT WAS MADE. `Broker.List`
+  (corelib/localrelay) returns the person's grants in minting order, not
+  in the order the map happens to walk and not by timestamp: two grants
+  minted in the same clock tick share their `Created`, and sorting by
+  time alone then left the two tunnels changing places from one listing
+  to the next, which read as "the tunnel I opened is gone". Every grant
+  carries a `seq` for that. A caller that reads a grant list by index
+  gets minting order.
+- TESTS BRING THE COMPUTERS ONLINE ONE AT A TIME. The broker keeps the
+  links in attach order and the newest link answers, so a test attaches
+  one computer, waits until that computer IS the newest one, and only
+  then attaches the next: two attaches at once left the order to the
+  scheduler and the oldest computer sometimes answered as the newest.
+  The wait names the computer, a count is not enough. And the broker is
+  kept in a local variable: a goroutine that reads the package variable
+  may start after another test swapped it, and would then attach to that
+  test's broker under the same key and answer for it.
+- AN INTRANET ADDRESS BELONGS TO ONE COMPUTER. The person may have several
+  computers on different LANs, and "192.168.1.155" means one computer's
+  neighbour, not everybody's. `local_computer action=find_host host=<addr>
+  [port=]` asks every online computer whether it can reach that address and
+  answers with the one that can: `localRelayFindHost`
+  (MaClawSrv/desktop_local_relay.go) probes every computer IN PARALLEL (an
+  unreachable computer waits for a TCP timeout, and one after another would
+  make the bot wait for every dead one in turn), and the probes go through
+  `localRelayProbeOp`, not `localRelayCall`, because the answer cell
+  belongs to one computer and the probes write to many. The probe is the
+  `reach_check` relay op, which is a real TCP dial (`localrelay.OpDial`)
+  on the hub (hub/internal/httpapi/local_relay_handler.go) -- `OpCheckDial`
+  only classifies an address and would not prove the computer can reach it.
+  A new op would be unknown to an old GUI, so the reach probe reuses an op
+  that already exists. A failed probe still names the computer it asked, so
+  "nobody can reach it" is answerable per machine. The bot then opens the
+  tunnel with an explicit `machine=` for the computer that owns the address.
+- A COMPUTER THAT DID NOT ANSWER IS NOT A COMPUTER THAT CANNOT REACH IT. The
+  reach probe proves two different things, and only one of them is "cannot
+  reach": a computer that ANSWERED that it could not connect. A computer that
+  was asleep, busy, offline, or whose network relay is off for bots proves
+  only that nobody answered -- and "cannot reach it" would be a claim the
+  probe never made. The bot would then tunnel through the wrong computer, or
+  tell the person an address is unreachable when it was never tried.
+  `localRelayProbeVerdict` (MaClawSrv/desktop_local_relay.go) tells the two
+  apart, and a probe that learned nothing is reported as unknown, not as a
+  negative.
+- A RESULT THAT IS JSON STAYS JSON. The relay says which computer answered by
+  adding ONE FIELD to a JSON result (`answered_by_machine`,
+  `localRelayAnnotateMachine`), not by appending a line of text: a line
+  after a JSON object makes the object unreadable, and the task tools hand
+  their result to the model as JSON. A plain text result still gets the line.
+- A BIG LIBRARY IS ASKED FOR IN BATCHES. The computer of every note is read
+  with one IN query (`sourceMachineRecords`), and a library holds thousands
+  of notes: one statement with thousands of placeholders is more than SQLite
+  takes, so the ids are asked for in batches (`sourceMachineBatchSize`).
+- A NOTE NAMES THE COMPUTER IT WAS WRITTEN ON. The cloud library holds the
+  notes of every computer the person owns, and a note that mentions an
+  intranet address only means something on the computer it was written on.
+  `knowledge.Source.MachineID` is that name. It lives in a table BESIDE the
+  source rows (`knowledge_source_machines`,
+  corelib/knowledge/source_machines.go) and not in a column of
+  `knowledge_sources`: the source rows are read by many queries that spell
+  out their columns, and a column there would have to travel through every
+  one of them. The store stamps the computer it belongs to (`SetMachineID`,
+  set by the GUI at `openKnowledgeStore` from the machine id the Hub knows
+  this computer by), the sync package carries the machine of every note
+  (`machine_id` in the `maclaw.knowledge.package` format), and the
+  receiving side keeps it. There are TWO levels, and they are not the same:
+  the note's OWN answer about where it was written, and the RECEIVER's
+  guess. The import states the origin of every note it carries
+  (`MachineKnown` on TextSaveRequest/URLSaveRequest): a stated origin is
+  authoritative and replaces a wrong attribution, so a note that was
+  guessed wrong is corrected as soon as its origin becomes known. A guess
+  never replaces a computer that is already on record: a note synced from
+  another computer keeps that computer when the person saves the same text
+  again on the machine in front of them. A note with no computer (the
+  cloud's own note) names none. The notes that were in a library before any
+  computer was recorded were written on the computer that holds that
+  library, so the app names them ONCE when it opens it
+  (`StampUnnamedSources`, one time per library, recorded in
+  `knowledge_meta`). The payload's `local_machine` names
+  the computer that ANSWERED; the per-hit `source_machine` names the
+  computer the note LIVES ON. They are different facts, and a reply that
+  mixes them up points the person at the wrong machine.
+- A NOTE THAT CANNOT SAY WHERE IT WAS WRITTEN IS NOT CLAIMED BY THE
+  COMPUTER THAT RECEIVED IT. A computer whose app is too old to stamp its
+  notes sends a package without a machine. The computer that receives that
+  package must not put its own name on the note: the note says "I do not
+  know where I was written", and that is true. A note that mentions an
+  intranet address and names the wrong computer sends the bot to a network
+  where that address does not exist -- the exact failure this whole feature
+  exists to prevent. An empty machine in a package is "unknown", never
+  "yours".
+- A NOTE THAT CANNOT SAY WHERE IT WAS WRITTEN IS RECORDED AS UNKNOWN, NOT LEFT
+  BLANK. The blank IS the record. An import that carries no machine writes an
+  empty machine on purpose, so the guess of the computer that received the
+  note cannot take it over later: a guess never replaces a computer that is
+  already on record, and it finds the empty record already there. An empty
+  record never replaces a concrete computer that is on record either -- a
+  concrete origin is better than no answer, and only a known origin may
+  correct it. Three cases, one rule each: an unknown origin leaves an empty
+  record; a known origin writes the real computer and replaces a wrong one;
+  the receiving computer's guess writes only where nothing is on record. A
+  note written here that then arrives again from a computer which cannot say
+  where it was written keeps this computer.
 - Windows c: full + go test link failures: cmd/link writes its go.o to
   `os.MkdirTemp` (%TMP%), NOT GOTMPDIR — set TEMP+TMP+GOTMPDIR together to a
   drive with space (D:\gotmp) or the guiapp test binary link dies with
@@ -4148,12 +4526,13 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **设备名/分辨率也不是按钮**（同日追加）：`DesktopBotAndroidScreen` 的 meta 行原来给设备名
   （Android 平板）和分辨率（1920×1200）挂 `.desktop-bot-android__chip`——底色 `--mc-wait-bg`、
   边框 `--mc-wait-border`、999px 圆角与上方模式按钮 `.desktop-bot-android__mode-btn` **完全同套**，
-  只差 1px 字号，整行读起来是四个按钮。现改成 `.desktop-bot-android__fact` 纯文本
+  只差 1px 字号和 2px 内边距，整行读起来是四个按钮。现改成 `.desktop-bot-android__fact` 纯文本
   （`--theme-text-muted`、无边/无底/无圆角，两个 fact 之间用 `·` 伪元素分隔）；
   药丸样式只留给告警 chip（`is-stale` 画面过期 / `is-error` 按键未送达）——红色本来就是告警语言，
   不会与按钮混淆，必须保持醒目。放大层有对应的 `is-expanded __fact` 浅色变体。
 - 回归测试：`DesktopBotWorkspace.test.tsx`「keeps the device screen caption apart from the mode pills」
-  （平板）+ 手机用例里的修饰类断言；Linux 用例反向断言**不带**修饰类。
+  （平板）+ 手机用例里的修饰类断言（同用例还断言首 fact 是设备名、页面上**没有** `__chip`）；Linux
+  用例反向断言**不带**修饰类。
   `DesktopBotAndroidStreamLayout.test.tsx` 断言 fact 类不带 `__chip`、CSS 的 `__fact` 规则无
   background/border；`DesktopBotAndroidScreen.test.tsx` 的 stale 用例反向断言告警 chip **仍是**药丸。
 
@@ -4178,6 +4557,37 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   GET+PATCH 范式，实例已经一样就不写）。推送**必须在 `s.mu` 之外**：`createBot`/`UpdateBot`/
   `removeBot`/`RegisterLocalBot`/`RemoveLocalBot` 先注册刷新再注册 `s.mu.Unlock()`
   （defer 是 LIFO，刷新因此在解锁之后跑），`SetPrimaryBot` 改成显式解锁后再推。
+
+## 目标行归因：第八轮独立评审后的收口（guiapp/frontend + corelib/agent, 2026-12-06）
+
+- **独立评审结论 = PASS**：verifier 把 `host_task` 全链路走了一遍（Go `UserMessage.HostTask` →
+  `LoopContext.HostTask` → `ConversationEntry.HostTask` → `ProjectConversationHistoryItem.HostTask`
+  （wire 上是 snake_case 的 `host_task`）→ 前端 `RemoteTaskMessage.host_task` →
+  `TaskMachineBar` → `remoteAssistantSession` → `remoteAssistantChatNodes` 投影成
+  `hostInitiated: true`），确认**每一跳都抄了这个标志**、`ToMessage` 不会把它发给模型、
+  `prepareIMLoopContext` 每轮都重新赋值（复用的 ctx 不会留上一轮的 stale 标记）、
+  `hostOpensOwnTask` 确实在 `hostAuthored` **之前**判断。结论：无 BLOCKER、无确认的
+  SHOULD-FIX，5 条 NIT（下面四条已修，一条记录在案）。
+- **`cutAtRune` 现在按「字符」计数，不按码元**（`src/utils/textClip.ts`）：一个 emoji 算一个
+  字符，上限 300/600 是 300/600 个**字符**而不是码元；切点永远落在字符边界（代理对不拆）。
+  切法是走字符串而不是 `Array.from` 建数组：请求可能几 MB，目标行每个 token 都会重渲染。
+- **请求缓存的键就是原文，所以键会把原文钉在内存里**（`codingRoundGoal.ts`）：现在**条数**和
+  **字符数**两个预算都封顶（短缓存 64 条、长缓存 4 条，合计 ≤ 256K 字符），单条超过 64K 字符的
+  请求**不入缓存**、每次现算 —— 原文本来就在 transcript 里，缓存多留一份只是多钉住一份。
+- **「宿主公告」不等于「宿主自己开的任务」**（新增 `isHostAnnouncementText`）：整行只有一个
+  【…】公告（如 `【Horizon】` 无人值守那一轮）时，它只是会话内的记账，**不结束**当前请求；
+  带了别的话（部署、文件清单、人话）就不是公告，仍然结束请求。
+- **导出只留「人说过的话」**（`chatExport.ts`）：`hostAuthored` 的行照旧跳过；**新增**跳过
+  「宿主自己开的任务」行（`hostInitiated` 且**不是**人物来源标记，例如 `〔一键部署〕…`）；
+  `〔远控〕`/`〔云端〕`/`〔VS Code / ACP〕` 这些**人自己在别的界面说的话**照旧导出。
+- **远控会话的变更检测要看见 `hostTask`**（`remoteAssistantSession.ts` 的 session key）：
+  以前 key 里只有 role/content/reasoning/files…，只有 host_task 变了的重发会被当成「没变」吞掉。
+- **镜像 transcript 里宿主任务的真实形状**（测试钉住）：远端镜像过去的是**存档的提示词**
+  （`historyContentForPersistence(userContent)`），**没有**〔…〕标记 —— 所以远端那条只能靠
+  `host_task` 标志认，本地那条才靠〔…〕标记认。两种形状各有用例。
+- **仍未闭合**：〔MCP〕镜像那条路走的是 UI state 不是 conversation memory，远端 transcript 拿不到
+  那一行，`host_task` 覆盖不到它；群聊 `VEConversationView` 与文件助手 `FileCompanionWindow`
+  仍只有思考块、没有工具轨迹，目标行/统计行无处可挂。
   本机 bot 的**心跳只更新能力和 last seen，不在名册里**，所以心跳不触发刷新。
   刷新整体 8s、**每个实例 3s**：一台离线的节点不能把整次刷新耗光；整体预算要留在
   GUI「设置主 bot」的 20s 之内（`guiapp/desktop_bot_cross.go` 给这个请求 20s，Hub 之后还要再列一次 bot）。

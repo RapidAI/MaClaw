@@ -122,6 +122,11 @@ type UserMessage struct {
 	// the frontend button protocol, not a text-based heuristic.
 	UIAction bool `json:"ui_action,omitempty"`
 
+	// HostTask marks a turn the backend opened for a GUI feature of its own
+	// (a deploy, an ops run). The row belongs to the host, not to a request
+	// the person typed, so a transcript must not present it as one.
+	HostTask bool `json:"host_task,omitempty"`
+
 	// SlashCommand is set by Hub when it parses a slash command and forwards
 	// it to the device for handling (e.g. "workflow:status", "workflow:cancel").
 	SlashCommand string `json:"slash_command,omitempty"`

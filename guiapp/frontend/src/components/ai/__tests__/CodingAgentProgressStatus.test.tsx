@@ -2801,6 +2801,32 @@ describe('CodingAgentProgressStatus', () => {
         expect(goal.textContent).not.toContain('Fix the scanner CLI');
     });
 
+    it('cuts a very long goal so the row does not carry the whole request', () => {
+        // The row re-renders on every token flush. A request that runs to
+        // megabytes must not put a megabyte-sized text node in the DOM.
+        const long = '请求'.repeat(400);
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: 'goal',
+                        sequence: 1,
+                        kind: 'progress',
+                        content: 'Coding Agent Event: {"version":1,"agent":"coding","event":"task_status","phase":"running","task_id":"T1","title":"Fix the scanner CLI","turn_id":"turn-1"}',
+                        timestamp: 1_000,
+                    },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                goalText={long}
+            />,
+        );
+        const goal = screen.getByTestId('coding-agent-process-goal');
+        expect(goal.textContent!.length).toBeLessThan(700);
+        expect(goal.textContent).toContain('…');
+    });
+
     it('finds the goal behind a head of styled tool rows', () => {
         const styled = Array.from({ length: 8 }, (_, index) => ({
             id: `tool-${index}`,

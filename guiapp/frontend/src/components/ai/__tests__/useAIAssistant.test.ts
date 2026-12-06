@@ -1078,6 +1078,21 @@ describe('useAIAssistant property tests', () => {
         expect(result.current.submittedPromptAttachments).toEqual([[first], [first], [second]]);
     });
 
+    it('keeps the host-authored mark on a restored card action row', async () => {
+        // The mark is what keeps a card action label out of the goal row. It
+        // has to survive a reload, or the restored transcript reads the
+        // label as the person's request again.
+        localStorage.setItem(AI_ASSISTANT_HISTORY_STORAGE_KEY, JSON.stringify([
+            { id: 'u-1', role: 'user', content: '帮我改一下', timestamp: 1 },
+            { id: 'u-2', role: 'user', content: '确认并开始', hostAuthored: true, timestamp: 2 },
+            { id: 'a-1', role: 'assistant', content: 'done', timestamp: 3 },
+        ]));
+
+        const { result } = renderAssistantHook();
+        const restored = result.current.messages.find(m => m.id === 'u-2');
+        expect(restored?.hostAuthored).toBe(true);
+    });
+
     it('Property 3b: persisted history is restored on remount and reset by clearHistory', async () => {
         const persistedMessages = [
             { id: 'u-1', role: 'user', content: 'remember this', timestamp: 1 },
@@ -2893,6 +2908,11 @@ describe('useAIAssistant property tests', () => {
         const userRows = result.current.messages.filter(message => message.role === 'user');
         expect(userRows).toHaveLength(1);
         expect(userRows[0].content).toBe(displayText);
+        // Host-initiated here — the round did not start in this composer — but
+        // the words behind the origin marker are the person's own, so the
+        // goal row keeps them.
+        expect(userRows[0].hostInitiated).toBe(true);
+        expect(userRows[0].hostAuthored).toBeFalsy();
         expect(assistantMessages(result.current.messages)).toHaveLength(1);
 
         await act(async () => {
@@ -5799,6 +5819,29 @@ describe('useAIAssistant property tests', () => {
         expect(result.current.messages.filter(m => m.role === 'user').at(-1)?.content).toBe('\u5173\u95ed\u4efb\u52a1\u9762\u677f');
     });
 
+    it('marks a card action send as a host row so it cannot become the goal', async () => {
+        (SubmitAgentView as any).mockImplementationOnce(async () => {
+            throw new Error('legacy submit path');
+        });
+        mockSendResponse = { text: 'ok', error: '', fields: null, actions: null };
+        const { result } = renderAssistantHook({ lang: 'zh-Hans' });
+        // The hook loads the config on mount. Let that call settle here, or it
+        // resolves inside a later test and eats its one-shot config mock.
+        await act(async () => { await Promise.resolve(); });
+
+        await act(async () => {
+            await result.current.submitAgentView('plain-form', { value: 1 });
+        });
+
+        const echoed = result.current.messages.filter(m => m.role === 'user').at(-1);
+        expect(echoed?.content).toBe('提交结构化数据');
+        // The label is the host's, not something the person typed.
+        expect(echoed?.hostAuthored).toBe(true);
+        // The reader did click a button, so the row is still a new turn for
+        // the scroll follow: it must not carry the host-initiated mark.
+        expect(echoed?.hostInitiated).toBeFalsy();
+    });
+
     it('routes legacy task panel fallback injection to active desktop session', async () => {
         (SubmitAgentView as any).mockImplementationOnce(async () => {
             throw new Error('legacy submit path');
@@ -5824,6 +5867,9 @@ describe('useAIAssistant property tests', () => {
         });
         (InjectAIAssistantSupplementaryForSession as any).mockResolvedValueOnce(true);
         const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/tasks/demo' });
+        // The hook loads the config on mount. Let that call settle here, or it
+        // resolves inside a later test and eats its one-shot config mock.
+        await act(async () => { await Promise.resolve(); });
 
         await act(async () => {
             await result.current.submitAgentView('plain-form', { value: 1 });
@@ -5833,7 +5879,41 @@ describe('useAIAssistant property tests', () => {
         expect(injected?.content).toContain('__agent_view_submit__');
         // Machine payload, not something the person typed: the goal row and
         // the session's user turns must not pick it up.
+        expect(injected?.hostAuthored).toBe(true);
         expect(injected?.hostInitiated).toBe(true);
+    });
+
+    it('marks a host-authored send without making it host-initiated', async () => {
+        // The plan gate sends "/plan approve" on the person's behalf. The
+        // label is the host's, so the goal row must skip it — but the reader
+        // did act, so the row is still a new turn for the scroll follow.
+        const { result } = renderAssistantHook({ lang: 'zh-Hans' });
+        await act(async () => { await Promise.resolve(); });
+
+        await act(async () => {
+            await result.current.sendMessage('/plan approve', { hostAuthored: true });
+        });
+
+        const sent = result.current.messages.filter(m => m.role === 'user').at(-1);
+        expect(sent?.content).toBe('/plan approve');
+        expect(sent?.hostAuthored).toBe(true);
+        expect(sent?.hostInitiated).toBeFalsy();
+    });
+
+    it('marks a start-new-task send so it cannot inherit the request in progress', async () => {
+        // The reader chose to start a task of its own. The backend fences the
+        // old task, so the round it opens must not show the request that was
+        // in progress when it started.
+        const { result } = renderAssistantHook({ lang: 'zh-Hans' });
+        await act(async () => { await Promise.resolve(); });
+
+        await act(async () => {
+            await result.current.sendMessage('开始一个新任务', { uiAction: true, startNewTask: true });
+        });
+
+        const sent = result.current.messages.filter(m => m.role === 'user').at(-1);
+        expect(sent?.content).toBe('开始一个新任务');
+        expect(sent?.hostOpensOwnTask).toBe(true);
     });
 
     it('keeps a steer the person typed out of the host rows', async () => {
@@ -5850,6 +5930,7 @@ describe('useAIAssistant property tests', () => {
         const steered = result.current.messages.filter(m => m.role === 'user').at(-1);
         expect(steered?.content).toBe('帮我先看日志');
         expect(steered?.hostInitiated).toBeFalsy();
+        expect(steered?.hostAuthored).toBeFalsy();
     });
 
     it('keeps an explicit supplementary owner across active-session changes', async () => {

@@ -1921,6 +1921,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             const sent = await sendMessageForTabRef.current?.(cmd, {
                 tabId: activeTab.id,
                 project_path: projectPath,
+                // "/plan approve" is the host's command, not something the
+                // person typed. It must not become the goal of the round it
+                // opens — the goal stays the request the plan came from.
+                hostAuthored: true,
             });
             // false (lease, history clear, ACP) and a missing sender both mean
             // the plan command never started. Falling through still reads

@@ -24,6 +24,10 @@ type LoopContext struct {
 	Kind        LoopKind // Chat or Background
 	SlotKind    SlotKind // Coding, Scheduled, Auto (Background only)
 	Description string   // human-readable task description
+	// HostTask marks this turn as one the backend opened for the GUI (a
+	// deploy, an ops run). The row belongs to the host, not to the person,
+	// so the transcript must not present it as a request.
+	HostTask bool
 
 	mu            sync.RWMutex
 	maxIterations int // current max iterations for this loop

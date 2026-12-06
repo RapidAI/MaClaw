@@ -24,6 +24,17 @@ describe("chatSessionLocatorTurns", () => {
         expect(turns.map((turn) => turn.id)).toEqual(["ask", "cont", "letter", "again"]);
     });
 
+    it("drops a host-written row the reader did not type", () => {
+        // A card action label ("确认并开始") and a plan-gate command are the
+        // host's words, not a turn the person asked for.
+        const turns = chatSessionLocatorTurns([
+            { id: "ask", role: "user", content: "帮我改一下" },
+            { id: "card", role: "user", content: "确认并开始", hostAuthored: true },
+            { id: "cont", role: "user", content: "继续" },
+        ]);
+        expect(turns.map((turn) => turn.id)).toEqual(["ask", "cont"]);
+    });
+
     it("uses the file name when the turn has no typed text", () => {
         const turns = chatSessionLocatorTurns([
             {

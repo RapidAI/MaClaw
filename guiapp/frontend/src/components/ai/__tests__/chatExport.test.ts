@@ -65,6 +65,53 @@ describe("chatExportTurns", () => {
         expect(turns[0].content).not.toContain("D:\\work\\shot.png");
     });
 
+    it("leaves out the rows the host wrote", () => {
+        // A card action label, a plan-gate command and a machine payload are
+        // the host's words. The reader did not type them, so they are not
+        // part of the conversation they share.
+        const turns = chatExportTurns([
+            message({ role: "user", content: "正文" }),
+            message({ role: "user", content: "确认并开始", hostAuthored: true }),
+            message({ role: "user", content: "/plan approve", hostAuthored: true }),
+            message({ role: "user", content: '__agent_view_submit__ {"form":"x"}', hostAuthored: true }),
+            message({ role: "assistant", content: "回答" }),
+        ]);
+        expect(turns).toEqual([
+            { role: "user", content: "正文" },
+            { role: "assistant", content: "回答" },
+        ]);
+    });
+
+    it("leaves out a guide injection", () => {
+        // A guide injection steers the running turn. The person did not
+        // type it, so it is not part of the conversation they share.
+        const turns = chatExportTurns([
+            message({ role: "user", content: "先修好缓存" }),
+            message({ role: "user", content: "改为优先验证回归", kind: "guideInjection" }),
+            message({ role: "assistant", content: "回答" }),
+        ]);
+        expect(turns).toEqual([
+            { role: "user", content: "先修好缓存" },
+            { role: "assistant", content: "回答" },
+        ]);
+    });
+
+    it("leaves out a task the machine opened on its own", () => {
+        // A deploy row carries the host's own words. The words the person
+        // typed on another surface are theirs, so that row stays.
+        const turns = chatExportTurns([
+            message({ role: "user", content: "正文" }),
+            message({ role: "user", content: "〔一键部署〕在 root@host 上部署 MaClawSrv", hostInitiated: true }),
+            message({ role: "user", content: "〔远控〕北京天气，生成pdf", hostInitiated: true }),
+            message({ role: "assistant", content: "回答" }),
+        ]);
+        expect(turns).toEqual([
+            { role: "user", content: "正文" },
+            { role: "user", content: "〔远控〕北京天气，生成pdf" },
+            { role: "assistant", content: "回答" },
+        ]);
+    });
+
     it("keeps an attachment-only send as a file line", () => {
         const turns = chatExportTurns([
             message({

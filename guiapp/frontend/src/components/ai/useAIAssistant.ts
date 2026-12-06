@@ -163,6 +163,12 @@ interface SendMessageOptions {
     dismissRecoverableSessionID?: string;
     lang?: string;
     uiAction?: boolean;
+    /**
+     * Mark the outgoing row as host-written text. Used by commands the host
+     * sends on the person's behalf (a plan-gate /plan approve) whose label
+     * is not something the person typed.
+     */
+    hostAuthored?: boolean;
     displayText?: string;
     /** Attachment metadata for the UI only; the original paths stay in text. */
     displayAttachments?: ChatAttachment[];
@@ -585,7 +591,7 @@ export interface ChatMessage {
     // Legacy receipt kinds remain parseable so stale local history does not
     // break after upgrade. guideInjection marks a user bubble that steered the
     // running turn rather than starting an independent turn.
-    kind?: 'news' | 'trace' | 'taskContext' | 'guideReceipt' | 'guideRejection' | 'guideInjection' | 'chatTask' | 'goalChecklist';
+    kind?: 'news' | 'trace' | 'taskContext' | 'guideReceipt' | 'guideRejection' | 'guideInjection' | 'chatTask' | 'goalChecklist' | 'btwQuery';
     /** Background chat task card. The foreground turn stays free while this runs. */
     chatTask?: import("./chatTaskModel").ChatTaskView;
     content: string;
@@ -654,6 +660,19 @@ export interface ChatMessage {
      * scrolled-up reader back to the tail.
      */
     hostInitiated?: boolean;
+    /**
+     * The words in this row are the host's, not a person's request: a card
+     * action label, a machine payload, a plan-gate command. Separate from
+     * hostInitiated, which only says the reader did not type the row here.
+     * The goal row reads this one: a host label is never the round's goal.
+     */
+    hostAuthored?: boolean;
+    /**
+     * The row opens a task of its own: the reader chose "start a new task",
+     * so the backend fences the old task and the round it opens is about
+     * something else. The request in progress ends there.
+     */
+    hostOpensOwnTask?: boolean;
     /** A remote/cloud user row parked in the send queue; cleared when its turn starts. */
     queued?: boolean;
     /** Host assignment for one goal stage, shown above that stage's process and report. */
@@ -7301,6 +7320,17 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             sessionKey,
             tabId: options?.tabId,
             timestamp: Date.now(),
+            // A card action sends a command with the host's own label ("确认并
+            // 开始", "提交结构化数据"). The person clicked a button; the words
+            // are the host's, so this row is not a request they typed and it
+            // must not become the goal of the round it opens. It stays a
+            // plain user row otherwise: the reader did act, so the scroll
+            // follow still treats it as a new turn.
+            ...(options?.uiAction === true || options?.hostAuthored === true ? { hostAuthored: true } : {}),
+            // "Start a new task" ends the task in progress: the backend
+            // fences the old task relation, so the round it opens must not
+            // inherit the request that was in progress when it started.
+            ...(options?.startNewTask === true ? { hostOpensOwnTask: true } : {}),
         };
         // A busy foreground used to hide the submitted text until the wait
         // resolved — behind goal continuation rounds that can run for many
@@ -7619,7 +7649,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         if (!trimmedQuery) {
             // Show usage help as a local message - no backend call needed.
             setMessages(prev => [...prev,
-                { id: nextId(), role: 'user' as const, content: '/btw', sessionKey, timestamp: Date.now() },
+                { id: nextId(), role: 'user' as const, kind: 'btwQuery' as const, content: '/btw', sessionKey, timestamp: Date.now() },
                 { id: nextId(), role: 'assistant' as const, content: 'Usage: /btw <query>\n\nExamples:\n  /btw latest Go changes\n  /btw React 19 major changes\n  /btw what framework does this project use?', sessionKey, timestamp: Date.now() },
             ]);
             return;
@@ -7633,6 +7663,10 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         const userMsg: ChatMessage = {
             id: userMsgId,
             role: 'user',
+            // A side query beside the work, not the round's request. The kind
+            // is what keeps it out of the goal row — the text alone cannot
+            // tell it apart from a /btw the person sent as a real request.
+            kind: 'btwQuery',
             content: '/btw ' + trimmedQuery,
             sessionKey,
             timestamp: Date.now(),
@@ -8462,7 +8496,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     // injectSupplementary sends a supplementary message into the running
     // agent loop without cancelling it. An explicit session owner prevents
     // async callers from following a later tab switch into the wrong loop.
-    const injectSupplementary = useCallback(async (text: string, sessionKey?: string, options?: { hostInitiated?: boolean }): Promise<boolean> => {
+    const injectSupplementary = useCallback(async (text: string, sessionKey?: string, options?: { hostAuthored?: boolean }): Promise<boolean> => {
         try {
             const normalizedSessionKey = sessionKey?.trim() || activeSessionKeyForEvents().trim() || 'desktop-user';
             const accepted = await InjectAIAssistantSupplementaryForSession(text, normalizedSessionKey);
@@ -8476,10 +8510,10 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                     ...createUserMessage(text, normalizedSessionKey),
                     // A host-written payload (a structured-form submit, a task
                     // panel dismiss, a backend continuation) is not something
-                    // the person typed. The flag keeps it out of the goal row
+                    // the person typed. The flags keep it out of the goal row
                     // and out of the session's user turns. A steer the person
                     // typed keeps the default and stays a request.
-                    ...(options?.hostInitiated ? { hostInitiated: true } : {}),
+                    ...(options?.hostAuthored ? { hostInitiated: true, hostAuthored: true } : {}),
                     requestId: requestId || undefined,
                 })));
             }
@@ -8647,7 +8681,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 && !response.error
             ) {
                 const continuation = response.text;
-                const injected = await injectSupplementary(continuation, submitRoundSessionKey, { hostInitiated: true });
+                const injected = await injectSupplementary(continuation, submitRoundSessionKey, { hostAuthored: true });
                 if (!injected) {
                     await sendMessage(continuation, {
                         uiAction: true,
@@ -8671,7 +8705,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // Older desktop bindings may not expose the structured task-panel API yet.
         }
         const message = `__agent_view_submit__ ${payload}`;
-        const injected = await injectSupplementary(message, undefined, { hostInitiated: true });
+        const injected = await injectSupplementary(message, undefined, { hostAuthored: true });
         if (!injected) {
             await sendMessage(message, {
                 uiAction: true,
@@ -8714,7 +8748,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // Older desktop bindings may not expose the structured task-panel API yet.
         }
         const message = `__agent_view_dismiss__ ${payload}`;
-        const injected = await injectSupplementary(message, undefined, { hostInitiated: true });
+        const injected = await injectSupplementary(message, undefined, { hostAuthored: true });
         if (!injected) {
             await sendMessage(message, {
                 uiAction: true,

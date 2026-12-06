@@ -23,6 +23,12 @@ export type RemoteAssistantTranscriptMessage = {
     liveThinking?: boolean;
     /** User row parked in the cloud send queue; cleared when its turn starts. */
     queued?: boolean;
+    /**
+     * The controlled machine opened this turn as a host task of its own (a
+     * deploy, an ops run). It is the host's row, not a request the person
+     * typed.
+     */
+    hostTask?: boolean;
     /** Tool calls folded from styled progress lines, same as a local turn. */
     toolCalls?: AssistantToolCall[];
     /** Ordered thinking+tool trail of the mirrored coding round (frame order). */
@@ -1096,7 +1102,7 @@ function sessionKey(session: RemoteAssistantSession | null) {
         session.syncing ? 'sync' : '',
         session.workbench ? JSON.stringify(session.workbench) : '',
         session.cloudWorkflow ? JSON.stringify(session.cloudWorkflow) : '',
-        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
+        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
     ].join('\n');
 }
 

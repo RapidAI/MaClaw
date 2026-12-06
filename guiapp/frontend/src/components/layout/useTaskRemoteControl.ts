@@ -38,6 +38,12 @@ export type RemoteTaskMessage = {
     reasoning_content?: string;
     /** Files this turn produced on the controlled machine. Fetch bytes via the fetch_file op; they are not local paths. */
     local_file_paths?: string[];
+    /**
+     * The controlled machine opened this turn as a host task of its own (a
+     * deploy, an ops run). The row is the host's, not a request the person
+     * typed, so the round it opens must not inherit the request in progress.
+     */
+    host_task?: boolean;
 };
 
 export type RemoteTaskArtifact = {

@@ -1,5 +1,6 @@
 import type { ChatMessage } from "./useAIAssistant";
 import { completedAssistantSummary } from "./assistantToolCall";
+import { isPersonOriginText } from "./codingRoundGoal";
 import { userTurnDisplayView } from "./userTurnDisplay";
 
 /** One transcript turn handed to the PDF exporter. Mirrors main.ChatExportTurn. */
@@ -22,6 +23,7 @@ const CHAT_EXPORT_SKIP_KINDS = new Set([
     "goalChecklist",
     "guideReceipt",
     "guideRejection",
+    "guideInjection",
 ]);
 
 function attachmentLabel(filePath: string, fileName?: string): string {
@@ -39,12 +41,25 @@ function attachmentLabel(filePath: string, fileName?: string): string {
  * bubble peels them, and attached files are named on their own line. An
  * assistant turn exports the answer the reader saw — for a tool-using turn
  * that is the terminal reply, not the live tool transcript.
+ *
+ * Rows the host wrote are left out: a card action label, a plan-gate
+ * command, a machine payload. The reader did not type them, and a document
+ * they share is a record of what they said.
  */
 export function chatExportTurns(messages: readonly ChatMessage[]): ChatExportTurn[] {
     const turns: ChatExportTurn[] = [];
     for (const message of messages) {
         if (!message || CHAT_EXPORT_SKIP_KINDS.has(message.kind || "")) continue;
         if (message.role === "user") {
+            // The host's own words: a card action label ("确认并开始"), a
+            // plan-gate command, a machine payload. The reader did not type
+            // them, so they have no place in a document they share.
+            if (message.hostAuthored) continue;
+            // A round the machine opened on its own (a deploy, an ops run)
+            // carries the host's own words. The words the person typed on
+            // another surface — the controller, the editor, the cloud
+            // console — are theirs, and those rows stay in the export.
+            if (message.hostInitiated && !isPersonOriginText(message.content || "")) continue;
             const view = userTurnDisplayView(message.content || "", message.attachments);
             const text = view.text.trim();
             const files: string[] = [];

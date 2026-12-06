@@ -43,4 +43,56 @@ describe('useRemoteAssistantChatNodes', () => {
         const goal = screen.getByTestId('coding-agent-process-goal');
         expect(goal.textContent || '').toContain('帮我把远端的构建脚本修好');
     });
+
+    it('does not let a mirrored host task inherit the request in progress', () => {
+        // The controlled machine opened a task of its own (a deploy, an ops
+        // run). The round it opens is about something else, so it gets no
+        // goal of its own and the earlier request stays with its own round.
+        //
+        // The mirrored row carries the stored prompt of that task, not a
+        // marked display text: the flag is what identifies it.
+        const base = session();
+        const withHostTask = {
+            ...base,
+            messages: [
+                ...base.messages,
+                { role: 'user', content: '在 root@host 上部署 MaClawSrv，按安装文档执行。', hostTask: true },
+                {
+                    role: 'assistant',
+                    content: '',
+                    codingTimeline: [
+                        { id: 't2', sequence: 1, kind: 'thinking', content: '开始部署。', timestamp: 2 },
+                    ],
+                },
+            ],
+        } as unknown as RemoteAssistantSession;
+        render(<Harness session={withHostTask} />);
+        const goals = screen.getAllByTestId('coding-agent-process-goal');
+        expect(goals).toHaveLength(1);
+        expect(goals[0].textContent || '').toContain('帮我把远端的构建脚本修好');
+    });
+
+    it('does not let a mirrored host task with a marked display text inherit the request', () => {
+        // The same host task as the panel shows it: the host's own words
+        // behind its own marker. It opens a task of its own either way.
+        const base = session();
+        const withHostTask = {
+            ...base,
+            messages: [
+                ...base.messages,
+                { role: 'user', content: '〔一键部署〕在 root@host 上部署 MaClawSrv', hostTask: true },
+                {
+                    role: 'assistant',
+                    content: '',
+                    codingTimeline: [
+                        { id: 't2', sequence: 1, kind: 'thinking', content: '开始部署。', timestamp: 2 },
+                    ],
+                },
+            ],
+        } as unknown as RemoteAssistantSession;
+        render(<Harness session={withHostTask} />);
+        const goals = screen.getAllByTestId('coding-agent-process-goal');
+        expect(goals).toHaveLength(1);
+        expect(goals[0].textContent || '').toContain('帮我把远端的构建脚本修好');
+    });
 });

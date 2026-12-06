@@ -281,7 +281,14 @@ func (h *IMMessageHandler) buildAgentLoopConversationStart(loopID, userID, userT
 
 	userContent := buildUserContentWithPreparedLocalAttachments(userText, attachments, cfg.Protocol, cfg.SupportsVision, h.app, onProgress, allowLocalAttachmentStaging, true, cfg.EffectiveContextTokens())
 	conversation = append(conversation, map[string]interface{}{"role": "user", "content": userContent})
-	history = append(history, agent.ConversationEntry{Role: "user", Content: historyContentForPersistence(userContent)})
+	history = append(history, agent.ConversationEntry{
+		Role:    "user",
+		Content: historyContentForPersistence(userContent),
+		// A turn the backend opened for the GUI (a deploy, an ops run) is the
+		// host's own task. The stored row says so, so a mirrored transcript
+		// does not present it as a request the person typed.
+		HostTask: ctx != nil && ctx.HostTask,
+	})
 	consentNote := shortConsentContinuesHere(semantic, history[:len(history)-1], planClosed)
 	if consentNote != "" {
 		conversation = append(conversation, map[string]string{"role": "system", "content": consentNote})

@@ -109,6 +109,10 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 remoteWorkspaceDownload: localFilePaths.length && remoteChat.cloud ? remoteWorkspaceDownload : undefined,
                 fields: message.fields,
                 queued: message.queued || undefined,
+                // A host task on the controlled machine (a deploy, an ops run)
+                // is a task of its own: the round it opens must not inherit
+                // the request that happened to be in progress.
+                hostInitiated: message.hostTask ? true : undefined,
                 toolCalls: message.toolCalls,
                 codingTimeline: message.codingTimeline,
                 confirmation: message.confirmation ? { id: message.confirmation.id, summary: message.confirmation.summary || message.content || '' } : undefined,

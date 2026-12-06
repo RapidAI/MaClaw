@@ -29,6 +29,8 @@ export interface ChatSessionLocatorMessage {
     role?: string;
     content?: string;
     hostInitiated?: boolean;
+    /** The words are the host's (a card action label, a machine payload). */
+    hostAuthored?: boolean;
     kind?: string;
     timestamp?: number;
     attachments?: ReadonlyArray<{ fileName?: string; filePath?: string; extension?: string; isImage?: boolean }>;
@@ -93,6 +95,7 @@ function sameLocatorUser(prev: ChatSessionLocatorMessage, next: ChatSessionLocat
     if (prev === next) return true;
     if (locatorUserId(prev) !== locatorUserId(next)) return false;
     if (!!prev.hostInitiated !== !!next.hostInitiated) return false;
+    if (!!prev.hostAuthored !== !!next.hostAuthored) return false;
     if ((prev.kind || "") !== (next.kind || "")) return false;
     if ((prev.content || "") !== (next.content || "")) return false;
     const left = prev.attachments || [];
@@ -169,7 +172,7 @@ export function chatSessionLocatorTurns(messages: readonly ChatSessionLocatorMes
     const seen = new Set<string>();
     for (const message of messages) {
         const id = String(message?.id || "").trim();
-        if (!id || seen.has(id) || message?.role !== "user" || message.hostInitiated) continue;
+        if (!id || seen.has(id) || message?.role !== "user" || message.hostInitiated || message.hostAuthored) continue;
         if (message.kind === "goalChecklist" || isHostGoalChecklistText(message.content || "")) continue;
         const view = userTurnDisplayView(message.content || "", locatorAttachments(message));
         const typed = chatSessionLocatorLabel(view.text);

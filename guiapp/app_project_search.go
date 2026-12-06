@@ -283,6 +283,10 @@ type ProjectConversationHistoryItem struct {
 	ToolName    string `json:"tool_name,omitempty"`
 	ToolOutcome string `json:"tool_outcome,omitempty"`
 	FailureKind string `json:"failure_kind,omitempty"`
+	// HostTask marks a user row the host opened as a task of its own (a
+	// deploy, an ops run). The controlling desktop reads it to end the
+	// request in progress instead of presenting the row as a request.
+	HostTask bool `json:"host_task,omitempty"`
 }
 
 // ProjectWorkflowState is a compact workflow snapshot attached to a
@@ -6625,6 +6629,7 @@ func (a *App) LoadProjectConversationHistory(projectPath string) []ProjectConver
 			LocalFilePaths:   append([]string{}, entry.LocalFilePaths...),
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, entry.FinishReason, entry.ToolCalls),
 			hostContinuation: entry.HostContinuation,
+			HostTask:         entry.HostTask,
 		}, entry.TerminalClass, ""))
 	}
 	items = visibleProjectConversationHistory(items)
@@ -6729,6 +6734,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			ToolCalls         interface{} `json:"tool_calls"`
 			ToolCallsCamel    interface{} `json:"toolCalls"`
 			HostContinuation  bool        `json:"host_continuation"`
+			HostTask          bool        `json:"host_task"`
 			LocalFilePath     string      `json:"localFilePath"`
 			LocalFilePathAlt  string      `json:"local_file_path"`
 			LocalFilePaths    []string    `json:"localFilePaths"`
@@ -6773,6 +6779,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			LocalFilePaths:   localPaths,
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, finish, calls),
 			hostContinuation: entry.HostContinuation,
+			HostTask:         entry.HostTask,
 		}, entry.TerminalClass, status))
 	}
 	return visibleProjectConversationHistory(items)

@@ -281,7 +281,7 @@ export function TaskMachineBar({
                 const content = (message.content || '').trim();
                 const reasoning = (message.reasoning_content || '').trim();
                 const localFilePaths = (message.local_file_paths || []).map(path => String(path || '').trim()).filter(Boolean);
-                return { role: message.role, content, reasoning, localFilePaths };
+                return { role: message.role, content, reasoning, localFilePaths, hostTask: message.host_task === true };
             }).filter(message => message.content !== '' || (message.reasoning || '') !== '' || (message.localFilePaths?.length || 0) > 0),
         });
         bindRemoteAssistantActions({

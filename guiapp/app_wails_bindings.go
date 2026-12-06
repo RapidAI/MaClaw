@@ -3360,6 +3360,10 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 		DismissRecoverableSessionID: strings.TrimSpace(req.DismissRecoverableSessionID),
 		UIAction:                    req.UIAction,
 		NoWorkflowInterception:      req.NoWorkflowInterception,
+		// A turn the backend opened for the GUI (a deploy, an ops run) is the
+		// host's own task, not a request the person typed. The display text is
+		// what tells the two apart: only a backend-opened turn carries one.
+		HostTask: strings.TrimSpace(req.BackendDisplayText) != "",
 	}
 	if expertID := a.desktopTurnExpertID(req); expertID != "" {
 		msg.AssistantBinding = &agent.AssistantBinding{
