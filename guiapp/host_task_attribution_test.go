@@ -157,3 +157,36 @@ func TestProjectConversationHistoryKeepsHostTask(t *testing.T) {
 		t.Fatal("the host task row lost its mark")
 	}
 }
+
+// The MCP host turn is the host's own task: its caller is a machine, not the
+// person in front of this chat. The stored row must say so, or a mirrored
+// transcript reads the wrapped request as something the person typed, and it
+// becomes the goal of the round that follows. ACP Mode B is the opposite
+// case — the person is speaking from the editor — so that turn keeps no mark.
+func TestMCPHostTurnIsMarkedAsAHostTask(t *testing.T) {
+	if !hostTurnIsHostTask(assistantHostMCP) {
+		t.Fatal("an MCP turn is not a host task")
+	}
+	if hostTurnIsHostTask(assistantHostACP) {
+		t.Fatal("an editor turn was marked as a host task")
+	}
+	h := &IMMessageHandler{}
+	mcp := h.prepareIMLoopContext(nil, IMUserMessage{
+		UserID:   desktopUserID,
+		Platform: desktopPlatform,
+		Text:     "[MCP task]\nworkspace: D:/work\n\nUser request:\nrun a lookup",
+		HostTask: hostTurnIsHostTask(assistantHostMCP),
+	}, nil, false, false)
+	if !mcp.HostTask {
+		t.Fatal("the MCP host task mark did not reach the loop context")
+	}
+	acp := h.prepareIMLoopContext(nil, IMUserMessage{
+		UserID:   desktopUserID,
+		Platform: desktopPlatform,
+		Text:     "run the tests",
+		HostTask: hostTurnIsHostTask(assistantHostACP),
+	}, nil, false, false)
+	if acp.HostTask {
+		t.Fatal("an editor turn was marked as a host task")
+	}
+}

@@ -103,6 +103,18 @@ describe('codingRoundGoalTexts', () => {
         expect(goals.has('a2')).toBe(false);
     });
 
+    it('does not let a host task without a marker become the goal', () => {
+        // The conversation memory keeps the wrapped request, not the 〔MCP〕
+        // display row. The host mark is what keeps it out of the goal — the
+        // text alone says nothing about who opened the turn.
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: '原来的请求' },
+            { id: 'm1', role: 'user', hostInitiated: true, content: '[MCP task]\nworkspace: D:/work\n\nUser request:\n跑一次检索' },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        expect(goals.has('a1')).toBe(false);
+    });
+
     it('keeps an editor request with a base suffix as the goal', () => {
         // The editor appends the project folder to its marker.
         const goals = codingRoundGoalTexts([

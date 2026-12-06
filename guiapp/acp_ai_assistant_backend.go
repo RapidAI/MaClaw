@@ -134,6 +134,13 @@ func assistantHostProfile(v string) string {
 	return assistantHostACP
 }
 
+// hostTurnIsHostTask reports whether a turn this host opened is the host's own
+// task rather than a request the person typed. The MCP host is called by a
+// machine (an MCP client); the editor (ACP Mode B) is called by the person.
+func hostTurnIsHostTask(profile string) bool {
+	return assistantHostProfile(profile) == assistantHostMCP
+}
+
 // mcpProgrammingRuntimeTaskID is the durable ledger identity for one MCP
 // coding prompt. It is separate from the ACP hash so the two hosts cannot
 // cancel each other's tasks.
@@ -298,6 +305,14 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 		ResumeSlotID: strings.TrimSpace(req.ResumeSlotID),
 		StartNewTask: req.StartNewTask,
 		UIAction:     req.UIAction,
+		// Who opened the turn decides who owns the row. The MCP host is
+		// called by a machine, not by the person in front of this chat, so
+		// the row belongs to the host: without the mark a mirrored
+		// transcript reads the wrapped request as something the person
+		// typed, and it becomes the goal of the round that follows.
+		// ACP Mode B is the opposite case — the person is speaking from
+		// the editor — so that one keeps no mark.
+		HostTask: hostTurnIsHostTask(profile),
 	}
 
 	onProgress := func(progressText string) {

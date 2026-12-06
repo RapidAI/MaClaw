@@ -4770,6 +4770,22 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   「does not let a mirrored MCP round inherit the request in progress」+
   「keeps an editor request from a mirror round as the goal」；Go 侧
   `TestTabSnapshotDecodeKeepsTheHostMarks`。
+- **MCP 那一轮还有第二条路，它以前没有标记**：〔MCP〕轮次的**请求本身**也会进
+  模型层那份 conversation memory（`RunAIAssistantProgrammingPrompt` 构造 `IMUserMessage`），
+  而那条路只有一个 `host_task` 字段 —— 那个构造**没有**设它，所以 memory 里的那一行是
+  「人写的一行请求」。`LoadProjectConversationHistory` **优先用 memory**（内存里有轮次时
+  不用标签页快照）→ 远端 / 重启后恢复看到的 MCP 轮次仍然是「人写的请求」。
+- **现在 MCP host 的轮次带宿主标记，ACP 不带**：`acp_ai_assistant_backend.go` 的
+  `RunAIAssistantProgrammingPrompt` 按 profile 给 `IMUserMessage.HostTask` 标上
+  （`hostTurnIsHostTask`：**只有** `mcp` profile 是宿主任务；**ACP Mode B 不是** ——
+  那是人在编辑器里说话，它就是那一轮的目标）。标记经 `prepareIMLoopContext` →
+  `buildAgentLoopConversationStart` → `ConversationEntry.HostTask` →
+  `LoadProjectConversationHistory` 的 `host_task` 出去，前端 `assistantPreviewState.ts`
+  把 `host_task` 映射成 `hostInitiated`。
+- **认的是标记，不是文字**：memory 里那一行是包装体（`[MCP task] … User request: …`），
+  **没有**〔MCP〕标记 —— 只有 `host_task` 能认出它。用例：`codingRoundGoal.test.ts`
+  「does not let a host task without a marker become the goal」+ Go 侧
+  `TestMCPHostTurnIsMarkedAsAHostTask`。
 - **仍然没闭合的是「远端看不见镜像轮次」，不是归因**：`LoadProjectConversationHistory`
   **优先用 conversation memory**（模型层那份），镜像轮次只存在于标签页快照/UI state，
   所以内存里有轮次时远端根本不显示镜像轮次。要显示就得合并两个来源（去重、按时间排序），
