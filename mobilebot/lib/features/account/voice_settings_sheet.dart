@@ -313,9 +313,13 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
                         });
                       },
               ),
-              const SizedBox(height: AppSpacing.xs),
-              // The first local recognition compiles the accelerator graph,
-              // so it waits. The switch above is the way out of that wait.
+              // A gap above the footnote: the switch can carry a live
+              // line of its own (the graph is compiling), and two muted
+              // lines next to each other read as one block.
+              const SizedBox(height: AppSpacing.sm),
+              // The accelerator graph is compiled in the background, so the
+              // recognition runs on the CPU meanwhile. The switch above is
+              // how a person says "stay on the CPU".
               Text(
                 context.S.vsAccelFirstRunHint,
                 style: theme.textTheme.bodySmall?.copyWith(

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobilebot/core/locale.dart';
 import 'package:mobilebot/core/theme.dart';
-import 'package:mobilebot/features/assistant/assistant_sources.dart';
+import 'package:mobilebot/core/chat_ui.dart';
 import 'package:mobilebot/l10n/gen/app_localizations.dart';
 
 import 'l10n_test_helper.dart';
@@ -29,15 +29,15 @@ Future<void> _pump(WidgetTester tester, Widget child) =>
 /// The localized header text, read from the pumped widget's own context —
 /// the same string the block renders.
 String _headerText(WidgetTester tester) {
-  final ctx = tester.element(find.byType(AssistantSources));
+  final ctx = tester.element(find.byType(CitationBlock));
   return ctx.S.asstSourcesTitle(_rows.length);
 }
 
 void main() {
   testWidgets('empty rows render nothing at all', (tester) async {
-    await _pump(tester, const AssistantSources(rows: []));
+    await _pump(tester, const CitationBlock(rows: []));
 
-    final block = find.byType(AssistantSources);
+    final block = find.byType(CitationBlock);
     expect(find.descendant(of: block, matching: find.byType(Text)), findsNothing);
     expect(
       find.descendant(of: block, matching: find.byType(InkWell)),
@@ -50,7 +50,7 @@ void main() {
   });
 
   testWidgets('header shows the localized source count', (tester) async {
-    await _pump(tester, const AssistantSources(rows: _rows));
+    await _pump(tester, const CitationBlock(rows: _rows));
 
     final expected = _headerText(tester);
     expect(expected, isNotEmpty);
@@ -60,7 +60,7 @@ void main() {
   testWidgets('collapsed by default, tapping the header reveals the rows', (
     tester,
   ) async {
-    await _pump(tester, const AssistantSources(rows: _rows));
+    await _pump(tester, const CitationBlock(rows: _rows));
     expect(find.text('示例标题'), findsNothing);
 
     await tester.tap(find.text(_headerText(tester)));
@@ -78,7 +78,7 @@ void main() {
     tester,
   ) async {
     final opened = <String>[];
-    await _pump(tester, AssistantSources(rows: _rows, onOpen: opened.add));
+    await _pump(tester, CitationBlock(rows: _rows, onOpen: opened.add));
 
     await tester.tap(find.text(_headerText(tester)));
     await tester.pumpAndSettle();
@@ -90,7 +90,7 @@ void main() {
   });
 
   testWidgets('without onOpen the row carries no tap target', (tester) async {
-    await _pump(tester, const AssistantSources(rows: _rows));
+    await _pump(tester, const CitationBlock(rows: _rows));
 
     await tester.tap(find.text(_headerText(tester)));
     await tester.pumpAndSettle();
@@ -102,14 +102,14 @@ void main() {
   });
 
   testWidgets('keeps the expanded state across a rebuild', (tester) async {
-    await _pump(tester, const AssistantSources(rows: _rows));
+    await _pump(tester, const CitationBlock(rows: _rows));
     await tester.tap(find.text(_headerText(tester)));
     await tester.pumpAndSettle();
     expect(find.text('示例标题'), findsOneWidget);
 
     // A fresh instance of the same widget in the same slot: the disclosure
     // stays open, because the expansion state is the block's own.
-    await _pump(tester, const AssistantSources(rows: _rows));
+    await _pump(tester, const CitationBlock(rows: _rows));
     await tester.pumpAndSettle();
 
     expect(find.text('示例标题'), findsOneWidget);
@@ -120,7 +120,7 @@ void main() {
   ) async {
     await _pump(
       tester,
-      const AssistantSources(
+      const CitationBlock(
         rows: [
           SourceRow(title: '', url: 'https://example.com/a', snippet: ''),
           SourceRow(title: '有标题', url: 'example.com/x', snippet: ''),
@@ -128,7 +128,7 @@ void main() {
       ),
     );
 
-    final ctx = tester.element(find.byType(AssistantSources));
+    final ctx = tester.element(find.byType(CitationBlock));
     await tester.tap(find.text(ctx.S.asstSourcesTitle(2)));
     await tester.pumpAndSettle();
 
@@ -154,7 +154,7 @@ void main() {
                 width: 280,
                 // A fresh key per brightness: the block keeps its expansion
                 // state across rebuilds, so each round starts collapsed.
-                child: AssistantSources(
+                child: CitationBlock(
                   key: ValueKey(theme.brightness),
                   rows: _rows,
                 ),
@@ -164,7 +164,7 @@ void main() {
         ),
       );
 
-      final ctx = tester.element(find.byType(AssistantSources));
+      final ctx = tester.element(find.byType(CitationBlock));
       await tester.tap(find.text(ctx.S.asstSourcesTitle(_rows.length)));
       await tester.pumpAndSettle();
 

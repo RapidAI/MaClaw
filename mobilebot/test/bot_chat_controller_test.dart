@@ -9,6 +9,7 @@ import 'package:mobilebot/core/providers.dart';
 import 'package:mobilebot/features/bots/bot_api.dart';
 import 'package:mobilebot/features/bots/bot_chat_controller.dart';
 import 'package:mobilebot/features/bots/bot_models.dart';
+import 'package:mobilebot/features/bots/bot_poll_backoff.dart';
 import 'package:mobilebot/core/hub_config.dart';
 import 'package:mobilebot/features/bots/bots_controller.dart';
 import 'package:mobilebot/features/bots/message_order.dart';
@@ -82,12 +83,32 @@ class _FakeApi extends BotApi {
   final polledRuns = <String>[];
 
   @override
-  Future<BotReply?> pollRun(String botId, String runId) async {
+  Future<BotReply?> pollRun(
+    String botId,
+    String runId, {
+    bool trackSignal = true,
+  }) async {
     pollCalls++;
     polledRuns.add(runId);
+    pollTimes.add(DateTime.now());
     return pollAnswers.isEmpty
         ? const BotReply(text: '跑完了')
         : pollAnswers.removeAt(0);
+  }
+
+  /// When each run poll happened — the poll gaps are what the poll
+  /// cadence is measured from.
+  final pollTimes = <DateTime>[];
+
+  /// What the run reports per poll, as the state fingerprint. Null = the
+  /// run reports the same state every time (nothing moved).
+  String Function(int pollIndex)? runSignal;
+
+  @override
+  String runSignalFor(String runId) {
+    final signal = runSignal;
+    if (signal == null) return '';
+    return signal(pollCalls);
   }
 
   List<ActiveRun> runs = const [];
@@ -155,6 +176,15 @@ ProviderContainer _container(_FakeApi api) => ProviderContainer(
     sessionProvider.overrideWith(_FakeSession.new),
   ],
 );
+
+/// The gaps between run polls, in milliseconds.
+List<int> _pollGaps(_FakeApi api) {
+  final times = api.pollTimes;
+  return [
+    for (var i = 1; i < times.length; i++)
+      times[i].difference(times[i - 1]).inMilliseconds,
+  ];
+}
 
 /// Waits until [predicate] holds or the deadline passes; chat work is async.
 Future<void> _until(
@@ -1842,6 +1872,69 @@ void main() {
       timeout: const Duration(seconds: 8),
     );
     expect(container.read(botChatProvider).messages.last.content, '跑完了');
+  });
+
+  // M13：run 轮询降频。Hub 还在报状态 = 这一轮还在产出 → 少问一次；
+  // 没动静 = 可能正在写答案 → 照旧快问。短轮次全程一点不变。
+  test('a run that keeps reporting progress backs the poll off', () async {
+    BotChatController.debugPollBackoff = () => BotPollBackoff(
+          fast: const Duration(milliseconds: 100),
+          slow: const Duration(milliseconds: 800),
+          slower: const Duration(milliseconds: 1200),
+          busyAfter: const Duration(milliseconds: 500),
+          slowerAfter: const Duration(seconds: 30),
+        );
+    addTearDown(() => BotChatController.debugPollBackoff = null);
+    final api = _FakeApi()
+      ..sendResult = SendResult.admitted(
+        const BotRun(runId: 'r1', status: 'running'),
+      )
+      ..pollAnswers.addAll(List<BotReply?>.filled(60, null))
+      ..runSignal = (i) => 'step-$i';
+    final container = _container(api);
+    addTearDown(container.dispose);
+    await _until(() => !container.read(botChatProvider).loadingHistory);
+
+    await container.read(botChatProvider.notifier).send('干活');
+    await _until(
+      () => api.pollCalls >= 8,
+      timeout: const Duration(seconds: 12),
+    );
+    final gaps = _pollGaps(api);
+    // 头几轮还是快档：短轮次跟手不变。
+    expect(gaps[0], lessThan(400));
+    expect(gaps[1], lessThan(400));
+    // 跑过 busyAfter 之后降频。
+    expect(gaps.last, greaterThan(400));
+  });
+
+  test('a quiet run keeps the fast poll — the answer can land any time', () async {
+    BotChatController.debugPollBackoff = () => BotPollBackoff(
+          fast: const Duration(milliseconds: 100),
+          slow: const Duration(milliseconds: 800),
+          slower: const Duration(milliseconds: 1200),
+          busyAfter: const Duration(milliseconds: 500),
+          slowerAfter: const Duration(seconds: 30),
+        );
+    addTearDown(() => BotChatController.debugPollBackoff = null);
+    final api = _FakeApi()
+      ..sendResult = SendResult.admitted(
+        const BotRun(runId: 'r1', status: 'running'),
+      )
+      ..pollAnswers.addAll(List<BotReply?>.filled(60, null))
+      ..runSignal = (i) => 'same';
+    final container = _container(api);
+    addTearDown(container.dispose);
+    await _until(() => !container.read(botChatProvider).loadingHistory);
+
+    await container.read(botChatProvider.notifier).send('干活');
+    await _until(
+      () => api.pollCalls >= 8,
+      timeout: const Duration(seconds: 12),
+    );
+    for (final gap in _pollGaps(api)) {
+      expect(gap, lessThan(400));
+    }
   });
 
   // A desktop turn records the files it saved as paths on its own disk

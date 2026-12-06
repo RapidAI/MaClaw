@@ -70,13 +70,30 @@ class VoiceAccelSwitch extends ConsumerWidget {
 
   /// The line under the switch.
   ///
-  /// "NPU" is a promise: when it does not take effect, the person has to
-  /// be told, or the switch is a lie. The backend the engine really used
-  /// comes from the last measurement.
+  /// Two things can be said here: the graph is still compiling in the
+  /// background, or the accelerator did not take effect even though the
+  /// person asked for it. "NPU" is a promise: when it does not take
+  /// effect, the person has to be told, or the switch is a lie. The
+  /// backend the engine really used comes from the last measurement.
   Widget _note(BuildContext context, ThemeData theme, VoiceMetrics metrics) {
     return ValueListenableBuilder<int>(
       valueListenable: metrics.revision,
       builder: (context, _, _) {
+        // The graph is compiling in the background: the phone is working on
+        // it and the recognition runs on the CPU meanwhile. Nothing is
+        // asked of the person here.
+        if (metrics.npuState == 'compiling' && asr == AsrEngine.local) {
+          return Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.xs),
+            child: Text(
+              context.S.vsNpuCompiling,
+              key: const ValueKey('vs-npu-compiling'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          );
+        }
         if (value != AsrAccel.npu) return const SizedBox.shrink();
         // The switch speaks for both local engines, so both are held to it:
         // the recognition model and the voice model each name the path they

@@ -19,7 +19,8 @@ import '../../core/speech_readback.dart';
 import '../../core/speech_text.dart';
 import '../../core/voice_engine.dart';
 import '../../core/voice_session.dart';
-import '../../core/chat_ui.dart' show ChatComposer, ChatRole, MessageBubble;
+import '../../core/chat_ui.dart'
+    show ChatComposer, ChatRole, ChatTurn, chatBubbleWidthFactor;
 import '../../core/locale.dart';
 import '../../l10n/gen/app_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -895,11 +896,11 @@ class _MessageBubble extends ConsumerWidget {
     final textColor = isUser
         ? theme.colorScheme.onPrimary
         : theme.colorScheme.onSurface;
-    final bubbleWidth = MediaQuery.of(context).size.width * 0.82;
-    final bubble = MessageBubble(
+    final bubbleWidth =
+        MediaQuery.of(context).size.width * chatBubbleWidthFactor;
+    final bubble = ChatTurn(
       role: isUser ? ChatRole.user : ChatRole.assistant,
       color: message.failed ? theme.colorScheme.errorContainer : null,
-      maxWidth: bubbleWidth,
       leading: isUser
           ? null
           : Padding(

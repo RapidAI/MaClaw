@@ -38,6 +38,15 @@ const _flagged = SessionRow(
   isCurrent: true,
 );
 
+const _pinned = SessionRow(
+  id: 's5',
+  title: '置顶的会话',
+  isMain: false,
+  messageCount: 2,
+  activeTasks: 0,
+  pinned: true,
+);
+
 /// Pumps the drawer inside a drawer-sized box: the list needs a bounded
 /// height, and the rows need a narrow column to ellipsis in.
 Future<void> _pump(
@@ -48,6 +57,7 @@ Future<void> _pump(
   void Function()? onCreate,
   void Function(String id, String title)? onRename,
   void Function(String id)? onDelete,
+  void Function(String id, bool pinned)? onPin,
 }) async {
   await tester.pumpWidget(
     l10nApp(
@@ -63,6 +73,7 @@ Future<void> _pump(
               onCreate: onCreate ?? () {},
               onRename: onRename,
               onDelete: onDelete,
+              onPin: onPin,
             ),
           ),
         ),
@@ -315,5 +326,68 @@ void main() {
       ).color,
       isNot(scheme.primary),
     );
+  });
+
+  testWidgets('a pinned session says so', (tester) async {
+    await _pump(
+      tester,
+      sessions: const [_main, _second, _pinned, _third],
+      currentId: 's2',
+    );
+
+    // The mark sits in front of the title of the pinned session only.
+    expect(find.byKey(const ValueKey('session-pin-s5')), findsOneWidget);
+    expect(find.byKey(const ValueKey('session-pin-main')), findsNothing);
+    expect(find.byKey(const ValueKey('session-pin-s3')), findsNothing);
+
+    final ctx = _drawerContext(tester);
+    final mark = tester.widget<Icon>(
+      find.byKey(const ValueKey('session-pin-s5')),
+    );
+    expect(mark.semanticLabel, ctx.S.asstSessionPinned);
+  });
+
+  testWidgets('the menu offers to pin and to unpin', (tester) async {
+    final pinned = <String, bool>{};
+    await _pump(
+      tester,
+      sessions: const [_main, _second, _pinned, _third],
+      currentId: 's2',
+      onPin: (id, value) => pinned[id] = value,
+    );
+
+    final ctx = _drawerContext(tester);
+
+    // An ordinary session offers to be pinned.
+    await tester.tap(find.byKey(const ValueKey('session-menu-s2')));
+    await tester.pumpAndSettle();
+    expect(find.text(ctx.S.asstSessionPin), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('session-menu-pin')));
+    await tester.pumpAndSettle();
+    expect(pinned['s2'], isTrue);
+
+    // A pinned one offers to be unpinned.
+    await tester.tap(find.byKey(const ValueKey('session-menu-s5')));
+    await tester.pumpAndSettle();
+    expect(find.text(ctx.S.asstSessionUnpin), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('session-menu-pin')));
+    await tester.pumpAndSettle();
+    expect(pinned['s5'], isFalse);
+  });
+
+  testWidgets('without a pin callback there is no pin entry', (tester) async {
+    // The menu is there for the other actions — only the pin entry is
+    // missing.
+    await _pump(
+      tester,
+      sessions: const [_main, _second, _pinned, _third],
+      onRename: (id, title) {},
+    );
+
+    await tester.tap(find.byKey(const ValueKey('session-menu-s2')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('session-menu-rename')), findsOneWidget);
+    expect(find.byKey(const ValueKey('session-menu-pin')), findsNothing);
   });
 }

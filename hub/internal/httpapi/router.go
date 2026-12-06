@@ -1012,7 +1012,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/mobile/auth/third-party-qr-sessions", ThirdPartyQRSessionHandler())
 	mux.HandleFunc("POST /api/mobile/auth/third-party-qr-sessions/authorize", ThirdPartyQRAuthorizeHandler(identity))
 	mux.HandleFunc("POST /api/mobile/auth/third-party-qr-sessions/token", ThirdPartyQRTokenHandler())
-	mux.HandleFunc("POST /api/mobile/search", MobileSearchHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	mux.HandleFunc("POST /api/mobile/search", MobileSearchHandler(identity, botSvc, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	mux.HandleFunc("GET /api/mobile/jobs", MobileJobsHandler(identity))
 	// Hub SSH credential vault (hub_exec path).
 	mux.HandleFunc("GET /api/mobile/ssh/vault", MobileSSHVaultListHandler(identity))
@@ -1023,12 +1023,12 @@ func NewRouter(
 	// Zero-management path: host + username + password → AI assistant ssh ready.
 	mux.HandleFunc("POST /api/mobile/ssh/quick-connect", MobileSSHQuickConnectHandler(identity))
 	// Long-running official assistant jobs (async upgrade path).
-	mux.HandleFunc("GET /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
-	mux.HandleFunc("POST /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
-	mux.HandleFunc("GET /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	mux.HandleFunc("GET /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, botSvc, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	mux.HandleFunc("POST /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, botSvc, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	mux.HandleFunc("GET /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, botSvc, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	// One background task of a session can be stopped on its own; the
 	// other tasks of the session keep running.
-	mux.HandleFunc("DELETE /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	mux.HandleFunc("DELETE /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, botSvc, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	// Assistant sessions: one main session plus named sessions, shared by
 	// phone and desktop.
 	mux.HandleFunc("GET /api/mobile/agent/sessions", MobileAgentSessionsHandler(identity))

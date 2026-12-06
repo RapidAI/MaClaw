@@ -9,6 +9,7 @@ import '../../core/locale.dart';
 import '../../core/providers.dart';
 import 'bot_api.dart';
 import 'bot_models.dart';
+import 'bot_poll_backoff.dart';
 import 'bots_controller.dart';
 import 'send_trace.dart';
 
@@ -110,6 +111,21 @@ class BotChatController extends Notifier<ChatState> {
   Timer? _pollTimer;
   Timer? _syncTimer;
   Timer? _sendWatch;
+
+  /// 降频策略，按轮次记：换一轮就重来，不把上一轮的计数带过来。
+  BotPollBackoff? _pollBackoff;
+  String? _pollBackoffRunId;
+
+  /// 每一轮第一次被看见的时刻。降频档看的是这一轮跑了多久，不是盯着
+  /// 屏幕的时长 —— 人把 App 收起来再打开，不该让轮次「重新变年轻」。
+  final Map<String, DateTime> _runStartedAt = {};
+
+  /// 测试缝：换掉降频策略（测试用毫秒级的档位）。
+  @visibleForTesting
+  static BotPollBackoff Function()? debugPollBackoff;
+
+  BotPollBackoff _newPollBackoff() =>
+      debugPollBackoff?.call() ?? BotPollBackoff();
 
   /// POSTs waiting behind the one already on the wire. Each already has a
   /// pending bubble, so a second tap is visible and still gets a result.
@@ -629,7 +645,9 @@ class BotChatController extends Notifier<ChatState> {
 
   Future<void> _fetchRunMedia(String messageId, String runId) async {
     try {
-      final reply = await _api.pollRun(state.botId, runId);
+      // A one-off media probe: it must not write over the fingerprint the
+      // run watch reads.
+      final reply = await _api.pollRun(state.botId, runId, trackSignal: false);
       if (_disposed || reply == null) return;
       if (reply.images.isEmpty && reply.files.isEmpty) return;
       final index = state.messages.indexWhere((m) => m.id == messageId);
@@ -1133,10 +1151,24 @@ class BotChatController extends Notifier<ChatState> {
   void _pollRun(String runId) {
     _pollTimer?.cancel();
     final startedAt = DateTime.now();
+    // 降频策略按轮次记：换一轮就重来，别把上一轮的计数带过来。
+    if (_pollBackoffRunId != runId) {
+      final previous = _pollBackoffRunId;
+      _pollBackoffRunId = runId;
+      _pollBackoff = _newPollBackoff();
+      // 上一轮没人看了：它的时钟与指纹一起走，别留在表里。
+      if (previous != null) _forgetRun(previous);
+    }
+    final backoff = _pollBackoff!;
+    final runStartedAt = _runStartedAt.putIfAbsent(
+      runId,
+      () => DateTime.now(),
+    );
     void tick() async {
       if (_disposed || !_foreground || state.activeRunId != runId) return;
       if (DateTime.now().difference(startedAt) > botTurnMaxWait) {
         _settleError(sharedL10n.chatReplyTimedOut);
+        _forgetRun(runId);
         return;
       }
       try {
@@ -1155,24 +1187,46 @@ class BotChatController extends Notifier<ChatState> {
           if (header != state.activity) {
             state = state.copyWith(activity: header);
           }
-          if (_foreground) _pollTimer = Timer(botPollInterval, tick);
+          // 降频：Hub 还在报状态 = 这一轮还在产出 → 少问一次；没动静 =
+          // 可能正在写答案 → 照旧 1.6s。答案就走这个 200（journal 里没有
+          // Hub 自己写的回复），这一段不能省。
+          final delay = backoff.nextDelay(
+            signal: _api.runSignalFor(runId),
+            elapsed: DateTime.now().difference(runStartedAt),
+          );
+          if (_foreground) _pollTimer = Timer(delay, tick);
           return;
         }
         _settleReply(reply);
+        _forgetRun(runId);
       } on Object catch (error) {
         if (_disposed) return;
         noteAuthFailure(ref, error);
         if (error is HubApiException && error.isAuthRejected) {
           _settleError(failureMessage(error));
+          _forgetRun(runId);
           return;
         }
         // A transient poll failure must not kill the watch — reschedule
-        // and let botTurnMaxWait bound the real timeout.
-        if (_foreground) _pollTimer = Timer(botPollInterval, tick);
+        // and let botTurnMaxWait bound the real timeout. A failure does not
+        // move the tier: a flaky network must not stretch the interval.
+        if (_foreground) _pollTimer = Timer(backoff.onError(), tick);
       }
     }
 
-    _pollTimer = Timer(botPollInterval, tick);
+    // 重新看着这一轮 → 先快问一次（快档就是今天的 1.6s）。
+    _pollTimer = Timer(backoff.fast, tick);
+  }
+
+  /// A settled run leaves nothing to remember: the tier and the run's own
+  /// clock are per-run.
+  void _forgetRun(String runId) {
+    _runStartedAt.remove(runId);
+    _apiOrNull?.forgetRun(runId);
+    if (_pollBackoffRunId == runId) {
+      _pollBackoffRunId = null;
+      _pollBackoff = null;
+    }
   }
 
   bool _ownedBySend(String id) =>
@@ -1364,6 +1418,7 @@ class BotChatController extends Notifier<ChatState> {
       activeRunId: () => null,
       activity: '',
     );
+    _forgetRun(runId);
   }
 
   /// Route an extra instruction into the run still in flight. Returns the

@@ -691,6 +691,8 @@
   "asstTaskRunning": "進行中",
   "asstTaskCancelled": "已取消",
   "asstTaskLost": "後台任務已失聯",
+  "asstTurnStopped": "已停止",
+  "asstTaskBackground": "後台進行中",
   "vsDiagnostics": "診斷",
   "vsDiagEmpty": "還沒有記錄——先說一句話，或讓助手讀一段回覆。",
   "vsDiagRtf": "即時率",
@@ -705,7 +707,8 @@
 "vsAccelNpu": "NPU",
 "vsAccelNpuNotActive": "NPU 未生效，目前跑的是 {backend}",
   "vsAccelSaveFailed": "偏好沒能儲存到本地引擎，這一檔沒有生效。",
-  "vsAccelFirstRunHint": "首次用本地辨識會先編譯加速模型，要等一會兒；想立刻開始就先選 CPU。CPU 會一直用到你改回自動或 NPU。",
+  "vsAccelFirstRunHint": "自動或 NPU 檔會在背景下編譯加速模型：辨識先用 CPU 跑，編譯好後自動切到 NPU。選 CPU 就一直用 CPU。",
+  "vsNpuCompiling": "NPU 圖編譯中，編譯好後自動啟用",
   "vsLiveTranscript": "即時轉寫",
   "vsLiveTranscriptHint": "助手頁說話時，辨識出的文字即時顯示在聊天裡（系統辨識可用）",
 "@vsAccelNpuNotActive": {

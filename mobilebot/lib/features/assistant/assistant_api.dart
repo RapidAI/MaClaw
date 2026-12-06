@@ -103,11 +103,18 @@ class DocUpload {
 /// An interface so a test can drive a turn without a Hub.
 abstract class AssistantTurnSource {
   /// Streams one turn over server-sent events.
+  ///
+  /// [botId] hands the question to one of the person's own bots instead of
+  /// to the assistant; the answer comes back over the same stream.
+  /// [clientMessageId] is the per-turn key: the same key asks the same
+  /// question again instead of starting a second run.
   Stream<AssistantEvent> streamAnswer({
     required String query,
     List<Map<String, String>> messages = const [],
     String documentId = '',
     String sessionId = '',
+    String botId = '',
+    String clientMessageId = '',
   });
 
   /// Enqueues the same turn as a background job: the fallback for a Hub
@@ -117,6 +124,8 @@ abstract class AssistantTurnSource {
     List<Map<String, String>> messages = const [],
     String documentId = '',
     String sessionId = '',
+    String botId = '',
+    String clientMessageId = '',
   });
 
   /// The job status.
@@ -141,6 +150,8 @@ class AssistantApi implements AssistantTurnSource {
     List<Map<String, String>> messages = const [],
     String documentId = '',
     String sessionId = '',
+    String botId = '',
+    String clientMessageId = '',
   }) async {
     final data = await _client.guard(
       () => _client.dio.post<Map<String, dynamic>>(
@@ -150,6 +161,8 @@ class AssistantApi implements AssistantTurnSource {
           if (messages.isNotEmpty) 'messages': messages,
           if (documentId.isNotEmpty) 'document_id': documentId,
           if (sessionId.isNotEmpty) 'session_id': sessionId,
+          if (botId.isNotEmpty) 'bot_id': botId,
+          if (clientMessageId.isNotEmpty) 'client_message_id': clientMessageId,
         },
         options: _client.opts(receiveTimeout: const Duration(seconds: 30)),
       ),
@@ -194,9 +207,55 @@ class AssistantApi implements AssistantTurnSource {
     List<Map<String, String>> messages = const [],
     String documentId = '',
     String sessionId = '',
-  }) async* {
+    String botId = '',
+    String clientMessageId = '',
+  }) {
+    // A controller, not an async* generator: the subscription has to be
+    // cancellable at once. A generator waits for its next line before it
+    // can be interrupted, so a cancelled turn would keep its connection
+    // — and the Hub would keep working on the answer — long after the
+    // person gave up on it.
+    final controller = StreamController<AssistantEvent>();
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 10);
+    var stopped = false;
+    controller.onListen = () {
+      unawaited(
+        _pumpAnswer(
+          controller: controller,
+          client: client,
+          stopped: () => stopped,
+          body: {
+            'query': query,
+            'stream': true,
+            if (messages.isNotEmpty) 'messages': messages,
+            if (documentId.isNotEmpty) 'document_id': documentId,
+            if (sessionId.isNotEmpty) 'session_id': sessionId,
+            if (botId.isNotEmpty) 'bot_id': botId,
+            if (clientMessageId.isNotEmpty) 'client_message_id': clientMessageId,
+          },
+        ),
+      );
+    };
+    controller.onCancel = () {
+      stopped = true;
+      // Closing the connection is what stops the turn: the Hub reads the
+      // request context and gives up on the answer.
+      client.close(force: true);
+      // The stream is over with it. A subscription only finishes its
+      // cancel once the controller is closed.
+      unawaited(controller.close());
+    };
+    return controller.stream;
+  }
+
+  /// Reads one streamed turn and pushes it into [controller].
+  Future<void> _pumpAnswer({
+    required StreamController<AssistantEvent> controller,
+    required HttpClient client,
+    required bool Function() stopped,
+    required Map<String, dynamic> body,
+  }) async {
     final parser = SseFrameParser();
     try {
       final uri = Uri.parse(_client.absoluteUrl('/api/mobile/search'));
@@ -207,16 +266,9 @@ class AssistantApi implements AssistantTurnSource {
       }
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode({
-          'query': query,
-          'stream': true,
-          if (messages.isNotEmpty) 'messages': messages,
-          if (documentId.isNotEmpty) 'document_id': documentId,
-          if (sessionId.isNotEmpty) 'session_id': sessionId,
-        }),
-      );
+      request.write(jsonEncode(body));
       final response = await request.close();
+      if (stopped()) return;
       final contentType = response.headers.contentType?.mimeType ?? '';
       if (response.statusCode != 200 ||
           !contentType.contains('text/event-stream')) {
@@ -224,19 +276,37 @@ class AssistantApi implements AssistantTurnSource {
         if (response.statusCode == 401) _client.onAuthRejected?.call();
         // The caller falls back to the job endpoint: an older Hub has no
         // streaming route, and that must not look like a broken answer.
-        throw StateError('sse-unavailable');
+        _failAnswer(controller, StateError('sse-unavailable'));
+        return;
       }
       await for (final line in response
           .transform(utf8.decoder)
           .transform(const LineSplitter())) {
+        if (stopped()) return;
         final frame = parser.addLine(line);
         if (frame == null) continue;
         final event = assistantEventFromFrame(frame);
-        if (event != null) yield event;
+        if (event != null) controller.add(event);
       }
+      if (stopped()) return;
+      unawaited(controller.close());
+    } on Object catch (error, stack) {
+      if (stopped()) return;
+      _failAnswer(controller, error, stack);
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Reports a failure of the stream.
+  void _failAnswer(
+    StreamController<AssistantEvent> controller,
+    Object error, [
+    StackTrace? stack,
+  ]) {
+    if (controller.isClosed) return;
+    controller.addError(error, stack);
+    unawaited(controller.close());
   }
 
   Future<DocUpload> uploadDocument(String path) async {

@@ -133,6 +133,40 @@ void main() {
       expect((event as AssistantError).message, 'assistant request failed');
     });
 
+    test('a bot turn is read like any other turn', () {
+      // The frames the Hub writes for a question that was addressed to
+      // one of the person's own bots: no sources, no tool steps, and the
+      // bot's name on the meta frame.
+      final meta = from(
+        'meta',
+        '{"citations":null,"query":"帮我查一下明天天气","tenant_id":"t","user_id":"u",'
+        '"llm_mode":"maclaw_bot","llm_request_id":"","llm_usage_record_id":"",'
+        '"status":"streaming","agent":true,"bot_id":"bot-zhang","bot_name":"张三"}',
+      );
+
+      expect(meta, isA<AssistantMeta>());
+      final assistantMeta = meta! as AssistantMeta;
+      expect(assistantMeta.agent, isTrue);
+      expect(assistantMeta.citations, isEmpty);
+      expect(assistantMeta.tools, isEmpty);
+
+      final delta = from('delta', '{"text":"明天多云"}');
+      expect((delta! as AssistantDelta).text, '明天多云');
+
+      final done = from(
+        'done',
+        '{"citations":null,"query":"帮我查一下明天天气","llm_mode":"maclaw_bot",'
+        '"status":"ready","answer":"明天多云，18 到 26 度。","agent":true,'
+        '"bot_id":"bot-zhang","bot_name":"张三"}',
+      );
+
+      expect(done, isA<AssistantDone>());
+      final assistantDone = done! as AssistantDone;
+      expect(assistantDone.answer, '明天多云，18 到 26 度。');
+      expect(assistantDone.citations, isEmpty);
+      expect(assistantDone.steps, isEmpty);
+    });
+
     test('an unknown event is ignored', () {
       expect(from('heartbeat', '{}'), isNull);
     });

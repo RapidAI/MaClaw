@@ -167,6 +167,56 @@ void main() {
     expect(find.byKey(const ValueKey('vs-accel-note')), findsNothing);
   });
 
+  testWidgets('the note says when the graph is compiling', (tester) async {
+    // The compile runs in the background now: the phone is working on it
+    // and the recognition runs on the CPU meanwhile. The person has to be
+    // told that it is working, not left wondering.
+    final metrics = VoiceMetrics();
+    metrics.setNpuState('compiling');
+    await tester.pumpWidget(
+      _host(
+        metrics,
+        value: AsrAccel.auto,
+        onChanged: (_) {},
+        asr: AsrEngine.local,
+      ),
+    );
+    expect(find.byKey(const ValueKey('vs-npu-compiling')), findsOneWidget);
+    expect(find.textContaining('编译'), findsOneWidget);
+    // The promise note is not shown at the same time: the graph is not
+    // done yet, so it has neither taken effect nor failed.
+    expect(find.byKey(const ValueKey('vs-accel-note')), findsNothing);
+  });
+
+  testWidgets('the compiling note goes away when the compile is over', (
+    tester,
+  ) async {
+    final metrics = VoiceMetrics();
+    metrics.setNpuState('compiling');
+    await tester.pumpWidget(
+      _host(
+        metrics,
+        value: AsrAccel.auto,
+        onChanged: (_) {},
+        asr: AsrEngine.local,
+      ),
+    );
+    expect(find.byKey(const ValueKey('vs-npu-compiling')), findsOneWidget);
+
+    metrics.setNpuState('ready');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('vs-npu-compiling')), findsNothing);
+  });
+
+  testWidgets('the system recognizer has no graph to compile', (tester) async {
+    final metrics = VoiceMetrics();
+    metrics.setNpuState('compiling');
+    await tester.pumpWidget(
+      _host(metrics, value: AsrAccel.auto, onChanged: (_) {}),
+    );
+    expect(find.byKey(const ValueKey('vs-npu-compiling')), findsNothing);
+  });
+
   testWidgets('auto does not promise an NPU', (tester) async {
     final metrics = VoiceMetrics();
     metrics.recordAsr(

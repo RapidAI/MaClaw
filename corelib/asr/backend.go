@@ -24,6 +24,36 @@ func (mgr *Manager) BackendLabel() string {
 	return modelBackendLabel(model)
 }
 
+// NPUState reports where the accelerator compile of the loaded model is:
+// "compiling", "ready" or "failed".
+//
+// Empty when no model is in memory: the answer would be a guess, and a
+// guess on a diagnostics screen is worse than no answer at all.
+func (mgr *Manager) NPUState() string {
+	if mgr == nil {
+		return ""
+	}
+	model, ok := mgr.mm.Peek()
+	if !ok {
+		return ""
+	}
+	return modelNPUState(model)
+}
+
+// modelNPUState names the state of the accelerator compile of one model.
+func modelNPUState(model ASRModel) string {
+	sv, ok := model.(*SenseVoiceModel)
+	if !ok {
+		// Another architecture (Moonshine) runs on the CPU path.
+		return ""
+	}
+	// The accelerator fields are guarded by the model mutex: the compile
+	// installs the graph from another thread.
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	return sv.NPUState()
+}
+
 // modelBackendLabel names the path the model takes.
 func modelBackendLabel(model ASRModel) string {
 	sv, ok := model.(*SenseVoiceModel)

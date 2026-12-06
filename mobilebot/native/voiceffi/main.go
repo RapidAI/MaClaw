@@ -285,6 +285,31 @@ func VoiceASRBackend() *C.char {
 	return C.CString(label)
 }
 
+// VoiceASRNPUState reports where the accelerator compile of the loaded
+// recognition model is: "compiling", "ready" or "failed".
+//
+// The first compile of the graph runs in the background, so the phone can
+// say that it is still working on it instead of leaving the person in
+// front of a slow first recognition.
+//
+// Optional by design: a phone whose library predates this export keeps
+// working — the Dart side looks the symbol up defensively and shows no
+// compile state instead of failing.
+//
+//export VoiceASRNPUState
+func VoiceASRNPUState() *C.char {
+	muASR.Lock()
+	defer muASR.Unlock()
+	if asrMgr == nil {
+		return nil
+	}
+	state := asrMgr.NPUState()
+	if state == "" {
+		return nil
+	}
+	return C.CString(state)
+}
+
 type simpleErr string
 
 func (e simpleErr) Error() string { return string(e) }

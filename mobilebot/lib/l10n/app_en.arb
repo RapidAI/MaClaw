@@ -1087,6 +1087,8 @@
   "asstTaskRunning": "Running",
   "asstTaskCancelled": "Cancelled",
   "asstTaskLost": "The background task is gone",
+  "asstTurnStopped": "Stopped",
+  "asstTaskBackground": "Running in the background",
   "vsDiagnostics": "Diagnostics",
   "vsDiagEmpty": "No samples yet — speak a line, or let the assistant read a reply.",
   "vsDiagRtf": "Real-time factor",
@@ -1101,7 +1103,8 @@
 "vsAccelNpu": "NPU",
 "vsAccelNpuNotActive": "The NPU is not in use — running on {backend}",
   "vsAccelSaveFailed": "The choice could not be saved to the local engine, so it did not take effect.",
-  "vsAccelFirstRunHint": "The first local recognition compiles the accelerated model, so it takes a while; pick CPU to start right away. CPU stays in force until you switch back to Auto or NPU.",
+  "vsAccelFirstRunHint": "Auto and NPU compile the accelerated model in the background: recognition runs on the CPU meanwhile and moves to the NPU when the graph is ready. CPU stays on the CPU.",
+  "vsNpuCompiling": "Compiling the NPU graph \u2014 it turns on by itself when it is ready",
   "vsLiveTranscript": "Live transcript",
   "vsLiveTranscriptHint": "Show the recognized words live in the assistant chat while you talk (system recognition only)",
 "@vsAccelNpuNotActive": {

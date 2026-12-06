@@ -120,6 +120,10 @@ void _voiceWorkerMain(_VoiceBoot boot) {
             // The accelerator the loaded model uses. The library answers
             // '' when it is too old to know, so the read never fails.
             call.reply.send(['ret', NativeVoice.asrBackend()]);
+          case 'asrNpuState':
+            // Where the accelerator compile of the loaded model is. The
+            // library answers '' when it is too old to know.
+            call.reply.send(['ret', NativeVoice.asrNpuState()]);
           case 'sleep':
             // Test only: hold this worker for [millis] milliseconds.
             await Future<void>.delayed(Duration(milliseconds: call.millis));
@@ -369,6 +373,15 @@ class VoiceWorker {
   /// is loaded.
   static Future<String> asrBackend() async {
     final value = await _asr._roundTrip('asrBackend');
+    if (value is String) return value;
+    return '';
+  }
+
+  /// Where the accelerator compile of the loaded ASR model is —
+  /// "compiling", "ready" or "failed". Empty when the library is too old
+  /// to say, or when no model is loaded.
+  static Future<String> asrNpuState() async {
+    final value = await _asr._roundTrip('asrNpuState');
     if (value is String) return value;
     return '';
   }

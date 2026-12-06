@@ -764,7 +764,7 @@ func TestMobileSearchHandlerRequiresViewerToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/mobile/search", strings.NewReader(`{"query":"status"}`))
 	rec := httptest.NewRecorder()
 
-	MobileSearchHandler(nil).ServeHTTP(rec, req)
+	MobileSearchHandler(nil, nil).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -801,7 +801,7 @@ func TestMobileSearchHandlerUsesOfficialLLMAndPreservesCitations(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/mobile/search", strings.NewReader(`{"query":"server status"}`))
 	req.Header.Set("Authorization", "Bearer "+viewerToken)
 	rec := httptest.NewRecorder()
-	MobileSearchHandler(identity, official).ServeHTTP(rec, req)
+	MobileSearchHandler(identity, nil, official).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -851,7 +851,7 @@ func TestMobileSearchHandlerUsesDesktopQRProviderWithoutLeakingKey(t *testing.T)
 	req := httptest.NewRequest(http.MethodPost, "/api/mobile/search", strings.NewReader(`{"query":"server status"}`))
 	req.Header.Set("Authorization", "Bearer "+viewerToken)
 	rec := httptest.NewRecorder()
-	MobileSearchHandler(identity, official).ServeHTTP(rec, req)
+	MobileSearchHandler(identity, nil, official).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -994,7 +994,7 @@ func TestMobileSearchHandlerStreamEmitsMetaDeltaDone(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/mobile/search", strings.NewReader(`{"query":"status","stream":true}`))
 	req.Header.Set("Authorization", "Bearer "+viewerToken)
 	rec := httptest.NewRecorder()
-	MobileSearchHandler(identity, official).ServeHTTP(rec, req)
+	MobileSearchHandler(identity, nil, official).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}

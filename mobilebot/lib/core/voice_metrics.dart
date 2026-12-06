@@ -154,6 +154,27 @@ class VoiceMetrics {
   /// The samples, oldest first.
   List<VoiceMetricSample> get samples => List.unmodifiable(_samples);
 
+  /// Where the accelerator compile of the recognition model is:
+  /// "compiling", "ready" or "failed". Empty when nothing is compiling.
+  ///
+  /// This is a live state, not a measurement: the compile happens in the
+  /// background, so it is worth showing while it runs and worth forgetting
+  /// when it is over. It is not written down — a compile that finished
+  /// yesterday is history, not a fact about this session.
+  String _npuState = '';
+
+  /// The state of the accelerator compile.
+  String get npuState => _npuState;
+
+  /// Records the state of the accelerator compile.
+  ///
+  /// The revision moves so the pages that watch it redraw.
+  void setNpuState(String state) {
+    if (state == _npuState) return;
+    _npuState = state;
+    revision.value++;
+  }
+
   /// The newest recognition sample, if any.
   VoiceMetricSample? get lastAsr {
     for (final s in _samples.reversed) {

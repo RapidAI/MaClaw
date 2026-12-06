@@ -684,6 +684,9 @@ class VoiceEngine {
         final err = await _runAsrLoad(model);
         if (err == null) {
           _asrLoaded = true;
+          // The accelerator compile runs in the background: watch it, so
+          // the page can say that it is still working on the graph.
+          _watchNpuState();
           return null;
         }
         // Header looked fine but the weights failed to load. Drop the file so
@@ -742,6 +745,96 @@ class VoiceEngine {
       return await VoiceWorker.asrBackend();
     } on Object {
       return '';
+    }
+  }
+
+  /// Where the accelerator compile of the loaded model is, when the
+  /// library is new enough to say.
+  ///
+  /// "compiling", "ready" or "failed". An older library answers nothing,
+  /// and the state is a nicety — never a reason to fail a recognition.
+  Future<String> _npuState() async {
+    if (metrics == null) return '';
+    try {
+      final seam = VoiceEngine.debugNpuState;
+      if (seam != null) return await seam();
+      return await VoiceWorker.asrNpuState();
+    } on Object {
+      return '';
+    }
+  }
+
+  /// How often the compile state is read while a compile runs.
+  ///
+  /// The compile takes a minute on some phones. The state is read every
+  /// few seconds so the page can say that it is still working on it.
+  static Duration npuStatePoll = const Duration(seconds: 3);
+
+  /// Test seam: reads the state of the accelerator compile.
+  ///
+  /// Null in the app: the engine asks the worker. A test answers for it,
+  /// because a phone with an accelerator is not something a test can fake
+  /// at the other end of the FFI.
+  static Future<String> Function()? debugNpuState;
+
+  /// Test seam: starts the watch of the accelerator compile.
+  @visibleForTesting
+  void debugWatchNpuState() => _watchNpuState();
+
+  /// The watch of the accelerator compile, if one is running.
+  Timer? _npuWatch;
+
+  /// How many times the state was read for this compile.
+  int _npuWatchReads = 0;
+
+  /// Whether a read of the compile state is still on its way.
+  bool _npuReadInFlight = false;
+
+  /// How many times the state is read before the watch gives up.
+  ///
+  /// A compile that never finishes must not keep the phone asking forever.
+  /// The compile gives up on its own after its own timeout, so the watch
+  /// stops a little after that.
+  static int npuStateWatchLimit = 120;
+
+  /// Watches the accelerator compile of the loaded model.
+  ///
+  /// The compile runs in the background now, so the phone has to be able to
+  /// say that it is still working on it. The watch stops as soon as the
+  /// state changes, and it is cancelled when the engine goes away.
+  void _watchNpuState() {
+    _npuWatch?.cancel();
+    _npuWatch = null;
+    _npuWatchReads = 0;
+    if (metrics == null) return;
+    _npuWatch = Timer.periodic(npuStatePoll, (_) => unawaited(_readNpuState()));
+    unawaited(_readNpuState());
+  }
+
+  /// Reads the state of the compile and stops the watch when it is over.
+  Future<void> _readNpuState() async {
+    // One read at a time: the state goes through the ASR worker, so a read
+    // that is still waiting for the worker must not be followed by another
+    // one (the queue would grow while a recognition runs).
+    if (_npuReadInFlight) return;
+    _npuReadInFlight = true;
+    String state;
+    try {
+      state = await _npuState();
+    } finally {
+      _npuReadInFlight = false;
+    }
+    _npuWatchReads++;
+    metrics?.setNpuState(state);
+    if (state == 'compiling' && _npuWatchReads < npuStateWatchLimit) {
+      return;
+    }
+    _npuWatch?.cancel();
+    _npuWatch = null;
+    if (state == 'compiling') {
+      // The graph never came: the phone stops claiming that it is still
+      // working on it.
+      metrics?.setNpuState('');
     }
   }
 
@@ -821,6 +914,10 @@ class VoiceEngine {
   }
 
   void dispose() {
+    // The watch belongs to the engine: it must not outlive it.
+    _npuWatch?.cancel();
+    _npuWatch = null;
+    metrics?.setNpuState('');
     _player.dispose();
     if (NativeVoice.usable) {
       if (_ttsLoaded) NativeVoice.unloadTts();

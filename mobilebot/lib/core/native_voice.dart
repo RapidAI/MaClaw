@@ -76,17 +76,23 @@ class NativeVoice {
 
   /// The accelerator the loaded ASR model uses: "npu", "metal",
   /// "cpu-i8mm"…
-  static String asrBackend() => _optionalBackend('VoiceASRBackend');
+  static String asrBackend() => _optionalExport('VoiceASRBackend');
 
   /// The path the loaded Kokoro model runs on: "npu", "neon", "avx2"…
-  static String ttsBackend() => _optionalBackend('VoiceTTSBackend');
+  static String ttsBackend() => _optionalExport('VoiceTTSBackend');
+
+  /// Where the accelerator compile of the loaded recognition model is:
+  /// "compiling", "ready" or "failed".
+  ///
+  /// Empty when the library is too old to say, or when no model is loaded.
+  static String asrNpuState() => _optionalExport('VoiceASRNPUState');
 
   /// Reads an optional export.
   ///
   /// The symbol only exists in a library that was built with it. An older
   /// library answers "" instead of failing, so the app keeps working — it
   /// just shows no fine-grained label.
-  static String _optionalBackend(String symbol) {
+  static String _optionalExport(String symbol) {
     try {
       final seam = debugBackendLabel;
       if (seam != null) return seam(symbol) ?? '';

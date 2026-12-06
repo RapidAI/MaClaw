@@ -298,7 +298,16 @@ class BotApi {
   /// One run poll. Returns null while the run is in flight (a 202 answer).
   /// The 202 body may carry a live step phrase (activity), a status line, or
   /// a process list — all are read so the caller can show them in the header.
-  Future<BotReply?> pollRun(String botId, String runId) async {
+  ///
+  /// [trackSignal] records the reported state as the run's fingerprint — the
+  /// poll cadence reads it to tell whether the run moved. A one-off probe
+  /// (the media fetch) passes false: it is not the watch, and it must not
+  /// write over what the watch saw.
+  Future<BotReply?> pollRun(
+    String botId,
+    String runId, {
+    bool trackSignal = true,
+  }) async {
     final response = await _client.call(
       () => _client.dio.get<Map<String, dynamic>>(
         _botPath(botId, '/runs/${Uri.encodeComponent(runId.trim())}'),
@@ -319,6 +328,17 @@ class BotApi {
           if (item is String && item.isNotEmpty) item
       ];
       if (process.isNotEmpty) _lastRunProcess[runId] = process;
+      // 动静指纹：Hub 报的状态原样拼一份。两次读数不同 = 这一轮还在产出。
+      // 空的也照记 —— 「Hub 不再报状态」和「状态没变」是两回事。
+      if (trackSignal) {
+        _lastRunSignal[runId] = _runSignal(
+          activity: activity,
+          statusLine: statusLine,
+          process: process,
+          scanReason: syncText(data['scan_reason']),
+          scanDirection: syncText(data['scan_direction']),
+        );
+      }
       return null;
     }
     if (status < 200 || status >= 300) {
@@ -326,6 +346,7 @@ class BotApi {
     }
     _lastRunActivity.remove(runId);
     _lastRunProcess.remove(runId);
+    if (trackSignal) _lastRunSignal.remove(runId);
     return BotReply.fromJson(response.data ?? const <String, dynamic>{});
   }
 
@@ -342,6 +363,41 @@ class BotApi {
   final Map<String, List<String>> _lastRunProcess = {};
 
   List<String> lastProcessForRun(String runId) => _lastRunProcess[runId] ?? const [];
+
+  /// What the most recent 202 poll reported about [runId], packed into one
+  /// comparable string: the step phrase, the status line, the scan notice
+  /// and the process lines. Two reads that differ mean Hub reported
+  /// something new — the turn is still moving.
+  final Map<String, String> _lastRunSignal = {};
+
+  /// The state fingerprint of the most recent 202 poll for [runId].
+  /// Empty when the run never reported one.
+  String runSignalFor(String runId) => _lastRunSignal[runId] ?? '';
+
+  /// Drops everything this client remembers about a run.
+  ///
+  /// A run nobody watches any more leaves nothing behind: the fingerprints
+  /// are keyed by run id, so without this they would pile up for good.
+  void forgetRun(String runId) {
+    _lastRunSignal.remove(runId);
+    _lastRunActivity.remove(runId);
+    _lastRunProcess.remove(runId);
+  }
+
+  /// Packs the reported state into one comparable string.
+  static String _runSignal({
+    required String activity,
+    required String statusLine,
+    required List<String> process,
+    required String scanReason,
+    required String scanDirection,
+  }) => jsonEncode([
+    activity,
+    statusLine,
+    scanReason,
+    scanDirection,
+    process,
+  ]);
 
   Future<List<ActiveRun>> activeRuns(String botId) async {
     final data = await _client.guard(
@@ -386,6 +442,7 @@ class BotApi {
       ),
     );
     _lastRunActivity.remove(runId);
+    _lastRunSignal.remove(runId);
   }
 
   Future<void> pauseRun(String botId, String runId) async {

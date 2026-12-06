@@ -68,6 +68,10 @@ type mobileAgentMessageRecord struct {
 	Role      string // "user" | "assistant"
 	Text      string
 	Sources   []map[string]string // web citations, may be empty
+	// BotID is the bot that answered the turn. An empty value means the
+	// assistant's own agent answered it.
+	BotID     string `json:"bot_id,omitempty"`
+	BotName   string `json:"bot_name,omitempty"`
 	CreatedAt time.Time
 }
 
@@ -506,6 +510,15 @@ func mobileAgentSessionTasks(tenantID, ownerID, sessionID string) []map[string]a
 // title is still the default one, and the write honours the owner purge
 // tombstone.
 func mobileRecordSessionTurn(tenantID, ownerID, sessionID, query, answer string, sources []map[string]string) {
+	mobileRecordSessionTurnForBot(tenantID, ownerID, sessionID, query, answer, sources, "", "")
+}
+
+// mobileRecordSessionTurnForBot is mobileRecordSessionTurn for a turn that
+// was answered by one of the person's own bots. The bot is named on both
+// messages: the question says who was asked, the answer says who answered.
+// The phone shows the name on the question, so a transcript read later still
+// says which bot ran.
+func mobileRecordSessionTurnForBot(tenantID, ownerID, sessionID, query, answer string, sources []map[string]string, botID, botName string) {
 	tenantID = mobileMeetingRecordingTenantID(tenantID)
 	ownerID = strings.TrimSpace(ownerID)
 	if ownerID == "" {
@@ -553,6 +566,8 @@ func mobileRecordSessionTurn(tenantID, ownerID, sessionID, query, answer string,
 				SessionID: sessionID,
 				Role:      mobileAgentSessionRoleUser,
 				Text:      query,
+				BotID:     strings.TrimSpace(botID),
+				BotName:   strings.TrimSpace(botName),
 				CreatedAt: now,
 			}); err != nil {
 				return err
@@ -567,6 +582,8 @@ func mobileRecordSessionTurn(tenantID, ownerID, sessionID, query, answer string,
 				Role:      mobileAgentSessionRoleAssistant,
 				Text:      answer,
 				Sources:   sources,
+				BotID:     strings.TrimSpace(botID),
+				BotName:   strings.TrimSpace(botName),
 				CreatedAt: now.Add(time.Millisecond),
 			}); err != nil {
 				return err
@@ -600,6 +617,10 @@ func mobileAgentMessagePayload(record mobileAgentMessageRecord) map[string]any {
 		"role":       record.Role,
 		"text":       record.Text,
 		"sources":    sources,
+		// The bot that answered the turn. Empty means the assistant's own
+		// agent did.
+		"bot_id":   record.BotID,
+		"bot_name": record.BotName,
 		// Nanosecond precision: the client pages backwards with
 		// ?before=<created_at> and the store filters on the nanosecond
 		// column, so a whole-second timestamp would skip the messages

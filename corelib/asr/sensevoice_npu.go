@@ -19,38 +19,95 @@ import (
 
 // svNPU is a whole-encoder NNAPI session. Nil means the CPU kernels stay in use.
 type svNPU struct {
-	sess *nnapi.Session
+	sess npuSession
 }
 
-// initNPU compiles the SAN-M encoder and CTC argmax as one accelerator graph.
-// Desktop builds return immediately. A missing accelerator, a rejected graph,
-// or a failed numeric check leaves the existing Go kernels in place.
+// npuSession is the part of a compiled graph the model uses.
+//
+// The interface is what lets a test drive the accelerator path on a
+// machine that has no accelerator: the app always holds the real session.
+type npuSession interface {
+	Run([]nnapi.ExecIn) ([]nnapi.ExecOut, error)
+	Release()
+	Device() string
+}
+
+// Where the accelerator compile is, as the outside world sees it.
+const (
+	// npuStateIdle: the accelerator was not tried.
+	npuStateIdle = ""
+	// npuStateCompiling: the graph is compiling in the background.
+	npuStateCompiling = "compiling"
+	// npuStateReady: the graph is compiled, checked and in use.
+	npuStateReady = "ready"
+	// npuStateFailed: the compile or the check failed; the CPU path stays.
+	npuStateFailed = "failed"
+)
+
+// The seams below let a test drive the accelerator path on a machine that
+// has no accelerator. The app always takes the real ones.
+var (
+	npuPlatformOK        = func() bool { return runtime.GOOS == "android" }
+	npuAvailable         = func() bool { return nnapi.Available() }
+	npuUnavailableReason = func() string {
+		return nnapi.UnavailableReason()
+	}
+	npuCompileGraph = func(b *nnapi.Builder, cacheDir string, token [32]byte) (npuSession, error) {
+		sess, err := nnapi.Compile(b, cacheDir, token)
+		if err != nil {
+			return nil, err
+		}
+		return sess, nil
+	}
+	npuSelfCheck = func(m *SenseVoiceModel, sess npuSession) error {
+		return m.svNPUSelfCheck(sess)
+	}
+)
+
+// initNPU starts the accelerator compile in the background.
+//
+// The SAN-M encoder and the CTC argmax go on the accelerator as one graph.
+// The first compile of that graph can take a minute on a phone, and the
+// person is waiting for the recognition to work — so the CPU path goes
+// first: the model is ready as soon as the weights are loaded, and the
+// accelerator takes over when its graph is compiled and checked.
+//
+// The cheap gates stay on this thread: they are a file read and a device
+// probe. A person who turned the accelerator off has to be told at once,
+// not after a compile that will never start.
 func (m *SenseVoiceModel) initNPU() {
-	if runtime.GOOS != "android" {
+	if !npuPlatformOK() {
 		return
 	}
 	// The app can ask for the CPU explicitly. The desktop uses the
 	// environment variable for the same thing; an app cannot set that, so
 	// the preference travels in a file next to the model.
 	if !nnapi.AccelAllowed(m.modelPath) {
-		m.npuReason = "disabled by app preference"
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		m.failNPU("disabled by app preference")
 		return
 	}
 	if nnapi.Disabled("MACLAW_SENSEVOICE_NPU") {
-		m.npuReason = "disabled by env"
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		m.failNPU("disabled by env")
 		return
 	}
-	if !nnapi.Available() {
-		m.npuReason = nnapi.UnavailableReason()
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+	if !npuAvailable() {
+		m.failNPU(npuUnavailableReason())
 		return
 	}
+	m.setNPUState(npuStateCompiling)
+	m.npuWG.Add(1)
+	go m.compileNPU()
+}
+
+// compileNPU builds the graph, compiles it and checks it against the CPU
+// kernels. The graph is installed when it is good enough; a missing
+// accelerator, a rejected graph or a failed numeric check leaves the Go
+// kernels in place.
+func (m *SenseVoiceModel) compileNPU() {
+	defer m.npuWG.Done()
 	b, err := m.buildSenseVoiceNPU()
 	if err != nil {
-		m.npuReason = err.Error()
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		m.failNPU(err.Error())
 		return
 	}
 	uploaded := b.ConstBytes()
@@ -59,24 +116,62 @@ func (m *SenseVoiceModel) initNPU() {
 	if cache == "" {
 		log.Printf("asr: SenseVoice NPU cache unavailable, this compile will not be reused")
 	}
-	sess, err := nnapi.Compile(b, cache, m.svNPUCacheToken())
+	sess, err := npuCompileGraph(b, cache, m.svNPUCacheToken())
 	debug.FreeOSMemory()
 	if err != nil {
-		m.npuReason = err.Error()
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		m.failNPU(err.Error())
 		return
 	}
-	if err := m.svNPUSelfCheck(sess); err != nil {
+	// The check runs the graph against the CPU kernels, and it touches the
+	// model's own scratch and its weight panels: it needs the model lock.
+	// A transcription that arrives in the meantime waits for it — a second
+	// at most, against a minute of compile.
+	m.mu.Lock()
+	if m.npuClosed {
+		m.mu.Unlock()
 		sess.Release()
-		m.npuReason = "self-check: " + err.Error()
-		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		return
+	}
+	err = npuSelfCheck(m, sess)
+	m.mu.Unlock()
+	if err != nil {
+		sess.Release()
+		m.failNPU("self-check: " + err.Error())
+		return
+	}
+	m.mu.Lock()
+	if m.npuClosed {
+		m.mu.Unlock()
+		sess.Release()
 		return
 	}
 	m.npu = &svNPU{sess: sess}
+	m.npuReason = ""
+	m.npuState = npuStateReady
+	m.mu.Unlock()
 	log.Printf("asr: SenseVoice NPU backend active (%s, %d MB)", sess.Device(), uploaded>>20)
 }
 
+// failNPU records why the accelerator did not take effect.
+func (m *SenseVoiceModel) failNPU(reason string) {
+	m.mu.Lock()
+	m.npuState = npuStateFailed
+	m.npuReason = reason
+	m.mu.Unlock()
+	log.Printf("asr: SenseVoice NPU unavailable: %s", reason)
+}
+
+// setNPUState records where the accelerator compile is.
+func (m *SenseVoiceModel) setNPUState(state string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.npuState = state
+}
+
 // NPUBackend reports whether the accelerator encoder is active and, if not, why.
+//
+// The caller holds the model lock: the background compile installs the
+// graph from another thread.
 func (m *SenseVoiceModel) NPUBackend() (bool, string) {
 	if m == nil || m.npu == nil || m.npu.sess == nil {
 		if m == nil {
@@ -85,6 +180,17 @@ func (m *SenseVoiceModel) NPUBackend() (bool, string) {
 		return false, m.npuReason
 	}
 	return true, m.npu.sess.Device()
+}
+
+// NPUState reports where the accelerator compile is: "compiling", "ready"
+// or "failed". Empty when the accelerator was not tried.
+//
+// The caller holds the model lock, like NPUBackend.
+func (m *SenseVoiceModel) NPUState() string {
+	if m == nil {
+		return ""
+	}
+	return m.npuState
 }
 
 func (m *SenseVoiceModel) releaseNPU() {
@@ -125,7 +231,7 @@ func (m *SenseVoiceModel) encodeArgmaxNPU(lfrFeats []float32, lfrFrames int) ([]
 	return ids, true
 }
 
-func (m *SenseVoiceModel) svNPUSelfCheck(sess *nnapi.Session) error {
+func (m *SenseVoiceModel) svNPUSelfCheck(sess npuSession) error {
 	if m.hp.FeatsDim != svFeatsDim {
 		return fmt.Errorf("feats dim %d", m.hp.FeatsDim)
 	}

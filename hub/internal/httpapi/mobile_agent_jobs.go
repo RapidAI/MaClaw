@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 )
 
 // Long-running official assistant jobs (design: short→sync SSE; long→后台 job).
@@ -61,10 +62,19 @@ type mobileAgentJobRecord struct {
 	DocumentID    string
 	DocumentTitle string
 	RecordingID   string
-	Status        string
-	Answer        string
-	Message       string
-	RequestID     string
+	// BotID is the bot this job was addressed to. An empty value means
+	// the job runs on the assistant's own agent.
+	BotID   string
+	BotName string
+	// ClientMessageID is the per-turn key of the phone's turn. The bot
+	// pipeline replays a run it already started under the same key, so a
+	// phone that falls back from the stream route to the job route does
+	// not pay for the same question twice.
+	ClientMessageID string
+	Status          string
+	Answer          string
+	Message         string
+	RequestID       string
 	// Progress is the live thinking trace while the job runs: one short line
 	// per tool call and per reasoning fragment. The phone polls the status
 	// endpoint and shows these under "thinking"; the finished answer replaces
@@ -91,6 +101,11 @@ type mobileAgentJobCreateRequest struct {
 	Messages    []mobileChatMessage `json:"messages,omitempty"`
 	DocumentID  string              `json:"document_id,omitempty"`
 	RecordingID string              `json:"recording_id,omitempty"`
+	// BotID sends the job to one of the person's own bots instead of to
+	// the assistant.
+	BotID string `json:"bot_id,omitempty"`
+	// ClientMessageID is the per-turn key of the phone's turn.
+	ClientMessageID string `json:"client_message_id,omitempty"`
 }
 
 // MobileAgentJobsHandler creates and lists long-running assistant jobs.
@@ -98,7 +113,7 @@ type mobileAgentJobCreateRequest struct {
 //	POST /api/mobile/agent/jobs  — enqueue (returns 202)
 //	GET  /api/mobile/agent/jobs  — list mine
 //	GET  /api/mobile/agent/jobs/{jobId} — status + answer when ready
-func MobileAgentJobsHandler(identity *auth.IdentityService, llmHandlers ...http.Handler) http.HandlerFunc {
+func MobileAgentJobsHandler(identity *auth.IdentityService, runner mobileBotRunner, llmHandlers ...http.Handler) http.HandlerFunc {
 	var officialLLM http.Handler
 	if len(llmHandlers) > 0 {
 		officialLLM = llmHandlers[0]
@@ -122,7 +137,7 @@ func MobileAgentJobsHandler(identity *auth.IdentityService, llmHandlers ...http.
 		case r.Method == http.MethodGet:
 			mobileAgentJobList(w, ownerID, principal.TenantID)
 		case r.Method == http.MethodPost && jobID == "":
-			mobileAgentJobCreate(w, r, principal, officialLLM)
+			mobileAgentJobCreate(w, r, principal, officialLLM, runner)
 		case r.Method == http.MethodDelete && jobID != "":
 			mobileAgentJobCancel(w, ownerID, principal.TenantID, jobID)
 		default:
@@ -180,7 +195,7 @@ func mobileAgentJobWasCancelled(jobID string) bool {
 	return job.Status == mobileAgentJobStatusCancelled
 }
 
-func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *auth.ViewerPrincipal, officialLLM http.Handler) {
+func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *auth.ViewerPrincipal, officialLLM http.Handler, runner mobileBotRunner) {
 	var req mobileAgentJobCreateRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Request body must be valid JSON")
@@ -201,7 +216,31 @@ func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *aut
 		return
 	}
 
+	// A job for one of the person's own bots. The target is checked
+	// against the person's own list before the job is queued: somebody
+	// else's bot id must not become a queued job at all.
+	//
+	// The target comes before the attachments: a bot turn cannot carry
+	// one, and that is true whatever the attachment turns out to be.
 	docID := strings.TrimSpace(req.DocumentID)
+	recID := strings.TrimSpace(req.RecordingID)
+	botID := ""
+	botName := ""
+	if requested := strings.TrimSpace(req.BotID); requested != "" {
+		bot, err := mobileBotLookup(r.Context(), runner, principal, requested)
+		if err != nil {
+			mobileWriteBotLookupError(w, err)
+			return
+		}
+		if mobileBotTurnCarriesAttachment(docID, recID) {
+			// The bot would read the question and never the attachment.
+			// Saying so is better than answering as if it had read it.
+			writeError(w, http.StatusBadRequest, "BOT_ATTACHMENT_UNSUPPORTED", "a bot turn cannot carry an attachment yet")
+			return
+		}
+		botID = bot.ID
+		botName = mobileBotName(bot)
+	}
 	docTitle := ""
 	if docID != "" {
 		draft, ok := mobileLookupOwnedDraft(principal, docID)
@@ -211,7 +250,6 @@ func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *aut
 		}
 		docTitle = draft.Title
 	}
-	recID := strings.TrimSpace(req.RecordingID)
 	if recID != "" {
 		if _, ok := mobileLookupOwnedRecording(principal, recID); !ok {
 			writeError(w, http.StatusNotFound, "RECORDING_NOT_FOUND", "bound recording not found or not owned by viewer")
@@ -221,23 +259,26 @@ func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *aut
 
 	now := time.Now().UTC()
 	job := mobileAgentJobRecord{
-		JobID:         fmt.Sprintf("mobagent_%d", now.UnixNano()),
-		OwnerID:       ownerID,
-		SessionID:     mobileAgentSessionNormalizeID(req.SessionID),
-		TenantID:      strings.TrimSpace(principal.TenantID),
-		Query:         query,
-		DocumentID:    docID,
-		DocumentTitle: docTitle,
-		RecordingID:   recID,
-		Status:        mobileAgentJobStatusQueued,
-		Message:       "queued",
-		AuthHeader:    strings.TrimSpace(r.Header.Get("Authorization")),
-		BaseScheme:    r.URL.Scheme,
-		BaseHost:      r.Host,
-		Messages:      append([]mobileChatMessage(nil), req.Messages...),
-		Context:       append([]string(nil), req.Context...),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		JobID:           fmt.Sprintf("mobagent_%d", now.UnixNano()),
+		OwnerID:         ownerID,
+		SessionID:       mobileAgentSessionNormalizeID(req.SessionID),
+		TenantID:        strings.TrimSpace(principal.TenantID),
+		Query:           query,
+		DocumentID:      docID,
+		DocumentTitle:   docTitle,
+		RecordingID:     recID,
+		BotID:           botID,
+		BotName:         botName,
+		ClientMessageID: strings.TrimSpace(req.ClientMessageID),
+		Status:          mobileAgentJobStatusQueued,
+		Message:         "queued",
+		AuthHeader:      strings.TrimSpace(r.Header.Get("Authorization")),
+		BaseScheme:      r.URL.Scheme,
+		BaseHost:        r.Host,
+		Messages:        append([]mobileChatMessage(nil), req.Messages...),
+		Context:         append([]string(nil), req.Context...),
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if job.BaseScheme == "" {
 		if r.TLS != nil {
@@ -262,7 +303,7 @@ func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *aut
 	mobileKnowledgePurgeState.RUnlock()
 
 	// Detach from request context so client disconnect does not cancel work.
-	go mobileRunAgentJob(job.JobID, principal, officialLLM)
+	go mobileRunAgentJob(job.JobID, principal, officialLLM, runner)
 
 	writeJSON(w, http.StatusAccepted, mobileAgentJobPayload(job))
 }
@@ -297,6 +338,21 @@ func mobileAgentJobList(w http.ResponseWriter, ownerID, tenantID string) {
 	})
 }
 
+// mobileAgentJobRealtimePayload is the job payload with the live trace.
+//
+// The status endpoint carries the same thing while the job runs: the
+// phone shows the trace on the task card, so the push has to carry it
+// too — otherwise the card only learns about it when it polls.
+func mobileAgentJobRealtimePayload(job mobileAgentJobRecord) map[string]any {
+	payload := mobileAgentJobPayload(job)
+	if len(job.Progress) > 0 {
+		thinking := make([]string, len(job.Progress))
+		copy(thinking, job.Progress)
+		payload["thinking"] = thinking
+	}
+	return payload
+}
+
 func mobileAgentJobPayload(job mobileAgentJobRecord) map[string]any {
 	m := map[string]any{
 		"job_id":     job.JobID,
@@ -319,6 +375,12 @@ func mobileAgentJobPayload(job mobileAgentJobRecord) map[string]any {
 	}
 	if job.RecordingID != "" {
 		m["recording_id"] = job.RecordingID
+	}
+	if job.BotID != "" {
+		m["bot_id"] = job.BotID
+		if job.BotName != "" {
+			m["bot_name"] = job.BotName
+		}
 	}
 	if job.RequestID != "" {
 		m["llm_request_id"] = job.RequestID
@@ -388,7 +450,7 @@ func mobileAgentJobUpdate(jobID string, mutate func(*mobileAgentJobRecord)) {
 	mobileAgentJobs.jobs[jobID] = job
 	mobileAgentJobs.Unlock()
 	// Realtime + offline pending push for terminal assistant jobs.
-	payload := mobileAgentJobPayload(job)
+	payload := mobileAgentJobRealtimePayload(job)
 	mobileRealtimeBroadcast(job.TenantID, job.OwnerID, map[string]any{
 		"type":    "assistant_job",
 		"job_id":  job.JobID,
@@ -419,7 +481,7 @@ func mobileAgentJobAppendProgressLocked(jobID, line string) {
 	job.Progress = mobileAppendProgress(job.Progress, line)
 	job.UpdatedAt = time.Now().UTC()
 	mobileAgentJobs.jobs[jobID] = job
-	payload := mobileAgentJobPayload(job)
+	payload := mobileAgentJobRealtimePayload(job)
 	tenantID, ownerID := job.TenantID, job.OwnerID
 	mobileAgentJobs.Unlock()
 	mobileRealtimeBroadcast(tenantID, ownerID, map[string]any{
@@ -431,7 +493,7 @@ func mobileAgentJobAppendProgressLocked(jobID, line string) {
 	})
 }
 
-func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLLM http.Handler) {
+func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLLM http.Handler, runner mobileBotRunner) {
 	mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
 		j.Status = mobileAgentJobStatusRunning
 		j.Message = "running"
@@ -463,6 +525,14 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 		delete(mobileAgentJobCancels.cancels, jobID)
 		mobileAgentJobCancels.Unlock()
 	}()
+
+	// A job for one of the person's own bots: the bot's own pipeline
+	// answers it, with its own instance, tools and memory. No Hub LLM
+	// backend is involved — the bot has an agent of its own.
+	if job.BotID != "" {
+		mobileRunAgentBotJob(ctx, jobID, principal, runner, job)
+		return
+	}
 
 	// Synthetic request carries viewer auth for Hub LLM proxy RoundTripper.
 	reqURL := &url.URL{Scheme: job.BaseScheme, Host: job.BaseHost, Path: "/api/mobile/agent/jobs"}
@@ -573,6 +643,122 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	}
 }
 
+// mobileRunAgentBotJob runs a job that was addressed to one of the
+// person's own bots.
+//
+// The bot answers in one piece when the run ends: the bot's pipeline has no
+// token stream to hand out. The job carries the bot's name, so the phone
+// can say who is working while the run lasts.
+func mobileRunAgentBotJob(ctx context.Context, jobID string, principal *auth.ViewerPrincipal, runner mobileBotRunner, job mobileAgentJobRecord) {
+	bot, err := mobileBotLookup(ctx, runner, principal, job.BotID)
+	if err != nil {
+		mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+			j.Status = mobileAgentJobStatusFailed
+			j.Message = mobileBotErrorMessage(err)
+			j.Progress = nil
+			j.Reasoning.Reset()
+		})
+		return
+	}
+	name := mobileBotName(bot)
+	// The phone shows this line while the bot works. It says who is
+	// working, which is the only thing the person can wait for.
+	mobileAgentJobAppendProgress(jobID, "→ "+name)
+	answer, runErr := mobileBotRun(ctx, runner, principal, bot.ID, job.Query, job.ClientMessageID)
+	if runErr != nil {
+		// A cancelled task is not a failure: the owner stopped it on
+		// purpose and the answer is never delivered.
+		if ctx.Err() != nil || mobileAgentJobWasCancelled(jobID) {
+			mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+				j.Status = mobileAgentJobStatusCancelled
+				j.Message = "cancelled"
+				j.Progress = nil
+				j.Reasoning.Reset()
+			})
+			return
+		}
+		msg := strings.TrimSpace(runErr.Error())
+		if msg == "" {
+			msg = "the bot could not answer"
+		}
+		if runes := []rune(msg); len(runes) > 500 {
+			msg = string(runes[:500]) + "…"
+		}
+		mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+			j.Status = mobileAgentJobStatusFailed
+			j.Message = msg
+			j.Progress = nil
+			j.Reasoning.Reset()
+		})
+		return
+	}
+	answer = mobileClipRunes(answer, mobileAgentJobAnswerMaxRunes)
+	// A task cancelled in the last moment must not come back as a
+	// finished answer: the owner asked for it to stop.
+	if mobileAgentJobWasCancelled(jobID) {
+		return
+	}
+	// The turn belongs to the assistant session like any other turn: the
+	// phone reads the transcript back from there. The turn is stored before
+	// the job says it is ready — a phone that sees "ready" must find the
+	// answer in the transcript too.
+	if strings.TrimSpace(answer) != "" {
+		mobileRecordSessionTurnForBot(job.TenantID, job.OwnerID, job.SessionID, job.Query, answer, nil, bot.ID, name)
+	}
+	mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+		j.Status = mobileAgentJobStatusReady
+		j.Message = "ready"
+		j.Answer = answer
+		j.Progress = nil
+		j.Reasoning.Reset()
+	})
+}
+
+// mobileAgentJobAppendProgress records one thinking line of a job.
+//
+// The locked variant expects the lifecycle read lock; this one takes it, so
+// a caller that does not hold it (the bot path) cannot deadlock against an
+// unbind that waits for the write lock.
+func mobileAgentJobAppendProgress(jobID, line string) {
+	mobileKnowledgePurgeState.RLock()
+	defer mobileKnowledgePurgeState.RUnlock()
+	mobileAgentJobAppendProgressLocked(jobID, line)
+}
+
+// mobileAgentJobAcceptedPayload is the 202 answer of a queued assistant job.
+func mobileAgentJobAcceptedPayload(job mobileAgentJobRecord, principal *auth.ViewerPrincipal, query string) map[string]any {
+	return map[string]any{
+		"status":    "accepted",
+		"async":     true,
+		"job_id":    job.JobID,
+		"job":       mobileAgentJobPayload(job),
+		"query":     query,
+		"message":   "assistant job queued; track via GET /api/mobile/agent/jobs/{job_id} or /api/mobile/jobs",
+		"deep_link": "/tasks",
+		"tenant_id": principal.TenantID,
+		"user_id":   principal.UserID,
+	}
+}
+
+// mobileWriteAgentJobEnqueueError answers a job that could not be queued.
+//
+// The reasons are told apart, because they need different answers: a
+// missing attachment is the caller's mistake (404), too many jobs is a
+// limit the person can see (429), anything else is a bad request.
+func mobileWriteAgentJobEnqueueError(w http.ResponseWriter, err error) {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "document"):
+		writeError(w, http.StatusNotFound, "DOCUMENT_NOT_FOUND", "bound document not found or not owned by viewer")
+	case strings.Contains(msg, "recording"):
+		writeError(w, http.StatusNotFound, "RECORDING_NOT_FOUND", "bound recording not found or not owned by viewer")
+	case strings.Contains(msg, "limit"):
+		writeError(w, http.StatusTooManyRequests, "JOB_LIMIT", "too many active assistant jobs")
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg)
+	}
+}
+
 func mobileCollectAgentJobs(ownerID, tenantID string) []mobileJobItem {
 	mobileAgentJobs.Lock()
 	defer mobileAgentJobs.Unlock()
@@ -601,7 +787,9 @@ func mobileEnqueueAgentJobFromSearch(
 	r *http.Request,
 	principal *auth.ViewerPrincipal,
 	officialLLM http.Handler,
+	runner mobileBotRunner,
 	req mobileSearchRequest,
+	bot *botmgmt.Bot,
 ) (mobileAgentJobRecord, error) {
 	ownerID := mobilePrincipalOwnerID(principal)
 	if ownerID == "" {
@@ -629,25 +817,34 @@ func mobileEnqueueAgentJobFromSearch(
 			return mobileAgentJobRecord{}, fmt.Errorf("recording not found")
 		}
 	}
+	botID := ""
+	botName := ""
+	if bot != nil {
+		botID = strings.TrimSpace(bot.ID)
+		botName = mobileBotName(*bot)
+	}
 	now := time.Now().UTC()
 	job := mobileAgentJobRecord{
-		JobID:         fmt.Sprintf("mobagent_%d", now.UnixNano()),
-		OwnerID:       ownerID,
-		SessionID:     mobileAgentSessionNormalizeID(req.SessionID),
-		TenantID:      strings.TrimSpace(principal.TenantID),
-		Query:         query,
-		DocumentID:    docID,
-		DocumentTitle: docTitle,
-		RecordingID:   recID,
-		Status:        mobileAgentJobStatusQueued,
-		Message:       "queued",
-		AuthHeader:    strings.TrimSpace(r.Header.Get("Authorization")),
-		BaseScheme:    r.URL.Scheme,
-		BaseHost:      r.Host,
-		Messages:      append([]mobileChatMessage(nil), req.Messages...),
-		Context:       append([]string(nil), req.Context...),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		JobID:           fmt.Sprintf("mobagent_%d", now.UnixNano()),
+		OwnerID:         ownerID,
+		SessionID:       mobileAgentSessionNormalizeID(req.SessionID),
+		TenantID:        strings.TrimSpace(principal.TenantID),
+		Query:           query,
+		DocumentID:      docID,
+		DocumentTitle:   docTitle,
+		RecordingID:     recID,
+		BotID:           botID,
+		BotName:         botName,
+		ClientMessageID: strings.TrimSpace(req.ClientMessageID),
+		Status:          mobileAgentJobStatusQueued,
+		Message:         "queued",
+		AuthHeader:      strings.TrimSpace(r.Header.Get("Authorization")),
+		BaseScheme:      r.URL.Scheme,
+		BaseHost:        r.Host,
+		Messages:        append([]mobileChatMessage(nil), req.Messages...),
+		Context:         append([]string(nil), req.Context...),
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if job.BaseScheme == "" {
 		if r.TLS != nil {
@@ -668,7 +865,7 @@ func mobileEnqueueAgentJobFromSearch(
 	mobileAgentJobs.jobs[job.JobID] = job
 	mobileAgentJobs.Unlock()
 	mobileKnowledgePurgeState.RUnlock()
-	go mobileRunAgentJob(job.JobID, principal, officialLLM)
+	go mobileRunAgentJob(job.JobID, principal, officialLLM, runner)
 	return job, nil
 }
 

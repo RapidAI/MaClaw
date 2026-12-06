@@ -16,7 +16,7 @@ import (
 func TestMobileAgentJobsHandlerRequiresAuth(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/mobile/agent/jobs", strings.NewReader(`{"query":"hi"}`))
-	MobileAgentJobsHandler(nil).ServeHTTP(rec, req)
+	MobileAgentJobsHandler(nil, nil).ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d want 401", rec.Code)
 	}
@@ -79,7 +79,7 @@ func TestMobileRunAgentJobSkipsPurgedOwnerBeforeExternalWork(t *testing.T) {
 	}
 	t.Cleanup(func() { mobileWebSearch = previousSearch })
 
-	mobileRunAgentJob(jobID, nil, nil)
+	mobileRunAgentJob(jobID, nil, nil, nil)
 
 	mobileAgentJobs.Lock()
 	_, found := mobileAgentJobs.jobs[jobID]
@@ -100,7 +100,7 @@ func TestMobileAgentJobCancelStopsOneTask(t *testing.T) {
 	probeReq := httptest.NewRequest(http.MethodPost, "/api/mobile/agent/jobs", strings.NewReader(`{"query":"probe"}`))
 	probeReq.Header.Set("Authorization", "Bearer "+token)
 	probeRec := httptest.NewRecorder()
-	MobileAgentJobsHandler(identity).ServeHTTP(probeRec, probeReq)
+	MobileAgentJobsHandler(identity, nil).ServeHTTP(probeRec, probeReq)
 	if probeRec.Code != http.StatusAccepted {
 		t.Fatalf("probe status=%d body=%s", probeRec.Code, probeRec.Body.String())
 	}
@@ -156,7 +156,7 @@ func TestMobileAgentJobCancelStopsOneTask(t *testing.T) {
 		// PathValue is set by ServeMux; call path-aware handler via set.
 		req.SetPathValue("jobId", jobID)
 		rec := httptest.NewRecorder()
-		MobileAgentJobsHandler(identity).ServeHTTP(rec, req)
+		MobileAgentJobsHandler(identity, nil).ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -212,7 +212,7 @@ func TestMobileAgentJobsCreateAndGetWithoutLLM(t *testing.T) {
 	createReq.Header.Set("Content-Type", "application/json")
 	createRec := httptest.NewRecorder()
 	// No official LLM → job should still enqueue then fail in background.
-	MobileAgentJobsHandler(identity).ServeHTTP(createRec, createReq)
+	MobileAgentJobsHandler(identity, nil).ServeHTTP(createRec, createReq)
 	if createRec.Code != http.StatusAccepted {
 		t.Fatalf("create status=%d body=%s", createRec.Code, createRec.Body.String())
 	}
@@ -240,7 +240,7 @@ func TestMobileAgentJobsCreateAndGetWithoutLLM(t *testing.T) {
 		// PathValue is set by ServeMux; call path-aware handler via set.
 		getReq.SetPathValue("jobId", jobID)
 		getRec := httptest.NewRecorder()
-		MobileAgentJobsHandler(identity).ServeHTTP(getRec, getReq)
+		MobileAgentJobsHandler(identity, nil).ServeHTTP(getRec, getReq)
 		if getRec.Code != http.StatusOK {
 			t.Fatalf("get status=%d body=%s", getRec.Code, getRec.Body.String())
 		}
@@ -314,6 +314,49 @@ func TestMobileAgentJobProgressStaysNumeric(t *testing.T) {
 	}
 	if _, exists := done["thinking"]; exists {
 		t.Fatalf("finished job leaked thinking: %#v", done["thinking"])
+	}
+}
+
+// The push has to carry the trace: the phone shows it on the task card,
+// and a push without it would leave the card waiting for the next poll.
+func TestMobileAgentJobRealtimePayloadCarriesTheTrace(t *testing.T) {
+	running := mobileAgentJobRealtimePayload(mobileAgentJobRecord{
+		JobID:    "job-realtime-running",
+		Status:   mobileAgentJobStatusRunning,
+		Progress: []string{"调用 web_search"},
+	})
+	thinking, ok := running["thinking"].([]string)
+	if !ok || len(thinking) != 1 || thinking[0] != "调用 web_search" {
+		t.Fatalf("thinking = %#v, want the trace array", running["thinking"])
+	}
+
+	// The status endpoint keeps its own rule: no trace once the job is done.
+	if _, exists := mobileAgentJobPayload(mobileAgentJobRecord{
+		JobID:    "job-realtime-ready",
+		Status:   mobileAgentJobStatusReady,
+		Progress: []string{"调用 web_search"},
+	})["thinking"]; exists {
+		t.Fatalf("the status payload leaked thinking")
+	}
+
+	// The push still carries it when the job is done: the card shows how
+	// the answer came about, and the phone reads it before the answer.
+	done := mobileAgentJobRealtimePayload(mobileAgentJobRecord{
+		JobID:    "job-realtime-ready",
+		Status:   mobileAgentJobStatusReady,
+		Answer:   "ok",
+		Progress: []string{"调用 web_search"},
+	})
+	if trace, ok := done["thinking"].([]string); !ok || len(trace) != 1 {
+		t.Fatalf("finished push thinking = %#v, want the trace array", done["thinking"])
+	}
+
+	// A job without a trace carries none.
+	if _, exists := mobileAgentJobRealtimePayload(mobileAgentJobRecord{
+		JobID:  "job-realtime-plain",
+		Status: mobileAgentJobStatusRunning,
+	})["thinking"]; exists {
+		t.Fatalf("a job without a trace carried one")
 	}
 }
 
@@ -436,7 +479,7 @@ func TestMobileSearchAsyncEnqueuesJob(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	MobileSearchHandler(identity).ServeHTTP(rec, req)
+	MobileSearchHandler(identity, nil).ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}

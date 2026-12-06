@@ -21,6 +21,7 @@ void main() {
     ]);
     expect(NativeVoice.requiredExports, isNot(contains('VoiceASRBackend')));
     expect(NativeVoice.requiredExports, isNot(contains('VoiceTTSBackend')));
+    expect(NativeVoice.requiredExports, isNot(contains('VoiceASRNPUState')));
   });
 
   test('the backend label is read when the library knows it', () {
@@ -46,8 +47,24 @@ void main() {
     expect(NativeVoice.ttsBackend(), '');
   });
 
+  test('the compile state comes from its own export', () {
+    // The state is not a backend label: it says where the accelerator
+    // compile is, so the two must not be read from the same symbol.
+    NativeVoice.debugBackendLabel = (symbol) =>
+        symbol == 'VoiceASRNPUState' ? 'compiling' : 'npu';
+    expect(NativeVoice.asrNpuState(), 'compiling');
+    expect(NativeVoice.asrBackend(), 'npu');
+  });
+
+  test('an older library without the state export answers nothing', () {
+    NativeVoice.debugBackendLabel = (symbol) =>
+        throw ArgumentError('missing export VoiceASRNPUState');
+    expect(NativeVoice.asrNpuState(), '');
+  });
+
   test('a platform without the library answers nothing', () {
     expect(NativeVoice.asrBackend(), '');
     expect(NativeVoice.ttsBackend(), '');
+    expect(NativeVoice.asrNpuState(), '');
   });
 }

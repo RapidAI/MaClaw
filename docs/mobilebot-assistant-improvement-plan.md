@@ -22,7 +22,7 @@
 2. **没有会话概念**：`mobileAgentJobRecord`（`mobile_agent_jobs.go:37-64`）无 `session_id`，历史只在前端保留最近 20 条（`assistant_screen.dart:_history()`）。换设备、换 App 都丢。
 3. **语音是「听写」不是「对讲」**：中间助手点麦克风 → 识别文本写进输入框 → 还要再点发送（`assistant_screen.dart:988-1000` + `chat_ui.dart:222-234`）。豆包式对讲在 Bot 聊天页有（`bot_chat_screen.dart:445`），但绑死在单个 Bot 上。
 
-> **进度**：M1 流式（§5.2）、M2 会话（§5.3）、M3 对讲 + 会话内多任务（§5.4）已落地；**M4 端侧加速进行中**——M4a 遥测 + 诊断卡片 + 后端标签条、M4b-1 细粒度后端标签（可选导出）、M4b-2 硬件加速开关（自动 / CPU / NPU）、M4b-3 TTS 侧后端标签（可选导出 `VoiceTTSBackend`）与「同一个开关也管朗读」已落地（§5.5），M4b 余下（iOS 通路 / 真机数值）；**M5 收口**——M5-1 深链按 id 重新解析（§5.6）、M5-2 朗读不再半路截断（§5.7）、M5-3 空态统一、M5-4 实时转写（§5.8）已落地；M5 剩下的只有 M4 余下（iOS 通路 / 真机校准），那两件本机做不了。**M6 语音准备过程可见**——首屏下载进度条、「正在准备本地模型」、首次加速说明与「先用 CPU」指引（§5.9）已落地；收口三处也补完：引擎阶段回调的槽位归属、超时文案本地化、下载失败留「重试」且失败状态能清掉（§5.9 M6-4）。**M7 外部深链入口**——`maclaw://app/<路由>` 可以从外面把 App 叫到指定页面（房间 / 云端任务 / 远控任务 / 助手页），链接在 App 还没准备好时等它准备好，进程被杀后导航栈也恢复（§5.10）。
+> **进度**：M1 流式（§5.2）、M2 会话（§5.3）、M3 对讲 + 会话内多任务（§5.4）已落地；**M4 端侧加速进行中**——M4a 遥测 + 诊断卡片 + 后端标签条、M4b-1 细粒度后端标签（可选导出）、M4b-2 硬件加速开关（自动 / CPU / NPU）、M4b-3 TTS 侧后端标签（可选导出 `VoiceTTSBackend`）与「同一个开关也管朗读」已落地（§5.5），M4b 余下（iOS 通路 / 真机数值）；**M5 收口**——M5-1 深链按 id 重新解析（§5.6）、M5-2 朗读不再半路截断（§5.7）、M5-3 空态统一、M5-4 实时转写（§5.8）已落地；M5 剩下的只有 M4 余下（iOS 通路 / 真机校准），那两件本机做不了。**M6 语音准备过程可见**——首屏下载进度条、「正在准备本地模型」、首次加速说明与「先用 CPU」指引（§5.9）已落地；收口三处也补完：引擎阶段回调的槽位归属、超时文案本地化、下载失败留「重试」且失败状态能清掉（§5.9 M6-4）。**M7 外部深链入口**——`maclaw://app/<路由>` 可以从外面把 App 叫到指定页面（房间 / 云端任务 / 远控任务 / 助手页），链接在 App 还没准备好时等它准备好，进程被杀后导航栈也恢复（§5.10）。**M8 会话层收口**——会话可置顶（抽屉行首图钉 + 菜单项）、历史改成「开屏一页 + 按需加载更早」（前插时人在顶部不补偿，位置是精确的）（§5.11）。**M9 前缀路由**——一句「让张三 帮我查天气」直接交给那个人自己的 Bot 跑：Hub 侧新增 bot 目标（归属校验、SSE 答案、会话记归属、后台 job 也走 Bot），客户端侧新增纯函数前缀解析与气泡上的 Bot 标记（§5.12）。**M10 轮次生命周期**——前台那一轮可以停（取消订阅 → 关连接 → Hub 侧停活）、长任务自动转后台（本地降级：任务卡 + 输入框解锁，答案落回它被问的位置）、任务卡显示 Hub 侧的思考轨迹（§5.13）。**M11 实时通道**——手机端接上 Hub 已经有的 realtime 推送：附件上传与后台任务卡从「定时轮询」变成「推送优先、轮询兜底」，Hub 侧只补了推送 payload 里缺的思考轨迹（§5.14）。**M12 NPU 图编译挪后台线程**——第一次本地识别不再等加速器把图编出来（CPU 先跑、编好了自动切 NPU），设置页会说「NPU 图编译中」（§5.15）。**M13 Bot 页 run 轮询降频**——run 轮询按「Hub 还在报状态」降频：短轮次全程 1.6s 不变，长轮次 4s / 8s，没动静立刻回快档；答案仍然走 run 轮询的 200，口径与取舍写在 §5.16。**M14 视觉体系收口**——三个聊天面（助手页 / Bot 页 / 远控页）统一走 `core/chat_ui.dart` 的 `ChatTurn`：0.82 屏宽、bottom md 间距、助手头像 30px 圆角方（保留 M3 的三态）；来源块搬进共享层；气泡与会话抽屉的对比度按 WCAG 公式实算，深浅两套都过 AA（§5.17）。**M15 对讲大圆麦克风**——§3.6 最后一个共享件：对讲时在输入栏上方升起一颗 96px 的球，球心是浅色圆盘上的麦克风，球外是一圈跟着输入电平走的径向条（系统识别不产电平时球自己呼吸）；球说「松开发送 / 松开取消」，输入栏那行改说听到的词；轻点不闪球；球只吃对话区的空间，手指按着的麦克风键一帧不动（§5.18）。
 
 ### 0.1 本计划的假设与待确认项
 
@@ -277,8 +277,8 @@
 **3.4.2 Android 补齐**
 
 - armeabi-v7a：`build_voice.cmd` 现因「kokoro simd kernels only exist for arm64/amd64」跳过；需在 `kernels_arm64.s` 之外补 v7 通用路径，或明确在 UI 标注「32 位机型走系统识别」
-- NPU 首次编译的冷启动：`sensevoice_npu.go` 有编译缓存，但首次编译是一次性停顿，需在设置页显示「NPU 图编译中」并允许用户选择「等待加速」或「先用 CPU」 | ✅ **M6-2 / M6-3 已落地一半**（§5.9）：界面分开说「正在准备本地模型…」，设置页给了「先用 CPU」的指引；**把图编译挪到后台线程**那一问没做（要真机才验证得了）
-- NNAPI 图编译放到**后台线程**，不阻塞 ASR 首次就绪
+- NPU 首次编译的冷启动：`sensevoice_npu.go` 有编译缓存，但首次编译是一次性停顿，需在设置页显示「NPU 图编译中」并允许用户选择「等待加速」或「先用 CPU」 | ✅ **M12 已落地**（§5.15）：图编译挪到后台线程，**第一次识别不再等它**（先用 CPU，编好了自动切 NPU），设置页显示「NPU 图编译中」；M6-2 / M6-3 的界面分开说「正在准备本地模型…」与「先用 CPU」指引仍在（§5.9） |
+- NNAPI 图编译放到**后台线程**，不阻塞 ASR 首次就绪 | ✅ **M12 已落地**（§5.15）：编译在 goroutine 里跑，模型先以 CPU 路径可用；状态机（compiling / ready / failed）经一个**可选**导出报到设置页 |
 
 **3.4.3 性能遥测（✅ M4a 已落地，见 §5.5）**
 
@@ -313,8 +313,8 @@
 | --- | --- | --- |
 | 助手 1.6s 轮询 job（`assistant_screen.dart:67`） | SSE 增量 | 改用 `/api/mobile/search` SSE（3.3） |
 | 助手无 token 流 | 首字 < 1s | 同上 |
-| Bot 页 20s journal 长轮询 + 1.6s run 轮询（`bot_chat_controller.dart:227-233`） | 保持长轮询但缩短感知延迟 | 保留 `wait=20`（Hub 侧一次最多挂 ~25s），仅把 run 轮询在有 `delta` 时降频 |
-| 附件上传 1.2s 轮询 | 事件化 | 复用现有 `PATCH /api/mobile/documents/upload/{taskId}/result` |
+| Bot 页 20s journal 长轮询 + 1.6s run 轮询（`bot_chat_controller.dart:227-233`） | 保持长轮询；run 轮询降频（代价：答案最多晚 2.4s 上屏、进度行最多 4s 刷新一次） | ✅ **M13 已落地**（§5.16）：保留 `wait=20`（Hub 侧一次最多挂 ~25s）；run 轮询改成「Hub 还在报状态才降频」——短轮次全程 1.6s 不变，跑久了的轮次 4s / 8s，一旦没动静立刻回快档。**口径的方向改了**：run 轮询的 200 就是答案本身（journal 里没有 Hub 自己写的回复），所以「安静」时必须快问，「还在报状态」才敢降频 |
+| 附件上传 1.2s 轮询 | 事件化 | ✅ **M11 已落地**（§5.14）：走 Hub 已有的 realtime 推送（`document_task` 事件，payload 与状态接口同形状），**没有新增端点**；轮询保留作兜底 |
 | 首屏模型下载无进度 | 可见 | `voiceEngine.downloadProgress`（`voice_engine.dart:85`）已在，但只在设置页显示；改为助手页顶部一条进度条 | ✅ **M6-1 已落地**（§5.9） |
 
 ---
@@ -332,24 +332,24 @@
 
 **新增（豆包式组件）**
 
-| 组件 | 落点 | 复用 |
-| --- | --- | --- |
-| `SessionDrawer` | `features/assistant/session_drawer.dart` | 新建（参考 `features/remote/history_rows.dart` 的行样式） |
-| `ConversationHeader` | `features/assistant/` | 新建 |
-| `AssistantTurn` | `core/chat_ui.dart` | **从 `remote_task_screen.dart:2703` 提取**（左侧 30px 圆角方头像 + `auto_awesome` 图标 + 可折叠思考块 + 产出卡片） |
-| `CitationBlock` | `core/chat_ui.dart` | 新建 |
-| `TaskCard` | `core/ui_kit.dart` | 新建（会话内后台任务） |
-| `VoiceOrb` | `core/chat_ui.dart` | 新建；对讲中的大圆麦克风 + 波形，使用 `guiapp/petpack` 的 listening/speaking 贴图或等效动画 |
+| 组件 | 落点 | 复用 | 状态 |
+| --- | --- | --- | --- |
+| `SessionDrawer` | `features/assistant/session_drawer.dart` | 新建（参考 `features/remote/history_rows.dart` 的行样式） | ✅ M2/M8 |
+| `ConversationHeader` | `features/assistant/` | 新建 | ❌ 没抽：助手页顶栏就是 AppBar + 会话名，抽一层只多一层壳（§5.17） |
+| `AssistantTurn` | `core/chat_ui.dart` | **从 `remote_task_screen.dart:2703` 提取**（左侧 30px 圆角方头像 + `auto_awesome` 图标 + 可折叠思考块 + 产出卡片） | ✅ M14 落地，但**改叫 `ChatTurn`**：它服务两种角色，叫 AssistantTurn 名不副实（§5.17） |
+| `CitationBlock` | `core/chat_ui.dart` | 新建 | ✅ M14：从助手页的 `AssistantSources` 搬来，那个文件删了（§5.17） |
+| `TaskCard` | `core/ui_kit.dart` | 新建（会话内后台任务） | ❌ 没抽：它绑着会话内的后台任务模型，搬进共享层等于让 `core/` 知道会话状态（§5.17） |
+| `VoiceOrb` | `core/chat_ui.dart` | 新建；对讲中的大圆麦克风 + 波形，使用 `guiapp/petpack` 的 listening/speaking 贴图或等效动画 | ✅ **M15 已落地**（§5.18）：选了等效动画，不是 petpack 贴图——贴图没有「说话的波形」这一态，还会把桌面宠物的消费级观感带进聊天页。球心是浅色圆盘上的麦克风（发丝描边），球外是一圈**跟着输入电平走的径向条**；系统识别不产电平时球自己呼吸。轻点不闪球（按住 320ms 才出现） |
 
 **统一**
 
-- `assistant_screen.dart:950+` 的自绘 `_bubble` → 改用 `chat_ui.dart` 的 `MessageBubble`（助手侧无气泡平铺正文，用户侧填充气泡），与 Bot 页统一
+- `assistant_screen.dart:950+` 的自绘 `_bubble` → 改用 `chat_ui.dart` 的 `MessageBubble`（助手侧无气泡平铺正文，用户侧填充气泡），与 Bot 页统一 ✅ **M14 已落地**：三个聊天面统一走 `ChatTurn`（0.82 屏宽 / bottom md 间距 / 助手头像 30px 圆角方），原来三套数收成一套（§5.17）
 - 深浅色双主题对齐（当前 `app.dart:49-50` 未设 `themeMode`，跟随系统，保持）
 
 **验收**
 
-- 助手页与 Bot 聊天页的气泡、间距、字号完全一致
-- 会话抽屉在深浅色下都通过 WCAG AA
+- 助手页与 Bot 聊天页的气泡、间距、字号完全一致 ✅ **M14 已落地**：助手页 / Bot 页 / 远控页统一走 `core/chat_ui.dart` 的 `ChatTurn`；对比度按 WCAG 2.1 公式实算，深浅两套主题各 5 组全部 ≥ 4.5:1（`mobilebot/test/chat_visual_test.dart`）
+- 会话抽屉在深浅色下都通过 WCAG AA ✅ **M14 已落地**：同上，深浅两套各 5 组（用户气泡 / 助手正文 / 抽屉元信息 / 头像图标 / 来源块标题）全部过线，现在被测试钉住
 
 ---
 
@@ -552,6 +552,8 @@ Hub 侧（`hub/internal/httpapi/`）
 | 3 | 极端情况下同一轮会落库两次 | Hub 侧 SSE 的 `recordTurn` 在答案产出后调用；若响应已生成但连接在客户端读到第一帧前断开，客户端会走 job 兜底再问一次 | 极窄窗口；客户端断连会取消 `r.Context()`，多数情况下 Hub 侧不会落库 |
 | 4 | `pinned` 只有 Hub 端支持 | 客户端没做置顶入口 | 抽屉顺序仍按 Hub 返回的顺序渲染 |
 
+> **M8 已收口**：限制 2 与限制 4 在 §5.11 收掉（开屏一页 + 「加载更早」；抽屉置顶入口）。限制 1 与限制 3 仍然成立。
+
 **未验证**：真机 + 真 Hub 的端到端没跑过——「同一账号在手机与桌面看到同一份会话列表」这条验收需要两台设备/一个真实 Hub，本地只能证明接口与状态机对得上。
 
 **未做（留给 M3/M5）**：会话内并发任务的卡片与单独取消（Hub 侧已按 `session_id` 归属 job，UI 还没画任务卡）；`pinned` Hub 支持但客户端没入口；长按对讲、上滑取消、打断仍是 M3。
@@ -610,6 +612,8 @@ Hub 侧（`hub/internal/httpapi/`）
 - `docs/mobilebot-assistant-talk-cancel.png`：上滑取消——状态行变成「松开取消」，麦克风键换成红色 ✕。
 - `docs/mobilebot-assistant-tasks.png`：会话内多任务——对话里两条提问与思考中的助手，输入条上方是后台任务卡片（问题 + 「进行中」+ 取消）。
 
+> ⚠️ **前两张图是 M3 的样子，后来变了**：「松开发送 / 松开取消」这句话在 **M5-4** 之后不再长在输入栏上方（实时转写开着时，词直接进对话流），在 **M15** 之后更是归了对讲球所有（§5.18）。现行样子看 `docs/mobilebot-assistant-live-transcript.png` 与 `docs/mobilebot-assistant-talk-orb.png`。
+
 > 快照由无头 widget 测试渲染（390×844 逻辑像素 ×2）。仓库的 Inter 只覆盖拉丁字形，渲染时用系统黑体顶替 CJK，因此中文字形与真机略有出入；布局、间距、描边与配色与代码一致。
 
 **验证**
@@ -630,6 +634,8 @@ Hub 侧（`hub/internal/httpapi/`）
 | 5 | 任务卡片只显示状态，不显示 Hub 侧的思考轨迹 | 轮询只取 `status` | 过程不可见；`thinking` 字段已解析但没画 |
 | 6 | 一轮运行期间麦克风是禁用的 | `_TalkMicButton(enabled: !busy)`；计划只要求打断朗读 | 打断朗读可用（朗读发生在轮次之后）；要打断正在跑的那一轮得断流，留 M5 |
 | 7 | 对讲手势没有接到 Bot 聊天页 | 那一页的语音助手是连续聆听循环（听→说→再听），麦克风是插话键，改成长按会打断这个循环 | M3 只改了中间助手页；Bot 页的对讲复用留给 M5 |
+
+> 这张表里的限制 1 已由 **M9** 关闭（§5.12）；限制 **2 / 3 / 5** 已由 **M10** 关闭（§5.13）。
 
 **未验证**：真机 + 真 Hub 的端到端没跑过——「按住说话 → 松手发送 → 上滑取消」的手感、后台任务的真并行度，都要真机确认。
 
@@ -1137,6 +1143,670 @@ M6 之后，App 还剩一个明显的缺口：**外面点不进来**。M5-1 让�
 
 - `docs/mobilebot-assistant-unsupported-link.png`：打不开的链接落在哪个页面。
 
+### 5.11 M8 实施记录（会话层收口，已落地）
+
+M7 之后，会话层还剩两件 M2 当年就记下、但一直没做的收口：
+
+- **限制 2**：历史最多回补 5 页 × 100 条，超长会话看不到最早期；
+- **限制 4**：`pinned` 只有 Hub 端支持，客户端没有置顶入口。
+
+这次把两件一起收掉，并且在写的过程中发现会话层有三个既有缺陷。
+
+#### 勘查：Hub 侧早就齐了，缺的只是客户端
+
+| 能力 | Hub 侧 | 客户端（改前） |
+| --- | --- | --- |
+| 会话列表排序 | `mobile_agent_sessions.go:296-311`：置顶优先 → `updated_at` 倒序 → id 升序 tiebreak | 按收到的顺序渲染，本来就对 |
+| 置顶写入 | `:336-338` `mobileAgentSessionUpdate(…, pinned)`；`:353-355` 落库；`:724-748` PATCH 处理器 | **没有入口** |
+| 历史翻页 | `:377-418` `?limit=&before=<RFC3339Nano>`，页内 oldest-first，`has_more` | **一次性回补 5 页** |
+
+所以 M8 一行 Hub 代码都没改——这是 M2 契约一次给足的回报：Hub 给足能力，客户端按需接。
+
+#### M8-1：置顶
+
+- 抽屉每行行首多一个**图钉**（`session_drawer.dart:429`，13px，`onSurfaceVariant`，语义标签是本地化的「已置顶」）——不是徽章，是一个安静的小标记。
+- 行内 ⋮ 菜单多一项「置顶 / 取消置顶」（`session_drawer.dart:264`、`:380-385`），随当前状态换词。
+- 点了之后走 `AssistantSessionsController.pin(id, pinned)`（`session_store.dart:410`）→ `PATCH /api/mobile/agent/sessions/{id}` → 刷新列表。
+- **客户端不自己排序**：置顶后的顺序是 Hub 给的。客户端再排一次就会和 Hub 的口径漂移。
+
+#### M8-2：「加载更早」
+
+- 开屏只拉**一页**（`_historyPageSize = 100`，`assistant_screen.dart:120`）。开屏要快，旧轮次一次点击就到。
+- 历史顶部多一行「加载更早」（`_LoadEarlierRow`，`assistant_screen.dart:1957`）。点了按 `before=<最老一条的时间戳>` 往前翻一页，前插到列表最前面。
+- 前插后没有更早的了，这一行自己消失（`has_more` 为 false，或这一页没带来新东西）。
+- 失败会说清楚（「加载更早的历史失败」），并且**按钮还在**——失败不等于历史到头。
+
+#### 顺手修掉的三个既有缺陷
+
+1. **超过 100 轮的历史顺序是乱的**。旧的 `_loadSessionMessages` 循环 5 页，把 `[最新页][更旧页]` 直接拼在一起，于是页与页之间是倒着的。新设计（一页开屏 + 按需前插）天然按时间顺序，缺陷随之消失。
+2. **会话打开停在最旧的一条**。列表从上往下排，加载完历史没有滚到底——人回到一条会话，看到的是一百轮之前的第一句话。现在加载完落到最新一条（`_scrollToEndSettled`，`assistant_screen.dart:323`）。
+3. **翻页途中切会话会把「加载更早」卡死**。旧页回来时发现会话已经换了就直接丢弃，却没把 `_loadingHistory` 放下，按钮从此一直是灰的。现在丢弃时会把标志复位（`assistant_screen.dart:1223` 附近）。
+
+#### 一个值得记的技术决定：前插之后怎么保持位置
+
+懒加载列表的 `maxScrollExtent` 是**估算值**（没量过的高处条目按平均高度估），所以「按 extent 差值补偿」天生有误差——实测在 4000 多像素的列表上，50 条前插能偏 50 多像素。
+
+所以规则改成两条：
+
+- **人在顶部**（`_loadEarlierTopSlack = 56` 像素以内，`assistant_screen.dart:355`）：**不补偿**。他要的就是更早的轮次，新轮次长在顶上，视野不用动，结果是精确的。
+- **人已经往下读了**：尽力补偿（按 extent 差值），误差在列表高度的百分之几以内；总比整段内容被顶走强。
+
+#### 验证
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **591 例通过**（M7 的 582 + 本次 9）
+- 新增 `test/assistant_session_history_test.dart` 6 例：
+  - 开屏只拉一页（`limit=100`、无游标）、并且停在最新一条；
+  - 点「加载更早」→ 第二次请求带 `before=最老一条`、更早的轮次前插且顺序正确、按钮随后消失；
+  - 读得更靠下时前插，读者看的那一轮还在屏幕上、也没有被顶走；
+  - 翻页失败 → 说出失败原因、按钮仍可用；
+  - 翻页途中切会话 → 旧页被丢弃、另一条会话的轮次不受影响、按钮不卡死；
+  - 抽屉置顶 → Hub 收到 `pinned=true`、抽屉出现图钉。
+- `test/session_drawer_test.dart` 扩到 14 例（新增：置顶标记与语义标签、菜单「置顶 / 取消置顶」、没有置顶回调时菜单里没有这一项）
+- 既有用例未改动，全部仍通过。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-session-pinned.png`：抽屉里置顶的会话——行首一个小图钉，不是一块徽章；当前会话仍是 3px 蓝轨 + 低透明洗。
+- `docs/mobilebot-assistant-load-earlier.png`：历史顶部的「加载更早」——它在轮次**上面**，所以更早的轮次是从上面长出来的。
+
+#### 已知边界
+
+- **时间戳精度**：Hub 存纳秒、客户端游标是微秒（`DateTime`）。落在同一微秒里的两条轮次会跳过一条——一轮问答之间差 1 毫秒（用户轮 `now`、助手轮 `now+1ms`，`mobile_agent_sessions.go:556`/`:570`），实际不会发生。
+- **真机未验证**：翻页的手感、置顶的多设备同步（手机置顶 → 桌面列表也置顶）都要连真 Hub 与两台设备。
+- **会话层没有平台分支**：iOS 侧不需要额外工作（与 M7 的 iOS 深链缺口无关）。
+
+### 5.12 M9 实施记录（前缀路由：把一句话交给指定的 Bot，已落地）
+
+M8 之后，助手页还差一件 §2.1 早就写下的事：**「同时把 Y 发给张三」**。人在助手里问一句，这件事由谁来做，现在只能整条丢给助手。
+
+这一轮做的就是这个：**一句话里带上收件人**。
+
+#### 为什么走 Hub，而不是客户端直连 Bot
+
+Bot 是 Hub 侧的一等公民（每个 Bot 就是一个 MaClawSrv agent 实例），但助手页的轮次生命周期（SSE / 后台 job / 会话归属 / 任务卡）是助手页自己的一套。三条路：
+
+| 方案 | 结论 |
+| --- | --- |
+| 客户端直连 Bot 的 run 轮询接口 | 要在手机里**再建一套**轮次生命周期，和 M10（前台那轮可取消 / 长任务转后台）打架 |
+| 不做 | 「让某个 Bot 做事」这件事继续没有入口 |
+| **Hub 加 bot 目标**：移动端搜索带 `bot_id`，Hub 用该 Bot 自己的实例、工具、记忆跑这一轮，答案照样走 SSE | **采纳**（用户选定） |
+
+第三条能复用现成的一切：答案的形状还是 `meta → delta → done`，轮次照样落进会话，后台任务照样是 job。
+
+#### 勘查（先看清楚 Hub 已经有什么）
+
+| 事实 | 证据 |
+| --- | --- |
+| 移动端搜索**没有** bot 字段，agent loop 也没有 bot 参数 | `mobile_handlers.go:2747` `mobileSearchRequest`、`mobile_agent.go:103` `mobileRunAgentLoop` |
+| Hub 的 Bot = 一个 MaClawSrv agent 实例（id/name/instance_id/desktop_mode/node_id…），**人设不在 Hub** | `hub/internal/botmgmt/service.go:121` |
+| Bot 的同步问答入口 | `hub/internal/botmgmt/access.go:655` `PostMessagePhaseIn`；`bot_user_handler.go:557` 证明不带 `Prefer: respond-async` 时 Hub 同步等 run 完再 200 |
+| 答案的形状 | `botmgmt/access.go:158` `Reply{Text, SendToUser, Files, Images, TaskOutcome}` |
+| router 里 `botSvc` 本来就在作用域内 | `router.go:998`（search）、`:1009-1014`（agent jobs） |
+| 客户端已经有一份自己的 Bot 列表 | `mobilebot/lib/features/bots/bots_controller.dart:166` `botsProvider` |
+
+#### Hub 侧
+
+- **新增 `hub/internal/httpapi/mobile_search_bot.go`**：`mobileBotRunner` 接口（`PostMessagePhaseIn` + `BotsForUser`）、归属校验（`:43`）、跑一轮并取答案（`:86`）、SSE 包装（`:237`）。
+- `mobileSearchRequest` 加 `bot_id` 与 `client_message_id`（`mobile_handlers.go:2772`）；`MobileSearchHandler(identity, runner, llmHandlers...)`。
+- **bot 分支在联网搜索之前**（`mobile_handlers.go:2819`）：一句给 Bot 的话不是搜索，搜索失败不该把它吞掉。
+- **归属校验**：目标必须在这个人自己的 Bot 列表里，否则 `404 BOT_NOT_FOUND`（不是别人的 Bot 就没资格进流水线）；账号没开通 Bot 功能是 `403 BOT_DISABLED`。
+- **后台任务也走 Bot**（`mobile_agent_jobs.go:628` `mobileRunAgentBotJob`）：job 记录带 `bot_id`/`bot_name`，任务卡上写一行「→ 张三」说明谁在忙。
+- **会话轮次记归属**（`mobile_agent_sessions.go:521` `mobileRecordSessionTurnForBot`）：问题与答案两条消息都带 `bot_id`/`bot_name`，消息负载里一起给客户端（`mobileAgentMessagePayload`）。
+
+#### 客户端侧
+
+- **新增 `mobilebot/lib/features/assistant/bot_route.dart`**：纯函数 `parseBotRoute(text, bots)`（`:32`）。只有**显式标记**才算地址：「让张三 …」「问李四 …」「@王五 …」。
+- `assistant_api.dart`：`streamAnswer` / `createJob` 加 `botId` 与 `clientMessageId`，落到请求体的 `bot_id` / `client_message_id`。
+- `assistant_screen.dart`：发送前解析（`:395`、`:416`），用户气泡上多一行机器人图标 + Bot 名（`:1642`），**重试保持同一个目标**。
+
+#### 四个值得记的决定
+
+1. **只认显式标记**。「让 / 问 / @」三个词，不认「张三，帮我……」这种裸称呼。把一句普通问句悄悄路由走，比不路由坏得多。
+2. **名字后面要有分隔符**（空格 / 逗号 / 冒号）。否则「让张三丰讲个笑话」会被读成「张三」+「丰讲个笑话」。没有分隔符就当普通问题。
+3. **每一轮一个 `client_message_id`**。SSE 断了退回 job 路由时，用的是同一把钥匙——srv 会重放同一轮，而不是把同一个问题跑两遍。证据在 Hub 侧：`hub/internal/botmgmt/access.go:1219-1227` 把它放进请求体的 `client_message_id`，注释写明「A repeated key replays the run it already started」；MaClawSrv 侧它就是 `Idempotency-Key`（`MaClawSrv/API_MANUAL.md:5633`）。
+4. **`continue_session` 传 Bot 自己的 id**。srv 的语义是「the bot id itself means a new, independent message」（`hub/internal/botmgmt/desktop_admit.go:323-334`）：这一轮是这个 Bot 的主会话里的一条**新消息**（主会话正忙时另开一个线程），不去碰 sticky / 内容路由那套启发式，行为可预期。Bot 的主会话里仍有它之前那几轮，所以上下文还在。
+
+#### 验证
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **605 例通过**（M8 后的 591 + 本次 14）
+- 新增 `test/bot_route_test.dart` **10 例**：三种前缀、逗号当分隔符、最长名优先、没有分隔符不算地址、只以名字开头不算地址、不是自己的 Bot 不算地址、没有问句不算地址、空问题 / 空列表、去地址必须在开头。
+- `test/assistant_screen_test.dart` 新增 **2 例**：带地址的问题带着 `bot_id` 走、气泡上出现 Bot 名；没有地址的问题照旧给助手（`bot_id` 为空）。
+- Hub：新增 `hub/internal/httpapi/mobile_search_bot_test.go` **8 例**：SSE 帧顺序（meta/delta/done）与 `bot_id`/`bot_name`、轮次落进会话且带归属、外人的 Bot 被拒（且**一次都没被问**）、job 跑 Bot 并把答案落进会话、job 也拒外人的 Bot、没有 runner 时助手自己的路仍然通、带附件的一轮被拒（搜索与 job 两条路，Bot 一次都没被问）。
+- 客户端解析层：`test/assistant_sse_test.dart` 新增 **1 例**，把 Hub 为 Bot 写的那几帧（`citations: null`、没有 `tool_events`、`llm_mode=maclaw_bot`、多出来的 `bot_id`/`bot_name`）原样喂进解析器——确认这一轮读起来和普通轮次一样。
+- 客户端重试：`test/assistant_screen_test.dart` 新增 **1 例**——失败的轮次点「重试」之后**仍然交给同一个 Bot**（称呼已经不在气泡里了，目标必须记在这一轮上）。
+- `go vet ./hub/internal/httpapi/` 通过；`go test ./hub/internal/httpapi/ -run 'TestMobileAgent|TestMobileSearch|TestMobileBot'` 通过。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-bot-route.png`：助手页里一句「让张三 帮我查一下明天天气」——用户气泡第一行是机器人图标 + Bot 名，第二行是**去掉称呼之后**的问题；下面是这个 Bot 的回答。称呼被吃掉了，但气泡上写着它交给了谁，所以那句话的意思没有丢。
+#### 已知边界
+
+- **Bot 没有 token 流**：答案在 run 结束**一次性**到达。SSE 的形状不变（`meta → delta → done`），但 delta 是一整段，不是逐字。
+- **SSE 断开 = 这一轮死掉**：`r.Context()` 随客户端断开而取消，Bot 的 run 会跟着停。M10 把「长任务自动转后台」补上了（§5.13），但它是**本地降级**（这一轮继续跑在同一条流上）：App 被系统杀掉这一轮仍然没了，真正的跨进程续跑留给后续。
+- **Bot 产出的文件/截图先落在 Bot 自己的会话里**，移动端这一轮只拿文本。
+- **带附件的一轮不能交给 Bot**：Bot 的流水线只吃一段文字，绑定的草稿或录音会在路上被丢掉——那等于让用户以为自己的文档被读过。所以 Hub 明确拒绝（`400 BOT_ATTACHMENT_UNSUPPORTED`，搜索与 job 两条路都拒），而不是假装读过。客户端这轮没做「附件 + Bot」的组合提示，留给 M10 一起处理。
+- **Bot 列表是异步的**：客户端首屏如果还没加载完 Bot 列表，第一句话里的前缀认不出来（照旧给助手）。列表在助手页打开时就开始加载（`initState` 里 `ref.read(botsProvider)`）。
+- **真机 + 真 Hub 端到端没跑过**：Bot 真的跑一轮要连真 srv 与真 Bot。
+
+### 5.13 M10 实施记录（轮次生命周期：前台可取消 / 长任务转后台 / 任务卡显示思考轨迹，已落地）
+
+M3 留下的三条限制（§5.4 的 2 / 3 / 5）在这一轮一起收掉。它们其实是同一件事：**一轮的生命周期由客户端说了算**。之前那一轮是「发出去就没法管了」——不能停、跑久了只能干等、过程看不见。
+
+#### 先证伪：`async*` 根本停不下来
+
+动手前先量了一次「取消到底能不能生效」。结论是不能，而且不是「慢」，是**永不返回**：
+
+| 测的东西 | 结果 |
+| --- | --- |
+| `async*` 生成器挂在 `await for` 上（等下一行），取消订阅 | `cancel()` 的 future **2 秒后仍未完成**，`finally` **没跑** |
+| `async*` 生成器挂在 `await` 上，取消订阅 | 同上 |
+
+（探针脚本跑完即删。）
+
+这意味着：原来 `streamAnswer` 写成 `async*`，里面的 `finally { client.close(force: true); }` **在取消时根本不会执行**——连接不会关，Hub 侧 `r.Context()` 不会取消，服务端会继续把这一轮算完、继续烧 token。「加个停止按钮」如果只改客户端 UI，是假的。
+
+所以 M10 的第一步不是 UI，是**把流改成可立刻打断的形状**。
+
+#### 传输层：控制器，不是生成器
+
+`assistant_api.dart` 的 `streamAnswer` 从 `async*` 改成 `StreamController`：
+
+- `controller.onCancel` → `client.close(force: true)`：断连即刻发生，Hub 立刻看到请求上下文没了（委派 provider 用的是 `http.NewRequestWithContext(ctx, …)`，ctx 一取消，LLM 调用就中止）。
+- 取消**不 await**：`StreamSubscription.cancel()` 只有在流关闭之后才会完成（实测），等它等于等这一轮结束。断连本身是同步发生的，等的是没有意义的。
+
+这条同时修掉一个更隐蔽的问题：之前**断开连接不等于取消**——`await for` 结束后才 `finally` 关客户端，中间那段时间服务端一直在跑。
+
+#### 轮次生命周期：`_TurnHandle`
+
+`assistant_screen.dart` 里那一轮从「一个 `await for`」变成「一个句柄」：
+
+| 部件 | 职责 |
+| --- | --- |
+| `_TurnHandle` | 这一轮的订阅、结束信号、是否被人停过、是否收到过东西、后台任务 |
+| `_runTurn` | 订阅、收事件、收尾；**「什么都没收到 → 退回 job」与「收到过 → 绝不问第二遍」两条规则原样保留** |
+| `_stopForegroundTurn` | 取消订阅 → 关连接 → Hub 停活；气泡标「已停止」；**绝不退回 job** |
+| `_demoteTurn` | 长任务转后台 |
+| `_stopLiveTask` / `_dropTask` | 停 / 丢一个后台任务 |
+
+两条最容易写错的规则都保住了：
+
+1. **取消绝不退回 job**。退回 job 意味着「同一句话再问一遍」——人刚点了停止，结果后台又跑了一遍。
+2. **什么都没收到才退回 job**。收到过就说明 Hub 已经在跑这一轮，再问一次就是跑两遍。
+
+另外，取消订阅**不会触发 `onDone`**，所以结束信号由取消方自己放（`handle.done.complete()`），否则 `_busy` 永远卡住，停止按钮点完还在。
+
+还有一处容易漏的：取消可能正好落在**退回 job 的路上**（流断了、job 刚建好）。这时 `_runJobTurn` 必须在 `createJob` 返回后先看一句「这一轮是不是已经被人停了」，是就把 job 也停掉——否则 Hub 上会留一个没人等的 job，它照样跑完、照样烧 token、照样把答案写进会话。
+
+#### 顺手修掉的两处口径
+
+1. **正文在写的时候就上屏**。原来 pending 的气泡只有一个转圈和工具步骤，正文要等这一轮结束才出现——M1 记的「不再等整段跑完才出字」其实只做到了「不再等整段跑完才拿到字」。现在 delta 到的文字直接渲染在气泡里（`MermaidMarkdown` 本来就是给流式正文准备的），降级规则「已经在写答案的轮次留在前台」也才看得见。
+2. **答案落回它被问的会话**。降级之后这一轮还活着，人是可以切会话的；这时答案落进当前会话就是落错地方了。现在按 `task.sessionId` 判：不是当前会话就不插进气泡（Hub 已经把它记在那个会话里了）。
+
+#### 长任务转后台：本地降级，不交 Hub
+
+「一轮很长的任务不会自己转后台」有两种做法：
+
+| 方案 | 结论 |
+| --- | --- |
+| 把这一轮交给 Hub job（断流后 job 续跑） | 助手自己的 agent 没有每轮幂等键 → **同一轮会重跑**，答案晚到、token 双花；Bot 路径因为有 `client_message_id` 才不重复（§5.12 决定 3） |
+| **本地降级**：这一轮继续跑在流上，只是从「前台」搬到「后台卡片」 | **采纳**。零 Hub 改动、零重复劳动、零延迟回退 |
+
+降级规则（`AssistantScreen.debugBackgroundAfter`，默认 45s，**建议阈值待实测校准**）：
+
+- **只有还没开始写答案的那一轮才降级**。已经在吐字的轮次不需要第二个界面，搬走反而添乱。
+- 降级后：气泡撤走 → 换成任务卡；**输入框解锁**（人可以接着问，下一轮是独立的一轮，不是排队）；任务卡上有问题、「后台进行中」、**思考轨迹**和一个「取消」。
+- 这一轮结束时答案**落回它原来被问的位置**，不是掉到对话末尾。
+- 任务卡有 7 分钟期限；超了或者流没了，卡片撤掉并提示「后台任务已失联」（和 Hub job 失联同一条口径）。
+
+#### 任务卡显示思考轨迹
+
+§5.4 限制 5 的原文是「`thinking` 字段已解析但没画」。现在画了：
+
+- **Hub job**：轮询本来就在取 `status`，`AgentJob.progress` 已经解析了 Hub 的 `thinking` 数组（`mobile_agent_jobs.go:380-384` 只在任务还活着时给），把它接到卡片上即可。
+- **长任务降级**：这一轮的工具步骤本来就流过来了（`tool_call` 事件），降级时一起搬进卡片。
+
+卡片上显示的是最后 3 行（`_ThinkingTrace._visible = 3`），再多就把气泡撑满整屏了。
+
+#### 值得记的决定
+
+1. **「长任务转后台」选本地降级，不选交 Hub job**。理由见上：助手自己的 agent 没有每轮幂等键，交出去就是重跑。
+2. **停止不弹 toast，气泡自己说「已停止」**。toast 会盖住输入框——而这恰恰是这一轮刚给用户腾出来的地方。
+3. **降级也不弹 toast**，改成卡片上的状态词「后台进行中」。同上：那一轮刚把输入框解锁，不该立刻用一条提示把它盖住。
+4. **取消不等 `cancel()` 完成**。实测它要等流关闭，等它等于这一轮还在跑。
+5. **降级只搬走「还没开始写答案」的轮次**。
+
+#### 验证
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **616 例通过**（M9 后的 605 + 本次 11）
+- `test/assistant_screen_test.dart` 新增 **10 例**：
+  - 前台那一轮可以停：点停止 → 流被取消、**不退回 job**、气泡写「已停止」、没有「重试」。
+  - 长任务转后台：卡片出现（「后台进行中」）、**停止按钮消失**（输入框解锁）、下一问是独立的一轮（两次流、零个 job）、这一轮的答案落回对话。
+  - 任务卡显示思考轨迹：降级后卡片上能看见「调用 web_search」。
+  - Hub job 的卡片显示 Hub 下发的轨迹。
+  - 已经在写答案的那一轮**留在前台**（不会被降级）。
+  - 正文在写的时候就上屏。
+  - 离开页面会把这一轮停掉（Hub 不再为一个没人读的答案干活）。
+  - 任务卡上的「取消」能停掉一个后台轮次。
+  - 一个永远不回来的后台任务会按时撤掉卡片并提示「后台任务已失联」。
+  - 后台轮次的答案落回**它被问的位置**，不是掉到对话末尾。
+- `test/assistant_sse_transport_test.dart` 新增 **1 例**，把整条承重链路钉住：**取消订阅 → 客户端真的关掉连接**。用裸 `ServerSocket`（`HttpServer` 那一侧是半关闭的，写还写得进去，看不见客户端走了），服务端读到 EOF 才算「客户端真的走了」。这一例之前只是读源码推断的，现在是跑出来的。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-turn-stop.png`：前台那一轮跑着，输入框右边多了一个**停止**按钮（发送按钮旁边）。
+- `docs/mobilebot-assistant-task-trace.png`：长任务降级后的任务卡——问题 + 「后台进行中」+ 思考轨迹（「思考中 / 调用 web_search / 调用 web_fetch」）+「取消」；输入框已解锁，停止按钮收起。
+
+#### 已知边界
+
+- **降级是本地的**：App 被系统杀掉，这一轮就没了（连接断掉，Hub 那边也会停——客户端确实会关连接，这一点有测试钉住；Hub 侧 ctx 取消后 executor 停活是读源码确认的，`mobile_core_agent.go:374` / `:675`，没有 Go 单测）。跨进程续跑要 Hub 侧支持「把这一轮交给 job」，本轮没做。
+- **降级阈值 45s 是建议值**（`AssistantScreen.debugBackgroundAfter`），**待实测校准**。
+- **旧 Hub（没有流式路由）不会降级**：那种情况下这一轮走的是 job 回退路径，前台一直被占着，直到 job 出答案。
+- **降级后这一轮不朗读**：答案落在屏幕上；后台的语音会盖住人正在问的下一轮。
+- **真机 + 真 Hub 端到端没跑过**：停止按钮是否真的让服务端停下、45 秒是否合适，都要真机确认。
+
+### 5.14 M11 实施记录（实时通道：手机端接上 Hub 的推送，已落地）
+
+§3.5「流式与性能」剩下的那一行：**附件上传 1.2s 轮询 → 事件化**。M10 之后助手页已经能在等 Hub 了，但等的方式仍然是「每隔一会儿问一次」——上传 1.2 秒一次、后台任务卡 2 秒一次。手机上这种轮询既费电又让界面慢半拍。
+
+这一轮的做法是：**手机端接上 Hub 已经有的推送通道**，让 Hub 主动说「好了」。
+
+#### 勘查：Hub 早就有这条通道
+
+| 位置 | 是什么 |
+| --- | --- |
+| `hub/internal/httpapi/router.go:997` | `GET /api/mobile/realtime` 路由 |
+| `hub/internal/httpapi/mobile_handlers.go:888` | `MobileRealtimeHandler`：`authenticateViewerRequest` 之后把连接升级成 WebSocket |
+| `hub/internal/httpapi/user_handlers.go:67` | 认证读的是 `Authorization: Bearer …`（和普通接口同一把钥匙） |
+| `hub/internal/httpapi/mobile_handlers.go:711` | `mobileRealtimeBroadcast`：按租户 + 用户推给这个账号的连接 |
+| `hub/internal/httpapi/mobile_handlers.go:783` | `mobileRealtimeDocumentTaskEvent`：`document_task` 事件，payload 和 `GET /api/mobile/documents/upload/{taskId}` **同形状** |
+| `hub/internal/httpapi/mobile_agent_jobs.go` | `assistant_job` 事件，payload 是 `mobileAgentJobPayload` |
+
+Hub 用 `conn.WriteJSON` 一条一个 JSON 写。所以 M11 **不需要新端点、不需要新事件类型**。
+
+但客户端这边是空的：`mobilebot/lib` 里当时**没有任何 WebSocket 用法**，`pubspec.yaml` 里也没有这个依赖。所以 M11 的第一步是**新增一个通道客户端**，不是改造已有的东西。
+
+#### 新增 `lib/core/mobile_realtime.dart`
+
+| 部件 | 职责 |
+| --- | --- |
+| `RealtimeEvent` | 一帧 = 一个事件：`type` / `taskId` / `task`（payload）；`tryParse` 对不是我们的帧返回 null |
+| `MobileRealtimeClient` | `start` / `stop` / `dispose`；断线自己回来，退避 1/2/5/10/30 秒 |
+| `_wsUri` | Hub 说的是 WebSocket，http(s) 要改成 ws(s) |
+| `mobileRealtimeProvider` | 按账号一个；账号换掉，这个通道一起 dispose |
+
+两个容易写错的地方：
+
+1. **凭据要进握手请求头**。Hub 侧 `authenticateViewerRequest` 读的就是 `Authorization` 头，所以 `IOWebSocketChannel.connect` 必须带 `headers`（`web_socket_channel` 的 `WebSocketChannel.connect` **没有** headers 参数，要用 `package:web_socket_channel/io.dart` 的 `IOWebSocketChannel.connect`）。
+2. **断线不是失败，是常态**。手机网络说变就变，所以通道自己回来：前几次快点回来（1/2/5 秒），后面别硬撑（10/30 秒）。**建议阈值待实测校准**。
+
+#### 两条轮询改成「推送优先、轮询兜底」
+
+| 原来 | 现在 |
+| --- | --- |
+| 上传每 1.2s 问一次 `GET /api/mobile/documents/upload/{taskId}` | 先等 `document_task` 推送；1.2s 内没来才问一次 |
+| 后台任务卡每 2s 问一次 job 状态 | Hub 推 `assistant_job`：说 ready 就取答案落地，说 running 就把轨迹更新到卡上；推送不来就照旧轮询 |
+
+轮询**没有删**。它是网：通道被网关挡掉、被系统掐掉、Hub 版本旧没有这条路由时，行为退回今天的样子，不会更差。
+
+上传那一轮抽成了单独一个函数 `lib/features/assistant/upload_wait.dart` 的 `waitForDocumentUpload`——它只依赖一个「问状态」的回调和一个通道，于是**不用在界面测试里驱动文件选择器**就能单独测它。
+
+#### Hub 侧只加了一个函数
+
+`mobileAgentJobRealtimePayload`（`hub/internal/httpapi/mobile_agent_jobs.go`）：在 `mobileAgentJobPayload` 的基础上，**Progress 非空时把 `thinking` 轨迹放进 payload**，两个广播点（状态更新、进度追加）改用它。
+
+为什么要多这一步：状态接口的 `thinking` **只在任务还活着时给**（`mobile_agent_jobs.go:395` 的 `mobileJobIsActive(job.Status) && len(job.Progress) > 0`），而推送在终态也会发。卡片要在「ready」那一刻还留着轨迹，所以推送的 payload 得自己带上。
+
+#### 值得记的决定
+
+1. **不动 Hub 协议**。Hub 已经有 realtime 通道和 `document_task` / `assistant_job` 两类事件，M11 只补了推送 payload 里缺的那一块。没有新端点、没有新事件类型、没有新鉴权方式。
+2. **推送只说「这一刻发生了什么」，不搬答案**。`assistant_job` 说 ready 之后，客户端仍然走一次 `GET /api/mobile/agent/jobs/{id}` 取答案：答案字段在 Hub 的统一 job 列表里本来就是可选项，取一次最省心，也不怕推送丢帧。
+3. **「推送早到」不能丢**。上传那一轮，`uploadDocument` 返回之后才订阅，Hub 完全可能在订阅之前就把 `document_task` 推过来了。所以通道按 (type, taskId) **记住最后一条事件**，等的人先看缓存再看流；缓存里的事件**取出即删**——否则等待循环会对着同一帧空转。
+4. **通道按需开**。没有人等的时候不占着一条 socket：`_syncRealtime` 判「有上传或有活动任务」才 `start`，否则 `stop`。
+5. **推送只是把「早知道」变快，不改变「谁说了算」**。落地、去重、失败提示仍然走原来那套（`_landTask` / `_landJobTask` 的落地守卫照旧）。
+6. **通道跟着账号走**。通道是按账号建的（`mobileRealtimeProvider` watch `apiClientProvider`），所以换账号时通道会被换掉；助手页用 `ref.listen` 跟着换订阅，否则会守着一个没人回答的旧通道。页面关掉时通道一起关——没人等推送就不占着一条 socket。
+
+#### 验证
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **634 例通过**（M10 后的 616 + 本次 18）
+- 新增 `test/mobile_realtime_test.dart`（**9 例**）：帧解析（Hub 的格式 / 坏 JSON / 非对象 / 没有 type）；通道带凭据打开（wss + `Authorization: Bearer`）；一帧变成事件；坏帧被忽略；早到的推送不丢（而且**只发一次**）；断线自己回来；停了的通道不再回来；Hub 不在时客户端不炸。
+- 新增 `test/mobile_realtime_transport_test.dart`（**3 例**）：**真 socket**——凭据真的进了握手请求头，一帧真的变成了事件，Hub 掐掉连接之后客户端自己重新握手（带上同一把凭据）。这一段之前只有读源码推断。
+- 新增 `test/upload_wait_test.dart`（**4 例**）：推送来了就**不轮询**；通道安静就轮询；别人的推送不算数；早到的推送不丢。
+- `test/assistant_screen_test.dart` 新增 **2 例**：推送说 ready → 答案在 2 秒轮询**之前**就落地（用 `getJobCalls == 1` 钉住「是推送带来的，不是轮询带来的」）；推送里的思考轨迹当场上卡。
+- Hub：`go test ./hub/internal/httpapi/ -run TestMobileAgentJob` 通过；新增 **1 例**钉住「推送 payload 带轨迹 / 状态接口在终态时不带 / 没轨迹的 job 不带」。
+
+#### 已知边界
+
+- **Bot 页 run 轮询没动**（§3.5 的另一行「Bot 页 run 轮询在有 delta 时降频」）：Hub 还没广播 bot run 事件，客户端侧只能自己退避；而且这句的口径本身含混——run 轮询返回的是 202 + activity/status_line/process，**没有 delta 字段**，「有 delta 时降频」没有对应物。要先定清口径再动，别猜。
+- **真机 + 真 Hub 端到端没跑过**：WebSocket 在真机网络下（弱网、切后台、省电模式）稳不稳、重连退避合不合适，都要真机测。
+- **`web_socket_channel` 是新增依赖**（`pubspec.yaml` 里 `^3.0.3`）。这是产品可接受性上的一个决定点，之前没有单独确认过。
+- **通道按账号一个，现在由助手页独占**：别的页面将来要用推送，得先把「谁开谁关」的约定改掉（现在是助手页的 `_syncRealtime` 说了算）。
+- **反代可能挡掉 WebSocket**：`/api/mobile/realtime` 和普通接口同一个域名，升级握手没放行的话通道连不上——因为有轮询兜底，界面退回今天的样子。
+
+### 5.15 M12 实施记录（NPU 图编译不再挡住 ASR 首次就绪，已落地）
+
+§3.4.2 剩下的那一行：**NNAPI 图编译放到后台线程，不阻塞 ASR 首次就绪**。
+
+#### 卡点在哪
+
+| 位置 | 事实 |
+| --- | --- |
+| `corelib/asr/sensevoice.go:169` | `NewSenseVoice` 里调 `initNPU()`——模型加载的一部分 |
+| `corelib/asr/manager.go` | `Manager.Transcribe` → `mm.Acquire()` → 第一次识别才加载模型 |
+| `corelib/npu/nnapi/compile_android.go:52` | 首次 SAN-M 编译的提示超时是 **180 秒**（HTP 上的首次编译「可能超过一分钟」是驱动自己的注释） |
+
+所以真实链路是：**第一次本地识别要等加速器把图编出来**。人举着麦克风，几十秒没有回音。图编译的结果有缓存（NNAPI `setCaching` + 32 字节 token），所以这是一次性等待——但一次性等待一分钟，正是计划里点名的那件事。
+
+#### 决定：CPU 先跑，加速器后到
+
+编译从加载路径上摘下来：
+
+- `initNPU`（`corelib/asr/sensevoice_npu.go:78`）只做**便宜的判断**（读模型旁边的 `.hwaccel` 偏好、探测加速器），然后起一个 goroutine 就返回。
+- 权重复制完 → **模型立刻可用**，第一次识别走 CPU 路径，马上有回音。
+- goroutine 里（`compileNPU`，`sensevoice_npu.go:106`）建图 → 编译 → 自检 → 通过了才把 session 装上。
+
+**便宜的判断留在当前线程是有意的**：关了加速器的人要当场知道，不能等一个永远不会开始的编译。
+
+#### 自检必须占住模型锁
+
+`svNPUSelfCheck` 跑的是「图 vs CPU 内核」的数值对比，它会**摘掉 int8/Q4 权重面板**（`detachQuantPanels`）并借用编码器的 scratch。如果它和一次识别同时跑，CPU 路径会看到被摘掉的面板 → 结果不对。所以自检在 `m.mu` 下跑：
+
+- 撞上自检的那次识别要等它跑完——**最多一秒，对面是一分钟**；
+- 编译本身**不占锁**（它只读权重），所以自检之外的时间识别照跑不误。
+
+#### 关闭模型 vs 还在编译：这是用-after-free 换来的坑
+
+编译要从 **mmap 的 GGUF 文件**里读权重（`svLinearF32` 直接返回权重切片，`uploadPlan` 在 `Compile` 里把它们拷进 ashmem）。如果在编译读的时候把文件 unmap 掉，读的就是已释放的内存。
+
+所以 `Close()`（`corelib/asr/sensevoice.go:174`）**不等编译**：
+
+- 标记模型已关闭 → 编译晚到时**释放自己的图**，不装进一个已经关掉的模型；
+- **文件继续映射着**，等编译结束再 unmap（一个小 goroutine 干这件事）。
+
+取舍很清楚：宁可让映射多留一会儿（进程退出就都没了），也不能让编译读到已释放的内存。
+
+#### 状态从 Go 到手机
+
+| 层 | 做什么 |
+| --- | --- |
+| `corelib/asr/sensevoice_npu.go` | 状态机：`npuState` ∈ `""` / `"compiling"` / `"ready"` / `"failed"`，外加 `npuReason` |
+| `corelib/asr/backend.go:32` | `Manager.NPUState()` |
+| `mobilebot/native/voiceffi/main.go:300` | **可选**导出 `VoiceASRNPUState` |
+| `mobilebot/lib/core/native_voice.dart` | `asrNpuState()`——防御性查找，老库答空 |
+| `mobilebot/lib/core/voice_worker.dart` | `asrNpuState` 这一趟 worker 往返 |
+| `mobilebot/lib/core/voice_engine.dart` | **只在编译期间**看这个状态（3 秒一轮，编译结束自己停），写进 metrics |
+| `mobilebot/lib/features/account/voice_accel_switch.dart` | 设置页显示「NPU 图编译中，编译好后自动启用」 |
+
+**新导出是可选的**：必需导出清单是冻结的（`native_voice.dart` 的 `_requiredExports`），设备上还跑着旧 `.so`。所以 `VoiceASRNPUState` 只查不找，老库没有这个符号时答空，行为退回今天。
+
+#### 顺手改掉一句已经不对的提示
+
+设置页原来写着「首次用本地识别会先编译加速模型，**要等一会儿**；想立刻开始就先选 CPU」。编译挪到后台之后这句**已经不成立**了——识别不等了。于是改成：自动或 NPU 档会在后台编译加速模型，识别先用 CPU 跑，编好了自动切到 NPU；选 CPU 就一直用 CPU。
+
+注意新措辞是**三档都成立**的：CPU 档根本不编译，说「会自动编译」就是假的。
+
+#### 验证
+
+- `go test ./corelib/asr/`：**ok**（NPU 相关 8 例，其中 4 例新）；`go test -race ./corelib/asr/ -run TestSenseVoiceNPU`：**ok**（后台编译与读取之间没有竞态）；`go vet ./corelib/asr/ ./mobilebot/native/voiceffi/` 干净；`gofmt` 干净
+- `flutter analyze`：**No issues found**
+- **android 交叉编译通过**：`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./corelib/npu/nnapi/ ./corelib/asr/` 结果 **ok**。NNAPI 那一侧是纯 Go（cgo 只在 `native/voiceffi`），所以改动的两个包至少在 android 目标上过了类型检查——真机上真去编译图的那一段仍然要设备才能验证
+- `flutter test` 全量 **643 例通过**（M11 后的 634 + 本次 9）
+- 新增 Go **4 例**（`corelib/asr/sensevoice_npu_compile_test.go`）：
+  - **编译不挡加载**：假编译卡住时 `initNPU` 立刻返回、状态是 `compiling`、加速器**还没生效**（CPU 路径在跑）；放行后状态变 `ready`、后端变成 `htp`。
+  - **编译失败**：状态 `failed`、原因留在 `npuReason`、CPU 路径继续（不假装有加速器）。
+  - **没有加速器**：状态 `failed`、**根本没有编译**。
+  - **编译中被 Close**：`Close()` **不等待**编译（2 秒上限）、图被释放、没有装进已经关掉的模型。
+- **watch 是有上限的**：编译要是不回来（驱动卡住），看门狗读满 120 次（3 秒一轮，约 6 分钟）就自己停，并把「编译中」这句话收掉——不能让手机一直问下去。
+- 新增 Dart **9 例**：
+  - `native_voice_backend_test.dart`：新导出**不在**冻结清单里；状态从**自己的**符号读（不和后端标签混）；老库没有这个符号时答空。
+  - `voice_engine_npu_state_test.dart`：watch 记录状态；编译结束后自己停；编译永远不来时到上限就放弃（并把「编译中」收掉）；`dispose` 后停；没有 metrics 时不白问。
+  - `voice_accel_switch_test.dart`：编译中说「编译中」；编译结束后收起；系统识别时不显示（它没有图要编译）。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-npu-compiling.png`：语音设置页的「硬件加速」整块——档位在「自动」，下面一行是活的状态「NPU 图编译中，编译好后自动启用」，再下面一行是那句解释。两行都是弱色，靠**间距**分开（脚注上方留了一个 `AppSpacing.sm`），不然两行会读成一块。
+
+#### 已知边界
+
+- **真机没跑过**：android 的 `.so` 在本机构不出来（`tool/build_voice.cmd` 要 NDK），NNAPI 那一侧的编译路径一行都没在设备上跑过。这里钉住的是**状态机与时序**，不是「图真的编出来了」。
+- **老 `.so` 上这个改动等于没生效**：设备现在跑的还是旧库，图编译仍然堵在加载里（旧库本来就是这样）；新库装上之后，「不挡加载」和「NPU 图编译中」才出现。
+- **自检会短暂占住模型锁**：第一次识别如果正好撞上自检要等它跑完（≈1s）。比一分钟好，但仍然是等待。
+- **关闭模型时文件还挂着**：编译没结束就 Close 的话，GGUF 映射会留到编译结束。这是上面那个取舍的另一半。
+- **iOS 通路依旧没做**（只能在 Mac 上做，见 §3.4.1）。
+
+### 5.16 M13 实施记录（Bot 页 run 轮询降频，已落地）
+
+§3.5 剩下的一行：**Bot 页 run 轮询降频**。计划原文写的是「在有 `delta` 时降频」，但 run 轮询的响应里**没有 delta 字段**——所以这一行先把口径定清楚再动（§5.14 的已知边界就是这么写的）。
+
+#### 先证伪：「答案走 journal」是错的
+
+动这一行之前先查了一件承重的事：**手机上答案到底从哪来**。
+
+- `hub/internal/botmgmt/conversation_sync.go:16-17` 的注释写得很直白：journal 存的是**各客户端自己写的投影**（"Each client still writes its own transcript"），Hub 自己**不写** bot 的回复。
+- 手机这一轮的答案，是 `GET /api/v1/bots/{id}/runs/{runId}` 返回 **200** 时那一版（`hub/internal/httpapi/bot_user_handler.go:700`；202 分支在 `:672-698`）。
+
+结论：**run 轮询就是答案的主通道**。降频不是「少问几次无所谓」——降频就是**答案晚到**。这条不查清，降频会直接把「1.6s 上屏」变成「4s 上屏」。
+
+#### 口径：什么算「有动静」
+
+202 的 body 里 Hub 只报这几样（`bot_user_handler.go:678-695`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `activity` | 当前步骤短语（`:678`） |
+| `scan_reason` / `scan_direction` | 待处理的扫码提示（`:682`） |
+| `status_line` | 状态行（`:686`） |
+| `process` | 过程行列表（`:694`） |
+
+**「有动静」= 这几样拼成的指纹和上次不一样。**
+
+这里有个坑：客户端原来只缓存**非空**的 activity / process（`bot_api.dart:317`、`:322`），于是「Hub 不再报状态」和「状态没变」在客户端看来是一回事。指纹必须从 **202 的原始 body 现算**，空的也照记。
+
+#### 定下来的四条规则
+
+1. **短轮次全程 1.6s**：这一轮跑不到 `botPollBusyAfter`（6s）就不降频——最常见的短问答一点不变。
+2. **有动静、且已经跑了一会儿 → 降频**（4s；再跑过 `botPollSlowerAfter`（2min）→ 8s）：Hub 还在报状态，说明这一轮还在产出，1.6s 再问一次没有意义。
+3. **没动静 → 回快档 1.6s**：可能正在收尾或正在写答案，答案随时可能落地，宁可多问一次。
+4. **轮询出错 → 档位不动**：网络抖一下不该把间隔放大。
+
+（所有阈值标注「建议阈值待实测校准」。）
+
+#### 为什么是「有动静才降频」，不是反过来
+
+反过来（安静时降频、忙时快问）看着更省电，但它会把**答案落地那一刻**放在最慢的档上——那正是最不该慢的时候。
+
+「有动静才降频」有个自洽的性质：**Hub 报状态 = 这一轮刚换了一个步骤 = 答案至少还差一步**；一旦 Hub 安静下来（不再报状态），策略立刻回快档，答案一落地就能在 1.6s 内被看见。
+
+代价是清楚的，两条都摆在这里：
+
+- **答案上屏**：答案要等下一个轮询点才被看见。今天最多等 1.6s，慢档最多等 4s、超长轮次最多等 8s —— 也就是**最多晚 2.4s（超长轮次 6.4s）**。
+- **顶部进度行**：这一轮还在报状态时，步骤短语最多 4s 才刷新一次（超长轮次 8s）。
+
+#### 落地
+
+- 新增 `mobilebot/lib/features/bots/bot_poll_backoff.dart`：纯计算的策略（`fast` / `slow` / `slower` / `busyAfter` / `slowerAfter` 都能注入），不碰 Timer，好测也好校准。
+- `mobilebot/lib/core/hub_config.dart`：新增 `botPollIntervalSlow`（4s）、`botPollIntervalSlower`（8s）、`botPollBusyAfter`（6s）、`botPollSlowerAfter`（2min）。
+- `mobilebot/lib/features/bots/bot_api.dart`：202 分支现算状态指纹（`runSignalFor`，`:334` / `:375`），200 与取消时清掉；媒体探测（`bot_chat_controller.dart:650`）传 `trackSignal: false` —— 它不是那个 watch，不许写指纹。
+- `mobilebot/lib/features/bots/bot_chat_controller.dart`：`_pollRun`（`:1149`）按策略定时；出错沿用当前档；换一轮就重来（不把上一轮的计数带过来）；重新看着这一轮先快问一次；结算只清自己那一轮（同步落地的那条回复不会误清上一轮）。
+- **没有改 Hub**：不新增端点、不改协议、不动 `hub/internal/botmgmt`（那一侧要广播 bot run 事件才谈得上推送，超出本次授权范围）。
+
+#### 验证
+
+- 新增 `mobilebot/test/bot_poll_backoff_test.dart`（**9 例**）：首轮快档；状态没变一直快档；短轮次不变；有动静降频；超长轮次更慢档；降频后状态不再变回快档；出错档位不动；**出厂档位（1.6s / 1.6s / 4s / 8s）**；档位大小关系。
+- `mobilebot/test/bot_chat_controller_test.dart` 新增 **2 例**：还在报状态的轮次间隔真的变长（头几轮快、之后慢）；安静的轮次全程保持快间隔（答案随时可能落地）。
+- `flutter analyze` 无 issue；`flutter test` 全量 **654 例**通过（原 643）。
+
+#### 已知边界
+
+- **阈值没实测**：4s / 8s / 6s / 2min 都是按「答案最多晚 4s 到」倒推的，**建议阈值待实测校准**。真机要看的是：Bot 页开着不动一分钟，Hub 收到多少个 run 轮询请求。
+- **安静的长轮次没有省到**：一个卡在长工具调用里的轮次，Hub 不报状态 → 策略一直快档 → 1.6s 一次。这是刻意的：答案随时可能落地。
+- **没做推送**：Hub 不广播 bot run 事件（`hub/internal/botmgmt` 未授权，且与并行开发冲突），所以这次只是「少问」，不是「不用问」。真正的解法在 Hub 侧。
+- **桌面端没动**：桌面 GUI 的 run 轮询是另一套代码，本次只改手机端。
+
+### 5.17 M14 实施记录（视觉体系收口：一条回复只有一个出处，已落地）
+
+§3.6 是计划里最后一块本机能做的视觉工作。它排在后面，不是因为不重要，而是因为**它的验收要等前面几块落地才测得准**：气泡、间距、字号「完全一致」这件事，得三个聊天面都真的存在、都有内容，才谈得上比。
+
+#### 勘查：计划点名的六个共享件，只有一个真的存在
+
+| 计划里的组件 | 勘查结果 |
+| --- | --- |
+| `SessionDrawer` | ✅ 已有（`features/assistant/session_drawer.dart`，M2/M8） |
+| `AssistantTurn` | ❌ 只有远控页私有的 `_AssistantTurn`（`remote_task_screen.dart:2712`） |
+| `CitationBlock` | ❌ 只有助手页私有的 `AssistantSources`（`features/assistant/assistant_sources.dart`） |
+| `TaskCard` | ❌ 只有助手页私有的 `_TaskStrip`（`assistant_screen.dart:2356`） |
+| `VoiceOrb` | ❌ 没有；对讲状态由输入栏的麦克风按钮承担 |
+| `ConversationHeader` | ❌ 没有独立组件；助手页顶栏就是 AppBar + 会话名（`assistant_screen.dart:1913`） |
+
+更要紧的是**三个聊天面的几何各不相同**：
+
+| 页面 | 宽度 | 纵向间距 | 头像 |
+| --- | --- | --- | --- |
+| 助手页 | 0.78 屏宽 | `symmetric(vertical: 4)` | 28px 圆 + 三态 |
+| Bot 页 | 0.82 屏宽 | 默认（bottom md） | `BotAvatar(radius: 15)` |
+| 远控页 | 0.84 屏宽 | `symmetric(vertical: sm)` | 30px 圆角方 |
+
+所以 §3.6 的验收「助手页与 Bot 聊天页的气泡、间距、字号完全一致」**当时是没达成的**——不是差一点，是三套数。
+
+#### 决定：共享的是「一条回复的骨架」，不是页面
+
+抽组件最容易走偏的地方，是把**页面自己的内容**也搬进共享层。这里不做那件事：
+
+- 共享层只管**几何与身份**：多宽、间距多少、助手那一轮戴什么头像。
+- **内容永远归调用方**：助手页塞思考轨迹与来源块，远控页塞文件卡，Bot 页塞计划 chip。
+
+所以共享件的形状是「几何 + 头像 + 一个内容槽」，不是一个装满东西的转述。
+
+#### 三个决定
+
+1. **三态留着，形状换成计划写的圆角方。** M3 做的三态（聆听 / 朗读 / 思考）是有用的：用户不用读字就知道助手在干什么，测试也钉着（`assistant_screen_test.dart:1179`）。计划里写的「30px 圆角方 + auto_awesome」是 M3 之前画的草图。两者不冲突：**圆角方 + 四态**，顺手让助手页和远控页的头像收敛成同一个形状。
+2. **名字叫 `ChatTurn`，不叫 `AssistantTurn`。** 它服务两种角色（人的那一轮也走它），叫 `AssistantTurn` 名不副实。
+3. **来源块搬进 `core/`，`TaskCard` 不搬。** `CitationBlock` 是聊天词汇（引用挂在答案下面），搬进 `core/chat_ui.dart` 合理。`TaskCard` 绑着会话内的后台任务模型（`_AssistantTask`），搬进共享层等于让 `core/` 知道会话的任务状态——这一条**不做**，记在下面的已知边界里。
+
+#### 落地
+
+- `mobilebot/lib/core/chat_ui.dart`：
+  - 共享几何 `chatBubbleWidthFactor = 0.82` / `chatBubbleMargin`（bottom md）；
+  - `AssistantAvatarState` + `AssistantAvatar`（30px 圆角方，四态，`Key('assistant-avatar')` 不变）；
+  - `ChatTurn`（几何 + 身份 + 内容槽，`leading` 可换成别的头像）；
+  - `CitationBlock` + `SourceRow`（从 `features/assistant/assistant_sources.dart` 搬来，那个文件删除）。
+- 三个页面改用 `ChatTurn`：助手页（`assistant_screen.dart`）、Bot 页（`bot_chat_screen.dart`）、远控任务页（`remote_task_screen.dart`）。三套几何收成一套。
+- 助手页顺手把三态头像从私有类换成共享类（圆形 → 圆角方，30px）。
+
+#### 验收：对比度是算出来的，不是看出来的
+
+§3.6 的第二条验收是「会话抽屉在深浅色下都通过 WCAG AA」。这条不能靠肉眼，所以写了真算的测试（`mobilebot/test/chat_visual_test.dart`，**13 例**）：
+
+- WCAG 2.1 相对亮度公式实算对比度，深浅两套主题各查 5 组：用户气泡（`onPrimary`/`primary`）、助手正文（`onSurface`/`surface`）、会话抽屉元信息（`onSurfaceVariant`/`surface`）、助手头像图标（`primary`/`primaryContainer`）、来源块标题（`primary` 压在浅一层的画布上）——**全部 ≥ 4.5:1**。原来就达标，现在被钉住了。
+- 一个 turn 的宽度 = 0.82 屏宽、间距 = 共享值（长答案被这个宽度卡住，不是被屏幕卡住）。
+- 助手头像是圆角方，四态各有各的图标；助手那一轮带头像、人的那一轮不带。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-shared-turns.png`：共享骨架的深浅两套 —— 人的气泡（实心主色、右侧）、助手的正文（左对齐、无气泡）、三态头像，以及头像四态（idle / 聆听 / 朗读 / 思考）。三个页面现在画的就是这一套。
+
+#### 验证
+
+- `flutter analyze` 无 issue；`flutter test` 全量 **667 例**通过（原 654）。
+- 受影响页面的既有测试（`assistant_screen_test.dart`、`bot_chat_screen_test.dart`、`remote_control_test.dart`、`session_drawer_test.dart`、`assistant_sources_test.dart`）全绿；来源块那套测试跟着改名成 `CitationBlock` 并换到新落点。
+
+#### 已知边界
+
+- **`TaskCard` 没抽**：它绑着会话内的后台任务模型（`_AssistantTask`），抽进共享层会让 `core/` 知道会话状态。留在助手页。
+- **`VoiceOrb` 当时没做**：计划写的是「对讲中的大圆麦克风 + 波形」。M14 收口时它还是一块独立的视觉决定，没有夹进那次收口。**M15 单独做了**（§5.18）——用的是等效动画（跟着电平走的径向条），不是 petpack 贴图。
+- **`ConversationHeader` 没抽**：助手页顶栏已经是 AppBar + 会话名，抽一层只会多一层壳。
+- **远控页也跟着换了**：它的助手那一轮现在用共享头像（30px 圆角方，静止时是 `auto_awesome`），形状与之前一致，只是 idle 态图标从 `auto_awesome_rounded` 变成 `auto_awesome`（和助手页同款）。
+- **没有真机截图**：这是 Flutter 侧的渲染快照，真机上的字体与圆角仍要看实机。
+
+### 5.18 M15 实施记录（对讲大圆麦克风 VoiceOrb，已落地）
+
+§3.6 点名的六个共享件里，当时只有 `SessionDrawer` 已经有了（M2/M8）；M14 落地了 `ChatTurn` 与 `CitationBlock` 两个；`ConversationHeader` 与 `TaskCard` 没抽（§5.17）。剩下 `VoiceOrb` 是纯视觉件，没有数据模型耦合，所以单独一轮做完。
+
+#### 勘查：对讲时，手指按着的那个按钮最怕被挤走
+
+对讲的输入在输入栏的麦克风键上（`chat_ui.dart` 的 `_TalkMicButton` 用 `Listener` 读原始指针事件——`GestureDetector` 里 tap 与竖直拖拽会互相竞争）。大圆球一进场，最大的风险不是好不好看，是**把正在被按住的按钮挪走**：手指按在旧位置，按钮却上移，人会以为没按住。
+
+三条约束，逐条落到代码：
+
+1. **球放在 `Expanded`（对话区）之后、输入栏之前**（`assistant_screen.dart` 的 body Column）。Column 里 `Expanded` 吸收高度差 → 球拿走的是对话区的空间，输入栏钉在底部不动。
+2. **球是可选的一行**（`if (_talkHeld)`）：它出现或消失，不改变输入栏自己的高度。
+3. **输入栏上方那行状态文字把「松开发送」交出去**：对讲时球说这句话，那行改说听到的词（且仅当实时转写关着）。这行在输入栏**内部**——但输入栏在页面 Column 的最下面、底部对齐：它长高是**往上**长，输入行与麦克风键留在原位。
+
+#### 决定：波形是真的，不是贴图
+
+计划写的是「大圆麦克风 + 波形，使用 `guiapp/petpack` 的 listening/speaking 贴图或等效动画」。这里选了**等效动画**，而且是等效里信息量最大的那种：
+
+- petpack 是桌面宠物的 7 态 × 5 套皮肤贴图，手机端没打包；把它拉进聊天页会带来 `PRODUCT.md` 反例里点名的「soft consumer-app whimsy」（§1.6）。
+- 贴图也没有「说话的波形」这一态：球要的不是「第几种状态」，而是**此刻麦克风听到多少**。
+- 所以：球心是一枚压在浅色圆盘上的麦克风（发丝描边、无阴影，守产品语言），球外是一圈**跟着输入电平走的径向条**——安静时是一圈细短条，响时是三瓣的花（`waveformBarLength`，纯函数，可测）。
+- 系统识别这条路不产 PCM，电平恒为 null（`voice_session.dart:178`），球就自己呼吸（0.12→0.30），不会看起来卡死；本地识别有真实电平时，环由电平驱动，**呼吸的动画控制器就停掉**——不做每帧重建。
+
+#### 提示语只有一个出处
+
+球说「松开发送 / 松开取消」，输入栏上方那行只说听到的词。改之前，那行在说话时说的是「松开发送」——现在这句话归球了，两处不重复。
+
+#### 轻点不闪球
+
+按住满 `TalkGesture.holdDuration`（320ms）之后球才出现（`_talkHeld` + `_talkHoldTimer`）。轻点（词落输入框）只按几十毫秒，闪一颗 96px 的球很难看。
+
+#### 评审顺手补的两处防御
+
+- **第二根手指**：`_TalkMicButton` 原来没有按下指针的守卫——第二根手指落在同一个按钮上会再跑一遍 `_talkStart`，把这一轮重来（球会闪一下再回来）。现在按钮记着拥有这次按下的指针（`_pointer`），第二根手指的按下/移动/抬起都不碰这一轮；页面侧也加了 `_talking` 的守卫。
+- **提示语的宽度**：提示文字原来没有上限，蒙文那句是全包最长的一条。现在它被限在球的 3 倍宽内、最多两行、超出省略——译文再长也不会把球撑宽。
+
+#### 复查又补的两处
+
+这一轮又按代码审了一遍（对照评审意见 + 全量 diff 通读），补了两处真问题：
+
+- **抬手被吞掉，对讲会卡住**：`_TalkMicButton` 的抬手处理先看 `enabled`。按钮在手指按下的这半秒里如果被禁用（比如另一个手发了问题、页面进入 busy），抬手就被丢掉，`onEnd` 不触发 → 这一轮永远不结束（`_talking` 一直为真）。现在抬手/取消只认「是不是这次按下的那个指针」，不再看 `enabled`：按下时按钮是亮的，这轮就一定会结束。（回归测试放在 `test/chat_composer_test.dart`：**去掉**这个修复，测试就红。）
+- **手指滑动时整页重建**：`_talkMove` 原来每个 pointer move 事件都 `setState` 一次——手指在麦克风上滑一下是每秒几十次事件，等于把整个对话流重建几十次。现在只在**取消状态真的翻转**时重建（页面上只有那一处依赖它）。测试钉住了语义：滑 30px（不到 64px 的取消距离）提示不变，滑到 70px 才翻成「松开取消」。
+
+#### 审计又补的六处
+
+这一轮又请了一个只读审计子任务，把 `mobilebot/` 的未提交 diff 通读了一遍。六条发现逐条回到当前代码里复核之后才动手——有的改代码，有的改行为，有的只能收进边界：
+
+1. **降级到后台的轮次，每个 token 还在整页重建 + 拽滚动**（高）。轮次降级之后，答案其实已经不在页面上了（它跟着卡片走，落地时才进对话），但流式 delta 仍然每个 token `setState` 一次并 `_scrollToEnd()`——**读者正在翻历史时会被拽回底部**，而且重建的是一张根本看不到这段文字的页面。现在 `handle.task != null`（已降级）时只累加文字，不重建、不拽滚动。（回归测试「a background turn does not drag the reader to the bottom」：**去掉**修复，读者的位置从 1837 被拽到 2058，测试就红。）
+2. **页面销毁时 `await handle.done.future` 永久悬挂**（中）。取消订阅不会派发 `onDone`，所以离开页面时那一轮的前台 turn 会永远等下去（状态、handle、消息一起挂着）。`dispose()` 里给前台 turn 和每个 task handle 都补上 `done.complete()`。
+3. **停止一轮会把它已经吐出来的字整段丢掉**（中）。被停止的轮次原样清空文本，已到屏的字忽然消失。改成先渲染已经到达的内容，再显示「已停止」——和豆包/ChatGPT 一致。这是**行为变更**，既有测试的样本与断言随之改了。
+4. **换账号后新的 realtime client 从未 start**（中低）。`ref.listen(mobileRealtimeProvider, …)` 的回调末尾补 `_syncRealtime()`。
+5. **NPU 编译状态轮询塞在识别 worker 的串行队列里**（中低）。一次状态读要排在识别任务后面，编译好了也要等当前识别跑完才看得到。收敛版：`voice_engine.dart` 加 `_npuReadInFlight` 守卫，**同时只允许一个状态读在途**（用例：`voice_engine_npu_state_test.dart`）。彻底解耦要动 Go 侧的 `muASR`（改 corelib + 换设备上的 .so），本机做不了 → 记进边界。
+6. **被放弃的 bot 轮次跟踪条目泄漏**（低）。`BotApi.forgetRun(runId)` 清掉 `_lastRunSignal/_lastRunActivity/_lastRunProcess`；`bot_chat_controller.dart` 换轮时 `_forgetRun(previous)`。
+
+#### 验收
+
+- 新增 `mobilebot/test/voice_orb_test.dart`（**6 例**）：球上有麦克风与提示；武装取消时提示与配色一起翻红；电平确实进到画笔里（画笔对象会换，且 `shouldRepaint` 为真）；波形随电平变长且不越出环；环有三个软瓣（瓣在 π/6，谷在 0，一整圈之后回到同一根条）；最长的译文（蒙文）不撑宽球。
+- `assistant_screen_test.dart` **+7 例**：按住 → 球出现在输入栏上方、提示是「松开发送」，且**麦克风键的位置一帧不变**（球只吃对话区的空间）；上滑 → 球变成「松开取消」；实时转写关着时那行要显示听到的词、输入栏因此高一行，**麦克风键仍然一帧不变**（输入栏底部对齐，长高是往上长）；第二根手指落在同一个按钮上，这一轮不重来；滑 30px 不武装取消、滑到 70px 才武装；降级到后台的轮次**不把读者拽回底部**（去掉修复，读者的位置从 1837 被拽到 2058）；后台轮次的答案**完整落进对话**（流式 delta 一字不丢）。另改 3 例：轻点不闪球；实时转写开着时那行不再说「松开发送」；被停止的轮次保留已经到达的文字。
+- 新增 `mobilebot/test/chat_composer_test.dart`（**2 例**）：按钮在手指按下的半秒里被禁用，抬手仍然结束这一轮（去掉修复就红）；反之，按下就没开始的按钮，抬手也不该结束任何一轮。
+- `chat_visual_test.dart` **+4 例**（深浅各 2）：球的麦克风图标压在浅色圆盘上、取消态的图标与提示文字，**全部 ≥ 4.5:1**。
+
+#### 界面快照
+
+- `docs/mobilebot-assistant-talk-orb.png`：对讲中的球——钢蓝的波形环、浅色圆盘上的麦克风、下面一行「松开发送」，再下面是输入栏。
+- `docs/mobilebot-assistant-talk-orb-cancel.png`：上滑武装取消——球与提示整体翻红，输入栏的麦克风键换成 ✕。
+
+> 快照由无头 widget 测试渲染（390 逻辑宽 ×2）。仓库的 Inter 只覆盖拉丁字形，CJK 用系统黑体顶替，因此中文字形与真机略有出入；布局、描边与配色与代码一致。
+
+#### 验证
+
+- `flutter analyze` 无 issue（63.7s）；`flutter test` 全量 **687 例**通过（原 667，新增 20）。
+- 受影响页面的既有测试（`assistant_screen_test.dart`、`chat_visual_test.dart`）全绿。
+
+#### 已知边界
+
+- **只做助手页**：Bot 页没接对讲手势（那一页的语音助手是连续聆听循环，麦克风是插话键，改成长按会打断这个循环），所以球只在中间助手页出现。
+- **输入栏长高也不挪按钮**：实时转写关着时那行要显示听到的词，输入栏因此高一行。输入栏在页面 Column 的最下面、底部对齐，所以它**往上**长——输入行与麦克风键留在原位（测试钉住的就是这一条：按钮的 y 一帧不变，手势照样归它，上滑照样能武装取消）。
+- **按住的前 320ms 没有文字提示**：球满 320ms 才升起（否则轻点会闪一颗 96px 的球），那行又不接手「松开发送」——这半秒里只有麦克风键变红。这是刻意的：轻点并不发送，那半秒里说「松开发送」是假的；按住之后球升起，这句话跟着球走。
+- **波形跟的是归一化电平**（`normalizeListenLevel(rms)`，按 `lastLevelPublish` 节流发布），不是频谱：它说明「麦克风听到了多少」，不说明「听到了什么」。
+- **没有真机截图**：这是 Flutter 侧的渲染快照；球在真机上的呼吸节奏、波形密度与手指遮挡仍要看实机。
+- **NPU 状态读只做了收敛版**：Dart 侧同时只允许一个状态读在途，编译状态不再排在识别任务后面。彻底解耦（状态读彻底离开识别 worker 的串行队列）要动 Go 侧的 `muASR`——改 corelib、换设备上的 .so，本机做不了也没法验证。
+- **后台轮次那条用例不能用 `pumpAndSettle`**：输入框的光标一直在闪，settle 会把测试时钟推十分钟（fake clock），后台任务的死线（7 分钟）当场到期，轮次被放弃、答案永远不来。用例改用有界的 `pump`。
+- **`dispose()` 补 `done.complete()` 没有单独用例**：挂起的等待在 widget 测试里看不见（页面都没了，断言什么？）。它靠既有的「离开页面会停掉这一轮」兜着。
+
+---
+
 ---
 
 ## 6. 风险与取舍
@@ -1159,33 +1829,49 @@ M6 之后，App 还剩一个明显的缺口：**外面点不进来**。M5-1 让�
 
 ~~~text
 lib/app.dart                          # 顶栏 + 助手容器 + 深链路由（按 id 重新解析，M5-1）
-lib/core/chat_ui.dart                 # MessageBubble / ChatComposer / 新增 AssistantTurn/CitationBlock/VoiceOrb
+lib/core/chat_ui.dart                 # MessageBubble / ChatComposer；M10：onStop 接上前台那一轮的停止按钮；M14：共享几何（chatBubbleWidthFactor / chatBubbleMargin）+ AssistantAvatar（三态·圆角方）+ ChatTurn + CitationBlock；M15：VoiceOrb（对讲大圆麦克风 + 跟着电平走的波形环，waveformBarLength 是纯函数）
 lib/core/dictation.dart                # → 收敛为 core/voice_session.dart
 lib/core/voice_session.dart           # 新增：统一语音会话控制器
+lib/core/voice_worker.dart             # M12：asrNpuState 这一趟 worker 往返
+lib/core/native_voice.dart             # M12：asrNpuState（可选导出的防御性查找）
 lib/core/voice_talk.dart              # 新增：长按/松手/上滑取消手势
-lib/core/voice_engine.dart            # ASR/TTS 双 worker；M6-2/4：加载超时、VoiceTimeout 本地化、失败态可清
+lib/core/voice_engine.dart            # ASR/TTS 双 worker；M6-2/4：加载超时、VoiceTimeout 本地化、失败态可清；M12：加速器编译状态的 watch（只在编译期间）；复查：编译状态读加 _npuReadInFlight 守卫（同时只允许一个状态读在途）
 lib/core/voice_worker.dart            # 拆成 ASR/TTS 两个常驻 isolate
-lib/core/voice_metrics.dart           # 新增：RTF / 推理耗时 / 合成速度（M4a 已落地）
+lib/core/voice_metrics.dart           # 新增：RTF / 推理耗时 / 合成速度（M4a 已落地）；M12：npuState（加速器编译的活状态）
 lib/core/voice_assets.dart              # 模型与偏好文件（M4b-2/3：<model>.hwaccel，两个模型各一份）
 lib/core/speech_text.dart                # 读报文本：屏幕策略（摘要）/ 语音策略（整段 + 剩余，M5-2）
 lib/core/native_voice.dart            # iOS 可用性 + 后端标签（M4b-1/3：VoiceASRBackend / VoiceTTSBackend，两个都是可选导出）
-lib/features/assistant/assistant_screen.dart   # 改造成会话容器
-lib/features/assistant/session_drawer.dart     # 新增
+lib/features/assistant/assistant_screen.dart   # 改造成会话容器；M9：发送前解析前缀、气泡上的 Bot 标记、重试保持目标；M10：_TurnHandle 轮次句柄、前台可停、长任务转后台、任务卡思考轨迹；M11：订阅推送通道、推送落地答案与轨迹、按需开关通道；M14：改走共享 ChatTurn，三态头像换成共享件（圆形→圆角方）；M15：对讲时升起大圆球（按住 320ms 才出现，轻点不闪）、状态行改说听到的词；复查：降级到后台的轮次不再每个 token 重建+拽滚动（只累加文字）、dispose 补 done.complete()、停止的轮次保留已到达的文字、换账号后重新 _syncRealtime()
+lib/core/mobile_realtime.dart        # 新增；M11：Hub 推送通道（断线退避、按需开关、早到的推送缓存、按账号一个）
+lib/features/assistant/upload_wait.dart # 新增；M11：等附件解析（推送优先、轮询兜底）
+pubspec.yaml                          # M11：新增依赖 web_socket_channel ^3.0.3
+lib/features/assistant/session_drawer.dart     # 新增；M8：置顶标记与「置顶/取消置顶」菜单项；M14：行内文字的对比度被 WCAG 测试钉住
+lib/features/assistant/session_store.dart       # 新增；M8：AssistantSessionsController.pin；M9：SessionMessage 带 bot_id/bot_name
 lib/features/account/voice_diagnostics_card.dart  # 新增：语音设置页的诊断卡片（M4a）
-lib/features/account/voice_accel_switch.dart     # 新增：硬件加速开关（M4b-2）
+lib/features/account/voice_accel_switch.dart     # 新增：硬件加速开关（M4b-2）；M12：「NPU 图编译中」提示
 lib/features/account/voice_live_transcript_switch.dart # 新增：实时转写开关（M5-4）
 lib/features/account/voice_settings_sheet.dart  # 实时转写开关（M5-4）
 lib/features/assistant/assistant_engine_strip.dart # 新增：助手页顶部的后端标签条（M4a）
 lib/features/assistant/assistant_voice_progress.dart # 新增：首屏语音模型下载进度条（M6-1）；M6-4：失败态带「重试」
-lib/features/assistant/assistant_api.dart      # 会话 API
-lib/features/bots/bot_chat_screen.dart # 改用 voice_session；M5-3：聊天骨架 + 共享空态
+lib/features/assistant/assistant_api.dart      # 会话 API；M9：streamAnswer/createJob 带 bot_id 与 client_message_id；M10：streamAnswer 改控制器（取消即断连）
+lib/features/assistant/bot_route.dart             # 新增；M9：前缀解析（让/问/@ + 最长名优先）
+lib/features/bots/bot_chat_screen.dart # 改用 voice_session；M5-3：聊天骨架 + 共享空态；M14：改走共享 ChatTurn（几何与助手页对齐）
 lib/features/bots/bot_llm_screen.dart   # M5-3：列表骨架
 lib/features/bots/bot_desktop_screen.dart # M5-3：统一等待块
+lib/features/bots/bot_chat_controller.dart # M13：_pollRun 按降频策略定时（短轮次跟手不变）；复查：换轮时 _forgetRun(previous)，不留跟踪条目
+lib/features/bots/bot_api.dart             # M13：202 的状态指纹（runSignalFor）；复查：forgetRun 清掉被放弃那一轮的跟踪
+lib/features/bots/bot_poll_backoff.dart    # 新增；M13：run 轮询降频策略（纯计算，不碰 Timer）
+lib/core/hub_config.dart                   # M13：降频档常量（slow / slower / busyAfter / slowerAfter）
+test/voice_orb_test.dart                    # 新增；M15：对讲球的组件测试（状态、电平进画笔、波形几何、译文不撑宽球）
+test/chat_composer_test.dart                # 新增；M15：对讲键的契约（按下开始、抬手一定结束这一轮）
+test/chat_visual_test.dart                  # 新增；M14：共享骨架的 WCAG 对比度（深浅各查 5 组）+ M15 的球（深浅各 2 组）
+test/voice_engine_npu_state_test.dart       # 新增；M12：NPU 编译状态读（同时只允许一个状态读在途）
+test/assistant_screen_test.dart             # M9-M15 页面流程；复查：后台轮次不拽滚动 + 答案完整落屏、停止保留已到达文字
 lib/features/rooms/rooms_screen.dart    # M5-3：列表骨架
 lib/features/cloud/cloud_screen.dart    # M5-3：三处加载态统一
-lib/features/remote/remote_task_screen.dart # 改用 voice_session
+lib/features/remote/remote_task_screen.dart # 改用 voice_session；M14：助手那一轮改走共享 ChatTurn + 共享头像
 lib/core/theme.dart / ui_kit.dart      # 视觉 token + 新组件；M5-3：SkeletonMessages / AppLoading / EmptyState.leading
-lib/l10n/app_{zh,en,zh_Hant,mn}.arb     # 文案；M5-4：vsLiveTranscript / vsLiveTranscriptHint；M6-4：voiceModelLoadTimeout / voiceTranscribeTimeout / voiceStageDownloadFailed
+lib/l10n/app_{zh,en,zh_Hant,mn}.arb     # 文案；M5-4：vsLiveTranscript / vsLiveTranscriptHint；M6-4：voiceModelLoadTimeout / voiceTranscribeTimeout / voiceStageDownloadFailed；M10：asstTurnStopped / asstTaskBackground；M12：vsNpuCompiling + 改写 vsAccelFirstRunHint（不再说「要等一会儿」）
 lib/core/deep_link.dart                # 新增：按 id 取回对象再挂屏（M5-1）；M7：UnsupportedLinkScreen
 lib/core/app_links.dart                # 新增：外部链接词汇 + 平台通道（M7：scheme/host、路由映射、共享查询键）
 native/voiceffi/main.go                # mu → muTTS / muASR；M4b-1 新增可选导出 VoiceASRBackend；M4b-3 新增可选导出 VoiceTTSBackend
@@ -1200,7 +1886,10 @@ tool/build_voice_ios.sh                # 新增
 ~~~text
 hub/internal/httpapi/router.go                    # 注册会话路由
 hub/internal/httpapi/mobile_agent_sessions.go     # 新增
-hub/internal/httpapi/mobile_agent_jobs.go         # job 增加 session_id
+hub/internal/httpapi/mobile_agent_jobs.go         # job 增加 session_id；M9：job 走 bot（BotID/BotName）；M11：推送 payload 带 thinking 轨迹（mobileAgentJobRealtimePayload）
+hub/internal/httpapi/mobile_search_bot.go           # 新增；M9：bot 目标（归属校验 / SSE / 答案抽取）
+hub/internal/httpapi/mobile_handlers.go             # M9：mobileSearchRequest 的 bot_id 与 bot 分支；M11 复用既有 realtime 通道（document_task 事件），未改协议
+hub/internal/httpapi/mobile_agent_sessions.go       # M9：会话轮次记 bot 归属（bot_id / bot_name）
 ~~~
 
 **corelib（端侧加速）**
@@ -1211,6 +1900,10 @@ corelib/tts/kokoro/metal_other.go        # → !darwin && !ios
 corelib/asr/sensevoice_metal_darwin.go   # → darwin || ios
 corelib/asr/sensevoice_metal_other.go    # → !darwin && !ios
 corelib/npu/nnapi/                        # iOS 侧降级路径确认；M4b-2/3：accel_pref.go（两个引擎共用的加速偏好）
+corelib/asr/sensevoice_npu.go              # M12：图编译挪后台线程 + 状态机（compiling / ready / failed）与自检占锁
+corelib/asr/sensevoice.go                  # M12：Close 与后台编译的映射时序（文件留到编译结束再 unmap）
+corelib/asr/backend.go                     # M12：Manager.NPUState（给可选导出用）
+mobilebot/native/voiceffi/main.go         # M12：可选导出 VoiceASRNPUState（不在冻结清单里）
 corelib/tts/kokoro/backend.go              # 新增：朗读侧后端标签（M4b-3）
 corelib/tts/kokoro/albert_npu.go           # 读加速偏好；成功存 npu，退出时清空
 corelib/tts/manager.go                     # Manager.BackendLabel()（Peek 已加载的模型）

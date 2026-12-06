@@ -93,6 +93,16 @@ type SenseVoiceModel struct {
 	npu       *svNPU
 	npuReason string
 	modelPath string
+
+	// Where the accelerator compile is: "" (not tried), "compiling",
+	// "ready" or "failed". Guarded by mu.
+	npuState string
+	// The compile runs in the background. It reads the weights out of the
+	// mapped file, so the file stays mapped until it is done.
+	npuWG sync.WaitGroup
+	// The model is gone: a compile that finishes now has to release its
+	// graph instead of installing it.
+	npuClosed bool
 }
 
 // svEncoderBufs holds pre-allocated buffers for encoder forward pass.
@@ -163,17 +173,39 @@ func NewSenseVoice(modelPath string) (*SenseVoiceModel, error) {
 // Close releases the mmap and all resources.
 func (m *SenseVoiceModel) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.mmap != nil {
-		m.mmap.CloseMmap()
-		m.mmap = nil
-	}
+	m.npuClosed = true
+	compiling := m.npuState == npuStateCompiling
 	m.encBufs = nil
 	if m.gpu != nil {
 		m.gpu.release()
 		m.gpu = nil
 	}
 	m.releaseNPU()
+	m.mu.Unlock()
+	if compiling {
+		// The compile reads the weights out of the mapped file, so the file
+		// stays mapped until the compile is done: unmapping it now would
+		// read freed memory. The process usually exits long before that.
+		go func() {
+			m.npuWG.Wait()
+			m.releaseMmap()
+		}()
+		return
+	}
+	m.releaseMmap()
+}
+
+// releaseMmap unmaps the model file.
+//
+// The background compile reads the weights out of the mapped file, so this
+// may only run once the compile is done.
+func (m *SenseVoiceModel) releaseMmap() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mmap != nil {
+		m.mmap.CloseMmap()
+		m.mmap = nil
+	}
 }
 
 // ensureEncBufs ensures encoder buffers are allocated for the given frame count.

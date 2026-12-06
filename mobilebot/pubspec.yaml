@@ -62,6 +62,7 @@ dependencies:
   open_filex: ^5.0.0
   crypto: ^3.0.8
   flutter_animate: ^4.5.2
+  web_socket_channel: ^3.0.3
 
 # ── HarmonyOS NEXT (ohos) ────────────────────────────────────────────────
 # Building `flutter build hap` requires the OpenHarmony Flutter SDK

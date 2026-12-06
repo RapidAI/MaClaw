@@ -17,7 +17,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../../components/mermaid/mermaid.dart';
 import '../bots/bots_controller.dart' show failureMessage;
-import '../../core/chat_ui.dart' show ChatComposer, ChatRole, MessageBubble;
+import '../../core/chat_ui.dart' show ChatComposer, ChatRole, ChatTurn;
 import '../../core/voice_session.dart';
 import '../../core/locale.dart';
 import '../../core/native_voice.dart';
@@ -2634,9 +2634,8 @@ class _UserBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            MessageBubble(
+            ChatTurn(
               role: ChatRole.user,
-              maxWidth: MediaQuery.of(context).size.width * 0.78,
               margin: const EdgeInsets.only(top: AppSpacing.xs),
               child: SelectableText(text, style: const TextStyle(height: 1.45)),
             ),
@@ -2728,23 +2727,8 @@ class _AssistantTurn extends StatelessWidget {
     // A stored tool call keeps its own row, the way the desktop transcript
     // lists it; the prose stays the answer body.
     final display = historyDisplayOf(message.historyEntry);
-    return MessageBubble(
+    return ChatTurn(
       role: ChatRole.assistant,
-      maxWidth: MediaQuery.of(context).size.width * 0.84,
-      margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-      leading: Container(
-        width: 30,
-        height: 30,
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primaryContainer,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-        ),
-        child: Icon(
-          Icons.auto_awesome_rounded,
-          size: 16,
-          color: theme.colorScheme.primary,
-        ),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

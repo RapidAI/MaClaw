@@ -25,6 +25,20 @@ const hubReceiveTimeout = Duration(seconds: 35);
 /// short because `Prefer: respond-async` answers 202 quickly.
 const botPollInterval = Duration(milliseconds: 1600);
 
+/// 降频档：Hub 还在报状态（activity/status_line/process 变了）、说明这一轮
+/// 还在产出时的轮询间隔。建议阈值待实测校准。
+const botPollIntervalSlow = Duration(milliseconds: 4000);
+
+/// 更慢档：超长轮次还在产出时的间隔。建议阈值待实测校准。
+const botPollIntervalSlower = Duration(milliseconds: 8000);
+
+/// 跑不到这个时长就不降频：最常见的短问答全程 1.6s，跟手一点不变。
+/// 建议阈值待实测校准。
+const botPollBusyAfter = Duration(seconds: 6);
+
+/// 跑过这个时长、Hub 还在报状态，才用更慢的档。建议阈值待实测校准。
+const botPollSlowerAfter = Duration(minutes: 2);
+
 /// Matches the desktop's `BOT_PENDING_REPLY_WAIT_MS` — a turn may legally
 /// run for half an hour; giving up early only hides the poll watch, the
 /// journal still lands the reply either way.

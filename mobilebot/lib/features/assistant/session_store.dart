@@ -62,6 +62,13 @@ class SessionMessage {
   final String role;
   final String text;
   final List<SearchSource> sources;
+
+  /// The bot that answered the turn, if the question was addressed to one.
+  /// The transcript keeps it, so a session opened later still says which
+  /// bot ran.
+  final String botId;
+  final String botName;
+
   final DateTime createdAt;
 
   const SessionMessage({
@@ -71,6 +78,8 @@ class SessionMessage {
     required this.text,
     required this.sources,
     required this.createdAt,
+    this.botId = '',
+    this.botName = '',
   });
 
   bool get isUser => role == 'user';
@@ -81,6 +90,8 @@ class SessionMessage {
         sessionId: json['session_id'] as String? ?? '',
         role: json['role'] as String? ?? 'assistant',
         text: json['text'] as String? ?? '',
+        botId: json['bot_id'] as String? ?? '',
+        botName: json['bot_name'] as String? ?? '',
         sources: [
           for (final item in json['sources'] as List? ?? const [])
             if (item is Map)

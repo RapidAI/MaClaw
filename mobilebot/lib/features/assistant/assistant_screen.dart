@@ -4,7 +4,15 @@ import 'dart:io' show Platform;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../../core/chat_ui.dart' show ChatComposer, ChatRole, MessageBubble;
+import '../../core/chat_ui.dart'
+    show
+        AssistantAvatarState,
+        ChatComposer,
+        ChatRole,
+        ChatTurn,
+        CitationBlock,
+        SourceRow,
+        VoiceOrb;
 import '../../core/locale.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart';
@@ -14,6 +22,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../components/mermaid/mermaid.dart';
+import '../../core/mobile_realtime.dart';
 import '../../core/native_voice.dart';
 import '../../core/platform.dart';
 import '../../core/providers.dart';
@@ -23,13 +32,15 @@ import '../../core/mic_recorder.dart';
 import '../../core/voice_engine.dart';
 import '../../core/voice_session.dart';
 import '../../core/voice_talk.dart';
+import '../bots/bots_controller.dart';
 import 'assistant_api.dart';
 import 'assistant_engine_strip.dart';
+import 'bot_route.dart';
 import 'assistant_voice_progress.dart';
 import 'assistant_sse.dart';
-import 'assistant_sources.dart';
 import 'session_drawer.dart';
 import 'session_store.dart';
+import 'upload_wait.dart';
 
 class _Msg {
   final String id;
@@ -37,6 +48,10 @@ class _Msg {
   String text;
   bool pending;
   bool failed = false;
+
+  /// The person stopped this turn. The answer never comes, and there is
+  /// nothing to retry: the bubble says the turn was stopped.
+  bool cancelled = false;
 
   /// Live thinking trace while the job runs (`progress` from the job status):
   /// one short line per tool step. The answer replaces it, so it is cleared —
@@ -60,6 +75,14 @@ class _Msg {
   /// lands on a screen the person is looking at is summarized.
   final bool fromVoice;
 
+  /// The bot this question was addressed to, if any.
+  ///
+  /// 「让张三 …」 does not go to the assistant: it goes to that bot, and
+  /// the bubble says so. The name is kept on the turn, so a retry keeps
+  /// the same target and the transcript names the bot too.
+  final String botId;
+  final String botName;
+
   _Msg({
     required this.id,
     required this.isUser,
@@ -68,7 +91,71 @@ class _Msg {
     this.attachment = '',
     this.sources = const [],
     this.fromVoice = false,
+    this.botId = '',
+    this.botName = '',
+    this.cancelled = false,
   });
+}
+
+/// The bot one question is addressed to.
+class _BotTarget {
+  const _BotTarget({required this.id, required this.name});
+
+  final String id;
+  final String name;
+}
+
+/// The turn that runs in the foreground.
+///
+/// The stream is a subscription, not an `await for`: a turn the person
+/// stops has to be able to end it, and the subscription is the only
+/// handle that can do that.
+class _TurnHandle {
+  _TurnHandle({
+    required this.msg,
+    required this.query,
+    required this.sessionId,
+  });
+
+  /// The bubble the answer grows in.
+  final _Msg msg;
+
+  /// The question this turn runs.
+  final String query;
+
+  /// The session the question was asked in.
+  final String sessionId;
+
+  /// The live stream. Cancelling it closes the connection: the Hub sees
+  /// the request go away and stops the turn on its side.
+  StreamSubscription<AssistantEvent>? subscription;
+
+  /// Ends when the turn is over: the stream ended, it failed, or the
+  /// person stopped it.
+  final Completer<void> done = Completer<void>();
+
+  /// The client ended the turn: the person stopped it, or it outlived
+  /// its deadline. A stopped turn never falls back to a job.
+  bool stopped = false;
+
+  /// The person stopped this turn themselves.
+  bool stoppedByUser = false;
+
+  /// Something arrived on the stream. Once it did, the Hub is already
+  /// running the turn and asking again would run it twice.
+  bool sawAnything = false;
+
+  /// The failure that ended the stream.
+  Object? error;
+
+  /// The Hub job the turn fell back to, when it did.
+  String jobId = '';
+
+  /// The background task the turn became, when it ran too long.
+  _AssistantTask? task;
+
+  /// The timer that moves a long turn to the background.
+  Timer? backgroundTimer;
 }
 
 /// 助手 — 免建 Bot 的直接问答（豆包式入口）。后端走 Hub
@@ -103,6 +190,12 @@ class AssistantScreen extends ConsumerStatefulWidget {
   @visibleForTesting
   static DateTime Function() debugTalkClock = DateTime.now;
 
+  /// Test seam: how long a turn may run in the foreground before it
+  /// moves to the background. A test shortens it so the move can be
+  /// watched without waiting for real minutes.
+  @visibleForTesting
+  static Duration debugBackgroundAfter = const Duration(seconds: 45);
+
   @override
   ConsumerState<AssistantScreen> createState() => _AssistantScreenState();
 }
@@ -111,6 +204,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   static const _uuid = Uuid();
   static const _pollInterval = Duration(milliseconds: 1600);
   static const _pollDeadline = Duration(minutes: 6, seconds: 30);
+
+  /// How long a background task may run before it is given up on. The
+  /// Hub runs a job for at most six minutes, so a task that outlives that
+  /// is never coming back.
+  static const _backgroundDeadline = Duration(minutes: 7);
 
   /// How many stored turns one page holds. The Hub caps a page at 200.
   ///
@@ -140,6 +238,22 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   final Set<String> _spoken = {};
   bool _busy = false;
 
+  /// The Hub's push channel, while this page has something to wait for.
+  ///
+  /// The channel is the Hub's answer to "is it done yet?": an upload that
+  /// was parsed, a background job that finished. The phone asks once per
+  /// round as a net, not every second.
+  StreamSubscription<RealtimeEvent>? _realtimeSub;
+
+  /// The push channel of the account this page listens on.
+  MobileRealtimeClient? _realtime;
+
+  /// The turn that runs in the foreground.
+  ///
+  /// Null when no turn is in the foreground: either none runs, or the one
+  /// that ran moved to the background.
+  _TurnHandle? _turn;
+
   /// The part of the last answer that did not fit into one readback.
   ///
   /// The voice readback asks "shall I keep reading?" — the answer to that is
@@ -167,6 +281,13 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// True while a finger is on the mic button.
   bool _talking = false;
+
+  /// The press has become a hold, so the talk ball may show. A quick
+  /// tap (the words land in the composer) must not flash a 96px ball.
+  bool _talkHeld = false;
+
+  /// Fires when a press turns into a hold.
+  Timer? _talkHoldTimer;
 
   /// What the turn heard so far. The hypothesis is the live guess shown
   /// above the composer; the words are what the turn ends up sending.
@@ -222,6 +343,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       unawaited(_warmMic());
     }
     _engine = ref.read(voiceEngineProvider);
+    // The Hub's push channel: it says when an upload was parsed or a
+    // background job finished, so the phone does not have to ask.
+    _realtime = ref.read(mobileRealtimeProvider);
+    _realtimeSub = _realtime?.events.listen(_onRealtimeEvent);
+    // The bot list is what an address is matched against. Reading it here
+    // starts the load with the page, so the first question can already
+    // name a bot.
+    ref.read(botsProvider);
     // Which engines are live: the strip at the top of the page must not
     // claim Kokoro when the model is not on the device yet.
     unawaited(_refreshLiveEngines());
@@ -287,6 +416,38 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
     _voice.dispose();
     _taskTimer?.cancel();
+    _talkHoldTimer?.cancel();
+    _realtimeSub?.cancel();
+    _realtimeSub = null;
+    // Nobody waits for a push anymore: the channel goes with the page
+    // instead of staying open on a phone that is not asking anything.
+    _realtime?.stop();
+    _realtime = null;
+    // The turns have to let go of their streams: the Hub would otherwise
+    // keep working on answers nobody will read.
+    final turn = _turn;
+    if (turn != null) {
+      turn.stopped = true;
+      turn.backgroundTimer?.cancel();
+      final subscription = turn.subscription;
+      turn.subscription = null;
+      if (subscription != null) unawaited(subscription.cancel());
+      // The turn waits on this: cancelling the subscription does not
+      // deliver onDone, so without it the await hangs for good and the
+      // whole chain (state, handle, message) stays alive.
+      if (!turn.done.isCompleted) turn.done.complete();
+    }
+    for (final task in _tasks) {
+      task.deadlineTimer?.cancel();
+      final handle = task.handle;
+      if (handle == null) continue;
+      handle.stopped = true;
+      handle.backgroundTimer?.cancel();
+      final subscription = handle.subscription;
+      handle.subscription = null;
+      if (subscription != null) unawaited(subscription.cancel());
+      if (!handle.done.isCompleted) handle.done.complete();
+    }
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _tts?.stop();
@@ -299,11 +460,41 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  /// Jumps to the end of the transcript.
+  ///
+  /// One jump, and only one: this runs on every streamed token, and a
+  /// reader who scrolls up while the answer is still coming would be
+  /// fought for it.
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
       }
+    });
+  }
+
+  /// Jumps to the end of the transcript and waits for the list to settle.
+  ///
+  /// The list measures its items lazily, so the extent it reports in the
+  /// first frames is an estimate. The jump repeats while that estimate
+  /// moves and stops when it settles — otherwise the transcript opens a
+  /// few pixels short of its last turn. Only the history load needs this:
+  /// a live turn grows the list one bubble at a time, and the reader is
+  /// meant to follow it.
+  void _scrollToEndSettled() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      double? last;
+      var tries = 0;
+      void jump() {
+        if (!_scrollCtrl.hasClients) return;
+        final max = _scrollCtrl.position.maxScrollExtent;
+        _scrollCtrl.jumpTo(max);
+        tries++;
+        if (tries >= 5 || last == max) return;
+        last = max;
+        WidgetsBinding.instance.addPostFrameCallback((_) => jump());
+      }
+      jump();
     });
   }
 
@@ -316,26 +507,52 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// Whether an older page is on its way.
   bool _loadingHistory = false;
 
+  /// How close to the top the reader has to be for the older turns to
+  /// simply appear above them.
+  ///
+  /// The "load earlier" row sits at the top of the history, so a reader
+  /// who tapped it was there. The row is about as tall as this slack:
+  /// inside it, the new turns are what the reader wants to see.
+  static const double _loadEarlierTopSlack = 56;
+
   List<Map<String, String>> _history() => [
     for (final m in _messages)
       if (!m.pending && !m.failed && m.text.trim().isNotEmpty)
         {'role': m.isUser ? 'user' : 'assistant', 'content': m.text},
   ].reversed.take(20).toList().reversed.toList();
 
-  Future<void> _send() async {
+  Future<void> _send({_BotTarget? target}) async {
     final S = context.S;
     final api = ref.read(assistantTurnProvider);
     final text = _inputCtrl.text.trim();
     if (api == null) return;
     if (text.isEmpty && _docDraftId.isEmpty) return;
-    final query = text.isEmpty ? S.assistantAttachQuery : text;
+    // 「让张三 帮我查天气」 asks that bot, not the assistant. The address
+    // is not part of the question the bot reads.
+    final route = target == null ? _resolveBotRoute(text) : null;
+    final bot = target ??
+        (route == null
+            ? null
+            : _BotTarget(id: route.bot.id, name: route.bot.title));
+    final query = route != null
+        ? route.query
+        : (text.isEmpty ? S.assistantAttachQuery : text);
     // A turn is already running. The new question does not wait for it:
     // it becomes a background task, and one session can hold several.
     if (_busy) {
-      await _startTask(api, query);
+      await _startTask(api, query, bot: bot);
       return;
     }
-    await _runTurnWith(api, query);
+    await _runTurnWith(api, query, bot: bot);
+  }
+
+  /// The bot a question is addressed to, if any.
+  ///
+  /// Only the person's own bots are targets: a name that is not one of
+  /// them is just a word in the question.
+  BotRoute? _resolveBotRoute(String text) {
+    if (text.isEmpty) return null;
+    return parseBotRoute(text, ref.read(botsProvider).bots);
   }
 
   /// Sends one turn with an explicit text.
@@ -352,36 +569,58 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
     final api = ref.read(assistantTurnProvider);
     if (api == null) return;
-    // The spoken words are a question too: it joins the background tasks
-    // when the assistant is still busy with another one.
+    // The spoken words are a question too — and they may be addressed to
+    // a bot: 「让张三 帮我查天气」 says the same when it is spoken.
+    final route = _resolveBotRoute(text);
+    final bot = route == null
+        ? null
+        : _BotTarget(id: route.bot.id, name: route.bot.title);
+    final query = route?.query ?? text;
+    // It joins the background tasks when the assistant is still busy with
+    // another one.
     if (_busy) {
-      await _startTask(api, text);
+      await _startTask(api, query, bot: bot);
       return;
     }
-    await _runTurnWith(api, text, fromVoice: true);
+    await _runTurnWith(api, query, fromVoice: true, bot: bot);
   }
 
   /// Starts a question in the background.
   ///
   /// The Hub runs it as a job: the answer joins the conversation when it is
   /// done, and the card above the composer shows it until then.
-  Future<void> _startTask(AssistantTurnSource api, String query) async {
+  Future<void> _startTask(
+    AssistantTurnSource api,
+    String query, {
+    _BotTarget? bot,
+  }) async {
     final docId = _docDraftId;
     final docName = _docName;
     // Read before the first await: the task must run in the session it
     // was asked in.
     final sessionId = ref.read(assistantSessionsProvider).currentId;
+    // The per-turn key. The same question asked again under the same key
+    // is the same run, not a second one.
+    final turnId = _uuid.v4();
     _inputCtrl.clear();
     final task = _AssistantTask(
       query: query,
       // The Hub gives a job six minutes; a task that outlives it is lost.
-      deadline: DateTime.now().add(const Duration(minutes: 7)),
+      deadline: DateTime.now().add(_backgroundDeadline),
+      sessionId: sessionId,
     );
     setState(() {
       _docDraftId = '';
       _docName = '';
       _messages.add(
-        _Msg(id: _uuid.v4(), isUser: true, text: query, attachment: docName),
+        _Msg(
+          id: _uuid.v4(),
+          isUser: true,
+          text: query,
+          attachment: docName,
+          botId: bot?.id ?? '',
+          botName: bot?.name ?? '',
+        ),
       );
       _tasks.add(task);
     });
@@ -392,6 +631,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         messages: _history(),
         documentId: docId,
         sessionId: sessionId,
+        botId: bot?.id ?? '',
+        clientMessageId: turnId,
       );
       if (!mounted) return;
       setState(() {
@@ -399,10 +640,89 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         task.status = job.status.isEmpty ? 'queued' : job.status;
       });
       _armTaskPoll();
+      _syncRealtime();
     } on Object {
       if (!mounted) return;
       setState(() => _tasks.remove(task));
       _toast(context.S.asstAnswerFailed);
+      _syncRealtime();
+    }
+  }
+
+  /// The Hub pushed something about one of our jobs.
+  void _onRealtimeEvent(RealtimeEvent event) {
+    if (!mounted) return;
+    if (event.type != 'assistant_job') return;
+    final jobId = event.taskId;
+    if (jobId.isEmpty) return;
+    _AssistantTask? found;
+    for (final task in _tasks) {
+      if (task.jobId == jobId) {
+        found = task;
+        break;
+      }
+    }
+    if (found == null) return;
+    final task = found;
+    final status = (event.data['status'] ?? '').toString().trim();
+    if (status == 'ready') {
+      // The Hub says the job is done: fetch the answer once.
+      unawaited(_landJobTask(task));
+      return;
+    }
+    final trace = event.task['thinking'];
+    setState(() {
+      if (status.isNotEmpty) task.status = status;
+      if (trace is List) {
+        final lines = [
+          for (final line in trace)
+            if (line is String && line.trim().isNotEmpty) line,
+        ];
+        if (lines.isNotEmpty) task.thinking = lines;
+      }
+    });
+  }
+
+  /// Fetches the answer of a job the Hub said was ready.
+  Future<void> _landJobTask(_AssistantTask task) async {
+    if (task.landing) return;
+    task.landing = true;
+    final api = ref.read(assistantTurnProvider);
+    if (api == null || task.jobId.isEmpty) {
+      task.landing = false;
+      return;
+    }
+    try {
+      final job = await api.getJob(task.jobId);
+      if (!mounted) return;
+      if (job.isReady) {
+        _landTask(task, job.answer);
+      } else if (job.isFailed) {
+        setState(() => _tasks.remove(task));
+        _toast(job.message.isEmpty ? context.S.asstAnswerFailed : job.message);
+        _syncRealtime();
+      }
+    } on Object {
+      // The poll still watches the task.
+    } finally {
+      task.landing = false;
+    }
+  }
+
+  /// Opens the realtime channel while this page has something to wait for.
+  ///
+  /// A push channel nobody waits on is just a socket: the phone closes it
+  /// again.
+  void _syncRealtime() {
+    // The same channel this page listens on: a push that goes to another
+    // instance is a push nobody hears.
+    final realtime = _realtime;
+    if (realtime == null) return;
+    final waiting = _docUploading || _tasks.any((t) => t.isActive);
+    if (waiting) {
+      realtime.start();
+    } else {
+      realtime.stop();
     }
   }
 
@@ -425,7 +745,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Future<void> _pollTasks() async {
     final api = ref.read(assistantTurnProvider);
     if (api == null) return;
-    final running = [for (final t in _tasks) if (t.isActive) t];
+    // A live task is not a Hub job: it is still on its stream, so
+    // there is nothing to poll for.
+    final running = [for (final t in _tasks) if (t.isActive && !t.live) t];
     if (running.isEmpty) {
       _stopTaskPoll();
       return;
@@ -462,26 +784,84 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// The task is gone: the Hub lost it or it outlived its deadline.
   void _dropTask(_AssistantTask task) {
+    // A live task is the turn itself: the stream has to go with it, or
+    // the Hub keeps working for an answer nobody will read.
+    final handle = task.handle;
+    if (handle != null) {
+      handle.stopped = true;
+      final subscription = handle.subscription;
+      handle.subscription = null;
+      if (subscription != null) unawaited(subscription.cancel());
+      if (!handle.done.isCompleted) handle.done.complete();
+    }
+    task.deadlineTimer?.cancel();
     if (!mounted) return;
     setState(() => _tasks.remove(task));
     _toast(context.S.asstTaskLost);
     if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+    _syncRealtime();
   }
 
   /// The task is done: its answer joins the conversation.
-  void _landTask(_AssistantTask task, String answer) {
+  ///
+  /// The answer of a turn that ran in the foreground belongs where its
+  /// question was asked; the answer of a job task joins the end.
+  void _landTask(_AssistantTask task, String answer, {_Msg? msg}) {
+    // The task is gone: the answer already landed (the push and the poll
+    // can both see it).
+    if (!_tasks.contains(task)) return;
+    final bubble = msg ?? _Msg(id: _uuid.v4(), isUser: false, text: answer);
+    task.deadlineTimer?.cancel();
+    if (!mounted) return;
+    final here = _taskBelongsHere(task);
     setState(() {
       _tasks.remove(task);
-      _messages.add(_Msg(id: _uuid.v4(), isUser: false, text: answer));
+      // The answer belongs to the session the question was asked in. When
+      // the person has moved to another session since, the Hub recorded
+      // it there — putting it into the conversation on screen would put
+      // it in the wrong place.
+      if (here) _insertAt(task.place, bubble);
     });
-    _scrollToEnd();
+    if (here) _scrollToEnd();
     if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+    _syncRealtime();
+  }
+
+  /// Whether the answer of a task belongs to the conversation on screen.
+  bool _taskBelongsHere(_AssistantTask task) {
+    if (task.sessionId.isEmpty) return true;
+    return task.sessionId == ref.read(assistantSessionsProvider).currentId;
+  }
+
+  /// Puts a bubble where its question was asked.
+  void _insertAt(int place, _Msg bubble) {
+    if (place >= 0 && place <= _messages.length) {
+      _messages.insert(place, bubble);
+    } else {
+      _messages.add(bubble);
+    }
+  }
+
+  /// The background task failed: the card leaves the strip.
+  void _failTask(_AssistantTask task, String message) {
+    task.deadlineTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _tasks.remove(task));
+    _toast(message.isEmpty ? context.S.asstAnswerFailed : message);
+    if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+    _syncRealtime();
   }
 
   /// Stops one background task. The others keep running.
   Future<void> _cancelTask(_AssistantTask task) async {
     final api = ref.read(assistantTurnProvider);
-    if (api == null || task.jobId.isEmpty) return;
+    if (api == null) return;
+    if (task.live) {
+      // A live task is the turn itself: the stream is what has to stop.
+      _stopLiveTask(task);
+      return;
+    }
+    if (task.jobId.isEmpty) return;
     try {
       await api.cancelJob(task.jobId);
     } on Object {
@@ -491,6 +871,115 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     setState(() => _tasks.remove(task));
     _toast(context.S.asstTaskCancelled);
     if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+    _syncRealtime();
+  }
+
+  /// A turn that runs too long moves to the background.
+  ///
+  /// The person does not have to wait for it: the answer joins the
+  /// conversation when it is done, and the card above the composer shows
+  /// it until then. Only a turn that has not started its answer yet
+  /// moves — a turn that is already writing needs no second surface.
+  void _demoteTurn(_TurnHandle handle) {
+    if (!mounted) return;
+    if (handle.stopped || handle.done.isCompleted) return;
+    if (!identical(_turn, handle)) return;
+    if (handle.msg.text.trim().isNotEmpty) return;
+    final task = _AssistantTask(
+      query: handle.query,
+      deadline: DateTime.now().add(_backgroundDeadline),
+      sessionId: handle.sessionId,
+      live: true,
+    )
+      // A live task is not waiting for its turn: it is running.
+      ..status = 'running'
+      ..handle = handle;
+    handle.task = task;
+    // The steps the turn already took are on the card: what it is doing
+    // is visible, not just that it runs.
+    task.thinking = handle.msg.thinking;
+    setState(() {
+      // The answer has a place of its own in the conversation: the card
+      // carries it until it is done.
+      task.place = _messages.indexOf(handle.msg);
+      _messages.remove(handle.msg);
+      _tasks.add(task);
+      // The composer is free again: the person can ask the next question
+      // while this one runs.
+      _busy = false;
+      _turn = null;
+    });
+    // A task that never comes back must not keep its card forever.
+    task.deadlineTimer = Timer(
+      task.deadline.difference(DateTime.now()),
+      () => _dropTask(task),
+    );
+  }
+
+  /// Stops the turn that runs in the foreground.
+  ///
+  /// The stream is cancelled, so the connection closes and the Hub stops
+  /// the turn on its side. The answer is not read out, and the turn does
+  /// not come back as a background task.
+  Future<void> _stopForegroundTurn() async {
+    final handle = _turn;
+    if (handle == null) return;
+    handle.stopped = true;
+    handle.stoppedByUser = true;
+    final subscription = handle.subscription;
+    handle.subscription = null;
+    if (subscription != null) {
+      // Cancelling the subscription closes the connection. The Hub reads
+      // the request context and gives up on the turn.
+      //
+      // The cancel is not awaited: a subscription only finishes its
+      // cancel when the stream is closed, and the turn must not wait
+      // for that. Closing the connection is what matters, and that
+      // happens right away.
+      unawaited(subscription.cancel());
+    }
+    // A turn that fell back to a job is stopped on the Hub as well.
+    if (handle.jobId.isNotEmpty) {
+      final api = ref.read(assistantTurnProvider);
+      if (api != null) {
+        try {
+          await api.cancelJob(handle.jobId);
+        } on Object {
+          // The job is gone anyway.
+        }
+      }
+    }
+    if (!handle.done.isCompleted) handle.done.complete();
+    if (!mounted) return;
+    setState(() {
+      handle.msg.pending = false;
+      handle.msg.cancelled = true;
+      _busy = false;
+      _turn = null;
+    });
+  }
+
+  /// Stops a background turn that is still on its stream.
+  void _stopLiveTask(_AssistantTask task) {
+    final handle = task.handle;
+    if (handle != null) {
+      handle.stopped = true;
+      handle.stoppedByUser = true;
+      final subscription = handle.subscription;
+      handle.subscription = null;
+      if (subscription != null) unawaited(subscription.cancel());
+      if (!handle.done.isCompleted) handle.done.complete();
+    }
+    task.deadlineTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _tasks.remove(task);
+      // The question stays in the conversation; the answer says it was
+      // stopped — where the question was asked.
+      _insertAt(task.place, _Msg(id: _uuid.v4(), isUser: false, cancelled: true));
+    });
+    if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+    _syncRealtime();
   }
 
   /// One turn: the composer text, the staged attachment and the session
@@ -499,13 +988,24 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     AssistantTurnSource api,
     String query, {
     bool fromVoice = false,
+    _BotTarget? bot,
   }) async {
     final docId = _docDraftId;
     final docName = _docName;
     // Read before the first await: `ref` is unusable once the widget is
     // gone, and the turn must land in the session it started in.
     final sessionId = ref.read(assistantSessionsProvider).currentId;
+    // The per-turn key. A phone that falls back from the stream route to
+    // the job route asks the same question under the same key, so the
+    // work is not done twice.
+    final turnId = _uuid.v4();
     _inputCtrl.clear();
+    final pending = _Msg(
+      id: _uuid.v4(),
+      isUser: false,
+      pending: true,
+      fromVoice: fromVoice,
+    );
     setState(() {
       _busy = true;
       _docDraftId = '';
@@ -517,27 +1017,38 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           text: query,
           attachment: docName,
           fromVoice: fromVoice,
+          botId: bot?.id ?? '',
+          botName: bot?.name ?? '',
         ),
       );
-      _messages.add(
-        _Msg(id: _uuid.v4(), isUser: false, pending: true, fromVoice: fromVoice),
-      );
+      _messages.add(pending);
     });
     _scrollToEnd();
-    final pending = _messages.last;
+    final handle = _TurnHandle(
+      msg: pending,
+      query: query,
+      sessionId: sessionId,
+    );
+    _turn = handle;
     try {
-      await _runTurn(api, pending, query, docId, sessionId);
+      await _runTurn(api, handle, query, docId, sessionId,
+          bot: bot, clientMessageId: turnId);
     } on Object catch (error) {
       if (!mounted) return;
+      // A turn the person stopped does not fail: it was stopped.
+      if (handle.stopped) return;
       setState(() {
         pending.pending = false;
         pending.failed = true;
         pending.error = error.toString();
       });
     } finally {
-      if (mounted) {
+      // The turn may have moved to the background: then another turn is
+      // the one in the foreground, and this one must not touch it.
+      if (mounted && identical(_turn, handle)) {
         setState(() => _busy = false);
         _scrollToEnd();
+        _turn = null;
       }
       // The Hub recorded the turn: the session carries a new message
       // count and a newer timestamp now.
@@ -552,56 +1063,54 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// tool steps and the sources arrive on the same stream.
   Future<void> _runTurn(
     AssistantTurnSource api,
-    _Msg pending,
+    _TurnHandle handle,
     String query,
     String docId,
-    String sessionId,
-  ) async {
-    var sawAnything = false;
-    try {
-      await for (final event in api.streamAnswer(
-        query: query,
-        messages: _history(),
-        documentId: docId,
-        sessionId: sessionId,
-      )) {
-        if (!mounted) return;
-        sawAnything = true;
-        if (event is AssistantMeta) {
-          setState(() => pending.sources = event.citations);
-        } else if (event is AssistantToolCall) {
-          _appendStep(pending, event.name);
-        } else if (event is AssistantDelta) {
-          setState(() => pending.text += event.text);
-          _scrollToEnd();
-        } else if (event is AssistantDone) {
-          setState(() {
-            pending.pending = false;
-            if (event.answer.trim().isNotEmpty) pending.text = event.answer;
-            if (event.citations.isNotEmpty) pending.sources = event.citations;
-            if (pending.thinking.isEmpty) {
-              pending.thinking = [
-                for (final step in event.steps)
-                  context.S.asstToolCalled(step.name),
-              ];
-            }
-          });
-        } else if (event is AssistantError) {
-          setState(() {
-            pending.pending = false;
-            pending.failed = true;
-            pending.error = event.message.isEmpty
-                ? context.S.asstAnswerFailed
-                : event.message;
-          });
-        }
-      }
-    } on Object catch (error) {
-      if (!sawAnything) {
+    String sessionId, {
+    _BotTarget? bot,
+    String clientMessageId = '',
+  }) async {
+    final pending = handle.msg;
+    final subscription = api
+        .streamAnswer(
+          query: query,
+          messages: _history(),
+          documentId: docId,
+          sessionId: sessionId,
+          botId: bot?.id ?? '',
+          clientMessageId: clientMessageId,
+        )
+        .listen(
+      (event) => _applyEvent(handle, event),
+      onError: (Object error, StackTrace _) => handle.error = error,
+      onDone: () {
+        if (!handle.done.isCompleted) handle.done.complete();
+      },
+    );
+    handle.subscription = subscription;
+    // A turn that runs too long does not hold the person hostage: it
+    // moves to the background, and its answer joins the conversation
+    // when it is done.
+    handle.backgroundTimer = Timer(
+      AssistantScreen.debugBackgroundAfter,
+      () => _demoteTurn(handle),
+    );
+    await handle.done.future;
+    handle.backgroundTimer?.cancel();
+    handle.backgroundTimer = null;
+    if (handle.stopped) {
+      // The turn was stopped: the bubble says so, and nothing is read
+      // out. It never comes back as a background job.
+      return;
+    }
+    final error = handle.error;
+    if (error != null) {
+      if (!handle.sawAnything) {
         // Nothing arrived at all: the Hub may not have the streaming route.
         // Once anything arrived the Hub is already running the turn, and a
         // second one would ask the same question twice.
-        await _runJobTurn(api, pending, query, docId, sessionId);
+        await _runJobTurn(api, handle, query, docId, sessionId,
+            bot: bot, clientMessageId: clientMessageId);
         return;
       }
       if (!mounted) return;
@@ -620,7 +1129,62 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         pending.error = context.S.asstAnswerFailed;
       }
     });
+    final task = handle.task;
+    if (task != null) {
+      // The turn moved to the background: the answer joins the
+      // conversation now, and the card leaves the strip.
+      if (pending.failed) {
+        _failTask(task, pending.error);
+      } else {
+        _landTask(task, pending.text, msg: pending);
+      }
+      return;
+    }
     if (!pending.failed) _speakOnce(pending);
+  }
+
+  /// One event of the running turn.
+  void _applyEvent(_TurnHandle handle, AssistantEvent event) {
+    if (!mounted) return;
+    final pending = handle.msg;
+    handle.sawAnything = true;
+    if (event is AssistantMeta) {
+      setState(() => pending.sources = event.citations);
+    } else if (event is AssistantToolCall) {
+      _appendStep(handle, event.name);
+    } else if (event is AssistantDelta) {
+      if (handle.task != null) {
+        // The turn moved to the background: its answer is not on the
+        // page any more, it joins the conversation when it lands.
+        // Rebuilding the transcript for every token would fight the
+        // reader for the scroll position, and the text is not on the
+        // page to be read anyway.
+        pending.text += event.text;
+      } else {
+        setState(() => pending.text += event.text);
+        _scrollToEnd();
+      }
+    } else if (event is AssistantDone) {
+      setState(() {
+        pending.pending = false;
+        if (event.answer.trim().isNotEmpty) pending.text = event.answer;
+        if (event.citations.isNotEmpty) pending.sources = event.citations;
+        if (pending.thinking.isEmpty) {
+          pending.thinking = [
+            for (final step in event.steps)
+              context.S.asstToolCalled(step.name),
+          ];
+        }
+      });
+    } else if (event is AssistantError) {
+      setState(() {
+        pending.pending = false;
+        pending.failed = true;
+        pending.error = event.message.isEmpty
+            ? context.S.asstAnswerFailed
+            : event.message;
+      });
+    }
   }
 
   /// The job endpoint: the same agent, answered in one piece.
@@ -629,29 +1193,53 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// still need a background job.
   Future<void> _runJobTurn(
     AssistantTurnSource api,
-    _Msg pending,
+    _TurnHandle handle,
     String query,
     String docId,
-    String sessionId,
-  ) async {
+    String sessionId, {
+    _BotTarget? bot,
+    String clientMessageId = '',
+  }) async {
+    final pending = handle.msg;
     var job = await api.createJob(
       query: query,
       messages: _history(),
       documentId: docId,
       sessionId: sessionId,
+      botId: bot?.id ?? '',
+      clientMessageId: clientMessageId,
     );
+    handle.jobId = job.jobId;
+    // The person stopped the turn while the job was on its way: the job
+    // has to stop too, or it keeps running on the Hub with nobody
+    // waiting for it.
+    if (handle.stopped) {
+      try {
+        await api.cancelJob(job.jobId);
+      } on Object {
+        // The job is gone anyway.
+      }
+      return;
+    }
     final deadline = DateTime.now().add(_pollDeadline);
     while (job.isActive && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(_pollInterval);
       if (!mounted) return;
+      // The person stopped the turn: the job on the Hub is stopped too.
+      if (handle.stopped) return;
       job = await api.getJob(job.jobId);
       if (!mounted || !pending.pending) break;
       if (job.progress.isNotEmpty &&
           !_sameLines(pending.thinking, job.progress)) {
-        setState(() => pending.thinking = job.progress);
+        setState(() {
+          pending.thinking = job.progress;
+          final task = handle.task;
+          if (task != null) task.thinking = job.progress;
+        });
       }
     }
     if (!mounted) return;
+    if (handle.stopped) return;
     setState(() {
       pending.pending = false;
       if (job.isReady && job.answer.trim().isNotEmpty) {
@@ -670,13 +1258,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// One tool step, appended to the trace. The raw tool output is noise on
   /// a phone: the step line already says which tool ran.
-  void _appendStep(_Msg pending, String name) {
+  void _appendStep(_TurnHandle handle, String name) {
     if (name.isEmpty) return;
     setState(() {
-      pending.thinking = [
-        ...pending.thinking,
-        context.S.asstToolCalled(name),
-      ];
+      final line = context.S.asstToolCalled(name);
+      handle.msg.thinking = [...handle.msg.thinking, line];
+      // A turn that moved to the background shows its trace on the card.
+      final task = handle.task;
+      if (task != null) task.thinking = handle.msg.thinking;
     });
   }
 
@@ -692,16 +1281,24 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   void _retry(_Msg failed) {
     final i = _messages.indexOf(failed);
     String query = '';
+    String botId = '';
+    String botName = '';
     for (var j = i - 1; j >= 0; j--) {
       if (_messages[j].isUser) {
         query = _messages[j].text;
+        botId = _messages[j].botId;
+        botName = _messages[j].botName;
         break;
       }
     }
     if (query.isEmpty || _busy) return;
     setState(() => _messages.remove(failed));
     _inputCtrl.text = query;
-    _send();
+    // The retry keeps the bot the question was addressed to: the address
+    // is gone from the bubble text, the target is on the turn.
+    _send(
+      target: botId.isEmpty ? null : _BotTarget(id: botId, name: botName),
+    );
   }
 
   // ---- 附件：拍照/相册/文件 → 上传 → 绑定到下一轮提问 ----
@@ -767,16 +1364,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       _docName = name;
     });
     try {
-      var task = await api.uploadDocument(path);
-      final deadline = DateTime.now().add(const Duration(minutes: 3));
-      while (task.taskId.isNotEmpty &&
-          !task.isReady &&
-          !task.isFailed &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 1200));
-        if (!mounted) return;
-        task = await api.getUploadTask(task.taskId);
-      }
+      final uploaded = await api.uploadDocument(path);
+      // The Hub pushes the parsed draft over the realtime channel: the
+      // answer comes when it is done. The poll stays as the net for a
+      // channel that is not up.
+      final task = await waitForDocumentUpload(
+        uploaded,
+        poll: api.getUploadTask,
+        realtime: ref.read(mobileRealtimeProvider),
+      );
       if (!mounted) return;
       if (task.isReady && task.draftId.isNotEmpty) {
         setState(() => _docDraftId = task.draftId);
@@ -787,7 +1383,10 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     } on Object catch (error) {
       _toast(S.asstAttachUploadFailed(error.toString()));
     } finally {
-      if (mounted) setState(() => _docUploading = false);
+      if (mounted) {
+        setState(() => _docUploading = false);
+        _syncRealtime();
+      }
     }
   }
 
@@ -957,12 +1556,22 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// The finger went down on the mic.
   Future<void> _talkStart() async {
-    if (_busy) return;
+    // A turn is already running: a second finger must not restart it.
+    if (_busy || _talking) return;
     // Barge-in: a reply that is still being read out has to stop the
     // moment the person starts talking.
     _tts?.stop();
     unawaited(_engine.stopSpeaking());
     _talking = true;
+    // The talk ball appears once the press is a hold, not on the first
+    // touch: a quick tap (the words land in the composer) must not flash
+    // a 96px ball for a third of a second.
+    _talkHeld = false;
+    _talkHoldTimer?.cancel();
+    _talkHoldTimer = Timer(_talk.holdDuration, () {
+      if (!mounted || !_talking) return;
+      setState(() => _talkHeld = true);
+    });
     _talkEmpty = false;
     _talkFailed = false;
     _talkHypothesis = '';
@@ -985,14 +1594,22 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// The finger moved on the mic: sliding up arms the cancel.
   void _talkMove(double upward) {
     if (!_talking) return;
+    final wasArmed = _talk.cancelArmed;
     _talk.move(-upward);
-    if (mounted) setState(() {});
+    // The page only rebuilds when the cancel actually flips. A finger
+    // sliding on the mic sends move events at frame rate, and rebuilding
+    // the whole transcript for each of them is wasted work.
+    if (_talk.cancelArmed != wasArmed && mounted) {
+      setState(() {});
+    }
   }
 
   /// The finger went up: the turn is over.
   Future<void> _talkEnd() async {
     if (!_talking) return;
     _talking = false;
+    _talkHeld = false;
+    _talkHoldTimer?.cancel();
     final outcome = _talk.end();
     switch (outcome) {
       case TalkPressOutcome.cancelled:
@@ -1014,6 +1631,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Future<void> _talkCancel() async {
     if (!_talking) return;
     _talking = false;
+    _talkHeld = false;
+    _talkHoldTimer?.cancel();
     _talk.abort();
     await _voice.cancel();
     _resetTalk();
@@ -1050,18 +1669,19 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// The one line above the composer.
   ///
-  /// While the person talks it shows what was heard — or what releasing
-  /// the button will do — and otherwise it keeps the engine line.
+  /// While the person talks it shows what was heard; what releasing
+  /// the button will do is on the talk ball. Otherwise it keeps the
+  /// engine line.
   String? _listenStatus() {
     if (_talking) {
-      if (_talk.cancelArmed) return context.S.talkReleaseCancel;
-      // With the live transcript on, the words are already in the chat as
-      // a bubble; the line above the composer then says what releasing the
-      // button will do instead of repeating them.
+      // The talk ball carries the 'what releasing will do' line; this
+      // line only carries the words being heard — and only when the
+      // live transcript is off (with it on, the words are already a
+      // bubble in the chat).
       if (!_liveTranscript && _talkHypothesis.isNotEmpty) {
         return _talkHypothesis;
       }
-      return context.S.talkReleaseToSend;
+      return null;
     }
     return _voice.statusText(
       listenSystem: context.S.chatListenSystem,
@@ -1075,11 +1695,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// What the assistant is doing right now.
   ///
   /// The avatar carries it: three states, no line to read.
-  _AssistantAvatarState get _avatarState {
-    if (_talking || _voice.listening) return _AssistantAvatarState.listening;
-    if (_speaking) return _AssistantAvatarState.speaking;
-    if (_busy) return _AssistantAvatarState.thinking;
-    return _AssistantAvatarState.idle;
+  AssistantAvatarState get _avatarState {
+    if (_talking || _voice.listening) return AssistantAvatarState.listening;
+    if (_speaking) return AssistantAvatarState.speaking;
+    if (_busy) return AssistantAvatarState.thinking;
+    return AssistantAvatarState.idle;
   }
 
   // ---- 会话：列表、切换、新建、重命名、删除 ----
@@ -1126,6 +1746,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 isUser: turn.isUser,
                 text: turn.text,
                 sources: turn.sources,
+                botId: turn.botId,
+                botName: turn.botName,
               ),
           ]);
         _spoken.clear();
@@ -1134,6 +1756,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             ? null
             : result.messages.first.createdAt;
       });
+      // A chat opens at the newest turn: the person came back for the last
+      // answer, not for the first one.
+      if (result.messages.isNotEmpty) _scrollToEndSettled();
     } on Object {
       // The Hub is out of reach: keep what is on screen. The turn that is
       // running still works, it just cannot be written into a history.
@@ -1163,15 +1788,24 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       );
       if (!mounted) return;
       // The person switched sessions while the page was on its way: those
-      // turns belong to another conversation.
-      if (ref.read(assistantSessionsProvider).currentId != sessionId) return;
+      // turns belong to another conversation. The flag has to go back, or
+      // the new session's button stays disabled.
+      if (ref.read(assistantSessionsProvider).currentId != sessionId) {
+        setState(() {
+          _loadingHistory = false;
+        });
+        return;
+      }
       final known = {for (final m in _messages) m.id};
       final older = [
         for (final turn in result.messages)
           if (known.add(turn.id)) turn,
       ];
-      final atTop =
-          !_scrollCtrl.hasClients || _scrollCtrl.position.pixels <= 1;
+      // The reader was at the top: the turns they asked for are now the
+      // topmost ones, so the viewport stays where it is and they see
+      // them. Only a reader who moved away needs their place kept.
+      final atTop = !_scrollCtrl.hasClients ||
+          _scrollCtrl.position.pixels <= _loadEarlierTopSlack;
       final previousMax = _scrollCtrl.hasClients
           ? _scrollCtrl.position.maxScrollExtent
           : 0.0;
@@ -1266,6 +1900,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       _spoken.clear();
       _docDraftId = '';
       _docName = '';
+      // The paging cursor belongs to the session that is on screen: the
+      // next one brings its own first page.
+      _historyHasMore = false;
+      _historyBefore = null;
+      _loadingHistory = false;
     });
   }
 
@@ -1281,6 +1920,19 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The channel belongs to the account: an account switch replaces it,
+    // and this page has to listen to the new one instead of waiting on a
+    // channel nobody answers on.
+    ref.listen<MobileRealtimeClient?>(mobileRealtimeProvider, (previous, next) {
+      _realtimeSub?.cancel();
+      _realtimeSub = null;
+      previous?.stop();
+      _realtime = next;
+      _realtimeSub = next?.events.listen(_onRealtimeEvent);
+      // The new channel is closed until somebody opens it: without this
+      // the push is off until the next task lifecycle event.
+      _syncRealtime();
+    });
     final theme = Theme.of(context);
     final sessionState = ref.watch(assistantSessionsProvider);
     return Scaffold(
@@ -1390,6 +2042,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     },
                   ),
           ),
+          // The talk ball floats above the composer. It takes the
+          // transcript's room, never the composer's: the button the
+          // finger is holding must not move.
+          if (_talkHeld)
+            VoiceOrb(
+              level: _voice.level,
+              cancelArmed: _talk.cancelArmed,
+            ),
           if (_tasks.isNotEmpty)
             _TaskStrip(tasks: _tasks, onCancel: _cancelTask),
           if (_docName.isNotEmpty || _docUploading)
@@ -1426,6 +2086,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             queueWhileSending: true,
             onSend: _send,
             onSubmitted: (_) => _send(),
+            // The turn in the foreground can be stopped: the stream is
+            // cancelled and the Hub gives up on the answer.
+            onStop: _busy ? () => unawaited(_stopForegroundTurn()) : null,
             onAttach: _busy || _docUploading ? null : _attach,
             attachTooltip: context.S.asstAttachTooltip,
             // The mic is a hold-to-talk button: press to speak, release
@@ -1449,11 +2112,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// It sits where the person's own turn will sit, so the page reads as one
   /// conversation — what is being said, then the answer.
   Widget _liveBubble(ThemeData theme, String words) {
-    return MessageBubble(
+    return ChatTurn(
       role: ChatRole.user,
-      maxWidth: MediaQuery.of(context).size.width * 0.78,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      margin: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -1468,23 +2128,40 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   Widget _bubble(ThemeData theme, _Msg m) {
     final scheme = theme.colorScheme;
-    return MessageBubble(
+    return ChatTurn(
       role: m.isUser ? ChatRole.user : ChatRole.assistant,
-      maxWidth: MediaQuery.of(context).size.width * 0.78,
-      leading: m.isUser
-          ? null
-          : _AssistantAvatar(
-              // Only the newest answer carries the live state: an older
-              // answer is not doing anything.
-              state: identical(m, _messages.last)
-                  ? _avatarState
-                  : _AssistantAvatarState.idle,
-            ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      margin: const EdgeInsets.symmetric(vertical: 4),
+      // Only the newest answer carries the live state: an older answer
+      // is not doing anything.
+      state: identical(m, _messages.last)
+          ? _avatarState
+          : AssistantAvatarState.idle,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (m.isUser && m.botName.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.smart_toy_outlined,
+                    size: 14,
+                    color: scheme.onPrimary.withValues(alpha: 0.82),
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      m.botName,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onPrimary.withValues(alpha: 0.82),
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (m.attachment.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
@@ -1504,25 +2181,51 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               ),
             ),
           if (m.pending)
-            Row(
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Padding(
-                  padding: EdgeInsets.only(top: 1),
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                    if (m.thinking.isNotEmpty) ...[
+                      const SizedBox(width: AppSpacing.sm),
+                      Flexible(child: _ThinkingTrace(lines: m.thinking)),
+                    ],
+                  ],
                 ),
-                if (m.thinking.isNotEmpty) ...[
-                  const SizedBox(width: AppSpacing.sm),
-                  Flexible(child: _ThinkingTrace(lines: m.thinking)),
+                // The answer while it is written: the person reads the
+                // first line instead of waiting for the whole run.
+                if (m.text.isNotEmpty) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  MermaidMarkdown(data: m.text, selectable: true),
                 ],
               ],
             )
           else if (m.isUser)
             Text(m.text)
+          else if (m.cancelled) ...[
+            // The person stopped this turn: what already arrived stays
+            // (it did reach the phone), and the bubble says what happened
+            // on top of it.
+            if (m.text.isNotEmpty)
+              MermaidMarkdown(data: m.text, selectable: true),
+            if (m.text.isNotEmpty) const SizedBox(height: AppSpacing.sm),
+            Text(
+              context.S.asstTurnStopped,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ]
           else ...[
             if (m.text.isNotEmpty)
               MermaidMarkdown(data: m.text, selectable: true),
@@ -1532,7 +2235,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             ],
             if (m.sources.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.sm),
-              AssistantSources(
+              CitationBlock(
                 rows: [
                   for (final s in m.sources)
                     SourceRow(
@@ -1575,82 +2278,43 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   }
 }
 
-/// What the assistant is doing right now.
-///
-/// The avatar carries it, so the person does not have to read a line to
-/// know that the assistant listens, thinks or talks.
-enum _AssistantAvatarState { idle, listening, speaking, thinking }
-
-/// The assistant's avatar.
-///
-/// One circle, three states: the microphone is open, the answer is read
-/// out, or a turn runs. The fill carries the state as well, so it reads
-/// at a glance.
-class _AssistantAvatar extends StatelessWidget {
-  const _AssistantAvatar({required this.state});
-
-  final _AssistantAvatarState state;
-
-  /// The diameter of the circle.
-  static const double size = 28;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final active =
-        state == _AssistantAvatarState.listening ||
-        state == _AssistantAvatarState.speaking;
-    final background = active ? scheme.primary : scheme.primaryContainer;
-    final foreground = active ? scheme.onPrimary : scheme.primary;
-    return Container(
-      key: const Key('assistant-avatar'),
-      width: size,
-      height: size,
-      margin: const EdgeInsets.only(top: 2),
-      decoration: BoxDecoration(color: background, shape: BoxShape.circle),
-      child: Center(
-        child: switch (state) {
-          _AssistantAvatarState.listening => Icon(
-            Icons.mic,
-            size: size * 0.55,
-            color: foreground,
-          ),
-          _AssistantAvatarState.speaking => Icon(
-            Icons.volume_up,
-            size: size * 0.55,
-            color: foreground,
-          ),
-          _AssistantAvatarState.thinking => SizedBox(
-            width: size * 0.5,
-            height: size * 0.5,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: foreground,
-            ),
-          ),
-          _AssistantAvatarState.idle => Icon(
-            Icons.auto_awesome,
-            size: size * 0.55,
-            color: foreground,
-          ),
-        },
-      ),
-    );
-  }
-}
-
 /// One background task of the session.
 ///
 /// A question that runs on the Hub while the assistant is busy with
 /// another one. It has its own progress and its own stop button.
 class _AssistantTask {
-  _AssistantTask({required this.query, required this.deadline});
+  _AssistantTask({
+    required this.query,
+    required this.deadline,
+    this.sessionId = '',
+    this.live = false,
+  });
 
   /// The question this task runs.
   final String query;
 
+  /// The session the question was asked in.
+  final String sessionId;
+
+  /// A live task is a turn that ran too long in the foreground: it is
+  /// still on its stream, not on a Hub job.
+  final bool live;
+
+  /// The turn behind a live task.
+  _TurnHandle? handle;
+
+  /// Where the answer belongs: the place its question was asked.
+  int place = -1;
+
+  /// The timer that gives the task up when it outlives its deadline.
+  Timer? deadlineTimer;
+
   /// The Hub job id. Empty until the job is enqueued.
   String jobId = '';
+
+  /// The answer of this task is on its way: the Hub said it is ready and
+  /// the phone is fetching it. One fetch at a time.
+  bool landing = false;
 
   /// How many polls in a row failed. A job the Hub lost (a restart) never
   /// comes back, and the card must not wait for it forever.
@@ -1709,13 +2373,20 @@ class _TaskStrip extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
                 child: Row(
+                  // The card grew a trace under the status: the action
+                  // belongs to the top of the card, not to the middle
+                  // of everything it says.
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: scheme.primary,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: scheme.primary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1733,11 +2404,19 @@ class _TaskStrip extends StatelessWidget {
                           Text(
                             task.isQueued
                                 ? context.S.asstTaskQueued
-                                : context.S.asstTaskRunning,
+                                : (task.live
+                                      ? context.S.asstTaskBackground
+                                      : context.S.asstTaskRunning),
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
+                          // What the task is doing: the trace the Hub
+                          // sends while it runs.
+                          if (task.thinking.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            _ThinkingTrace(lines: task.thinking),
+                          ],
                         ],
                       ),
                     ),

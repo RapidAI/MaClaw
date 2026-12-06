@@ -2766,6 +2766,15 @@ type mobileSearchRequest struct {
 	// When possible the Hub forwards upstream token deltas; otherwise the
 	// completed answer is chunked for typewriter UX.
 	Stream bool `json:"stream,omitempty"`
+	// BotID sends the question to one of the person's own bots instead of
+	// to the assistant. The bot runs it with its own instance, tools and
+	// memory, and the answer comes back over the same SSE.
+	BotID string `json:"bot_id,omitempty"`
+	// ClientMessageID is the per-turn key of the phone's turn. The bot
+	// pipeline replays a run it already started under the same key, so a
+	// phone that falls back from the stream route to the job route does
+	// not pay for the same question twice.
+	ClientMessageID string `json:"client_message_id,omitempty"`
 }
 
 type mobileChatMessage struct {
@@ -2776,7 +2785,7 @@ type mobileChatMessage struct {
 // MobileSearchHandler keeps mobile citations while routing the actual official
 // model call through the existing Hub LLM endpoint. That preserves the normal
 // model authorization, credits, request ID, and usage-record path.
-func MobileSearchHandler(identity *auth.IdentityService, llmHandlers ...http.Handler) http.HandlerFunc {
+func MobileSearchHandler(identity *auth.IdentityService, runner mobileBotRunner, llmHandlers ...http.Handler) http.HandlerFunc {
 	var officialLLM http.Handler
 	if len(llmHandlers) > 0 {
 		officialLLM = llmHandlers[0]
@@ -2802,34 +2811,24 @@ func MobileSearchHandler(identity *auth.IdentityService, llmHandlers ...http.Han
 			return
 		}
 
+		// A question for one of the person's own bots: the bot's own
+		// instance, tools and memory answer it, and the answer comes back
+		// over the same SSE the assistant's own answers use. The branch
+		// sits before the web search: a question for a bot is not a web
+		// search, and a search failure must not swallow it.
+		if strings.TrimSpace(req.BotID) != "" {
+			mobileHandleBotTurn(w, r, principal, runner, req)
+			return
+		}
+
 		// Long path: enqueue background assistant job (appears in /api/mobile/jobs).
 		if req.Async {
-			job, err := mobileEnqueueAgentJobFromSearch(r, principal, officialLLM, req)
+			job, err := mobileEnqueueAgentJobFromSearch(r, principal, officialLLM, runner, req, nil)
 			if err != nil {
-				msg := err.Error()
-				switch {
-				case strings.Contains(msg, "document"):
-					writeError(w, http.StatusNotFound, "DOCUMENT_NOT_FOUND", "bound document not found or not owned by viewer")
-				case strings.Contains(msg, "recording"):
-					writeError(w, http.StatusNotFound, "RECORDING_NOT_FOUND", "bound recording not found or not owned by viewer")
-				case strings.Contains(msg, "limit"):
-					writeError(w, http.StatusTooManyRequests, "JOB_LIMIT", "too many active assistant jobs")
-				default:
-					writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg)
-				}
+				mobileWriteAgentJobEnqueueError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusAccepted, map[string]any{
-				"status":    "accepted",
-				"async":     true,
-				"job_id":    job.JobID,
-				"job":       mobileAgentJobPayload(job),
-				"query":     query,
-				"message":   "assistant job queued; track via GET /api/mobile/agent/jobs/{job_id} or /api/mobile/jobs",
-				"deep_link": "/tasks",
-				"tenant_id": principal.TenantID,
-				"user_id":   principal.UserID,
-			})
+			writeJSON(w, http.StatusAccepted, mobileAgentJobAcceptedPayload(job, principal, query))
 			return
 		}
 
