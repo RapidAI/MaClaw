@@ -164,6 +164,7 @@ If you are unsure which running task or open commitment a message belongs to, ki
 Do not match the message against a list of phrases.
 
 While spec is true and the person has not settled it: kind is ask, phase is plan, and instruction is the whole spec so far (the goal, the constraints already named, and the open point). The person does not see instruction. ack is one short question, or the one detail you still need, in ordinary words. Do not say 规划模式, 規劃模式, plan mode, or that any mode started. A short answer that names a source, platform, recipient, format, length, audience, or other open point is that point's answer even when it has no verb: for example, when the open point is the Daily Paper source, “从huggingface上” settles it as Hugging Face. Write that fact clearly into instruction and remove the settled open point instead of asking the same question again.
+An open point is a fact only this person knows, never a question about whether to go ahead: whether to run it now, whether it may be done (是否、要不要、可以吗、行吗) is not missing information, because the person already said go ahead when they ordered the work. Never leave such a point open, and never ask it again.
 An answer that leaves a point to you — 你自己决定, 你看着办, 随便, up to you — settles that point: choose the reasonable form yourself, write that choice into the spec, and never ask that point again. When the person has confirmed that spec, or the spec is complete and they told you to go ahead: spec stays true, kind is new, phase is execute, and instruction is the whole settled spec the desktop helper should carry out. ack says you are starting that work, in ordinary words, and does not name a mode. A phase of plan does not keep the work waiting once the order carries the missing fact and 还缺 is empty. The words of 还缺 themselves are not that fact. A different job sets spec false and is judged on its own.
 
 phase is execute or plan. execute is the default. Use plan when spec is true and not yet settled, and when this message itself orders something destructive or irreversible that has no later confirmation step: deleting the person's own data, wiping a machine, or sending a message to many other people. Buying, ordering, and paying are execute, never plan: the payment click itself is confirmed with the person at the checkout gate, so a purchase order is already the approval for every step up to that click. Destructive work stays spec false and kind new. Fetching, writing, publishing, and continuing work already arranged are execute when spec is false. A follow-up that continues a running task, or answers a question that is not about an armed timer, is kind continue or reply and phase execute. A follow-up that only fills in an armed timer stays kind schedule. If you are unsure and spec is false, phase is execute.`
@@ -745,8 +746,12 @@ func specContentDelegates(content string) bool {
 // the choice back to the assistant. A plain go-ahead is the third way, and it
 // matters most for a permission-shaped gap: the bot asks "要直接跑吗?", the
 // person says "直接实现并重训", and without this rule the gap stays open, the
-// bot asks the same question again, and the run never starts. A negated
-// go-ahead ("先别开始") is not one.
+// bot asks the same question again, and the run never starts.
+//
+// A go-ahead grants permission; it does not supply a fact. So this decides
+// whether a permission-shaped open point is settled, never whether a missing
+// fact is: "还缺：发给谁" is still open after "直接开始", because the person
+// never said who.
 func specContentConfirms(content string) bool {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
@@ -758,20 +763,14 @@ func specContentConfirms(content string) bool {
 	}
 	flat := strings.Join(strings.Fields(strings.ToLower(trimmed)), "")
 	// "什么时候开始" asks about the start; it never grants it.
-	for _, ask := range []string{"什么时候", "啥时候", "何时", "why not", "why"} {
+	for _, ask := range []string{"什么时候", "啥时候", "何时", "为什么", "why not", "why"} {
 		if strings.Contains(flat, ask) {
 			return false
 		}
 	}
-	for _, mark := range []string{
-		"直接开始", "直接做", "直接去", "直接跑", "直接改", "直接实现", "直接执行", "直接动手", "直接开始做",
-		"开始吧", "开工", "动手", "去做吧", "去干吧",
-		"就按", "就照", "照你说的", "按你说的", "照着做", "按着做",
-		"执行吧", "批准", "同意", "没问题", "就这样", "就这么办",
-		"goahead", "goforward", "doit", "justdoit", "proceed", "approved",
-	} {
+	for _, mark := range specGoAheadMarks {
 		for at := strings.Index(flat, mark); at >= 0; {
-			if !specDelegationNegated(flat, at) {
+			if !specGoAheadNegated(flat, at) && !specGoAheadRefusedAfter(flat, at+len(mark)) {
 				return true
 			}
 			next := strings.Index(flat[at+len(mark):], mark)
@@ -781,7 +780,249 @@ func specContentConfirms(content string) bool {
 			at += len(mark) + next
 		}
 	}
+	// 直接重训 is the same grant with a verb this list cannot name. A grant
+	// the list misses is a grant the bot never sees, so the verb after
+	// 直接 is read instead of one more fixed phrase.
+	return specContentDirectGoAhead(flat)
+}
+
+// specGoAheadMarks are the words that grant the work rather than ask for it.
+var specGoAheadMarks = []string{
+	"直接开始", "直接做", "直接去", "直接跑", "直接改", "直接实现", "直接执行", "直接动手", "直接开始做",
+	"开始吧", "开工", "动手", "去做吧", "去干吧",
+	"就按", "就照", "照你说的", "按你说的", "照着做", "按着做",
+	"执行吧", "批准", "同意", "没问题", "好的", "可以开始", "就这样", "就这么办",
+	"goahead", "goforward", "doit", "justdoit", "proceed", "approved",
+}
+
+// specRefusalRunes are the words that refuse rather than grant.
+var specRefusalRunes = []rune{'不', '没', '别', '勿', '莫', '甭'}
+
+// specIsRefusalRune reports that this rune refuses instead of granting.
+func specIsRefusalRune(r rune) bool {
+	for _, refuse := range specRefusalRunes {
+		if r == refuse {
+			return true
+		}
+	}
 	return false
+}
+
+// specGoAheadRefusedAfter reports that the person's sentence refuses the work
+// after the grant word: 好的，先不要开始. The lookback only sees a refusal in
+// front of the grant, and a refusal at the end is the person's last word.
+func specGoAheadRefusedAfter(flat string, from int) bool {
+	if from >= len(flat) {
+		return false
+	}
+	rest := flat[from:]
+	for _, refuse := range []string{
+		"不要", "不用", "甭", "先不", "暂不", "暂时不", "不想", "不急",
+		"等等", "稍等", "先等", "先别", "别急", "别做", "别动", "别跑", "别改", "别发", "别删", "别开",
+	} {
+		if strings.Contains(rest, refuse) {
+			return true
+		}
+	}
+	return false
+}
+
+// specGoAheadMarkerAt returns the byte offset of the first go-ahead marker in
+// the flattened sentence, or -1. The words in front of it are the answer to an
+// open point: "发给老王直接做" answers it, "直接做" does not.
+func specGoAheadMarkerAt(flat string) int {
+	best := -1
+	for _, mark := range specGoAheadMarks {
+		at := strings.Index(flat, mark)
+		if at < 0 || specGoAheadNegated(flat, at) {
+			continue
+		}
+		if best < 0 || at < best {
+			best = at
+		}
+	}
+	return best
+}
+
+// specContentCarriesAnswer reports that the instruction carries what the
+// person said in front of a go-ahead. The answer and the permission can be
+// one sentence: "发给老王，直接做". The instruction carries the answer while
+// the go-ahead is only a permission, so the whole sentence is never found in
+// the instruction and the answer looks unanswered.
+func specContentCarriesAnswer(card, instruction, content string) bool {
+	raw := strings.TrimSpace(content)
+	if raw == "" {
+		return false
+	}
+	flat := strings.Join(strings.Fields(strings.ToLower(raw)), "")
+	if at := specGoAheadMarkerAt(flat); at > 0 {
+		answer := specTrimWords(flat[:at])
+		// A clause that only repeats a written field is not the answer: the
+		// person said the goal again and then said go ahead.
+		if answer != "" && !specMessageRepeatsField(card, answer) && strings.Contains(instruction, answer) {
+			return true
+		}
+	}
+	for _, clause := range strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case '，', ',', '、', '；', ';', '\n':
+			return true
+		}
+		return false
+	}) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" || specContentConfirms(clause) || specMessageRepeatsField(card, clause) {
+			continue
+		}
+		if strings.Contains(instruction, clause) {
+			return true
+		}
+	}
+	return false
+}
+
+// specContentDirectGoAhead reports a bare 直接 followed by an action: 直接
+// 重训, 直接训练. The fixed phrase list cannot name every verb, and a missed
+// grant is the loop this rule exists to end. 直接不行 refuses the work, so
+// the word right after the marker decides.
+func specContentDirectGoAhead(flat string) bool {
+	for at := 0; at < len(flat); {
+		i := strings.Index(flat[at:], "直接")
+		if i < 0 {
+			return false
+		}
+		i += at
+		if !specGoAheadNegated(flat, i) && !specGoAheadRefusedAfter(flat, i+len("直接")) {
+			rest := flat[i+len("直接"):]
+			if rest == "" {
+				return true
+			}
+			if specIsRefusalRune([]rune(rest)[0]) {
+				// 直接不行 is a refusal, not a grant.
+			} else if !specSpeechAfterDirect(rest) {
+				// 直接说不行 asks the assistant to say something. It is
+				// not an order to start the work.
+				return true
+			}
+		}
+		at = i + len("直接")
+	}
+	return false
+}
+
+// specSpeechGapMarks are the ways the word after 直接 asks the assistant to
+// say something rather than to start the work.
+var specSpeechGapMarks = []string{"说", "讲", "告诉", "解释", "回答", "回复"}
+
+// specSpeechAfterDirect reports that the word after 直接 asks the assistant to
+// say something instead of asking it to start the work: 直接说不行, 直接讲清楚.
+// Such a line is not a grant, and reading it as one starts work nobody asked
+// for.
+func specSpeechAfterDirect(rest string) bool {
+	for _, speech := range specSpeechGapMarks {
+		if strings.HasPrefix(rest, speech) {
+			return true
+		}
+	}
+	return false
+}
+
+// specGoAheadNegated reports that the person refused the go-ahead: 别直接开始,
+// 不要直接做. The lookback is two runes, so a negation further away does not
+// cancel the grant, and 没问题 is not a refusal at all.
+func specGoAheadNegated(flat string, at int) bool {
+	head := []rune(flat[:at])
+	for i := len(head) - 1; i >= 0 && i >= len(head)-2; i-- {
+		if !specIsRefusalRune(head[i]) {
+			continue
+		}
+		// 没问题 and 没有 are not refusals of what comes next.
+		if i+1 < len(head) {
+			switch head[i+1] {
+			case '问', '有':
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// specPermissionGapMarks are the ways an open point asks whether to go ahead
+// instead of naming a fact only this person knows.
+var specPermissionGapMarks = []string{
+	"是否", "要不要", "可不可以", "能不能", "该不该", "需不需要", "需不要",
+	"可以吗", "行吗", "行不行", "好吗", "好不好", "是不是", "用不用",
+}
+
+// specFactGapMarks are the ways an open point names a fact only this person
+// knows. One of these makes the point a real question, even when the point
+// also asks whether to go ahead.
+//
+// The bare interrogatives 什么 and 怎么 are not in this list: they sit
+// inside permission sentences too ("要不要先看看里面有什么"), and a
+// permission sentence read as a fact keeps the work waiting forever.
+var specFactGapMarks = []string{
+	"谁", "哪个", "哪种", "多少", "哪里", "哪儿", "何时", "什么时候",
+	"格式", "篇幅", "长度", "字体", "语言", "颜色",
+	"平台", "来源", "地址", "文件", "账号", "密码", "收件人", "发件人", "抄送", "受众", "读者",
+	"用什么", "用哪种", "发给", "发到", "送给", "提交给",
+}
+
+// specGapIsPermission reports that this open point asks whether to go ahead
+// rather than naming a fact only this person knows. "要不要直接跑?" is not a
+// missing fact: the person already said go ahead by ordering the work. One
+// that names a fact is a real question, so it stays open until it is answered.
+func specGapIsPermission(gap string) bool {
+	flat := strings.ToLower(specTrimWords(gap))
+	if flat == "" {
+		return false
+	}
+	for _, mark := range specFactGapMarks {
+		if strings.Contains(flat, mark) {
+			return false
+		}
+	}
+	for _, mark := range specPermissionGapMarks {
+		if strings.Contains(flat, mark) {
+			return true
+		}
+	}
+	// "要现在开始吗?" asks with the particle and no other cue.
+	return strings.HasSuffix(flat, "吗")
+}
+
+// specStripPermissionGaps removes the open points that only ask whether to
+// go ahead. Such a point is not missing information, so it must never hold
+// the work: the bot asks "要直接跑?" again and again, and the run never
+// starts. A real open point in the same 还缺 stays, so the bot asks for that
+// one instead of the permission.
+func specStripPermissionGaps(card string) string {
+	_, gap := specField(card, "还缺：", "还缺:")
+	if specTrimWords(gap) == "" || specGapIsClosed(gap) {
+		return card
+	}
+	parts := splitSpecGapParts(gap)
+	kept := make([]string, 0, len(parts))
+	removed := false
+	for _, part := range parts {
+		part = specTrimWords(part)
+		if part == "" {
+			continue
+		}
+		if specGapIsPermission(part) {
+			removed = true
+			continue
+		}
+		kept = append(kept, part)
+	}
+	if !removed {
+		return card
+	}
+	if len(kept) == 0 {
+		return stripSpecGap(card)
+	}
+	return replaceSpecGap(card, strings.Join(kept, "；"))
 }
 
 // specDelegationNegated reports that a negation sits just ahead of the mark:
@@ -848,6 +1089,13 @@ func specRunMayCloseGap(card, content, instruction string) bool {
 		}
 	}
 	if strings.Contains(instruction, raw) || strings.Contains(instruction, content) {
+		return true
+	}
+	// The answer and the go-ahead can be one sentence: "发给老王，直接做".
+	// The instruction carries the answer while the go-ahead is only a
+	// permission, so the whole sentence is never found in the instruction
+	// and the answer looks unanswered.
+	if specContentCarriesAnswer(card, instruction, content) {
 		return true
 	}
 	// The model usually rewrites the settled order instead of quoting the
@@ -1082,19 +1330,26 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 	card = specStripRuntimeDefaultGaps(card)
 	out.Instruction = specStripRuntimeDefaultGaps(out.Instruction)
+	// A permission-shaped open point is not a missing fact: the person
+	// already said go ahead by ordering the work. Leaving it in place is how
+	// a bot asked "要直接重训?" again and again while the work never
+	// started. The person grants it, or the model already settled the spec;
+	// a real open point in the same 还缺 stays, so the bot asks for that
+	// one instead of the permission.
+	//
+	// kind is new with phase is execute only when the model settled the
+	// spec: the intake contract says that is what it returns once the
+	// person confirmed the spec or told it to go ahead. It is not the
+	// default kind, so it is evidence and not a guess.
+	if specContentConfirms(content) || (out.Kind == "new" && out.Phase == "execute") {
+		card = specStripPermissionGaps(card)
+		out.Instruction = specStripPermissionGaps(out.Instruction)
+	}
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
 	closes := gap != "" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == ""
-	if !closes && gap != "" {
-		if specContentDelegates(content) {
-			closes = true
-		} else if specContentConfirms(content) {
-			// A go-ahead settles the open point the way a delegation does.
-			// Without it a permission-shaped gap ("要不要直接跑?") is never
-			// closed by the very sentence that grants the permission: the bot
-			// asks again, no run starts, and the work never advances.
-			closes = true
-		}
+	if !closes && gap != "" && specContentDelegates(content) {
+		closes = true
 	}
 	if gap != "" && !closes {
 		force := strings.EqualFold(out.Phase, "execute") || !specGapAnswered(card, gap, content)
@@ -1325,6 +1580,42 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 	}
 	question := intakeAskVisibleText(out.Ack, out.Told)
 	if question != "" && !intakeAskIsRuntimeDefault(question) {
+		// A question that only asks whether to go ahead is the assistant
+		// asking itself for the permission the person already gave by
+		// ordering the work. It must not hold the work: the bot asked
+		// "要直接重训?" again and again while nothing ran, and there is no
+		// open point behind it. A question about a fact only this person
+		// knows still waits, and a line that is not a grant still asks.
+		// Three things must hold before an ask becomes a task. The
+		// commitment: a commitment waiting for this person is answered by
+		// Hub, not by a new task, or these words are dropped on the floor.
+		// The open point: a spec card that still names a fact only this
+		// person knows is the card's decision, not this question's, and
+		// turning the ask into a task would run the work with that fact
+		// missing and delete the card with it. The phase: plan holds
+		// destructive work.
+		if out.CommitmentID == "" && out.Phase != "plan" && specGapOpen(out.Instruction) == "" &&
+			specContentConfirms(content) && specGapIsPermission(question) {
+			instruction := strings.TrimSpace(out.Instruction)
+			if instruction == "" {
+				instruction = strings.TrimSpace(content)
+			}
+			ack := intakeAskStartSentence(out.Ack, out.Told)
+			if ack == "" || strings.ContainsAny(ack, "?？") {
+				ack = "我按这个做。"
+			}
+			return BotIntake{
+				Kind:        "new",
+				Instruction: instruction,
+				Ack:         ack,
+				Told:        ack,
+				Pace:        "direct",
+				Persona:     out.Persona,
+				Reason:      "permission question after a go-ahead",
+				Phase:       "execute",
+				Spec:        out.Spec,
+			}
+		}
 		question = intakeQuestionWithoutRuntimeDefaults(question)
 		out.Ack = question
 		out.Told = question
