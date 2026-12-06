@@ -20,8 +20,10 @@ function renderGrowingThought(
     text: string,
     theme: Theme,
     expanded: boolean,
+    live: boolean,
     previousText: React.MutableRefObject<string>,
     rendered: React.MutableRefObject<React.ReactNode>,
+    renderedText: React.MutableRefObject<string>,
     trailState: React.MutableRefObject<IncrementalRenderState>,
 ): React.ReactNode {
     const previous = previousText.current;
@@ -31,6 +33,17 @@ function renderGrowingThought(
     // per token. Opening it reparses the new tail once.
     if (!expanded) {
         if (previous !== text) previousText.current = text;
+        // A running thought folded by hand keeps its tree: the text grows
+        // per token, and a parse per token is what the fold avoids. A settled
+        // thought is final, so a changed text is parsed once — otherwise the
+        // body would keep the words of the row it used to hold.
+        if (live && rendered.current != null) return rendered.current;
+        if (rendered.current == null || renderedText.current !== text) {
+            const nodes = renderContentWithCodeBlocks(text, theme, reasoningTrailMarkdownOptions);
+            rendered.current = nodes;
+            renderedText.current = text;
+            return nodes;
+        }
         return rendered.current;
     }
     const extend = streamingMarkdownUsesIncremental(text.length)
@@ -48,8 +61,9 @@ function renderGrowingThought(
 /**
  * One reasoning node in a coding turn. MiniMax Code style: the title is a
  * static row (brain mark plus the label, no chevron) and the thought sits
- * inline under it, open by default, in the primary ink and without an inner
- * scroll box. Clicking the title folds the thought back.
+ * inline under it, in the primary ink and without an inner scroll box. A
+ * running thought is open, a settled one folds itself; clicking the title
+ * folds it back.
  */
 export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentThinkingTimelineItem({
     item,
@@ -85,15 +99,19 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     const live = !!liveLabel;
     const previousTextRef = React.useRef("");
     const renderedRef = React.useRef<React.ReactNode>(null);
+    // The text the rendered tree holds. A settled thought that changed must
+    // be parsed again; a running one keeps its tree while it is folded.
+    const renderedTextRef = React.useRef("");
     const trailStateRef = React.useRef(createIncrementalRenderState());
     const blank = codingThoughtTextIsBlank(item.content);
-    // Open by default: the thought is part of the transcript, not a drawer.
-    const fold = useAssistantReasoningFold();
+    // A running thought is open; a settled one folds itself so the trail
+    // shows the current thinking instead of a wall of finished thoughts.
+    const fold = useAssistantReasoningFold(live);
     const body = React.useMemo(
         () => !blank && displayReasoning.trim()
-            ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, previousTextRef, renderedRef, trailStateRef)
+            ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, live, previousTextRef, renderedRef, renderedTextRef, trailStateRef)
             : null,
-        [blank, displayReasoning, fold.isOpen, t],
+        [blank, displayReasoning, fold.isOpen, live, t],
     );
     // A settled rule or step banner is not a thought. A live label still needs
     // its header while the model has not written anything yet.

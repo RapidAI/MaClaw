@@ -35,6 +35,17 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Links from outside the app: maclaw://app/rooms/42 and
+                 friends. The path after the host is the app's own route, so
+                 a link reads like the page it opens. Only the scheme is
+                 pinned: a hand-written link often leaves the host out
+                 (maclaw:///rooms/42), and the app owns the scheme anyway. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="maclaw"/>
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

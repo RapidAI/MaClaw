@@ -445,6 +445,21 @@ func (m *SSHSessionManager) List() []*SSHManagedSession {
 	return result
 }
 
+// NoteHeldSession records a session this process already holds so catalog
+// and exec-wash reads see it through List. It does not dial and does not
+// start the output loops. Production connect uses Create.
+func (m *SSHSessionManager) NoteHeldSession(session *SSHManagedSession) {
+	if m == nil || session == nil || strings.TrimSpace(session.ID) == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*SSHManagedSession)
+	}
+	m.sessions[session.ID] = session
+}
+
 // WriteInput 向 SSH 会话写入命令。
 func (m *SSHSessionManager) WriteInput(sessionID, text string) error {
 	s, ok := m.Get(sessionID)

@@ -403,6 +403,23 @@ class AssistantSessionsController extends Notifier<AssistantSessionsState> {
     }
   }
 
+  /// Pins or unpins one session.
+  ///
+  /// The Hub keeps the pinned sessions at the top of the list, so the
+  /// client only has to ask — the order comes back with the refresh.
+  Future<bool> pin(String id, bool pinned) async {
+    final api = ref.read(assistantSessionSourceProvider);
+    if (api == null) return false;
+    try {
+      await api.updateSession(id, pinned: pinned);
+      await refresh();
+      return true;
+    } on Object catch (error) {
+      state = state.copyWith(error: error.toString());
+      return false;
+    }
+  }
+
   Future<bool> rename(String id, String title) async {
     final api = ref.read(assistantSessionSourceProvider);
     if (api == null) return false;

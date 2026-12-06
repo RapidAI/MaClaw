@@ -2387,7 +2387,7 @@ describe('CodingAgentProgressStatus', () => {
             '正在运行命令 · 已搜索了 1 个模式 · 已读取了 1 个文件 · 已运行了 1 条命令 · 1m 15s',
         );
         expect(codingAgentProcessSummaryText(items, 'zh-Hans')).toBe(
-            '已搜索了 1 个模式 · 已读取了 1 个文件 · 已运行了 1 条命令 · 4.0s',
+            '思考了 1 次 · 已搜索了 1 个模式 · 已读取了 1 个文件 · 已运行了 1 条命令 · 4.0s',
         );
         expect(codingAgentProcessSummaryText(items, 'en', { live: true, nowMs: 76_000 })).toBe(
             'Running command · Searched 1 pattern · Read 1 file · Ran 1 command · 1m 15s',
@@ -2415,12 +2415,29 @@ describe('CodingAgentProgressStatus', () => {
         expect(codingAgentProcessSummaryText([
             { kind: 'progress', content: 'Coding Agent Event: {"agent":"coding","event":"tool_finished","phase":"running","detail":"code_search","outcome":"success","target":"persist the widget"}', timestamp: 1_000 },
         ], 'zh-Hans')).toBe('已搜索了 1 个模式');
+        // A delegated agent is a row the trail draws, so the line counts it
+        // like every other tool row.
         expect(codingAgentProcessSummaryText([
             { kind: 'progress', content: 'Coding Agent Event: {"agent":"coding","event":"tool_started","phase":"running","detail":"spawn_coding_agent","target":"排查知识检索丢内容"}', timestamp: 1 },
-        ], 'zh-Hans', { live: true, nowMs: Date.now() })).toBe('正在委派任务');
+        ], 'zh-Hans', { live: true, nowMs: Date.now() })).toBe('正在委派任务 · 已执行了 1 个操作');
         expect(codingAgentProcessSummaryText([
             { kind: 'progress', content: 'Coding Agent Event: {"agent":"coding","event":"tool_started","phase":"running","detail":"spawn_coding_agent","target":"trace the lookup"}', timestamp: 1 },
-        ], 'zh-Hant', { live: true, nowMs: Date.now() })).toBe('正在委派任務');
+        ], 'zh-Hant', { live: true, nowMs: Date.now() })).toBe('正在委派任務 · 已執行了 1 個操作');
+    });
+
+    it('counts the thoughts of a settled round in the closing line', () => {
+        const items = [
+            { kind: 'thinking' as const, content: 'look around', timestamp: 1_000 },
+            { kind: 'progress' as const, content: 'Coding Agent Event: {"agent":"coding","event":"tool_finished","phase":"running","detail":"bash","outcome":"success"}', timestamp: 2_000 },
+            { kind: 'thinking' as const, content: 'then edit', timestamp: 3_000 },
+        ];
+        // Two thoughts, one command: the round says both.
+        expect(codingAgentProcessSummaryText(items, 'zh-Hans')).toContain('思考了 2 次');
+        expect(codingAgentProcessSummaryText(items, 'zh-Hans')).toContain('已运行了 1 条命令');
+        expect(codingAgentProcessSummaryText(items, 'en')).toContain('Thought 2 times');
+        // A running thought already names itself in the prefix, so the
+        // count would only repeat it.
+        expect(codingAgentProcessSummaryText(items, 'zh-Hans', { live: true, thoughtLive: true })).not.toContain('思考了');
     });
 
     it('treats git_diff as an inspection, not another edited file', () => {
@@ -2715,6 +2732,198 @@ describe('CodingAgentProgressStatus', () => {
         expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
         expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('已运行了 1 条命令');
         expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
+    });
+
+    it('counts the tool rows no named bucket covers', () => {
+        // A source lookup, a delegated agent and an unknown tool are rows the
+        // trail draws. The closing line must count them, or it reports fewer
+        // tools than the trail lists.
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    { id: 'r1', sequence: 1, kind: 'progress', content: '工具 · 执行命令 (bash)\ngo test ./...', timestamp: 1_000 },
+                    { id: 'r2', sequence: 2, kind: 'progress', content: '工具 · 探索源码 (code_navigation)\nsrc/render', timestamp: 2_000 },
+                    { id: 'r3', sequence: 3, kind: 'progress', content: '工具 · 委派任务 (delegate_task)\nreviewer', timestamp: 3_000 },
+                    { id: 'r4', sequence: 4, kind: 'progress', content: '工具 · 提交代码 (git_commit)\nHEAD', timestamp: 4_000 },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+        const summary = screen.getByTestId('coding-agent-process-summary').textContent || '';
+        expect(summary).toContain('已运行了 1 条命令');
+        expect(summary).toContain('已执行了 3 个操作');
+    });
+
+    it('names the goal of the round above the process rows', () => {
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: 'goal',
+                        sequence: 1,
+                        kind: 'progress',
+                        content: 'Coding Agent Event: {"version":1,"agent":"coding","event":"task_status","phase":"running","task_id":"T1","title":"Fix the scanner CLI","turn_id":"turn-1"}',
+                        timestamp: 1_000,
+                    },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+        const goal = screen.getByTestId('coding-agent-process-goal');
+        expect(goal.textContent).toContain('目标');
+        expect(goal.textContent).toContain('Fix the scanner CLI');
+    });
+
+    it('prefers the request the person typed over the trail task title', () => {
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: 'goal',
+                        sequence: 1,
+                        kind: 'progress',
+                        content: 'Coding Agent Event: {"version":1,"agent":"coding","event":"task_status","phase":"running","task_id":"T1","title":"Fix the scanner CLI","turn_id":"turn-1"}',
+                        timestamp: 1_000,
+                    },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                goalText="帮我把扫描器的命令行修好"
+            />,
+        );
+        const goal = screen.getByTestId('coding-agent-process-goal');
+        expect(goal.textContent).toContain('帮我把扫描器的命令行修好');
+        expect(goal.textContent).not.toContain('Fix the scanner CLI');
+    });
+
+    it('finds the goal behind a head of styled tool rows', () => {
+        const styled = Array.from({ length: 8 }, (_, index) => ({
+            id: `tool-${index}`,
+            sequence: index + 1,
+            kind: 'progress' as const,
+            content: '工具 · 执行命令 (bash)\ngo test ./...',
+            timestamp: 1_000 + index,
+        }));
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    ...styled,
+                    {
+                        id: 'goal',
+                        sequence: 9,
+                        kind: 'progress',
+                        content: 'Coding Agent Event: {"version":1,"agent":"coding","event":"task_status","phase":"running","task_id":"T1","title":"Fix the scanner CLI","turn_id":"turn-1"}',
+                        timestamp: 9_000,
+                    },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+        expect(screen.getByTestId('coding-agent-process-goal').textContent).toContain('Fix the scanner CLI');
+    });
+
+    it('lists a session tool row in the trail and counts it in the closing summary', () => {
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: 'run',
+                        sequence: 1,
+                        kind: 'progress',
+                        content: '工具 · 执行命令 (bash)\ngo test ./...',
+                        timestamp: 1_000,
+                    },
+                    {
+                        id: 'read',
+                        sequence: 2,
+                        kind: 'progress',
+                        content: '工具 · 读取文件 (read_file)\nsrc/main.go',
+                        timestamp: 2_000,
+                    },
+                    {
+                        id: 'edit',
+                        sequence: 3,
+                        kind: 'progress',
+                        content: '工具 · 编辑文件 (edit_file)\nsrc/main.go',
+                        timestamp: 3_000,
+                    },
+                ]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+        const rows = screen.getAllByTestId('coding-agent-tool-row');
+        expect(rows).toHaveLength(3);
+        expect(rows[0].getAttribute('data-process-kind')).toBe('run');
+        expect(rows[0].textContent).toContain('go test ./...');
+        expect(rows[1].getAttribute('data-process-kind')).toBe('read');
+        expect(rows[1].textContent).toContain('src/main.go');
+        expect(rows[2].getAttribute('data-process-kind')).toBe('edit');
+        const summary = screen.getByTestId('coding-agent-process-summary');
+        expect(summary.textContent).toContain('已运行了 1 条命令');
+        expect(summary.textContent).toContain('已读取了 1 个文件');
+        expect(summary.textContent).toContain('已编辑了 1 个文件');
+    });
+
+    it('marks the newest session tool row as running while the round is in flight', () => {
+        const items = [
+            {
+                id: 'run',
+                sequence: 1,
+                kind: 'progress' as const,
+                content: '工具 · 执行命令 (bash)\ngo test ./...',
+                timestamp: 1_000,
+            },
+            {
+                id: 'read',
+                sequence: 2,
+                kind: 'progress' as const,
+                content: '工具 · 读取文件 (read_file)\nsrc/main.go',
+                timestamp: 2_000,
+            },
+        ];
+        const theme = { text: '#111827', fieldLabel: '#6b7280' } as never;
+        const { rerender } = render(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={theme}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live={true}
+            />,
+        );
+        // The trail owns the tool rows, so the running mark belongs on the
+        // newest one instead of on a second copy in the bubble.
+        const rows = screen.getAllByTestId('coding-agent-tool-row');
+        expect(rows[0].getAttribute('data-running')).toBe(null);
+        expect(rows[1].getAttribute('data-running')).toBe('true');
+        expect(screen.getAllByTestId('coding-agent-process-live-dot')).toHaveLength(1);
+
+        rerender(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={theme}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live={false}
+            />,
+        );
+        expect(screen.queryAllByTestId('coding-agent-process-live-dot')).toHaveLength(0);
+    });
+
+    it('counts a session tool row in the closing summary', () => {
+        const summary = codingAgentProcessSummaryText([
+            { kind: 'progress', content: '工具 · 执行命令 (bash)\ngo test ./...', timestamp: 1_000 },
+        ], 'zh-Hans');
+        expect(summary).toContain('已运行了 1 条命令');
     });
 
     it('names the summary thinking only while that thought is the live step', () => {

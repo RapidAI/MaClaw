@@ -87,6 +87,78 @@ class VoiceAssets {
     return true;
   }
 
+  /// The suffix of the file that carries the accelerator preference next to
+  /// a model. The engine looks for the same name.
+  static const accelPrefSuffix = '.hwaccel';
+
+  /// Writes the accelerator preference next to both models.
+  ///
+  /// The engine reads the file when it loads the model: an app cannot set
+  /// the process environment the desktop uses, so the choice travels through
+  /// the file system. Both models need it — the recognition engine and the
+  /// voice model each pick their accelerator when they load.
+  ///
+  /// True when the preference reached the disk.
+  static Future<bool> writeAccelPref(String value) async {
+    final File asr;
+    final File tts;
+    try {
+      asr = File('${await asrPath()}$accelPrefSuffix');
+      tts = File('${await kokoroPath()}$accelPrefSuffix');
+    } on Object {
+      return false;
+    }
+    // What was there before the write. A choice that reached one model but
+    // not the other is worse than no choice at all: the app would report a
+    // setting the engine never got.
+    final before = <File, ({bool existed, String content})?>{
+      asr: _readPref(asr),
+      tts: _readPref(tts),
+    };
+    try {
+      await asr.writeAsString(value, flush: true);
+      await tts.writeAsString(value, flush: true);
+      return true;
+    } on Object {
+      // Put both files back the way they were.
+      for (final entry in before.entries) {
+        await _restorePref(entry.key, entry.value);
+      }
+      // A phone that cannot store the preference keeps the default.
+      return false;
+    }
+  }
+
+  /// What a preference file held before the write.
+  ///
+  /// Null when the state could not be read: the rollback then leaves that
+  /// file alone rather than guessing.
+  static ({bool existed, String content})? _readPref(File f) {
+    try {
+      if (!f.existsSync()) return (existed: false, content: '');
+      return (existed: true, content: f.readAsStringSync());
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Puts a preference file back the way it was.
+  static Future<void> _restorePref(
+    File f,
+    ({bool existed, String content})? prev,
+  ) async {
+    if (prev == null) return;
+    try {
+      if (!prev.existed) {
+        if (f.existsSync()) f.deleteSync();
+        return;
+      }
+      await f.writeAsString(prev.content, flush: true);
+    } on Object {
+      // Best effort — the next write retries.
+    }
+  }
+
   /// Same gate as desktop `asr.ModelFileStatus`: a non-empty file whose
   /// first four bytes are the GGUF magic. A truncated or checksum-failed
   /// download used to pass `_nonEmpty` and then fail every load.

@@ -157,6 +157,30 @@ describe('cloudAgentSession trail journal', () => {
         expect(trail![0].content).toBe('先想一下。');
     });
 
+    it('keeps every tool row of a watch snapshot', () => {
+        // The srv numbers the snapshot parts on its own: the thought carries
+        // seq 1 and the progress rows carry 1..N. That numbering is not the
+        // frame cursor the live frames use, so folding it as a sequence made
+        // the first progress row look like a replay of the thought and drop
+        // it.
+        applyCloudAgentWatch(GRANT, SESSION, {
+            session_key: SESSION,
+            request_id: 'r1',
+            cursor: 42,
+            responded: false,
+            display_text: '〔云端〕做个贪吃蛇',
+            parts: [
+                { kind: 'thinking', seq: 1, text: '先想一下。', done: true },
+                { kind: 'progress', seq: 1, text: '工具 · 执行命令 (bash)\nls -la' },
+                { kind: 'progress', seq: 2, text: '工具 · 读取文件 (read_file)\nsrc/main.go' },
+            ],
+        });
+        const trail = cloudAgentTrail(`${GRANT}\n${SESSION}`);
+        expect(trail!.map(item => item.kind)).toEqual(['thinking', 'progress', 'progress']);
+        expect(trail![1].content).toContain('ls -la');
+        expect(trail![2].content).toContain('src/main.go');
+    });
+
     it('keeps a page shot that the snapshot progress tail no longer carries', () => {
         applyCloudAgentWatch(GRANT, SESSION, {
             session_key: SESSION,

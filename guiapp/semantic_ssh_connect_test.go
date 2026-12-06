@@ -3,6 +3,7 @@ package guiapp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -916,6 +917,690 @@ func TestSemanticSSHExecWashKeepsHostAfterTheBindingIsReleased(t *testing.T) {
 	if got := string(bound.CanonicalJSON); strings.Contains(got, "host") || strings.Contains(got, "192.168.1.1") || strings.Contains(got, "password") || !strings.Contains(got, "uptime") {
 		t.Fatalf("bound exec must strip host: %s", got)
 	}
+}
+
+// One live session used to swallow every host, so a second machine could
+// not be opened until the first was closed. The same endpoint still runs
+// on the bound session. A different host, user, or port is a connect
+// beside it. A runtime hook has no endpoint and still strips.
+func TestSemanticSSHExecWashOpensADifferentEndpoint(t *testing.T) {
+	const owner = "principal-a"
+	schema := semanticTrustedSSHInvocationSchema()
+	authorization, err := tool.NewParameterAuthorization(schema)
+	if err != nil {
+		t.Fatalf("authorize schema: %v", err)
+	}
+	selection := tool.PlannedSelection{
+		ID:                     "sel-ssh",
+		AdapterName:            semanticTrustedSSHAdapter,
+		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		ParameterAuthorization: authorization,
+	}
+	newCallbacks := func(alive bool) *sharedAgentLoopCallbacks {
+		mgr := remote.NewSSHSessionManager(nil)
+		noteHeldSSHSession(mgr, owner, "ssh_root@192.168.1.1:22_1", "192.168.1.1", "root", 22, alive)
+		return &sharedAgentLoopCallbacks{
+			handler: &IMMessageHandler{sshMgr: mgr},
+			userID:  owner,
+			semanticSurface: &semanticCallSurface{
+				parameterSchemas: map[string]map[string]interface{}{semanticTrustedSSHAdapter: schema},
+			},
+		}
+	}
+	cb := newCallbacks(true)
+	if got := trustedSSHSingleBoundSession(cb.handler, owner); got == nil || got.ID != "ssh_root@192.168.1.1:22_1" {
+		t.Fatalf("live session = %v", got)
+	}
+
+	same := []string{
+		`{"host":"192.168.1.1","user":"root","password":"x","command":"uptime","action":"connect","force_new":true}`,
+		`{"host":"192.168.1.1","command":"uptime"}`,
+		`{"host":"[192.168.1.1]","user":"root","command":"uptime"}`,
+		`{"host":"192.168.1.1","user":"root","port":22,"command":"uptime"}`,
+		`{"command":"uptime"}`,
+	}
+	for _, raw := range same {
+		canonical, err := cb.semanticCanonicalArguments(selection, raw)
+		if err != nil {
+			t.Fatalf("same endpoint %s: %v", raw, err)
+		}
+		got := string(canonical.CanonicalJSON)
+		if strings.Contains(got, "host") || strings.Contains(got, "192.168.1.1") || strings.Contains(got, "password") || !strings.Contains(got, "uptime") {
+			t.Fatalf("same endpoint must stay on the bound session: %s -> %s", raw, got)
+		}
+	}
+
+	otherHost, err := cb.semanticCanonicalArguments(selection, `{"action":"connect","host":"192.168.1.2","user":"root","password":"x","port":22,"command":"uptime","force_new":true,"session_id":"ssh_old"}`)
+	if err != nil {
+		t.Fatalf("different host: %v", err)
+	}
+	admitted := map[string]interface{}{}
+	if err := json.Unmarshal(otherHost.CanonicalJSON, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	if admitted["host"] != "192.168.1.2" || admitted["user"] != "root" || admitted["password"] != "x" || admitted["command"] != "uptime" {
+		t.Fatalf("different host fields = %#v", admitted)
+	}
+	if port, ok := admitted["port"].(float64); !ok || int(port) != 22 {
+		t.Fatalf("different host port = %#v", admitted["port"])
+	}
+	for _, key := range []string{"action", "force_new", "session_id"} {
+		if _, ok := admitted[key]; ok {
+			t.Fatalf("different host kept %s: %#v", key, admitted)
+		}
+	}
+	if sessions := cb.handler.sshMgr.List(); len(sessions) != 1 || sessions[0].ID != "ssh_root@192.168.1.1:22_1" {
+		t.Fatalf("the bound session must stay: %#v", sessionIDs(sessions))
+	}
+
+	otherUser, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"other","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("different user: %v", err)
+	}
+	if got := string(otherUser.CanonicalJSON); !strings.Contains(got, `"user":"other"`) || !strings.Contains(got, "192.168.1.1") {
+		t.Fatalf("different user must open its own endpoint: %s", got)
+	}
+	otherPort, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"root","port":2222,"command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("different port: %v", err)
+	}
+	if got := string(otherPort.CanonicalJSON); !strings.Contains(got, "2222") || !strings.Contains(got, "192.168.1.1") {
+		t.Fatalf("different port must open its own endpoint: %s", got)
+	}
+
+	dead := newCallbacks(false)
+	if trustedSSHSingleBoundSession(dead.handler, owner) != nil {
+		t.Fatal("a dead session must not count as the live binding")
+	}
+	if trustedSSHRecoverableBoundSession(dead.handler, owner) == nil {
+		t.Fatal("a dead session is still this principal's binding")
+	}
+	kept, err := dead.semanticCanonicalArguments(selection, `{"host":"192.168.1.2","user":"root","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("dead binding, different host: %v", err)
+	}
+	if got := string(kept.CanonicalJSON); !strings.Contains(got, "192.168.1.2") {
+		t.Fatalf("a dead binding must not swallow another host: %s", got)
+	}
+	stripped, err := dead.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"root","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("dead binding, same host: %v", err)
+	}
+	if got := string(stripped.CanonicalJSON); strings.Contains(got, "host") || strings.Contains(got, "192.168.1.1") || !strings.Contains(got, "uptime") {
+		t.Fatalf("the same endpoint on a dead binding stays a re-dial of that session: %s", got)
+	}
+
+	cb.handler.semanticTrustedSSH = func(string, string) (string, error) { return "", nil }
+	hooked, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.2","user":"root","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("runtime hook: %v", err)
+	}
+	if got := string(hooked.CanonicalJSON); strings.Contains(got, "host") || strings.Contains(got, "192.168.1.2") || !strings.Contains(got, "uptime") {
+		t.Fatalf("a runtime hook has no endpoint to compare and must strip host: %s", got)
+	}
+}
+
+// Two sessions stay on the exec schema until the next catalog build.
+// A host that matches one runs on it. A host that matches none is a
+// connect beside them. A call with no host, or a host shared by two
+// logins, is refused before execution. A repeated label cannot pull the
+// new host back onto the session that owns that label.
+func TestSemanticSSHExecWashWithTwoSessionsStaysOnTheMatchedEndpoint(t *testing.T) {
+	const owner = "principal-a"
+	schema := semanticTrustedSSHInvocationSchema()
+	authorization, err := tool.NewParameterAuthorization(schema)
+	if err != nil {
+		t.Fatalf("authorize schema: %v", err)
+	}
+	selection := tool.PlannedSelection{
+		ID:                     "sel-ssh",
+		AdapterName:            semanticTrustedSSHAdapter,
+		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		ParameterAuthorization: authorization,
+	}
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, owner, "ssh_root@192.168.1.1:22_1", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(mgr, owner, "ssh_root@192.168.1.2:22_1", "192.168.1.2", "root", 22, true)
+	labelHeldSSHSession(mgr, "ssh_root@192.168.1.1:22_1", "root@192.168.1.1:22", "gpu")
+	cb := &sharedAgentLoopCallbacks{
+		handler: &IMMessageHandler{sshMgr: mgr},
+		userID:  owner,
+		semanticSurface: &semanticCallSurface{
+			parameterSchemas: map[string]map[string]interface{}{semanticTrustedSSHAdapter: schema},
+		},
+	}
+
+	for _, raw := range []string{
+		`{"host":"192.168.1.1","user":"root","password":"x","command":"uptime","action":"connect","force_new":true,"session_id":"ssh_old","label":"gpu"}`,
+		`{"host":"[192.168.1.2]","command":"uptime","password":"x"}`,
+	} {
+		canonical, err := cb.semanticCanonicalArguments(selection, raw)
+		if err != nil {
+			t.Fatalf("matched endpoint %s: %v", raw, err)
+		}
+		admitted := map[string]interface{}{}
+		if err := json.Unmarshal(canonical.CanonicalJSON, &admitted); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := admitted["host"]; !ok {
+			t.Fatalf("matched endpoint must keep host so the executor can find the session: %s", canonical.CanonicalJSON)
+		}
+		for _, key := range []string{"action", "force_new", "session_id", "label"} {
+			if _, ok := admitted[key]; ok {
+				t.Fatalf("matched endpoint kept %s: %s", key, canonical.CanonicalJSON)
+			}
+		}
+		if admitted["password"] != "x" {
+			t.Fatalf("matched endpoint must keep the password until the transport answers: %s", canonical.CanonicalJSON)
+		}
+		if !strings.Contains(string(canonical.CanonicalJSON), "uptime") {
+			t.Fatalf("matched endpoint dropped the command: %s", canonical.CanonicalJSON)
+		}
+	}
+
+	other, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.3","user":"root","password":"x","command":"uptime","label":"gpu"}`)
+	if err != nil {
+		t.Fatalf("unmatched host: %v", err)
+	}
+	admitted := map[string]interface{}{}
+	if err := json.Unmarshal(other.CanonicalJSON, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	if admitted["host"] != "192.168.1.3" || admitted["password"] != "x" || admitted["command"] != "uptime" {
+		t.Fatalf("unmatched host must stay a connect: %#v", admitted)
+	}
+	if _, ok := admitted["label"]; ok {
+		t.Fatalf("a label owned by another session must not ride the new host: %#v", admitted)
+	}
+	if sessions := mgr.List(); len(sessions) != 2 {
+		t.Fatalf("opening a wash must not dial: %v", sessionIDs(sessions))
+	}
+
+	_, err = cb.semanticCanonicalArguments(selection, `{"command":"uptime"}`)
+	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_exec_host_required") || strings.Contains(err.Error(), "released") || strings.Contains(err.Error(), "trusted_ssh_session_unavailable") {
+		t.Fatalf("bare command with two sessions = %v", err)
+	}
+	_, err = cb.semanticCanonicalArguments(selection, `{"action":"connect"}`)
+	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_exec_host_required") || strings.Contains(err.Error(), "released") {
+		t.Fatalf("connect without host with two sessions = %v", err)
+	}
+
+	shared := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(shared, owner, "ssh_root@192.168.1.1:22_1", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(shared, owner, "ssh_other@192.168.1.1:22_1", "192.168.1.1", "other", 22, false)
+	cb.handler.sshMgr = shared
+	_, err = cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","command":"uptime"}`)
+	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_exec_host_required") || strings.Contains(err.Error(), "released") {
+		t.Fatalf("host shared by two logins = %v", err)
+	}
+	chosen, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"other","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("named login among two: %v", err)
+	}
+	if got := string(chosen.CanonicalJSON); !strings.Contains(got, `"user":"other"`) || !strings.Contains(got, "192.168.1.1") || !strings.Contains(got, `"password":"x"`) {
+		t.Fatalf("a dead login must stay a connect so the password can replace it: %s", got)
+	}
+	// The catalog calls this session open. That is not a keepalive answer, so
+	// the wash must not drop the password. Execute decides.
+	openCall, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"root","password":"x","action":"connect"}`)
+	if err != nil {
+		t.Fatalf("host-only onto a catalog-open session must reach execute: %v", err)
+	}
+	if got := string(openCall.CanonicalJSON); !strings.Contains(got, "192.168.1.1") || !strings.Contains(got, `"password":"x"`) || strings.Contains(got, "action") {
+		t.Fatalf("host-only must keep the password until execute decides: %s", got)
+	}
+}
+
+// A catalog-open session whose transport has not answered is not run in
+// place. sshConnect retires that record and dials with this call's
+// password. 127.0.0.1:1 fails before a handshake. The other session stays.
+func TestSemanticSSHUnwritableMatchUsesTheCallPassword(t *testing.T) {
+	const owner = "principal-a"
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, owner, "ssh_a", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+	labelHeldSSHSession(mgr, "ssh_local", "root@127.0.0.1:1", "root@127.0.0.1:1")
+	var gotCommand string
+	h := &IMMessageHandler{sshMgr: mgr}
+	h.semanticTrustedSSH = func(_, command string) (string, error) {
+		gotCommand = command
+		return "ran:" + command, nil
+	}
+	cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+	got := cb.executeTrustedSSH(tool.PlannedSelection{}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"host":"127.0.0.1","user":"root","password":"x","port":1,"command":"uptime"}`),
+	})
+	if gotCommand != "" || strings.Contains(got, "ran:") || !strings.Contains(got, "SSH 连接失败") {
+		t.Fatalf("an unanswered transport must connect with this call, not the stored session: command=%q got=%q", gotCommand, got)
+	}
+	if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+		t.Fatalf("a refused dial must leave the grant: %q", got)
+	}
+	left := map[string]bool{}
+	for _, session := range mgr.List() {
+		if session != nil {
+			left[session.ID] = true
+		}
+	}
+	if left["ssh_local"] || !left["ssh_a"] {
+		t.Fatalf("the unanswered record is retired and the other session stays: %v", sessionIDs(mgr.List()))
+	}
+	shared := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(shared, owner, "ssh_root", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(shared, owner, "ssh_other", "192.168.1.1", "other", 22, true)
+	h.sshMgr = shared
+	gotCommand = ""
+	refused := cb.executeTrustedSSH(tool.PlannedSelection{}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"host":"192.168.1.1","command":"uptime"}`),
+	})
+	if gotCommand != "" || !strings.Contains(refused, "trusted_ssh_exec_host_required") || strings.Contains(refused, "SSH 连接") || strings.Contains(refused, "released") {
+		t.Fatalf("an ambiguous host must be refused before a dial: command=%q got=%q", gotCommand, refused)
+	}
+}
+
+// A dead unique match stays a connect. sshConnect then reconnects that
+// record or retires it and dials with the password on this call. A record
+// the catalog still calls open also keeps the password, because a cached
+// verdict has not answered the transport. A label owned by the other
+// session does not ride along.
+func TestSemanticSSHExecWashKeepsPasswordWhenTheMatchedSessionIsDead(t *testing.T) {
+	const owner = "principal-a"
+	schema := semanticTrustedSSHInvocationSchema()
+	authorization, err := tool.NewParameterAuthorization(schema)
+	if err != nil {
+		t.Fatalf("authorize schema: %v", err)
+	}
+	selection := tool.PlannedSelection{
+		ID:                     "sel-ssh",
+		AdapterName:            semanticTrustedSSHAdapter,
+		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		ParameterAuthorization: authorization,
+	}
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, owner, "ssh_live", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(mgr, owner, "ssh_dead", "192.168.1.2", "root", 22, false)
+	labelHeldSSHSession(mgr, "ssh_live", "root@192.168.1.1:22", "gpu")
+	cb := &sharedAgentLoopCallbacks{
+		handler: &IMMessageHandler{sshMgr: mgr},
+		userID:  owner,
+		semanticSurface: &semanticCallSurface{
+			parameterSchemas: map[string]map[string]interface{}{semanticTrustedSSHAdapter: schema},
+		},
+	}
+	kept, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.2","user":"root","password":"x","command":"uptime","label":"gpu"}`)
+	if err != nil {
+		t.Fatalf("dead endpoint: %v", err)
+	}
+	admitted := map[string]interface{}{}
+	if err := json.Unmarshal(kept.CanonicalJSON, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	if admitted["host"] != "192.168.1.2" || admitted["password"] != "x" || admitted["command"] != "uptime" {
+		t.Fatalf("a dead match must keep the password: %#v", admitted)
+	}
+	if _, ok := admitted["label"]; ok {
+		t.Fatalf("a label owned by another session must not ride the reconnect: %#v", admitted)
+	}
+
+	same := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(same, owner, "ssh_live_same", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(same, owner, "ssh_dead_same", "192.168.1.1", "root", 22, false)
+	cb.handler.sshMgr = same
+	live, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("live record of the same endpoint: %v", err)
+	}
+	if got := string(live.CanonicalJSON); !strings.Contains(got, `"password":"x"`) || !strings.Contains(got, "uptime") || !strings.Contains(got, "192.168.1.1") {
+		t.Fatalf("the catalog-open record must keep the password until the transport answers: %s", got)
+	}
+}
+
+func TestSemanticSSHKnownSessionRunsOnlyWhenItCanTakeTheCall(t *testing.T) {
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, "principal-a", "live", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(mgr, "principal-a", "dead", "192.168.1.2", "root", 22, false)
+	var live, dead *remote.SSHManagedSession
+	for _, session := range mgr.List() {
+		switch session.ID {
+		case "live":
+			live = session
+		case "dead":
+			dead = session
+		}
+	}
+	if live == nil || dead == nil {
+		t.Fatalf("sessions = %v", sessionIDs(mgr.List()))
+	}
+	if !semanticSSHCallHasRemoteWork(map[string]interface{}{"command": "uptime"}) {
+		t.Fatal("a command is work")
+	}
+	if !semanticSSHCallHasRemoteWork(map[string]interface{}{"remote_path": "/etc/hostname", "local_path": "hostname"}) {
+		t.Fatal("both paths are a download")
+	}
+	if semanticSSHCallHasRemoteWork(map[string]interface{}{"host": "192.168.1.1", "password": "x"}) {
+		t.Fatal("a host-only connect is not work")
+	}
+	if semanticSSHCallHasRemoteWork(map[string]interface{}{"remote_path": "/etc/hostname"}) {
+		t.Fatal("one path is not a download")
+	}
+	if semanticSSHKnownSessionCanRun(live, map[string]interface{}{"command": "uptime"}) {
+		t.Fatal("a cached open verdict has not answered the transport")
+	}
+	if semanticSSHKnownSessionCanRun(dead, map[string]interface{}{"command": "uptime"}) {
+		t.Fatal("a dead record stays on sshConnect")
+	}
+	if semanticSSHMatchedSessionAction(true, true) != semanticSSHMatchedRun {
+		t.Fatal("an answered transport runs a command")
+	}
+	if semanticSSHMatchedSessionAction(true, false) != semanticSSHMatchedBound {
+		t.Fatal("an answered transport keeps a host-only call off the dial")
+	}
+	if semanticSSHMatchedSessionAction(false, true) != semanticSSHMatchedConnect || semanticSSHMatchedSessionAction(false, false) != semanticSSHMatchedConnect {
+		t.Fatal("an unanswered transport connects with this call")
+	}
+	lost := semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_session_disconnected: dial failed"))
+	if !semanticSSHInPlaceLostBeforeWrite(lost) {
+		t.Fatalf("a disconnect before the write must connect again: %s", lost)
+	}
+	if semanticSSHInPlaceLostBeforeWrite("[system unknown] trusted_ssh_session_disconnected") {
+		t.Fatal("a disconnect after the write must not dial again")
+	}
+	if semanticSSHInPlaceLostBeforeWrite(semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_arguments_rejected"))) {
+		t.Fatal("a bad argument must not dial")
+	}
+}
+
+// A matched session whose transport has not answered is dialed as itself.
+// The call omits user and port; those are filled from the session. A
+// host-only call takes the same path. 127.0.0.1:1 fails before a handshake.
+// Retiring ssh_local proves the dial used port 1, not the default 22.
+func TestSemanticSSHUnansweredMatchDialsTheSameEndpoint(t *testing.T) {
+	const owner = "principal-a"
+	for _, raw := range []string{
+		`{"host":"127.0.0.1","password":"x","command":"uptime"}`,
+		`{"host":"127.0.0.1","password":"x"}`,
+	} {
+		mgr := remote.NewSSHSessionManager(nil)
+		noteHeldSSHSession(mgr, owner, "ssh_a", "192.168.1.1", "root", 22, true)
+		noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+		labelHeldSSHSession(mgr, "ssh_local", "root@127.0.0.1:1", "root@127.0.0.1:1")
+		called := false
+		h := &IMMessageHandler{sshMgr: mgr}
+		h.semanticTrustedSSH = func(string, string) (string, error) {
+			called = true
+			return "ran", nil
+		}
+		cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+		got := cb.executeTrustedSSH(tool.PlannedSelection{}, tool.CanonicalRequest{CanonicalJSON: []byte(raw)})
+		if called || strings.Contains(got, "需要 host 和 user") || !strings.Contains(got, "SSH 连接失败") {
+			t.Fatalf("call %s called=%v got=%q", raw, called, got)
+		}
+		left := map[string]bool{}
+		for _, session := range mgr.List() {
+			if session != nil {
+				left[session.ID] = true
+			}
+		}
+		if left["ssh_local"] || !left["ssh_a"] {
+			t.Fatalf("call %s must retire only the matched record: %v", raw, sessionIDs(mgr.List()))
+		}
+	}
+}
+
+// A host-only call whose transport has answered does not dial and does not
+// spend the grant on the exec schema. The retry names that host: a bare
+// command is refused while several sessions are open. The seam stands in
+// for a keepalive; the fake session has no client, so a wrong branch would
+// dial 127.0.0.1:1 and retire the record. An empty implementation is the
+// direct executor path and stays with that refusal.
+func TestSemanticSSHAnsweredHostOnlyStaysBound(t *testing.T) {
+	previous := semanticSSHSessionWritable
+	t.Cleanup(func() { semanticSSHSessionWritable = previous })
+	semanticSSHSessionWritable = func(*remote.SSHManagedSession) bool { return true }
+	const owner = "principal-a"
+	for _, implementation := range []string{"", semanticTrustedSSHImplementation} {
+		mgr := remote.NewSSHSessionManager(nil)
+		noteHeldSSHSession(mgr, owner, "ssh_a", "192.168.1.1", "root", 22, true)
+		noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+		labelHeldSSHSession(mgr, "ssh_local", "root@127.0.0.1:1", "root@127.0.0.1:1")
+		called := false
+		h := &IMMessageHandler{sshMgr: mgr}
+		h.semanticTrustedSSH = func(string, string) (string, error) {
+			called = true
+			return "ran", nil
+		}
+		cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+		got := cb.executeTrustedSSH(tool.PlannedSelection{
+			Provider: tool.ProviderBinding{ImplementationID: implementation},
+		}, tool.CanonicalRequest{
+			CanonicalJSON: []byte(`{"host":"127.0.0.1","password":"x"}`),
+		})
+		if called || strings.Contains(got, "SSH 连接") || !strings.Contains(got, "trusted_ssh_session_already_bound") {
+			t.Fatalf("implementation %q must stay bound: called=%v got=%q", implementation, called, got)
+		}
+		if !strings.Contains(got, `"127.0.0.1"`) || !strings.Contains(got, `"root"`) || !strings.Contains(got, "port 1") || !strings.Contains(got, "not a field") || strings.Contains(got, `{"command"`) || strings.Contains(got, `"command"`) {
+			t.Fatalf("implementation %q retry must name the host in prose: %q", implementation, got)
+		}
+		if strings.Contains(got, `"password"`) || strings.Contains(got, `"x"`) {
+			t.Fatalf("implementation %q retry must not echo the password: %q", implementation, got)
+		}
+		if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+			t.Fatalf("the refusal must leave the grant: %q", got)
+		}
+		left := map[string]bool{}
+		for _, session := range mgr.List() {
+			if session != nil {
+				left[session.ID] = true
+			}
+		}
+		if !left["ssh_local"] || !left["ssh_a"] {
+			t.Fatalf("implementation %q dialed a session: %v", implementation, sessionIDs(mgr.List()))
+		}
+	}
+}
+
+// A writable host-only call on select or connect must not dial. Select
+// already holds the session id, and connect has no session_id field. The
+// seam stands in for the keepalive. A wrong branch dials 127.0.0.1:1 and
+// retires ssh_local.
+func TestSemanticSSHSelectAndConnectHostOnlyStaysBound(t *testing.T) {
+	previous := semanticSSHSessionWritable
+	t.Cleanup(func() { semanticSSHSessionWritable = previous })
+	semanticSSHSessionWritable = func(*remote.SSHManagedSession) bool { return true }
+	const owner = "principal-a"
+	for _, implementation := range []string{semanticTrustedSSHSelectImplementation, semanticTrustedSSHConnectImplementation} {
+		mgr := remote.NewSSHSessionManager(nil)
+		noteHeldSSHSession(mgr, owner, "ssh_a", "192.168.1.1", "root", 22, true)
+		noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+		labelHeldSSHSession(mgr, "ssh_local", "root@127.0.0.1:1", "root@127.0.0.1:1")
+		called := false
+		h := &IMMessageHandler{sshMgr: mgr}
+		h.semanticTrustedSSH = func(string, string) (string, error) {
+			called = true
+			return "ran", nil
+		}
+		cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+		got := cb.executeTrustedSSH(tool.PlannedSelection{
+			Provider: tool.ProviderBinding{ImplementationID: implementation},
+		}, tool.CanonicalRequest{
+			CanonicalJSON: []byte(`{"host":"127.0.0.1","password":"x"}`),
+		})
+		if called || strings.Contains(got, "SSH 连接") || !strings.Contains(got, "trusted_ssh_session_already_bound") {
+			t.Fatalf("implementation %q must stay bound: called=%v got=%q", implementation, called, got)
+		}
+		if strings.Contains(got, `"password"`) || strings.Contains(got, `"x"`) {
+			t.Fatalf("implementation %q must not echo the password: %q", implementation, got)
+		}
+		if implementation == semanticTrustedSSHSelectImplementation {
+			if !strings.Contains(got, `"ssh_local"`) || !strings.Contains(got, "session_id") || strings.Contains(got, "not a field") {
+				t.Fatalf("select refusal must name the session: %q", got)
+			}
+			if !strings.Contains(got, "different host") || strings.Contains(got, "Do not pass host") {
+				t.Fatalf("select refusal must keep a different host open: %q", got)
+			}
+		} else if !strings.Contains(got, `"127.0.0.1"`) || !strings.Contains(got, "port 1") || !strings.Contains(got, "not a field") || strings.Contains(got, "ssh_local") {
+			t.Fatalf("connect refusal must name the host and not the session id: %q", got)
+		}
+		if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+			t.Fatalf("the refusal must leave the grant: %q", got)
+		}
+		left := map[string]bool{}
+		for _, session := range mgr.List() {
+			if session != nil {
+				left[session.ID] = true
+			}
+		}
+		if !left["ssh_local"] || !left["ssh_a"] {
+			t.Fatalf("implementation %q dialed a session: %v", implementation, sessionIDs(mgr.List()))
+		}
+	}
+}
+
+// A select host call that already carries a command still runs on the
+// writable session. Falling through to sshConnect would dial 127.0.0.1:1.
+func TestSemanticSSHSelectHostCommandRunsOnTheWritableSession(t *testing.T) {
+	previous := semanticSSHSessionWritable
+	t.Cleanup(func() { semanticSSHSessionWritable = previous })
+	semanticSSHSessionWritable = func(*remote.SSHManagedSession) bool { return true }
+	const owner = "principal-a"
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, owner, "ssh_a", "192.168.1.1", "root", 22, true)
+	noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+	labelHeldSSHSession(mgr, "ssh_local", "root@127.0.0.1:1", "root@127.0.0.1:1")
+	called := false
+	h := &IMMessageHandler{sshMgr: mgr}
+	h.semanticTrustedSSH = func(_, command string) (string, error) {
+		called = true
+		if command != "uptime" {
+			t.Fatalf("command = %q", command)
+		}
+		return "ran:", nil
+	}
+	cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+	got := cb.executeTrustedSSH(tool.PlannedSelection{
+		Provider: tool.ProviderBinding{ImplementationID: semanticTrustedSSHSelectImplementation},
+	}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"host":"127.0.0.1","password":"x","command":"uptime"}`),
+	})
+	if !called || strings.Contains(got, "SSH 连接") || strings.Contains(got, "trusted_ssh_session_already_bound") || !strings.Contains(got, "ran:") {
+		t.Fatalf("select host command called=%v got=%q", called, got)
+	}
+	left := map[string]bool{}
+	for _, session := range mgr.List() {
+		if session != nil {
+			left[session.ID] = true
+		}
+	}
+	if !left["ssh_local"] || !left["ssh_a"] {
+		t.Fatalf("the command must not dial: %v", sessionIDs(mgr.List()))
+	}
+}
+
+// A label configured on one session must not steer a connect for another
+// host onto that session. Admission matches a configured label across host
+// ids, and a stolen match reconnects the stored host, then removes that
+// record. Both sessions are loopback port 1, so either branch fails before
+// a handshake. The labeled session has to remain and the called host is
+// the record that is retired.
+func TestSemanticSSHCrossHostLabelDoesNotRetireTheOtherSession(t *testing.T) {
+	const owner = "principal-a"
+	for _, implementation := range []string{
+		semanticTrustedSSHSelectImplementation,
+		semanticTrustedSSHConnectImplementation,
+		"",
+	} {
+		mgr := remote.NewSSHSessionManager(nil)
+		noteHeldSSHSession(mgr, owner, "ssh_gpu", "127.0.0.1", "root", 1, true)
+		labelHeldSSHSession(mgr, "ssh_gpu", "root@127.0.0.1:1", "gpu")
+		noteHeldSSHSession(mgr, owner, "ssh_target", "127.0.0.2", "root", 1, true)
+		labelHeldSSHSession(mgr, "ssh_target", "root@127.0.0.2:1", "root@127.0.0.2:1")
+		called := false
+		h := &IMMessageHandler{sshMgr: mgr}
+		h.semanticTrustedSSH = func(string, string) (string, error) {
+			called = true
+			return "ran", nil
+		}
+		cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+		got := cb.executeTrustedSSH(tool.PlannedSelection{
+			Provider: tool.ProviderBinding{ImplementationID: implementation},
+		}, tool.CanonicalRequest{
+			CanonicalJSON: []byte(`{"host":"127.0.0.2","user":"root","password":"x","port":1,"label":"gpu"}`),
+		})
+		if called || !strings.Contains(got, "SSH 连接失败") {
+			t.Fatalf("implementation %q called=%v got=%q", implementation, called, got)
+		}
+		if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+			t.Fatalf("implementation %q must leave the grant: %q", implementation, got)
+		}
+		left := map[string]bool{}
+		for _, session := range mgr.List() {
+			if session != nil {
+				left[session.ID] = true
+			}
+		}
+		if !left["ssh_gpu"] || left["ssh_target"] {
+			t.Fatalf("implementation %q must keep the labeled session and retire the called host: %v", implementation, sessionIDs(mgr.List()))
+		}
+	}
+}
+
+// A host without a command is a legal connect. Matching one live session
+// must not turn it into trusted_ssh_command_required. 127.0.0.1:1 fails
+// before a handshake, which is enough to prove the call reached sshConnect.
+func TestSemanticSSHHostOnlyConnectDoesNotRequireACommand(t *testing.T) {
+	const owner = "principal-a"
+	mgr := remote.NewSSHSessionManager(nil)
+	noteHeldSSHSession(mgr, owner, "ssh_local", "127.0.0.1", "root", 1, true)
+	called := false
+	h := &IMMessageHandler{sshMgr: mgr}
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		called = true
+		return "ran", nil
+	}
+	cb := &sharedAgentLoopCallbacks{handler: h, userID: owner}
+	got := cb.executeTrustedSSH(tool.PlannedSelection{}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"host":"127.0.0.1","user":"root","password":"x","port":1}`),
+	})
+	if called || strings.Contains(got, "trusted_ssh_command_required") || !strings.Contains(got, "SSH 连接失败") {
+		t.Fatalf("host-only connect called=%v got=%q", called, got)
+	}
+	if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+		t.Fatalf("a refused dial must leave the grant: %q", got)
+	}
+}
+
+func labelHeldSSHSession(mgr *remote.SSHSessionManager, id, hostID, label string) {
+	for _, session := range mgr.List() {
+		if session != nil && session.ID == id {
+			session.Summary.HostID = hostID
+			session.Summary.HostLabel = label
+		}
+	}
+}
+
+func noteHeldSSHSession(mgr *remote.SSHSessionManager, owner, id, host, user string, port int, alive bool) {
+	var handle *remote.SSHPTYSession
+	status := remote.SessionExited
+	if alive {
+		handle = remote.NewSSHPTYSession(nil, id)
+		handle.RememberTransportVerdict(true)
+		status = remote.SessionRunning
+	}
+	mgr.NoteHeldSession(&remote.SSHManagedSession{
+		ID:      id,
+		OwnerID: owner,
+		Handle:  handle,
+		Status:  status,
+		Summary: remote.SSHSessionSummary{SessionID: id, Status: string(status)},
+		Spec: remote.SSHSessionSpec{
+			OwnerID: owner,
+			HostConfig: remote.SSHHostConfig{
+				Host: host,
+				User: user,
+				Port: port,
+			},
+		},
+	})
 }
 
 func sshToolParameterProperties(t *testing.T, defs []map[string]interface{}) map[string]interface{} {

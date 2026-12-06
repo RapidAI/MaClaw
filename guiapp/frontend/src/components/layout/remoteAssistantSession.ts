@@ -289,7 +289,7 @@ function feedRemoteTrailFrame(key: string, eventName: string, requestId: string,
             else trail.builder.thinkingDelta(text);
             return;
         case 'progress':
-            trail.builder.progress(text, seq > 0 ? seq : undefined);
+            trail.builder.mirroredProgress(text, seq > 0 ? seq : undefined);
             return;
         case 'token':
         case 'new_round':
@@ -319,7 +319,7 @@ function rebuildRemoteTrailFromSnapshot(key: string, requestId: string, parts: u
             if (row.done === true) trail.builder.thinkingDone(text);
             else trail.builder.thinkingDelta(text);
         } else if (kind === 'progress') {
-            trail.builder.progress(text, seq);
+            trail.builder.mirroredProgress(text, seq);
         }
     }
 }

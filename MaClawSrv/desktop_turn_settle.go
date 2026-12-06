@@ -76,14 +76,14 @@ func desktopTurnSettleRunBotID(run *agentservice.Run, instanceID string) string 
 // and the error, so the turn ends with the same three facts an HTTP turn
 // leaves.
 func desktopTurnSettleFinishHook(svc *agentservice.Service, scope agentruntime.Scope, botID, kind string, noDesktop bool) func(context.Context, *agentservice.Run, *agentservice.Message, error) {
-	return func(_ context.Context, run *agentservice.Run, msg *agentservice.Message, runErr error) {
+	return func(ctx context.Context, run *agentservice.Run, msg *agentservice.Message, runErr error) {
 		if run != nil {
 			// The service marked this run's receipt as in flight when the
 			// turn was admitted (a turn with a finish slot has one). The
 			// receipt write below is what finalizes it.
 			defer agentservice.ClearRunReceiptInFlight(run.ID)
 		}
-		desktopTurnSettleFinish(svc, scope, botID, kind, run, msg, runErr, noDesktop)
+		desktopTurnSettleFinish(ctx, svc, scope, botID, kind, run, msg, runErr, noDesktop)
 	}
 }
 
@@ -95,7 +95,7 @@ func desktopTurnSettleFinishHook(svc *agentservice.Service, scope agentruntime.S
 //
 // One run settles once. A repeated finish finds the run already settled and
 // returns without a second receipt, a second ledger entry or a second trace.
-func desktopTurnSettleFinish(svc *agentservice.Service, scope agentruntime.Scope, botID, kind string, run *agentservice.Run, msg *agentservice.Message, runErr error, noDesktop bool) {
+func desktopTurnSettleFinish(ctx context.Context, svc *agentservice.Service, scope agentruntime.Scope, botID, kind string, run *agentservice.Run, msg *agentservice.Message, runErr error, noDesktop bool) {
 	if run == nil {
 		return
 	}
@@ -132,6 +132,12 @@ func desktopTurnSettleFinish(svc *agentservice.Service, scope agentruntime.Scope
 		desktopAttachHandoffShot(msg, run.ID)
 	}
 	receipt := desktopEnsureReceipt(scope, run, msg, runErr, handoff, noDesktop)
+	// A timer's round speaks in the model's own words: the receipt above
+	// measured what the run reached, and this writes the sentence the person
+	// reads from that measurement and from the draft the run left.
+	if receipt != nil {
+		desktopScheduleReplyRewrite(ctx, svc, scope, run, receipt)
+	}
 	// The receipt composition can raise a person-blocker takeover, and that
 	// happens after the drain above. Take the flags this run raised now, so
 	// they do not stay behind for the next run, and put the wall's picture
@@ -314,13 +320,13 @@ func desktopTurnSettleWatchImprove(ctx context.Context, svc *agentservice.Servic
 			botID := desktopTurnSettleRunBotID(run, instanceID)
 			msg, msgErr := svc.GetMessage(ctx, p, instanceID, sessionID, run.AssistantMessageID)
 			if msgErr == nil && msg != nil {
-				desktopTurnSettleFinish(svc, scope, botID, desktopTurnSettleKindImprove, run, msg, nil, false)
+				desktopTurnSettleFinish(ctx, svc, scope, botID, desktopTurnSettleKindImprove, run, msg, nil, false)
 				return
 			}
 			if strings.TrimSpace(run.AssistantMessageID) == "" {
 				// A turn that broke has no stored reply: the receipt is
 				// written from the run itself.
-				desktopTurnSettleFinish(svc, scope, botID, desktopTurnSettleKindImprove, run, nil, desktopTurnSettleRunError(run), false)
+				desktopTurnSettleFinish(ctx, svc, scope, botID, desktopTurnSettleKindImprove, run, nil, desktopTurnSettleRunError(run), false)
 				return
 			}
 		}

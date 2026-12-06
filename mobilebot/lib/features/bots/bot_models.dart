@@ -878,6 +878,18 @@ class BotAssignment {
   );
 }
 
+/// The room with this id, or null when it is gone.
+///
+/// A deep link names the room; the object behind the name has to be fetched
+/// again. An empty id matches nothing — a link without an id names nothing.
+BotRoom? pickRoom(List<BotRoom> rooms, String id) {
+  if (id.isEmpty) return null;
+  for (final room in rooms) {
+    if (room.id == id) return room;
+  }
+  return null;
+}
+
 /// A group room between the person and their bots (`GET /api/v1/bot-rooms`).
 class BotRoom {
   final String id;

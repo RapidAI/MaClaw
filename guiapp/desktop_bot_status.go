@@ -361,7 +361,7 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	// band — a run started elsewhere, or one this window missed — so without
 	// it the result would read as the answer to whatever was said last. A
 	// continuation's task is the control instruction, not that request.
-	if task := strings.TrimSpace(item.Task); task != "" && !item.Continuation && !item.ControlInput {
+	if task := strings.TrimSpace(item.Task); task != "" && !item.Continuation && !item.ControlInput && !desktopbot.HasCommandText(task) {
 		payload["task"] = task
 	}
 	// send_to_user is the only sentence. Assistant prose stays off the event.

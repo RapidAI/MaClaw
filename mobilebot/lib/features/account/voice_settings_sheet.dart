@@ -14,6 +14,9 @@ import '../../core/theme.dart';
 import '../../core/ui_kit.dart';
 import '../../core/voice_assets.dart';
 import '../../core/voice_engine.dart';
+import 'voice_accel_switch.dart';
+import 'voice_diagnostics_card.dart';
+import 'voice_live_transcript_switch.dart';
 
 class VoiceSettingsSheet extends ConsumerStatefulWidget {
   const VoiceSettingsSheet({super.key});
@@ -31,6 +34,13 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
   String _error = '';
   TtsEngine _ttsEngine = TtsEngine.system;
   AsrEngine _asrEngine = AsrEngine.system;
+
+  /// The hardware acceleration the local engine should use.
+  AsrAccel _accel = AsrAccel.auto;
+
+  /// Whether the recognized words are shown live in the chat.
+  bool _liveTranscript = true;
+
   String _voice = 'zf_xiaoyi';
 
   VoiceEngine get _engine => ref.read(voiceEngineProvider);
@@ -103,6 +113,8 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
       _modelsReady = t && a;
       _ttsEngine = e.ttsEngine;
       _asrEngine = e.asrEngine;
+      _accel = e.asrAccel;
+      _liveTranscript = e.liveTranscript;
       _voice = e.ttsVoice;
     });
   }
@@ -154,6 +166,8 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
       ),
     );
   }
+
+
 
   @override
   Widget build(BuildContext context) {
@@ -276,6 +290,50 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
                       setState(() => _asrEngine = v.first);
                     },
             ),
+            if (NativeVoice.usable) ...[
+              const SizedBox(height: AppSpacing.md),
+              VoiceAccelSwitch(
+                value: _accel,
+                asr: _asrEngine,
+                tts: _ttsEngine,
+                onChanged: busy
+                    ? null
+                    : (v) async {
+                        final ok = await _engine.setAsrAccel(v);
+                        if (!mounted) return;
+                        setState(() {
+                          if (ok) {
+                            _accel = v;
+                            _error = '';
+                          } else {
+                            // The choice did not reach the engine, so the
+                            // switch keeps what it had.
+                            _error = context.S.vsAccelSaveFailed;
+                          }
+                        });
+                      },
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              // The first local recognition compiles the accelerator graph,
+              // so it waits. The switch above is the way out of that wait.
+              Text(
+                context.S.vsAccelFirstRunHint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.xs),
+            VoiceLiveTranscriptSwitch(
+              value: _liveTranscript,
+              onChanged: busy
+                  ? null
+                  : (v) async {
+                      await _engine.setLiveTranscript(v);
+                      if (!mounted) return;
+                      setState(() => _liveTranscript = v);
+                    },
+            ),
             const SizedBox(height: AppSpacing.sm),
             if (!NativeVoice.usable)
               // This build has no libmaclaw_voice.so: a download could never
@@ -344,6 +402,8 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
                 ),
               ),
             ),
+          SectionHeader(title: context.S.vsDiagnostics, dense: true),
+          const VoiceDiagnosticsCard(),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(AppSpacing.lg),

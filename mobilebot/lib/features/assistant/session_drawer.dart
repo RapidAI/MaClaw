@@ -13,6 +13,7 @@ class SessionRow {
     required this.messageCount,
     required this.activeTasks,
     this.isCurrent = false,
+    this.pinned = false,
   });
 
   final String id;
@@ -29,6 +30,12 @@ class SessionRow {
 
   /// The session the page is showing right now.
   final bool isCurrent;
+
+  /// Whether the session is pinned to the top of the list.
+  ///
+  /// The Hub sorts the list (pinned first, then the most recently
+  /// updated), so the client only has to show the pin.
+  final bool pinned;
 }
 
 /// The session drawer: the list of sessions, a search field and a new
@@ -50,6 +57,7 @@ class SessionDrawer extends StatelessWidget {
     required this.onCreate,
     this.onRename,
     this.onDelete,
+    this.onPin,
   });
 
   /// All sessions, already ordered by the caller (pinned first, then most
@@ -71,6 +79,9 @@ class SessionDrawer extends StatelessWidget {
   /// Called with the id when a delete is confirmed. Null disables it.
   final void Function(String id)? onDelete;
 
+  /// Called with (id, pinned) when the pin is toggled. Null disables it.
+  final void Function(String id, bool pinned)? onPin;
+
   @override
   Widget build(BuildContext context) {
     // The query needs state, so the body lives in a private StatefulWidget:
@@ -83,6 +94,7 @@ class SessionDrawer extends StatelessWidget {
       onCreate: onCreate,
       onRename: onRename,
       onDelete: onDelete,
+      onPin: onPin,
     );
   }
 }
@@ -96,6 +108,7 @@ class _SessionDrawerBody extends StatefulWidget {
     required this.onCreate,
     this.onRename,
     this.onDelete,
+    this.onPin,
   });
 
   final List<SessionRow> sessions;
@@ -104,6 +117,7 @@ class _SessionDrawerBody extends StatefulWidget {
   final void Function() onCreate;
   final void Function(String id, String title)? onRename;
   final void Function(String id)? onDelete;
+  final void Function(String id, bool pinned)? onPin;
 
   @override
   State<_SessionDrawerBody> createState() => _SessionDrawerBodyState();
@@ -216,6 +230,7 @@ class _SessionDrawerBodyState extends State<_SessionDrawerBody> {
                 onSelect: widget.onSelect,
                 onRename: widget.onRename,
                 onDelete: widget.onDelete,
+                onPin: widget.onPin,
               );
             },
           ),
@@ -233,6 +248,7 @@ class _SessionRowView extends StatelessWidget {
     required this.onSelect,
     this.onRename,
     this.onDelete,
+    this.onPin,
   });
 
   final SessionRow row;
@@ -240,10 +256,12 @@ class _SessionRowView extends StatelessWidget {
   final void Function(String id) onSelect;
   final void Function(String id, String title)? onRename;
   final void Function(String id)? onDelete;
+  final void Function(String id, bool pinned)? onPin;
 
   /// The menu values.
   static const String _renameValue = 'rename';
   static const String _deleteValue = 'delete';
+  static const String _pinValue = 'pin';
 
   /// The 3px rail that marks the current session — the width the workbench
   /// mockup uses for a selected row.
@@ -286,6 +304,8 @@ class _SessionRowView extends StatelessWidget {
     // deleted.
     final canRename = onRename != null;
     final canDelete = onDelete != null && !row.isMain;
+    // The main session can be pinned too: the Hub allows it.
+    final canPin = onPin != null;
 
     return Semantics(
       container: true,
@@ -313,7 +333,7 @@ class _SessionRowView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: _content(context)),
-                    if (canRename || canDelete)
+                    if (canRename || canDelete || canPin)
                       PopupMenuButton<String>(
                         key: ValueKey('session-menu-${row.id}'),
                         icon: const Icon(Icons.more_vert, size: 18),
@@ -334,6 +354,8 @@ class _SessionRowView extends StatelessWidget {
                             _promptRename(context);
                           } else if (value == _deleteValue) {
                             _promptDelete(context);
+                          } else if (value == _pinValue) {
+                            onPin?.call(row.id, !row.pinned);
                           }
                         },
                         itemBuilder: (context) => [
@@ -351,6 +373,16 @@ class _SessionRowView extends StatelessWidget {
                               child: Text(
                                 l10n.asstSessionDelete,
                                 key: const ValueKey('session-menu-delete'),
+                              ),
+                            ),
+                          if (canPin)
+                            PopupMenuItem<String>(
+                              value: _pinValue,
+                              child: Text(
+                                row.pinned
+                                    ? l10n.asstSessionUnpin
+                                    : l10n.asstSessionPin,
+                                key: const ValueKey('session-menu-pin'),
                               ),
                             ),
                         ],
@@ -389,6 +421,18 @@ class _SessionRowView extends StatelessWidget {
       children: [
         Row(
           children: [
+            // A pinned session says so without a badge that shouts: a small
+            // mark in front of the title.
+            if (row.pinned) ...[
+              Icon(
+                Icons.push_pin,
+                key: ValueKey('session-pin-${row.id}'),
+                size: 13,
+                color: theme.colorScheme.onSurfaceVariant,
+                semanticLabel: l10n.asstSessionPinned,
+              ),
+              const SizedBox(width: AppSpacing.xs),
+            ],
             Expanded(
               child: Text(
                 row.title,

@@ -2839,6 +2839,9 @@ export function LoadDesktopBotLooks(arg1:string,arg2:string,arg3:string):Promise
 export function SaveDesktopBotLook(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
 
 export function ClearDesktopBotLook(arg1:string,arg2:string):Promise<void>;
+export function LoadDesktopBotOrder(arg1:string):Promise<Array<string>>;
+export function SaveDesktopBotOrder(arg1:string,arg2:Array<string>):Promise<void>;
+export function ClearDesktopBotOrder(arg1:string):Promise<void>;
 
 export function MarkDesktopBotLookMigrated(arg1:string,arg2:string):Promise<void>;
 

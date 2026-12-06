@@ -245,6 +245,46 @@ func VoiceASR(pcm *C.char, pcmLen C.int) *C.char {
 	return C.CString(text)
 }
 
+// VoiceTTSBackend names the path the loaded Kokoro model runs on.
+//
+// Optional by design: a phone whose library predates this export keeps
+// working — the Dart side looks the symbol up defensively and shows no
+// fine-grained label instead of failing.
+//
+//export VoiceTTSBackend
+func VoiceTTSBackend() *C.char {
+	muTTS.Lock()
+	defer muTTS.Unlock()
+	if ttsMgr == nil {
+		return nil
+	}
+	label := ttsMgr.BackendLabel()
+	if label == "" {
+		return nil
+	}
+	return C.CString(label)
+}
+
+// VoiceASRBackend names the accelerator the loaded ASR model uses.
+//
+// Optional by design: a phone whose library predates this export keeps
+// working — the Dart side looks the symbol up defensively and shows no
+// fine-grained label instead of failing.
+//
+//export VoiceASRBackend
+func VoiceASRBackend() *C.char {
+	muASR.Lock()
+	defer muASR.Unlock()
+	if asrMgr == nil {
+		return nil
+	}
+	label := asrMgr.BackendLabel()
+	if label == "" {
+		return nil
+	}
+	return C.CString(label)
+}
+
 type simpleErr string
 
 func (e simpleErr) Error() string { return string(e) }

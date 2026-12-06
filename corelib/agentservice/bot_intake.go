@@ -740,6 +740,50 @@ func specContentDelegates(content string) bool {
 	return false
 }
 
+// specContentConfirms reports that the person told the assistant to go
+// ahead. The open point on a spec closes when the person answers it or hands
+// the choice back to the assistant. A plain go-ahead is the third way, and it
+// matters most for a permission-shaped gap: the bot asks "要直接跑吗?", the
+// person says "直接实现并重训", and without this rule the gap stays open, the
+// bot asks the same question again, and the run never starts. A negated
+// go-ahead ("先别开始") is not one.
+func specContentConfirms(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return false
+	}
+	// A question is not a go-ahead, however imperative its wording.
+	if strings.HasSuffix(trimmed, "?") || strings.HasSuffix(trimmed, "？") {
+		return false
+	}
+	flat := strings.Join(strings.Fields(strings.ToLower(trimmed)), "")
+	// "什么时候开始" asks about the start; it never grants it.
+	for _, ask := range []string{"什么时候", "啥时候", "何时", "why not", "why"} {
+		if strings.Contains(flat, ask) {
+			return false
+		}
+	}
+	for _, mark := range []string{
+		"直接开始", "直接做", "直接去", "直接跑", "直接改", "直接实现", "直接执行", "直接动手", "直接开始做",
+		"开始吧", "开工", "动手", "去做吧", "去干吧",
+		"就按", "就照", "照你说的", "按你说的", "照着做", "按着做",
+		"执行吧", "批准", "同意", "没问题", "就这样", "就这么办",
+		"goahead", "goforward", "doit", "justdoit", "proceed", "approved",
+	} {
+		for at := strings.Index(flat, mark); at >= 0; {
+			if !specDelegationNegated(flat, at) {
+				return true
+			}
+			next := strings.Index(flat[at+len(mark):], mark)
+			if next < 0 {
+				break
+			}
+			at += len(mark) + next
+		}
+	}
+	return false
+}
+
 // specDelegationNegated reports that a negation sits just ahead of the mark:
 // "不要你自己决定" or "不许你看着办" forbids the assistant's own choice, the
 // opposite of a delegation. The lookback stays short so "我不想自己定" — the
@@ -1041,8 +1085,16 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
 	closes := gap != "" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == ""
-	if !closes && gap != "" && specContentDelegates(content) {
-		closes = true
+	if !closes && gap != "" {
+		if specContentDelegates(content) {
+			closes = true
+		} else if specContentConfirms(content) {
+			// A go-ahead settles the open point the way a delegation does.
+			// Without it a permission-shaped gap ("要不要直接跑?") is never
+			// closed by the very sentence that grants the permission: the bot
+			// asks again, no run starts, and the work never advances.
+			closes = true
+		}
 	}
 	if gap != "" && !closes {
 		force := strings.EqualFold(out.Phase, "execute") || !specGapAnswered(card, gap, content)
@@ -1334,7 +1386,7 @@ var SpecRefineBudget = 20 * time.Second
 
 const specRefineSystem = `You write the hidden task spec for one desktop bot. The person does not see this. Return one JSON object and nothing else. The object has one string field, instruction.
 
-instruction is the whole spec in the language of the latest message. Use these labels, each on its own line: 目标, 约束, 完成标准, 还缺. 目标 is the outcome. 约束 is what must not be done, from what was already said. 完成标准 is how the finished job is checked. 还缺 is the one fact only this person knows, or empty when nothing is missing. Website account, login, verification, and publish-versus-draft points are not 还缺: use the account already signed in on the bot's desktop, let execution discover login or verification walls, and treat 发到/发布/发帖/post/publish as public publishing unless the person explicitly said 草稿/draft. Keep every fact already written under 目标, 约束, and 完成标准. While 还缺 is open, put the latest message on the 这次补充 line only. Leave 目标, 约束, 完成标准, and the open 还缺 as they are. Keep a 这次补充 line that is already written. A line under 这次补充 does not by itself close 还缺. Do not drop 目标 or 完成标准 that are already written. Do not clear an open 还缺. Do not invent sites, files, or steps they did not ask for. Do not say 规划模式, 規劃模式, or plan mode.`
+instruction is the whole spec in the language of the latest message. Use these labels, each on its own line: 目标, 约束, 完成标准, 还缺. 目标 is the outcome. 约束 is what must not be done, from what was already said. 完成标准 is how the finished job is checked. 还缺 is the one fact only this person knows, or empty when nothing is missing. 还缺 is never a permission question: whether to go ahead, whether to run it now, whether it may be done (是否、要不要、可以吗、行吗) is not a missing fact, because the person already said go ahead when they wanted the work done. Website account, login, verification, and publish-versus-draft points are not 还缺: use the account already signed in on the bot's desktop, let execution discover login or verification walls, and treat 发到/发布/发帖/post/publish as public publishing unless the person explicitly said 草稿/draft. Keep every fact already written under 目标, 约束, and 完成标准. While 还缺 is open, put the latest message on the 这次补充 line only. Leave 目标, 约束, 完成标准, and the open 还缺 as they are. Keep a 这次补充 line that is already written. A line under 这次补充 does not by itself close 还缺. Do not drop 目标 or 完成标准 that are already written. Do not clear an open 还缺. Do not invent sites, files, or steps they did not ask for. Do not say 规划模式, 規劃模式, or plan mode.`
 
 // specRefineNoDesktopClause keeps a computerless bot's card off the surface
 // the intake prompt must not name either.

@@ -470,3 +470,6 @@ tmp-review-wrapper.txt
 /build/maclawsrv_deploy/
 maclaw-hub-linux
 build/linux_deploy/
+
+# 本地 deploy 产物目录（hub/maclawsrv/desktopd 二进制，184MB 级），不得入库
+/build/deploy/bin/

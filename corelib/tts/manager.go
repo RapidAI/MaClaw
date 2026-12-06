@@ -91,6 +91,21 @@ func NewKokoroManager(modelPath, voiceDir, voiceID string) *Manager {
 	return &Manager{kokoro: mm}
 }
 
+// BackendLabel reports the path the loaded model runs on.
+//
+// Empty when no model is in memory: the answer would be a guess, and a
+// guess on a diagnostics screen is worse than no answer.
+func (mgr *Manager) BackendLabel() string {
+	if mgr == nil || mgr.kokoro == nil {
+		return ""
+	}
+	rt, ok := mgr.kokoro.Peek()
+	if !ok || rt == nil || rt.Model == nil {
+		return ""
+	}
+	return rt.Model.BackendLabel()
+}
+
 // SetUnloadDelay configures idle timeout before model is unloaded.
 func (mgr *Manager) SetUnloadDelay(d time.Duration) {
 	if mgr == nil {

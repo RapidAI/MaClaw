@@ -158,19 +158,29 @@ func (s *Service) SetPrimaryBot(ctx context.Context, tenantID, userID, botID str
 	userID = strings.TrimSpace(userID)
 	botID = strings.TrimSpace(botID)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	if !botOwned(rec.Bots, userID, botID) {
+		s.mu.Unlock()
 		return ErrNotFound
 	}
 	if rec.PrimaryBot == nil {
 		rec.PrimaryBot = map[string]string{}
 	}
 	rec.PrimaryBot[userID] = botID
-	return s.save(ctx, tenantID, rec)
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+	// Every instance carries a roster that marks the primary bot. Push it
+	// before the person talks to the account through IM, so the channel
+	// answers with the bot that is primary now.
+	s.refreshBotTeamMetadataNow(tenantID, userID)
+	return nil
 }
 
 func botsOwnedBy(bots []Bot, userID string) []Bot {

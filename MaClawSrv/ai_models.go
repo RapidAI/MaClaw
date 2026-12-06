@@ -403,6 +403,12 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 	// A check goal a later step reopened is measured again first, while
 	// the round's desktop is still bound, so the outcome is measured.
 	desktopRecRecheckAtEnd(ctx, run.ID)
+	// The sentence the model sent to the person while the round was still
+	// running. The host stamps its own receipt on the same field below, so
+	// this is the only place that can tell the two apart.
+	if msg.Metadata != nil {
+		desktopNoteModelSentToUser(run.ID, msg.Metadata["send_to_user"])
+	}
 	var out map[string]string
 	if desktopPostHasNoDesktop(run.Metadata, inst.Metadata) {
 		out = noDesktopTaskOutcomeMetadata(msg)
@@ -417,6 +423,20 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 		}
 		// Only the declared sentence is shown. The finish note stays off it.
 		out["send_to_user"] = sentence
+	}
+	// A machine round shows the person the model's own sentence. The receipt
+	// template would put 「做成了。」 in front of it, and the person read a
+	// machine receipt instead of a message (2026-12-06, 小模型训练). This is
+	// the last word on the field: neither the receipt template nor the
+	// model's own declaration may put a host stamp in front of it.
+	if desktopRunIsScheduleOrigin(&run) {
+		if own := desktopMachineSentenceFrom(&msg, sentence); own != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out["send_to_user"] = own
+			out["send_to_user_kind"] = "report"
+		}
 	}
 	if s != nil && out != nil && out["outcome_next"] == "improve" {
 		plan := out["outcome_plan"]

@@ -80,6 +80,15 @@ func (s *Service) RegisterLocalBot(ctx context.Context, tenantID, userID string,
 			caps = append(caps, c)
 		}
 	}
+	// A new local bot joins the team, so the roster the IM channel reads
+	// has to learn it. The refresh runs after the lock is released, so it
+	// is registered first.
+	teamChanged := false
+	defer func() {
+		if teamChanged {
+			s.refreshBotTeamMetadataNow(tenantID, userID)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
@@ -110,7 +119,11 @@ func (s *Service) RegisterLocalBot(ctx context.Context, tenantID, userID string,
 	}
 	b := LocalBot{ID: id, Owner: userID, Name: name, Device: device, Capabilities: caps, CreatedAt: now, SeenAt: now}
 	rec.LocalBots = append(rec.LocalBots, b)
-	return b, s.save(ctx, tenantID, rec)
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		return LocalBot{}, err
+	}
+	teamChanged = true
+	return b, nil
 }
 
 // ListLocalBots returns this user's local bots.
@@ -138,6 +151,14 @@ func (s *Service) RemoveLocalBot(ctx context.Context, tenantID, userID, id strin
 	if s == nil {
 		return ErrSettingsUnavailable
 	}
+	// The removed bot is still in the roster every instance carries. The
+	// refresh runs after the lock is released, so it is registered first.
+	teamChanged := false
+	defer func() {
+		if teamChanged {
+			s.refreshBotTeamMetadataNow(tenantID, userID)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, strings.TrimSpace(userID))
@@ -157,5 +178,9 @@ func (s *Service) RemoveLocalBot(ctx context.Context, tenantID, userID, id strin
 		return ErrNoSuchBot
 	}
 	rec.LocalBots = kept
-	return s.save(ctx, tenantID, rec)
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		return err
+	}
+	teamChanged = true
+	return nil
 }

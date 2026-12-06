@@ -17,15 +17,66 @@ describe('capReasoningForDisplay', () => {
         expect(capReasoningForDisplay(exact).length).toBe(REASONING_DISPLAY_MAX_CHARS);
     });
 
-    it('keeps the tail, because thinking models put the conclusion last', () => {
+    it('keeps the head and the tail, because the head states the plan', () => {
         const head = 'A'.repeat(REASONING_DISPLAY_MAX_CHARS);
         const tail = 'FINAL_ANSWER_TAIL';
         const capped = capReasoningForDisplay(head + tail);
 
         expect(capped.length).toBeLessThan(REASONING_DISPLAY_MAX_CHARS + 16);
         expect(capped.endsWith(tail)).toBe(true);
-        // The head is what gets dropped.
-        expect(capped.startsWith('…')).toBe(true);
+        // The head is kept: it is the plan the user re-reads.
+        expect(capped.startsWith('A')).toBe(true);
+        // The middle is what gets dropped, and it says so.
+        expect(capped).toContain('\n…\n');
+    });
+
+    it('drops a head cut inside a code fence so the tail still renders', () => {
+        const source = 'before\n```js\n' + 'x'.repeat(REASONING_DISPLAY_MAX_CHARS) + '\nFINAL_TAIL';
+        const capped = capReasoningForDisplay(source);
+
+        expect(capped.endsWith('FINAL_TAIL')).toBe(true);
+        // The unfinished fence is gone, so the tail is not swallowed by it.
+        expect(capped).not.toContain('```');
+    });
+
+    it('drops an unbalanced fence in the tail so the conclusion is not swallowed', () => {
+        const source = '```js\n' + 'x'.repeat(20_000) + '\n```\nFINAL_TAIL';
+        const capped = capReasoningForDisplay(source);
+
+        expect(capped.endsWith('FINAL_TAIL')).toBe(true);
+        // An unterminated fence runs to the end of the text, so the
+        // conclusion would be painted as code instead of prose.
+        expect(capped).not.toContain('```');
+    });
+
+    it('keeps a balanced fence pair in the tail', () => {
+        const source = 'A'.repeat(9_000) + 'B'.repeat(7_000) + '```\ncode\n```';
+        const capped = capReasoningForDisplay(source);
+
+        // Two fences are balanced: the block they open still closes.
+        expect((capped.match(/```/g) || [])).toHaveLength(2);
+        expect(capped.endsWith('```')).toBe(true);
+    });
+
+    it('drops the odd fence marker in a tail that carries several fences', () => {
+        const source = 'A'.repeat(9_000) + 'B'.repeat(7_000) + '```\ncode\n```\ntail\n```';
+        const capped = capReasoningForDisplay(source);
+
+        // Three fences are one too many. The lonely marker goes, so the words
+        // after it are not swallowed by an unterminated block.
+        expect((capped.match(/```/g) || [])).toHaveLength(2);
+        expect(capped.trimEnd().endsWith('tail')).toBe(true);
+    });
+
+    it('keeps the tail when the head lands inside a table', () => {
+        const source = '| a | b |\n| --- | --- |\n' + '| x | y |\n'.repeat(3_000) + 'FINAL_TAIL';
+        const capped = capReasoningForDisplay(source);
+
+        // The table head survives, the tail survives, and the middle is
+        // marked — a cut inside a table breaks the table, not the trail.
+        expect(capped.startsWith('| a | b |')).toBe(true);
+        expect(capped.endsWith('FINAL_TAIL')).toBe(true);
+        expect(capped).toContain('\n…\n');
     });
 
     it('bounds a megabyte-sized trail by three orders of magnitude', () => {

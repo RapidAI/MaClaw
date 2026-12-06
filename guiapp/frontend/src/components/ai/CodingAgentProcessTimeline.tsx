@@ -5,11 +5,13 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
 import { CodingAgentProcessChevron, CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
+import { isTranscriptToolCallText, parseAssistantToolStatus, sessionToolIconKind } from "./assistantToolCall";
 import {
     CodingAgentTimelineProgressItem,
     codingAgentProcessSummaryText,
     codingProcessDiffCheckDisplay,
     codingProcessTimelineVisibility,
+    parseCodingAgentProgress,
     type CodingAgentProcessSummaryItem,
     type CodingProcessTimelineVisibility,
 } from "./CodingAgentProgressStatus";
@@ -42,6 +44,130 @@ const EMPTY_TIMELINE_VISIBILITY: CodingProcessTimelineVisibility = {
     hidden: new Set<number>(),
     notes: new Map<number, string>(),
 };
+
+/** Longest tool operand a row shows before it ellipsises. */
+const TOOL_ROW_OBJECT_MAX = 88;
+
+/**
+ * The goal of the round. A coding turn states it in its task status, so the
+ * trail can name what it works on before the process starts.
+ *
+ * Only a coding event names the round — a styled tool row does not — so the
+ * scan skips those rows instead of spending its budget on them. The row
+ * budget keeps a long trail from paying a JSON parse per row on every
+ * render.
+ */
+const GOAL_SCAN_ROWS = 12;
+
+function codingProcessTimelineGoal(items: CodingAgentTimelineItem[]): string {
+    let fallback = "";
+    let scanned = 0;
+    for (const item of items) {
+        if (item.kind !== "progress" || !item.content) continue;
+        // A styled tool row does not name the round, so it does not spend
+        // the budget: the goal event behind a head of tool rows is still
+        // found. Only a coding event costs a JSON parse.
+        if (!item.content.startsWith("Coding Agent")) continue;
+        if (scanned >= GOAL_SCAN_ROWS) break;
+        scanned += 1;
+        const progress = parseCodingAgentProgress(item.content);
+        if (!progress) continue;
+        const title = (progress.title || "").trim();
+        if (!title) continue;
+        const event = (progress.event || "").trim().toLowerCase();
+        if (event === "task_status" || !event) return title;
+        if (!fallback) fallback = title;
+    }
+    return fallback;
+}
+
+/** The hover tooltip of the goal row. A long request is cut so the tooltip stays readable. */
+const GOAL_TOOLTIP_MAX = 300;
+
+function codingProcessGoalTooltip(text: string): string {
+    const runes = Array.from(text);
+    return runes.length > GOAL_TOOLTIP_MAX ? runes.slice(0, GOAL_TOOLTIP_MAX).join("") + "\u2026" : text;
+}
+
+/**
+ * The operand of a styled tool row: the command or the file the tool
+ * touched. The tool name keeps its own column, so an empty detail leaves
+ * the name alone.
+ */
+function codingProcessToolObjectText(detail: string): string {
+    const line = (detail || "")
+        .split(/\r?\n/)
+        .map((part) => part.trim())
+        .find(Boolean);
+    if (!line) return "";
+    const runes = Array.from(line);
+    return runes.length > TOOL_ROW_OBJECT_MAX ? runes.slice(0, TOOL_ROW_OBJECT_MAX - 1).join("") + "\u2026" : line;
+}
+
+/**
+ * A styled tool row starts with the marker; a coding event never does. The
+ * cheap head check keeps a long trail from parsing every row on every
+ * render — the exact predicate still decides what the row paints.
+ */
+function isStyledToolRowText(content: string): boolean {
+    const head = content.slice(0, 8).trimStart();
+    return head.startsWith("工具") || head.toLowerCase().startsWith("tool");
+}
+
+/**
+ * The newest styled tool row of a session turn. A session turn publishes the
+ * line when the tool starts, so while the round is still in flight that row
+ * is the call that runs now. The trail owns the tool rows, so the running
+ * mark belongs here — the bubble's live ticker stays suppressed for a call
+ * the trail already lists.
+ */
+function codingProcessRunningToolIndex(items: CodingAgentTimelineItem[], hidden: ReadonlySet<number>): number {
+    for (let index = items.length - 1; index >= 0; index--) {
+        if (hidden.has(index)) continue;
+        const item = items[index];
+        if (item.kind !== "progress" || !item.content) continue;
+        if (!isStyledToolRowText(item.content)) continue;
+        if (!isTranscriptToolCallText(item.content)) continue;
+        return index;
+    }
+    return -1;
+}
+
+/**
+ * One styled tool row of a session turn ("工具 · action (name)"). A coding
+ * turn reports its tools as coding events, but a session turn sends only
+ * these rows — without them the trail would lose every tool it ran.
+ */
+function CodingAgentTimelineToolRow({ content, running = false }: { content: string; running?: boolean }): React.ReactElement | null {
+    const call = parseAssistantToolStatus(content);
+    if (!call) return null;
+    const iconKind = sessionToolIconKind(call) || "other";
+    const verb = (call.action || call.name || "").trim();
+    const object = codingProcessToolObjectText(call.detail);
+    return (
+        <div
+            className="caps-process-row"
+            data-testid="coding-agent-tool-row"
+            data-tool-name={call.name}
+            data-process-kind={iconKind}
+            data-running={running ? "true" : undefined}
+        >
+            <span className="caps-process-icon" aria-hidden="true">
+                <CodingAgentProcessIcon kind={iconKind} />
+            </span>
+            <span className="caps-process-body">
+                <span className="caps-process-verb">{verb}</span>
+                <span className="caps-process-tool-name">{call.name}</span>
+                {object ? <span className="caps-process-object" title={object}>{object}</span> : null}
+            </span>
+            {running ? (
+                <span className="caps-process-trail">
+                    <span className="caps-process-live-dot" data-testid="coding-agent-process-live-dot" />
+                </span>
+            ) : null}
+        </div>
+    );
+}
 
 /**
  * A thought token must not reparse tool payloads. Visibility only changes
@@ -183,6 +309,7 @@ export function CodingAgentProcessTimeline({
     liveLabel,
     liveObject,
     live = false,
+    goalText,
 }: {
     items: CodingAgentTimelineItem[];
     theme: Theme;
@@ -192,6 +319,13 @@ export function CodingAgentProcessTimeline({
     liveObject?: string;
     /** True while this assistant turn is still in flight. */
     live?: boolean;
+    /**
+     * The request the person typed for this round. It names the goal
+     * better than the trail's task title (a plan step, a rewritten
+     * prompt), so it wins when it is there. An empty value falls back to
+     * the title the trail itself carries.
+     */
+    goalText?: string;
 }): React.ReactElement {
     // The tool rows stay listed. The summary line at the end is closing
     // information, not a switch that hides the process; the user can still
@@ -210,12 +344,28 @@ export function CodingAgentProcessTimeline({
         }
     }
     const visibility = useCodingProcessTimelineVisibility(items);
+    // While the round is in flight, the newest styled tool row is the call
+    // that runs now. The trail owns the tool rows, so the running mark
+    // belongs on the row instead of on a second copy in the bubble.
+    const runningToolIndex = live ? codingProcessRunningToolIndex(items, visibility.hidden) : -1;
     // The sheen string is the thinking label only while this thought is the
     // current activity. "正在调用工具" and a dropped label are not thinking.
     const thoughtLive = lastThinkingIndex >= 0
         && liveLabel === localizeText(lang, "Thinking", "正在思考", "正在思考");
+    // The goal names the round and stays put while the rows fold: a folded
+    // trail still says what it was for. The user's own request wins over the
+    // task title the trail carries; the title is the fallback for a round
+    // that has no user row.
+    const trailGoal = React.useMemo(() => codingProcessTimelineGoal(items), [items]);
+    const goal = (goalText || "").trim() || trailGoal;
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={shown ? "true" : "false"}>
+            {goal ? (
+                <div className="caps-process-goal" data-testid="coding-agent-process-goal">
+                    <span className="caps-process-goal-label">{localizeText(lang, "Goal", "目标", "目標")}</span>
+                    <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goal}</span>
+                </div>
+            ) : null}
             {shown ? items.map((item, index) => {
                 if (visibility.hidden.has(index)) return null;
                 const checkNote = visibility.notes.get(index);
@@ -241,15 +391,24 @@ export function CodingAgentProcessTimeline({
                                     durationMs={thoughtDurationMs(items, index, visibility.hidden)}
                                 />
                             )
-                            : (
-                                <CodingAgentTimelineProgressItem
-                                    id={item.id}
-                                    content={item.content}
-                                    timestamp={item.timestamp}
-                                    theme={theme}
-                                    lang={lang}
-                                />
-                            )}
+                            // The cheap head check first: a coding event row
+                            // is the common case and must not pay a parse.
+                            : isStyledToolRowText(item.content) && isTranscriptToolCallText(item.content)
+                                ? (
+                                    // A session turn reports its tools as styled
+                                    // rows. They carry no coding event, so the
+                                    // progress feed would drop them.
+                                    <CodingAgentTimelineToolRow content={item.content} running={index === runningToolIndex} />
+                                )
+                                : (
+                                    <CodingAgentTimelineProgressItem
+                                        id={item.id}
+                                        content={item.content}
+                                        timestamp={item.timestamp}
+                                        theme={theme}
+                                        lang={lang}
+                                    />
+                                )}
                     </Fragment>
                 );
             }) : null}

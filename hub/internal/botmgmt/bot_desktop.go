@@ -299,6 +299,9 @@ func (s *Service) setBotDesktopMode(ctx context.Context, tenantID, botID, mode s
 	if err := s.syncBotDesktopMetadata(ctx, tenantID, bot.ID); err != nil {
 		return Bot{}, err
 	}
+	// The desktop mode is a line of the roster every instance carries, so
+	// the whole team learns that this bot moved.
+	s.refreshBotTeamMetadataNow(tenantID, bot.OwnerUserID)
 	return bot, nil
 }
 

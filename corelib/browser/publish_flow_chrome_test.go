@@ -163,6 +163,24 @@ func fixtureTab(t *testing.T, addr, url string) *fixtureDriver {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// Chrome opens a new tab on about:blank and starts the requested
+	// navigation a moment later; document.readyState is "complete" on that
+	// blank page, so the poll above returns before the tab has gone anywhere.
+	// A run that starts then still sees about:blank and misses the page it
+	// was meant to start from (a restored draft, an earlier result page):
+	// TestPublishD95FreshEditorPictureInputAndCover found its old draft
+	// "reused" only because the tab had not arrived yet. Wait for a real
+	// document (a redirect counts: the wait is on the state, not the URL).
+	if url != "" && url != "about:blank" {
+		for i := 0; i < 100; i++ {
+			raw, _ := c.Send("Runtime.evaluate", map[string]interface{}{"expression": "document.readyState + ' ' + location.href", "returnByValue": true}, 5*time.Second)
+			if strings.Contains(string(raw), "complete") && !strings.Contains(string(raw), "about:blank") {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 	return d
 }
 

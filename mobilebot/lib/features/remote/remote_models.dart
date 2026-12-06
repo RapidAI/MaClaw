@@ -3,6 +3,7 @@
 /// `guiapp/remote_control.go` (task snapshots, dir listings, file payloads).
 library;
 
+import '../../core/app_links.dart';
 import '../../core/json_safe.dart';
 import '../../l10n/gen/app_localizations.dart';
 import 'remote_attachments.dart';
@@ -21,6 +22,55 @@ class RcMachine {
     id: syncText(json['id']),
     name: syncText(json['name']),
     online: json['online'] == true,
+  );
+}
+
+/// The query keys a remote task link carries.
+///
+/// The writer of the link and the reader of the route must agree on them,
+/// so they live here, next to the models they name.
+const remoteTaskGrantKey = linkGrantKey;
+const remoteTaskPathKey = linkPathKey;
+const remoteTaskNameKey = linkNameKey;
+
+/// The grant with this id, or null when it is gone.
+RcGrant? pickRemoteGrant(List<RcGrant> grants, String id) {
+  if (id.isEmpty) return null;
+  for (final grant in grants) {
+    if (grant.id == id) return grant;
+  }
+  return null;
+}
+
+/// The title of the task at this path.
+///
+/// The task list knows it; when the task is gone the link's own name is all
+/// that is left.
+String remoteTaskTitle(List<RemoteTask> tasks, String path, String fallback) {
+  for (final task in tasks) {
+    if (task.path == path) return task.title;
+  }
+  return fallback;
+}
+
+/// Rebuilds a remote task from a link.
+///
+/// Null when the grant is gone, or when the link names no task at all — an
+/// empty task path would open a conversation that is not there.
+({RcGrant grant, String taskPath, String taskName})? pickRemoteTaskLink({
+  required List<RcGrant> grants,
+  required List<RemoteTask> tasks,
+  required String grantId,
+  required String taskPath,
+  required String taskName,
+}) {
+  if (taskPath.isEmpty) return null;
+  final grant = pickRemoteGrant(grants, grantId);
+  if (grant == null) return null;
+  return (
+    grant: grant,
+    taskPath: taskPath,
+    taskName: remoteTaskTitle(tasks, taskPath, taskName),
   );
 }
 

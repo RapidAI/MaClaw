@@ -15,7 +15,7 @@ import 'bot_api.dart';
 import 'bot_desktop_android.dart';
 import '../../core/locale.dart';
 import '../../core/theme.dart';
-import '../../core/ui_kit.dart' show BrandMark, EmptyState;
+import '../../core/ui_kit.dart' show AppLoading, BrandMark, EmptyState;
 import 'bot_models.dart';
 import 'bots_controller.dart';
 import 'desktop_wake_text.dart';
@@ -851,7 +851,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
       );
     }
     if (!_loadedOnce && _error.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return const AppLoading();
     }
     return EmptyState(
       icon: Icons.desktop_access_disabled_outlined,

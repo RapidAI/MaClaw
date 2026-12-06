@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_update.dart';
 import '../../core/locale.dart';
 import '../../core/theme.dart';
+import '../../core/ui_kit.dart';
 
 /// 检查更新 bottom sheet — Android only (iOS has no sideload channel; the
 /// caller hides the entry there). Mirrors the desktop update dialog: check →
@@ -193,7 +194,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
           switch (_phase) {
             _Phase.checking => const Padding(
               padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-              child: Center(child: CircularProgressIndicator()),
+              child: AppLoading(),
             ),
             _Phase.upToDate => Column(
               children: [

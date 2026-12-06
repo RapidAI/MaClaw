@@ -612,6 +612,29 @@ func (m *srvIMGatewayManager) handleIncomingMessage(parent context.Context, p ag
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	// The account's bot team answers this channel. The bot that answers is
+	// the account's primary bot until the person picks another one with
+	// /bot <name>; /bots lists the team.
+	clientMessageID := strings.TrimSpace(msg.ClientEventID)
+	if clientMessageID == "" {
+		clientMessageID = srvIMMessageID(platform, contactID, time.Now(), text, msg.MediaType, msg.MediaName, msg.MediaBytes)
+	}
+	// The media the person sent is built before the bridge: the bot has
+	// to get the file itself, not only the words.
+	var attachments []agent.MessageAttachment
+	if att, ok := srvIMTrustedIncomingAttachment(platform, msg); ok {
+		attachments = []agent.MessageAttachment{att}
+	}
+	if reply, handled, err := srvIMDeliverToBot(ctx, m.svc, p, platform, contactID, text, clientMessageID, attachments...); handled {
+		if err != nil {
+			m.reply(ctx, p, expected, msg, "消息没有送达 bot："+err.Error())
+			return
+		}
+		if strings.TrimSpace(reply) != "" {
+			m.reply(ctx, p, expected, msg, reply)
+		}
+		return
+	}
 	instanceID, err := m.ensureInstance(ctx, p, platform)
 	if err != nil {
 		m.reply(ctx, p, expected, msg, fmt.Sprintf("%s channel is not ready: %s", platform, err.Error()))
@@ -642,10 +665,6 @@ func (m *srvIMGatewayManager) handleIncomingMessage(parent context.Context, p ag
 	if dest := agentservice.TrustedChannelDestinationID(extra, map[string]string{"contact_id": contactID}); dest != "" {
 		extra["destination_id"] = dest
 	}
-	clientMessageID := strings.TrimSpace(msg.ClientEventID)
-	if clientMessageID == "" {
-		clientMessageID = srvIMMessageID(platform, contactID, time.Now(), text, msg.MediaType, msg.MediaName, msg.MediaBytes)
-	}
 	metadata := agentservice.IMMessageMetadata(agentservice.IMMessageMetadataInput{Platform: platform, ContactID: contactID, Extra: extra})
 	sendInput := agentservice.SendMessageInput{
 		AgentID:          srvIMSessionAgent,
@@ -657,8 +676,8 @@ func (m *srvIMGatewayManager) handleIncomingMessage(parent context.Context, p ag
 		ClientSessionKey: platform + ":" + contactID,
 		ClientMessageID:  clientMessageID,
 	}
-	if att, ok := srvIMTrustedIncomingAttachment(platform, msg); ok {
-		sendInput.Attachments = []agent.MessageAttachment{att}
+	if len(attachments) > 0 {
+		sendInput.Attachments = attachments
 	}
 	_, _, assistant, err := m.svc.SendMessage(ctx, p, instanceID, sendInput)
 	if errors.Is(err, agentservice.ErrInstanceNotFound) {

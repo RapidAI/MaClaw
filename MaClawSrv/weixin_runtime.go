@@ -306,6 +306,27 @@ func (m *srvWeixinGatewayManager) handleIncomingMessage(parent context.Context, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	// The account's bot team answers this channel. The bot that answers is
+	// the account's primary bot until the person picks another one with
+	// /bot <name>; /bots lists the team.
+	clientMessageID := srvWeixinClientMessageID(msg, text)
+	// The media the person sent is built before the bridge: the bot has
+	// to get the file itself, not only the words.
+	var attachments []agent.MessageAttachment
+	if att, ok := srvWeixinTrustedIncomingAttachment(msg); ok {
+		attachments = []agent.MessageAttachment{att}
+	}
+	if reply, handled, err := srvIMDeliverToBot(ctx, m.svc, p, "weixin", msg.FromUserID, text, clientMessageID, attachments...); handled {
+		if err != nil {
+			m.reply(ctx, p, expected, msg, "消息没有送达 bot："+err.Error())
+			return
+		}
+		if strings.TrimSpace(reply) != "" {
+			m.reply(ctx, p, expected, msg, reply)
+			m.replyVoiceIfEnabled(ctx, p, expected, msg, reply, cfg, srvWeixinIncomingIsVoice(msg))
+		}
+		return
+	}
 	instanceID, err := m.ensureWeixinInstance(ctx, p)
 	if err != nil {
 		m.reply(ctx, p, expected, msg, "WeChat channel is not ready: "+err.Error())
@@ -335,10 +356,10 @@ func (m *srvWeixinGatewayManager) handleIncomingMessage(parent context.Context, 
 		Metadata:         metadata,
 		SessionMetadata:  metadata,
 		ClientSessionKey: "weixin:" + msg.FromUserID,
-		ClientMessageID:  srvWeixinClientMessageID(msg, text),
+		ClientMessageID:  clientMessageID,
 	}
-	if att, ok := srvWeixinTrustedIncomingAttachment(msg); ok {
-		sendInput.Attachments = []agent.MessageAttachment{att}
+	if len(attachments) > 0 {
+		sendInput.Attachments = attachments
 	}
 	_, _, assistant, err := m.svc.SendMessage(ctx, p, instanceID, sendInput)
 	if errors.Is(err, agentservice.ErrInstanceNotFound) {

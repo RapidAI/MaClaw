@@ -26,14 +26,21 @@ import '../../core/providers.dart' show sessionProvider;
 import '../../core/voice_engine.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart'
-    show AppBadge, EmptyState, linkifyMarkdownUrls, openExternalUrl;
+    show
+        AppBadge,
+        AppLoading,
+        EmptyState,
+        SkeletonList,
+        linkifyMarkdownUrls,
+        openExternalUrl;
 import '../bots/widgets.dart' show runStatusColor;
 import 'activity_rows.dart';
 import 'history_rows.dart';
 import 'remote_api.dart';
 import 'remote_attachments.dart';
 import 'remote_models.dart';
-import 'remote_screen.dart' show remoteApiProvider, remoteTasksProvider;
+import 'remote_screen.dart'
+    show remoteApiProvider, remoteTasksProvider, remoteTaskLocation;
 import 'viewer_reducer.dart';
 
 /// 远程任务详情。先 watch_task（stream_proto 2）再订阅账号 SSE。
@@ -1250,7 +1257,7 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const AppLoading()
           : _error.isNotEmpty
           ? EmptyState(
               icon: Icons.cloud_off_rounded,
@@ -1458,6 +1465,7 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
                       listenLocal: context.S.chatListenLocal,
                       recognizingSystem: context.S.chatRecognizingSystem,
                       recognizingLocal: context.S.chatRecognizingLocal,
+                      preparing: context.S.chatPreparingModel,
                     ),
                   ),
               ],
@@ -3059,7 +3067,7 @@ class _RemoteTaskDrawer extends ConsumerWidget {
           const Divider(height: 1),
           Expanded(
             child: tasks.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
+              loading: () => const SkeletonList(itemCount: 3, itemHeight: 56),
               error: (error, _) => Center(
                 child: Padding(
                   padding: const EdgeInsets.all(AppSpacing.lg),
@@ -3129,7 +3137,7 @@ class _RemoteTaskDrawer extends ConsumerWidget {
                           // 当前任务只收抽屉，不向栈上叠克隆屏。
                           if (task.path == currentTaskPath) return;
                           router.push(
-                            '/remote/task',
+                            remoteTaskLocation(grant.id, task.path, task.title),
                             extra: (
                               grant: grant,
                               taskPath: task.path,

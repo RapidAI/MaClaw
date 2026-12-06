@@ -11,6 +11,14 @@
   "errorRoomNotFound": "找不到这个房间",
   "backToRooms": "返回房间列表",
   "errorTaskNotFound": "找不到这个远程任务",
+  "deepLinkUnsupported": "这个链接指向的内容打不开",
+  "backToHome": "回到首页",
+  "deepLinkLoadFailed": "打不开：{reason}",
+  "@deepLinkLoadFailed": {
+    "placeholders": {
+      "reason": {}
+    }
+  },
   "backToRemote": "返回远程控制",
   "settingsLanguage": "语言 / Language",
   "languageSystem": "跟随系统",
@@ -783,6 +791,7 @@
   "chatListenLocal": "聆听中…·本地识别",
   "chatRecognizingSystem": "识别中…·系统识别",
   "chatRecognizingLocal": "识别中…·本地识别",
+  "chatPreparingModel": "正在准备本地模型…",
   "chatListenFallbackLocal": "系统识别不可用，已转本地识别",
   "talkHoldToSpeak": "按住说话",
   "talkReleaseToSend": "松开发送",
@@ -1095,6 +1104,36 @@
     }
   },
   "asstNoWeb": "未联网，仅基于模型知识",
+  "asstTaskQueued": "排队中",
+  "asstTaskRunning": "进行中",
+  "asstTaskCancelled": "已取消",
+  "asstTaskLost": "后台任务已失联",
+  "vsDiagnostics": "诊断",
+  "vsDiagEmpty": "还没有记录——先说一句话，或让助手读一段回复。",
+  "vsDiagRtf": "实时率",
+  "vsDiagInfer": "推理耗时",
+  "vsDiagReady": "合成就绪",
+  "vsDiagSpeed": "合成速度（字/秒）",
+  "vsDiagClear": "清空",
+  "vsDiagBackend": "后端",
+"vsAccelTitle": "硬件加速",
+"vsAccelAuto": "自动",
+"vsAccelCpu": "CPU",
+"vsAccelNpu": "NPU",
+"vsAccelNpuNotActive": "NPU 未生效，当前跑的是 {backend}",
+  "vsAccelSaveFailed": "偏好没能保存到本地引擎，这一档没有生效。",
+  "vsAccelFirstRunHint": "首次用本地识别会先编译加速模型，要等一会儿；想立刻开始就先选 CPU。CPU 会一直用到你改回自动或 NPU。",
+  "vsLiveTranscript": "实时转写",
+  "vsLiveTranscriptHint": "助手页说话时，识别出的文字实时显示在聊天里（系统识别可用）",
+"@vsAccelNpuNotActive": {
+  "placeholders": {
+    "backend": {
+      "type": "String"
+    }
+  }
+},
+  "asstEngineLocal": "本地识别",
+
   "asstToolCalled": "调用 {name}",
   "@asstToolCalled": {
     "placeholders": {
@@ -1119,6 +1158,11 @@
   "asstSessionDelete": "删除",
   "asstSessionDeleteConfirm": "删除这个会话？此操作不可撤销。",
   "asstSessionNameHint": "会话名称",
+  "asstSessionPin": "置顶",
+  "asstSessionUnpin": "取消置顶",
+  "asstSessionPinned": "已置顶",
+  "asstSessionLoadEarlier": "加载更早",
+  "asstSessionLoadEarlierFailed": "加载更早的历史失败",
   "asstSessionMain": "主会话",
   "asstSessionMessages": "{n} 条消息",
   "@asstSessionMessages": {
@@ -1203,14 +1247,15 @@
   "voiceStageUnpackVoices": "解压音色包",
   "voiceStageReady": "就绪",
   "voiceStageDownloadSenseVoice": "下载 SenseVoice 模型",
-  "voiceStageDownloadFailedRetry": "下载失败，稍后在语音引擎里重试：{error}",
-  "@voiceStageDownloadFailedRetry": {
+  "voiceStageDownloadFailed": "下载失败：{error}",
+  "@voiceStageDownloadFailed": {
     "placeholders": {
       "error": {
         "type": "String"
       }
     }
-  },
+  },  "voiceModelLoadTimeout": "本地模型加载超时，可稍后重试或改用系统识别",
+  "voiceTranscribeTimeout": "本地识别超时，请再说一次",
   "wakeNodeOffline": "这台内网电脑暂时连不上",
   "wakeNoFreeDisplay": "没有空闲的屏幕，请稍后再试",
   "wakeTimeout": "等了一分钟电脑仍没有起来",
@@ -1249,6 +1294,7 @@
   "speechCodeOnScreen": "，代码内容见屏幕，",
   "speechSummaryEnd": "……以上是要点，完整内容请看屏幕",
   "speechReplyTooLong": "……回复较长，完整内容请查看屏幕",
+  "speechMoreToRead": "……还有更多，要我继续念吗？",
   "updateDownloadFailed": "下载更新包失败：{error}",
   "@updateDownloadFailed": {
     "placeholders": {

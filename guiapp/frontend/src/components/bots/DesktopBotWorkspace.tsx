@@ -91,6 +91,9 @@ import {
     SetBotControlMode,
     ListDesktopBots,
     ListDesktopNodes,
+    LoadDesktopBotOrder,
+    SaveDesktopBotOrder,
+    ClearDesktopBotOrder,
     ListDesktopBotSchedules,
     ListDesktopBotTasks,
     ListDesktopBotActiveRuns,
@@ -210,6 +213,7 @@ import {
     type DesktopBotNoReading,
 } from './desktopBots';
 import { botWindowIsForeground, setBotWindowForeground, watchBotReplies } from './botUnread';
+import { applyBotOrder, botOrderIds, dropIndexForPointer, moveBotToIndex, sameBotOrder, sortBotsByName } from './desktopBotOrder';
 import { desktopBotCorrectAttachClaim } from './desktopBotDelivery';
 import { activeRunsOccupy, botBusyPhase, reattachStalePending } from './desktopBotBusy';
 import { BotChipContext, BotMessageBody, botMessageIsStructured, splitBotBeats } from './botMessageBody';
@@ -1583,6 +1587,9 @@ function copy(lang: string) {
             shared: (device: string) => `An MBot is a digital assistant stationed on the remote ${device.toLowerCase()} around the clock.`,
             empty: 'No MBots yet.',
             create: 'New',
+            sortByName: 'Sort by name',
+            reorderRow: 'Reorder',
+            reorderHint: 'Drag, or press the up and down arrow keys to move this row',
             rowActions: 'MBot actions',
             editInfo: 'Edit info',
             styleInfo: 'Character and voice',
@@ -1944,6 +1951,9 @@ ${command}`,
             shared: (device: string) => `MBot為24小時駐守遠端${device}上的數位助理。`,
             empty: '還沒有 MBot。',
             create: '新建',
+            sortByName: '按名字排序',
+            reorderRow: '拖動排序',
+            reorderHint: '拖動，或按 ↑/↓ 移動這一行',
             rowActions: '更多操作',
             editInfo: '編輯資訊',
             styleInfo: '性格與說話風格',
@@ -2299,6 +2309,9 @@ ${command}`,
         shared: (device: string) => `MBot为24小时驻守远程${device}上的数字助理。`,
         empty: '还没有 MBot。',
         create: '新建',
+        sortByName: '按名字排序',
+        reorderRow: '拖动排序',
+        reorderHint: '拖动，或按 ↑/↓ 移动这一行',
         rowActions: '更多操作',
         editInfo: '编辑信息',
         styleInfo: '性格与说话风格',
@@ -3217,6 +3230,30 @@ function RowActionIcon({ name }: { name: 'rename' | 'remove' | 'style' }) {
     );
 }
 
+// The handle that picks a row up. Six dots, the usual grip shape.
+function GripIcon() {
+    return (
+        <svg className="desktop-bot-workspace__grip-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <circle cx="6" cy="4" r="1.3" fill="currentColor" />
+            <circle cx="10" cy="4" r="1.3" fill="currentColor" />
+            <circle cx="6" cy="8" r="1.3" fill="currentColor" />
+            <circle cx="10" cy="8" r="1.3" fill="currentColor" />
+            <circle cx="6" cy="12" r="1.3" fill="currentColor" />
+            <circle cx="10" cy="12" r="1.3" fill="currentColor" />
+        </svg>
+    );
+}
+
+// The mark on the button that puts the list back in name order.
+function SortByNameIcon() {
+    return (
+        <svg className="desktop-bot-workspace__sort-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
+            <path d="M2 4.5h5.5M2 8.5h3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M11.5 3v9M8.5 9l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
 function MoreIcon() {
     return (
         <svg className="desktop-bot-workspace__action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -3431,10 +3468,21 @@ function desktopBotCrossVisibleText(kind: string, text: string, order: string): 
     return desktopBotCrossTargetText(kind, botFeedSummary(visible) || visible);
 }
 
-export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: string }) {
+// listCollapsed: the bots tab's sidebar collapse (header toggle / Ctrl+Shift+B)
+// tucks the WHOLE left toolbar away — nav rail AND this list pane. App passes
+// the shared navRailCollapsed state; the pane stays mounted (display:none) so
+// scroll position and row menus survive the expand.
+export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { lang: string; userId: string; listCollapsed?: boolean }) {
     const text = copy(lang);
     const { showConfirm, showAlert, showPrompt } = useDialog();
     const [bots, setBots] = useState<DesktopBot[]>([]);
+    // The order the person arranged by dragging. It is kept on this computer
+    // (desktop_bot_order.db), so the hub order stays as the hub has it and a
+    // create, a rename or a delete never undoes the arrangement.
+    const [botOrder, setBotOrder] = useState<string[]>([]);
+    // The order while a row is being dragged. Null when no drag is running.
+    const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+    const [draggingBotId, setDraggingBotId] = useState('');
     const [desktopNodes, setDesktopNodes] = useState<DesktopNodeConn[]>([]);
     const botsRef = useRef(bots);
     botsRef.current = bots;
@@ -6139,6 +6187,222 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         });
         return () => { loadGen.current += 1; };
     }, [userId]);
+
+    const listRef = useRef<HTMLUListElement | null>(null);
+    const dragPointerId = useRef<number | null>(null);
+    // The order while a drag runs. Pointer moves can arrive faster than React
+    // renders, so the live order is kept here as well: two moves in a row
+    // must not both start from the same stale list, or the row lands wrong.
+    const dragOrderRef = useRef<string[] | null>(null);
+    // The order the rows had when the drag started. A drag that ends where it
+    // started moves nothing, and nothing is written.
+    const dragStartOrderRef = useRef<string[] | null>(null);
+    // The order as it is stored on this computer. A failed write clears the
+    // note so the next attempt writes again.
+    const persistedOrderRef = useRef<string[] | null>(null);
+    // The row whose handle should hold the focus after a move. React moves
+    // the row's own node when the order changes, and the browser drops the
+    // focus to the page when the focused node is moved; the handle is given
+    // the focus back, so the arrow keys keep working after a move.
+    const pendingGripFocusRef = useRef<string | null>(null);
+
+    // The order this account arranged. An account that never dragged a row
+    // has none, and the list then reads as the name order.
+    useEffect(() => {
+        let cancelled = false;
+        setBotOrder([]);
+        // The old account's order says nothing about this one: forget it
+        // until the read comes back, so a drag here is never compared with it.
+        persistedOrderRef.current = null;
+        pendingGripFocusRef.current = null;
+        if (typeof LoadDesktopBotOrder !== 'function') return;
+        void Promise.resolve(LoadDesktopBotOrder(userId)).then(ids => {
+            if (cancelled) return;
+            const stored = Array.isArray(ids) ? ids.map(id => String(id || '').trim()).filter(Boolean) : [];
+            persistedOrderRef.current = stored;
+            setBotOrder(stored);
+        }).catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [userId]);
+
+    // The rows as they are shown: the arranged order while a drag is running,
+    // the stored order otherwise. The name order is the fallback.
+    const shownBots = useMemo(
+        () => applyBotOrder(bots, dragOrder || botOrder, lang),
+        [bots, botOrder, dragOrder, lang],
+    );
+
+    // The handle keeps the focus when its row moves. React moves the row's
+    // own DOM node when the order changes, and the browser drops the focus
+    // to the page when the focused node is moved (the HTML focus fixup
+    // rule), so the arrow keys would work exactly once. The handle is given
+    // the focus back right after the move.
+    useLayoutEffect(() => {
+        const botId = pendingGripFocusRef.current;
+        if (!botId) return;
+        pendingGripFocusRef.current = null;
+        const list = listRef.current;
+        if (!list) return;
+        for (const node of Array.from(list.querySelectorAll<HTMLElement>('.desktop-bot-workspace__grip'))) {
+            if (node.getAttribute('data-bot-id') !== botId) continue;
+            (node as HTMLButtonElement).focus({ preventScroll: true });
+            return;
+        }
+    }, [shownBots]);
+
+    // The order the rows are in, written to this computer. The list reads as
+    // the name order until the person arranges it, and a list that reads as
+    // the name order keeps no order of its own: a bot created later then
+    // lands in its name place instead of at the end.
+    //
+    // The order before the move is what a no-op is measured against, not the
+    // order that was written last: a click on the handle without a drag
+    // moves nothing and must write nothing, and a second key press while
+    // the first write is still on its way must still move the row.
+    const persistBotOrder = useCallback((ids: string[], previous?: string[] | null) => {
+        if (previous && sameBotOrder(ids, previous)) return;
+        const nameOrder = botOrderIds(sortBotsByName(bots, lang));
+        if (sameBotOrder(ids, nameOrder)) {
+            // The list reads as the name order, so it keeps no order of its
+            // own: the stored one goes, and a later bot lands in its name
+            // place instead of at the end.
+            setBotOrder([]);
+            const stored = persistedOrderRef.current;
+            if (!stored || stored.length === 0) return;
+            persistedOrderRef.current = [];
+            if (typeof ClearDesktopBotOrder !== 'function') return;
+            void Promise.resolve(ClearDesktopBotOrder(userId)).catch((error: unknown) => {
+                persistedOrderRef.current = null;
+                setListNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+            });
+            return;
+        }
+        setBotOrder(ids);
+        if (typeof SaveDesktopBotOrder !== 'function') return;
+        void Promise.resolve(SaveDesktopBotOrder(userId, ids)).then(
+            () => { persistedOrderRef.current = ids; },
+            (error: unknown) => {
+                persistedOrderRef.current = null;
+                setListNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+            },
+        );
+    }, [bots, lang, userId, text.unavailable]);
+
+    // Back to the name order. The stored order goes with it.
+    const resetBotOrder = useCallback(() => {
+        setBotOrder([]);
+        setDragOrder(null);
+        setDraggingBotId('');
+        dragPointerId.current = null;
+        dragOrderRef.current = null;
+        dragStartOrderRef.current = null;
+        pendingGripFocusRef.current = null;
+        persistedOrderRef.current = [];
+        if (typeof ClearDesktopBotOrder !== 'function') return;
+        void Promise.resolve(ClearDesktopBotOrder(userId)).catch((error: unknown) => {
+            // The list already reads as the name order. If the disk still
+            // holds the old one, it comes back on the next start — say so.
+            persistedOrderRef.current = null;
+            setListNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+        });
+    }, [userId, text.unavailable]);
+
+    // The rows on screen, top to bottom. The pointer belongs before the
+    // first row whose middle it has not passed.
+    const listRowMidpoints = useCallback(() => {
+        const list = listRef.current;
+        if (!list) return [] as number[];
+        return Array.from(list.querySelectorAll<HTMLElement>('[data-bot-row]')).map(row => {
+            const rect = row.getBoundingClientRect();
+            return rect.top + rect.height / 2;
+        });
+    }, []);
+
+    const onRowDragStart = useCallback((event: ReactPointerEvent<HTMLButtonElement>, botId: string) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const ids = botOrderIds(shownBots);
+        if (!ids.includes(botId)) return;
+        dragPointerId.current = event.pointerId;
+        dragOrderRef.current = ids;
+        dragStartOrderRef.current = ids;
+        setDraggingBotId(botId);
+        setDragOrder(ids);
+        // preventDefault stops the browser from selecting the text, but it
+        // also stops the handle from taking the focus: give the focus back so
+        // the arrow keys work right after a drag.
+        try { event.currentTarget.focus({ preventScroll: true }); } catch { /* no focus */ }
+        // The pointer is captured on the list, not on the handle: the rows
+        // move while the drag runs, and a captured handle would go with them.
+        try { listRef.current?.setPointerCapture(event.pointerId); } catch { /* no capture */ }
+    }, [shownBots]);
+
+    const onListDragMove = useCallback((event: ReactPointerEvent<HTMLUListElement>) => {
+        if (!draggingBotId || dragPointerId.current !== event.pointerId) return;
+        if (!Number.isFinite(event.clientY)) return;
+        const ids = dragOrderRef.current || dragOrder || [];
+        const from = ids.indexOf(draggingBotId);
+        if (from < 0) return;
+        const slot = dropIndexForPointer(listRowMidpoints(), event.clientY);
+        // The dragged row leaves the list first, so a slot below it moves up.
+        const target = from < slot ? slot - 1 : slot;
+        if (target === from) return;
+        const next = moveBotToIndex(ids, draggingBotId, target);
+        dragOrderRef.current = next;
+        setDragOrder(next);
+    }, [draggingBotId, dragOrder, listRowMidpoints]);
+
+    const onListDragEnd = useCallback((event: ReactPointerEvent<HTMLUListElement>) => {
+        if (!draggingBotId || dragPointerId.current !== event.pointerId) return;
+        const ids = dragOrderRef.current || dragOrder || [];
+        const previous = dragStartOrderRef.current;
+        dragPointerId.current = null;
+        dragOrderRef.current = null;
+        dragStartOrderRef.current = null;
+        setDraggingBotId('');
+        setDragOrder(null);
+        // The handle keeps the focus after the drag, so the arrow keys can
+        // carry on from where the drag left the row.
+        pendingGripFocusRef.current = draggingBotId;
+        // The capture goes last: releasing it fires lostpointercapture, and the
+        // drag is already over by then.
+        try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* no capture */ }
+        if (ids.length === 0) return;
+        persistBotOrder(ids, previous);
+    }, [draggingBotId, dragOrder, persistBotOrder]);
+
+    // A drag that does not end normally (the system took the pointer, the
+    // capture was lost) is dropped, not saved: the list goes back the way it
+    // was.
+    //
+    // The window's blur event is deliberately NOT watched here: it also fires
+    // when the focus moves inside the page, and the handle taking the focus
+    // during the drag would cancel the drag it just started. A window that
+    // really goes away releases the capture, and that arrives as
+    // lostpointercapture.
+    const cancelRowDrag = useCallback(() => {
+        if (dragPointerId.current === null) return;
+        dragPointerId.current = null;
+        dragOrderRef.current = null;
+        dragStartOrderRef.current = null;
+        setDraggingBotId('');
+        setDragOrder(null);
+    }, []);
+
+    // The keyboard path for the same arrangement: the handle takes the
+    // focus and the arrow keys move the row one place.
+    const moveRowWithKeyboard = useCallback((botId: string, delta: number) => {
+        const ids = botOrderIds(shownBots);
+        const from = ids.indexOf(botId);
+        if (from < 0) return;
+        const target = from + delta;
+        if (target < 0 || target >= ids.length) return;
+        // The handle holds the focus, and the move takes it away; it is given
+        // back once the row has moved.
+        pendingGripFocusRef.current = botId;
+        persistBotOrder(moveBotToIndex(ids, botId, target), ids);
+    }, [shownBots, persistBotOrder]);
 
     const screenIsStale = (sessionKey: string, requestId: string, inFlight?: PendingSend) => {
         const botId = sessionBotId(sessionKey, userId);
@@ -9605,7 +9869,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     return (
         <section
             ref={workspaceRef}
-            className={'desktop-bot-workspace' + (listResizing ? ' is-list-resizing' : '') + (identityDragging ? ' is-identity-dragging' : '')}
+            className={'desktop-bot-workspace' + (listResizing ? ' is-list-resizing' : '') + (identityDragging ? ' is-identity-dragging' : '') + (listCollapsed ? ' is-list-collapsed' : '')}
             data-testid="desktop-bot-workspace"
             data-user-id={userId}
             style={{ '--desktop-bot-list-width': `${listWidth}px` } as CSSProperties}
@@ -9668,6 +9932,18 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             ) : null}
                             <button type="button" className="desktop-bot-workspace__create" data-testid="desktop-bot-create" onClick={create}>{text.create}</button>
                             <button type="button" className="desktop-bot-workspace__settings" data-testid="desktop-bot-llm" aria-label={text.llmSettingsHint} title={text.llmSettingsHint} onClick={() => { void openLLMSettings(); }}>{text.llmSettings}</button>
+                            {botOrder.length > 0 ? (
+                                <button
+                                    type="button"
+                                    className="desktop-bot-workspace__sort-by-name"
+                                    data-testid="desktop-bot-sort-by-name"
+                                    aria-label={text.sortByName}
+                                    title={text.sortByName}
+                                    onClick={() => { resetBotOrder(); }}
+                                >
+                                    <SortByNameIcon />
+                                </button>
+                            ) : null}
                         </div>
                     </div>
                     <div className="desktop-bot-workspace__lede">
@@ -9690,13 +9966,46 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 {bots.length === 0 && !listFailed ? (
                     <p className="desktop-bot-workspace__empty" data-testid="desktop-bot-empty">{text.empty}</p>
                 ) : (
-                    <ul className="desktop-bot-workspace__list">
-                        {bots.map(bot => {
+                    <ul
+                        ref={listRef}
+                        className="desktop-bot-workspace__list"
+                        onPointerMove={onListDragMove}
+                        onPointerUp={onListDragEnd}
+                        onPointerCancel={cancelRowDrag}
+                        onLostPointerCapture={cancelRowDrag}
+                    >
+                        {shownBots.map(bot => {
                             const description = botDescriptionOf(bot, text);
                             const rowPhase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
                             const modeLabel = desktopModeLabelOf(bot, text);
                             return (
-                                <li key={bot.id} className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '')} data-testid={`desktop-bot-${bot.id}`}>
+                                <li
+                                    key={bot.id}
+                                    className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '') + (draggingBotId === bot.id ? ' is-dragging' : '')}
+                                    data-testid={`desktop-bot-${bot.id}`}
+                                    data-bot-row=""
+                                >
+                                    <button
+                                        type="button"
+                                        className="desktop-bot-workspace__grip"
+                                        data-testid={`desktop-bot-grip-${bot.id}`}
+                                        data-bot-id={bot.id}
+                                        aria-label={`${text.reorderRow} ${bot.title}. ${text.reorderHint}`}
+                                        aria-keyshortcuts="ArrowUp ArrowDown"
+                                        title={text.reorderHint}
+                                        onPointerDown={(event) => onRowDragStart(event, bot.id)}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'ArrowUp') {
+                                                event.preventDefault();
+                                                moveRowWithKeyboard(bot.id, -1);
+                                            } else if (event.key === 'ArrowDown') {
+                                                event.preventDefault();
+                                                moveRowWithKeyboard(bot.id, 1);
+                                            }
+                                        }}
+                                    >
+                                        <GripIcon />
+                                    </button>
                                     <button type="button" className="desktop-bot-workspace__open" aria-pressed={selectedId === bot.id} onClick={() => selectBot(bot)}>
                                         <BotAvatar className="desktop-bot-workspace__avatar" color={lookOf(bot).color} shape={lookOf(bot).shape} />
                                         <span className="desktop-bot-workspace__who">

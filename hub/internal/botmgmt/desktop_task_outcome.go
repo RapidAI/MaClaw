@@ -117,6 +117,20 @@ func desktopSettleMeta(msgMeta, runMeta map[string]string) map[string]string {
 	return merged
 }
 
+// desktopMachineOriginMeta reports whether this round's input was
+// written by the engine and not by the person. A machine round replies in
+// the model's own words, and it never carries the command that produced it.
+func desktopMachineOriginMeta(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta["control_input"])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return desktopServerRunMachineOrigin(meta["bot_origin"])
+}
+
 // desktopOutcomeStatusLine is the status word for a finished run whose
 // task is not done ("" for done or unknown).
 func desktopOutcomeStatusLine(outcome string, hant, en bool) string {
@@ -152,6 +166,14 @@ func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) st
 		if question := desktopbot.CleanUserText(strings.TrimSpace(meta["ask_user_question"])); question != "" {
 			sentence = question
 		}
+	}
+	// A machine round speaks in the model's own words. The model was told
+	// to say what changed, and this fixed line in front of its sentence
+	// turned the message into a machine receipt (2026-12-06, 小模型训练).
+	// The measured state stays on task_outcome for every host that reads
+	// it. The command never travels with the sentence either.
+	if desktopMachineOriginMeta(meta) {
+		return desktopbot.StripCommandText(sentence)
 	}
 	line := desktopOutcomeStatusLine(outcome, false, false)
 	if line == "" || sentence == "" || strings.Contains(sentence, line) {

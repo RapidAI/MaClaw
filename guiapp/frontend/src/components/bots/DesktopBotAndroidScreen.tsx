@@ -1037,9 +1037,9 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 ) : null}
             </div>
             <div className="desktop-bot-android__meta">
-                {info.deviceName ? <span className="desktop-bot-android__chip">{info.deviceName}</span> : null}
+                {info.deviceName ? <span className="desktop-bot-android__fact">{info.deviceName}</span> : null}
                 {info.width > 0 && info.height > 0 ? (
-                    <span className="desktop-bot-android__chip">{info.width}×{info.height}</span>
+                    <span className="desktop-bot-android__fact">{info.width}×{info.height}</span>
                 ) : null}
                 {stale && frame ? (
                     <span className="desktop-bot-android__chip is-stale" data-testid="desktop-bot-android-stale" role="status">{labels.stale}</span>

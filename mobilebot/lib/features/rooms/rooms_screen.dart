@@ -51,7 +51,7 @@ class RoomsScreen extends ConsumerWidget {
           }
         },
         child: data.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const SkeletonList(itemCount: 5),
           error: (error, _) => ListView(
             children: [
               const SizedBox(height: 120),
@@ -530,7 +530,7 @@ class _RoomTranscript extends ConsumerWidget {
     return ref
         .watch(_roomSaidProvider(room.id))
         .when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const SkeletonList(itemCount: 5),
           error: (error, _) => RefreshIndicator(
             onRefresh: () => _refresh(ref),
             child: ListView(

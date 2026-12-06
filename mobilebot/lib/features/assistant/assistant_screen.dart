@@ -18,11 +18,14 @@ import '../../core/native_voice.dart';
 import '../../core/platform.dart';
 import '../../core/providers.dart';
 import '../../core/speech_readback.dart';
+import '../../core/speech_text.dart';
 import '../../core/mic_recorder.dart';
 import '../../core/voice_engine.dart';
 import '../../core/voice_session.dart';
 import '../../core/voice_talk.dart';
 import 'assistant_api.dart';
+import 'assistant_engine_strip.dart';
+import 'assistant_voice_progress.dart';
 import 'assistant_sse.dart';
 import 'assistant_sources.dart';
 import 'session_drawer.dart';
@@ -51,6 +54,12 @@ class _Msg {
   /// Bound document this user turn carried (displayed as a chip).
   final String attachment;
 
+  /// Whether the turn was asked by voice.
+  ///
+  /// A reply that is heard rather than read is read out whole; one that
+  /// lands on a screen the person is looking at is summarized.
+  final bool fromVoice;
+
   _Msg({
     required this.id,
     required this.isUser,
@@ -58,6 +67,7 @@ class _Msg {
     this.pending = false,
     this.attachment = '',
     this.sources = const [],
+    this.fromVoice = false,
   });
 }
 
@@ -65,12 +75,20 @@ class _Msg {
 /// `/api/mobile/agent/jobs` 的整包服务端 agent：文本/图片/文档附件、
 /// 语音输入（系统 ASR → 本地 SenseVoice 兜底），回复默认语音播报。
 class AssistantScreen extends ConsumerStatefulWidget {
-  const AssistantScreen({super.key, this.voiceInputSupported});
+  const AssistantScreen({
+    super.key,
+    this.voiceInputSupported,
+    this.voiceOutputSupported,
+  });
 
   /// Whether the page offers the microphone. Null means "ask the
   /// platform"; a widget test sets it so the talk button exists on a
   /// platform without the speech plugins.
   final bool? voiceInputSupported;
+
+  /// Whether the page reads replies out. Null means "ask the platform"; a
+  /// widget test sets it so the readback runs on a host without a voice.
+  final bool? voiceOutputSupported;
 
   /// Test seam: the voice session this page created.
   ///
@@ -94,9 +112,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   static const _pollInterval = Duration(milliseconds: 1600);
   static const _pollDeadline = Duration(minutes: 6, seconds: 30);
 
-  /// How many pages of stored turns are pulled when a session opens, and
-  /// how many turns one page holds. The Hub caps a page at 200.
-  static const _historyPages = 5;
+  /// How many stored turns one page holds. The Hub caps a page at 200.
+  ///
+  /// One page is pulled when a session opens. The turns before it wait for
+  /// the "加载更早" tap: pulling five pages made a session slow to appear,
+  /// and nobody reads that far back on their own.
   static const _historyPageSize = 100;
 
   final _inputCtrl = TextEditingController();
@@ -120,6 +140,22 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   final Set<String> _spoken = {};
   bool _busy = false;
 
+  /// The part of the last answer that did not fit into one readback.
+  ///
+  /// The voice readback asks "shall I keep reading?" — the answer to that is
+  /// the next words the person says, so the rest waits here.
+  String _readbackRemainder = '';
+
+  /// The background tasks of this session.
+  ///
+  /// A question asked while another turn runs does not wait for it: it
+  /// becomes a background task. Several of them can run side by side, and
+  /// every one of them can be stopped on its own.
+  final List<_AssistantTask> _tasks = [];
+
+  /// The poll of the background tasks. One timer for all of them.
+  Timer? _taskTimer;
+
   // ---- 对讲：按住说话，松手即发送 ----
 
   /// The press-and-hold gesture on the mic button.
@@ -137,6 +173,17 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   String _talkHypothesis = '';
   String _talkWords = '';
 
+  /// Whether the recognized words are shown live in the chat.
+  ///
+  /// Read when the turn starts: the voice settings sheet can change it
+  /// while this page is alive.
+  bool _liveTranscript = true;
+
+  /// The words heard so far, shown as a bubble while they are still being
+  /// recognized. Empty when the live transcript is off.
+  String get _liveWords =>
+      _liveTranscript && _talking ? _talkHypothesis.trim() : '';
+
   /// The turn ended with nothing usable, or it could not run at all.
   bool _talkEmpty = false;
   bool _talkFailed = false;
@@ -144,10 +191,27 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// 回复自动朗读 — 默认开启（产品要求），右上可关。
   bool _readOut = true;
 
+  /// The reply is being read out right now.
+  ///
+  /// The avatar shows it: a person who cannot hear the answer must still
+  /// see that the assistant is talking.
+  bool _speaking = false;
+
   /// 已上传待绑定的文档（下一句话一起发给 agent）。
   String _docDraftId = '';
   String _docName = '';
   bool _docUploading = false;
+
+  /// The engines this page is set to use, and the one a turn really used.
+  ///
+  /// Null means "not decided yet": until the preferences and the models
+  /// are read, the strip falls back to the engine's own default.
+  AsrEngine? _prefAsr;
+  TtsEngine? _prefTts;
+
+  /// What the last turn was recognized by. The session knows this for
+  /// sure, so it wins over the preference.
+  AsrEngine? _runAsr;
 
   @override
   void initState() {
@@ -158,6 +222,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       unawaited(_warmMic());
     }
     _engine = ref.read(voiceEngineProvider);
+    // Which engines are live: the strip at the top of the page must not
+    // claim Kokoro when the model is not on the device yet.
+    unawaited(_refreshLiveEngines());
     _talk = TalkGesture(now: () => AssistantScreen.debugTalkClock());
     _voice = VoiceSessionController(
       engine: _engine,
@@ -176,10 +243,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       sink: ComposerVoiceSink(controller: _inputCtrl),
       draftPrefix: () => _inputCtrl.text,
     )..onStateChanged = () {
+        // The session knows which engine answered this turn; the strip
+        // follows it instead of guessing.
+        _runAsr = _voice.activeAsr;
         if (mounted) setState(() {});
       };
     AssistantScreen.debugVoiceSession = _voice;
-    if (supportsVoiceOutput) {
+    // The seam decides both: whether the page reads replies out at all and
+    // whether it owns a system voice to read them with.
+    if (widget.voiceOutputSupported ?? supportsVoiceOutput) {
       _tts = FlutterTts();
       // Constructor replaces the process-wide channel handler. Register
       // before any await so a reply still speaking on another page ends,
@@ -214,6 +286,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   void dispose() {
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
     _voice.dispose();
+    _taskTimer?.cancel();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _tts?.stop();
@@ -234,6 +307,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     });
   }
 
+  /// Whether older turns are still behind the ones on screen.
+  bool _historyHasMore = false;
+
+  /// The cursor for the next older page: the turns older than it.
+  DateTime? _historyBefore;
+
+  /// Whether an older page is on its way.
+  bool _loadingHistory = false;
+
   List<Map<String, String>> _history() => [
     for (final m in _messages)
       if (!m.pending && !m.failed && m.text.trim().isNotEmpty)
@@ -244,9 +326,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     final S = context.S;
     final api = ref.read(assistantTurnProvider);
     final text = _inputCtrl.text.trim();
-    if (api == null || _busy) return;
+    if (api == null) return;
     if (text.isEmpty && _docDraftId.isEmpty) return;
     final query = text.isEmpty ? S.assistantAttachQuery : text;
+    // A turn is already running. The new question does not wait for it:
+    // it becomes a background task, and one session can hold several.
+    if (_busy) {
+      await _startTask(api, query);
+      return;
+    }
     await _runTurnWith(api, query);
   }
 
@@ -255,14 +343,163 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// The words of a talk turn never pass through the composer, so they
   /// arrive here instead of through the input field.
   Future<void> _sendText(String text) async {
+    // "继续" after a readback that stopped early means "keep reading", not
+    // a new question. The words are short and the rest of the answer is
+    // waiting — then the rest is spoken instead of sent to the agent.
+    if (_readbackRemainder.isNotEmpty && isContinueReadingCue(text)) {
+      await _speakRemainder();
+      return;
+    }
     final api = ref.read(assistantTurnProvider);
-    if (api == null || _busy) return;
-    await _runTurnWith(api, text);
+    if (api == null) return;
+    // The spoken words are a question too: it joins the background tasks
+    // when the assistant is still busy with another one.
+    if (_busy) {
+      await _startTask(api, text);
+      return;
+    }
+    await _runTurnWith(api, text, fromVoice: true);
+  }
+
+  /// Starts a question in the background.
+  ///
+  /// The Hub runs it as a job: the answer joins the conversation when it is
+  /// done, and the card above the composer shows it until then.
+  Future<void> _startTask(AssistantTurnSource api, String query) async {
+    final docId = _docDraftId;
+    final docName = _docName;
+    // Read before the first await: the task must run in the session it
+    // was asked in.
+    final sessionId = ref.read(assistantSessionsProvider).currentId;
+    _inputCtrl.clear();
+    final task = _AssistantTask(
+      query: query,
+      // The Hub gives a job six minutes; a task that outlives it is lost.
+      deadline: DateTime.now().add(const Duration(minutes: 7)),
+    );
+    setState(() {
+      _docDraftId = '';
+      _docName = '';
+      _messages.add(
+        _Msg(id: _uuid.v4(), isUser: true, text: query, attachment: docName),
+      );
+      _tasks.add(task);
+    });
+    _scrollToEnd();
+    try {
+      final job = await api.createJob(
+        query: query,
+        messages: _history(),
+        documentId: docId,
+        sessionId: sessionId,
+      );
+      if (!mounted) return;
+      setState(() {
+        task.jobId = job.jobId;
+        task.status = job.status.isEmpty ? 'queued' : job.status;
+      });
+      _armTaskPoll();
+    } on Object {
+      if (!mounted) return;
+      setState(() => _tasks.remove(task));
+      _toast(context.S.asstAnswerFailed);
+    }
+  }
+
+  /// Polls the background tasks.
+  ///
+  /// One timer for all of them: the Hub runs the work, the phone only
+  /// watches how far it got.
+  void _armTaskPoll() {
+    _taskTimer ??= Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_pollTasks()),
+    );
+  }
+
+  void _stopTaskPoll() {
+    _taskTimer?.cancel();
+    _taskTimer = null;
+  }
+
+  Future<void> _pollTasks() async {
+    final api = ref.read(assistantTurnProvider);
+    if (api == null) return;
+    final running = [for (final t in _tasks) if (t.isActive) t];
+    if (running.isEmpty) {
+      _stopTaskPoll();
+      return;
+    }
+    for (final task in running) {
+      if (task.jobId.isEmpty) continue;
+      final AgentJob job;
+      try {
+        job = await api.getJob(task.jobId);
+      } on Object {
+        // The next tick tries again: one failed poll is not a failed task.
+        task.failures++;
+        if (task.failures >= 3 || DateTime.now().isAfter(task.deadline)) {
+          _dropTask(task);
+        }
+        continue;
+      }
+      if (!mounted) return;
+      if (job.isReady) {
+        _landTask(task, job.answer);
+        continue;
+      }
+      if (job.isFailed) {
+        setState(() => _tasks.remove(task));
+        _toast(job.message.isEmpty ? context.S.asstAnswerFailed : job.message);
+        continue;
+      }
+      setState(() {
+        task.status = job.status;
+        task.thinking = job.progress;
+      });
+    }
+  }
+
+  /// The task is gone: the Hub lost it or it outlived its deadline.
+  void _dropTask(_AssistantTask task) {
+    if (!mounted) return;
+    setState(() => _tasks.remove(task));
+    _toast(context.S.asstTaskLost);
+    if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+  }
+
+  /// The task is done: its answer joins the conversation.
+  void _landTask(_AssistantTask task, String answer) {
+    setState(() {
+      _tasks.remove(task);
+      _messages.add(_Msg(id: _uuid.v4(), isUser: false, text: answer));
+    });
+    _scrollToEnd();
+    if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
+  }
+
+  /// Stops one background task. The others keep running.
+  Future<void> _cancelTask(_AssistantTask task) async {
+    final api = ref.read(assistantTurnProvider);
+    if (api == null || task.jobId.isEmpty) return;
+    try {
+      await api.cancelJob(task.jobId);
+    } on Object {
+      // The task is gone anyway; the card leaves the strip either way.
+    }
+    if (!mounted) return;
+    setState(() => _tasks.remove(task));
+    _toast(context.S.asstTaskCancelled);
+    if (_tasks.every((t) => !t.isActive)) _stopTaskPoll();
   }
 
   /// One turn: the composer text, the staged attachment and the session
   /// it belongs to are read once, before the first await.
-  Future<void> _runTurnWith(AssistantTurnSource api, String query) async {
+  Future<void> _runTurnWith(
+    AssistantTurnSource api,
+    String query, {
+    bool fromVoice = false,
+  }) async {
     final docId = _docDraftId;
     final docName = _docName;
     // Read before the first await: `ref` is unusable once the widget is
@@ -274,9 +511,17 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       _docDraftId = '';
       _docName = '';
       _messages.add(
-        _Msg(id: _uuid.v4(), isUser: true, text: query, attachment: docName),
+        _Msg(
+          id: _uuid.v4(),
+          isUser: true,
+          text: query,
+          attachment: docName,
+          fromVoice: fromVoice,
+        ),
       );
-      _messages.add(_Msg(id: _uuid.v4(), isUser: false, pending: true));
+      _messages.add(
+        _Msg(id: _uuid.v4(), isUser: false, pending: true, fromVoice: fromVoice),
+      );
     });
     _scrollToEnd();
     final pending = _messages.last;
@@ -567,16 +812,69 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   // ---- 语音播报：默认开，Kokoro → 系统 TTS 兜底 ----
 
+  /// Reads the voice preferences and asks the engine which local engines
+  /// can run right now.
+  ///
+  /// The strip at the top of the page must not claim Kokoro when the
+  /// model is missing: the readback would fall back to the system voice
+  /// and the label would be a lie.
+  Future<void> _refreshLiveEngines() async {
+    await _engine.ensurePrefs();
+    final kokoro = await _engine.useKokoro;
+    final localAsr =
+        _engine.asrEngine == AsrEngine.local && await _engine.localAsrReady();
+    if (!mounted) return;
+    setState(() {
+      _prefTts = kokoro ? TtsEngine.kokoro : TtsEngine.system;
+      _prefAsr = localAsr ? AsrEngine.local : AsrEngine.system;
+    });
+  }
+
+
   Future<void> _speakOnce(_Msg m) async {
-    if (!_readOut || !supportsVoiceOutput || _spoken.contains(m.id)) return;
+    final canSpeak = widget.voiceOutputSupported ?? supportsVoiceOutput;
+    if (!_readOut || !canSpeak || _spoken.contains(m.id)) return;
     _spoken.add(m.id);
+    if (mounted) setState(() => _speaking = true);
     // 分段队列：边合成边播，第一段出声不再等整段合成完。
     await speakReplyReadback(
       _engine,
       _readbackText(m),
-      onDone: () {},
+      onDone: () {
+        if (mounted) setState(() => _speaking = false);
+      },
       systemTts: () => _tts,
+      // A reply that is heard rather than read is read out whole; one that
+      // lands on a screen the person is looking at is summarized.
+      scope: m.fromVoice ? SpeechScope.voice : SpeechScope.screen,
+      onRemainder: (rest) => _readbackRemainder = rest,
     );
+    // Kokoro may have failed and fallen back to the system voice; the
+    // strip follows what really read the reply.
+    unawaited(_refreshLiveEngines());
+    if (mounted) setState(() => _speaking = false);
+  }
+
+  /// Speaks the part of the last answer that did not fit.
+  ///
+  /// The readback asked "shall I keep reading?" — this is the answer to it.
+  /// What does not fit again waits for the next time.
+  Future<void> _speakRemainder() async {
+    final remainder = _readbackRemainder;
+    _readbackRemainder = '';
+    if (remainder.trim().isEmpty) return;
+    if (mounted) setState(() => _speaking = true);
+    await speakReplyReadback(
+      _engine,
+      remainder,
+      onDone: () {
+        if (mounted) setState(() => _speaking = false);
+      },
+      systemTts: () => _tts,
+      scope: SpeechScope.voice,
+      onRemainder: (rest) => _readbackRemainder = rest,
+    );
+    if (mounted) setState(() => _speaking = false);
   }
 
   /// The spoken text names the sources: an answer read out without them
@@ -614,12 +912,25 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   void _onTalkHypothesis(String words) {
     if (!mounted) return;
+    final appears = _talkHypothesis.isEmpty;
     setState(() {
       _talkHypothesis = words;
       // The hypothesis is the best guess of what was said: a release
       // before the final result sends it rather than nothing.
       _talkWords = words;
     });
+    // The live words are the newest thing on the page and they sit at the
+    // bottom, so the page follows them — but only when the person was
+    // already at the bottom (otherwise they are reading something else on
+    // purpose).
+    if (appears || _atBottom) _scrollToEnd();
+  }
+
+  /// Whether the transcript is scrolled to the bottom.
+  bool get _atBottom {
+    if (!_scrollCtrl.hasClients) return true;
+    final pos = _scrollCtrl.position;
+    return pos.maxScrollExtent - pos.pixels < 48;
   }
 
   void _onTalkWords(String words) {
@@ -656,8 +967,17 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _talkFailed = false;
     _talkHypothesis = '';
     _talkWords = '';
+    // The gesture starts here: without it every release would read as
+    // a tap and the words would never be sent.
+    _talk.start();
     _voice.mode = VoiceSessionMode.talk;
     _voice.sink = _talkSink;
+    // The voice settings sheet can turn the live transcript off while this
+    // page is alive, so the choice is read when the turn starts — and the
+    // preferences are read first, or a turn that starts before the page
+    // settled would use the default.
+    await _engine.ensurePrefs();
+    _liveTranscript = _engine.liveTranscript;
     if (mounted) setState(() {});
     await _voice.start();
   }
@@ -735,7 +1055,12 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   String? _listenStatus() {
     if (_talking) {
       if (_talk.cancelArmed) return context.S.talkReleaseCancel;
-      if (_talkHypothesis.isNotEmpty) return _talkHypothesis;
+      // With the live transcript on, the words are already in the chat as
+      // a bubble; the line above the composer then says what releasing the
+      // button will do instead of repeating them.
+      if (!_liveTranscript && _talkHypothesis.isNotEmpty) {
+        return _talkHypothesis;
+      }
       return context.S.talkReleaseToSend;
     }
     return _voice.statusText(
@@ -743,7 +1068,18 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       listenLocal: context.S.chatListenLocal,
       recognizingSystem: context.S.chatRecognizingSystem,
       recognizingLocal: context.S.chatRecognizingLocal,
+      preparing: context.S.chatPreparingModel,
     );
+  }
+
+  /// What the assistant is doing right now.
+  ///
+  /// The avatar carries it: three states, no line to read.
+  _AssistantAvatarState get _avatarState {
+    if (_talking || _voice.listening) return _AssistantAvatarState.listening;
+    if (_speaking) return _AssistantAvatarState.speaking;
+    if (_busy) return _AssistantAvatarState.thinking;
+    return _AssistantAvatarState.idle;
   }
 
   // ---- 会话：列表、切换、新建、重命名、删除 ----
@@ -763,31 +1099,19 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// Replaces the message list with the stored turns of one session.
   ///
-  /// The Hub answers with the newest page; the older pages behind it are
-  /// prepended until it runs out of turns or the page budget is spent, so
-  /// a long session opens with its whole history.
+  /// The Hub answers with the newest page; the turns before it wait for
+  /// the "加载更早" tap. The page itself comes oldest first, so one page is
+  /// already in reading order — the older pages are prepended in front of
+  /// it, never appended behind it.
   Future<void> _loadSessionMessages(String sessionId) async {
     if (_busy) return;
     final api = ref.read(assistantSessionSourceProvider);
     if (api == null) return;
     try {
-      final turns = <SessionMessage>[];
-      final seen = <String>{};
-      DateTime? before;
-      var hasMore = true;
-      for (var page = 0; page < _historyPages && hasMore; page++) {
-        final result = await api.listMessages(
-          sessionId,
-          limit: _historyPageSize,
-          before: before,
-        );
-        if (result.messages.isEmpty) break;
-        for (final turn in result.messages) {
-          if (seen.add(turn.id)) turns.add(turn);
-        }
-        hasMore = result.hasMore;
-        before = result.messages.first.createdAt;
-      }
+      final result = await api.listMessages(
+        sessionId,
+        limit: _historyPageSize,
+      );
       if (!mounted) return;
       // A turn started while the history was loading: the live turn owns
       // the screen, and replacing it with the stored turns would drop it.
@@ -796,7 +1120,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         _messages
           ..clear()
           ..addAll([
-            for (final turn in turns)
+            for (final turn in result.messages)
               _Msg(
                 id: turn.id,
                 isUser: turn.isUser,
@@ -805,10 +1129,84 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               ),
           ]);
         _spoken.clear();
+        _historyHasMore = result.hasMore;
+        _historyBefore = result.messages.isEmpty
+            ? null
+            : result.messages.first.createdAt;
       });
     } on Object {
       // The Hub is out of reach: keep what is on screen. The turn that is
       // running still works, it just cannot be written into a history.
+    }
+  }
+
+  /// Loads the turns before the oldest one on screen.
+  ///
+  /// The page is prepended, so the list grows upwards. A person sitting at
+  /// the top sees exactly what they asked for; one reading further down
+  /// keeps their place.
+  Future<void> _loadEarlierMessages() async {
+    if (_loadingHistory || !_historyHasMore) return;
+    final before = _historyBefore;
+    if (before == null) return;
+    final api = ref.read(assistantSessionSourceProvider);
+    if (api == null) return;
+    final sessionId = ref.read(assistantSessionsProvider).currentId;
+    setState(() {
+      _loadingHistory = true;
+    });
+    try {
+      final result = await api.listMessages(
+        sessionId,
+        limit: _historyPageSize,
+        before: before,
+      );
+      if (!mounted) return;
+      // The person switched sessions while the page was on its way: those
+      // turns belong to another conversation.
+      if (ref.read(assistantSessionsProvider).currentId != sessionId) return;
+      final known = {for (final m in _messages) m.id};
+      final older = [
+        for (final turn in result.messages)
+          if (known.add(turn.id)) turn,
+      ];
+      final atTop =
+          !_scrollCtrl.hasClients || _scrollCtrl.position.pixels <= 1;
+      final previousMax = _scrollCtrl.hasClients
+          ? _scrollCtrl.position.maxScrollExtent
+          : 0.0;
+      setState(() {
+        _messages.insertAll(0, [
+          for (final turn in older)
+            _Msg(
+              id: turn.id,
+              isUser: turn.isUser,
+              text: turn.text,
+              sources: turn.sources,
+            ),
+        ]);
+        // A page that brought nothing new means the end of the history.
+        _historyHasMore = result.hasMore && older.isNotEmpty;
+        if (older.isNotEmpty) {
+          _historyBefore = result.messages.first.createdAt;
+        }
+        _loadingHistory = false;
+      });
+      if (atTop) return;
+      // The list grew upwards: keep the place of a person who was reading
+      // further down.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_scrollCtrl.hasClients) return;
+        final delta = _scrollCtrl.position.maxScrollExtent - previousMax;
+        if (delta <= 0) return;
+        _scrollCtrl.jumpTo(_scrollCtrl.offset + delta);
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _loadingHistory = false;
+      });
+      _toast(context.S.asstSessionLoadEarlierFailed);
     }
   }
 
@@ -837,6 +1235,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Future<void> _renameSession(String id, String title) async {
     if (id.isEmpty || title.trim().isEmpty) return;
     await ref.read(assistantSessionsProvider.notifier).rename(id, title.trim());
+  }
+
+  /// Pins or unpins one session.
+  ///
+  /// The Hub keeps the pinned sessions at the top of the list, so the
+  /// client only has to ask and let the list come back in order.
+  Future<void> _pinSession(String id, bool pinned) async {
+    if (id.isEmpty) return;
+    await ref.read(assistantSessionsProvider.notifier).pin(id, pinned);
   }
 
   /// Deletes one session. The main session cannot be deleted.
@@ -893,6 +1300,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 messageCount: session.messageCount,
                 activeTasks: session.activeTasks,
                 isCurrent: session.id == sessionState.currentId,
+                pinned: session.pinned,
               ),
           ],
           currentId: sessionState.currentId,
@@ -900,6 +1308,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           onCreate: _newSession,
           onRename: _renameSession,
           onDelete: _deleteSession,
+          onPin: _pinSession,
         ),
       ),
       appBar: AppBar(
@@ -937,8 +1346,20 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       ),
       body: Column(
         children: [
+          AssistantVoiceProgress(
+            engine: _engine,
+            onRetry: () {
+              final hub = ref.read(sessionProvider).active?.hubUrl;
+              unawaited(_engine.autoEnsure(hubBase: hub));
+            },
+          ),
+          if (NativeVoice.usable)
+            AssistantEngineStrip(
+              asr: _runAsr ?? _prefAsr ?? _engine.asrEngine,
+              tts: _prefTts ?? _engine.ttsEngine,
+            ),
           Expanded(
-            child: _messages.isEmpty
+            child: _messages.isEmpty && _liveWords.isEmpty
                 ? _EmptyState(
                     onAsk: (q) {
                       _inputCtrl.text = q;
@@ -948,10 +1369,29 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 : ListView.builder(
                     controller: _scrollCtrl,
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                    itemCount: _messages.length,
-                    itemBuilder: (context, i) => _bubble(theme, _messages[i]),
+                    // The "load earlier" row sits on top of the history
+                    // and the live bubble stays last: a running turn is
+                    // never buried under the turns before it.
+                    itemCount: _messages.length +
+                        (_liveWords.isEmpty ? 0 : 1) +
+                        (_historyHasMore ? 1 : 0),
+                    itemBuilder: (context, i) {
+                      if (_historyHasMore && i == 0) {
+                        return _LoadEarlierRow(
+                          loading: _loadingHistory,
+                          onTap: _loadEarlierMessages,
+                        );
+                      }
+                      final index = i - (_historyHasMore ? 1 : 0);
+                      if (index < _messages.length) {
+                        return _bubble(theme, _messages[index]);
+                      }
+                      return _liveBubble(theme, _liveWords);
+                    },
                   ),
           ),
+          if (_tasks.isNotEmpty)
+            _TaskStrip(tasks: _tasks, onCancel: _cancelTask),
           if (_docName.isNotEmpty || _docUploading)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
@@ -981,6 +1421,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 ? context.S.chatVoiceListening
                 : context.S.asstComposerHint,
             sending: _busy,
+            // A question asked while a turn runs becomes a background
+            // task: one session can hold several at once.
+            queueWhileSending: true,
             onSend: _send,
             onSubmitted: (_) => _send(),
             onAttach: _busy || _docUploading ? null : _attach,
@@ -1001,6 +1444,28 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     );
   }
 
+  /// The live transcript: the words heard so far, still growing.
+  ///
+  /// It sits where the person's own turn will sit, so the page reads as one
+  /// conversation — what is being said, then the answer.
+  Widget _liveBubble(ThemeData theme, String words) {
+    return MessageBubble(
+      role: ChatRole.user,
+      maxWidth: MediaQuery.of(context).size.width * 0.78,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Flexible(child: Text(words)),
+          const SizedBox(width: 6),
+          Icon(Icons.mic, size: 14, color: theme.colorScheme.onPrimary),
+        ],
+      ),
+    );
+  }
+
   Widget _bubble(ThemeData theme, _Msg m) {
     final scheme = theme.colorScheme;
     return MessageBubble(
@@ -1008,15 +1473,12 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       maxWidth: MediaQuery.of(context).size.width * 0.78,
       leading: m.isUser
           ? null
-          : Container(
-              width: 28,
-              height: 28,
-              margin: const EdgeInsets.only(top: 2),
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.auto_awesome, size: 15, color: scheme.primary),
+          : _AssistantAvatar(
+              // Only the newest answer carries the live state: an older
+              // answer is not doing anything.
+              state: identical(m, _messages.last)
+                  ? _avatarState
+                  : _AssistantAvatarState.idle,
             ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -1109,6 +1571,186 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// What the assistant is doing right now.
+///
+/// The avatar carries it, so the person does not have to read a line to
+/// know that the assistant listens, thinks or talks.
+enum _AssistantAvatarState { idle, listening, speaking, thinking }
+
+/// The assistant's avatar.
+///
+/// One circle, three states: the microphone is open, the answer is read
+/// out, or a turn runs. The fill carries the state as well, so it reads
+/// at a glance.
+class _AssistantAvatar extends StatelessWidget {
+  const _AssistantAvatar({required this.state});
+
+  final _AssistantAvatarState state;
+
+  /// The diameter of the circle.
+  static const double size = 28;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final active =
+        state == _AssistantAvatarState.listening ||
+        state == _AssistantAvatarState.speaking;
+    final background = active ? scheme.primary : scheme.primaryContainer;
+    final foreground = active ? scheme.onPrimary : scheme.primary;
+    return Container(
+      key: const Key('assistant-avatar'),
+      width: size,
+      height: size,
+      margin: const EdgeInsets.only(top: 2),
+      decoration: BoxDecoration(color: background, shape: BoxShape.circle),
+      child: Center(
+        child: switch (state) {
+          _AssistantAvatarState.listening => Icon(
+            Icons.mic,
+            size: size * 0.55,
+            color: foreground,
+          ),
+          _AssistantAvatarState.speaking => Icon(
+            Icons.volume_up,
+            size: size * 0.55,
+            color: foreground,
+          ),
+          _AssistantAvatarState.thinking => SizedBox(
+            width: size * 0.5,
+            height: size * 0.5,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: foreground,
+            ),
+          ),
+          _AssistantAvatarState.idle => Icon(
+            Icons.auto_awesome,
+            size: size * 0.55,
+            color: foreground,
+          ),
+        },
+      ),
+    );
+  }
+}
+
+/// One background task of the session.
+///
+/// A question that runs on the Hub while the assistant is busy with
+/// another one. It has its own progress and its own stop button.
+class _AssistantTask {
+  _AssistantTask({required this.query, required this.deadline});
+
+  /// The question this task runs.
+  final String query;
+
+  /// The Hub job id. Empty until the job is enqueued.
+  String jobId = '';
+
+  /// How many polls in a row failed. A job the Hub lost (a restart) never
+  /// comes back, and the card must not wait for it forever.
+  int failures = 0;
+
+  /// When the task is given up on. The Hub runs a job for at most six
+  /// minutes, so a task that outlives that is never coming back.
+  final DateTime deadline;
+
+  /// The live status of the job.
+  String status = 'queued';
+
+  /// The live thinking trace of the job.
+  List<String> thinking = const [];
+
+  /// Whether the task is still waiting for its turn on the Hub.
+  bool get isQueued => status.toLowerCase() == 'queued';
+
+  /// Whether the task is still running on the Hub.
+  bool get isActive {
+    final s = status.toLowerCase();
+    return s == 'queued' || s == 'running' || s == 'processing';
+  }
+}
+
+/// The background tasks of the session.
+///
+/// One session can hold several tasks at once: every card is one question
+/// that runs on the Hub, with its own progress and its own stop button.
+class _TaskStrip extends StatelessWidget {
+  const _TaskStrip({required this.tasks, required this.onCancel});
+
+  final List<_AssistantTask> tasks;
+  final void Function(_AssistantTask task) onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final task in tasks)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+            child: Material(
+              // A faint wash on the canvas plus one hairline — no shadow, so
+              // the card never floats above the conversation.
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.3),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+                side: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.7),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            task.query,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          Text(
+                            task.isQueued
+                                ? context.S.asstTaskQueued
+                                : context.S.asstTaskRunning,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => onCancel(task),
+                      child: Text(context.S.cancel),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1248,6 +1890,51 @@ class _EmptyState extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+
+/// The row that loads the turns before the oldest one on screen.
+///
+/// It sits at the top of the history: the person scrolls up, finds it and
+/// gets the turns they were looking for.
+class _LoadEarlierRow extends StatelessWidget {
+  const _LoadEarlierRow({required this.loading, required this.onTap});
+
+  /// Whether a page is on its way.
+  final bool loading;
+
+  /// Called when the row is tapped.
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Center(
+        child: TextButton(
+          key: const ValueKey('assistant-load-earlier'),
+          onPressed: loading ? null : onTap,
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: loading
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(
+                  context.S.asstSessionLoadEarlier,
+                  style: theme.textTheme.bodySmall,
+                ),
+        ),
+      ),
     );
   }
 }

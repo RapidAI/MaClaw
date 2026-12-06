@@ -77,6 +77,8 @@ func (m *Model) albertNPUForward(ids []int) ([]float32, int, bool) {
 			log.Printf("kokoro: PL-BERT NPU failed, falling back to CPU: %v", err)
 			a.sess.Release()
 			m.albert = nil
+			// The accelerator is gone: the label must not outlive it.
+			m.backend.Store("")
 		}
 		return nil, 0, false
 	}
@@ -92,6 +94,7 @@ func (m *Model) ReleaseNPU() {
 		m.albert.sess.Release()
 	}
 	m.albert = nil
+	m.backend.Store("")
 }
 
 // NPUBackend reports whether PL-BERT is running on an accelerator.
@@ -107,6 +110,14 @@ func (m *Model) NPUBackend() (bool, string) {
 }
 
 func (m *Model) initAlbertNPU() {
+	// The app can ask for the CPU explicitly. The desktop uses the
+	// environment variable for the same thing; an app cannot set that, so
+	// the preference travels in a file next to the model.
+	if !nnapi.AccelAllowed(m.weightsPath) {
+		m.albertNPUReason = "disabled by app preference"
+		log.Printf("kokoro: PL-BERT NPU unavailable: %s", m.albertNPUReason)
+		return
+	}
 	if nnapi.Disabled("MACLAW_KOKORO_NPU") {
 		m.albertNPUReason = "disabled by env"
 		log.Printf("kokoro: PL-BERT NPU unavailable: %s", m.albertNPUReason)
@@ -151,6 +162,7 @@ func (m *Model) initAlbertNPU() {
 		return
 	}
 	m.albert = &albertNPU{sess: sess, vocab: spec.vocab, maxPos: spec.maxPos, hidden: spec.hidden, emb: spec.emb}
+	m.backend.Store("npu")
 	log.Printf("kokoro: PL-BERT NPU active (%s, %d MB); vocoder stays on CPU", sess.Device(), uploaded>>20)
 }
 

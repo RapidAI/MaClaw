@@ -261,7 +261,7 @@ func TestDesktopTurnSettleRepeatLeavesOneEntryAndOneTrace(t *testing.T) {
 		}
 		msg = got
 	}
-	desktopTurnSettleFinish(env.svc, desktopTurnSettleScope(env.p.TenantID, env.p.UserID, env.inst.ID), env.task.DesktopBotID, desktopTurnSettleKindWakeup, stored, msg, nil, false)
+	desktopTurnSettleFinish(context.Background(), env.svc, desktopTurnSettleScope(env.p.TenantID, env.p.UserID, env.inst.ID), env.task.DesktopBotID, desktopTurnSettleKindWakeup, stored, msg, nil, false)
 
 	entries := desktopTurnSettleEntries(env, desktopTurnSettleKindWakeup, run.ID)
 	if len(entries) != 1 {
@@ -424,7 +424,7 @@ func TestDesktopTurnSettleTakesOnlyItsOwnTurnFlags(t *testing.T) {
 		SessionID:  "sess_other",
 		Status:     agentservice.RunStatusSucceeded,
 	}
-	desktopTurnSettleFinish(env.svc, scope, env.task.DesktopBotID, desktopTurnSettleKindWakeup, other, &agentservice.Message{Content: "好了"}, nil, false)
+	desktopTurnSettleFinish(context.Background(), env.svc, scope, env.task.DesktopBotID, desktopTurnSettleKindWakeup, other, &agentservice.Message{Content: "好了"}, nil, false)
 	if takeDesktopHandoff(env.p.TenantID, env.p.UserID, env.inst.ID, "run_other") {
 		t.Fatal("the settle of another run took the takeover flag")
 	}
@@ -449,7 +449,7 @@ func TestDesktopTurnSettleTakesOnlyItsOwnTurnFlags(t *testing.T) {
 		SessionID:  "sess_other",
 		Status:     agentservice.RunStatusSucceeded,
 	}
-	desktopTurnSettleFinish(env.svc, scope, env.task.DesktopBotID, desktopTurnSettleKindWakeup, owner, &agentservice.Message{Content: "好了"}, nil, false)
+	desktopTurnSettleFinish(context.Background(), env.svc, scope, env.task.DesktopBotID, desktopTurnSettleKindWakeup, owner, &agentservice.Message{Content: "好了"}, nil, false)
 	if takeDesktopHandoff(env.p.TenantID, env.p.UserID, env.inst.ID) {
 		t.Fatal("the owning run left its takeover flag behind")
 	}

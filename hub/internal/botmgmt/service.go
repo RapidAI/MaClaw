@@ -720,6 +720,14 @@ func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, descript
 	if name == "" || len([]rune(name)) > 80 {
 		return Bot{}, fmt.Errorf("%w: name is required", ErrInvalidInput)
 	}
+	// The new name is part of the roster every instance carries. The refresh
+	// runs after the lock is released, so it is registered first.
+	var teamOwner string
+	defer func() {
+		if teamOwner != "" {
+			s.refreshBotTeamMetadataNow(tenantID, teamOwner)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
@@ -770,6 +778,7 @@ func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, descript
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return Bot{}, err
 	}
+	teamOwner = bot.OwnerUserID
 	return bot, nil
 }
 
@@ -792,6 +801,14 @@ func (s *Service) ForceDeleteBot(ctx context.Context, tenantID, botID string) (F
 }
 
 func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force bool) (ForceDeleteResult, error) {
+	// The removed bot is still in the roster every instance carries. The
+	// refresh runs after the lock is released, so it is registered first.
+	var teamOwner string
+	defer func() {
+		if teamOwner != "" {
+			s.refreshBotTeamMetadataNow(tenantID, teamOwner)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
@@ -877,6 +894,7 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return ForceDeleteResult{}, err
 	}
+	teamOwner = owner
 	if stopHeld {
 		delete(s.desktopHeld, holdKey)
 		delete(s.desktopAwaiting, holdKey)

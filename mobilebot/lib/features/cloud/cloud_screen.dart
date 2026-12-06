@@ -12,7 +12,7 @@ import '../../core/locale.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart'
-    show AppBadge, linkifyMarkdownUrls, openExternalUrl;
+    show AppBadge, SkeletonList, linkifyMarkdownUrls, openExternalUrl;
 import '../bots/bots_controller.dart' show failureMessage;
 import 'cloud_api.dart';
 import 'cloud_models.dart';
@@ -130,7 +130,10 @@ class _CloudScreenState extends ConsumerState<CloudScreen> {
       }
       _cloudAutoOpenDone = true;
       if (!mounted) return;
-      await context.push('/cloud/task', extra: (instance: instance, task: task));
+      await context.push(
+        cloudTaskLocation(instance.id, task.id),
+        extra: (instance: instance, task: task),
+      );
     } catch (_) {
       // The grant or task list failed; leave the saved entry for the next try.
     }
@@ -162,7 +165,7 @@ class _CloudScreenState extends ConsumerState<CloudScreen> {
         ],
       ),
       body: list.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
+        loading: () => const SkeletonList(itemCount: 5),
         error: (error, _) => _CloudMessage(
           text: failureMessage(error),
           action: context.S.retry,
@@ -299,8 +302,19 @@ Future<void> openCloudTask(
 ) async {
   await saveCloudLastTask(instance.id, task.id);
   if (!context.mounted) return;
-  await context.push('/cloud/task', extra: (instance: instance, task: task));
+  await context.push(
+    cloudTaskLocation(instance.id, task.id),
+    extra: (instance: instance, task: task),
+  );
 }
+
+/// The location of a cloud task.
+///
+/// The ids ride in the query: a restored route keeps the location but loses
+/// `extra`, so the task has to be rebuildable from the link alone.
+String cloudTaskLocation(String instanceId, String taskId) =>
+    '/cloud/task?$cloudTaskInstanceKey=${Uri.encodeComponent(instanceId)}'
+    '&$cloudTaskIdKey=${Uri.encodeComponent(taskId)}';
 
 /// Shared by the instance card and the chat drawer: ask for a title, create
 /// the task, refresh the list and open its chat.
@@ -679,7 +693,7 @@ class _CloudTaskScreenState extends ConsumerState<CloudTaskScreen> {
     await saveCloudLastTask(widget.instance.id, task.id);
     if (!mounted) return;
     await context.push(
-      '/cloud/task',
+      cloudTaskLocation(widget.instance.id, task.id),
       extra: (instance: widget.instance, task: task),
     );
   }
@@ -751,7 +765,7 @@ class _CloudTaskScreenState extends ConsumerState<CloudTaskScreen> {
             ),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? const SkeletonList(itemCount: 5)
                 : _error != null
                 ? _CloudMessage(
                     text: failureMessage(_error!),
@@ -1123,7 +1137,7 @@ class _CloudTaskDrawer extends ConsumerWidget {
           const Divider(height: 1),
           Expanded(
             child: tasks.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
+              loading: () => const SkeletonList(itemCount: 5),
               error: (error, _) => _CloudMessage(
                 text: failureMessage(error),
                 action: context.S.retry,

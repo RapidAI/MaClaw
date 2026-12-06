@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 var ErrInferenceNotComplete = errors.New("kokoro: pure Go neural forward is not complete")
@@ -25,6 +26,11 @@ type Model struct {
 	albert          *albertNPU
 	albertNPUReason string
 	weightsPath     string
+
+	// backend names the path the model runs on. It is stored atomically:
+	// the accelerator state is decided during synthesis, while the app
+	// reads the label from another goroutine.
+	backend atomic.Value // string
 }
 
 type Assets struct {

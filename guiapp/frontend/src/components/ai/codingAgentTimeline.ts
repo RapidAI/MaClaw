@@ -4,6 +4,7 @@ import {
     mergeCodingToolProgressContent,
     parseCodingAgentProgress,
 } from "./CodingAgentProgressStatus";
+import { isTranscriptToolCallText } from "./assistantToolCall";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 
 export type { CodingAgentTimelineItem };
@@ -184,6 +185,56 @@ export function appendCodingProgressEvent(
         timestamp: now,
         startedAt: now,
     });
+}
+
+/**
+ * One styled tool row ("工具 · action (name)") of a session turn. A coding
+ * turn reports its tools as coding events, so the shared coding filter drops
+ * these rows on purpose — but a session turn sends nothing else, and its
+ * trail would lose every tool it ran. The mirrored builders insert them here.
+ */
+export function appendCodingToolCallRow(
+    timeline: CodingAgentTimelineItem[],
+    toolText: string,
+    eventSequence: number | undefined,
+    now: number,
+): CodingAgentTimelineItem[] {
+    if (!toolText.trim()) return timeline;
+    const preferredSequence = normalizeCodingTimelineSequence(eventSequence);
+    // Ignore a duplicated delivery without collapsing distinct tool calls
+    // that happen to share the same display label.
+    const last = timeline[timeline.length - 1];
+    if (!preferredSequence && last?.kind === 'progress' && last.content === toolText) return timeline;
+    if (preferredSequence && codingTimelineSequenceIsTaken(timeline, preferredSequence)) return timeline;
+    const sequence = nextCodingTimelineSequence(timeline, eventSequence);
+    return insertCodingTimelineItem(timeline, {
+        id: `cat-${sequence}-${now}`,
+        sequence,
+        kind: 'progress',
+        content: toolText,
+        timestamp: now,
+        startedAt: now,
+    });
+}
+
+/**
+ * One progress row of a mirrored round. The backend reports a session tool as
+ * a styled row and a coding tool as a coding event — never both for the same
+ * call — so a mirrored trail can hold either.
+ */
+export function appendMirroredProgressRow(
+    timeline: CodingAgentTimelineItem[],
+    progressText: string,
+    eventSequence: number | undefined,
+    now: number,
+): CodingAgentTimelineItem[] {
+    if (isCodingAgentProgressContent(progressText)) {
+        return appendCodingProgressEvent(timeline, progressText, eventSequence, now);
+    }
+    if (isTranscriptToolCallText(progressText)) {
+        return appendCodingToolCallRow(timeline, progressText, eventSequence, now);
+    }
+    return timeline;
 }
 
 let trailIdCounter = 0;
@@ -398,6 +449,13 @@ export class CodingAgentTrailBuilder {
         // A token/progress after a thought closes it — reasoning precedes its answer.
         this.sealThinking();
         this.items = appendCodingProgressEvent(this.items, progressText, eventSequence, now);
+    }
+
+    /** One progress frame of a mirrored round: a coding event or a tool row. */
+    mirroredProgress(progressText: string, eventSequence?: number, now = Date.now()): void {
+        // A token/progress after a thought closes it — reasoning precedes its answer.
+        this.sealThinking();
+        this.items = appendMirroredProgressRow(this.items, progressText, eventSequence, now);
     }
 
     /** Replace the whole trail from an ordered snapshot (watch/resync rebuild). */

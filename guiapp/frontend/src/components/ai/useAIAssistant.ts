@@ -8462,7 +8462,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     // injectSupplementary sends a supplementary message into the running
     // agent loop without cancelling it. An explicit session owner prevents
     // async callers from following a later tab switch into the wrong loop.
-    const injectSupplementary = useCallback(async (text: string, sessionKey?: string): Promise<boolean> => {
+    const injectSupplementary = useCallback(async (text: string, sessionKey?: string, options?: { hostInitiated?: boolean }): Promise<boolean> => {
         try {
             const normalizedSessionKey = sessionKey?.trim() || activeSessionKeyForEvents().trim() || 'desktop-user';
             const accepted = await InjectAIAssistantSupplementaryForSession(text, normalizedSessionKey);
@@ -8474,6 +8474,12 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 const fallbackRequestId = round?.requestId.trim() || '';
                 setMessages(prev => insertRoundSteer(prev, assistantMessageId, fallbackRequestId, requestId => ({
                     ...createUserMessage(text, normalizedSessionKey),
+                    // A host-written payload (a structured-form submit, a task
+                    // panel dismiss, a backend continuation) is not something
+                    // the person typed. The flag keeps it out of the goal row
+                    // and out of the session's user turns. A steer the person
+                    // typed keeps the default and stays a request.
+                    ...(options?.hostInitiated ? { hostInitiated: true } : {}),
                     requestId: requestId || undefined,
                 })));
             }
@@ -8641,7 +8647,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 && !response.error
             ) {
                 const continuation = response.text;
-                const injected = await injectSupplementary(continuation, submitRoundSessionKey);
+                const injected = await injectSupplementary(continuation, submitRoundSessionKey, { hostInitiated: true });
                 if (!injected) {
                     await sendMessage(continuation, {
                         uiAction: true,
@@ -8665,7 +8671,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // Older desktop bindings may not expose the structured task-panel API yet.
         }
         const message = `__agent_view_submit__ ${payload}`;
-        const injected = await injectSupplementary(message);
+        const injected = await injectSupplementary(message, undefined, { hostInitiated: true });
         if (!injected) {
             await sendMessage(message, {
                 uiAction: true,
@@ -8708,7 +8714,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // Older desktop bindings may not expose the structured task-panel API yet.
         }
         const message = `__agent_view_dismiss__ ${payload}`;
-        const injected = await injectSupplementary(message);
+        const injected = await injectSupplementary(message, undefined, { hostInitiated: true });
         if (!injected) {
             await sendMessage(message, {
                 uiAction: true,

@@ -5818,6 +5818,40 @@ describe('useAIAssistant property tests', () => {
         expect(SendAIAssistantMessage).not.toHaveBeenCalled();
     });
 
+    it('marks a host-written task panel injection so it cannot become the goal', async () => {
+        (SubmitAgentView as any).mockImplementationOnce(async () => {
+            throw new Error('legacy submit path');
+        });
+        (InjectAIAssistantSupplementaryForSession as any).mockResolvedValueOnce(true);
+        const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/tasks/demo' });
+
+        await act(async () => {
+            await result.current.submitAgentView('plain-form', { value: 1 });
+        });
+
+        const injected = result.current.messages.filter(m => m.role === 'user').at(-1);
+        expect(injected?.content).toContain('__agent_view_submit__');
+        // Machine payload, not something the person typed: the goal row and
+        // the session's user turns must not pick it up.
+        expect(injected?.hostInitiated).toBe(true);
+    });
+
+    it('keeps a steer the person typed out of the host rows', async () => {
+        (InjectAIAssistantSupplementaryForSession as any).mockResolvedValueOnce(true);
+        const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/tasks/demo' });
+        // The hook loads the config on mount. Let that call settle here, or it
+        // resolves inside a later test and eats its one-shot config mock.
+        await act(async () => { await Promise.resolve(); });
+
+        await act(async () => {
+            await result.current.injectSupplementary('帮我先看日志', 'desktop-user:D:/tasks/demo');
+        });
+
+        const steered = result.current.messages.filter(m => m.role === 'user').at(-1);
+        expect(steered?.content).toBe('帮我先看日志');
+        expect(steered?.hostInitiated).toBeFalsy();
+    });
+
     it('keeps an explicit supplementary owner across active-session changes', async () => {
         (InjectAIAssistantSupplementaryForSession as any).mockResolvedValueOnce(true);
         let activeSessionKey = 'desktop-user:D:/tasks/alpha';

@@ -4,6 +4,7 @@ import type { ChatMessage } from "./useAIAssistant";
 import { CodingAgentProcessChevron, CodingAgentProcessCopyIcon, CodingAgentProcessIcon, type CodingAgentProcessKind } from "./CodingAgentProcessIcon";
 
 import { omitGoalContinuationHeader, sanitizeVisibleChatText } from "./visibleChatText";
+import { parseAssistantToolStatus, sessionToolIconKind } from "./assistantToolCall";
 import { tailText } from "../../i18n/mnTail"
 
 interface CodingAgentProgressTheme {
@@ -2045,6 +2046,10 @@ export function codingAgentProcessSummaryText(
     let read = 0;
     let run = 0;
     let edit = 0;
+    // The rows the trail draws that no bucket above names: source
+    // exploration, a todo write, a delegated agent, an unknown tool. They
+    // are work the round did, so the closing line counts them too.
+    let other = 0;
     let firstTs = Number.POSITIVE_INFINITY;
     let lastTs = 0;
     // The newest in-progress row names the summary. A settled note clears a
@@ -2053,17 +2058,36 @@ export function codingAgentProcessSummaryText(
     // The newest in-progress git_diff is an inspection, not "正在编辑".
     let runningDiff = false;
     let thoughtPending = false;
+    // How many separate thoughts the round had. The closing line counts them
+    // so a settled round says how much thinking it took.
+    let thoughts = 0;
     for (const item of items) {
         const started = item.startedAt && item.startedAt > 0 ? item.startedAt : item.timestamp;
         if (started > 0) firstTs = Math.min(firstTs, started);
         if (item.timestamp > 0) lastTs = Math.max(lastTs, item.timestamp);
         if (item.kind !== "progress") {
             thoughtPending = true;
+            thoughts += 1;
             continue;
         }
         thoughtPending = false;
         const progress = parseCodingAgentProgress(item.content);
-        if (!progress) continue;
+        if (!progress) {
+            // A session turn reports its tools as styled rows ("工具 · action
+            // (name)"). They carry no coding event, so the progress feed
+            // cannot read them — but they are the work of the round, so the
+            // closing count has to include them.
+            const call = parseAssistantToolStatus(item.content);
+            if (!call) continue;
+            const kind = sessionToolIconKind(call);
+            if (kind === "find") find += 1;
+            else if (kind === "search") search += 1;
+            else if (kind === "read") read += 1;
+            else if (kind === "run") run += 1;
+            else if (kind === "edit" || kind === "write") edit += 1;
+            else other += 1;
+            continue;
+        }
         if (codingAgentLineIsRunning(progress)) {
             if (codingAgentProcessToolIsDiffInspection(progress)) {
                 runningKind = undefined;
@@ -2082,6 +2106,7 @@ export function codingAgentProcessSummaryText(
         else if (kind === "read") read += 1;
         else if (kind === "run") run += 1;
         else if (kind === "edit" || kind === "write") edit += 1;
+        else other += 1;
     }
     const parts: string[] = [];
     // A trailing thought names the summary only while that thought is still the
@@ -2093,11 +2118,23 @@ export function codingAgentProcessSummaryText(
     if (options?.live && thinkingNow) parts.push(codingAgentProcessLivePrefix("think", lang));
     else if (options?.live && runningDiff) parts.push(codingAgentProcessDiffLivePrefix(lang));
     else if (options?.live && liveKind) parts.push(codingAgentProcessLivePrefix(liveKind, lang));
+    // The count belongs to the settled wrap-up. While the turn runs, the
+    // live prefix already names the current step, and the line is about
+    // "now" — the finished round is where "how much thinking" belongs.
+    if (thoughts > 0 && !options?.live) {
+        parts.push(localizeText(
+            lang,
+            `Thought ${codingAgentProcessEnglishCount(thoughts, "time", "times")}`,
+            `思考了 ${thoughts} 次`,
+            `思考了 ${thoughts} 次`,
+        ));
+    }
     if (find > 0) parts.push(localizeText(lang, `Looked up ${codingAgentProcessEnglishCount(find, "time", "times")}`, `已找了 ${find} 次文件`, `已找了 ${find} 次檔案`));
     if (search > 0) parts.push(localizeText(lang, `Searched ${codingAgentProcessEnglishCount(search, "pattern", "patterns")}`, `已搜索了 ${search} 个模式`, `已搜尋了 ${search} 個模式`));
     if (read > 0) parts.push(localizeText(lang, `Read ${codingAgentProcessEnglishCount(read, "file", "files")}`, `已读取了 ${read} 个文件`, `已讀取了 ${read} 個檔案`));
     if (run > 0) parts.push(localizeText(lang, `Ran ${codingAgentProcessEnglishCount(run, "command", "commands")}`, `已运行了 ${run} 条命令`, `已執行了 ${run} 條命令`));
     if (edit > 0) parts.push(localizeText(lang, `Edited ${codingAgentProcessEnglishCount(edit, "file", "files")}`, `已编辑了 ${edit} 个文件`, `已編輯了 ${edit} 個檔案`));
+    if (other > 0) parts.push(localizeText(lang, `Performed ${codingAgentProcessEnglishCount(other, "action", "actions")}`, `已执行了 ${other} 个操作`, `已執行了 ${other} 個操作`));
     const end = options?.live ? (options.nowMs ?? lastTs) : lastTs;
     if (firstTs < Number.POSITIVE_INFINITY && end >= firstTs) {
         const delta = end - firstTs;

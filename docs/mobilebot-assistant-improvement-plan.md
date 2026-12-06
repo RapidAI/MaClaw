@@ -22,6 +22,8 @@
 2. **没有会话概念**：`mobileAgentJobRecord`（`mobile_agent_jobs.go:37-64`）无 `session_id`，历史只在前端保留最近 20 条（`assistant_screen.dart:_history()`）。换设备、换 App 都丢。
 3. **语音是「听写」不是「对讲」**：中间助手点麦克风 → 识别文本写进输入框 → 还要再点发送（`assistant_screen.dart:988-1000` + `chat_ui.dart:222-234`）。豆包式对讲在 Bot 聊天页有（`bot_chat_screen.dart:445`），但绑死在单个 Bot 上。
 
+> **进度**：M1 流式（§5.2）、M2 会话（§5.3）、M3 对讲 + 会话内多任务（§5.4）已落地；**M4 端侧加速进行中**——M4a 遥测 + 诊断卡片 + 后端标签条、M4b-1 细粒度后端标签（可选导出）、M4b-2 硬件加速开关（自动 / CPU / NPU）、M4b-3 TTS 侧后端标签（可选导出 `VoiceTTSBackend`）与「同一个开关也管朗读」已落地（§5.5），M4b 余下（iOS 通路 / 真机数值）；**M5 收口**——M5-1 深链按 id 重新解析（§5.6）、M5-2 朗读不再半路截断（§5.7）、M5-3 空态统一、M5-4 实时转写（§5.8）已落地；M5 剩下的只有 M4 余下（iOS 通路 / 真机校准），那两件本机做不了。**M6 语音准备过程可见**——首屏下载进度条、「正在准备本地模型」、首次加速说明与「先用 CPU」指引（§5.9）已落地；收口三处也补完：引擎阶段回调的槽位归属、超时文案本地化、下载失败留「重试」且失败状态能清掉（§5.9 M6-4）。**M7 外部深链入口**——`maclaw://app/<路由>` 可以从外面把 App 叫到指定页面（房间 / 云端任务 / 远控任务 / 助手页），链接在 App 还没准备好时等它准备好，进程被杀后导航栈也恢复（§5.10）。
+
 ### 0.1 本计划的假设与待确认项
 
 调查与写计划过程中，有三处是**我基于证据做的推断，不是你确认过的需求**，开工前请复核：
@@ -275,34 +277,33 @@
 **3.4.2 Android 补齐**
 
 - armeabi-v7a：`build_voice.cmd` 现因「kokoro simd kernels only exist for arm64/amd64」跳过；需在 `kernels_arm64.s` 之外补 v7 通用路径，或明确在 UI 标注「32 位机型走系统识别」
-- NPU 首次编译的冷启动：`sensevoice_npu.go` 有编译缓存，但首次编译是一次性停顿，需在设置页显示「NPU 图编译中」并允许用户选择「等待加速」或「先用 CPU」
+- NPU 首次编译的冷启动：`sensevoice_npu.go` 有编译缓存，但首次编译是一次性停顿，需在设置页显示「NPU 图编译中」并允许用户选择「等待加速」或「先用 CPU」 | ✅ **M6-2 / M6-3 已落地一半**（§5.9）：界面分开说「正在准备本地模型…」，设置页给了「先用 CPU」的指引；**把图编译挪到后台线程**那一问没做（要真机才验证得了）
 - NNAPI 图编译放到**后台线程**，不阻塞 ASR 首次就绪
 
-**3.4.3 性能遥测（当前完全空白）**
+**3.4.3 性能遥测（✅ M4a 已落地，见 §5.5）**
 
-新增 `mobilebot/lib/core/voice_metrics.dart`，并让 FFI 侧回传：
+新增 `mobilebot/lib/core/voice_metrics.dart`，在 **Dart 侧**围着 FFI 调用测量（Go 的导出符号是冻结的，不能为了报时再加导出）：
 
 | 指标 | 用途 |
 | --- | --- |
-| ASR RTF（实时率 = 音频时长 / 推理耗时） | 判断是否达实时。**建议阈值（待实测校准）**：>0.5 视为不合格 |
-| ASR 首字延迟（音频结束→文本可用） | 体感直接来源 |
-| TTS 首音频延迟（提交→第一段出声） | 对讲体感 |
+| ASR RTF（实时率 = **推理耗时 / 音频时长**） | 判断是否达实时：RTF < 1 表示引擎跟得上说话的语速。**建议阈值（待实测校准）**：>0.5 视为不合格，目标 <0.3 |
+| ASR 推理耗时（音频结束→文本可用） | 体感直接来源。实测口径 = FFI 调用往返，**不含模型加载** |
+| TTS 合成就绪（提交→第一段音频**就绪**） | 对讲体感。注意是「就绪」不是「出声」——播放器还要晚一拍 |
 | TTS 合成速度（字符/秒） | 决定是否需要分段预合成 |
-| 当前后端标签：`npu` / `cpu-i8mm` / `cpu-sdot` / `cpu-avx2` / `system` | 让加速可见 |
+| 当前后端标签 | 让加速可见。✅ **M4b-1 已落地**：Go 侧新增 `VoiceASRBackend` 可选导出（Dart 侧 try/catch 查找，旧 .so 仍可用），标签取自**已加载**模型：`npu` / `metal` / `cpu-i8mm` / `cpu-sdot` / `cpu-avx2` / `cpu` |
 
-上报到独立遥测端点或本地日志 + 「我的 → 诊断」页展示。参照 `corelib/agentruntime/metrics.go:46-47` 的 `FirstTokenMilliseconds` 形状。
+本轮落地：**数据只落本地**（SharedPreferences `mobilebot.voice.metrics`，保留最近 40 条），在**语音设置页的「诊断」卡片**里展示——不是计划原文写的独立「我的 → 诊断」页，数据全是语音相关的，另开一页反而更绕。不做遥测上传：后端没有契约，且语音内容涉隐私。参照 `corelib/agentruntime/metrics.go:46-47` 的 `FirstTokenMilliseconds` 形状。
 
 **3.4.4 开关与可见性**
 
-- 「我的 → 语音」新增：**识别引擎**（系统 / 本地）、**合成引擎**（系统 / Kokoro）、**硬件加速**（自动 / CPU / NPU）、**实时转写**（开/关）
-- 复用现有 `voice.asr.engine` / `voice.tts.engine` 偏好键（`core/voice_engine.dart:92`、`:109`），新增 `voice.asr.hwaccel`（对齐环境变量 `MACLAW_SENSEVOICE_NPU` / `MACLAW_Q8P_ISA` 的语义）
-- 当前后端标签常驻显示在助手页顶部（如「本地识别 · NPU」）
+- 「我的 → 语音」：**识别引擎**（系统 / 本地）与**合成引擎**（系统 / Kokoro）✅ 已有（`voice.asr.engine` / `voice.tts.engine` 偏好键）；**硬件加速**开关 ✅ **M4b-2 已落地**（自动 / CPU / NPU）：Go 侧原来用 `os.Getenv("MACLAW_SENSEVOICE_NPU")` 读**进程环境**，App 改不了、导出符号又冻结，所以偏好改走**文件**（模型旁边的 `<model>.hwaccel`，见 §5.5）；**实时转写** ✅ **M5-4 已落地**（§5.8）：「我的 → 语音」里加一个开关（默认开），**助手页**按住说话时识别出的文字**实时显示在聊天区**（用户气泡原地更新），关掉就退回输入框上方那行细状态。**只有系统识别有 partial**——本地 SenseVoice 是录完再转写，这条路上开关没有东西可显示
+- 当前后端标签常驻显示在助手页顶部 ✅ 已落地：**App 级**（系统识别 / 本地识别 · Kokoro / 系统音色）+ **细粒度**（M4b-1 的可选导出：「本地识别 · npu」），且**仅在 `NativeVoice.usable` 为真时渲染**（设备根本没有本地引擎时，这条标签只是废话）
 
 **验收（阈值是本计划提出的目标值，需在 M4 第一步实测后校准）**
 
-- iOS 打包后本地识别可用，**目标** RTF < 0.3
-- Android 高端机命中 NPU，中端机命中 `i8mm`
-- 「我的 → 诊断」能看到 ASR/TTS 实时率与当前后端
+- iOS 打包后本地识别可用，**目标** RTF < 0.3（**待实测校准**）
+- Android 高端机命中 NPU，中端机命中 `i8mm`（**M4b，待真机验证**）
+- 语音设置页的「诊断」卡片能看到 ASR 的实时率 / 推理耗时、TTS 的合成就绪 / 合成速度与当前后端 ✅ **M4a 已落地**
 
 ---
 
@@ -314,7 +315,7 @@
 | 助手无 token 流 | 首字 < 1s | 同上 |
 | Bot 页 20s journal 长轮询 + 1.6s run 轮询（`bot_chat_controller.dart:227-233`） | 保持长轮询但缩短感知延迟 | 保留 `wait=20`（Hub 侧一次最多挂 ~25s），仅把 run 轮询在有 `delta` 时降频 |
 | 附件上传 1.2s 轮询 | 事件化 | 复用现有 `PATCH /api/mobile/documents/upload/{taskId}/result` |
-| 首屏模型下载无进度 | 可见 | `voiceEngine.downloadProgress`（`voice_engine.dart:85`）已在，但只在设置页显示；改为助手页顶部一条进度条 |
+| 首屏模型下载无进度 | 可见 | `voiceEngine.downloadProgress`（`voice_engine.dart:85`）已在，但只在设置页显示；改为助手页顶部一条进度条 | ✅ **M6-1 已落地**（§5.9） |
 
 ---
 
@@ -357,10 +358,10 @@
 | 项 | 现状 | 动作 |
 | --- | --- | --- |
 | 语音三副本 | `dictation.dart` + 两份内联 | 收敛为 `core/voice_session.dart`（3.2.1） |
-| 空态不统一 | `app.dart:283` 用裸 `CircularProgressIndicator`；助手页/Bot 页各自手绘空态 | 统一用 `ui_kit.dart` 的 `EmptyState` / `SkeletonList` |
-| 深链依赖 `state.extra` | `app.dart:156-177`、`:178-200`、`:201-223` 进程重启后退化为错误页 | 改为按 id 重新解析 |
+| 空态不统一 | `app.dart` 用裸 `CircularProgressIndicator`；助手页/Bot 页各自手绘空态 | ✅ **M5-3 已落地**（§5.8）：新增 `SkeletonList`（列表）/ `SkeletonMessages`（聊天）/ `AppLoading`（单块等待）三个共享件；Bot 页空态改用 `EmptyState`（头像走 `leading` 插槽） |
+| 深链依赖 `state.extra` | `app.dart:157-183`、`:184-222`、`:223-271` 进程重启后退化为错误页 | 改为按 id 重新解析 ✅ **M5-1 已落地**（§5.6；Bot 路由本来就这么做） |
 | `flutter_tts` 进程级通道争用 | `core/speech_readback.dart:76-240` 用 `Expando` 打补丁 | 对讲上线后优先走 Kokoro（自有 FFI，无通道争用），系统 TTS 降级为备选 |
-| 朗读有损 | `core/speech_text.dart` 480 字摘要 / 1200 硬上限 | 对讲场景改为分段流式朗读（`voice_engine.dart` 的 `speakSegments` 已支持分段预合成） |
+| 朗读有损 | `core/speech_text.dart` 480 字摘要 / 1200 硬上限 | 对讲场景改为分段流式朗读（`voice_engine.dart` 的 `speakSegments` 已支持分段预合成） ✅ **M5-2 已落地**（§5.7：语音回合整段朗读 + 「继续」接着念） |
 | 测试 | 现有 40 个测试文件（`assistant_voice_test.dart`、`dictation_status_test.dart` 等） | 新增：会话持久化、SSE 解析、对讲手势状态机、RTF 指标 |
 
 ---
@@ -409,9 +410,11 @@ event: done         { "answer","citations","request_id","agent":true }
 | **M0 地基** | 语音三副本收敛为 `voice_session.dart`；FFI 锁拆分；bot chat 改用新控制器 | 行为等价重构 ✅ 已落地 | — |
 | **M1 流式** | 助手改 SSE；思考块、引用块、工具过程上屏 ✅ 已落地 | 助手页首字 < 1s（阈值待实测） | Hub SSE 已具备 |
 | **M2 会话** | Hub 会话接口 + 客户端会话抽屉 + 多会话切换 ✅ 已落地 | 主会话 + N 子会话 | M1 |
-| **M3 对讲** | 长按说话、松手发送、上滑取消、打断、并行 ASR/TTS、宠物三态 | 对讲可用 | M0 |
-| **M4 加速** | iOS 通路 + Metal ios 约束 + 遥测 + 诊断页 + 开关 | iOS 本地识别可用 | 独立，可并行 |
-| **M5 收口** | 视觉统一（`MessageBubble` 收敛、抽屉/卡片定稿）、深链修复、测试补齐 | 可发版 | M1–M4 |
+| **M3 对讲** | 长按说话、松手发送、上滑取消、打断、并行 ASR/TTS、宠物三态 ✅ 已落地 | 对讲可用 + 会话内多任务可单独取消 | M0 |
+| **M4 加速** | M4a 遥测 + 诊断卡片 + 后端标签条 ✅；M4b-1 细粒度后端标签（可选导出 `VoiceASRBackend`）✅；M4b-2 硬件加速开关（自动 / CPU / NPU）✅；M4b-3 TTS 侧后端标签（可选导出 `VoiceTTSBackend`）+ 同一个开关也管朗读 ✅；M4b 余下：iOS 通路 / Metal ios 约束 | iOS 本地识别可用 | 独立，可并行 |
+| **M5 收口** | 视觉统一（`MessageBubble` 收敛、抽屉/卡片定稿）✅ 随 M2/M3 落地；深链修复 ✅ **M5-1**（按 id 重新解析）；朗读有损 ✅ **M5-2**（语音回合整段朗读 + 「继续」接着念）；空态统一 ✅ **M5-3**；实时转写 ✅ **M5-4** | 可发版（剩下的 iOS 通路 / 真机校准本机做不了） | M1–M4 |
+| **M6 可见性** | 语音准备过程可见：首屏下载进度条 ✅ **M6-1**（§3.5）、加载模型与识别分开说 ✅ **M6-2**、首次加速说明与「先用 CPU」指引 ✅ **M6-3**（§3.4.2）、失败可重试 + 超时说人话 ✅ **M6-4**（§5.9） | 用户知道引擎在干什么 | M5 |
+| **M7 外部入口** | 外部深链入口：`maclaw://` scheme + Android intent-filter + 链接按 id 落页 + 状态恢复 ✅ 已落地（§5.10） | 外面点链接能把 App 叫到那个页面 | M5 |
 
 建议 **M0 → M1 → M2 → M3** 串行（都碰语音/助手主链路），**M4 可与 M1–M3 并行**（独立的原生层工作）。
 
@@ -553,6 +556,587 @@ Hub 侧（`hub/internal/httpapi/`）
 
 **未做（留给 M3/M5）**：会话内并发任务的卡片与单独取消（Hub 侧已按 `session_id` 归属 job，UI 还没画任务卡）；`pinned` Hub 支持但客户端没入口；长按对讲、上滑取消、打断仍是 M3。
 
+### 5.4 M3 实施记录（已落地）
+
+**改动面**
+
+Hub 侧（`hub/internal/httpapi/`）
+
+- `mobile_agent_jobs.go`：新增 `mobileAgentJobStatusCancelled`；新增取消注册表 `mobileAgentJobCancels`（jobId → `context.CancelFunc`，自带锁，不与 purge 锁交叉）；`mobileAgentJobCancel`（校验 owner 与租户 → 置 cancelled → 触发正在跑的那次 Hub 调用取消）；`mobileAgentJobWasCancelled`（防止「最后一刻取消」被 runner 复活成 ready 答案）；runner 注册/注销 cancel 函数，`runErr` 分支把 ctx 取消判成 cancelled 而不是 failed。
+- `router.go`：注册 `DELETE /api/mobile/agent/jobs/{jobId}`。
+
+客户端（`mobilebot/`）
+
+- 新增 `core/voice_talk.dart`：`TalkPressOutcome{tap,hold,cancelled}`；`TalkGesture`（上滑 64px 武装取消、按住 320ms 判 hold、时钟可注入以便测试）；`TalkVoiceSink`（实时假设走 `onHypothesis`，不落输入框）。
+- `core/chat_ui.dart`：`ChatComposer` 新增 `onTalkStart/onTalkMove/onTalkEnd/onTalkCancel/talkCancelArmed`（全部可选，旧 `onMic` 行为保留）；新增 `_TalkMicButton`（用 `Listener` 原始指针事件——`GestureDetector` 里 tap 与竖直拖拽会互相竞争，拖拽会吃掉 tap）；新增 `queueWhileSending`（一轮进行中发送按钮仍可用）。
+- `core/voice_worker.dart`：拆成 ASR / TTS 两个常驻 isolate（各自 `_starting/_isolate/_epoch`），这是全双工的前提；公开 API 未删，新增 `debugTtsGeneration/debugAsrGeneration/debugTtsWorker/debugAsrWorker/debugSleepTts/debugSleepAsr` 测试缝。
+- `features/assistant/assistant_screen.dart`：对讲接入（talk 模式、长按发送、轻点落输入框、上滑取消、按住即打断朗读）；会话内并行后台任务（任务卡片 + 2s 轮询 + 单独取消）；助手头像三态（listening / speaking / thinking）。
+- `features/assistant/assistant_api.dart`：`AssistantTurnSource.cancelJob` + `AssistantApi.cancelJob`（DELETE）。
+- 新增文案（8 条 × 4 语言）：`talkHoldToSpeak` / `talkReleaseToSend` / `talkReleaseCancel` / `talkTurnCancelled` / `asstTaskQueued` / `asstTaskRunning` / `asstTaskCancelled` / `asstTaskLost`。
+
+**Hub 契约（本次新增）**
+
+| Method + path | 请求 | 响应 |
+| --- | --- | --- |
+| `DELETE /api/mobile/agent/jobs/{jobId}` | — | 200 `{"cancelled":true,"job_id":"…"}`；别人的任务 → 404 `JOB_NOT_FOUND`；已结束的任务 → 409 `JOB_NOT_CANCELLABLE` |
+
+**三个值得记的设计决定**
+
+1. **丢弃的一轮必须用插件的 `cancel()`，不能用 `stop()`**。speech_to_text 的语义写得很清楚：`stop()` 是「让识别器补发 final result」，`cancel()` 才是「不要 final result」。被上滑取消的一轮原来走的是 `stop()`——等于向平台索要一段用户刚刚扔掉的话。改成 `cancel()` 之后，丢弃路径也不再挂那个 2 秒的 final-result 看门狗。
+2. **一轮只投递一次文本**。`_finishTurn`（final result）已经把词交给 sink，抬手时 `_close(deliver:true)` 会再交一次。今天页面侧是幂等的（后写覆盖前写），但 sink 的契约是脏的：加 `_delivered` 闸门，一轮的文本只投一次。
+3. **测试里的平台 mock 必须按 method 分派**。blanket `(_) async => true` 让插件以为 `initialize` 成功 → `stop()` 无条件挂 2 秒看门狗 → 测试结束仍有 pending timer；同一个 mock 还让 `locales()` 返回 bool，插件 `locale.split(':')` 抛异常 → `localeCount=0` → 系统识别整条路径在测试里从没跑起来。改成按 method 分派（`initialize`→true、`has_permission`→true、`locales`→`['zh_CN:中文','en_US:English']`、`listen`→true）之后，系统识别路径才真的被测到。
+
+**顺手修掉的真缺陷**（M3 之前就在）
+
+| # | 缺陷 | 后果 |
+| --- | --- | --- |
+| 1 | 丢弃的一轮仍向平台索要 final result（`stop()` 而非 `cancel()`） | 上滑取消后，平台仍可能补发一段被丢弃的话 |
+| 2 | 一轮的文本被投递两次（`_finishTurn` + `_close`） | sink 契约脏；任何按次计数的 sink 都会错 |
+| 3 | 后台任务没有单独取消的出口 | 一个会话里跑着三个任务，只能干等 |
+
+**行为差异（刻意为之）**
+
+| # | 差异 | 原行为 | 现在 | 理由 |
+| --- | --- | --- | --- | --- |
+| 1 | 麦克风 | 轻点开关听写，词落输入框 | 按住说话（松手即发送）；轻点仍落输入框；上滑取消这一轮 | §3.2.2 的对讲语义 |
+| 2 | 发送按钮 | 一轮进行中禁用 | 保持可用，新问题进后台任务 | 「一个会话多个任务」 |
+| 3 | 后台任务 | 无 | 会话内任务卡片（状态 + 单独取消），完成后答案落回对话 | §3.2.2 多任务 |
+| 4 | 助手头像 | 固定星形 | 三态：聆听（麦克风）/ 说话（音量）/ 思考（转圈） | §3.2.2 宠物三态的等效实现 |
+| 5 | 后台任务失联 | — | 连续 3 次轮询失败或超过 7 分钟，卡片撤掉并提示「后台任务已失联」 | Hub 重启会丢 job，卡片不能永远等着 |
+
+**界面快照**
+
+- `docs/mobilebot-assistant-talk.png`：对讲中——按住麦克风，麦克风变红，实时假设（`上海今天天气怎么样`）显示在输入条上方而不是输入框里。
+- `docs/mobilebot-assistant-talk-cancel.png`：上滑取消——状态行变成「松开取消」，麦克风键换成红色 ✕。
+- `docs/mobilebot-assistant-tasks.png`：会话内多任务——对话里两条提问与思考中的助手，输入条上方是后台任务卡片（问题 + 「进行中」+ 取消）。
+
+> 快照由无头 widget 测试渲染（390×844 逻辑像素 ×2）。仓库的 Inter 只覆盖拉丁字形，渲染时用系统黑体顶替 CJK，因此中文字形与真机略有出入；布局、间距、描边与配色与代码一致。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **478 例通过**（M3 涉及的三个文件：`test/voice_talk_test.dart` 16 例手势状态机、`test/voice_worker_test.dart` 5 例双 isolate（并发实测 `serial=604 ms / concurrent=301 ms`）、`test/assistant_screen_test.dart` 17 例页面流程）
+- `gofmt -l`（Hub 3 个改动文件）无输出；`go vet ./hub/internal/httpapi/` 干净；`go build ./hub/...` 干净
+- `go test ./hub/internal/httpapi/ -run 'TestMobileAgentJob' -count=1 -timeout 10m` → PASS（含新增取消用例：取消一个任务后同会话另一个仍在跑、别人的任务 404、已结束的任务 409）
+
+**已知限制（M3 的边界）**
+
+| # | 限制 | 原因 | 影响 |
+| --- | --- | --- | --- |
+| 1 | 语音没有按前缀路由到指定 Bot | §3.2.2 的「让张三 …」前缀规则没做 | 多任务只做到了「进后台」，没做到「进某个 Bot」 |
+| 2 | 前台那一轮不能取消 | SSE 是长连接，取消要断流 | 只能打断朗读，等它自己结束 |
+| 3 | 没有「长任务自动升级后台」的策略 | 客户端只在「上一轮还在跑」时才进后台 | 一轮很长的任务不会自己转后台 |
+| 4 | 头像三态是图标 + 配色，不是 petpack 贴图 | mobilebot 没有宠物素材 | §3.2.2 允许「等效动画」，可读性等价 |
+| 5 | 任务卡片只显示状态，不显示 Hub 侧的思考轨迹 | 轮询只取 `status` | 过程不可见；`thinking` 字段已解析但没画 |
+| 6 | 一轮运行期间麦克风是禁用的 | `_TalkMicButton(enabled: !busy)`；计划只要求打断朗读 | 打断朗读可用（朗读发生在轮次之后）；要打断正在跑的那一轮得断流，留 M5 |
+| 7 | 对讲手势没有接到 Bot 聊天页 | 那一页的语音助手是连续聆听循环（听→说→再听），麦克风是插话键，改成长按会打断这个循环 | M3 只改了中间助手页；Bot 页的对讲复用留给 M5 |
+
+**未验证**：真机 + 真 Hub 的端到端没跑过——「按住说话 → 松手发送 → 上滑取消」的手感、后台任务的真并行度，都要真机确认。
+
+### 5.5 M4 实施记录（进行中：M4a + M4b-1 + M4b-2 + M4b-3 已落地）
+
+M4 分两步走：**M4a 先测**（遥测 + 可见性），**M4b 再优化**（iOS 通路 + Metal 约束 + 硬件加速开关）。顺序不能反——手机还没说过自己跑多快，为不存在的问题写内核是浪费。M4b 里先做的是**细粒度后端标签**：它本身不提速，但它是后面每一项加速工作的验收手段。
+
+#### M4a：遥测与可见性（已落地）
+
+**改动面**
+
+客户端（`mobilebot/`）
+
+- 新增 `core/voice_metrics.dart`：`VoiceMetricSample`（kind / inferMs / audioMs / chars / readyMs / backend / at，派生 `rtf = inferMs / audioMs` 与 `charsPerSecond`）；`VoiceMetrics`（环形缓冲 40 条 + SharedPreferences 持久化 key `mobilebot.voice.metrics` + `revision` 通知 + `load` / `save` / `clear`）；`voiceMetricsProvider`（普通 Provider，创建即读存储）。
+- `core/voice_engine.dart`：`VoiceEngine.metrics` 注入点（null 则完全不测量）；`transcribe()` 从 `onTranscribeStage('transcribing')` 起计时（**排除模型加载**），`audioMs = pcm16.length ~/ 32`（16 kHz s16le mono = 32000 B/s），backend `sensevoice`；`speakSegments()` 测首段就绪与各段推理耗时之和 + 字符数，**只在队列正常排空时记录**（被取消的半截回复说明不了什么），backend `kokoro`；新增纯函数 `voiceEngineLabels()`（后端标签的选择逻辑，无真机也能测）。
+- 新增 `features/account/voice_diagnostics_card.dart`：`VoiceDiagnosticsCard`（空态 / ASR 组 / TTS 组 / 清空按钮）。
+- `features/account/voice_settings_sheet.dart`：语音设置页底部加「诊断」卡片。
+- 新增 `features/assistant/assistant_engine_strip.dart`：`AssistantEngineStrip`（两个 `AppBadge` 药丸标签：识别后端 + 合成后端）。
+- `features/assistant/assistant_screen.dart`：助手页顶部挂这条标签条（`NativeVoice.usable` 为真才渲染）；`_refreshLiveEngines()` 解析「真正在跑」的引擎（读偏好 + 模型是否就绪），朗读回退到系统音色后自动纠正标签。
+- 新增文案（9 条 × 4 语言）：`vsDiagnostics` / `vsDiagEmpty` / `vsDiagRtf` / `vsDiagInfer` / `vsDiagReady` / `vsDiagSpeed` / `vsDiagClear` / `vsDiagBackend` / `asstEngineLocal`。
+
+**口径与阈值（全部待真机校准）**
+
+| 指标 | 口径 | 建议阈值 |
+| --- | --- | --- |
+| ASR 实时率 RTF | `推理耗时 / 音频时长`；< 1 = 跟得上说话速度 | 目标 < 0.3；> 0.5 不合格 |
+| ASR 推理耗时 | FFI 调用往返，**不含模型加载** | —— |
+| TTS 合成就绪 | 提交文本 → 第一段音频**就绪**（不是出声） | —— |
+| TTS 合成速度 | 字符 / 秒（吞吐：段落是提前合成的） | —— |
+
+> 仓库内没有任何实测数据，上表的阈值是**本计划提出的目标值**。M4a 的作用就是把它变成真机上的数字。
+
+**三个设计决定**
+
+1. **度量放在 Dart 侧、围着 FFI 调用做**。Go 的导出符号是冻结的（`jniLibs` 的 .so 是 gitignored 本地产物，设备上跑的是旧库），不能为了报时再加一个导出。代价是拿不到「第一段音频真正出声」的精确时刻，只能报「就绪」——所以 UI 文案如实写「合成就绪」，不写「首音频延迟」。
+2. **模型加载不计入推理耗时**。第一次推理付的是加载权重的钱，算进去会让首样本毫无参考价值。计时从 `onTranscribeStage('transcribing')` 起算。
+3. **存储的读写有顺序**。存储里放着上一次会话的样本，读之前就写会把它们抹掉。所以：读没完成时的写入**推迟**到读完成之后；清空发生在读之前时，读回来的旧样本**不再恢复**。
+
+**已知限制（M4a 的边界）**
+
+| # | 限制 | 原因 | 影响 |
+| --- | --- | --- | --- |
+| 1 | 后端标签只有 App 级（系统识别 / 本地识别 · Kokoro / 系统音色） | 细粒度真值在 Go 侧（`corelib/asr/sensevoice_npu.go:72` `NPUBackend()`、`corelib/asr/sensevoice_metal.go:107` `GPUBackend()`），Dart 侧没有可读的导出 | ✅ **M4b-1 已解决**：新增可选导出 `VoiceASRBackend`（旧 .so 查不到就显示 App 级标签） |
+| 2 | `voice.asr.hwaccel` 开关做不了 | Go 侧用 `os.Getenv("MACLAW_SENSEVOICE_NPU")` 读**进程环境**（`corelib/asr/sensevoice_npu.go:32`），Dart 的 `Platform.environment` 只读 | 不做「看着能用」的假开关；要么改 Go 侧接口（M4b），要么这个开关不做 |
+| 3 | 所有阈值未校准 | 本机没有 Android 真机 | 目标值必须真机实测后再改 |
+| 4 | iOS 通路仍未打通 | `GOOS=ios` 需要 macOS / Xcode 工具链 | §3.4.1 留 M4b |
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **495 例通过**（新增 `test/voice_metrics_test.dart` 11 例：RTF 数学 / 合成速度 / 环形缓冲上限 / 持久化往返 / 清空后不复活 / 读与写并发时的合并；`test/voice_diagnostics_test.dart` 4 例：空态 / 数值上屏 / 清空按钮 / 后端标签选择；`test/assistant_engine_strip_test.dart` 2 例：本地 / 系统两种标签）
+
+**界面快照**
+
+- `docs/mobilebot-assistant-engine-strip.png`：助手页顶部的后端标签条（「本地识别 · npu」+「Kokoro」两个淡蓝药丸标签；细粒度后端来自 M4b-1 的可选导出）。
+- `docs/mobilebot-assistant-diagnostics.png`：语音设置页底部的「诊断」卡片——语音识别组（实时率 / 推理耗时 / 后端 `sensevoice · npu`）与朗读组（合成就绪 / 合成速度 / 后端），右下角「清空」。
+
+> 快照由无头 widget 测试渲染（390 逻辑像素宽 ×2）。仓库的 Inter 只覆盖拉丁字形，渲染时用系统黑体顶替 CJK，因此中文字形与真机略有出入；布局、间距、描边与配色与代码一致。
+
+#### M4b-1：细粒度后端标签（已落地）
+
+**为什么先做这一件**：§3.4.3 的最后一行是「让加速可见」——手机跑的是 NPU、Metal 还是 CPU，只有 Go 侧知道。它本身不提速，但它是后面每一项加速工作的**验收手段**：没有标签，开了也不知道开在哪。
+
+**改动面**
+
+Go（`corelib/` + `mobilebot/native/`）
+
+- 新增 `corelib/asr/backend.go`：`Manager.BackendLabel()`——用 `modelmanager.Peek()` 取**已加载**的模型（不触发加载，也不付加载的钱）；SenseVoice 走 `NPUBackend()` / `GPUBackend()`（读加速器字段时持模型锁），CPU 路径用 `tensor.Q8PISAName()`（`i8mm` / `sdot` / `avx2` / `off`）；命名逻辑抽成纯函数 `backendLabel(npu, gpu, isa)`。
+- 新增 `corelib/asr/backend_test.go`：7 条命名 + 一条「模型没加载时必须为空——不许猜」。
+- `mobilebot/native/voiceffi/main.go`：新增 `//export VoiceASRBackend`。**库的导出从 8 个变成 9 个，但 Dart 侧的必需列表一个没动。**
+
+客户端（`mobilebot/`）
+
+- `core/native_voice.dart`：`NativeVoice.asrBackend()`——**可选查找**（try/catch）：用户设备上那份旧库查不到这个符号，就返回空字符串，App 照常用；`requiredExports` 暴露给测试，锁住「必需符号不变」这条规矩。
+- `core/voice_worker.dart`：新增 `asrBackend` op——**在 ASR worker 那个 isolate 里读**，不去赌「同进程的另一个 isolate 能不能看见 Go 侧状态」。
+- `core/voice_metrics.dart`：样本加 `accel` 字段（老记录读出来是空串，向后兼容）。
+- `core/voice_engine.dart`：推理**结束之后**再读标签（不计入推理耗时）写进样本；`voiceEngineLabels()` 增加 `accel` 参数。
+- `features/assistant/assistant_engine_strip.dart`：标签条读 metrics → 「本地识别 · npu」；`features/account/voice_diagnostics_card.dart`：后端行显示「sensevoice · npu」。
+
+**冻结符号这条规矩怎么守住的**
+
+| 规矩 | 怎么验的 |
+| --- | --- |
+| Dart 侧必需导出仍是原来 8 个 | `test/native_voice_backend_test.dart` 断言 `requiredExports` 逐个相等，且**不含** `VoiceASRBackend` |
+| 旧 .so 不能因此不可用 | `NativeVoice.asrBackend()` 的 try/catch：符号缺失 → 返回 `''`；`probe()` 不受影响 |
+| 新导出真的进了库 | `llvm-nm -D` 读编译产物：旧 8 个导出 + `VoiceASRBackend` 都在 |
+
+**验证**
+
+- `gofmt -l` 无输出；`go vet ./corelib/asr/ ./mobilebot/native/voiceffi/` 干净；`go build ./corelib/asr/ ./mobilebot/native/voiceffi/` 干净
+- `go test ./corelib/asr/ -run 'TestBackendLabel|TestManagerBackendLabel' -count=1` → PASS
+- `mobilebot\tool\build_voice.cmd` → arm64-v8a + x86_64 的 `libmaclaw_voice.so` 编译通过（NDK 28.2.13676358）；`llvm-nm -D` 确认导出集合 = 旧 8 个 + `VoiceASRBackend`
+- `flutter analyze`：**No issues found**；`flutter test` 全量 **503 例通过**（新增 `test/native_voice_backend_test.dart` 4 例）
+
+**M4b 仍待做**
+
+| # | 待做 | 卡在哪 |
+| --- | --- | --- |
+| 1 | TTS 侧的细粒度后端（Kokoro 的 Metal / NEON） | ✅ **M4b-3 已解决**（Android 的 `npu` 与 CPU 路径；Kokoro 的 Metal 路径见 M4b-3 的待做表） |
+| 3 | iOS 通路（Metal `//go:build ios` + XCFramework 打包） | `GOOS=ios` 需要 macOS / Xcode 工具链，本机无法编译验证 |
+| 4 | 真实 RTF / 延迟数值 | 需要 Android 真机；所有阈值仍是「待实测校准」 |
+
+#### M4b-2：硬件加速开关（已落地）
+
+**约束**：Go 侧用 `os.Getenv("MACLAW_SENSEVOICE_NPU")` 读**进程环境**（`corelib/asr/sensevoice_npu.go:32`），App 改不了；导出符号又是冻结的（用户设备上跑的是旧 .so）。所以偏好既不能走环境变量，也不能走新签名——**只能走文件**。
+
+**改动面**
+
+Go（`corelib/npu/nnapi/`）
+
+- 新增 `accel_pref.go`：`AccelAuto` / `AccelCPU` / `AccelNPU`、`AccelPrefSuffix = ".hwaccel"`、`AccelPrefPath(modelPath)`、`ReadAccelPref(modelPath)`、`AccelAllowed(modelPath)`。
+  - **这段逻辑在 M4b-3 时从 `corelib/asr/` 搬到这里**：识别模型与朗读模型读的是同一份偏好，放在 asr 里就不对了。
+  - **读不到 / 读不懂 = 没有偏好**（保持旧行为）。绝不因此让加载失败——加载失败会让 App 删掉模型重新下 330MB。
+- `sensevoice_npu.go`：`initNPU()` 在环境变量判断**之前**先看 App 偏好；`cpu` 直接跳过加速器（省一次图编译停顿和那份显存）。
+- 新增 `hwaccel_test.go`：三种取值、未知取值、空路径。
+
+客户端（`mobilebot/`）
+
+- `core/voice_engine.dart`：新增 `AsrAccel{auto,cpu,npu}`、偏好键 `voice.asr.hwaccel`、`setAsrAccel()`（存偏好 + 写文件 + 重载模型）、`reloadAsr()`。
+- `core/voice_assets.dart`：`writeAsrAccelPref()`（M4b-3 改名 `writeAccelPref()`）——把偏好写进模型旁边的 `<model>.hwaccel`（与 Go 侧同一个后缀；语音目录只按固定文件名取用，不会清理这个文件）。
+- `core/voice_worker.dart`：新增 `unloadAsr` op——模型在 worker 那个 isolate 里加载，也要在那里卸。
+- `features/account/voice_settings_sheet.dart`：识别卡里挂「硬件加速」三段开关（自动 / CPU / NPU）；选了 NPU 但实际没生效时，下面一行说明「NPU 未生效，当前跑的是 cpu-i8mm」。
+- 新增 `features/account/voice_accel_switch.dart`：`VoiceAccelSwitch`（开关 + 那行说明）——独立出来，因为它在**有本地引擎的设备上才有意义**，而这一段必须能被测到。
+- 新增文案（6 条 × 4 语言）：`vsAccelTitle` / `vsAccelAuto` / `vsAccelCpu` / `vsAccelNpu` / `vsAccelNpuNotActive` / `vsAccelSaveFailed`。
+- **写不进去就不改**：`setAsrAccel()` 先写文件、写不成功就**什么都不改**（偏好值、内存值都不动）并回报失败——引擎读的是文件，文件没写成却把开关拨过去，那就是骗人。设置页这时显示一行错误提示，开关停在原来那一档。
+
+**三个值到底差在哪（说清楚，不夸大）**
+
+| 取值 | 引擎侧 | 用户看到的 |
+| --- | --- | --- |
+| 自动 | 设备有加速器就试，失败静默退回 CPU | 标签条显示**实际**后端（`npu` / `cpu-i8mm`…） |
+| CPU | **不编译也不使用**加速器（省一次图编译停顿和那份显存） | 同上 |
+| NPU | 与「自动」相同（都会试加速器） | **没生效会被明确告知**（设置页一行说明当前实际后端） |
+
+> 「自动」和「NPU」在引擎侧行为相同——差别在**承诺**：选 NPU 就等于要求「没生效你要告诉我」。真正的加速收益仍然要等真机实测（RTF 未校准）。
+
+**重载的时序（容易写错的地方）**
+
+加速器的选择发生在**模型加载时**，所以改偏好后必须重载模型。但重载会和正在跑的识别打架：模型在识别中途被卸掉，那一次识别就废了，而且引擎还会以为「模型还在」——下一次识别直接失败，直到重启。处理办法：
+
+- 引擎记住「正在跑几个识别」（`_asrBusy`）；重载时若不为 0，就**推迟**到这次识别结束（`_asrReloadPending`），由识别的 `finally` 执行。
+- 重载时先 `_asrLoaded = false` 再卸，避免「引擎以为模型还在、库里其实没有」的坏状态。
+
+**验证**
+
+- `gofmt -l` 无输出；`go vet ./corelib/asr/`、`go build ./corelib/asr/ ./mobilebot/native/voiceffi/` 干净
+- `go test ./corelib/npu/nnapi/ -run TestReadAccelPref -count=1` → PASS（M4b-3 后偏好逻辑在 nnapi；ASR 侧的标签测试仍在 `corelib/asr/`）
+- `mobilebot\tool\build_voice.cmd` → arm64-v8a + x86_64 编译通过（NDK 28.2.13676358）
+- `flutter analyze`：**No issues found**；`flutter test` 全量 **513 例通过**（新增 `test/voice_accel_test.dart` 4 例、`test/voice_accel_switch_test.dart` 6 例）
+
+**界面快照**
+
+- `docs/mobilebot-assistant-accel-switch.png`：语音设置页的识别卡——上面是「系统识别 / 本地 SenseVoice」，下面是「硬件加速」三段开关（选到 NPU），再下面那行红字说明「NPU 未生效，当前跑的是 cpu-i8mm」。
+
+#### M4b-3：TTS 侧后端标签 + 同一个开关也管朗读（已落地）
+
+**为什么做这一件**：M4b-1 只给了识别侧一个「我实际跑在什么上」的标签，朗读侧还停在 App 级标签（只有「Kokoro」三个字）。手机跑的是 NPU（PL-BERT 文本编码器）还是纯 CPU 声码器，只有 Go 侧知道——而 §3.4.3 的验收手段恰恰是「让加速可见」。这一件还顺手修掉一个会让开关说谎的洞：加速偏好原本只写给识别模型，朗读模型根本不读它。
+
+**改动面**
+
+Go（`corelib/tts/`）
+
+- 新增 `corelib/tts/kokoro/backend.go`：`Model.BackendLabel()`——标签存在 `atomic.Value` 里（加速器的状态在合成时决定，标签却在另一个 goroutine 读，普通字段会数据竞争）；标签为空时回落 CPU 路径，纯函数 `cpuBackendLabel(simd, arch)`：arm64 → `neon`、amd64 → `avx2`、其余 → `scalar`。
+- `corelib/tts/kokoro/model.go`：`Model` 结构体加 `backend atomic.Value // string`。
+- `corelib/tts/kokoro/albert_npu.go`：`initAlbertNPU()` 先查 `nnapi.AccelAllowed(m.weightsPath)`（不通过 → 原因写进 `albertNPUReason`）；成功时存 `npu`；退回 CPU（`m.albert = nil`）与 `ReleaseNPU()` 都把标签**清空**——加速器没了还留着「npu」标签就是撒谎。
+- `corelib/tts/manager.go`：`Manager.BackendLabel()`——用 `mgr.kokoro.Peek()` 取**已加载**的模型（不触发加载，也不付加载的钱；`modelmanager/manager.go:201-205`）。
+- 新增 `corelib/tts/kokoro/backend_test.go`：CPU 标签表 + 加速器优先 + 空标签回落 + nil 模型。
+- `mobilebot/native/voiceffi/main.go`：新增 `//export VoiceTTSBackend`（锁 `muTTS`，不是 `muASR`——两个引擎各有各的锁）。**库的导出从 9 个变成 10 个，Dart 侧的必需列表一个没动。**
+
+客户端（`mobilebot/`）
+
+- `core/native_voice.dart`：`NativeVoice.ttsBackend()`；`asrBackend()` 与它共用一个 `_optionalBackend(symbol)`——两个可选导出共用一个测试缝，缝的签名因此改成 `String? Function(String symbol)?`。
+- `core/voice_worker.dart`：新增 `ttsBackend` op——**在 TTS worker 那个 isolate 里读**，不去赌「同进程的另一个 isolate 能不能看见 Go 侧状态」。
+- `core/voice_metrics.dart`：`recordTts()` 带 `accel`（样本 JSON 里本来就有 `accel` 字段，老记录读出来是空串，向后兼容）。
+- `core/voice_engine.dart`：`_ttsAccel()`（合成**结束之后**再读，不计入合成耗时）；`voiceEngineLabels()` 增加 `ttsAccel` → 标签条显示「Kokoro · npu」；`speakSegments()` 的样本带上路径。
+- `core/voice_assets.dart`：`writeAsrAccelPref()` → `writeAccelPref()`——**一个偏好管两个模型**：识别模型与 Kokoro 模型旁边各写一份 `<model>.hwaccel`（Go 侧两个引擎都读它；Kokoro 读的是 `m.weightsPath` 加后缀，和 Dart 写的路径逐字相同）。
+- `core/voice_engine.dart`：`setAsrAccel()` 写完偏好后让**朗读模型也重新加载**（`_ttsLoaded = false` + `_ttsVoiceGen++`）——加速器的选择在模型加载时生效，不重载的话「CPU」对朗读就是一句空话。
+- `core/voice_assets.dart`：`writeAccelPref()` 要么两处都写成功、要么两处都回滚——只写进一个模型的选择，是「引擎没收到却显示出来了」。
+- `features/assistant/assistant_engine_strip.dart`：TTS 药丸读 `metrics.lastTts?.accel`；`features/account/voice_diagnostics_card.dart`：朗读组后端行显示「kokoro · neon」。
+- `features/account/voice_accel_switch.dart`：NPU 的承诺现在**同时覆盖两个本地引擎**——开关会说「NPU 未生效，当前跑的是 …」，所以识别侧与朗读侧任一没走 NPU 都要说出来；系统识别 / 系统音色没有加速器，不被追究。
+- `features/account/voice_settings_sheet.dart`：把当前在用的两个引擎告诉开关。
+
+**冻结符号这条规矩（M4b-3 仍然守着）**
+
+| 规矩 | 怎么验的 |
+| --- | --- |
+| Dart 侧必需导出仍是原来 8 个 | `test/native_voice_backend_test.dart` 断言 `requiredExports` 逐个相等，且**不含** `VoiceASRBackend` / `VoiceTTSBackend` |
+| 旧 .so 不能因此不可用 | 两个 `*Backend()` 的 try/catch：符号缺失 → 返回 `''`；`probe()` 不受影响 |
+| 新导出真的进了库 | `llvm-nm -D --defined-only` 读编译产物：旧 8 个 + `VoiceASRBackend` + `VoiceTTSBackend` 都在（10 个） |
+
+**验证**
+
+- `gofmt -l` 对**本次改动的文件**无输出（`corelib/tts/kokoro/backend.go`、`backend_test.go`、`albert_npu.go`、`model.go`、`corelib/tts/manager.go`、`corelib/npu/nnapi/accel_pref.go`、`accel_pref_test.go`、`corelib/asr/sensevoice_npu.go`、`mobilebot/native/voiceffi/main.go`）；`go vet` / `go build` 干净。
+  - 注：`gofmt -l corelib/asr/` 另会列出 `m4a2_test.go`、`sensevoice_diag_test.go`、`zz_steady_probe_test.go`——这三个**本次之前就已存在**、本次没碰过的未格式化测试文件，不算在本次改动里。
+- `go test ./corelib/tts/kokoro/ -run 'TestCPUBackendLabel|TestBackendLabel' -count=1` → PASS；`go test ./corelib/npu/nnapi/ -run TestReadAccelPref -count=1` → PASS
+- `mobilebot\tool\build_voice.cmd` → arm64-v8a + x86_64 编译通过（NDK 28.2.13676358）
+- `flutter analyze`：**No issues found**；`flutter test` 全量 **522 例通过**（比 M4b-2 的 513 例多 9 例：`test/native_voice_backend_test.dart` 5 例、`test/voice_accel_test.dart` 7 例、`test/voice_accel_switch_test.dart` 9 例、`test/voice_diagnostics_test.dart` 6 例、`test/assistant_engine_strip_test.dart` 4 例）
+
+**界面快照**
+
+- `docs/mobilebot-assistant-tts-backend.png`：M4b-3 的三个可见面——助手页顶部的标签条（「本地识别 · npu」与「Kokoro · neon」，**两个引擎各自说出自己跑在什么上**）、语音设置页的「硬件加速」开关（选到 NPU，下面那行红字说「NPU 未生效，当前跑的是 neon」——朗读侧没走 NPU 也要说出来）、语音设置页的诊断卡片（识别组「sensevoice · npu」/ 朗读组「kokoro · neon」）。
+
+> 快照由无头 widget 测试渲染（390 逻辑像素宽 ×2）。仓库的 Inter 只覆盖拉丁字形，渲染时用系统黑体顶替 CJK，因此中文字形与真机略有出入；布局、间距、描边与配色与代码一致。
+
+**M4 仍待做**
+
+| # | 待做 | 卡在哪 |
+| --- | --- | --- |
+| 1 | iOS 通路（Metal `//go:build ios` 约束 + `tool/build_voice_ios.sh` XCFramework 打包） | `GOOS=ios` 需要 macOS / Xcode 工具链，本机无法编译验证 |
+| 2 | Kokoro 的 Metal 标签 | `metal_darwin.go` 是 darwin-only，改它在本机编不过；本轮只覆盖 Android 的 `npu` 与 CPU 路径 |
+| 3 | 真实 RTF / 延迟数值 | 需要 Android 真机；所有阈值仍是「待实测校准」 |
+
+### 5.6 M5 实施记录（进行中：M5-1 深链按 id 重新解析已落地）
+
+M5 是收口：视觉统一、深链修复、测试补齐。视觉那一半（`MessageBubble` 收敛、助手页气泡与 Bot 页统一）随 M2/M3 已经落地（`assistant_screen.dart:1232` 的 `_bubble` 现在返回 `MessageBubble`）。这一轮先做**深链**——它是唯一一个「对象一旦拿不回来就整页废掉」的问题。
+
+#### M5-1：深链按 id 重新解析（已落地）
+
+**问题**：`/rooms/:rid`、`/cloud/task`、`/remote/task` 三条路由把**对象**放在 `state.extra` 里。`extra` 是运行时的对象，不是链接的一部分：路由能被重新进入时（外部链接、通知、恢复的路由栈），手里只有路由地址，没有对象，于是落进「找不到」错误页。
+
+值得注意的是，**Bot 路由早就是这个问题的解法**：`app.dart:363` 的 `_BotRoute` 「按 id 在已加载的列表里解析那个 Bot」——它从来不依赖 `extra`。这一轮把剩下三条路由改成同一套做法。
+
+**改动面**
+
+- 新增 `core/deep_link.dart`：`DeepLinkScreen<T>`——一个「先按 id 取回对象、再挂屏」的壳。
+  - 三种结局各有各的样子：**加载中**（转圈）、**对象没了**（调用方的「找不到」页）、**取回失败**（说明原因 + 重试按钮）。
+  - **网络失败不算「找不到」**：说成「找不到」会让用户去找一个其实还在的任务。所以失败页给出原因，并可以重试。
+- `app.dart`：三条路由改为按 id 重新取回。
+  - `/rooms/:rid`：路径里本来就有房间 id → `botApi.rooms()` 里按 id 找。
+  - `/cloud/task`：id 放进查询串（`?i=<instanceId>&t=<taskId>`）→ `cloudInstancesProvider` 找实例、`cloudTasksProvider(instanceId)` 找任务。
+  - `/remote/task`：查询串带 `?g=<grantId>&p=<taskPath>&n=<taskName>` → `remoteApi.state()` 找授权（任务路径可能带斜杠，必须转义）、`remoteTasksProvider(grantId)` 补上任务标题。
+- `features/cloud/cloud_screen.dart`：`cloudTaskLocation(instanceId, taskId)`——**id 写进链接的位置只有这一处**。
+- `features/remote/remote_screen.dart`：`remoteTaskLocation(grantId, taskPath, taskName)`；三个进入点（新建任务、任务列表、任务抽屉）都改用它。
+- `app.dart`：三处重复的「找不到」页抽成 `_DeepLinkMissing`（一句话 + 返回按钮）。
+- 新增文案（1 条 × 4 语言）：`deepLinkLoadFailed`（带 `{reason}` 占位）。
+
+**四件容易写错的地方**
+
+| # | 坑 | 现在的做法 |
+| --- | --- | --- |
+| 1 | 链接的键名在两个文件里各写一遍，改名就静默断链 | 键名是**共享常量**（`cloudTaskInstanceKey` / `cloudTaskIdKey` / `remoteTaskGrantKey` / `remoteTaskPathKey` / `remoteTaskNameKey`），写链接的和读链接的用同一份；测试按常量回读链接 |
+| 2 | 同一个路由换了一个 id，旧的答案还挂在屏上 | 每条路由给 `DeepLinkScreen` 一个 `key`（`room-<rid>` / `cloud-<instanceId>/<taskId>` / `remote-<grantId>/<taskPath>`）——key 变了就是新屏，新屏重新取回 |
+| 3 | 链接里没有任务路径，却打开了一个空路径的会话 | `pickRemoteTaskLink()` 遇到空路径返回 null → 落进「找不到」页 |
+| 4 | 取回逻辑埋在路由闭包里，没法测 | 取回拆成**纯函数**：`pickRoom()`、`pickCloudTaskLink()`、`pickRemoteTaskLink()`（各自住在自己的 models 文件里），路由只负责取数据再调用它们 |
+| 5 | 实例/授权已经没了，却先去拉它的任务列表 | 早退：`pickCloudInstance()` / `pickRemoteGrant()` 为空就直接返回 null——否则会打一次注定失败的 Hub 请求，而它的失败会显示成「打不开」而不是「找不到」 |
+
+**为什么 id 放查询串而不是路径里**：云端与远程任务的 id 里可能带斜杠（远程任务的任务路径就是路径），路径参数要转义还要处理通配符；查询串统一用 `Uri.encodeComponent` 转义，读回来就是原值。房间 id 本来就在路径里，所以保持不动。
+
+**说清楚边界**
+
+- App **今天还没有外部深链入口**：没有 `app_links`/`uni_links`，主 Activity 上也没有 VIEW intent-filter，`MaterialApp.router` 也没设 `restorationScopeId`（所以路由栈不会被系统恢复）。这一轮做的是**让这三条路由可以被重新进入**：链接本身带齐了 id，谁进来都能把对象取回来。真正「从外面点进来」还需要另配 intent-filter 与 `app_links`，那是另一件事。
+- 三条路由的**路径没变**，变的是查询串——所以已有的 `test/cloud_agent_test.dart`（自建 `/cloud/task` 路由）与 `test/bot_route_scope_test.dart`（整包 `MaclawGoApp`）照旧通过。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **533 例通过**（新增 `test/deep_link_test.dart` 11 例：取回成功 / 对象没了 / 取回失败 + 重试 / 加载中 / 换 key 重新取回 / 真 GoRouter 里换查询串重新取回 / 链接与路由共用键名 / 房间·云端·远程三处「按 id 找」与「链接指向空路径 → 找不到」）
+- 测试当场抓到一个真 bug：`setState(() => _future = widget.resolve())` 的箭头函数把 Future 返回给了 `setState`（Flutter 拒绝这种回调），已改成块体。
+
+**M5 仍待做**
+
+| # | 待做 | 说明 |
+| --- | --- | --- |
+| 1 | 空态统一 | ✅ **M5-3 已落地**（§5.8） |
+| 2 | 朗读有损 | ✅ **M5-2 已落地**（§5.7）：语音回合整段朗读，超出部分可「继续」接着念 |
+| 3 | 实时转写 | ✅ **M5-4 已落地**（§5.8） |
+| 4 | M4 余下 | iOS 通路与真机数值校准（见下） |
+
+**iOS 通路：本机确认过的结论**
+
+`GOOS=ios` 在 Windows 上**连类型检查都做不了**：`corelib/onnxrt` 依赖 `purego`，而 purego 在 iOS 上强制 cgo（`purego/is_ios.go:13`），cgo 又需要 macOS/Xcode 工具链；`CGO_ENABLED=0` 连纯 Go 那半都编不出来。因此 `corelib/tts/kokoro/metal_darwin.go`、`corelib/asr/sensevoice_metal_darwin.go`、`corelib/onnxrt/metal_darwin.go` 的 `//go:build darwin` 约束**无法在本机验证地**改成 `darwin || ios`——改了也证明不了能编过。这一步必须在一台 Mac 上做：改约束 → `-buildmode=c-archive` 出 XCFramework → 进 `mobilebot/ios/Runner/`，再由 Dart 侧放开 iOS 平台判定。
+
+### 5.7 M5 实施记录（M5-1 深链按 id 重新解析、M5-2 朗读不再半路截断 已落地）
+
+#### M5-2：朗读不再被压成摘要（已落地）
+
+**问题**：读报只有一套策略：任何超过 480 字的回复都会被压成前几句话的摘要，末尾念一句「……以上是要点，完整内容请看屏幕」。**看屏幕**这个建议在两种场景里是死路——
+
+- 手机就在手里，但人正在开车、走路或做别的事：他没法去看屏幕；
+- 而且 480 字太短：一次正常的口语回答（600 字）会被砍掉一半。
+
+更糟的是：这套「屏幕策略」被**两种场景共用**——打字问的、按住说话问的，是同一段话、同一段摘要。
+
+**改动面**
+
+- `core/speech_text.dart`：
+  - 拆出 `plainText()`（只去 markdown，不做长度策略）；`plainTextForSpeech()` 保持原样（屏幕策略，一个字都没变）。
+  - 新增 `SpeechScope{ screen, voice }` 与 `SpeechPlan{ spoken, remainder }`；`planSpeech(markdown, {scope})` 决定「念什么、剩下什么」。
+  - **voice 策略**：整段念，**不做摘要**；上限 `voiceSpeechLimitChars = 1200`（约四分钟语音），超出的部分在**句子边界**切开，作为 `remainder` 交回调用方，并在末尾念一句「……还有更多，要我继续念吗？」（新文案 `speechMoreToRead` × 4 语言）。
+  - 新增 `isContinueReadingCue()`：只认「继续 / 接着念 / 继续念 / 接着读 / 继续读 / 念完 / 接着说」这几个**确切的词**——关于内容说的「继续」必须照常进 agent。
+- `core/speech_readback.dart`：`speakReplyReadback()` 接受 `scope` 与 `onRemainder`；其余行为不变。
+- `features/assistant/assistant_screen.dart`：
+  - `_Msg` 记下这一轮**是不是用声音问的**（`fromVoice`）：语音问的回复走 voice 策略，打字问的仍走屏幕策略。
+  - 朗读停下时，没念完的部分留在 `_readbackRemainder`。
+  - 下一个语音回合说的是「继续」时，**念剩下那段**，而不是去问 agent（只有「确实有剩余」且「词正好是继续」才拦）。
+  - 新增测试缝 `AssistantScreen.voiceOutputSupported`：宿主机没有声音，测试要页面真的会朗读才能验证这条链路。
+- `features/bots/bot_chat_screen.dart`：**不改**。Bot 页的读报是「看着屏幕聊天」的场景，摘要策略仍然合适。
+
+**说清楚边界**
+
+- 1200 字是**建议值待实测校准**（按中文约每秒 5 字算约四分钟）——这个数该按真机听感定，不是拍脑袋。
+- 打断（按下麦克风）会停掉朗读；被打断的那部分**不会**自动接着念——「继续」念的是「超出预算没念完」的那部分，不是「被打断的那部分」。
+- 语音回合之外的朗读（Bot 页、后台任务的结果）仍然是摘要策略。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **538 例通过**（新增 5 例：`test/speech_text_test.dart` 3 例——voice 策略整段朗读 / 超长时切开并留下 remainder / 「继续」只认确切词；`test/speech_readback_test.dart` 1 例——voice 策略把整段送到引擎并交回剩余；`test/assistant_screen_test.dart` 1 例——**端到端**：按住说话问 → 长回答整段念出并留下剩余 → 再说「继续」→ 念出剩余，且 agent 没有被再问一次）
+
+**M5 仍待做**
+
+| # | 待做 | 说明 |
+| --- | --- | --- |
+| 1 | 空态统一 | ✅ **M5-3 已落地**（§5.8） |
+| 2 | 实时转写 | ✅ **M5-4 已落地**（§5.8） |
+| 3 | M4 余下 | iOS 通路与真机数值校准（见 §5.6） |
+
+### 5.8 M5 实施记录（续：M5-3 空态统一、M5-4 实时转写 已落地）
+
+#### M5-3：空态统一（已落地）
+
+**问题**：同一个 App 里「还没有内容」和「正在加载」有两套以上的写法：列表页写裸的 `CircularProgressIndicator`，Bot 页自己手绘空态，每页的等待圈大小粗细都不一样。看上去像三个 App 拼起来的。
+
+**改动面**
+
+- `core/ui_kit.dart`（新增三个共享件，**全 App 只有这一份**）：
+  - `SkeletonList`（已有）：卡片 / 列表页的加载骨架。
+  - `SkeletonMessages`（新）：聊天页的加载骨架——几个左右交替的气泡。卡片列表在聊天页上是错的屏幕，骨架得跟着页面长什么样。
+  - `AppLoading`（新）：单块等待的统一形状（一个 24px、主色、2.4 粗的圈）。
+  - `EmptyState` 加了三个口子：`leading`（用页面自己的脸替掉那个淡蓝圆圈——Bot 页放 Bot 头像）、`titleStyle`（让「和 小助 说点什么开始吧」这种主标题仍然是大字）、`hintMaxLines`（简介仍然截三行）。
+- 落点（**所有页面级的等待**都归到这三个件里）：
+  - `app.dart`（Bot 路由解析中）→ `AppLoading`；
+  - `features/rooms/rooms_screen.dart`（房间列表 + 单个房间）→ `SkeletonList`；
+  - `features/cloud/cloud_screen.dart`（三处：实例列表、任务列表、任务详情）→ `SkeletonList`；
+  - `features/bots/bot_llm_screen.dart` → `SkeletonList`；
+  - `features/bots/bot_desktop_screen.dart` → `AppLoading`；
+  - `features/bots/bot_desktop_android.dart`（等第一帧）→ `AppLoading(centered: false)`，下面那行状态字照旧；
+  - `features/bots/bot_chat_screen.dart`（历史加载中）→ `SkeletonMessages`；
+  - `features/bots/bot_chat_screen.dart`（空态）→ `EmptyState` + `leading: BotAvatar(...)`；
+  - `features/remote/remote_screen.dart`（设备列表与任务列表）→ `AppLoading`；
+  - `features/remote/remote_task_screen.dart`（任务详情 → `AppLoading`，侧边任务面板 → `SkeletonList`）；
+  - `features/bots/bot_settings_screen.dart`（Bot 设置页）→ `AppLoading`；
+  - `features/account/update_dialog.dart`（检查更新中）→ `AppLoading`。
+- **刻意没动的是「行内的小转圈」**：`grep -n CircularProgressIndicator mobilebot/lib` 现在剩下的每一处都在「这一小块在动」的场景里——发送 / 登录 / 保存等按钮里的、附件上传的、消息里的「正在写」、助手头像的思考态、工具步骤里的、状态行里的进度、演示页里的预览、mermaid 图渲染中的那个、远控任务面板里的几行、启动闪屏。它们不是「这一页在等」，统一它们只会把差别抹平。`core/deep_link.dart` 的默认加载态也保持原样：它要按路由给不同的加载形状。
+
+**一个坑（记下来）**：`SkeletonBox` 的微光是 flutter_animate 的无限循环，它会留一个 pending timer；测试里 `tester.pump()`（不传时长）**不推进时钟**，测试结尾就会报「Timer is still pending」。要么 `pump(Duration(milliseconds: 16))`，要么别把骨架挂在 `pumpAndSettle` 后面。
+
+#### M5-4：实时转写（已落地）
+
+**问题**：§3.4.4 里「实时转写」一直挂着没做。按住说话时，识别到的文字只出现在输入框上方那一行细状态里，页面上看不到「我在说什么」——豆包式对讲最该有的那一眼没有。
+
+**改动面**
+
+- `core/voice_engine.dart`：新增偏好 `voice.asr.liveTranscript`（默认**开**）+ `liveTranscript` 字段 + `setLiveTranscript()`。
+- `features/account/voice_live_transcript_switch.dart`（新增）：「实时转写」那一行**单独一个组件**（和 `voice_accel_switch.dart` 同款做法）——能单独测，也能保证设置页里两行开关长得一样。
+- `features/account/voice_settings_sheet.dart`：「我的 → 语音」的识别引擎卡片里放这个组件。
+- `features/assistant/assistant_screen.dart`：
+  - 按住说话时，识别出的文字实时显示为**聊天区里的一个用户气泡**（原地更新——它就是松手后真正发出去的那条气泡）。气泡长在列表最下面，所以页面会跟着它走：气泡出现时一定跟到底，之后只有人本来就在底部时才继续跟（往上翻看旧回答的人不会被拽回来）。
+  - 打开时，输入框上方那行改说「松开发送 / 松开取消」，不再重复一遍识别到的字；关掉时退回原样（字只在那行里）。
+  - 开关在**每一轮开始时**读：语音设置页可以在助手页活着的时候改它。
+- `core/voice_engine.dart` 的 `ensurePrefs()` 改成**缓存那次读取的 Future**：第二个调用者等的是同一次读取，不会拿到「字段还没填」的半成品。助手页在每一轮开始时 `await _engine.ensurePrefs()` 再读这个开关——否则「页面刚打开就按住说话」的第一轮会用默认值（开），而不是用户存的那一档。
+- 新文案：`vsLiveTranscript` / `vsLiveTranscriptHint` × 4 语言 + `flutter gen-l10n`。
+
+**说清楚边界**
+
+- **只有系统识别有 partial**：本地 SenseVoice 是「录完再转写」，中间没有流式结果，所以走本地引擎时这个开关没有东西可显示。开关的副标题里写明了「系统识别可用」。
+- Bot 页**不做**：它是「看着屏幕聊天」的场景（没有按住说话这个手势），策略与助手页不同。
+- 实时转写显示的是**识别假设**，不是最终文本——识别器自己也会改口；松手后气泡由真正发出去的那条取代。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **549 例通过**（新增 11 例：`test/empty_state_test.dart` 3 例——Bot 页用共享空态且保住头像 / 聊天骨架是气泡不是卡片 / 统一等待块只有一个圈；`test/voice_live_transcript_test.dart` 2 例——默认开 / 改了能活过重启；`test/voice_live_transcript_switch_test.dart` 3 例——开关那一行的文案与范围 / 拨动会回报新值 / 忙时不可改；`test/assistant_screen_test.dart` 3 例——**端到端**：按住说话 → 字实时出现在聊天区、状态行不再重复 / 关掉后字只留在状态行 / **页面刚打开（偏好还在读）就按住说话，仍然按用户存的那一档来**）
+
+**界面快照**
+
+- `docs/mobilebot-assistant-live-transcript.png`：按住说话时，识别到的文字实时显示在聊天区（右侧用户气泡，尾部一个小麦克风图标），输入框上方那行改成「松开发送」。
+- `docs/mobilebot-empty-state.png`：Bot 页空态——共享的 `EmptyState` 骨架 + Bot 自己的头像 + 问候语。
+
+### 5.9 M6 实施记录（语音准备过程可见，已落地）
+
+M5 收口之后，剩下能在本机做、又不靠真机的那一块是**「引擎在干什么，用户看不见」**：
+
+- 首屏几百 MB 的模型在后台下载，用户只看到 App 安静地待着（§3.5）；
+- 第一次本地识别要先编译加速图，界面只说「识别中…」，看着像卡死了（§3.4.2）。
+
+#### M6-1：首屏模型下载进度条上助手页顶部（§3.5）
+
+`voiceEngine.downloadProgress` 早就在（`voice_engine.dart:136`），但只有语音设置页在显示它——首屏那几百 MB 的下载对用户是**完全看不见**的。
+
+- 新增 `features/assistant/assistant_voice_progress.dart`：`AssistantVoiceProgress`，一条细进度条 + 一行阶段文字。阶段文案直接用引擎给的（`下载 Kokoro 模型` / `下载音色包` / `解压音色包` / `下载 SenseVoice 模型`），旁边带百分比。
+- 助手页把它挂在顶部（引擎标签条上方）：下载结束后自己消失；失败时（`progress < 0`）显示引擎给的原因，**不画进度条**——一条永远不动的条比一句话更让人困惑。
+
+#### M6-2：加载模型与真正在识别，是两件事（§3.4.2）
+
+引擎早就报阶段了（`onTranscribeStage`：`loading` → `transcribing` → `done`），但会话只把 `transcribing` 当信号，`loading` 被丢掉了——于是「正在加载权重 + 编译加速图」和「正在推理」在界面上长得一模一样。
+
+- `core/voice_engine.dart`：`_ensureAsrLoaded()` 现在有**自己的超时** `modelLoadTimeout = 120s`（**建议阈值待实测校准**）。第一次加载要编译加速图，给它单独的界限；卡死的编译不该把「正在准备本地模型」永远挂在屏幕上。（原来只有推理有 45s 上限，加载没有。）
+- `core/voice_session.dart`：会话记住 `preparing`（加载中），`statusText(..., preparing: ...)` 在这段时间说「正在准备本地模型…」而不是「识别中…」。三个页面（助手 / Bot / 远控任务）都把这句话传下去。
+- 新文案 `chatPreparingModel` × 4 语言。
+
+#### M6-3：首次加速编译的说明与「先用 CPU」的指引（§3.4.2）
+
+- 语音设置页的硬件加速开关下面补一句：首次本地识别要先编译加速模型（可能要等一会儿）；想立刻开始就先选 CPU——**CPU 会一直用到你改回自动或 NPU**（偏好落在模型旁的文件里，不是只这一次）。
+- 新文案 `vsAccelFirstRunHint` × 4 语言。
+
+#### M6-4 收口：三处「看得见却说不清」的地方（§5.9）
+
+评审后补的三处都不是新功能，是**同一条链路上没说完的话**：
+
+1. **引擎阶段回调只有一个槽位**。`VoiceEngine.onTranscribeStage` 是单个回调，两个聊天页可以同时活着：后一个会话占了槽位，先退出的那一个若顺手清空，后一轮就再也听不到「正在加载」——界面退回「识别中…」或干脆没反应。现在会话记住自己装进去的那个回调（`_stageHandler`），**只有槽位还是自己的才清**（`voice_session.dart:_removeStageHandler`）。
+2. **超时是英文**。`StateError('model load timed out')` 经 `transcribeFailedWith` 冒泡成「识别失败：Bad state: model load timed out」——框架的前缀不是解释。两个超时现在都走 `VoiceTimeout`（`voice_engine.dart`），文案是本地化的：`voiceModelLoadTimeout`（加载超时，可稍后重试或改用系统识别）/ `voiceTranscribeTimeout`（识别超时，请再说一次）× 4 语言。
+   - 顺带：加载超时后**丢掉卡住的那次加载**（`_asrLoadGen` + `_asrLoading = null`），下一次开口才是**真的重试**，而不是复用同一个永远不会完成的 future；旧加载晚到的 `finally` 也不会清掉新加载的槽位。
+3. **下载失败会永远留一条红线**。`autoEnsure` 失败后把 `downloadProgress` 留在 `progress: -1`，助手页顶部从此常驻一条红字，且**无处可去**。现在：失败那一行**带一个「重试」按钮**（`AssistantVoiceProgress.onRetry`），点一下重新拉模型；引擎侧 `autoEnsure` 进场时**只清失败态**（`progress < 0`），进行中的下载**不动**——否则第二个调用者会把正在跑的进度条抹掉。
+   - 失败原因默认**两行**（末尾省略号）：原因里带着失败的 URL 与原始异常，两行放不下。但一行以「…」结尾等于什么都没说——所以点那行文字（或右边的小箭头）**展开全文**，再点收起。
+
+**收口时又补的两处（同一批评审里发现的）**
+
+- **被丢掉的那次加载，晚回来时不能删文件**。加载超时后我们丢弃了这次加载（见第 2 点），但它的 future 可能还在跑，晚点失败时原本会 `rejectAsrFile()`——那会把**新加载刚用上的模型文件删掉**，下一次要重下 330 MB。现在只有**最新那次加载**（`gen == _asrLoadGen`）才能清快照、才能删文件。
+- **对讲模式不能对超时保持沉默**。对讲模式里一次识别失败是「安静地再听一次」，这是对的；但**超时不是「没听清」**——用户等了一分半钟却什么都没发生。现在 `VoiceTimeout` 在对讲模式也会说一句（`识别失败：本地模型加载超时…`），然后才安静地重听。
+
+**文案**
+
+- `voiceStageDownloadFailedRetry` → `voiceStageDownloadFailed`（原句「稍后在语音引擎里重试」已不成立——重试按钮就在这一行上）
+- 新增 `voiceModelLoadTimeout` / `voiceTranscribeTimeout`
+- × 4 语言（zh / zh_Hant / en / mn），`flutter gen-l10n` 已重跑
+
+**说清楚边界**
+
+- 「正在准备本地模型」是**本地引擎**的阶段：系统识别没有模型要准备。
+- 120 秒是建议阈值，待真机校准。
+- 超时后丢掉的是**Dart 侧**那次加载；Go 侧若真卡死（`muASR` 持锁），下一次加载仍会在同一把锁后排队——这条只能靠真机验证。
+- 对讲模式那句超时提示**没有单测**：走本地识别路径要真机原生库，宿主测试里 `localAsrReady()` 恒为 false，那条分支只能靠真机与代码走查确认。
+- 「下载进行中不抹掉进度条」这条测试在宿主上只覆盖**清理规则**（只清失败态）；**第二个调用者加入同一次下载**的那条路径要真机原生库才走得到。
+- 引擎标签条与失败提示的**上下顺序**（标签条在上）只在真机上出现过一次（`NativeVoice.usable` 在宿主恒为 false，标签条根本不画）。
+- Go 侧那一问（把 NNAPI 图编译放到后台线程、不阻塞 ASR 首次就绪）本轮**没做**：它要真机才能验证编译线程与首帧的关系，改了也证明不了。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **564 例通过**（M6 主体新增 5 例 + 收口新增 10 例）：
+  - `test/voice_session_test.dart` 2 例——阶段槽位归属（先退出的会话不能抢走后一个的槽位）/ 只有占着槽位的会话听得到阶段
+  - `test/assistant_voice_progress_test.dart` 5 例——失败留「重试」按钮 / 点它真的重试 / 不能重试时按钮不出现 / 重试清掉失败态、进行中的下载不动 / 失败原因可展开
+  - `test/voice_timeout_test.dart` 3 例——两个超时各自的本地化文案，没有「Bad state」前缀
+
+**界面快照**
+
+- `docs/mobilebot-assistant-voice-progress.png`：助手页顶部一条下载进度（「下载 Kokoro 模型」+ 百分比），输入框上方那行是「正在准备本地模型…」。
+- `docs/mobilebot-assistant-voice-progress-failed.png`：助手页**首屏**（主会话）——顶部一条红色失败原因（两行，末尾省略号）+ 右侧「重试」按钮，下面是空态（直接提问 / 三个示例）与输入框（390 逻辑宽实拍，无溢出无裁切）。**注意**：这台机器上 `NativeVoice.usable` 恒为 false，所以引擎标签条没画出来——真机上它在这条失败提示**上方**。
+
+### 5.10 M7 实施记录（外部深链入口，已落地）
+
+M6 之后，App 还剩一个明显的缺口：**外面点不进来**。M5-1 让三条路由「可以被重新进入」，但那说的是 App 还活着的时候；从浏览器、邮件、消息里点一个链接，App 根本不知道自己被叫醒了。
+
+#### 链接长什么样
+
+`maclaw://app/<App 自己的路由>`——链接后面的路径就是 App 自己的路径，所以链接读起来像它要打开的那个页面：
+
+| 链接 | 打开 |
+| --- | --- |
+| `maclaw://app/rooms/42` | 房间 42 |
+| `maclaw://app/cloud/task?i=<实例>&t=<任务>` | 云端任务 |
+| `maclaw://app/remote/task?g=<授权>&p=<路径>&n=<名字>` | 远控任务 |
+| `maclaw://app/assistant` | 助手页 |
+
+- 手写的链接常漏掉 host，`maclaw:///rooms/42` 也认——所以 Android 清单里**只钉了 scheme**（`<data android:scheme="maclaw"/>`），`maclaw://` 本来就是这个 App 的 scheme。
+- **缺 id 的链接不认**（`maclaw://app/rooms` 没有房间号，那不是链接，是笔误）——它落在一个说清楚了的「打不开」页面上，而不是一个空白页。
+- 链接里的查询键与路由用的是**同一批常量**：`core/app_links.dart` 是唯一的出处，功能侧（`cloud_models.dart` / `remote_models.dart`）的常量是它的别名。两边各写各的，早晚会对不上——加了一条测试盯着这件事。
+
+#### 客户端怎么听见链接（`core/app_links.dart` + `MainActivity.kt`）
+
+- **没有加 `app_links` 插件**：仓库里已经有自己的平台通道（`maclawgo/update`），深链沿用同一套做法，不给发布版多加一个依赖。
+- 原生侧两个通道：`maclawgo/deeplink`（方法通道，取**启动链接**）与 `maclawgo/deeplink/events`（事件通道，推**运行中来的链接**）。
+- **交接口令**：链接在 Dart 侧订阅之前到达，就没人知道它。原生侧把没交出去的链接留着，谁先来谁取——Dart 侧先问「启动链接」或先订阅事件流，都只会拿到一次，不会拿两次。启动 intent 在 `configureFlutterEngine` 里**读一次**：`onNewIntent` 会换掉 intent，之后再读就拿错了链接。
+- Activity 是 `singleTop`：App 在前台时再来一个链接走 `onNewIntent`，不会开出第二个 Activity。
+
+#### 链接怎么落到屏幕上（`app.dart`）
+
+链接到达时 App 往往**还没准备好**：账号还没加载完（路由把所有页面弹回 `/splash`），或者人还没登录（弹回 `/login`）。这时候把链接直接 `go()` 过去等于扔掉——所以：
+
+- 链接先落在 `pendingRoute` 里；
+- **只有 redirect 决定 App 去哪**：redirect 拿到 `pendingRoute` 且「已加载 + 已登录」时把它交出去。redirect 是唯一的决定点——另起一次导航会和 redirect 抢，链接就留在半路（这是实现时真踩到的：splash 回 `/` 的那次导航会把链接盖掉）。
+- 没登录时链接不丢：登录完成后 session 变化 → redirect 重跑 → 链接被交出去。
+
+#### 状态恢复（`restorationScopeId`）
+
+`MaterialApp.router` 原来没有 `restorationScopeId`：进程被杀之后 Android 恢复 Activity，App 回到首页，人得自己再找一遍。现在设了 `restorationScopeId: 'maclawgo'`，导航栈跟着恢复——而 M5-1 的「按 id 重新解析」正好是恢复后能重建页面的前提（`extra` 没了就按 id 再取一次）。
+
+#### 说清楚边界
+
+- **iOS 还没做**：iOS 要在 `Info.plist` 注册 URL scheme，并在 `AppDelegate` 里把 URL 交给通道——本机（Windows）编不了 iOS，写了也证明不了。Android 这一侧是完整的。
+- **链接不带凭据**：链接里只有 id（远控那条多一个任务路径与名字），页面自己按 id 去 Hub 取东西；token 不会出现在链接里。
+- **没登录时链接会等**：这是有意的——人点了那个页面，登录完应该到那个页面，而不是首页。凭据过期也一样：链接要等重新验证通过（那个页面本来会拿到 401）。
+- **App 正在前台时点同一条链接**：会重新走一遍（相当于刷新那个页面），不会叠一个页面。
+
+**验证**
+
+- `flutter analyze`：**No issues found**
+- `flutter test` 全量 **582 例通过**（新增 18 例）：
+  - `test/external_link_test.dart` 13 例——四种链接各归其位 / 手写链接漏 host 也认 / 别人的 scheme 与 host 不认 / 缺 id 不认 / 不认识的路不认 / 链接的查询键与路由用的是同一批 / 平台通道的启动链接、运行中来的链接、没有原生侧不算错
+  - `test/external_link_app_test.dart` 5 例——冷启动的链接等账号加载完才打开 / 没登录时来的链接等登录完才打开 / 运行中来的链接直接打开 / 凭据过期时先重新验证、链接等着 / 打不开的链接说清楚而不是什么都不发生
+- Android 侧：`cd mobilebot\android; .\gradlew.bat :app:compileDebugKotlin` → **BUILD SUCCESSFUL in 8m 14s**；`:app:processDebugMainManifest` → **BUILD SUCCESSFUL in 38s**，合并后的清单里能看到 `<data android:scheme="maclaw" />`（`build/app/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml`）
+
+**界面快照**
+
+- `docs/mobilebot-assistant-unsupported-link.png`：打不开的链接落在哪个页面。
+
 ---
 
 ## 6. 风险与取舍
@@ -574,22 +1158,39 @@ Hub 侧（`hub/internal/httpapi/`）
 **客户端（mobilebot）**
 
 ~~~text
-lib/app.dart                          # 顶栏 + 助手容器
+lib/app.dart                          # 顶栏 + 助手容器 + 深链路由（按 id 重新解析，M5-1）
 lib/core/chat_ui.dart                 # MessageBubble / ChatComposer / 新增 AssistantTurn/CitationBlock/VoiceOrb
 lib/core/dictation.dart                # → 收敛为 core/voice_session.dart
 lib/core/voice_session.dart           # 新增：统一语音会话控制器
 lib/core/voice_talk.dart              # 新增：长按/松手/上滑取消手势
-lib/core/voice_engine.dart            # ASR/TTS 双 worker
+lib/core/voice_engine.dart            # ASR/TTS 双 worker；M6-2/4：加载超时、VoiceTimeout 本地化、失败态可清
 lib/core/voice_worker.dart            # 拆成 ASR/TTS 两个常驻 isolate
-lib/core/voice_metrics.dart           # 新增：RTF / 首字延迟 / 后端标签
-lib/core/native_voice.dart            # iOS 可用性 + 后端标签
+lib/core/voice_metrics.dart           # 新增：RTF / 推理耗时 / 合成速度（M4a 已落地）
+lib/core/voice_assets.dart              # 模型与偏好文件（M4b-2/3：<model>.hwaccel，两个模型各一份）
+lib/core/speech_text.dart                # 读报文本：屏幕策略（摘要）/ 语音策略（整段 + 剩余，M5-2）
+lib/core/native_voice.dart            # iOS 可用性 + 后端标签（M4b-1/3：VoiceASRBackend / VoiceTTSBackend，两个都是可选导出）
 lib/features/assistant/assistant_screen.dart   # 改造成会话容器
 lib/features/assistant/session_drawer.dart     # 新增
+lib/features/account/voice_diagnostics_card.dart  # 新增：语音设置页的诊断卡片（M4a）
+lib/features/account/voice_accel_switch.dart     # 新增：硬件加速开关（M4b-2）
+lib/features/account/voice_live_transcript_switch.dart # 新增：实时转写开关（M5-4）
+lib/features/account/voice_settings_sheet.dart  # 实时转写开关（M5-4）
+lib/features/assistant/assistant_engine_strip.dart # 新增：助手页顶部的后端标签条（M4a）
+lib/features/assistant/assistant_voice_progress.dart # 新增：首屏语音模型下载进度条（M6-1）；M6-4：失败态带「重试」
 lib/features/assistant/assistant_api.dart      # 会话 API
-lib/features/bots/bot_chat_screen.dart # 改用 voice_session
+lib/features/bots/bot_chat_screen.dart # 改用 voice_session；M5-3：聊天骨架 + 共享空态
+lib/features/bots/bot_llm_screen.dart   # M5-3：列表骨架
+lib/features/bots/bot_desktop_screen.dart # M5-3：统一等待块
+lib/features/rooms/rooms_screen.dart    # M5-3：列表骨架
+lib/features/cloud/cloud_screen.dart    # M5-3：三处加载态统一
 lib/features/remote/remote_task_screen.dart # 改用 voice_session
-lib/core/theme.dart / ui_kit.dart      # 视觉 token + 新组件
-native/voiceffi/main.go                # mu → muTTS / muASR
+lib/core/theme.dart / ui_kit.dart      # 视觉 token + 新组件；M5-3：SkeletonMessages / AppLoading / EmptyState.leading
+lib/l10n/app_{zh,en,zh_Hant,mn}.arb     # 文案；M5-4：vsLiveTranscript / vsLiveTranscriptHint；M6-4：voiceModelLoadTimeout / voiceTranscribeTimeout / voiceStageDownloadFailed
+lib/core/deep_link.dart                # 新增：按 id 取回对象再挂屏（M5-1）；M7：UnsupportedLinkScreen
+lib/core/app_links.dart                # 新增：外部链接词汇 + 平台通道（M7：scheme/host、路由映射、共享查询键）
+native/voiceffi/main.go                # mu → muTTS / muASR；M4b-1 新增可选导出 VoiceASRBackend；M4b-3 新增可选导出 VoiceTTSBackend
+android/app/src/main/AndroidManifest.xml # M7：maclaw:// 的 VIEW intent-filter
+android/app/src/main/kotlin/top/maclaw/mobilebot/MainActivity.kt # M7：深链通道 + onNewIntent
 tool/build_voice.cmd                   # armeabi-v7a
 tool/build_voice_ios.sh                # 新增
 ~~~
@@ -609,6 +1210,9 @@ corelib/tts/kokoro/metal_darwin.go       # → darwin || ios
 corelib/tts/kokoro/metal_other.go        # → !darwin && !ios
 corelib/asr/sensevoice_metal_darwin.go   # → darwin || ios
 corelib/asr/sensevoice_metal_other.go    # → !darwin && !ios
-corelib/npu/nnapi/                        # iOS 侧降级路径确认
+corelib/npu/nnapi/                        # iOS 侧降级路径确认；M4b-2/3：accel_pref.go（两个引擎共用的加速偏好）
+corelib/tts/kokoro/backend.go              # 新增：朗读侧后端标签（M4b-3）
+corelib/tts/kokoro/albert_npu.go           # 读加速偏好；成功存 npu，退出时清空
+corelib/tts/manager.go                     # Manager.BackendLabel()（Peek 已加载的模型）
 mobilebot/native/perfcpus/                # iOS 等价实现
 ~~~

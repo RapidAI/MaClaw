@@ -282,7 +282,7 @@ func TestNoneDesktopScheduleIsNotAComputerHelper(t *testing.T) {
 	task := &scheduler.ScheduledTask{
 		ID: "sched-none", DesktopBotID: "bot_none", Action: "看看有没有新消息", NextRunAt: &due,
 	}
-	msg := desktopBotScheduleMessageMode(task, true)
+	msg := desktopBotScheduleMessageMode(task, true, "")
 	if msg.Metadata["computer_helper"] != "" || msg.Metadata["bot_desktop"] != "none" || msg.Metadata["bot_id"] != "bot_none" || msg.Metadata["bot_origin"] != "schedule" {
 		t.Fatalf("meta = %#v", msg.Metadata)
 	}

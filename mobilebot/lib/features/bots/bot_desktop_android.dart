@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/locale.dart';
 import '../../core/json_safe.dart';
+import '../../core/ui_kit.dart';
 import 'bot_api.dart';
 
 /// One polled adb screencap of a phone/tablet bot's redroid screen. The
@@ -217,7 +218,7 @@ class _AndroidDesktopBodyState extends State<AndroidDesktopBody>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CircularProgressIndicator(strokeWidth: 2.4),
+            const AppLoading(centered: false),
             const SizedBox(height: 10),
             Text(
               _stale ? S.dtAndroidStale : S.dtAndroidFetching,

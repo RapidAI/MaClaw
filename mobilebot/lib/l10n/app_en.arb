@@ -11,6 +11,14 @@
   "errorRoomNotFound": "Room not found",
   "backToRooms": "Back to room list",
   "errorTaskNotFound": "Remote task not found",
+  "deepLinkUnsupported": "This link points to something the app cannot open",
+  "backToHome": "Back to home",
+  "deepLinkLoadFailed": "Could not open: {reason}",
+  "@deepLinkLoadFailed": {
+    "placeholders": {
+      "reason": {}
+    }
+  },
   "backToRemote": "Back to remote control",
   "settingsLanguage": "Language / Language",
   "languageSystem": "Follow system",
@@ -762,6 +770,7 @@
   "chatListenLocal": "Listening… · Local recognition",
   "chatRecognizingSystem": "Recognizing… · System recognition",
   "chatRecognizingLocal": "Recognizing… · Local recognition",
+  "chatPreparingModel": "Preparing the local model…",
   "chatListenFallbackLocal": "System recognition unavailable, switched to local recognition",
   "talkHoldToSpeak": "Hold to talk",
   "talkReleaseToSend": "Release to send",
@@ -1074,6 +1083,36 @@
     }
   },
   "asstNoWeb": "Not online — model knowledge only",
+  "asstTaskQueued": "Queued",
+  "asstTaskRunning": "Running",
+  "asstTaskCancelled": "Cancelled",
+  "asstTaskLost": "The background task is gone",
+  "vsDiagnostics": "Diagnostics",
+  "vsDiagEmpty": "No samples yet — speak a line, or let the assistant read a reply.",
+  "vsDiagRtf": "Real-time factor",
+  "vsDiagInfer": "Inference",
+  "vsDiagReady": "First clip ready",
+  "vsDiagSpeed": "Synthesis speed (chars/s)",
+  "vsDiagClear": "Clear",
+  "vsDiagBackend": "Backend",
+"vsAccelTitle": "Hardware acceleration",
+"vsAccelAuto": "Auto",
+"vsAccelCpu": "CPU",
+"vsAccelNpu": "NPU",
+"vsAccelNpuNotActive": "The NPU is not in use — running on {backend}",
+  "vsAccelSaveFailed": "The choice could not be saved to the local engine, so it did not take effect.",
+  "vsAccelFirstRunHint": "The first local recognition compiles the accelerated model, so it takes a while; pick CPU to start right away. CPU stays in force until you switch back to Auto or NPU.",
+  "vsLiveTranscript": "Live transcript",
+  "vsLiveTranscriptHint": "Show the recognized words live in the assistant chat while you talk (system recognition only)",
+"@vsAccelNpuNotActive": {
+  "placeholders": {
+    "backend": {
+      "type": "String"
+    }
+  }
+},
+  "asstEngineLocal": "On-device recognition",
+
   "asstToolCalled": "Called {name}",
   "@asstToolCalled": {
     "placeholders": {
@@ -1098,6 +1137,11 @@
   "asstSessionDelete": "Delete",
   "asstSessionDeleteConfirm": "Delete this session? This cannot be undone.",
   "asstSessionNameHint": "Session name",
+  "asstSessionPin": "Pin",
+  "asstSessionUnpin": "Unpin",
+  "asstSessionPinned": "Pinned",
+  "asstSessionLoadEarlier": "Load earlier",
+  "asstSessionLoadEarlierFailed": "Could not load the earlier turns",
   "asstSessionMain": "Main session",
   "asstSessionMessages": "{n} messages",
   "@asstSessionMessages": {
@@ -1182,14 +1226,15 @@
   "voiceStageUnpackVoices": "Unpacking the voice pack",
   "voiceStageReady": "Ready",
   "voiceStageDownloadSenseVoice": "Downloading the SenseVoice model",
-  "voiceStageDownloadFailedRetry": "Download failed — retry later in the voice engine: {error}",
-  "@voiceStageDownloadFailedRetry": {
+  "voiceStageDownloadFailed": "Download failed: {error}",
+  "@voiceStageDownloadFailed": {
     "placeholders": {
       "error": {
         "type": "String"
       }
     }
-  },
+  },  "voiceModelLoadTimeout": "The local model took too long to load — retry later or switch to system recognition",
+  "voiceTranscribeTimeout": "Local recognition timed out — please say it again",
   "wakeNodeOffline": "This intranet computer is unreachable right now",
   "wakeNoFreeDisplay": "No free display right now — try again later",
   "wakeTimeout": "The computer did not come up within a minute",
@@ -1228,6 +1273,7 @@
   "speechCodeOnScreen": ", the code is on screen, ",
   "speechSummaryEnd": "…that is the summary — see the screen for the full answer",
   "speechReplyTooLong": "…the reply is long — see the screen for the full content",
+  "speechMoreToRead": "…there is more — should I keep reading?",
   "updateDownloadFailed": "Failed to download the update package: {error}",
   "@updateDownloadFailed": {
     "placeholders": {

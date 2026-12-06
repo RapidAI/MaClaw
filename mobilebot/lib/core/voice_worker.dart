@@ -101,6 +101,11 @@ void _voiceWorkerMain(_VoiceBoot boot) {
             ]);
           case 'loadAsr':
             call.reply.send(['ret', NativeVoice.loadAsr(call.a)]);
+          case 'unloadAsr':
+            // Drops the loaded model so the next recognition loads it again
+            // with the current preferences.
+            NativeVoice.unloadAsr();
+            call.reply.send(['ret', null]);
           case 'asr':
             final pcm = call.pcm;
             if (pcm == null) {
@@ -108,6 +113,13 @@ void _voiceWorkerMain(_VoiceBoot boot) {
               return;
             }
             call.reply.send(['ret', NativeVoice.asr(pcm)]);
+          case 'ttsBackend':
+            // The path the loaded voice model runs on.
+            call.reply.send(['ret', NativeVoice.ttsBackend()]);
+          case 'asrBackend':
+            // The accelerator the loaded model uses. The library answers
+            // '' when it is too old to know, so the read never fails.
+            call.reply.send(['ret', NativeVoice.asrBackend()]);
           case 'sleep':
             // Test only: hold this worker for [millis] milliseconds.
             await Future<void>.delayed(Duration(milliseconds: call.millis));
@@ -337,6 +349,28 @@ class VoiceWorker {
     final value = await _asr._roundTrip('asr', pcm: pcm);
     if (value is String) return value;
     throw StateError('sensevoice transcribe failed');
+  }
+
+  /// Unloads the ASR model so the next recognition loads it again.
+  static Future<void> unloadAsr() async {
+    await _asr._roundTrip('unloadAsr');
+  }
+
+  /// The path the loaded voice model runs on — "npu", "neon", "avx2"…
+  /// Empty when the library is too old to say, or when no model is loaded.
+  static Future<String> ttsBackend() async {
+    final value = await _tts._roundTrip('ttsBackend');
+    if (value is String) return value;
+    return '';
+  }
+
+  /// The accelerator the loaded ASR model uses — "npu", "metal",
+  /// "cpu-i8mm"… Empty when the library is too old to say, or when no model
+  /// is loaded.
+  static Future<String> asrBackend() async {
+    final value = await _asr._roundTrip('asrBackend');
+    if (value is String) return value;
+    return '';
   }
 
   /// How many `gen` calls the TTS worker has served. Tests use it to

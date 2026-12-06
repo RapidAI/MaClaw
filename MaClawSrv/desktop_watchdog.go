@@ -1839,6 +1839,13 @@ func desktopApplyOutcome(msg *agentservice.Message, outcome, why string) {
 		msg.Metadata = map[string]string{}
 	}
 	msg.Metadata["task_outcome"] = outcome
+	// A machine round speaks in its own words. The model was told to say
+	// what happened, and a fixed line in front of its sentence turned the
+	// message into a machine receipt (2026-12-06, 小模型训练). The measured
+	// state stays on the metadata for every host that reads it.
+	if desktopMessageIsMachineOrigin(msg.Metadata) {
+		return
+	}
 	if line := desktopOutcomeNotice(outcome, why, msg.Content); line != "" {
 		msg.Content = line + "\n" + msg.Content
 	}

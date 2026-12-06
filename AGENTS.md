@@ -605,12 +605,88 @@ CodingAgentProcessTimeline）：
   设计）。编码轨迹的汇总行（`codingAgentProcessSummaryText`）**移到列表
   末尾**作收尾信息，灰色 + 脑图标 + 紧跟文字的 `⌄`；点它仍然可以折叠/展开
   整列（`data-process-open`）。
-- 思考标题默认展开，且**每个**思考节点都展开（`openThoughtIndex` /
-  `expanded` 这套「只展开最新一条」的机制已删）。
+- **思考进行中展开、结束后自动折叠**：`useAssistantReasoningFold(live)` 的初值
+  与阶段默认值都跟着 `live` 走 —— 思考/流式中展开，落定（思考结束、答案开始、
+  下一轮开始）后自动折叠；手动点击在该阶段内保持，阶段再变化时回到阶段默认
+  值。落定的思考正文**仍留在 DOM**（折叠分支在 `rendered.current` 为空时解析
+  一次），所以标题可以随时点开。
+- **过程区是三层结构：目标行 → 过程（思考块 + 工具操作行）→ 统计汇总行**：
+  - 目标行 `coding-agent-process-goal`：显示**用户自己那句原话**（2026-12-06
+    用户定案），它在折叠区之外，折叠后仍然说明这轮在做什么。取值走
+    `codingRoundGoalTexts`（`src/components/ai/codingRoundGoal.ts`）：一遍扫
+    transcript，把「该回合之前最近的一条真人请求」记到这回合的助手行上。
+    - 判定「真人请求」：`role==='user'` 且**不是** `hostInitiated`（远控、目标
+      续跑）、**不是**宿主 kind（`guideInjection` / `goalChecklist` /
+      `guideReceipt` / `guideRejection` / `taskContext` / `chatTask`，见
+      `HOST_REQUEST_KINDS`）、**不是** `isHostGoalChecklistText` 的目标清单行
+      —— 和 `chatSessionLocatorModel` 的「用户发言」判定保持一致。
+      宿主 kind 大多已经不再产出，但**老存档里可能还有** `role:'user'` 的引导回执
+      行，它唯一的标记就是 kind —— 不排除的话，目标行会显示「已接收引导」这种
+      宿主文字。
+    - **注入轮次的行必须打 `hostInitiated`**：`injectSupplementary` 会往正在跑
+      的回合里插一行 `role:'user'`。三种载荷是机器文字 —— `__agent_view_submit__`
+      / `__agent_view_dismiss__` 的 JSON 载荷、后端续跑文本（`useAIAssistant.ts`
+      里那三处调用），**必须**带 `hostInitiated: true`，否则目标行会显示
+      「__agent_view_submit__ {...}」这种机器载荷。第四种载荷是**人自己排队等
+      的 steer**（`AIAssistantPanel.tsx` 那处调用），那是人的话，**不能**打标，
+      否则用户自己说的话会被当成宿主文字排除掉。所以「打不打标」按调用点分，
+      不在 `injectSupplementary` 里一刀切。
+    - **`/btw` 不进目标行**：`/btw` 是工作旁边的旁问，不是这一轮的目标。判定里
+      用 `isBtwCommandText`（`composeAction.ts`）把它挡掉，上一条真人请求继续
+      留着 —— 旁问之后的续跑回合仍然显示原来那个请求。
+    - **不能按 `requestId` 匹配**：用户行本身不带 `requestId`（只有助手占位行
+      带），所以只能按「回合之前最近的一条真人请求」来定位。
+    - 文本要过 `stripUserTurnPromptArtifacts`：composer 会把
+      `[用户选择的本地文件路径]` 这类宿主块拼在用户文字后面，目标行只显示人
+      写的部分。清理结果按内容缓存 —— transcript 每 80ms 换一次引用。
+    - 没有真人请求的行（宿主续跑、接管的离屏回合）退回轨迹自己的
+      `task_status.title`（云端那本来就是本轮请求），所以目标行不会凭空消失。
+      退回时扫轨迹里的 coding 事件（最多 12 条；styled 工具行不占这份预算），
+      所以一串工具行后面的目标事件仍然找得到。
+      只带附件、没有文字的一轮同样算「没有请求」—— 它结束上一轮的目标，
+      不沿用上一轮的原话。
+    - 组件入口是 `CodingAgentProcessTimeline` 的 `goalText` prop：**有值优先于
+      轨迹标题**，空值才用 `codingProcessTimelineGoal(items)`。
+- **云端 watch 快照的 parts 序号不是帧游标**：`MaClawSrv/cloudagent/stream.go`
+  给快照里的思考块写死 `Seq: 1`，进度行按自己的下标写 `1..N`，而实时帧用的是
+  帧游标（`lane.cursor`）。快照重建（`rebuildTrailFromSnapshot`）若把这份序号
+  当序列折叠，思考行会占掉 seq 1，第一条进度行就被当成重放**丢掉**。所以重建
+  只按数组顺序折叠，序号由 builder 自己分配（活帧路径的序号语义不变）。
+  - 工具行 `coding-agent-tool-row`：session 轮的 styled 行（"工具 · action
+    (name)"）用 `parseAssistantToolStatus` + `sessionToolIconKind` 映射成
+    find/search/read/run/edit 的图标与计数。**轨迹承载工具行** —— 轨迹里的
+    `kind:'progress'` 行既可能是 coding 事件，也可能是这种 styled 行，两者的
+    渲染入口不同（前者走 `renderCodingAgentActivityFeed`）。
+  - 汇总行 `coding-agent-process-summary`：`codingAgentProcessSummaryText` 也
+    要计入 styled 工具行（回答"做了啥"），计数行仍然放在末尾作收尾。
+    五个具名分桶（查找/搜索/读取/运行/编辑）装不下的行（源码探索、写待办、
+    委派子智能体、未知工具）也要计数，归到「已执行了 N 个操作」——轨迹画出来
+    的行，收尾行就得算进去，否则两者对不上。
+    落定后还要报**思考次数**（"思考了 N 次"）—— 这就是 MiniMax 那种
+    `🧠 思考 1 次, 执行 1 条命令` 的形状。运行中不报：前缀已经在说
+    "正在思考" / "正在运行命令"，这一行讲的是"此刻"，不是回顾。
+- **轨迹已列的工具行，气泡不重复画**：`assistantToolCallKey`（name + action +
+  detail）是同一个调用的身份。镜像轮次（云端 / 远控）的气泡 `toolCalls` 与
+  轨迹里的 styled 行是同一个调用，`liveTool` ticker 与工具列表都按这个 key
+  过滤掉重复项。
+  - **运行标记跟着轨迹那一行走**：气泡的 ticker 被上面这条去重抑制了，session
+    轮的 styled 行又没有 running 状态（只有 coding 事件行有），所以镜像轮次会
+    全程看不到"正在运行"。session 轮的工具行是在**工具开始时**推送的
+    （`MaClawSrv/cloudagent/coding.go` 里 `cloudToolStatusLine` 先 publish 再
+    `runTool`），因此轮次在飞时**最新那条 styled 行**就是正在跑的那次调用 ——
+    `codingProcessRunningToolIndex` 找到它，行上渲染 `caps-process-live-dot`。
+    轮次落定后标记消失。
+- **超长思考截断后，尾段的代码围栏要配平**：`capReasoningForDisplay`
+  头 25% + 尾 75%，头切在围栏中间时把没闭合的围栏整段丢掉
+  （`trimDanglingFence`）。**尾段同样可能多带一个围栏**（它关的是被丢掉的中段
+  开的那个块），而没闭合的围栏会一路吃到文末，把结论也画成代码 ——
+  `dropUnbalancedFence` 把尾段那个孤零零的围栏标记去掉，文字留下。
 - **折叠的思考节点不再按 token 重解析**：`renderGrowingThought` 的折叠分支
   直接返回已渲染的树（`rendered.current`），只把 `previousText` 推到最新。
   否则用户折叠一条仍在流式输出的思考时，每个 token 都会触发一次全量
   markdown 解析（O(n²)）。展开时按增量路径补上新增的尾巴。
+  落定的思考（`live` 为 false）文本变了要**重解析一次**（`renderedText` 记录
+  已渲染的文本）：它不再流式，不重解析的话正文会一直停在旧文本上。
 - **折叠状态由标题自己管**（`useAssistantReasoningFold`）：`<details>` 的原生
   折叠是 summary 点击的 default action，浏览器在 click 处理器跑完之后才执行，
   React 要等一个 `toggle` 任务才知道状态变了。所以标题的 onClick 先
@@ -620,8 +696,21 @@ CodingAgentProcessTimeline）：
   测试据此断言，不要去等 `toggle` 事件。
 - **编码轨迹的思考正文有长度上限**：正文不再有 400px 高度上限，所以
   `CodingAgentThinkingTimelineItem` 用 `capReasoningForDisplay`（16000 字，
-  保留尾部）截断渲染文本，和聊天面板同一道护栏。数据仍完整存在时间线里。
-- `data-nested-scroll` 现在**没有任何表面设置**（思考正文已内联），
+  **头尾都留、中间省略**）截断渲染文本，和聊天面板同一道护栏。头部是思考
+  开头的计划（落定后用户要点开重读的正是它），尾部是结论和流式时的最新
+  token；只留尾部会让一段长思考看起来像一句没有过程的结论。头部若截在
+  代码块中间，要丢掉那段未闭合的围栏，否则尾部会被吞进代码块。
+  截断也发生在**流式**思考上：超过上限后每次刷新都是一次全量解析（解析的是
+  截断后的 16000 字，不是全文），所以上限同时是这条路径的性能护栏。
+  数据仍完整存在时间线里。
+  - **这条护栏实测过（2026-12-06）**：用真实 transcript 里出现过的 1041748 字
+    思考 trail，在预览页（`?huge=1`，1MB 那条）量：
+    `capReasoningForDisplay` 自身耗时 **1ms**；截断后正文 **15843 字 / 80 段**，
+    渲染 **1ms**、产出 161 个 React 节点、DOM 内 83 个节点；**不截断**同一份
+    文本要 53.3ms、10315 个 React 节点、5158 段。整页 DOM 节点 253 → 490，
+    差的 237 个全部来自探针自己的段落结构，不是正文增长。
+    所以上限不是纸面数字：它把这条路径的解析成本压到 1/53、正文节点压到
+    1/64。改这个上限前先重跑这组数。
   `cappedThoughtAbsorbsGrowth` 恒为 false，外层 transcript 每次推理 flush
   都会自己长高并跟随。别再把它当成「思考面板吸走了增长」的开关。
 - 文案走 `localizeText(lang, en, zhHans, zhHant)`；静态标签是
@@ -633,6 +722,13 @@ CodingAgentProcessTimeline）：
 视觉验证用 dev 预览：`guiapp/frontend/thinking-process-preview.html`
 +`src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 切暗色），
 与 `plan-confirmation-preview.html` 同款脚手架。
+
+**这个预览只能走 vite dev**：入口是 `.tsx`，浏览器不能直接执行，`file://`
+或普通 http 打开必然白屏。预览页自己会兜底：渲染器 2.5s 后发现 `#root`
+还是空的，就把「请用 vite dev 打开」的提示显示出来（模块加载失败未必触发
+script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）。
+`cd guiapp/frontend && npx.cmd vite --port 5190 --strictPort`，再开
+`http://localhost:5190/thinking-process-preview.html`。
 
 ## Remote-control ops (guiapp ↔ hub)
 
@@ -958,6 +1054,18 @@ CodingAgentProcessTimeline）：
   `<button>` (already excluded from drag arming by
   `WINDOW_DRAG_EXCLUDE_SELECTOR`); their mousedown/double-click
   stopPropagation keeps the header's drag + double-click-to-maximize intact.
+- On the bots tab (MBot 管理) the collapsed rail takes the workspace's MBot
+  list pane with it, so the header toggle / Ctrl+Shift+B hides the WHOLE left
+  toolbar in one click (user request 2026-12-06: the button used to tuck only
+  the rail icons while the bot list stayed). App passes the shared
+  `navRailCollapsed` into `DesktopBotWorkspace` as `listCollapsed`; the root
+  gets `is-list-collapsed` and the pane + its absolute resize divider go
+  `display:none` while the grid drops the list track (panel-open variants
+  included; rules sit BEFORE the `/* narrow-panel: */` marker in
+  `DesktopBotWorkspace.css` because that test slices everything from the
+  marker to EOF and asserts the overlay mode never hides the list). The pane
+  stays mounted, so scroll position and row menus survive the expand. Visual
+  check: `desktop-bot-preview.html?list=0` (collapsed) vs without the param.
 - Collapsing is UNMOUNT, not CSS: `AppSidebarShell` drops `SidebarNavRail` /
   `SidebarAiPane` and recomputes
   `shellWidth = railWidth + (paneVisible ? paneWidth + (railWidth ? GAP : 0) : 0)`
@@ -1035,6 +1143,70 @@ CodingAgentProcessTimeline）：
   the instances. UI-level pins: "always sorts rows by the last finish time,
   ignoring a saved manual order" and "keeps 最近任务 and folder order when a
   cloud row is opened" in SidebarTaskManagement.test.tsx.
+
+## MBot 列表顺序：默认按名字，可拖动改 (guiapp/frontend + guiapp)
+
+- MBot 管理页左列**没有自定义顺序时按名字排**（`desktopBotOrder.ts` 的
+  `sortBotsByName`：`Intl.Collator` `numeric:true` + `sensitivity:'base'`，
+  中文按拼音，Bot 2 在 Bot 10 前）。Hub 的 `/api/v1/bots` 给的是存储顺序、
+  不是名字顺序，所以这个默认排序是客户端的责任。
+- **中文 collation 要显式钉成拼音**（`zh-Hans-CN-u-co-pinyin` /
+  `zh-Hant-TW-u-co-pinyin`）：CLDR 里 `zh-Hant` 的默认排序是**笔画**，
+  不钉 `-u-co-pinyin` 的话繁体界面会按笔画排（「小模型訓練」3 画排在
+  「阿凡提」7 画前面），直接违背「中文按拼音」。
+- 拖动后的顺序存在**本机**（`desktop_bot_order.db`，GUI 数据目录，与
+  `desktop_bot_appearance.db` 同族）：`SaveDesktopBotOrder` 整份替换，
+  `ClearDesktopBotOrder` 清空回到名字顺序。没有自定义顺序时列表标题旁
+  不出现「按名字排序」。
+- 顺序只影响**显示**：`bots` 状态仍是 Hub 顺序，渲染时用
+  `applyBotOrder(bots, order)` 派生出 `shownBots`。新建/删除/改名都不会
+  悄悄改掉排好的顺序；新建的 MBot 没有位置，排在末尾（名字序）。
+- 拖动中的实时顺序放在 **ref** 里（`dragOrderRef`），不只放在 state：
+  pointermove 可能比 React 重渲染来得快，两次移动都从同一份旧顺序算，行就会
+  落错位置。
+- **没真的挪动就不写盘**：拖动开始时记下当时的顺序（`dragStartOrderRef`），
+  结束时顺序没变（点一下手柄没拖、拖完又拖回原位）就什么都不写。落盘的去重
+  基准是「动之前屏幕上的顺序」，**不是**「上次写盘的顺序」——拿后者做基准时，
+  第一次写盘还没回来之前的第二次按键会被整段吞掉。写失败要把
+  `persistedOrderRef` 清掉，下一次好再写。
+- **排出来的顺序和名字序一样，就不留自己的顺序**：走
+  `ClearDesktopBotOrder` 而不是 `SaveDesktopBotOrder`。列表既然读起来就是
+  名字序，就不该留一份自定义顺序，后来新建的 MBot 才落在名字位置而不是末尾。
+  （早期版本把名字序写成本机顺序，列表从此不再按名字排，新建的 MBot 全跑到
+  末尾，标题旁还凭空冒出「按名字排序」。）
+- **重排之后要把焦点还给手柄**：React 重排时搬动的是那一行自己的 DOM 节点，
+  浏览器按 HTML 的 focus fixup 规则会把焦点丢到 `<body>`，方向键于是只能按
+  一次（`pendingGripFocusRef` + `useLayoutEffect` 在重排后 `focus()` 回那一
+  行的手柄）。手柄同时带 `aria-keyshortcuts="ArrowUp ArrowDown"` 和「可按
+  ↑/↓」的提示文案。
+- 拖动被取消（`pointercancel`、`lostpointercapture`）时**不落盘**，列表回到
+  原样。**不要**监听 `window` 的 `blur` 来取消：页面里焦点移动（手柄拿到
+  焦点）也会触发它，会把刚开始的拖动自己取消掉——手柄在 pointerdown 里
+  `focus({preventScroll:true})`，正是这个坑。
+- 「按名字排序」是标题栏里的**图标按钮**（30x30，和行尾 ⋯ 一样）：列表最窄只有
+  240px，文字按钮会被挤出面板，名字放在 `aria-label`/`title` 上。标题栏的
+  操作区允许换行（`flex-wrap` + `margin-left:auto`），窄的时候整体落到第二
+  行靠右，而不是把按钮切掉。
+- 拖动走 pointer 事件（不是 HTML5 DnD）：手柄在行首
+  (`desktop-bot-workspace__grip`)，pointer capture 落在 `<ul>` 上而不是手柄
+  上——行会在拖动中移动，抓在手柄上的 capture 会跟着走。键盘等价路径：
+  手柄聚焦后 ↑/↓ 挪一格。
+- 后端绑定 `LoadDesktopBotOrder` / `SaveDesktopBotOrder` /
+  `ClearDesktopBotOrder`（`guiapp/desktop_bot_order_store.go`）。改了方法要
+  同步 `wailsjs/go/main/App.js` 与 `App.d.ts`，并跑
+  `go run scripts/check_wails_bindings.go`。
+
+## MBot 列表的工作灯 (guiapp/frontend)
+
+- 列表里那盏灯（`.desktop-bot-workspace__state.is-working i`）表示这个 MBot
+  正在做事：实心内核 + 一圈向外扩散的环（`desktop-bot-live-ring`），内核同时
+  轻轻呼吸（`desktop-bot-live-core`）。聊天标题栏那盏灯用同一套动效
+  （`.desktop-bot-chat__status.is-working i`），两处说的是同一件事。
+- 旧写法是 7px 的点做 opacity 闪烁（`desktop-bot-pulse`），在一列名字里几乎
+  看不见；换成环 + 呼吸后一眼能认出「它在动」。内核从 7px 提到 8px。
+- 「减少动态效果」（`prefers-reduced-motion: reduce`）下**动效停、光晕留**：
+  环不扩散、内核不呼吸，改成一层静止的 halo。「哪个 MBot 在忙」必须一眼看得
+  出来，所以灯不能直接关掉；但扩散的环本身也是动，同样要去掉。
 
 ## Top header chrome: bot 群聊/故障报告 cluster (guiapp/frontend)
 
@@ -1163,6 +1335,39 @@ CodingAgentProcessTimeline）：
   model context), and fenced with WrapUntrustedRecall because it travels into
   cloud model context. The cap truncates the LEAST relevant tail — recall
   output is relevance-ordered.
+- The GUI is the BRIDGE, not only an operations client. A cloud bot
+  reaches the person's knowledge base, their files and their LAN through the
+  person's own MaClaw app over its outbound Hub link. Anything that must
+  touch the person's machine keeps riding that link; it never dials the
+  computer's address.
+- The bridge must reach the computer the person is TALKING ON. The relay
+  answers on the newest live computer of that account, and a second computer
+  answers with ITS OWN library: 2026-12-06 Bot 7 was asked for a video on
+  the Mac mini, called `local_knowledge_search`, and the relay answered on
+  the account's newest computer (DESKTOP-76TPPEM) instead of the computer
+  the person was typing on (znsoftpc) — the record the person had saved was
+  in the OTHER computer, so the bot reported that no Mac mini was known and
+  used the Windows desktop instead. Hub now stamps the sender's machine on
+  the turn (`bot_sender_machine` metadata,
+  hub/internal/botmgmt.WithDesktopSenderMachine) and MaClawSrv pins the
+  relay body with it, so the request lands on the person's own computer. A
+  named computer is authoritative: it answers or nobody does, and it is
+  never silently replaced by another one of the account
+  (corelib/localrelay/broker_machine_test.go).
+- ONE knowledge search covers BOTH libraries. `local_knowledge_search`
+  (MaClawSrv/desktop_local_knowledge.go) merges the cloud store (owner
+  principal, wired from `knowledgeMgr.AgentStore()`) with the person's own
+  computer (through the relay) and labels every hit `origin=local|cloud`.
+  The payload carries `local_status` (answered/offline/failed) and
+  `local_error`: an empty result from a bridge that never reached the
+  computer must NOT read as "the person has no such note" — the model has
+  to say the computer was unreachable. The cloud half is searched under
+  both identities the person owns (the desktop account of the turn and the
+  Hub account), and the same row found under both is listed once. The cloud
+  half reports `cloud_status` as well (answered/failed/skipped): a service
+  whose knowledge store never came up reports `skipped`, so "searched the
+  cloud library and found nothing" is never claimed for a search that never
+  ran.
 - Windows c: full + go test link failures: cmd/link writes its go.o to
   `os.MkdirTemp` (%TMP%), NOT GOTMPDIR — set TEMP+TMP+GOTMPDIR together to a
   drive with space (D:\gotmp) or the guiapp test binary link dies with
@@ -3787,8 +3992,17 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   （`deviceScreenCaption = selectedAndroid || screenPickNow === 'ios-simulator'`）。
 - 修饰选择器必须写成复合式 `.desktop-bot-screen__caption.desktop-bot-screen__caption--device`：
   两条规则同为一个类深度，只写修饰类就靠源码顺序决胜负，谁把基础规则挪到后面，字号会静默回退成 12px。
+- **设备名/分辨率也不是按钮**（同日追加）：`DesktopBotAndroidScreen` 的 meta 行原来给设备名
+  （Android 平板）和分辨率（1920×1200）挂 `.desktop-bot-android__chip`——底色 `--mc-wait-bg`、
+  边框 `--mc-wait-border`、999px 圆角与上方模式按钮 `.desktop-bot-android__mode-btn` **完全同套**，
+  只差 1px 字号，整行读起来是四个按钮。现改成 `.desktop-bot-android__fact` 纯文本
+  （`--theme-text-muted`、无边/无底/无圆角，两个 fact 之间用 `·` 伪元素分隔）；
+  药丸样式只留给告警 chip（`is-stale` 画面过期 / `is-error` 按键未送达）——红色本来就是告警语言，
+  不会与按钮混淆，必须保持醒目。放大层有对应的 `is-expanded __fact` 浅色变体。
 - 回归测试：`DesktopBotWorkspace.test.tsx`「keeps the device screen caption apart from the mode pills」
   （平板）+ 手机用例里的修饰类断言；Linux 用例反向断言**不带**修饰类。
+  `DesktopBotAndroidStreamLayout.test.tsx` 断言 fact 类不带 `__chip`、CSS 的 `__fact` 规则无
+  background/border；`DesktopBotAndroidScreen.test.tsx` 的 stale 用例反向断言告警 chip **仍是**药丸。
 
 ## IM 通道接到账号的 bot 团队（MaClawSrv + hub botmgmt，2026-12-06）
 
@@ -3812,7 +4026,8 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   `removeBot`/`RegisterLocalBot`/`RemoveLocalBot` 先注册刷新再注册 `s.mu.Unlock()`
   （defer 是 LIFO，刷新因此在解锁之后跑），`SetPrimaryBot` 改成显式解锁后再推。
   本机 bot 的**心跳只更新能力和 last seen，不在名册里**，所以心跳不触发刷新。
-  刷新整体 10s、**每个实例 4s**：一台离线的节点不能把整次刷新耗光。
+  刷新整体 8s、**每个实例 3s**：一台离线的节点不能把整次刷新耗光；整体预算要留在
+  GUI「设置主 bot」的 20s 之内（`guiapp/desktop_bot_cross.go` 给这个请求 20s，Hub 之后还要再列一次 bot）。
 - **名册写在每个实例上，所以各实例可能不一致**：srv 合并时**优先选 primary bot 就在本机的那份名册**，
   再选条目最多的那份；落选的只补名字（`srvIMBotRoster`）。否则一份旧名册会把通道送回上一个 bot。
 - **bot 在别处运行要说清楚，不能让本地助手抢答**：`srvIMBotLabel` 区分「不在这个运行环境里」

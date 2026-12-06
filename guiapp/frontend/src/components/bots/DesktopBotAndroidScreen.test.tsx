@@ -183,7 +183,12 @@ describe('DesktopBotAndroidScreen', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
         expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
         await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
-        expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy();
+        const stale = screen.getByTestId('desktop-bot-android-stale');
+        expect(stale).toBeTruthy();
+        // The alarm keeps the pill language on purpose; only the device
+        // facts (name/resolution) dropped it.
+        expect(stale.className).toContain('desktop-bot-android__chip');
+        expect(stale.className).toContain('is-stale');
         await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
         expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
     });

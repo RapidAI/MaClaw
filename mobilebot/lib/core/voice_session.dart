@@ -179,6 +179,16 @@ class VoiceSessionController {
 
   bool listening = false;
   bool recognizing = false;
+
+  /// Whether the local model is being loaded right now.
+  ///
+  /// The first load also compiles the accelerator graph, so it is a one-off
+  /// wait of its own: saying "recognizing" there reads as a stuck mic.
+  bool _preparing = false;
+
+  /// Whether the engine is getting ready before it can recognize.
+  bool get preparing => _preparing;
+
   AsrEngine activeAsr = AsrEngine.system;
 
   int _gen = 0;
@@ -186,6 +196,13 @@ class VoiceSessionController {
   bool _uiReset = false;
   String _prefix = '';
   String _words = '';
+
+  /// Whether this turn already handed its text to the sink.
+  ///
+  /// The final result ends the turn and delivers the words. The release
+  /// that follows must not deliver them a second time.
+  bool _delivered = false;
+
   bool _busy = false;
   bool _disposed = false;
 
@@ -220,9 +237,13 @@ class VoiceSessionController {
     required String listenLocal,
     required String recognizingSystem,
     required String recognizingLocal,
+    String? preparing,
   }) {
     if (!listening && !recognizing) return null;
     if (recognizing) {
+      // The model is still being loaded: say so instead of "recognizing",
+      // which looks like the mic is stuck.
+      if (_preparing && preparing != null) return preparing;
       return activeAsr == AsrEngine.local ? recognizingLocal : recognizingSystem;
     }
     return activeAsr == AsrEngine.local ? listenLocal : listenSystem;
@@ -253,12 +274,33 @@ class VoiceSessionController {
     // seam has no turn, so it reads it now.
     if (draftPrefix != null) _prefix = draftPrefix!();
     _words = words;
+    // A result opens a turn of its own.
+    _delivered = false;
     sink.onPreview(applyRecognitionHypothesis(_prefix, words));
     if (mode == VoiceSessionMode.dictation) {
       if (words.trim().isNotEmpty) _finishTurn(words);
       return;
     }
     if (finalResult) _finishTurn(words);
+  }
+
+  /// Test seam: takes the engine's stage slot, the way a local turn does.
+  @visibleForTesting
+  void debugInstallStageHandler() => _installStageHandler();
+
+  /// Test seam: gives the slot back, the way a finished local turn does.
+  @visibleForTesting
+  void debugRemoveStageHandler() => _removeStageHandler();
+
+  /// Test seam: replays the engine's transcription stage.
+  ///
+  /// The local path needs the native library, so the stage is driven here
+  /// instead: the page has to be able to say "preparing" before the first
+  /// word arrives.
+  @visibleForTesting
+  void debugTranscribeStage(String stage) {
+    if (_disposed) return;
+    _onTranscribeStage(stage);
   }
 
   /// Test seam: replays a system-recognizer status without the platform.
@@ -287,6 +329,8 @@ class VoiceSessionController {
 
   void _begin(AsrEngine value) {
     _uiReset = false;
+    // A new turn: the words of the last one are not delivered again.
+    _delivered = false;
     listening = true;
     recognizing = false;
     activeAsr = value;
@@ -299,6 +343,41 @@ class VoiceSessionController {
     if (recognizing == value) return;
     recognizing = value;
     _notify();
+  }
+
+  /// The stage callback this session installed on the engine.
+  ///
+  /// The engine has one slot for it, and two chat surfaces can be alive at
+  /// once: the second one takes the slot, so the first one must not clear it
+  /// on its way out — that would leave the second turn without its stages.
+  void Function(String stage)? _stageHandler;
+
+  /// Takes the engine's stage slot.
+  void _installStageHandler() {
+    _stageHandler = _onTranscribeStage;
+    engine.onTranscribeStage = _stageHandler;
+  }
+
+  /// Gives the slot back — but only if it is still ours.
+  void _removeStageHandler() {
+    if (engine.onTranscribeStage == _stageHandler) {
+      engine.onTranscribeStage = null;
+    }
+    _stageHandler = null;
+  }
+
+  /// The engine's transcription stages.
+  ///
+  /// "loading" is the wait before the first word: the weights come in and,
+  /// on the local engine, the accelerator graph is compiled. "transcribing"
+  /// is the inference itself.
+  void _onTranscribeStage(String stage) {
+    final preparing = stage == 'loading';
+    if (_preparing != preparing) {
+      _preparing = preparing;
+      _notify();
+    }
+    if (stage == 'transcribing') _setRecognizing(true);
   }
 
   void _cancelWatchdog() {
@@ -385,7 +464,7 @@ class VoiceSessionController {
     if (_disposed) return;
     final words = _words;
     _retire();
-    await _stopPlatform();
+    await _stopPlatform(discard: !deliver);
     level.value = null;
     listening = false;
     recognizing = false;
@@ -393,6 +472,9 @@ class VoiceSessionController {
     _notify();
     if (!deliver) return;
     if (mode != VoiceSessionMode.talk) return;
+    // The final result already ended the turn and delivered the words.
+    if (_delivered) return;
+    _delivered = true;
     if (words.trim().isNotEmpty) {
       sink.onTurnText(words.trim(), previewed: true, audioMs: 0);
     } else {
@@ -400,9 +482,21 @@ class VoiceSessionController {
     }
   }
 
-  Future<void> _stopPlatform() async {
+  /// Ends the platform session.
+  ///
+  /// [discard] means the turn is thrown away, so the platform must not send
+  /// a final result for words nobody wants. speech_to_text spells the
+  /// difference out: `stop()` asks the recognizer for a final result,
+  /// `cancel()` drops the session. A cancelled turn that used `stop()` still
+  /// asked the recognizer for the words of a turn the person had thrown
+  /// away.
+  Future<void> _stopPlatform({required bool discard}) async {
     try {
-      await _speech.stop();
+      if (discard) {
+        await _speech.cancel();
+      } else {
+        await _speech.stop();
+      }
     } on Object {
       // Session already gone.
     }
@@ -451,7 +545,7 @@ class VoiceSessionController {
     // Retire first: stop()'s late terminal state must not clear the local
     // capture that starts right after.
     _retire();
-    await _stopPlatform();
+    await _stopPlatform(discard: true);
     level.value = null;
     listening = false;
     _notify();
@@ -460,6 +554,8 @@ class VoiceSessionController {
 
   Future<void> _fallbackLocal({required bool localReady}) async {
     activeAsr = AsrEngine.local;
+    // A new turn: the words of the last one are not delivered again.
+    _delivered = false;
     _notify();
     if (!localReady) {
       final msg = messages();
@@ -624,6 +720,7 @@ class VoiceSessionController {
     listening = false;
     _notify();
     final text = words.trim();
+    _delivered = true;
     if (text.isEmpty) {
       _reportEmpty(0);
       return;
@@ -708,12 +805,11 @@ class VoiceSessionController {
       return;
     }
     _setRecognizing(true);
-    engine.onTranscribeStage = (stage) {
-      if (stage == 'transcribing') _setRecognizing(true);
-    };
+    _installStageHandler();
     try {
       final text = (await engine.transcribe(pcm)).trim();
       if (RegExp(r'[\w一-鿿]{2,}').hasMatch(text)) {
+        _delivered = true;
         sink.onTurnText(text, previewed: false, audioMs: audioMs);
       } else {
         _reportEmpty(audioMs);
@@ -746,11 +842,18 @@ class VoiceSessionController {
         );
         return;
       }
+      // A timeout is not "nothing was heard": the person waited a minute and
+      // a half for an answer. Say so — in talk mode too, where a failed turn
+      // would otherwise be silent.
+      if (error is VoiceTimeout) {
+        toast(msg.transcribeFailedWith(reason));
+      }
       // Talk mode: a failed transcription is not a reason to leave the
       // voice assistant. Listen again, quietly.
       sink.onEmptyTurn(audioMs: audioMs);
     } finally {
-      engine.onTranscribeStage = null;
+      _removeStageHandler();
+      _preparing = false;
       _setRecognizing(false);
     }
   }
@@ -837,7 +940,7 @@ class VoiceSessionController {
     listening = false;
     recognizing = false;
     level.value = null;
-    unawaited(_stopPlatform());
+    unawaited(_stopPlatform(discard: true));
     level.dispose();
   }
 }
@@ -886,12 +989,14 @@ class ComposerDictation {
     required String listenLocal,
     required String recognizingSystem,
     required String recognizingLocal,
+    String? preparing,
   }) =>
       _session.statusText(
         listenSystem: listenSystem,
         listenLocal: listenLocal,
         recognizingSystem: recognizingSystem,
         recognizingLocal: recognizingLocal,
+        preparing: preparing,
       );
 
   /// Test seam: puts the controller in the state a running dictation has,

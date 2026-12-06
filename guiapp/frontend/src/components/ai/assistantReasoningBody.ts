@@ -37,17 +37,56 @@ export const REASONING_FOLLOWUP_MAX_CHARS = 80;
  * size is paid repeatedly — the transcript sanitizer runs several regex passes
  * over it, the render cache key concatenates it, and the whole string is
  * re-serialized on every save. Capping it bounds all three.
- *
- * The tail is kept rather than the head because thinking models put their
- * conclusion at the end, and the collapsed 思考过程 panel is read top-down from
- * the part nearest the answer.
  */
 export const REASONING_DISPLAY_MAX_CHARS = 16_000;
 
-/** Truncates an over-long reasoning trail, keeping its tail. */
+/**
+ * Share of the budget the head keeps.
+ *
+ * The head of a thought states the plan — the part the user re-reads when
+ * they open a finished 思考过程 — and the tail carries the conclusion and,
+ * while the thought still streams, the newest tokens. Dropping the head
+ * left a long thought showing only its ending, which reads as a conclusion
+ * with no reasoning behind it.
+ */
+export const REASONING_DISPLAY_HEAD_RATIO = 0.25;
+
+/**
+ * A head cut inside a code fence would swallow the kept tail into that
+ * block, so the tail would render as code. Drop the unfinished fence.
+ */
+function trimDanglingFence(head: string): string {
+    const fences = head.match(/```/g);
+    if (!fences || fences.length % 2 === 0) return head;
+    const at = head.lastIndexOf("```");
+    return at < 0 ? head : head.slice(0, at);
+}
+
+/**
+ * An unterminated fence at the tail runs to the end of the text, so the
+ * conclusion after it renders as code instead of prose. The kept tail is a
+ * cut of the original trail, so it can carry one fence too many: the block
+ * it closes opened before the cut. Drop the lone marker and keep the words.
+ */
+function dropUnbalancedFence(tail: string): string {
+    const fences = tail.match(/```/g);
+    if (!fences || fences.length % 2 === 0) return tail;
+    const at = tail.lastIndexOf("```");
+    return at < 0 ? tail : tail.slice(0, at) + tail.slice(at + 3);
+}
+
+/**
+ * Truncates an over-long reasoning trail, keeping its head and its tail.
+ * The middle is dropped and marked, so the reader sees the plan and the
+ * conclusion and knows something was left out.
+ */
 export function capReasoningForDisplay(reasoning: string): string {
     if (!reasoning || reasoning.length <= REASONING_DISPLAY_MAX_CHARS) return reasoning;
-    return "…\n" + reasoning.slice(reasoning.length - REASONING_DISPLAY_MAX_CHARS);
+    const headLength = Math.floor(REASONING_DISPLAY_MAX_CHARS * REASONING_DISPLAY_HEAD_RATIO);
+    const tailLength = REASONING_DISPLAY_MAX_CHARS - headLength;
+    const head = trimDanglingFence(reasoning.slice(0, headLength));
+    const tail = dropUnbalancedFence(reasoning.slice(reasoning.length - tailLength));
+    return head + "\n…\n" + tail;
 }
 
 const TRAIL_TAIL_MIN_BODY_CHARS = 24;

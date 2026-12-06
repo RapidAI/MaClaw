@@ -22,9 +22,10 @@ export function reasoningPanelChrome(t: Pick<Theme, "text">): React.CSSPropertie
  * Thinking surface used by the assistant transcript and every other surface
  * that shows a thought (group chat, file companion, remote activity). The
  * title is static: a brain mark plus the label, with no chevron and no
- * collapse hint. The body sits inline under the title and is open by default.
- * Clicking the title still folds the body — that is the only way back to a
- * compact transcript.
+ * collapse hint. The body sits inline under the title: a running thought is
+ * open, a settled one folds itself so the transcript shows the thought in
+ * flight rather than a wall of finished ones. Clicking the title folds the
+ * body back — that is the only way back to a compact transcript.
  */
 export function AssistantReasoningPanel({
     label,
@@ -44,7 +45,7 @@ export function AssistantReasoningPanel({
     objectLabel?: string;
     children: React.ReactNode;
 }) {
-    const fold = useAssistantReasoningFold();
+    const fold = useAssistantReasoningFold(live);
     const hasBody = hasRenderableReasoningBody(children);
     const objectText = live ? String(objectLabel || "").trim() : "";
     const statusLabel = objectText ? `${label} ${objectText}` : label;

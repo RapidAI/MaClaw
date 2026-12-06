@@ -245,6 +245,67 @@ class BrandMark extends StatelessWidget {
   }
 }
 
+/// A chat-shaped skeleton: a few message bubbles, alternating sides.
+///
+/// A chat page that is still fetching its history should look like a chat
+/// that is arriving. A card list would read as the wrong screen.
+class SkeletonMessages extends StatelessWidget {
+  final int itemCount;
+
+  const SkeletonMessages({super.key, this.itemCount = 4});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+      itemCount: itemCount,
+      itemBuilder: (context, index) {
+        final mine = index.isOdd;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.md),
+          child: Align(
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child: SkeletonBox(
+              width: mine ? 116 : 180,
+              height: 40,
+              radius: BorderRadius.circular(AppRadius.lg),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The app-wide waiting block: one spinner, one size, one color.
+///
+/// Pages used to write their own [CircularProgressIndicator], so the same
+/// wait looked different from screen to screen. Every page-level wait now
+/// takes this one shape.
+class AppLoading extends StatelessWidget {
+  final double size;
+
+  /// Whether the block fills the space it is given. False puts the spinner
+  /// where it stands, for a wait that sits inside something else.
+  final bool centered;
+
+  const AppLoading({super.key, this.size = 24, this.centered = true});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final spinner = SizedBox(
+      width: size,
+      height: size,
+      child: CircularProgressIndicator(
+        strokeWidth: 2.4,
+        color: scheme.primary,
+      ),
+    );
+    return centered ? Center(child: spinner) : spinner;
+  }
+}
+
 /// Shared empty/error-state block: tinted icon + title + optional hint and
 /// action, used by every list screen so placeholders look uniform.
 class EmptyState extends StatelessWidget {
@@ -253,12 +314,27 @@ class EmptyState extends StatelessWidget {
   final String? hint;
   final Widget? action;
 
+  /// Replaces the tinted icon circle with a face of the page's own — the
+  /// bot page shows its avatar here instead of a generic glyph. When it is
+  /// set, [icon] is not drawn.
+  final Widget? leading;
+
+  /// The hint's line cap. Null lets the hint wrap.
+  final int? hintMaxLines;
+
+  /// The title style. Null keeps the shared [TextTheme.titleSmall]; a page
+  /// whose title is its headline (the bot greeting) can raise it.
+  final TextStyle? titleStyle;
+
   const EmptyState({
     super.key,
     required this.icon,
     required this.title,
     this.hint,
     this.action,
+    this.leading,
+    this.titleStyle,
+    this.hintMaxLines,
   });
 
   @override
@@ -270,28 +346,31 @@ class EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primaryContainer.withValues(
-                  alpha: 0.5,
+            leading ??
+                Container(
+                  width: 72,
+                  height: 72,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer.withValues(
+                      alpha: 0.5,
+                    ),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, size: 34, color: theme.colorScheme.primary),
                 ),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 34, color: theme.colorScheme.primary),
-            ),
             const SizedBox(height: 16),
             Text(
               title,
               textAlign: TextAlign.center,
-              style: theme.textTheme.titleSmall,
+              style: titleStyle ?? theme.textTheme.titleSmall,
             ),
             if (hint != null) ...[
               const SizedBox(height: 6),
               Text(
                 hint!,
                 textAlign: TextAlign.center,
+                maxLines: hintMaxLines,
+                overflow: hintMaxLines != null ? TextOverflow.ellipsis : null,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

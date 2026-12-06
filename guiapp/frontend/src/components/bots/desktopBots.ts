@@ -121,6 +121,21 @@ const CONTINUE_LABEL = /^(?:登录或验证已在当前桌面浏览器完成，�
 // the instruction itself into the chat (2026-12-05).
 const MACHINE_INPUT_PREFIX = /^(?:这一轮是后台任务的完成汇报|这一轮是后台长任务的定时巡查|这不是新任务。)/;
 
+// A command is never the person's request. Quoting one puts the whole
+// ssh line, the key path and the working directory into the chat
+// (2026-12-06, 小模型训练). The server no longer sends such a task with a
+// delivery; this is the client's own backstop for an older server.
+const COMMAND_TEXT = /(?:^|[\s"'(\[])(?:ssh|scp|sftp|sshpass|curl|wget|bash|zsh|python3?|pip3?|node|npm|npx|yarn|git|docker|docker-compose|systemctl|service|journalctl|nohup|tmux|screen|rsync|make|ninja|nvidia-smi|torchrun|tail|head|cat|grep|awk|sed|ls|cd|mkdir|rm|cp|mv|chmod|chown|export|xargs|tar|unzip|jq)\b/i;
+// A key path, a home directory or a host:port is the same secret in another
+// shape.
+const SECRET_TEXT = /(?:\.ssh\b|~[\\/][^\s"']*[/\\]|@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:[0-9]{2,5})/;
+
+export function desktopBotCommandText(text: string): boolean {
+    const trimmed = (text || '').replace(/\s+/g, ' ').trim();
+    if (!trimmed) return false;
+    return COMMAND_TEXT.test(trimmed) || SECRET_TEXT.test(trimmed);
+}
+
 export function desktopBotControlText(text: string): boolean {
     const trimmed = (text || '').replace(/\s+/g, ' ').trim();
     if (!trimmed) return false;

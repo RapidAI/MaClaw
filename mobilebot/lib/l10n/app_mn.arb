@@ -11,6 +11,14 @@
   "errorRoomNotFound": "Ийм өрөө олдсонгүй",
   "backToRooms": "Өрөөнүүд рүү буцах",
   "errorTaskNotFound": "Ийм алсын даалгавар олдсонгүй",
+  "deepLinkUnsupported": "Энэ холбоос дээрх агуулгыг нээх боломжгүй",
+  "backToHome": "Үндсэн хуудас руу буцах",
+  "deepLinkLoadFailed": "Нээж чадсангүй: {reason}",
+  "@deepLinkLoadFailed": {
+    "placeholders": {
+      "reason": {}
+    }
+  },
   "backToRemote": "Алсын удирдлага руу буцах",
   "settingsLanguage": "Хэл / Language",
   "languageSystem": "Системийг дагах",
@@ -762,6 +770,7 @@
   "chatListenLocal": "Сонсоод байна… · Локал танилт",
   "chatRecognizingSystem": "Таниж байна… · Системийн танилт",
   "chatRecognizingLocal": "Таниж байна… · Локал танилт",
+  "chatPreparingModel": "Орон локал загвар бэлтгэж байна…",
   "chatListenFallbackLocal": "Системийн танилт боломжгүй, локал танилт руу шилжлээ",
   "talkHoldToSpeak": "Дуугаар ярихын тулд давих",
   "talkReleaseToSend": "Суллаахад илгэнэ",
@@ -1074,6 +1083,36 @@
     }
   },
   "asstNoWeb": "Интернетгүй — зөвхөн загварын мӥдлэгӕэр",
+  "asstTaskQueued": "Зүрэгдэж байна",
+  "asstTaskRunning": "Ажиллаж байна",
+  "asstTaskCancelled": "Цуцалсан",
+  "asstTaskLost": "Ажлын ард ч угаалагдсан",
+  "vsDiagnostics": "Диагностик",
+  "vsDiagEmpty": "Одоо хэмжилт байхгүй — нэг өгүүлээр яриа эсвэл туслахчийн хариуг сонсоод үзнэ үү.",
+  "vsDiagRtf": "Бодит цагийн коэффициент",
+  "vsDiagInfer": "Дүгнэлтийн хугацаа",
+  "vsDiagReady": "Эхний клиент бэлэн",
+  "vsDiagSpeed": "Синтезийн хурд (т/с)",
+  "vsDiagClear": "Цэвэрлэх",
+  "vsDiagBackend": "Арын дэвлэргүүр",
+"vsAccelTitle": "Туслах тооцооллын хурдлалт",
+"vsAccelAuto": "Автомат",
+"vsAccelCpu": "CPU",
+"vsAccelNpu": "NPU",
+"vsAccelNpuNotActive": "NPU хэрэглэгдэхгүй байна — одоо {backend} дээр ажиллаж байна",
+  "vsAccelSaveFailed": "Сонголтыг орон дээрх хөдөлгүүрт хадгалж чадсангүй тул энэ сонголт хөгжилгөөгүй.",
+  "vsAccelFirstRunHint": "Анхны орон локал танилгаа нэгэн удаа хурдлалтын загвар байгуулдаг тул хэсэг хугацаа шаардана; шууд эхлэхийн тулд CPU-г сонгоно уу. CPU нь Автомат эсвэл NPU руу буцахад хүртэл хэвээр байна.",
+  "vsLiveTranscript": "Шууд бичиглэл",
+  "vsLiveTranscriptHint": "Туслах хэсэгт ярих бүдэн ялгасан үгийг ярилцлын дотор шууд харуулна (зөвхөн системийн танилгаа)",
+"@vsAccelNpuNotActive": {
+  "placeholders": {
+    "backend": {
+      "type": "String"
+    }
+  }
+},
+  "asstEngineLocal": "Орон локал танилгаа",
+
   "asstToolCalled": "{name} дуудлага",
   "@asstToolCalled": {
     "placeholders": {
@@ -1098,6 +1137,11 @@
   "asstSessionDelete": "Заишид",
   "asstSessionDeleteConfirm": "Цалгал удалацыулаты болоограциа бологарайдугу болоиоется.",
   "asstSessionNameHint": "Цалгалын название",
+  "asstSessionPin": "Дээш тогтоох",
+  "asstSessionUnpin": "Дээш тогтоохыг хасах",
+  "asstSessionPinned": "Дээш тогтоосон",
+  "asstSessionLoadEarlier": "Илүү хуучин ачаа",
+  "asstSessionLoadEarlierFailed": "Хуучин ачааг ачаалж чадсангүй",
   "asstSessionMain": "Майд цалгал",
   "asstSessionMessages": "{n} месжей",
   "@asstSessionMessages": {
@@ -1182,14 +1226,15 @@
   "voiceStageUnpackVoices": "Дуу хоолойн багцыг задлаж байна",
   "voiceStageReady": "Бэлэн",
   "voiceStageDownloadSenseVoice": "SenseVoice моделийг татаж байна",
-  "voiceStageDownloadFailedRetry": "Татах амжилтгүй — дуу хоолойн хөдөлгүүрт дараа дахин оролдоно уу: {error}",
-  "@voiceStageDownloadFailedRetry": {
+  "voiceStageDownloadFailed": "Татах амжилтгүй: {error}",
+  "@voiceStageDownloadFailed": {
     "placeholders": {
       "error": {
         "type": "String"
       }
     }
-  },
+  },  "voiceModelLoadTimeout": "Орон локал загвар хэтэрэгдэх хугацаанд ачаалагдаагүй — дараа дахин оролдох эсвэл системийн танилгаанд шилжинэ үү",
+  "voiceTranscribeTimeout": "Орон танилгаа хэтэрэгдэх хугацаанд дуусаагүй — дараа дахин хэлнэ үү",
   "wakeNodeOffline": "Энэ дотоод сүлжээний компьютер одоогоор холбогдохгүй байна",
   "wakeNoFreeDisplay": "Сул дэлгэц одоогоор байхгүй — бага зэрэг хүлээгээд дахин оролдоно уу",
   "wakeTimeout": "Минут хүлээсэн ч компьютер асангүй",
@@ -1228,6 +1273,7 @@
   "speechCodeOnScreen": ", кодыг дэлгэцээс харах, ",
   "speechSummaryEnd": "…Энэ бол товч — бүрэн хариултыг дэлгэцээс харна уу",
   "speechReplyTooLong": "…Хариулт урт тул бүрэн агуулгыг дэлгэцээс харна уу",
+  "speechMoreToRead": "…Бүр илүү байна — үргэлж унших уу?",
   "updateDownloadFailed": "Шинэчлэлийн багцийг татах амжилтгүй: {error}",
   "@updateDownloadFailed": {
     "placeholders": {

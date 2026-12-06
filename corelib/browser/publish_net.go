@@ -706,11 +706,43 @@ func (t *netTracker) draftWritesSince(since time.Time) int {
 	defer t.mu.Unlock()
 	n := 0
 	for _, w := range t.log {
-		if w.at.After(since) && !w.submitMarked && (w.kind == netKindDraft || (w.kind == netKindWrite && before[w.path])) {
+		if !w.at.After(since) || w.submitMarked {
+			continue
+		}
+		switch {
+		case w.kind == netKindDraft:
+			n++
+		case w.kind == netKindWrite && before[w.path]:
+			n++
+		case w.kind == netKindWrite && len(t.submitBodyRe) > 0:
+			// The profile says what this site's publish write looks
+			// like; a write that does not match it is the editor's own
+			// save (a draft, a settings change), not a publication
+			// (CSDN, 2026-12-06: the draft save answered with the
+			// article id and the bot reported the draft as published).
 			n++
 		}
 	}
 	return n
+}
+
+// publicationWritesSince lists the writes after since that can be a
+// publication. When the site profile declares what its publish write looks
+// like (submit_body_patterns), only a write that matches it counts: the
+// editor's draft save answers with the same article id, and an endpoint
+// that is new to this call cannot tell the two apart.
+func (t *netTracker) publicationWritesSince(since time.Time) []netWrite {
+	writes := t.submitWritesSince(since)
+	if t == nil || len(t.submitBodyRe) == 0 {
+		return writes
+	}
+	var out []netWrite
+	for _, w := range writes {
+		if w.submitMarked {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // settleAnswers waits up to max for submission writes since since to finish
@@ -797,9 +829,12 @@ func (t *netTracker) answerImagesSince(since time.Time) int {
 	return n
 }
 
-// evidenceSince: the id or link a submission write's answer carried.
+// evidenceSince: the id or link a submission write's answer carried. A
+// draft save answers with the article id too, so only a write the site
+// itself marks as its publish write is evidence (CSDN, 2026-12-06: the
+// draft's id became a "published" post that never existed).
 func (t *netTracker) evidenceSince(since time.Time) (string, string) {
-	for _, w := range t.submitWritesSince(since) {
+	for _, w := range t.publicationWritesSince(since) {
 		if w.ok && (w.postID != "" || w.postURL != "") {
 			return w.postID, w.postURL
 		}

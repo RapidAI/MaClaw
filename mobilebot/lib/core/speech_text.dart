@@ -17,9 +17,82 @@ const int maxSpeechSummaryChars = 480;
 /// Preferred cap when the answer's own summary lines are short enough.
 const int preferredSpeechSummaryChars = 300;
 
+/// How much of a reply is read out.
+enum SpeechScope {
+  /// The person is looking at the screen: the answer is read as a summary
+  /// and the rest stays on screen to be read.
+  screen,
+
+  /// The person is driving by voice: the answer is read out whole, and
+  /// whatever did not fit becomes a continuation they can ask for.
+  voice,
+}
+
+/// What a readback says, and what was left for later.
+class SpeechPlan {
+  const SpeechPlan({required this.spoken, required this.remainder});
+
+  /// The text to speak.
+  final String spoken;
+
+  /// The part that did not fit. Empty when everything was spoken.
+  final String remainder;
+
+  /// Whether something was left out.
+  bool get complete => remainder.isEmpty;
+}
+
+/// Maximum characters read out in one voice turn.
+///
+/// A voice answer is heard, not read: 1200 characters is about four minutes
+/// of speech, which is already the most a person wants in one go.
+const int voiceSpeechLimitChars = 1200;
+
+/// Plans what to say for a reply.
+///
+/// Screen scope: the reply is summarized — the person can read the rest.
+/// Voice scope: the reply is read out whole up to the voice limit; what did
+/// not fit is handed back as the remainder, and the readback asks whether to
+/// keep going.
+SpeechPlan planSpeech(
+  String markdown, {
+  SpeechScope scope = SpeechScope.screen,
+}) {
+  final text = plainText(markdown);
+  if (scope == SpeechScope.screen) {
+    return SpeechPlan(spoken: _screenSpeech(text), remainder: '');
+  }
+  if (text.length <= voiceSpeechLimitChars) {
+    return SpeechPlan(spoken: text, remainder: '');
+  }
+  final (spoken, remainder) = _cutAtSentence(text, voiceSpeechLimitChars);
+  return SpeechPlan(
+    spoken: '$spoken${sharedL10n.speechMoreToRead}',
+    remainder: remainder,
+  );
+}
+
 /// Strips markdown so TTS reads prose, then summarizes the result into what a
 /// voice assistant should read out (see [speechSummary]).
-String plainTextForSpeech(String markdown) {
+String plainTextForSpeech(String markdown) =>
+    _screenSpeech(plainText(markdown));
+
+/// The screen-scope readback: a summary, and a pointer to the screen for the
+/// rest.
+String _screenSpeech(String text) {
+  final l = sharedL10n;
+  var s = text;
+  // Summarize before the hard clip, so a long reply is cut at a sentence and
+  // ends with "that is the summary" rather than a mid-sentence truncation.
+  if (s.length > maxSpeechSummaryChars) s = speechSummary(s);
+  if (s.length > _speechTextLimit) {
+    s = '${s.substring(0, _speechTextLimit)}${l.speechReplyTooLong}';
+  }
+  return s;
+}
+
+/// The markdown-stripped text, without any length policy.
+String plainText(String markdown) {
   final l = sharedL10n;
   var s = markdown;
   // Fenced code reads terribly aloud — name it and move on.
@@ -42,14 +115,22 @@ String plainTextForSpeech(String markdown) {
   s = s.replaceAll(RegExp(r'[|#]'), ' ');
   s = s.replaceAll(RegExp(r'[ \t]+'), ' ');
   s = s.replaceAll(RegExp(r'\n{3,}'), '\n\n');
-  s = s.trim();
-  // Summarize before the hard clip, so a long reply is cut at a sentence and
-  // ends with "that is the summary" rather than a mid-sentence truncation.
-  if (s.length > maxSpeechSummaryChars) s = speechSummary(s);
-  if (s.length > _speechTextLimit) {
-    s = '${s.substring(0, _speechTextLimit)}${l.speechReplyTooLong}';
+  return s.trim();
+}
+
+/// Splits the text at the last sentence end that fits in [limit].
+///
+/// A sentence end inside the budget is preferred; when even the first
+/// sentence is longer than the budget, the text is cut where the budget
+/// ends.
+(String, String) _cutAtSentence(String text, int limit) {
+  var cut = 0;
+  for (final m in _sentenceEnd.allMatches(text)) {
+    if (m.end > limit) break;
+    cut = m.end;
   }
-  return s;
+  if (cut <= 0) cut = limit.clamp(0, text.length);
+  return (text.substring(0, cut).trim(), text.substring(cut).trim());
 }
 
 /// One sentence ends at CJK or latin punctuation. The negated class
@@ -82,6 +163,25 @@ String speechSummary(String text) {
   final end = sharedL10n.speechSummaryEnd;
   final body = picked.join(' ');
   return body + String.fromCharCode(10) + end;
+}
+
+/// True when the words mean "keep reading".
+///
+/// Only the exact words are honoured: "继续" about the content itself must
+/// still reach the agent. The caller only asks when a readback really did
+/// stop early.
+bool isContinueReadingCue(String words) {
+  final s = words.trim().replaceAll(RegExp(r'[。！？!?.,，、\s]'), '');
+  if (s.isEmpty || s.length > 6) return false;
+  return const [
+    '继续',
+    '接着念',
+    '继续念',
+    '接着读',
+    '继续读',
+    '念完',
+    '接着说',
+  ].contains(s);
 }
 
 /// Splits a readback into the segments the engine queues: one sentence (or

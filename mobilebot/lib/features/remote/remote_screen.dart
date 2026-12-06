@@ -36,6 +36,16 @@ final remoteTasksProvider = FutureProvider.autoDispose
       return api.listTasks(grantId);
     });
 
+/// The location of a remote task.
+///
+/// The ids ride in the query: a restored route keeps the location but loses
+/// `extra`, so the screen has to be rebuildable from the link alone. The
+/// task path may hold slashes, so it is escaped.
+String remoteTaskLocation(String grantId, String taskPath, String taskName) =>
+    '/remote/task?$remoteTaskGrantKey=${Uri.encodeComponent(grantId)}'
+    '&$remoteTaskPathKey=${Uri.encodeComponent(taskPath)}'
+    '&$remoteTaskNameKey=${Uri.encodeComponent(taskName)}';
+
 /// 远程控制 — 查看/操作自己名下或受邀机器的桌面任务。
 /// 下拉选择远程机，下面列出它的任务；可进详情发消息/停任务/取产出物。
 class RemoteScreen extends ConsumerStatefulWidget {
@@ -346,7 +356,7 @@ class _ManageSheet extends ConsumerWidget {
           if (snapshot == null)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(child: CircularProgressIndicator()),
+              child: AppLoading(),
             )
           else ...[
             if (snapshot.controlled.isNotEmpty) ...[
@@ -931,7 +941,7 @@ Future<void> _createRemoteTask(
   );
   if (created == null || !context.mounted || created.path.isEmpty) return;
   GoRouter.maybeOf(context)?.push(
-    '/remote/task',
+    remoteTaskLocation(grant.id, created.path, created.title),
     extra: (grant: grant, taskPath: created.path, taskName: created.title),
   );
 }
@@ -1306,7 +1316,7 @@ class _TaskCard extends ConsumerWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(AppRadius.lg),
             onTap: () => context.push(
-              '/remote/task',
+              remoteTaskLocation(grant.id, task.path, task.title),
               extra: (grant: grant, taskPath: task.path, taskName: task.title),
             ),
             child: Padding(
@@ -1766,7 +1776,7 @@ class _RemoteDirPickerState extends ConsumerState<_RemoteDirPicker> {
             ),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? const AppLoading()
                 : ListView(
                     children: [
                       if (page != null && page.parent.isNotEmpty)

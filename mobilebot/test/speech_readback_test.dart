@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobilebot/core/speech_readback.dart';
+import 'package:mobilebot/core/speech_text.dart';
 import 'package:mobilebot/core/voice_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -322,6 +323,32 @@ void main() {
     expect(spoken.length, lessThan(long.length ~/ 2));
     expect(spoken, contains('第1条结论已经确认'));
     expect(spoken, contains('以上是要点'));
+  });
+
+  test('the voice scope reads the answer whole and hands back the rest',
+      () async {
+    final tts = FakeTtsChannel();
+    addTearDown(tts.dispose);
+    final engine = VoiceEngine();
+    addTearDown(engine.dispose);
+    final system = FlutterTtsProbe();
+    addTearDown(system.dispose);
+    final long = List.generate(200, (i) => '第${i + 1}条结论已经确认。').join();
+    var remainder = '';
+    await speakReplyReadback(
+      engine,
+      long,
+      onDone: () {},
+      systemTts: () => system.instance,
+      scope: SpeechScope.voice,
+      onRemainder: (rest) => remainder = rest,
+    );
+    // The whole answer is read out, not a summary with a pointer.
+    final spoken = tts.spoken.single;
+    expect(spoken, isNot(contains('以上是要点')));
+    expect(spoken.length, greaterThan(1000));
+    // What did not fit waits for the next "keep reading".
+    expect(remainder, isNotEmpty);
   });
 
   test('no system tts available still reports completion', () async {

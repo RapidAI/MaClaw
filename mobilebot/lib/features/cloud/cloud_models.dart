@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/app_links.dart';
 import '../../core/json_safe.dart';
 import '../../l10n/gen/app_localizations.dart';
 
@@ -10,6 +11,48 @@ const cloudStatusIdle = 'idle';
 const cloudStatusRunning = 'running';
 const cloudStatusStopped = 'stopped';
 const cloudStatusProvisionFailed = 'provision_failed';
+
+/// The query keys a cloud task link carries.
+///
+/// The writer of the link and the reader of the route must agree on them,
+/// so they live here, next to the models they name.
+const cloudTaskInstanceKey = linkInstanceKey;
+const cloudTaskIdKey = linkTaskKey;
+
+/// The instance with this id, or null when it is gone.
+CloudInstance? pickCloudInstance(List<CloudInstance> instances, String id) {
+  if (id.isEmpty) return null;
+  for (final instance in instances) {
+    if (instance.id == id) return instance;
+  }
+  return null;
+}
+
+/// The task with this id, or null when it is gone.
+CloudTask? pickCloudTask(List<CloudTask> tasks, String id) {
+  if (id.isEmpty) return null;
+  for (final task in tasks) {
+    if (task.id == id) return task;
+  }
+  return null;
+}
+
+/// Rebuilds a cloud task from a link.
+///
+/// Null when the instance or the task is gone — the link then names
+/// something that is not there.
+({CloudInstance instance, CloudTask task})? pickCloudTaskLink({
+  required List<CloudInstance> instances,
+  required List<CloudTask> tasks,
+  required String instanceId,
+  required String taskId,
+}) {
+  final instance = pickCloudInstance(instances, instanceId);
+  if (instance == null) return null;
+  final task = pickCloudTask(tasks, taskId);
+  if (task == null) return null;
+  return (instance: instance, task: task);
+}
 
 /// One account-level cloud instance. Not a remote-control machine grant.
 class CloudInstance {

@@ -23,6 +23,9 @@ const bots: PreviewBot[] = [
 // ?bots=0 renders the workspace with no bots at all (empty-list state).
 const botList = params.get('bots') === '0' ? [] : bots
 
+// The arranged order, as the desktop app keeps it on this computer.
+let previewBotOrder: string[] = (params.get('order') || '').split(',').map(item => item.trim()).filter(Boolean)
+
 // A small valid desktop-looking PNG so BotShot's ReadDesktopBotShot path renders.
 const SHOT_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAUklEQVR4nO3PQQkAIBAAQVMYwAC+DWMM8xjDGGYyxXEIA/tfpsx9Q+vrhFYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC+A0QPwgG1ja8DyA4guweCrirTh/1q+QAAAABJRU5ErkJggg=='
 
@@ -82,9 +85,19 @@ function shimApp(): any {
     const hubCredits = { active: true, credits_total: credits.limit, credits_used: credits.used, credits_remaining: credits.remaining }
     const base: Record<string, any> = {
         ListDesktopBots: async () => botList,
+        // 排好的顺序。?order=bot_data,bot_ops 预置一个；拖动后保存下来，
+        // 「按名字排序」按钮随之出现，点一下回到默认的名字顺序。
+        LoadDesktopBotOrder: async () => previewBotOrder,
+        SaveDesktopBotOrder: async (_userId: string, ids: string[]) => { previewBotOrder = Array.isArray(ids) ? ids.slice() : [] },
+        ClearDesktopBotOrder: async () => { previewBotOrder = [] },
         CreateDesktopBot: async (name: string, description: string) => ({ id: 'bot_new', title: name, description, instance_id: '' }),
         GetDesktopBotBusy: async () => ({ seq: 1, marks: [{ bot_id: 'bot_ops', count: 1 }] }),
         GetActiveDesktopRuns: async () => [{ bot_id: 'bot_ops', run_id: 'r1', started_at: '2026-10-13T08:30:00+08:00' }],
+        // ?busy=bot_ops puts that bot in a working state, so the row lamp and
+        // the header lamp can be looked at.
+        ListDesktopBotActiveRuns: async (botId: string) => (params.get('busy') === botId
+            ? [{ run_id: 'r_busy', status: 'running', phase: 'execute', started_at: '2026-10-13T08:30:00+08:00' }]
+            : []),
         QueryDesktopBotTaskStatus: async () => "'Scheduler Sister' is still processing the check-in process; screenshots will appear once they are produced.",
         GetDesktopBotCredits: async () => credits,
         GetHubLLMServiceStatus: async () => hubCredits,
@@ -222,7 +235,10 @@ createRoot(host).render(
                 handleWindowMaximizeToggle={() => {}}
                 windowMaximized={false}
             />
-            <DesktopBotWorkspace lang="zh-Hans" userId="preview" />
+            {/* ?list=0 exercises the bots-tab sidebar collapse (header toggle /
+                Ctrl+Shift+B): the whole left toolbar — nav rail AND this list —
+                tucks away and the chat takes the freed width. */}
+            <DesktopBotWorkspace lang="zh-Hans" userId="preview" listCollapsed={params.get('list') === '0'} />
         </DialogProvider>
     </div>,
 )

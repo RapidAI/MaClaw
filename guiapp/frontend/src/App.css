@@ -28107,7 +28107,15 @@ button.tbk-pill {
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
+/* Goal of the round: it names what the trail works on and stays put
+   while the rows fold. */
+.caps-process-goal { display: flex; align-items: baseline; gap: 8px; min-height: 26px; padding: 0 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; line-height: 1.5; }
+.caps-process-goal-label { flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-weight: 600; }
+.caps-process-goal-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .caps-process-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 28px; color: var(--theme-text-primary, #24364e); list-style: none; }
+/* A session turn reports its tools as styled rows; the tool name keeps its
+   own muted column so the operand stays readable. */
+.caps-process-tool-name { flex: 0 0 auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-family: var(--assistant-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
 .caps-process-row:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); }
 summary.caps-process-row { cursor: pointer; }
 summary.caps-process-row::-webkit-details-marker { display: none; }

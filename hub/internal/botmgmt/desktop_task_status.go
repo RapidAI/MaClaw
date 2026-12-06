@@ -65,7 +65,11 @@ type DesktopTaskStatus struct {
 	Status string `json:"status"`
 	// Continuation marks a hand-back or resume turn: Task holds the control
 	// instruction, so a status answer names the continuation, not that text.
-	Continuation bool      `json:"continuation,omitempty"`
+	Continuation bool `json:"continuation,omitempty"`
+	// ControlInput marks a machine-written round: Task holds engine text
+	// (a timer's action, with its command in it), so a status answer names
+	// the work, not that text.
+	ControlInput bool      `json:"control_input,omitempty"`
 	Text         string    `json:"text,omitempty"`
 	Error        string    `json:"error,omitempty"`
 	WhereWeAre   string    `json:"where_we_are,omitempty"`
@@ -710,6 +714,7 @@ func statusFromState(state *desktopAdmitState) DesktopTaskStatus {
 		NextStep:     state.progressNext,
 		OpenProblems: state.progressOpen,
 		Continuation: state.continuation,
+		ControlInput: state.controlInput,
 		TaskOutcome:  desktopTaskOutcome(state.reply.TaskOutcome),
 		Started:      state.started,
 	}
@@ -747,10 +752,19 @@ func deliveryFromState(state *desktopAdmitState) DesktopTaskDelivery {
 	if phase != "plan" && phase != "execute" {
 		phase = ""
 	}
+	task := view.Task
+	if state.controlInput {
+		// A machine round's input is engine text: a timer's action carries
+		// the ssh line, the key path and the working directory. A client
+		// quotes the task of a delivery as the person's request, so the
+		// text must not travel with the result (2026-12-06, 小模型训练).
+		// The task list keeps the label; the delivery does not.
+		task = ""
+	}
 	return DesktopTaskDelivery{
 		BotID:           view.BotID,
 		RunID:           view.RunID,
-		Task:            view.Task,
+		Task:            task,
 		Status:          view.Status,
 		Phase:           phase,
 		Reply:           reply,
@@ -1065,6 +1079,12 @@ func desktopTaskStatusLabel(item DesktopTaskStatus, lang string) string {
 		return "刚才交还的那件"
 	}
 	label := desktopTaskTitle(item.Task)
+	if item.ControlInput {
+		// A machine round's task is engine text: a timer's action carries
+		// the ssh line, the key path and the working directory. The status
+		// answer names the work, not the command (2026-12-06).
+		label = desktopbot.StripCommandText(label)
+	}
 	if label == "" {
 		label = item.RunID
 	}

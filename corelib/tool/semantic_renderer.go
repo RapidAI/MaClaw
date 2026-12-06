@@ -233,12 +233,14 @@ func semanticRemoteHostSchemaCue(id CapabilityID, params map[string]interface{})
 	if _, ok := props["host"]; !ok {
 		return " Host, credentials, and session id are not fields; the session is already bound."
 	}
-	// Exec lists host so a released binding can be opened again without a new
-	// catalog. It is not a connect schema: host is not required and session_id
-	// is absent. While the session exists the wash ignores host.
+	// Exec lists host so a different endpoint can open beside the bound
+	// session, and so a released binding can be opened again, without a new
+	// catalog. It is not a connect schema: host is not required and
+	// session_id is absent. While one session is open, the same endpoint
+	// is stripped and stays on it. While several are open, host chooses.
 	if _, hasSession := props["session_id"]; !hasSession && !schemaRequiresProperty(params, "host") {
 		var b strings.Builder
-		b.WriteString(" Host is ignored while the bound session exists. After that session is released, pass host to open it again.")
+		b.WriteString(" A different host opens another session beside the bound one. While one session is open, the same host, or no host, runs on that session. When more than one session is open, pass host to choose one. After every session is released, pass host to open one again.")
 		var optionalNames []string
 		for _, name := range []string{"user", "password", "port"} {
 			if _, ok := props[name]; !ok || schemaRequiresProperty(params, name) {

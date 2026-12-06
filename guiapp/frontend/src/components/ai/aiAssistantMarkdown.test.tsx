@@ -12,6 +12,7 @@ import {
     renderMessage,
 } from "./aiAssistantMarkdown";
 import { ChatBubblesProvider } from "./ChatBubbleFrame";
+import type { ChatMessage } from "./useAIAssistant";
 import { renderScreenshotPreview } from "./aiAssistantMarkdownMedia";
 import { normalizeInlineListMarkers } from "./aiAssistantMarkdownNormalize";
 import { MarkdownImagePreviewProvider } from "./markdownMedia";
@@ -2554,7 +2555,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText("T3: title")).toBeNull();
     });
 
-    it("keeps a coding thought open and only swaps its label with the live activity", () => {
+    it("keeps a coding thought open while it runs and folds it when it settles", () => {
         const item = {
             id: "thought-phase",
             sequence: 20,
@@ -2566,8 +2567,11 @@ describe("renderMessage assistant display guard", () => {
             <div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh", 20, liveLabel)}</div>
         );
         const { rerender } = render(view());
-        expect(screen.getByText("思考过程").closest("details")?.open).toBe(true);
-        expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("Inspect the scanner");
+        // A settled thought is history: it starts folded, and its title opens
+        // it on demand.
+        const settled = screen.getByText("思考过程").closest("details");
+        expect(settled?.open).toBe(false);
+        expect(settled?.getAttribute("data-open")).toBe("false");
 
         rerender(view("正在思考"));
         expect(screen.getByText("正在思考").closest("details")?.open).toBe(true);
@@ -2578,10 +2582,12 @@ describe("renderMessage assistant display guard", () => {
         expect(editing?.getAttribute("data-live")).toBe("true");
         expect(editing?.open).toBe(true);
 
+        // The thought ends with the activity: it folds itself again, and the
+        // words stay in the DOM for the title to open.
         rerender(view());
-        const settled = screen.getByText("思考过程").closest("details");
-        expect(settled?.open).toBe(true);
-        expect(settled?.textContent).toContain("Inspect the scanner");
+        const folded = screen.getByText("思考过程").closest("details");
+        expect(folded?.open).toBe(false);
+        expect(folded?.textContent).toContain("Inspect the scanner");
     });
 
     it("keeps the start and the new tail of a long live coding thought", () => {
@@ -2612,26 +2618,29 @@ describe("renderMessage assistant display guard", () => {
             content: "First half of the thought.",
             timestamp: 1,
         };
-        const { rerender } = render(<div>{renderCodingAgentThinkingTimelineItem(item, lightTheme, "zh")}</div>);
-        const details = screen.getByText("思考过程").closest("details") as HTMLDetailsElement;
+        const view = (content: string) => (
+            <div>{renderCodingAgentThinkingTimelineItem({ ...item, content }, lightTheme, "zh", 1, "正在思考")}</div>
+        );
+        const { rerender } = render(view(item.content));
+        const details = screen.getByText("正在思考").closest("details") as HTMLDetailsElement;
         expect(details.open).toBe(true);
         expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("First half");
 
         // The title owns the open state, so the fold lands in the same tick
         // as the click instead of one queued `toggle` task later.
-        fireEvent.click(screen.getByText("思考过程"));
+        fireEvent.click(screen.getByText("正在思考"));
         expect(details.open).toBe(false);
         expect(details.getAttribute("data-open")).toBe("false");
 
         // The thought keeps streaming while it is folded. The hidden body
         // keeps the tree it had when it was folded: no markdown parse per
         // token.
-        rerender(<div>{renderCodingAgentThinkingTimelineItem({ ...item, content: "First half of the thought. Second half." }, lightTheme, "zh")}</div>);
+        rerender(view(item.content + " Second half."));
         expect(details.open).toBe(false);
         expect(screen.getByTestId("assistant-reasoning-body").textContent || "").not.toContain("Second half");
 
         // Opening it parses the current text once and shows it.
-        fireEvent.click(screen.getByText("思考过程"));
+        fireEvent.click(screen.getByText("正在思考"));
         expect(details.open).toBe(true);
         const body = screen.getByTestId("assistant-reasoning-body").textContent || "";
         expect(body).toContain("Second half");
@@ -3260,6 +3269,51 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("再生成。")).toBeTruthy();
     });
 
+    it("does not repeat a tool call the process trail already lists", () => {
+        const view = (id: string, codingTimeline?: ChatMessage["codingTimeline"]) => (
+            <div>{renderMessage({
+                id,
+                role: "assistant",
+                content: "先执行命令。\n\n<!--maclaw-tool:call-1-->\n\n完成。",
+                toolCalls: [{ id: "call-1", name: "bash", action: "执行命令", detail: "go test ./..." }],
+                codingTimeline,
+                timestamp: Date.now(),
+            }, vi.fn(), lightTheme, false, "Saved file", "zh", false, undefined, undefined, false, undefined, undefined, undefined, true)}</div>
+        );
+        // Without a trail the bubble keeps the live tool as its own line.
+        const { unmount } = render(view("assistant-tool-alone"));
+        expect(screen.getByTestId("assistant-tool-flip")).toBeTruthy();
+        unmount();
+        // The trail lists the same call: the bubble must not paint it twice.
+        render(view("assistant-tool-in-trail", [{
+            id: "tool-1",
+            sequence: 1,
+            kind: "progress",
+            content: "工具 · 执行命令 (bash)\ngo test ./...",
+            timestamp: 1_000,
+        }]));
+        expect(screen.queryByTestId("assistant-tool-flip")).toBeNull();
+        expect(screen.getByText("完成。")).toBeTruthy();
+    });
+
+    it("keeps the live tool when the trail row is only a progress tick", () => {
+        render(<div>{renderMessage({
+            id: "assistant-tool-tick-trail",
+            role: "assistant",
+            content: "还在跑。",
+            toolCalls: [{ id: "call-1", name: "bash", action: "执行命令", detail: "go test ./..." }],
+            codingTimeline: [{
+                id: "tick-1",
+                sequence: 1,
+                kind: "progress",
+                content: "工具 · 命令进度 (bash)\ngo test ./...",
+                timestamp: 1_000,
+            }],
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh", false, undefined, undefined, false, undefined, undefined, undefined, true)}</div>);
+        expect(screen.getByTestId("assistant-tool-flip")).toBeTruthy();
+    });
+
     it("replaces tool calls with the result summary and artifact chips after the task finishes", () => {
         const answer = "部署已完成。三台机器都已就绪，日志和校验文件在下面。";
         render(<div>{renderMessage({
@@ -3415,7 +3469,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText(/Browser:/)).toBeNull();
     });
 
-    it("keeps ordinary-chat reasoning open when streaming completes", () => {
+    it("keeps ordinary-chat reasoning open while it streams and folds it when the stream completes", () => {
         const message = {
             id: "assistant-streaming-reasoning",
             role: "assistant" as const,
@@ -3441,7 +3495,7 @@ describe("renderMessage assistant display guard", () => {
 
         rerender(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", false)}</div>);
         const completedDetails = screen.getByText("Thinking process").closest("details");
-        expect(completedDetails?.open).toBe(true);
+        expect(completedDetails?.open).toBe(false);
         unmount();
     });
 
@@ -3507,7 +3561,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText(/\(lines 251-$/)).toBeNull();
     });
 
-    it("keeps ordinary-chat reasoning open while a tool is running", () => {
+    it("folds ordinary-chat reasoning once the turn settles", () => {
         const message = {
             id: "assistant-tool-running-reasoning",
             role: "assistant" as const,
@@ -3520,7 +3574,7 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
 
         rerender(<div>{renderMessage(message, vi.fn(), lightTheme, true, "Saved file", "en", false)}</div>);
-        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(false);
     });
 
     it("preserves a manual reasoning toggle until the streaming phase changes", () => {
@@ -3574,13 +3628,13 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
 
         rerender(renderChat(false));
-        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(false);
 
         rerender(renderChat(true));
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
     });
 
-    it("opens coding-workbench reasoning while the thought streams and keeps it open when the answer starts", () => {
+    it("opens coding-workbench reasoning while the thought streams and folds it when the answer starts", () => {
         const message = {
             id: "assistant-coding-reasoning",
             role: "assistant" as const,
@@ -3597,9 +3651,9 @@ describe("renderMessage assistant display guard", () => {
         rerender(<div>{renderCoding({ ...message, reasoning: "I'll write a small C++ file.\nChecking compile." })}</div>);
         expect(screen.getByText("Thinking").closest("details")?.open).toBe(true);
         rerender(<div>{renderCoding({ ...message, content: "Created hello.cpp.", reasoningLive: false })}</div>);
-        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(false);
         rerender(<div>{renderCoding({ ...message, content: "Created hello.cpp.", reasoningLive: false }, false)}</div>);
-        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(true);
+        expect(screen.getByText("Thinking process").closest("details")?.open).toBe(false);
         unmount();
     });
 

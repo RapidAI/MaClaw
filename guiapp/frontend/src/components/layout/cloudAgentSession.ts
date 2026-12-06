@@ -96,7 +96,7 @@ function feedTrailFrame(key: string, event: CloudFrame): void {
         }
         case 'progress': {
             const text = String(event.text || '');
-            trail.builder.progress(text, seq);
+            trail.builder.mirroredProgress(text, seq);
             trail.shots = cloudAgentPreviewRememberShot(trail.shots, text);
             return;
         }
@@ -121,20 +121,27 @@ function rebuildTrailFromSnapshot(key: string, requestId: string, parts: unknown
     trail.requestId = requestId || trail.requestId;
     trail.builder.reset();
     if (!Array.isArray(parts)) return;
+    // The snapshot numbers its parts on its own: the thought carries seq 1
+    // and the progress rows carry 1..N. That numbering is not the frame
+    // cursor the live frames use, so folding it as a sequence made the
+    // first progress row look like a replay of the thought and dropped it.
+    // The array order is the real order, so fold it and let the builder
+    // allocate the sequences.
+    let seq = 0;
     for (const part of parts) {
         if (!part || typeof part !== 'object') continue;
         const row = part as Record<string, unknown>;
         const kind = String(row.kind || '');
         const text = String(row.text || '');
         if (!text) continue;
-        const seq = typeof row.seq === 'number' && row.seq > 0 ? row.seq : undefined;
+        seq += 1;
         if (kind === 'thinking') {
             if (row.done === true) trail.builder.thinkingDone(text);
             else {
                 trail.builder.thinkingDelta(text);
             }
         } else if (kind === 'progress') {
-            trail.builder.progress(text, seq);
+            trail.builder.mirroredProgress(text, seq);
         }
     }
 }
@@ -184,7 +191,7 @@ export function codingTimelineFromTurnEvents(events: Array<{ kind?: string; text
         const kind = String(event?.kind || '');
         const seq = typeof event?.seq === 'number' && event.seq > 0 ? event.seq : undefined;
         if (kind === 'thinking') builder.thinkingDone(text);
-        else if (kind === 'progress') builder.progress(text, seq);
+        else if (kind === 'progress') builder.mirroredProgress(text, seq);
     }
     const snapshot = builder.snapshot();
     if (!snapshot.length) return undefined;

@@ -5662,6 +5662,18 @@ export function ClearDesktopBotLook(arg1, arg2) {
   return window['go']['main']['App']['ClearDesktopBotLook'](arg1, arg2);
 }
 
+export function LoadDesktopBotOrder(arg1) {
+  return window['go']['main']['App']['LoadDesktopBotOrder'](arg1);
+}
+
+export function SaveDesktopBotOrder(arg1, arg2) {
+  return window['go']['main']['App']['SaveDesktopBotOrder'](arg1, arg2);
+}
+
+export function ClearDesktopBotOrder(arg1) {
+  return window['go']['main']['App']['ClearDesktopBotOrder'](arg1);
+}
+
 export function MarkDesktopBotLookMigrated(arg1, arg2) {
   return window['go']['main']['App']['MarkDesktopBotLookMigrated'](arg1, arg2);
 }

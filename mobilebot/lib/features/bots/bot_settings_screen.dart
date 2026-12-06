@@ -797,7 +797,7 @@ class _BotStyleScreenState extends ConsumerState<BotStyleScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const AppLoading()
           : !_enabled
           ? Center(child: Text(context.S.stPersonaDisabled))
           : ListView(

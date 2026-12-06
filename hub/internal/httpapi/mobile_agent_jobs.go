@@ -21,6 +21,9 @@ const (
 	mobileAgentJobStatusRunning = "running"
 	mobileAgentJobStatusReady   = "ready"
 	mobileAgentJobStatusFailed  = "failed"
+	// Cancelled is a task the owner stopped. It is not a failure: the
+	// answer nobody asked for is simply never delivered.
+	mobileAgentJobStatusCancelled = "cancelled"
 
 	mobileAgentJobMaxActivePerUser = 5
 	mobileAgentJobAnswerMaxRunes   = 50000
@@ -32,6 +35,19 @@ var mobileAgentJobs = struct {
 	jobs map[string]mobileAgentJobRecord
 }{
 	jobs: make(map[string]mobileAgentJobRecord),
+}
+
+// The cancel of every running job.
+//
+// A cancel has to reach the in-flight Hub call, otherwise the work keeps
+// running and finishes into a job the owner already threw away. The map
+// has its own lock: the jobs lock is taken with the purge lock held, and a
+// second order here would deadlock.
+var mobileAgentJobCancels = struct {
+	sync.Mutex
+	cancels map[string]context.CancelFunc
+}{
+	cancels: make(map[string]context.CancelFunc),
 }
 
 type mobileAgentJobRecord struct {
@@ -107,10 +123,61 @@ func MobileAgentJobsHandler(identity *auth.IdentityService, llmHandlers ...http.
 			mobileAgentJobList(w, ownerID, principal.TenantID)
 		case r.Method == http.MethodPost && jobID == "":
 			mobileAgentJobCreate(w, r, principal, officialLLM)
+		case r.Method == http.MethodDelete && jobID != "":
+			mobileAgentJobCancel(w, ownerID, principal.TenantID, jobID)
 		default:
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use GET or POST /api/mobile/agent/jobs")
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use GET, POST or DELETE /api/mobile/agent/jobs")
 		}
 	}
+}
+
+// mobileAgentJobCancel stops one background task of the owner.
+//
+// The phone cancels a single task of a session while the others keep
+// running, so the cancel is scoped to the job and to its owner.
+func mobileAgentJobCancel(w http.ResponseWriter, ownerID, tenantID, jobID string) {
+	mobileAgentJobs.Lock()
+	job, ok := mobileAgentJobs.jobs[jobID]
+	mobileAgentJobs.Unlock()
+	if !ok || job.OwnerID != ownerID || !mobileMeetingRecordingTenantMatches(tenantID, job.TenantID) {
+		writeError(w, http.StatusNotFound, "JOB_NOT_FOUND", "assistant job not found")
+		return
+	}
+	if !mobileJobIsActive(job.Status) {
+		writeError(w, http.StatusConflict, "JOB_NOT_CANCELLABLE", "assistant job already finished")
+		return
+	}
+	mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+		j.Status = mobileAgentJobStatusCancelled
+		j.Message = "cancelled"
+		j.Progress = nil
+		j.Reasoning.Reset()
+	})
+	// Stop the work itself, not only its record.
+	mobileAgentJobCancels.Lock()
+	cancel, running := mobileAgentJobCancels.cancels[jobID]
+	mobileAgentJobCancels.Unlock()
+	if running {
+		cancel()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cancelled": true,
+		"job_id":    jobID,
+	})
+}
+
+// mobileAgentJobWasCancelled reports whether the owner stopped this job.
+//
+// A runner that was already past the point where a cancel can stop it
+// must not resurrect the job as a finished answer.
+func mobileAgentJobWasCancelled(jobID string) bool {
+	mobileAgentJobs.Lock()
+	defer mobileAgentJobs.Unlock()
+	job, ok := mobileAgentJobs.jobs[jobID]
+	if !ok {
+		return false
+	}
+	return job.Status == mobileAgentJobStatusCancelled
 }
 
 func mobileAgentJobCreate(w http.ResponseWriter, r *http.Request, principal *auth.ViewerPrincipal, officialLLM http.Handler) {
@@ -386,6 +453,16 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 
 	ctx, cancel := context.WithTimeout(context.Background(), mobileAgentJobRunTimeout)
 	defer cancel()
+	// The owner may cancel this task from the phone while it runs. The
+	// cancel reaches the in-flight Hub call, so the work really ends.
+	mobileAgentJobCancels.Lock()
+	mobileAgentJobCancels.cancels[jobID] = cancel
+	mobileAgentJobCancels.Unlock()
+	defer func() {
+		mobileAgentJobCancels.Lock()
+		delete(mobileAgentJobCancels.cancels, jobID)
+		mobileAgentJobCancels.Unlock()
+	}()
 
 	// Synthetic request carries viewer auth for Hub LLM proxy RoundTripper.
 	reqURL := &url.URL{Scheme: job.BaseScheme, Host: job.BaseHost, Path: "/api/mobile/agent/jobs"}
@@ -446,6 +523,17 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	}
 	answer, requestID, runErr := mobileRunAgentLoop(ctx, baseReq, principal, officialLLM, delegated, useDelegated, chatMessages, emit, mobileTrustedAgentAttachments(principal, job.DocumentID, job.RecordingID))
 	if runErr != nil {
+		// A cancelled task is not a failure: the owner stopped it on
+		// purpose and the answer is never delivered.
+		if ctx.Err() != nil || mobileAgentJobWasCancelled(jobID) {
+			mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
+				j.Status = mobileAgentJobStatusCancelled
+				j.Message = "cancelled"
+				j.Progress = nil
+				j.Reasoning.Reset()
+			})
+			return
+		}
 		msg := strings.TrimSpace(runErr.Error())
 		if msg == "" {
 			msg = "assistant job failed"
@@ -465,6 +553,11 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	}
 
 	answer = mobileClipRunes(answer, mobileAgentJobAnswerMaxRunes)
+	// A task cancelled in the last moment must not come back as a
+	// finished answer: the owner asked for it to stop.
+	if mobileAgentJobWasCancelled(jobID) {
+		return
+	}
 	mobileAgentJobUpdate(jobID, func(j *mobileAgentJobRecord) {
 		j.Status = mobileAgentJobStatusReady
 		j.Message = "ready"

@@ -121,6 +121,13 @@ abstract class AssistantTurnSource {
 
   /// The job status.
   Future<AgentJob> getJob(String jobId);
+
+  /// Stops one background job.
+  ///
+  /// The other jobs of the session keep running: a session can hold
+  /// several tasks at once, and only the one that is not wanted anymore
+  /// stops.
+  Future<void> cancelJob(String jobId);
 }
 
 class AssistantApi implements AssistantTurnSource {
@@ -159,6 +166,16 @@ class AssistantApi implements AssistantTurnSource {
       ),
     );
     return AgentJob.fromJson(data);
+  }
+
+  @override
+  Future<void> cancelJob(String jobId) async {
+    await _client.guard(
+      () => _client.dio.delete<Map<String, dynamic>>(
+        '/api/mobile/agent/jobs/$jobId',
+        options: _client.opts(),
+      ),
+    );
   }
 
   /// Streams an assistant turn over server-sent events.

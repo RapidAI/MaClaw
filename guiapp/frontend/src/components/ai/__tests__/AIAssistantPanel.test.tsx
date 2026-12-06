@@ -2418,7 +2418,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'auto', block: 'end' });
     });
 
-    it('keeps the thinking process open after the final answer arrives', () => {
+    it('folds the thinking process when the final answer arrives', () => {
         const user = makeMsg({ role: 'user', content: 'Ningbo weather' });
         const assistant = makeMsg({ id: 'a-reasoning', role: 'assistant', content: 'It is sunny.', reasoning: 'Checking the forecast.' });
         const props = defaultPanelProps();
@@ -2440,7 +2440,7 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', true);
+        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', false);
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.textContent).toContain('Checking the forecast.');
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('false');
         expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('Thinking process');
@@ -2795,7 +2795,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('false');
     });
 
-    it('keeps completed reasoning open when the next reply begins streaming', () => {
+    it('keeps completed reasoning folded when the next reply begins streaming', () => {
         const user = makeMsg({ role: 'user', content: 'First request' });
         const completed = makeMsg({ id: 'a-completed-reasoning', role: 'assistant', content: 'First answer.', reasoning: 'Checked the first request.' });
         const nextUser = makeMsg({ id: 'u-next-request', role: 'user', content: 'Second request' });
@@ -2810,7 +2810,7 @@ describe('AIAssistantPanel property tests', () => {
             { wrapper: DialogProvider },
         );
 
-        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', true);
+        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', false);
 
         rerender(
             <AIAssistantPanel
@@ -2819,7 +2819,7 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', true);
+        expect(container.querySelector('[data-testid="assistant-chat-ai-a-completed-reasoning"] details')).toHaveProperty('open', false);
         expect(container.querySelector('[data-testid="assistant-chat-ai-a-next-reasoning"] details')).toHaveProperty('open', true);
         expect(container.querySelector('[data-testid="assistant-chat-ai-a-next-reasoning"] details')?.textContent).toContain('Checking the second request.');
     });
@@ -2849,7 +2849,7 @@ describe('AIAssistantPanel property tests', () => {
             />,
         );
 
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', true);
+        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')).toHaveProperty('open', false);
         expect(container.textContent).toContain('final final');
     });
 
@@ -4684,6 +4684,51 @@ describe('AIAssistantPanel property tests', () => {
         expect(getByTestId('cloud-git-connect')).toBeTruthy();
     });
 
+    it('names the goal row with the request the person typed', async () => {
+        const projectPath = 'D:/tasks/coding-goal-row';
+        const sessionKey = `desktop-user:${projectPath}`;
+        loadProjectConversationHistoryMock.mockResolvedValue([
+            { role: 'user', content: '帮我把扫描器的命令行修好' },
+        ]);
+        const user = makeMsg({ id: 'goal-user', role: 'user', content: '帮我把扫描器的命令行修好', sessionKey, timestamp: 1 });
+        const trail = makeMsg({
+            id: 'goal-trail',
+            role: 'assistant',
+            content: '',
+            sessionKey,
+            timestamp: 2,
+            codingTimeline: [
+                { id: 't1', sequence: 1, kind: 'thinking', content: 'Let me explore the repository.', timestamp: 2 },
+            ],
+        });
+        const base = defaultPanelProps();
+        const props = {
+            ...base,
+            lang: 'zh-Hans' as const,
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Local coding goal row',
+                autoSend: false,
+                prepareMode: 'restore-context' as const,
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            state: { ...base.state, messages: [], sending: false, streaming: false, ready: true },
+        };
+        const { rerender, container, getByTestId } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
+        await waitFor(() => expect(container.textContent || '').toContain('帮我把扫描器的命令行修好'));
+
+        rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
+            ...props.state,
+            messages: [user, trail],
+        }} />);
+        await waitFor(() => expect(getByTestId('coding-agent-interleaved-timeline')).toBeTruthy());
+        await waitFor(() => {
+            const goal = getByTestId('coding-agent-process-goal');
+            expect(goal.textContent || '').toContain('帮我把扫描器的命令行修好');
+        });
+    });
+
     it('puts live sheen on the current coding thought, then on tool/edit status', async () => {
         const projectPath = 'D:/tasks/coding-live-sheen';
         const sessionKey = `desktop-user:${projectPath}`;
@@ -4924,7 +4969,7 @@ describe('AIAssistantPanel property tests', () => {
         });
         expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在编辑文件');
         expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.className).toContain('assistant-reasoning-live-label');
-        expect(container.querySelector<HTMLDetailsElement>('details[data-live="false"]')?.open).toBe(true);
+        expect(container.querySelector<HTMLDetailsElement>('details[data-live="false"]')?.open).toBe(false);
     });
 
     it('keeps a later goal continuation trail after the round settles', async () => {

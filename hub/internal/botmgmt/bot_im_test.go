@@ -16,6 +16,9 @@ type botIMSrvRecorder struct {
 	config  map[string]any
 	writes  []map[string]any
 	qrStart map[string]string
+	// failWeixinStatus makes the cloud stop answering for the WeChat
+	// channel, the way an unreachable bot service does.
+	failWeixinStatus bool
 }
 
 func (r *botIMSrvRecorder) serve(t *testing.T) http.HandlerFunc {
@@ -64,7 +67,21 @@ func (r *botIMSrvRecorder) serve(t *testing.T) http.HandlerFunc {
 				"qq":       map[string]any{"status": "disabled"},
 			}})
 		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/im/weixin/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "disabled"})
+			r.mu.Lock()
+			failed := r.failWeixinStatus
+			r.mu.Unlock()
+			if failed {
+				http.Error(w, `{"error":"weixin status unavailable"}`, http.StatusBadGateway)
+				return
+			}
+			// The real shape MaClawSrv answers with: the runtime state
+			// lives under "runtime", not under "status".
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enabled":    true,
+				"bound":      true,
+				"account_id": "wx-account",
+				"runtime":    "connected",
+			})
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/im/qqbot/qr/start":
 			_ = json.NewEncoder(w).Encode(map[string]string{"qrcode_url": "https://qq.example/bind", "qrcode_token": "qq-task"})
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/im/qqbot/qr/poll":
@@ -133,6 +150,40 @@ func TestOwnerIMSettingsRedactsSecretsAndReportsStatus(t *testing.T) {
 	item, _ := view.Status["telegram"].(map[string]any)
 	if item["status"] != "connected" {
 		t.Fatalf("status = %#v", view.Status)
+	}
+}
+
+func TestOwnerIMSettingsReportsWeixinRuntimeShape(t *testing.T) {
+	svc, _ := newBotIMFixture(t)
+	view, err := svc.OwnerIMSettings(context.Background(), "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _ := view.Status["weixin"].(map[string]any)
+	if item["runtime"] != "connected" {
+		t.Fatalf("weixin runtime state = %#v", view.Status["weixin"])
+	}
+	if item["bound"] != true {
+		t.Fatalf("weixin bound flag = %#v", item)
+	}
+}
+
+func TestOwnerIMSettingsWarnsWhenWeixinStatusIsUnavailable(t *testing.T) {
+	svc, recorder := newBotIMFixture(t)
+	recorder.mu.Lock()
+	recorder.failWeixinStatus = true
+	recorder.mu.Unlock()
+	view, err := svc.OwnerIMSettings(context.Background(), "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := view.Status["weixin"]; ok {
+		t.Fatalf("weixin state must be absent when the cloud does not answer: %#v", view.Status)
+	}
+	// A dropped answer must not read as a channel that is not connected:
+	// the panel needs to know the cloud stayed silent.
+	if !strings.Contains(view.Warning, "weixin") {
+		t.Fatalf("warning = %q", view.Warning)
 	}
 }
 

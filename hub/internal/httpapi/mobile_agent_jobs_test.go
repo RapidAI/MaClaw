@@ -89,6 +89,105 @@ func TestMobileRunAgentJobSkipsPurgedOwnerBeforeExternalWork(t *testing.T) {
 	}
 }
 
+func TestMobileAgentJobCancelStopsOneTask(t *testing.T) {
+	resetMobilePurgeState(t)
+	t.Cleanup(mobileResetKnowledgePurgeStateForTest)
+	identity, _, _ := newHTTPAPITestServices(t)
+	token, _ := issueViewerToken(t, identity, "mobile-agent-job-cancel@example.com")
+
+	// One job through the handler, to learn the owner and the tenant the
+	// Hub files its jobs under.
+	probeReq := httptest.NewRequest(http.MethodPost, "/api/mobile/agent/jobs", strings.NewReader(`{"query":"probe"}`))
+	probeReq.Header.Set("Authorization", "Bearer "+token)
+	probeRec := httptest.NewRecorder()
+	MobileAgentJobsHandler(identity).ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusAccepted {
+		t.Fatalf("probe status=%d body=%s", probeRec.Code, probeRec.Body.String())
+	}
+	var probeBody map[string]any
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probeBody); err != nil {
+		t.Fatal(err)
+	}
+	probeID, _ := probeBody["job_id"].(string)
+	if probeID == "" {
+		t.Fatalf("missing job_id: %#v", probeBody)
+	}
+	mobileAgentJobs.Lock()
+	probe := mobileAgentJobs.jobs[probeID]
+	delete(mobileAgentJobs.jobs, probeID)
+	mobileAgentJobs.Unlock()
+	ownerID := probe.OwnerID
+	tenantID := probe.TenantID
+	if ownerID == "" {
+		t.Fatal("the probe job has no owner")
+	}
+
+	// Two running tasks of the owner, one task of somebody else and one
+	// task that is already finished.
+	mobileAgentJobs.Lock()
+	mobileAgentJobs.jobs["cancel-me"] = mobileAgentJobRecord{
+		JobID: "cancel-me", OwnerID: ownerID, TenantID: tenantID,
+		Status: mobileAgentJobStatusRunning, Query: "查一下天气",
+	}
+	mobileAgentJobs.jobs["keep-running"] = mobileAgentJobRecord{
+		JobID: "keep-running", OwnerID: ownerID, TenantID: tenantID,
+		Status: mobileAgentJobStatusRunning, Query: "再查一下",
+	}
+	mobileAgentJobs.jobs["other-owner"] = mobileAgentJobRecord{
+		JobID: "other-owner", OwnerID: "somebody-else", TenantID: tenantID,
+		Status: mobileAgentJobStatusRunning,
+	}
+	mobileAgentJobs.jobs["already-done"] = mobileAgentJobRecord{
+		JobID: "already-done", OwnerID: ownerID, TenantID: tenantID,
+		Status: mobileAgentJobStatusReady, Answer: "done",
+	}
+	mobileAgentJobs.Unlock()
+	t.Cleanup(func() {
+		mobileAgentJobs.Lock()
+		for _, id := range []string{"cancel-me", "keep-running", "other-owner", "already-done", probeID} {
+			delete(mobileAgentJobs.jobs, id)
+		}
+		mobileAgentJobs.Unlock()
+	})
+
+	cancelJob := func(jobID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/api/mobile/agent/jobs/"+jobID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		// PathValue is set by ServeMux; call path-aware handler via set.
+		req.SetPathValue("jobId", jobID)
+		rec := httptest.NewRecorder()
+		MobileAgentJobsHandler(identity).ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := cancelJob("cancel-me"); rec.Code != http.StatusOK {
+		t.Fatalf("cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	mobileAgentJobs.Lock()
+	cancelled := mobileAgentJobs.jobs["cancel-me"].Status
+	stillRunning := mobileAgentJobs.jobs["keep-running"].Status
+	mobileAgentJobs.Unlock()
+	if cancelled != mobileAgentJobStatusCancelled {
+		t.Fatalf("cancelled status = %q, want %q", cancelled, mobileAgentJobStatusCancelled)
+	}
+	// The other task of the session keeps running.
+	if stillRunning != mobileAgentJobStatusRunning {
+		t.Fatalf("sibling status = %q, want %q", stillRunning, mobileAgentJobStatusRunning)
+	}
+	if n := mobileAgentJobActiveCount(ownerID, tenantID); n != 1 {
+		t.Fatalf("active jobs = %d, want 1 (the cancelled one is done)", n)
+	}
+
+	// Another owner's task is not reachable.
+	if rec := cancelJob("other-owner"); rec.Code != http.StatusNotFound {
+		t.Fatalf("foreign cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// A finished task cannot be cancelled.
+	if rec := cancelJob("already-done"); rec.Code != http.StatusConflict {
+		t.Fatalf("finished cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
 func TestMobileAgentJobsCreateAndGetWithoutLLM(t *testing.T) {
 	identity, _, _ := newHTTPAPITestServices(t)
 	token, enroll := issueViewerToken(t, identity, "mobile-agent-job@example.com")

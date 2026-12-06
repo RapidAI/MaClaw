@@ -2222,6 +2222,15 @@ func desktopMessageMeta(request agentruntime.TurnRequest) map[string]string {
 	}
 }
 
+// desktopSenderMachine names the computer the person's turn came from. The
+// Hub stamps it on the turn. The relay answers on the newest live computer of
+// that person, which is not necessarily the one the person is typing on: a
+// second computer would answer with its own knowledge base, and the person
+// would read that library as their own. The sender's machine pins the bridge.
+func desktopSenderMachine(request agentruntime.TurnRequest) string {
+	return strings.TrimSpace(desktopMessageMeta(request)["bot_sender_machine"])
+}
+
 // desktopMainAgentTurn is the call that must not drive the desktop.
 // The computer helper is the execute call marked computer_helper.
 func desktopMainAgentTurn(request agentruntime.TurnRequest) bool {

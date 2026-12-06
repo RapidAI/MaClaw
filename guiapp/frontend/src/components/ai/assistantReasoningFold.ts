@@ -3,20 +3,21 @@ import React from "react";
 /**
  * Fold state for a `<details>` that carries a reasoning body.
  *
+ * A thought is open while it is still running and folds itself when it
+ * settles: a finished thought is history, and a wall of history pushes the
+ * live one out of view. The user only wants to read what is being thought
+ * right now. The title still folds a settled body back open on demand, so
+ * nothing is lost.
+ *
  * The native disclosure toggle is the default action of the summary click, so
  * the browser runs it after the click handlers — React only learns about the
- * new state one `toggle` task later. A thought that keeps streaming in that
- * window is parsed once more than it needs to be, and the panel state trails
- * the DOM by a task.
- *
- * The title therefore owns the open state: it cancels the native toggle and
- * flips the state itself, so the fold lands in the same tick as the click.
- * The `toggle` event stays as the safety net for anything that changes the
- * attribute outside React — keyboard activation, a script, or a browser that
- * ignores the cancelled default action. It only ever confirms what the DOM
- * already shows, so it can never fight the click handler.
+ * new state one `toggle` task later. The title therefore owns the open
+ * state: it cancels the native toggle and flips the state itself, so a manual
+ * fold lands in the same tick as the click. The `toggle` event stays as the
+ * safety net for anything that changes the attribute outside React — it only
+ * confirms what the DOM already shows and never fights the click handler.
  */
-export function useAssistantReasoningFold(): {
+export function useAssistantReasoningFold(live: boolean): {
     isOpen: boolean;
     /** Props for the title row that folds the body. */
     titleProps: { onClick: (event: React.MouseEvent<HTMLElement>) => void };
@@ -27,7 +28,15 @@ export function useAssistantReasoningFold(): {
         onToggle: (event: React.SyntheticEvent<HTMLDetailsElement>) => void;
     };
 } {
-    const [isOpen, setIsOpen] = React.useState(true);
+    const [isOpen, setIsOpen] = React.useState(live);
+    // The phase decides the default: a running thought is open, a settled
+    // one is folded. A phase change takes the body back to that default, so
+    // a manual fold survives the whole phase but not the phase itself.
+    const [phase, setPhase] = React.useState(live);
+    if (phase !== live) {
+        setPhase(live);
+        setIsOpen(live);
+    }
     const onTitleClick = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
         // React owns the open state, so the native toggle (the default action
         // of this click) has to be cancelled. The browser still reports the

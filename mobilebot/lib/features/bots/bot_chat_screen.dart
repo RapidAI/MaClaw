@@ -32,7 +32,13 @@ import 'bots_controller.dart';
 import 'send_trace.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart'
-    show BrandMark, LinkifiedText, linkifyMarkdownUrls, openExternalUrl;
+    show
+        BrandMark,
+        EmptyState,
+        LinkifiedText,
+        SkeletonMessages,
+        linkifyMarkdownUrls,
+        openExternalUrl;
 import 'widgets.dart';
 
 /// One bot's workspace — the mobile version of the desktop GUI's
@@ -165,6 +171,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       listenLocal: S.chatListenLocal,
       recognizingSystem: S.chatRecognizingSystem,
       recognizingLocal: S.chatRecognizingLocal,
+      preparing: S.chatPreparingModel,
     );
   }
 
@@ -696,7 +703,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             ),
           Expanded(
             child: state.loadingHistory
-                ? const Center(child: CircularProgressIndicator())
+                ? const SkeletonMessages()
                 : _MessageList(scrollCtrl: _scrollCtrl, bot: widget.bot),
           ),
           if (_uploadProgress != null)
@@ -832,41 +839,20 @@ class _MessageList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final messages = ref.watch(botChatProvider).messages;
     if (messages.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.xxl + 8,
-            vertical: AppSpacing.xl,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              BotAvatar(bot: bot, radius: 28),
-              const SizedBox(height: AppSpacing.lg + 2),
-              Text(
-                context.S.chatEmptyGreeting(bot.title),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontSize: 17,
-                  height: 1.45,
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-              ),
-              if (bot.description.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  bot.description,
-                  textAlign: TextAlign.center,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
+      // The same empty state as every other page: the bot's avatar takes
+      // the place of the tinted icon circle.
+      final theme = Theme.of(context);
+      return EmptyState(
+        icon: Icons.smart_toy_outlined,
+        leading: BotAvatar(bot: bot, radius: 28),
+        title: context.S.chatEmptyGreeting(bot.title),
+        titleStyle: theme.textTheme.titleMedium?.copyWith(
+          fontSize: 17,
+          height: 1.45,
+          color: theme.colorScheme.onSurface,
         ),
+        hint: bot.description.isEmpty ? null : bot.description,
+        hintMaxLines: 3,
       );
     }
     return ListView.builder(

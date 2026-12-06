@@ -1009,6 +1009,9 @@ func NewRouter(
 	mux.HandleFunc("GET /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	mux.HandleFunc("POST /api/mobile/agent/jobs", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	mux.HandleFunc("GET /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
+	// One background task of a session can be stopped on its own; the
+	// other tasks of the session keep running.
+	mux.HandleFunc("DELETE /api/mobile/agent/jobs/{jobId}", MobileAgentJobsHandler(identity, LLMV1ChatCompletionsHandler(identity, system, securitySvc, llmPromptCache, centerSvc, botSvc)))
 	// Assistant sessions: one main session plus named sessions, shared by
 	// phone and desktop.
 	mux.HandleFunc("GET /api/mobile/agent/sessions", MobileAgentSessionsHandler(identity))

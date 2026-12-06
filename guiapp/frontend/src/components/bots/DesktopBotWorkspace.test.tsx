@@ -39,6 +39,9 @@ const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
 const fillSecret = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string) => ({ filled: 'SITE_PASSWORD' })));
 type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string; desktop_type?: string };
 const listBots = vi.hoisted(() => vi.fn(async (): Promise<HubDesktopBot[]> => []));
+const loadBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string): Promise<string[]> => []));
+const saveBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string, _ids?: string[]) => undefined));
+const clearBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string) => undefined));
 const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_allowed: boolean; reset_allowed: boolean; active_runs: number; intranet?: boolean }> => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 })));
 const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
 const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, nodes: [] as Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; active?: boolean; node_id?: string; with_srv?: boolean; desktopd_url?: string; desktopd_addr?: string; desktopd_port?: number; online?: boolean }> })));
@@ -169,6 +172,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     RecallBotSecret: (name: string) => recallSecret(name),
     FillBotSecret: (botId: string, name: string) => fillSecret(botId, name),
     ListDesktopBots: () => listBots(),
+    LoadDesktopBotOrder: (userId: string) => loadBotOrder(userId),
+    SaveDesktopBotOrder: (userId: string, ids: string[]) => saveBotOrder(userId, ids),
+    ClearDesktopBotOrder: (userId: string) => clearBotOrder(userId),
     GetDesktopBotQuota: async () => ({ limit: null, used: 0 }),
     CreateDesktopBot: (name: string, description: string) => createBot(name, description),
     CreateDesktopBotWithComputer: (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, nodeID?: string) => createBot(name, description, nodeID),
@@ -325,6 +331,13 @@ function expectStopOnly() {
 
 function renderBots(ui: ReactElement) {
     return render(<DialogProvider>{ui}</DialogProvider>);
+}
+
+// 列表里的行，按屏幕上的顺序读出来。
+function listRowOrder(): string[] {
+    const list = document.querySelector('.desktop-bot-workspace__list');
+    if (!list) return [];
+    return Array.from(list.querySelectorAll('[data-bot-row]')).map(row => row.getAttribute('data-testid')?.replace('desktop-bot-', '') ?? '');
 }
 
 // 完成/继续只有在接管发生后才出现。测试里显式走同一条用户路径：
@@ -498,6 +511,12 @@ beforeEach(() => {
     resetDesktopBotHeaderBridgeForTests();
     listBots.mockReset();
     listBots.mockResolvedValue([]);
+    loadBotOrder.mockReset();
+    loadBotOrder.mockResolvedValue([]);
+    saveBotOrder.mockReset();
+    saveBotOrder.mockResolvedValue(undefined);
+    clearBotOrder.mockReset();
+    clearBotOrder.mockResolvedValue(undefined);
     getDesktopBusy.mockReset();
     getDesktopBusy.mockResolvedValue({ seq: 0, marks: [] });
     listActiveRuns.mockReset();
@@ -768,6 +787,230 @@ describe('DesktopBotWorkspace', () => {
         expect(await screen.findByTestId('desktop-bot-empty')).toBeTruthy();
         expect(screen.queryByText('晚上值守')).toBeNull();
         expect(screen.getByTestId('desktop-bot-pick')).toBeTruthy();
+    });
+
+    // 列表顺序：没拖过之前按名字排；排过之后按排好的顺序；「按名字排序」能回到默认。
+    it('sorts the MBot list by name until the order is arranged', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_3', title: 'Bot 3', description: '', instance_id: '' },
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2', 'bot_3']));
+    });
+
+    // The bots tab's sidebar toggle (header button / Ctrl+Shift+B) hides the
+    // WHOLE left toolbar: the nav rail (AppSidebarShell) AND this list pane.
+    // The pane stays mounted (display:none), so its scroll position and row
+    // menus survive the expand; the divider must hide with the list.
+    it('collapses the list pane with the sidebar and restores it on expand', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+        ]);
+        const view = renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const workspace = document.querySelector('.desktop-bot-workspace');
+        expect(workspace?.classList.contains('is-list-collapsed')).toBe(false);
+        expect(screen.getByTestId('desktop-bot-list-resize')).toBeTruthy();
+
+        view.rerender(<DialogProvider><DesktopBotWorkspace lang="zh-Hans" userId="alice" listCollapsed /></DialogProvider>);
+        expect(workspace?.classList.contains('is-list-collapsed')).toBe(true);
+        const pane = screen.getByLabelText('MBot');
+        expect(pane).toBeTruthy();
+
+        const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
+        const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
+        const css = readFileSync(cssPath, 'utf8');
+        expect(css).toMatch(/\.desktop-bot-workspace\.is-list-collapsed\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+        expect(css).toMatch(/\.desktop-bot-workspace\.is-list-collapsed \.desktop-bot-workspace__list-pane,\s*\.desktop-bot-workspace\.is-list-collapsed \.desktop-bot-workspace__resize\s*\{[^}]*display:\s*none/);
+        expect(css).toMatch(/\.desktop-bot-workspace\.is-list-collapsed:has\(\.desktop-bot-panel\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+400px/);
+
+        view.rerender(<DialogProvider><DesktopBotWorkspace lang="zh-Hans" userId="alice" /></DialogProvider>);
+        expect(screen.getByLabelText('MBot')).toBe(pane);
+        expect(workspace?.classList.contains('is-list-collapsed')).toBe(false);
+    });
+
+    it('keeps the order the person arranged', async () => {
+        loadBotOrder.mockResolvedValue(['bot_3', 'bot_2', 'bot_1']);
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+            { id: 'bot_3', title: 'Bot 3', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_3', 'bot_2', 'bot_1']));
+    });
+
+    it('moves a row with the keyboard and keeps the new order', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        fireEvent.keyDown(screen.getByTestId('desktop-bot-grip-bot_1'), { key: 'ArrowDown' });
+        await waitFor(() => expect(saveBotOrder).toHaveBeenCalledWith('alice', ['bot_2', 'bot_1']));
+        expect(listRowOrder()).toEqual(['bot_2', 'bot_1']);
+    });
+
+    it('reorders the list when a row is dragged', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+            { id: 'bot_3', title: 'Bot 3', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        // jsdom 没有布局：给每一行一个高度，拖动才有落点可算。
+        Array.from(document.querySelectorAll('[data-bot-row]')).forEach((row, index) => {
+            const top = index * 40;
+            (row as HTMLElement).getBoundingClientRect = () => ({ top, bottom: top + 40, height: 40, left: 0, right: 200, width: 200, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+        });
+        const list = document.querySelector('.desktop-bot-workspace__list') as HTMLElement;
+        fireEvent.pointerDown(screen.getByTestId('desktop-bot-grip-bot_1'), { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 20 });
+        fireEvent.pointerMove(list, { pointerId: 1, pointerType: 'mouse', clientY: 120 });
+        fireEvent.pointerUp(list, { pointerId: 1, pointerType: 'mouse', clientY: 120 });
+        await waitFor(() => expect(saveBotOrder).toHaveBeenCalledWith('alice', ['bot_2', 'bot_3', 'bot_1']));
+        expect(listRowOrder()).toEqual(['bot_2', 'bot_3', 'bot_1']);
+    });
+
+    it('drops a cancelled drag instead of saving it', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const list = document.querySelector('.desktop-bot-workspace__list') as HTMLElement;
+        fireEvent.pointerDown(screen.getByTestId('desktop-bot-grip-bot_1'), { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 20 });
+        fireEvent.pointerMove(list, { pointerId: 1, pointerType: 'mouse', clientY: 120 });
+        fireEvent.pointerCancel(list, { pointerId: 1, pointerType: 'mouse' });
+        expect(saveBotOrder).not.toHaveBeenCalled();
+        expect(listRowOrder()).toEqual(['bot_1', 'bot_2']);
+    });
+
+    it('keeps the drag when the focus moves inside the page', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const list = document.querySelector('.desktop-bot-workspace__list') as HTMLElement;
+        fireEvent.pointerDown(screen.getByTestId('desktop-bot-grip-bot_1'), { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 20 });
+        fireEvent.pointerMove(list, { pointerId: 1, pointerType: 'mouse', clientY: 120 });
+        // The handle takes the focus, and the window fires blur for it: that
+        // must not cancel the drag it just started.
+        fireEvent.blur(window);
+        fireEvent.focusOut(screen.getByTestId('desktop-bot-grip-bot_1'));
+        fireEvent.pointerUp(list, { pointerId: 1, pointerType: 'mouse', clientY: 120 });
+        await waitFor(() => expect(saveBotOrder).toHaveBeenCalledWith('alice', ['bot_2', 'bot_1']));
+    });
+
+    it('writes nothing when the drag ends where it started', async () => {
+        loadBotOrder.mockResolvedValue(['bot_1', 'bot_2']);
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2']));
+        const list = document.querySelector('.desktop-bot-workspace__list') as HTMLElement;
+        fireEvent.pointerDown(screen.getByTestId('desktop-bot-grip-bot_1'), { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 20 });
+        fireEvent.pointerUp(list, { pointerId: 1, pointerType: 'mouse', clientY: 20 });
+        expect(saveBotOrder).not.toHaveBeenCalled();
+    });
+
+    // 空点一下手柄不算排过序：磁盘上不留顺序，列表继续按名字排，
+    // 后来新建的名字靠前的 MBot 才落在名字位置而不是末尾。
+    it('writes nothing when the handle is clicked without a drag', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2']));
+        const list = document.querySelector('.desktop-bot-workspace__list') as HTMLElement;
+        fireEvent.pointerDown(screen.getByTestId('desktop-bot-grip-bot_1'), { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 20 });
+        fireEvent.pointerUp(list, { pointerId: 1, pointerType: 'mouse', clientY: 20 });
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2']));
+        expect(saveBotOrder).not.toHaveBeenCalled();
+        expect(clearBotOrder).not.toHaveBeenCalled();
+        // 没有留下顺序，标题旁就不会冒出「按名字排序」。
+        expect(screen.queryByTestId('desktop-bot-sort-by-name')).toBeNull();
+    });
+
+    // 挪回名字序就不再留自己的顺序：后来新建的 MBot 落在名字位置，不是末尾。
+    it('drops the stored order when the rows land back on the name order', async () => {
+        loadBotOrder.mockResolvedValue(['bot_2', 'bot_1']);
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_2', 'bot_1']));
+        fireEvent.keyDown(screen.getByTestId('desktop-bot-grip-bot_2'), { key: 'ArrowDown' });
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2']));
+        expect(saveBotOrder).not.toHaveBeenCalled();
+        await waitFor(() => expect(clearBotOrder).toHaveBeenCalledWith('alice'));
+        expect(screen.queryByTestId('desktop-bot-sort-by-name')).toBeNull();
+    });
+
+    // 重排之后焦点还在手柄上：React 搬动的是那一行自己的节点，浏览器会把
+    // 焦点丢到页面，方向键于是只能按一次。
+    it('keeps the focus on the handle after a keyboard move', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const grip = screen.getByTestId('desktop-bot-grip-bot_1') as HTMLButtonElement;
+        grip.focus();
+        expect(document.activeElement).toBe(grip);
+        fireEvent.keyDown(grip, { key: 'ArrowDown' });
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_2', 'bot_1']));
+        expect(document.activeElement).toBe(screen.getByTestId('desktop-bot-grip-bot_1'));
+    });
+
+    // 第一次写盘还没回来时，方向键照样能再挪一行。
+    it('moves the row again while the first write is still on its way', async () => {
+        saveBotOrder.mockImplementation(() => new Promise<undefined>(() => undefined));
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+            { id: 'bot_3', title: 'Bot 3', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        fireEvent.keyDown(screen.getByTestId('desktop-bot-grip-bot_1'), { key: 'ArrowDown' });
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_2', 'bot_1', 'bot_3']));
+        fireEvent.keyDown(screen.getByTestId('desktop-bot-grip-bot_1'), { key: 'ArrowDown' });
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_2', 'bot_3', 'bot_1']));
+        expect(saveBotOrder).toHaveBeenCalledTimes(2);
+    });
+
+    it('goes back to the name order', async () => {
+        loadBotOrder.mockResolvedValue(['bot_2', 'bot_1']);
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: '' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        await waitFor(() => expect(listRowOrder()).toEqual(['bot_2', 'bot_1']));
+        const reset = screen.getByTestId('desktop-bot-sort-by-name');
+        expect(reset.getAttribute('aria-label')).toBe('按名字排序');
+        expect(reset.getAttribute('title')).toBe('按名字排序');
+        fireEvent.click(reset);
+        await waitFor(() => expect(clearBotOrder).toHaveBeenCalledWith('alice'));
+        expect(listRowOrder()).toEqual(['bot_1', 'bot_2']);
     });
 
     // 创建后的欢迎态：空会话先问候并给引导卡；回答即第一条真实消息，跳过只收卡片。

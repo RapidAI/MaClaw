@@ -262,7 +262,13 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			return content, base, true, nil
 		}
 	case "reply", "ask":
-		if decision.Kind == "reply" && decision.CommitmentID != "" {
+		if decision.CommitmentID != "" {
+			// The message may be the answer to the question the bot asked
+			// inside that commitment. A reply is the obvious case; an ask
+			// naming the same commitment is the same situation, because the
+			// person wrote while the commitment was waiting for them.
+			// Recording those words is what lets the commitment resume
+			// instead of waiting forever for an answer that already arrived.
 			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
 			if answerErr != nil {
 				return content, base, true, answerErr

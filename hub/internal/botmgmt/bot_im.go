@@ -100,6 +100,7 @@ func (s *Service) OwnerIMSettings(ctx context.Context, tenantID, ownerUserID str
 		}
 		out.Config[key] = value
 	}
+	var warnings []string
 	var imStatus struct {
 		Items map[string]any `json:"items"`
 	}
@@ -108,12 +109,18 @@ func (s *Service) OwnerIMSettings(ctx context.Context, tenantID, ownerUserID str
 			out.Status[platform] = item
 		}
 	} else {
-		out.Warning = err.Error()
+		warnings = append(warnings, err.Error())
 	}
 	var weixinStatus map[string]any
 	if err := s.ownerUserJSON(ctx, tenantID, ownerUserID, http.MethodGet, "/api/v1/im/weixin/status", nil, &weixinStatus); err == nil {
 		out.Status["weixin"] = weixinStatus
+	} else {
+		// Dropping the error silently left the panel with no state for
+		// this channel, and a missing state reads as "not connected".
+		// Say that the cloud did not answer instead.
+		warnings = append(warnings, err.Error())
 	}
+	out.Warning = strings.Join(warnings, "; ")
 	return out, nil
 }
 

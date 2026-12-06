@@ -495,6 +495,10 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 		if ask := strings.TrimSpace(in.AskRun); ask != "" {
 			callCtx = botmgmt.WithDesktopAskRun(callCtx, ask)
 		}
+		// The turn belongs to the computer the person typed it on. MaClawSrv
+		// needs that machine id to reach the person's own knowledge base
+		// through the relay instead of another computer of the same account.
+		callCtx = botmgmt.WithDesktopSenderMachine(callCtx, principal.MachineID)
 		if name := strings.TrimSpace(in.SecretName); name != "" && strings.TrimSpace(in.SecretValue) != "" {
 			callCtx = botmgmt.WithDesktopSecret(callCtx, name, in.SecretValue)
 		}

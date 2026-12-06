@@ -132,7 +132,7 @@ func TestSemanticRemoteHostSchemaCueFollowsListedFields(t *testing.T) {
 			params: map[string]interface{}{
 				"properties": props("host", "user", "password"),
 			},
-			want: " Host is ignored while the bound session exists. After that session is released, pass host to open it again. user and password are optional. session id is not a field.",
+			want: " A different host opens another session beside the bound one. While one session is open, the same host, or no host, runs on that session. When more than one session is open, pass host to choose one. After every session is released, pass host to open one again. user and password are optional. session id is not a field.",
 		},
 		{
 			name: "required credential is named",

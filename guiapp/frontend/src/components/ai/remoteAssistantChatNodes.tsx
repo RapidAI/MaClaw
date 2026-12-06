@@ -11,6 +11,7 @@ import { reasoningTrailMarkdownOptions, renderMessage } from "./aiAssistantMarkd
 import { isTranscriptToolCallText } from "./assistantToolCall";
 import { isCodingAgentProgressContent } from "./CodingAgentProgressStatus";
 import { CodingAgentProcessTimeline } from "./CodingAgentProcessTimeline";
+import { codingRoundGoalTexts } from "./codingRoundGoal";
 import { codingTimelineLiveThoughtIndex } from "./assistantLiveActivity";
 import { remoteAssistantCanSend, remoteAssistantSend, remoteAssistantSending } from "../layout/remoteAssistantSession";
 import type { RemoteAssistantSession } from "../layout/remoteAssistantSession";
@@ -116,6 +117,8 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
             };
         });
     }, [remoteChat, remoteFileFetch, remoteWorkspaceDownload]);
+    // The goal row names the request the person typed for that round.
+    const remoteGoalTexts = useMemo(() => codingRoundGoalTexts(remoteTranscript), [remoteTranscript]);
     const remoteRenderedMessages = useMemo(() => {
         if (!remoteTranscript.length) return null;
         const last = remoteTranscript.length - 1;
@@ -181,6 +184,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             lastThinkingIndex={lastThinkingIndex}
                             liveLabel={liveLabel}
                             live={streaming}
+                            goalText={remoteGoalTexts.get(message.id)}
                         />
                         {reply}
                     </Fragment>
@@ -209,7 +213,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 </Fragment>
             );
         });
-    }, [lang, remoteChat, remoteExecuteAction, remoteTranscript, t]);
+    }, [lang, remoteChat, remoteExecuteAction, remoteTranscript, remoteGoalTexts, t]);
     const remoteRenderedProgress = useMemo(() => {
         // Styled tool-status rows live on the assistant bubble's toolCalls
         // timeline, and coding-event rows live on its process timeline —

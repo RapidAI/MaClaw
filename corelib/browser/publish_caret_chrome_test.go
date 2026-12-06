@@ -31,6 +31,13 @@ func (f *fixtureSite2) count() int {
 }
 
 func TestCaretEditorDefaultFlowStopsAtFirstLostPicture(t *testing.T) {
+	// The run's own caret reset (ctrl+End,Enter before each picture) keeps
+	// every picture on this editor, so the regression this test measures is
+	// only reachable with that default off - the same way the recovery test
+	// in MaClawSrv exercises it (2026-12-06).
+	old := MarkdownPictureCaretDefault
+	MarkdownPictureCaretDefault = false
+	t.Cleanup(func() { MarkdownPictureCaretDefault = old })
 	addr := startFixtureChrome(t)
 	s, site := caretSpec(t, addr)
 	d := fixtureTab(t, addr, "about:blank")

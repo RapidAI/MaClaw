@@ -70,7 +70,7 @@ class _BotLLMScreenState extends ConsumerState<BotLLMScreen> {
         ),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const SkeletonList(itemCount: 5)
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(

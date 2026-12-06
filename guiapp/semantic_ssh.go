@@ -218,7 +218,7 @@ func semanticTrustedSSHDefinition() map[string]interface{} {
 		"type": "function",
 		"function": map[string]interface{}{
 			"name":        semanticTrustedSSHAdapter,
-			"description": "Run one command on the host-bound remote session, or copy one remote file or directory onto this computer with remote_path and local_path. remote_path may be absolute or start with ~/. Host and credentials are ignored while that session is bound. After that session is released, pass host to open it again. session_id is not a field.",
+			"description": "Run one command on the host-bound remote session, or copy one remote file or directory onto this computer with remote_path and local_path. remote_path may be absolute or start with ~/. Pass a different host, user, or port to open that endpoint beside the bound session. While one session is open, the same endpoint, or no host, runs on it. When more than one session is open, pass host to choose one. After every session is released, pass host to open one again. session_id is not a field.",
 			"parameters":  semanticTrustedSSHInvocationSchema(),
 		},
 	}
@@ -244,29 +244,31 @@ func semanticTrustedSSHInvocationSchema() map[string]interface{} {
 			},
 			"remote_path": semanticSSHRemotePathProperty(),
 			"local_path":  semanticSSHLocalPathProperty(),
-			// The catalog is bound for the whole turn. After the only session
-			// is released, the surface cannot switch to the connect schema, so
-			// these fields have to be here for that retry. While a session is
-			// still bound the wash removes them and the command stays on it.
+			// The catalog is bound for the whole turn, so a second endpoint and a
+			// released session both reuse these fields. The wash keeps them
+			// when the call names a different host, user, or port, and when
+			// no session remains. While one session is open, the same
+			// endpoint is decoration. While several are open, host chooses
+			// which one, and a host that matches none opens another.
 			"host": map[string]interface{}{
 				"type":        "string",
-				"description": "Ignored while this conversation's session is still bound; the command runs on that session. After the host releases the session, the hostname, IP, or OpenSSH alias to open again.",
+				"description": "Hostname, IP, or OpenSSH alias. A different host opens another session beside the bound one. While one session is open, the same host is ignored and the command runs on that session. When more than one session is open, pass host to choose one. After every session is released, this is the host to open again.",
 			},
 			"user": map[string]interface{}{
 				"type":        "string",
-				"description": "SSH login user. Used only with host, after the bound session has been released. Omit it when host is an OpenSSH config alias that already sets User.",
+				"description": "SSH login user. With a different host, this is that machine's login. A different user on the same host opens another session. Omit it to stay with the bound session's user, including when host is an OpenSSH config alias that already sets User.",
 			},
 			"password": map[string]interface{}{
 				"type":        "string",
-				"description": "SSH password. Used only with host, after the bound session has been released.",
+				"description": "SSH password. Used to open an endpoint, and to connect a named session that cannot take a command. Ignored when that session can take the command.",
 			},
 			"port": map[string]interface{}{
 				"type":        "integer",
-				"description": "SSH port, default 22. Used only with host, after the bound session has been released.",
+				"description": "SSH port, default 22. A different port opens another session. Omit it to stay on the bound session's port.",
 			},
 			"label": map[string]interface{}{
 				"type":        "string",
-				"description": "Optional label for the saved host entry. Used only with host, after the bound session has been released.",
+				"description": "Optional label for the saved host entry. Used when host names an endpoint to open.",
 			},
 		},
 		// command and the path pair are alternatives. The wash rejects an
@@ -405,9 +407,10 @@ func trustedSSHSessionIDs(sessions []*remote.SSHManagedSession) []string {
 
 // semanticSSHSchemaMode reports which wash the rendered schema needs.
 // Select admits both session_id and host. Connect requires host. An optional
-// host on the exec schema is the released-session retry, not a connect
-// publication: while a session is bound that field is stripped. A nil schema
-// stays exec so the wash strips session steering.
+// host on the exec schema is not a connect publication. The wash strips it
+// when it names the bound endpoint, and keeps it for a different endpoint
+// or after that session is gone. A nil schema stays exec so the wash strips
+// session steering.
 func semanticSSHSchemaMode(schema map[string]interface{}) string {
 	props, _ := schema["properties"].(map[string]interface{})
 	if props == nil {
@@ -425,23 +428,379 @@ func semanticSSHSchemaMode(schema map[string]interface{}) string {
 	}
 }
 
-// semanticSSHExecBindingReleased reports that this turn's exec schema has
-// nothing left to run on. A runtime hook stands in for the binding. A dead
-// session that is still the principal's only record is recoverable and is
-// not released. Nil handler or nil manager is not treated as released: tests
-// and callers without a manager keep the conservative strip.
-func semanticSSHExecBindingReleased(c *sharedAgentLoopCallbacks) bool {
+// semanticSSHExecFollowUpMode chooses the exec wash for a catalog that is
+// still the one-session schema. exec strips host and runs on that session.
+// exec_released keeps host, user, password, and port: no record remains,
+// the call names an endpoint that is not open, or the only match cannot
+// take a command. exec_matched keeps host and the password so the executor
+// can find one session the catalog still calls open. The command runs
+// there without dialing only when that transport has answered. A cached
+// open verdict is not that answer, and the password stays for sshConnect.
+// Two open sessions are not a released binding: a call with no host is
+// refused, and that refusal does not say the binding was released. A
+// runtime hook has no endpoint to compare, and a nil manager keeps the
+// conservative strip.
+func semanticSSHExecFollowUpMode(c *sharedAgentLoopCallbacks, argsJSON string) (string, error) {
 	if c == nil || c.handler == nil || c.handler.semanticTrustedSSH != nil || c.handler.sshMgr == nil {
+		return "exec", nil
+	}
+	sessions := trustedSSHOwnedSessionRecords(c.handler, c.trustedSSHPrincipal())
+	if len(sessions) == 0 {
+		return "exec_released", nil
+	}
+	if len(sessions) == 1 {
+		if semanticSSHCallNamesAnotherEndpoint(argsJSON, sessions[0].HostConfig()) {
+			return "exec_released", nil
+		}
+		return "exec", nil
+	}
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return "exec", nil
+	}
+	if strings.TrimSpace(sshStringArg(parsed, "host")) == "" {
+		return "", semanticSSHExecHostRequired("several remote sessions are open. Pass host to choose one. session_id is not a field on this turn.")
+	}
+	session, n := semanticSSHMatchOwnedSessions(sessions, parsed)
+	switch n {
+	case 0:
+		return "exec_released", nil
+	case 1:
+		// A dead record cannot take the command. Leaving the call as a
+		// connect keeps the password, so sshConnect can reconnect that
+		// record or retire it and dial. A record the catalog still calls
+		// open keeps host too, and also keeps the password: the executor
+		// drops it only after the transport answers.
+		if !guiRuntimeSSHSessionAlive(session) {
+			return "exec_released", nil
+		}
+		return "exec_matched", nil
+	default:
+		return "", semanticSSHExecHostRequired("several open sessions match this host. Pass user or port to choose one.")
+	}
+}
+
+func semanticSSHExecHostRequired(detail string) error {
+	return &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_exec_host_required: " + detail + " The call was refused before execution, so the tool remains available."}
+}
+
+// trustedSSHOwnedSessionRecords is every session this principal opened,
+// including a dead PTY. A dead record is still that endpoint. One session
+// re-dials it through the bound executor. Several sessions leave a dead
+// unique match as a connect, so the call's password is what reconnects or
+// replaces it. Catalog liveness is a separate filter.
+func trustedSSHOwnedSessionRecords(h *IMMessageHandler, principalID string) []*remote.SSHManagedSession {
+	if h == nil || h.sshMgr == nil {
+		return nil
+	}
+	return sshSessionsBoundToPrincipal(h.sshMgr.List(), principalID, func(*remote.SSHManagedSession) bool { return true })
+}
+
+// semanticSSHMatchOwnedSessions counts distinct endpoints this call names.
+// Omitted user and port inherit each session, so a bare host matches every
+// login on that host and the caller must see a count above one. One
+// distinct endpoint returns the session to run: a live PTY wins over a dead
+// record of the same endpoint. An empty host matches nothing.
+func semanticSSHMatchOwnedSessions(sessions []*remote.SSHManagedSession, parsed map[string]interface{}) (*remote.SSHManagedSession, int) {
+	if len(sessions) == 0 || parsed == nil {
+		return nil, 0
+	}
+	host := strings.TrimSpace(sshStringArg(parsed, "host"))
+	if host == "" {
+		return nil, 0
+	}
+	user := strings.TrimSpace(sshStringArg(parsed, "user"))
+	port := 0
+	if _, ok := parsed["port"]; ok {
+		if asked := sshToolPort(parsed); asked > 0 {
+			port = asked
+		}
+	}
+	matched := make(map[string]*remote.SSHManagedSession, len(sessions))
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		cfg := session.HostConfig()
+		asked := cfg
+		asked.Host = host
+		if user != "" {
+			asked.User = user
+		}
+		if port > 0 {
+			asked.Port = port
+		}
+		if asked.SSHHostID() != cfg.SSHHostID() {
+			continue
+		}
+		id := cfg.SSHHostID()
+		matched[id] = preferHeldSSHSession(matched[id], session)
+	}
+	if len(matched) == 1 {
+		for _, session := range matched {
+			return session, 1
+		}
+	}
+	return nil, len(matched)
+}
+
+// preferHeldSSHSession keeps the PTY a command can use. A live session wins
+// over a dead record of the same endpoint. Otherwise an open status, then
+// the newer update, then the smaller id.
+func preferHeldSSHSession(current, next *remote.SSHManagedSession) *remote.SSHManagedSession {
+	if current == nil {
+		return next
+	}
+	if next == nil {
+		return current
+	}
+	if guiRuntimeSSHSessionAlive(next) != guiRuntimeSSHSessionAlive(current) {
+		if guiRuntimeSSHSessionAlive(next) {
+			return next
+		}
+		return current
+	}
+	currentSummary := current.GetSummary()
+	nextSummary := next.GetSummary()
+	currentOpen := remote.SessionStatus(currentSummary.Status).IsOpen()
+	nextOpen := remote.SessionStatus(nextSummary.Status).IsOpen()
+	if nextOpen != currentOpen {
+		if nextOpen {
+			return next
+		}
+		return current
+	}
+	if nextSummary.UpdatedAt != currentSummary.UpdatedAt {
+		if nextSummary.UpdatedAt > currentSummary.UpdatedAt {
+			return next
+		}
+		return current
+	}
+	if next.ID < current.ID {
+		return next
+	}
+	return current
+}
+
+// semanticSSHCallHasRemoteWork reports a command or a download. A host with
+// neither is a connect, and a single path is not a download.
+func semanticSSHCallHasRemoteWork(args map[string]interface{}) bool {
+	if args == nil {
 		return false
 	}
-	principalID := c.semanticPrincipalID()
-	if trustedSSHSingleBoundSession(c.handler, principalID) != nil {
+	if strings.TrimSpace(sshStringArg(args, "command")) != "" {
+		return true
+	}
+	return strings.TrimSpace(sshStringArg(args, "remote_path")) != "" &&
+		strings.TrimSpace(sshStringArg(args, "local_path")) != ""
+}
+
+const (
+	// semanticSSHMatchedRun executes on the session. The transport has
+	// answered and the call is a command or a download.
+	semanticSSHMatchedRun = "run"
+	// semanticSSHMatchedBound is a host-only call whose transport has
+	// answered. The refusal keeps the grant and does not call sshConnect.
+	// A second keepalive is not cached, and a failed one retires the
+	// session that just answered. Select names the session id. Exec and
+	// connect name the host, because session_id is not a field there.
+	semanticSSHMatchedBound = "bound"
+	// semanticSSHMatchedConnect opens through sshConnect. The transport has
+	// not answered, so this call's password reconnects or replaces it.
+	semanticSSHMatchedConnect = "connect"
+)
+
+// semanticSSHSessionWritable is the transport answer used to choose among
+// those actions. A test can replace it. Production reads the keepalive.
+var semanticSSHSessionWritable = trustedSSHSessionWritable
+
+// semanticSSHMatchedSessionAction separates a catalog-open session from one
+// that can take a command. A cached open verdict is not that answer.
+func semanticSSHMatchedSessionAction(writable, work bool) string {
+	if !writable {
+		return semanticSSHMatchedConnect
+	}
+	if work {
+		return semanticSSHMatchedRun
+	}
+	return semanticSSHMatchedBound
+}
+
+// semanticSSHKnownSessionCanRun is the in-place exec gate. The transport
+// has to have answered a keepalive, and the call has to be a command or a
+// download. guiRuntimeSSHSessionAlive is the catalog read: an unanswered
+// probe still counts as open, and that is not permission to drop the
+// password and reconnect with the stored secret.
+func semanticSSHKnownSessionCanRun(session *remote.SSHManagedSession, args map[string]interface{}) bool {
+	return semanticSSHMatchedSessionAction(semanticSSHSessionWritable(session), semanticSSHCallHasRemoteWork(args)) == semanticSSHMatchedRun
+}
+
+// semanticSSHHostOnlyRefusal is the refusal for a host-only call whose
+// transport has already answered. Nil means the session has no id to name
+// on the select schema, so the caller may still connect. Every other
+// answer keeps the grant. Select names that session id and tells the model
+// to omit host on that call. A different host, user, or port still opens
+// another session. Exec and connect name host, user, and port in prose:
+// a bare command is refused while several sessions are open, and a JSON
+// template would be copied with its placeholder command. The stored
+// password is not part of the sentence. The one-session wash keeps its
+// own sentence, which does tell the model to send the command alone.
+func semanticSSHHostOnlyRefusal(implementationID string, session *remote.SSHManagedSession) error {
+	if session == nil {
+		return nil
+	}
+	if strings.TrimSpace(implementationID) == semanticTrustedSSHSelectImplementation {
+		id := strings.TrimSpace(session.ID)
+		if id == "" {
+			return nil
+		}
+		quoted := strconv.Quote(id)
+		return fmt.Errorf("trusted_ssh_session_already_bound: that endpoint already has session_id %s. Pass session_id %s with command, or with remote_path and local_path, and omit host on that call. A different host, user, or port opens another session. The call was refused before execution, so the tool remains available.", quoted, quoted)
+	}
+	host, user, port := semanticSSHBoundEndpoint(session)
+	return fmt.Errorf("trusted_ssh_session_already_bound: that endpoint already has a session. Pass host %s, user %s, and port %d again, together with command, or together with remote_path and local_path. Do not send command alone. session_id is not a field on this turn. The call was refused before execution, so the tool remains available.", strconv.Quote(host), strconv.Quote(user), port)
+}
+
+func semanticSSHBoundEndpoint(session *remote.SSHManagedSession) (string, string, int) {
+	port := 22
+	if session == nil {
+		return "", "", port
+	}
+	cfg := session.HostConfig()
+	if cfg.Port > 0 {
+		port = cfg.Port
+	}
+	return cfg.Host, cfg.User, port
+}
+
+// semanticSSHInPlaceLostBeforeWrite reports that the command was never
+// written. The stored reconnect failed, and this call's password is still
+// the one that can replace it. A disconnect after the write is unknown and
+// must not dial again.
+func semanticSSHInPlaceLostBeforeWrite(result string) bool {
+	if !strings.Contains(result, "trusted_ssh_session_disconnected") {
 		return false
 	}
-	if trustedSSHRecoverableBoundSession(c.handler, principalID) != nil {
+	return tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: result})
+}
+
+// semanticSSHFillMatchedEndpoint copies the user and port the matcher
+// inherited. sshConnect reads them from the arguments, so an omitted user
+// would be refused and an omitted port would dial 22. The stored password
+// stays on the session: ReconnectByID uses it, and a new dial uses only the
+// password on this call.
+func semanticSSHFillMatchedEndpoint(session *remote.SSHManagedSession, args map[string]interface{}) map[string]interface{} {
+	if session == nil || args == nil {
+		return args
+	}
+	cfg := session.HostConfig()
+	out := make(map[string]interface{}, len(args)+2)
+	for key, value := range args {
+		out[key] = value
+	}
+	if strings.TrimSpace(sshStringArg(out, "user")) == "" && strings.TrimSpace(cfg.User) != "" {
+		out["user"] = cfg.User
+	}
+	if sshToolPort(out) <= 0 && cfg.Port > 0 {
+		out["port"] = cfg.Port
+	}
+	return out
+}
+
+// semanticSSHDropCrossHostLabel removes a label that names some other
+// session. SelectReusableSSHSession treats that label as the same session
+// across host ids, so a repeated label would run the new host's command on
+// the old session. A label that no open session uses stays, and it names
+// the session about to be opened.
+func semanticSSHDropCrossHostLabel(c *sharedAgentLoopCallbacks, argsJSON string) string {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return argsJSON
+	}
+	if !semanticSSHOmitCrossHostLabel(c, parsed) {
+		return argsJSON
+	}
+	body, err := json.Marshal(parsed)
+	if err != nil {
+		return argsJSON
+	}
+	return string(body)
+}
+
+// semanticSSHOmitCrossHostLabel removes a label that names some other
+// session. The exec wash drops it before a new host is admitted. Select and
+// connect never take that wash, and their dial is sshConnect, whose
+// admission matches a configured label across host ids. The same drop has
+// to run on that dial or the new host's command lands on the old session.
+func semanticSSHOmitCrossHostLabel(c *sharedAgentLoopCallbacks, args map[string]interface{}) bool {
+	if c == nil || c.handler == nil || c.handler.sshMgr == nil || args == nil {
 		return false
 	}
-	return true
+	label := strings.TrimSpace(sshStringArg(args, "label"))
+	if label == "" {
+		return false
+	}
+	asked := semanticSSHAskedIdentity(args)
+	for _, session := range trustedSSHOwnedSessionRecords(c.handler, c.trustedSSHPrincipal()) {
+		if semanticSSHLabelCrossMatches(session, label, asked) {
+			delete(args, "label")
+			return true
+		}
+	}
+	return false
+}
+
+func semanticSSHAskedIdentity(parsed map[string]interface{}) string {
+	cfg := remote.SSHHostConfig{
+		Host: strings.TrimSpace(sshStringArg(parsed, "host")),
+		User: strings.TrimSpace(sshStringArg(parsed, "user")),
+	}
+	if port := sshToolPort(parsed); port > 0 {
+		cfg.Port = port
+	}
+	return cfg.SSHHostID()
+}
+
+func semanticSSHLabelCrossMatches(session *remote.SSHManagedSession, label, askedHostID string) bool {
+	label = strings.TrimSpace(label)
+	if session == nil || label == "" {
+		return false
+	}
+	summary := session.GetSummary()
+	configured := strings.TrimSpace(summary.HostLabel)
+	if configured == "" || configured == strings.TrimSpace(summary.HostID) {
+		return false
+	}
+	if configured != label {
+		return false
+	}
+	return session.HostConfig().SSHHostID() != strings.TrimSpace(askedHostID)
+}
+
+// semanticSSHCallNamesAnotherEndpoint compares the call with the bound
+// endpoint. User and port count only when the call sets them; an omitted
+// user or port stays with the bound session. Identity is SSHHostID, so a
+// bracketed IP and port 0 are the same endpoint as the session.
+func semanticSSHCallNamesAnotherEndpoint(argsJSON string, bound remote.SSHHostConfig) bool {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return false
+	}
+	host := strings.TrimSpace(sshStringArg(parsed, "host"))
+	if host == "" {
+		return false
+	}
+	asked := bound
+	asked.Host = host
+	if user := strings.TrimSpace(sshStringArg(parsed, "user")); user != "" {
+		asked.User = user
+	}
+	if _, ok := parsed["port"]; ok {
+		if port := sshToolPort(parsed); port > 0 {
+			asked.Port = port
+		}
+	}
+	return asked.SSHHostID() != bound.SSHHostID()
 }
 
 func semanticSSHSchemaRequires(schema map[string]interface{}, name string) bool {
@@ -463,8 +822,9 @@ func semanticSSHSchemaRequires(schema map[string]interface{}, name string) bool 
 }
 
 // semanticSSHSchemaIsConnectMode reports whether the rendered schema requires
-// host. Optional host on the exec schema is the released-session retry, not
-// connect mode, so the exec wash still strips it while a session is bound.
+// host. Optional host on the exec schema is not connect mode. The wash
+// strips that host when it names the bound endpoint, and keeps it when it
+// names a different one.
 func semanticSSHSchemaIsConnectMode(schema map[string]interface{}) bool {
 	return semanticSSHSchemaMode(schema) == "connect"
 }
@@ -501,9 +861,19 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 //     decoration (session_id/host/user/port/label/password/key material/action).
 //     A connect-shaped call with no command is rejected: the session is
 //     already bound, and mapping it to a no-op command would fake a connection.
-//     exec_released is the same schema after that session is gone. A call
-//     that passes host keeps the connect fields and opens that host; any
-//     other call still strips them.
+//     exec_released is the same schema after that session is gone, when
+//     the call names an endpoint none of the open sessions already has, or
+//     when the only match cannot take a command. A call that passes host
+//     keeps the connect fields and opens that host; any other call still
+//     strips them. exec_matched is several open sessions and a host that
+//     names exactly one session the catalog still calls open: host, user,
+//     port, and password stay, including a call that has no command yet.
+//     Execute runs a command when the transport has answered. A host-only
+//     call is refused after that answer and does not connect again. Select
+//     names the session id. Exec and connect name the host in prose. Any
+//     other match connects with this call's password. Label and session
+//     steering are dropped. A label that belongs to a different session
+//     is dropped before this wash, on the open-beside path.
 //   - connect mode (session-less, host/user/password schema): only pure
 //     legacy decoration washes away (action, session_id — the action IS
 //     connect on this surface and session_id cannot steer the host-bound
@@ -521,6 +891,9 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 // semanticSSHInvocationArgsMode washes one ssh call for the schema that was
 // actually published. Exec and connect keep their existing washes. Select
 // keeps session_id and host, and refuses a call that names both or neither.
+// exec_matched keeps the endpoint and the password. It does not decide
+// whether that session can take a command; the catalog verdict is not a
+// keepalive answer.
 func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
 	switch mode {
 	case "select":
@@ -529,9 +902,78 @@ func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
 		return semanticSSHInvocationArgs(argsJSON, true, false)
 	case "exec_released":
 		return semanticSSHInvocationArgs(argsJSON, false, true)
+	case "exec_matched":
+		return semanticSSHMatchedEndpointArgs(argsJSON)
 	default:
 		return semanticSSHInvocationArgs(argsJSON, false, false)
 	}
+}
+
+// semanticSSHMatchedEndpointArgs keeps host, user, port, and password for a
+// call that names one session among several. A call with no command stays
+// too: the catalog can still call the session open when its transport has
+// not answered, and rejecting it here would drop the password. Execute
+// refuses a host-only call after a keepalive answer. It does not open the
+// session again to learn an id it already holds. Label would attach the
+// call to a different session.
+func semanticSSHMatchedEndpointArgs(argsJSON string) (string, error) {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return argsJSON, nil
+	}
+	changed, err := foldSemanticSSHPathAliases(parsed)
+	if err != nil {
+		return "", err
+	}
+	action, _ := parsed["action"].(string)
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "upload":
+		return "", &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_upload_unavailable: this ssh tool copies from the remote host onto this computer with remote_path and local_path, or runs command. It does not upload. The call was refused before execution, so the tool remains available."}
+	}
+	if _, ok := parsed["timeout_seconds"]; !ok {
+		if alias, ok := parsed["timeout"]; ok {
+			delete(parsed, "timeout")
+			parsed["timeout_seconds"] = alias
+			changed = true
+		}
+	}
+	if raw, ok := parsed["timeout_seconds"]; ok {
+		if text, isString := raw.(string); isString {
+			if seconds, convErr := strconv.Atoi(strings.TrimSpace(text)); convErr == nil {
+				parsed["timeout_seconds"] = seconds
+				changed = true
+			}
+		}
+	}
+	keep := map[string]bool{
+		"command": true, "timeout_seconds": true, "remote_path": true, "local_path": true,
+		"host": true, "user": true, "port": true, "password": true,
+	}
+	for key := range parsed {
+		if keep[key] {
+			continue
+		}
+		if hostBoundSSHDecoration[key] {
+			delete(parsed, key)
+			changed = true
+		}
+	}
+	if err := semanticSSHDownloadShapeError(parsed, true); err != nil {
+		return "", err
+	}
+	normalized, err := normalizeSemanticSSHDownloadPaths(parsed)
+	if err != nil {
+		return "", err
+	}
+	changed = changed || normalized
+	if !changed {
+		return argsJSON, nil
+	}
+	body, err := json.Marshal(parsed)
+	if err != nil {
+		return argsJSON, nil
+	}
+	return string(body), nil
 }
 
 func semanticSSHSelectInvocationArgs(argsJSON string) (string, error) {
@@ -659,9 +1101,10 @@ func semanticSSHInvocationArgs(argsJSON string, connectMode, released bool) (str
 		command := strings.TrimSpace(sshStringArg(parsed, "command"))
 		remote := strings.TrimSpace(sshStringArg(parsed, "remote_path"))
 		local := strings.TrimSpace(sshStringArg(parsed, "local_path"))
-		// A non-empty host after the binding is gone is the connect the
-		// reconnect error asks for. The exec schema already lists it, because
-		// this turn cannot publish a new catalog.
+		// released means these host fields are a connect, not decoration.
+		// The bound session is gone, or this call names a different endpoint
+		// and the first session stays up. The exec schema already lists host,
+		// because this turn cannot publish a new catalog.
 		releasedConnect := released && strings.TrimSpace(sshStringArg(parsed, "host")) != ""
 		if !releasedConnect && command == "" && remote == "" && local == "" {
 			switch strings.ToLower(strings.TrimSpace(action)) {

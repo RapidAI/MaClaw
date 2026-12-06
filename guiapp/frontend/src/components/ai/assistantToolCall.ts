@@ -236,6 +236,19 @@ export function parseAssistantToolStatus(text: string): Omit<AssistantToolCall, 
     return { name, action, detail };
 }
 
+/**
+ * Identity of one tool call. The process trail lists a tool as a styled row
+ * and the transcript keeps it as a call record; this key is what tells the
+ * two apart, so a row is never painted twice.
+ */
+export function assistantToolCallKey(call: { name?: string; action?: string; detail?: string }): string {
+    return [
+        (call.name || "").trim(),
+        (call.action || "").trim(),
+        (call.detail || "").trim(),
+    ].join("\u0000");
+}
+
 export function isTranscriptToolCallText(text: string): boolean {
     const parsed = parseAssistantToolStatus(text);
     return !!parsed && !isProgressOnlyToolAction(parsed.action);

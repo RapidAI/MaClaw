@@ -115,6 +115,7 @@ import { codingLiveHeaderProgress, codingTimelineForDisplay, progressMessagesFor
 import { codingTimelineOwnedProgressTexts, compactCodingAgentProgressMessages, latestCodingToolTrailAt, retainAssistantProgressText } from "./compactCodingAgentProgressMessages";
 import { CodingAgentPreviewFocusContext } from "./CodingAgentProgressStatus";
 import { CodingAgentProcessTimeline } from "./CodingAgentProcessTimeline";
+import { codingRoundGoalTexts } from "./codingRoundGoal";
 import { GoalStageCommand, withGoalStageCommand } from "./goalStageCommand";
 import { goalStageProcessLive } from "./goalStagePresentation";
 import { GoalChecklistOverlay } from "./GoalChecklistOverlay";
@@ -7261,6 +7262,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         // Markdown parse, no bubbles. `idx` keeps the absolute transcript
         // index so last-message and branch lookups still line up.
         const windowedTranscript = renderWindowStart > 0 ? transcriptMessages.slice(renderWindowStart) : transcriptMessages;
+        // The goal row names the request the person typed for that round.
+        // Built here, inside the memo, so it always follows the transcript.
+        const roundGoalTexts = codingRoundGoalTexts(transcriptMessages);
         const coveredNodes = windowedTranscript.map((msg: ChatMessage, offset: number) => {
             const idx = renderWindowStart + offset;
             // The floating GoalChecklistOverlay owns the 目标清单 card while
@@ -7329,6 +7333,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                             liveLabel={shownLiveLabel}
                             liveObject={liveReasoningObject}
                             live={goalStageProcessLive(messageOwnsLive, liveWorkStreaming, activeSessionHasWork, msg.goalStageSettled)}
+                            goalText={roundGoalTexts.get(msg.id)}
                         />
                         {reply}
                     </Fragment>

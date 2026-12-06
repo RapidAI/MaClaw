@@ -120,6 +120,74 @@ void main() {
     expect(sink.previews, ['今天天气']);
   });
 
+  test('识别阶段：加载模型与真正在识别是两件事', () {
+    final c = controller();
+    addTearDown(c.dispose);
+
+    c.debugSetState(listening: false, recognizing: true, local: true);
+
+    // The model is still coming in — the first local load also compiles the
+    // accelerator graph — so the line says that instead of "recognizing".
+    c.debugTranscribeStage('loading');
+    expect(
+      c.statusText(
+        listenSystem: '听系统',
+        listenLocal: '听本地',
+        recognizingSystem: '认系统',
+        recognizingLocal: '认本地',
+        preparing: '准备中',
+      ),
+      '准备中',
+    );
+
+    // The inference itself is "recognizing" again.
+    c.debugTranscribeStage('transcribing');
+    expect(
+      c.statusText(
+        listenSystem: '听系统',
+        listenLocal: '听本地',
+        recognizingSystem: '认系统',
+        recognizingLocal: '认本地',
+        preparing: '准备中',
+      ),
+      '认本地',
+    );
+  });
+
+  test('阶段回调只有一个槽位：先退出的会话不能抢走后一个会话的槽位', () {
+    final first = controller();
+    final second = controller();
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+
+    first.debugInstallStageHandler();
+    second.debugInstallStageHandler();
+
+    // The first session leaves. It must not clear the slot the second one
+    // took — that turn would lose its "preparing" stages and look stuck.
+    first.debugRemoveStageHandler();
+    expect(engine.onTranscribeStage, isNotNull);
+
+    second.debugRemoveStageHandler();
+    expect(engine.onTranscribeStage, isNull);
+  });
+
+  test('阶段回调：只有占着槽位的那个会话听得到阶段', () {
+    final first = controller();
+    final second = controller();
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+
+    first.debugInstallStageHandler();
+    second.debugInstallStageHandler();
+
+    // The engine calls whoever holds the slot: the second session.
+    engine.onTranscribeStage!('loading');
+
+    expect(second.preparing, isTrue);
+    expect(first.preparing, isFalse);
+  });
+
   test('听写模式：空 partial 不收口', () {
     final c = controller();
     addTearDown(c.dispose);

@@ -66,6 +66,50 @@ class NativeVoice {
     'VoiceASR',
   ];
 
+  /// The exports the engine must find, for a test that guards the frozen
+  /// list.
+  ///
+  /// A phone that has not been updated still carries the old library: a new
+  /// export may be added to the library, but never to this list — the old
+  /// `.so` has to keep working.
+  static List<String> get requiredExports => List.unmodifiable(_requiredExports);
+
+  /// The accelerator the loaded ASR model uses: "npu", "metal",
+  /// "cpu-i8mm"…
+  static String asrBackend() => _optionalBackend('VoiceASRBackend');
+
+  /// The path the loaded Kokoro model runs on: "npu", "neon", "avx2"…
+  static String ttsBackend() => _optionalBackend('VoiceTTSBackend');
+
+  /// Reads an optional export.
+  ///
+  /// The symbol only exists in a library that was built with it. An older
+  /// library answers "" instead of failing, so the app keeps working — it
+  /// just shows no fine-grained label.
+  static String _optionalBackend(String symbol) {
+    try {
+      final seam = debugBackendLabel;
+      if (seam != null) return seam(symbol) ?? '';
+      if (!Platform.isAndroid || isOhos) return '';
+      final lib = _tryOpen();
+      if (lib == null) return '';
+      final fn = lib.lookupFunction<_StrFnC, _StrFnD>(symbol);
+      final p = fn();
+      if (p == nullptr) return '';
+      return _goString(p) ?? '';
+    } on Object {
+      // A library without the export: the label is simply unknown.
+      return '';
+    }
+  }
+
+  /// Test seam: replaces the FFI read of a backend label.
+  ///
+  /// The callback gets the symbol name, so one seam covers both engines. A
+  /// test answers a label, or throws the way a library without the export
+  /// does. Null in the app.
+  static String? Function(String symbol)? debugBackendLabel;
+
   /// ABIs without a bundled .so (armeabi-v7a) throw ArgumentError on open —
   /// probe once and report unsupported instead of crashing in the isolate.
   static DynamicLibrary? _tryOpen() {

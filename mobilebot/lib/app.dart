@@ -6,7 +6,9 @@ import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/app_links.dart';
 import 'core/app_update.dart';
+import 'core/deep_link.dart';
 import 'core/platform.dart' show supportsSideloadUpdate;
 import 'core/locale.dart';
 import 'core/native_voice.dart';
@@ -59,6 +61,10 @@ class MaclawGoApp extends ConsumerWidget {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       routerConfig: router,
+      // Without a scope the navigation stack is gone after the process was
+      // killed: Android restores the activity, the app comes back on the
+      // home page, and the person has to find their way again.
+      restorationScopeId: 'maclawgo',
     );
   }
 }
@@ -70,16 +76,20 @@ final _routerProvider = Provider<GoRouter>((ref) {
   final refresher = ValueNotifier<int>(0);
   ref.onDispose(refresher.dispose);
   ref.listen(sessionProvider, (_, _) => refresher.value++);
-  return GoRouter(
+
+  // A route that came from outside the app, waiting for the app to be able
+  // to open it. The redirect hands it out once the app can: the person
+  // tapped that link on purpose, so it must not be dropped on the way
+  // through the splash or the sign-in.
+  String? pendingRoute;
+
+  final router = GoRouter(
     initialLocation: '/',
     refreshListenable: refresher,
     redirect: (context, state) {
       final session = ref.read(sessionProvider);
       if (!session.loaded) {
         return state.matchedLocation == '/splash' ? null : '/splash';
-      }
-      if (state.matchedLocation == '/splash') {
-        return session.active != null ? '/' : '/login';
       }
       final signedIn = session.active != null;
       final onLogin = state.matchedLocation.startsWith('/login');
@@ -92,6 +102,26 @@ final _routerProvider = Provider<GoRouter>((ref) {
           mode != 'add' &&
           state.matchedLocation != '/account') {
         return '/login?mode=relogin';
+      }
+      // A link from outside the app waits until the app can open it: the
+      // person tapped it on purpose, so it must not be dropped on the way
+      // through the splash or the sign-in. The redirect is the one place
+      // that decides where the app goes — a second navigation racing with
+      // it would leave the link behind.
+      //
+      // It is handed out only with good credentials: an expired one has
+      // to be renewed first (the link waits for that), and enrolling a
+      // new account is something the person asked for on purpose.
+      final route = pendingRoute;
+      if (route != null &&
+          signedIn &&
+          !session.expired &&
+          mode != 'add') {
+        pendingRoute = null;
+        return route;
+      }
+      if (state.matchedLocation == '/splash') {
+        return signedIn ? '/' : '/login';
       }
       if (!signedIn && !onLogin) return '/login';
       if (signedIn && onLogin && mode != 'add' && mode != 'relogin') {
@@ -126,6 +156,12 @@ final _routerProvider = Provider<GoRouter>((ref) {
       // pushed as a full screen (with a back button) instead of taking its own
       // bottom-navigation slot.
       GoRoute(path: '/cloud', builder: (_, _) => const CloudScreen()),
+      // A link that names nothing the app knows lands here: the person
+      // tapped it on purpose, so saying nothing is the wrong answer.
+      GoRoute(
+        path: unsupportedLinkRoute,
+        builder: (_, _) => const UnsupportedLinkScreen(),
+      ),
       GoRoute(
         path: '/bot/:id',
         builder: (context, state) =>
@@ -157,23 +193,25 @@ final _routerProvider = Provider<GoRouter>((ref) {
         path: '/rooms/:rid',
         builder: (context, state) {
           // extra carries the room object on a tap-through; a restored
-          // route (process death, deep link) arrives with none.
+          // route (process death, deep link) arrives with none — then the
+          // room is fetched again by the id in the path.
           final room = state.extra;
           if (room is BotRoom) return RoomChatScreen(room: room);
-          return Scaffold(
-            appBar: AppBar(),
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(context.S.errorRoomNotFound),
-                  const SizedBox(height: 12),
-                  FilledButton.tonal(
-                    onPressed: () => context.go('/rooms'),
-                    child: Text(context.S.backToRooms),
-                  ),
-                ],
-              ),
+          final rid = state.pathParameters['rid'] ?? '';
+          return DeepLinkScreen<BotRoom>(
+            // The key makes a different room a different screen: without it
+            // the old one would stay on screen while the new one loads.
+            key: ValueKey('room-$rid'),
+            resolve: () async {
+              final api = ref.read(botApiProvider);
+              if (api == null) return null;
+              return pickRoom(await api.rooms(), rid);
+            },
+            builder: (_, found) => RoomChatScreen(room: found),
+            notFound: (_) => _DeepLinkMissing(
+              message: context.S.errorRoomNotFound,
+              backLabel: context.S.backToRooms,
+              onBack: () => context.go('/rooms'),
             ),
           );
         },
@@ -181,24 +219,44 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/cloud/task',
         builder: (context, state) {
+          // extra carries the instance and the task on a tap-through; a
+          // restored route arrives with none, and the ids in the query are
+          // what the task is rebuilt from.
           final extra = state.extra;
           if (extra is ({CloudInstance instance, CloudTask task})) {
             return CloudTaskScreen(instance: extra.instance, task: extra.task);
           }
-          return Scaffold(
-            appBar: AppBar(),
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(context.S.errorTaskNotFound),
-                  const SizedBox(height: 12),
-                  FilledButton.tonal(
-                    onPressed: () => context.pushReplacement('/cloud'),
-                    child: Text(context.S.backToCloud),
-                  ),
-                ],
-              ),
+          final instanceId =
+              state.uri.queryParameters[cloudTaskInstanceKey] ?? '';
+          final taskId = state.uri.queryParameters[cloudTaskIdKey] ?? '';
+          return DeepLinkScreen<({CloudInstance instance, CloudTask task})>(
+            // The key makes a different task a different screen: without it
+            // the old one would stay on screen while the new one loads.
+            key: ValueKey('cloud-$instanceId/$taskId'),
+            resolve: () async {
+              final api = ref.read(cloudApiProvider);
+              if (api == null) return null;
+              final data = await ref.read(cloudInstancesProvider.future);
+              // The instance is gone: stop here. Asking for the task list of
+              // an instance that does not exist is a call that cannot
+              // succeed, and its failure would read as "cannot open" rather
+              // than "not found".
+              final instance = pickCloudInstance(data.instances, instanceId);
+              if (instance == null) return null;
+              final tasks = await ref.read(cloudTasksProvider(instanceId).future);
+              return pickCloudTaskLink(
+                instances: data.instances,
+                tasks: tasks,
+                instanceId: instanceId,
+                taskId: taskId,
+              );
+            },
+            builder: (_, found) =>
+                CloudTaskScreen(instance: found.instance, task: found.task),
+            notFound: (_) => _DeepLinkMissing(
+              message: context.S.errorTaskNotFound,
+              backLabel: context.S.backToCloud,
+              onBack: () => context.pushReplacement('/cloud'),
             ),
           );
         },
@@ -206,6 +264,9 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/remote/task',
         builder: (context, state) {
+          // extra carries the grant and the task on a tap-through; a
+          // restored route arrives with none, and the query is what the
+          // screen is rebuilt from.
           final extra = state.extra;
           if (extra is ({RcGrant grant, String taskPath, String taskName})) {
             return RemoteTaskScreen(
@@ -214,20 +275,41 @@ final _routerProvider = Provider<GoRouter>((ref) {
               taskName: extra.taskName,
             );
           }
-          return Scaffold(
-            appBar: AppBar(),
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(context.S.errorTaskNotFound),
-                  const SizedBox(height: 12),
-                  FilledButton.tonal(
-                    onPressed: () => context.go('/remote'),
-                    child: Text(context.S.backToRemote),
-                  ),
-                ],
-              ),
+          final grantId = state.uri.queryParameters[remoteTaskGrantKey] ?? '';
+          final taskPath = state.uri.queryParameters[remoteTaskPathKey] ?? '';
+          final taskName = state.uri.queryParameters[remoteTaskNameKey] ?? '';
+          return DeepLinkScreen<
+            ({RcGrant grant, String taskPath, String taskName})
+          >(
+            // The key makes a different task a different screen: without it
+            // the old one would stay on screen while the new one loads.
+            key: ValueKey('remote-$grantId/$taskPath'),
+            resolve: () async {
+              final api = ref.read(remoteApiProvider);
+              if (api == null) return null;
+              final remoteState = await api.state();
+              // The grant is gone: stop here, for the same reason as the
+              // cloud task.
+              final grant = pickRemoteGrant(remoteState.grants, grantId);
+              if (grant == null) return null;
+              final tasks = await ref.read(remoteTasksProvider(grantId).future);
+              return pickRemoteTaskLink(
+                grants: remoteState.grants,
+                tasks: tasks,
+                grantId: grantId,
+                taskPath: taskPath,
+                taskName: taskName,
+              );
+            },
+            builder: (_, found) => RemoteTaskScreen(
+              grant: found.grant,
+              taskPath: found.taskPath,
+              taskName: found.taskName,
+            ),
+            notFound: (_) => _DeepLinkMissing(
+              message: context.S.errorTaskNotFound,
+              backLabel: context.S.backToRemote,
+              onBack: () => context.go('/remote'),
             ),
           );
         },
@@ -244,9 +326,79 @@ final _routerProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+
+  // ── links from outside the app ──────────────────────────────────────
+  // A link (maclaw://app/rooms/42) names a route. The cold start hands
+  // over the link the app was launched with; a running app gets a new one.
+  //
+  // The route is opened only when the app can open it: until the accounts
+  // are loaded every route is bounced to the splash, and a link applied
+  // there is lost. So a link that arrives early waits in `pendingRoute`
+  // and the redirect hands it out once the app is ready.
+  final links = ref.watch(externalLinkServiceProvider);
+
+  void applyRoute(Uri uri) {
+    pendingRoute = routeForExternalLink(uri) ?? unsupportedLinkRoute;
+    // Ask the router to look again: the redirect hands the link out when
+    // the app can open it.
+    refresher.value++;
+  }
+
+  unawaited(
+    links.initialLink().then((uri) {
+      if (uri != null) applyRoute(uri);
+    }),
+  );
+  final subscription = links.links().listen(applyRoute);
+  ref.onDispose(subscription.cancel);
+
+  return router;
+});
+
+/// Where the links from outside the app come from.
+///
+/// A test replaces it; the app itself talks to the platform channel.
+final externalLinkServiceProvider = Provider<ExternalLinkService>((ref) {
+  return ExternalLinkService();
 });
 
 enum _BotTab { chat, desktop, status, settings, style, demo }
+
+/// The page a deep link lands on when its subject is gone.
+///
+/// One shape for the three deep-linked screens: the person has to be told
+/// what happened and given a way back to the list they came from.
+class _DeepLinkMissing extends StatelessWidget {
+  const _DeepLinkMissing({
+    required this.message,
+    required this.backLabel,
+    required this.onBack,
+  });
+
+  final String message;
+  final String backLabel;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: onBack,
+              child: Text(backLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// Branded session-loading screen — the first thing a launch shows, so it
 /// carries the mark and name while the session store warms up.
@@ -313,7 +465,7 @@ class _BotRoute extends ConsumerWidget {
     }
     if (bot == null) {
       if (loading) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const Scaffold(body: AppLoading());
       }
       return Scaffold(
         appBar: AppBar(),

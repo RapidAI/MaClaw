@@ -461,7 +461,7 @@ func (p *publishRun) failedState() PublishState {
 	case p.net == nil:
 		return PublishSubmitted
 	}
-	sub := p.net.submitWritesSince(p.clickedAt)
+	sub := p.net.publicationWritesSince(p.clickedAt)
 	refused := p.net.refusedSince(p.clickedAt)
 	failed := p.net.failedSince(p.clickedAt)
 	if len(sub) > 0 && len(refused)+len(failed) < len(sub) {
@@ -2199,6 +2199,9 @@ func (p *publishRun) verify() (string, error) {
 			p.rep.PostID = id
 			p.rep.ResultURL = resolved
 			p.rep.Evidence = "response"
+			// The answer named the post; the page still says whether it
+			// is public yet (CSDN: 审核中).
+			p.notePending()
 			return fmt.Sprintf("the site answered the submit with post id %q %s", id, resolved), nil
 		}
 		if id != "" {

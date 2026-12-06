@@ -79,6 +79,35 @@ func WithDesktopAskRun(ctx context.Context, run string) context.Context {
 	return context.WithValue(ctx, desktopAskRunKey{}, strings.TrimSpace(run))
 }
 
+// desktopSenderMachineKey carries the computer the person's turn came from.
+type desktopSenderMachineKey struct{}
+
+// WithDesktopSenderMachine records which of the person's computers sent the
+// turn. The relay answers a request on the newest live computer of that
+// person, and that is not always the one the person is talking from: the
+// second computer answers with ITS knowledge base, so a bot asked for the
+// person's notes reads another computer's notes instead. The sender's machine
+// travels with the turn so MaClawSrv can ask that computer directly.
+func WithDesktopSenderMachine(ctx context.Context, machine string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, desktopSenderMachineKey{}, machine)
+}
+
+// desktopSenderMachine reads the computer the turn came from.
+func desktopSenderMachine(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	machine, _ := ctx.Value(desktopSenderMachineKey{}).(string)
+	return strings.TrimSpace(machine)
+}
+
 const (
 	ScopeGlobal     = "global"
 	ScopeDepartment = "department"
@@ -1128,6 +1157,12 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	}
 	path := instancePath + "/messages"
 	messageMeta := map[string]string{"bot_id": rec.Bots[index].ID}
+	// The computer the person typed this on. MaClawSrv pins the relay to it,
+	// so a bot that reads the person's knowledge reads the computer the
+	// person is in front of, not whichever of their computers linked last.
+	if machine := desktopSenderMachine(ctx); machine != "" {
+		messageMeta["bot_sender_machine"] = machine
+	}
 	if paymentEpisodeClaimed {
 		messageMeta["payment_handback_claim"] = strings.TrimSpace(clientMessageID)
 	}
@@ -2228,6 +2263,14 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	if ownerUserID != "" && (wantDesktop == nil || *wantDesktop) {
 		departments = s.departmentChain(directoryContext(ctx, tenantID), ownerUserID)
 	}
+	// The roster the other instances carry has to learn about this bot. The
+	// refresh runs after the lock is released, so it is registered first.
+	teamChanged := false
+	defer func() {
+		if teamChanged {
+			s.refreshBotTeamMetadataNow(tenantID, ownerUserID)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
@@ -2340,6 +2383,23 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	// choice a later sync would write, so a timer that fires first still
 	// files next to this bot's uploads.
 	botID := newBotID()
+	// This instance is this bot. MaClawSrv reads "hub_bot_id" to know which
+	// bot it runs, and "hub_bot_team" to know the whole account's team; the
+	// IM channel routes a message to the primary bot it names. The new bot
+	// is part of the team from the start, so the roster it gets already
+	// lists itself.
+	meta["hub_bot_id"] = botID
+	teamRec := rec
+	teamRec.Bots = append(append([]Bot(nil), rec.Bots...), Bot{
+		ID:          botID,
+		Name:        name,
+		OwnerUserID: ownerUserID,
+		DesktopMode: mode,
+		DesktopType: desktopType,
+	})
+	if team := botTeamMetadata(&teamRec, ownerUserID); team != "" {
+		meta[desktopBotTeamMetadataKey] = team
+	}
 	if mode == desktop.BotDesktopModeIsolated {
 		meta[desktopBotMetadataKey] = botID
 	}
@@ -2393,6 +2453,7 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return Bot{}, err
 	}
+	teamChanged = true
 	// Removal closed this id's queue and advanced its epoch. Open the queue
 	// for the new bot and leave the epoch where it is, so a drain that
 	// still holds the previous item cannot write that item back.

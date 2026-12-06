@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:audioplayers_platform_interface/audioplayers_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobilebot/features/assistant/assistant_api.dart';
@@ -15,15 +18,34 @@ import 'voice_engine_isolate_test.dart'
 
 /// Replays a canned turn instead of talking to a Hub.
 class _FakeTurnSource implements AssistantTurnSource {
-  _FakeTurnSource(this.events, {this.failure});
+  _FakeTurnSource(this.events, {this.failure, this.allowJobs = false, this.gate});
 
   final List<AssistantEvent> events;
 
   /// Thrown instead of the stream when set.
   final Object? failure;
 
+  /// Whether the fake hands out background jobs.
+  ///
+  /// The fallback of a broken stream needs a job that fails, so the fake
+  /// refuses them unless a test asks for them.
+  final bool allowJobs;
+
+  /// Holds the stream open, so a test can ask a second question while the
+  /// first turn still runs.
+  final Completer<void>? gate;
+
   int streamCalls = 0;
   int jobCalls = 0;
+
+  /// The background jobs the fake handed out.
+  final List<AgentJob> jobs = [];
+
+  /// The jobs that were stopped.
+  final List<String> cancelled = [];
+
+  /// Whether the Hub has lost the jobs: the status poll answers nothing.
+  bool loseJobs = false;
 
   /// The session each turn was sent into.
   final List<String> sessionIds = [];
@@ -37,6 +59,7 @@ class _FakeTurnSource implements AssistantTurnSource {
   }) async* {
     streamCalls++;
     sessionIds.add(sessionId);
+    if (gate != null) await gate!.future;
     for (final event in events) {
       yield event;
       await Future<void>.delayed(Duration.zero);
@@ -52,12 +75,29 @@ class _FakeTurnSource implements AssistantTurnSource {
     String sessionId = '',
   }) async {
     jobCalls++;
-    throw StateError('no job in this test');
+    if (!allowJobs) throw StateError('no job in this test');
+    final job = AgentJob(
+      jobId: 'job${jobs.length + 1}',
+      status: 'queued',
+      message: 'queued',
+    );
+    jobs.add(job);
+    return job;
   }
 
   @override
-  Future<AgentJob> getJob(String jobId) async =>
-      throw StateError('no job in this test');
+  Future<AgentJob> getJob(String jobId) async {
+    if (!allowJobs) throw StateError('no job in this test');
+    if (loseJobs) throw StateError('the job is gone');
+    // The fake job keeps running until it is stopped.
+    return AgentJob(jobId: jobId, status: 'running', message: 'running');
+  }
+
+  @override
+  Future<void> cancelJob(String jobId) async {
+    if (!allowJobs) throw StateError('no job in this test');
+    cancelled.add(jobId);
+  }
 }
 
 /// A session list that answers from memory instead of a Hub.
@@ -142,6 +182,30 @@ class _FakeSessionSource implements AssistantSessionSource {
   Future<List<SessionTask>> listTasks(String sessionId) async => const [];
 }
 
+/// A fake `flutter_tts` channel: records what the plugin would speak.
+///
+/// The host test runner has no voice, so the readback needs the platform
+/// channel to answer before the page can be checked.
+class _FakeTts {
+  _FakeTts() {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') {
+        spoken.add(call.arguments is String ? call.arguments as String : '');
+      }
+      return 1;
+    });
+  }
+
+  static const channel = MethodChannel('flutter_tts');
+  static TestDefaultBinaryMessenger get messenger =>
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  /// What the page asked the platform to say.
+  final List<String> spoken = [];
+
+  void dispose() => messenger.setMockMethodCallHandler(channel, null);
+}
+
 /// A clock the talk gesture reads, so a held press can be simulated
 /// without waiting for real seconds to pass.
 class _TalkClock {
@@ -163,6 +227,31 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    // The talk flow opens and closes a speech session: the host test
+    // runner has no plugin, so the channel answers on its own. The answers
+    // are per method: a blanket "true" makes the plugin believe it may
+    // initialize, and it then keeps a two second "no final result"
+    // watchdog that no test can drain. It also makes `locales()` answer a
+    // bool, which the plugin cannot read, so the system recognizer never
+    // comes up at all.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugin.csdcorp.com/speech_to_text'),
+          (call) async {
+            switch (call.method) {
+              case 'initialize':
+                return true;
+              case 'has_permission':
+                return true;
+              case 'locales':
+                return <dynamic>['zh_CN:中文', 'en_US:English'];
+              case 'listen':
+                return true;
+              default:
+                return null;
+            }
+          },
+        );
     PathProviderPlatform.instance = FakePathProvider();
     AudioplayersPlatformInterface.instance = FakePlayers();
     GlobalAudioplayersPlatformInterface.instance = FakeGlobal();
@@ -173,6 +262,7 @@ void main() {
     _FakeTurnSource source, {
     _FakeSessionSource? sessions,
     bool voice = false,
+    bool voiceOutput = false,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -182,11 +272,23 @@ void main() {
             assistantSessionSourceProvider.overrideWithValue(sessions),
         ],
         child: l10nApp(
-          child: AssistantScreen(voiceInputSupported: voice),
+          child: AssistantScreen(
+            voiceInputSupported: voice,
+            voiceOutputSupported: voiceOutput ? true : null,
+          ),
         ),
       ),
     );
     await tester.pump();
+  }
+
+  /// Lets the timers the platform and the toast keep run out.
+  ///
+  /// speech_to_text arms a two second "no final result" watchdog every time
+  /// it is stopped, and a toast keeps its own dismiss timer. Both live in
+  /// the test clock, and the binding fails a test that leaves one pending.
+  Future<void> drainTimers(WidgetTester tester) async {
+    await tester.pumpAndSettle(const Duration(seconds: 5));
   }
 
   Future<void> ask(WidgetTester tester, String question) async {
@@ -460,9 +562,86 @@ void main() {
     await gesture.up();
     await tester.pump();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(source.streamCalls, 1);
     expect(find.textContaining('今天天气怎么样'), findsWidgets);
+
+    await drainTimers(tester);
+  });
+
+  testWidgets('a voice turn reads the answer whole and keeps the rest', (
+    tester,
+  ) async {
+    final tts = _FakeTts();
+    addTearDown(tts.dispose);
+    final long = List.generate(200, (i) => '第${i + 1}条结论已经确认。').join();
+    final source = _FakeTurnSource([
+      AssistantDelta(long),
+      const AssistantDone(answer: '', citations: [], steps: []),
+    ]);
+    final sessions = _FakeSessionSource();
+    final clock = _TalkClock();
+    AssistantScreen.debugTalkClock = clock.now;
+    addTearDown(() {
+      AssistantScreen.debugTalkClock = DateTime.now;
+      AssistantScreen.debugVoiceSession = null;
+    });
+
+    await pumpAssistant(
+      tester,
+      source,
+      sessions: sessions,
+      voice: true,
+      voiceOutput: true,
+    );
+    await tester.pumpAndSettle();
+
+    final mic = tester.getCenter(find.byIcon(Icons.mic_none));
+    final gesture = await tester.startGesture(mic);
+    await tester.pump();
+    await tester.pump();
+    AssistantScreen.debugVoiceSession!.debugSystemResult(
+      '今天天气怎么样',
+      finalResult: true,
+    );
+    await tester.pump();
+    clock.advance(const Duration(milliseconds: 600));
+    await gesture.up();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    expect(source.streamCalls, 1);
+    // The answer is heard, not read: it is read out whole, not summarized.
+    expect(tts.spoken, isNotEmpty);
+    final spoken = tts.spoken.join();
+    expect(spoken, isNot(contains('以上是要点')));
+    expect(spoken, contains('要我继续念吗？'));
+    // What did not fit waits for the next "keep reading".
+    expect(spoken.length, lessThan(long.length));
+
+    // "继续" reads the rest instead of asking the agent again.
+    final second = await tester.startGesture(mic);
+    await tester.pump();
+    await tester.pump();
+    AssistantScreen.debugVoiceSession!.debugSystemResult(
+      '继续',
+      finalResult: true,
+    );
+    await tester.pump();
+    clock.advance(const Duration(milliseconds: 600));
+    await second.up();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    // The agent was not asked again — the rest was read out.
+    expect(source.streamCalls, 1);
+    expect(tts.spoken.length, 2);
+    expect(tts.spoken.last, contains('第200条结论已经确认。'));
+
+    await drainTimers(tester);
   });
 
   testWidgets('a quick tap drops the words into the composer', (
@@ -494,10 +673,13 @@ void main() {
     await gesture.up();
     await tester.pump();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     // A tap is not a turn: the words wait in the composer.
     expect(source.streamCalls, 0);
     expect(find.text('帮我查一下'), findsOneWidget);
+
+    await drainTimers(tester);
   });
 
   testWidgets('sliding up cancels the turn', (tester) async {
@@ -530,8 +712,279 @@ void main() {
     await gesture.up();
     await tester.pump();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(source.streamCalls, 0);
     expect(find.text('已取消这一轮'), findsOneWidget);
+
+    await drainTimers(tester);
+  });
+
+  testWidgets('the live transcript shows the words in the chat', (
+    tester,
+  ) async {
+    final source = _FakeTurnSource(const []);
+    final sessions = _FakeSessionSource();
+    final clock = _TalkClock();
+    AssistantScreen.debugTalkClock = clock.now;
+    addTearDown(() {
+      AssistantScreen.debugTalkClock = DateTime.now;
+      AssistantScreen.debugVoiceSession = null;
+    });
+
+    await pumpAssistant(tester, source, sessions: sessions, voice: true);
+    await tester.pumpAndSettle();
+
+    final mic = tester.getCenter(find.byIcon(Icons.mic_none));
+    final gesture = await tester.startGesture(mic);
+    await tester.pump();
+    await tester.pump();
+
+    // A partial: the words are still being heard.
+    AssistantScreen.debugVoiceSession!.debugSystemResult('今天天气');
+    await tester.pump();
+
+    // The words are on screen while they are still growing.
+    expect(find.text('今天天气'), findsOneWidget);
+    // The line above the composer says what the release will do instead of
+    // repeating the words.
+    expect(find.text('松开发送'), findsOneWidget);
+
+    await gesture.up();
+    await tester.pump();
+    await drainTimers(tester);
+  });
+
+  testWidgets('the live transcript can be turned off', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'voice.asr.liveTranscript': false,
+    });
+    final source = _FakeTurnSource(const []);
+    final sessions = _FakeSessionSource();
+    final clock = _TalkClock();
+    AssistantScreen.debugTalkClock = clock.now;
+    addTearDown(() {
+      AssistantScreen.debugTalkClock = DateTime.now;
+      AssistantScreen.debugVoiceSession = null;
+    });
+
+    await pumpAssistant(tester, source, sessions: sessions, voice: true);
+    await tester.pumpAndSettle();
+
+    final mic = tester.getCenter(find.byIcon(Icons.mic_none));
+    final gesture = await tester.startGesture(mic);
+    await tester.pump();
+    await tester.pump();
+
+    AssistantScreen.debugVoiceSession!.debugSystemResult('今天天气');
+    await tester.pump();
+
+    // The words stay in the line above the composer: no bubble, and the
+    // line does not say what the release will do.
+    expect(find.text('今天天气'), findsOneWidget);
+    expect(find.text('松开发送'), findsNothing);
+
+    await gesture.up();
+    await tester.pump();
+    await drainTimers(tester);
+  });
+
+  testWidgets('the live transcript is off even if the page just opened', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'voice.asr.liveTranscript': false,
+    });
+    final source = _FakeTurnSource(const []);
+    final sessions = _FakeSessionSource();
+    final clock = _TalkClock();
+    AssistantScreen.debugTalkClock = clock.now;
+    addTearDown(() {
+      AssistantScreen.debugTalkClock = DateTime.now;
+      AssistantScreen.debugVoiceSession = null;
+    });
+
+    // No settle: the page has just opened and the preferences are still on
+    // their way in.
+    await pumpAssistant(tester, source, sessions: sessions, voice: true);
+    await tester.pump();
+
+    final mic = tester.getCenter(find.byIcon(Icons.mic_none));
+    final gesture = await tester.startGesture(mic);
+    await tester.pump();
+    await tester.pump();
+
+    AssistantScreen.debugVoiceSession!.debugSystemResult('今天天气');
+    await tester.pump();
+
+    // The choice was read before the turn started, so the words stay in the
+    // line above the composer instead of becoming a bubble.
+    expect(find.text('今天天气'), findsOneWidget);
+    expect(find.text('松开发送'), findsNothing);
+
+    await gesture.up();
+    await tester.pump();
+    await drainTimers(tester);
+  });
+
+  testWidgets('the page says the local model is being prepared', (
+    tester,
+  ) async {
+    final source = _FakeTurnSource(const []);
+    final sessions = _FakeSessionSource();
+    final clock = _TalkClock();
+    AssistantScreen.debugTalkClock = clock.now;
+    addTearDown(() {
+      AssistantScreen.debugTalkClock = DateTime.now;
+      AssistantScreen.debugVoiceSession = null;
+    });
+
+    await pumpAssistant(tester, source, sessions: sessions, voice: true);
+    await tester.pumpAndSettle();
+
+    // The local engine is getting ready — the first load also compiles the
+    // accelerator graph — so the line above the composer says that instead
+    // of a bare "recognizing".
+    AssistantScreen.debugVoiceSession!.debugSetState(
+      listening: false,
+      recognizing: true,
+      local: true,
+    );
+    AssistantScreen.debugVoiceSession!.debugTranscribeStage('loading');
+    await tester.pump();
+
+    expect(find.text('正在准备本地模型…'), findsOneWidget);
+
+    await drainTimers(tester);
+  });
+
+  testWidgets('a question asked while a turn runs becomes a background task', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final source = _FakeTurnSource(
+      [const AssistantDone(answer: '第一个答案', citations: [], steps: [])],
+      allowJobs: true,
+      gate: gate,
+    );
+    final sessions = _FakeSessionSource();
+
+    await pumpAssistant(tester, source, sessions: sessions);
+    await ask(tester, '第一个问题');
+    await tester.pump();
+
+    // The first turn still runs, so the second question does not wait
+    // for it: it becomes a background task.
+    await ask(tester, '第二个问题');
+    await tester.pump();
+
+    expect(source.jobCalls, 1);
+    expect(find.text('排队中'), findsOneWidget);
+
+    // The first turn ends.
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    // The task stops on its own.
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(source.cancelled, ['job1']);
+    expect(find.text('排队中'), findsNothing);
+
+    await drainTimers(tester);
+  });
+
+  testWidgets('background tasks run side by side and stop one by one', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final source = _FakeTurnSource(const [], allowJobs: true, gate: gate);
+    final sessions = _FakeSessionSource();
+
+    await pumpAssistant(tester, source, sessions: sessions);
+    await ask(tester, '第一个问题');
+    await ask(tester, '第二个问题');
+    await ask(tester, '第三个问题');
+
+    // Two background tasks while the first turn still runs.
+    expect(source.jobCalls, 2);
+    expect(find.text('排队中'), findsNWidgets(2));
+
+    // Only the task that is tapped stops; the other one keeps running.
+    await tester.tap(find.text('取消').first);
+    await tester.pump();
+    expect(source.cancelled, ['job1']);
+    expect(find.text('排队中'), findsOneWidget);
+
+    // The other task stops on its own turn.
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(source.cancelled, ['job1', 'job2']);
+
+    gate.complete();
+    await tester.pump();
+    await drainTimers(tester);
+  });
+
+  testWidgets('the avatar shows what the assistant is doing', (tester) async {
+    final gate = Completer<void>();
+    final source = _FakeTurnSource(
+      [const AssistantDone(answer: '答案', citations: [], steps: [])],
+      gate: gate,
+    );
+    final sessions = _FakeSessionSource();
+
+    await pumpAssistant(tester, source, sessions: sessions);
+    await ask(tester, '问题');
+
+    // The turn runs: the avatar is the thinking state.
+    final avatar = find.byKey(const Key('assistant-avatar'));
+    expect(avatar, findsOneWidget);
+    expect(
+      find.descendant(
+        of: avatar,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    // The answer is there: the avatar is idle again.
+    expect(
+      find.descendant(of: avatar, matching: find.byIcon(Icons.auto_awesome)),
+      findsOneWidget,
+    );
+
+    await drainTimers(tester);
+  });
+
+  testWidgets('a task the Hub lost leaves the card', (tester) async {
+    final gate = Completer<void>();
+    final source = _FakeTurnSource(const [], allowJobs: true, gate: gate);
+    final sessions = _FakeSessionSource();
+
+    await pumpAssistant(tester, source, sessions: sessions);
+    await ask(tester, '第一个问题');
+    await ask(tester, '第二个问题');
+    await tester.pump();
+    expect(find.text('排队中'), findsOneWidget);
+
+    // The Hub lost the job. Three failed polls and the card is gone: it
+    // must not wait for a job that never comes back.
+    source.loseJobs = true;
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(seconds: 2));
+    }
+    await tester.pump();
+
+    expect(find.text('排队中'), findsNothing);
+    expect(find.text('后台任务已失联'), findsOneWidget);
+
+    gate.complete();
+    await tester.pump();
+    await drainTimers(tester);
   });
 }

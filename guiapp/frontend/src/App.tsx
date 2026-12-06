@@ -6547,7 +6547,10 @@ ${instruction}`;
                     onToggleRail={toggleNavRailCollapsed}
                 />}
                 {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' || navTab === 'plugins' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined}>
-                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading MBots…', '正在加载 MBot…', '正在載入 MBot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} /></Suspense></BotsPageErrorBoundary>}
+                {/* Bots tab: the sidebar collapse state covers the WHOLE left toolbar —
+                    the nav rail (AppSidebarShell) AND the workspace's list pane. The
+                    header toggle / Ctrl+Shift+B flip one shared state. */}
+                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading MBots…', '正在加载 MBot…', '正在載入 MBot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} listCollapsed={navRailCollapsed} /></Suspense></BotsPageErrorBoundary>}
                 {/* Settings is outside page Suspense. General panels are eager so the default
                     open path never depends on a lazy chunk (OEM intermittent blank fix). */}
                 {navTab === 'settings' ? (

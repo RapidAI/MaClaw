@@ -841,12 +841,15 @@ describe('remoteAssistantSession mirrored coding trail', () => {
         expect(row?.codingTimeline?.[1].content).toContain('ls -la');
     });
 
-    it('keeps styled session tool lines out of the coding timeline', () => {
+    it('lists styled session tool lines in the coding timeline', () => {
         publishRemoteAssistantSession(session());
         applyRemoteStreamPayload(remoteFrame('round_started', 1));
         applyRemoteStreamPayload(remoteFrame('progress', 2, { text: '工具 · 执行命令 (bash)\nls -la' }));
         const row = liveRow();
-        expect(row?.codingTimeline).toBeUndefined();
+        // A session turn reports its tools as styled rows. The trail carries
+        // them so the process area shows what the round did.
+        expect(row?.codingTimeline?.map(item => item.kind)).toEqual(['progress']);
+        expect(row?.codingTimeline?.[0].content).toContain('工具 · 执行命令 (bash)');
         // The styled line still folds into the bubble's toolCalls timeline.
         expect(row?.toolCalls?.[0].detail).toBe('ls -la');
     });

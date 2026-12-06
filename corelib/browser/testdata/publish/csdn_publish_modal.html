@@ -1,0 +1,117 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>写文章 (CSDN publish modal fixture)</title>
+<!-- CSDN's real publish modal, reduced. The shape that matters:
+     - the settings live in .form-entry rows, and the label of a row sits
+       in a wrapper div (custom-tooltip-wrap) inside the row, so the text
+       "文章摘要" appears three times for one field;
+     - the tag field is a button ("添加文章标签") that opens a picker with
+       a search box and a list of tags to choose from;
+     - the publish button lives in a separate .modal__footer;
+     - the site refuses the write while the tag or the summary is empty
+       and only keeps a draft, exactly like CSDN (2026-12-06: the bot
+       reported that draft as a published post). -->
+<style>
+ body{font:14px/1.6 sans-serif;margin:0;padding:16px}
+ #title{width:640px;font-size:18px;padding:8px}
+ #body{width:640px;min-height:180px;border:1px solid #ccc;padding:8px}
+ .modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center}
+ .modal.open{display:flex}
+ .modal__inner-1{background:#fff;width:760px;max-height:82vh;overflow:auto}
+ .modal__inner-2{padding:16px}
+ .form-entry{display:flex;gap:14px;align-items:flex-start;margin-bottom:18px}
+ .form-entry__label{width:84px;flex:none}
+ .tag-picker{display:none;background:#fff;border:1px solid #ccc;padding:8px;margin-left:98px}
+ .tag-picker.open{display:block}
+ .tag-opt{padding:3px 8px;cursor:pointer}
+ .tag-chip{display:inline-block;background:#eef;margin-right:6px;padding:2px 8px}
+ .modal__footer{border-top:1px solid #eee;padding:12px;text-align:right}
+ #err{color:#c00;min-height:18px}
+</style></head>
+<body>
+<input id="title" placeholder="请输入文章标题（5～100个字）">
+<div id="body" contenteditable="true"></div>
+<button id="pub" class="btn btn-publish">发布文章</button>
+<div class="modal" id="modal"></div>
+<script>
+const modal=document.getElementById('modal');
+const body=document.getElementById('body');
+const tags=[];
+function addTag(v){
+  if(!v||tags.includes(v)) return;
+  tags.push(v);
+  const chip=document.createElement('span');
+  chip.className='tag-chip';
+  chip.textContent=v;
+  const holder=modal.querySelector('.mark_selection_title_el_tag');
+  holder.insertBefore(chip, holder.querySelector('.tag__btn-tag'));
+  const search=modal.querySelector('#tagsearch');
+  if(search) search.value='';
+}
+function openModal(){
+  modal.innerHTML=[
+'<div class="modal__inner-1 modal__publish-article"><div class="modal__inner-2">',
+'<div class="modal__content publish-article-modal__body">',
+'<div class="form-entry flex form-tag-box required">',
+'<div class="custom-tooltip-wrap"><label class="form-entry__label">文章标签</label></div>',
+'<div><div class="mark_selection" typename="tags"><div class="mark_selection_title_el_tag">',
+'<button class="tag__btn-tag">添加文章标签</button>',
+'</div></div></div>',
+'<div class="tag-picker" id="picker">',
+'<input class="el-input__inner" id="tagsearch" placeholder="请输入文字搜索，Enter键入可添加自定义标签">',
+'<ul id="taglist"><li class="tag-opt">人工智能</li><li class="tag-opt">大模型</li></ul>',
+'</div>',
+'</div>',
+'<div class="form-entry flex form-tag-box">',
+'<div class="custom-tooltip-wrap"><label class="form-entry__label">文章摘要</label></div>',
+'<div><textarea class="el-textarea__inner" id="summary" placeholder="本内容会在各展现列表中展示"></textarea>',
+'<span class="el-input__count" id="cnt">0/256</span></div>',
+'</div>',
+'<div id="err"></div>',
+'</div>',
+'<div class="modal__footer">',
+'<button id="cancel">取消</button>',
+'<button id="draftbtn">保存为草稿</button>',
+'<button id="go">发布文章</button>',
+'</div>',
+'</div></div>'].join('');
+  modal.classList.add('open');
+  const picker=modal.querySelector('#picker');
+  const search=modal.querySelector('#tagsearch');
+  modal.querySelector('.tag__btn-tag').addEventListener('click',e=>{
+    e.stopPropagation();
+    picker.classList.add('open');
+    search.focus();
+  });
+  modal.querySelector('#taglist').addEventListener('click',e=>{
+    const li=e.target.closest('li');
+    if(li) addTag(li.textContent.trim());
+  });
+  search.addEventListener('keydown',e=>{
+    if(e.key!=='Enter') return;
+    const v=search.value.trim();
+    if(!v) return;
+    const hit=[...modal.querySelectorAll('#taglist li')].find(li=>li.textContent.trim()===v);
+    if(hit) addTag(hit.textContent.trim());
+  });
+  modal.querySelector('#summary').addEventListener('input',e=>{
+    modal.querySelector('#cnt').textContent=e.target.value.length+'/256';
+  });
+  modal.querySelector('#go').addEventListener('click',async ev=>{
+    if(!ev.isTrusted) return;
+    const sum=modal.querySelector('#summary').value.trim();
+    if(!tags.length||!sum){
+      modal.querySelector('#err').textContent='请添加文章标签并填写文章摘要';
+      return;
+    }
+    const r=await fetch('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({title:document.getElementById('title').value, body:body.innerText, tags:tags.join(','), summary:sum})});
+    await r.json();
+    modal.classList.remove('open');
+    const t=document.createElement('div');
+    t.textContent='发布成功';
+    document.body.appendChild(t);
+    setTimeout(()=>t.remove(),1500);
+  });
+}
+document.getElementById('pub').addEventListener('click',openModal);
+</script></body></html>

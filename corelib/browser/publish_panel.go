@@ -36,10 +36,29 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
   const vre = new RegExp('^(' + verbs.map(v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i');
   const nre = new RegExp(not, 'i');
   const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+  // A settings label may carry the required marker: "*文章标签" is the row's
+  // own label, not a tag that is already there. Left as it was, the label
+  // counted as an existing chip, the row looked filled and the tag was
+  // never added - the site then refused the publish (2026-12-06).
+  const labelText = t => z(t).replace(/^[*＊•·]+/, '');
   const body = __body('', null);
+  const ctlSel = 'input,textarea,select,button,[role=button],[contenteditable=true]';
+  const settingLabel = t => /^(文章)?(标签|话题|关键词|摘要|简介|封面|分类专栏|分类|栏目|类型|可见范围)|^((article|post)\s*)?(tags?|topics?|keywords?|summary|description|cover|category|type|visibility)(\b|:)/i.test(t);
   const btnOf = p => { const bs = [...p.querySelectorAll('button,[role=button],a,input[type=submit],input[type=button]')].filter(b => __vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); const ok = bs.filter(b => { const t = z(b.innerText || b.value); return t && t.length <= 10 && vre.test(t) && !nre.test(t); }); return ok[ok.length - 1] || null; };
+  // A panel that owns settings is one the scan can fill. A button bar is
+  // not: Element Plus keeps the dialog's buttons in a separate footer, and
+  // that footer holds the publish button but no fields at all.
+  const ownsSettings = e => {
+    if (e.querySelector('input:not([type=hidden]):not([type=file]),textarea,select,[contenteditable=true]')) return true;
+    for (const lab of e.querySelectorAll('label,[class*=label i],[class*=title i],[class*=required i]')) {
+      const t = labelText(lab.innerText);
+      if (t && t.length <= 20 && settingLabel(t)) return true;
+    }
+    return false;
+  };
+  const cands = __all(` + publishPanelCandidates + `);
   let best = null, bestArea = 0;
-  for (const e of __all(` + publishPanelCandidates + `)) {
+  for (const e of cands) {
     if (e.getAttribute('data-mc-pre') || !__vis(e) || (body && (e.contains(body) || e === body))) continue;
     const a = __area(e); if (a < 20000) continue;
     const b = btnOf(e); if (!b) continue;
@@ -47,13 +66,47 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
   }
   document.querySelectorAll('[data-mc-panel],[data-mc-confirm],[data-mc-field]').forEach(e => { e.removeAttribute('data-mc-panel'); e.removeAttribute('data-mc-confirm'); e.removeAttribute('data-mc-field'); });
   if (!best) return JSON.stringify({panel: false});
+  // The publish button often sits in a button bar inside the dialog. That
+  // bar is smaller than the dialog and wins the smallest-area rule above,
+  // but it holds no settings: the scan then finds no fields, fills nothing,
+  // and the site refuses the write (CSDN, 2026-12-06: the click went out
+  // and no publish write ever reached the site). Climb to the nearest
+  // ancestor panel that owns the settings.
+  if (!ownsSettings(best)) {
+    for (let r = best.parentElement; r; r = r.parentElement) {
+      if (r.getAttribute('data-mc-pre') || !__vis(r) || (body && (r.contains(body) || r === body))) continue;
+      if (!cands.includes(r)) continue;
+      if (!ownsSettings(r)) continue;
+      best = r;
+      break;
+    }
+  }
   best.setAttribute('data-mc-panel', '1');
   btnOf(best).setAttribute('data-mc-confirm', '1');
   const rows = [];
   const seen = new Set();
-  const ctlSel = 'input,textarea,select,button,[role=button],[contenteditable=true]';
-  const settingLabel = t => /^(文章)?(标签|话题|关键词|摘要|简介|封面|分类专栏|分类|栏目|类型|可见范围)|^((article|post)\s*)?(tags?|topics?|keywords?|summary|description|cover|category|type|visibility)(\b|:)/i.test(t);
-  const labelCount = r => [...r.querySelectorAll('label,[class*=label i],[class*=title i],span,div')].filter(e => !e.querySelector(ctlSel) && settingLabel(z(e.innerText))).length;
+  // A settings label: a label element, or a plain text holder that does
+  // not wrap one. A wrapper that holds the label is not a second label
+  // (CSDN: the label sits in a custom-tooltip-wrap inside the form row).
+  // Counting the wrapper made the row look like two labels, so rowOf
+  // climbed past the real row and every field was reported twice: once
+  // with its control and once as the bare label. The copy without the
+  // control stayed empty after the fill, so the panel was never
+  // confirmed and the site only saved a draft (2026-12-06).
+  const labelCount = r => {
+    const seen = new Set();
+    let n = 0;
+    for (const e of r.querySelectorAll('label,[class*=label i],[class*=title i],span,div')) {
+      if (e.querySelector(ctlSel)) continue;
+      const t = labelText(e.innerText);
+      if (!t || t.length > 20 || !settingLabel(t)) continue;
+      if (e.querySelector('label,[class*=label i],[class*=title i]')) continue;
+      if (seen.has(t)) continue;
+      seen.add(t);
+      n++;
+    }
+    return n;
+  };
   // Choose the smallest row that owns one labelled control. A modal body
   // wraps several rows on real sites; climbing only by text length can merge
   // tags, summary and type into one unserviceable mega-row.
@@ -77,7 +130,7 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
     // DOM required marker. CSDN's tag row is only "文章标签 / 添加文章标签"
     // until the add control is pressed, so requiring a visible input or a
     // star makes the row invisible exactly when it must be filled.
-    const semantic = settingLabel(t);
+    const semantic = settingLabel(labelText(t));
     const req = /[*＊]/.test(t + (getComputedStyle(lab, '::before').content || '') + (getComputedStyle(lab, '::after').content || '')) || /required/i.test(lab.className || '');
     if (!t || t.length > 20 || (!req && !semantic)) continue;
     const r = rowOf(lab);
@@ -100,7 +153,7 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
       // that is neither the label nor the add control is an existing tag;
       // do not rely on class names when deciding whether to add duplicates.
       chips = [...r.querySelectorAll('span,div')].filter(e => {
-        const t = z(e.innerText);
+        const t = labelText(e.innerText);
         return __vis(e) && t.length > 0 && t.length <= 24 && !e.querySelector(ctlSel) && !settingLabel(t) && !/^(\+|＋)?(添加|新增|add)/i.test(t);
       }).length;
     }
@@ -293,6 +346,11 @@ func pickOption(options []string, want string) int {
 }
 
 // typeInto focuses an element (real click, else focus()) and types text.
+// The click can land on the wrong place - the element sits outside the
+// panel's visible area (CSDN: the tag picker pushes the summary row down
+// when it opens) - and the text then goes to whatever had the focus. The
+// value is read back and the text is typed into the element itself when
+// it did not land.
 func (p *publishRun) typeInto(obj, text string, enter bool) error {
 	if err := p.clickObject(obj); err != nil {
 		_, _ = p.call(obj, `function(){ this.scrollIntoView({block:'center'}); this.focus(); }`)
@@ -300,11 +358,56 @@ func (p *publishRun) typeInto(obj, text string, enter bool) error {
 	if _, err := p.send("Input.insertText", map[string]interface{}{"text": text}); err != nil {
 		return err
 	}
+	if !p.valueHolds(obj, text) {
+		_, _ = p.call(obj, `function(){ this.scrollIntoView({block:'center'}); this.focus(); }`)
+		if _, err := p.send("Input.insertText", map[string]interface{}{"text": text}); err != nil {
+			return err
+		}
+	}
 	if enter {
 		time.Sleep(400 * time.Millisecond)
 		return p.key("Enter", "Enter", 13, 0, nil)
 	}
 	return nil
+}
+
+// valueHolds reports that the element holds the text that was typed.
+func (p *publishRun) valueHolds(obj, text string) bool {
+	got, err := p.call(obj, readValueFn)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(got, text)
+}
+
+// panelFieldControlJS finds the control of a panel field inside that
+// field's own row. The scan marks one control per row, but two rows can
+// hold the same control: CSDN's summary row and the inner div that
+// carries the textarea and its counter both hold the one textarea, and
+// the later row's marker overwrote the earlier one's. The fill then
+// looked for a marker that no longer existed, called the field "no
+// input appeared", left the summary empty and never confirmed the
+// panel - the site kept a draft (2026-12-06). Looking the control up
+// inside the row cannot be taken away by another row.
+func panelFieldControlJS(i int) string {
+	return `(() => {` + publishHelpersJS + `
+  const r = document.querySelector('[data-mc-field="` + fmt.Sprint(i) + `"]');
+  if (!r) return null;
+  return [...r.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable=true]')].find(__vis) || null;
+})()`
+}
+
+// panelFieldAddJS finds a row's "add" control the way the scan does,
+// inside the row itself: a second row can hold the same add button (the
+// panel body holds every row), and the later row's marker overwrote the
+// earlier one's exactly like the control marker did.
+func panelFieldAddJS(i int) string {
+	return `(() => {` + publishHelpersJS + `
+  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+  const r = document.querySelector('[data-mc-field="` + fmt.Sprint(i) + `"]');
+  if (!r) return null;
+  return [...r.querySelectorAll('button,[role=button],span,a,div')].filter(e => __vis(e) && e.children.length <= 2 && /^(\+|＋)?(添加|新增|add)/i.test(z(e.innerText)) && z(e.innerText).length <= 12).pop() || null;
+})()`
 }
 
 // fillPanel fills the panel's required empty fields; it returns what it did.
@@ -327,10 +430,10 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 				continue
 			}
 			for _, tag := range vals {
-				obj, _ := p.element(`document.querySelector('[data-mc-input="` + fmt.Sprint(f.I) + `"]')`)
+				obj, _ := p.element(panelFieldControlJS(f.I))
 				if obj == "" || !f.Input {
 					// The input shows after the row's add button.
-					if add, _ := p.element(`document.querySelector('[data-mc-add="` + fmt.Sprint(f.I) + `"]')`); add != "" {
+					if add, _ := p.element(panelFieldAddJS(f.I)); add != "" {
 						if err := p.clickObject(add); err != nil {
 							_, _ = p.call(add, `function(){ this.click(); }`)
 						}
@@ -342,7 +445,13 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 					left = append(left, f.Label+" (no input appeared)")
 					break
 				}
-				if err := p.typeInto(obj, tag, true); err == nil {
+				if err := p.typeInto(obj, tag, false); err == nil {
+					// The site's own suggestion is the choice: CSDN's
+					// tag picker lists the tags to pick from and Enter
+					// alone leaves the text in the search box.
+					if !p.clickInlineSuggestion(tag) {
+						_ = p.key("Enter", "Enter", 13, 0, nil)
+					}
 					did = append(did, f.Label+"="+tag)
 				}
 				time.Sleep(500 * time.Millisecond)
@@ -353,7 +462,7 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 				left = append(left, f.Label+" (no summary could be derived)")
 				continue
 			}
-			obj, _ := p.element(`document.querySelector('[data-mc-input="` + fmt.Sprint(f.I) + `"]')`)
+			obj, _ := p.element(panelFieldControlJS(f.I))
 			if obj == "" {
 				left = append(left, f.Label+" (no input appeared)")
 				continue
@@ -450,9 +559,16 @@ func (p *publishRun) clickInlineSuggestion(tag string) bool {
 	    if (!__vis(e) || (body && (e === body || body.contains(e)))) continue;
 	    const t = z(e.innerText);
 	    if (!t || t.length > Math.max(30, want.length + 8)) continue;
+	    // A prefix match is a choice only when the element belongs to a
+	    // list of choices. A plain button whose text merely starts with
+	    // the tag is not one: "AI提取摘要" is the summary button, and
+	    // clicking it instead of the tag left the tag uncommitted, the
+	    // site's own validation refused the publish and the post stayed
+	    // a draft (2026-12-06).
+	    const isChoice = e => e.matches('li,[role=option],[role=menuitem]') || !!e.closest('[class*=popover i],[class*=popper i],[class*=suggest i],[class*=autocomplete i],[class*=dropdown i],[class*=select-dropdown i],[role=listbox],[role=menu],ul,ol');
 	    let score = -1;
 	    if (t === want) score = 0;
-	    else if (t.indexOf(want) === 0) score = 20;
+	    else if (t.indexOf(want) === 0 && isChoice(e)) score = 20;
 	    else continue;
 	    const r = e.getBoundingClientRect();
 	    if (ar) {
@@ -563,9 +679,17 @@ func (p *publishRun) handlePanel() (string, bool) {
 	}
 	var still []string
 	for _, f := range sc.Fields {
-		if f.Required && f.Empty {
-			still = append(still, f.Label)
+		if !f.Required || !f.Empty {
+			continue
 		}
+		if f.Input || f.Add || f.Radios > 0 || f.Select {
+			still = append(still, f.Label)
+			continue
+		}
+		// A row without any control cannot be filled. It is the label
+		// of a row the scan already reported, not a field that is
+		// still empty; blocking the confirm on it would leave the post
+		// a draft forever (CSDN, 2026-12-06).
 	}
 	detail := fmt.Sprintf("settings panel %q", clipRunes(sc.Text, 40))
 	if len(did) > 0 {

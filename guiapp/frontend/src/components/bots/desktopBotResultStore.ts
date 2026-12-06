@@ -5,6 +5,7 @@ import { startDesktopBotSync } from './desktopBotSync';
 import { desktopTurnFromPayload, isDesktopBotFiller } from './visibleDesktopTurn';
 import {
     appendDesktopBotReport,
+    desktopBotCommandText,
     desktopBotControlText,
     applySupplementOutcomes,
     desktopBotFiles,
@@ -419,8 +420,13 @@ export function handleDesktopBotReport(payload: unknown) {
         return;
     }
     const sentence = sentenceForTurn(result, ask);
+    // A machine-written round carries engine text as its task (a timer's
+    // action, with the ssh line in it). It is never quoted as the person's
+    // request (2026-12-06).
+    const machineInput = data.control_input === true || data.ControlInput === true;
+    const deliveryTask = machineInput ? '' : String(data.task || data.Task || '');
     const patch = {
-        content: delivery ? deliveryAnswering(sentence, String(data.task || data.Task || ''), messagesForBot(reportUser, reportBot)) : sentence,
+        content: delivery ? deliveryAnswering(sentence, deliveryTask, messagesForBot(reportUser, reportBot), correlationId) : sentence,
         failed: result.failed,
         handoffUrl: screen.userControl || screen.reason ? screen.url : '',
         userControl: screen.userControl,
@@ -537,16 +543,93 @@ export function turnHasVisibleResult(result: { silent: boolean }, ask: DesktopBo
  * the result names that request, so a run started elsewhere (another window, a
  * script, a missed result) never reads as the answer to the newest message.
  */
-export function deliveryAnswering(sentence: string, task: string, messages: Array<{ role: string; content: string }>): string {
+/**
+ * A delivered result belongs to the run that produced it, not to whatever the
+ * person said last. When its own request is not the latest thing they said,
+ * the result names that request.
+ *
+ * The request is named in the person's own words. The task the delivery
+ * carries is the host's rewording of it — the intake turned "从hugging face
+ * 找一篇热门论文，做成图文综述后，发到csdn" into "从 Hugging Face 的热门论文中
+ * 挑选一篇（选当下最热门的一篇），围绕它写一篇带插图的图文综述，并发布到
+ * CSDN。" — and a person must never read the host's wording as their own
+ * sentence (2026-12-06, Bot 4 的 CSDN 综述：聊天里冒出一行人没写过的说明).
+ */
+export function deliveryAnswering(sentence: string, task: string, messages: Array<{ id?: string; role: string; content: string; requestId?: string; ack?: boolean }>, correlationId?: string): string {
     const asked = oneLineTask(task);
     if (!asked || !sentence || desktopBotControlText(asked)) return sentence;
-    let lastUser = '';
-    for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'user') { lastUser = oneLineTask(messages[i].content); break; }
+    // A command is not a request. Quoting it would put the whole ssh line
+    // and the key path into the chat (2026-12-06).
+    if (desktopBotCommandText(asked)) return sentence;
+    const lastUser = lastUserMessage(messages);
+    // The request that started this run is known by its client message id.
+    // When the person made it in this chat, their own words name it.
+    const id = (correlationId || '').trim();
+    if (id) {
+        const own = userWordsForRequest(messages, id);
+        if (!own) {
+            // The request was not made in this chat. The only name this chat
+            // has for it is the host's rewording, and that is not shown.
+            return sentence;
+        }
+        if (lastUser && sameMessage(lastUser, own)) return sentence;
+        const ownLine = oneLineTask(own.content);
+        if (!ownLine) return sentence;
+        return quoteRequest(ownLine, sentence);
     }
-    if (lastUser && lastUser === asked) return sentence;
-    const quoted = asked.length > 40 ? `${asked.slice(0, 40)}…` : asked;
+    // No client message id to correlate with (an older build). The task may
+    // still be the person's own words when they are in this chat; anything
+    // else is the host's wording and stays off the screen.
+    if (lastUser && oneLineTask(lastUser.content) === asked) return sentence;
+    const own = messages.find(item => item.role === 'user' && oneLineTask(item.content) === asked);
+    if (!own) return sentence;
+    return quoteRequest(asked, sentence);
+}
+
+function quoteRequest(request: string, sentence: string): string {
+    const quoted = request.length > 40 ? `${request.slice(0, 40)}…` : request;
     return `「${quoted}」\n${sentence}`;
+}
+
+function lastUserMessage(messages: Array<{ id?: string; role: string; content: string; requestId?: string }>): { id?: string; role: string; content: string; requestId?: string } | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') return messages[i];
+    }
+    return undefined;
+}
+
+// userWordsForRequest finds the person's own words for a turn. The durable
+// client message id sits on the run's bubble - it is the idempotency key
+// Hub and MaClawSrv use - and not on the person's own row, so the request
+// is the user line that bubble answers. Only this turn's own lines (its
+// ack bubble) may sit between them: another turn's bubble in between
+// means those words belong to a different request, and a queued request
+// has no line of its own in this chat yet.
+function userWordsForRequest(
+    messages: Array<{ id?: string; role: string; content: string; requestId?: string; ack?: boolean }>,
+    id: string,
+): { id?: string; role: string; content: string; requestId?: string } | undefined {
+    const direct = messages.find(item => item.role === 'user' && (item.requestId || '').trim() === id);
+    if (direct) return direct;
+    const turn = messages.findIndex(item => item.role !== 'user' && (item.requestId || '').trim() === id);
+    if (turn < 0) return undefined;
+    for (let i = turn - 1; i >= 0; i--) {
+        const item = messages[i];
+        if (item.role === 'user') return item;
+        if (!item.ack && (item.requestId || '').trim() !== id) return undefined;
+    }
+    return undefined;
+}
+
+// sameMessage reports that two transcript rows are the same turn of the
+// conversation. The rows carry an id once they are stored; a transcript
+// without ids still has to tell the latest message from an earlier one.
+function sameMessage(
+    a: { id?: string; role: string; content: string },
+    b: { id?: string; role: string; content: string },
+): boolean {
+    if (a.id && b.id) return a.id === b.id;
+    return a.role === b.role && oneLineTask(a.content) === oneLineTask(b.content);
 }
 
 function oneLineTask(text: string): string {

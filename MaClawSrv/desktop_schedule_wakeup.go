@@ -242,7 +242,7 @@ func admitDesktopScheduleOccurrenceImpl(ctx context.Context, svc *agentservice.S
 		principal.TenantID = "system"
 	}
 	noDesktop := scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID)
-	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop)
+	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop, desktopSchedulePreviousRound(ctx, svc, principal, instanceID, &effectiveTask))
 	// The wakeup turn ends like an HTTP turn: one receipt, one ledger entry
 	// and one trace (desktop_turn_settle.go).
 	in.FinishExecution = desktopTurnSettleFinishHook(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, instanceID), desktopTurnSettleBotID(instanceID, effectiveTask.DesktopBotID), desktopTurnSettleKindWakeup, noDesktop)

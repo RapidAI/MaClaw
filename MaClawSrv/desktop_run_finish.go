@@ -411,6 +411,112 @@ func desktopSelectUserReport(finishText, assistantText string) string {
 	return ""
 }
 
+// desktopResultURLs are the links one line carries. The receipt's publish
+// line and the model's own report name the same article, so the link is the
+// sharpest marker that the two say the same thing.
+func desktopResultURLs(line string) []string {
+	var out []string
+	for _, scheme := range []string{"https://", "http://"} {
+		rest := line
+		for {
+			i := strings.Index(rest, scheme)
+			if i < 0 {
+				break
+			}
+			rest = rest[i:]
+			end := len(rest)
+			for j, r := range rest {
+				if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ')' || r == '）' || r == ',' || r == '，' || r == '"' || r == '\'' || r == '>' || r == '。' {
+					end = j
+					break
+				}
+			}
+			if end > 0 {
+				out = append(out, rest[:end])
+			}
+			if end >= len(rest) {
+				break
+			}
+			rest = rest[end:]
+		}
+	}
+	return out
+}
+
+// desktopResultTitles are the 《…》 names one line carries.
+func desktopResultTitles(line string) []string {
+	var out []string
+	rest := line
+	for {
+		i := strings.Index(rest, "《")
+		if i < 0 {
+			break
+		}
+		rest = rest[i+len("《"):]
+		j := strings.Index(rest, "》")
+		if j < 0 {
+			break
+		}
+		out = append(out, rest[:j])
+		rest = rest[j+len("》"):]
+	}
+	return out
+}
+
+// desktopDropEchoedResults removes the report lines that only repeat what the
+// host already measured. The receipt carries the measured publish line
+// ("已发布《标题》 链接"), so a report that says the same thing again makes the
+// person read the same result twice (2026-12-06, Bot 4 的 CSDN 综述：同一条
+// 发布行和同一个链接各出现了两遍).
+func desktopDropEchoedResults(measured []string, report string) string {
+	if strings.TrimSpace(report) == "" || len(measured) == 0 {
+		return report
+	}
+	urls := map[string]bool{}
+	titles := map[string]bool{}
+	for _, line := range measured {
+		for _, u := range desktopResultURLs(line) {
+			urls[u] = true
+		}
+		for _, t := range desktopResultTitles(line) {
+			titles[t] = true
+		}
+	}
+	kept := make([]string, 0, 4)
+	for _, line := range strings.Split(report, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		echo := false
+		for _, u := range desktopResultURLs(line) {
+			if urls[u] {
+				echo = true
+				break
+			}
+		}
+		if !echo {
+			for _, t := range desktopResultTitles(line) {
+				if !titles[t] {
+					continue
+				}
+				// The line names the same title. It is only an echo when it
+				// carries nothing else.
+				rest := strings.TrimSpace(strings.ReplaceAll(line, t, ""))
+				rest = strings.Trim(rest, "《》（）() ：:，,。.！!？?、-—…\t")
+				if len([]rune(rest)) <= 6 {
+					echo = true
+				}
+				break
+			}
+		}
+		if !echo {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // desktopSettlePaymentEpisodeForOutcome closes a verification run only when
 // the verification itself has ended. awaiting_user is a pause inside that
 // verification (for example a login or missing input), not evidence that the
@@ -492,7 +598,12 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		plainSentence = desktopSelectUserReport("", msg.Content)
 	}
 	if plainSentence != "" && fin.Status == "success" {
-		fin.Results = append(fin.Results, plainSentence)
+		// The receipt already carries the measured publish line. A report
+		// that says the same thing again is the same result read twice, so
+		// only the lines that add something new are kept.
+		if kept := desktopDropEchoedResults(fin.Results, plainSentence); strings.TrimSpace(kept) != "" {
+			fin.Results = append(fin.Results, kept)
+		}
 	}
 	if plainSentence != "" && fin.Status == "failure" && !desktopGenericFailureText(plainSentence) {
 		fin.Report = plainSentence

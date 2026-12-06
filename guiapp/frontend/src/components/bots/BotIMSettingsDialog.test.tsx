@@ -158,6 +158,42 @@ describe('BotIMSettingsDialog', () => {
         await waitFor(() => expect(startWeixinQR.mock.calls.length).toBe(2));
     });
 
+    it('shows the WeChat runtime state the cloud reports', async () => {
+        getIM.mockResolvedValue({
+            config: {},
+            configured: { weixin: true },
+            status: { weixin: { enabled: true, bound: true, account_id: 'd7ac74bb0ad7@im.bot', runtime: 'connected' } },
+        });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: /微信/ }));
+        // MaClawSrv reports the WeChat runtime under "runtime". Reading only
+        // "status" made a bound and running channel read as "Not connected".
+        expect(await screen.findByText('已连接')).toBeTruthy();
+        expect(screen.queryByText('未连接')).toBeNull();
+    });
+
+    it('does not call a bound channel disconnected when the cloud sends no state', async () => {
+        getIM.mockResolvedValue({ config: {}, configured: { weixin: true }, status: {} });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: /微信/ }));
+        // No state at all means the cloud did not answer. Calling that
+        // "not connected" sends the user after a fault that is not there.
+        expect(await screen.findByText('状态未知')).toBeTruthy();
+        expect(screen.queryByText('未连接')).toBeNull();
+    });
+
+    it('shows why the WeChat runtime is not up', async () => {
+        getIM.mockResolvedValue({
+            config: {},
+            configured: { weixin: true },
+            status: { weixin: { enabled: true, bound: true, runtime: 'error', last_error: 'gateway refused the token' } },
+        });
+        renderDialog();
+        fireEvent.click(await screen.findByRole('tab', { name: /微信/ }));
+        expect(await screen.findByText('异常')).toBeTruthy();
+        expect((await screen.findByTestId('bot-im-status-detail')).textContent).toContain('gateway refused the token');
+    });
+
     it('releases the QR code when the poll fails outright so the user can start over', async () => {
         startWeixinQR.mockResolvedValue({ qrcode_token: 'tok1', qrcode_url: 'https://qr.example/x' });
         pollWeixinQR.mockRejectedValue(new Error('MaClawSrv 不可达'));

@@ -96,6 +96,14 @@ class ChatComposer extends StatelessWidget {
   final TextEditingController controller;
   final String hint;
   final bool sending;
+
+  /// Whether a question sent while a turn runs joins the background
+  /// instead of waiting for it.
+  ///
+  /// The send button stays usable: the running turn is not the only thing
+  /// the person can ask for.
+  final bool queueWhileSending;
+
   final VoidCallback onSend;
   final ValueChanged<String>? onSubmitted;
   final TextInputAction textInputAction;
@@ -153,6 +161,7 @@ class ChatComposer extends StatelessWidget {
     required this.controller,
     required this.hint,
     required this.sending,
+    this.queueWhileSending = false,
     required this.onSend,
     this.onSubmitted,
     this.textInputAction = TextInputAction.send,
@@ -291,8 +300,8 @@ class ChatComposer extends StatelessWidget {
                 // The send button stays usable while a run executes — the
                 // Hub queues the message (`queued` reply) behind the turn.
                 IconButton.filled(
-                  onPressed: sending ? null : onSend,
-                  icon: sending
+                  onPressed: sending && !queueWhileSending ? null : onSend,
+                  icon: sending && !queueWhileSending
                       ? SizedBox(
                           width: 18,
                           height: 18,

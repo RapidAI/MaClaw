@@ -29,6 +29,14 @@ func (m *SenseVoiceModel) initNPU() {
 	if runtime.GOOS != "android" {
 		return
 	}
+	// The app can ask for the CPU explicitly. The desktop uses the
+	// environment variable for the same thing; an app cannot set that, so
+	// the preference travels in a file next to the model.
+	if !nnapi.AccelAllowed(m.modelPath) {
+		m.npuReason = "disabled by app preference"
+		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)
+		return
+	}
 	if nnapi.Disabled("MACLAW_SENSEVOICE_NPU") {
 		m.npuReason = "disabled by env"
 		log.Printf("asr: SenseVoice NPU unavailable: %s", m.npuReason)

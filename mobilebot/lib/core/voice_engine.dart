@@ -15,6 +15,7 @@ import 'package:speech_to_text/speech_to_text.dart' show LocaleName;
 import 'locale.dart';
 import 'native_voice.dart';
 import 'voice_assets.dart';
+import 'voice_metrics.dart';
 import 'voice_worker.dart';
 
 enum TtsEngine { system, kokoro }
@@ -22,6 +23,55 @@ enum TtsEngine { system, kokoro }
 /// 'system' = speech_to_text; 'local' = bundled SenseVoice (used when the
 /// platform recognizer is unavailable, e.g. GMS-free devices).
 enum AsrEngine { system, local }
+
+/// How the local recognition engine should use the hardware.
+///
+/// `auto` uses the accelerator when the device has one, `cpu` never
+/// compiles or uses it, and `npu` asks for it and wants to be told when it
+/// does not take effect. The engine reads the preference when it loads the
+/// model, so a change takes effect at the next load.
+enum AsrAccel { auto, cpu, npu }
+
+/// A voice operation that did not finish in time.
+///
+/// The message is the person's wording, not the framework's: it is shown as
+/// the reason the recognition failed, so a "Bad state: …" prefix would leak
+/// the implementation into the interface.
+class VoiceTimeout implements Exception {
+  const VoiceTimeout(this.message);
+
+  /// The reason, already in the user's language.
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The two labels of the backend strip at the top of the assistant page.
+///
+/// The strip names the engines that are live, so a person can see which
+/// one ran. The choice is made here, away from the widget, so it can be
+/// checked without a phone.
+({String asr, String tts}) voiceEngineLabels({
+  required AsrEngine asr,
+  required TtsEngine tts,
+  required String asrSystem,
+  required String asrLocal,
+  required String ttsSystem,
+  String accel = '',
+  String ttsAccel = '',
+}) => (
+  // The accelerator rides along with the label: "on-device recognition ·
+  // npu" says which phone this is, "on-device recognition" alone does not.
+  asr: asr == AsrEngine.local
+      ? (accel.isEmpty ? asrLocal : '$asrLocal · $accel')
+      : asrSystem,
+  // The voice model names its own path the same way: "Kokoro · npu" says
+  // the text encoder sits on the accelerator, "Kokoro" alone does not.
+  tts: tts == TtsEngine.kokoro
+      ? (ttsAccel.isEmpty ? 'Kokoro' : 'Kokoro · $ttsAccel')
+      : ttsSystem,
+);
 
 /// The recognizer locale for dictation, picked from what the platform
 /// recognizer actually offers. 'zh_CN' used to be hardcoded — on a
@@ -68,13 +118,28 @@ class _SpeechSegment {
   Uint8List? wav;
   String? error;
   Future<Uint8List?>? pending;
+
+  /// How long the synthesis of this segment took, in milliseconds.
+  int inferMs = 0;
 }
 
-final voiceEngineProvider = Provider<VoiceEngine>((ref) => VoiceEngine());
+final voiceEngineProvider = Provider<VoiceEngine>((ref) {
+  final engine = VoiceEngine();
+  // The engine reports what it did into the metrics the diagnostics sheet
+  // reads.
+  engine.metrics = ref.watch(voiceMetricsProvider);
+  return engine;
+});
 
 class VoiceEngine {
   final AudioPlayer _player = AudioPlayer();
   void Function()? _onDone;
+
+  /// Where the measurements go.
+  ///
+  /// Null when nobody is listening (a test, a headless tool): the engine
+  /// then measures nothing and behaves exactly as before.
+  VoiceMetrics? metrics;
 
   VoiceEngine() {
     _player.onPlayerComplete.listen((_) => _onPlayerComplete());
@@ -90,18 +155,53 @@ class VoiceEngine {
   static const _kTtsEngine = 'voice.tts.engine';
   static const _kTtsVoice = 'voice.tts.voice';
   static const _kAsrEngine = 'voice.asr.engine';
+  static const _kAsrAccel = 'voice.asr.hwaccel';
+  static const _kLiveTranscript = 'voice.asr.liveTranscript';
 
   TtsEngine ttsEngine = TtsEngine.system;
   AsrEngine asrEngine = AsrEngine.system;
+
+  /// The accelerator preference. Read with the other preferences; applied
+  /// when the model is loaded.
+  AsrAccel asrAccel = AsrAccel.auto;
+
+  /// Whether the words being recognized are shown live while the person
+  /// talks.
+  ///
+  /// On by default: the live text is what makes a hold-to-talk turn feel
+  /// like a conversation instead of a guess. Only the system recognizer
+  /// reports partials, so this has nothing to show when the local engine
+  /// is the one listening.
+  bool liveTranscript = true;
+
   String ttsVoice = 'zf_xiaoyi';
 
   bool _ttsLoaded = false;
   bool _asrLoaded = false;
-  bool _prefsLoaded = false;
+
+  /// The one read of the preferences.
+  ///
+  /// A second caller waits for the same read instead of returning with the
+  /// fields still empty — a page that asks for the preferences while the
+  /// first read is still running would otherwise read the defaults.
+  Future<void>? _prefsLoad;
+
+  /// How many recognitions are running. A reload waits for them: unloading
+  /// the model under a running recognition would fail it halfway.
+  int _asrBusy = 0;
+
+  /// A reload that had to wait for a running recognition.
+  bool _asrReloadPending = false;
 
   Future<void> ensurePrefs() async {
-    if (_prefsLoaded) return;
-    _prefsLoaded = true;
+    final pending = _prefsLoad;
+    if (pending != null) return pending;
+    final load = _readPrefs();
+    _prefsLoad = load;
+    return load;
+  }
+
+  Future<void> _readPrefs() async {
     final p = await SharedPreferences.getInstance();
     ttsEngine = p.getString(_kTtsEngine) == 'kokoro'
         ? TtsEngine.kokoro
@@ -109,8 +209,14 @@ class VoiceEngine {
     asrEngine = p.getString(_kAsrEngine) == 'local'
         ? AsrEngine.local
         : AsrEngine.system;
+    asrAccel = switch (p.getString(_kAsrAccel)) {
+      'cpu' => AsrAccel.cpu,
+      'npu' => AsrAccel.npu,
+      _ => AsrAccel.auto,
+    };
     final v = p.getString(_kTtsVoice);
     if (v != null && VoiceAssets.voiceIds.contains(v)) ttsVoice = v;
+    liveTranscript = p.getBool(_kLiveTranscript) ?? true;
   }
 
   Future<void> setTtsEngine(TtsEngine e) async {
@@ -125,6 +231,63 @@ class VoiceEngine {
     await p.setString(_kAsrEngine, e.name);
   }
 
+  /// Applies a new accelerator preference.
+  ///
+  /// The engine reads the preference when it loads the model, so the model
+  /// is unloaded afterwards: the next recognition loads it again with the
+  /// new setting. A recognition that is running right now is left alone —
+  /// unloading under it would fail it halfway.
+  /// True when the choice reached the engine.
+  ///
+  /// The engine cannot read the app's preferences, so the choice travels
+  /// in a file next to the model. When that file cannot be written the
+  /// choice would be a lie — the engine would keep the old behaviour — so
+  /// nothing changes and the caller is told.
+  Future<bool> setAsrAccel(AsrAccel value) async {
+    // The preference travels next to both models: the recognition engine
+    // and the voice model each pick their accelerator when they load.
+    if (!await VoiceAssets.writeAccelPref(value.name)) return false;
+    asrAccel = value;
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kAsrAccel, value.name);
+    await reloadAsr();
+    // The voice model reads the same preference when it loads, so it has to
+    // be loaded again as well — otherwise "CPU" would be a lie for the
+    // readback. The generation bump invalidates a load that is still in
+    // flight with the old setting.
+    _ttsLoaded = false;
+    _ttsVoiceGen++;
+    return true;
+  }
+
+  /// Drops the loaded model so the next recognition loads it again.
+  Future<void> reloadAsr() async {
+    if (_asrBusy > 0) {
+      // A recognition is running: it has to finish on the model it started
+      // with. The reload waits for it.
+      _asrReloadPending = true;
+      return;
+    }
+    await _doReloadAsr();
+  }
+
+  Future<void> _doReloadAsr() async {
+    if (!_asrLoaded) return;
+    _asrLoaded = false;
+    _asrPathSnapshot = null;
+    await VoiceWorker.unloadAsr();
+  }
+
+  /// Turns the live transcript on or off.
+  ///
+  /// The choice is read by the chat pages when they build, so it takes
+  /// effect on the next turn without a restart.
+  Future<void> setLiveTranscript(bool value) async {
+    liveTranscript = value;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_kLiveTranscript, value);
+  }
+
   Future<void> setTtsVoice(String id) async {
     if (!VoiceAssets.voiceIds.contains(id)) return;
     ttsVoice = id;
@@ -133,6 +296,20 @@ class VoiceEngine {
     final p = await SharedPreferences.getInstance();
     await p.setString(_kTtsVoice, id);
   }
+
+  /// Whether the voice model is loaded right now.
+  ///
+  /// After a change of the accelerator the model has to be loaded again — the
+  /// new choice is read when the model loads — so this says whether that
+  /// already happened.
+  bool get ttsLoaded => _ttsLoaded;
+
+  /// Test only: pretends the voice model is loaded.
+  ///
+  /// The real path needs the native library, which a test machine does not
+  /// have; this is how the "load it again" behaviour is checked there.
+  @visibleForTesting
+  void debugMarkTtsLoaded() => _ttsLoaded = true;
 
   /// The local library actually opened and has every export. `supported`
   /// alone only says dlopen returned a handle; a partial build opens and then
@@ -151,6 +328,14 @@ class VoiceEngine {
   /// free (files already in the external media dir); a fresh install
   /// downloads ~330 MB in the background — no user action needed.
   Future<void> autoEnsure({String? hubBase}) async {
+    // A failed download leaves a red line on the assistant page, and the
+    // page has no other way to get rid of it: a new attempt takes it away.
+    // Only a failure is cleared — a download in flight keeps its bar, and a
+    // second caller joins that download instead of starting another one.
+    final current = downloadProgress.value;
+    if (current != null && current.progress < 0) {
+      downloadProgress.value = null;
+    }
     // The probe result is cached for the process: the .so lives inside the
     // APK and cannot be swapped without a restart, so re-opening it on every
     // call only leaks a dlopen refcount and re-runs the export checks. A
@@ -170,7 +355,7 @@ class VoiceEngine {
       );
     } on Object catch (e) {
       downloadProgress.value = (
-        stage: sharedL10n.voiceStageDownloadFailedRetry('$e'),
+        stage: sharedL10n.voiceStageDownloadFailed('$e'),
         progress: -1,
       );
       return;
@@ -314,9 +499,18 @@ class VoiceEngine {
     }
     final errors = <String>[];
     var started = false;
+    // How long until the first clip is ready, and how long the synthesis of
+    // the whole readback took. The model is loaded by now, so this is the
+    // synthesis alone.
+    final ready = Stopwatch()..start();
+    int? firstReadyMs;
+    var totalInferMs = 0;
+    var totalChars = 0;
     for (var i = 0; gen == _speechGen && i < _segments.length; i++) {
       final wav = await _synthesizeSegment(i);
       if (gen != _speechGen) break;
+      totalInferMs += _segments[i].inferMs;
+      totalChars += _segments[i].text.length;
       if (wav == null) {
         final err = _segments[i].error ?? 'kokoro synthesize failed';
         errors.add(err);
@@ -325,6 +519,7 @@ class VoiceEngine {
       }
       if (!started) {
         started = true;
+        firstReadyMs ??= ready.elapsedMilliseconds;
         onEvent('start', '');
       }
       // Synthesize ahead: the next clip is ready while this one plays, so
@@ -344,6 +539,20 @@ class VoiceEngine {
       } finally {
         _speechCallback = false;
       }
+      // The readback drained: that is the only case worth measuring. A
+      // cancelled queue synthesized half a reply, which says nothing.
+      if (totalInferMs > 0 && totalChars > 0) {
+        metrics?.recordTts(
+          chars: totalChars,
+          inferMs: totalInferMs,
+          readyMs: firstReadyMs ?? 0,
+          backend: 'kokoro',
+          // The path the model runs on. It is read after the queue
+          // drained: the weights are loaded by then, so the answer is
+          // real and not a guess.
+          accel: await _ttsAccel(),
+        );
+      }
     }
     return errors.isEmpty ? null : errors.first;
   }
@@ -356,8 +565,10 @@ class VoiceEngine {
     final pending = seg.pending;
     if (pending != null) return pending;
     final future = () async {
+      final watch = Stopwatch()..start();
       try {
         final wav = await _runTts(seg.text, _speechSpeed);
+        seg.inferMs = watch.elapsedMilliseconds;
         seg.wav = wav;
         return wav;
       } on Object catch (e) {
@@ -442,6 +653,13 @@ class VoiceEngine {
     return null;
   }
 
+  /// The generation of the current ASR load.
+  ///
+  /// A load that timed out is dropped from the slot, but its future may
+  /// still complete later. The generation tells that late `finally` that
+  /// the slot belongs to a newer load now, so it must not clear it.
+  int _asrLoadGen = 0;
+
   Future<String?> _ensureAsrLoaded() async {
     if (!NativeVoice.usable) return 'native voice unavailable';
     if (_asrLoaded) return null;
@@ -454,10 +672,13 @@ class VoiceEngine {
     // "object is unsendable - Instance of 'VoiceEngine'" — the engine holds an
     // AudioPlayer.
     final model = _asrPathSnapshot;
+    final gen = ++_asrLoadGen;
     final future = () async {
       try {
         if (model == null || !await VoiceAssets.asrReady()) {
-          _asrPathSnapshot = null;
+          // Only the newest load owns the snapshot: a dropped one that
+          // finishes later must not clear what a newer load resolved.
+          if (gen == _asrLoadGen) _asrPathSnapshot = null;
           return 'asr model missing or failed validation';
         }
         final err = await _runAsrLoad(model);
@@ -467,12 +688,18 @@ class VoiceEngine {
         }
         // Header looked fine but the weights failed to load. Drop the file so
         // the next ensure does not treat the same bytes as ready forever.
-        _asrLoaded = false;
-        _asrPathSnapshot = null;
-        await VoiceAssets.rejectAsrFile();
+        // Only the newest load may do that: a dropped load that fails
+        // afterwards would delete the file a newer load just loaded.
+        if (gen == _asrLoadGen) {
+          _asrLoaded = false;
+          _asrPathSnapshot = null;
+          await VoiceAssets.rejectAsrFile();
+        }
         return err;
       } finally {
-        _asrLoading = null;
+        // Only the newest load owns the slot: a dropped one may still be
+        // running and would clear a newer load's slot.
+        if (gen == _asrLoadGen) _asrLoading = null;
       }
     }();
     _asrLoading = future;
@@ -494,21 +721,100 @@ class VoiceEngine {
   /// wedged native call used to leave the mic shut with no message at all.
   static const transcribeTimeout = Duration(seconds: 45);
 
+  /// Upper bound for loading the model.
+  ///
+  /// The first load also compiles the accelerator graph, which is a one-off
+  /// wait of its own — so it gets its own bound instead of borrowing the
+  /// inference one. **The value is a suggested threshold, to be calibrated on
+  /// a real phone**; it only has to be long enough for a first-time graph
+  /// compile and short enough that a wedged one is reported instead of
+  /// holding the page forever.
+  static const modelLoadTimeout = Duration(seconds: 120);
+
+  /// The accelerator the loaded model uses, when the library is new enough
+  /// to say.
+  ///
+  /// An older library answers nothing, and the label is a nicety — never a
+  /// reason to fail a transcription.
+  Future<String> _asrAccel() async {
+    if (metrics == null) return '';
+    try {
+      return await VoiceWorker.asrBackend();
+    } on Object {
+      return '';
+    }
+  }
+
+  /// The path the loaded voice model runs on, when the library is new
+  /// enough to say.
+  ///
+  /// An older library answers nothing, and the label is a nicety — never a
+  /// reason to fail a synthesis.
+  Future<String> _ttsAccel() async {
+    if (metrics == null) return '';
+    try {
+      return await VoiceWorker.ttsBackend();
+    } on Object {
+      return '';
+    }
+  }
+
   /// PCM s16le mono 16 kHz → transcript (off-isolate).
   Future<String> transcribe(Uint8List pcm16) async {
+    _asrBusy++;
+    try {
+      return await _transcribe(pcm16);
+    } finally {
+      _asrBusy--;
+      if (_asrReloadPending && _asrBusy == 0) {
+        _asrReloadPending = false;
+        unawaited(_doReloadAsr());
+      }
+    }
+  }
+
+  Future<String> _transcribe(Uint8List pcm16) async {
     onTranscribeStage?.call('loading');
     await _snapshotPaths();
-    final err = await _ensureAsrLoaded();
+    // The load has its own bound: a wedged graph compile must not leave the
+    // page saying "preparing" forever.
+    final String? err;
+    try {
+      err = await _ensureAsrLoaded().timeout(modelLoadTimeout);
+    } on TimeoutException {
+      // The load is wedged. Drop it, so the next attempt starts a fresh one
+      // instead of waiting on a future that may never complete.
+      _asrLoadGen++;
+      _asrLoading = null;
+      _asrLoaded = false;
+      _asrPathSnapshot = null;
+      throw VoiceTimeout(sharedL10n.voiceModelLoadTimeout);
+    }
     if (err != null) throw StateError(err);
     onTranscribeStage?.call('transcribing');
+    // The stopwatch starts here: loading the weights is not the inference,
+    // and a first sample that paid for the load would say nothing about
+    // the model.
+    final watch = Stopwatch()..start();
     try {
-      return await _runAsr(pcm16).timeout(transcribeTimeout);
+      final text = await _runAsr(pcm16).timeout(transcribeTimeout);
+      watch.stop();
+      metrics?.recordAsr(
+        // 16 kHz, s16le, mono: 32000 bytes per second.
+        audioMs: pcm16.length ~/ 32,
+        inferMs: watch.elapsedMilliseconds,
+        backend: 'sensevoice',
+        // The accelerator is read after the inference, so the read never
+        // counts towards the measured time.
+        accel: await _asrAccel(),
+      );
+      return text;
     } on TimeoutException {
       // Drop the cached manager: the stuck call owns the library mutex, so
       // the next attempt must load it fresh.
       _asrLoaded = false;
       _asrPathSnapshot = null;
-      throw StateError('transcribe timed out');
+      throw VoiceTimeout(sharedL10n.voiceTranscribeTimeout);
     } finally {
       onTranscribeStage?.call('done');
     }

@@ -36,11 +36,24 @@ function boolValue(value: any) {
     return value === true || value === 'true';
 }
 
-function statusText(raw: any): string {
-    if (!raw) return 'disconnected';
+// statusText reads one channel's runtime state out of the cloud view.
+//
+// MaClawSrv reports the WeChat runtime under "runtime" and every other
+// channel under "status". Looking at "status" only made a bound and
+// running WeChat channel read as "Not connected": the credential was
+// saved and the gateway was up, but the key the panel asked for was
+// not the key the cloud sends.
+function statusText(raw: any, configured = false): string {
+    if (!raw) {
+        // A saved credential with no runtime state at all means the cloud
+        // did not answer for this channel. That is not "not connected" —
+        // it sends the user hunting for a fault in a working channel.
+        return configured ? 'unknown' : 'disconnected';
+    }
     if (typeof raw === 'string') return raw;
     if (typeof raw.status === 'string' && raw.status) return raw.status;
     if (typeof raw.state === 'string' && raw.state) return raw.state;
+    if (typeof raw.runtime === 'string' && raw.runtime) return raw.runtime;
     if (raw.connected === true) return 'connected';
     if (raw.enabled === false) return 'disabled';
     return 'disconnected';
@@ -50,8 +63,11 @@ function statusLabel(lang: string, status: string) {
     const s = status.toLowerCase();
     if (s === 'connected' || s === 'running' || s === 'online') return text(lang, 'Connected', '已连接', '已連接');
     if (s.includes('starting') || s.includes('connecting')) return text(lang, 'Connecting', '连接中', '連接中');
-    if (s.includes('error') || s.includes('fail')) return text(lang, 'Error', '异常', '異常');
+    // A WeChat session that expired is a fault to fix, not a channel that
+    // simply never came up.
+    if (s.includes('error') || s.includes('fail') || s.includes('expired')) return text(lang, 'Error', '异常', '異常');
     if (s.includes('disable')) return text(lang, 'Disabled', '未启用', '未啟用');
+    if (s === 'unknown') return text(lang, 'Status unknown', '状态未知', '狀態未知');
     return text(lang, 'Not connected', '未连接', '未連接');
 }
 
@@ -239,7 +255,13 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         pickPlatform(next);
         pillsRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[platformOrder.indexOf(next)]?.focus();
     };
-    const rawStatus = statusText(status[platform]);
+    const statusEntry = status[platform];
+    const rawStatus = statusText(statusEntry, Boolean(configured[platform]));
+    // The cloud sends the reason a runtime is not up. Putting it on screen
+    // turns a bare badge into something the user can act on.
+    const statusDetail = statusEntry && typeof statusEntry === 'object'
+        ? String(statusEntry.last_error || '').trim()
+        : '';
     const field = (key: string) => draft[key] ?? '';
     const setField = (key: string, value: any) => {
         setDraft(prev => ({ ...prev, [key]: value }));
@@ -389,6 +411,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                                     ? L('Scan the QR code to bind the cloud bot’s WeChat channel.', '扫码绑定云端 Bot 的微信通道。', '掃碼綁定雲端 Bot 的微信通道。')
                                     : L('These credentials are saved in the cloud MBot account, separate from this computer’s local IM settings.', '这些凭据保存在云端 MBot 账号中，和本机 IM 设置相互独立。', '這些憑據儲存在雲端 MBot 帳號中，和本機 IM 設定相互獨立。')}
                             </p>
+                            {statusDetail ? <p className="bot-llm-dialog__subhint" data-testid="bot-im-status-detail">{statusDetail}</p> : null}
                         </div>
                         {statusNode}
                     </div>

@@ -97,7 +97,7 @@ func localComputerRelayPrompt(hostOff bool) string {
 	if hostOff {
 		facts = "use local_knowledge_search for those facts."
 	}
-	return " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; " + facts + " If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person."
+	return " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; " + facts + " One local_knowledge_search searches the person's own computer AND the cloud library, so a fact the person saved anywhere is one call away. If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person, and if its local_status says the computer was offline, say so instead of repeating the question."
 }
 
 func localTaskTool() agentruntime.ToolDefinition {
@@ -157,9 +157,11 @@ func localTaskTool() agentruntime.ToolDefinition {
 func localKnowledgeTool() agentruntime.ToolDefinition {
 	return agentruntime.ToolDefinition{
 		Name: localKnowledgeToolName,
-		Description: "Search the knowledge base stored on the person's OWN computer (read-only). " +
-			"This is the local MaClaw knowledge library the person has already imported or saved on their machine: documents, notes, web pages, cards. " +
+		Description: "Search the person's knowledge base: the library on their OWN computer AND the cloud library, in one call (read-only). " +
+			"The computer half is the local MaClaw knowledge library the person has already imported or saved on their machine — documents, notes, web pages, cards — plus their long-term memory (machine addresses, login paths, past session facts). " +
+			"The cloud half is the library this service keeps for the same owner: what was published or shared there. " +
 			"Use it whenever the answer may already exist in the person's own materials before asking them again or searching the public web. " +
+			"Each result carries origin=local (their computer) or origin=cloud, and local_status says whether their computer answered; if it did not, their own notes were NOT searched, so say the computer was unreachable instead of concluding the information does not exist. " +
 			"The call rides the MaClaw app's outbound Hub connection (never dial the computer's IP); if the app is offline the answer is plain text saying so. " +
 			"query is required. limit defaults to 8, maximum 50. Results are excerpts with source titles you can cite.",
 		Parameters: map[string]any{
@@ -214,7 +216,15 @@ func (m localRelayModule) invokeLocalKnowledge(ctx context.Context, request agen
 	if err != nil {
 		return "", err
 	}
-	return localTaskCall(ctx, scope, "knowledge_search", string(payload), nil)
+	// The bridge is the computer the person is talking from. Its knowledge
+	// base is the one the person means: another computer of the same account
+	// answers with another library, and the person then reads that library
+	// as their own.
+	if machine := desktopSenderMachine(request); machine != "" {
+		ctx = withLocalRelayMachine(ctx, machine)
+	}
+	localText, localErr := localTaskCall(ctx, scope, "knowledge_search", string(payload), nil)
+	return localKnowledgeSearch(ctx, request, query, limit, localText, localErr)
 }
 
 func localDataAskTool() agentruntime.ToolDefinition {
@@ -1228,6 +1238,11 @@ func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload 
 	body["server"] = mcpHostRelayServerName
 	body["tool"] = tool
 	body["args"] = payload
+	// The named computer travels with the call: one turn stays on the
+	// computer the person named, or on the one they are talking from.
+	if machine := localRelayMachine(ctx); machine != "" {
+		body["machine"] = machine
+	}
 	// Measure the JSON Hub will read. Quoting a prompt full of \ or " can
 	// push the body past the cap even when the prompt itself fits.
 	raw, err := json.Marshal(body)

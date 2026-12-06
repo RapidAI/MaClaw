@@ -44,6 +44,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llm/moa"
 	"github.com/RapidAI/CodeClaw/corelib/mailbox"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -10550,7 +10551,7 @@ func (c *sharedAgentLoopCallbacks) executeTrustedDelegate(_ tool.PlannedSelectio
 	return out
 }
 
-func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, canonicalArgs tool.CanonicalRequest) string {
+func (c *sharedAgentLoopCallbacks) executeTrustedSSH(selection tool.PlannedSelection, canonicalArgs tool.CanonicalRequest) string {
 	if reason := c.rejectGroupLocalAdmin(); reason != "" {
 		return reason
 	}
@@ -10566,16 +10567,48 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 	if sessionID := strings.TrimSpace(sshStringArg(args, "session_id")); sessionID != "" {
 		return c.executeTrustedSSHNamedSession(args, sessionID)
 	}
-	// Connect mode (session-less catalog) and a select host call share this
-	// branch. The same adapter name carries host and opens or reuses a
-	// session via the legacy connect path. A failed connect stays a rejection
-	// so the grant survives for a corrected retry within the turn's sibling
-	// budget. An optional command runs on the session the banner names.
-	// Select already has other live sessions, so that command cannot use the
-	// single-session executor. The catalog is bound for the whole turn, so
-	// this follow-up is the only way to execute within the same turn as the
-	// connect.
+	// Connect mode (session-less catalog), a select host call, and an exec
+	// call whose host survived the wash share this branch. A unique match
+	// whose transport has answered runs a command or a download there.
+	// A host-only call is refused before sshConnect. The keepalive answer
+	// is not cached, so connecting again would probe a second time and
+	// could retire the session that just answered. Select names that
+	// session id and still allows a different host. Exec and connect name
+	// the host, user, and port, because session_id is not a field. Any
+	// other unique match connects. A label owned by another session is
+	// dropped on the dial below: select and connect do not wash it, and
+	// admission would otherwise run this host on that session. Omitted
+	// user and port are filled from that session, and this call's password
+	// replaces a stored secret when the record has to be dialed again. An
+	// in-place run that loses the transport before the write uses that
+	// same path. Any other host uses it too.
+	// A different endpoint is admitted beside the sessions this turn
+	// already holds; those sessions are not closed. A failed connect stays
+	// a rejection so the grant survives for a corrected retry within the
+	// turn's sibling budget. An optional command runs on the session the
+	// banner names. Select already has other live sessions, so that
+	// command cannot use the single-session executor. The catalog is bound
+	// for the whole turn, so this follow-up is the only way to execute
+	// within the same turn as the connect.
 	if _, isConnect := args["host"]; isConnect {
+		principalID := c.trustedSSHPrincipal()
+		session, matches := semanticSSHMatchOwnedSessions(trustedSSHOwnedSessionRecords(c.handler, principalID), args)
+		if matches > 1 {
+			return semanticUnexecutedRejection(semanticSSHExecHostRequired("several open sessions match this host. Pass user or port to choose one."))
+		}
+		if matches == 1 {
+			switch semanticSSHMatchedSessionAction(semanticSSHSessionWritable(session), semanticSSHCallHasRemoteWork(args)) {
+			case semanticSSHMatchedRun:
+				if result := c.executeTrustedSSHOnKnownSession(args, session); !semanticSSHInPlaceLostBeforeWrite(result) {
+					return result
+				}
+			case semanticSSHMatchedBound:
+				if refusal := semanticSSHHostOnlyRefusal(selection.Provider.ImplementationID, session); refusal != nil {
+					return semanticUnexecutedRejection(refusal)
+				}
+			}
+			args = semanticSSHFillMatchedEndpoint(session, args)
+		}
 		command, _ := args["command"].(string)
 		command = strings.TrimSpace(command)
 		timeout := semanticTrustedSSHCommandTimeout
@@ -10594,8 +10627,8 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 			return semanticUnexecutedRejection(err)
 		}
 		// A background chat task reuses the parent conversation's SSH session.
-		principalID := c.trustedSSHPrincipal()
 		connectArgs[registeredToolPolicyOwnerIDField] = principalID
+		semanticSSHOmitCrossHostLabel(c, connectArgs)
 		result := c.handler.sshConnect(connectArgs)
 		if strings.HasPrefix(result, "SSH 连接成功") || strings.HasPrefix(result, "复用已有 SSH 会话") {
 			if remotePath, _ := connectArgs["remote_path"].(string); strings.TrimSpace(remotePath) != "" {
@@ -10687,6 +10720,40 @@ func (c *sharedAgentLoopCallbacks) runTrustedSSHConnectCommand(principalID, conn
 	// banner ahead of the output so the login preview stays out
 	// of the model-facing budget.
 	return semanticSSHConnectCommandFollowUp(connectResult, trustedSSHCommandResult(out, err, timeout))
+}
+
+// executeTrustedSSHOnKnownSession runs on a session the host already
+// holds. Identity fields stay out of the exec argument check. The dial
+// path is for an endpoint that is not open yet.
+func (c *sharedAgentLoopCallbacks) executeTrustedSSHOnKnownSession(args map[string]interface{}, session *remote.SSHManagedSession) string {
+	if c == nil || c.handler == nil || session == nil {
+		return "[system rejected] semantic tool surface is unavailable"
+	}
+	cleaned := make(map[string]interface{}, len(args))
+	for key, value := range args {
+		switch key {
+		case "host", "user", "port", "password", "label", "action", "session_id", "force_new", "key_path", "auth_method", "host_key_fingerprint", "capture_host_key":
+			continue
+		default:
+			cleaned[key] = value
+		}
+	}
+	command, timeout, remotePath, localPath, err := semanticTrustedSSHArgsAllowed(cleaned)
+	if err != nil {
+		return semanticUnexecutedRejection(err)
+	}
+	principalID := c.trustedSSHPrincipal()
+	if remotePath != "" || localPath != "" {
+		download := c.trustedSSHDownload(session.ID, remotePath, localPath)
+		c.disarmOwnRemoteWatchAfterEffect(session.ID, download)
+		return download
+	}
+	if body, handled := c.maybeHostRemoteSleepPoll(principalID, session.ID, command, timeout); handled {
+		return body
+	}
+	text, err := c.handler.executeTrustedSSHOnSession(principalID, session, command, timeout)
+	c.noteOrDisarmRemoteWatch(session.ID, command, text, err)
+	return trustedSSHCommandResult(text, err, timeout)
 }
 
 func (c *sharedAgentLoopCallbacks) executeTrustedSSHNamedSession(args map[string]interface{}, sessionID string) string {
@@ -10920,10 +10987,20 @@ func (c *sharedAgentLoopCallbacks) semanticCanonicalArguments(selection tool.Pla
 	case tool.CapabilityShellExecuteRemoteHost:
 		var err error
 		mode := semanticSSHSchemaMode(schema)
-		// The exec schema stays published for the whole turn. Once its session
-		// is gone, a host on this call is the reconnect, not decoration.
-		if mode == "exec" && semanticSSHExecBindingReleased(c) {
-			mode = "exec_released"
+		// The exec schema stays published for the whole turn. Host is a
+		// connect when no session remains, when this call names an
+		// endpoint that is not already open, or when the only match
+		// cannot take a command. A live match stays on that session.
+		// Several open sessions resolve by host.
+		if mode == "exec" {
+			next, modeErr := semanticSSHExecFollowUpMode(c, argsJSON)
+			if modeErr != nil {
+				return tool.CanonicalRequest{}, modeErr
+			}
+			if next == "exec_released" {
+				argsJSON = semanticSSHDropCrossHostLabel(c, argsJSON)
+			}
+			mode = next
 		}
 		argsJSON, err = semanticSSHInvocationArgsMode(argsJSON, mode)
 		if err != nil {

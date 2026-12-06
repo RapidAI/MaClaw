@@ -7896,7 +7896,7 @@ describe("FileCompanionWindow", () => {
         expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("思考过程");
         expect(panel.getAttribute("data-live")).toBe("false");
         // The restored thought is inline now, like every other surface.
-        expect((panel as HTMLDetailsElement).open).toBe(true);
+        expect((panel as HTMLDetailsElement).open).toBe(false);
         expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("先看目录");
         expect(screen.getByTestId("assistant-reasoning-body").textContent).not.toContain("□");
         expect(answer.textContent).toContain("已有正文");

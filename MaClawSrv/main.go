@@ -18,6 +18,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/logx"
 	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
@@ -239,6 +240,22 @@ func runServer(ctx context.Context) error {
 		srvLog().Warn("knowledge initialization failed (non-fatal, knowledge features disabled)", slog.String("error", kmErr.Error()))
 	} else {
 		executor.SetKnowledgeStore(knowledgeMgr.AgentStore())
+		// The cloud half of a bot's knowledge search. The other half is the
+		// person's own computer, reached through the relay bridge; a bot
+		// that talks to the person needs both, and each half says whether
+		// it answered.
+		localKnowledgeCloudSearch = func(ctx context.Context, tenantID, ownerID, query string, limit int) ([]knowledge.SearchResult, error) {
+			store := knowledgeMgr.AgentStore()
+			if store == nil {
+				return nil, nil
+			}
+			return store.Search(ctx, knowledge.SearchOptions{
+				Query:    query,
+				TenantID: tenantID,
+				OwnerID:  ownerID,
+				Limit:    limit,
+			})
+		}
 		srvLog().Info("knowledge initialized")
 	}
 

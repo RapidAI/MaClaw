@@ -818,11 +818,12 @@ func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, 
 		principal.TenantID = "system"
 	}
 	noDesktop := scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID)
-	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop)
+	last := desktopSchedulePreviousRound(ctx, svc, principal, instanceID, &effectiveTask)
+	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop, last)
 	_, run, msg, err := svc.SendMessage(ctx, principal, instanceID, in)
 	// The synchronous turn has no finish slot, so it ends here. It ends
 	// like an HTTP turn all the same (desktop_turn_settle.go).
-	desktopTurnSettleFinish(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, instanceID), desktopTurnSettleBotID(instanceID, effectiveTask.DesktopBotID), desktopTurnSettleKindWakeup, run, msg, err, noDesktop)
+	desktopTurnSettleFinish(ctx, svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, instanceID), desktopTurnSettleBotID(instanceID, effectiveTask.DesktopBotID), desktopTurnSettleKindWakeup, run, msg, err, noDesktop)
 	if err != nil {
 		return "", scheduler.AnnotateRunErrWithContext(ctx, fmt.Errorf("post scheduled bot message: %w", err))
 	}
@@ -838,19 +839,39 @@ func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, 
 // file, or no file. A look with nothing to hand over can still stay quiet.
 const desktopScheduleDeliverEachTurn = "这一轮要把上面这件事做完。这件事要求查询、生成或把文件发给这个人时，要在这一轮里重新查询并重新生成，再交付。上一轮留下的文件不能再发一次。没有变化就结束，只适用于上面没有要求交付的查看。"
 
-func desktopBotScheduleTurnText(task *scheduler.ScheduledTask, noDesktop bool) string {
+func desktopBotScheduleTurnText(task *scheduler.ScheduledTask, noDesktop bool, last string) string {
 	action := ""
 	if task != nil {
 		action = task.Action
 	}
-	return scheduledTaskPrompt(action, noDesktop) + "\n" + desktopScheduleDeliverEachTurn
+	// The rule comes under the action: the model reads it as it writes the
+	// sentence the person will get. The previous round comes last, so the
+	// model can say what changed instead of repeating what it said before.
+	text := scheduledTaskPrompt(action, noDesktop) + "\n" + desktopScheduleReplyRule
+	if strings.TrimSpace(last) == "" {
+		last = desktopScheduleLastRoundText(task)
+	}
+	if last = strings.TrimSpace(last); last != "" {
+		text += "\n上一轮你已经告诉过这个人：\n" + last
+	}
+	return text + "\n" + desktopScheduleDeliverEachTurn
+}
+
+// desktopScheduleLastRoundText is what the person was told last time. The
+// host's own status line is not part of it: the model must not learn to
+// write a fixed sentence.
+func desktopScheduleLastRoundText(task *scheduler.ScheduledTask) string {
+	if task == nil {
+		return ""
+	}
+	return desktopScheduleCleanLastRound(task.LastResult)
 }
 
 // desktopBotScheduleMessage is one occurrence of a desktop-bot timer.
 // ClientMessageID is stable for that due time, so a crash that fires the
 // same slot again replays the run instead of starting a second one.
 func desktopBotScheduleMessage(task *scheduler.ScheduledTask) agentservice.SendMessageInput {
-	return desktopBotScheduleMessageMode(task, false)
+	return desktopBotScheduleMessageMode(task, false, "")
 }
 
 // scheduleTurnHasNoDesktop reads the instance Hub already marked. A missed
@@ -867,8 +888,8 @@ func scheduleTurnHasNoDesktop(ctx context.Context, svc *agentservice.Service, pr
 	return strings.TrimSpace(inst.Metadata["hub_bot_desktop"]) == desktop.BotDesktopModeNone
 }
 
-func desktopBotScheduleMessageMode(task *scheduler.ScheduledTask, noDesktop bool) agentservice.SendMessageInput {
-	in := scheduledTaskMessageInput(task, desktopBotScheduleTurnText(task, noDesktop))
+func desktopBotScheduleMessageMode(task *scheduler.ScheduledTask, noDesktop bool, last string) agentservice.SendMessageInput {
+	in := scheduledTaskMessageInput(task, desktopBotScheduleTurnText(task, noDesktop, last))
 	due := int64(0)
 	if task != nil && task.NextRunAt != nil {
 		due = task.NextRunAt.Unix()

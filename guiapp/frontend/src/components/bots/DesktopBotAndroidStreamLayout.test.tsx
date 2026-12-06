@@ -113,6 +113,28 @@ describe('the tablet (H.264) stream box stays measurable', () => {
         expect(body).toMatch(/inset:\s*0/);
     });
 
+    it('renders the device facts as plain text, not pills like the mode buttons', async () => {
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} streamURL={streamURL} />);
+        await waitFor(() => expect(screen.getByText('1920×1200')).toBeTruthy());
+        const resolution = screen.getByText('1920×1200');
+        expect(resolution.className).toContain('desktop-bot-android__fact');
+        expect(resolution.className).not.toContain('desktop-bot-android__chip');
+        const device = screen.getByText('Android 平板');
+        expect(device.className).toContain('desktop-bot-android__fact');
+        expect(device.className).not.toContain('desktop-bot-android__chip');
+    });
+
+    it('keeps the pill styling on the alarm chips only', () => {
+        const css = workspaceCSS();
+        const fact = css.match(/\.desktop-bot-android__fact\s*\{([^}]*)\}/);
+        expect(fact).toBeTruthy();
+        const body = fact ? fact[1] : '';
+        // No wash, no border, no radius: the facts must not borrow any of
+        // the button affordances the mode buttons above them carry.
+        expect(body).not.toMatch(/background/);
+        expect(body).not.toMatch(/border/);
+    });
+
     it('keeps the device aspect on the box, and drops it in the expanded layer', async () => {
         render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} streamURL={streamURL} />);
         await waitFor(() => expect(screen.getByText('1920×1200')).toBeTruthy());

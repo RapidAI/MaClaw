@@ -87,6 +87,39 @@ func (p *publishRun) waitSuccessURL(d time.Duration) string {
 	}
 }
 
+// publishRefusalTexts: wording a site uses when it refused the content
+// (CSDN: 内容审核未通过). A refused post is not a pending one.
+var publishRefusalTexts = []string{"未通过", "审核不通过", "发布失败", "提交失败"}
+
+// notePending reads the page for the profile's pending texts once the
+// post is out. The site's own answer may name the post before its page
+// says what state that post is in: CSDN answers the publish write with
+// the post id and then moves to a success page that says 正在审核中. A
+// post that is submitted but still under review must not be reported as a
+// public post (2026-12-06).
+func (p *publishRun) notePending() {
+	if len(p.spec.PendingTexts) == 0 || p.rep.Pending != "" {
+		return
+	}
+	end := time.Now().Add(5 * time.Second)
+	for {
+		txt, _ := p.evalWithin("document.body ? document.body.innerText.slice(0, 4000) : ''", 3*time.Second)
+		if saysAny(txt, publishRefusalTexts) != "" {
+			// The site refused the content (内容审核未通过). A refused post
+			// is not "under review" and must never be reported as one.
+			return
+		}
+		if m := saysAny(txt+" "+p.toastSeen, p.spec.PendingTexts); m != "" {
+			p.rep.Pending = m
+			return
+		}
+		if time.Now().After(end) {
+			return
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+}
+
 // successPagePost reads the success page u: post id, public link, review
 // state. ok=false when no public link could be resolved (the caller then
 // reads the account's post list for it).

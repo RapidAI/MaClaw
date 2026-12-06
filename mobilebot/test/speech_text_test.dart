@@ -62,4 +62,41 @@ void main() {
     expect(out.length, lessThan(1300));
     expect(out, endsWith('完整内容请查看屏幕'));
   });
+
+  test('the voice scope reads the answer whole instead of a summary', () {
+    final body = List.generate(40, (i) => '第${i + 1}项结果都已经核对完毕。').join();
+    // On a screen the answer is summarized: the rest stays on screen.
+    final screen = planSpeech(body);
+    expect(screen.spoken, endsWith('以上是要点，完整内容请看屏幕'));
+    expect(screen.remainder, isEmpty);
+    // Heard rather than read: the whole answer is read out.
+    final voice = planSpeech(body, scope: SpeechScope.voice);
+    expect(voice.spoken, body);
+    expect(voice.remainder, isEmpty);
+    expect(voice.complete, isTrue);
+  });
+
+  test('a long voice answer keeps the rest for a continuation', () {
+    final body = List.generate(200, (i) => '第${i + 1}项结果都已经核对完毕。').join();
+    final voice = planSpeech(body, scope: SpeechScope.voice);
+    expect(voice.complete, isFalse);
+    expect(voice.remainder, isNotEmpty);
+    // The readback asks whether to keep going.
+    expect(voice.spoken, endsWith('要我继续念吗？'));
+    // The cut is at a sentence end, never mid-word.
+    final spoken = voice.spoken.replaceAll('……还有更多，要我继续念吗？', '');
+    expect(spoken, endsWith('。'));
+    // The two halves are the whole answer.
+    expect(spoken + voice.remainder, body);
+  });
+
+  test('the continue cue is exact', () {
+    expect(isContinueReadingCue('继续'), isTrue);
+    expect(isContinueReadingCue(' 继续。'), isTrue);
+    expect(isContinueReadingCue('接着念'), isTrue);
+    // "继续" about the content itself must still reach the agent.
+    expect(isContinueReadingCue('继续做上一步'), isFalse);
+    expect(isContinueReadingCue('继续读一下那个文档'), isFalse);
+    expect(isContinueReadingCue(''), isFalse);
+  });
 }

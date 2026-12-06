@@ -35,7 +35,7 @@ import { getWailsAppModule } from "../../utils/wailsAppModule";
 import { isBrowserEchoFieldLabel, stripRolePrefixForDisplay } from "./rolePrefixDisplay";
 import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
-import { completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
+import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
@@ -1956,7 +1956,28 @@ export function renderMessage(
             // A restored turn keeps resultStatus after the tool list is gone.
             // That stored outcome is still the settled check.
             const taskSettled = !taskRunning && (!!msg.toolCalls?.length || msg.resultStatus === "incomplete" || msg.resultStatus === "completed");
-            const liveTool = taskRunning ? msg.toolCalls?.[msg.toolCalls.length - 1] : undefined;
+            // The trail owns the tool rows it lists. A mirrored round carries
+            // the same call in both places, so the bubble must not paint it
+            // twice: the ticker would repeat the row the trail already shows.
+            const trailToolCallKeys = new Set<string>();
+            for (const item of msg.codingTimeline || []) {
+                if (item.kind !== "progress" || !item.content) continue;
+                // A styled tool row starts with its marker; a coding event
+                // never does. The cheap head check keeps a long trail from
+                // trimming every row on every render.
+                const head = item.content.slice(0, 12).trim();
+                if (!head.startsWith("工具") && !head.toLowerCase().startsWith("tool")) continue;
+                // Only a row the trail actually draws may own the bubble's
+                // ticker. A progress tick is not drawn, so it must not
+                // silence a call the user would otherwise see. The row is
+                // parsed once here: the trail can hold dozens of rows and
+                // this runs on every render.
+                const parsed = parseAssistantToolStatus(item.content);
+                if (!parsed || isProgressOnlyToolAction(parsed.action)) continue;
+                trailToolCallKeys.add(assistantToolCallKey(parsed));
+            }
+            const lastToolCall = taskRunning ? msg.toolCalls?.[msg.toolCalls.length - 1] : undefined;
+            const liveTool = lastToolCall && trailToolCallKeys.has(assistantToolCallKey(lastToolCall)) ? undefined : lastToolCall;
             const summaryText = taskSettled ? completedAssistantSummary(visibleReply.content, msg.resultText) : visibleReply.content;
             return (
                 <div key={msg.id} role="group" data-testid={`assistant-chat-ai-${msg.id}`} aria-label={localizeText(lang, "AI assistant message", "AI 助手消息")} className="aamd-msg-ai">
@@ -2096,7 +2117,11 @@ export function renderMessage(
                             // The strip is the only live tool. It keeps the latest call, then hides when the task settles.
                             // Anchors stay in the stored transcript. This renderer paints text nodes, so an
                             // HTML comment is visible. Drop it unless a row is actually placed from it.
-                            const toolCalls = taskSettled || liveTool ? undefined : msg.toolCalls;
+                            // The trail lists a call as a row; the bubble lists it
+                            // as a call record. A call the trail already shows is
+                            // dropped here, so one tool never appears twice.
+                            const bubbleToolCalls = msg.toolCalls?.filter((call) => !trailToolCallKeys.has(assistantToolCallKey(call)));
+                            const toolCalls = liveTool || taskSettled ? undefined : bubbleToolCalls;
                             let bodyContent = formattedContent;
                             if (!toolCalls?.length && formattedContent.includes("maclaw-tool:")) {
                                 bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();

@@ -26,8 +26,14 @@ Future<String?> speakReplyReadback(
   String markdown, {
   required void Function() onDone,
   FlutterTts? Function()? systemTts,
+  SpeechScope scope = SpeechScope.screen,
+  void Function(String remainder)? onRemainder,
 }) async {
-  final text = plainTextForSpeech(markdown);
+  final plan = planSpeech(markdown, scope: scope);
+  final text = plan.spoken;
+  // The voice scope stops early and asks whether to keep reading. The caller
+  // keeps the rest, so the next words can be "keep going".
+  onRemainder?.call(plan.remainder);
   if (text.trim().isEmpty) {
     onDone();
     return '';

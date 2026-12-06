@@ -11,6 +11,14 @@
   "errorRoomNotFound": "找不到這個房間",
   "backToRooms": "返回房間列表",
   "errorTaskNotFound": "找不到這個遠程任務",
+  "deepLinkUnsupported": "這個連結指向的內容打不開",
+  "backToHome": "回到首頁",
+  "deepLinkLoadFailed": "打不開：{reason}",
+  "@deepLinkLoadFailed": {
+    "placeholders": {
+      "reason": {}
+    }
+  },
   "backToRemote": "返回遠程控制",
   "settingsLanguage": "語言 / Language",
   "languageSystem": "跟隨系統",
@@ -485,6 +493,7 @@
   "chatListenLocal": "聆聽中…·本地識別",
   "chatRecognizingSystem": "識別中…·系統識別",
   "chatRecognizingLocal": "識別中…·本地識別",
+  "chatPreparingModel": "正在準備本地模型…",
   "chatListenFallbackLocal": "系統識別不可用，已轉本地識別",
   "talkHoldToSpeak": "按住說話",
   "talkReleaseToSend": "鬆開發送",
@@ -678,6 +687,36 @@
     }
   },
   "asstNoWeb": "未聯網，僅基於模型知識",
+  "asstTaskQueued": "排隊中",
+  "asstTaskRunning": "進行中",
+  "asstTaskCancelled": "已取消",
+  "asstTaskLost": "後台任務已失聯",
+  "vsDiagnostics": "診斷",
+  "vsDiagEmpty": "還沒有記錄——先說一句話，或讓助手讀一段回覆。",
+  "vsDiagRtf": "即時率",
+  "vsDiagInfer": "推理耗時",
+  "vsDiagReady": "合成就緒",
+  "vsDiagSpeed": "合成速度（字/秒）",
+  "vsDiagClear": "清空",
+  "vsDiagBackend": "後端",
+"vsAccelTitle": "硬體加速",
+"vsAccelAuto": "自動",
+"vsAccelCpu": "CPU",
+"vsAccelNpu": "NPU",
+"vsAccelNpuNotActive": "NPU 未生效，目前跑的是 {backend}",
+  "vsAccelSaveFailed": "偏好沒能儲存到本地引擎，這一檔沒有生效。",
+  "vsAccelFirstRunHint": "首次用本地辨識會先編譯加速模型，要等一會兒；想立刻開始就先選 CPU。CPU 會一直用到你改回自動或 NPU。",
+  "vsLiveTranscript": "即時轉寫",
+  "vsLiveTranscriptHint": "助手頁說話時，辨識出的文字即時顯示在聊天裡（系統辨識可用）",
+"@vsAccelNpuNotActive": {
+  "placeholders": {
+    "backend": {
+      "type": "String"
+    }
+  }
+},
+  "asstEngineLocal": "本地識別",
+
   "asstToolCalled": "呼叫 {name}",
   "@asstToolCalled": {
     "placeholders": {
@@ -702,6 +741,11 @@
   "asstSessionDelete": "刪除",
   "asstSessionDeleteConfirm": "刪除這個會話？此操作不可撤銷。",
   "asstSessionNameHint": "會話名稱",
+  "asstSessionPin": "置頂",
+  "asstSessionUnpin": "取消置頂",
+  "asstSessionPinned": "已置頂",
+  "asstSessionLoadEarlier": "載入更早",
+  "asstSessionLoadEarlierFailed": "載入更早的歷史失敗",
   "asstSessionMain": "主會話",
   "asstSessionMessages": "{n} 條討息",
   "@asstSessionMessages": {
@@ -758,7 +802,9 @@
   "voiceStageUnpackVoices": "解壓音色包",
   "voiceStageReady": "就緒",
   "voiceStageDownloadSenseVoice": "下載 SenseVoice 模型",
-  "voiceStageDownloadFailedRetry": "下載失敗，稍後在語音引擎裏重試：{error}",
+  "voiceStageDownloadFailed": "下載失敗：{error}",
+  "voiceModelLoadTimeout": "本地模型載入逾時，可稍後重試或改用系統辨識",
+  "voiceTranscribeTimeout": "本地辨識逾時，請再說一次",
   "wakeNodeOffline": "這臺內網電腦暫時連不上",
   "wakeNoFreeDisplay": "沒有空閒的屏幕，請稍後再試",
   "wakeTimeout": "等了一分鐘電腦仍沒有起來",
@@ -780,6 +826,7 @@
   "speechCodeOnScreen": "，代碼內容見屏幕，",
   "speechSummaryEnd": "……以上是要點，完整內容請看屏幕",
   "speechReplyTooLong": "……回覆較長，完整內容請查看屏幕",
+  "speechMoreToRead": "……還有更多，要我繼續念嗎？",
   "updateDownloadFailed": "下載更新包失敗：{error}",
   "requestFailedShort": "請求失敗",
   "assistantAttachQuery": "請閱讀並總結這個附件。",

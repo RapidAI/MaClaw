@@ -106,6 +106,9 @@
     justify-content: space-between;
     gap: 12px;
     min-width: 0;
+    /* 列表最窄只有 240px，标题加上 新建/设置/重置 放不下一行。允许操作区
+       换到第二行（靠右），而不是把按钮挤出面板。 */
+    flex-wrap: wrap;
 }
 
 .desktop-bot-workspace__bar h1 {
@@ -285,6 +288,8 @@
     align-items: center;
     gap: 8px;
     flex: 0 0 auto;
+    /* 换行时靠右，不贴着标题。 */
+    margin-left: auto;
 }
 
 .desktop-bot-workspace__create {
@@ -329,6 +334,36 @@
 
 .desktop-bot-workspace__create:focus-visible,
 .desktop-bot-workspace__settings:focus-visible {
+    outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
+    outline-offset: 2px;
+}
+
+/* 「按名字排序」：只有排过序才出现，点一下回到默认的名字顺序。
+   列表最窄只有 240px，标题栏放不下文字，所以做成图标按钮（和行尾 ⋯ 一样宽），
+   名字与提示放在 aria-label 和 title 上。 */
+.desktop-bot-workspace__sort-by-name {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--theme-text-muted, #98a2b3);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+
+.desktop-bot-workspace__sort-by-name:hover {
+    background: color-mix(in srgb, var(--theme-text-primary, #101828) 8%, transparent);
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-workspace__sort-by-name:focus-visible {
     outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
     outline-offset: 2px;
 }
@@ -477,15 +512,21 @@
 }
 
 .desktop-bot-workspace__state i {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--theme-success, #12b76a);
+    flex: 0 0 auto;
 }
 
+/* 正在干活的那盏灯：实心内核 + 一圈向外扩散的环，内核同时轻轻呼吸。
+   单靠一个 7px 的点在整列名字里几乎看不见，环把「它在动」这件事说出来，
+   内核的呼吸让静止的一眼也认得出。 */
 .desktop-bot-workspace__state.is-working i {
     background: var(--theme-warning, #b45309);
-    animation: desktop-bot-pulse 1.4s ease-in-out infinite;
+    animation:
+        desktop-bot-live-ring 1.8s ease-out infinite,
+        desktop-bot-live-core 1.8s ease-in-out infinite;
 }
 
 .desktop-bot-workspace__state.is-working {
@@ -497,10 +538,87 @@
     50% { opacity: 0.35; }
 }
 
+/* 扩散的环：从内核大小涨开，尾迹淡掉，再重新开始。 */
+@keyframes desktop-bot-live-ring {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--theme-warning, #b45309) 55%, transparent); }
+    70% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--theme-warning, #b45309) 0%, transparent); }
+    100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--theme-warning, #b45309) 0%, transparent); }
+}
+
+/* 内核的呼吸：慢半拍，和环错开，两个动作叠起来才像在做事。 */
+@keyframes desktop-bot-live-core {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.28); }
+}
+
+/* 「减少动态效果」下：环不扩散、内核不呼吸，改成一层静止的光晕。
+   灯不能直接关掉——「哪个 MBot 在忙」必须一眼看得出来；
+   但扩散的环本身也是动，同样要去掉。 */
+@media (prefers-reduced-motion: reduce) {
+    .desktop-bot-workspace__state.is-working i,
+    .desktop-bot-chat__status.is-working i {
+        animation: none;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-warning, #b45309) 35%, transparent);
+    }
+}
+
 .desktop-bot-workspace__action-icon {
     display: block;
     width: 14px;
     height: 14px;
+}
+
+/* 行首拖动手柄：默认低调，悬停或聚焦时完全显形。
+   键盘也能用：手柄拿到焦点后，上下方向键把这一行挪一格。 */
+.desktop-bot-workspace__grip {
+    flex: 0 0 auto;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 24px;
+    margin: 0 2px 0 6px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--theme-text-muted, #98a2b3);
+    cursor: grab;
+    opacity: 0.4;
+    touch-action: none;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.desktop-bot-workspace__row:hover .desktop-bot-workspace__grip,
+.desktop-bot-workspace__row:focus-within .desktop-bot-workspace__grip {
+    opacity: 1;
+}
+
+.desktop-bot-workspace__grip:hover {
+    background: color-mix(in srgb, var(--theme-text-primary, #101828) 8%, transparent);
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-workspace__grip:active {
+    cursor: grabbing;
+}
+
+.desktop-bot-workspace__grip:focus-visible {
+    outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
+    outline-offset: 2px;
+    opacity: 1;
+}
+
+/* 正在拖的那一行抬起来一点：指针走到别的行上时，看得出手里拿的是谁。 */
+.desktop-bot-workspace__row.is-dragging {
+    opacity: 0.92;
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 45%, transparent);
+    box-shadow: 0 6px 18px rgba(16, 24, 40, 0.16);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__row.is-dragging {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 /* 行尾 ⋯ 按钮：hover/聚焦/选中行浮现，其余时候占位但看不见、不吃点击。 */
@@ -1543,8 +1661,8 @@
 }
 
 .desktop-bot-chat__status i {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--theme-success, #12b76a);
     flex: 0 0 auto;
@@ -1556,7 +1674,9 @@
 
 .desktop-bot-chat__status.is-working i {
     background: var(--theme-warning, #b45309);
-    animation: desktop-bot-pulse 1.4s ease-in-out infinite;
+    animation:
+        desktop-bot-live-ring 1.8s ease-out infinite,
+        desktop-bot-live-core 1.8s ease-in-out infinite;
 }
 
 .desktop-bot-chat__ops {
@@ -3909,6 +4029,40 @@
         grid-column: 3;
         grid-row: 1;
         width: 400px;
+    }
+}
+
+/* list-pane collapsed (MBot 页签的侧栏折叠按钮 / Ctrl+Shift+B): the whole left
+   toolbar — nav rail AND this list — tucks away and the chat takes the freed
+   width. The pane stays mounted (display:none), so scroll position and row
+   menus come back untouched when it expands again. The divider is absolutely
+   positioned at the list edge, so it must hide with the list. Placed BEFORE
+   the narrow-panel block: its "list stays" test slices everything from that
+   marker to EOF, and the collapsed rules hide the list on purpose. Specificity
+   beats every non-collapsed rule, so order only keeps that test honest. */
+.desktop-bot-workspace.is-list-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+}
+.desktop-bot-workspace.is-list-collapsed .desktop-bot-workspace__list-pane,
+.desktop-bot-workspace.is-list-collapsed .desktop-bot-workspace__resize {
+    display: none;
+}
+@media (min-width: 1181px) {
+    .desktop-bot-workspace.is-list-collapsed:has(.desktop-bot-panel) {
+        grid-template-columns: minmax(0, 1fr) 400px;
+    }
+    /* The open-panel rule pins the panel to column 3; with the list track gone
+       the chat fills column 1 and the panel moves to column 2. */
+    .desktop-bot-workspace.is-list-collapsed .desktop-bot-panel {
+        grid-column: 2;
+        grid-row: 1;
+    }
+}
+@media (max-width: 1180px) {
+    .desktop-bot-workspace.is-list-collapsed .desktop-bot-panel {
+        /* The overlay width subtracts the hidden list track; without the list
+           it may span the full workspace again. */
+        width: min(400px, 100%);
     }
 }
 
@@ -7239,6 +7393,24 @@ button.desktop-bot-feed__file {
     justify-content: center;
 }
 
+/* Device name and resolution are captions, not controls: they used to wear
+   the same wash, border and 999px radius as the mode buttons above, so the
+   row read as one more button. They are plain muted text now, joined by a
+   middot, leaving every pill affordance to the real buttons. */
+.desktop-bot-android__fact {
+    color: var(--theme-text-muted, #667085);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.desktop-bot-android__fact + .desktop-bot-android__fact::before {
+    content: '·';
+    margin-right: 6px;
+}
+
+/* Pill styling is for the alarm chips only (stale picture / lost keystroke).
+   The device facts above dropped this class for exactly that reason — and
+   danger red is its own language, it never reads as a button. */
 .desktop-bot-android__chip {
     padding: 2px 10px;
     border-radius: 999px;
@@ -7496,6 +7668,10 @@ button.desktop-bot-feed__file {
     background: rgba(255, 255, 255, 0.12);
     border-color: rgba(255, 255, 255, 0.28);
     color: #e7edf3;
+}
+
+.desktop-bot-android.is-expanded .desktop-bot-android__fact {
+    color: rgba(231, 237, 243, 0.72);
 }
 
 .desktop-bot-android.is-expanded .desktop-bot-android__chip.is-stale {

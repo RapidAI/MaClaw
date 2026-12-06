@@ -13,16 +13,65 @@
       .tcp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 0 0 8px 2px; letter-spacing: 0.02em; }
       .tcp-bubble { width: 720px; max-width: 100%; box-sizing: border-box; padding: 14px 18px; border-radius: 14px; border: 1px solid var(--theme-border, #d5e0ef); background: var(--theme-surface, #fff); }
       .tcp-trail { width: 720px; max-width: 100%; box-sizing: border-box; padding: 14px 18px; border-radius: 14px; border: 1px solid var(--theme-border, #d5e0ef); background: var(--theme-surface, #fff); }
+      /* The long thought is ~16k characters; keep the preview page readable. */
+      .tcp-long { max-height: 340px; overflow-y: auto; }
+      #preview-hint { max-width: 720px; margin: 48px auto; padding: 18px 20px; border: 1px solid #d5e0ef; border-radius: 14px; background: #fff; color: #24364e; font: 14px/1.6 system-ui, sans-serif; }
+      #preview-hint b { padding: 1px 5px; border-radius: 4px; background: #f1f4f9; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 500; }
+      #preview-hint a { color: #2f78d0; }
     </style>
 </head>
 <body>
+<div id="root"></div>
+<!-- The entry below is a TSX module: the browser cannot execute it on its
+     own, so opening this file directly (file:// or plain http) paints an
+     empty page. Say so instead of leaving a blank screen. -->
+<div id="preview-hint" hidden>
+  <strong>请用 vite dev 打开这个预览</strong>
+  <p>本页挂的是 <b>src/dev/thinkingProcessPreview.tsx</b>，浏览器不能直接执行 TSX。<br>在 <b>guiapp/frontend</b> 下运行 <b>npx.cmd vite --port 5190 --strictPort</b>，然后打开 <a href="http://localhost:5190/thinking-process-preview.html">http://localhost:5190/thinking-process-preview.html</a>。</p>
+</div>
 <script>
   window.__MACLAW_LAST_ERROR = '';
   window.addEventListener('error', function (ev) {
     window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
   });
+  // The notice is a fallback, not a claim: it appears when the module did
+  // not paint, and it goes away again as soon as the preview renders. A cold
+  // vite start (it optimizes the deps on the first request) must not leave
+  // the notice behind.
+  (function () {
+    var hint = document.getElementById('preview-hint');
+    var root = document.getElementById('root');
+    if (!hint || !root) return;
+    var moduleState = 'pending';
+    var timer = 0;
+    var observer = new MutationObserver(function () {
+      if (root.children.length > 0) {
+        hint.hidden = true;
+        clearInterval(timer);
+      }
+    });
+    observer.observe(root, { childList: true });
+    var ticks = 0;
+    timer = setInterval(function () {
+      ticks += 1;
+      if (root.children.length > 0) { hint.hidden = true; clearInterval(timer); return; }
+      // A failed module never paints, a loaded one that painted nothing threw
+      // while evaluating, and a request that never settles is a hung load.
+      if (moduleState === 'failed' || moduleState === 'loaded' || ticks > 8) {
+        hint.hidden = false;
+        clearInterval(timer);
+      }
+    }, 1000);
+    window.__MACLAW_PREVIEW_MODULE_FAILED = function () {
+      moduleState = 'failed';
+      hint.hidden = false;
+      clearInterval(timer);
+    };
+    window.__MACLAW_PREVIEW_MODULE_LOADED = function () { moduleState = 'loaded'; };
+  })();
 </script>
-<div id="root"></div>
-<script src="./src/dev/thinkingProcessPreview.tsx" type="module"></script>
+<script src="./src/dev/thinkingProcessPreview.tsx" type="module"
+        onload="window.__MACLAW_PREVIEW_MODULE_LOADED &amp;&amp; window.__MACLAW_PREVIEW_MODULE_LOADED();"
+        onerror="window.__MACLAW_PREVIEW_MODULE_FAILED &amp;&amp; window.__MACLAW_PREVIEW_MODULE_FAILED();"></script>
 </body>
 </html>
