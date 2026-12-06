@@ -101,8 +101,8 @@ else
       cloned=1
       break
     fi
+    echo "clone failed (attempt $attempt/3)"
     attempt=$((attempt + 1))
-    echo "clone failed, retry $attempt/3"
     sleep 10
   done
   if [ "$cloned" != "1" ]; then
@@ -120,7 +120,7 @@ if [ "$head" != "$want" ]; then
 fi
 ```
 
-不要换远程地址。目录属主和当前用户不一致时，git 会拒绝更新，所以上面的命令带了 `safe.directory=/opt/maclaw-src`。已有的 tag 用 `+` 强制更新，避免第二次安装被「would clobber existing tag」拦住。`reset` 指向这个 tag 剥开后的提交，不要用 `FETCH_HEAD`：浅克隆里它可能仍是旧的 `main`。核对 `HEAD` 和这个提交一致后再编译。没有 tag 时停下来，不要改去拉 `main`。克隆会因为链路抖动中断，脚本重试三次，三次都失败才停。
+不要换远程地址。目录属主和当前用户不一致时，git 会拒绝更新，所以上面的命令带了 `safe.directory=/opt/maclaw-src`。已有的 tag 用 `+` 强制更新，避免第二次安装被「would clobber existing tag」拦住。`reset` 指向这个 tag 剥开后的提交，不要用 `FETCH_HEAD`：浅克隆里它可能仍是旧的 `main`。核对 `HEAD` 和这个提交一致后再编译。没有 tag 时停下来，不要改去拉 `main`。克隆会因为链路抖动中断，脚本重试三次，三次都失败才停；这时先查这台机器到 GitHub 的连通性，不要改去拉 `main`。Hub 的构建号变了以后要推一个同名 tag（`V<版本>.<构建号>`），否则新装会停在「no source tag at or above hub build」这一步。
 
 编译时加 `-buildvcs=false`。Go 自己会调用 git 读取版本信息，不会带上面的 `safe.directory`，目录属主不一致时编译会失败。
 
