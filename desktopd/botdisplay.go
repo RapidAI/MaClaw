@@ -126,7 +126,14 @@ func (s *Service) ensureBotScreen(ctx context.Context, spec Spec) error {
 		defer timer.Stop()
 		var last error
 		for {
-			out, execErr := s.docker(ctx, "exec", name, "python3", "/desktop_supervisor.py", "ensure", key)
+			// A bot that shares its owner's container needs a proxy of
+			// its own: the URL is handed over with the screen, so that
+			// browser leaves the machine by the bot's route.
+			args := []string{"exec", name, "python3", "/desktop_supervisor.py", "ensure", key}
+			if proxyURL := s.botProxyURL(desktop.BotDesktopUser(spec.UserID, spec.BotID)); proxyURL != "" {
+				args = append(args, proxyURL)
+			}
+			out, execErr := s.docker(ctx, args...)
 			if execErr == nil {
 				if _, parseErr := desktop.ParseEnsure(out); parseErr != nil {
 					return parseErr

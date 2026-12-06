@@ -658,8 +658,20 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "boot":
         print(json.dumps(boot_restore(), sort_keys=True))
         return 0
-    if len(argv) != 3 or argv[1] != "ensure":
-        print("usage: desktop_supervisor.py ensure <user-key>", file=sys.stderr)
+    if len(argv) == 4 and argv[1] == "bot-proxy":
+        key = argv[2]
+        if not valid_key(key):
+            print("invalid user key", file=sys.stderr)
+            return 2
+        if not is_bot_key(key):
+            print("invalid bot key", file=sys.stderr)
+            return 2
+        with desktop_lock():
+            result = set_bot_proxy(key, argv[3])
+        print(json.dumps(result))
+        return 0
+    if len(argv) not in (3, 4) or argv[1] != "ensure":
+        print("usage: desktop_supervisor.py ensure <user-key> [proxy-url]", file=sys.stderr)
         return 2
     key = argv[2]
     if not valid_key(key):
@@ -669,8 +681,9 @@ def main(argv):
     if owner and key != owner and not is_bot_key(key):
         print("desktop data belongs to another user", file=sys.stderr)
         return 2
+    proxy = argv[3].strip() if len(argv) == 4 else ""
     with desktop_lock():
-        result = ensure(key)
+        result = ensure(key, proxy)
     print(json.dumps(result))
     return 0
 
@@ -703,7 +716,10 @@ def boot_restore():
             continue
         try:
             with desktop_lock():
-                ensure_bot(key)
+                # The bot keeps the proxy of its own across a container
+                # restart: the host may not be there to hand it over
+                # again, and the registry already knows it.
+                ensure_bot(key, stored_bot_proxy(key))
             restored.append(key)
         except (Exception, SystemExit) as exc:
             failed[key] = str(exc)[:200]
@@ -763,11 +779,16 @@ def in_tool_workspace():
     return b"sleep infinity" in entry and b"desktop_supervisor" not in entry
 
 
-def ensure(key):
+def ensure(key, proxy=""):
     if in_tool_workspace():
         return {"display": "", "cdp_port": 0, "token": "", "skipped": "workspace"}
     if is_bot_key(key):
-        return ensure_bot(key)
+        return ensure_bot(key, proxy)
+    if (proxy or "").strip():
+        # Only a bot has a proxy of its own. The owner's browser shares the
+        # container's proxy with every other bot, and a proxy meant for one
+        # bot must never reach it.
+        log_event("proxy_ignored", key=key, reason="not a bot")
     ensure_apt_config()
     try:
         install_browser_integration()
@@ -1344,12 +1365,14 @@ def desktop_env(display):
     return env
 
 
-def browser_argv(profile, chrome_port, bot=False):
+def browser_argv(profile, chrome_port, bot=False, proxy=""):
     """The one browser of this desktop: the agent's CDP and the person's window.
 
     Every other way to open a browser here (panel launcher, menu, xdg-open,
     x-www-browser) goes through open_shared_browser, which joins this
     process with the same --user-data-dir instead of starting a second one.
+    The proxy argument gives this browser a route of its own; without it the
+    browser follows the container's proxy like every other screen.
     """
     # No start URL. A blank page would cover the restored tabs, and the
     # website login lives in this profile.
@@ -1370,7 +1393,7 @@ def browser_argv(profile, chrome_port, bot=False):
         "--remote-debugging-port=%d" % chrome_port,
         "--remote-allow-origins=*",
         "--start-maximized",
-    ] + (BOT_BROWSER_FLAGS if bot else []) + browser_test_type_flags() + browser_proxy_flags()
+    ] + (BOT_BROWSER_FLAGS if bot else []) + browser_test_type_flags() + browser_proxy_flags(proxy)
 
 
 def browser_test_type_flags():
@@ -1386,33 +1409,88 @@ def browser_test_type_flags():
     return ["--test-type"]
 
 
-def browser_proxy_flags():
-    """Chromium proxy flags derived from the container's proxy environment.
+def proxy_target(url, require_port=False):
+    """The host:port a usable http proxy URL points at, "" when it is not usable.
+
+    Chromium's --proxy-server names the proxy itself, so only a plain http
+    proxy works here and the URL must carry a host. Userinfo is dropped:
+    Chromium never takes credentials from that flag, so a proxy that needs
+    them cannot be used this way. require_port is for a proxy that is
+    addressed by a port of its own, like a bot's own entry on the host's
+    proxy: without that port the URL is not the route it claims to be.
+    """
+    parsed = urlsplit(url or "")
+    if parsed.scheme != "http" or not parsed.hostname:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if require_port and not port:
+        return ""
+    host = parsed.hostname
+    if port:
+        host += ":%d" % port
+    return host
+
+
+def browser_env_proxy():
+    """The proxy URL the container's environment asks for, "" when it has none.
+
+    The first variable that carries a value wins, as it always did: an
+    unusable value there means the browser runs without a proxy, not that
+    the next variable is tried.
+    """
+    for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def proxy_log_value(url):
+    """The proxy host without its credentials, for a log line."""
+    try:
+        parsed = urlsplit(url or "")
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return "invalid"
+    if port:
+        host += ":%d" % port
+    return host or "invalid"
+
+
+def usable_proxy(proxy=""):
+    """The proxy URL when it is a usable http proxy URL, "" otherwise.
+
+    A malformed URL must not stop a browser from starting: it is dropped
+    with a log line and the container's proxy applies as before.
+    """
+    value = (proxy or "").strip()
+    if not value:
+        return ""
+    if proxy_target(value, require_port=True):
+        return value
+    log_event("browser_proxy_invalid", proxy=proxy_log_value(value))
+    return ""
+
+
+def browser_proxy_flags(proxy=""):
+    """Chromium proxy flags for this browser.
 
     desktopd can inject HTTP(S)_PROXY into the container when the desktops
     egress through a proxy. Chromium does not read those variables, and it
     never takes credentials from --proxy-server, so userinfo is dropped here;
     the proxy desktopd points the container at must not need them.
-    Without a proxy in the environment there are no extra flags.
+    A bot can be given a proxy of its own so its traffic is told apart from
+    its owner's; that explicit URL replaces the container's one for this
+    browser only. Without a proxy there are no extra flags.
     """
-    proxy = ""
-    for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            proxy = value
-            break
-    if not proxy:
+    resolved = usable_proxy(proxy) or browser_env_proxy()
+    host = proxy_target(resolved)
+    if not host:
         return []
-    parsed = urlsplit(proxy)
-    if parsed.scheme != "http" or not parsed.hostname:
-        return []
-    try:
-        port = parsed.port
-    except ValueError:
-        return []
-    host = parsed.hostname
-    if port:
-        host += ":%d" % port
     bypass = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
     rules = [rule.strip() for rule in bypass.replace(";", ",").split(",") if rule.strip()]
     rules.append("<local>")
@@ -1477,14 +1555,20 @@ def write_browser_prefs(profile):
         pass
 
 
-def start_browser(key, profile, env, log, chrome_port, bot=False):
+def start_browser(key, profile, env, log, chrome_port, bot=False, proxy=""):
+    """Start this screen's Chromium.
+
+    The proxy argument gives this browser a route of its own: a bot with a
+    proxy entry of its own must not share the container's route with the
+    owner's browser.
+    """
     env = dict(env)
     # /etc/chromium.d/zz-maclaw-shared-browser sends every other chromium
     # start to open_shared_browser. This is the start it must let through.
     env[SUPERVISED_BROWSER_ENV] = "1"
     log_signin(key, "start: before browser", browser=False)
     write_browser_prefs(profile)
-    spawn(browser_argv(profile, chrome_port, bot), env, log)
+    spawn(browser_argv(profile, chrome_port, bot, proxy), env, log)
     # The launcher pid can exit. Only the process that still has this profile
     # open is the browser with the website login.
     wait_for(lambda: browser_pid(profile) and port_open(chrome_port), "chromium profile %s" % profile)
@@ -6593,7 +6677,15 @@ def prune_bots(keep):
     return released
 
 
-def ensure_bot(key):
+def ensure_bot(key, proxy=""):
+    """Open this bot's screen and give it the proxy it must use.
+
+    The proxy argument is this bot's own proxy entry: it is stored in the
+    bot's registry entry and used for this browser only, so the owner's
+    browser and the owner's other bots keep the container's proxy. An empty
+    or unusable argument clears the stored proxy, and the bot then shares
+    the container's proxy with the owner's browser.
+    """
     if in_tool_workspace():
         return {"display": "", "cdp_port": 0, "token": "", "skipped": "workspace"}
     registry = load_registry()
@@ -6628,15 +6720,145 @@ def ensure_bot(key):
     if not token or not valid_key(token):
         entry["token"] = secrets.token_hex(16)
     token = entry["token"]
+    route = usable_proxy(proxy)
+    if route:
+        entry["proxy"] = route
+    else:
+        entry.pop("proxy", None)
     save_registry(registry)
     ensure_gates()
     if not desktop_running(key):
         evict_bots(key)
+        # The proxy stored just above is the one this browser must use.
         start_bot_desktop(key, display)
     else:
         ensure_bot_panel(key, display)
+        # Chromium reads --proxy-server only when it starts, so a changed
+        # route needs a new browser process.
+        if bot_proxy_changed(key, display, route):
+            restart_bot_browser(key, display, route)
     ensure_watch(key, display)
     touch_bot_file(key, "activity", force=True)
+    return {"display": ":%d" % display, "cdp_port": proxy_port(DISPLAY_MIN), "token": token}
+
+
+def stored_bot_proxy(key):
+    """The proxy this bot uses on its own, "" when it uses the container's.
+
+    The entry may come from an older supervisor and carry no proxy field at
+    all; that is the same as no proxy of its own.
+    """
+    entry = (load_registry().get("users", {}) or {}).get(key) or {}
+    value = entry.get("proxy")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def browser_proxy_of(profile):
+    """The --proxy-server URL the running Chromium of this profile uses, "" for none.
+
+    The running command line is the truth about the route: Chromium reads
+    --proxy-server only when it starts, so the registry and the browser can
+    disagree.
+    """
+    pid = browser_pid(profile)
+    if not pid:
+        return ""
+    try:
+        parts = (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return ""
+    for part in parts:
+        if part.startswith(b"--proxy-server="):
+            return part.split(b"=", 1)[1].decode("utf-8", "replace")
+    return ""
+
+
+def proxy_flag_value(proxy=""):
+    """The --proxy-server URL a browser with this proxy would run with, "" for none."""
+    host = proxy_target(usable_proxy(proxy) or browser_env_proxy())
+    return "http://%s" % host if host else ""
+
+
+def bot_proxy_changed(key, display, proxy=""):
+    """True when the running browser of this bot uses another route than it should.
+
+    Chromium reads --proxy-server only when it starts, so a changed proxy
+    needs a new browser process. The running command line decides, not the
+    registry: an entry can be newer than the browser, and a bot can have
+    been started before it had a proxy of its own.
+    """
+    profile = profile_for(key, display)
+    if profile is None:
+        return False
+    if not browser_pid(profile):
+        return False
+    return browser_proxy_of(profile) != proxy_flag_value(proxy)
+
+
+def restart_bot_browser(key, display, proxy=""):
+    """Re-open this bot's Chromium so a new proxy really takes effect.
+
+    Only the Chromium of this display is killed: the X server, the window
+    manager and the panel stay up, and the browser opens the same working
+    copy again, so the website logins survive. The gate token is not
+    touched, so the host keeps talking to the same screen.
+    """
+    profile = profile_for(key, display)
+    if profile is None:
+        return False
+    pid = browser_pid(profile)
+    if not pid:
+        return False
+    log_event("browser_restart", key=key, display=display, proxy=proxy_log_value(proxy))
+    kill_pid(pid)
+    release_profile_lock(profile)
+    home = ROOT / key
+    home.mkdir(mode=0o700, exist_ok=True)
+    env = desktop_env(display)
+    pids = current_pids(key, display)
+    bus = Path("/tmp/.maclaw-dbus-%d" % display)
+    if pid_alive(pids.get("dbus")) and bus.exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
+    log = open(home / "desktop.log", "ab")
+    try:
+        start_browser(key, profile, env, log, chrome_cdp_port(display), bot=True, proxy=proxy)
+    finally:
+        log.close()
+    pids = current_pids(key, display)
+    pids["chromium"] = browser_pid(profile)
+    write_pids(key, pids)
+    return True
+
+
+def set_bot_proxy(key, proxy=""):
+    """Store this bot's own proxy and re-open its browser when the route changed.
+
+    Only a bot that is already running is re-opened: this command never
+    opens a screen of its own, unlike ensure. A bot that is not running
+    picks the proxy up the next time it is ensured.
+    """
+    registry = load_registry()
+    users = registry.setdefault("users", {})
+    entry = users.get(key)
+    if not entry or not entry.get("display"):
+        return {"display": "", "cdp_port": 0, "token": ""}
+    route = usable_proxy(proxy)
+    if route:
+        entry["proxy"] = route
+    else:
+        entry.pop("proxy", None)
+    token = entry.get("token")
+    if not token or not valid_key(token):
+        token = secrets.token_hex(16)
+        entry["token"] = token
+    save_registry(registry)
+    try:
+        display = int(entry.get("display") or 0)
+    except (TypeError, ValueError):
+        display = 0
+    if display and desktop_running(key) and bot_proxy_changed(key, display, route):
+        restart_bot_browser(key, display, route)
+    log_event("bot_proxy_set", key=key, display=display, proxy=proxy_log_value(route))
     return {"display": ":%d" % display, "cdp_port": proxy_port(DISPLAY_MIN), "token": token}
 
 
@@ -6672,7 +6894,14 @@ def evict_bots(current):
         running.remove(victim)
 
 
-def start_bot_desktop(key, display):
+def start_bot_desktop(key, display, proxy=""):
+    """Start this bot's screen: X, the panel, and its own Chromium.
+
+    The proxy argument wins over the proxy stored for this bot, so a caller
+    that knows the route passes it directly; without it the stored one is
+    used, and a bot without one shares the container's proxy with its owner.
+    """
+    route = (proxy or "").strip() or stored_bot_proxy(key)
     log_event("display_start", key=key, display=display, kind="bot")
     home = ROOT / key
     home.mkdir(mode=0o700, exist_ok=True)
@@ -6710,7 +6939,7 @@ def start_bot_desktop(key, display):
         pids["fluxbox"] = spawn(wm, env, log).pid
     write_pids(key, pids)
     ensure_bot_panel(key, display, pids, log)
-    start_browser(key, profile, env, log, chrome_port, bot=True)
+    start_browser(key, profile, env, log, chrome_port, bot=True, proxy=route)
     restore_page_login_background(key)
     pids["chromium"] = browser_pid(profile)
     write_pids(key, pids)

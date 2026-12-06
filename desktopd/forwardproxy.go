@@ -92,6 +92,56 @@ type ProxyConfig struct {
 // 18082 is the next port so an operator can firewall the two independently.
 const DefaultForwardProxyAddr = ":18082"
 
+// ProxyRouteKey names the desktop a listener's traffic belongs to. A
+// listener with a key routes by that desktop instead of by the address the
+// connection comes from: a bot that shares its owner's container needs
+// such a listener, because its address is the account's address.
+type ProxyRouteKey struct {
+	// TenantID is the tenant the desktop belongs to.
+	TenantID string
+	// UserID is the desktop user: the account's own, or the bot's own
+	// desktop user for an isolated bot.
+	UserID string
+}
+
+// proxyRouteOwnerKey carries the listener's desktop from the accepted
+// connection into the request that serves it.
+type proxyRouteOwnerKey struct{}
+
+// errProxyAddrInUse is returned when a listen address is already served by
+// this proxy. A bot's own entry must not share a port with another bot, so
+// the caller takes the next free port instead.
+var errProxyAddrInUse = errors.New("forward proxy address is already in use")
+
+// routeListener is a listener that knows which desktop the traffic on it
+// belongs to. The connections it accepts carry that key.
+type routeListener struct {
+	net.Listener
+	key ProxyRouteKey
+}
+
+func (l *routeListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &routeConn{Conn: conn, key: l.key}, nil
+}
+
+// routeConn is one connection of a route listener. It carries the desktop
+// the traffic belongs to.
+type routeConn struct {
+	net.Conn
+	key ProxyRouteKey
+}
+
+// tunnelPeer is the client of one open tunnel: the address it came from
+// and the desktop it belongs to.
+type tunnelPeer struct {
+	IP  string
+	Key ProxyRouteKey
+}
+
 // ForwardProxy is one desktopd's outbound proxy server.
 type ForwardProxy struct {
 	cfg       ProxyConfig
@@ -108,14 +158,14 @@ type ForwardProxy struct {
 	direct    []string
 
 	mu sync.Mutex
-	// tunnel maps each open CONNECT client to its source IP so a mode switch
-	// can drop exactly that desktop's tunnels.
-	tunnel map[net.Conn]string
+	// tunnel maps each open CONNECT client to the desktop it belongs to, so
+	// a route switch can drop exactly that desktop's tunnels.
+	tunnel map[net.Conn]tunnelPeer
 }
 
 // NewForwardProxy builds a proxy server. It does not listen yet; call Start.
 func NewForwardProxy(cfg ProxyConfig) *ForwardProxy {
-	p := &ForwardProxy{cfg: cfg, tunnel: map[net.Conn]string{}, direct: normalizeDirectSuffixes(cfg.DirectSuffixes)}
+	p := &ForwardProxy{cfg: cfg, tunnel: map[net.Conn]tunnelPeer{}, direct: normalizeDirectSuffixes(cfg.DirectSuffixes)}
 	cfg.Modes.attach(p)
 	p.transport = &http.Transport{
 		// Proxy resolves per request: nil unless chained upstream, and the
@@ -159,6 +209,10 @@ func (p *ForwardProxy) Start(ctx context.Context) error {
 	}
 	server := &http.Server{
 		Handler: p,
+		// A listener that belongs to one desktop carries that desktop
+		// into the request, so the route is decided by the desktop and
+		// not by the address the connection comes from.
+		ConnContext: p.connContext,
 		// The CONNECT header carries target and auth; a cold-region client
 		// still gets a bounded wait, after which the connection is closed.
 		ReadHeaderTimeout: 30 * time.Second,
@@ -330,6 +384,69 @@ func (p *ForwardProxy) AddListener(addr string) error {
 	return nil
 }
 
+// AddRouteListener binds addr on the already-started server and serves it
+// for one desktop: the traffic on that port is routed by that desktop's
+// route, not by the address it comes from.
+//
+// A bot that drives a display inside its owner's container needs such a
+// port of its own: its traffic leaves the machine with the account's,
+// and only a port of its own tells the proxy which route to use. An
+// address this proxy already serves is refused, so two bots can never
+// end up sharing one entry.
+func (p *ForwardProxy) AddRouteListener(addr string, key ProxyRouteKey) (string, error) {
+	if p == nil || strings.TrimSpace(addr) == "" {
+		return "", fmt.Errorf("forward proxy listen address is empty")
+	}
+	if strings.TrimSpace(key.TenantID) == "" || strings.TrimSpace(key.UserID) == "" {
+		return "", fmt.Errorf("forward proxy route key is empty")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hasListenerLocked(addr) {
+		return "", fmt.Errorf("%w: %s", errProxyAddrInUse, addr)
+	}
+	if p.server == nil {
+		return "", fmt.Errorf("forward proxy is not started")
+	}
+	ln, err := p.listenOne(addr)
+	if err != nil {
+		return "", err
+	}
+	route := &routeListener{Listener: ln, key: key}
+	p.listeners = append(p.listeners, ln)
+	if p.listener == nil {
+		p.listener = ln
+	}
+	server := p.server
+	go func() {
+		if err := server.Serve(route); err != nil && !proxyServeExpected(err) {
+			log.Printf("[desktopd-proxy] serve error: %v", err)
+		}
+	}()
+	// The bound address is the one to use: a port of 0 is a free port
+	// the kernel picked, and the caller has to tell that to the bot.
+	return ln.Addr().String(), nil
+}
+
+// Listening reports whether the proxy serves requests.
+func (p *ForwardProxy) Listening() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.server != nil
+}
+
+// connContext puts the listener's desktop into the request context.
+func (p *ForwardProxy) connContext(ctx context.Context, c net.Conn) context.Context {
+	conn, ok := c.(*routeConn)
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, proxyRouteOwnerKey{}, conn.key)
+}
+
 // Stop closes the listener and every still-open tunnel.
 func (p *ForwardProxy) Stop() error {
 	p.mu.Lock()
@@ -342,7 +459,7 @@ func (p *ForwardProxy) Stop() error {
 	for conn := range p.tunnel {
 		_ = conn.Close()
 	}
-	p.tunnel = map[net.Conn]string{}
+	p.tunnel = map[net.Conn]tunnelPeer{}
 	return first
 }
 
@@ -445,10 +562,16 @@ func (p *ForwardProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	// the just-dialed backend socket mid-transfer.
 	dialCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// The route chain of the desktop's container decides how this
-	// connection leaves the host: the route the person chose first, then
-	// the routes below it.
-	chain, err := p.routeChain(r.RemoteAddr, target)
+	// The route chain of the desktop this connection belongs to decides
+	// how it leaves the host: the route the person chose first, then the
+	// routes below it.
+	if !p.ownerAllowed(r) {
+		// The entry belongs to another bot: only the container that
+		// holds that bot's display may use it.
+		http.Error(w, "this proxy entry belongs to another desktop", http.StatusForbidden)
+		return
+	}
+	chain, err := p.routeChain(r, target)
 	if err != nil {
 		// Unreadable egress config and an unusable route deny the chain
 		// loudly; a direct target is never affected by either.
@@ -492,7 +615,8 @@ func (p *ForwardProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = brw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 	_ = brw.Flush()
-	p.join(conn, backend, remoteIP(r.RemoteAddr))
+	key, _ := r.Context().Value(proxyRouteOwnerKey{}).(ProxyRouteKey)
+	p.join(conn, backend, remoteIP(r.RemoteAddr), key)
 }
 
 // serveHTTPProxy forwards an absolute-form http:// request. Other targets
@@ -511,9 +635,13 @@ func (p *ForwardProxy) serveHTTPProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proxy target is not allowed", http.StatusForbidden)
 		return
 	}
-	// The route chain of the desktop's container decides how this request
-	// leaves the host, exactly like the CONNECT path.
-	chain, err := p.routeChain(r.RemoteAddr, r.URL.Host)
+	// The route chain of the desktop this request belongs to decides how
+	// it leaves the host, exactly like the CONNECT path.
+	if !p.ownerAllowed(r) {
+		http.Error(w, "this proxy entry belongs to another desktop", http.StatusForbidden)
+		return
+	}
+	chain, err := p.routeChain(r, r.URL.Host)
 	if err != nil {
 		http.Error(w, "egress route unusable: "+err.Error(), http.StatusBadGateway)
 		return
@@ -591,12 +719,12 @@ var hopByHopHeaders = []string{
 // join pumps both directions until one copy finishes, then tears the tunnel
 // down. Verify-first dialing means TLS integrity is the client's business:
 // this process only relays bytes.
-func (p *ForwardProxy) join(client, backend net.Conn, sourceIP string) {
+func (p *ForwardProxy) join(client, backend net.Conn, sourceIP string, key ProxyRouteKey) {
 	p.mu.Lock()
 	if p.tunnel == nil {
-		p.tunnel = map[net.Conn]string{}
+		p.tunnel = map[net.Conn]tunnelPeer{}
 	}
-	p.tunnel[client] = sourceIP
+	p.tunnel[client] = tunnelPeer{IP: sourceIP, Key: key}
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
@@ -739,8 +867,9 @@ func (p *ForwardProxy) proxyForRequest(req *http.Request) (*url.URL, error) {
 			host = req.URL.Host
 		}
 		remote, _ := req.Context().Value(proxyClientKey{}).(string)
+		key, _ := req.Context().Value(proxyRouteOwnerKey{}).(ProxyRouteKey)
 		var err error
-		decision, err = p.routeDecision(remote, host)
+		decision, err = p.routeDecisionForKey(key, remote, host)
 		if err != nil {
 			return nil, err
 		}
@@ -857,12 +986,23 @@ type egressDecision struct {
 // file cannot be read: a broken panel must not take domestic sites down
 // with it.
 func (p *ForwardProxy) routeDecision(remoteAddr, target string) (egressDecision, error) {
+	return p.routeDecisionForKey(ProxyRouteKey{}, remoteAddr, target)
+}
+
+// routeDecisionForKey decides how one connection leaves this host when the
+// listener it arrived on names the desktop it belongs to. A request that
+// arrived on an ordinary listener is routed by the address it comes from.
+func (p *ForwardProxy) routeDecisionForKey(key ProxyRouteKey, remoteAddr, target string) (egressDecision, error) {
 	if p == nil {
 		return egressDecision{Route: desktop.RouteDefault}, nil
 	}
 	stored := NetworkRoute{Route: desktop.RouteDefault}
 	if p.cfg.Modes != nil {
-		stored = p.cfg.Modes.routeForIP(remoteIP(remoteAddr))
+		if key.UserID != "" {
+			stored = p.cfg.Modes.routeForUser(key.TenantID, key.UserID)
+		} else {
+			stored = p.cfg.Modes.routeForIP(remoteIP(remoteAddr))
+		}
 	}
 	return p.routeDecisionFor(stored, target)
 }
@@ -928,13 +1068,18 @@ func (p *ForwardProxy) routeDecisionFor(stored NetworkRoute, target string) (egr
 // (the account route, the tenant default, the built-in default). A route
 // that cannot be used at all does not end the chain: the entry below it may
 // still serve the connection.
-func (p *ForwardProxy) routeChain(remoteAddr, target string) ([]egressDecision, error) {
+func (p *ForwardProxy) routeChain(r *http.Request, target string) ([]egressDecision, error) {
 	if p == nil {
 		return []egressDecision{{Route: desktop.RouteDefault}}, nil
 	}
+	key, remoteAddr := routeOwnerOf(r)
 	var routes []NetworkRoute
 	if p.cfg.Modes != nil {
-		routes = p.cfg.Modes.chainForIP(remoteIP(remoteAddr))
+		if key.UserID != "" {
+			routes = p.cfg.Modes.chainForUser(key.TenantID, key.UserID)
+		} else {
+			routes = p.cfg.Modes.chainForIP(remoteIP(remoteAddr))
+		}
 	}
 	if len(routes) == 0 {
 		routes = []NetworkRoute{{Route: desktop.RouteDefault}}
@@ -957,6 +1102,31 @@ func (p *ForwardProxy) routeChain(remoteAddr, target string) ([]egressDecision, 
 		return nil, fmt.Errorf("%w: no egress route is configured", ErrInvalid)
 	}
 	return out, nil
+}
+
+// ownerAllowed reports whether the connection may use the entry of the
+// listener it arrived on. A bot's own entry is the bot's: only the
+// container that holds the bot's display may reach it.
+func (p *ForwardProxy) ownerAllowed(r *http.Request) bool {
+	if p == nil || p.cfg.Modes == nil || r == nil {
+		return true
+	}
+	key, _ := r.Context().Value(proxyRouteOwnerKey{}).(ProxyRouteKey)
+	if key.UserID == "" {
+		return true
+	}
+	return p.cfg.Modes.OwnerAllows(r.Context(), key.TenantID, key.UserID, remoteIP(r.RemoteAddr))
+}
+
+// routeOwnerOf is the desktop a request belongs to and the address it came
+// from. A request that arrived on a listener of one desktop carries that
+// desktop; every other request is routed by its source address.
+func routeOwnerOf(r *http.Request) (ProxyRouteKey, string) {
+	if r == nil {
+		return ProxyRouteKey{}, ""
+	}
+	key, _ := r.Context().Value(proxyRouteOwnerKey{}).(ProxyRouteKey)
+	return key, r.RemoteAddr
 }
 
 // dialChain opens the backend of the first route of the chain that can be
@@ -1090,8 +1260,29 @@ func (p *ForwardProxy) closeTunnelsFrom(ips []string) int {
 	}
 	p.mu.Lock()
 	var conns []net.Conn
-	for conn, ip := range p.tunnel {
-		if want[ip] {
+	for conn, peer := range p.tunnel {
+		if want[peer.IP] {
+			conns = append(conns, conn)
+		}
+	}
+	p.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	return len(conns)
+}
+
+// closeTunnelsForKey closes every open tunnel of one desktop's own proxy
+// entry. Those tunnels belong to that bot alone: the account's own
+// tunnels leave the machine by the account's route and must stay open.
+func (p *ForwardProxy) closeTunnelsForKey(key ProxyRouteKey) int {
+	if p == nil || strings.TrimSpace(key.UserID) == "" {
+		return 0
+	}
+	p.mu.Lock()
+	var conns []net.Conn
+	for conn, peer := range p.tunnel {
+		if peer.Key.TenantID == key.TenantID && peer.Key.UserID == key.UserID {
 			conns = append(conns, conn)
 		}
 	}

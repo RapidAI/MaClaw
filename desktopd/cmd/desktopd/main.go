@@ -224,6 +224,7 @@ func main() {
 			log.Printf("[desktopd] desktop egress proxy disabled: %v", err)
 		} else {
 			svc.NoteLegacyListener(true)
+			svc.SetEgressProxy(desktopProxy)
 		}
 		svc.SweepIsolationRollback(ctx)
 	} else {

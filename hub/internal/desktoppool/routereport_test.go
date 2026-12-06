@@ -31,7 +31,7 @@ func TestApplyNetworkRouteReportsWhatTheHostAnswered(t *testing.T) {
 	srv := routeReportHost(t, `{"applied":false,"reason":"shared_container"}`)
 	pool := assignedPool(t, srv.URL)
 	botUser := "alice" + desktop.BotUserSep + "bot1"
-	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", botUser, "direct", "")
+	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", botUser, "direct", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestApplyNetworkRouteReportsWhatTheHostAnswered(t *testing.T) {
 func TestApplyNetworkRouteTakesAnOlderHostAtItsWord(t *testing.T) {
 	srv := routeReportHost(t, `{"mode":"direct","changed":true}`)
 	pool := assignedPool(t, srv.URL)
-	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", "alice", "direct", "")
+	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", "alice", "direct", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestTenantDefaultChangeIsToldToTheDesktopOfANamedAccount(t *testing.T) {
 func TestApplyNetworkRouteReadsTheAnswerFromTheBody(t *testing.T) {
 	srv := routeReportHost(t, `{"applied":false,"reason":"not_applied"}`)
 	pool := assignedPool(t, srv.URL)
-	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", "alice", "direct", "")
+	report, err := pool.ApplyNetworkRoute(context.Background(), "tenant-a", "alice", "direct", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

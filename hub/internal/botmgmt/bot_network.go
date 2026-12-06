@@ -71,6 +71,26 @@ type BotNetworkTarget struct {
 	// OwnDesktop reports that the bot drives a desktop of its own, so a
 	// route of its own can be honored.
 	OwnDesktop bool
+	// DesktopType is the kind of screen this bot drives: empty for the
+	// Linux remote desktop, android_tablet or android_phone for a
+	// redroid container. The desktop host routes an Android desktop by
+	// its own source IP and gives a Linux desktop a proxy entry of its
+	// own, so it has to know which one it is talking about.
+	DesktopType string
+}
+
+// botDesktopType is the kind of screen this bot drives. A kind the Hub
+// does not know is read as the Linux remote desktop, because that is the
+// kind every desktop was before the Android ones existed.
+func botDesktopType(bot Bot) string {
+	if !botDesktopIsAndroid(bot) {
+		return ""
+	}
+	kind, err := desktop.NormalizeDesktopType(bot.DesktopType)
+	if err != nil {
+		return ""
+	}
+	return kind
 }
 
 // botForUser reads one bot of one owner.
@@ -165,6 +185,7 @@ func (s *Service) BotNetworkTargetForBot(ctx context.Context, tenantID, userID, 
 		DesktopUser:  desktopUserForBot(owner, bot),
 		BotName:      bot.Name,
 		OwnDesktop:   botIsolated(bot),
+		DesktopType:  botDesktopType(bot),
 	}, nil
 }
 

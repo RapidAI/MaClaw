@@ -237,7 +237,10 @@ func writeBotNetworkError(w http.ResponseWriter, err error) {
 	case errors.Is(err, botmgmt.ErrSettingsUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 	default:
-		writeBotNetworkError(w, err)
+		// A failure nobody mapped is the Hub's own. It is answered with
+		// a generic error instead of the caller's text: the text may
+		// name internals the person must not see.
+		writeError(w, http.StatusInternalServerError, "BOT_NETWORK_FAILED", "the MBot network settings could not be applied")
 	}
 }
 
@@ -246,7 +249,7 @@ func writeBotNetworkError(w http.ResponseWriter, err error) {
 // route: a bot that leaves the machine with the account cannot have a
 // route of its own, and the host says so instead of keeping one.
 func pushBotNetwork(ctx context.Context, pool *desktoppool.Pool, bots *botmgmt.Service, tenantID, userID, botID, route, proxyURL string) (desktoppool.RouteReport, error) {
-	if pool == nil || bots == nil || strings.TrimSpace(route) == "" {
+	if pool == nil || bots == nil {
 		return desktoppool.RouteReport{Applied: true}, nil
 	}
 	target, err := bots.BotNetworkTargetForBot(ctx, tenantID, userID, botID)
@@ -257,7 +260,12 @@ func pushBotNetwork(ctx context.Context, pool *desktoppool.Pool, bots *botmgmt.S
 	if target.ComputerNode != "" {
 		pushCtx = desktoppool.WithComputer(ctx, target.ComputerNode)
 	}
-	return pool.ApplyNetworkRoute(pushCtx, tenantID, target.DesktopUser, route, proxyURL)
+	// The kind of screen rides along: the host routes an Android bot by
+	// its own source IP and gives a Linux bot a proxy entry of its own,
+	// so it cannot tell the two apart without being told.
+	// The route the bot chose itself. An empty route means the bot
+	// follows the account: the host reads the account's chain for it.
+	return pool.ApplyBotNetworkRoute(pushCtx, tenantID, target.DesktopUser, route, proxyURL, target.DesktopType)
 }
 
 // pushAccountNetwork is not needed: a bot that follows the account leaves

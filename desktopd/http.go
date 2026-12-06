@@ -107,6 +107,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			// default. The desktop tries them one by one.
 			FallbackRoutes []NetworkRoute `json:"fallback_routes"`
 			WakeReason     string         `json:"wake_reason"`
+			DesktopType    string         `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
@@ -114,7 +115,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, desktopRouteFields{
 			ProxyMode: in.ProxyMode, Route: in.Route, ProxyURL: in.ProxyURL,
 			RelayURL: in.RelayURL, RelayToken: in.RelayToken,
-			FallbackRoutes: in.FallbackRoutes,
+			FallbackRoutes: in.FallbackRoutes, DesktopType: in.DesktopType,
 		}) {
 			return
 		}
@@ -164,7 +165,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		if !applyProxyMode(w, r, svc, in.TenantID, in.UserID, desktopRouteFields{
 			ProxyMode: in.ProxyMode, Route: in.Route, ProxyURL: in.ProxyURL,
 			RelayURL: in.RelayURL, RelayToken: in.RelayToken,
-			FallbackRoutes: in.FallbackRoutes,
+			FallbackRoutes: in.FallbackRoutes, DesktopType: in.DesktopType,
 		}) {
 			return
 		}
@@ -257,6 +258,11 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			// order: the account route, the tenant default, the built-in
 			// default. The desktop tries them one by one.
 			FallbackRoutes []NetworkRoute `json:"fallback_routes"`
+			// DesktopType is the kind of the desktop the route belongs
+			// to. It tells the host how a bot of its own leaves the
+			// machine: a phone has an address of its own, a Linux bot
+			// gets a proxy entry of its own.
+			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
@@ -286,15 +292,31 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			return
 		}
 		if !ok {
-			// A request without any route resets the desktop to the
-			// default route, like the legacy endpoint did.
+			// A request without any route leaves the desktop without one
+			// of its own, like the legacy endpoint did. The routes below
+			// it, when the request carries any, are kept: they name the
+			// tenant default and the built-in one.
 			route = NetworkRoute{Route: desktop.RouteDefault}
-			fallbacks = nil
 		}
 		chain := append([]NetworkRoute{route}, fallbacks...)
 		changed, err := svc.ProxyModes.SetRouteChain(r.Context(), in.TenantID, in.UserID, chain)
 		if err != nil {
 			writeServiceErr(w, err)
+			return
+		}
+		// A bot leaves the machine by its own way out: a phone has an
+		// address of its own, a Linux bot gets a proxy entry of its own.
+		// The host says whether that entry could be opened, so the Hub
+		// never reports a route as in effect when it is not.
+		if _, botID := desktop.SplitDesktopUser(in.UserID); botID != "" {
+			applied, reason, proxyURL := svc.applyBotNetwork(r.Context(), in.TenantID, in.UserID, in.DesktopType)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"mode":      svc.ProxyModes.Mode(in.TenantID, in.UserID),
+				"changed":   changed,
+				"applied":   applied,
+				"reason":    reason,
+				"proxy_url": proxyURL,
+			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"mode": svc.ProxyModes.Mode(in.TenantID, in.UserID), "changed": changed, "applied": true})
@@ -794,6 +816,11 @@ type desktopRouteFields struct {
 	// FallbackRoutes are the routes below the chosen one, in order: the
 	// account route, the tenant default, the built-in default.
 	FallbackRoutes []NetworkRoute
+	// DesktopType is the kind of the desktop the route belongs to. It
+	// tells the host how a bot of its own leaves the machine: a phone
+	// has an address of its own, a Linux bot gets a proxy entry of its
+	// own.
+	DesktopType string
 }
 
 // networkChain turns the route fields of a request into a stored route
@@ -859,6 +886,12 @@ func applyProxyMode(w http.ResponseWriter, r *http.Request, svc *Service, tenant
 	if _, err := svc.ProxyModes.SetRouteChain(r.Context(), tenantID, userID, chain); err != nil {
 		writeServiceErr(w, err)
 		return false
+	}
+	// A bot of its own needs a way out of its own. The route is stored
+	// under the bot's key, and the host gives the bot a proxy entry of
+	// its own: a phone needs none, because it has an address of its own.
+	if _, botID := desktop.SplitDesktopUser(userID); botID != "" {
+		svc.applyBotNetwork(r.Context(), tenantID, userID, fields.DesktopType)
 	}
 	return true
 }

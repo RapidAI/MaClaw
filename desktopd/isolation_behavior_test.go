@@ -353,7 +353,7 @@ func TestIsolationSetSkipsTunnelCloseWhenListingFails(t *testing.T) {
 	defer remote.Close()
 	defer client.Close()
 	p.mu.Lock()
-	p.tunnel[client] = "172.18.0.2"
+	p.tunnel[client] = tunnelPeer{IP: "172.18.0.2"}
 	p.mu.Unlock()
 	changed, err := modes.Set(context.Background(), "tenant", "alice", ProxyModeProxy)
 	if err != nil || !changed || *n != 1 {
@@ -570,7 +570,7 @@ func TestIsolationContainerIPHoldersStayWithTheContainer(t *testing.T) {
 	text := "/maclaw-work-abc|| 172.18.0.3\n" +
 		"/maclaw-redroid-phone|tenant|alice 172.19.0.8\n" +
 		"/maclaw-desktop-abc|tenant|alice 172.18.0.2\n"
-	owners, holders := parseContainerIPRecords(text)
+	owners, holders, _ := parseContainerIPRecords(text)
 	if owners["172.18.0.3"] != "maclaw-desktop-abc" || holders["172.18.0.3"] != "maclaw-work-abc" {
 		t.Fatalf("workspace owner=%q holder=%q", owners["172.18.0.3"], holders["172.18.0.3"])
 	}
@@ -2374,7 +2374,11 @@ func TestIsolationProxyPortChangeRejected(t *testing.T) {
 	}
 }
 
-func TestIsolationRedroidIPMapsToOwner(t *testing.T) {
+// TestIsolationRedroidIPMapsToTheBotOfItsOwn checks that the address of
+// a phone is the address of the bot that drives it: the route stored for
+// that bot is the route the phone uses. A phone of a desktop that is not a
+// bot keeps the owner's key.
+func TestIsolationRedroidIPMapsToTheBotOfItsOwn(t *testing.T) {
 	owner := containerName("tenant", "alice")
 	user := desktop.BotDesktopUser("alice", "bot1")
 	ipUser := "10.9.8.7"
@@ -2388,8 +2392,11 @@ func TestIsolationRedroidIPMapsToOwner(t *testing.T) {
 		"/maclaw-work-abc|| 172.17.0.8 172.18.0.9\n" +
 		"/maclaw-work-abc|<no value>|<no value> 172.17.0.11\n"
 	got := parseContainerIPs(text)
-	if got["172.19.0.8"] != owner {
-		t.Fatalf("redroid map = %q want %s (%v)", got["172.19.0.8"], owner, got)
+	if got["172.19.0.8"] != containerName("tenant", user) {
+		t.Fatalf("redroid map = %q want %s (%v)", got["172.19.0.8"], containerName("tenant", user), got)
+	}
+	if _, ok := got[owner]; ok {
+		t.Fatalf("the phone was mapped to the account: %v", got)
 	}
 	if _, ok := got["172.19.0.9"]; ok {
 		t.Fatalf("empty user was mapped: %v", got)

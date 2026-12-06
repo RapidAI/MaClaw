@@ -19,7 +19,7 @@ calls = []
 sup.desktop_lock = contextlib.nullcontext
 sup.log_event = lambda *a, **k: None
 sup.ensure = lambda key: calls.append(("ensure", key)) or {"token": "secret"}
-def eb(key):
+def eb(key, proxy=""):
     calls.append(("bot", key))
     if key == recent:
         return {"token": "secret"}

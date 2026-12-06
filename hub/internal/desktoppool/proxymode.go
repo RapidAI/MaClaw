@@ -401,7 +401,9 @@ func (p *Pool) SetUserNetwork(ctx context.Context, tenantID, userID string, sett
 		return ProxyModeView{}, err
 	}
 	view := resolveProxyMode(rec, user)
-	report, pushErr := p.ApplyNetworkRoute(ctx, tenantID, user, view.Route, view.ProxyURL)
+	// This is the account's own desktop, not a bot: the kind is the
+	// Linux remote desktop.
+	report, pushErr := p.ApplyNetworkRoute(ctx, tenantID, user, view.Route, view.ProxyURL, "")
 	if pushErr != nil {
 		view.Applied = false
 		view.Warning = "saved; applies the next time the desktop opens"
@@ -556,15 +558,43 @@ func (p *Pool) rememberRouteReport(tenantID, desktopUser string, report RouteRep
 // the desktop leaves the machine, and which routes it may fall back to. The
 // route also rides the create/session calls, so a fresh host picks it up.
 //
+// desktopType is the kind of screen this desktop shows: empty for the Linux
+// remote desktop, android_tablet or android_phone for a redroid container.
+// The host routes an Android desktop by its own source IP and gives a Linux
+// desktop a proxy entry of its own, so it has to know which one it is
+// talking about. The field is optional: a desktop host that does not know
+// it ignores it, and an empty kind is the Linux remote desktop.
+//
 // The report says whether the host could apply the route. A desktop host
 // that says nothing about it (an older release) is taken at its word: the
 // route was applied.
-func (p *Pool) ApplyNetworkRoute(ctx context.Context, tenantID, desktopUser, route, proxyURL string) (RouteReport, error) {
+func (p *Pool) ApplyNetworkRoute(ctx context.Context, tenantID, desktopUser, route, proxyURL, desktopType string) (RouteReport, error) {
+	return p.applyNetworkRoute(ctx, tenantID, desktopUser, route, proxyURL, desktopType, false)
+}
+
+// ApplyBotNetworkRoute tells the desktop host that serves this bot how the
+// bot's desktop leaves the machine.
+//
+// The push carries the route the bot chose itself, and the routes below
+// it. A bot that follows the account has no route of its own: the host
+// reads the account's chain for it, so the bot keeps following the
+// account when the account's route changes, without a push of its own.
+//
+// desktopType is the kind of screen the bot drives, as for an account.
+func (p *Pool) ApplyBotNetworkRoute(ctx context.Context, tenantID, desktopUser, botRoute, proxyURL, desktopType string) (RouteReport, error) {
+	return p.applyNetworkRoute(ctx, tenantID, desktopUser, botRoute, proxyURL, desktopType, true)
+}
+
+// applyNetworkRoute pushes a route chain to the desktop host. ownRoute
+// tells the push apart: the route of a bot is the one the bot chose
+// itself, and it may be empty, while the route of an account is the one
+// in effect and is never empty.
+func (p *Pool) applyNetworkRoute(ctx context.Context, tenantID, desktopUser, route, proxyURL, desktopType string, ownRoute bool) (RouteReport, error) {
 	if p == nil {
 		return RouteReport{Applied: true}, nil
 	}
 	route = strings.TrimSpace(route)
-	if route == "" {
+	if route == "" && !ownRoute {
 		return RouteReport{Applied: true}, nil
 	}
 	server, err := p.resolve(ctx, tenantID, desktopUser)
@@ -580,12 +610,23 @@ func (p *Pool) ApplyNetworkRoute(ctx context.Context, tenantID, desktopUser, rou
 		return RouteReport{Applied: true}, nil
 	}
 	first, fallbacks := chain[0], chain[1:]
+	if ownRoute && route == "" {
+		// The bot chose no route of its own: it follows the account.
+		// The routes below it are the account's chain, and the host
+		// reads the account's own chain for the bot.
+		first = RouteEntry{}
+		fallbacks = chain
+	}
 	body := map[string]any{
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   desktopUser,
 		"route":     first.Route,
 		// The legacy field keeps an older desktopd working.
 		"mode": first.Route,
+		// The kind of screen this desktop shows. An older desktop host
+		// does not know the field and ignores it, so the push keeps
+		// working on it; an empty kind is the Linux remote desktop.
+		"desktop_type": strings.TrimSpace(desktopType),
 	}
 	if first.ProxyURL != "" {
 		body["proxy_url"] = first.ProxyURL
@@ -713,7 +754,9 @@ func (p *Pool) reapplyTenantRoutes(ctx context.Context, tenantID string, rec rec
 		go func(user string) {
 			defer wg.Done()
 			view := resolveProxyMode(rec, user)
-			_, _ = p.ApplyNetworkRoute(ctx, tenantID, user, view.Route, view.ProxyURL)
+			// The tenant default reaches the account's own desktops,
+			// not a bot: the kind is the Linux remote desktop.
+			_, _ = p.ApplyNetworkRoute(ctx, tenantID, user, view.Route, view.ProxyURL, "")
 		}(user)
 	}
 	wg.Wait()

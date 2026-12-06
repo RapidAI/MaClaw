@@ -34,6 +34,11 @@ const (
 	IsolationReasonLeaveDesktops = "不在默认桥"
 	isolationLinkLocalCIDR       = "169.254.0.0/16"
 	isolationDockerBridge        = "docker0"
+	// IsolationBotProxyPorts is the range of host ports a bot's own
+	// proxy entry may take. A bot that shares its owner's container
+	// needs a port of its own: the proxy listens on it and routes that
+	// bot's traffic by the port instead of by the address it comes from.
+	IsolationBotProxyPorts = "19200:19399"
 )
 
 var isolationPrivateCIDRs = []string{
@@ -254,6 +259,13 @@ func IsolationInputRules(brLinux, brRedroid, gwLinux, gwRedroid, port string) []
 		}
 		if gw := strings.TrimSpace(gwRedroid); gw != "" {
 			rules = append(rules, []string{"-A", IsolationChainInput, "-i", brRedroid, "-d", gw, "-p", "tcp", "--dport", port, "-j", "RETURN"})
+		}
+		// A bot's own proxy entry listens on a port of its own on the
+		// desktops-bridge gateway. The bot's traffic arrives there from
+		// that bridge and has to reach the proxy, or the bot cannot
+		// leave the machine by its own route.
+		if gw := strings.TrimSpace(gwLinux); gw != "" {
+			rules = append(rules, []string{"-A", IsolationChainInput, "-i", brLinux, "-d", gw, "-p", "tcp", "--dport", IsolationBotProxyPorts, "-j", "RETURN"})
 		}
 	}
 	rules = append(rules,

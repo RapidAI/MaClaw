@@ -11,12 +11,12 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
-// TestProxyModeRefusesARouteForABotThatSharesTheContainer checks that a
-// route pushed for a bot is not stored. The bot drives a display inside the
-// owner's container, so its traffic leaves the machine with the account's
-// and a route of its own could never be used. The host says so instead of
-// keeping an entry no container reads.
-func TestProxyModeRefusesARouteForABotThatSharesTheContainer(t *testing.T) {
+// TestProxyModeStoresARouteForABotOfItsOwn checks that a route pushed for
+// a bot is stored under the bot's own key. The bot drives a display inside
+// the owner's container, so the host gives it a proxy entry of its own; a
+// host that cannot open that entry says so instead of claiming the route
+// is in effect.
+func TestProxyModeStoresARouteForABotOfItsOwn(t *testing.T) {
 	svc := &Service{Run: func(context.Context, ...string) (string, error) { return "", nil }}
 	svc.ProxyModes = NewProxyModeStore(t.TempDir(), nil)
 	h := Handler(svc, "tok", "", nil, nil)
@@ -29,8 +29,9 @@ func TestProxyModeRefusesARouteForABotThatSharesTheContainer(t *testing.T) {
 		return rec
 	}
 	var answer struct {
-		Applied bool   `json:"applied"`
-		Reason  string `json:"reason"`
+		Applied  bool   `json:"applied"`
+		Reason   string `json:"reason"`
+		ProxyURL string `json:"proxy_url"`
 	}
 	botUser := "alice" + desktop.BotUserSep + "bot1"
 	rec := post(`{"tenant_id":"t1","user_id":"` + botUser + `","route":"direct"}`)
@@ -40,12 +41,13 @@ func TestProxyModeRefusesARouteForABotThatSharesTheContainer(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
-	if answer.Applied || answer.Reason != "shared_container" {
+	// This host has no egress proxy, so the bot's own entry cannot be
+	// opened. The route is stored, and the host says it is not in effect.
+	if answer.Applied || answer.Reason != "proxy_entry_unavailable" {
 		t.Fatalf("answer = %+v", answer)
 	}
-	// Nothing was stored for the bot: no container of its own reads it.
 	chain := svc.ProxyModes.Chain("t1", botUser)
-	if len(chain) != 1 || chain[0].Route != desktop.RouteDefault {
+	if len(chain) != 1 || chain[0].Route != desktop.RouteDirect {
 		t.Fatalf("stored chain = %+v", chain)
 	}
 	// The account's own desktop is told the route as before.
@@ -62,5 +64,27 @@ func TestProxyModeRefusesARouteForABotThatSharesTheContainer(t *testing.T) {
 	chain = svc.ProxyModes.Chain("t1", "alice")
 	if len(chain) != 1 || chain[0].Route != desktop.RouteDirect {
 		t.Fatalf("stored chain = %+v", chain)
+	}
+}
+
+// TestProxyModeSeparatesTheBotsRouteFromTheAccounts checks that the route
+// of a bot is stored under the bot's own key and does not touch the
+// account's route.
+func TestProxyModeSeparatesTheBotsRouteFromTheAccounts(t *testing.T) {
+	store := NewProxyModeStore(t.TempDir(), nil)
+	botUser := "alice" + desktop.BotUserSep + "bot1"
+	if _, err := store.SetRouteChain(context.Background(), "t1", botUser, []NetworkRoute{{Route: desktop.RouteDirect}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetRouteChain(context.Background(), "t1", "alice", []NetworkRoute{{Route: desktop.RouteProxy}}); err != nil {
+		t.Fatal(err)
+	}
+	botChain := store.Chain("t1", botUser)
+	if len(botChain) != 1 || botChain[0].Route != desktop.RouteDirect {
+		t.Fatalf("bot chain = %+v", botChain)
+	}
+	accountChain := store.Chain("t1", "alice")
+	if len(accountChain) != 1 || accountChain[0].Route != desktop.RouteProxy {
+		t.Fatalf("account chain = %+v", accountChain)
 	}
 }

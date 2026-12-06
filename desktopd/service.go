@@ -142,8 +142,8 @@ type Service struct {
 	apkHTTPMu       sync.Mutex
 	apkHTTP         *http.Client
 	apkHTTPUpstream string
-	RunCommand            CommandRunner
-	AdvertiseHost         string
+	RunCommand      CommandRunner
+	AdvertiseHost   string
 	// PublishBind is the host address docker uses for the CDP and noVNC
 	// ports. Empty means 127.0.0.1. Production sets it from
 	// DESKTOPD_PUBLISH_BIND. It is not a recreate reason: a container that
@@ -244,6 +244,16 @@ type Service struct {
 	// except a container still on maclaw-desktops is recreated back.
 	UserIsolation bool
 
+	// egressProxy is the host's forward proxy. A bot that shares its
+	// owner's container is given a proxy entry of its own on that proxy
+	// (see botproxy.go).
+	egressMu    sync.Mutex
+	egressProxy *ForwardProxy
+	// botProxies are the proxy entries of the bots of this host, keyed by
+	// the bot's desktop user.
+	botProxyMu sync.Mutex
+	botProxies map[string]*botProxyEntry
+
 	isolationMu             sync.Mutex
 	isolationPending        map[string]struct{}
 	isolationRollback       map[string]struct{}
@@ -259,6 +269,31 @@ type Service struct {
 	// isolationVethSig is the last logged veth|ip|mac. A repeat lock with
 	// the same signature does not log again.
 	isolationVethSig map[string]string
+}
+
+// SetEgressProxy hands the host's forward proxy to the service, so a bot
+// can be given a proxy entry of its own.
+func (s *Service) SetEgressProxy(p *ForwardProxy) {
+	if s == nil {
+		return
+	}
+	s.egressMu.Lock()
+	s.egressProxy = p
+	s.egressMu.Unlock()
+	// The entries of the bots of this host are opened again: their
+	// browsers hold the URL of their entry.
+	s.restoreBotProxies(context.Background())
+}
+
+// hostEgressProxy is the host's forward proxy, nil when this host has
+// none.
+func (s *Service) hostEgressProxy() *ForwardProxy {
+	if s == nil {
+		return nil
+	}
+	s.egressMu.Lock()
+	defer s.egressMu.Unlock()
+	return s.egressProxy
 }
 
 // configuredDesktopProxy is the URL the operator configured: the panel's

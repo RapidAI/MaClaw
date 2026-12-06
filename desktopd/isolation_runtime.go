@@ -1123,6 +1123,7 @@ func (s *Service) startIsolationProxy(ctx context.Context, opt IsolationProxySta
 	s.isolationLegacyAddr = opt.LegacyBind
 	s.isolationLegacyOpen = true
 	s.isolationMu.Unlock()
+	s.SetEgressProxy(proxy)
 	log.Printf("[desktopd] isolation proxy %s -> %s %s legacy listener open", proxyHostPort(legacyURL), linuxBind, redroidBind)
 	return nil
 }

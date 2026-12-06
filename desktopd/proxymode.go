@@ -213,16 +213,27 @@ type ProxyModeStore struct {
 	// fallbacks carries the routes below the stored one: the account
 	// route, the tenant default, the built-in default. The desktop tries
 	// them in order when the stored route cannot be served.
-	fallbacks   map[string][]NetworkRoute
-	ips         map[string]string // source IP → container name (route key)
-	holders     map[string]string // source IP → container that held it
-	lastRefresh time.Time         // last attempt start; throttles retries
-	appliedAt   time.Time         // last time a listing was stored
-	refreshGen  uint64            // started attempts
-	appliedGen  uint64            // last attempt whose result was stored
-	releaseSeq  uint64            // observed releases; stale listings must not undo them
-	releasing   int               // open releases; listings must not apply
-	proxies     []*ForwardProxy
+	fallbacks map[string][]NetworkRoute
+	ips       map[string]string // source IP → container name (route key)
+	holders   map[string]string // source IP → container that held it
+	// ipFallbacks is the route key a source IP uses when the container
+	// behind it has no route of its own: a phone of a bot without a
+	// route of its own leaves the machine with its account.
+	ipFallbacks map[string]string // source IP → fallback route key
+	// botProxies are the proxy entries of the bots of this host, keyed
+	// by the bot's desktop user.
+	botProxies  map[string]BotProxyRecord
+	lastRefresh time.Time // last attempt start; throttles retries
+	// lastOwnerRefresh is the last owner-listing attempt. It throttles the
+	// forced listing an unknown source IP may trigger, so a refused
+	// connection cannot become one docker listing per request.
+	lastOwnerRefresh time.Time
+	appliedAt        time.Time // last time a listing was stored
+	refreshGen       uint64    // started attempts
+	appliedGen       uint64    // last attempt whose result was stored
+	releaseSeq       uint64    // observed releases; stale listings must not undo them
+	releasing        int       // open releases; listings must not apply
+	proxies          []*ForwardProxy
 }
 
 type proxyModeFile struct {
@@ -233,18 +244,33 @@ type proxyModeFile struct {
 	// in order. A file written before the chain model has none: the stored
 	// route is then the whole chain.
 	Fallbacks map[string][]NetworkRoute `json:"fallbacks,omitempty"`
+	// BotProxies are the proxy entries of the bots of this host, keyed by
+	// the bot's desktop user. The file keeps them so a restart opens the
+	// same entries again: a bot's browser holds the URL of its entry and
+	// would otherwise point at a port nobody listens on any more.
+	BotProxies map[string]BotProxyRecord `json:"bot_proxies,omitempty"`
+}
+
+// BotProxyRecord is one bot's own proxy entry as it is kept on disk: the
+// tenant it belongs to, the port it owns and the kind of its desktop.
+type BotProxyRecord struct {
+	Tenant string `json:"tenant"`
+	Port   string `json:"port"`
+	Type   string `json:"type,omitempty"`
 }
 
 // NewProxyModeStore loads stateDir/proxy_modes.json. An empty stateDir keeps
 // modes in memory only.
 func NewProxyModeStore(stateDir string, resolver ContainerIPResolver) *ProxyModeStore {
 	s := &ProxyModeStore{
-		resolver:  resolver,
-		now:       time.Now,
-		modes:     map[string]string{},
-		extras:    map[string]proxyRouteExtra{},
-		fallbacks: map[string][]NetworkRoute{},
-		ips:       map[string]string{},
+		resolver:    resolver,
+		now:         time.Now,
+		modes:       map[string]string{},
+		extras:      map[string]proxyRouteExtra{},
+		fallbacks:   map[string][]NetworkRoute{},
+		ips:         map[string]string{},
+		ipFallbacks: map[string]string{},
+		botProxies:  map[string]BotProxyRecord{},
 	}
 	if strings.TrimSpace(stateDir) != "" {
 		s.path = filepath.Join(stateDir, "proxy_modes.json")
@@ -268,6 +294,14 @@ func NewProxyModeStore(stateDir string, resolver ContainerIPResolver) *ProxyMode
 					if extra := routeExtra(route); extra != (proxyRouteExtra{}) {
 						s.extras[name] = extra
 					}
+				}
+				// The proxy entries of the bots of this host. A file
+				// written before the per-bot entries has none.
+				for user, record := range file.BotProxies {
+					if strings.TrimSpace(record.Tenant) == "" || strings.TrimSpace(record.Port) == "" {
+						continue
+					}
+					s.botProxies[user] = record
 				}
 				// The routes below the stored one. A file without them
 				// is a one-entry chain: the stored route is the whole
@@ -377,7 +411,132 @@ func (s *ProxyModeStore) chainForIP(ip string) []NetworkRoute {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A phone of a bot is listed under that bot's key, with the account
+	// as the key its chain is composed from.
+	if account := s.ipFallbacks[ip]; account != "" {
+		return s.composeBotChainLocked(name, account)
+	}
 	return s.chainLocked(name)
+}
+
+// chainForUser resolves the stored route chain of one desktop user: the
+// route the person chose for that bot first, then the routes below it.
+//
+// A bot without a route of its own leaves the machine with its account, so
+// the account's chain is used for it. A bot with a route of its own uses
+// that chain, whose first entry is the bot's own route and whose lower
+// entries are the account route, the tenant default and the built-in one.
+func (s *ProxyModeStore) chainForUser(tenantID, userID string) []NetworkRoute {
+	name := proxyModeContainer(tenantID, userID)
+	if name == "" {
+		return []NetworkRoute{{Route: DefaultProxyMode}}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, botID := desktop.SplitDesktopUser(userID)
+	if botID == "" {
+		return s.chainLocked(name)
+	}
+	ownerName := proxyModeContainer(tenantID, owner)
+	if ownerName == "" {
+		return s.chainLocked(name)
+	}
+	return s.composeBotChainLocked(name, ownerName)
+}
+
+// composeBotChainLocked is the route chain of one bot: the route the bot
+// chose itself first, then the account's chain as it is right now, then
+// the routes the Hub sent with the bot's own chain.
+//
+// The account's chain is read live on purpose: the account's route may
+// change while the bot keeps the one it chose, and a bot that follows the
+// account must follow it without a push of its own.
+func (s *ProxyModeStore) composeBotChainLocked(botKey, accountKey string) []NetworkRoute {
+	out := []NetworkRoute{}
+	seen := map[string]bool{}
+	add := func(entry NetworkRoute) {
+		name := strings.TrimSpace(entry.Route)
+		// The default route is not a route of its own: it means the
+		// host's default, and the chain below says what to use.
+		if name == "" || name == desktop.RouteDefault || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, entry)
+	}
+	add(s.botOwnRouteLocked(botKey, accountKey))
+	for _, entry := range s.chainLocked(accountKey) {
+		add(entry)
+	}
+	// The built-in default is the last resort: it always works.
+	add(NetworkRoute{Route: DefaultProxyMode})
+	if len(out) == 0 {
+		out = []NetworkRoute{{Route: DefaultProxyMode}}
+	}
+	return out
+}
+
+// botOwnRouteLocked is the route one bot chose itself. A bot that follows
+// the account has none: the route stored for it then is the account's, and
+// the account's chain is read live for it.
+func (s *ProxyModeStore) botOwnRouteLocked(botKey, accountKey string) NetworkRoute {
+	own := s.recordLocked(botKey)
+	if own.Route == "" || own.Route == desktop.RouteDefault {
+		return NetworkRoute{}
+	}
+	if sameRouteEntry(own, s.recordLocked(accountKey)) {
+		// The stored route is the account's: the bot follows it.
+		return NetworkRoute{}
+	}
+	return own
+}
+
+// sameRouteEntry reports whether two stored routes are the same route: the
+// same name and the same servers. The relay grant is left out: every push
+// mints a fresh one.
+func sameRouteEntry(a, b NetworkRoute) bool {
+	return a.Route == b.Route && a.ProxyURL == b.ProxyURL && a.RelayURL == b.RelayURL
+}
+
+// routeForUser reports the full stored route of one desktop user: the route
+// plus the servers it needs. A bot without a route of its own reports the
+// account's route.
+func (s *ProxyModeStore) routeForUser(tenantID, userID string) NetworkRoute {
+	name := proxyModeContainer(tenantID, userID)
+	if name == "" {
+		return NetworkRoute{Route: DefaultProxyMode}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, botID := desktop.SplitDesktopUser(userID)
+	if botID == "" {
+		route := s.recordLocked(name)
+		if route.Route == "" {
+			route.Route = DefaultProxyMode
+		}
+		return route
+	}
+	ownerName := proxyModeContainer(tenantID, owner)
+	if ownerName == "" {
+		route := s.recordLocked(name)
+		if route.Route == "" {
+			route.Route = DefaultProxyMode
+		}
+		return route
+	}
+	if own := s.botOwnRouteLocked(name, ownerName); own.Route != "" {
+		return own
+	}
+	if accountRoute := s.recordLocked(ownerName); accountRoute.Route != "" {
+		return accountRoute
+	}
+	return NetworkRoute{Route: DefaultProxyMode}
+}
+
+// hasStoredRouteLocked reports whether one desktop has a route of its own:
+// a stored route, or a chain of routes below it.
+func (s *ProxyModeStore) hasStoredRouteLocked(name string) bool {
+	return s.modes[name] != "" || len(s.fallbacks[name]) > 0
 }
 
 // recordLocked is the stored route of one container: the route plus the
@@ -519,6 +678,16 @@ func (s *ProxyModeStore) SetRouteChain(ctx context.Context, tenantID, userID str
 	for _, p := range proxies {
 		p.closeTunnelsFrom(ips)
 	}
+	if _, botID := desktop.SplitDesktopUser(userID); botID != "" {
+		// A bot of its own leaves through its own proxy entry. Its
+		// tunnels belong to that entry, not to the account's container
+		// address, which the account's own desktop shares: closing the
+		// account's tunnels would cut the account off as well.
+		key := ProxyRouteKey{TenantID: tenantID, UserID: userID}
+		for _, p := range proxies {
+			p.closeTunnelsForKey(key)
+		}
+	}
 	return true, nil
 }
 
@@ -577,6 +746,12 @@ func (s *ProxyModeStore) persistLocked() error {
 			continue
 		}
 		file.Fallbacks[name] = chain
+	}
+	if len(s.botProxies) > 0 {
+		file.BotProxies = map[string]BotProxyRecord{}
+		for user, record := range s.botProxies {
+			file.BotProxies[user] = record
+		}
 	}
 	raw, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
@@ -683,11 +858,12 @@ func (s *ProxyModeStore) refresh(ctx context.Context, force bool) {
 		log.Printf("[desktopd] desktop IP lookup failed: %v", err)
 		return
 	}
-	owners, holders := decodeProxyIPListing(ips)
+	owners, holders, fallbacks := decodeProxyIPListing(ips)
 	s.mu.Lock()
 	if gen >= s.appliedGen && released == s.releaseSeq && s.releasing == 0 {
 		s.ips = owners
 		s.holders = holders
+		s.ipFallbacks = fallbacks
 		s.appliedGen = gen
 		s.appliedAt = s.now()
 	}
@@ -715,6 +891,7 @@ func (s *ProxyModeStore) forgetHolder(holder string) {
 		}
 		delete(s.holders, ip)
 		delete(s.ips, ip)
+		delete(s.ipFallbacks, ip)
 		deleted = true
 	}
 	if deleted {
@@ -740,6 +917,7 @@ func (s *ProxyModeStore) beginHolderRelease(holder string) {
 			}
 			delete(s.holders, ip)
 			delete(s.ips, ip)
+			delete(s.ipFallbacks, ip)
 		}
 	}
 	s.releasing++
@@ -850,22 +1028,130 @@ func proxyModeContainer(tenantID, userID string) string {
 // RouteSeparable reports whether this host can give one desktop user a
 // route of its own, and why not when it cannot.
 //
-// A bot drives a display inside its owner's container, and that container
-// has one address: the bot's traffic and the owner's leave the machine
-// the same way, so a route of the bot's own could never be used. A phone
-// or a tablet runs in a redroid container of its own, but this host still
-// keys that container's traffic by the owner's desktop, so a route of
-// the bot's own is not read either.
+// The account's own desktop has a container of its own, so the route
+// stored for it is read from that container's address.
 //
-// The answer is therefore false for every bot. The host says so instead
-// of keeping a route no container ever reads: the egress of a bot is
-// decided by the account it belongs to.
+// A bot of its own has a way out of its own too. A phone or a tablet runs
+// in a redroid container of its own, so the host reads the bot's route
+// from that container's address. A Linux bot shares its owner's container
+// and its address, so the host gives the bot a proxy entry of its own —
+// a dedicated port whose listener routes by that bot — and the supervisor
+// injects it into the bot display's browser. Whether that entry could be
+// opened is reported by the caller, not here.
 func (s *ProxyModeStore) RouteSeparable(tenantID, userID string) (bool, string) {
-	if _, botID := desktop.SplitDesktopUser(userID); botID == "" {
-		// The account's own desktop has a container of its own.
-		return true, ""
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return false, "unknown_desktop"
 	}
-	return false, "shared_container"
+	// The account's own desktop has a container of its own, and a bot of
+	// its own has a way out of its own: a phone or a tablet runs in a
+	// redroid container of its own, so the host reads the bot's route
+	// from that container's address, and a Linux bot shares its owner's
+	// container, so the host gives the bot a proxy entry of its own.
+	return true, ""
+}
+
+// SetBotProxyRecord stores the proxy entry of one bot, so a restart opens
+// the same entry again.
+func (s *ProxyModeStore) SetBotProxyRecord(user string, record BotProxyRecord) {
+	if s == nil || strings.TrimSpace(user) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botProxies == nil {
+		s.botProxies = map[string]BotProxyRecord{}
+	}
+	s.botProxies[user] = record
+	_ = s.persistLocked()
+}
+
+// DropBotProxyRecord forgets the proxy entry of one bot.
+func (s *ProxyModeStore) DropBotProxyRecord(user string) {
+	if s == nil || strings.TrimSpace(user) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.botProxies[user]; !ok {
+		return
+	}
+	delete(s.botProxies, user)
+	_ = s.persistLocked()
+}
+
+// BotProxyRecords lists the stored proxy entries of the bots of this host.
+func (s *ProxyModeStore) BotProxyRecords() map[string]BotProxyRecord {
+	out := map[string]BotProxyRecord{}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for user, record := range s.botProxies {
+		out[user] = record
+	}
+	return out
+}
+
+// OwnerAllows reports whether one address may use the proxy entry of one
+// bot.
+//
+// The entry belongs to the bot, and only the container that holds the
+// bot's display may use it. Another container on the same bridge would
+// otherwise leave the machine by the bot's route — and by the relay grant
+// that route carries.
+func (s *ProxyModeStore) OwnerAllows(ctx context.Context, tenantID, userID, ip string) bool {
+	if s == nil {
+		return true
+	}
+	owner, botID := desktop.SplitDesktopUser(userID)
+	if botID == "" {
+		// The account's own entry is shared with its own screens.
+		return true
+	}
+	name := proxyModeContainer(tenantID, owner)
+	if name == "" || ip == "" {
+		return false
+	}
+	if s.containerHasIP(name, ip) {
+		return true
+	}
+	// The address may be newer than the last listing: the container was
+	// replaced and took a new address. One listing per gap is enough.
+	s.refreshOwner(ctx)
+	return s.containerHasIP(name, ip)
+}
+
+// containerHasIP reports whether one container holds one address.
+func (s *ProxyModeStore) containerHasIP(name, ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for addr, container := range s.ips {
+		if container == name && addr == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshOwner reloads the address map when the last listing is older than
+// the refresh gap. A forced listing runs at most once per gap, so a
+// refused connection cannot turn into a listing per request.
+func (s *ProxyModeStore) refreshOwner(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fresh := s.now().Sub(s.lastOwnerRefresh) < proxyModeRefreshGap
+	s.mu.Unlock()
+	if fresh {
+		return
+	}
+	s.mu.Lock()
+	s.lastOwnerRefresh = s.now()
+	s.mu.Unlock()
+	s.refreshForced(ctx)
 }
 
 // Snapshot lists stored non-default routes by container name (admin view).
@@ -906,8 +1192,8 @@ func (s *Service) DesktopContainerIPs(ctx context.Context) (map[string]string, e
 	if err != nil {
 		return nil, err
 	}
-	owners, holders := parseContainerIPRecords(text)
-	return encodeProxyIPListing(owners, holders), nil
+	owners, holders, fallbacks := parseContainerIPRecords(text)
+	return encodeProxyIPListing(owners, holders, fallbacks), nil
 }
 
 // ownerDesktopContainer is the desktop container a mode is stored under.
@@ -930,23 +1216,25 @@ func ownerDesktopContainer(name string) string {
 }
 
 func parseContainerIPs(text string) map[string]string {
-	owners, _ := parseContainerIPRecords(text)
+	owners, _, _ := parseContainerIPRecords(text)
 	return owners
 }
 
-// parseContainerIPRecords returns the mode key for each address and the
-// container that was holding it. The mode key is the owner's desktop.
-// The holder is this container's own name.
-func parseContainerIPRecords(text string) (map[string]string, map[string]string) {
+// parseContainerIPRecords returns the route key for each address, the
+// container that was holding it and the route key to use when that
+// container has no route of its own. The holder is this container's own
+// name.
+func parseContainerIPRecords(text string) (map[string]string, map[string]string, map[string]string) {
 	owners := map[string]string{}
 	holders := map[string]string{}
+	fallbacks := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		if strings.Contains(line, "|") {
-			parseLabeledContainerIP(line, owners, holders)
+			parseLabeledContainerIP(line, owners, holders, fallbacks)
 			continue
 		}
 		parts := strings.Fields(line)
@@ -959,13 +1247,13 @@ func parseContainerIPRecords(text string) (map[string]string, map[string]string)
 			continue
 		}
 		for _, ip := range parts[1:] {
-			rememberContainerIP(owners, holders, ip, name, holder)
+			rememberContainerIP(owners, holders, fallbacks, ip, name, holder, "")
 		}
 	}
-	return owners, holders
+	return owners, holders, fallbacks
 }
 
-func rememberContainerIP(owners, holders map[string]string, ip, owner, holder string) {
+func rememberContainerIP(owners, holders, fallbacks map[string]string, ip, owner, holder, fallback string) {
 	if owner == "" || net.ParseIP(ip) == nil {
 		return
 	}
@@ -973,43 +1261,57 @@ func rememberContainerIP(owners, holders map[string]string, ip, owner, holder st
 	if holder != "" {
 		holders[ip] = holder
 	}
+	if fallback != "" {
+		fallbacks[ip] = fallback
+	}
 }
 
-// encodeProxyIPListing packs the mode key and the holding container into
-// the resolver map. Listings that only know the mode key stay unchanged.
-func encodeProxyIPListing(owners, holders map[string]string) map[string]string {
+// encodeProxyIPListing packs the route key, the holding container and
+// the fallback key into the resolver map. Listings that only know the
+// route key stay unchanged.
+func encodeProxyIPListing(owners, holders, fallbacks map[string]string) map[string]string {
 	out := map[string]string{}
 	for ip, owner := range owners {
+		value := owner
 		if holder := holders[ip]; holder != "" {
-			out[ip] = owner + "\x00" + holder
-			continue
+			value += "\x00" + holder
 		}
-		out[ip] = owner
+		if fallback := fallbacks[ip]; fallback != "" {
+			value += "\x00" + fallback
+		}
+		out[ip] = value
 	}
 	return out
 }
 
-// decodeProxyIPListing splits a resolver result. A value without a holder
-// is a mode key only.
-func decodeProxyIPListing(raw map[string]string) (map[string]string, map[string]string) {
+// decodeProxyIPListing splits a resolver result into the route key, the
+// holding container and the fallback key. A value without a holder is a
+// route key only.
+func decodeProxyIPListing(raw map[string]string) (map[string]string, map[string]string, map[string]string) {
 	owners := map[string]string{}
 	holders := map[string]string{}
+	fallbacks := map[string]string{}
 	for ip, value := range raw {
-		owner, holder, ok := strings.Cut(value, "\x00")
+		parts := strings.Split(value, "\x00")
+		owner := parts[0]
 		if owner == "" {
 			continue
 		}
 		owners[ip] = owner
-		if ok && holder != "" {
-			holders[ip] = holder
+		if len(parts) > 1 && parts[1] != "" {
+			holders[ip] = parts[1]
+		}
+		if len(parts) > 2 && parts[2] != "" {
+			fallbacks[ip] = parts[2]
 		}
 	}
-	return owners, holders
+	return owners, holders, fallbacks
 }
 
 // parseLabeledContainerIP reads name|tenant|user ip ip. Redroid rows map
-// through the owner desktop. Desktop and workspace rows still use the name.
-func parseLabeledContainerIP(line string, owners, holders map[string]string) {
+// through the bot that owns the phone, with the account as the key to fall
+// back to. Desktop and workspace rows still use the name.
+func parseLabeledContainerIP(line string, owners, holders, fallbacks map[string]string) {
 	parts := strings.SplitN(line, "|", 3)
 	if len(parts) < 3 {
 		return
@@ -1019,14 +1321,14 @@ func parseLabeledContainerIP(line string, owners, holders map[string]string) {
 	// index of a missing label prints nothing, then " <ip>". A workspace has
 	// no maclaw.user, so that address must not be read as the user name.
 	user, ips := splitLabelUserAndIPs(parts[2])
-	var owner string
+	var owner, fallback string
 	if strings.HasPrefix(rawName, "maclaw-redroid-") {
-		owner = redroidOwnerDesktop(tenant, user)
+		owner, fallback = redroidRouteKeys(tenant, user)
 	} else {
 		owner = ownerDesktopContainer(rawName)
 	}
 	for _, ip := range ips {
-		rememberContainerIP(owners, holders, ip, owner, rawName)
+		rememberContainerIP(owners, holders, fallbacks, ip, owner, rawName, fallback)
 	}
 }
 
@@ -1047,18 +1349,29 @@ func splitLabelUserAndIPs(tail string) (string, []string) {
 	return labelValue(user), strings.Fields(rest)
 }
 
-// redroidOwnerDesktop is the owner's Linux desktop for one phone. An empty
-// user, or a user that is not a desktop id, stays unmapped so an unknown
-// address keeps the default smart mode.
-func redroidOwnerDesktop(tenant, user string) string {
+// redroidRouteKeys are the route keys of one phone: the key of the bot
+// that drives it and the key to fall back to.
+//
+// A phone runs in a container of its own, so its address is the address of
+// that bot: the route stored for the bot is the route the phone uses. A bot
+// without a route of its own leaves the machine with its account, so the
+// account's chain is used for it.
+//
+// An empty user, or a user that is not a desktop id, stays unmapped so an
+// unknown address keeps the default smart mode.
+func redroidRouteKeys(tenant, user string) (string, string) {
 	tenant = labelValue(tenant)
 	user = labelValue(user)
 	if tenant == "" || user == "" {
-		return ""
+		return "", ""
 	}
-	owner, _ := desktop.SplitDesktopUser(user)
+	owner, botID := desktop.SplitDesktopUser(user)
 	if !desktop.ValidUserID(owner) {
-		return ""
+		return "", ""
 	}
-	return containerName(tenant, owner)
+	account := containerName(tenant, owner)
+	if botID == "" {
+		return account, ""
+	}
+	return containerName(tenant, user), account
 }

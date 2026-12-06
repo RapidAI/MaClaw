@@ -342,7 +342,12 @@ func TestRouteChainOfOneEntryKeepsTheStoredRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := NewForwardProxy(ProxyConfig{Modes: store})
-	chain, err := p.routeChain("172.17.0.2:5000", "www.google.com:443")
+	req, err := http.NewRequest(http.MethodConnect, "http://www.google.com:443", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.RemoteAddr = "172.17.0.2:5000"
+	chain, err := p.routeChain(req, "www.google.com:443")
 	if err != nil {
 		t.Fatal(err)
 	}

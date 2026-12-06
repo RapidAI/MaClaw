@@ -186,9 +186,9 @@ func TestProxyModeSwitchDropsOnlyThatDesktopsTunnels(t *testing.T) {
 	defer bobRemote.Close()
 	defer workRemote.Close()
 	p.mu.Lock()
-	p.tunnel[aliceClient] = "172.17.0.2"
-	p.tunnel[workClient] = "172.17.0.8"
-	p.tunnel[bobClient] = "172.17.0.3"
+	p.tunnel[aliceClient] = tunnelPeer{IP: "172.17.0.2"}
+	p.tunnel[workClient] = tunnelPeer{IP: "172.17.0.8"}
+	p.tunnel[bobClient] = tunnelPeer{IP: "172.17.0.3"}
 	p.mu.Unlock()
 	changed, err := store.Set(context.Background(), "t1", "alice", "direct")
 	if err != nil || !changed {
