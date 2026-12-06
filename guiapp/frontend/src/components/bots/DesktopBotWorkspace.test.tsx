@@ -1126,6 +1126,27 @@ describe('DesktopBotWorkspace', () => {
         const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
         const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
         const css = readFileSync(cssPath, 'utf8');
+        // 按花括号配对取块：@media / @keyframes 里一层套一层，切到"下一个
+        // @keyframes"会跨掉几千行，后面全是别的规则（断言就成了假绿）。
+        // 注释里的花括号要跳过——这份 CSS 的注释里确实出现过 "{ padding: 0 }"。
+        // 做法：把注释按同样长度涂成空格（长度不变，索引还对得上），配对时用
+        // 涂空版，取内容时仍用原文。
+        const codeOnly = css.replace(/\/\*[\s\S]*?\*\//g, (m) => ' '.repeat(m.length));
+        const blockAt = (at: number): string => {
+            if (at === -1) return '';
+            const open = codeOnly.indexOf('{', at);
+            let depth = 0;
+            for (let i = open; i < codeOnly.length; i += 1) {
+                if (codeOnly[i] === '{') depth += 1;
+                else if (codeOnly[i] === '}') {
+                    depth -= 1;
+                    if (depth === 0) return css.slice(open, i + 1);
+                }
+            }
+            return '';
+        };
+        const blockOf = (marker: string): string => blockAt(codeOnly.indexOf(marker));
+        const motionBlock = blockOf('@media (prefers-reduced-motion: no-preference)');
         // 眼睛的变换以自己那颗点为中心（fill-box），否则缩放会飘出脸。
         expect(css).toMatch(/\.bot-avatar__eye\s*\{[^}]*transform-box:\s*fill-box/);
         expect(css).toMatch(/\.bot-avatar__eye\s*\{[^}]*transform-origin:\s*center/);
@@ -1134,26 +1155,117 @@ describe('DesktopBotWorkspace', () => {
         expect(css).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
         expect(css).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
         expect(css).toContain('@keyframes bot-avatar-eye-work');
+        // 眼睛的位移不折半：它在 SVG 内部（用户单位），折半只是把位移
+        // 减半（38px 上 ±2.6px → ±1.3px），这点位移读不出来；两眼间距
+        // 恒为 7 个用户单位，折半并不会让两点挨近。
+        const eyeKeyframes = blockOf('@keyframes bot-avatar-eye-work');
+        expect(eyeKeyframes).toContain('translateX(-2.2px)');
+        expect(eyeKeyframes).toContain('translateX(2.2px)');
+        expect(eyeKeyframes).not.toContain('var(--bot-avatar-amp)');
+        // 右栏大头像：光晕 + 身体加速，两样都得在。光晕不是动画，减动时
+        // 眼睛停了它要留着（信息不丢），加速则是"它真的在忙"的另一半。
+        const panelRule = /(\.desktop-bot-panel__avatar[^{]*\.is-busy)\s*\{([^}]*)\}/.exec(css);
+        expect(panelRule, '右栏大头像要有 is-busy 规则').not.toBe(null);
+        expect(panelRule![2]).toMatch(/animation-duration:\s*var\(--bot-avatar-fast\)/);
+        expect(panelRule![2]).toMatch(/filter:\s*drop-shadow/);
+        // 选择器必须带 .bot-avatar：形状规则 .bot-avatar[data-shape] 与它同为
+        // (0,2,0)，只靠书写顺序取胜——形状规则哪天挪到后面，右栏的加速就
+        // 静悄悄地没了，不报任何错。带上就是 (0,3,0)，跟顺序无关。
+        expect(panelRule![1]).toMatch(/\.bot-avatar(?!__)/);
         // 闲的时候眼睛不动：这个动画名只该出现在忙碌规则和关键帧定义里。
         // 多出现一次，就是有人把眼睛改成一直动了。
         expect(css.split('bot-avatar-eye-work').length - 1).toBe(2);
         // 减动效果下眼睛也停；忙着的那个留一圈静止琥珀光晕，信息不丢。
-        // 注意：眼睛的忙碌规则比 .bot-avatar__eye 更具体（0,4,0 / 0,5,0 / 0,3,0），
-        // 减动块里光写 .bot-avatar__eye 压不住它——2026-12-06 实测过：身体停了、
-        // 眼睛还在动。所以减动块必须把三条忙碌钩子原样再列一遍（同权重 + 后写）。
+        //
+        // 这条不能靠「减动块里再抄一遍忙碌钩子」来保证：2026-12-06 实测踩过坑——
+        // 只写 .bot-avatar__eye { animation: none } 压不住忙碌钩子（0,4,0 /
+        // 0,5,0 / 0,3,0 更具体），结果是身体停了、眼睛还在动。
+        // 现在眼睛的忙碌规则整体放在 prefers-reduced-motion: no-preference 里：
+        // 减动时这条规则压根不生效，眼睛天然静止；以后加钩子也只改那一处。
+        expect(motionBlock, '眼睛的忙碌规则要放在 no-preference 块里').not.toBe('');
+        // 只能有一个 no-preference 块：blockOf 只取第一个，多了就等于没检查。
+        expect(css.split('@media (prefers-reduced-motion: no-preference)').length - 1,
+            'no-preference 块只能有一个').toBe(1);
+        expect(motionBlock).toContain('.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(motionBlock).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(motionBlock).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
+        expect(motionBlock).toContain('animation-name: bot-avatar-eye-work');
+        // 块外只该剩下 @keyframes 的那一次定义：块外再出现一次，就是有人把眼睛
+        // 动画写到了减动时也会生效的地方（闲的时候更不能动）。
+        expect(css.replace(motionBlock, '').split('bot-avatar-eye-work').length - 1).toBe(1);
+        // 右栏那颗大头像的光晕必须在 no-preference 块**之外**——塞进去，减动时
+        // 这盏灯就灭了，「它在忙」这条信息就彻底丢了。
+        expect(css.replace(motionBlock, '')).toMatch(/\.desktop-bot-panel__avatar[^{]*\.is-busy\s*\{[^}]*drop-shadow/);
+        // 同一列几个 bot 同时忙时，眼睛要错峰，不能齐刷刷地眨。
+        expect(motionBlock).toMatch(/animation-delay:\s*var\(--bot-avatar-eye-delay,\s*0s\)/);
+        expect(css).toMatch(/\.desktop-bot-workspace__row:nth-child\(4n\+1\)\s+\.bot-avatar\s*\{[^}]*--bot-avatar-eye-delay:/);
+        // 四行都要有错峰、且四个值互不相同：少一行，那几行就一起退回 0s，
+        // 齐刷刷地眨——正是这条改动要消除的现象。
+        const eyeDelays = Array.from(codeOnly.matchAll(/--bot-avatar-eye-delay:\s*(-?[\d.]+)s/g)).map((m) => m[1]);
+        expect(eyeDelays.length, '四个行相位都要给眼睛错峰').toBe(4);
+        expect(new Set(eyeDelays).size, '四行的眼睛错峰值要互不相同').toBe(4);
+        // 减动块里留一条兜底（万一有人把眼睛动画写到 no-preference 外面）。
+        // 必须带 !important：.bot-avatar__eye 是 (0,1,0)，压不住块外的忙碌
+        // 钩子（0,3,0 以上）；不带 !important 的兜底只是装饰，压不压得住
+        // 全看谁更具体——2026-12-06 踩过的正是这个坑。
         const reducedBlocks: string[] = [];
-        let rmAt = css.indexOf('@media (prefers-reduced-motion: reduce)');
+        let rmAt = codeOnly.indexOf('@media (prefers-reduced-motion: reduce)');
         while (rmAt !== -1) {
-            const rmEnd = css.indexOf('@media', rmAt + 10);
-            reducedBlocks.push(css.slice(rmAt, rmEnd === -1 ? css.length : rmEnd));
-            rmAt = rmEnd === -1 ? -1 : css.indexOf('@media (prefers-reduced-motion: reduce)', rmEnd);
+            reducedBlocks.push(blockAt(rmAt));
+            rmAt = codeOnly.indexOf('@media (prefers-reduced-motion: reduce)', rmAt + 1);
         }
-        const avatarReduced = reducedBlocks.find((block) => block.includes('.bot-avatar__eye')) ?? '';
-        expect(avatarReduced, '减动块里得有眼睛的规则').not.toBe('');
-        expect(avatarReduced).toContain('.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye');
-        expect(avatarReduced).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
-        expect(avatarReduced).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
-        expect(avatarReduced).toMatch(/\.bot-avatar__eye[^{]*\{\s*animation:\s*none;\s*\}/);
+        // 直接找带 !important 的兜底规则本身，而不是"哪个减动块提到过眼睛"——
+        // 后者会被别处的注释/提及带偏，误判成"有兜底"。
+        const eyeFallback = reducedBlocks.find((block) =>
+            /\.bot-avatar__eye[^{]*\{\s*animation:\s*none\s*!important;/.test(block)) ?? '';
+        expect(eyeFallback, '减动块里得有带 !important 的眼睛兜底').not.toBe('');
+        // 反向护栏：这条兜底**只准**出现在减动块里。有人在 media query 之外
+        // 加一条全局 .bot-avatar__eye { animation: none !important }，眼睛就永远
+        // 不眨——而上面那些断言照样全绿（eye-work 总数仍是 2、减动块里仍找得到
+        // 兜底、no-preference 块里仍有 animation-name）。这正是要防的那类
+        // "静悄悄地没了"，方向反了而已。用涂空注释后的正文来数，注释里提到
+        // 这条规则不算数。
+        const eyeNoneRules = codeOnly.match(/\.bot-avatar__eye[^{]*\{[^}]*animation:\s*none[^}]*\}/g) ?? [];
+        expect(eyeNoneRules.length, '眼睛的 animation:none 兜底全文只能有一条').toBe(1);
+    });
+
+    // 右栏那颗大头像的忙碌钩子：面板不在列表行里，is-busy 得由 TSX 自己挂上——
+    // 挂错了不会报错，只会静悄悄地不眨眼，所以要钉住。
+    it('marks the right-panel avatar busy while the selected bot works', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' }]);
+        listTaskRuns.mockResolvedValue([{ run_id: 'run_1', status: 'running', phase: 'execute' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        fireEvent.click(screen.getByText('Bot 1'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        const panel = await screen.findByTestId('desktop-bot-panel');
+        await waitFor(() => {
+            const avatar = panel.querySelector('.desktop-bot-panel__avatar');
+            expect(avatar?.className || '').toContain('is-busy');
+        });
+    });
+
+    // 反过来也要钉住：闲的时候不能给右栏大头像挂 is-busy——否则闲着的 bot
+    // 也带着光晕在眨眼，看着像一直在忙。
+    it('leaves the right-panel avatar alone while the selected bot is idle', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' }]);
+        listTaskRuns.mockResolvedValue([]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        fireEvent.click(screen.getByText('Bot 1'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        const panel = await screen.findByTestId('desktop-bot-panel');
+        // 等忙碌判定落定：活跃任务是异步读回来的，得等它真的回来再断言，
+        // 否则这条用例会在状态还没到之前就通过。
+        await waitFor(() => expect(listTaskRuns).toHaveBeenCalled());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+        // 闲是服务端说的：轮询回来的确实是空列表（没有活跃任务），
+        // 不是"还没轮到状态更新"。
+        const lastPoll = listTaskRuns.mock.results[listTaskRuns.mock.results.length - 1];
+        expect(await lastPoll?.value, '轮询回来的应是空列表').toEqual([]);
+        const avatar = panel.querySelector('.desktop-bot-panel__avatar');
+        expect(avatar, '右栏大头像要渲染出来').toBeTruthy();
+        expect(avatar?.className || '').not.toContain('is-busy');
     });
 
     // 行尾那颗点现在说的是「这个 bot 有你还没看过的新消息」：
