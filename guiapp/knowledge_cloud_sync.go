@@ -96,15 +96,15 @@ type knowledgeCloudMapping struct {
 // knowledgeCloudSyncState is the book plus the status fields the settings
 // page shows after a restart.
 type knowledgeCloudSyncState struct {
-	Version         int                            `json:"version"`
-	MachineID       string                         `json:"machine_id"`
+	Version         int                              `json:"version"`
+	MachineID       string                           `json:"machine_id"`
 	Mappings        map[string]knowledgeCloudMapping `json:"mappings"`
-	LastReconcileAt time.Time                      `json:"last_reconcile_at,omitempty"`
-	LastSyncAt      time.Time                      `json:"last_sync_at,omitempty"`
-	LastError       string                         `json:"last_error,omitempty"`
-	LastErrorAt     time.Time                      `json:"last_error_at,omitempty"`
-	PendingPush     int                            `json:"pending_push,omitempty"`
-	PendingDelete   int                            `json:"pending_delete,omitempty"`
+	LastReconcileAt time.Time                        `json:"last_reconcile_at,omitempty"`
+	LastSyncAt      time.Time                        `json:"last_sync_at,omitempty"`
+	LastError       string                           `json:"last_error,omitempty"`
+	LastErrorAt     time.Time                        `json:"last_error_at,omitempty"`
+	PendingPush     int                              `json:"pending_push,omitempty"`
+	PendingDelete   int                              `json:"pending_delete,omitempty"`
 }
 
 func (a *App) knowledgeCloudSyncSettingsPath() string {
@@ -173,6 +173,7 @@ func saveKnowledgeCloudSyncState(path string, state knowledgeCloudSyncState) err
 type knowledgeCloudSourceRow struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind,omitempty"`
+	Title       string `json:"title,omitempty"`
 	URI         string `json:"uri,omitempty"`
 	Status      string `json:"status,omitempty"`
 	ContentHash string `json:"content_hash,omitempty"`
@@ -214,7 +215,7 @@ func (k knowledgeCloudHubAPI) call(ctx context.Context, method, path, idempotenc
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := fileCompanionDirectClient(90*time.Second)
+	client := fileCompanionDirectClient(90 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -625,6 +626,31 @@ func claimKnowledgeCloudRow(cloudRows []knowledgeCloudSourceRow, source knowledg
 		}
 		if wantShape != "" && knowledgeCloudURIShape(row.URI) == wantShape {
 			return row, true
+		}
+	}
+	// A note the server rewrote on the way in matches neither rule above: a
+	// file note becomes a conversation row with a new hash and a new
+	// address, so the hash moved and there is no http shape to compare. The
+	// title is what survives the trip, so it is the last way to claim the
+	// row — but only when it is UNAMBIGUOUS. Two rows with the same title
+	// are two notes, and guessing which one is ours would let a later
+	// deletion remove the wrong row.
+	wantTitle := strings.TrimSpace(source.Title)
+	if wantTitle != "" {
+		match := knowledgeCloudSourceRow{}
+		found := 0
+		for _, row := range cloudRows {
+			if claimed[row.ID] || row.MachineID != machineID {
+				continue
+			}
+			if strings.TrimSpace(row.Title) != wantTitle {
+				continue
+			}
+			found++
+			match = row
+		}
+		if found == 1 {
+			return match, true
 		}
 	}
 	return knowledgeCloudSourceRow{}, false

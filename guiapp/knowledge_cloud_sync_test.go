@@ -44,6 +44,7 @@ func (f *fakeKnowledgeCloud) serveImport(idempotencyKey string, body []byte) str
 		f.rows = append(f.rows, knowledgeCloudSourceRow{
 			ID:          "srv_" + string(rune('a'+f.nextID-1)),
 			Kind:        item.Kind,
+			Title:       item.Title,
 			URI:         item.URI,
 			Status:      "active",
 			ContentHash: item.ContentHash,
@@ -326,6 +327,42 @@ func TestKnowledgeCloudSyncURLRefetchDriftDoesNotLoop(t *testing.T) {
 	cloudRows[1].MachineID = "m_other"
 	if _, ok := claimKnowledgeCloudRow(cloudRows, source, "m_self", map[string]bool{}); ok {
 		t.Fatal("claimed a foreign machine's row")
+	}
+}
+
+// A note the server rewrote on the way in matches neither rule: a file note
+// becomes a conversation row with a new hash and a new address, so the hash
+// moved and there is no http shape to compare. The title is what survives the
+// trip, so the row is claimed by it — but only when the title is unique. Two
+// rows with one title are two notes, and guessing which one is ours would
+// let a later deletion remove the wrong row.
+func TestKnowledgeCloudSyncClaimsARewrittenRowByItsTitle(t *testing.T) {
+	source := knowledge.Source{
+		ID: "s_note", Kind: "markdown",
+		Title:       "Ub3GoFaUcds-笔记",
+		URI:         `C:\Users\ma139\.maclaw\data\file-companion\note.md`,
+		ContentHash: "local-hash",
+	}
+	cloudRows := []knowledgeCloudSourceRow{
+		{ID: "srv_a", Kind: "conversation", Title: "另一条笔记", ContentHash: "other", MachineID: "m_self"},
+		{ID: "srv_b", Kind: "conversation", Title: "Ub3GoFaUcds-笔记", URI: "knowledge://conversation/abc", ContentHash: "server-hash", MachineID: "m_self"},
+	}
+	row, ok := claimKnowledgeCloudRow(cloudRows, source, "m_self", map[string]bool{})
+	if !ok || row.ID != "srv_b" {
+		t.Fatalf("rewritten row claim: %#v ok=%v", row, ok)
+	}
+	// An ambiguous title is left alone: claiming one of the two would let a
+	// deletion remove the wrong note.
+	cloudRows = append(cloudRows, knowledgeCloudSourceRow{ID: "srv_c", Kind: "conversation", Title: "Ub3GoFaUcds-笔记", ContentHash: "third", MachineID: "m_self"})
+	if _, ok := claimKnowledgeCloudRow(cloudRows, source, "m_self", map[string]bool{}); ok {
+		t.Fatal("claimed a row by an ambiguous title")
+	}
+	// Another computer's row with the same title is never claimed.
+	foreign := []knowledgeCloudSourceRow{
+		{ID: "srv_d", Kind: "conversation", Title: "Ub3GoFaUcds-笔记", ContentHash: "foreign", MachineID: "m_other"},
+	}
+	if _, ok := claimKnowledgeCloudRow(foreign, source, "m_self", map[string]bool{}); ok {
+		t.Fatal("claimed a foreign machine's row by title")
 	}
 }
 
