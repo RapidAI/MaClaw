@@ -26,17 +26,19 @@ const hubReceiveTimeout = Duration(seconds: 35);
 const botPollInterval = Duration(milliseconds: 1600);
 
 /// 降频档：Hub 还在报状态（activity/status_line/process 变了）、说明这一轮
-/// 还在产出时的轮询间隔。建议阈值待实测校准。
+/// 还在产出时的轮询间隔。档位取舍已定（2026-12-06，见计划文档 §5.16
+/// 已知边界）：8s 是上限；数值要不要调等真机轮询计数，不预先动。
 const botPollIntervalSlow = Duration(milliseconds: 4000);
 
-/// 更慢档：超长轮次还在产出时的间隔。建议阈值待实测校准。
+/// 更慢档：超长轮次还在产出时的间隔。同上：取舍已定，数值待真机校验。
 const botPollIntervalSlower = Duration(milliseconds: 8000);
 
 /// 跑不到这个时长就不降频：最常见的短问答全程 1.6s，跟手一点不变。
-/// 建议阈值待实测校准。
+/// 取舍已定：约三四个快问快答的长度。
 const botPollBusyAfter = Duration(seconds: 6);
 
-/// 跑过这个时长、Hub 还在报状态，才用更慢的档。建议阈值待实测校准。
+/// 跑过这个时长、Hub 还在报状态，才用更慢的档。取舍已定：
+/// 此时「还在动」稳定等于长任务，而不是答案正在写。
 const botPollSlowerAfter = Duration(minutes: 2);
 
 /// Matches the desktop's `BOT_PENDING_REPLY_WAIT_MS` — a turn may legally

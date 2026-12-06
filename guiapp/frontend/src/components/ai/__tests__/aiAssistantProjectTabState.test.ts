@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, messageHasPendingUnfinishedSlot, PROJECT_TAB_MSG_IDS_KEY, projectHistorySubstantiveDelta } from '../aiAssistantProjectTabState';
+import { capPersistedProjectMessage, collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, messageHasPendingUnfinishedSlot, PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS, PERSISTED_PROJECT_TIMELINE_MAX_CHARS, PROJECT_TAB_MSG_IDS_KEY, projectHistorySubstantiveDelta, trimProjectTabHistoriesToBudget } from '../aiAssistantProjectTabState';
 
 describe('aiAssistantProjectTabState', () => {
     beforeEach(() => {
@@ -414,6 +414,78 @@ describe('aiAssistantProjectTabState', () => {
         ]);
 
         expect(collapsed.map(message => message.id)).toEqual(['reply']);
+    });
+
+    // The persisted reload cache must not carry megabyte thinking trails: one
+    // such history key pinned the origin's whole localStorage quota, and the
+    // failing writes then took the desktop-bot unread seen-marks down with it.
+    it('caps a giant reasoning trail and timeline in the persisted copy only', () => {
+        const reasoning = '思'.repeat(200_000);
+        const thought = '考'.repeat(100_000);
+        const timeline = [
+            { id: 't1', sequence: 1, kind: 'thinking' as const, content: thought, timestamp: 1 },
+            { id: 't2', sequence: 2, kind: 'thinking' as const, content: thought, timestamp: 2 },
+            { id: 't3', sequence: 3, kind: 'progress' as const, content: '运行了测试', timestamp: 3 },
+        ];
+        const message = {
+            id: 'm1',
+            role: 'assistant' as const,
+            content: '结论：准确率 82.59%。',
+            timestamp: 1,
+            reasoning,
+            codingTimeline: timeline,
+        };
+
+        const capped = capPersistedProjectMessage(message);
+        expect(capped).not.toBe(message);
+        expect(capped.content).toBe(message.content);
+        expect(capped.reasoning!.length).toBeLessThanOrEqual(16_500);
+        expect(JSON.stringify(capped.codingTimeline).length).toBeLessThanOrEqual(PERSISTED_PROJECT_TIMELINE_MAX_CHARS + 2_000);
+        // the newest row (the conclusion) survives; the dropped rows are the oldest
+        expect(capped.codingTimeline!.some(row => row.id === 't3')).toBe(true);
+        // each kept thinking row is capped like the display caps it
+        for (const row of capped.codingTimeline!) {
+            expect(row.content.length).toBeLessThanOrEqual(16_500);
+        }
+    });
+
+    it('leaves a small persisted message untouched', () => {
+        const message = {
+            id: 'm2',
+            role: 'assistant' as const,
+            content: '已经完成。',
+            timestamp: 2,
+            reasoning: '先看目录。',
+            codingTimeline: [{ id: 't1', sequence: 1, kind: 'progress' as const, content: '读了一个文件', timestamp: 1 }],
+        };
+
+        expect(capPersistedProjectMessage(message)).toBe(message);
+    });
+
+    it('trims the biggest tab history until the serialized map fits the budget', () => {
+        const giant = '数'.repeat(120_000);
+        const histories: Record<string, Array<{ id: string; role: 'assistant'; content: string }>> = {
+            'proj-big': Array.from({ length: 24 }, (_, i) => ({ id: `b${i}`, role: 'assistant' as const, content: giant })),
+            'proj-small-a': [{ id: 'a0', role: 'assistant', content: '小任务完成了。' }],
+            'proj-small-b': [{ id: 'b0', role: 'assistant', content: '另一个小任务完成了。' }],
+        };
+        expect(JSON.stringify(histories).length).toBeGreaterThan(PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS);
+
+        const trimmed = trimProjectTabHistoriesToBudget(histories);
+        expect(JSON.stringify(trimmed).length).toBeLessThanOrEqual(PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS);
+        // every tab stays restorable, and each keeps its newest message
+        expect(Object.keys(trimmed).sort()).toEqual(['proj-big', 'proj-small-a', 'proj-small-b']);
+        expect(trimmed['proj-big'].at(-1)!.id).toBe('b23');
+        expect(trimmed['proj-small-a']).toEqual(histories['proj-small-a']);
+    });
+
+    it('returns an under-budget history map untouched', () => {
+        const histories: Record<string, Array<{ id: string; role: 'user'; content: string }>> = {
+            'proj-one': [{ id: 'u0', role: 'user', content: '帮我看看这个目录。' }],
+            'proj-two': [{ id: 'u1', role: 'user', content: '再跑一遍测试。' }],
+        };
+
+        expect(trimProjectTabHistoriesToBudget(histories)).toBe(histories);
     });
 });
 

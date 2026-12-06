@@ -705,6 +705,13 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/v1/bots/llm", PutBotLLMHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/capabilities", GetBotCapabilitiesHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/capabilities", PutBotCapabilitiesHandler(botSvc, identity))
+	// The knowledge cloud relay forwards the desktop's knowledge updates to
+	// the MaClawSrv library its bots read. Same viewer/machine auth family.
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/package", PostKnowledgeCloudImportPackage(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/knowledge/cloud/sources", GetKnowledgeCloudSources(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/knowledge/cloud/sources/{sourceId}", DeleteKnowledgeCloudSource(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/knowledge/cloud/import/jobs/{jobId}", GetKnowledgeCloudImportJob(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/knowledge/cloud/import/batches", GetKnowledgeCloudImportBatches(botSvc, identity))
 	// The relay route sends a desktop's traffic out through the person's
 	// own MaClaw machine, so the desktop host needs the hub's public
 	// address to reach it.

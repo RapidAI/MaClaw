@@ -523,12 +523,22 @@ func remoteControlHistoryLimit(requested int) int {
 	return requested
 }
 
-// remoteControlTaskHistory is the transcript the phone may page. A project
-// session with real turns wins. Only a session with no user or assistant row
-// falls back to the coding-agent state file in the task directory, and that
-// file never replaces a conversation that already has turns.
+// remoteControlTaskHistory is the transcript the phone may page.
+//
+// The phone mirrors the desktop's panel, so the panel's own transcript comes
+// first: that is the view the person had there, and it is the only source
+// that holds the host's mirror rounds (〔MCP〕 / 〔ACP〕) as they were read
+// there. The model-side memory is the fallback — it is what survives a
+// restart, and it holds the rows the panel never stored. Only a session with
+// no user or assistant row at all falls back to the coding-agent state file
+// in the task directory, and that file never replaces a conversation that
+// already has turns.
 func (a *App) remoteControlTaskHistory(path string) []ProjectConversationHistoryItem {
-	history := a.LoadProjectConversationHistory(path)
+	history := a.loadProjectTabSnapshotHistory(path)
+	if projectConversationHistoryHasTurns(history) {
+		return history
+	}
+	history = a.LoadProjectConversationHistory(path)
 	if projectConversationHistoryHasTurns(history) {
 		return history
 	}

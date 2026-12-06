@@ -85,28 +85,30 @@ const networkLabels: BotNetworkSettingsLabels = {
     hint: '云桌面访问网站的方式。',
     current: (mode: string) => `当前：${mode}`,
     modes: {
-        proxy: { name: '代理', hint: '全部走代理。' },
+        proxy: { name: '海外代理', hint: '全部走代理。' },
         direct: { name: '直连', hint: '全部直连。' },
         smart: { name: '智能', hint: '按站点自动决定。' },
         custom: { name: '自定义代理', hint: '全部走你填写的代理服务器。' },
-        relay: { name: '经我的 Mac 出网', hint: '流量从你自己的机器出去。' },
+        relay: { name: '经当前桌面出网', hint: '流量从你正在用的这台电脑出去。' },
     },
-    followDefault: { name: '跟随账号默认', hint: '跟着账号当前的出网方式。' },
+    followDefault: { name: '走全局设置', hint: '没有单独设置时，跟着全局设置的出网方式。' },
     locked: '管理员锁定了这一项。',
     save: '保存',
     cancel: '取消',
     close: '关闭',
     botTitle: '本 MBot',
+    botTitleFor: (name: string) => `MBot「${name}」`,
     botHint: '只作用于这个 MBot 的出网方式。',
-    botCurrent: (mode: string) => `现在生效：${mode}`,
-    botAccountRoute: (mode: string) => `跟随账号默认，账号当前是 ${mode}。`,
+    botCurrent: (mode: string) => `当前生效：${mode}`,
+    botAccountRoute: (mode: string) => `走全局设置，全局当前是${mode}。`,
     botNotApplied: '这个 MBot 的流量跟账号一起出去，单独路由暂时不会生效。',
     proxyUrlLabel: '代理服务器',
     proxyUrlPlaceholder: 'http://127.0.0.1:7890',
     proxyUrlRequired: '请填写代理服务器地址。',
     proxyUrlInvalid: '这不是有效的代理地址，请填写 http://主机:端口。',
     proxyUrlPort: '代理地址需要带端口，例如 http://127.0.0.1:7890。',
-    intranetHint: '这是你在「桌面」里安装的 desktopd，流量从那台机器出去。',
+    intranetHint: '这是你在「桌面」里安装的内网桌面，流量从那台机器出去。',
+    defaultMark: '默认方式',
 };
 
 const unlockedState: DesktopProxyModeState = { mode: 'smart', locked: false };
@@ -389,7 +391,7 @@ describe('Bot network settings dialog', () => {
         const onSubmit = renderDialog({ mode: 'direct', locked: true });
         const proxy = screen.getByTestId('bot-network-mode-proxy').closest('.bot-llm-dialog__option') as HTMLElement;
         expect(proxy.className).toContain('is-disabled');
-        fireEvent.click(within(proxy).getByText('代理'));
+        fireEvent.click(within(proxy).getByText('海外代理'));
         expect(screen.getByTestId('bot-network-mode-proxy')).toHaveProperty('checked', false);
         expect(screen.getByTestId('bot-network-save')).toHaveProperty('disabled', true);
         expect(onSubmit).not.toHaveBeenCalled();
@@ -416,7 +418,7 @@ describe('Bot network settings dialog', () => {
     it('picks the relay route and carries no proxy address with it', () => {
         const onSubmit = renderDialog(unlockedState);
         const relay = screen.getByTestId('bot-network-mode-relay').closest('.bot-llm-dialog__option') as HTMLElement;
-        fireEvent.click(within(relay).getByText('经我的 Mac 出网'));
+        fireEvent.click(within(relay).getByText('经当前桌面出网'));
         expect(relay.className).toContain('is-selected');
         fireEvent.click(screen.getByTestId('bot-network-save'));
         expect(onSubmit).toHaveBeenCalledWith('relay', '');
@@ -439,8 +441,10 @@ describe('Bot network settings dialog', () => {
         expect(onSubmit).toHaveBeenCalledWith('custom', 'http://user:pass@proxy.local:8080');
     });
 
-    // The per-MBot section: this bot's own route, under the account's.
-    function renderBotDialog(bot: BotNetworkState) {
+    // The per-MBot section: this bot's own route, in its own dialog (variant
+    // "bot"), opened from the bot's row menu — never inside the shared
+    // account settings.
+    function renderBotDialog(bot: BotNetworkState, overrides: { botName?: string } = {}) {
         const onSubmit = vi.fn();
         const onSubmitBot = vi.fn();
         render(
@@ -449,9 +453,9 @@ describe('Bot network settings dialog', () => {
                 state={unlockedState}
                 notice=""
                 saving={false}
-                botId="bot-1"
+                variant="bot"
+                botName={overrides.botName}
                 botState={bot}
-                tabs={<BotSettingsTabs active="network" labels={{ model: '模型', network: '网络', computer: '电脑' }} onSelect={() => {}} />}
                 onClose={() => {}}
                 onSubmit={onSubmit}
                 onSubmitBot={onSubmitBot}
@@ -460,11 +464,49 @@ describe('Bot network settings dialog', () => {
         return { onSubmit, onSubmitBot };
     }
 
+    // The shared settings surface is account-wide only: even if bot props
+    // are handed to it, no per-MBot section may appear there. The account
+    // route list carries the 默认方式 chip — it is what MBots follow.
+    it('keeps the per-MBot section out of the account settings', () => {
+        render(
+            <BotNetworkSettingsDialog
+                labels={networkLabels}
+                state={unlockedState}
+                notice=""
+                saving={false}
+                botName="小圆"
+                botState={{ route: 'direct', account_route: 'smart', effective_route: 'smart', locked: false }}
+                tabs={<BotSettingsTabs active="network" labels={{ model: '模型', network: '网络', computer: '电脑' }} onSelect={() => {}} />}
+                onClose={() => {}}
+                onSubmit={() => {}}
+            />,
+        );
+        expect(screen.getByTestId('bot-network-current')).toBeTruthy();
+        expect(screen.getByText('默认方式')).toBeTruthy();
+        expect(screen.queryByTestId('bot-network-bot-current')).toBeNull();
+        expect(screen.queryByTestId('bot-network-bot-mode-direct')).toBeNull();
+        expect(screen.queryByText('MBot「小圆」')).toBeNull();
+    });
+
+    // 「本 MBot」 cannot say WHICH bot is being configured: the section
+    // title carries the bot's name when the workspace knows it, and falls
+    // back to the generic title when it does not.
+    it('names the bot in the per-MBot section title', () => {
+        renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false }, { botName: '小圆' });
+        expect(screen.getByText('MBot「小圆」')).toBeTruthy();
+        expect(screen.queryByText('本 MBot')).toBeNull();
+    });
+
+    it('keeps the generic per-MBot title when no name is known', () => {
+        renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false });
+        expect(screen.getByText('本 MBot')).toBeTruthy();
+    });
+
     it('shows the account route an MBot follows the account default to', () => {
         renderBotDialog({ route: 'default', account_route: 'smart', effective_route: 'smart', locked: false });
         expect(screen.getByTestId('bot-network-bot-mode-default')).toHaveProperty('checked', true);
-        expect(screen.getByTestId('bot-network-bot-current').textContent).toBe('现在生效：智能');
-        expect(screen.getByTestId('bot-network-bot-account').textContent).toBe('跟随账号默认，账号当前是 智能。');
+        expect(screen.getByTestId('bot-network-bot-current').textContent).toBe('当前生效：智能');
+        expect(screen.getByTestId('bot-network-bot-account').textContent).toBe('走全局设置，全局当前是智能。');
     });
 
     it('saves the route picked for this MBot', () => {

@@ -336,7 +336,15 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 		fn   func() (string, error)
 	}{
 		{"observe", false, p.observe},
-		{"upload", len(spec.Files) == 0, p.uploadOrInline},
+		{"upload", len(spec.Files) == 0, func() (string, error) {
+			// The pictures may already be on the page: an image-first
+			// site shows no editor until the first picture lands, so the
+			// upload happened while the run was looking for the editor.
+			if p.uploadedEarly {
+				return "the picture(s) were uploaded while the editor was still hidden", nil
+			}
+			return p.uploadOrInline()
+		}},
 		{"fill_title", spec.Title == "", p.fillTitle},
 		{"fill_body", spec.Body == "", p.fillBody},
 		{"paste_images", len(spec.Files) == 0 || spec.Body == "", p.pasteImages},
@@ -542,6 +550,10 @@ type publishRun struct {
 	richFilled   bool
 	imagesPlaced int
 	gallery      bool
+	// uploadedEarly: the pictures went on the page while the run was
+	// still looking for the editor (an image-first site shows no editor
+	// until the first picture lands).
+	uploadedEarly bool
 	// lazyImages: pictures stay local until the submit (spec.LazyUpload).
 	lazyImages bool
 	// mdLinks: the stored picture links a markdown editor got, in order.
@@ -629,12 +641,20 @@ func (p *publishRun) call(obj, fn string) (string, error) {
 	return string(b), nil
 }
 
-const publishHelpersJS = `const __vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+// publishHelpersJS is prepended to every page expression. The helpers are
+// created once per document (window.__mcH) and every later expression only
+// destructures them, so a publish run (hundreds of evaluates) builds them
+// once instead of on every call. The helpers close over the document they
+// were installed in; every publish expression runs in the main document
+// (evalWithin), so the cached copy is the one the per-call copy used to be.
+const publishHelpersJS = `const {vis:__vis,area:__area,all:__all,title:__title,body:__body,kind:__kind} = (window.__mcH || (window.__mcH = (function(){const __vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
 const __area = e => { const r = e.getBoundingClientRect(); return r.width * r.height; };
 const __all = (sel) => { const out = []; const walk = root => { root.querySelectorAll(sel).forEach(e => out.push(e)); root.querySelectorAll('*').forEach(n => { if (n.shadowRoot) walk(n.shadowRoot); }); }; walk(document); document.querySelectorAll('iframe,frame').forEach(f => { try { if (f.contentDocument) walk(f.contentDocument); } catch (e) {} }); return out; };
 const __title = (sel) => { if (sel) return document.querySelector(sel); const c = __all('input:not([type]),input[type=text],textarea,[contenteditable="true"]').filter(__vis); const lab = e => [...(e.labels || [])].map(l => l.innerText).join(' '); return c.find(e => /标题|title/i.test((e.placeholder || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('data-placeholder') || ''))) || c.find(e => /标题|主题|title|subject|headline/i.test(lab(e) + ' ' + (e.name || '') + ' ' + (e.id || ''))) || c.find(e => e.tagName !== 'TEXTAREA' && !e.isContentEditable && /title/i.test(String(e.className || '') + ' ' + String((e.parentElement && e.parentElement.className) || ''))) || null; };
 const __body = (sel, title) => { if (sel) return document.querySelector(sel); const c = __all('[contenteditable="true"],[contenteditable=""],textarea,.CodeMirror').filter(e => __vis(e) && !(e.closest && e.parentElement && e.parentElement.closest('.CodeMirror')) && e !== title && __area(e) > 4000 && !(title && e.contains(title))); c.sort((a, b) => __area(b) - __area(a)); return c.find(e => e.isContentEditable) || c[0] || null; };
-const __kind = e => { if (!e) return ''; if (e.closest('.CodeMirror,.cm-editor,.monaco-editor,.bytemd,[class*=markdown],[class*=Markdown],[class*=md-editor]')) return 'markdown'; if (e.tagName === 'TEXTAREA') return 'plain'; return e.isContentEditable ? 'rich' : 'plain'; };`
+const __kind = e => { if (!e) return ''; if (e.closest('.CodeMirror,.cm-editor,.monaco-editor,.bytemd,[class*=markdown],[class*=Markdown],[class*=md-editor]')) return 'markdown'; if (e.tagName === 'TEXTAREA') return 'plain'; return e.isContentEditable ? 'rich' : 'plain'; };
+return {vis:__vis,area:__area,all:__all,title:__title,body:__body,kind:__kind};
+})()));`
 
 func jsq(s string) string { b, _ := json.Marshal(s); return string(b) }
 
@@ -681,6 +701,19 @@ func (p *publishRun) observe() (string, error) {
 		if err == nil || time.Now().After(end) {
 			break
 		}
+		// An image-first site (an XHS-like note) shows no editor at all
+		// until the first picture is uploaded: the editor appears with
+		// the picture. The run holds the pictures, so put them on the
+		// page and look again. Asking the caller to "call publish again
+		// with the picture files" could not work either: the upload step
+		// only runs after the editor was found.
+		if !p.uploadedEarly && len(p.spec.Files) > 0 && p.canUploadHere() && editorMissing(err) {
+			p.uploadedEarly = true
+			if _, uerr := p.uploadOrInline(); uerr == nil {
+				end = time.Now().Add(minDur(p.spec.StepBudget, 20*time.Second))
+				continue
+			}
+		}
 		time.Sleep(time.Second)
 	}
 	if err != nil {
@@ -711,6 +744,22 @@ func (p *publishRun) observe() (string, error) {
 // missing field is a dependency, not a sign-in wall.
 func uploadGatedEditor(spec PublishSpec, err error, obsFiles int) bool {
 	return len(spec.Files) == 0 && obsFiles > 0 && err != nil && strings.Contains(err.Error(), "no title field")
+}
+
+// editorMissing: the page shows no editor (yet). On an image-first site
+// the editor only appears together with the first picture.
+func editorMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "no title field") || strings.Contains(s, "no editor found")
+}
+
+// canUploadHere: the page offers a way to hand a file over (a file
+// input, an upload button or a declared selector).
+func (p *publishRun) canUploadHere() bool {
+	return p.obsFiles > 0 || p.spec.UploadTrigger != "" || p.spec.UploadSelector != ""
 }
 
 // foreignDraft: cur is the editor page with a draft of its own (a query or
@@ -2236,6 +2285,17 @@ func (p *publishRun) verify() (string, error) {
 			}
 		}
 	}
+	// A lazy-upload site confirms the post through the submit answer: the
+	// remote pictures it names are already stored on the server, so the post
+	// is out even when the answer names no id and no link (the site keeps
+	// the id to itself). Without this the run reported "no evidence of the
+	// post" for a post that was published (2026-12-06).
+	if p.lazyImages && p.spec.VerifyURL == "" && p.spec.VerifyAPI == "" {
+		if sum, err := p.checkLazyImages(); err == nil {
+			p.rep.Evidence = "response"
+			return sum, nil
+		}
+	}
 	if p.spec.VerifyAPI != "" {
 		out, err := p.checkAPI(key)
 		if err == nil {
@@ -2509,8 +2569,14 @@ func (p *publishRun) checkResult(key string, budget time.Duration, listed bool) 
 			result := pickResultURL(p.spec.PostURL, postID, listed, o.URL, anchor, links)
 			if result != "" {
 				p.rep.ResultURL = result
-				if listed && rowID != "" && p.rep.PostID == "" && PostURLHasID(result, rowID) {
-					p.rep.PostID = rowID
+				if listed && rowID != "" && p.rep.PostID == "" {
+					// The row that carries the title carries its own id (a
+					// card list without links). A link that names another
+					// post still wins: the id has to belong to the post the
+					// link names (2026-12-06).
+					if PostURLHasID(result, rowID) || strings.TrimRight(result, "/") == strings.TrimRight(o.URL, "/") {
+						p.rep.PostID = rowID
+					}
 				}
 				return fmt.Sprintf("result page %s shows %q", result, want), nil
 			}

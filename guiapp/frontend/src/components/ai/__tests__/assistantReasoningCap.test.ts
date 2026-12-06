@@ -90,4 +90,30 @@ describe('capReasoningForDisplay', () => {
         // The function is typed string but callers pass undefined in practice.
         expect(capReasoningForDisplay(undefined as unknown as string)).toBe(undefined);
     });
+
+    it('keeps a surrogate pair at the head cut whole', () => {
+        const headChars = Math.floor(REASONING_DISPLAY_MAX_CHARS * 0.25);
+        const tailChars = REASONING_DISPLAY_MAX_CHARS - headChars;
+        // The emoji straddles the head cut: its low surrogate lands one past it.
+        const source = 'A'.repeat(headChars - 1) + '😀' + 'B'.repeat(tailChars + 1);
+        const capped = capReasoningForDisplay(source);
+
+        // The pair stays whole in the head, no replacement glyph at the seam.
+        expect(capped.startsWith('A'.repeat(headChars - 1) + '😀')).toBe(true);
+        expect(capped).toContain('\n…\n');
+        expect(capped.endsWith('B')).toBe(true);
+    });
+
+    it('keeps a surrogate pair at the tail cut whole', () => {
+        const headChars = Math.floor(REASONING_DISPLAY_MAX_CHARS * 0.25);
+        const tailChars = REASONING_DISPLAY_MAX_CHARS - headChars;
+        // The emoji straddles the tail start: its low surrogate is the first
+        // code unit of the kept tail.
+        const source = 'A'.repeat(headChars) + '😀' + 'B'.repeat(tailChars - 1);
+        const capped = capReasoningForDisplay(source);
+
+        expect(capped.startsWith('A')).toBe(true);
+        expect(capped).toContain('\n…\n');
+        expect(capped.endsWith('😀' + 'B'.repeat(tailChars - 1))).toBe(true);
+    });
 });

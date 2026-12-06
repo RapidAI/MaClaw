@@ -454,7 +454,7 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 					}
 					did = append(did, f.Label+"="+tag)
 				}
-				time.Sleep(500 * time.Millisecond)
+				p.waitTagCommitted(tag, 600*time.Millisecond)
 			}
 		case f.Kind == "summary":
 			val := p.panelSummary()
@@ -554,7 +554,7 @@ func (p *publishRun) clickInlineSuggestion(tag string) bool {
 	  const body = __body('', null);
 	  const a = document.activeElement;
 	  const ar = a && a.getBoundingClientRect ? a.getBoundingClientRect() : null;
-	  let best = null, bestScore = 1e9;
+	  let best = null, bestScore = 1e9, ctl = null, ctlScore = 1e9;
 	  for (const e of __all('button,[role=option],[role=menuitem],li,a,span,div')) {
 	    if (!__vis(e) || (body && (e === body || body.contains(e)))) continue;
 	    const t = z(e.innerText);
@@ -579,8 +579,17 @@ func (p *publishRun) clickInlineSuggestion(tag string) bool {
 	    }
 	    if (e.closest('[class*=popover i],[class*=suggest i],[class*=dropdown i],[role=listbox],[role=menu]')) score -= 5;
 	    if (score < bestScore) { bestScore = score; best = e; }
+	    // The choice is the control, not the box around it: the popover
+	    // and the button in it carry the same text, and clicking the box
+	    // does nothing. Zhihu's topic search was clicked on the box, the
+	    // topic was never committed, and the site refused the post
+	    // ("请至少添加一个话题", 2026-12-06).
+	    if (e.matches('button,[role=option],[role=menuitem],li') && score < ctlScore) { ctlScore = score; ctl = e; }
 	  }
-	  return best;
+	  // The control only wins when it sits where the choice is (the popover
+	  // bonus is 5 points): a same-named button somewhere else on the page
+	  // must not take the click.
+	  return (ctl && ctlScore <= bestScore + 10) ? ctl : best;
 	})()`
 	obj, _ := p.element(expr)
 	if obj == "" {
@@ -589,8 +598,46 @@ func (p *publishRun) clickInlineSuggestion(tag string) bool {
 	if err := p.clickObject(obj); err != nil {
 		_, _ = p.call(obj, `function(){ this.click(); }`)
 	}
-	time.Sleep(700 * time.Millisecond)
+	// The site's picker commits the choice in its own time: wait for the
+	// chip to show up instead of sleeping a fixed 700 ms. On CSDN the
+	// chip is there in a few dozen milliseconds, and the fixed sleep
+	// added a second to every publish of an article with two tags
+	// (2026-12-06).
+	p.waitTagCommitted(tag, 1500*time.Millisecond)
 	return true
+}
+
+// tagCommitted: the tag is now a chip on the page (the site's own picker
+// took it). The suggestion that was clicked is not a chip: it lives in a
+// popover and disappears with the choice.
+func (p *publishRun) tagCommitted(tag string) bool {
+	want, _ := json.Marshal(normText(tag))
+	expr := `(() => { const want = ` + string(want) + `;
+	  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+	  for (const e of document.querySelectorAll('span,div,a,li,button,label')) {
+	    if (z(e.innerText) !== want) continue;
+	    if (e.closest('[class*=popover i],[class*=suggest i],[class*=autocomplete i],[class*=dropdown i],[role=listbox],[role=menu]')) continue;
+	    const r = e.getBoundingClientRect();
+	    if (r.width > 0 && r.height > 0) return '1';
+	  }
+	  return ''; })()`
+	v, _ := p.evalWithin(expr, 2*time.Second)
+	return v == "1"
+}
+
+// waitTagCommitted waits until the tag is a chip on the page, or the budget
+// is spent.
+func (p *publishRun) waitTagCommitted(tag string, budget time.Duration) {
+	deadline := time.Now().Add(budget)
+	for {
+		if p.tagCommitted(tag) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // fillInlineSettings adds missing content tags to visible topic/tag rows

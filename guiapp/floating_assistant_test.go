@@ -20,6 +20,9 @@ type mockFloatingWindow struct {
 	soundEnabled       bool
 	soundPreset        string
 	positionLocked     bool
+	skin               string
+	skins              []string
+	createCalls        int
 	mu                 sync.Mutex
 }
 
@@ -31,6 +34,7 @@ func (m *mockFloatingWindow) Create(x, y, w, h int) error {
 	}
 	m.x, m.y = x, y
 	m.created = true
+	m.createCalls++
 	return nil
 }
 
@@ -82,6 +86,8 @@ func (m *mockFloatingWindow) UpdateMotionConfig(motionEnabled, quiet, reducedMot
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.motionUpdates++
+	m.skin = skin
+	m.skins = append(m.skins, skin)
 }
 
 func (m *mockFloatingWindow) InvalidatePetPackAssets() {

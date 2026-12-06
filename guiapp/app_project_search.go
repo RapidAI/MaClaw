@@ -297,6 +297,12 @@ type ProjectConversationHistoryItem struct {
 	// HostOpensOwnTask marks a row that opens a task of its own, so the
 	// request in progress ends there.
 	HostOpensOwnTask bool `json:"host_opens_own_task,omitempty"`
+	// Kind is the panel's own row kind: a guide injection, a goal checklist,
+	// a /btw side query, a task card. The words in those rows are the
+	// host's, so they are never the goal of the round they land in. The
+	// panel keeps a few of them when it persists its transcript, so a
+	// mirrored transcript has to carry the kind with the row.
+	Kind string `json:"kind,omitempty"`
 }
 
 // ProjectWorkflowState is a compact workflow snapshot attached to a
@@ -6601,6 +6607,43 @@ func stringifyProjectConversationContent(value interface{}) string {
 	}
 }
 
+// loadProjectTabSnapshotHistory loads the panel's own transcript for a
+// project: the most recently active persisted tab session, folded to the hot
+// window when it grew past it.
+//
+// This is the view the person had on that desktop. It is the only source that
+// holds the host's mirror rounds (〔MCP〕 / 〔ACP〕) as they were read there —
+// the model-side memory stores the wrapped prompt instead, and never the
+// display row.
+func (a *App) loadProjectTabSnapshotHistory(projectPath string) []ProjectConversationHistoryItem {
+	persist := a.ensureProjectTabSessionPersist()
+	if persist == nil {
+		return nil
+	}
+	session, err := persist.LoadLatestSessionForProject(projectPath)
+	if err != nil {
+		log.Printf("[project_search] load persisted conversation failed project=%q err=%v", projectPath, err)
+		return nil
+	}
+	if session == nil {
+		return nil
+	}
+	if tabID := strings.TrimSpace(session.TabID); tabID != "" && len(session.Conversation) > conversationViewHotMessages {
+		hot := foldProjectTabConversationWindow(persist, tabID, session.Conversation)
+		if len(hot) < len(session.Conversation) {
+			session.Conversation = hot
+			if err := persist.SaveSession(session); err != nil {
+				log.Printf("[project_search] window conversation project=%q err=%v", projectPath, err)
+			}
+		}
+	}
+	persisted := projectConversationHistoryFromTabSession(session.Conversation)
+	if !projectConversationHistoryHasTurns(persisted) {
+		return nil
+	}
+	return persisted
+}
+
 // LoadProjectConversationHistory returns the visible conversation history for a
 // project-scoped task session. This is used by the frontend when reopening a
 // managed task fork so the chat transcript can be restored from the backend
@@ -6677,25 +6720,8 @@ func (a *App) LoadProjectConversationHistory(projectPath string) []ProjectConver
 	// live project memory when it has actual turns, then fall back to that
 	// snapshot so task-list history opens do not render the welcome page.
 	persist := a.ensureProjectTabSessionPersist()
-	session, err := persist.LoadLatestSessionForProject(projectPath)
-	if err != nil {
-		log.Printf("[project_search] load persisted conversation fallback failed project=%q err=%v", projectPath, err)
-		return items
-	}
-	if session != nil {
-		if tabID := strings.TrimSpace(session.TabID); tabID != "" && len(session.Conversation) > conversationViewHotMessages {
-			hot := foldProjectTabConversationWindow(persist, tabID, session.Conversation)
-			if len(hot) < len(session.Conversation) {
-				session.Conversation = hot
-				if err := persist.SaveSession(session); err != nil {
-					log.Printf("[project_search] window conversation project=%q err=%v", projectPath, err)
-				}
-			}
-		}
-		persisted := projectConversationHistoryFromTabSession(session.Conversation)
-		if projectConversationHistoryHasTurns(persisted) {
-			return persisted
-		}
+	if persisted := a.loadProjectTabSnapshotHistory(projectPath); projectConversationHistoryHasTurns(persisted) {
+		return persisted
 	}
 	if snap := loadCloudWorkspaceRestoreSnapshot(persist, projectPath, ""); snap != nil {
 		if persisted := projectConversationHistoryFromTabSession(snap.Conversation); projectConversationHistoryHasTurns(persisted) {
@@ -6775,6 +6801,10 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			LocalFilePathAlt      string   `json:"local_file_path"`
 			LocalFilePaths        []string `json:"localFilePaths"`
 			LocalFilePathsAlt     []string `json:"local_file_paths"`
+			// Kind is the panel's own row kind. The panel keeps a few host
+			// rows when it persists its transcript, so the kind has to
+			// ride along or a mirrored transcript reads them as requests.
+			Kind string `json:"kind"`
 		}
 		if json.Unmarshal(data, &entry) != nil {
 			continue
@@ -6821,6 +6851,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			HostInitiated:    entry.HostInitiated || entry.HostInitiatedCamel,
 			HostAuthored:     entry.HostAuthored || entry.HostAuthoredCamel,
 			HostOpensOwnTask: entry.HostOpensOwnTask || entry.HostOpensOwnTaskCamel,
+			Kind:             entry.Kind,
 		}, entry.TerminalClass, status))
 	}
 	return visibleProjectConversationHistory(items)

@@ -103,6 +103,18 @@ describe('codingRoundGoalTexts', () => {
         expect(goals.has('a2')).toBe(false);
     });
 
+    it('does not let a host task without a marker become the goal', () => {
+        // The conversation memory keeps the wrapped request, not the 〔MCP〕
+        // display row. The host mark is what keeps it out of the goal — the
+        // text alone says nothing about who opened the turn.
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: '原来的请求' },
+            { id: 'm1', role: 'user', hostInitiated: true, content: '[MCP task]\nworkspace: D:/work\n\nUser request:\n跑一次检索' },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        expect(goals.has('a1')).toBe(false);
+    });
+
     it('keeps an editor request with a base suffix as the goal', () => {
         // The editor appends the project folder to its marker.
         const goals = codingRoundGoalTexts([
@@ -363,5 +375,31 @@ describe('codingRoundRequestText', () => {
         // The marker says where the words came from; the goal names the
         // request itself.
         expect(codingRoundRequestText('〔远控〕北京天气，生成pdf')).toBe('北京天气，生成pdf');
+    });
+});
+
+// The row predicates run per user row on every transcript pass, so a huge
+// row must never flip the verdict — and the shapes they look for keep
+// working after leading whitespace.
+describe('huge user rows stay ordinary requests', () => {
+    it('treats a megabyte path dump as the request, not host machinery', () => {
+        const dump = '- ' + '/srv/data/'.repeat(60_000);
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: dump },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        expect(goals.get('a1')).toBe(codingRoundRequestText(dump));
+        expect(goals.get('a1')!.length).toBeLessThanOrEqual(600);
+    });
+
+    it('still reads the checklist prefix after leading whitespace', () => {
+        const goals = codingRoundGoalTexts([
+            { id: 'u1', role: 'user', content: '\n 目标清单\n正在继续当前步骤' },
+            { id: 'a1', role: 'assistant', content: '', codingTimeline: trail },
+        ]);
+        // The checklist row is host state, not a request: the round keeps
+        // whatever request came before it (here: none), and the assistant
+        // row gets no goal text.
+        expect(goals.has('a1')).toBe(false);
     });
 });

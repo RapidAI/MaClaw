@@ -9,7 +9,7 @@ import { addParticipantIdentityKeys, participantIdentityMatches } from "./partic
 import { veStatusEventInfo } from "./veStatusEvent";
 import { safeAvatarDataURL } from "./virtualEmployeeAvatar";
 import { archiveExpertTranscriptForProject, expertSessionKey, isACPAssistantSessionKey, normalizeProjectSessionPath, purgeDeletedExpertTabLocalCache } from "./aiAssistantPanelSessionUtils";
-import { mergeProjectRoundHistory, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
+import { capPersistedProjectMessage, mergeProjectRoundHistory, trimProjectTabHistoriesToBudget, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
 import { hasRestorableProjectConversation, loadRestoredProjectConversationHistory } from "./assistantPreviewState";
 import { splitConversationView } from "./conversationViewWindow";
 import { cloudWorkspaceIdFromPath, cloudWorkspaceIdFromTaskFields, isExplicitTaskCopy } from "./codingTaskMode";
@@ -429,11 +429,14 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         const projectTabIds = new Set(projectTabs.map(t => t.id));
         const serialized: Record<string, unknown[]> = {};
 
-        // Persist histories for all currently-open project tabs
+        // Persist histories for all currently-open project tabs. Each message
+        // is capped before it is counted: one coding turn's thinking trail and
+        // process timeline alone used to outgrow the origin's whole localStorage
+        // quota, and the failing write then took every other key down with it.
         for (const tab of projectTabs) {
             const state = tabStates.get(tab.id);
             if (state && Array.isArray(state.history) && state.history.length > 0) {
-                const history = persistableProjectHistory(state.history);
+                const history = persistableProjectHistory(state.history).map(capPersistedProjectMessage);
                 if (history.length > 0) serialized[tab.id] = history;
             }
         }
@@ -454,7 +457,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         // Sort by lastActiveAt descending — keep most recently used orphans
         orphans.sort((a, b) => (b[1].lastActiveAt ?? 0) - (a[1].lastActiveAt ?? 0));
         for (const [tabId, state] of orphans.slice(0, MAX_ORPHAN_HISTORIES)) {
-            const history = persistableProjectHistory(state.history);
+            const history = persistableProjectHistory(state.history).map(capPersistedProjectMessage);
             if (history.length > 0) serialized[tabId] = history;
         }
 
@@ -469,7 +472,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         if (Object.keys(serialized).length === 0) {
             localStorage.removeItem(PROJECT_TAB_HISTORY_STORAGE_KEY);
         } else {
-            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, JSON.stringify(serialized));
+            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, JSON.stringify(trimProjectTabHistoriesToBudget(serialized)));
         }
     } catch {
         // localStorage full or unavailable — silently skip

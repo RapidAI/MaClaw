@@ -1026,6 +1026,10 @@ type MaclawLLMProfiles struct {
 	Coding          MaclawLLMProfile         `json:"coding"`
 	CodingImplement MaclawLLMProfile         `json:"coding_implement,omitempty"`
 	Caption         MaclawLLMProfile         `json:"caption,omitempty"`
+	// Bubao is the steward's model. Nil means the MaClaw official auto band.
+	// A custom pin is used only while that model is ready; rate-limit or
+	// unavailability falls back to official auto without rewriting this row.
+	Bubao *MaclawLLMProfile `json:"bubao,omitempty"`
 	// Cloud is the pre-split single cloud default. The read path migrates it
 	// into CloudChat; the next save clears it so the per-kind rows are the
 	// only persisted form.

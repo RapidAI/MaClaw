@@ -30,6 +30,17 @@ type FloatingAssistantManager struct {
 	companion     *PetCompanionSession
 	companionPose bool
 	lastDuty      petDutyDecision
+	bubaoHold     bubaoPetHold
+}
+
+// bubaoPetHold remembers the user's pet for the span 布宝 is working.
+// savedSkin is kept as stored, including empty. createdHere is true only
+// when this hold created a window the user did not already have.
+type bubaoPetHold struct {
+	active      bool
+	savedSkin   string
+	wasVisible  bool
+	createdHere bool
 }
 
 // NewFloatingAssistantManager creates a new FloatingAssistantManager.
@@ -617,6 +628,103 @@ func (m *FloatingAssistantManager) UpdatePositionLock(config corelib.AppConfig) 
 	m.mu.Unlock()
 	if win != nil {
 		win.UpdatePositionLock(config.PetPositionLocked)
+	}
+}
+
+func (m *FloatingAssistantManager) pushPetSkin(cfg corelib.AppConfig, skin string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	win := m.window
+	m.mu.Unlock()
+	if win == nil {
+		return
+	}
+	win.UpdateMotionConfig(
+		isPetMotionEnabled(cfg),
+		cfg.PetQuietMode,
+		cfg.PetReducedMotion,
+		cfg.PetInteractionMode,
+		skin,
+		petpack.ResolveVariantForRuntime(cfg.PetVariant),
+	)
+}
+
+// ApplyBubaoWorkingPet shows 布偶娘 while working is true and restores the
+// pet that was on screen when the hold started. It never writes cfg.PetSkin
+// and never calls ShowFloatingButton or HideFloatingButton.
+func (m *FloatingAssistantManager) ApplyBubaoWorkingPet(cfg corelib.AppConfig, working bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if working {
+		if !m.bubaoHold.active {
+			created := m.window != nil && m.window.IsCreated()
+			m.bubaoHold = bubaoPetHold{
+				active:     true,
+				savedSkin:  cfg.PetSkin,
+				wasVisible: m.visible && created,
+			}
+		}
+		win := m.window
+		hold := m.bubaoHold
+		m.mu.Unlock()
+		if win == nil {
+			return
+		}
+		m.pushPetSkin(cfg, "ragdoll")
+		if !win.IsCreated() {
+			if err := win.Create(80, 80, petUserSize(cfg), petUserSize(cfg)); err != nil {
+				return
+			}
+			win.Show()
+			m.mu.Lock()
+			m.bubaoHold.createdHere = true
+			m.visible = true
+			m.mu.Unlock()
+			return
+		}
+		if !hold.wasVisible {
+			win.Show()
+			m.mu.Lock()
+			m.visible = true
+			m.mu.Unlock()
+		}
+		return
+	}
+	if !m.bubaoHold.active {
+		m.mu.Unlock()
+		return
+	}
+	savedSkin := m.bubaoHold.savedSkin
+	wasVisible := m.bubaoHold.wasVisible
+	createdHere := m.bubaoHold.createdHere
+	m.bubaoHold = bubaoPetHold{}
+	win := m.window
+	m.mu.Unlock()
+	skin := strings.TrimSpace(savedSkin)
+	if skin == "" {
+		skin = petpack.DefaultPackID
+	}
+	m.pushPetSkin(cfg, skin)
+	if win == nil {
+		return
+	}
+	if createdHere {
+		win.Hide()
+		win.Destroy()
+		m.mu.Lock()
+		m.visible = false
+		m.mu.Unlock()
+		return
+	}
+	if !wasVisible {
+		win.Hide()
+		m.mu.Lock()
+		m.visible = false
+		m.mu.Unlock()
 	}
 }
 

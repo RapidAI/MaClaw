@@ -35,6 +35,12 @@ export type RemoteAssistantTranscriptMessage = {
     hostAuthored?: boolean;
     /** The row opens a task of its own. */
     hostOpensOwnTask?: boolean;
+    /**
+     * The controlled machine's own row kind: a guide injection, a goal
+     * checklist, a /btw side query, a task card. Those rows are the host's
+     * words, so they are never the goal of the round they land in.
+     */
+    kind?: string;
     /** Tool calls folded from styled progress lines, same as a local turn. */
     toolCalls?: AssistantToolCall[];
     /** Ordered thinking+tool trail of the mirrored coding round (frame order). */
@@ -182,6 +188,9 @@ export type RemoteTranscriptWireMessage = {
     host_initiated?: boolean;
     host_authored?: boolean;
     host_opens_own_task?: boolean;
+    /** The controlled machine's own row kind (a guide injection, a goal
+     * checklist, a /btw side query). */
+    kind?: string;
 };
 
 /**
@@ -215,6 +224,11 @@ export function remoteTranscriptMessagesFromWire(
                 hostInitiated: message.host_initiated === true || message.host_task === true,
                 hostAuthored: message.host_authored === true,
                 hostOpensOwnTask: message.host_opens_own_task === true,
+                // The controlled machine's own row kind. Without it a
+                // host row (a guide injection, a goal checklist, a
+                // /btw side query) reads as a request the person
+                // typed and becomes the goal of the round after it.
+                kind: message.kind,
             };
         })
         .filter(message => message.content !== '' || message.reasoning !== '' || (message.localFilePaths?.length || 0) > 0);
@@ -1056,7 +1070,11 @@ function withEchoes(session: RemoteAssistantSession | null): RemoteAssistantSess
         // or by a second controller) still owns its user row until the
         // transcript echoes it.
         const displayText = stripRemoteOriginMarker(round.displayText);
-        if (displayText && !merged.some(message => message.role === 'user' && message.content.trim() === displayText)) {
+        // The controlled machine's own transcript already holds this round's
+        // row, marked with its origin (〔远控〕/〔MCP〕/〔VS Code / ACP〕). Compare
+        // both sides without the marker, or the phone shows the same request
+        // twice: once as the marked row and once as the bare text.
+        if (displayText && !merged.some(message => message.role === 'user' && stripRemoteOriginMarker(message.content || '') === displayText)) {
             merged.push({ role: 'user', content: displayText });
         }
         const thinking = round.parts
@@ -1160,7 +1178,10 @@ function sessionKey(session: RemoteAssistantSession | null) {
         session.syncing ? 'sync' : '',
         session.workbench ? JSON.stringify(session.workbench) : '',
         session.cloudWorkflow ? JSON.stringify(session.cloudWorkflow) : '',
-        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${message.hostInitiated ? 'host-initiated' : ''}\n${message.hostAuthored ? 'host-authored' : ''}\n${message.hostOpensOwnTask ? 'host-own-task' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
+        // The attribution marks belong in the key: a controlled machine that
+        // re-classifies a row (a host row, a row kind) sends the same words
+        // with a different mark, and the phone has to repaint the goal row.
+        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${message.hostInitiated ? 'host-initiated' : ''}\n${message.hostAuthored ? 'host-authored' : ''}\n${message.hostOpensOwnTask ? 'host-own-task' : ''}\n${message.kind ? 'kind-' + message.kind : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
     ].join('\n');
 }
 

@@ -1087,6 +1087,10 @@ func (a *App) finishKnowledgeFolderWatchImport(id, path string, result knowledge
 		}
 		watch.LastError = ""
 	})
+	// A folder-watch import wave just landed; one reconcile covers the batch.
+	if result.ImportedFiles > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
 }
 
 // attachKnowledgeFolderWatchDirs watches root and its child directories.

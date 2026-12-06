@@ -198,6 +198,9 @@ export type OpenCreateCodingTaskDetail = {
  */
 export const EVENT_OPEN_NEW_TASK_WIZARD = "maclaw:open-new-task-wizard";
 
+/** Task-pane ragdoll control. Opens the 布宝工作台 cover over the assistant. */
+export const EVENT_OPEN_BUBAO_WORKBENCH = "maclaw:open-bubao-workbench";
+
 /**
  * Pinned banner create-task link. The detail is a CreateTaskLink from
  * utils/createTaskLink.ts. The new-task wiring starts the task.

@@ -6,10 +6,19 @@ import {
     eachDesktopBotTranscript,
     messagesForBot,
     saveBotMessages,
+    setDesktopBotLocalStoreHook,
     setDesktopBotTranscriptSyncHook,
     type DesktopBotMessage,
 } from './desktopBots';
 import { desktopBotIsPlaceholderAck } from './desktopBotAck';
+import {
+    holdDesktopBotLocalStoreFlush,
+    pushDesktopBotClearedToStore,
+    pushDesktopBotTranscriptToStore,
+    seedDesktopBotLocalStore,
+    setDesktopBotSeedHandlers,
+    type DesktopBotClearedSeedRow,
+} from './desktopBotLocalStore';
 
 // Multi-client conversation sync.
 //
@@ -431,12 +440,50 @@ export function noteDesktopBotCleared(userId: string, botId: string) {
     } catch {
         // A full storage only loses the watermark; old lines may return.
     }
+    // The watermark must survive a full quota too — a lost one let cleared
+    // conversations come back from the journal.
+    pushDesktopBotClearedToStore(userId, botId, lastSeq.get(userKey) || 0);
     try {
         void ForgetDesktopBotFiles(botId);
     } catch {
         // A test host has no desktop file store.
     }
 }
+
+// The raw /clear watermark document, for the local store's legacy import.
+function desktopBotSyncClearedRaw(): string {
+    try {
+        return window.localStorage.getItem(CLEARED_KEY) || '';
+    } catch {
+        return '';
+    }
+}
+
+// mergeDesktopBotSyncCleared keeps the highest stored watermark per bot.
+function mergeDesktopBotSyncCleared(rows: DesktopBotClearedSeedRow[]) {
+    try {
+        const all = readCleared();
+        let changed = false;
+        for (const row of rows) {
+            if (!row || !row.bot_id || typeof row.before !== 'number' || !Number.isFinite(row.before) || row.before <= 0) continue;
+            const key = desktopUserKey(row.user_id);
+            const bots = { ...(all[key] || {}) };
+            const current = typeof bots[row.bot_id] === 'number' ? bots[row.bot_id] : 0;
+            if (row.before <= current) continue;
+            bots[row.bot_id] = row.before;
+            all[key] = bots;
+            changed = true;
+        }
+        if (changed) window.localStorage.setItem(CLEARED_KEY, JSON.stringify(all));
+    } catch {
+        // A full storage keeps the old watermark; the local store still has it.
+    }
+}
+
+setDesktopBotSeedHandlers({
+    legacySyncClearedRaw: desktopBotSyncClearedRaw,
+    mergeClearedMarks: mergeDesktopBotSyncCleared,
+});
 
 export function applyDesktopBotSync(payload: unknown) {
     let data: Record<string, unknown>;
@@ -477,13 +524,24 @@ export function applyDesktopBotSync(payload: unknown) {
 export function startDesktopBotSync() {
     if (started) return;
     started = true;
+    // Held before the event bindings go on: a result event in the seed's
+    // async window must not push a pre-seed transcript over the database's
+    // fuller row. The seed releases this when it settles.
+    holdDesktopBotLocalStoreFlush();
     setDesktopBotTranscriptSyncHook(offer);
+    setDesktopBotLocalStoreHook((userId, botId, messages) => pushDesktopBotTranscriptToStore(userId, botId, messages));
     try {
         EventsOn('desktop-bot-sync', applyDesktopBotSync);
     } catch {
         // No Wails runtime (tests, a plain browser): nothing to sync with.
     }
     void Promise.resolve()
+        // The sqlite seed comes first: a quota-starved reload cache is
+        // rehydrated before the journal replay merges into it, so the replay
+        // builds on what this machine actually saw instead of resurrecting
+        // replies the person already read.
+        .then(() => seedDesktopBotLocalStore())
+        .catch(() => '')
         .then(() => StartDesktopBotConversationSync())
         .catch(() => '')
         .then(() => {
@@ -510,5 +568,6 @@ export function resetDesktopBotSyncForTest(publish?: (owner: string, writes: Wri
     } else {
         publishFn = (owner, writes) => PublishDesktopBotConversation(owner, writes);
         setDesktopBotTranscriptSyncHook(null);
+        setDesktopBotLocalStoreHook(null);
     }
 }

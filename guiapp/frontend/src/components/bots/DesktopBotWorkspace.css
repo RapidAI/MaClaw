@@ -4562,6 +4562,13 @@
     filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.26));
 }
 
+/* 眼睛：闲的时候是两只不动的白点，bot 干活时才动（见下面的忙碌规则）。
+   fill-box + center：缩放和位移都以眼睛自己那颗点为中心，不会飘出去。 */
+.bot-avatar__eye {
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
 /* 动作跟着形状走：形状是用户自己挑的，每种形状就有自己的性格——
    圆团软所以晃，云会飘，水滴会颤，方块很硬所以一顿一顿，胶囊会鼓，
    圆球只会呼吸。
@@ -4625,11 +4632,20 @@
 }
 
 /* 同一列的头像不要齐刷刷地动：行与行再错开一点相位，一列看下来才像
-   一堆各自活着的小家伙，而不是整列一起呼吸。 */
-.desktop-bot-workspace__row:nth-child(4n+1) .bot-avatar { --bot-avatar-row-phase: -0.2s; }
-.desktop-bot-workspace__row:nth-child(4n+2) .bot-avatar { --bot-avatar-row-phase: -1.5s; }
-.desktop-bot-workspace__row:nth-child(4n+3) .bot-avatar { --bot-avatar-row-phase: -2.8s; }
-.desktop-bot-workspace__row:nth-child(4n+4) .bot-avatar { --bot-avatar-row-phase: -3.9s; }
+   一堆各自活着的小家伙，而不是整列一起呼吸。
+   身体用 --bot-avatar-row-phase；眼睛另有一份 --bot-avatar-eye-delay——
+   眼睛周期只有 2.4s，跟着身体相位走会撞车（第 2、4 行落在同一帧）。
+   眼睛这份是**负**延迟：变忙后不必等一个完整周期才动——正延迟
+   （+0.6…+3.3）会把首次眨眼推到 3.7s 之后，信号太晚。但要说准：负延迟
+   只保证"四行互不同时"，**不保证每行起手都在眨**——2.4s 的周期里只有
+   16%~88% 是有动作的部分，四行起手分别是 25%（在眨眼中段）、62.5%
+   （半眯 + 正在往右瞟）、0%（全睁静止，0.38s 后才首次眨眼）、37.5%
+   （几乎静止，≈1.9s 后才首次眨眼）。后两行"在忙"的即时信号靠琥珀光晕
+   和身体加速扛，不靠眼睛。 */
+.desktop-bot-workspace__row:nth-child(4n+1) .bot-avatar { --bot-avatar-row-phase: -0.2s; --bot-avatar-eye-delay: -0.6s; }
+.desktop-bot-workspace__row:nth-child(4n+2) .bot-avatar { --bot-avatar-row-phase: -1.5s; --bot-avatar-eye-delay: -1.5s; }
+.desktop-bot-workspace__row:nth-child(4n+3) .bot-avatar { --bot-avatar-row-phase: -2.8s; --bot-avatar-eye-delay: -2.4s; }
+.desktop-bot-workspace__row:nth-child(4n+4) .bot-avatar { --bot-avatar-row-phase: -3.9s; --bot-avatar-eye-delay: -3.3s; }
 
 /* 聊天标题栏：头像镶在一枚药丸按钮里，上下各 4px、左右 8px 余量，
    全力幅度会让它跳出边框，所以这里的幅度折半。 */
@@ -4666,6 +4682,21 @@
     50% { transform: translateY(calc(-3px * var(--bot-avatar-amp))) scale(calc(1 + 0.16 * var(--bot-avatar-amp))); }
 }
 
+/* 忙时的眼睛：眯一下 → 睁开 → 往左瞟 → 往右瞟（顺便眯）→ 睁开。
+   两只点一起动，读起来是「它在盯着活儿干」。
+   位移**不乘** --bot-avatar-amp：眼睛的变换发生在 SVG 内部（用户单位），
+   永远出不了头像盒子；amp 是给身体动作用的（身体会把整个头像甩出药丸按钮）。
+   折半会把聊天标题栏那枚药丸里的"瞟一眼"砍掉一半——38px 上从 ±2.6px 变成
+   ±1.3px，那点位移读不出来（两只眼之间的距离没变，还是 7 个单位）。 */
+@keyframes bot-avatar-eye-work {
+    0%, 100% { transform: scaleY(1) translateX(0); }
+    16% { transform: scaleY(0.28) translateX(0); }
+    32% { transform: scaleY(1) translateX(0); }
+    52% { transform: scaleY(1) translateX(-2.2px); }
+    72% { transform: scaleY(0.4) translateX(2.2px); }
+    88% { transform: scaleY(1) translateX(0); }
+}
+
 /* 形状选择器里那六个小图标和聊天行文里的小头像不动：
    那是菜单和正文，不是角色，动了会吵。
    选择器必须带上 [data-shape]：形状规则是 .bot-avatar[data-shape]（0,2,0），
@@ -4684,6 +4715,41 @@
     filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
 }
 
+/* 右栏那颗大头像不在列表行里，上面的忙碌钩子够不到它：光晕得自己挂一份，
+   身体也得跟着加速（--bot-avatar-fast 是按形状定的，这里照样能用）。
+   光晕不是动画，减动效果下也留着——眼睛停了，"它在忙"这条信息不能丢。
+   选择器里必须带 .bot-avatar：形状规则 .bot-avatar[data-shape] 与它同为
+   (0,2,0)，只靠书写顺序取胜——形状规则哪天挪到后面，右栏的加速就静悄悄
+   地没了，不报任何错。带上就是 (0,3,0)，跟顺序无关。 */
+.desktop-bot-panel__avatar.bot-avatar.is-busy {
+    animation-duration: var(--bot-avatar-fast);
+    filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
+}
+
+/* 身体动作在小图标上还是太轻，眼睛这一下才看得见：忙的时候两只白点
+   眯一下、再左右瞟一眼。闲的时候眼睛不动（脸还是那张熟悉的脸）。
+   钩子与身体同一套：列表行带 is-busy，聊天标题栏用 :has() 看状态，
+   右栏大头像由选中项的忙碌态给 is-busy。
+
+   这一整段放在 prefers-reduced-motion: no-preference 里：减动时这条规则
+   压根不生效，眼睛天然就是静止的。2026-12-06 实测踩过坑——把忙碌规则写在
+   块外、只在减动块里写 .bot-avatar__eye { animation: none } 是压不住的
+   （忙碌钩子 0,4,0 / 0,5,0 / 0,3,0 更具体），结果是身体停了、眼睛还在动。
+   写成 no-preference 块就不用在减动块里再抄一遍钩子，加新钩子也只改这一处。
+
+   行相位让同一列几个 bot 的眼睛不齐刷刷地眨（--bot-avatar-eye-delay）。 */
+@media (prefers-reduced-motion: no-preference) {
+    .desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
+    .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
+    .desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
+        animation-name: bot-avatar-eye-work;
+        animation-duration: 2.4s;
+        animation-timing-function: ease-in-out;
+        animation-iteration-count: infinite;
+        animation-delay: var(--bot-avatar-eye-delay, 0s);
+    }
+}
+
 /* 减动效果：动作全停，但忙着的那个留一圈静止的琥珀光晕，
    "它在忙"这条信息一点不丢（光晕本身不是动画，不受这条限制）。 */
 @media (prefers-reduced-motion: reduce) {
@@ -4692,8 +4758,13 @@
     .bot-avatar[data-shape="leaf"],
     .bot-avatar[data-shape="square"],
     .bot-avatar[data-shape="pill"],
-    .bot-avatar[data-shape="circle"] {
-        animation: none;
+    .bot-avatar[data-shape="circle"],
+    /* 兜底：眼睛的忙碌规则已经整体放在 no-preference 块里，减动时压根不会
+       有动画；这里再用 !important 压一道——万一有人把眼睛动画写到块外，
+       .bot-avatar__eye（0,1,0）压不住那些忙碌钩子（0,3,0 以上），
+       眼睛就会在减动时继续动（那正是 2026-12-06 踩过的坑）。 */
+    .bot-avatar__eye {
+        animation: none !important;
     }
 }
 
@@ -5157,19 +5228,32 @@ button.desktop-bot-feed__file {
     flex-shrink: 0;
 }
 
-/* 「本 MBot」段与账号段之间一条发丝线，配上右对齐的本段保存按钮。 */
-.bot-net-bot {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 2px;
-    padding-top: 12px;
-    border-top: 1px solid var(--theme-border-subtle, #dde9fa);
+/* 段标题的第一个 span 可能插值用户数据（MBot「名字」）：允许收缩折行，
+   长名字不把右侧的药丸/按钮挤出行。模型页的标题是文本节点 + 按钮，
+   没有 span first-child，不受影响。 */
+.bot-llm-dialog__section > span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
-.bot-net-actions {
-    display: flex;
-    justify-content: flex-end;
+/* 「默认方式」徽标：全局设置里的路由表是 MBot 未单独设置时的缺省跟随对象，
+   这个角色由一枚主色描边小徽标钉在标题旁（仅账号段渲染）。inline-block
+   保证标题折行时徽标整体换行、内边距不被劈开。 */
+.bot-net-default-mark {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 32%, transparent);
+    border-radius: var(--radius-pill, 999px);
+    color: var(--theme-primary, #2e75cb);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+
+[data-ai-theme='dark'] .bot-net-default-mark {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 44%, transparent);
 }
 
 /* ── 设置行：标题/说明居左，iOS 风格开关居右 ─────────────────────────
@@ -5551,10 +5635,6 @@ button.desktop-bot-feed__file {
 [data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected,
 [data-ai-theme='dark'] .bot-net-group .bot-llm-dialog__option.is-selected:hover {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, var(--theme-surface, #1c1c1c));
-}
-
-[data-ai-theme='dark'] .bot-net-bot {
-    border-top-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 16%, transparent);
 }
 
 /* 暗色下输入框底色由 App.css 的 .form-input 强制为 surface，比选中卡片暗一档。

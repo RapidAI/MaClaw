@@ -115,6 +115,9 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 hostInitiated: message.hostInitiated ?? (message.hostTask ? true : undefined),
                 hostAuthored: message.hostAuthored ? true : undefined,
                 hostOpensOwnTask: message.hostOpensOwnTask ? true : undefined,
+                // The controlled machine's row kind: it says the words are
+                // the host's, so the row is never the round's goal.
+                kind: message.kind as ChatMessage["kind"],
                 toolCalls: message.toolCalls,
                 codingTimeline: message.codingTimeline,
                 confirmation: message.confirmation ? { id: message.confirmation.id, summary: message.confirmation.summary || message.content || '' } : undefined,

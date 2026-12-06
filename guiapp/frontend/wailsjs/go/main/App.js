@@ -3282,6 +3282,18 @@ export function KnowledgeClearAll() {
   return window['go']['main']['App']['KnowledgeClearAll']();
 }
 
+export function KnowledgeCloudSyncNow() {
+  return window['go']['main']['App']['KnowledgeCloudSyncNow']();
+}
+
+export function KnowledgeCloudSyncSetEnabled(arg1) {
+  return window['go']['main']['App']['KnowledgeCloudSyncSetEnabled'](arg1);
+}
+
+export function KnowledgeCloudSyncStatus() {
+  return window['go']['main']['App']['KnowledgeCloudSyncStatus']();
+}
+
 export function KnowledgeContextPack(arg1) {
   return window['go']['main']['App']['KnowledgeContextPack'](arg1);
 }
@@ -5678,6 +5690,14 @@ export function MarkDesktopBotLookMigrated(arg1, arg2) {
   return window['go']['main']['App']['MarkDesktopBotLookMigrated'](arg1, arg2);
 }
 
+export function SaveDesktopBotLocalStore(arg1) {
+  return window['go']['main']['App']['SaveDesktopBotLocalStore'](arg1);
+}
+
+export function LoadDesktopBotLocalStore(arg1, arg2, arg3) {
+  return window['go']['main']['App']['LoadDesktopBotLocalStore'](arg1, arg2, arg3);
+}
+
 export function UnmarkDesktopBotLookMigrated(arg1, arg2) {
   return window['go']['main']['App']['UnmarkDesktopBotLookMigrated'](arg1, arg2);
 }
@@ -5936,6 +5956,26 @@ export function NotifyDesktopPetMicBusy(arg1) {
 
 export function SetDesktopPetState(arg1, arg2) {
   return window['go']['main']['App']['SetDesktopPetState'](arg1, arg2);
+}
+
+export function SetBubaoPetWorking(arg1) {
+  return window['go']['main']['App']['SetBubaoPetWorking'](arg1);
+}
+
+export function BubaoCreateTask(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['BubaoCreateTask'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function BubaoStopTask(arg1) {
+  return window['go']['main']['App']['BubaoStopTask'](arg1);
+}
+
+export function BubaoSendTaskCommand(arg1, arg2) {
+  return window['go']['main']['App']['BubaoSendTaskCommand'](arg1, arg2);
+}
+
+export function ResolveBubaoAssistantModel(arg1) {
+  return window['go']['main']['App']['ResolveBubaoAssistantModel'](arg1);
 }
 
 export function SetDiarizationEnabled(arg1) {

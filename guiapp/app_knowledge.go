@@ -364,6 +364,9 @@ func (a *App) KnowledgeClearAll() error {
 	}
 
 	log.Printf("[knowledge] ClearAll: all records deleted and database vacuumed")
+	// The cloud book now points at rows that no longer exist locally; the
+	// reconcile deletes each cloud copy.
+	a.triggerKnowledgeCloudSync()
 	return nil
 }
 
@@ -1798,6 +1801,11 @@ func (a *App) KnowledgeImportHubShare(req KnowledgeHubShareImportRequest) (Knowl
 			knowledge.LogOntologyRebindSkipped(knowledgeID, "rebind_failed")
 			result.Warnings = append(result.Warnings, rerr.Error())
 		}
+	}
+	// Share rows keep their origin machine's name; the reconcile pushes only
+	// what this computer can claim as its own.
+	if importResult.Imported > 0 {
+		a.triggerKnowledgeCloudSync()
 	}
 	return result, nil
 }
@@ -3548,6 +3556,9 @@ func (a *App) KnowledgeImportFiles(ctx context.Context, req knowledge.DirectoryI
 		log.Printf("[knowledge] ImportFiles: failed: %v", err)
 	} else {
 		log.Printf("[knowledge] ImportFiles: done total=%d imported=%d skipped=%d failed=%d", result.TotalFiles, result.ImportedFiles, result.SkippedFiles, result.FailedFiles)
+		if result.ImportedFiles > 0 {
+			a.triggerKnowledgeCloudSync()
+		}
 	}
 	return result, err
 }
@@ -4115,6 +4126,13 @@ func finishKnowledgeImportJob(a *App, id string, result knowledge.DirectoryImpor
 	}
 	knowledgeImportJobs.Store(id, job)
 
+	// A finished import changed what this computer owns; the cloud book
+	// reconciles on its next wake. Trigger even on partial failures — some
+	// sources may have landed.
+	if a != nil && result.ImportedFiles > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
+
 	// Emit status event (always immediate; includes failure details).
 	if a != nil && a.ctx != nil {
 		eventData := map[string]interface{}{
@@ -4270,6 +4288,9 @@ func (a *App) KnowledgeSaveText(req knowledge.TextSaveRequest) (knowledge.Source
 		req.ProjectPath = ""
 	}
 	source, err := store.SaveText(a.knowledgeContext(), req)
+	if err == nil {
+		a.triggerKnowledgeCloudSync()
+	}
 	return source, err
 }
 
@@ -4614,6 +4635,9 @@ func (a *App) KnowledgeDeepCrawl(req knowledge.DeepCrawlRequest) (knowledge.Deep
 
 	engine := knowledge.NewDeepCrawlEngine(store, onProgress)
 	result, err := engine.StartCrawl(ctx, req)
+	if err == nil && result.TotalSaved > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
 
 	return result, err
 }

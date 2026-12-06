@@ -21,11 +21,19 @@ const GENERIC_GOAL_CHECKLIST_PLACEHOLDERS = new Set([
     "目標清單\n正在繼續目前步驟",
 ]);
 
+/** Leading whitespace is the only thing that can hide a ^-anchored prefix. */
+const LEADING_WHITESPACE_RE = /^\s/;
+
 export function isHostGoalChecklistText(content: string): boolean {
+    // The two prefixes are ^-anchored, so trim can only change the verdict
+    // when the row opens with whitespace. Testing the raw string first keeps
+    // a megabyte path dump from paying a full string copy on every
+    // transcript pass (this predicate runs per user row per flush).
+    if (HOST_GOAL_CHECKLIST_PREFIX.test(content) || HOST_GOAL_SLASH_PROMPT.test(content)) return true;
+    if (!content || !LEADING_WHITESPACE_RE.test(content)) return false;
     const text = content.trim();
     if (!text) return false;
-    if (HOST_GOAL_CHECKLIST_PREFIX.test(text)) return true;
-    return HOST_GOAL_SLASH_PROMPT.test(text);
+    return HOST_GOAL_CHECKLIST_PREFIX.test(text) || HOST_GOAL_SLASH_PROMPT.test(text);
 }
 
 /**

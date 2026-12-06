@@ -9,6 +9,7 @@ import {
     eachDesktopBotTranscript,
     type DesktopBotMessage,
 } from './desktopBots';
+import { pushDesktopBotSeenToStore, setDesktopBotSeedHandlers, type DesktopBotSeenSeedRow } from './desktopBotLocalStore';
 
 const UNREAD_KEY = 'maclaw.desktopBotUnread.v1';
 
@@ -82,13 +83,34 @@ function browserStorage(): Storage | null {
     }
 }
 
-// The file in memory is what this session counts. A failed setItem keeps
-// that copy and retries it on the next transcript write, so a reply the
-// person is looking at stays seen. Tests that wipe localStorage call
-// discardBotUnreadMemory; a missing key alone is also how the first save fails.
+// A failed setItem keeps the in-memory copy and retries it on the next
+// transcript write, so a reply the person is looking at stays seen. Tests
+// that wipe localStorage call discardBotUnreadMemory; a missing key alone is
+// also how the first save fails.
 let memory: UnreadFile | null = null;
 let memoryStamp = '';
 let memoryDirty = false;
+
+// The seen-marks write used to fail in silence: the origin's localStorage
+// quota was pinned by an unrelated oversized key, the badge cleared from
+// memory only, and every restart counted the same replies as unread again
+// (2026-12-06). Report the first failure once, so the next storage breakdown
+// is diagnosable from the bot pipeline log instead of hiding for weeks.
+let unreadWriteFailureReported = false;
+
+function noteUnreadWriteFailure() {
+    if (unreadWriteFailureReported) return;
+    unreadWriteFailureReported = true;
+    const log = typeof window !== 'undefined'
+        ? (window as unknown as { go?: { main?: { App?: { LogFrontendDiagnostic?: (payload: Record<string, unknown>) => void } } } })?.go?.main?.App?.LogFrontendDiagnostic
+        : undefined;
+    if (typeof log !== 'function') return;
+    try {
+        void Promise.resolve(log({ tag: 'desktop-bot-storage', ev: 'unread-write-failed', context: 'seen-marks' })).catch(() => undefined);
+    } catch {
+        // Reporting must never add a failure on top of the one it reports.
+    }
+}
 
 function storedUnreadText(): string {
     const store = browserStorage();
@@ -133,6 +155,7 @@ function saveUnread(file: UnreadFile) {
         memoryDirty = false;
     } catch {
         memoryDirty = true;
+        noteUnreadWriteFailure();
     }
 }
 
@@ -187,7 +210,65 @@ export function adoptExistingBotReplies() {
         seen[row.userKey][row.botId] = replyIds(row.messages);
     }
     saveUnread({ adopted: true, seen });
+    for (const [userKey, bots] of Object.entries(seen)) {
+        for (const [botId, ids] of Object.entries(bots)) {
+            pushDesktopBotSeenToStore(userKey, botId, ids);
+        }
+    }
 }
+
+// botUnreadFileRaw hands the raw unread document to the local store's legacy
+// import. A stored row wins; this document only fills rows the database has
+// never heard of.
+function botUnreadFileRaw(): string {
+    return storedUnreadText();
+}
+
+// mergeBotSeenMarks unions the local store's seen rows into the unread file.
+// Marks only ever grow, and a mark for a reply that is no longer in the
+// transcript is harmless.
+export function mergeBotSeenMarks(rows: DesktopBotSeenSeedRow[]) {
+    let changed = false;
+    const file = loadUnread();
+    const seen = { ...(file.seen || {}) };
+    for (const row of rows) {
+        if (!Array.isArray(row.ids) || row.ids.length === 0) continue;
+        const key = desktopUserKey(row.user_id);
+        const bots = { ...(seen[key] || {}) };
+        const known = new Set(bots[row.bot_id] || []);
+        const merged = [...(bots[row.bot_id] || [])];
+        let added = false;
+        for (const id of row.ids) {
+            if (typeof id !== 'string' || known.has(id)) continue;
+            known.add(id);
+            merged.push(id);
+            added = true;
+        }
+        if (!added) continue;
+        bots[row.bot_id] = merged;
+        seen[key] = bots;
+        changed = true;
+    }
+    if (!changed) return;
+    saveUnread({ ...file, seen });
+    notifyUnread();
+}
+
+// adoptBotRepliesIfUnmarked seeds the seen marks of a bot the database knows
+// but this unread file has never tracked: the seeded transcript is history,
+// not new messages. A bot with any seen entry keeps its own counts.
+function adoptBotRepliesIfUnmarked(userId: string, botId: string): boolean {
+    const key = desktopUserKey(userId);
+    const seen = loadUnread().seen || {};
+    if (Array.isArray(seen[key]?.[botId])) return false;
+    return markBotSeen(userId, botId);
+}
+
+setDesktopBotSeedHandlers({
+    legacyUnreadFileRaw: botUnreadFileRaw,
+    mergeSeenMarks: mergeBotSeenMarks,
+    adoptBotRepliesIfUnmarked,
+});
 
 function currentReplyIds(userId: string, botId: string): string[] {
     const key = desktopUserKey(userId);
@@ -207,6 +288,9 @@ function markBotSeen(userId: string, botId: string): boolean {
     bots[botId] = ids;
     seen[key] = bots;
     saveUnread({ ...file, seen });
+    // The database copy is the durable one: a cache write that lost to the
+    // origin quota used to erase the read marks on every restart.
+    pushDesktopBotSeenToStore(userId, botId, ids);
     return true;
 }
 

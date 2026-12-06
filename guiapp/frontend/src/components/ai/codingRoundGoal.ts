@@ -166,14 +166,20 @@ function stripRemoteAttachmentList(text: string, hostComposed: boolean): string 
  */
 function isFilesOnlyTurn(text: string): boolean {
     const raw = String(text || "");
+    if (!isPersonOriginText(raw)) {
+        // Without a person-origin marker the row is either the host's remote
+        // instruction (files attached, no words) or ordinary speech. Both
+        // answers read off the head, and this predicate runs per user row per
+        // flush — a path dump must not pay a full trim copy here.
+        if (/^\s*$/.test(raw)) return false;
+        if (/^\s*【远控附件】/.test(raw)) return !raw.includes(REMOTE_PERSON_TEXT_MARKER);
+        return false;
+    }
     const stripped = stripOriginMarker(raw).trim();
     if (!stripped) return false;
     if (stripped.startsWith(REMOTE_ATTACHMENT_PROMPT_HEAD)) {
         return !stripped.includes(REMOTE_PERSON_TEXT_MARKER);
     }
-    // The list shape is only machinery on a row the host composed. A row the
-    // person typed in this composer is their request, list-looking or not.
-    if (!isPersonOriginText(raw)) return false;
     const lines = stripped.split("\n");
     if (!isRemoteAttachmentHeader(lines[0])) return false;
     return lines.slice(1).every(line => line.trim().startsWith("- "));
@@ -317,7 +323,11 @@ const MACHINE_PAYLOAD_PREFIX = /^__agent_view_/;
 
 /** True when the row carries a machine payload. */
 function isMachinePayloadText(text: string): boolean {
-    return MACHINE_PAYLOAD_PREFIX.test(String(text || "").trim());
+    const raw = String(text || "");
+    if (MACHINE_PAYLOAD_PREFIX.test(raw)) return true;
+    // The prefix is ^-anchored: only leading whitespace can hide it, so the
+    // trim copy runs for those rows alone.
+    return /^\s/.test(raw) && MACHINE_PAYLOAD_PREFIX.test(raw.trim());
 }
 
 /**
@@ -397,8 +407,9 @@ export function codingRoundGoalTexts(messages: readonly CodingRoundGoalMessage[]
             const raw = message.content || "";
             const hasFiles = !!message.attachments?.length;
             // A row with nothing but whitespace carries no request. It must
-            // not wipe the previous goal either.
-            if (!raw.trim()) {
+            // not wipe the previous goal either. The regex keeps a huge row
+            // from paying a trim copy on every transcript pass.
+            if (/^\s*$/.test(raw)) {
                 // A send that carried files and no words is a turn of its
                 // own. It ends the request in progress, so the round it
                 // opens does not inherit a goal that is not its own.
