@@ -261,7 +261,7 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 3 {
+	if len(items) != 2 {
 		t.Fatalf("items = %#v", items)
 	}
 	byCommitment := map[string]ActiveDesktopRun{}
@@ -279,9 +279,10 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 	if waiting.StartedAt == nil || waiting.StartedAt.Format(time.RFC3339) != "2026-11-14T13:30:00Z" {
 		t.Fatalf("waiting started = %#v", waiting.StartedAt)
 	}
-	timer := byCommitment["cmt_timer"]
-	if timer.CommitmentNextWakeAt == nil || timer.CommitmentNextWakeAt.Format(time.RFC3339) != "2026-11-15T01:00:00Z" || timer.CommitmentWakeReason != "schedule_timer" {
-		t.Fatalf("timer wake projection row = %#v", timer)
+	// A commitment that only waits for its next timer tick is a scheduled
+	// future, not a task: it must not become a row of its own.
+	if _, ok := byCommitment["cmt_timer"]; ok {
+		t.Fatalf("timer commitment became a task row: %#v", items)
 	}
 	if _, ok := byCommitment["cmt_other"]; ok {
 		t.Fatalf("other bot commitment leaked: %#v", items)
@@ -356,5 +357,115 @@ func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
 	}
 	if posts["cancel"] != 1 {
 		t.Fatalf("wrong-bot cancel forwarded %d times", posts["cancel"])
+	}
+}
+
+func TestActiveDesktopRunsKeepsALiveRunWhenItsCommitmentWaitsOnTimer(t *testing.T) {
+	// MaClawSrv still records a running turn while the commitment that owns
+	// it has already fallen back into its timer wait. The turn is real work
+	// and stays in the list; the scheduled future does not paint it.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_gui","status":"running","waiting_for_user":false,"started_at":"2026-11-14T13:36:00Z","metadata":{"bot_id":"bot_4","bot_task":"打开论文"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[
+				{"id":"cmt_timer","bot_id":"bot_4","title":"明早生成早报","status":"waiting","wait_reason":"timer","execution_health":"healthy","active_run_id":"run_gui","next_action":"等待定时唤醒后继续","next_wake_at":"2026-11-15T01:00:00Z","wake_reason":"schedule_timer","created_at":"2026-11-14T13:32:00Z","updated_at":"2026-11-14T13:42:00Z"}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %#v", items)
+	}
+	row := items[0]
+	if row.RunID != "run_gui" || row.Status != "running" || row.Task != "打开论文" {
+		t.Fatalf("live run row = %#v", row)
+	}
+	if row.CommitmentID != "" || row.CommitmentWaitReason != "" {
+		t.Fatalf("a timer wait painted a live run row: %#v", row)
+	}
+}
+
+func TestActiveDesktopRunsKeepsADutyThatIsExecutingWhileItsWaitReasonSaysTimer(t *testing.T) {
+	// An inconsistent projection must not hide live work: a duty that is
+	// still executing stays in the list whatever wait reason it carries.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_gui","status":"running","waiting_for_user":false,"started_at":"2026-11-14T13:36:00Z","metadata":{"bot_id":"bot_4","bot_task":"打开论文"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[
+				{"id":"cmt_live","bot_id":"bot_4","title":"正在跑","status":"in_progress","wait_reason":"timer","execution_health":"healthy","active_run_id":"run_gui","progress_summary":"已经打开论文页面","next_action":"继续提取摘要","created_at":"2026-11-14T13:36:00Z","updated_at":"2026-11-14T13:40:00Z"}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %#v", items)
+	}
+	row := items[0]
+	if row.RunID != "run_gui" || row.CommitmentID != "cmt_live" || row.CommitmentStatus != "in_progress" {
+		t.Fatalf("a running duty was hidden: %#v", row)
 	}
 }

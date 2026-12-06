@@ -309,6 +309,36 @@ func commitmentProjectionTerminal(status string) bool {
 	}
 }
 
+// commitmentWaitsOnTimer reports a commitment that is only waiting for its
+// next timer tick. Such a duty is a scheduled future: nothing is running,
+// nobody is being asked, and the schedule's own edge will wake it on time. It
+// is not a task, so it does not belong in the task list — the 定时任务 tab
+// lists the schedule itself. The commitment stays open in MaClawSrv and keeps
+// firing; hiding the row changes what the person sees, not what runs.
+func commitmentWaitsOnTimer(c srvCommitmentRow) bool {
+	if strings.TrimSpace(c.WaitReason) != "timer" {
+		return false
+	}
+	// A duty that is actually being executed is not a scheduled future, even
+	// if a projection left a timer wait reason on it. Hiding a running duty
+	// would hide live work, so only the idle wait is hidden.
+	switch strings.TrimSpace(c.Status) {
+	case "in_progress", "verifying":
+		return false
+	}
+	return true
+}
+
+// commitmentBelongsInTaskList reports whether a commitment may take part in
+// the task list: it must be this bot's duty, must not be terminal, and must
+// not be a duty that is only waiting for its next timer tick.
+func commitmentBelongsInTaskList(c srvCommitmentRow, botID, instanceID string) bool {
+	if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
+		return false
+	}
+	return !commitmentWaitsOnTimer(c)
+}
+
 func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	if row == nil {
 		return
@@ -357,6 +387,10 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 // the run-shaped rows the GUI already understands. Rows without a live run
 // still appear while their commitment is waiting, because the task tab is a
 // responsibility list rather than a process list.
+//
+// A commitment that is only waiting for its next timer tick is the one
+// exception: it is a scheduled future, not a responsibility the person is
+// being asked about, so it never becomes a row and never paints one.
 func mergeCommitmentProjections(items []ActiveDesktopRun, commitments []srvCommitmentRow, botID, instanceID string) []ActiveDesktopRun {
 	if len(commitments) == 0 {
 		return items
@@ -364,7 +398,7 @@ func mergeCommitmentProjections(items []ActiveDesktopRun, commitments []srvCommi
 	byRun := make(map[string]srvCommitmentRow, len(commitments))
 	byID := make(map[string]srvCommitmentRow, len(commitments))
 	for _, c := range commitments {
-		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
+		if !commitmentBelongsInTaskList(c, botID, instanceID) {
 			continue
 		}
 		byID[strings.TrimSpace(c.ID)] = c
@@ -394,7 +428,7 @@ func mergeCommitmentProjections(items []ActiveDesktopRun, commitments []srvCommi
 		appliedCommitments[strings.TrimSpace(c.ID)] = true
 	}
 	for _, c := range commitments {
-		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) || appliedCommitments[strings.TrimSpace(c.ID)] {
+		if !commitmentBelongsInTaskList(c, botID, instanceID) || appliedCommitments[strings.TrimSpace(c.ID)] {
 			continue
 		}
 		runID := strings.TrimSpace(c.ActiveRunID)
