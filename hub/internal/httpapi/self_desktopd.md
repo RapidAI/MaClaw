@@ -93,8 +93,22 @@ esac
 if [ -d /opt/maclaw-src/.git ]; then
   git -c safe.directory=/opt/maclaw-src -C /opt/maclaw-src fetch --depth 1 origin "+refs/tags/${tag}:refs/tags/${tag}" || exit 1
 else
-  rm -rf /opt/maclaw-src || exit 1
-  git clone --depth 1 --branch "$tag" https://github.com/RapidAI/MaClaw.git /opt/maclaw-src || exit 1
+  cloned=0
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    rm -rf /opt/maclaw-src || exit 1
+    if git clone --depth 1 --branch "$tag" https://github.com/RapidAI/MaClaw.git /opt/maclaw-src; then
+      cloned=1
+      break
+    fi
+    attempt=$((attempt + 1))
+    echo "clone failed, retry $attempt/3"
+    sleep 10
+  done
+  if [ "$cloned" != "1" ]; then
+    echo "clone failed after 3 attempts"
+    exit 1
+  fi
   git -c safe.directory=/opt/maclaw-src -C /opt/maclaw-src fetch --depth 1 origin "+refs/tags/${tag}:refs/tags/${tag}" || exit 1
 fi
 git -c safe.directory=/opt/maclaw-src -C /opt/maclaw-src reset --hard "refs/tags/${tag}^{}" || exit 1
@@ -106,7 +120,7 @@ if [ "$head" != "$want" ]; then
 fi
 ```
 
-不要换远程地址。目录属主和当前用户不一致时，git 会拒绝更新，所以上面的命令带了 `safe.directory=/opt/maclaw-src`。已有的 tag 用 `+` 强制更新，避免第二次安装被「would clobber existing tag」拦住。`reset` 指向这个 tag 剥开后的提交，不要用 `FETCH_HEAD`：浅克隆里它可能仍是旧的 `main`。核对 `HEAD` 和这个提交一致后再编译。没有 tag 时停下来，不要改去拉 `main`。
+不要换远程地址。目录属主和当前用户不一致时，git 会拒绝更新，所以上面的命令带了 `safe.directory=/opt/maclaw-src`。已有的 tag 用 `+` 强制更新，避免第二次安装被「would clobber existing tag」拦住。`reset` 指向这个 tag 剥开后的提交，不要用 `FETCH_HEAD`：浅克隆里它可能仍是旧的 `main`。核对 `HEAD` 和这个提交一致后再编译。没有 tag 时停下来，不要改去拉 `main`。克隆会因为链路抖动中断，脚本重试三次，三次都失败才停。
 
 编译时加 `-buildvcs=false`。Go 自己会调用 git 读取版本信息，不会带上面的 `safe.directory`，目录属主不一致时编译会失败。
 
