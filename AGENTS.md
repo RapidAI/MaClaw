@@ -1529,6 +1529,8 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   钩子：列表行看行身上的 `is-busy`（`.desktop-bot-workspace__row.is-busy`），
   聊天标题栏看身份按钮里的状态（`.desktop-bot-chat__status.is-working`，用
   `:has()`）。行尾那颗点已经改说「有新消息」了，工作状态全由头像讲。
+  **眼睛也在这一刻动起来**（见下面眼睛那条）——小图标上身体动作太轻，眼睛这一下
+  才看得见。
 - 形状选择器里那六个小图标（`.bot-edit-dialog__shapes`）和聊天行文里的小头像
   （`.desktop-bot-chat__notice-avatar`）**不动**：那是菜单和正文，不是角色。
   排除规则**必须带上 `[data-shape]`**：形状规则是 `.bot-avatar[data-shape]`
@@ -1540,8 +1542,21 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   的头像（聊天标题栏那种）没有行相位，靠 `0s` 兜底。
 - 减动效果下动作全停，但忙着的那个留一圈**静止**的琥珀光晕，"它在忙"这条信息
   一点不丢（光晕本身不是动画，不受这条限制）。
-- 眼睛保持两只白点（不改脸）：改脸是全局动作，而"在忙"已经有身体加速 + 光晕 +
-  状态灯三重在说。对照页在 `guiapp/frontend/desktop-bot-avatar-motion.html`。
+- **眼睛是「在忙」的主指示器**（2026-12-06 用户反馈「身体动作太不明显，要眼睛有动作」）：
+  闲的时候两只白点**一动不动**（还是用户熟悉的那张脸）；bot 干活时眼睛眯一下
+  （`scaleY .28`）再左右瞟一眼（`±2.2px`），关键帧 `@keyframes bot-avatar-eye-work`。
+  钩子和身体同一套：列表行 `.desktop-bot-workspace__row.is-busy`、聊天标题栏
+  `:has(.desktop-bot-chat__status.is-working)`、右栏大头像
+  `.desktop-bot-panel__avatar.is-busy`（由选中项的忙碌态给）。眼睛的变换必须用
+  `transform-box: fill-box` + `transform-origin: center`，否则缩放会飘。
+  **闲的时候不能给眼睛挂动画**：`bot-avatar-eye-work` 这个名字只允许出现在
+  忙碌规则和关键帧定义里（有用例盯着，出现次数必须正好是 2）。
+  **减动效果下眼睛也要停，但光写 `.bot-avatar__eye { animation: none }` 压不住**：
+  忙碌钩子比它更具体（0,4,0 / 0,5,0 / 0,3,0），2026-12-06 实测过——身体停了、
+  眼睛还在动。减动块里必须把三条忙碌钩子**原样再列一遍**（同权重 + 后写才压得住），
+  用例盯着这件事，别把钩子删成只有 `.bot-avatar__eye`。
+  形状选择器里那六个小图标、聊天行文里的小头像同样不参与眼睛动作。
+  对照页在 `guiapp/frontend/desktop-bot-avatar-motion.html`。
 
 ## MBot 设置网络页签：分组内嵌路由列表 (guiapp/frontend)
 

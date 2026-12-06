@@ -153,6 +153,17 @@
 
   /* 眼睛：所有形状共用，都是两只白点 */
   .eye{transform-box:fill-box; transform-origin:center}
+  /* 忙时的眼睛：眯一下 → 睁开 → 往左瞟 → 往右瞟（顺便眯）→ 睁开。
+     两只点一起动，读起来是「它在盯着活儿干」。 */
+  @keyframes eye-work{
+    0%,100%{transform:scaleY(1) translateX(0)}
+    16%{transform:scaleY(.28) translateX(0)}
+    32%{transform:scaleY(1) translateX(0)}
+    52%{transform:scaleY(1) translateX(-2.2px)}
+    72%{transform:scaleY(.4) translateX(2.2px)}
+    88%{transform:scaleY(1) translateX(0)}
+  }
+  .is-busy .eye{animation-name:eye-work;animation-duration:2.4s;animation-timing-function:ease-in-out;animation-iteration-count:infinite}
 
   /* Grok 式三点波浪（备选脸） */
   .face-wave .e1{animation-name:wave;animation-duration:1.1s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:-.18s}
@@ -175,7 +186,7 @@
   @media (prefers-reduced-motion:reduce){
     .m-blob,.m-cloud,.m-leaf,.m-square,.m-pill,.m-circle,
     .face-wave .e1,.face-wave .e2,.face-wave .e3,
-    .is-busy .ml__lamp{animation:none !important}
+    .is-busy .ml__lamp,.is-busy .eye{animation:none !important}
     .is-busy .av{filter:drop-shadow(0 0 6px rgba(180,83,9,.42))}
     .is-busy .ml__lamp{box-shadow:0 0 0 3px rgba(180,83,9,.34)}
   }
@@ -251,6 +262,7 @@
         <tr><td><b>方块</b> square</td><td>机械微跳</td><td class="mono">6px · 分档</td><td>方块很硬，动起来一顿一顿的</td><td class="mono">2.4s → 1.2s</td></tr>
         <tr><td><b>胶囊</b> pill</td><td>一鼓一扁</td><td class="mono">16% / 16%</td><td>像在呼吸，横着鼓就纵向扁</td><td class="mono">3.2s → 1.7s</td></tr>
         <tr><td><b>圆球</b> circle</td><td>呼吸缩放</td><td class="mono">16% + 3px</td><td>圆的只会鼓，没有别的花样</td><td class="mono">3.9s → 2s</td></tr>
+        <tr><td><b>眼睛</b> eye</td><td>眯一下 + 左右瞟</td><td class="mono">scaleY .28 / ±2.2px</td><td>小图标上身体动作太轻，眼睛这一下最容易被看见</td><td class="mono">只在忙时动</td></tr>
       </tbody>
     </table>
   </section>
@@ -270,15 +282,15 @@
       <div class="vs">
         <div class="vs__head">
           <h3>A · 两只白点（保持现状）</h3>
-          <span class="chip">零改动</span>
+          <span class="chip">闲时不动</span>
         </div>
         <div class="vs__stage">
           <span class="av av--gloss">
             <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="url(#gloss)"/><circle class="eye" cx="12.5" cy="16" r="2" fill="#fff"/><circle class="eye" cx="19.5" cy="16" r="2" fill="#fff"/></svg>
           </span>
-          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">脸一点不变。<b>在忙</b>由身体动作加快 + 琥珀光晕 + 行尾状态灯一起说。</p>
+          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">脸还是两只白点，<b>闲的时候一动不动</b>；<b>在忙</b>时眼睛眯一下、再左右瞟一眼，和身体加速、琥珀光晕一起说「它在忙」。</p>
         </div>
-        <p>所有 bot 的脸都保持用户熟悉的样子，形状选择器里的预览也不用改。</p>
+        <p>所有 bot 的脸都保持用户熟悉的样子，形状选择器里的预览也不用改；只有真在干活的时候，眼睛才会动一下。</p>
       </div>
       <div class="vs">
         <div class="vs__head">
@@ -306,6 +318,10 @@
       <div class="note">
         <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>减动效果下怎么退</h4>
         <p>系统关了动画时，动作全停，但忙着的那个留一圈静态琥珀光晕、行尾状态灯也留静态光晕——"它在忙"这条信息一点不丢。</p>
+      </div>
+      <div class="note">
+        <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>眼睛在忙的时候才动</h4>
+        <p>闲的时候两只白点一动不动，还是用户熟悉的那张脸；bot 干活时眼睛眯一下（<code>scaleY .28</code>）再左右瞟一眼（<code>±2.2px</code>）。小图标上身体动作太轻，这一眯一瞟才是"它在忙"最容易被看见的地方。</p>
       </div>
       <div class="note">
         <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/></svg>选形状就是选性格</h4>

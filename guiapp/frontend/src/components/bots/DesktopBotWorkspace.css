@@ -4562,6 +4562,13 @@
     filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.26));
 }
 
+/* 眼睛：闲的时候是两只不动的白点，bot 干活时才动（见下面的忙碌规则）。
+   fill-box + center：缩放和位移都以眼睛自己那颗点为中心，不会飘出去。 */
+.bot-avatar__eye {
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
 /* 动作跟着形状走：形状是用户自己挑的，每种形状就有自己的性格——
    圆团软所以晃，云会飘，水滴会颤，方块很硬所以一顿一顿，胶囊会鼓，
    圆球只会呼吸。
@@ -4666,6 +4673,18 @@
     50% { transform: translateY(calc(-3px * var(--bot-avatar-amp))) scale(calc(1 + 0.16 * var(--bot-avatar-amp))); }
 }
 
+/* 忙时的眼睛：眯一下 → 睁开 → 往左瞟 → 往右瞟（顺便眯）→ 睁开。
+   两只点一起动，读起来是「它在盯着活儿干」。位移用 amp 折算，
+   聊天标题栏那枚药丸按钮里的头像自然小一号。 */
+@keyframes bot-avatar-eye-work {
+    0%, 100% { transform: scaleY(1) translateX(0); }
+    16% { transform: scaleY(0.28) translateX(0); }
+    32% { transform: scaleY(1) translateX(0); }
+    52% { transform: scaleY(1) translateX(calc(-2.2px * var(--bot-avatar-amp))); }
+    72% { transform: scaleY(0.4) translateX(calc(2.2px * var(--bot-avatar-amp))); }
+    88% { transform: scaleY(1) translateX(0); }
+}
+
 /* 形状选择器里那六个小图标和聊天行文里的小头像不动：
    那是菜单和正文，不是角色，动了会吵。
    选择器必须带上 [data-shape]：形状规则是 .bot-avatar[data-shape]（0,2,0），
@@ -4684,6 +4703,19 @@
     filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
 }
 
+/* 身体动作在小图标上还是太轻，眼睛这一下才看得见：忙的时候两只白点
+   眯一下、再左右瞟一眼。闲的时候眼睛不动（脸还是那张熟悉的脸）。
+   钩子与身体同一套：列表行带 is-busy，聊天标题栏用 :has() 看状态，
+   右栏大头像由选中项的忙碌态给 is-busy。 */
+.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
+.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
+.desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
+    animation-name: bot-avatar-eye-work;
+    animation-duration: 2.4s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+
 /* 减动效果：动作全停，但忙着的那个留一圈静止的琥珀光晕，
    "它在忙"这条信息一点不丢（光晕本身不是动画，不受这条限制）。 */
 @media (prefers-reduced-motion: reduce) {
@@ -4692,7 +4724,14 @@
     .bot-avatar[data-shape="leaf"],
     .bot-avatar[data-shape="square"],
     .bot-avatar[data-shape="pill"],
-    .bot-avatar[data-shape="circle"] {
+    .bot-avatar[data-shape="circle"],
+    .bot-avatar__eye,
+    /* 眼睛的忙碌规则比 .bot-avatar__eye 更具体（0,4,0 / 0,5,0 / 0,3,0），
+       光写 .bot-avatar__eye 压不住它：这里把三条忙碌钩子原样再列一遍，
+       同样的权重 + 后写 = 减动时眼睛也真的停下来。 */
+    .desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
+    .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
+    .desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
         animation: none;
     }
 }

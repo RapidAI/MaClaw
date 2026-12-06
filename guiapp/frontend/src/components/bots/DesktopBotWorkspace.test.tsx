@@ -1112,6 +1112,50 @@ describe('DesktopBotWorkspace', () => {
         expect(css).toMatch(/\.desktop-bot-chat__identity-btn \.bot-avatar\s*\{\s*--bot-avatar-amp: 0?\.5;\s*\}/);
     });
 
+    // 眼睛：闲的时候两只白点一动不动，bot 干活时才眯一下、左右瞟一眼。
+    // 小图标上身体动作太轻，这一眯一瞟才是「它在忙」最容易被看见的地方。
+    it('animates the eyes only while the bot is working', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
+        ]);
+        const view = renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByText('Bot 1');
+        const rowAvatar = view.container.querySelector('.desktop-bot-workspace__avatar');
+        expect(rowAvatar?.querySelectorAll('.bot-avatar__eye').length).toBe(2);
+
+        const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
+        const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
+        const css = readFileSync(cssPath, 'utf8');
+        // 眼睛的变换以自己那颗点为中心（fill-box），否则缩放会飘出脸。
+        expect(css).toMatch(/\.bot-avatar__eye\s*\{[^}]*transform-box:\s*fill-box/);
+        expect(css).toMatch(/\.bot-avatar__eye\s*\{[^}]*transform-origin:\s*center/);
+        // 忙碌钩子：列表行、聊天标题栏、右栏大头像。
+        expect(css).toContain('.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(css).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(css).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
+        expect(css).toContain('@keyframes bot-avatar-eye-work');
+        // 闲的时候眼睛不动：这个动画名只该出现在忙碌规则和关键帧定义里。
+        // 多出现一次，就是有人把眼睛改成一直动了。
+        expect(css.split('bot-avatar-eye-work').length - 1).toBe(2);
+        // 减动效果下眼睛也停；忙着的那个留一圈静止琥珀光晕，信息不丢。
+        // 注意：眼睛的忙碌规则比 .bot-avatar__eye 更具体（0,4,0 / 0,5,0 / 0,3,0），
+        // 减动块里光写 .bot-avatar__eye 压不住它——2026-12-06 实测过：身体停了、
+        // 眼睛还在动。所以减动块必须把三条忙碌钩子原样再列一遍（同权重 + 后写）。
+        const reducedBlocks: string[] = [];
+        let rmAt = css.indexOf('@media (prefers-reduced-motion: reduce)');
+        while (rmAt !== -1) {
+            const rmEnd = css.indexOf('@media', rmAt + 10);
+            reducedBlocks.push(css.slice(rmAt, rmEnd === -1 ? css.length : rmEnd));
+            rmAt = rmEnd === -1 ? -1 : css.indexOf('@media (prefers-reduced-motion: reduce)', rmEnd);
+        }
+        const avatarReduced = reducedBlocks.find((block) => block.includes('.bot-avatar__eye')) ?? '';
+        expect(avatarReduced, '减动块里得有眼睛的规则').not.toBe('');
+        expect(avatarReduced).toContain('.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(avatarReduced).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
+        expect(avatarReduced).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
+        expect(avatarReduced).toMatch(/\.bot-avatar__eye[^{]*\{\s*animation:\s*none;\s*\}/);
+    });
+
     // 行尾那颗点现在说的是「这个 bot 有你还没看过的新消息」：
     // 工作状态交给头像，这里只管没看过的回复。
     it('lights the row dot only for the bots whose replies the user has not seen', async () => {

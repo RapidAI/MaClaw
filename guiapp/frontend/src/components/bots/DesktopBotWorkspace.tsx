@@ -10639,7 +10639,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         <button type="button" className="desktop-bot-panel__close" data-testid="desktop-bot-stage-close" aria-label={text.hideDesktop} onClick={() => collapseStage(selected.id)}>×</button>
                     </div>
                     <div className="desktop-bot-panel__who">
-                        <BotAvatar className="desktop-bot-panel__avatar" color={lookOf(selected).color} shape={lookOf(selected).shape} />
+                        <BotAvatar className={'desktop-bot-panel__avatar' + (statusPhase ? ' is-busy' : '')} color={lookOf(selected).color} shape={lookOf(selected).shape} />
                         <h2>{selected.title}</h2>
                         <p className="desktop-bot-panel__description">{botDescriptionOf(selected, text)}</p>
                     </div>

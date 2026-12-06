@@ -51,8 +51,8 @@ export function BotAvatar({ color, shape, className, title, testId }: Props) {
                 </defs>
                 <path d={body} fill={color} />
                 <path d={body} fill={`url(#${glossId})`} />
-                <circle cx="12.5" cy={eyeY} r="2" fill="#fff" />
-                <circle cx="19.5" cy={eyeY} r="2" fill="#fff" />
+                <circle className="bot-avatar__eye" cx="12.5" cy={eyeY} r="2" fill="#fff" />
+                <circle className="bot-avatar__eye" cx="19.5" cy={eyeY} r="2" fill="#fff" />
             </svg>
         </span>
     );
