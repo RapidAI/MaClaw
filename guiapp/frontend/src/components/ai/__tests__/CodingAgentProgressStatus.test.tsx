@@ -1820,6 +1820,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(codingAgentToolDisplayName('delegate_task')).toBe('Agent');
         expect(codingAgentToolDisplayName('code_search')).toBe('Search');
         expect(codingAgentToolDisplayName('spawn_coding_agent')).toBe('Agent');
+        expect(codingAgentToolDisplayName('consult_advisor')).toBe('Advisor');
         expect(codingAgentToolDisplayName('code_navigation')).toBe('Explore');
         expect(codingAgentToolDisplayName('ssh_bash')).toBe('$');
         expect(isCodingAgentChatHiddenEvent({ phase: 'result', title: '', event: 'command_summary' })).toBe(true);

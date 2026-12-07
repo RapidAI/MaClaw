@@ -713,6 +713,15 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 优化：整个载荷此前只有「每节有上限」，没有总上限，最坏情况约 2.1 万 runes（各节上限相加）一次咨询。现在加总预算 `AdvisorMaxPayloadRunes = 8000`，超预算按优先级裁剪并标记被裁掉的小节（静默裁剪会让顾问以为材料是完整的）。普通咨询不受影响。
 - 用例：`TestBuildAdvisorUserPromptCarriesTheModelSuppliedContext`、`TestBuildAdvisorUserPromptKeepsTheWholePayloadInsideItsBudget`（含「普通载荷不被裁剪」断言）、`TestCodingAdvisorSendsTheModelContextToTheAdvisor`（端到端：主模型贴的 context 出现在发往审查模型的请求体里）。
 
+### 13.10 第五轮复核：顾问的「工具面 / 提示词面 / 执行面」必须一致
+
+- 复核发现：**执行面比另外两面宽**。`executeConsultAdvisor` 只检查配置开关（`codingAdvisorOn`），不检查当前界面到底提不提供顾问。于是出现这种局面：计划/提问/执行（run-build）这类界面**不渲染**顾问、**提示词也不提**顾问，但模型若仍然调用 `consult_advisor`（沿用上一回合的 schema，或凭记忆幻觉出这个名字），顾问照样真跑一次——白白消耗审查槽与用户额度。更要紧的是 §13.4b 自己写下的策略「无传输关联的面不得发起顾问」在执行面根本没有被执行：HTTP/SSE 这类无关联请求的面不渲染顾问，却仍然能跑起一次顾问调用。
+- 另外两处错位：提示词缓存的作用域（当时是 `codingPromptAdvisorState`）没有考虑**嵌套只读巡检子代理**（巡检角色的提示词被换成精简简报，本来就没有顾问小节，缓存键却仍按「有顾问」算）；**没有任务**的回合里工具面带着顾问、提示词面却不提。
+- 修复：三个面收敛到同一个判定 `codingAdvisorSurfaceOffers()`——顾问已开启、不是 horizon 姿态、不是无传输关联的兼容面、不是只读巡检子代理，且属于普通编码带（计划/提问/执行三类姿态不算）。工具面（`BuildTools`）、提示词面（`buildCodingSubAgentSystemPrompt` 的 `advisorEnabled` 选项，同时也是提示词缓存的作用域）、执行面（`executeConsultAdvisor`）都读它；执行面拒绝时给「顾问未复核」，并且**不计入**被拒动态工具（顾问失败永远不能拖垮编码任务）。
+- 边界：顾问只存在于**有传输关联的桌面面**上（`correlatedLocalExecution`）。桌面 GUI 的编码回合由宿主签发关联句柄与工作区绑定，属于关联面；没有关联的入口走兼容面，本来就没有顾问。这条由 §13.4b 的兼容面策略与本轮的判定共同保证。
+- 优化：顾问工具名此前在前端没有登记，工具行会显示原始蛇形名 `consult_advisor`；现在映射为 `Advisor`。这只是工具行的标签，不是 MCode 那种「已咨询顾问 · M4」的可见标识——那部分仍未做。
+- 用例：`TestCodingAdvisorRefusesOnASurfaceThatDoesNotOfferIt`（六种界面逐一断言：不调用顾问端点、返回「顾问未复核」、不计被拒动态工具）、`TestCodingAdvisorFacesAgreeOnEverySurface`（逐界面比对**真实请求面** `BuildToolsForModelRequest`、提示词与执行结果三者一致）、`TestCodingAdvisorNeedsATaskToBeOffered`。
+
 
 
 

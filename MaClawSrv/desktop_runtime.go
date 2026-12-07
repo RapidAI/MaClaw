@@ -935,6 +935,9 @@ func desktopAvailable() bool {
 type desktopEndpoint struct {
 	CDP     string
 	Display string
+	// Device is the screen the round drives: android_tablet or
+	// android_phone for a redroid container, empty for a Linux desktop.
+	Device string
 }
 
 type desktopBinding struct {
@@ -1321,6 +1324,12 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	}
 	if err := validateDesktopEndpoint(endpoint); err != nil {
 		return "", err
+	}
+	// A phone or tablet has no browser and no X display. Its screen is read
+	// over adb. Every other action needs the Linux desktop, and saying so is
+	// better than driving the owner's screen by mistake.
+	if desktopEndpointIsAndroid(endpoint) && !desktopAndroidActionAllowed(action) {
+		return "", desktopAndroidRefuse(action)
 	}
 	if action == "install" {
 		if err := refuseDesktopDanger(ctx, scope, action, args); err != nil {
@@ -2704,6 +2713,10 @@ func appStepsIncludeType(raw any) bool {
 }
 
 func desktopBrowserSession(binding *desktopBinding, scope agentruntime.Scope, userKey, addr string) (*browser.BrowserAgentSession, error) {
+	if strings.TrimSpace(addr) == "" {
+		// A phone or tablet has no browser. Its screen is read over adb.
+		return nil, fmt.Errorf("desktop browser: this device has no browser")
+	}
 	if binding.session != nil && binding.addr == addr && desktopSessionConnected(binding.session) {
 		binding.session.BlockModelPasswordTyping()
 		followDesktopAfterPerson(scope, binding.session)
@@ -2816,7 +2829,22 @@ func desktopBindingFor(userKey string) *desktopBinding {
 	return value.(*desktopBinding)
 }
 
+// desktopEndpointIsAndroid reports a phone or tablet round. Its display is
+// the adb serial of the bot's own container: no browser, no X display.
+func desktopEndpointIsAndroid(endpoint desktopEndpoint) bool {
+	return desktop.BotDesktopTypeIsAndroid(endpoint.Device) || desktop.ValidRedroidADBSerial(endpoint.Display)
+}
+
+// validateDesktopEndpoint checks that the round has a usable screen. A phone
+// or tablet is valid with its adb serial alone: it has no browser and no X
+// display, and every action that needs one is refused before it reaches it.
 func validateDesktopEndpoint(endpoint desktopEndpoint) error {
+	if desktopEndpointIsAndroid(endpoint) {
+		if !desktop.ValidRedroidADBSerial(endpoint.Display) {
+			return fmt.Errorf("desktop device display is invalid")
+		}
+		return nil
+	}
 	if !strings.HasPrefix(endpoint.CDP, "http://") && !strings.HasPrefix(endpoint.CDP, "https://") {
 		return fmt.Errorf("desktop CDP endpoint is invalid")
 	}
@@ -2824,6 +2852,23 @@ func validateDesktopEndpoint(endpoint desktopEndpoint) error {
 		return fmt.Errorf("desktop display is invalid")
 	}
 	return nil
+}
+
+// desktopAndroidActionAllowed reports the actions a phone or tablet can do.
+// Its screen is read over adb. It has no browser to drive and no X display,
+// so a click, a window or a page cannot be done on it.
+func desktopAndroidActionAllowed(action string) bool {
+	switch action {
+	case "screenshot", "screen_info":
+		return true
+	}
+	return false
+}
+
+// desktopAndroidRefuse says why an action needs the Linux desktop. Saying so
+// is better than driving the owner's screen by mistake.
+func desktopAndroidRefuse(action string) error {
+	return fmt.Errorf("desktop %s needs a Linux desktop: this bot's screen is an Android device with no browser and no X display. Read the screen with screenshot; a person on the screen has to act", action)
 }
 
 func desktopArg(args map[string]any, key string) string {

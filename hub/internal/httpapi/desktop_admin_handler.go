@@ -1162,7 +1162,11 @@ func PostDesktopSessionHandler(pool *desktoppool.Pool, bots *botmgmt.Service) ht
 			in.UserID = bots.IsolatedDesktopUser(r.Context(), in.TenantID, in.UserID, in.BotID)
 			r = r.WithContext(botComputerContext(r.Context(), bots, in.TenantID, in.UserID, in.BotID))
 		}
-		session, err := pool.OpenDesktop(r.Context(), in.TenantID, in.UserID)
+		// A tablet or phone bot drives its own redroid container. The kind
+		// is on the bot record, so the session opens the right device
+		// without the caller naming it.
+		deviceCtx, kind := desktopDeviceContext(r.Context(), []*botmgmt.Service{bots}, in.TenantID, in.UserID)
+		session, err := pool.OpenDesktop(deviceCtx, in.TenantID, in.UserID)
 		if err != nil {
 			writeDesktopError(w, err)
 			return
@@ -1174,13 +1178,19 @@ func PostDesktopSessionHandler(pool *desktoppool.Pool, bots *botmgmt.Service) ht
 		// screen step). Its browser work then goes straight over CDP, so this
 		// is the step the 电脑 tab learns the run is on the screen from.
 		pool.NoteBotGUIUse(in.TenantID, in.UserID, session.Novnc)
-		ctx := withEdgeCaller(withEdgeOrigin(r.Context(), r), r)
-		cdp, cdpErr := cdpURLForSession(ctx, in.TenantID, in.UserID, session)
-		if cdpErr != nil {
-			writeError(w, http.StatusBadGateway, "DESKTOP_CDP_UNAVAILABLE", "desktop cdp relay is unavailable")
-			return
+		ctx := withEdgeCaller(withEdgeOrigin(deviceCtx, r), r)
+		cdp := ""
+		if !desktopSessionIsAndroid(session) {
+			// A phone or tablet has no browser: its session is valid with
+			// the adb serial alone.
+			relayed, cdpErr := cdpURLForSession(ctx, in.TenantID, in.UserID, session)
+			if cdpErr != nil {
+				writeError(w, http.StatusBadGateway, "DESKTOP_CDP_UNAVAILABLE", "desktop cdp relay is unavailable")
+				return
+			}
+			cdp = relayed
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"cdp_url": cdp, "display": session.Display})
+		writeJSON(w, http.StatusOK, map[string]string{"cdp_url": cdp, "display": session.Display, "desktop_type": kind})
 	}
 }
 
@@ -1735,19 +1745,9 @@ func PostDesktopCtlHandler(pool *desktoppool.Pool, bots ...*botmgmt.Service) htt
 		ctx := r.Context()
 		op, _ := in.Request["op"].(string)
 		if strings.TrimSpace(op) == desktop.CtlScreen && in.Request["orientation"] == nil {
-			for _, b := range bots {
-				kind, orient, ok := b.DesktopScreenIdentity(in.TenantID, in.UserID)
-				if !ok {
-					continue
-				}
-				if desktop.BotDesktopTypeIsAndroid(kind) {
-					ctx = desktoppool.WithDesktopKind(ctx, kind)
-				}
-				if orient != "" {
-					ctx = desktoppool.WithDesktopOrientation(ctx, orient)
-				}
-				break
-			}
+			// A tablet or phone answers with its own device, not the
+			// owner's Linux screen.
+			ctx, _ = desktopDeviceContext(ctx, bots, in.TenantID, in.UserID)
 		}
 		out, err := pool.Ctl(ctx, in.TenantID, in.UserID, in.Display, in.Request)
 		if err != nil {

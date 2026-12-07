@@ -1894,7 +1894,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	// The advisor section lives in the prompt, so the cache is scoped to the
 	// advisor state. Replaying a prompt whose advisor state no longer holds
 	// would leave the model reading about a tool the surface does not offer.
-	if c.cachedSystemPrompt != "" && c.cachedAdvisorState == c.codingPromptAdvisorState() {
+	if c.cachedSystemPrompt != "" && c.cachedAdvisorState == c.codingAdvisorSurfaceOffers() {
 		prompt := c.sealCodingSystemPrompt(c.cachedSystemPrompt)
 		c.logCacheEvent("system_prompt", "hit", "prompt_chars", len(prompt))
 		return prompt
@@ -1961,7 +1961,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	}
 	fullEnv := c != nil && c.subagent != nil && c.subagent.isFullEnvironment()
 	operational := c != nil && codingTaskLooksOperational(c.task)
-	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorOn()})
+	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers()})
 	inspectionRole := c != nil && c.subagent != nil && c.subagent.nestDepth > 0 &&
 		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
 	if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
@@ -2285,7 +2285,16 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	// question turn has nothing to check, and a run/build turn has nothing
 	// to change direction about. It also stays off until the operator turns
 	// it on: the advisor spends the review slot.
-	if c.codingAdvisorOn() {
+	//
+	// The belt is a superset: the role filter and the uncorrelated
+	// compatibility filter drop the advisor later, on the request path. The
+	// prompt and the execution gate read the same final answer
+	// (codingAdvisorSurfaceOffers), so a surface that does not offer the
+	// advisor never mentions it and never starts one.
+	//
+	// A turn without a task carries no requirement for the advisor to check,
+	// so the belt does not carry the advisor either.
+	if c.codingAdvisorOn() && c.task != nil {
 		tools = append(tools, buildCodingAdvisorToolDefinition())
 	}
 	if c.task != nil && taskIsGoalPlanPhase(c.task, c.reqCtx) {
