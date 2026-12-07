@@ -486,8 +486,10 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	// still open in another tab: the browser restored its start tab. Read the
 	// tab that holds the site, so the run keeps working on the page it opened
 	// instead of reloading it.
+	adopted := false
 	if blankDesktopPageURL(payload.URL) && sess.lastNavigatedHost() != "" {
 		if adoptNavigatedSiteTab(sess) != "" {
+			adopted = true
 			// The switch closed the old CDP client: the target, the snapshots
 			// and the event pump have to follow the tab we moved to.
 			s.adoptSwitchedTab()
@@ -582,6 +584,9 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	}
 	s.addSnapshot(snapshot)
 	display := formatObserveDisplay(snapshot)
+	if adopted {
+		display += "; the page moved to the tab that holds the site, and the element refs of the previous page are gone — probe again before clicking"
+	}
 	if note := desktopBlankPageNoteFor(snapshot.URL, sess.lastNavigatedHost()); note != "" {
 		display += note
 	}
@@ -672,9 +677,11 @@ func formatObserveDisplay(snapshot BrowserSnapshot) string {
 	} else if len(flags) > 0 {
 		display += "; page flags: " + strings.Join(flags, ",")
 	}
-	if snapshot.PageFlags.LoginWall || snapshot.PageFlags.LoginQR {
-		display += "; the page asks the person to sign in: call action=request_takeover so they can log in, then probe again before doing anything else"
-	}
+	// The login wall and the QR code are the person's step, and the desktop
+	// layer turns these flags into one structured question. A second
+	// instruction here would push the model to hand the window over on the
+	// first typeable sign-in form, which the repo's rule (a sign-in page is
+	// not a takeover by itself) does not allow.
 	if snapshot.VisionExcerpt != "" {
 		display += "; vision excerpt available"
 	}

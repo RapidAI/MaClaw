@@ -3828,6 +3828,30 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   状态（页面的「支付成功」过了多订单那关，是页面事实；行级只属于那一行）；**没有可读
   时间的订单不算反证**（时间只用来排除，不能用来否定）；`Next`（下一步动作）按这一单
   重算（`browser.ShopOrderNext`），不要继承整页的（比如购物车的「去结算」）。
+- **bot 自己拉起浏览器 = 丢登录态 + 页面永远空白**（2026-12-07 现场：hub.mypapers.top
+  的 bot1 京东下单来回刷新、进不了下单状态）：run 用 bash 起了**自己的** chromium
+  （`chromium https://www.jd.com/ --user-data-dir=/tmp/jdtest --no-sandbox
+  --proxy-server=…`）——新 profile 没有登录态，站点回登录墙（二维码浮层），而托管浏览器
+  的 CDP 里只有 `chrome://newtab`。`navigate` 全部返回 ok（导航**成功**了，只是进了错
+  的那个浏览器），`probe` 却读到 `probed page about:blank … interactive elements: 0`。
+  两条教训：(1) **桌面层不许 run 自起浏览器**：`MaClawSrv/desktop_runtime.go` 的
+  `action=bash` 分支先过 `desktopRefuseBrowserLaunch`，按**命令位**判定
+  （`desktopCommandStartsBrowser`：跳过 `sudo/env/timeout/nice/setsid/xvfb-run` 等包装器
+  及其带值参数、识别 `sh -c`/`$(…)`/反引号），**不要**用一条正则匹配 "chromium"——
+  那会误伤 `grep chromium app.log`、`pkill -f chromium`、`chromium --version`；程序名要
+  覆盖 firefox/msedge 系，`command -v chromium` 不算启动。(2) **导航成功 ≠ 页面在**：
+  浏览器层要记住本 run 最后导航的**站点根**（`Session.lastNavURL`，`SetTabOwner` 发现
+  run 变化就清零），`probe` 读到空白页时**才**去 CDP `/json/list` 找同站点根的标签认领
+  （`pickSiteTab`：跳过**别的 run** 的标签、同一标签不重复认领、单会话最多搬
+  `desktopAdoptLimit=3` 次），搬完必须 `adoptSwitchedTab()` 同步 target/快照/事件泵，
+  并**告诉模型 refs 已作废、要重新 probe**。
+- **登录墙/二维码的交接只由桌面层负责，浏览器层不许再喊 request_takeover**
+  （2026-12-07）：`corelib/browser/observe.go` 的 `formatObserveDisplay` 曾对
+  `login_wall`/`login_qr` 追加「call action=request_takeover」，那会让模型在**第一个可
+  输入的登录表单**上就交还窗口，违反仓库规矩「登录页本身不等于接管」
+  （`corelib/browser/playbook.go`）。登录/扫码是**人**的动作，由桌面层把 page flags 转成
+  一次结构化提问（`MaClawSrv/desktop_runtime.go`）；浏览器层只保留空白页那一条提示
+  （`desktopBlankPageNote`：不要再导航、不要自启浏览器、该请人看一眼）。
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 
 - `useConversationRenderWindow` unmounts history rows above a screen-based

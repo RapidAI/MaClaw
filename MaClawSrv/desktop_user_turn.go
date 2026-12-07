@@ -300,23 +300,276 @@ func desktopRefuseInputInjection(command string) error {
 	return nil
 }
 
-// desktopBrowserLaunchRe matches a shell command that starts its own
-// browser. The desktop already runs one browser: it holds the person's
-// login and every gate (checkout, payment permit, takeover). A second one
-// has none of that. It opens a scratch profile, the site answers with a
-// login wall, and its window keeps reloading in front of the person while
-// the run burns its actions on a page nobody is reading.
-var desktopBrowserLaunchRe = regexp.MustCompile("(?i)(?:^|[;&|\\n(\"'`]\\s*)(?:(?:sudo|nohup|command|exec|env)\\s+)*(?:/[\\w./-]*/)?(?:chromium|chromium-browser|google-chrome|google-chrome-stable|chrome|chromedriver|msedge|microsoft-edge)(?:\\s|$)")
+// desktopBrowserPrograms are the browsers the desktop already runs. A second
+// one has no login, no gates and no takeover: it opens a scratch profile, the
+// site answers with a login wall, and its window keeps reloading in front of
+// the person while the run burns its actions on a page nobody is reading.
+var desktopBrowserPrograms = map[string]bool{
+	"chromium": true, "chromium-browser": true, "google-chrome": true,
+	"google-chrome-stable": true, "chrome": true, "chromedriver": true,
+	"msedge": true, "microsoft-edge": true, "firefox": true, "firefox-esr": true,
+	"maclaw-browser": true, "x-www-browser": true, "sensible-browser": true,
+}
+
+// desktopBrowserLaunchWrappers still run a program: the browser is what they
+// start.
+var desktopBrowserLaunchWrappers = map[string]bool{
+	"sudo": true, "nohup": true, "command": true, "exec": true, "env": true,
+	"timeout": true, "nice": true, "ionice": true, "setsid": true,
+	"stdbuf": true, "taskset": true, "xvfb-run": true,
+}
+
+// desktopWrapperValueFlags take a value, so the value is skipped with
+// them. Each wrapper has its own: sudo -u root skips the user, while
+// command -p takes no value and the program follows it directly.
+var desktopWrapperValueFlags = map[string]map[string]bool{
+	"sudo":     {"-u": true, "-g": true, "-m": true, "-C": true, "--user": true, "--group": true, "--chdir": true},
+	"env":      {"-u": true, "-C": true, "-S": true, "--chdir": true},
+	"timeout":  {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
+	"nice":     {"-n": true, "--adjustment": true},
+	"ionice":   {"-n": true, "-c": true, "--class": true},
+	"taskset":  {"-p": true, "-c": true},
+	"stdbuf":   {"-i": true, "-o": true, "-e": true},
+	"xvfb-run": {"-e": true, "-f": true, "-n": true, "-s": true, "-d": true, "-p": true, "--server-num": true, "--server-args": true},
+}
+
+// desktopBrowserHarmlessFlags only report the version or the help.
+var desktopBrowserHarmlessFlags = map[string]bool{
+	"--version": true, "-v": true, "--help": true, "-h": true,
+}
 
 // desktopRefuseBrowserLaunch rejects a shell command that starts a second
 // browser. The error names the gated equivalent so the model loses no
 // capability.
 func desktopRefuseBrowserLaunch(command string) error {
-	cleaned := stripShellHeredocs(command)
-	if desktopBrowserLaunchRe.MatchString(cleaned) {
+	if desktopCommandStartsBrowser(command) {
 		return fmt.Errorf("this command starts a second browser — the desktop already runs one browser that holds the person's login and every gate (checkout, payment permit, takeover). A second browser has no login: the site answers with a login wall and its window keeps reloading in front of the person. Drive the desktop's own browser with action=navigate/probe/click, and call action=request_takeover when the page asks for a login")
 	}
 	return nil
+}
+
+// desktopCommandStartsBrowser reports whether a shell command starts a
+// browser. Only the program position counts: "chromium https://x" starts
+// one, while "grep chromium /var/log/app.log" and "pkill -f chromium"
+// only talk about one.
+func desktopCommandStartsBrowser(command string) bool {
+	for _, segment := range desktopShellSegments(stripShellHeredocs(command)) {
+		if desktopSegmentStartsBrowser(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopSegmentStartsBrowser(segment string) bool {
+	fields := desktopShellFields(segment)
+	if len(fields) == 0 {
+		return false
+	}
+	// "command -v chromium" asks where the program is; it does not start it.
+	if desktopProgramBase(fields[0]) == "command" && len(fields) > 1 && fields[1] == "-v" {
+		return false
+	}
+	fields = desktopSkipWrappers(fields)
+	if len(fields) == 0 {
+		return false
+	}
+	base := desktopProgramBase(fields[0])
+	if desktopBrowserPrograms[base] {
+		if len(fields) > 1 && desktopBrowserHarmlessFlags[fields[1]] {
+			return false
+		}
+		return true
+	}
+	// sh -c "chromium ..." starts a browser too.
+	if base == "bash" || base == "sh" || base == "zsh" {
+		for i, field := range fields {
+			if field == "-c" && i+1 < len(fields) {
+				return desktopCommandStartsBrowser(fields[i+1])
+			}
+		}
+	}
+	// A command substitution runs a command too: echo $(chromium https://x).
+	for _, payload := range desktopCommandSubstitutions(segment) {
+		if desktopCommandStartsBrowser(payload) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopCommandSubstitutions returns the commands a segment substitutes:
+// $(...) and `...` run a program just like a plain command does.
+func desktopCommandSubstitutions(segment string) []string {
+	var payloads []string
+	for i := 0; i < len(segment); i++ {
+		if segment[i] == '$' && i+1 < len(segment) && segment[i+1] == '(' {
+			depth := 0
+			for j := i + 1; j < len(segment); j++ {
+				switch segment[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						payloads = append(payloads, segment[i+2:j])
+						i = j
+					}
+				}
+			}
+			continue
+		}
+		if segment[i] == '`' {
+			if end := strings.IndexByte(segment[i+1:], '`'); end >= 0 {
+				payloads = append(payloads, segment[i+1:i+1+end])
+				i += end + 1
+			}
+		}
+	}
+	return payloads
+}
+
+// desktopSkipWrappers drops the wrappers and their arguments, so the program
+// the command really runs comes first.
+func desktopSkipWrappers(fields []string) []string {
+	for len(fields) > 0 {
+		base := desktopProgramBase(fields[0])
+		if !desktopBrowserLaunchWrappers[base] {
+			return fields
+		}
+		valueFlags := desktopWrapperValueFlags[base]
+		fields = fields[1:]
+		for len(fields) > 0 {
+			field := fields[0]
+			switch {
+			case valueFlags[field]:
+				if len(fields) > 1 {
+					fields = fields[2:]
+				} else {
+					fields = fields[1:]
+				}
+			case strings.HasPrefix(field, "-"):
+				fields = fields[1:]
+			case desktopIsAssignment(field), desktopIsNumber(field):
+				fields = fields[1:]
+			default:
+				return fields
+			}
+		}
+	}
+	return fields
+}
+
+func desktopProgramBase(program string) string {
+	base := strings.ToLower(strings.TrimSpace(program))
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	return base
+}
+
+func desktopIsAssignment(field string) bool {
+	i := strings.Index(field, "=")
+	if i <= 0 {
+		return false
+	}
+	for _, r := range field[:i] {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func desktopIsNumber(field string) bool {
+	if field == "" {
+		return false
+	}
+	for _, r := range field {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// desktopShellSegments splits a command at the operators that start a new
+// command, outside quotes.
+func desktopShellSegments(command string) []string {
+	var segments []string
+	var cur strings.Builder
+	quote := byte(0)
+	escaped := false
+	flush := func() {
+		if strings.TrimSpace(cur.String()) != "" {
+			segments = append(segments, cur.String())
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			cur.WriteByte(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			cur.WriteByte(c)
+			escaped = true
+		case quote != 0:
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+			cur.WriteByte(c)
+		case c == ';' || c == '\n' || c == '|' || c == '&':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return segments
+}
+
+// desktopShellFields splits a command into words and drops the quotes.
+func desktopShellFields(command string) []string {
+	var fields []string
+	var cur strings.Builder
+	quote := byte(0)
+	escaped := false
+	flush := func() {
+		if cur.Len() > 0 {
+			fields = append(fields, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			cur.WriteByte(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == ' ' || c == '\t' || c == '\n':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return fields
 }
 
 func desktopWindowPixmapCommand(command string) bool {

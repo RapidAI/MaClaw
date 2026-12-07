@@ -14,9 +14,24 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 		"/usr/bin/chromium --headless --dump-dom https://search.jd.com/Search?keyword=water",
 		"google-chrome --no-sandbox https://www.jd.com",
 		"chromium-browser https://m.jd.com",
+		"firefox https://www.jd.com",
+		"maclaw-browser https://www.jd.com",
 		"nohup chromium --user-data-dir=/tmp/x https://m.jd.com &",
+		"timeout 60 chromium https://www.jd.com",
+		"sudo -u root chromium https://www.jd.com",
+		"sudo -p chromium https://www.jd.com",
+		"env FOO=bar chromium https://www.jd.com",
+		"env -i chromium https://www.jd.com",
+		"setsid chromium https://www.jd.com",
+		"setsid --fork chromium https://www.jd.com",
+		"nice -n 5 chromium https://www.jd.com",
+		"xvfb-run -a chromium https://www.jd.com",
+		"command chromium https://www.jd.com",
+		"command -p chromium https://www.jd.com",
 		"bash -c \"chromium --user-data-dir=/tmp/x https://m.jd.com\"",
 		"echo ok; chromium https://m.jd.com",
+		"echo $(chromium https://www.jd.com)",
+		"echo `chromium https://www.jd.com`",
 	} {
 		if err := desktopRefuseBrowserLaunch(cmd); err == nil {
 			t.Fatalf("%q was not refused", cmd)
@@ -26,11 +41,18 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 		"ps aux | grep chromium",
 		"ls -la /usr/lib/chromium",
 		"which chromium",
+		"command -v chromium",
 		"pkill chromium",
+		"pkill -f 'chromium --user-data-dir=/tmp/jdtest'",
 		"cat /etc/chromium/policies",
 		"echo chromium",
+		"echo \"chromium is running\"",
+		"grep 'chromium started' /var/log/app.log",
+		"chromium --version",
+		"chromium --help",
 		"ls -la /tmp/jdtest",
 		"wmctrl -a chromium",
+		"echo hello",
 	} {
 		if err := desktopRefuseBrowserLaunch(cmd); err != nil {
 			t.Fatalf("%q refused: %v", cmd, err)

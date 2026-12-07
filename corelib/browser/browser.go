@@ -42,7 +42,11 @@ type Session struct {
 	// lastNavURL is the site this session last navigated to. The desktop
 	// browser can hand the agent a blank tab while the page it opened is
 	// still open in another tab, and the site is what tells the two apart.
-	lastNavURL          string
+	lastNavURL string
+	// lastAdoptedPageID is the tab the blank-page recovery moved to last, and
+	// adoptCount how often it moved. The recovery must not keep moving.
+	lastAdoptedPageID   string
+	adoptCount          int
 	recentNetwork       []string
 	recentErrors        []string
 	challenge           *documentChallenge
@@ -318,6 +322,9 @@ func (s *Session) Navigate(url string) (string, error) {
 		return "", err
 	}
 	if reused := s.reuseExistingPage(url); reused != "" {
+		// The run asked for this page and the session is on it now, even
+		// though no navigation was sent.
+		s.noteNavigatedURL(url)
 		return reused, nil
 	}
 	if s.onLoggedInPage(url) || s.keepsLoggedInPage(url) || s.blocksLeavingLoggedInDocument(url) {
@@ -388,6 +395,63 @@ func (s *Session) lastNavigatedHost() string {
 	return hostFromURL(raw)
 }
 
+// clearNavigationState forgets the site this session navigated to and the
+// tab the blank-page recovery moved to.
+func (s *Session) clearNavigationState() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastNavURL = ""
+	s.lastAdoptedPageID = ""
+	s.adoptCount = 0
+	s.mu.Unlock()
+}
+
+// tabRunID is the run whose tabs this session tracks.
+func (s *Session) tabRunID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	run := s.tabRun
+	s.mu.Unlock()
+	return run
+}
+
+// lastAdoptedTab is the tab the blank-page recovery moved to last.
+func (s *Session) lastAdoptedTab() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	id := s.lastAdoptedPageID
+	s.mu.Unlock()
+	return id
+}
+
+// noteAdoptedTab records the tab the recovery moved to.
+func (s *Session) noteAdoptedTab(targetID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastAdoptedPageID = targetID
+	s.adoptCount++
+	s.mu.Unlock()
+}
+
+// adoptionCount is how often the recovery moved to another tab.
+func (s *Session) adoptionCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	count := s.adoptCount
+	s.mu.Unlock()
+	return count
+}
+
 // blankDesktopPageURL reports the empty pages a desktop browser hands back:
 // the start tab, a tab that only carries a saved login, or a page the
 // browser reset.
@@ -398,6 +462,34 @@ func blankDesktopPageURL(raw string) bool {
 	}
 	return lower == "about:blank" || strings.HasPrefix(lower, "data:") ||
 		strings.HasPrefix(lower, "chrome://") || strings.HasPrefix(lower, "chrome-untrusted://")
+}
+
+// pickSiteTab is the tab that holds the site the run opened, when the
+// attached tab came back empty.
+//
+// The site root is compared, not the host: www.jd.com, jd.com and m.jd.com
+// are one site, and the mobile page is where a shopping run often ends up. A
+// tab another run opened is never taken: that tab belongs to that run.
+func pickSiteTab(pages []TargetInfo, currentID, siteRoot, runID string) string {
+	if siteRoot == "" {
+		return ""
+	}
+	for _, page := range pages {
+		if page.Type != "page" || page.ID == "" || page.ID == currentID {
+			continue
+		}
+		if !sharedDesktopRealPage(page.URL) {
+			continue
+		}
+		if loggedInSiteRoot(hostFromURL(page.URL)) != siteRoot {
+			continue
+		}
+		if owner, known := TabRunOwner(page.ID); known && owner != "" && owner != runID {
+			continue
+		}
+		return page.ID
+	}
+	return ""
 }
 
 // adoptNavigatedSiteTab puts the session back on the tab that holds the site
@@ -417,34 +509,42 @@ func adoptNavigatedSiteTab(session *Session) string {
 	if host == "" {
 		return ""
 	}
+	siteRoot := loggedInSiteRoot(host)
+	if siteRoot == "" {
+		return ""
+	}
+	if session.adoptionCount() >= desktopAdoptLimit {
+		return ""
+	}
 	pages, err := session.ListPages()
 	if err != nil {
 		return ""
 	}
 	current := activeTargetID(session)
-	currentURL := ""
 	for _, page := range pages {
-		if page.ID == current && page.Type == "page" {
-			currentURL = page.URL
+		if page.ID != current || page.Type != "page" {
+			continue
+		}
+		if !blankDesktopPageURL(page.URL) && loggedInSiteRoot(hostFromURL(page.URL)) == siteRoot {
+			return ""
 		}
 	}
-	if currentURL != "" && !blankDesktopPageURL(currentURL) && hostFromURL(currentURL) == host {
+	target := pickSiteTab(pages, current, siteRoot, session.tabRunID())
+	if target == "" || target == session.lastAdoptedTab() {
+		// Moving to the same tab again would only empty the refs again.
 		return ""
 	}
-	for _, page := range pages {
-		if page.Type != "page" || page.ID == "" || page.ID == current {
-			continue
-		}
-		if !sharedDesktopRealPage(page.URL) || hostFromURL(page.URL) != host {
-			continue
-		}
-		if err := session.SwitchPage(page.ID); err != nil {
-			continue
-		}
-		return page.ID
+	if err := session.SwitchPage(target); err != nil {
+		return ""
 	}
-	return ""
+	session.noteAdoptedTab(target)
+	return target
 }
+
+// desktopAdoptLimit is how often one session may move to another tab while
+// recovering from a blank page. A page that stays blank after this is not
+// going to improve by moving again.
+const desktopAdoptLimit = 3
 
 func (s *Session) reuseExistingPage(rawURL string) string {
 	if s == nil {
@@ -2976,8 +3076,15 @@ func (s *Session) SetTabOwner(botID, runID string) {
 		return
 	}
 	s.mu.Lock()
+	previousRun := s.tabRun
 	s.tabBot, s.tabRun = strings.TrimSpace(botID), strings.TrimSpace(runID)
+	currentRun := s.tabRun
 	s.mu.Unlock()
+	if previousRun != currentRun {
+		// A new run on this session starts clean: the site the previous run
+		// opened must not steer this run's blank-page recovery.
+		s.clearNavigationState()
+	}
 }
 
 func (s *Session) noteOpenedTab(targetID string) {
