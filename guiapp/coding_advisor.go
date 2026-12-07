@@ -346,6 +346,54 @@ func codingAdvisorSameModelAsTurn(advisor, turn corelib.MaclawLLMConfig) bool {
 	return strings.EqualFold(strings.TrimSpace(advisor.Model), strings.TrimSpace(turn.Model))
 }
 
+// codingAdvisorRequestTrace mirrors the request trace of the coding round
+// that asked for the consultation.
+//
+// The advisor runs as a tool inside a coding round, so its model request must
+// carry that round's owner, request id, loop id and iteration. Without them
+// the scheduler splits one turn's usage across two owners, logs a trace gap,
+// and the per-turn diagnostics cannot correlate the advisor call with the
+// turn that made it. Only the caller name is the advisor's own.
+func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
+	trace := llm.RequestTrace{Caller: "coding-advisor"}
+	if c == nil || c.subagent == nil {
+		return trace
+	}
+	// The round trace is the identity of the model round that is running
+	// now. The advisor tool executes AFTER that round's request finished, so
+	// the scheduler lease slot is already released by then; the round trace is
+	// what still names the owner, the request, the loop and the iteration.
+	if inherited := c.llmRoundTrace; strings.TrimSpace(inherited.Caller) != "" {
+		trace = inherited
+		trace.Caller = "coding-advisor"
+		return trace
+	}
+	if slot := c.llmLeaseSlot; slot != nil {
+		slot.mu.Lock()
+		inherited := slot.trace
+		slot.mu.Unlock()
+		if strings.TrimSpace(inherited.Caller) != "" {
+			trace = inherited
+			trace.Caller = "coding-advisor"
+			return trace
+		}
+	}
+	// No round at all (the advisor ran outside a model round): fall back to
+	// the loop identity, which is the same source the round trace uses.
+	if loopCtx := c.subagent.loopCtx; loopCtx != nil {
+		trace.OwnerID = strings.TrimSpace(loopCtx.Runtime.PolicyOwnerID)
+		if trace.OwnerID == "" {
+			trace.OwnerID = strings.TrimSpace(loopCtx.UserID)
+		}
+		trace.RequestID = strings.TrimSpace(loopCtx.Runtime.RequestID)
+		trace.LoopID = strings.TrimSpace(loopCtx.ID)
+	}
+	if strings.TrimSpace(trace.OwnerID) == "" {
+		trace.OwnerID = c.codingAdvisorOwnerID()
+	}
+	return trace
+}
+
 // callCodingAdvisor runs one bounded advisor call. The request context is the
 // turn context, so a user cancellation aborts the advisor instead of leaving
 // it running behind the user's back; AwaitResponse makes that cancellation
@@ -355,8 +403,7 @@ func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig,
 	defer cancelParent()
 	ctx, cancel := context.WithTimeout(parent, codingAdvisorTimeout)
 	defer cancel()
-	ownerID := c.codingAdvisorOwnerID()
-	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "coding-advisor", OwnerID: ownerID})
+	ctx = llm.WithRequestTrace(ctx, c.codingAdvisorRequestTrace())
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": codingagent.AdvisorSystemPrompt()},
 		map[string]string{"role": "user", "content": payload},

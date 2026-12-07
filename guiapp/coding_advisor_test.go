@@ -14,6 +14,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // coding_advisor_test.go — the review-slot advisor.
@@ -408,6 +409,63 @@ func TestCodingAdvisorStopsWhenTheTurnContextEnds(t *testing.T) {
 	}
 	if result.Outcome != codingToolOutcomeFailed || !strings.Contains(result.Text, "未复核") {
 		t.Fatalf("an ended turn must degrade to not-reviewed: %#v", result)
+	}
+}
+
+// The advisor request belongs to the coding round that asked for it:
+// it must carry that round's owner, request id, loop id and iteration, so the
+// scheduler and the usage records attribute the advisor call to the same turn
+// as its main request.
+func TestCodingAdvisorRequestTraceInheritsTheRoundTrace(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	round := llm.RequestTrace{
+		Caller:    "coding-subagent",
+		OwnerID:   "owner-1",
+		RequestID: "req-1",
+		LoopID:    "loop-1",
+		Iteration: 3,
+	}
+	cb.llmRoundTrace = round
+
+	trace := cb.codingAdvisorRequestTrace()
+	if trace.Caller != "coding-advisor" {
+		t.Fatalf("advisor caller = %q", trace.Caller)
+	}
+	if trace.OwnerID != round.OwnerID || trace.RequestID != round.RequestID ||
+		trace.LoopID != round.LoopID || trace.Iteration != round.Iteration {
+		t.Fatalf("advisor trace = %+v, want the round trace with its own caller", trace)
+	}
+
+	// A live scheduler lease carries the same round identity.
+	cb.llmRoundTrace = llm.RequestTrace{}
+	cb.llmLeaseSlot = &codingLLMLeaseSlot{trace: round}
+	leaseTrace := cb.codingAdvisorRequestTrace()
+	if leaseTrace.Caller != "coding-advisor" || leaseTrace.OwnerID != round.OwnerID ||
+		leaseTrace.RequestID != round.RequestID || leaseTrace.LoopID != round.LoopID ||
+		leaseTrace.Iteration != round.Iteration {
+		t.Fatalf("advisor trace from the lease = %+v", leaseTrace)
+	}
+
+	// Without a round the trace falls back to the loop identity of the turn.
+	cb.llmLeaseSlot = nil
+	cb.subagent.loopCtx = &LoopContext{
+		ID:     "loop-2",
+		UserID: "user-2",
+		Runtime: RuntimeContext{
+			PolicyOwnerID: "owner-2",
+			RequestID:     "req-2",
+		},
+	}
+	fallbackTrace := cb.codingAdvisorRequestTrace()
+	if fallbackTrace.Caller != "coding-advisor" || fallbackTrace.OwnerID != "owner-2" ||
+		fallbackTrace.RequestID != "req-2" || fallbackTrace.LoopID != "loop-2" {
+		t.Fatalf("advisor trace without a round = %+v", fallbackTrace)
+	}
+
+	// Without a round and without a loop the advisor is still the caller.
+	cb.subagent.loopCtx = nil
+	if got := cb.codingAdvisorRequestTrace(); got.Caller != "coding-advisor" {
+		t.Fatalf("advisor caller without a round = %q", got.Caller)
 	}
 }
 

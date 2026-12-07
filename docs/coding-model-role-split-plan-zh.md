@@ -685,9 +685,18 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 
 - `go build ./corelib/codingagent/ ./guiapp/` 通过
 - `go test ./corelib/codingagent/` 通过（新增顾问契约用例）
-- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽、顾问失败不把任务判失败、保留的建议就是主模型收到的那份）
+- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽、顾问失败不把任务判失败、保留的建议就是主模型收到的那份、顾问请求继承发起它的回合 trace）
 - 前端 vitest 通过：`AssistantQuickModelSwitcher.task.test.tsx`（同款提示）、`taskModelChoice.test.ts`（`taskModelPairIdentical` 的精确 + 折叠大小写语义）、`ProgrammingToolsSettingsPanel.test.tsx`（开关）
 - 全部用例用 `httptest` 替身，**没有真跑模型**
+
+### 13.8 请求归属：顾问的模型请求继承发起它的回合
+
+第三轮复核发现并修复了顾问请求的 trace 归属问题。
+
+- 顾问是以**工具**身份在模型回合结束之后执行的：那一刻该回合的调度器租约槽（`codingLLMLeaseSlot`）已经被释放，所以「从租约槽取回合 trace」这条路径在真实流程里根本走不到。
+- 原实现用 `llm.WithRequestTrace` **整体替换**继承到的 trace，只留下顾问自己的 `Caller`，`owner`/`request_id`/`loop` 全空。调度器因此记 `trace_gap`，同一回合的用量被拆到两个 owner，按回合的诊断也无法把顾问调用和发起它的那一轮对上。
+- 修复：回调上保留本回合的 trace（`llmRoundTrace`），在整个迭代内有效——工具正是在请求结束之后才执行，回合身份只能由它承担。顾问请求继承 `owner`/`request_id`/`loop_id`/`iteration`，只把 `Caller` 标成自己的 `coding-advisor`；没有回合时回退到 loop 身份（`Runtime.PolicyOwnerID` → `UserID`，`Runtime.RequestID`，loop id）。
+- 用例 `TestCodingAdvisorRequestTraceInheritsTheRoundTrace` 覆盖三条路径：回合 trace、存活租约槽、无回合时的 loop 身份回退。
 
 
 
