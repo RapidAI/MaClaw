@@ -768,3 +768,109 @@ func TestCodingAdvisorNeedsATaskToBeOffered(t *testing.T) {
 		t.Fatal("a turn without a task must not offer the advisor")
 	}
 }
+
+// The host's request context channel is not the user's own words: it is the
+// workbench's requirement summary, a continuation contract, or a delegation
+// brief. The advisor must receive it as host context, never inside the
+// requirement section.
+func TestCodingAdvisorSendsTheHostContextSeparatelyFromTheRequirement(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议：先补一条断言。", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	cb.reqCtx = "整理稿：用户要求保存不再崩溃"
+
+	result := cb.executeConsultAdvisor(`{"question":"这个方向站得住吗？"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("advisor result = %#v", result)
+	}
+	bodies := stub.requestBodies()
+	if len(bodies) == 0 {
+		t.Fatal("the advisor was never called")
+	}
+	body := bodies[len(bodies)-1]
+	requireAt := strings.Index(body, "## 原始需求")
+	contextAt := strings.Index(body, "## 宿主上下文")
+	if requireAt < 0 || contextAt < 0 {
+		t.Fatalf("the payload must carry both sections:\n%s", body)
+	}
+	if requireAt > contextAt {
+		t.Fatalf("the requirement must come before the host context:\n%s", body)
+	}
+	if !strings.Contains(body[contextAt:], "整理稿：用户要求保存不再崩溃") {
+		t.Fatalf("the host context must reach the advisor:\n%s", body)
+	}
+	if strings.Contains(body[requireAt:contextAt], "整理稿：用户要求保存不再崩溃") {
+		t.Fatalf("the host context must not be quoted as the user's requirement:\n%s", body)
+	}
+}
+
+// A goal continuation carries the host's phase contract. The advisor stays
+// available on the execute turn, the user's objective inside the contract is
+// the requirement, and the contract itself is host context.
+func TestCodingAdvisorGoalContinuationKeepsTheObjectiveAsTheRequirement(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议：先补一条断言。", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	cb.task.Description = "[系统续接][execute]\n目标：实现登录功能\n按步骤执行目标：先写接口再补测试"
+
+	if !cb.codingAdvisorSurfaceOffers() {
+		t.Fatal("the advisor must stay available on a goal continuation execute turn")
+	}
+	requirement := cb.codingAdvisorRequirement()
+	if !strings.Contains(requirement, "实现登录功能") {
+		t.Fatalf("the user's objective must be the requirement:\n%s", requirement)
+	}
+	if strings.Contains(requirement, "按步骤执行目标") {
+		t.Fatalf("the host phase contract must not be quoted as the requirement:\n%s", requirement)
+	}
+	hostContext := cb.codingAdvisorHostContext()
+	if !strings.Contains(hostContext, "按步骤执行目标") {
+		t.Fatalf("the host phase contract belongs to the host context:\n%s", hostContext)
+	}
+}
+
+// The continuation contract can arrive both as the task description and as the
+// request context channel. The host context must carry it once.
+func TestCodingAdvisorHostContextDoesNotRepeatTheContract(t *testing.T) {
+	contract := "[系统续接][execute]\n目标：实现登录功能\n按步骤执行目标：先写接口再补测试"
+	app := codingAdvisorTestApp(t)
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			handler:                  &IMMessageHandler{app: app},
+			projectPath:              t.TempDir(),
+			correlatedLocalExecution: true,
+		},
+		task:   &TaskItem{Title: "实现登录功能", Description: contract, RequestKind: codingRequestImplementation},
+		reqCtx: contract,
+	}
+	hostContext := cb.codingAdvisorHostContext()
+	if got := strings.Count(hostContext, "按步骤执行目标"); got != 1 {
+		t.Fatalf("the contract must appear once in the host context, got %d:\n%s", got, hostContext)
+	}
+}
+
+// A continuation contract without an objective leaves the advisor without a
+// requirement. The consultation still runs: the payload states that no
+// requirement was given, and the model's own question is still answered.
+func TestCodingAdvisorWithoutARequirementStillAnswers(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议：先补一条断言。", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	cb.task.Title = ""
+	cb.task.Description = "[系统续接][execute]\n1. 第一步\n2. 第二步"
+
+	if requirement := cb.codingAdvisorRequirement(); requirement != "" {
+		t.Fatalf("a contract without an objective must not become the requirement:\n%s", requirement)
+	}
+	if !cb.codingAdvisorSurfaceOffers() {
+		t.Fatal("the advisor must stay available without a requirement")
+	}
+	result := cb.executeConsultAdvisor(`{"question":"这个方向站得住吗？"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("advisor result = %#v", result)
+	}
+	bodies := stub.requestBodies()
+	if len(bodies) == 0 {
+		t.Fatal("the advisor was never called")
+	}
+	if !strings.Contains(bodies[len(bodies)-1], "（宿主未提供原始需求）") {
+		t.Fatalf("the payload must say that no requirement was given:\n%s", bodies[len(bodies)-1])
+	}
+}

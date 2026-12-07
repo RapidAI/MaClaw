@@ -150,6 +150,45 @@ func TestTruncateAdvisorAdviceCapsTheLength(t *testing.T) {
 	}
 }
 
+// The host's own material is not the user's message. The advisor contract
+// says only the user's message counts as the requirement, so the host
+// context travels in its own, marked section and never inside the
+// requirement.
+func TestBuildAdvisorUserPromptCarriesTheHostContextInItsOwnSection(t *testing.T) {
+	prompt := BuildAdvisorUserPrompt(AdvisorRequest{
+		Requirement: "修复保存崩溃",
+		HostContext: "## Declared write-set\nsave.go\n[系统续接] 按步骤执行目标：先补测试",
+		Question:    "请核对需求是否都满足了",
+	})
+	requireAt := strings.Index(prompt, "## 原始需求")
+	contextAt := strings.Index(prompt, "## 宿主上下文")
+	if requireAt < 0 || contextAt < 0 || requireAt > contextAt {
+		t.Fatalf("the payload must carry the requirement before the host context:\n%s", prompt)
+	}
+	if !strings.Contains(prompt[contextAt:], "Declared write-set") {
+		t.Fatalf("the payload dropped the host context:\n%s", prompt)
+	}
+	if strings.Contains(prompt[requireAt:contextAt], "Declared write-set") {
+		t.Fatalf("the host context must not be quoted as the user's requirement:\n%s", prompt)
+	}
+	plain := BuildAdvisorUserPrompt(AdvisorRequest{Question: "核对一下"})
+	if strings.Contains(plain, "## 宿主上下文") {
+		t.Fatalf("an empty host context must not leave an empty section behind:\n%s", plain)
+	}
+}
+
+// The contract tells the advisor which material is the requirement and which
+// is host context. Without that line the advisor cannot tell a host-authored
+// delegation brief from the user's own request.
+func TestAdvisorSystemPromptSeparatesTheRequirementFromTheHostContext(t *testing.T) {
+	prompt := AdvisorSystemPrompt()
+	for _, want := range []string{"原始需求", "宿主上下文", "不是用户逐字原话"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("the advisor contract dropped %q:\n%s", want, prompt)
+		}
+	}
+}
+
 // The advisor contract mirrors the reference advisor: the four trigger
 // moments, the three-section answer, the scope discipline (no invented
 // process) and the rule that only the user's own messages are requirements.
