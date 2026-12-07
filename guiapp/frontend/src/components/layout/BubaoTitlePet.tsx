@@ -99,20 +99,50 @@ function measureTravel(slot: HTMLElement, img: HTMLImageElement, bar: HTMLElemen
     return { startX, y, span: strollSpan(startX, stopLeft, width), laidOut: true };
 }
 
-function preloadFrame(src: string) {
+function preloadFrame(src: string, frames: Map<string, HTMLImageElement>) {
+    if (frames.has(src)) return;
     const image = new Image();
     image.src = src;
+    frames.set(src, image);
     if (typeof image.decode === 'function') image.decode().catch(() => {});
 }
 
-function paintPet(img: HTMLImageElement, travel: Travel, sample: StrollSample, painted: { src: string; transform: string; phase: string; facing: string }) {
+function paintPet(
+    img: HTMLImageElement,
+    travel: Travel,
+    sample: StrollSample,
+    painted: { src: string; want: string; waiting: string; transform: string; phase: string; facing: string },
+    frames: Map<string, HTMLImageElement>,
+) {
     const next = bubaoTitleFrame(sample.phase, sample.frame);
     if (next !== painted.src) {
-        img.src = next;
-        painted.src = next;
+        painted.want = next;
+        const cached = frames.get(next);
+        const publish = () => {
+            if (painted.want !== next) return;
+            img.src = next;
+            painted.src = next;
+        };
+        // A browser drops the current bitmap when src changes before the next
+        // frame is decoded. Hold the picture until that decode finishes.
+        // jsdom has no decode(); the attribute itself is the assertion.
+        // No decode (jsdom) or an already-decoded bitmap: swap immediately.
+        // Otherwise keep the current picture until this one is ready.
+        if (!cached || typeof cached.decode !== 'function' || cached.complete) {
+            publish();
+        } else if (painted.waiting !== next) {
+            painted.waiting = next;
+            const ready = cached;
+            const onReady = () => {
+                if (ready.naturalWidth > 0) publish();
+            };
+            ready.addEventListener('load', onReady, { once: true });
+            if (ready.complete) onReady();
+            else ready.decode().then(onReady).catch(() => {});
+        }
     }
-    // Translate first, then mirror. The other order would flip the travel
-    // and park her on the wrong side of the slot.
+    // CSS applies the rightmost function first: mirror around the sprite,
+    // then translate. Writing the mirror on the left would flip the travel.
     const flip = sample.facing === 'left' ? ' scaleX(-1)' : '';
     const transform = `translate3d(${Math.round(travel.startX + sample.x)}px, ${Math.round(travel.y)}px, 0)${flip}`;
     if (transform !== painted.transform) {
@@ -147,11 +177,12 @@ export function BubaoTitlePet({ skin }: { skin: string }) {
         const bar = slot?.closest('.bubao-chat__bar');
         if (!img || !slot || !(bar instanceof HTMLElement)) return undefined;
 
-        for (const frame of bubaoTitlePreload) preloadFrame(frame);
+        const frames = new Map<string, HTMLImageElement>();
+        for (const frame of bubaoTitlePreload) preloadFrame(frame, frames);
 
         let state: StrollState = createStrollState();
         let travel = measureTravel(slot, img, bar);
-        const painted = { src: '', transform: '', phase: '', facing: '' };
+        const painted = { src: '', want: '', waiting: '', transform: '', phase: '', facing: '' };
         let last = nowMs();
         let clock: Clock | null = null;
         let measureClock: Clock | null = null;
@@ -162,7 +193,16 @@ export function BubaoTitlePet({ skin }: { skin: string }) {
         const pose = (dt: number) => {
             const stepped = stepStroll(state, dt, travel.span, bubaoTitleWalk.length, Math.random);
             state = stepped.state;
-            paintPet(img, travel, stepped.sample, painted);
+            paintPet(img, travel, stepped.sample, painted, frames);
+            // The tick that finishes an endpoint act still reports that act's
+            // last frame, while pauseMs is already the stand pause. Sleeping
+            // on that sample would freeze the bend, rest, or hop for the
+            // whole pause. Paint the stand before the sleep.
+            if (state.act === 'none' && state.pauseMs > 0 && stepped.sample.phase !== 'pause') {
+                const stood = stepStroll(state, 0, travel.span, bubaoTitleWalk.length);
+                state = stood.state;
+                paintPet(img, travel, stood.sample, painted, frames);
+            }
         };
 
         const onClock = (now: number) => {
