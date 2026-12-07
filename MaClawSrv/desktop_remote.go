@@ -76,12 +76,21 @@ func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string)
 	var out struct {
 		CDP     string `json:"cdp_url"`
 		Display string `json:"display"`
+		Device  string `json:"desktop_type"`
 	}
 	if err := c.post(ctx, "/api/v1/desktop-services/session", map[string]string{
 		"tenant_id": tenantID,
 		"user_id":   userID,
 	}, &out); err != nil {
 		return desktopEndpoint{}, err
+	}
+	// A phone or tablet has no browser. Its display is the adb serial of
+	// the bot's own container, and the session is valid without a CDP URL.
+	if desktop.BotDesktopTypeIsAndroid(out.Device) || desktop.ValidRedroidADBSerial(out.Display) {
+		if !desktop.ValidRedroidADBSerial(out.Display) {
+			return desktopEndpoint{}, desktopInvalidBodyError{}
+		}
+		return desktopEndpoint{Display: out.Display, Device: strings.TrimSpace(out.Device)}, nil
 	}
 	if strings.TrimSpace(out.CDP) == "" || !desktop.ValidDisplay(out.Display) {
 		return desktopEndpoint{}, desktopInvalidBodyError{}

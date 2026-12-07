@@ -184,9 +184,61 @@ session, err := pool.OpenDesktop(r.Context(), in.TenantID, in.UserID)
 
 ---
 
-## 五、本次未做的事
+## 五、已实施的修复（分支 `fix/android-bot-desktop-kind`）
 
-- 未修改任何代码（本地仓库、服务器均未动）
-- 未重启 maclaw-hub / desktopd / maclawsrv，未清理任何容器
-- 未在平板上安装任何 APK
+按 4.1 + 4.2 落地方案 A。改的是 Hub 与 MaClawSrv 两处契约，**没有改 MaClawSrv 的请求协议**：kind 由 Hub 从自己的 bot 记录反查（`bots.DesktopScreenIdentity`），MaClawSrv 发来的 `user_id` 已是 `owner::desk::bot_id` 形式，Hub 认得出来。
+
+### 5.1 Hub：`hub/internal/httpapi/desktop_device_kind.go`（新增）
+
+```go
+// desktopDeviceContext resolves the device a desktop user drives and puts it
+// on the context. ...
+func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID, userID string) (context.Context, string)
+```
+
+一个入口解析 kind + orientation，四个调用点共用（此前 `desktop_tool_handler.go` 与 `desktop_admin_handler.go` 各抄了一份反查逻辑）：
+
+| 调用点 | 作用 |
+|---|---|
+| `desktop_admin_handler.go` `PostDesktopSessionHandler` | **开机**这一跳补上 kind（本次缺陷的断点） |
+| `desktop_tool_handler.go` `dispatchDesktopTool` `case "session"` | worker 的 session 动作同样补 kind |
+| `desktop_tool_handler.go` `desktopToolCtlRequest` | 改为调用同一个入口（行为不变） |
+| `desktop_admin_handler.go` `PostDesktopCtlHandler` | 改为调用同一个入口（行为不变） |
+
+`hub/internal/desktoppool/pool.go` 另导出 `DesktopKindOf(ctx)`，便于断言上下文里的设备类型。
+
+### 5.2 Hub：安卓会话不再走 CDP
+
+`PostDesktopSessionHandler` 与 `case "session"` 按会话形状判断：redroid 会话的 display 是 adb serial（`desktop.ValidRedroidADBSerial`），没有浏览器，也就没有 CDP URL——此时**跳过** `cdpURLForSession`（否则会报 `DESKTOP_CDP_UNAVAILABLE`），响应改为：
+
+```json
+{"cdp_url": "", "display": "127.0.0.1:44714", "desktop_type": "android_tablet"}
+```
+
+`desktop_type` 是新增字段（向后兼容），让 MaClawSrv 不必靠 display 形状猜设备类型。Linux 会话的行为一字未改。
+
+### 5.3 MaClawSrv：安卓会话合法，且不再误用浏览器路径
+
+- `desktop_remote.go` `Session()`：识别 `desktop_type` / adb serial，**放行空 CDP + adb serial display**（原来直接判 `desktopInvalidBodyError`）。
+- `desktop_runtime.go`：`desktopEndpoint` 增加 `Device` 字段；`validateDesktopEndpoint` 对安卓设备只校验 adb serial；新增 `desktopEndpointIsAndroid`。
+- `operateDesktopBody` 在拿到会话后加一道闸：安卓设备只允许 `screenshot` 与 `screen_info`，其余动作（navigate / click / app_run …）直接回一句「这台是安卓设备，没有浏览器也没有 X 显示，请用 screenshot 看屏幕」，**而不是**去驱动主人的 Linux 屏。
+- `desktop_raise.go`：安卓设备不参与窗口查找与浏览器置前；`desktopBrowserSession` 对空 CDP 直接报「no browser」。
+
+### 5.4 测试
+
+- `hub/internal/httpapi/desktop_device_kind_test.go`：`TestPostDesktopSessionOpensTheBotAndroidDevice` 端到端跑通「安卓 bot → session 请求体带 `desktop_type=android_tablet` → 响应 display 是 adb serial、cdp 为空」；`TestPostDesktopSessionKeepsTheLinuxScreenForAnOwnerDesktop` 保证主人自己的 Linux 桌面不受影响。
+- `MaClawSrv/desktop_android_session_test.go`：安卓会话可被接受、坏掉的 Linux 响应仍被拒、安卓回合拒绝浏览器动作但截图照常。
+
+### 5.5 这次修复没有解决的事（重要）
+
+1. **安卓 bot 仍然只能「看」，不能「点」。** MaClawSrv 的桌面工具面里没有安卓输入动作：desktopd 支持 `android_input`（tap/swipe/text/key，走 adb），但只有 Hub 与 GUI 观众能发，bot 自己发不出去。也就是说修好开机之后，这台平板上 bot 能截图、能读屏幕方向，但下单/点击这类任务仍然做不了——**这是一个独立的工具面缺口，需要另开一轮**。
+2. **平板上依然没有浏览器。** 见 4.3：装真浏览器 + 修 DNS 仍需单独授权并在生产装 APK。
+3. **生产尚未生效。** 本分支只改代码，未部署、未重启 maclaw-hub / maclawsrv。
+4. `build_number` 未递增：版本号随发布批次走，部署时统一 bump。
+
+## 六、本次（修复轮）未做的事
+
+- 未在生产服务器部署或重启任何服务
+- 未在平板上安装任何 APK、未改容器内 DNS
+- 未改动主人自己的 Linux 桌面路径的行为（由测试锁定）
 - `hub.log` 不记录路由，`desktop-services/session` 在 hub 日志里 0 命中，故「这一轮由哪个 HTTP 端点开的机」是**由代码路径 + desktopd 日志 + 分辨率三方交叉推定**，而非直接抓到那条 HTTP 请求。desktopd 侧证据（`:22` 是 1280×800 Xvfb、Linux 分支 proxy entry、窗口内零 redroid 日志）是硬证据。

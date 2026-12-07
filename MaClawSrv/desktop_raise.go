@@ -129,7 +129,9 @@ func desktopActivateWindow(ctx context.Context, scope agentruntime.Scope, displa
 func operateDesktopBashGUI(ctx context.Context, scope agentruntime.Scope, args map[string]any) (string, error) {
 	display := ""
 	if userKey, err := desktopUserKey(scope); err == nil {
-		if endpoint, err := ensureDesktopRound(ctx, scope, userKey, true); err == nil && validateDesktopEndpoint(endpoint) == nil {
+		// A phone or tablet has no X display: there is no window to
+		// raise on it.
+		if endpoint, err := ensureDesktopRound(ctx, scope, userKey, true); err == nil && validateDesktopEndpoint(endpoint) == nil && !desktopEndpointIsAndroid(endpoint) {
 			display = endpoint.Display
 		}
 	}
@@ -158,7 +160,7 @@ func desktopRaiseBrowser(ctx context.Context, scope agentruntime.Scope) string {
 		return ""
 	}
 	endpoint, err := ensureDesktopRound(ctx, scope, userKey, true)
-	if err != nil || validateDesktopEndpoint(endpoint) != nil || endpoint.Display == "" {
+	if err != nil || validateDesktopEndpoint(endpoint) != nil || endpoint.Display == "" || desktopEndpointIsAndroid(endpoint) {
 		return ""
 	}
 	windows, err := desktopWindowsNow(ctx, scope, endpoint.Display)

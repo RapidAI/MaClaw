@@ -111,6 +111,12 @@ func desktopKindOf(ctx context.Context) string {
 	return strings.TrimSpace(kind)
 }
 
+// DesktopKindOf is the device this call opened: android_tablet or
+// android_phone for a redroid container, empty for a Linux desktop.
+func DesktopKindOf(ctx context.Context) string {
+	return desktopKindOf(ctx)
+}
+
 type desktopOrientationKey struct{}
 
 // WithDesktopOrientation tells OpenDesktop the last rotation to reapply.

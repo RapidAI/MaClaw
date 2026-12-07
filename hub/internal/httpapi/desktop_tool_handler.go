@@ -278,18 +278,28 @@ func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call deskt
 		text, err := pool.RunApp(ctx, call.Tenant, call.User, call.Display, toolArgStrings(call.Args, "args"))
 		return text, "", err
 	case "session":
-		session, err := pool.OpenDesktop(ctx, call.Tenant, call.User)
+		// A tablet or phone bot drives its own redroid container. The kind
+		// is on the bot record, so the session opens the right device
+		// without the worker naming it.
+		deviceCtx, kind := desktopDeviceContext(ctx, bots, call.Tenant, call.User)
+		session, err := pool.OpenDesktop(deviceCtx, call.Tenant, call.User)
 		if err != nil {
 			return "", "", err
 		}
 		// The worker gets only display and cdp_url; the noVNC page stays in
 		// Hub for the 电脑 tab of this bot step.
 		pool.NoteBotGUIUse(call.Tenant, call.User, session.Novnc)
-		cdp, err := cdpURLForSession(ctx, call.Tenant, call.User, session)
-		if err != nil {
-			return "", "", err
+		cdp := ""
+		if !desktopSessionIsAndroid(session) {
+			// A phone or tablet has no browser: its session is valid with
+			// the adb serial alone.
+			relayed, cdpErr := cdpURLForSession(deviceCtx, call.Tenant, call.User, session)
+			if cdpErr != nil {
+				return "", "", cdpErr
+			}
+			cdp = relayed
 		}
-		raw, err := json.Marshal(map[string]string{"display": session.Display, "cdp_url": cdp})
+		raw, err := json.Marshal(map[string]string{"display": session.Display, "cdp_url": cdp, "desktop_type": kind})
 		return string(raw), "", err
 	case "stop":
 		out, err := pool.StopDesktop(ctx, call.Tenant, call.User)
@@ -365,19 +375,9 @@ func desktopToolCtlRequest(ctx context.Context, call desktopToolCall, bots []*bo
 		request["orientation"] = orient
 		return request, ctx
 	}
-	for _, b := range bots {
-		kind, known, ok := b.DesktopScreenIdentity(call.Tenant, call.User)
-		if !ok {
-			continue
-		}
-		if desktop.BotDesktopTypeIsAndroid(kind) {
-			ctx = desktoppool.WithDesktopKind(ctx, kind)
-		}
-		if known != "" {
-			ctx = desktoppool.WithDesktopOrientation(ctx, known)
-		}
-		break
-	}
+	// A tablet or phone answers with its own device, not the owner's
+	// Linux screen.
+	ctx, _ = desktopDeviceContext(ctx, bots, call.Tenant, call.User)
 	return request, ctx
 }
 
