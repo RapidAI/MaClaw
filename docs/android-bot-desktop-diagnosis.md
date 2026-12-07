@@ -363,3 +363,12 @@ desktopd 的 `.env` 追加了 `DESKTOPD_DNS_SERVERS=223.5.5.5,119.29.29.29`（�
 3. `TestSupervisorTakeoverEndsWhenSignedIn` —— 用例内嵌的 python 脚本在 Windows 上退出码 1。
 
 这三条都不在安卓输入、浏览器、DNS 的改动路径上（分别是 wake 飞行、fdroid 缓存路径、supervisor 接管）。
+
+### 7.8 复审后的修正
+
+对本轮改动（`941554f8..f5e483b9`）做了一次逐行复审，改了两处：
+
+1. **触摸的回答会报错设备。** `desktopAndroidInputText` 用 `desktop.BotDesktopTypeName(kind)` 取设备名，而它在 kind 为空时返回的是「Linux 电脑桌面」——不是空串。所以那句 `if device == ""` 的兜底**永远不会触发**：一旦回答里没有 `desktop_type`（旧版 desktopd，或另一种回答形状），模型就会读到「Linux 电脑桌面: tap done.」，被告知自己刚点了主人的电脑桌面。触摸只可能落在安卓设备上（这个 op 由 adb 回答），所以现在只有 kind 是安卓类型时才取设备名，其余一律叫「The Android device」。
+2. **模型可见的键名表是手抄的，会漂移。** schema 里那份 `back, home, enter, ...` 是手写的，而 `AndroidKeyEventCodes` 表里有 24 个键名——`backspace`、`call`、`endcall`、`forward_del`、`sleep`、`wakeup` 都不在里面，模型看不见的名字它就不会写。现在 schema 直接由表生成（`desktop.AndroidKeyNames()`），加一个键名必然出现在 schema 里，并由一条测试钉住。
+
+复审没有发现其他要改的地方：坐标口径（`frame.ToScreen`）、键名优先于键码、Linux 侧明确拒绝、`--dns` 在 argv 里的位置（镜像名之前）、缓存摘要在装机前二次校验、`scheduleRedroidBrowser` 按 adb 端口去重，都与仓库既有范式一致；钉住的下载 URL 今天仍可取到（HTTP 200，103,726,268 字节，与生产缓存里那份同摘要）。

@@ -97,3 +97,42 @@ func TestDesktopLinuxRoundRefusesTheAndroidTouch(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// The answer names the device the touch landed on. An answer without a
+// device kind must not claim a Linux desktop: a touch can only be on an
+// Android one, and telling the model otherwise sends it down the wrong
+// path.
+func TestDesktopAndroidAnswerNamesTheDevice(t *testing.T) {
+	answer := desktopAndroidInputText(map[string]any{
+		"ok":           true,
+		"action":       desktop.AndroidInputTap,
+		"desktop_type": desktop.BotDesktopTypeAndroidTablet,
+	})
+	if !strings.Contains(answer, "Android 平板") {
+		t.Fatalf("answer %q does not name the tablet", answer)
+	}
+	unknown := desktopAndroidInputText(map[string]any{"ok": true, "action": desktop.AndroidInputTap})
+	if strings.Contains(unknown, "Linux") {
+		t.Fatalf("answer %q claims a Linux desktop for an Android touch", unknown)
+	}
+	if !strings.Contains(unknown, "Android") {
+		t.Fatalf("answer %q does not name the device", unknown)
+	}
+}
+
+// The published key list is the table itself: a key name the model cannot
+// see is a key name it will never write.
+func TestDesktopSchemaNamesEveryAndroidKey(t *testing.T) {
+	t.Setenv(desktopCDPEnv, "http://127.0.0.1:9/")
+	def := desktopComputerTools(t, map[string]string{"bot_phase": "execute"})
+	props := desktopComputerProps(t, def)
+	property, _ := props["key"].(map[string]any)
+	if property == nil {
+		t.Fatal("the key parameter is missing")
+	}
+	description, _ := property["description"].(string)
+	want := "one of " + strings.Join(desktop.AndroidKeyNames(), ", ") + "."
+	if !strings.Contains(description, want) {
+		t.Fatalf("the key description does not publish the table: %q", description)
+	}
+}

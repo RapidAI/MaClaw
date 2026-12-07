@@ -290,8 +290,15 @@ func desktopAndroidInputText(out map[string]any) string {
 	if action == "" {
 		action = "touch"
 	}
+	// BotDesktopTypeName names the empty kind "Linux 电脑桌面", and a
+	// touch never lands on a Linux desktop: the op is answered by adb
+	// for a redroid device only. So only an Android kind may name the
+	// device; anything else is this device.
 	kind, _ := out["desktop_type"].(string)
-	device := desktop.BotDesktopTypeName(kind)
+	device := ""
+	if desktop.BotDesktopTypeIsAndroid(kind) {
+		device = desktop.BotDesktopTypeName(kind)
+	}
 	if device == "" {
 		device = "The Android device"
 	}
