@@ -92,6 +92,102 @@ func TestNoneDesktopTurnOmitsDesktopAndLocalComputer(t *testing.T) {
 	}
 }
 
+func TestDesktopDriftLookFollowsTheNonMutatingSet(t *testing.T) {
+	for action := range desktopObserveActions {
+		args := map[string]any{"action": action}
+		if !desktopCallIsObservation(args) {
+			t.Errorf("%s does not change state, but an identical result is classified as a second commit", action)
+		}
+		if desktopCallChangesState(args) {
+			t.Errorf("%s is in the observe set and the restart ledger still says it changes state", action)
+		}
+	}
+	for _, action := range []string{"navigate", "open_screen", "script", "cap_mcp", "Shop_Readback", "verify_state", "wait_until"} {
+		if !desktopCallIsObservation(map[string]any{"action": action}) {
+			t.Errorf("%s identical result must stay a look", action)
+		}
+	}
+	for _, action := range []string{"verify_state", "wait_until"} {
+		if !desktopObserveActions[action] {
+			t.Errorf("%s only observes or waits, so it belongs in the non-mutating set", action)
+		}
+	}
+	for _, action := range []string{"publish", "click", "type", "shop_submit", "shop_buy", "shop_checkout", "file_write", "say", "notify_main", "report", "finish", "recover", ""} {
+		if desktopCallIsObservation(map[string]any{"action": action}) {
+			t.Errorf("%s changes state and must not be a look", action)
+		}
+	}
+	if desktopCallIsObservation(nil) {
+		t.Fatal("a call with no arguments is not a look")
+	}
+	// The journal already says which bash command may run again, and
+	// stepDrives already says which computer step clicks. Drift follows
+	// those predicates. The action name stays side-effecting for restart.
+	for _, action := range []string{"bash", "computer", "app_run", "publish"} {
+		if desktopObserveActions[action] {
+			t.Errorf("%s must stay out of the restart observe set", action)
+		}
+		if !desktopCallChangesState(map[string]any{"action": action}) {
+			t.Errorf("%s stays side-effecting for restart and an impaired run", action)
+		}
+	}
+	if !desktopCallChangesState(map[string]any{"action": "publish", "explore": true}) {
+		t.Error("explore stays a publish for the restart ledger")
+	}
+	for _, args := range []map[string]any{
+		{"action": "bash"},
+		{"action": "bash", "command": "ls"},
+		{"action": "bash", "command": "uname -a"},
+		{"action": "bash", "command": "git status"},
+		{"action": "bash", "command": "docker ps"},
+		{"action": "Bash", "command": "ls /tmp"},
+		{"action": "computer", "actions": []any{map[string]any{"action": "screenshot"}}},
+		{"action": "computer", "actions": []any{map[string]any{"action": "cursor_position"}, map[string]any{"action": "wait"}}},
+		{"action": "computer", "computer_action": "screenshot"},
+		{"action": "Computer", "steps": []any{map[string]any{"action": "zoom", "region": []any{0, 0, 10, 10}}}},
+		{"action": "app_run", "steps": []any{map[string]any{"action": "screenshot"}}},
+		{"action": "publish", "explore": true},
+		{"action": "publish", "explore": "true", "title": "t", "body": "b"},
+		{"action": "publish", "explore": "1"},
+		{"action": "Publish", "check_posted": true, "title": "t"},
+		{"action": "publish", "check_posted": "1", "title": "t", "verify_url": "https://example/list"},
+		{"action": "publish", "check_posted": true, "retry_unconfirmed": true, "title": "t"},
+	} {
+		if !desktopCallIsObservation(args) {
+			t.Errorf("%v is a measurement and must stay a look", args)
+		}
+	}
+	for _, args := range []map[string]any{
+		{"action": "bash", "command": "rm -rf /tmp/x"},
+		{"action": "bash", "command": "ls | head"},
+		{"action": "bash", "command": "make"},
+		{"action": "bash", "command": "git push"},
+		{"action": "bash", "command": "git diff --output=out.patch"},
+		{"action": "bash", "command": "LS"},
+		{"action": "computer", "actions": []any{map[string]any{"action": "click", "x": 1, "y": 1}}},
+		{"action": "computer", "actions": []any{map[string]any{"action": "screenshot"}, map[string]any{"action": "click", "x": 1, "y": 1}}},
+		{"action": "computer", "actions": []any{map[string]any{"action": "screenshot", "id": 3}}},
+		{"action": "computer", "actions": []any{map[string]any{"action": "focus", "name": "gedit"}}},
+		{"action": "computer", "actions": []any{}},
+		{"action": "computer", "actions": "screenshot"},
+		{"action": "computer"},
+		{"action": "app_run", "steps": []any{map[string]any{"action": "click", "x": 1, "y": 1}}},
+		{"action": "app_run", "actions": []any{map[string]any{"action": "screenshot"}}},
+		{"action": "app_run", "steps": []any{[]any{"xdotool", "click", "1"}}},
+		{"action": "publish", "title": "t", "body": "b"},
+		{"action": "publish", "explore": false, "title": "t", "body": "b"},
+		{"action": "publish", "explore": "false", "check_posted": "false", "title": "t"},
+		{"action": "publish", "explore": "TRUE"},
+		{"action": "publish", "check_posted": float64(1), "title": "t"},
+		{"action": "publish", "retry_unconfirmed": true, "title": "t", "body": "b"},
+		{"action": "publish", "republish": true, "title": "t", "body": "b"},
+	} {
+		if desktopCallIsObservation(args) {
+			t.Errorf("%v changes state and must not be a look", args)
+		}
+	}
+}
+
 func TestNoneDesktopRoomTurnOffersSayOnly(t *testing.T) {
 	room := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
 		Instance: agentservice.Instance{Metadata: map[string]string{"hub_bot": "1", "hub_bot_desktop": "none"}},
@@ -108,6 +204,9 @@ func TestNoneDesktopRoomTurnOffersSayOnly(t *testing.T) {
 	tools, err := (desktopRuntimeModule{}).Tools(context.Background(), room)
 	if err != nil || len(tools) != 1 || tools[0].Name != desktopToolName {
 		t.Fatalf("room tools=%v err=%v", tools, err)
+	}
+	if tools[0].ChangesState == nil || !tools[0].ChangesState(nil) || tools[0].Observation != nil {
+		t.Fatal("a room say posts a reply, so an identical success stays a classified change")
 	}
 	enum := desktopActionEnum(t, tools[0])
 	if len(enum) != 1 || enum[0] != "say" {

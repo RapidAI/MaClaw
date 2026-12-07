@@ -9,6 +9,7 @@ import (
 
 	regexpSyntax "regexp/syntax"
 )
+
 func repeatToolCalls(name, args, result string, success, poll bool, n int) []toolCallRecord {
 	tail := make([]toolCallRecord, n)
 	for i := range tail {
@@ -28,6 +29,12 @@ func TestDriftFailureHintStopsIdenticalRemoteCommand(t *testing.T) {
 	tail := repeatToolCalls("ssh", `{"command":"hostname"}`, "web-1\n", true, true, 4)
 	if !driftFailureHint(tail) {
 		t.Fatal("the same remote command and the same result must stop")
+	}
+	for i := range tail {
+		tail[i].observed = true
+	}
+	if driftFailureHint(tail) {
+		t.Fatal("an identical measurement must not be described as a failed call")
 	}
 	moved := repeatToolCalls("ssh", `{"command":"tail log"}`, "line-1", true, true, 3)
 	moved[2].result = "line-2"
@@ -131,6 +138,64 @@ func TestRotatingSpilledPagesCountWhenTheBatchEndsElsewhere(t *testing.T) {
 	id, seen := mostRepeatedImmutableRead(calls, 1)
 	if seen != 2 || commitIdentityName(id) != "read_tool_result" {
 		t.Fatalf("rotating pages must count even though they are not last: id=%q seen=%d", id, seen)
+	}
+}
+
+func TestSelectDriftRepeatKeepsAPageWhenTheBatchEndsOnAMeasurement(t *testing.T) {
+	page := toolCallRecord{
+		name: "read_tool_result", args: `{"id":"bench.log","offset":0}`,
+		result: "page", success: true, batch: 1,
+	}
+	measure := toolCallRecord{
+		name: "ssh", args: `{"command":"./bench"}`, result: "median 12.4 ms",
+		success: true, poll: true, observed: true, batch: 1,
+	}
+	calls := []toolCallRecord{page, page, measure}
+	id, seen, observed := selectDriftRepeat(calls, 1, nil)
+	if observed || seen != 2 || commitIdentityName(id) != "read_tool_result" {
+		t.Fatalf("a measurement must not hide the page this batch read again: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+	noted := map[string]struct{}{id: {}}
+	id, seen, observed = selectDriftRepeat(calls, 1, noted)
+	if observed || !repeatedCommitStops(noted, id, seen) || commitIdentityName(id) != "read_tool_result" {
+		t.Fatalf("a noted page still stops when the batch ends on a measurement: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+
+	only := []toolCallRecord{measure, measure}
+	id, seen, observed = selectDriftRepeat(only, 1, nil)
+	if !observed || seen != 2 || commitIdentityName(id) != "ssh" {
+		t.Fatalf("a measurement with nothing else repeated keeps its own note: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+
+	bound := []toolCallRecord{page, page}
+	for i := 0; i < observedRepeatLimit+1; i++ {
+		bound = append(bound, measure)
+	}
+	id, seen, observed = selectDriftRepeat(bound, 1, nil)
+	if !observed || seen != observedRepeatLimit+1 || commitIdentityName(id) != "ssh" {
+		t.Fatalf("a measurement at its bound still ends the turn: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+
+	later := measure
+	later.batch = 2
+	id, seen, observed = selectDriftRepeat([]toolCallRecord{page, page, page, later}, 2, nil)
+	if !observed || seen != 1 || commitIdentityName(id) != "ssh" {
+		t.Fatalf("pages from an earlier batch are not this batch's repeat: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+
+	change := repeatToolCalls("ssh", `{"command":"rm -rf build"}`, "ok", true, true, 3)
+	id, seen, observed = selectDriftRepeat(change, 1, nil)
+	if observed || seen != 3 || commitIdentityName(id) != "ssh" {
+		t.Fatalf("a classified change still stalls: id=%q seen=%d observed=%v", id, seen, observed)
+	}
+
+	look := repeatToolCalls("ssh", `{"command":"hostname"}`, "web-1", true, false, 3)
+	for i := range look {
+		look[i].observed = true
+	}
+	id, seen, observed = selectDriftRepeat(look, 1, nil)
+	if !observed || seen != 3 || commitIdentityName(id) != "ssh" {
+		t.Fatalf("a look replaces its own commit count: id=%q seen=%d observed=%v", id, seen, observed)
 	}
 }
 
@@ -343,7 +408,7 @@ func TestRepeatedStalledRemoteCommandStopsWithoutACallCount(t *testing.T) {
 	for index := 0; index < 40; index++ {
 		progressing = append(progressing, toolCallRecord{
 			name: "ssh", args: `{"command":"tail -n 1 app.log"}`,
-			result: "line-" + strings.Repeat("x", index+1),
+			result:  "line-" + strings.Repeat("x", index+1),
 			success: true, poll: true,
 		})
 	}

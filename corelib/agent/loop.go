@@ -4893,20 +4893,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			} else if obs, ok := cb.(RepeatObservation); ok {
 				record.poll = obs.IdenticalSuccessIsPoll(tc.Function.Name)
 			}
-			if obs, ok := cb.(RepeatObservationByArgs); ok && !record.skipped {
-				// The host answered for this call: it only looked, so the
-				// same summary coming back is not proof that the world
-				// stood still.
-				record.observed = obs.IdenticalSuccessIsPollArgs(tc.Function.Name, argsJSON)
-			}
-			// A spilled page is a stored blob. The same arguments cannot
-			// observe anything new. Hosts that do not implement
-			// RepeatObservation, and hosts that treat every read as a live
-			// poll, would otherwise leave this success out of the commit
-			// stop. The model then repeats the page until the iteration cap.
-			if ImmutableToolResultRead(tc.Function.Name) {
-				record.poll = false
-			}
+			// Separates a repeated look from a second commit. A missing
+			// classification is not a write: see classifyCallObservation.
+			classifyCallObservation(cb, &record)
 			record.batch = toolBatchSequence
 			recentCalls = append(recentCalls, record)
 			if len(recentCalls) > driftWindow*2 {
@@ -5185,31 +5174,11 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		// told that the result already stands, so the model can take the next
 		// step. The same commit again ends the turn. A user steer that arrived
 		// during the batch wins over that stop.
-		id, seen := repeatedSuccessfulCommit(recentCalls)
-		// A continuous capability is a poll for a changing world, so the
-		// commit detector ignores it. The same arguments and the same result
-		// are still a dead loop: nothing changed. Count that window here so
-		// the stop below applies. A different result stays a live poll.
-		if cid, cseen := repeatedStalledContinuousCall(recentCalls); cseen > seen {
-			id, seen = cid, cseen
-		}
-		// A rotating set of spilled pages never has to be the last call.
-		// Three handles read in turn used to hide every repeat behind whichever
-		// page happened to finish the batch.
-		if rid, rseen := mostRepeatedImmutableRead(recentCalls, toolBatchSequence); rseen > seen {
-			id, seen = rid, rseen
-		}
-		// An observation the host classified as such may come back the same
-		// without the world standing still: the bot re-reads a page to
-		// confirm a publish. It gets a note, not the end of the turn.
-		obsID, obsSeen := repeatedObservedCall(recentCalls)
-		// The host answered that the last call only looked, so that is
-		// what the window is judged by: it cannot be a commit at the same
-		// time.
-		observed := obsID != ""
-		if observed {
-			id, seen = obsID, obsSeen
-		}
+		// A continuous change and a rotating spilled page are counted with
+		// the last commit. An observation replaces that count only when it
+		// is the same call: one measurement at the end of the batch must
+		// not hide a page this batch already read again.
+		id, seen, observed := selectDriftRepeat(recentCalls, toolBatchSequence, notedCommits)
 		if seen >= 2 && !llmReplanAlreadyRequested(cb) {
 			// Two identical commits get one warning so the model can move on.
 			// A third, including three in the same batch, is the loop. A page
@@ -5237,7 +5206,8 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				// Only a long chain of the same read ends the turn. An
 				// identical observation is a re-read: the model is told to
 				// move on, and the run keeps the work it already did.
-				stop = stop && obsSeen > observedRepeatLimit
+				// seen is that observation's own count.
+				stop = stop && seen > observedRepeatLimit
 			}
 			if stop &&
 				!(ImmutableToolResultRead(name) && takeFreshReadContinuation(recentCalls, toolBatchSequence, notedCommits, readContinuations, spentReadContinuations)) {
@@ -5567,6 +5537,60 @@ type RepeatObservation interface {
 // published and the turn was killed by a repeated action=navigate).
 type RepeatObservationByArgs interface {
 	IdenticalSuccessIsPollArgs(name, argsJSON string) bool
+}
+
+// RepeatObservationClass reports whether the host classified this call.
+// IdenticalSuccessIsPollArgs cannot: false means both "this call changes
+// state" and "this tool was never classified". An unclassified identical
+// success of a continuous tool is a repeated observation. A classified
+// change still stops. Any other unclassified poll stays a live poll.
+// Hosts that do not implement this keep a false answer as a classified
+// change, so an existing ByArgs host does not silently lose that stop.
+type RepeatObservationClass interface {
+	IdenticalSuccessClassified(name, argsJSON string) bool
+}
+
+// classifyCallObservation records whether this success is a repeated look.
+//
+// A failure is not a look. The drift hint still has to say the call did
+// not succeed, and a failed window is not a measurement that came back
+// the same. A spilled page is a stored blob. The same arguments cannot
+// observe anything new, so it stays a commit even when the host treats
+// reads as polls. A continuous poll the host did not classify as a change
+// is a measurement: ending the turn on an identical result fails the open
+// coding step. A call the host classified as a change stays eligible for
+// the stalled-commit stop.
+func classifyCallObservation(cb LoopCallbacks, record *toolCallRecord) {
+	if record == nil {
+		return
+	}
+	if ImmutableToolResultRead(record.name) {
+		record.poll = false
+	}
+	// Failures and landed skips are not measurements. Classifying them
+	// would hide the "调用没有成功" hint behind the observation exemption.
+	if record.skipped || !record.success {
+		return
+	}
+	classifiedChange := false
+	if obs, ok := cb.(RepeatObservationByArgs); ok {
+		look := obs.IdenticalSuccessIsPollArgs(record.name, record.args)
+		known := true
+		if knower, ok := cb.(RepeatObservationClass); ok {
+			known = knower.IdenticalSuccessClassified(record.name, record.args)
+		}
+		if look {
+			record.observed = true
+		} else if known {
+			classifiedChange = true
+		}
+	}
+	if classifiedChange || record.observed || !record.poll {
+		return
+	}
+	if continuousRepeatTool(record.name) {
+		record.observed = true
+	}
 }
 
 // observedRepeatLimit: how often one observation may come back the same
@@ -6026,9 +6050,11 @@ type toolCallRecord struct {
 	poll    bool
 	skipped bool
 	batch   uint64
-	// observed: the host said this call only looked at the world. An
-	// identical result is then a re-observation, not proof that nothing
-	// changed, so the drift guard must not end the turn on it.
+	// observed: this success only looked, or the host never classified
+	// it as a change. An identical result is a re-observation. A call
+	// the host classified as a change leaves this false, and the
+	// stalled detector may end the turn. A failure leaves it false so
+	// the drift hint can still say the call did not succeed.
 	observed bool
 }
 
@@ -6130,10 +6156,12 @@ func repeatedObservedCall(calls []toolCallRecord) (id string, seen int) {
 	return id, seen
 }
 
-// continuousRepeatTool reports a tool whose identical success is not progress.
+// continuousRepeatTool reports a tool the stalled-repeat detector owns.
 // Remote command, browser, and desktop control stay available for as long as
-// the task moves. Repeating the same arguments and the same result does not
-// move it. Other polls (a local status check of a running job) stay out.
+// the task moves. An identical success is a stalled commit only when the
+// host classified the call as a change. An unclassified success is recorded
+// as an observation before this detector runs. Other polls (a local status
+// check of a running job) stay out.
 func continuousRepeatTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "ssh", "ssh_exec", "ssh_bash", "browser", "computer_use", "desktop":
@@ -6186,10 +6214,11 @@ func toolResultSizeCut(result string) bool {
 
 // driftFailureHint reports a window of identical calls that made no progress.
 // A failed window is a dead retry. A successful window of a continuous
-// capability (remote command, browser, desktop) is a dead loop too: the same
-// arguments and the same result did not change the task. A live status poll
-// of any other tool stays quiet, because the same output can be a job that
-// is still running.
+// capability the host classified as a change is a dead loop too: the same
+// arguments and the same result did not change the task. An observation is
+// not that loop, and it must not be described as a failed call. A live
+// status poll of any other tool stays quiet, because the same output can
+// be a job that is still running.
 func driftFailureHint(tail []toolCallRecord) bool {
 	if len(tail) < 2 {
 		return false
@@ -6198,6 +6227,9 @@ func driftFailureHint(tail []toolCallRecord) bool {
 		if tail[i].name != tail[0].name || !sameCallArgs(tail[i].args, tail[0].args) || !sameDriftResult(tail[0], tail[i]) {
 			return false
 		}
+	}
+	if tail[0].observed {
+		return false
 	}
 	if continuousCapabilityDeadLoop(tail[0].name) {
 		return true
@@ -6211,10 +6243,9 @@ func driftFailureHint(tail []toolCallRecord) bool {
 }
 
 // continuousCapabilityDeadLoop reports a tool whose identical success is not
-// a status poll. Remote command, browser, and desktop control keep running
-// until the work is done; repeating the same arguments and the same result
-// is the stop, not another invocation. The match is the rendered name, not
-// an inferred capability.
+// a status poll when the host classified that success as a change. An
+// observation is excluded before this hint runs. The match is the rendered
+// name, not an inferred capability.
 func continuousCapabilityDeadLoop(name string) bool {
 	return continuousRepeatTool(name)
 }
@@ -6407,6 +6438,42 @@ func headerNextOffset(result string) (int, bool) {
 		return 0, false
 	}
 	return next, true
+}
+
+// selectDriftRepeat chooses the repeat this window is judged by.
+//
+// The last commit, a stalled continuous change, and a spilled page this
+// batch read again each supply an identity. An observation is that same
+// call looked at again, so it replaces the commit count of its own tool:
+// a look must not be stopped as a second write. It does not replace a
+// different identity. A page this batch already repeated still stops when
+// the batch ends on a measurement, and a measurement that has reached its
+// own bound still stops when the page has only had its first warning.
+func selectDriftRepeat(calls []toolCallRecord, batch uint64, noted map[string]struct{}) (id string, seen int, observed bool) {
+	id, seen = repeatedSuccessfulCommit(calls)
+	if cid, cseen := repeatedStalledContinuousCall(calls); cseen > seen {
+		id, seen = cid, cseen
+	}
+	if rid, rseen := mostRepeatedImmutableRead(calls, batch); rseen > seen {
+		id, seen = rid, rseen
+	}
+	obsID, obsSeen := repeatedObservedCall(calls)
+	if obsID == "" {
+		return id, seen, false
+	}
+	if id == "" || commitIdentityName(id) == commitIdentityName(obsID) {
+		return obsID, obsSeen, true
+	}
+	if repeatedCommitStops(noted, id, seen) {
+		return id, seen, false
+	}
+	if obsSeen > observedRepeatLimit && repeatedCommitStops(noted, obsID, obsSeen) {
+		return obsID, obsSeen, true
+	}
+	if seen >= 2 {
+		return id, seen, false
+	}
+	return obsID, obsSeen, true
 }
 
 // repeatedCommitStops reports that this identity has already had its one

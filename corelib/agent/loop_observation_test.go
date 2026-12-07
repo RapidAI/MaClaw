@@ -131,3 +131,220 @@ func TestObservedCallIsNotAStalledContinuousCall(t *testing.T) {
 		t.Fatalf("identical observation seen=%d id=%q", seen, id)
 	}
 }
+
+// classifiedSSHCallbacks has an answer for ssh, and that answer is a change.
+type classifiedSSHCallbacks struct {
+	mockCallbacks
+}
+
+func (c *classifiedSSHCallbacks) IdenticalSuccessIsPollArgs(string, string) bool {
+	return false
+}
+
+func (c *classifiedSSHCallbacks) IdenticalSuccessClassified(name, _ string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "ssh")
+}
+
+func TestRepeatClassUnclassifiedContinuousPollIsAnObservation(t *testing.T) {
+	record := toolCallRecord{name: "ssh", args: `{"command":"hostname"}`, result: "web-1\n", success: true, poll: true}
+	classifyCallObservation(&mockCallbacks{}, &record)
+	if !record.observed || !record.poll {
+		t.Fatalf("unclassified ssh = %+v, want an observation that is still a poll", record)
+	}
+}
+
+func TestRepeatClassClassifiedChangeStaysACommit(t *testing.T) {
+	record := toolCallRecord{name: "ssh", args: `{"command":"rm /tmp/x"}`, result: "removed", success: true, poll: true}
+	classifyCallObservation(&classifiedSSHCallbacks{}, &record)
+	if record.observed {
+		t.Fatal("a classified change must stay on the stalled-commit stop")
+	}
+}
+
+func TestRepeatClassByArgsWithoutAClassStaysACommit(t *testing.T) {
+	// A host that implements ByArgs and not Class keeps today's contract:
+	// false is a change. Only a host that can say "unclassified" opens
+	// the observation path.
+	change := toolCallRecord{name: "ssh", args: `{"command":"hostname"}`, success: true, poll: true}
+	classifyCallObservation(&observedCallCallbacks{}, &change)
+	if change.observed {
+		t.Fatal("a ByArgs false answer without Class must stay a change")
+	}
+	look := toolCallRecord{name: "desktop", args: `{"action":"navigate"}`, success: true, poll: true}
+	classifyCallObservation(&observedCallCallbacks{}, &look)
+	if !look.observed {
+		t.Fatal("a ByArgs look stays an observation")
+	}
+}
+
+func TestRepeatClassNameLevelCommitAndLocalPollStayPut(t *testing.T) {
+	office := toolCallRecord{name: "office", args: `{"path":"a.pptx"}`, success: true, poll: false}
+	classifyCallObservation(&mockCallbacks{}, &office)
+	if office.observed || office.poll {
+		t.Fatalf("a name-level commit must stay a commit: %+v", office)
+	}
+	page := toolCallRecord{name: "read_tool_result", args: `{"id":"h1","offset":0}`, success: true, poll: true}
+	classifyCallObservation(&mockCallbacks{}, &page)
+	if page.poll || page.observed {
+		t.Fatalf("a spilled page stays a commit: %+v", page)
+	}
+	skipped := toolCallRecord{name: "ssh", args: `{"command":"hostname"}`, success: true, poll: false, skipped: true}
+	classifyCallObservation(&mockCallbacks{}, &skipped)
+	if skipped.observed || skipped.poll {
+		t.Fatalf("a skipped landed commit stays a commit: %+v", skipped)
+	}
+	bash := toolCallRecord{name: "bash", args: `{"command":"echo test"}`, success: true, poll: true}
+	classifyCallObservation(&mockCallbacks{}, &bash)
+	if bash.observed {
+		t.Fatal("a local poll is not owned by the continuous-tool detector")
+	}
+}
+
+func TestRepeatClassFailedContinuousCallStaysAFailure(t *testing.T) {
+	failed := toolCallRecord{name: "ssh", args: `{"command":"hostname"}`, result: "connection refused", success: false, poll: true}
+	classifyCallObservation(&mockCallbacks{}, &failed)
+	if failed.observed {
+		t.Fatal("a failed remote command is not a measurement")
+	}
+	tail := repeatToolCalls("ssh", failed.args, failed.result, false, true, 4)
+	for i := range tail {
+		classifyCallObservation(&mockCallbacks{}, &tail[i])
+	}
+	if !driftFailureHint(tail) {
+		t.Fatal("an identical failed remote command must still say the call did not succeed")
+	}
+	look := toolCallRecord{name: "desktop", args: `{"action":"navigate"}`, result: "timeout", success: false, poll: true}
+	classifyCallObservation(&observedCallCallbacks{}, &look)
+	if look.observed {
+		t.Fatal("a failed look is not an observation")
+	}
+	page := toolCallRecord{name: "read_tool_result", args: `{"id":"h1","offset":0}`, success: false, poll: true}
+	classifyCallObservation(&mockCallbacks{}, &page)
+	if page.poll || page.observed {
+		t.Fatalf("a failed spilled page stays a commit: %+v", page)
+	}
+}
+
+func repeatSSHMeasurementServer(roundsBeforeAnswer int) (*httptest.Server, *int) {
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		var respData map[string]interface{}
+		if callCount <= roundsBeforeAnswer {
+			respData = map[string]interface{}{
+				"choices": []map[string]interface{}{
+					{
+						"message": map[string]interface{}{
+							"role":    "assistant",
+							"content": "",
+							"tool_calls": []map[string]interface{}{
+								{
+									"id":   fmt.Sprintf("call_%d", callCount),
+									"type": "function",
+									"function": map[string]interface{}{
+										"name":      "ssh",
+										"arguments": `{"command":"./bench --isa msa"}`,
+									},
+								},
+							},
+						},
+						"finish_reason": "tool_calls",
+					},
+				},
+			}
+		} else {
+			respData = map[string]interface{}{
+				"choices": []map[string]interface{}{
+					{
+						"message":       map[string]interface{}{"role": "assistant", "content": "同一组参数测得 12.4 ms，这一步可以交。"},
+						"finish_reason": "stop",
+					},
+				},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(respData)
+	}))
+	return server, &callCount
+}
+
+func sshMeasurementCallbacks(serverURL string, maxIter int) *mockCallbacks {
+	return &mockCallbacks{
+		config:     corelib.MaclawLLMConfig{URL: serverURL, Model: "test", Key: "test-key"},
+		maxIter:    maxIter,
+		sysPrompt:  "test",
+		tools:      []map[string]interface{}{tooldef.BuildToolDef("ssh", "remote command", map[string]interface{}{"type": "object"})},
+		toolResult: "median 12.4 ms",
+	}
+}
+
+func historyHas(delta []ConversationEntry, needle string) bool {
+	for _, e := range delta {
+		if e.Role != "user" {
+			continue
+		}
+		if s, ok := e.Content.(string); ok && strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// An identical measurement is not a second commit. The coding host does not
+// classify ssh, so the same benchmark numbers used to hard-exit the turn and
+// fail the open step. The turn stays open, the model is told it re-read the
+// same result, and that note does not call the measurement a failure.
+func TestRepeatClassUnclassifiedSuccessStaysOpen(t *testing.T) {
+	server, calls := repeatSSHMeasurementServer(4)
+	defer server.Close()
+	result := RunLoop(sshMeasurementCallbacks(server.URL, 12), "测一下这组参数", nil, nil)
+	if result.Error != "" || result.HardExit {
+		t.Fatalf("an unclassified identical success must not end the turn: %+v", result)
+	}
+	if result.Text != "同一组参数测得 12.4 ms，这一步可以交。" {
+		t.Fatalf("text=%q calls=%d", result.Text, *calls)
+	}
+	if !historyHas(result.HistoryDelta, "你已经用相同的参数做了同一个读取") {
+		t.Fatal("the observation note was never injected")
+	}
+	if historyHas(result.HistoryDelta, "调用没有成功") {
+		t.Fatal("a successful measurement was described as a failed call")
+	}
+	if historyHas(result.HistoryDelta, "停止重复") {
+		t.Fatal("the turn stopped inside the observation bound")
+	}
+}
+
+// The observation bound still ends a long chain. The sentence is the one
+// the stop already uses.
+func TestRepeatClassUnclassifiedSuccessStopsAtBound(t *testing.T) {
+	server, calls := repeatSSHMeasurementServer(20)
+	defer server.Close()
+	result := RunLoop(sshMeasurementCallbacks(server.URL, 12), "测一下这组参数", nil, nil)
+	const want = "相同参数已经执行成功，停止重复。要改结果，请换参数。"
+	if !result.HardExit || result.Error != want || result.Text != want {
+		t.Fatalf("result=%+v calls=%d, the sixth identical observation must still stop", result, *calls)
+	}
+	if *calls != observedRepeatLimit+1 {
+		t.Fatalf("model calls=%d, want the stop on copy %d", *calls, observedRepeatLimit+1)
+	}
+}
+
+// A host that classified the call as a change still stops on the third copy.
+func TestRepeatClassClassifiedChangeStillStops(t *testing.T) {
+	server, calls := repeatSSHMeasurementServer(20)
+	defer server.Close()
+	base := sshMeasurementCallbacks(server.URL, 8)
+	cb := &classifiedSSHCallbacks{mockCallbacks: *base}
+	result := RunLoop(cb, "再执行一次删除", nil, nil)
+	const want = "相同参数已经执行成功，停止重复。要改结果，请换参数。"
+	if !result.HardExit || result.Error != want || result.Text != want {
+		t.Fatalf("result=%+v calls=%d, a classified change must still stop", result, *calls)
+	}
+	if *calls != 3 {
+		t.Fatalf("model calls=%d, want the stalled-commit stop on the third copy", *calls)
+	}
+	if historyHas(result.HistoryDelta, "你已经用相同的参数做了同一个读取") {
+		t.Fatal("a classified change was told it was a read")
+	}
+}

@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+func TestStepsOnlyObserve(t *testing.T) {
+	if StepsOnlyObserve(nil) || StepsOnlyObserve([]Step{}) {
+		t.Fatal("an empty batch is not an observation")
+	}
+	looks := []Step{{Kind: "screenshot"}, {Kind: "wait"}, {Kind: "cursor_position"}, {Kind: "zoom"}}
+	if !StepsOnlyObserve(looks) {
+		t.Fatal("screenshots, waits, cursor reads, and zooms only look")
+	}
+	if StepsOnlyObserve(append(looks, Step{Kind: "click"})) {
+		t.Fatal("a click in the batch is a change")
+	}
+	if StepsOnlyObserve([]Step{{Kind: "screenshot", ID: 3}}) {
+		t.Fatal("an element id drives the step")
+	}
+	if StepsOnlyObserve([]Step{{Kind: "focus"}}) {
+		t.Fatal("raising a window changes state")
+	}
+}
+
 func TestPixelRefusalStopsALoginPage(t *testing.T) {
 	step := []Step{{Kind: "click", ID: 12}}
 	if err := PixelRefusal("gedit", "", step); err != nil {

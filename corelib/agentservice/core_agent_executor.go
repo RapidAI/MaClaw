@@ -2806,27 +2806,75 @@ func inFlightCutOff(ctx context.Context) bool {
 // IdenticalSuccessIsPollArgs implements agent.RepeatObservationByArgs.
 // The tool definition knows what one call does, so the drift guard can tell
 // an observation (a read that may come back the same) from a write (a
-// change that must not happen twice).
+// change that must not happen twice). A definition with no classifier
+// answers false here; IdenticalSuccessClassified is what says the host
+// had no answer, so the loop does not treat that false as a write.
 func (c *coreAgentCallbacks) IdenticalSuccessIsPollArgs(name, argsJSON string) bool {
+	return c.classifyRepeatObservation(name, argsJSON).look
+}
+
+// IdenticalSuccessClassified implements agent.RepeatObservationClass.
+// False means this tool has no Observation and no ChangesState. The drift
+// guard then records an identical success of a continuous tool as a
+// repeated look. Any other unclassified poll stays a live poll.
+func (c *coreAgentCallbacks) IdenticalSuccessClassified(name, argsJSON string) bool {
+	return c.classifyRepeatObservation(name, argsJSON).classified
+}
+
+// repeatObservationAnswer is the drift guard's view of one call.
+// classified is false when no definition of this tool says what the call
+// does. look is true only when that definition says the call only looked.
+type repeatObservationAnswer struct {
+	classified bool
+	look       bool
+}
+
+// classifyRepeatObservation reads the tool definition. Observation wins
+// when it is set, because one tool can read and write. ChangesState is
+// the fallback: true is a write, false is a known read. A definition with
+// neither is unclassified. Arguments that do not parse stay a classified
+// non-observation when a classifier exists; they are not turned into a look.
+func (c *coreAgentCallbacks) classifyRepeatObservation(name, argsJSON string) repeatObservationAnswer {
 	if c == nil {
-		return false
+		return repeatObservationAnswer{}
 	}
 	name = strings.TrimSpace(name)
-	for _, def := range c.runtimeTools {
-		if strings.TrimSpace(def.Name) != name || def.Observation == nil {
+	var change *agentruntime.ToolDefinition
+	for i := range c.runtimeTools {
+		def := &c.runtimeTools[i]
+		if strings.TrimSpace(def.Name) != name {
 			continue
 		}
-		args := map[string]any{}
-		if strings.TrimSpace(argsJSON) != "" {
-			parsed, err := agentruntime.ParseToolArgumentsObject(argsJSON)
-			if err != nil {
-				return false
+		if def.Observation != nil {
+			args, ok := repeatObservationArgs(argsJSON)
+			if !ok {
+				return repeatObservationAnswer{classified: true}
 			}
-			args = parsed
+			return repeatObservationAnswer{classified: true, look: def.Observation(args)}
 		}
-		return def.Observation(args)
+		if change == nil && def.ChangesState != nil {
+			change = def
+		}
 	}
-	return false
+	if change == nil {
+		return repeatObservationAnswer{}
+	}
+	args, ok := repeatObservationArgs(argsJSON)
+	if !ok {
+		return repeatObservationAnswer{classified: true}
+	}
+	return repeatObservationAnswer{classified: true, look: !change.ChangesState(args)}
+}
+
+func repeatObservationArgs(argsJSON string) (map[string]any, bool) {
+	if strings.TrimSpace(argsJSON) == "" {
+		return map[string]any{}, true
+	}
+	parsed, err := agentruntime.ParseToolArgumentsObject(argsJSON)
+	if err != nil {
+		return nil, false
+	}
+	return parsed, true
 }
 
 func (c *coreAgentCallbacks) toolChangesState(name, argsJSON string) bool {

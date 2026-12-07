@@ -73,7 +73,8 @@ func handoffPage(pageNeed string) bool {
 }
 
 // stepDrives is a step that can click, type, or press. A screenshot, a zoom,
-// a cursor read, and a wait do not.
+// a cursor read, and a wait do not. An element id drives even those kinds:
+// the step names a control. Raising a window (focus) drives too.
 func stepDrives(step Step) bool {
 	if step.ID != 0 {
 		return true
@@ -84,4 +85,18 @@ func stepDrives(step Step) bool {
 	default:
 		return true
 	}
+}
+
+// StepsOnlyObserve reports a batch that never clicks, types, or presses.
+// An empty batch is not an observation: the caller did not show a read.
+func StepsOnlyObserve(steps []Step) bool {
+	if len(steps) == 0 {
+		return false
+	}
+	for _, step := range steps {
+		if stepDrives(step) {
+			return false
+		}
+	}
+	return true
 }
