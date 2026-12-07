@@ -29,6 +29,9 @@ func TestHandleIMMessageWithProgressAndStream_ReturnsConfirmationBeforeExecution
 
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -137,6 +140,9 @@ func TestHandleIMMessageWithProgressAndStream_PresentationTaskSkipsCodingConfirm
 
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -192,6 +198,9 @@ func TestHandleIMMessageWithProgressAndStream_ScreenshotTaskUsesLLMAndSkipsConfi
 
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -244,6 +253,9 @@ func TestHandleIMMessageWithProgressAndStream_LLMFailureFallsThroughToAgent(t *t
 
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -291,6 +303,9 @@ func TestHandleIMMessageWithProgressAndStream_LLMFailureFallsThroughToAgent(t *t
 func TestHandleIMMessageWithProgressAndStream_ApproveConfirmationResumesOriginalTask(t *testing.T) {
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -471,6 +486,9 @@ func TestUnderstandTaskWithLLMFallsThroughAfterFastDeadline(t *testing.T) {
 func TestHandleIMMessageWithProgressAndStream_RevisionKeepsPendingConfirmation(t *testing.T) {
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -515,6 +533,9 @@ func TestHandleIMMessageWithProgressAndStream_RevisionKeepsPendingConfirmation(t
 func TestHandleIMMessageWithProgressAndStream_CancelPendingConfirmation(t *testing.T) {
 	tempHome := t.TempDir()
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)

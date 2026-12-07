@@ -504,6 +504,39 @@ func TestResponsesAPIStreamTopLevelErrorEventKeepsReasoning(t *testing.T) {
 	}
 }
 
+// A finished stream may carry no answer text at all: some models answer on
+// the reasoning channel only. That answer still has to reach the bubble. The
+// promotion is withheld when the stream broke, not when the model answered
+// quietly — a finished stream still gets its reasoning-only answer promoted.
+func TestResponsesAPIStreamFinishedStreamPromotesReasoningOnlyAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "event: response.reasoning_summary_text.delta\ndata: {\"delta\":\"the only answer\"}\n\n")
+		_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n")
+	}))
+	defer srv.Close()
+
+	resp, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "test"}},
+		nil,
+		srv.Client(),
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("err = %v, want a finished stream", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("response = %#v, want one choice", resp)
+	}
+	if got := resp.Choices[0].Message.Content; got != "the only answer" {
+		t.Fatalf("content = %q, want the reasoning answer promoted", got)
+	}
+}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

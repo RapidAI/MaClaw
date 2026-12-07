@@ -1043,6 +1043,46 @@ func TestResponsesWSStreamOfficialErrorEventKeepsReasoning(t *testing.T) {
 	}
 }
 
+// The WebSocket twin of the finished-stream case: a reasoning-only answer
+// on a stream that ended cleanly still belongs in the bubble.
+func TestResponsesWSStreamFinishedStreamPromotesReasoningOnlyAnswer(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Fatalf("upgrade websocket: %v", err)
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Fatalf("read response.create: %v", err)
+		}
+		for _, frame := range []string{
+			`{"type":"response.reasoning_summary_text.delta","delta":"ws only answer"}`,
+			`{"type":"response.completed","response":{"status":"completed"}}`,
+		} {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Fatalf("write frame: %v", err)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	resp, err := (&IMMessageHandler{}).doResponsesWSLLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "test"}}, nil, srv.Client(), nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("err = %v, want a finished stream", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("response = %#v, want one choice", resp)
+	}
+	if got := resp.Choices[0].Message.Content; got != "ws only answer" {
+		t.Fatalf("content = %q, want the reasoning answer promoted", got)
+	}
+}
+
 func TestResponsesWSStreamUnexpectedCloseKeepsPartialAndError(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

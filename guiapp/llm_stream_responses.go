@@ -502,11 +502,16 @@ postLoop:
 	}
 
 	visibleRaw, peeledRaw := sealStreamedVisible(contentBuf.String())
-	content := stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	filtered := filteredBufResp.String()
 	visibleFiltered, peeledFiltered := sealStreamedVisible(filtered)
+	// The filtered buffer is what the user saw, so it wins. Only the branch
+	// that survives is stripped: the other one used to pay for a full regex
+	// pass over the whole answer before being thrown away.
+	content := ""
 	if filtered != "" {
 		content = stripXMLToolCalls(visibleFiltered)
+	} else {
+		content = stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	}
 	channel := stripRolePrefixReasoningForDisplay(reasoningBuf.String())
 	reasoning := mergeSealedReasoning(channel, peeledRaw)
@@ -568,7 +573,12 @@ postLoop:
 
 	// Detect and filter truncated tool calls caused by output token limit.
 	finishReason, truncatedTools, truncatedToolArgs := filterTruncatedToolCalls(&msg, finishReason)
-	msg.Content = promoteParkedAnswer(msg.Content, channel, channel, msg.ToolCalls, msg.ThinkParked)
+	// The reasoning channel only becomes the reply when the stream finished.
+	// A broken stream must not dress its scratchpad up as the answer: the
+	// user gets the error, and the partial thinking stays in the panel.
+	if streamErr == nil {
+		msg.Content = promoteParkedAnswer(msg.Content, channel, channel, msg.ToolCalls, msg.ThinkParked)
+	}
 
 	out := &llm.Response{
 		Choices: []llm.Choice{{Message: msg, FinishReason: finishReason, TruncatedToolNames: truncatedTools, TruncatedToolArgs: truncatedToolArgs}},

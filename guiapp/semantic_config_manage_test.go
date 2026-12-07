@@ -183,9 +183,18 @@ func TestTrustedConfigThinkingModeVocabulary(t *testing.T) {
 	if !ok {
 		t.Fatalf("config schema has no thinking_mode property: %#v", properties)
 	}
+	// The canonical set is the shared one — auto/low/high/max/none — and the
+	// agent-service surface advertises the very same five names, so a model
+	// that learned the vocabulary on one host can use it on the other.
+	canonical := corelib.GlobalThinkingModeOptions()
 	enum, ok := thinking["enum"].([]string)
-	if !ok || len(enum) != 2 {
-		t.Fatalf("thinking_mode must advertise the canonical pair, got %#v", thinking["enum"])
+	if !ok || len(enum) != len(canonical) {
+		t.Fatalf("thinking_mode must advertise auto/low/high/max/none, got %#v", thinking["enum"])
+	}
+	for i, name := range canonical {
+		if enum[i] != name {
+			t.Fatalf("thinking_mode enum = %#v, want %#v", enum, canonical)
+		}
 	}
 	for _, name := range enum {
 		mode, ok := semanticTrustedConfigThinkingMode(name)
@@ -194,12 +203,21 @@ func TestTrustedConfigThinkingModeVocabulary(t *testing.T) {
 		}
 	}
 	// The shared set: legacy spellings accepted on both hosts, not advertised.
-	for _, sent := range []string{"true", "1", "false", "none", "on", "disable", "auto", ""} {
+	for _, sent := range []string{"true", "1", "false", "enabled", "disabled", "off", "on", "enable", "disable", "none", "auto", ""} {
 		if _, ok := semanticTrustedConfigThinkingMode(sent); !ok {
 			t.Fatalf("enumless-but-valid spelling %q must stay accepted by the shared parser", sent)
 		}
 	}
-	for _, invented := range []string{"zhipu", "high", "medium"} {
+	advertised := map[string]bool{}
+	for _, name := range enum {
+		advertised[name] = true
+	}
+	for _, legacy := range []string{"true", "1", "false", "enabled", "disabled", "off", "on", "enable", "disable"} {
+		if advertised[legacy] {
+			t.Fatalf("legacy spelling %q must stay accepted but unadvertised", legacy)
+		}
+	}
+	for _, invented := range []string{"zhipu", "medium", "turbo"} {
 		_, err := administerConfigThinkingModeProbe(t, invented)
 		if err == nil || !strings.Contains(err.Error(), "trusted_config_thinking_mode_rejected") {
 			t.Fatalf("mode %q = %v, want trusted_config_thinking_mode_rejected", invented, err)

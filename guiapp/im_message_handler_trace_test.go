@@ -433,6 +433,9 @@ func TestRunAgentLoop_EstimatesTokenUsageWhenStreamOmitsUsage(t *testing.T) {
 	defer server.Close()
 
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -1246,6 +1249,9 @@ func TestRunAgentLoop_StreamDoneFiresForToolOnlyAndBonusRounds(t *testing.T) {
 	defer server.Close()
 
 	app := &App{testHomeDir: tempHome}
+	// Release the lazily opened sqlite stores: Windows keeps the file handle
+	// alive after the test, and the temp dir cannot be removed without this.
+	t.Cleanup(func() { closeAppLazilyOpenedStores(app) })
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
