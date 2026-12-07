@@ -697,6 +697,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 原实现用 `llm.WithRequestTrace` **整体替换**继承到的 trace，只留下顾问自己的 `Caller`，`owner`/`request_id`/`loop` 全空。调度器因此记 `trace_gap`，同一回合的用量被拆到两个 owner，按回合的诊断也无法把顾问调用和发起它的那一轮对上。
 - 修复：回调上保留本回合的 trace（`llmRoundTrace`），在整个迭代内有效——工具正是在请求结束之后才执行，回合身份只能由它承担。顾问请求继承 `owner`/`request_id`/`loop_id`/`iteration`，只把 `Caller` 标成自己的 `coding-advisor`；没有回合时回退到 loop 身份（`Runtime.PolicyOwnerID` → `UserID`，`Runtime.RequestID`，loop id）。
 - 用例 `TestCodingAdvisorRequestTraceInheritsTheRoundTrace` 覆盖三条路径：回合 trace、存活租约槽、无回合时的 loop 身份回退。
+- 用例 `TestCodingAdvisorCapturesTheRoundTraceFromTheRequestContext` 走**真实捕获路径**：经 `LLMRequestContext` 建立请求上下文后，回调上留下的就是该回合的 trace。顾问用例在 `-race` 下通过，且工具执行与回合请求同属一个 goroutine（`corelib/agent` 的工具批次是循环内串行执行），新字段不存在并发写。
 
 
 

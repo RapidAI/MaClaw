@@ -469,6 +469,36 @@ func TestCodingAdvisorRequestTraceInheritsTheRoundTrace(t *testing.T) {
 	}
 }
 
+// The round trace is captured where the round's request context is built.
+// The advisor tool runs AFTER that request finished, so this capture is the
+// only place that still knows which iteration asked for the consultation.
+func TestCodingAdvisorCapturesTheRoundTraceFromTheRequestContext(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	loop := NewLoopContext("loop-3", 3, nil)
+	loop.UserID = "user-3"
+	loop.Runtime = RuntimeContext{PolicyOwnerID: "owner-3", RequestID: "req-3"}
+	cb.subagent.loopCtx = loop
+
+	_, finish, err := cb.LLMRequestContext(3)
+	if err != nil {
+		t.Fatalf("LLMRequestContext: %v", err)
+	}
+	defer finish(nil)
+
+	captured := cb.llmRoundTrace
+	if captured.Caller != "coding-subagent" || captured.OwnerID != "owner-3" ||
+		captured.RequestID != "req-3" || captured.LoopID != "loop-3" || captured.Iteration != 3 {
+		t.Fatalf("captured round trace = %+v", captured)
+	}
+
+	// The advisor inherits the captured round and renames only the caller.
+	trace := cb.codingAdvisorRequestTrace()
+	if trace.Caller != "coding-advisor" || trace.OwnerID != "owner-3" ||
+		trace.RequestID != "req-3" || trace.LoopID != "loop-3" || trace.Iteration != 3 {
+		t.Fatalf("advisor trace from the captured round = %+v", trace)
+	}
+}
+
 // A consultation that cannot run must NOT fail the coding task. The advisor
 // is advisory: the quality gate counts a rejected dynamic tool as a task
 // failure, so recording the advisor's own failure would fail the task over an
