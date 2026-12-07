@@ -58,6 +58,7 @@ func TestPickSiteTabMatchesTheSiteRoot(t *testing.T) {
 // A tab another run opened belongs to that run.
 func TestPickSiteTabSkipsAnotherRunsTab(t *testing.T) {
 	NoteRunTab("bot-x", "run-other", "tab-other")
+	t.Cleanup(func() { EndRunTabs("run-other") })
 	pages := []TargetInfo{
 		{ID: "tab-other", Type: "page", URL: "https://www.jd.com/"},
 		{ID: "tab-mine", Type: "page", URL: "https://www.jd.com/other"},

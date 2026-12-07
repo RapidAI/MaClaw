@@ -16,6 +16,7 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 		"chromium-browser https://m.jd.com",
 		"firefox https://www.jd.com",
 		"maclaw-browser https://www.jd.com",
+		"browser https://www.jd.com",
 		"nohup chromium --user-data-dir=/tmp/x https://m.jd.com &",
 		"timeout 60 chromium https://www.jd.com",
 		"sudo -u root chromium https://www.jd.com",
@@ -56,6 +57,24 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 	} {
 		if err := desktopRefuseBrowserLaunch(cmd); err != nil {
 			t.Fatalf("%q refused: %v", cmd, err)
+		}
+	}
+}
+
+// The guard must not keep a word list of its own: every program the
+// platform knows as a browser has to be refused here too, or a second
+// browser finds its way back in through the next program name.
+func TestDesktopRefuseBrowserLaunchCoversThePlatformBrowserList(t *testing.T) {
+	for _, program := range []string{
+		"chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+		"chrome", "firefox", "firefox-esr", "maclaw-browser", "x-www-browser",
+		"sensible-browser", "browser",
+	} {
+		if !desktopIsBrowserProgram(program) {
+			t.Fatalf("%q should be a browser program for the platform", program)
+		}
+		if err := desktopRefuseBrowserLaunch(program + " https://www.jd.com"); err == nil {
+			t.Fatalf("%q was not refused", program)
 		}
 	}
 }

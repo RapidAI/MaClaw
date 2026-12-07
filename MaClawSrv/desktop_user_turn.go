@@ -300,15 +300,29 @@ func desktopRefuseInputInjection(command string) error {
 	return nil
 }
 
-// desktopBrowserPrograms are the browsers the desktop already runs. A second
-// one has no login, no gates and no takeover: it opens a scratch profile, the
-// site answers with a login wall, and its window keeps reloading in front of
-// the person while the run burns its actions on a page nobody is reading.
-var desktopBrowserPrograms = map[string]bool{
-	"chromium": true, "chromium-browser": true, "google-chrome": true,
-	"google-chrome-stable": true, "chrome": true, "chromedriver": true,
-	"msedge": true, "microsoft-edge": true, "firefox": true, "firefox-esr": true,
-	"maclaw-browser": true, "x-www-browser": true, "sensible-browser": true,
+// desktopSecondBrowserProgram reports whether a program starts a browser of
+// its own.
+//
+// The platform already knows which programs are browsers:
+// desktopIsBrowserProgram is what turns an app_open of a browser into a
+// navigate, and corelib/desktop.openProgramBlocked refuses the same names.
+// The guard reuses that word list instead of keeping a second one that can
+// drift away from it.
+//
+// A second browser has no login, no gate and no takeover: it opens a scratch
+// profile, the site answers with a login wall, and its window keeps reloading
+// in front of the person while the run burns its actions on a page nobody is
+// reading. The desktop's own browser is the supervised one, and the run drives
+// it with navigate/probe/click.
+func desktopSecondBrowserProgram(base string) bool {
+	if desktopIsBrowserProgram(base) {
+		return true
+	}
+	switch base {
+	case "chromedriver", "msedge", "microsoft-edge":
+		return true
+	}
+	return false
 }
 
 // desktopBrowserLaunchWrappers still run a program: the browser is what they
@@ -375,7 +389,7 @@ func desktopSegmentStartsBrowser(segment string) bool {
 		return false
 	}
 	base := desktopProgramBase(fields[0])
-	if desktopBrowserPrograms[base] {
+	if desktopSecondBrowserProgram(base) {
 		if len(fields) > 1 && desktopBrowserHarmlessFlags[fields[1]] {
 			return false
 		}
