@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Coding model menu (审查/编码模型) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* #App only carries the theme tokens here; product layout rules key off
+         #App and must not be fought in a preview. */
+      .cmmp-page { box-sizing: border-box; padding: 32px 40px 64px; display: flex; flex-direction: column; gap: 320px; width: 100%; }
+      .cmmp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 0 0 10px 2px; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/codingModelMenuPreview.tsx" type="module"></script>
+</body>
+</html>
