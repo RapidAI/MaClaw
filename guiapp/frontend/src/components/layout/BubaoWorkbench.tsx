@@ -20,6 +20,7 @@ import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { noteBubaoReturnTask } from "./bubaoReturn";
+import { refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
@@ -974,24 +975,43 @@ export function BubaoWorkbench({
                 }
             }
         }
-        if (result.effects.includes("schedule") && plan.hour != null && plan.minute != null) {
+        if (result.effects.includes("schedule") && ((plan.hour != null && plan.minute != null) || (plan.intervalMinutes ?? 0) > 0)) {
+            // An interval task (每10分钟) repeats on a grid anchored at the
+            // clock the scheduler defaults to midnight; a clock task keeps its
+            // own time. Same arg shape as ArmDesktopBotSchedule: the interval
+            // owns the cadence, the clock only anchors it.
+            const interval = plan.intervalMinutes ?? 0;
+            const hasClock = plan.hour != null && plan.minute != null;
             try {
                 // -1 is the scheduler's every-day sentinel, same as the schedule panel.
                 const id = await CreateScheduledTask(
                     plan.name,
                     plan.goal,
-                    plan.hour,
-                    plan.minute,
+                    hasClock ? (plan.hour as number) : 0,
+                    hasClock ? (plan.minute as number) : 0,
                     -1,
                     -1,
-                    0,
+                    interval,
                     "",
                     "",
                     "process",
                 );
-                if (id) attachStewardScheduleId(task.id, String(id));
+                if (id) {
+                    attachStewardScheduleId(task.id, String(id));
+                    // Manager.Add does not broadcast scheduled-tasks-changed;
+                    // the schedule section must not wait for the next event.
+                    void refreshBubaoSchedules();
+                }
+                else if (task.id) {
+                    // No id with no error is not a schedule either; say so on
+                    // the row instead of leaving a phantom 待处理 card.
+                    applyStewardTaskStatus(task.id, "需要处理");
+                }
             } catch {
-                // The row stays 待处理 even when the scheduler rejects the slot.
+                // The scheduler refused the slot. The row must not read as a
+                // waiting schedule: 需要处理 is the truthful word, and the
+                // schedule list will not list what does not exist.
+                applyStewardTaskStatus(task.id, "需要处理");
             }
         }
         if (result.effects.includes("pause")) {
@@ -1513,7 +1533,6 @@ export function BubaoWorkbench({
                                 title={windowHideLabel(lang ?? "")}
                                 onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
                                 onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
-                                onDoubleClick={stopWindowControlEvent}
                             >
                                 <WindowCloseIcon />
                             </button>

@@ -1184,7 +1184,7 @@ describe('布宝工作台', () => {
         try {
             await openWorkbench();
             // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+            fireEvent.keyDown(document, { key: 'Escape' });
             expect(screen.queryByTestId('bubao-cover')).toBeNull();
             expect(keys).not.toContain('ai_assistant_project_tab_histories');
             expect(keys).not.toContain(LEGACY_TASK_LIST_ORDER_STORAGE_KEY);
@@ -1201,7 +1201,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
         await openWorkbench();
         expect(getBubaoCoverOpen()).toBe(true);
         // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         expect(getBubaoCoverOpen()).toBe(false);
         // defaultOpen 的宿主一挂载就发布「开着」（useLayoutEffect，首帧前
         // 落地）；卸载要收回，否则切走 AI 标签页后标题条还以为自己盖着布宝。
@@ -1314,7 +1314,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
     it('stays closed once the default cover is dismissed', () => {
         const desk = renderDesk({ defaultOpen: true });
         // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         // 之后的普通重渲染（任务列表刷新等）不得把盖子重新盖上：
         // 「默认」只管这一次启动。
@@ -1331,7 +1331,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
         expect(toggle).toHaveAttribute('aria-pressed', 'false');
         expect(window.localStorage.getItem(BUBAO_VOICE_STORAGE_KEY)).toBe('off');
         // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         await openWorkbench();
         expect(screen.getByTestId('bubao-voice-toggle')).toHaveAttribute('aria-pressed', 'false');
@@ -1384,7 +1384,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
         expect(setBubaoPetWorkingMock).toHaveBeenLastCalledWith(false);
         expect(setBubaoPetWorkingMock).toHaveBeenCalledTimes(2);
         // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         expect(setBubaoPetWorkingMock).toHaveBeenCalledTimes(2);
     });
 
@@ -2147,7 +2147,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
             sendDraft('安排周报');
             await taskByGoal('安排周报');
             // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+            fireEvent.keyDown(document, { key: 'Escape' });
             await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
             // 盖子关着的时候任务跑完了。汇报要攒着，不能跟着界面一起没了。
             act(() => {
@@ -2531,7 +2531,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
             // 归零不是把计数关掉：盖子再关上，下一条还没说出口的汇报要重新
             // 点亮角标。
             // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+            fireEvent.keyDown(document, { key: 'Escape' });
             await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
             act(() => {
                 captured.handler?.(reportPayload('run-2'));
@@ -2615,7 +2615,7 @@ fireEvent.keyDown(document, { key: 'Escape' });
         await taskByGoal('安排周报');
         expect(screen.getAllByTestId('bubao-user').length).toBe(1);
         // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
-fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         await openWorkbench();
         expect(screen.getAllByTestId('bubao-user').length).toBe(1);

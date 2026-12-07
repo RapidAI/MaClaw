@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
+import { useDialog } from "../CustomDialog";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { localizeText } from "../../i18n";
 import { getPetSkinOption } from "../petSkins";
@@ -17,6 +19,18 @@ import {
     type BubaoFileFilter,
     type BubaoSavedPet,
 } from "./bubaoBoard";
+import {
+    bubaoScheduleNext,
+    bubaoScheduleStatus,
+    bubaoScheduleWhen,
+    deleteBubaoSchedule,
+    getBubaoSchedules,
+    pauseBubaoSchedule,
+    refreshBubaoSchedules,
+    resumeBubaoSchedule,
+    subscribeBubaoSchedules,
+    type BubaoScheduleRow,
+} from "./bubaoSchedules";
 import type { StewardFile, StewardTask } from "./bubaoSteward";
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
@@ -177,9 +191,30 @@ export function BubaoBoardPanel({
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
     const [endedOpen, setEndedOpen] = useState<Record<string, boolean>>({});
     const [fileFilter, setFileFilter] = useState<Record<string, BubaoFileFilter>>({});
+    const [scheduleBusyId, setScheduleBusyId] = useState("");
+    const dialog = useDialog();
+
+    // 定时任务是调度器的只读视图：打开面板先取一次快照，之后靠
+    // scheduled-tasks-changed 跟住别处（工作台创建、设置面板、agent 工具）
+    // 的变化。退订用 EventsOn 自己的返回值 —— EventsOff(事件名) 会把
+    // App 角标等别的订阅者一起摘掉。
+    const schedules = useSyncExternalStore(subscribeBubaoSchedules, getBubaoSchedules, getBubaoSchedules);
+    useEffect(() => {
+        void refreshBubaoSchedules();
+        return EventsOn("scheduled-tasks-changed", () => {
+            void refreshBubaoSchedules();
+        });
+    }, []);
 
     const cards = useMemo(() => buildCards(rows, catalog), [rows, catalog]);
     const needle = query.trim().toLowerCase();
+    const visibleSchedules = useMemo(() => {
+        if (!needle) return schedules;
+        return schedules.filter((row) => (
+            row.name.toLowerCase().includes(needle)
+            || row.action.toLowerCase().includes(needle)
+        ));
+    }, [schedules, needle]);
     const visible = useMemo(() => {
         if (!needle) return cards;
         return cards.filter((card) => (
@@ -278,6 +313,98 @@ export function BubaoBoardPanel({
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
                     </button>
                 )}
+            </li>
+        );
+    };
+
+    /** 定时任务行的动作。互斥锁只拦连点：一次点击要么整行走完要么报错，
+     * 行的真实状态以 refresh 回来的快照为准。 */
+    async function toggleSchedule(row: BubaoScheduleRow) {
+        if (scheduleBusyId) return;
+        setScheduleBusyId(row.id);
+        try {
+            if (row.status === "paused") await resumeBubaoSchedule(row.id);
+            else await pauseBubaoSchedule(row.id);
+        } catch {
+            // refreshBubaoSchedules shows the scheduler's own truth.
+        } finally {
+            setScheduleBusyId("");
+        }
+    }
+
+    async function removeSchedule(row: BubaoScheduleRow) {
+        if (scheduleBusyId) return;
+        // 删除结束的是一条还会再执行的排期，问一句再动手。
+        const confirmed = await dialog.showConfirm(
+            localizeText(
+                lang,
+                `Delete the scheduled task "${row.name || row.action}"? It stops firing.`,
+                `删除定时任务「${row.name || row.action}」？之后它不再执行。`,
+                `刪除定時任務「${row.name || row.action}」？之後它不再執行。`,
+            ),
+            localizeText(lang, "Delete scheduled task", "删除定时任务", "刪除定時任務"),
+            { confirmVariant: "danger" },
+        );
+        if (!confirmed) return;
+        setScheduleBusyId(row.id);
+        try {
+            await deleteBubaoSchedule(row.id);
+        } catch {
+            // refreshBubaoSchedules shows the scheduler's own truth.
+        } finally {
+            setScheduleBusyId("");
+        }
+    }
+
+    const renderSchedule = (row: BubaoScheduleRow) => {
+        const status = bubaoScheduleStatus(row);
+        const tone = bubaoStatusTone(status);
+        const paused = row.status === "paused";
+        const busy = scheduleBusyId === row.id;
+        const next = bubaoScheduleNext(row, lang);
+        const when = bubaoScheduleWhen(row, lang);
+        const name = row.name || row.action;
+        return (
+            <li
+                key={row.id}
+                className="bubao-sched"
+                data-testid="bubao-schedule"
+                data-id={row.id}
+                data-status={status}
+                data-raw-status={row.status}
+                data-when={when}
+                data-next={next || undefined}
+                data-busy={busy ? "true" : undefined}
+            >
+                <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
+                <span className="bubao-sched__name" title={row.action && row.action !== name ? row.action : undefined}>{name}</span>
+                <span className="bubao-sched__when" title={when}>{when}</span>
+                {next ? <span className="bubao-sched__next">{next}</span> : null}
+                <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(status, lang)}</span>
+                <span className="bubao-sched__actions">
+                    <button
+                        type="button"
+                        className="bubao-sched__btn"
+                        data-testid="bubao-schedule-pause"
+                        aria-label={localizeText(lang, paused ? `Resume "${name}"` : `Pause "${name}"`, paused ? `恢复「${name}」` : `暂停「${name}」`, paused ? `恢復「${name}」` : `暫停「${name}」`)}
+                        title={localizeText(lang, paused ? "Resume" : "Pause", paused ? "恢复" : "暂停", paused ? "恢復" : "暫停")}
+                        disabled={busy}
+                        onClick={() => void toggleSchedule(row)}
+                    >
+                        <AssistantInputIcon name={paused ? "play" : "pause"} size={12} />
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-sched__btn bubao-sched__btn--danger"
+                        data-testid="bubao-schedule-delete"
+                        aria-label={localizeText(lang, `Delete "${name}"`, `删除「${name}」`, `刪除「${name}」`)}
+                        title={localizeText(lang, "Delete", "删除", "刪除")}
+                        disabled={busy}
+                        onClick={() => void removeSchedule(row)}
+                    >
+                        <AssistantInputIcon name="trash" size={12} />
+                    </button>
+                </span>
             </li>
         );
     };
@@ -413,6 +540,7 @@ export function BubaoBoardPanel({
     const runningTitle = localizeText(lang, "Running", "进行中", "進行中");
     const waitingTitle = localizeText(lang, "Waiting", "待处理", "待處理");
     const settledTitle = localizeText(lang, "Finished", "已结束", "已結束");
+    const scheduleTitle = localizeText(lang, "Scheduled", "定时任务", "定時任務");
     const boardTitle = localizeText(lang, "Tasks", "任务", "任務");
     const searchLabel = localizeText(lang, "Search tasks", "搜索任务", "搜尋任務");
 
@@ -468,7 +596,7 @@ export function BubaoBoardPanel({
                         <span>{localizeText(lang, "New task", "新建任务", "新建任務")}</span>
                     </button>
                 </div>
-            ) : visible.length === 0 ? (
+            ) : visible.length === 0 && visibleSchedules.length === 0 ? (
                 <p className="bubao-board__empty" data-testid="bubao-board-no-match">
                     {localizeText(lang, "No task matches", "没有匹配的任务", "沒有符合的任務")}
                 </p>
@@ -478,6 +606,14 @@ export function BubaoBoardPanel({
                     {renderSection("waiting", waitingTitle)}
                     {renderSection("settled", settledTitle)}
                 </>
+            )}
+            {visibleSchedules.length > 0 && (
+                <section className="bubao-board__section" data-section="scheduled" data-testid="bubao-schedule-section">
+                    <h3 className="bubao-board__section-title">{scheduleTitle}</h3>
+                    <ul className="bubao-board__sched-list">
+                        {visibleSchedules.map((row) => renderSchedule(row))}
+                    </ul>
+                </section>
             )}
         </aside>
     );

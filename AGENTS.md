@@ -658,6 +658,19 @@ router 才跟人说话）。
   `remoteChat` 与 warmup 分支没有。点按钮 = `clearBubaoReturnTask()` +
   `EVENT_OPEN_BUBAO_WORKBENCH`；工作台从任何路径重新打开（宿主 `onOpen`）
   也会清掉 —— 已经在布宝这边了，就不存在「归家」这条路。
+- **工作台右上角的窗口控制对（2026-12-07）**：×＝隐藏窗口（实为
+  `WindowHide`，与主标题条/其它 agent 界面同款；盖子**不**跟着关 ——
+  窗口再显示时工作台还在原地，进行中状态不清），□＝最大化/还原
+  （借 AI 面板的窗口机制 `handleAIPanelMaximizeToggle`，与
+  `aiPanelMaximized` 同源；盖子只存在于 `ai` 页签，共用是安全的）。
+  **×不再关闭盖子**：盖子的收起走 Escape、底下页签激活、板面任务行、
+  新建向导事件（都进 `requestClose`），与远端盖子「无关闭按钮」的先例
+  一致，不要把「关闭盖子」的 × 加回来。顶栏双击＝最大化切换（与
+  `AssistantTitleBar` 同款）；顶栏所有按钮 `onDoubleClick` 一律
+  `stopWindowControlEvent`，连点不能把最大化也翻一遍。测试里点
+  `bubao-close` 关盖子的老写法已迁到 Escape（确认框在顶上时用
+  `EVENT_OPEN_NEW_TASK_WIZARD`，Escape 只会取消确认）。宿主没传回调
+  （预览/测试）时两个按钮都不渲染，渲染条件与其它 agent 界面一致。
 
 ## 布宝的自我改进：结果不达标就自己改 (guiapp)
 

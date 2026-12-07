@@ -2235,6 +2235,82 @@
     background: color-mix(in srgb, var(--theme-warning, #aa5d05) 10%, transparent);
     color: var(--theme-warning, #aa5d05);
 }
+/* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
+   依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
+   点击目标，动作就是两个图标按钮。 */
+.bubao-board__sched-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.bubao-sched {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-md, 10px);
+    background: var(--theme-surface, #fff);
+}
+.bubao-sched__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+.bubao-sched__when {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.bubao-sched__next {
+    flex: 0 0 auto;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.714em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.bubao-sched__actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 2px;
+}
+.bubao-sched__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+}
+.bubao-sched__btn:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-sched__btn:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-sched__btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.bubao-sched__btn--danger:hover {
+    color: var(--theme-danger, #dc1f25);
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+}
 @media (max-width: 1024px) {
     .bubao-board { width: 264px; flex-basis: 264px; }
 }
