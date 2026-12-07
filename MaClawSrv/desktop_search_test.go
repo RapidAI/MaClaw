@@ -68,6 +68,7 @@ func TestDesktopSearchUsesTheStoredEngineOrder(t *testing.T) {
 }
 
 func TestDesktopSearchSkipsEnginesTheRuntimeCannotRun(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	previousAPI := desktopAPIEngineSearch
@@ -103,9 +104,10 @@ func TestDesktopSearchSkipsEnginesTheRuntimeCannotRun(t *testing.T) {
 	if apiCalls != 0 {
 		t.Fatalf("the key-less API engine was called %d times", apiCalls)
 	}
-	// The stored list held baidu only; the DuckDuckGo net is the last
-	// resort, so it still runs when the stored engine returns nothing.
-	if len(pageCalls) != 2 || !strings.Contains(pageCalls[0], "baidu.com") || !strings.Contains(pageCalls[1], "duckduckgo.com") {
+	// The stored list held baidu only, and baidu is a runtime engine: the
+	// desktop's network is asked for the DuckDuckGo net, the last resort
+	// that still runs when the stored engine returns nothing.
+	if len(pageCalls) != 1 || !strings.Contains(pageCalls[0], "duckduckgo.com") {
 		t.Fatalf("page calls = %#v", pageCalls)
 	}
 }
@@ -113,30 +115,117 @@ func TestDesktopSearchSkipsEnginesTheRuntimeCannotRun(t *testing.T) {
 func TestDesktopSearchWithoutAStoredStrategyUsesBingFirst(t *testing.T) {
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
+	previousRuntime := desktopRuntimeSearch
 	t.Cleanup(func() {
 		desktopUserSearchStrategy = previousStrategy
 		desktopRemoteHTTP = previousHTTP
+		desktopRuntimeSearch = previousRuntime
 	})
 
 	var pageCalls []string
+	var runtimeCalls []string
 	desktopUserSearchStrategy = nil
+	desktopRuntimeSearch = func(_ context.Context, _ string, engine desktopSearchEngine) ([]desktop.SearchHit, error) {
+		runtimeCalls = append(runtimeCalls, engine.id)
+		return []desktop.SearchHit{{Title: "Baidu result", URL: "https://baidu.example/1"}}, nil
+	}
 	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
 		pageCalls = append(pageCalls, rawURL)
+		return `<ol id="b_results"><li class="b_algo"><h2><a href="https://go.dev/">The Go Programming Language</a></h2></li></ol>`, 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	// Bing answers through the desktop's network, so the person’s own
+	// network and proxy shape the answer and the runtime is not asked.
+	if len(pageCalls) != 1 || !strings.Contains(pageCalls[0], "cn.bing.com") {
+		t.Fatalf("page calls = %#v", pageCalls)
+	}
+	if len(runtimeCalls) != 0 {
+		t.Fatalf("runtime calls = %#v", runtimeCalls)
+	}
+	if !strings.Contains(out, "https://go.dev/") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestDesktopSearchFallsBackToBaiduWhenBingIsBlocked(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	previousRuntime := desktopRuntimeSearch
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+		desktopRuntimeSearch = previousRuntime
+	})
+
+	var pageCalls []string
+	var runtimeCalls []string
+	desktopUserSearchStrategy = nil
+	desktopRuntimeSearch = func(_ context.Context, _ string, engine desktopSearchEngine) ([]desktop.SearchHit, error) {
+		runtimeCalls = append(runtimeCalls, engine.id)
+		return []desktop.SearchHit{{Title: "Baidu result", URL: "https://baidu.example/1"}}, nil
+	}
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		pageCalls = append(pageCalls, rawURL)
+		if strings.Contains(rawURL, "bing.com") {
+			return "<html><head><title>Just a moment...</title></head><body>captcha</body></html>", 200, "text/html", nil
+		}
 		return "<html></html>", 200, "text/html", nil
 	}
 
-	if _, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang"); err != nil {
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
 		t.Fatalf("desktopSearch: %v", err)
 	}
-	if len(pageCalls) != 3 {
-		t.Fatalf("page calls = %#v, want bing, baidu and the duckduckgo net", pageCalls)
+	if !strings.Contains(out, "https://baidu.example/1") {
+		t.Fatalf("output = %q", out)
 	}
-	if !strings.Contains(pageCalls[0], "bing.com") || !strings.Contains(pageCalls[1], "baidu.com") {
+	// The desktop’s network was blocked, so the runtime asked 百度 for
+	// the answer instead.
+	if len(runtimeCalls) != 1 || runtimeCalls[0] != "baidu" {
+		t.Fatalf("runtime calls = %#v", runtimeCalls)
+	}
+	if len(pageCalls) != 1 || !strings.Contains(pageCalls[0], "cn.bing.com") {
 		t.Fatalf("page calls = %#v", pageCalls)
 	}
 }
 
-func TestDesktopSearchReadsTheRuntimeEnginePage(t *testing.T) {
+func TestDesktopSearchNamesTheRuntimeWhenTheRuntimeEngineFails(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	previousRuntime := desktopRuntimeSearch
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+		desktopRuntimeSearch = previousRuntime
+	})
+
+	desktopUserSearchStrategy = nil
+	// The desktop’s network answers, but its pages carry no result.
+	desktopRemoteHTTP = func(context.Context, string, string, string) (string, int, string, error) {
+		return "<html></html>", 200, "text/html", nil
+	}
+	desktopRuntimeSearch = func(context.Context, string, desktopSearchEngine) ([]desktop.SearchHit, error) {
+		return nil, fmt.Errorf("Baidu returned no parseable results (possibly captcha page)")
+	}
+
+	_, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err == nil {
+		t.Fatal("a search that could not run must be an error, not an empty result set")
+	}
+	if !strings.Contains(err.Error(), "the runtime") {
+		t.Fatalf("the error must name the runtime that ran the search: %v", err)
+	}
+	if strings.Contains(err.Error(), "this desktop's network") {
+		t.Fatalf("the error must not blame the desktop’s network for a runtime failure: %v", err)
+	}
+}
+
+func TestDesktopSearchAsksTheSamePageTheRuntimeAsks(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -169,6 +258,7 @@ func TestDesktopSearchReadsTheRuntimeEnginePage(t *testing.T) {
 }
 
 func TestDesktopSearchReportsAFailedSearch(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -194,6 +284,7 @@ func TestDesktopSearchReportsAFailedSearch(t *testing.T) {
 }
 
 func TestDesktopSearchReportsAnEmptyPage(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -219,6 +310,7 @@ func TestDesktopSearchReportsAnEmptyPage(t *testing.T) {
 }
 
 func TestDesktopSearchSurfacesTheWakeFault(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -244,6 +336,7 @@ func TestDesktopSearchSurfacesTheWakeFault(t *testing.T) {
 }
 
 func TestDesktopSearchNamesTheSecurityCheck(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -253,8 +346,8 @@ func TestDesktopSearchNamesTheSecurityCheck(t *testing.T) {
 
 	desktopUserSearchStrategy = nil
 	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
-		if strings.Contains(rawURL, "baidu.com") {
-			return "<html><head><title>百度安全验证</title></head><body>captcha</body></html>", 200, "text/html", nil
+		if strings.Contains(rawURL, "bing.com") {
+			return "<html><head><title>Just a moment...</title></head><body>captcha</body></html>", 200, "text/html", nil
 		}
 		return "<html></html>", 200, "text/html", nil
 	}
@@ -272,6 +365,7 @@ func TestDesktopSearchNamesTheSecurityCheck(t *testing.T) {
 }
 
 func TestDesktopSearchNamesALayoutDrift(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP
 	t.Cleanup(func() {
@@ -297,6 +391,16 @@ func TestDesktopSearchNamesALayoutDrift(t *testing.T) {
 	if strings.Contains(out, "returned no results") {
 		t.Fatalf("a page that could not be read must not read as an empty result set: %q", out)
 	}
+}
+
+// desktopTestNoRuntimeSearch keeps the runtime-side engine out of the
+// network. A test that wants it stubs desktopRuntimeSearch itself.
+func desktopTestNoRuntimeSearch() func() {
+	previous := desktopRuntimeSearch
+	desktopRuntimeSearch = func(context.Context, string, desktopSearchEngine) ([]desktop.SearchHit, error) {
+		return nil, nil
+	}
+	return func() { desktopRuntimeSearch = previous }
 }
 
 func TestDesktopStoredSearchStrategyNeedsAStoredStrategy(t *testing.T) {

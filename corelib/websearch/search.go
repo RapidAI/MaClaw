@@ -2024,32 +2024,12 @@ func parseBingResults(html string, maxResults int) []SearchResult {
 // Baidu direct HTML search (no API key required)
 // ---------------------------------------------------------------------------
 
+// searchBaiduDirect searches Baidu's old mobile page. Baidu answers a
+// desktop agent with a security check page, so the desktop result page is
+// not an option; the mobile page answers with results and carries the same
+// result markup.
 func searchBaiduDirect(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
-	return searchBaiduDirectWithBaseURL(ctx, query, maxResults, defaultBaiduSearchURL)
-}
-
-func searchBaiduDirectWithBaseURL(ctx context.Context, query string, maxResults int, baseURL string) ([]SearchResult, error) {
-	// Baidu requires a valid BAIDUID cookie to avoid redirect to verification page.
-	// Fetch one dynamically by hitting the homepage first.
-	cookie := acquireBaiduCookie(ctx)
-
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = defaultBaiduSearchURL
-	}
-	searchURL, err := appendSearchURLQuery(baseURL, url.Values{"wd": {query}, "rn": {fmt.Sprintf("%d", maxResults)}})
-	if err != nil {
-		return nil, err
-	}
-	html, err := fetchRawHTMLWithChain(ctx, searchURL, map[string]string{"Cookie": cookie})
-	if err != nil {
-		return nil, err
-	}
-
-	results := parseBaiduResults(html, maxResults)
-	if len(results) == 0 {
-		return nil, fmt.Errorf("Baidu returned no parseable results (possibly captcha page)")
-	}
-	return results, nil
+	return searchBaiduMobilePage(ctx, query, maxResults, baiduMobileSearchURL)
 }
 
 func appendSearchURLQuery(baseURL string, values url.Values) (string, error) {
@@ -2068,75 +2048,8 @@ func appendSearchURLQuery(baseURL string, values url.Values) (string, error) {
 	return u.String(), nil
 }
 
-// baiduCookie caches a dynamically acquired BAIDUID cookie to avoid
-// hitting baidu.com homepage on every search request.
-var (
-	baiduCookieMu    sync.Mutex
-	baiduCookieValue string
-	baiduCookieTime  time.Time
-)
-
+// baiduCookieTTL is how long one acquired Baidu cookie is reused.
 const baiduCookieTTL = 30 * time.Minute
-
-// acquireBaiduCookie returns a cached or freshly obtained BAIDUID cookie string.
-// If the homepage request fails, returns a static fallback cookie.
-func acquireBaiduCookie(ctx context.Context) string {
-	const fallbackCookie = "BAIDUID=0000000000000000:FG=1"
-
-	baiduCookieMu.Lock()
-	if baiduCookieValue != "" && time.Since(baiduCookieTime) < baiduCookieTTL {
-		cached := baiduCookieValue
-		baiduCookieMu.Unlock()
-		return cached
-	}
-	// Hold lock during fetch to prevent concurrent duplicate requests.
-	// The fetch has its own 3s timeout so it won't block long.
-	defer baiduCookieMu.Unlock()
-
-	// If the parent context has very little time left, use fallback immediately.
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 1*time.Second {
-		return fallbackCookie
-	}
-
-	// Fetch homepage to get Set-Cookie headers
-	cookieCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(cookieCtx, http.MethodGet, "https://www.baidu.com/", nil)
-	if err != nil {
-		return fallbackCookie
-	}
-	req.Header.Set("User-Agent", pickUserAgent())
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-
-	resp, err := httpClient().Do(req)
-	if err != nil {
-		return fallbackCookie
-	}
-	defer resp.Body.Close()
-	// Drain body to allow connection reuse
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-
-	// Extract all Set-Cookie values and build a cookie header
-	var cookies []string
-	for _, setCookie := range resp.Header["Set-Cookie"] {
-		// Take just the name=value part (before the first ';')
-		parts := strings.SplitN(setCookie, ";", 2)
-		if len(parts) > 0 && strings.Contains(parts[0], "=") {
-			cookies = append(cookies, strings.TrimSpace(parts[0]))
-		}
-	}
-
-	cookie := strings.Join(cookies, "; ")
-	if cookie == "" {
-		cookie = fallbackCookie
-	}
-
-	baiduCookieValue = cookie
-	baiduCookieTime = time.Now()
-	return cookie
-}
 
 // parseBaiduResults extracts search results from Baidu's HTML response.
 // Baidu uses <div class="result ..."> or <div class="c-container"> for each result,

@@ -47,6 +47,14 @@ func TestLiveSearchBaidu(t *testing.T) {
 	liveSearchAttempt(t, "baidu", searchBaiduDirect)
 }
 
+// TestLiveSearchBaiduRuntimePage is the exact path the desktop bot takes for
+// 百度: the runtime asks Baidu's old mobile page for it.
+func TestLiveSearchBaiduRuntimePage(t *testing.T) {
+	liveSearchAttempt(t, "baidu-runtime-page", func(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
+		return SearchEnginePage(ctx, "baidu", query, maxResults)
+	})
+}
+
 // TestLiveSearchFallbackChain exercises the full provider-failure path:
 // a dead provider must degrade to a working direct endpoint.
 func TestLiveSearchFallbackChain(t *testing.T) {

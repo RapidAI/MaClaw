@@ -24,6 +24,10 @@ const desktopSearchMaxResults = 8
 // test can answer without reaching a provider.
 var desktopAPIEngineSearch = desktopSearchWithAPIEngine
 
+// desktopRuntimeSearch fetches one free engine's page from the runtime. It
+// is a variable so a test can answer without reaching the network.
+var desktopRuntimeSearch = desktopSearchWithRuntimeEngine
+
 // desktopSearchEngine is one engine the bot may search with.
 type desktopSearchEngine struct {
 	id        string
@@ -31,6 +35,12 @@ type desktopSearchEngine struct {
 	transport string
 	apiKey    string
 	baseURL   string
+	// runtimeFetch asks the runtime for the engine's page instead of the
+	// desktop's network. Baidu is one: it answers a desktop agent with a
+	// security check page, and only its old mobile page answers with
+	// results. The container cannot present that agent, and the page is
+	// larger than the container's fetch cap.
+	runtimeFetch bool
 }
 
 // desktopSearchAttempt is what one engine answered. Telling "the page
@@ -55,7 +65,11 @@ type desktopSearchRun struct {
 	drift      bool
 	engineName string
 	lastErr    error
-	wakeErr    error
+	// lastErrSource names where the failed search ran: this desktop's
+	// network, or the runtime that asked an engine the desktop cannot.
+	// The bot must not claim a source it did not use.
+	lastErrSource string
+	wakeErr       error
 }
 
 // desktopSearch runs the owner's configured engines in order. The free HTML
@@ -92,7 +106,11 @@ func desktopSearch(ctx context.Context, tenantID, userID, query string) (string,
 		return "", run.wakeErr
 	}
 	if run.lastErr != nil {
-		return "", fmt.Errorf("search failed on this desktop's network: %w", run.lastErr)
+		source := run.lastErrSource
+		if source == "" {
+			source = "this desktop's network"
+		}
+		return "", fmt.Errorf("search failed on %s: %w", source, run.lastErr)
 	}
 	if run.blocked {
 		return fmt.Sprintf("Search %q was blocked by %s's security check on this desktop's network (HTTP %d). The engine answered with a check page, not with results.", run.query, run.engineName, run.status), nil
@@ -126,6 +144,7 @@ func (r *desktopSearchRun) record(engine desktopSearchEngine, attempt desktopSea
 		}
 		if r.lastErr == nil {
 			r.lastErr = attempt.err
+			r.lastErrSource = attempt.source
 		}
 		return "", false
 	case attempt.blocked:
@@ -170,11 +189,12 @@ func desktopSearchEngines(tenantID, userID string) []desktopSearchEngine {
 					continue
 				}
 				engines = append(engines, desktopSearchEngine{
-					id:        engine.ID,
-					name:      desktopSearchEngineName(engine.ID),
-					transport: engine.Transport,
-					apiKey:    engine.APIKey,
-					baseURL:   engine.BaseURL,
+					id:           engine.ID,
+					name:         desktopSearchEngineName(engine.ID),
+					transport:    engine.Transport,
+					apiKey:       engine.APIKey,
+					baseURL:      engine.BaseURL,
+					runtimeFetch: desktopEngineRuntimeFetch(engine.ID),
 				})
 			}
 			if len(engines) > 0 {
@@ -182,12 +202,34 @@ func desktopSearchEngines(tenantID, userID string) []desktopSearchEngine {
 			}
 		}
 	}
-	// The default free engines: Bing and 百度 first, DuckDuckGo as the net.
+	// The default free engines: Bing first, 百度 second. Bing is asked
+	// through the desktop's network, so the person's own network and proxy
+	// shape the answer. 百度 answers a desktop agent with a security check
+	// page, so the runtime asks its old mobile page for it instead.
+	// DuckDuckGo is the net: it runs only when neither answered.
 	return []desktopSearchEngine{
 		{id: "bing_cn", name: "Bing", transport: corelib.WebSearchTransportHTTPHTML},
-		{id: "baidu", name: "百度", transport: corelib.WebSearchTransportHTTPHTML},
-		{id: "duckduckgo", name: "DuckDuckGo", transport: corelib.WebSearchTransportHTTPHTML},
+		{id: "baidu", name: "百度", transport: corelib.WebSearchTransportHTTPHTML, runtimeFetch: true},
 	}
+}
+
+// desktopEngineRuntimeFetch reports whether an engine's page must be asked
+// for by the runtime instead of the desktop's network.
+func desktopEngineRuntimeFetch(engineID string) bool {
+	return strings.EqualFold(strings.TrimSpace(engineID), "baidu")
+}
+
+// desktopSearchWithRuntimeEngine fetches one engine's page from the runtime.
+func desktopSearchWithRuntimeEngine(ctx context.Context, query string, engine desktopSearchEngine) ([]desktop.SearchHit, error) {
+	results, err := websearch.SearchEnginePage(ctx, engine.id, query, desktopSearchMaxResults)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]desktop.SearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, desktop.SearchHit{Title: result.Title, URL: result.URL})
+	}
+	return hits, nil
 }
 
 // desktopSearchEngineName is the display name of one catalog engine.
@@ -202,25 +244,32 @@ func desktopSearchEngineName(engineID string) string {
 // hits came from: the desktop network for a free engine, the engine itself
 // for a paid API call.
 func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string, engine desktopSearchEngine) desktopSearchAttempt {
+	if engine.runtimeFetch {
+		hits, err := desktopRuntimeSearch(ctx, query, engine)
+		if err != nil {
+			return desktopSearchAttempt{err: err, source: "the runtime"}
+		}
+		return desktopSearchAttempt{hits: hits, source: engine.name}
+	}
 	if engine.transport == corelib.WebSearchTransportAPI {
 		hits, err := desktopAPIEngineSearch(ctx, query, engine)
 		if err != nil {
-			return desktopSearchAttempt{err: err}
+			return desktopSearchAttempt{err: err, source: "the runtime"}
 		}
 		return desktopSearchAttempt{hits: hits, source: engine.name}
 	}
 	link, err := desktopSearchPageURL(engine.id, query)
 	if err != nil {
-		return desktopSearchAttempt{err: err}
+		return desktopSearchAttempt{err: err, source: "this desktop's network"}
 	}
 	body, status, _, err := desktopContainerHTTP(ctx, tenantID, userID, link)
 	if err != nil {
-		return desktopSearchAttempt{status: status, err: err}
+		return desktopSearchAttempt{status: status, err: err, source: "this desktop's network"}
 	}
 	if strings.TrimSpace(body) == "" {
 		// The fetch answered, but no page came back. That is a failed
 		// fetch, not a web with nothing to say.
-		return desktopSearchAttempt{status: status, err: fmt.Errorf("the search page came back empty (HTTP %d)", status)}
+		return desktopSearchAttempt{status: status, err: fmt.Errorf("the search page came back empty (HTTP %d)", status), source: "this desktop's network"}
 	}
 	if websearch.BodyContainsAntiBotMarker([]byte(body)) {
 		return desktopSearchAttempt{status: status, blocked: true, source: "this desktop's network"}
@@ -241,6 +290,9 @@ func desktopSearchPageURL(engineID, query string) (string, error) {
 	case "bing_cn":
 		return websearch.BingSearchURL(query, desktopSearchMaxResults)
 	case "baidu":
+		// 百度 never reaches this path: its desktop page answers a
+		// desktop agent with a security check, so the runtime asks its
+		// old mobile page for it (desktopEngineRuntimeFetch).
 		return websearch.BaiduSearchURL(query, desktopSearchMaxResults)
 	case "duckduckgo":
 		return websearch.DuckDuckGoSearchURL(query, desktopSearchMaxResults)

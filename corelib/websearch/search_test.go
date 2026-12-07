@@ -21,6 +21,7 @@ func disableBingBaidu(t *testing.T) func() {
 	t.Helper()
 	origBing := defaultBingSearchURL
 	origBaidu := defaultBaiduSearchURL
+	origBaiduMobile := baiduMobileSearchURL
 	origLastGood := lastGoodEndpointName
 
 	unavailableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +29,7 @@ func disableBingBaidu(t *testing.T) func() {
 	}))
 	defaultBingSearchURL = unavailableServer.URL
 	defaultBaiduSearchURL = unavailableServer.URL
+	baiduMobileSearchURL = unavailableServer.URL
 	lastGoodEndpointMu.Lock()
 	lastGoodEndpointName = ""
 	lastGoodEndpointMu.Unlock()
@@ -35,6 +37,7 @@ func disableBingBaidu(t *testing.T) func() {
 	return func() {
 		defaultBingSearchURL = origBing
 		defaultBaiduSearchURL = origBaidu
+		baiduMobileSearchURL = origBaiduMobile
 		lastGoodEndpointMu.Lock()
 		lastGoodEndpointName = origLastGood
 		lastGoodEndpointMu.Unlock()

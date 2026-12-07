@@ -1101,12 +1101,8 @@ func TestBaiduCaptchaRedirectTriggersEscalation(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	orig := defaultBaiduSearchURL
-	defaultBaiduSearchURL = srv.URL + "/s"
-	t.Cleanup(func() { defaultBaiduSearchURL = orig })
-
-	if _, err := searchBaiduDirect(context.Background(), "golang", 3); err != nil {
-		t.Fatalf("searchBaiduDirect: %v", err)
+	if _, err := searchBaiduMobilePage(context.Background(), "golang", 3, srv.URL+"/s"); err != nil {
+		t.Fatalf("searchBaiduMobilePage: %v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got < 2 {
 		t.Fatalf("expected captcha redirect to trigger escalation, got %d /s requests", got)
@@ -1147,7 +1143,7 @@ func TestFallbackChainUsesBrowserSearchHook(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &defaultLegacySearchURL} {
+	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &baiduMobileSearchURL, &defaultLegacySearchURL} {
 		orig := *p
 		*p = srv.URL
 		t.Cleanup(func() { *p = orig })
@@ -1187,7 +1183,7 @@ func TestFallbackChainPrefersConfiguredBrowserForNamedSite(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &defaultLegacySearchURL} {
+	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &baiduMobileSearchURL, &defaultLegacySearchURL} {
 		orig := *p
 		*p = srv.URL
 		t.Cleanup(func() { *p = orig })
@@ -1224,7 +1220,7 @@ func TestFallbackChainTriesSecondBrowserWhenNamedSiteStillMissing(t *testing.T) 
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &defaultLegacySearchURL} {
+	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &baiduMobileSearchURL, &defaultLegacySearchURL} {
 		orig := *p
 		*p = srv.URL
 		t.Cleanup(func() { *p = orig })
@@ -1261,7 +1257,7 @@ func TestFallbackChainHonorsRegisteredStrategy(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &defaultLegacySearchURL} {
+	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &baiduMobileSearchURL, &defaultLegacySearchURL} {
 		orig := *p
 		*p = srv.URL
 		t.Cleanup(func() { *p = orig })
@@ -1305,7 +1301,7 @@ func TestFallbackChainSkipsBrowserWhenStrategyDisablesIt(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &defaultLegacySearchURL} {
+	for _, p := range []*string{&defaultBingSearchURL, &defaultBaiduSearchURL, &baiduMobileSearchURL, &defaultLegacySearchURL} {
 		orig := *p
 		*p = srv.URL
 		t.Cleanup(func() { *p = orig })
