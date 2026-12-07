@@ -66,8 +66,8 @@ export function taskModelPairEqual(
 }
 
 /**
- * taskModelPairIdentical is the EXACT pair check the advisor needs: same
- * provider profile and same model id, compared case-insensitively.
+ * taskModelPairIdentical is the EXACT pair check the advisor needs: the same
+ * identity and the same model, compared case-insensitively.
  *
  * The backend compares the MATERIALIZED pair (endpoint + model) with
  * strings.EqualFold, so a pair that differs only in case is the same model
@@ -75,22 +75,52 @@ export function taskModelPairEqual(
  * "the advisor cannot add a second view" warning exactly where the advisor
  * is a model talking to itself.
  *
+ * The identity is whatever the caller compares on: the endpoint URL when
+ * both profiles carry one (the backend's own key), otherwise the provider
+ * profile id.
+ *
  * Unlike taskModelPairEqual this applies NO capability-band tolerance: two
  * models of one band are two models, not one model.
  */
 export function taskModelPairIdentical(
-    providerId: string | undefined,
+    identity: string | undefined,
     model: string | undefined,
-    otherProviderId: string | undefined,
+    otherIdentity: string | undefined,
     otherModel: string | undefined,
 ): boolean {
-    const leftProvider = String(providerId || "").trim().toLowerCase();
-    const rightProvider = String(otherProviderId || "").trim().toLowerCase();
-    if (!leftProvider || leftProvider !== rightProvider) return false;
+    const leftIdentity = String(identity || "").trim().toLowerCase();
+    const rightIdentity = String(otherIdentity || "").trim().toLowerCase();
+    if (!leftIdentity || leftIdentity !== rightIdentity) return false;
     const left = String(model || "").trim().toLowerCase();
     const right = String(otherModel || "").trim().toLowerCase();
     if (!left || !right) return false;
     return left === right;
+}
+
+/**
+ * taskModelSamePair answers whether the coding pair and the review pair are
+ * the same model, the way the backend answers it.
+ *
+ * The backend compares the MATERIALIZED endpoint plus the model name. Two
+ * DIFFERENT provider profiles can point at the same endpoint, and only the
+ * endpoint tells the backend they are one model. So the endpoint is the
+ * identity whenever both sides carry one; the provider profile id is the
+ * fallback for a profile with no URL.
+ */
+export function taskModelSamePair(
+    codingEndpoint: string | undefined,
+    codingProviderId: string | undefined,
+    codingModel: string | undefined,
+    reviewEndpoint: string | undefined,
+    reviewProviderId: string | undefined,
+    reviewModel: string | undefined,
+): boolean {
+    const leftEndpoint = String(codingEndpoint || "").trim();
+    const rightEndpoint = String(reviewEndpoint || "").trim();
+    const byEndpoint = leftEndpoint !== "" && rightEndpoint !== "";
+    const leftIdentity = byEndpoint ? leftEndpoint : String(codingProviderId || "").trim();
+    const rightIdentity = byEndpoint ? rightEndpoint : String(reviewProviderId || "").trim();
+    return taskModelPairIdentical(leftIdentity, codingModel, rightIdentity, reviewModel);
 }
 
 export function providerNameFor(providers: TaskModelProvider[] | undefined, providerId: string | undefined): string {

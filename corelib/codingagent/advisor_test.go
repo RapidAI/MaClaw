@@ -61,6 +61,30 @@ func TestTruncateAdvisorAdviceCapsTheLength(t *testing.T) {
 	}
 }
 
+// The advisor contract mirrors the reference advisor: the four trigger
+// moments, the three-section answer, the scope discipline (no invented
+// process) and the rule that only the user's own messages are requirements.
+func TestAdvisorContractMatchesTheReferenceTriggersAndPrinciples(t *testing.T) {
+	section := AdvisorToolPromptSection()
+	for _, want := range []string{"动手前", "卡住时", "准备换方向时", "认为完成时"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("the trigger list dropped %q:\n%s", want, section)
+		}
+	}
+	prompt := AdvisorSystemPrompt()
+	for _, want := range []string{
+		"需求核对",
+		"风险与验证方法",
+		"对之前建议的跟进",
+		"用户没有提过的流程",
+		"标为可疑",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("the advisor contract dropped %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestAdvisorSystemPromptForbidsAuthorityClaims(t *testing.T) {
 	prompt := AdvisorSystemPrompt()
 	for _, want := range []string{"看不到文件", "不能运行命令", "没有授权能力"} {

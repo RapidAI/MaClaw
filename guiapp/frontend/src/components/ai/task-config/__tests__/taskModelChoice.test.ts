@@ -11,6 +11,7 @@ import {
     listedModelsWithCurrent,
     taskModelPairEqual,
     taskModelPairIdentical,
+    taskModelSamePair,
 } from '../taskModelChoice';
 
 describe('taskModelChoice', () => {
@@ -35,6 +36,24 @@ describe('taskModelChoice', () => {
         // An empty side is never a match.
         expect(taskModelPairIdentical('local', '', 'local', 'gpt-4o')).toBe(false);
         expect(taskModelPairIdentical('', 'gpt-4o', 'local', 'gpt-4o')).toBe(false);
+    });
+
+    it('compares the endpoint first, the way the backend compares the materialized pair', () => {
+        // Two different provider profiles can point at the same endpoint.
+        // Only the endpoint tells the backend they are one model, so the menu
+        // must not call them different models.
+        expect(taskModelSamePair('https://api.x/v1', 'profile-a', 'gpt-4o', 'https://api.x/v1', 'profile-b', 'gpt-4o')).toBe(true);
+        // The same profile id with a different endpoint is a different pair.
+        expect(taskModelSamePair('https://api.x/v1', 'profile-a', 'gpt-4o', 'https://api.y/v1', 'profile-a', 'gpt-4o')).toBe(false);
+        // The same endpoint with a different model is a different pair.
+        expect(taskModelSamePair('https://api.x/v1', 'profile-a', 'gpt-4o', 'https://api.x/v1', 'profile-a', 'gpt-4o-mini')).toBe(false);
+        // Without an endpoint the provider profile id is the identity.
+        expect(taskModelSamePair('', 'profile-a', 'gpt-4o', '', 'profile-a', 'gpt-4o')).toBe(true);
+        expect(taskModelSamePair('', 'profile-a', 'gpt-4o', '', 'profile-b', 'gpt-4o')).toBe(false);
+        // A profile with no URL falls back to the profile id on BOTH sides,
+        // so the comparison stays on one identity instead of mixing an
+        // endpoint with an id.
+        expect(taskModelSamePair('', 'profile-a', 'gpt-4o', 'https://api.x/v1', 'profile-a', 'gpt-4o')).toBe(true);
     });
 
     it('reads the panel snapshot and follows the row for the task type', () => {

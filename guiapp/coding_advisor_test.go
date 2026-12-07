@@ -257,6 +257,31 @@ func TestCodingAdvisorPromptSectionMatchesTheRenderedTool(t *testing.T) {
 	}
 }
 
+// The advisor must land on the review slot on the PRODUCTION path, not
+// only through the test hook: with no hook installed, the advisor's pair is
+// the one the review role resolves. The locked read-only child resolves the
+// same role, so the advisor inherits the review pin without a third slot.
+func TestCodingAdvisorResolvesTheReviewSlotWithoutTheTestHook(t *testing.T) {
+	prevModel := codingAdvisorModelForCall
+	prevChild := codingReviewModelForChild
+	codingAdvisorModelForCall = nil
+	codingReviewModelForChild = nil
+	t.Cleanup(func() {
+		codingAdvisorModelForCall = prevModel
+		codingReviewModelForChild = prevChild
+	})
+
+	app := newProjectSearchTestApp(t)
+	handler := &IMMessageHandler{app: app}
+	const owner = "owner-1"
+
+	got := codingAdvisorLLMConfig(handler, owner)
+	want := handler.codingPlanLLMConfigForSession(owner)
+	if got.URL != want.URL || got.Model != want.Model {
+		t.Fatalf("advisor pair = %+v, review slot = %+v", got, want)
+	}
+}
+
 func TestCodingAdvisorConsultsTheReviewModelAndReturnsTheAdvice(t *testing.T) {
 	stub := codingAdvisorStubServer(t, "1) 需求核对：已满足\n2) 风险：请跑 go test\n3) 跟进：无", 0)
 	cb := codingAdvisorTestCallbacks(t, stub, "review-model")

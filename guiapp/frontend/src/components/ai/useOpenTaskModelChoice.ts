@@ -10,7 +10,7 @@ import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { localizeText } from "./aiAssistantI18n";
 import { normalizeProjectSessionPath } from "./assistantSessionPath";
 import { defaultModelForQuickProvider } from "./assistantQuickModelMenu";
-import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual, taskModelPairIdentical } from "./task-config/taskModelChoice";
+import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual, taskModelSamePair } from "./task-config/taskModelChoice";
 
 export interface OpenTaskModelBinding {
     providers: SidebarLLMProviderSummary[];
@@ -591,14 +591,16 @@ export function useOpenTaskModelChoice(args: {
     // The advisor runs on the review slot. A coding pair that equals the
     // review pair means the advisor answers with the very model this turn
     // already uses, so it cannot add an independent view.
-    // The identity is the exact provider + model id, because that is what the
-    // backend compares (materialized endpoint + model, case-folded). A
-    // band-tolerant comparison would report two different models of one
-    // family as "the same model" and the backend would then contradict the
-    // menu; taskModelPairIdentical folds case for the same reason the
-    // backend does.
+    // The backend compares the MATERIALIZED endpoint plus the model name, so
+    // the menu compares the endpoint too: two DIFFERENT provider profiles can
+    // point at the same endpoint, and only the endpoint tells the backend
+    // they are one model. The provider id is the fallback for a profile that
+    // carries no URL.
+    // taskModelPairIdentical folds case for the same reason the backend does
+    // and applies NO capability-band tolerance: two models of one family are
+    // two models, not one model.
     const codingSameAsReview = codingFollows
-        || taskModelPairIdentical(codingProviderId || providerId, codingModel, providerId, model);
+        || taskModelSamePair(codingProvider?.url, codingProviderId, codingModel, currentProvider?.url, providerId, model);
     const codingSuffix = codingChipSuffix(
         codingProviderId,
         codingProvider?.name || choice?.codingProviderName || "",
