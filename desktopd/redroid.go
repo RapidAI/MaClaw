@@ -248,6 +248,10 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 		return fmt.Errorf("%w: %s", ErrDocker, err.Error())
 	}
 	resolved.BinderFSPath = binder
+	// A redroid container has no /etc/resolv.conf of its own. Naming the
+	// resolvers here gives the container one for its whole life; the
+	// running container is repaired below.
+	resolved.DNSServers = s.redroidDNSServers()
 	args, err := desktop.RedroidRunArgs(resolved, bind)
 	if err != nil {
 		return err
@@ -334,6 +338,11 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 	if err := s.applyRedroidProxy(ctx, resolved.ADBPort); err != nil {
 		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
 	}
+	// The resolver list of a container that was created before the
+	// resolvers were configured. A failure here must not fail the open.
+	if err := s.applyRedroidDNS(ctx, resolved.Container, s.redroidDNSServers()); err != nil {
+		log.Printf("[desktopd] redroid dns: %s: %v", resolved.Container, err)
+	}
 	// Official F-Droid is best-effort and must not sit on this return. A dial
 	// timeout to f-droid.org is about 30s and would eat the caller's open
 	// budget before redroid ready is logged. The install starts after the
@@ -343,6 +352,9 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 	// download must not sit on this return. It also replaces the device's
 	// own on-screen keyboard, which would otherwise cover the picture.
 	s.scheduleRedroidADBKeyboard(resolved.ADBPort)
+	// The browser is what lets the bot do a web task on the device: an
+	// Android desktop has no Chromium and no CDP.
+	s.scheduleRedroidBrowser(resolved.ADBPort)
 	return nil
 }
 
@@ -856,6 +868,26 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
 	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
 		return nil, false, nil
+	}
+	// A container that was recreated under the same adb port comes up
+	// without an adb session. The touch would fail with "device not
+	// found"; the connect is retried first, the same way the screenshot
+	// does it.
+	if !s.redroidADBReady(spec, view) {
+		retry := spec
+		if retry.DesktopType == "" {
+			retry.DesktopType = view.DesktopType
+		}
+		if retry.Orientation == "" {
+			retry.Orientation = string(view.Orientation)
+		}
+		if err := s.ensureRedroidADB(ctx, retry); err != nil {
+			return nil, true, err
+		}
+		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
+		if !ok {
+			return nil, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+		}
 	}
 	action, _ := request["action"].(string)
 	var adbArgs []string

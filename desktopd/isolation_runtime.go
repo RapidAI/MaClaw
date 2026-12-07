@@ -622,6 +622,7 @@ func (s *Service) finishRedroidIsolation(ctx context.Context, resolved desktop.R
 	}
 	s.scheduleRedroidFDroid(resolved.ADBPort)
 	s.scheduleRedroidADBKeyboard(resolved.ADBPort)
+	s.scheduleRedroidBrowser(resolved.ADBPort)
 	return nil
 }
 

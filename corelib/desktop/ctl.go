@@ -74,13 +74,18 @@ const (
 
 	// CtlAndroidInput is one human touch on a phone or tablet bot's screen,
 	// injected over adb (tap, swipe, text, keyevent). desktopd answers it
-	// itself for a redroid container; it never reaches the Linux supervisor,
-	// and a bot never sends it — the human viewer routes do.
+	// itself for a redroid container; it never reaches the Linux supervisor.
+	// The bot's own tablet sends it through the desktop tool (MaClawSrv ->
+	// Hub -> desktopd), and the human viewer sends it too. The desktop MCP
+	// server does not: that path always drives the owner's shared Linux
+	// desktop, which has no device to touch.
 	CtlAndroidInput = "android_input"
 )
 
-// IsCtlHubOnlyOp reports whether op may be sent only by the Hub, never by a
-// bot through MCP: the view hold ops and the demo recording ops.
+// IsCtlHubOnlyOp reports whether op may not be sent through the desktop MCP
+// server: the view hold ops, the demo recording ops, and the touch op that
+// only makes sense on one specific device. The MCP path always drives the
+// owner's shared Linux desktop, so a touch there has no device to act on.
 func IsCtlHubOnlyOp(op string) bool {
 	switch op {
 	case CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput:
