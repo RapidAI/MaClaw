@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,7 +37,6 @@ CREATE TABLE IF NOT EXISTS bubao_chat_messages (
     report_json TEXT,
     PRIMARY KEY(location, position)
 );
-CREATE INDEX IF NOT EXISTS idx_bubao_chat_messages_id ON bubao_chat_messages(message_id);
 `
 
 type bubaoChatStateDatabase struct {
@@ -114,7 +114,11 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 	}
 	state.LastSeq = lastSeq
 	if spokenKeys != "" {
-		_ = json.Unmarshal([]byte(spokenKeys), &state.SpokenKeys)
+		if err := json.Unmarshal([]byte(spokenKeys), &state.SpokenKeys); err != nil {
+			// 名册读不懂就当没有：只影响「清屏后不许复活」这一道保险，
+			// 不该让它拖垮整个存档。记一笔，别静默。
+			log.Printf("[bubao] chat state spoken keys unreadable: %v", err)
+		}
 	}
 	state.Messages, err = loadBubaoChatMessageRows(db, bubaoChatHotLocation)
 	if err != nil {
@@ -144,9 +148,12 @@ func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, 
 		if reportJSON.Valid && reportJSON.String != "" {
 			report := &BubaoChatReportRow{}
 			if err := json.Unmarshal([]byte(reportJSON.String), report); err != nil {
-				return nil, fmt.Errorf("decode bubao chat report: %w", err)
+				// 一条读不懂的报告不拖垮整个存档：气泡还在，卡片内容丢，
+				// 记一笔。整个加载失败等于一屏空白，代价远大于一张卡片。
+				log.Printf("[bubao] chat state unreadable report dropped: %v", err)
+			} else {
+				row.Report = report
 			}
-			row.Report = report
 		}
 		out = append(out, row)
 	}

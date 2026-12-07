@@ -167,6 +167,13 @@ export function hydrateBubaoChatFromBackend(): void {
                 spokenReportKeys.length = 0;
                 spokenReportKeySet.clear();
                 for (const key of spoken) rememberSpokenReportKey(key);
+                // 存档里的汇报气泡本身也进名册：键名册滚出 200 条之后，
+                // 早期汇报的键不在名册里 —— 清屏加重复投递还能靠气泡
+                // 本身把同一件事复活。名册从气泡补齐，这道保险才完整。
+                for (const row of [...(state.messages || []), ...(state.archived || [])]) {
+                    const key = (row.report?.key || "").trim();
+                    if (key) rememberSpokenReportKey(key);
+                }
                 seq = Math.max(seq, state.lastSeq || 0);
                 for (const row of state.messages || []) seq = Math.max(seq, row.id || 0);
                 for (const row of state.archived || []) seq = Math.max(seq, row.id || 0);
@@ -179,6 +186,22 @@ export function hydrateBubaoChatFromBackend(): void {
                     messages = (state.messages || []).map((row) => ({ ...row }));
                     archived = (state.archived || []).map((row) => ({ ...row }));
                     cleared = !!state.cleared;
+                    // 与水合期消息撞号的存档行重编号：本轮的新会话 seq 从 1
+                    // 起数，存档的 id 也是从 1 起数的 —— 不重编号就会出现
+                    // 两条同 id 的气泡（React key 撞车，改写也会打错行）。
+                    // 调用方手里握着的是水合期那条的 id，所以让存档行让路。
+                    if (arrived.length > 0) {
+                        const arrivedIds = new Set(arrived.map((row) => row.id));
+                        if (messages.some((row) => arrivedIds.has(row.id)) || archived.some((row) => arrivedIds.has(row.id))) {
+                            const renumber = (row: BubaoChatMessage): BubaoChatMessage => {
+                                if (!arrivedIds.has(row.id)) return row;
+                                seq += 1;
+                                return { ...row, id: seq };
+                            };
+                            messages = messages.map(renumber);
+                            archived = archived.map(renumber);
+                        }
+                    }
                 }
             }
             if (clearedDuringHydration) {

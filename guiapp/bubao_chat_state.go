@@ -33,6 +33,15 @@ const (
 	// turn every change into megabytes of writes. The limit is far above
 	// a real bubble.
 	bubaoChatPersistTextMaxRunes = 64 * 1024
+	// bubaoChatPersistAttachmentsCap bounds a report's file list. The
+	// backend caps its own reports at bubaoReportMaxAttachments; this is
+	// the store's guard against a hand-crafted or buggy payload turning
+	// one row into thousands of marshaled file entries.
+	bubaoChatPersistAttachmentsCap = 32
+	// bubaoChatPersistNameMaxRunes bounds one file name / path inside an
+	// attachment entry. A path is short; anything longer is a payload,
+	// not a location.
+	bubaoChatPersistNameMaxRunes = 512
 )
 
 // bubaoChatKnownRoles are the roles a transcript bubble may carry. The
@@ -106,7 +115,13 @@ func (a *App) LoadBubaoChatState() (BubaoChatState, error) {
 func (a *App) SaveBubaoChatState(state BubaoChatState) error {
 	bubaoChatStateMu.Lock()
 	defer bubaoChatStateMu.Unlock()
-	return a.saveBubaoChatStateLocked(state)
+	if err := a.saveBubaoChatStateLocked(state); err != nil {
+		// 前端把失败静默吞掉（聊天照旧活着），后端必须留一笔：
+		// 「重启后记录丢了」这类现场只能靠这条日志查。
+		log.Printf("[bubao] chat state save: %v", err)
+		return err
+	}
+	return nil
 }
 
 // normalizeBubaoChatState enforces the same caps the frontend store keeps,
@@ -114,12 +129,16 @@ func (a *App) SaveBubaoChatState(state BubaoChatState) error {
 func normalizeBubaoChatState(state BubaoChatState) BubaoChatState {
 	state.Messages = normalizeBubaoChatRows(state.Messages, bubaoChatPersistHotCap)
 	state.Archived = normalizeBubaoChatRows(state.Archived, bubaoChatPersistArchiveCap)
+	// 去重键名册照前端的 Set 语义：同键只留一条，留最早出现的那个。
+	seen := make(map[string]bool, len(state.SpokenKeys))
 	keys := make([]string, 0, len(state.SpokenKeys))
 	for _, key := range state.SpokenKeys {
 		key = strings.TrimSpace(key)
-		if key != "" {
-			keys = append(keys, key)
+		if key == "" || seen[key] {
+			continue
 		}
+		seen[key] = true
+		keys = append(keys, key)
 	}
 	if len(keys) > bubaoChatPersistSpokenKeysCap {
 		keys = keys[len(keys)-bubaoChatPersistSpokenKeysCap:]
@@ -131,7 +150,7 @@ func normalizeBubaoChatState(state BubaoChatState) BubaoChatState {
 	return state
 }
 
-func normalizeBubaoChatRows(rows []BubaoChatMessageRow, cap int) []BubaoChatMessageRow {
+func normalizeBubaoChatRows(rows []BubaoChatMessageRow, limit int) []BubaoChatMessageRow {
 	out := make([]BubaoChatMessageRow, 0, len(rows))
 	for _, row := range rows {
 		row.Role = strings.TrimSpace(row.Role)
@@ -146,14 +165,44 @@ func normalizeBubaoChatRows(rows []BubaoChatMessageRow, cap int) []BubaoChatMess
 			report.Text = truncateBubaoChatText(report.Text)
 			report.Conclusion = truncateBubaoChatText(report.Conclusion)
 			report.Body = truncateBubaoChatText(report.Body)
+			report.Attachments = normalizeBubaoChatAttachments(report.Attachments)
 			row.Report = &report
 		}
 		out = append(out, row)
 	}
-	if len(out) > cap {
-		out = out[len(out)-cap:]
+	if len(out) > limit {
+		out = out[len(out)-limit:]
 	}
 	return out
+}
+
+// normalizeBubaoChatAttachments caps a report's file list and trims the
+// file names and paths. A fresh slice, so the caller's own array and
+// entries stay untouched.
+func normalizeBubaoChatAttachments(attachments []BubaoAttachmentRow) []BubaoAttachmentRow {
+	if len(attachments) == 0 {
+		return attachments
+	}
+	if len(attachments) > bubaoChatPersistAttachmentsCap {
+		attachments = attachments[:bubaoChatPersistAttachmentsCap]
+	}
+	out := make([]BubaoAttachmentRow, 0, len(attachments))
+	for _, attachment := range attachments {
+		attachment.Name = clipBubaoChatRunes(attachment.Name, bubaoChatPersistNameMaxRunes)
+		attachment.Path = clipBubaoChatRunes(attachment.Path, bubaoChatPersistNameMaxRunes)
+		out = append(out, attachment)
+	}
+	return out
+}
+
+// clipBubaoChatRunes bounds a string by rune count, without the ellipsis:
+// a file name or path is metadata, not prose a user reads through.
+func clipBubaoChatRunes(text string, max int) string {
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	return string(runes[:max]) + "…"
 }
 
 // truncateBubaoChatText keeps one bubble within bounds. A long body is cut

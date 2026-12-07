@@ -11,6 +11,7 @@ import {
     resetBubaoChatForTests,
     setBubaoChatPersistBridgeForTests,
     updateBubaoChatMessage,
+    upsertBubaoChatReport,
     type BubaoChatPersistedState,
     BUBAO_CHAT_ARCHIVED_CAP,
     BUBAO_CHAT_HOT_MESSAGES,
@@ -117,6 +118,33 @@ describe('bubaoChat 存档', () => {
         expect(getBubaoChatMessages().find((row) => row.id === id)?.text).toBe('改写后的');
     });
 
+    it('水合期消息与存档撞号时，存档行让路重编号', async () => {
+        let release: (state: BubaoChatPersistedState) => void = () => {};
+        setBubaoChatPersistBridgeForTests({
+            load: () => new Promise<BubaoChatPersistedState>((resolve) => { release = resolve; }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        const id = appendBubaoChatMessage('user', '本轮新消息');
+        release({
+            messages: [
+                { role: 'user', text: '存档第一句', id },
+                { role: 'assistant', text: '存档第二句', id: 2 },
+            ],
+            archived: [{ role: 'user', text: '存档更早', id: 2 }],
+            spokenKeys: [],
+            cleared: false,
+            lastSeq: 2,
+        });
+        await vi.waitFor(() => expect(getBubaoChatMessages().some((row) => row.text === '本轮新消息')).toBe(true));
+        // 撞号的存档行换了号，水合期那条保住原 id：拿着旧 id 找气泡找的
+        // 是本轮这条，不是存档里同号的旧气泡。
+        expect(updateBubaoChatMessage(id, '本轮的改写')).toBe(true);
+        expect(getBubaoChatMessages().find((row) => row.id === id)?.text).toBe('本轮的改写');
+        const ids = [...getBubaoChatMessages(), ...getBubaoArchivedMessages()].map((row) => row.id);
+        expect(new Set(ids).size).toBe(ids.length);
+    });
+
     it('水合期间清了屏，旧状态不复活', async () => {
         let release: (state: BubaoChatPersistedState) => void = () => {};
         setBubaoChatPersistBridgeForTests({
@@ -175,5 +203,33 @@ describe('bubaoChat 存档', () => {
         expect(() => hydrateBubaoChatFromBackend()).not.toThrow();
         appendBubaoChatMessage('user', '还在');
         expect(getBubaoChatMessages().length).toBe(1);
+    });
+
+    it('存档里的汇报气泡也进名册：清屏加重复投递不复活', async () => {
+        // 键名册滚空了，但存档里还有带键的气泡：名册要靠气泡补齐，
+        // 否则清屏之后同键的重复投递会把同一件事复活。
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [{
+                    role: 'assistant',
+                    text: '「贪吃蛇」完成了。',
+                    id: 1,
+                    report: { reason: 'completed', projectPath: 'C:/t/snake', key: 'run1|completed', name: '贪吃蛇' },
+                }],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 1,
+            }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(1));
+        clearBubaoChat();
+        expect(upsertBubaoChatReport(
+            { reason: 'completed', projectPath: 'C:/t/snake', key: 'run1|completed', name: '贪吃蛇' },
+            '「贪吃蛇」完成了。',
+        )).toBe(-1);
+        expect(getBubaoChatMessages().length).toBe(0);
     });
 });

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,9 +130,11 @@ func TestBubaoChatStateNormalizeEnforcesCaps(t *testing.T) {
 	for i := 0; i < bubaoChatPersistArchiveCap+5; i++ {
 		archived = append(archived, BubaoChatMessageRow{ID: int64(i + 1), Role: "assistant", Text: "y"})
 	}
+	// 互异的键：封顶测的是数量上限，去重由
+	// TestBubaoChatStateDedupsSpokenKeys 单独测。
 	keys := make([]string, 0, bubaoChatPersistSpokenKeysCap+5)
 	for i := 0; i < bubaoChatPersistSpokenKeysCap+5; i++ {
-		keys = append(keys, "k")
+		keys = append(keys, fmt.Sprintf("k%d", i))
 	}
 	if err := app.SaveBubaoChatState(BubaoChatState{Messages: hot, Archived: archived, SpokenKeys: keys, LastSeq: 9999}); err != nil {
 		t.Fatalf("SaveBubaoChatState() error = %v", err)
@@ -266,6 +269,104 @@ func TestBubaoChatStateTruncatesARunawayBubble(t *testing.T) {
 	// 后端不改动调用方的结构。
 	if len([]rune(state.Messages[0].Text)) != bubaoChatPersistTextMaxRunes*2 {
 		t.Fatalf("the caller's own struct was modified")
+	}
+}
+
+// 一条读不懂的 report_json 不拖垮整个存档：气泡还在，卡片内容丢，
+// 加载不报错 —— 整个加载失败等于一屏空白，代价远大于一张卡片。
+func TestBubaoChatStateUnreadableReportDoesNotSinkTheTranscript(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	if err := app.SaveBubaoChatState(BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "user", Text: "问题"},
+			{ID: 2, Role: "assistant", Text: "回答", Report: &BubaoChatReportRow{Key: "k1", Body: "完整回答"}},
+		},
+		LastSeq: 2,
+	}); err != nil {
+		t.Fatalf("SaveBubaoChatState() error = %v", err)
+	}
+	// 直接把一条 report_json 改坏：绕过写侧的封顶与编码，模拟损坏。
+	bubaoChatStateMu.Lock()
+	db, err := app.bubaoChatStateDBLocked()
+	bubaoChatStateMu.Unlock()
+	if err != nil {
+		t.Fatalf("bubaoChatStateDBLocked() error = %v", err)
+	}
+	if _, err := db.Exec(`UPDATE bubao_chat_messages SET report_json='{oops' WHERE message_id=2`); err != nil {
+		t.Fatalf("corrupt report row: %v", err)
+	}
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() error = %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("the unreadable report sank the transcript: %#v", loaded.Messages)
+	}
+	if loaded.Messages[1].Report != nil {
+		t.Fatalf("the unreadable report survived: %#v", loaded.Messages[1].Report)
+	}
+	if loaded.Messages[1].Text != "回答" || loaded.Messages[0].Text != "问题" {
+		t.Fatalf("bubble texts lost: %#v", loaded.Messages)
+	}
+}
+
+// 汇报的产出物列表有数量与字符串护栏：一份失控的载荷不能把一行撑爆，
+// 调用方自己的结构也不许被改动。
+func TestBubaoChatStateCapsAttachments(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	attachments := make([]BubaoAttachmentRow, 0, bubaoChatPersistAttachmentsCap+20)
+	longPath := strings.Repeat("p", bubaoChatPersistNameMaxRunes*3)
+	for i := 0; i < bubaoChatPersistAttachmentsCap+20; i++ {
+		attachments = append(attachments, BubaoAttachmentRow{Name: longPath, Path: longPath})
+	}
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "assistant", Text: "交付了", Report: &BubaoChatReportRow{
+				Key:         "k1",
+				Attachments: attachments,
+				Total:       len(attachments),
+			}},
+		},
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("SaveBubaoChatState() error = %v", err)
+	}
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() error = %v", err)
+	}
+	report := loaded.Messages[0].Report
+	if report == nil || len(report.Attachments) != bubaoChatPersistAttachmentsCap {
+		t.Fatalf("attachments cap not applied: %#v", report)
+	}
+	if got := len([]rune(report.Attachments[0].Path)); got > bubaoChatPersistNameMaxRunes+1 {
+		t.Fatalf("attachment path not clipped: %d runes", got)
+	}
+	// 调用方的结构一个字节都没动。
+	if len(state.Messages[0].Report.Attachments) != bubaoChatPersistAttachmentsCap+20 {
+		t.Fatalf("the caller's own attachments were modified")
+	}
+	if len([]rune(state.Messages[0].Report.Attachments[0].Path)) != bubaoChatPersistNameMaxRunes*3 {
+		t.Fatalf("the caller's own attachment strings were modified")
+	}
+}
+
+// 去重键名册同键只留一条，封顶截断保住最近的。
+func TestBubaoChatStateDedupsSpokenKeys(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	keys := make([]string, 0, bubaoChatPersistSpokenKeysCap+10)
+	for i := 0; i < bubaoChatPersistSpokenKeysCap+10; i++ {
+		keys = append(keys, "dup")
+	}
+	if err := app.SaveBubaoChatState(BubaoChatState{SpokenKeys: keys, LastSeq: 1}); err != nil {
+		t.Fatalf("SaveBubaoChatState() error = %v", err)
+	}
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() error = %v", err)
+	}
+	if len(loaded.SpokenKeys) != 1 || loaded.SpokenKeys[0] != "dup" {
+		t.Fatalf("spoken keys not deduped: %#v", loaded.SpokenKeys)
 	}
 }
 

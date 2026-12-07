@@ -719,6 +719,39 @@ router 才跟人说话）。
   `bubaoReportEnabled` 这个缝把富汇报关掉，并且给 App 一个空的 `testHomeDir`：
   否则会读用户自己的配置、发出真的模型请求。
 
+## 布宝工作台的聊天存档 (guiapp)
+
+聊天气泡原本只活在模块级 store（`bubaoChat.ts`）：盖子卸载不丢，程序重启
+就没了。现在整份状态落进数据目录的 `bubao_chat_state.db`
+（`bubao_chat_state.go` / `bubao_chat_state_sqlite.go`，照
+`ai_assistant_ui_state.db` 的先例）。**localStorage 不接** —— WebView 的
+profile 可能被清掉，存那儿等于没存。
+
+- **前端是唯一写者**：汇报/回复/用户发言先进 store（去重、合并、改写都
+  在那儿发生），`SaveBubaoChatState` 400ms 防抖整表落盘，内容指纹没变不
+  重写；宿主挂载时 `hydrateBubaoChatFromBackend` 水合一次（模块级幂等，
+  宿主重挂不重装）。后端不自己写：写库只写前端去重、改写后的最终样子。
+- **水合期间落进来的消息按原 id 补回**（`restoreBubaoChatRow`）：措辞
+  定稿的改写拿着 id 找气泡，id 不能变。与存档撞号时（本轮 seq 从 1 起
+  数，存档也是）存档行让路重编号。水合期间清了屏：清屏的意图压过装载
+  回来的旧状态。
+- **清屏就是清屏，跨重启也算**：`cleared` 标志与「说过的汇报键」名册
+  一起落盘，重启后补发的富汇报不能把清屏前的气泡复活。名册不只存键
+  列表 —— 存档里带键的汇报气泡本身也回填进名册，键列表滚出 200 条后
+  这道保险不缺口。
+- `composing`（改写在途）不落盘；绑定缺失（预览页）读不到存档不是错误，
+  内存照旧。改动三处都要跟 store 同步：`appendBubaoChatRow` /
+  `updateBubaoChatMessage` / `clearBubaoChat` 里的持久化钩子。
+- 后端写侧护栏（`normalizeBubaoChatState`）：只收 user/assistant 两种
+  角色，行数封顶照前端（40/200/200），单条文本与汇报正文 64K 封顶
+  （头尾保留 + 「中间省略」标注），产出物列表封 32 条、文件名/路径
+  512 字 —— **不改调用方的结构**。一条读不懂的 report_json 只丢卡片
+  不拖垮整个存档。
+- 句柄生命周期照 `aiAssistantUIStateDB`：shutdown 与数据目录变更两处
+  钩子点 close（app.go），WAL，`testing.Testing()` 下 MaxIdleConns(0)。
+- 测试：`TestBubaoChatState*`（guiapp）、`bubaoChat.test.ts` 的
+  「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`）。
+
 ## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
 
 用户定案的样式（2026-12-05，按 MiniMax Code 截图改造，覆盖**所有**界面的
