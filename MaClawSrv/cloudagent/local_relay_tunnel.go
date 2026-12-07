@@ -30,6 +30,10 @@ type cloudRelayTunnel struct {
 	ctx context.Context
 	// lastUsed is when the tunnel last carried a connection.
 	lastUsed time.Time
+	// active counts the connections running on the tunnel. A tunnel with a
+	// live connection is never idle: a long session must not be cut off
+	// by the idle sweep.
+	active int
 }
 
 // cloudTunnelIdle is how long a tunnel may sit unused before its listener
@@ -88,6 +92,7 @@ func (c *cloudRelayTunnel) dialer(hubURL string) *localrelay.ConnDialer {
 // serve accepts connections and carries them over the bridge.
 func (c *cloudRelayTunnel) serve(ctx context.Context, hubURL string) {
 	if c.tunnel.Kind == localrelay.KindSocks {
+		go c.keepAlive(ctx)
 		_ = c.dialer(hubURL).ListenSocks(ctx, c.ln)
 		return
 	}
@@ -102,7 +107,8 @@ func (c *cloudRelayTunnel) serve(ctx context.Context, hubURL string) {
 
 func (c *cloudRelayTunnel) pipe(ctx context.Context, conn net.Conn, hubURL string) {
 	defer conn.Close()
-	c.touch()
+	c.beginUse()
+	defer c.endUse()
 	up, err := c.dialer(hubURL).Dial(ctx)
 	if err != nil {
 		return
@@ -183,14 +189,53 @@ func (c *cloudRelayTunnel) touch() {
 	c.mu.Unlock()
 }
 
-// idleFor reports whether the tunnel has been unused for that long.
+// idleFor reports whether the tunnel has been unused for that long. A
+// tunnel with a connection on it is never idle.
 func (c *cloudRelayTunnel) idleFor(d time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.active > 0 {
+		return false
+	}
 	if c.lastUsed.IsZero() {
 		return false
 	}
 	return time.Since(c.lastUsed) >= d
+}
+
+// beginUse marks a connection as running on this tunnel.
+func (c *cloudRelayTunnel) beginUse() {
+	c.mu.Lock()
+	c.active++
+	c.lastUsed = time.Now()
+	c.mu.Unlock()
+}
+
+// endUse marks the connection as finished.
+func (c *cloudRelayTunnel) endUse() {
+	c.mu.Lock()
+	if c.active > 0 {
+		c.active--
+	}
+	c.lastUsed = time.Now()
+	c.mu.Unlock()
+}
+
+// keepAlive marks the tunnel as used while its listener lives.
+//
+// A proxy connection never passes through this process, so the tunnel would
+// look idle; the model closes a proxy it opened.
+func (c *cloudRelayTunnel) keepAlive(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.touch()
+		}
+	}
 }
 
 // alive reports whether the tunnel still serves connections.
@@ -371,13 +416,15 @@ func cloudRestoreTunnels(ctx context.Context, rt *Runtime) {
 		if err != nil {
 			return err
 		}
-		ct := &cloudRelayTunnel{svc: svc, ident: ident, tunnel: t, ln: ln}
+		ct := &cloudRelayTunnel{svc: svc, ident: ident, tunnel: t, ln: ln, lastUsed: time.Now()}
 		tctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		ct.cancel = cancel
+		ct.ctx = tctx
 		cloudTunnelMu.Lock()
 		cloudTunnels[t.ID] = ct
 		cloudTunnelMu.Unlock()
 		go ct.serve(tctx, inst.meta.HubLoopback)
+		go ct.reap(tctx)
 		return nil
 	})
 }

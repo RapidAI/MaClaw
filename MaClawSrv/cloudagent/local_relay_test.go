@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/MaClawSrv/relayservice"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
@@ -169,5 +170,47 @@ func TestOneTunnelServesTheSameTarget(t *testing.T) {
 	other := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_2"}
 	if findCloudTunnel(other, "10.1.2.3", 22) != nil {
 		t.Fatal("another caller's tunnel was reused")
+	}
+}
+
+// A tunnel with a connection on it is never idle: a long session must
+// not be cut off by the idle sweep.
+func TestTheIdleSweepLeavesALiveConnectionAlone(t *testing.T) {
+	ct := &cloudRelayTunnel{
+		tunnel:   &relayservice.Tunnel{ID: "t1", Kind: localrelay.KindForward, Host: "10.1.2.3", Port: 22},
+		ctx:      context.Background(),
+		lastUsed: time.Now().Add(-time.Hour),
+	}
+	ct.beginUse()
+	if ct.idleFor(cloudTunnelIdle) {
+		t.Fatal("a tunnel with a connection on it counts as idle")
+	}
+	ct.endUse()
+	// The connection ended just now, so the tunnel is not idle yet.
+	if ct.idleFor(cloudTunnelIdle) {
+		t.Fatal("a tunnel that just carried a connection counts as idle")
+	}
+	// An hour later nobody used it: that is what the sweep is for.
+	ct.mu.Lock()
+	ct.lastUsed = time.Now().Add(-time.Hour)
+	ct.mu.Unlock()
+	if !ct.idleFor(cloudTunnelIdle) {
+		t.Fatal("a tunnel nobody used does not count as idle")
+	}
+}
+
+// The upload may name a path that does not exist yet: a new file in a
+// new folder inside the workspace is fine, and only the bridge itself
+// may stop it.
+func TestRelayUploadAcceptsANewPathInsideTheWorkspace(t *testing.T) {
+	h := &agentHost{root: t.TempDir()}
+	svc := relayservice.New(nil, "", t.TempDir())
+	ident := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_1"}
+	out, failed := h.relayUpload(context.Background(), svc, ident, "notes.txt", filepath.Join("out", "new.txt"))
+	if !failed {
+		t.Fatalf("the upload should have failed on the bridge, not on the path: %s", out)
+	}
+	if strings.Contains(out, "工作区") {
+		t.Fatalf("a path inside the workspace was refused: %s", out)
 	}
 }
