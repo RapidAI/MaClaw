@@ -49,13 +49,26 @@ type desktopSearchEngine struct {
 // that the web has nothing about the question, even when the search never
 // ran.
 type desktopSearchAttempt struct {
-	hits    []desktop.SearchHit
-	source  string
+	hits []desktop.SearchHit
+	// source names the answer in the result text: the desktop's network,
+	// or the engine the runtime asked for it.
+	source string
+	// where names where the search ran: this desktop's network, or the
+	// runtime. The asked list and the failure text use it, so neither
+	// claims a source the search did not use.
+	where   string
 	status  int
 	blocked bool
 	drift   bool
 	err     error
 }
+
+// Where a desktop bot's search runs. The desktop's network is the person's
+// own network and proxy; the runtime is the bot server.
+const (
+	desktopNetworkWhere = "this desktop's network"
+	desktopRuntimeWhere = "the runtime"
+)
 
 // desktopSearchRun holds what the engines answered so far.
 type desktopSearchRun struct {
@@ -69,7 +82,10 @@ type desktopSearchRun struct {
 	// network, or the runtime that asked an engine the desktop cannot.
 	// The bot must not claim a source it did not use.
 	lastErrSource string
-	wakeErr       error
+	// asked lists the engines that were asked, with where each ran, so a
+	// search that found nothing names what was actually tried.
+	asked   []string
+	wakeErr error
 }
 
 // desktopSearch runs the owner's configured engines in order. The free HTML
@@ -108,7 +124,7 @@ func desktopSearch(ctx context.Context, tenantID, userID, query string) (string,
 	if run.lastErr != nil {
 		source := run.lastErrSource
 		if source == "" {
-			source = "this desktop's network"
+			source = desktopNetworkWhere
 		}
 		return "", fmt.Errorf("search failed on %s: %w", source, run.lastErr)
 	}
@@ -119,9 +135,19 @@ func desktopSearch(ctx context.Context, tenantID, userID, query string) (string,
 		return fmt.Sprintf("Search %q reached %s on this desktop's network (HTTP %d), but no result could be read from the page it returned. The engine's page layout changed, so this search cannot answer the question.", run.query, run.engineName, run.status), nil
 	}
 	if run.status > 0 {
-		return fmt.Sprintf("Search %q returned no results from this desktop's network (HTTP %d).", run.query, run.status), nil
+		return fmt.Sprintf("Search %q returned no results from %s (HTTP %d).", run.query, run.askedText(), run.status), nil
 	}
-	return fmt.Sprintf("Search %q returned no results from this desktop's network.", run.query), nil
+	return fmt.Sprintf("Search %q returned no results from %s.", run.query, run.askedText()), nil
+}
+
+// askedText names the engines that were asked, with where each ran. A
+// search that found nothing must say what it tried: "this desktop's
+// network" alone hides that the runtime was asked too.
+func (r *desktopSearchRun) askedText() string {
+	if len(r.asked) == 0 {
+		return desktopNetworkWhere
+	}
+	return strings.Join(r.asked, ", ")
 }
 
 // record folds one engine's answer into the run. It returns the result text
@@ -130,6 +156,13 @@ func (r *desktopSearchRun) record(engine desktopSearchEngine, attempt desktopSea
 	if attempt.status > 0 {
 		r.status = attempt.status
 	}
+	// Every engine that was asked is named, with where it ran, so a search
+	// that found nothing says what it tried.
+	where := attempt.where
+	if where == "" {
+		where = attempt.source
+	}
+	r.asked = append(r.asked, engine.name+" via "+where)
 	switch {
 	case attempt.err != nil:
 		// A sleeping desktop is a system fault, not a failed search. It
@@ -144,7 +177,10 @@ func (r *desktopSearchRun) record(engine desktopSearchEngine, attempt desktopSea
 		}
 		if r.lastErr == nil {
 			r.lastErr = attempt.err
-			r.lastErrSource = attempt.source
+			r.lastErrSource = attempt.where
+			if r.lastErrSource == "" {
+				r.lastErrSource = attempt.source
+			}
 		}
 		return "", false
 	case attempt.blocked:
@@ -232,6 +268,13 @@ func desktopSearchWithRuntimeEngine(ctx context.Context, query string, engine de
 	return hits, nil
 }
 
+// desktopRuntimeSource names where an engine's answer came from when the
+// runtime asked for it. A runtime answer must not read as the desktop's
+// network: the person's proxy and network did not shape it.
+func desktopRuntimeSource(engineName string) string {
+	return engineName + " via the runtime"
+}
+
 // desktopSearchEngineName is the display name of one catalog engine.
 func desktopSearchEngineName(engineID string) string {
 	if info, ok := websearch.EngineInfoFor(engineID); ok && strings.TrimSpace(info.Name) != "" {
@@ -247,40 +290,40 @@ func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string
 	if engine.runtimeFetch {
 		hits, err := desktopRuntimeSearch(ctx, query, engine)
 		if err != nil {
-			return desktopSearchAttempt{err: err, source: "the runtime"}
+			return desktopSearchAttempt{err: err, where: desktopRuntimeWhere}
 		}
-		return desktopSearchAttempt{hits: hits, source: engine.name}
+		return desktopSearchAttempt{hits: hits, source: desktopRuntimeSource(engine.name), where: desktopRuntimeWhere}
 	}
 	if engine.transport == corelib.WebSearchTransportAPI {
 		hits, err := desktopAPIEngineSearch(ctx, query, engine)
 		if err != nil {
-			return desktopSearchAttempt{err: err, source: "the runtime"}
+			return desktopSearchAttempt{err: err, where: desktopRuntimeWhere}
 		}
-		return desktopSearchAttempt{hits: hits, source: engine.name}
+		return desktopSearchAttempt{hits: hits, source: desktopRuntimeSource(engine.name), where: desktopRuntimeWhere}
 	}
 	link, err := desktopSearchPageURL(engine.id, query)
 	if err != nil {
-		return desktopSearchAttempt{err: err, source: "this desktop's network"}
+		return desktopSearchAttempt{err: err, where: desktopNetworkWhere}
 	}
 	body, status, _, err := desktopContainerHTTP(ctx, tenantID, userID, link)
 	if err != nil {
-		return desktopSearchAttempt{status: status, err: err, source: "this desktop's network"}
+		return desktopSearchAttempt{status: status, err: err, where: desktopNetworkWhere}
 	}
 	if strings.TrimSpace(body) == "" {
 		// The fetch answered, but no page came back. That is a failed
 		// fetch, not a web with nothing to say.
-		return desktopSearchAttempt{status: status, err: fmt.Errorf("the search page came back empty (HTTP %d)", status), source: "this desktop's network"}
+		return desktopSearchAttempt{status: status, err: fmt.Errorf("the search page came back empty (HTTP %d)", status), where: desktopNetworkWhere}
 	}
 	if websearch.BodyContainsAntiBotMarker([]byte(body)) {
-		return desktopSearchAttempt{status: status, blocked: true, source: "this desktop's network"}
+		return desktopSearchAttempt{status: status, blocked: true, source: desktopNetworkWhere, where: desktopNetworkWhere}
 	}
 	hits := desktopParseSearchPage(engine.id, body)
 	if len(hits) == 0 && desktopSearchPageHasResults(engine.id, body) {
 		// The page carried a result section, but no result could be read
 		// from it. The engine's markup moved; the search did not run.
-		return desktopSearchAttempt{status: status, drift: true, source: "this desktop's network"}
+		return desktopSearchAttempt{status: status, drift: true, source: desktopNetworkWhere, where: desktopNetworkWhere}
 	}
-	return desktopSearchAttempt{hits: hits, status: status, source: "this desktop's network"}
+	return desktopSearchAttempt{hits: hits, status: status, source: desktopNetworkWhere, where: desktopNetworkWhere}
 }
 
 // desktopSearchPageURL is the HTML search page of one free engine. It is the

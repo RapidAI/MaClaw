@@ -149,6 +149,10 @@ func TestDesktopSearchWithoutAStoredStrategyUsesBingFirst(t *testing.T) {
 	if !strings.Contains(out, "https://go.dev/") {
 		t.Fatalf("output = %q", out)
 	}
+	// The answer came from the desktop's network, and the text must say so.
+	if !strings.Contains(out, "results from this desktop's network") {
+		t.Fatalf("output = %q", out)
+	}
 }
 
 func TestDesktopSearchFallsBackToBaiduWhenBingIsBlocked(t *testing.T) {
@@ -184,12 +188,53 @@ func TestDesktopSearchFallsBackToBaiduWhenBingIsBlocked(t *testing.T) {
 		t.Fatalf("output = %q", out)
 	}
 	// The desktop’s network was blocked, so the runtime asked 百度 for
-	// the answer instead.
+	// the answer instead, and the text must not read it as the desktop's
+	// network.
 	if len(runtimeCalls) != 1 || runtimeCalls[0] != "baidu" {
 		t.Fatalf("runtime calls = %#v", runtimeCalls)
 	}
+	if !strings.Contains(out, "results from 百度 via the runtime") {
+		t.Fatalf("output = %q", out)
+	}
+	if strings.Contains(out, "via 百度 via") {
+		t.Fatalf("the source must be named once: %q", out)
+	}
 	if len(pageCalls) != 1 || !strings.Contains(pageCalls[0], "cn.bing.com") {
 		t.Fatalf("page calls = %#v", pageCalls)
+	}
+}
+
+// A search that found nothing must say what it tried: the engines and
+// where each one ran.
+func TestDesktopSearchNamesWhatItAskedWhenNothingWasFound(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	previousRuntime := desktopRuntimeSearch
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+		desktopRuntimeSearch = previousRuntime
+	})
+
+	desktopUserSearchStrategy = nil
+	// The desktop's network answers with a page that carries no result,
+	// and the runtime answers with nothing either.
+	desktopRemoteHTTP = func(context.Context, string, string, string) (string, int, string, error) {
+		return "<html></html>", 200, "text/html", nil
+	}
+	desktopRuntimeSearch = func(context.Context, string, desktopSearchEngine) ([]desktop.SearchHit, error) {
+		return nil, nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if !strings.Contains(out, "Bing via this desktop's network") {
+		t.Fatalf("output = %q", out)
+	}
+	if !strings.Contains(out, "百度 via the runtime") {
+		t.Fatalf("output = %q", out)
 	}
 }
 

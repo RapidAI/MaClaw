@@ -1,6 +1,9 @@
 package websearch
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -27,6 +30,33 @@ func TestBaiduStrategyBaseURLUsesTheMobilePage(t *testing.T) {
 	}
 	if got := baiduStrategyBaseURL("https://baidu.example/s"); got != "https://baidu.example/s" {
 		t.Fatalf("base URL = %q, want the configured endpoint", got)
+	}
+}
+
+// The mobile page answers a mobile agent with results and needs no
+// cookie, so one search costs one request and keeps no cookie state.
+func TestBaiduMobilePageAsksWithTheMobileAgentAndNoCookie(t *testing.T) {
+	var gotAgent, gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAgent = r.Header.Get("User-Agent")
+		gotCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<div class="result c-container" mu="http://go.dev/"><h3 class="t"><a href="http://go.dev/">The Go Programming Language</a></h3></div>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	results, err := searchBaiduMobilePage(context.Background(), "golang", 3, srv.URL)
+	if err != nil {
+		t.Fatalf("searchBaiduMobilePage: %v", err)
+	}
+	if len(results) != 1 || results[0].URL != "http://go.dev/" {
+		t.Fatalf("results = %#v", results)
+	}
+	if gotAgent != BaiduMobileUserAgent {
+		t.Fatalf("agent = %q, want the mobile agent", gotAgent)
+	}
+	if strings.Contains(gotCookie, "BAIDUID") {
+		t.Fatalf("cookie = %q, want no Baidu cookie", gotCookie)
 	}
 }
 

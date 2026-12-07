@@ -2048,9 +2048,6 @@ func appendSearchURLQuery(baseURL string, values url.Values) (string, error) {
 	return u.String(), nil
 }
 
-// baiduCookieTTL is how long one acquired Baidu cookie is reused.
-const baiduCookieTTL = 30 * time.Minute
-
 // parseBaiduResults extracts search results from Baidu's HTML response.
 // Baidu uses <div class="result ..."> or <div class="c-container"> for each result,
 // with <h3 class="t"><a href="...">title</a></h3> and various snippet containers.

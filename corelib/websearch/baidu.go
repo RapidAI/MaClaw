@@ -3,12 +3,8 @@ package websearch
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
 )
 
 // Baidu answers a desktop agent with a security check page: the result page
@@ -37,14 +33,19 @@ func BaiduMobileSearchURL(query string, maxResults int) (string, error) {
 }
 
 // SearchBaiduMobile fetches Baidu's results from its old mobile page, with a
-// mobile agent and a Baidu cookie. The desktop page is not an option: it
-// answers a desktop agent with a security check page.
+// mobile agent. The desktop page is not an option: it answers a desktop
+// agent with a security check page.
 func SearchBaiduMobile(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
 	return searchBaiduMobilePage(ctx, query, maxResults, baiduMobileSearchURL)
 }
 
 // searchBaiduMobilePage fetches Baidu's result page from one base URL with a
-// mobile agent and a Baidu cookie, and parses the result markup.
+// mobile agent, and parses the result markup.
+//
+// The page needs no cookie. A mobile agent without one still answers with
+// results (measured 2026-12-07: five result blocks, no verification page);
+// the desktop page needed a BAIDUID cookie and this one does not. So one
+// search costs one request and keeps no cookie state.
 func searchBaiduMobilePage(ctx context.Context, query string, maxResults int, baseURL string) ([]SearchResult, error) {
 	q, err := SearchPageQuery(query)
 	if err != nil {
@@ -59,7 +60,6 @@ func searchBaiduMobilePage(ctx context.Context, query string, maxResults int, ba
 	}
 	html, err := fetchRawHTMLWithChain(ctx, searchURL, map[string]string{
 		"User-Agent": BaiduMobileUserAgent,
-		"Cookie":     acquireBaiduCookieForAgent(ctx, BaiduMobileUserAgent),
 	})
 	if err != nil {
 		return nil, err
@@ -94,81 +94,4 @@ func baiduStrategyBaseURL(configured string) string {
 		return baiduMobileSearchURL
 	}
 	return configured
-}
-
-// baiduCookieEntry is one cached Baidu cookie.
-type baiduCookieEntry struct {
-	value string
-	at    time.Time
-}
-
-var (
-	baiduCookieMu    sync.Mutex
-	baiduCookieCache = map[string]baiduCookieEntry{}
-)
-
-// acquireBaiduCookieForAgent returns a cached or freshly obtained Baidu
-// cookie string for one agent. The cookie is cached per agent: the mobile
-// page and the desktop page answer to different agents, and one agent's
-// cookie is not the other's.
-func acquireBaiduCookieForAgent(ctx context.Context, agent string) string {
-	const fallbackCookie = "BAIDUID=0000000000000000:FG=1"
-
-	agent = strings.TrimSpace(agent)
-	if agent == "" {
-		agent = pickUserAgent()
-	}
-
-	baiduCookieMu.Lock()
-	if entry, ok := baiduCookieCache[agent]; ok && entry.value != "" && time.Since(entry.at) < baiduCookieTTL {
-		cached := entry.value
-		baiduCookieMu.Unlock()
-		return cached
-	}
-	// Hold lock during fetch to prevent concurrent duplicate requests.
-	// The fetch has its own 3s timeout so it won't block long.
-	defer baiduCookieMu.Unlock()
-
-	// If the parent context has very little time left, use fallback immediately.
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < time.Second {
-		return fallbackCookie
-	}
-
-	// Fetch homepage to get Set-Cookie headers
-	cookieCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(cookieCtx, http.MethodGet, "https://www.baidu.com/", nil)
-	if err != nil {
-		return fallbackCookie
-	}
-	req.Header.Set("User-Agent", agent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-
-	resp, err := httpClient().Do(req)
-	if err != nil {
-		return fallbackCookie
-	}
-	defer resp.Body.Close()
-	// Drain body to allow connection reuse
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-
-	// Extract all Set-Cookie values and build a cookie header
-	var cookies []string
-	for _, setCookie := range resp.Header["Set-Cookie"] {
-		// Take just the name=value part (before the first ';')
-		parts := strings.SplitN(setCookie, ";", 2)
-		if len(parts) > 0 && strings.Contains(parts[0], "=") {
-			cookies = append(cookies, strings.TrimSpace(parts[0]))
-		}
-	}
-
-	cookie := strings.Join(cookies, "; ")
-	if cookie == "" {
-		cookie = fallbackCookie
-	}
-
-	baiduCookieCache[agent] = baiduCookieEntry{value: cookie, at: time.Now()}
-	return cookie
 }
