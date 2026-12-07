@@ -1,6 +1,9 @@
 package desktop
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // The touches a phone or tablet bot can perform on its own screen. desktopd
 // injects them over adb; MaClawSrv's desktop tool offers them to the model
@@ -53,4 +56,16 @@ var AndroidKeyEventCodes = map[string]int{
 func AndroidKeyEventCode(name string) (int, bool) {
 	code, ok := AndroidKeyEventCodes[strings.ToLower(strings.TrimSpace(name))]
 	return code, ok
+}
+
+// AndroidKeyNames lists every key name a model may write, sorted. The
+// desktop tool names them in its schema, so the published list is the
+// table itself: a name added here cannot stay invisible to the model.
+func AndroidKeyNames() []string {
+	names := make([]string, 0, len(AndroidKeyEventCodes))
+	for name := range AndroidKeyEventCodes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
