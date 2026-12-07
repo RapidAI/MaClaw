@@ -118,6 +118,28 @@ func TestDesktopBlankPageNoteFollowsTheSite(t *testing.T) {
 	}
 }
 
+// The recovery's rules are decided without the browser, so they can be
+// pinned here: the site may be gone, the move may be the same tab again, and
+// the run may have moved as often as it may.
+func TestDecideSiteAdoption(t *testing.T) {
+	gone := decideSiteAdoption("", "tab-old", 0)
+	if gone.SiteFound || gone.Move {
+		t.Fatalf("a site in no tab must not be adopted: %+v", gone)
+	}
+	same := decideSiteAdoption("tab-old", "tab-old", 0)
+	if !same.SiteFound || same.Move {
+		t.Fatalf("the tab the run moved to last must not be taken again: %+v", same)
+	}
+	spent := decideSiteAdoption("tab-new", "tab-old", desktopAdoptLimit)
+	if !spent.SiteFound || spent.Move {
+		t.Fatalf("the run must stop moving after the limit: %+v", spent)
+	}
+	fresh := decideSiteAdoption("tab-new", "tab-old", desktopAdoptLimit-1)
+	if !fresh.SiteFound || !fresh.Move || fresh.Target != "tab-new" {
+		t.Fatalf("a fresh candidate must be taken: %+v", fresh)
+	}
+}
+
 // A stale tab the ledger never saw must not outrank the tab the run owns.
 func TestPickSiteTabPrefersTheRunsOwnTab(t *testing.T) {
 	NoteRunTab("bot-y", "run-mine", "tab-mine")

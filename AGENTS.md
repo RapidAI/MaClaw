@@ -3875,7 +3875,9 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   交给人；(2) 站点**已经不在任何标签** → 再导航一次才是回站的路（站点带着人的
   登录态），但别自己起浏览器；(3) 连着 `desktopBlankRetryLimit=3` 次空页 → 停止
   导航、请人看一眼。`request_takeover` 是桌面动作，提示里只在**桌面 run**
-  （`Session.tabRun` 非空）才出现。
+  （`Session.tabBot`/`tabRun` 非空）才出现。认领的**决策半边**抽成纯函数
+  `decideSiteAdoption`（候选标签、上次搬到的标签、已搬次数 → 搬不搬、站点在不在），
+  不用 CDP 就能单测「搬够上限」「不重复搬同一个标签」这两条规则。
 - **导航留下的站点不能跨 run，认领标签要挑最近用过的那个**（2026-12-07 第二轮
   复核）：导航是异步的，run 在加载等待中被换掉时，旧 run 的 URL 会在
   `clearNavigationState` 之后才写回，新 run 于是继承上一个 run 的站点、可能认领

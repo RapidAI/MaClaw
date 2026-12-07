@@ -597,23 +597,43 @@ func adoptNavigatedSiteTab(session *Session) (string, bool) {
 		}
 	}
 	target := pickSiteTab(pages, current, siteRoot, session.tabRunID())
-	if target == "" {
-		// No tab holds the site any more: it is gone with the tab that had it.
-		return "", false
+	decision := decideSiteAdoption(target, session.lastAdoptedTab(), session.adoptionCount())
+	if !decision.Move {
+		return "", decision.SiteFound
 	}
-	if target == session.lastAdoptedTab() {
-		// Moving to the same tab again would only empty the refs again.
-		return "", true
+	if err := session.SwitchPage(decision.Target); err != nil {
+		return "", decision.SiteFound
 	}
-	if session.adoptionCount() >= desktopAdoptLimit {
-		// The recovery already moved as often as it may.
-		return "", true
+	session.noteAdoptedTab(decision.Target)
+	return decision.Target, decision.SiteFound
+}
+
+// adoptDecision is what the blank-page recovery decided, before it touched
+// the browser.
+type adoptDecision struct {
+	// SiteFound: a tab other than the attached one holds the site.
+	SiteFound bool
+	// Move: the run may move to Target.
+	Move bool
+	// Target: the tab to move to.
+	Target string
+}
+
+// decideSiteAdoption decides the blank-page recovery without the browser.
+//
+// The rules, in order:
+//   - no other tab holds the site: it is gone with the tab that had it;
+//   - the only candidate is the tab the run moved to last: moving there
+//     again would only empty the refs again;
+//   - the run already moved as often as it may: stop moving.
+func decideSiteAdoption(candidate, lastAdopted string, adoptCount int) adoptDecision {
+	if candidate == "" {
+		return adoptDecision{}
 	}
-	if err := session.SwitchPage(target); err != nil {
-		return "", true
+	if candidate == lastAdopted || adoptCount >= desktopAdoptLimit {
+		return adoptDecision{SiteFound: true}
 	}
-	session.noteAdoptedTab(target)
-	return target, true
+	return adoptDecision{SiteFound: true, Move: true, Target: candidate}
 }
 
 // desktopAdoptLimit is how often one session may move to another tab while
