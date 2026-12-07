@@ -48,20 +48,25 @@ func IsExpired(err error) bool {
 // Dial opens one connection to the target the grant names (a per-host
 // grant). The bytes that follow travel straight through.
 func (d *ConnDialer) Dial(ctx context.Context) (net.Conn, error) {
-	conn, err := d.open(ctx, d.Token, "", -1)
+	return d.openForTarget(ctx, "")
+}
+
+// openForTarget opens a connection for one target. A grant Hub forgot is
+// minted again and the connection is tried once more, so a Hub restart does
+// not end the caller's work.
+func (d *ConnDialer) openForTarget(ctx context.Context, target string) (net.Conn, error) {
+	conn, err := d.open(ctx, d.Token, target, -1)
 	if err == nil {
 		return conn, nil
 	}
 	if d.Grant == nil || !IsExpired(err) {
 		return nil, err
 	}
-	// Hub forgot the grant. A fresh one is minted and the connection is
-	// tried once more; the caller does not have to know about the restart.
 	grant, merr := d.Grant(ctx)
 	if merr != nil {
 		return nil, fmt.Errorf("the relay grant expired and a new one could not be minted: %w", merr)
 	}
-	return d.open(ctx, grant.Token, "", -1)
+	return d.open(ctx, grant.Token, target, -1)
 }
 
 // Get opens a file the person's computer sends. The grant names one file
@@ -109,7 +114,9 @@ func (d *ConnDialer) serveSocks(ctx context.Context, conn net.Conn) {
 	if err != nil {
 		return
 	}
-	up, err := d.open(ctx, d.Token, target, -1)
+	// The same self-healing path as a per-host connection: Hub forgets
+	// the grant on a restart, and the proxy has to come back on its own.
+	up, err := d.openForTarget(ctx, target)
 	if err != nil {
 		// The person's computer refused the target, or it is offline.
 		// The client is told the request failed instead of being left

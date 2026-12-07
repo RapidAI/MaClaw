@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -85,7 +86,9 @@ func PostHub(ctx context.Context, opts PostOptions, instanceID, op string, body 
 	}
 	path := "/api/v1/desktop-services/relay"
 	if id := strings.TrimSpace(instanceID); id != "" {
-		path = "/api/v1/cloud-agents/" + id + "/relay"
+		// The id travels in the path, so it has to be escaped: an id with
+		// a slash would address another route.
+		path = "/api/v1/cloud-agents/" + url.PathEscape(id) + "/relay"
 	}
 	payload := map[string]any{}
 	for k, v := range body {

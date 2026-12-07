@@ -1,4 +1,5 @@
 // Types and helpers for the local relay (bot access to this computer).
+import { localizeText } from '../../i18n';
 
 export type BotLocalAccessRoot = { path: string; write: boolean };
 
@@ -21,6 +22,24 @@ export function localPermission(value: string | undefined | null): BotLocalPermi
     return value?.trim().toLowerCase() === 'full' ? 'full' : 'ask';
 }
 
+/**
+ * The name the question shows. The cloud agent is a different party from
+ * the MBot, and the person decides for both, so the question has to say
+ * who is asking.
+ */
+export function promptCallerName(prompt: { bot_name?: string; caller?: string } | null | undefined, lang: string): string {
+    const name = prompt?.bot_name?.trim() || '';
+    if (prompt?.caller === 'cloud-agent') {
+        return localizeText(
+            lang,
+            `cloud agent "${name || 'cloud agent'}"`,
+            `云端 Agent「${name || '云端 Agent'}」`,
+            `雲端 Agent「${name || '雲端 Agent'}」`,
+        );
+    }
+    return name || 'MBot';
+}
+
 export type BotLocalAccessState = {
     settings: BotLocalAccessSettings;
     connected: boolean;
@@ -32,6 +51,8 @@ export type BotLocalAccessPrompt = {
     id: string;
     bot_id: string;
     bot_name: string;
+    /** Who is asking: "mbot" or "cloud-agent". The person sees who it is. */
+    caller?: string;
     kind: 'read' | 'write' | 'list' | 'network' | string;
     target: string;
     remote?: string;

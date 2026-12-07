@@ -87,6 +87,8 @@ type Service struct {
 	path    string
 	tunnels map[string]*Tunnel
 	now     func() time.Time
+	// saveMu serializes the state file writes.
+	saveMu sync.Mutex
 }
 
 // New opens the shared service. stateDir is where the tunnel state is
@@ -184,11 +186,14 @@ func (s *Service) Put(t *Tunnel) {
 		return
 	}
 	s.mu.Lock()
-	if t.CreatedAt.IsZero() {
-		t.CreatedAt = s.now()
+	// A copy, not the caller's pointer: the caller keeps its own lock for
+	// the tunnel fields, and this service reads them under its own.
+	cp := *t
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = s.now()
 	}
-	t.UpdatedAt = s.now()
-	s.tunnels[t.ID] = t
+	cp.UpdatedAt = s.now()
+	s.tunnels[cp.ID] = &cp
 	s.mu.Unlock()
 	s.save()
 }
@@ -305,19 +310,38 @@ func (s *Service) save() {
 	if s == nil || s.path == "" {
 		return
 	}
+	// One writer at a time: two concurrent saves would write the same
+	// temporary file and leave a broken state behind, and every tunnel
+	// would be gone after the next restart.
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	tunnels := s.List()
 	raw, err := json.MarshalIndent(tunnels, "", "  ")
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	// A unique temporary name: the file must not be shared with another
+	// writer even by accident.
+	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".*.tmp")
+	if err != nil {
 		return
 	}
-	_ = os.Rename(tmp, s.path)
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(name, s.path); err != nil {
+		return
+	}
 }
 
 // load reads the tunnel state written by an earlier run.

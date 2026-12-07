@@ -289,12 +289,17 @@ func legacyAccess(permission string) AccessMode {
 }
 
 // normalizeAccess keeps a known access and fills an empty one with fallback.
+//
+// An explicit "ask" is an answer, not a missing value: the new field wins
+// over the legacy one (F13). Only an empty value falls back.
 func normalizeAccess(value AccessMode, fallback AccessMode) AccessMode {
 	switch AccessMode(strings.ToLower(strings.TrimSpace(string(value)))) {
 	case AccessModeFull:
 		return AccessModeFull
 	case AccessModeDenied:
 		return AccessModeDenied
+	case AccessModeAsk:
+		return AccessModeAsk
 	}
 	return fallback
 }

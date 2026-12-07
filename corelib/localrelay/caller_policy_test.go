@@ -279,3 +279,85 @@ func TestTheGrantCarriesTheCallerToTheComputer(t *testing.T) {
 		t.Fatalf("the bot grant did not carry the file: %q", got)
 	}
 }
+
+// lan_copy reaches the intranet machine the file comes from, so the
+// network switch applies to it as well: a caller that may not reach the
+// network may not pull a file off an intranet machine either.
+func TestLanCopyAlsoHonorsTheNetworkSwitch(t *testing.T) {
+	r := newRig(t, Settings{}, nil)
+	r.agent.Load = func() Settings {
+		return Settings{
+			FilesEnabled:   true,
+			NetworkEnabled: true,
+			Callers: map[string]CallerAccess{
+				string(CallerCloudAgent): {Files: AccessModeFull, Network: AccessModeDenied},
+			},
+		}
+	}
+	_, err := r.broker.Call(context.Background(), r.key, Request{Op: OpLanCopy, BotID: "b1", Caller: string(CallerCloudAgent)})
+	if CodeOf(err) != CodeDenied {
+		t.Fatalf("lan_copy was not refused for the denied network switch: %v", err)
+	}
+}
+
+// An explicit "ask" is an answer, not a missing value: the per-caller
+// field wins over the legacy one, so the person can go back to asking.
+func TestAnExplicitAskWinsOverTheLegacyPermission(t *testing.T) {
+	s := Settings{
+		Permission: PermissionFull,
+		Callers: map[string]CallerAccess{
+			string(CallerMBot): {Files: AccessModeAsk, Network: AccessModeAsk},
+		},
+	}.Normalize()
+	if got := s.FileAccess(string(CallerMBot)); got != AccessModeAsk {
+		t.Fatalf("the explicit ask was overridden: %q", got)
+	}
+	if got := s.NetworkAccess(string(CallerMBot)); got != AccessModeAsk {
+		t.Fatalf("the explicit ask was overridden: %q", got)
+	}
+}
+
+// "Always allow" remembers the FOLDER, not the file: the next file in
+// that folder must not ask again, and a root that points at a file is
+// not a folder at all.
+func TestAlwaysAllowRemembersTheFolderNotTheFile(t *testing.T) {
+	folder := filepath.Join("work", "notes")
+	entry := whitelistFor("path:write:"+folder, Prompt{Target: filepath.Join(folder, "report.txt"), Folder: folder})
+	if entry.Path != folder {
+		t.Fatalf("the whitelist entry is %q, want %q", entry.Path, folder)
+	}
+	if !entry.Write {
+		t.Fatalf("the write entry lost its write flag: %+v", entry)
+	}
+	read := whitelistFor("path:read:"+folder, Prompt{Target: filepath.Join(folder, "report.txt"), Folder: folder})
+	if read.Path != folder || read.Write {
+		t.Fatalf("the read entry is %+v", read)
+	}
+}
+
+// The person turned the caller off while the question was on screen.
+// The refusal is final: an answer that arrived after the switch does not
+// bring the caller back.
+func TestDeniedDuringTheQuestionStillRefuses(t *testing.T) {
+	mode := AccessModeAsk
+	r := newRig(t, Settings{}, func(context.Context, Prompt) Answer {
+		mode = AccessModeDenied
+		return AnswerAlways
+	})
+	r.agent.Load = func() Settings {
+		return Settings{
+			FilesEnabled: true,
+			Callers: map[string]CallerAccess{
+				string(CallerCloudAgent): {Files: mode, Network: mode},
+			},
+		}
+	}
+	file := filepath.Join(r.home, "notes.txt")
+	if err := os.WriteFile(file, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.broker.Call(context.Background(), r.key, Request{Op: OpCheckRead, BotID: "b1", Caller: string(CallerCloudAgent), Path: file})
+	if CodeOf(err) != CodeDenied {
+		t.Fatalf("the request was not refused after the caller was turned off: %v", err)
+	}
+}

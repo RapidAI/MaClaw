@@ -24,7 +24,9 @@ func (b *book) recoverySet(taskID, note string, now time.Time) error {
 	if taskID == "" {
 		return nil
 	}
-	_, err := b.db.Exec(
+	ctx, cancel := context.WithTimeout(context.Background(), recoveryTimeout)
+	defer cancel()
+	_, err := b.db.ExecContext(ctx,
 		"INSERT INTO recovery_notes (task_id, note, created_at) VALUES (?, ?, ?)"+
 			" ON CONFLICT(task_id) DO UPDATE SET note = excluded.note, created_at = excluded.created_at",
 		taskID, note, formatTS(now))
@@ -73,7 +75,9 @@ func (b *book) interruptedTasks() ([]string, error) {
 	if b == nil || b.db == nil {
 		return nil, nil
 	}
-	rows, err := b.db.Query("SELECT DISTINCT task_id FROM turns WHERE status = 'interrupted'")
+	ctx, cancel := context.WithTimeout(context.Background(), recoveryTimeout)
+	defer cancel()
+	rows, err := b.db.QueryContext(ctx, "SELECT DISTINCT task_id FROM turns WHERE status = 'interrupted'")
 	if err != nil {
 		return nil, err
 	}

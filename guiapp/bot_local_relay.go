@@ -114,6 +114,29 @@ func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	return os.Rename(tmp, p)
 }
 
+// applyLegacyPermission folds the legacy permission field into the MBot
+// caller's bucket.
+//
+// The dialog on the local-access page changes that field, and that choice
+// IS the MBot caller's answer. The bucket has to follow it, otherwise an
+// older "full" in the bucket would win and the person could never go back
+// to asking.
+func applyLegacyPermission(s localrelay.Settings) localrelay.Settings {
+	perm := strings.TrimSpace(s.Permission)
+	if perm == "" {
+		return s
+	}
+	mode := localrelay.AccessModeAsk
+	if strings.EqualFold(perm, localrelay.PermissionFull) {
+		mode = localrelay.AccessModeFull
+	}
+	if s.Callers == nil {
+		s.Callers = map[string]localrelay.CallerAccess{}
+	}
+	s.Callers[string(localrelay.CallerMBot)] = localrelay.CallerAccess{Files: mode, Network: mode}
+	return s
+}
+
 // rememberLocalRelayApproval stores one "always allow" answer.
 //
 // The answer also lands in the shared whitelist: the person said this
@@ -445,6 +468,7 @@ func (a *App) SaveBotLocalAccess(in localrelay.Settings) (*BotLocalAccessState, 
 	for i := range in.Roots {
 		in.Roots[i].Path = localrelay.ExpandHome(in.Roots[i].Path, localRelayHome())
 	}
+	in = applyLegacyPermission(in)
 	localRelaySettingsMu.Lock()
 	err := saveLocalRelaySettingsLocked(in)
 	s := loadLocalRelaySettingsLocked()

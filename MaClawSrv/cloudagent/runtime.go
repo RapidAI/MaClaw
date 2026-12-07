@@ -361,6 +361,12 @@ func (rt *Runtime) refreshRelayCapabilities(ctx context.Context) {
 	if rt == nil {
 		return
 	}
+	// The heartbeat must not wait on this call. Hub keeps grants in
+	// memory and an approval can take minutes; a slow Hub that stalls
+	// the heartbeat makes the instance look stale, and Hub then judges
+	// the running turn interrupted.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	for _, inst := range rt.snapshot() {
 		cloudSocksRefresh(ctx, rt, inst)
 	}

@@ -42,6 +42,10 @@ type Prompt struct {
 	Caller string `json:"caller,omitempty"`
 	// Target is the local path or host:port.
 	Target string `json:"target"`
+	// Folder is the folder the file lives in. An "always allow" answer
+	// remembers the folder, not the file: the person opened the folder,
+	// and the next file in it must not ask again.
+	Folder string `json:"folder,omitempty"`
 	// Remote is the cloud-side path of a transfer.
 	Remote string `json:"remote,omitempty"`
 	// Outside: the path is outside every allowed folder.
@@ -172,6 +176,9 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	l.Lock()
 	defer l.Unlock()
 	fresh := a.settings()
+	if a.accessFor(fresh, caller, kind) == AccessModeDenied {
+		return errCallerDeniedForKind(caller, kind)
+	}
 	if a.accessFor(fresh, caller, kind) == AccessModeFull || a.granted(key, fresh) {
 		return nil
 	}
@@ -184,7 +191,14 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	askCtx, cancel := context.WithTimeout(ctx, time.Duration(fresh.ConfirmSeconds)*time.Second)
 	defer cancel()
 	answer := a.Ask(askCtx, p)
-	if a.accessFor(a.settings(), caller, kind) == AccessModeFull {
+	// The person may have turned this caller off while the question was
+	// on screen. The refusal is final: an answer that arrived after the
+	// switch does not bring the caller back.
+	after := a.settings()
+	switch a.accessFor(after, caller, kind) {
+	case AccessModeDenied:
+		return errCallerDeniedForKind(caller, kind)
+	case AccessModeFull:
 		return nil
 	}
 	switch answer {
@@ -289,6 +303,15 @@ func callerLabel(caller Caller) string {
 	return "bots"
 }
 
+// errCallerDeniedForKind refuses one caller for the half of the resource
+// the request touches.
+func errCallerDeniedForKind(caller Caller, kind string) error {
+	if kind == resourceNetwork {
+		return errCallerDenied(caller, "local resources")
+	}
+	return errCallerDenied(caller, "files")
+}
+
 // callerSettingsPath names where the person turns this caller back on.
 func callerSettingsPath(caller Caller) string {
 	if caller == CallerCloudAgent {
@@ -320,7 +343,14 @@ func (a *Agent) accessFor(s Settings, caller Caller, kind string) AccessMode {
 func whitelistFor(class string, p Prompt) WhitelistEntry {
 	switch {
 	case strings.HasPrefix(class, "path:"):
-		return WhitelistEntry{Path: strings.TrimSpace(p.Target), Write: strings.Contains(class, ":write:")}
+		// The entry is the FOLDER, not the file: a root that points at a
+		// file is not a folder, and the next file in that folder would
+		// ask again.
+		folder := strings.TrimSpace(p.Folder)
+		if folder == "" {
+			folder = strings.TrimSpace(p.Target)
+		}
+		return WhitelistEntry{Path: folder, Write: strings.Contains(class, ":write:")}
 	case strings.HasPrefix(class, "net:"):
 		return WhitelistEntry{Host: strings.TrimSpace(p.Target)}
 	}
@@ -334,11 +364,22 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 	// refused whatever the shared whitelist says. The whitelist says which
 	// resources the person opened; the caller bucket says who may use them.
 	switch req.Op {
-	case OpList, OpCheckRead, OpRead, OpCheckWrite, OpWrite, OpFetch, OpLanCopy, OpMCP:
+	case OpList, OpCheckRead, OpRead, OpCheckWrite, OpWrite, OpFetch, OpMCP:
 		if s.FileAccess(string(caller)) == AccessModeDenied {
 			return errCallerDenied(caller, "files")
 		}
 	case OpCheckDial, OpDial:
+		if s.NetworkAccess(string(caller)) == AccessModeDenied {
+			return errCallerDenied(caller, "local resources")
+		}
+	case OpLanCopy:
+		// lan_copy does both halves: it reads a file AND reaches the
+		// intranet machine the file comes from. A caller that may not
+		// reach the network may not pull a file off an intranet machine
+		// either, so both switches apply.
+		if s.FileAccess(string(caller)) == AccessModeDenied {
+			return errCallerDenied(caller, "files")
+		}
 		if s.NetworkAccess(string(caller)) == AccessModeDenied {
 			return errCallerDenied(caller, "local resources")
 		}
@@ -476,7 +517,7 @@ func (a *Agent) read(ctx context.Context, stream net.Conn, s Settings, req Reque
 	if info.Size() > s.MaxBytes() {
 		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("%s is %s, above the %d MB limit set on this computer", d.Resolved, HumanSize(info.Size()), s.MaxTransferMB)}
 	}
-	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Folder: filepath.Dir(d.Resolved), Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
 		return err
 	}
 	if req.Op == OpCheckRead {
@@ -547,7 +588,7 @@ func (a *Agent) write(ctx context.Context, stream net.Conn, s Settings, req Requ
 	if req.Size < 0 || req.Size > s.MaxBytes() {
 		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the file is %s, above the %d MB limit set on this computer", HumanSize(req.Size), s.MaxTransferMB)}
 	}
-	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Folder: d.Resolved, Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
 		return err
 	}
 	if req.Op == OpCheckWrite {

@@ -149,7 +149,14 @@ func (rt *Runtime) bridgeTunnelAddr(ctx context.Context, inst *instance, host st
 	if svc == nil {
 		return "", errors.New("the local bridge is not available on this server")
 	}
-	ct, err := openCloudTunnel(ctx, svc, relayIdentity(inst), relayHubURLOf(inst), localrelay.KindForward, host, port, 0, "")
+	ident := relayIdentity(inst)
+	// One tunnel per target: the next command reuses it instead of
+	// opening another grant, another port and another goroutine.
+	if ct := findCloudTunnel(ident, host, port); ct != nil {
+		ct.touch()
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(ct.tunnel.LocalPort)), nil
+	}
+	ct, err := openCloudTunnel(ctx, svc, ident, relayHubURLOf(inst), localrelay.KindForward, host, port, 0, "")
 	if err != nil {
 		return "", fmt.Errorf("the intranet tunnel could not be opened: %v", err)
 	}

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/MaClawSrv/relayservice"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
@@ -25,7 +26,16 @@ type cloudRelayTunnel struct {
 	tunnel *relayservice.Tunnel
 	ln     net.Listener
 	cancel context.CancelFunc
+	// ctx is the tunnel's own lifetime: it ends when the tunnel is closed.
+	ctx context.Context
+	// lastUsed is when the tunnel last carried a connection.
+	lastUsed time.Time
 }
+
+// cloudTunnelIdle is how long a tunnel may sit unused before its listener
+// is closed. Hub's grant has an idle timeout of its own, but the listener
+// in this process would keep a port and a goroutine alive.
+const cloudTunnelIdle = 15 * time.Minute
 
 var (
 	cloudTunnelMu sync.Mutex
@@ -59,8 +69,11 @@ func (c *cloudRelayTunnel) remint(ctx context.Context) (localrelay.Grant, error)
 	c.mu.Lock()
 	c.tunnel.Token = reply.Token
 	c.tunnel.GrantID = reply.ID
+	// The service keeps its own copy, so it is handed one taken under
+	// this tunnel's lock.
+	snapshot := *c.tunnel
 	c.mu.Unlock()
-	c.svc.Put(c.tunnel)
+	c.svc.Put(&snapshot)
 	return localrelay.Grant{Token: reply.Token}, nil
 }
 
@@ -89,6 +102,7 @@ func (c *cloudRelayTunnel) serve(ctx context.Context, hubURL string) {
 
 func (c *cloudRelayTunnel) pipe(ctx context.Context, conn net.Conn, hubURL string) {
 	defer conn.Close()
+	c.touch()
 	up, err := c.dialer(hubURL).Dial(ctx)
 	if err != nil {
 		return
@@ -149,15 +163,110 @@ func openCloudTunnel(ctx context.Context, svc *relayservice.Service, ident local
 	t.State = relayservice.TunnelOpen
 	svc.Put(t)
 
-	ct := &cloudRelayTunnel{svc: svc, ident: ident, tunnel: t, ln: ln}
+	ct := &cloudRelayTunnel{svc: svc, ident: ident, tunnel: t, ln: ln, lastUsed: time.Now()}
 	// The tunnel outlives the turn: the next command uses the port.
 	tctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	ct.cancel = cancel
+	ct.ctx = tctx
 	cloudTunnelMu.Lock()
 	cloudTunnels[t.ID] = ct
 	cloudTunnelMu.Unlock()
 	go ct.serve(tctx, hubURL)
+	go ct.reap(tctx)
 	return ct, nil
+}
+
+// touch marks the tunnel as used.
+func (c *cloudRelayTunnel) touch() {
+	c.mu.Lock()
+	c.lastUsed = time.Now()
+	c.mu.Unlock()
+}
+
+// idleFor reports whether the tunnel has been unused for that long.
+func (c *cloudRelayTunnel) idleFor(d time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastUsed.IsZero() {
+		return false
+	}
+	return time.Since(c.lastUsed) >= d
+}
+
+// alive reports whether the tunnel still serves connections.
+func (c *cloudRelayTunnel) alive() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ctx != nil && c.ctx.Err() == nil && c.ln != nil
+}
+
+// reap closes a tunnel nobody used for a while.
+//
+// Hub's grant has an idle timeout of its own, but the listener in this
+// process would keep a port and a goroutine alive. An unused tunnel is
+// closed here, so the process does not accumulate one per command.
+func (c *cloudRelayTunnel) reap(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !c.idleFor(cloudTunnelIdle) {
+				continue
+			}
+			c.close()
+			return
+		}
+	}
+}
+
+// close stops the listener and revokes the grant on Hub.
+func (c *cloudRelayTunnel) close() {
+	if c == nil {
+		return
+	}
+	cloudTunnelMu.Lock()
+	delete(cloudTunnels, c.tunnel.ID)
+	cloudTunnelMu.Unlock()
+	c.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = c.svc.CloseTunnel(ctx, c.ident, c.tunnel.ID)
+}
+
+// findCloudTunnel returns an open tunnel to the same target of the same
+// caller.
+//
+// One tunnel per target: an SSH command must not open a new grant and a
+// new listener every time, or a long session leaves one port behind per
+// command.
+func findCloudTunnel(ident localrelay.Identity, host string, port int) *cloudRelayTunnel {
+	cloudTunnelMu.Lock()
+	defer cloudTunnelMu.Unlock()
+	for _, ct := range cloudTunnels {
+		if ct == nil || ct.tunnel == nil {
+			continue
+		}
+		if ct.tunnel.Kind != localrelay.KindForward {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(ct.tunnel.Host), strings.TrimSpace(host)) || ct.tunnel.Port != port {
+			continue
+		}
+		if ident.BotID() != "" && ct.tunnel.BotID != "" && ct.tunnel.BotID != ident.BotID() {
+			continue
+		}
+		if !ct.alive() {
+			continue
+		}
+		return ct
+	}
+	return nil
 }
 
 // relayTunnel opens one tunnel and reports it to the model.

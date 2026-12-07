@@ -125,6 +125,12 @@ func (c *cloudRelayClient) Post(ctx context.Context, op string, body map[string]
 		}
 		payload[k] = v
 	}
+	// The admin secret only travels to an address this deployment
+	// trusts: the co-located hub or the provisioned origin. A provision
+	// must not be able to steer the credential to another host.
+	if !hubCallable(inst.meta) {
+		return localrelay.Reply{}, errors.New("本地桥的 Hub 地址未通过来源校验，已拒绝发送管理凭据")
+	}
 	secret := ""
 	if c.rt != nil {
 		secret = c.rt.adminSecret
@@ -481,6 +487,16 @@ func (h *agentHost) relayUpload(ctx context.Context, svc *relayservice.Service, 
 	if strings.TrimSpace(local) == "" {
 		return "local_path 是必填的：用户电脑上的文件。", true
 	}
+	// The destination is resolved first: a path that leaves the
+	// workspace never reaches Hub, so no grant is spent on it.
+	dest := ""
+	if strings.TrimSpace(remote) != "" {
+		resolved, err := resolveInJail(h.root, remote)
+		if err != nil {
+			return "remote 路径必须留在工作区里：" + remote, true
+		}
+		dest = resolved
+	}
 	reply, err := svc.Post(ctx, ident, "grant_to_cloud", map[string]any{"path": local, "remote": remote})
 	if err != nil {
 		return relayFailure(err), true
@@ -489,9 +505,8 @@ func (h *agentHost) relayUpload(ctx context.Context, svc *relayservice.Service, 
 	if name == "" {
 		name = "file"
 	}
-	dest := filepath.Join(h.root, name)
-	if strings.TrimSpace(remote) != "" {
-		dest = filepath.Join(h.root, remote)
+	if dest == "" {
+		dest = filepath.Join(h.root, name)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return "工作区里建目录失败：" + err.Error(), true
@@ -520,11 +535,15 @@ func (h *agentHost) relayDownload(ctx context.Context, svc *relayservice.Service
 	if src == "" {
 		return "remote_path 是必填的：工作区里的文件。", true
 	}
-	if !filepath.IsAbs(src) {
-		src = filepath.Join(h.root, src)
+	// The file has to be inside this workspace: the path comes from the
+	// model, and an absolute path would read any file on this server.
+	resolved, err := resolveInJail(h.root, src)
+	if err != nil {
+		return "remote_path 必须指向工作区里的一个文件。", true
 	}
-	info, err := os.Stat(src)
-	if err != nil || info.IsDir() {
+	src = resolved
+	info, statErr := os.Stat(src)
+	if statErr != nil || info.IsDir() {
 		return "remote_path 必须指向工作区里的一个文件（目录请先打包）。", true
 	}
 	if strings.TrimSpace(name) == "" {

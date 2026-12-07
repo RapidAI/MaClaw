@@ -3,6 +3,7 @@ package localrelay
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -133,5 +134,79 @@ func TestConnDialerReportsAnExpiredGrantItCannotReplace(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "does not answer") {
 		t.Fatalf("the failure does not say why the bridge cannot be used: %v", err)
+	}
+}
+
+// The proxy heals the same way a per-host connection does: Hub forgets
+// the grant on a restart, and the SOCKS listener has to come back on
+// its own instead of failing every connection from then on.
+func TestTheProxyRemintsAnExpiredGrant(t *testing.T) {
+	gone := `{"code":"expired","error":"the relay grant is gone"}`
+	srv, tokens := fakeRelayHub(t, func(attempt int) (string, string, bool) {
+		if attempt == 1 {
+			return "410 Gone", gone, false
+		}
+		return "", "hello", true
+	})
+	defer srv.Close()
+
+	minted := 0
+	d := &ConnDialer{
+		HubURL: srv.URL,
+		Token:  "old-token",
+		Grant: func(context.Context) (Grant, error) {
+			minted++
+			return Grant{Token: "new-token"}, nil
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	go func() { _ = d.ListenSocks(ctx, ln) }()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	// SOCKS5 greeting, then a connect request for one target.
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	greeting := make([]byte, 2)
+	if _, err := io.ReadFull(conn, greeting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 10, 1, 2, 3, 0x00, 0x16}); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 10)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatalf("the proxy did not answer: %v", err)
+	}
+	if reply[1] != 0x00 {
+		t.Fatalf("the proxy refused the connection: %v", reply)
+	}
+	buf := make([]byte, len("hello"))
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("the tunnel carried nothing: %v", err)
+	}
+	if string(buf) != "hello" {
+		t.Fatalf("the tunnel carried %q", string(buf))
+	}
+	if minted != 1 {
+		t.Fatalf("the grant was minted %d times, want 1", minted)
+	}
+	mu := sync.Mutex{}
+	mu.Lock()
+	used := append([]string{}, (*tokens)...)
+	mu.Unlock()
+	if len(used) != 2 || used[0] != "old-token" || used[1] != "new-token" {
+		t.Fatalf("the proxy used %v, want the old token and then the new one", used)
 	}
 }

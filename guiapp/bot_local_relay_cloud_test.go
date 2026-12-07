@@ -85,3 +85,39 @@ func TestSaveLocalRelaySettingsKeepsTheLegacyPermission(t *testing.T) {
 		t.Fatalf("the cloud agent answer changed: %q", got.FileAccess(string(localrelay.CallerCloudAgent)))
 	}
 }
+
+// The person can go back to "ask": the dialog on the local-access page
+// changes the legacy permission field, and that choice is the MBot
+// caller's answer. A "full" left over in the bucket must not win.
+func TestTheLegacyDialogCanGoBackToAsk(t *testing.T) {
+	withLocalRelayDataDir(t)
+	localRelaySettingsMu.Lock()
+	s := loadLocalRelaySettingsLocked()
+	s.Callers = map[string]localrelay.CallerAccess{
+		string(localrelay.CallerMBot): {Files: localrelay.AccessModeFull, Network: localrelay.AccessModeFull},
+	}
+	s.Permission = localrelay.PermissionFull
+	err := saveLocalRelaySettingsLocked(s)
+	localRelaySettingsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The dialog sends the settings back with permission="ask".
+	localRelaySettingsMu.Lock()
+	next := loadLocalRelaySettingsLocked()
+	next.Permission = localrelay.PermissionAsk
+	next = applyLegacyPermission(next)
+	err = saveLocalRelaySettingsLocked(next)
+	localRelaySettingsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loadLocalRelaySettings()
+	if got.FileAccess(string(localrelay.CallerMBot)) != localrelay.AccessModeAsk {
+		t.Fatalf("the caller is still %q", got.FileAccess(string(localrelay.CallerMBot)))
+	}
+	if got.Permission != localrelay.PermissionAsk {
+		t.Fatalf("the legacy permission is still %q", got.Permission)
+	}
+}

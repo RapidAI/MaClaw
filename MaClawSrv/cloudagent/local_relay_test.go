@@ -1,9 +1,13 @@
 package cloudagent
 
 import (
+	"context"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/MaClawSrv/relayservice"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 )
 
@@ -99,5 +103,71 @@ func TestAnOfflineComputerParksTheWork(t *testing.T) {
 	msg = relayFailure(&localrelay.Err{Code: localrelay.CodeDenied, Message: "the person declined this on their computer"})
 	if !strings.Contains(msg, "拒绝了") {
 		t.Fatalf("the refusal wording is missing: %q", msg)
+	}
+}
+
+// The model names the path, so it has to stay inside the workspace: a
+// relative path with ".." must not land outside it, and no grant is
+// spent on a path that is refused.
+func TestRelayUploadRefusesAPathOutsideTheWorkspace(t *testing.T) {
+	h := &agentHost{root: t.TempDir()}
+	svc := relayservice.New(nil, "", t.TempDir())
+	ident := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_1"}
+	out, failed := h.relayUpload(context.Background(), svc, ident, "notes.txt", filepath.Join("..", "..", "escaped.txt"))
+	if !failed {
+		t.Fatalf("the upload was allowed: %s", out)
+	}
+	if !strings.Contains(out, "工作区") {
+		t.Fatalf("the refusal does not say why: %s", out)
+	}
+}
+
+// The same for the other direction: a file outside the workspace is
+// never read and never pushed to the person's computer.
+func TestRelayDownloadRefusesAPathOutsideTheWorkspace(t *testing.T) {
+	h := &agentHost{root: t.TempDir()}
+	svc := relayservice.New(nil, "", t.TempDir())
+	ident := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_1"}
+	out, failed := h.relayDownload(context.Background(), svc, ident, filepath.Join("..", "..", "secret.txt"), "", "")
+	if !failed {
+		t.Fatalf("the download was allowed: %s", out)
+	}
+}
+
+// One tunnel serves one target: the next SSH command reuses it
+// instead of opening another grant, another port and another
+// goroutine.
+func TestOneTunnelServesTheSameTarget(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ct := &cloudRelayTunnel{
+		tunnel: &relayservice.Tunnel{ID: "t1", Kind: localrelay.KindForward, Host: "10.1.2.3", Port: 22, BotID: "cag_1"},
+		ln:     ln,
+		ctx:    context.Background(),
+	}
+	cloudTunnelMu.Lock()
+	cloudTunnels["t1"] = ct
+	cloudTunnelMu.Unlock()
+	t.Cleanup(func() {
+		cloudTunnelMu.Lock()
+		delete(cloudTunnels, "t1")
+		cloudTunnelMu.Unlock()
+	})
+	ident := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_1"}
+	if findCloudTunnel(ident, "10.1.2.3", 22) == nil {
+		t.Fatal("the open tunnel to the same target was not found")
+	}
+	if findCloudTunnel(ident, "10.1.2.4", 22) != nil {
+		t.Fatal("a tunnel to another host was reused")
+	}
+	if findCloudTunnel(ident, "10.1.2.3", 2222) != nil {
+		t.Fatal("a tunnel to another port was reused")
+	}
+	other := localrelay.StaticIdentity{Kind: localrelay.CallerCloudAgent, ID: "cag_2"}
+	if findCloudTunnel(other, "10.1.2.3", 22) != nil {
+		t.Fatal("another caller's tunnel was reused")
 	}
 }
