@@ -315,3 +315,29 @@ sha256  480d35685894f0df48e1881ad3cb87e0103273d7e4675e3a8213560b4a7f4b26
 - 提交：`feat(desktop): 安卓 bot 的桌面动作加入触摸、浏览器与容器 DNS`（本分支），随后合到 `main`。
 - 发布顺序：**先 maclawsrv，再 hub，最后 desktopd**。`deploy/linux/deploy_hub_maclawsrv.sh` 只覆盖 hub/maclawsrv 两个组件（各自备份、健康检查、失败自动回滚）；desktopd 没有同款脚本，按同样的「备份 → 替换 → 重启 → 健康检查 → 失败回滚」手工执行（`desktopd/remote_deploy.sh` 会连镜像一起构建，本次不需要）。
 - 本轮同时把 `build_number` 递到 12860（`guiapp/frontend/src/version.ts` 同步），版本三元组仍是 `serviceVersion=build_number`、`serviceCommit=HEAD 短 sha`、`serviceBuiltAt=UTC`，由 `corelib/versioncheck` 比较。
+
+### 7.6 生产部署与验收（2026-12-07 22:05，build 12860）
+
+生产已部署并验收，顺序按 7.5：**先 maclawsrv，再 hub，最后 desktopd**。
+
+| 组件 | 版本 | 落点 | 备份目录 |
+|---|---|---|---|
+| maclawsrv | 12860（commit 6897fa93） | `/data/soft/maclaw_srv/bin/maclawsrv` | `/data/soft/backup/maclawsrv-20261207220530` |
+| maclaw-hub | 12860（commit 6897fa93） | `/data/soft/hub/maclaw-hub` | `/data/soft/backup/hub-20261207220538` |
+| desktopd | 12860（commit 6897fa93） | `/data/soft/maclaw_desktopd/bin/desktopd` | `/data/soft/backup/desktopd-20261207220606` |
+
+desktopd 的 `.env` 追加了 `DESKTOPD_DNS_SERVERS=223.5.5.5,119.29.29.29`（旧 desktopd 忽略这个键）。
+
+验收（bot = `bot_7d3043e8ffd973a4`，平板 `127.0.0.1:44714`）：
+
+1. **会话开自己的平板**：`POST /api/v1/desktop-services/session` 返回 `{"cdp_url":"","desktop_type":"android_tablet","display":"127.0.0.1:44714"}`；desktopd 日志 `redroid ready tenant=tenant_default user=... bot=bot_7d3043e8ffd973a4 kind=tablet serial=127.0.0.1:44714`。安卓会话不再落回主人自己的 Linux 桌面。
+2. **bot 读屏**：`ctl` 的 `op=screen` 返回 `desktop_type=android_tablet`、`width=1920`、`height=1200`、`scale=1`、`orientation=landscape`。
+3. **四种触摸动作全部生效**（每步都返回 `{"action":"...","desktop_type":"android_tablet","ok":true}`，并逐张截图核对）：
+   - `tap`（1885,80）：DuckDuckGo 的菜单面板弹出；
+   - `key`（code 4）：面板关闭；
+   - `text`（maclaw）：地址栏出现 `maclaw`，底部显示 `ADB Keyboard {ON}`（走的是 ADBKeyBoard IME 通道）；
+   - `key`（code 66）：进入 `maclaw` 搜索并开始加载；
+   - `swipe`（960,1000 → 960,300）：页面从顶部滚到新闻流中部（前后两张截图 sha256 不同）。
+4. **容器 DNS 生效**：bot 2 的容器里 `cat /etc/resolv.conf` 现在是 `nameserver 223.5.5.5` + `nameserver 119.29.29.29`——这是**已有**的容器，新 desktopd 在连 adb 时补写的，不是重建出来的。
+
+发布说明：生产上跑的二进制 = `main@ce0d835f` + 本轮改动。部署之后 `main` 又前进了一个与本轮无关的提交（`fix(coding): 顾问载荷把宿主上下文标成了「用户原话」`），没有为此重新发版。
