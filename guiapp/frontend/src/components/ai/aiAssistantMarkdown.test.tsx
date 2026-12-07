@@ -3190,6 +3190,12 @@ describe("renderMessage assistant display guard", () => {
                 timestamp: Date.now(),
             }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}
             {renderMessage({
+                id: "retry-progress-inflight-plain",
+                role: "progress",
+                content: "正在重新请求模型（第 44 次）",
+                timestamp: Date.now(),
+            }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}
+            {renderMessage({
                 id: "retry-progress-other",
                 role: "progress",
                 content: "本机重试 1/3：编译",
@@ -3211,6 +3217,9 @@ describe("renderMessage assistant display guard", () => {
         expect(auth?.getAttribute("data-llm-retry")).toBe("true");
         expect(auth?.textContent).toContain("已刷新模型登录状态，即将重试");
         expect(auth?.textContent).not.toContain("LiveStatus");
+        const inflightPlain = screen.getByTestId("assistant-chat-progress-retry-progress-inflight-plain").querySelector(".assistant-chat-progress-line");
+        expect(inflightPlain?.getAttribute("data-llm-retry")).toBe("true");
+        expect(inflightPlain?.textContent).toContain("正在重新请求模型（第 44 次）");
         const other = screen.getByTestId("assistant-chat-progress-retry-progress-other").querySelector(".assistant-chat-progress-line");
         expect(other?.getAttribute("data-llm-retry")).toBeNull();
     });

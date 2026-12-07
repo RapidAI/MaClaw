@@ -181,4 +181,14 @@ describe('live-status progress rows', () => {
         expect(state.timeline[0].text).toBe('正在重新请求模型（第 2 次）');
         expect(state.timeline[1].text).toBe('另一个槽位');
     });
+
+    it('clears the previous round\'s timeline rows when a new request starts', () => {
+        let state = emptyViewerState();
+        state = reduceViewerEvent(state, { event: 'round_started', request_id: 'req-1' });
+        state = reduceViewerEvent(state, { event: 'progress', text: '[LiveStatus:llm-retry] 正在重新请求模型（第 44 次）' });
+        expect(state.timeline).toHaveLength(1);
+        state = reduceViewerEvent(state, { event: 'round_started', request_id: 'req-2' });
+        expect(state.timeline).toHaveLength(0);
+        expect(state.requestId).toBe('req-2');
+    });
 });

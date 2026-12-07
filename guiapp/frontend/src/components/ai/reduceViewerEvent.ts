@@ -220,6 +220,11 @@ function applyPayload(state: ViewerReduceState, event: ViewerEvent): void {
         state.responded = false;
         state.gap = false;
         state.displayText = text(event.display_text);
+        // Progress rows belong to the round that produced them. The tray
+        // renders plain rows now (live-status slots), so a stale row would
+        // otherwise carry the previous round's retry countdown into the
+        // next one — the trail builder resets on the same boundary.
+        state.timeline = [];
         // The terminal sentence and its trial echo belong to the request that
         // produced them. Leaving them set makes the next round render the
         // previous answer (visible wins over the new draft) and carry the

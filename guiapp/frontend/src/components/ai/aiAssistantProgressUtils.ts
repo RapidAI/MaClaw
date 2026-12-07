@@ -22,8 +22,11 @@ const LEADING_EMOJI_CLUSTER = new RegExp(
 
 const STAR_MARK = "\u2B50";
 
-/** Agent-loop backoff lines. They update one status row instead of stacking. */
-const LLM_RETRY_PROGRESS = /^(?:重试 \d+\/\d+|仍在重试，第 \d+ 次)：/;
+/** Agent-loop backoff lines. They update one status row instead of stacking.
+ * The in-flight sentence ends without a colon, so it gets its own branch —
+ * the cloud mirror strips the [LiveStatus:…] marker before display, and the
+ * plain sentence must still classify into the same slot. */
+const LLM_RETRY_PROGRESS = /^(?:重试 \d+\/\d+|仍在重试，第 \d+ 次)：|^正在重新请求模型（第 \d+ 次）$/;
 const LLM_RETRY_LIVE_STATUS = /^\[LiveStatus:([a-z0-9-]+)\]\s*/i;
 
 export function isLLMRetryProgress(text: string): boolean {
