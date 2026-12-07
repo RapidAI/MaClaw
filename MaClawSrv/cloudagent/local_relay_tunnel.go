@@ -41,6 +41,11 @@ type cloudRelayTunnel struct {
 // in this process would keep a port and a goroutine alive.
 const cloudTunnelIdle = 15 * time.Minute
 
+// cloudSocksIdle is the same for a proxy: a proxy the model opened on
+// purpose is used by several commands in a row, so it waits longer before
+// the sweeper takes the port back.
+const cloudSocksIdle = 60 * time.Minute
+
 var (
 	cloudTunnelMu sync.Mutex
 	cloudTunnels  = map[string]*cloudRelayTunnel{}
@@ -92,8 +97,11 @@ func (c *cloudRelayTunnel) dialer(hubURL string) *localrelay.ConnDialer {
 // serve accepts connections and carries them over the bridge.
 func (c *cloudRelayTunnel) serve(ctx context.Context, hubURL string) {
 	if c.tunnel.Kind == localrelay.KindSocks {
-		go c.keepAlive(ctx)
-		_ = c.dialer(hubURL).ListenSocks(ctx, c.ln)
+		// The proxy carries its traffic inside the localrelay package,
+		// so this tunnel cannot see the request it is serving: the
+		// listener counts the connections instead.
+		ln := &countingListener{Listener: c.ln, onAccept: c.beginUse, onClose: c.endUse}
+		_ = c.dialer(hubURL).ListenSocks(ctx, ln)
 		return
 	}
 	for {
@@ -221,21 +229,55 @@ func (c *cloudRelayTunnel) endUse() {
 	c.mu.Unlock()
 }
 
-// keepAlive marks the tunnel as used while its listener lives.
+// countingListener counts the connections running through a listener.
 //
-// A proxy connection never passes through this process, so the tunnel would
-// look idle; the model closes a proxy it opened.
-func (c *cloudRelayTunnel) keepAlive(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			c.touch()
-		}
+// A proxy serves its traffic inside the localrelay package, so the tunnel
+// never sees the request it is carrying: the count is what tells the
+// sweeper a busy proxy from one the model simply forgot.
+type countingListener struct {
+	net.Listener
+	onAccept func()
+	onClose  func()
+}
+
+// Accept takes one connection and counts it until it is closed.
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
 	}
+	if l.onAccept != nil {
+		l.onAccept()
+	}
+	return &countedConn{Conn: conn, onClose: l.onClose}, nil
+}
+
+// countedConn takes its connection off the count when it is closed.
+type countedConn struct {
+	net.Conn
+	once    sync.Once
+	onClose func()
+}
+
+// Close closes the connection and reports the end of it.
+func (c *countedConn) Close() error {
+	c.once.Do(func() {
+		if c.onClose != nil {
+			c.onClose()
+		}
+	})
+	return c.Conn.Close()
+}
+
+// idleWindow is how long this tunnel may sit unused.
+//
+// A proxy is opened on purpose and may serve several commands in a row,
+// so it survives longer between two requests than a forward tunnel does.
+func (c *cloudRelayTunnel) idleWindow() time.Duration {
+	if c != nil && c.tunnel != nil && c.tunnel.Kind == localrelay.KindSocks {
+		return cloudSocksIdle
+	}
+	return cloudTunnelIdle
 }
 
 // alive reports whether the tunnel still serves connections.
@@ -261,7 +303,7 @@ func (c *cloudRelayTunnel) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !c.idleFor(cloudTunnelIdle) {
+			if !c.idleFor(c.idleWindow()) {
 				continue
 			}
 			c.close()

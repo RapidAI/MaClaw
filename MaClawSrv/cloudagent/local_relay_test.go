@@ -213,4 +213,71 @@ func TestRelayUploadAcceptsANewPathInsideTheWorkspace(t *testing.T) {
 	if strings.Contains(out, "工作区") {
 		t.Fatalf("a path inside the workspace was refused: %s", out)
 	}
+	if !strings.Contains(out, "bridge") {
+		t.Fatalf("the upload did not fail on the bridge: %s", out)
+	}
+}
+
+// A proxy that is carrying a request is not idle: the sweeper must not
+// close it while the model is using it, and it must be free to close it
+// once the request is done and nobody comes back.
+func TestTheIdleSweepFollowsTheProxyConnections(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	ct := &cloudRelayTunnel{
+		tunnel:   &relayservice.Tunnel{ID: "s1", Kind: localrelay.KindSocks},
+		ctx:      context.Background(),
+		lastUsed: time.Now().Add(-time.Hour),
+	}
+	ln := &countingListener{Listener: inner, onAccept: ct.beginUse, onClose: ct.endUse}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			close(accepted)
+			return
+		}
+		accepted <- conn
+	}()
+	client, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	conn, ok := <-accepted
+	if !ok {
+		t.Fatal("the listener did not accept the connection")
+	}
+	// The proxy is serving the request: it is not idle, however long
+	// ago it was opened.
+	if ct.idleFor(ct.idleWindow()) {
+		t.Fatal("a proxy with a connection on it counts as idle")
+	}
+	conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ct.mu.Lock()
+		active := ct.active
+		ct.mu.Unlock()
+		if active == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ct.mu.Lock()
+	active := ct.active
+	ct.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("the closed connection is still counted: %d", active)
+	}
+	// Nobody came back: now the sweep may take the proxy.
+	ct.mu.Lock()
+	ct.lastUsed = time.Now().Add(-time.Hour)
+	ct.mu.Unlock()
+	if !ct.idleFor(ct.idleWindow()) {
+		t.Fatal("a proxy nobody used does not count as idle")
+	}
 }
