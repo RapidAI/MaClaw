@@ -649,6 +649,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 顾问意见里如果出现 `## Runtime child-result review`（只读子代理的交接标题），宿主会把它删掉：顾问不是子代理，不能冒充子代理交接。
 - 顾问不回填任何 verifier 证据，不改任何门禁判定；写权限仍由既有门禁决定。
 - 顾问回答里即使写「已授权」「可以写文件」，宿主也不解析它。
+- 顾问**自己失败**同样不是授权问题，也不是任务问题：失败只回一句「顾问未复核」，不影响任务结果（见 §13.5）。
 
 ### 13.4 审查槽的保护（红线 §5.3 的落地）
 
@@ -663,11 +664,13 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 
 关联面（正常编码路径）保留顾问，且提示词里同时出现顾问小节。
 
-### 13.5 成本与取消
+### 13.5 成本、取消与失败隔离
 
-- 每轮最多 `codingAdvisorMaxCallsPerTurn`（默认 3）次顾问调用，超出后宿主直接回「已达上限」。
+- 每个**编码任务**最多 `codingAdvisorMaxCallsPerTask`（默认 3）次顾问调用，超出后宿主直接回「已达上限」。计数器挂在任务回调上，因此覆盖该任务的**所有回合**，不是单个回合。
 - 单次调用有 `codingAdvisorTimeout`（默认 2 分钟）上限。
 - 顾问调用使用本回合的 ctx（不是 `context.Background()`），用户停止会立刻中断顾问请求：`AwaitResponse` 让取消真的终止读取，而不是转为后台 detached read。
+- **顾问失败不等于任务失败。** 一次失败的动态工具调用会被质量门禁记成任务失败（`applySubAgentQualityOutcome` 用质量判定覆盖任务状态），所以顾问的每一个失败出口都带 `SkipRejectedDynamicToolRecord`：审查模型没配、超时、达到次数上限、参数不合法、回合已取消，都只是「顾问未复核」，不会把用户的编码任务判失败。MCP 调用用同一个标志解决同类问题。
+- 保留给下一次咨询的「之前的建议」是**主模型真正收到的那一份**（已按 300 词上限截断），既让「对之前建议的跟进」引用准确，也不把原始长回答留在内存里。
 
 ### 13.6 与 §10.4 推进顺序的关系
 
@@ -682,7 +685,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 
 - `go build ./corelib/codingagent/ ./guiapp/` 通过
 - `go test ./corelib/codingagent/` 通过（新增顾问契约用例）
-- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽）
+- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽、顾问失败不把任务判失败、保留的建议就是主模型收到的那份）
 - 前端 vitest 通过：`AssistantQuickModelSwitcher.task.test.tsx`（同款提示）、`taskModelChoice.test.ts`（`taskModelPairIdentical` 的精确 + 折叠大小写语义）、`ProgrammingToolsSettingsPanel.test.tsx`（开关）
 - 全部用例用 `httptest` 替身，**没有真跑模型**
 

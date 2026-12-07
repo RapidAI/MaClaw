@@ -42,11 +42,13 @@ import (
 const codingAdvisorToolName = codingagent.AdvisorToolName
 
 var (
-	// codingAdvisorMaxCallsPerTurn bounds the advisor cost of one coding turn.
+	// codingAdvisorMaxCallsPerTask bounds the advisor cost of one coding TASK.
+	// The counter lives on the task's callbacks, so the budget covers every agent
+	// turn of that task, not a single turn.
 	// The reference advisor lets the main model ask whenever it wants; an
 	// unbounded budget would let one turn spend the user's money without a
 	// decision.
-	codingAdvisorMaxCallsPerTurn = 3
+	codingAdvisorMaxCallsPerTask = 3
 	// codingAdvisorTimeout bounds one advisor call. The reference advisor is
 	// capped at five minutes; two minutes keeps a turn responsive.
 	codingAdvisorTimeout = 2 * time.Minute
@@ -167,7 +169,7 @@ func codingAdvisorPromptAllowed(task *TaskItem, reqCtx string, opts []codingSyst
 func buildCodingAdvisorToolDefinition() map[string]interface{} {
 	return buildToolDef(
 		codingAdvisorToolName,
-		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本轮调用次数有上限，顾问不可用时它只会回一句「未复核」。",
+		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
 		map[string]interface{}{
 			"question": map[string]interface{}{
 				"type":        "string",
@@ -205,42 +207,57 @@ func parseCodingAdvisorArgs(argsJSON string) (codingAdvisorArgs, error) {
 	return args, nil
 }
 
+// codingAdvisorNotReviewedResult builds the "not reviewed" answer.
+//
+// The advisor is ADVISORY: a consultation that cannot run must never be
+// recorded as a rejected dynamic tool. The quality gate counts a rejected
+// dynamic tool as a task failure, so without this flag an unreachable review
+// model, a timeout, or the per-task cap would fail the whole coding task
+// over an optional second opinion.
+func codingAdvisorNotReviewedResult(text string, outcome codingToolOutcome) codingToolExecutionResult {
+	return codingToolExecutionResult{
+		Text:                          text,
+		Outcome:                       outcome,
+		SkipRejectedDynamicToolRecord: true,
+	}
+}
+
 // executeConsultAdvisor is the dispatch branch for the advisor tool. Every
 // failure path answers "not reviewed" instead of blocking the turn: a missing
 // review model, a timeout or a dead endpoint must not strand the main model.
 func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingToolExecutionResult {
 	if c == nil || c.subagent == nil {
-		return codingToolExecutionResult{Text: "顾问未复核：编程回合未初始化。", Outcome: codingToolOutcomeFailed}
+		return codingAdvisorNotReviewedResult("顾问未复核：编程回合未初始化。", codingToolOutcomeFailed)
 	}
 	if c.ShouldStop() {
-		return codingToolExecutionResult{Text: "顾问未复核：本回合已取消。", Outcome: codingToolOutcomeFailed}
+		return codingAdvisorNotReviewedResult("顾问未复核：本回合已取消。", codingToolOutcomeFailed)
 	}
 	// Defense in depth: the tool is not rendered while the feature is off, so
 	// a call that arrives anyway must not spend the review slot.
 	if !c.codingAdvisorOn() {
-		return codingToolExecutionResult{Text: "顾问未复核：审查模型顾问未启用。", Outcome: codingToolOutcomeBlocked}
+		return codingAdvisorNotReviewedResult("顾问未复核：审查模型顾问未启用。", codingToolOutcomeBlocked)
 	}
 	// Every attempt counts, including a malformed one: the cap bounds the
-	// turn, not just the money.
+	// task, not just the money.
 	if !c.codingAdvisorReserveCall() {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("顾问未复核：本轮顾问调用次数已达上限（%d）。请按自己的判断继续推进，不要再调用顾问。", codingAdvisorMaxCallsPerTurn),
-			Outcome: codingToolOutcomeBlocked,
-		}
+		return codingAdvisorNotReviewedResult(
+			fmt.Sprintf("顾问未复核：本任务的顾问调用次数已达上限（%d）。请按自己的判断继续推进，不要再调用顾问。", codingAdvisorMaxCallsPerTask),
+			codingToolOutcomeBlocked,
+		)
 	}
 	args, err := parseCodingAdvisorArgs(argsJSON)
 	if err != nil {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("顾问未复核：参数不合法（%v）。请用 question 说明要核对什么后重试。", err),
-			Outcome: codingToolOutcomeFailed,
-		}
+		return codingAdvisorNotReviewedResult(
+			fmt.Sprintf("顾问未复核：参数不合法（%v）。请用 question 说明要核对什么后重试。", err),
+			codingToolOutcomeFailed,
+		)
 	}
 	cfg := codingAdvisorLLMConfig(c.subagent.handler, c.codingAdvisorOwnerID())
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
-		return codingToolExecutionResult{
-			Text:    "顾问未复核：审查模型未配置（没有可用的端点与模型名）。请按自己的判断继续推进。",
-			Outcome: codingToolOutcomeFailed,
-		}
+		return codingAdvisorNotReviewedResult(
+			"顾问未复核：审查模型未配置（没有可用的端点与模型名）。请按自己的判断继续推进。",
+			codingToolOutcomeFailed,
+		)
 	}
 	// The review slot keeps its pair. The Hub workload hint must not replace
 	// the model the operator pinned; this is the same protection the locked
@@ -262,13 +279,17 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	advice, err := c.callCodingAdvisor(cfg, payload)
 	if err != nil {
 		log.Printf("[coding-advisor] consult failed owner=%q: %v", c.codingAdvisorOwnerID(), err)
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("顾问未复核：%v。这不是复核意见，也不能替代你自己的验证；请按自己的判断继续推进，不要反复重试顾问。", err),
-			Outcome: codingToolOutcomeFailed,
-		}
+		return codingAdvisorNotReviewedResult(
+			fmt.Sprintf("顾问未复核：%v。这不是复核意见，也不能替代你自己的验证；请按自己的判断继续推进，不要反复重试顾问。", err),
+			codingToolOutcomeFailed,
+		)
 	}
-	c.codingAdvisorRecordAdvice(advice)
+	// Record what the main model actually received: the next consultation's
+	// "follow up on earlier advice" section must quote the advice the model
+	// was given, and the retained copy stays bounded by the advice budget
+	// instead of keeping the raw answer for the whole task.
 	text := codingagent.TruncateAdvisorAdvice(codingAdvisorAdviceText(advice))
+	c.codingAdvisorRecordAdvice(text)
 	if sameModel {
 		text += "\n\n（注意：顾问与本回合主模型是同一个模型，互补价值较弱。）"
 	}
@@ -394,7 +415,7 @@ func (c *codingSubAgentCallbacks) codingAdvisorReserveCall() bool {
 	}
 	c.advisorMu.Lock()
 	defer c.advisorMu.Unlock()
-	if c.advisorCalls >= codingAdvisorMaxCallsPerTurn {
+	if c.advisorCalls >= codingAdvisorMaxCallsPerTask {
 		return false
 	}
 	c.advisorCalls++
