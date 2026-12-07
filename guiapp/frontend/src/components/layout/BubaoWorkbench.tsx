@@ -1433,111 +1433,114 @@ export function BubaoWorkbench({
             } as React.CSSProperties}
         >
             <section className="bubao-workbench" aria-label={title}>
-                <div className="bubao-chat">
-                    <header
-                        className="bubao-chat__bar"
-                        {...windowDragHandleProps(true, { userSelect: "none" })}
-                        onDoubleClick={() => { onToggleMaximize?.(); }}
-                    >
-                        <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
-                        <div className="bubao-chat__titles">
-                            <h1>{title}</h1>
-                            {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}
-                            <span className="bubao-chat__tagline" data-testid="bubao-tagline">
-                                {localizeText(lang, "Your MaClaw steward", "您的 MaClaw 管家", "您的 MaClaw 管家")}
-                            </span>
-                        </div>
-                        <span
-                            className="bubao-chat__bug"
-                            data-testid="bubao-bug-report"
-                            {...windowNoDragRegionProps()}
-                            onDoubleClick={stopWindowControlEvent}
-                        >
-                            <BugReportButton lang={lang ?? ""} />
+                {/* 标题条拉通整个工作台（跨两列）：左边是布宝的身份，右边是
+                    窗口控制；下一行才是「聊天 | 任务栏」两栏，任务栏只是标题
+                    条下面的分栏，不再有自己的标题条。 */}
+                <header
+                    className="bubao-chat__bar"
+                    {...windowDragHandleProps(true, { userSelect: "none" })}
+                    onDoubleClick={() => { onToggleMaximize?.(); }}
+                >
+                    <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
+                    <div className="bubao-chat__titles">
+                        <h1>{title}</h1>
+                        {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}
+                        <span className="bubao-chat__tagline" data-testid="bubao-tagline">
+                            {localizeText(lang, "Your MaClaw steward", "您的 MaClaw 管家", "您的 MaClaw 管家")}
                         </span>
+                    </div>
+                    <span
+                        className="bubao-chat__bug"
+                        data-testid="bubao-bug-report"
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
+                    >
+                        <BugReportButton lang={lang ?? ""} />
+                    </span>
+                    <button
+                        type="button"
+                        className="bubao-chat__voice"
+                        data-testid="bubao-voice-toggle"
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
+                        aria-pressed={voiceOn}
+                        aria-label={localizeText(
+                            lang,
+                            voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                            voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                            voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
+                        )}
+                        title={localizeText(
+                            lang,
+                            voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                            voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                            voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
+                        )}
+                        onClick={toggleVoice}
+                    >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                            <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                            {voiceOn ? (
+                                <>
+                                    <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+                                    <path d="M19.5 6a9 9 0 0 1 0 12" />
+                                </>
+                            ) : (
+                                <path d="M17 9.5l5 5M22 9.5l-5 5" />
+                            )}
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-chat__clear"
+                        data-testid="bubao-clear"
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
+                        aria-label={localizeText(lang, "Clear chat", "清屏", "清屏")}
+                        title={localizeText(lang, "Clear the chat; task status stays", "清屏（不影响任务状态）", "清屏（不影響任務狀態）")}
+                        onClick={clearChatLog}
+                    >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                            <path d="M22 21H7" />
+                            <path d="m5 11 9 9" />
+                        </svg>
+                    </button>
+                    {/* 窗口控制对，与主标题条同款（AssistantTitleBar）：最大化
+                        在左、×在右。盖子全窗口盖着工作台，最大化是给整个窗口
+                        的；×是隐藏（实为 WindowHide），不关盖子 —— 盖子由
+                        Escape、底下的页签激活、板面任务行来收。 */}
+                    {onToggleMaximize && (
                         <button
                             type="button"
-                            className="bubao-chat__voice"
-                            data-testid="bubao-voice-toggle"
+                            className="bubao-chat__maximize"
+                            data-testid="bubao-maximize-toggle"
                             {...windowNoDragRegionProps()}
+                            aria-pressed={maximized}
+                            aria-label={windowMaximizeLabel(lang ?? "", maximized)}
+                            title={windowMaximizeLabel(lang ?? "", maximized)}
+                            onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
                             onDoubleClick={stopWindowControlEvent}
-                            aria-pressed={voiceOn}
-                            aria-label={localizeText(
-                                lang,
-                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
-                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
-                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
-                            )}
-                            title={localizeText(
-                                lang,
-                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
-                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
-                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
-                            )}
-                            onClick={toggleVoice}
                         >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                                <path d="M4 9v6h4l5 4V5L8 9H4z" />
-                                {voiceOn ? (
-                                    <>
-                                        <path d="M16.5 8.5a5 5 0 0 1 0 7" />
-                                        <path d="M19.5 6a9 9 0 0 1 0 12" />
-                                    </>
-                                ) : (
-                                    <path d="M17 9.5l5 5M22 9.5l-5 5" />
-                                )}
-                            </svg>
+                            {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
                         </button>
+                    )}
+                    {onHideWindow && (
                         <button
                             type="button"
-                            className="bubao-chat__clear"
-                            data-testid="bubao-clear"
+                            className="bubao-chat__hide"
+                            data-testid="bubao-hide-window"
                             {...windowNoDragRegionProps()}
-                            onDoubleClick={stopWindowControlEvent}
-                            aria-label={localizeText(lang, "Clear chat", "清屏", "清屏")}
-                            title={localizeText(lang, "Clear the chat; task status stays", "清屏（不影响任务状态）", "清屏（不影響任務狀態）")}
-                            onClick={clearChatLog}
+                            aria-label={windowHideLabel(lang ?? "")}
+                            title={windowHideLabel(lang ?? "")}
+                            onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
+                            onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
                         >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                                <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-                                <path d="M22 21H7" />
-                                <path d="m5 11 9 9" />
-                            </svg>
+                            <WindowCloseIcon />
                         </button>
-                        {/* 窗口控制对，与主标题条同款（AssistantTitleBar）：最大化
-                            在左、×在右。盖子全窗口盖着工作台，最大化是给整个窗口
-                            的；×是隐藏（实为 WindowHide），不关盖子 —— 盖子由
-                            Escape、底下的页签激活、板面任务行来收。 */}
-                        {onToggleMaximize && (
-                            <button
-                                type="button"
-                                className="bubao-chat__maximize"
-                                data-testid="bubao-maximize-toggle"
-                                {...windowNoDragRegionProps()}
-                                aria-pressed={maximized}
-                                aria-label={windowMaximizeLabel(lang ?? "", maximized)}
-                                title={windowMaximizeLabel(lang ?? "", maximized)}
-                                onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
-                                onDoubleClick={stopWindowControlEvent}
-                            >
-                                {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
-                            </button>
-                        )}
-                        {onHideWindow && (
-                            <button
-                                type="button"
-                                className="bubao-chat__hide"
-                                data-testid="bubao-hide-window"
-                                {...windowNoDragRegionProps()}
-                                aria-label={windowHideLabel(lang ?? "")}
-                                title={windowHideLabel(lang ?? "")}
-                                onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
-                                onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
-                            >
-                                <WindowCloseIcon />
-                            </button>
-                        )}
-                    </header>
+                    )}
+                </header>
+                <div className="bubao-chat">
                     <div className="bubao-chat__log" ref={logRef} role="log" aria-live="polite">
                         {/* 归档横条挂在滚动内容的最顶部：钉在底部时看不见，
                             往上翻就露出来 —— 与 agent 面板「查看更早的对话」同款。 */}

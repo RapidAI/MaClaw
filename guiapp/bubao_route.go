@@ -838,6 +838,7 @@ const bubaoRouteSystemPrompt = `你是布宝的执行位置判断器。只输出
 规则：
 - local 是默认：在这台电脑上开任务。
 - cloud：用户明确要把这件事交给云端、云上或云端 Agent 执行。只是询问云端状态、查看云端配置，仍然选 local。
+- cloud_agent：只有用户自己点名了某个已有的云端 Agent（或它那个任务的名字）时才填这个名字；用户没点名就留空。空值表示新建一个云端 Agent —— 不要替用户挑一个现成的。新任务进别人的 Agent 会把两个任务混在一起。
 - remote：用户明确要求到另一台电脑、远程设备或远控机器上执行。只是询问它们的状态，仍然选 local。
 - mbot：用户明确要把事情交给 MBot、数字员工或机器人去做。创建新 Bot 用 create；点名现有 Bot 用 reuse，并把名字填进 mbot_name；只是询问 MBot 的情况，仍然选 local。
 - 用户只是要列出、查找某个 Bot / 云端 Agent / 远控电脑，或了解它们的能力，并没有要它去做事时，仍然选 local。
@@ -938,7 +939,7 @@ func bubaoFinalizeRoute(result BubaoIntentResult, req BubaoIntentRequest, inv bu
 	case "mbot":
 		return bubaoFinalizeMBot(result, inv, req.Text)
 	case "cloud":
-		return bubaoFinalizeCloud(result, inv)
+		return bubaoFinalizeCloud(result, inv, req.Text)
 	case "remote":
 		return bubaoFinalizeRemote(result, inv)
 	default:
@@ -1055,7 +1056,7 @@ func bubaoFinalizeMBot(result BubaoIntentResult, inv bubaoRouteInventory, text s
 	return result
 }
 
-func bubaoFinalizeCloud(result BubaoIntentResult, inv bubaoRouteInventory) BubaoIntentResult {
+func bubaoFinalizeCloud(result BubaoIntentResult, inv bubaoRouteInventory, text string) BubaoIntentResult {
 	// A failed list is different from an account that has the switch off:
 	// the first is "try again", the second is "not available here".
 	if inv.agentsErr != nil {
@@ -1070,23 +1071,24 @@ func bubaoFinalizeCloud(result BubaoIntentResult, inv bubaoRouteInventory) Bubao
 		result.CloudAgentName = ""
 		return result
 	}
-	if ref := strings.TrimSpace(result.CloudAgentName); ref != "" {
-		if agent, ok := bubaoMatchCloudAgent(inv.agents, ref); ok && bubaoCloudAgentKindMatches(agent, result.Mode) {
-			result.CloudAgentID = agent.ID
-			result.CloudAgentName = agent.Name
-			return result
-		}
-		// The model named an agent that is missing or of the wrong kind.
-		// Let the host pick a matching one rather than sending a coding task
-		// to a session instance (or inventing one).
-	}
-	if agent, ok := bubaoPickCloudAgent(inv.agents, result.Mode); ok {
+	// Reuse is the operator's call, never the host's convenience. An instance
+	// owns one workspace and was provisioned for the task that created it;
+	// quietly picking "some existing agent" drops a new, unrelated request
+	// into that agent's working tree — the operator reads it as the two tasks
+	// being mixed up (2026-12-07: 「在云端开发一个c++贪吃蛇游戏」 landed on
+	// 「北京天气，生成pdf」). Only a name in the operator's own words selects
+	// an instance; anything else creates a new one, exactly like the
+	// new-task wizard's cloud choice.
+	// A model-supplied cloud_agent is not trusted here: the route model sees
+	// the inventory and may name an agent the operator never mentioned.
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if agent, ok := bubaoNamedCloudAgentInText(lower, inv.agents); ok && strings.TrimSpace(agent.ID) != "" &&
+		bubaoCloudAgentKindMatches(agent, result.Mode) {
 		result.CloudAgentID = agent.ID
 		result.CloudAgentName = agent.Name
 		return result
 	}
-	// No existing instance: empty id means "create a new one", which the
-	// frontend confirms.
+	// Empty id means "create a new one", which the frontend confirms.
 	result.CloudAgentID = ""
 	result.CloudAgentName = ""
 	return result
@@ -1209,25 +1211,6 @@ func bubaoMatchBots(bots []DesktopBotInfo, name string) []DesktopBotInfo {
 	return out
 }
 
-func bubaoMatchCloudAgent(agents []CloudAgentRow, ref string) (CloudAgentRow, bool) {
-	needle := strings.ToLower(strings.TrimSpace(ref))
-	if needle == "" {
-		return CloudAgentRow{}, false
-	}
-	for _, agent := range agents {
-		if strings.ToLower(strings.TrimSpace(agent.ID)) == needle {
-			return agent, true
-		}
-	}
-	for _, agent := range agents {
-		name := strings.ToLower(strings.TrimSpace(agent.Name))
-		if name != "" && (name == needle || strings.Contains(name, needle) || strings.Contains(needle, name)) {
-			return agent, true
-		}
-	}
-	return CloudAgentRow{}, false
-}
-
 func bubaoCloudAgentKindMatches(agent CloudAgentRow, mode string) bool {
 	kind := strings.TrimSpace(agent.Kind)
 	if kind == "" {
@@ -1238,41 +1221,6 @@ func bubaoCloudAgentKindMatches(agent CloudAgentRow, mode string) bool {
 		want = "coding"
 	}
 	return strings.EqualFold(kind, want)
-}
-
-func bubaoPickCloudAgent(agents []CloudAgentRow, mode string) (CloudAgentRow, bool) {
-	kind := "session"
-	if normalizeBubaoMode(mode) == "coding" {
-		kind = "coding"
-	}
-	var matching []CloudAgentRow
-	var anyUsable []CloudAgentRow
-	for _, agent := range agents {
-		// A stopped instance is still a reusable target: mcpReuseCloudAgent
-		// wakes it. Creating a new one would spend another instance slot.
-		anyUsable = append(anyUsable, agent)
-		if strings.EqualFold(strings.TrimSpace(agent.Kind), kind) || strings.TrimSpace(agent.Kind) == "" {
-			matching = append(matching, agent)
-		}
-	}
-	pick := func(rows []CloudAgentRow) (CloudAgentRow, bool) {
-		if len(rows) == 0 {
-			return CloudAgentRow{}, false
-		}
-		sort.SliceStable(rows, func(i, j int) bool {
-			iRunning := !strings.EqualFold(strings.TrimSpace(rows[i].Status), "stopped")
-			jRunning := !strings.EqualFold(strings.TrimSpace(rows[j].Status), "stopped")
-			if iRunning != jRunning {
-				return iRunning
-			}
-			return rows[i].UpdatedAt.After(rows[j].UpdatedAt)
-		})
-		return rows[0], true
-	}
-	if agent, ok := pick(matching); ok {
-		return agent, true
-	}
-	return pick(anyUsable)
 }
 
 func bubaoMatchRemoteGrant(grants []RemoteControlGrant, ref string) (RemoteControlGrant, bool) {
