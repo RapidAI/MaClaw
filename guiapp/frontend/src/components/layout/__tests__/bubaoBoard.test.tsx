@@ -122,6 +122,10 @@ describe('布宝工作台 board', () => {
         // The card takes the catalog's task name, and counts its rows.
         expect(cards[0].textContent).toContain('知识库 macmini 信息');
         expect(cards[0].textContent).toContain('· 2');
+        // 收起的卡片看不到 goal；卡片头的 tooltip 把它补上。
+        const headTip = cards[0].querySelector('.bubao-card__head')?.getAttribute('title') || '';
+        expect(headTip).toContain('知识库 macmini 信息');
+        expect(headTip).toContain('goal a');
         // The running card is open; the settled row waits in its own group.
         expect(cards[0].getAttribute('data-open')).toBe('true');
         const headings = Array.from(document.querySelectorAll('.bubao-board__section-title'))
@@ -280,8 +284,58 @@ describe('布宝工作台 board', () => {
             />,
         );
         const tasks = screen.getAllByTestId('bubao-task');
-        expect(tasks[0].getAttribute('title')).toBe('云上整理');
+        const cloudTitle = tasks[0].getAttribute('title') || '';
+        expect(cloudTitle).toContain('云上整理');
+        // tooltip 里带着完整任务信息：名字之外还有 goal。
+        expect(cloudTitle).toContain('goal a');
+        expect(cloudTitle).not.toContain('别处执行');
         expect(tasks[1].getAttribute('title')).toContain('别处执行');
+    });
+
+    it('shows the whole task in the row tooltip: name, goal, files, hint', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({
+                        id: 'a',
+                        name: '每10分盯一次进度',
+                        goal: '查询北京天气并汇报',
+                        place: 'local',
+                        // 板按 recency 倒序排卡：固定住，别让 Date.now() 的
+                        // 毫秒翻转决定 tasks[0] 是哪一行。
+                        recency: 2_000,
+                        referenceFiles: [file('brief.pdf', 'document'), file('photo.png', 'image')],
+                    }),
+                    row({ id: 'b', name: '同一句话', goal: '同一句话', place: 'local', recency: 1_000 }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const tasks = screen.getAllByTestId('bubao-task');
+        const tip = tasks[0].getAttribute('title') || '';
+        expect(tip).toContain('每10分盯一次进度');
+        expect(tip).toContain('查询北京天气并汇报');
+        expect(tip).toContain('brief.pdf, photo.png');
+        // 名字与 goal 相同时不重复说一遍。
+        expect(tasks[1].getAttribute('title')).toBe('同一句话');
+    });
+
+    it('caps tooltip lines so a path-dump goal stays a tooltip', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'c', name: '长目标', goal: 'D:/'.repeat(400), place: 'local' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const tip = screen.getByTestId('bubao-task').getAttribute('title') || '';
+        expect(tip).toContain('长目标');
+        // 名字之外，goal 那行封在 300 字（299 + 省略号）。
+        expect(tip.length).toBeLessThanOrEqual('长目标\n'.length + 300);
+        expect(tip.endsWith('…')).toBe(true);
     });
 });
 

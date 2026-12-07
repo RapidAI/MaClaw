@@ -29,7 +29,12 @@ export function BotAvatar({ color, shape, className, title, testId }: Props) {
     // The gradient id has to be unique per badge (React's useId hands out
     // ":r0:", and a colon inside a CSS fragment reads as a pseudo-class), so
     // the id is built here and the colons are washed out.
-    const glossId = 'bot-avatar-gloss-' + useId().replace(/[^a-zA-Z0-9]/g, '');
+    const rawId = useId().replace(/[^a-zA-Z0-9]/g, '');
+    const glossId = 'bot-avatar-gloss-' + rawId;
+    // Busy eyes travel several of their own widths. The clip keeps a hard
+    // glance inside the silhouette, so a cloud or a drop never grows a
+    // floating white dot.
+    const clipId = 'bot-avatar-clip-' + rawId;
     const body = PATHS[shape] || PATHS.circle;
     return (
         <span
@@ -48,11 +53,16 @@ export function BotAvatar({ color, shape, className, title, testId }: Props) {
                         <stop offset=".55" stopColor="#fff" stopOpacity=".07" />
                         <stop offset="1" stopColor="#fff" stopOpacity="0" />
                     </radialGradient>
+                    <clipPath id={clipId}>
+                        <path d={body} />
+                    </clipPath>
                 </defs>
                 <path d={body} fill={color} />
                 <path d={body} fill={`url(#${glossId})`} />
-                <circle className="bot-avatar__eye" cx="12.5" cy={eyeY} r="2" fill="#fff" />
-                <circle className="bot-avatar__eye" cx="19.5" cy={eyeY} r="2" fill="#fff" />
+                <g clipPath={`url(#${clipId})`}>
+                    <circle className="bot-avatar__eye" cx="12.5" cy={eyeY} r="2" fill="#fff" />
+                    <circle className="bot-avatar__eye" cx="19.5" cy={eyeY} r="2" fill="#fff" />
+                </g>
             </svg>
         </span>
     );

@@ -1049,6 +1049,7 @@
 .bubao-chat__bar {
     grid-column: 1 / -1;
     grid-row: 1;
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1091,10 +1092,26 @@
 }
 .bubao-chat__avatar {
     flex: 0 0 auto;
-    width: 30px;
-    height: 30px;
+    width: 40px;
+    height: 40px;
     object-fit: contain;
-    border-radius: var(--radius-md, 8px);
+    border-radius: 0;
+}
+/* 占位留在名字左边，走动的那一张脱离文档流，走到第一个按钮前再折返。
+   她盖过标题文字，但不接点击，标题拖动和按钮照旧。 */
+.bubao-chat__avatar--slot {
+    display: block;
+    visibility: hidden;
+}
+.bubao-chat__avatar--walker {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 2;
+    display: block;
+    pointer-events: none;
+    transform-origin: center center;
+    will-change: transform;
 }
 /* 窗口控制对（最大化/隐藏）与清屏同一条安静 chip 配方：28px、透明底、
    悬停淡洗。最大化 pressed 态给一层内描边，与主标题条的 active 样式同义。 */
@@ -2557,18 +2574,27 @@
   box-shadow: 0 3px 10px rgba(47,128,237,.14);
 }
 .mc-profile-rail__avatar--image { object-fit: cover; }
+/* Icon-forward like the Bot/Referral entries above: the trigger is the bare
+   gear glyph in rail ink, no chip fill. Hover and the current system page
+   tint the glyph; selection needs no fill of its own. */
 .mc-profile-rail .mc-profile-rail__avatar--system {
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgba(255, 255, 255, .24);
-  border-radius: var(--radius-md);
-  background: linear-gradient(145deg, #2b7cf4 0%, var(--mc-accent, #2e75cb) 58%, #1059c9 100%);
-  color: #fff;
-  box-shadow: 0 7px 16px rgba(23, 105, 232, .24), inset 0 1px 0 rgba(255, 255, 255, .18);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 0;
+  color: var(--theme-text-secondary);
+  background: transparent;
+  box-shadow: none;
+  transition: color var(--transition-fast);
 }
-.mc-profile-rail__avatar--system svg { width: 20px; height: 20px; display: block; }
+.mc-profile-rail__avatar--system svg { width: 22px; height: 22px; display: block; }
 .mc-profile-rail:hover .mc-profile-rail__avatar,
 .mc-profile-rail:focus-visible .mc-profile-rail__avatar { border-color: var(--mc-accent, #2e75cb); }
+.mc-profile-rail:hover .mc-profile-rail__avatar--system,
+.mc-profile-rail:focus-visible .mc-profile-rail__avatar--system,
+.mc-profile-rail[aria-current='page'] .mc-profile-rail__avatar--system {
+  color: var(--theme-primary-strong, #2e75cb);
+}
 /* Keep the system-menu trigger visually transparent: the generic office-theme
    .sidebar button rules (hover/active background, 10px radius, inset bar)
    would otherwise paint a full-size light panel behind the 34px icon square. */

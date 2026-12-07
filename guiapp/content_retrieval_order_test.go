@@ -262,8 +262,8 @@ func TestContentRetrievalKnowledgeErrorDoesNotOpenSSH(t *testing.T) {
 	cb := discoveryContentCallbacks("查询 api2服务器状态")
 	cb.handler = h
 	text, handled := cb.executeContentRetrievalCall("memory_recall", `{"query":"查询 api2服务器状态"}`)
-	if !handled || !cb.contentRetrievalMemoryDone || !strings.Contains(text, "记忆这一步已经完成") || strings.Contains(text, "下一步调用") {
-		t.Fatalf("memory error: handled=%v done=%v text=%q", handled, cb.contentRetrievalMemoryDone, text)
+	if !handled || !cb.contentRetrievalMemoryDone || cb.contentRetrievalMemoryEmpty || !strings.Contains(text, "记忆这一步已经完成") || strings.Contains(text, "下一步调用") {
+		t.Fatalf("memory error: handled=%v done=%v empty=%v text=%q", handled, cb.contentRetrievalMemoryDone, cb.contentRetrievalMemoryEmpty, text)
 	}
 	if handled, allowed, _ := cb.contentRetrievalGate("knowledge_search"); !handled || !allowed {
 		t.Fatal("knowledge stayed closed after memory failed")
@@ -273,8 +273,8 @@ func TestContentRetrievalKnowledgeErrorDoesNotOpenSSH(t *testing.T) {
 	}
 
 	text, handled = cb.executeContentRetrievalCall("knowledge_search", `{"query":"api2"}`)
-	if !handled || cb.contentRetrievalKnowledgeDone || strings.Contains(text, contentRetrievalKnowledgeFooter) || !strings.Contains(text, "database is locked") {
-		t.Fatalf("knowledge error: handled=%v done=%v text=%q", handled, cb.contentRetrievalKnowledgeDone, text)
+	if !handled || cb.contentRetrievalKnowledgeDone || cb.contentRetrievalKnowledgeEmpty || cb.contentRetrievalKnowledgeFacts || strings.Contains(text, contentRetrievalKnowledgeFooter) || !strings.Contains(text, "database is locked") {
+		t.Fatalf("knowledge error: handled=%v done=%v empty=%v facts=%v text=%q", handled, cb.contentRetrievalKnowledgeDone, cb.contentRetrievalKnowledgeEmpty, cb.contentRetrievalKnowledgeFacts, text)
 	}
 	if handled, allowed, _ := cb.contentRetrievalGate("ssh"); !handled || allowed {
 		t.Fatal("ssh opened after a failed knowledge read")
@@ -298,8 +298,8 @@ func TestContentRetrievalKnowledgeErrorDoesNotOpenSSH(t *testing.T) {
 	}
 	empty.contentRetrievalMemoryDone = true
 	got, handled := empty.executeContentRetrievalCall("knowledge_search", `{"query":"api2"}`)
-	if !handled || !empty.contentRetrievalKnowledgeDone || !strings.Contains(got, contentRetrievalKnowledgeFooter) {
-		t.Fatalf("empty knowledge: handled=%v done=%v text=%q", handled, empty.contentRetrievalKnowledgeDone, got)
+	if !handled || !empty.contentRetrievalKnowledgeDone || !empty.contentRetrievalKnowledgeEmpty || empty.contentRetrievalKnowledgeFacts || !strings.Contains(got, contentRetrievalKnowledgeFooter) {
+		t.Fatalf("empty knowledge: handled=%v done=%v empty=%v facts=%v text=%q", handled, empty.contentRetrievalKnowledgeDone, empty.contentRetrievalKnowledgeEmpty, empty.contentRetrievalKnowledgeFacts, got)
 	}
 	if handled, _, _ := empty.contentRetrievalGate("ssh"); handled {
 		t.Fatal("an empty knowledge result still held ssh")
@@ -1069,5 +1069,200 @@ func TestContentRetrievalHostRunsTheReadsBeforeTheModel(t *testing.T) {
 	}
 	if handled, allowed, _ := failed.contentRetrievalGate("ssh"); !handled || allowed {
 		t.Fatal("a failed host knowledge read opened ssh")
+	}
+}
+
+func TestContentRetrievalMemoryEmptyMarker(t *testing.T) {
+	cb := discoveryContentCallbacks("北京天气")
+	cb.handler = &IMMessageHandler{
+		semanticTrustedMemoryRecall: func(string, string) (string, error) {
+			return "No relevant memories found.", nil
+		},
+	}
+	text, handled := cb.executeContentRetrievalCall("memory_recall", `{"query":"北京天气"}`)
+	if !handled || !cb.contentRetrievalMemoryDone || !cb.contentRetrievalMemoryEmpty {
+		t.Fatalf("handled=%v done=%v empty=%v text=%q", handled, cb.contentRetrievalMemoryDone, cb.contentRetrievalMemoryEmpty, text)
+	}
+	if !strings.Contains(text, "No relevant memories found.") || !strings.Contains(text, "记忆这一步已经完成") {
+		t.Fatalf("text=%q", text)
+	}
+}
+
+func emptyWeatherPDFCallbacks() *sharedAgentLoopCallbacks {
+	cb := discoveryContentCallbacks("北京天气，生成pdf")
+	cb.contentRetrievalMemoryDone = true
+	cb.contentRetrievalKnowledgeDone = true
+	cb.contentRetrievalKnowledgeEmpty = true
+	return cb
+}
+
+func contentRetrievalFinishedHistory(user, knowledgeBody string) []agent.ConversationEntry {
+	return []agent.ConversationEntry{
+		{Role: "user", Content: user},
+		{Role: "tool", ToolName: "memory_recall", Content: "No relevant memories found." + contentRetrievalMemoryFooter},
+		{Role: "tool", ToolName: "knowledge_search", Content: knowledgeBody + contentRetrievalKnowledgeFooter},
+	}
+}
+
+func TestContentRetrievalRoutedWorkOwesWebThenPDF(t *testing.T) {
+	cb := emptyWeatherPDFCallbacks()
+	if cb.ContentRetrievalStopNudge() != "" {
+		t.Fatal("a finished ladder still nudged")
+	}
+	cb.OnToolExecuted("memory_recall", `{}`, "No relevant memories found.", true)
+	cb.OnToolExecuted("knowledge_search", `{}`, "No matching knowledge found.", true)
+	if cb.contentRetrievalWebSearchTried || cb.contentRetrievalPDFTried {
+		t.Fatal("library calls counted as the network or the PDF")
+	}
+	for i := 0; i < 2; i++ {
+		nudge := cb.RoutedWorkStopNudge()
+		if !strings.Contains(nudge, "tools_search") || !strings.Contains(nudge, `["web_search"]`) || strings.Contains(nudge, "请直接调用 web_search") {
+			t.Fatalf("web nudge %d=%q", i, nudge)
+		}
+	}
+	if cb.RoutedWorkStopNudge() != "" {
+		t.Fatal("web was nudged a third time")
+	}
+	unresolved := cb.UnresolvedRoutedWork()
+	if !strings.Contains(unresolved, "还没有调用 web_search") || !strings.Contains(unresolved, "PDF 也还没有生成。") {
+		t.Fatalf("unresolved=%q", unresolved)
+	}
+
+	early := emptyWeatherPDFCallbacks()
+	if early.UnresolvedRoutedWork() != "" {
+		t.Fatalf("unresolved before reminders: %q", early.UnresolvedRoutedWork())
+	}
+
+	listed := emptyWeatherPDFCallbacks()
+	listed.tools = []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "web_search"}},
+	}
+	if got := listed.RoutedWorkStopNudge(); got != "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。" {
+		t.Fatalf("listed web nudge=%q", got)
+	}
+	granted := emptyWeatherPDFCallbacks()
+	granted.semanticSurface.grants = map[string]tool.InvocationGrant{"web_search": {}}
+	if got := granted.RoutedWorkStopNudge(); got != "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。" {
+		t.Fatalf("granted web nudge=%q", got)
+	}
+
+	afterWeb := emptyWeatherPDFCallbacks()
+	afterWeb.OnToolExecuted("web_search", `{"query":"北京天气"}`, "search failed", false)
+	for i := 0; i < 2; i++ {
+		nudge := afterWeb.RoutedWorkStopNudge()
+		if !strings.Contains(nudge, "tools_search") || !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "请直接调用 generate_pdf") {
+			t.Fatalf("pdf nudge %d=%q", i, nudge)
+		}
+	}
+	if afterWeb.RoutedWorkStopNudge() != "" {
+		t.Fatal("generate_pdf was nudged a third time")
+	}
+	if got := afterWeb.UnresolvedRoutedWork(); got != "这一步没有调用 generate_pdf，文件还没有生成。" {
+		t.Fatalf("pdf unresolved=%q", got)
+	}
+
+	listedPDF := emptyWeatherPDFCallbacks()
+	listedPDF.OnToolExecuted("web_search", `{}`, "北京今天晴", true)
+	listedPDF.tools = []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "generate_pdf"}},
+	}
+	if got := listedPDF.RoutedWorkStopNudge(); got != "[系统] 请直接调用 generate_pdf，传入完整 Markdown。不要只说明将要生成 PDF。" {
+		t.Fatalf("listed pdf nudge=%q", got)
+	}
+
+	noPDF := discoveryContentCallbacks("北京天气")
+	noPDF.contentRetrievalMemoryDone = true
+	noPDF.contentRetrievalKnowledgeDone = true
+	noPDF.contentRetrievalKnowledgeEmpty = true
+	noPDF.OnToolExecuted("web_search", `{}`, "search failed", false)
+	if noPDF.RoutedWorkStopNudge() != "" || noPDF.UnresolvedRoutedWork() != "" {
+		t.Fatal("a failed search with no PDF debt still stopped the turn")
+	}
+}
+
+func TestContentRetrievalRoutedWorkSkipsStoredCueAndBareDone(t *testing.T) {
+	stored := discoveryContentCallbacks("查询 api2服务器状态")
+	stored.contentRetrievalMemoryDone = true
+	stored.contentRetrievalKnowledgeDone = true
+	stored.contentRetrievalKnowledgeEmpty = true
+	if stored.RoutedWorkStopNudge() != "" || stored.UnresolvedRoutedWork() != "" {
+		t.Fatal("a stored-cue empty lookup was forced onto the web")
+	}
+	storedPDF := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
+	storedPDF.contentRetrievalMemoryDone = true
+	storedPDF.contentRetrievalKnowledgeDone = true
+	storedPDF.contentRetrievalKnowledgeEmpty = true
+	if storedPDF.RoutedWorkStopNudge() != "" || storedPDF.UnresolvedRoutedWork() != "" {
+		t.Fatal("a stored-cue empty lookup owed a PDF")
+	}
+
+	bare := discoveryContentCallbacks("北京天气，生成pdf")
+	bare.contentRetrievalMemoryDone = true
+	bare.contentRetrievalKnowledgeDone = true
+	if bare.ContentRetrievalStopNudge() != "" {
+		t.Fatal("a finished ladder still nudged")
+	}
+	if bare.RoutedWorkStopNudge() != "" || bare.UnresolvedRoutedWork() != "" {
+		t.Fatal("a done flag with no empty marker and no facts owed the network")
+	}
+
+	open := discoveryContentCallbacks("北京天气，生成pdf")
+	open.contentRetrievalMemoryDone = true
+	if open.RoutedWorkStopNudge() != "" || open.UnresolvedRoutedWork() != "" {
+		t.Fatal("knowledge that has not finished owed the network")
+	}
+
+	plain := &sharedAgentLoopCallbacks{}
+	if plain.RoutedWorkStopNudge() != "" || plain.UnresolvedRoutedWork() != "" {
+		t.Fatal("a turn that is not discovery owed a retrieval")
+	}
+	group := discoveryContentCallbacks("北京天气，生成pdf")
+	group.loopCtx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{}
+	group.contentRetrievalMemoryDone = true
+	group.contentRetrievalKnowledgeDone = true
+	group.contentRetrievalKnowledgeEmpty = true
+	if group.RoutedWorkStopNudge() != "" || group.UnresolvedRoutedWork() != "" {
+		t.Fatal("a group turn owed the desktop retrieval")
+	}
+}
+
+func TestContentRetrievalRoutedWorkHistoryAndFacts(t *testing.T) {
+	rebuilt := discoveryContentCallbacks("北京天气，生成pdf")
+	rebuilt.checkpointHistory = contentRetrievalFinishedHistory("北京天气，生成pdf", "No matching knowledge found.")
+	nudge := rebuilt.RoutedWorkStopNudge()
+	if !strings.Contains(nudge, `["web_search"]`) {
+		t.Fatalf("rebuilt empty knowledge nudge=%q", nudge)
+	}
+
+	real := discoveryContentCallbacks("北京天气，生成pdf")
+	real.contentRetrievalKnowledgeEmpty = true
+	real.checkpointHistory = contentRetrievalFinishedHistory("北京天气，生成pdf", "北京今天晴，18度。")
+	nudge = real.RoutedWorkStopNudge()
+	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "还没有检索到") {
+		t.Fatalf("real knowledge was sent to the web: %q", nudge)
+	}
+
+	live := discoveryContentCallbacks("北京天气，生成pdf")
+	live.contentRetrievalMemoryDone = true
+	live.handler = &IMMessageHandler{
+		semanticTrustedKnowledgeRead: func(string, string) (string, error) {
+			return "北京今天晴，18度。", nil
+		},
+	}
+	if _, handled := live.executeContentRetrievalCall("knowledge_search", `{"query":"北京天气"}`); !handled || !live.contentRetrievalKnowledgeFacts || live.contentRetrievalKnowledgeEmpty {
+		t.Fatalf("facts=%v empty=%v", live.contentRetrievalKnowledgeFacts, live.contentRetrievalKnowledgeEmpty)
+	}
+	nudge = live.RoutedWorkStopNudge()
+	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "还没有检索到") {
+		t.Fatalf("live facts nudge=%q", nudge)
+	}
+
+	storedFacts := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
+	storedFacts.contentRetrievalMemoryDone = true
+	storedFacts.contentRetrievalKnowledgeDone = true
+	storedFacts.contentRetrievalKnowledgeFacts = true
+	nudge = storedFacts.RoutedWorkStopNudge()
+	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "web_search") {
+		t.Fatalf("stored cue with facts nudge=%q", nudge)
 	}
 }

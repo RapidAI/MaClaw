@@ -1284,8 +1284,11 @@ func decideRoutedWorkStop(cb LoopCallbacks, content, kept, facts string, toolCal
 		prompt = strings.TrimSpace(guard.RoutedWorkStopNudge())
 	}
 	body := strings.TrimSpace(StripThinkingTags(content))
+	// A reply is the report only when it quotes the tool answer. An
+	// announcement written after an empty library lookup is longer than
+	// the report floor, and equal fact scores of zero used to store it.
 	if prompt != "" {
-		if toolCalls > 0 && body != "" {
+		if toolCalls > 0 && body != "" && routedWorkQuotesFacts(body, facts) {
 			keptOut = routedWorkChoose(keptOut, body, facts)
 		}
 		return prompt, "", keptOut
@@ -1298,7 +1301,7 @@ func decideRoutedWorkStop(cb LoopCallbacks, content, kept, facts string, toolCal
 	if text == "" {
 		return "", "", keptOut
 	}
-	if toolCalls > 0 && body != "" {
+	if toolCalls > 0 && body != "" && routedWorkQuotesFacts(body, facts) {
 		keptOut = routedWorkChoose(keptOut, body, facts)
 	}
 	return "", routedWorkVisible(text, keptOut, "", toolCalls), keptOut
@@ -4241,6 +4244,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				continue
 			}
 			if exitText != "" {
+				// Same as an empty generation: a sentence with no quoting
+				// report still leads with the tool answer. A report that
+				// already quotes those facts is left as the host built it.
+				if strings.TrimSpace(kept) == "" && facts != "" {
+					exitText = routedWorkVisible(exitText, facts, "", totalToolCalls)
+				}
 				disposeSurface(ToolSurfaceResponseSettled)
 				if nextConv, nextHist, steered := steerUnsaidRoom(cb, conversation, historyDelta, userText, exitText, latestShot, iteration, maxIter); steered {
 					conversation, historyDelta = nextConv, nextHist
@@ -7574,10 +7583,29 @@ func userFacingToolAnswer(raw string) string {
 		}
 		return digest
 	}
+	// An empty library is a successful tool call, and its marker is short
+	// enough to pass the length gate. It is not a fact: a later hard exit
+	// must not paste "No matching knowledge found." above the sentence.
+	if emptyLibraryToolAnswer(raw) {
+		return ""
+	}
 	if len([]rune(raw)) <= 240 {
 		return raw
 	}
 	return ""
+}
+
+// emptyLibraryToolAnswer reports the three host markers for an empty
+// memory or knowledge lookup. A footer may follow the first line. A
+// rejected call starts with "[system rejected]" and is not one of these.
+func emptyLibraryToolAnswer(raw string) bool {
+	line, _, _ := strings.Cut(raw, "\n")
+	switch strings.TrimSpace(line) {
+	case "No matching knowledge found.", "No matching memory found.", "No relevant memories found.":
+		return true
+	default:
+		return false
+	}
 }
 
 func compactPublicWebResults(raw string) (string, bool) {

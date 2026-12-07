@@ -3480,39 +3480,18 @@ body {
 /* Prose stays slightly recessed. Incremental rendering wraps a finished
    chunk and the live tail in display:contents divs; fading that wrapper
    would fade the code fence inside it too. */
-.assistant-reasoning-body > div > :not(pre):not(.assistant-reasoning-segment) { opacity: 0.88; }
-.assistant-reasoning-body .assistant-reasoning-segment > :not(pre) { opacity: 0.88; }
+/* MiniMax Code style: the thought is a static title row (brain mark plus
+   label) with the body laid out inline underneath. No disclosure chevron, no
+   recessed surface and no inner scroll box — the body keeps the primary ink
+   so the transcript reads as one flat surface. */
+.assistant-reasoning-summary { display: flex; align-items: center; gap: 6px; min-height: 22px; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-weight: 500; line-height: 1.5; list-style: none; cursor: pointer; }
 .assistant-reasoning-summary::-webkit-details-marker { display: none; }
-/* Centered stroke. A › glyph sits on the em baseline and rides below the label. */
-.assistant-reasoning-summary {
-    --reasoning-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3.6 2.2 8.2 6 3.6 9.8' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-}
-.assistant-reasoning-summary::before {
-    content: "";
-    display: block;
-    width: 8px;
-    height: 8px;
-    flex: 0 0 auto;
-    align-self: center;
-    background: currentColor;
-    -webkit-mask-image: var(--reasoning-chevron);
-    mask-image: var(--reasoning-chevron);
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    -webkit-mask-position: center;
-    mask-position: center;
-    -webkit-mask-size: 8px 8px;
-    mask-size: 8px 8px;
-    transform: rotate(0deg);
-    transition: transform 120ms ease;
-}
-details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg); }
-.assistant-reasoning-summary--plain::before {
-    content: none;
-    background: none;
-    -webkit-mask-image: none;
-    mask-image: none;
-}
+.assistant-reasoning-summary--plain { cursor: default; }
+.assistant-reasoning-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.assistant-reasoning-mark { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); }
+.assistant-reasoning-mark-icon { display: block; }
+.assistant-reasoning-title { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.assistant-reasoning-body { margin-top: 2px; padding-left: 22px; color: var(--theme-text-primary, #24364e); font-size: 14px; line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; }
 /* Live activity title: a highlight walks through the glyphs only.
    Same idea as Codex — do not restyle the row background. */
 .assistant-reasoning-live-label {
@@ -3539,7 +3518,6 @@ details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg);
     50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .assistant-reasoning-summary::before { transition: none; }
     .assistant-reasoning-live-label {
         animation: none;
         -webkit-mask-image: none;
@@ -28121,13 +28099,23 @@ button.tbk-pill {
 .caps-head-spacer { flex: 1; }
 .caps-feed-lines { display: flex; flex-direction: column; gap: 0; padding-left: 2px; max-height: 280px; overflow-y: auto; }
 .caps-process-feed .caps-feed-lines { padding-left: 0; max-height: none; overflow: visible; }
-.caps-process-summary { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 2px; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 28px; text-align: left; cursor: pointer; }
-.caps-process-summary-main { display: flex; flex: 1 1 auto; min-width: 0; align-items: baseline; }
+/* Closing line of a coding trail: the counts arrive after the rows, so the
+   summary reads as the wrap-up instead of a switch that hides the process. */
+.caps-process-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 6px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+.caps-process-summary-main { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: baseline; gap: 4px; }
 .caps-process-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
+.caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
+/* Goal of the round: it names what the trail works on and stays put
+   while the rows fold. */
+.caps-process-goal { display: flex; align-items: baseline; gap: 8px; min-height: 26px; padding: 0 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; line-height: 1.5; }
+.caps-process-goal-label { flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-weight: 600; }
+.caps-process-goal-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .caps-process-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 28px; color: var(--theme-text-primary, #24364e); list-style: none; }
+/* A session turn reports its tools as styled rows; the tool name keeps its
+   own muted column so the operand stays readable. */
+.caps-process-tool-name { flex: 0 0 auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--theme-text-muted, #5b6b80); font-size: 12px; font-family: var(--assistant-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
 .caps-process-row:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); }
 summary.caps-process-row { cursor: pointer; }
 summary.caps-process-row::-webkit-details-marker { display: none; }
@@ -28147,10 +28135,14 @@ summary.caps-process-row::-webkit-details-marker { display: none; }
 .caps-process-chevron { display: inline-flex; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); }
 button.caps-process-chevron { padding: 0; border: none; background: none; color: inherit; cursor: pointer; }
 .caps-process-chevron[aria-expanded="true"] { transform: rotate(90deg); }
-.caps-process-thought[open] > summary .caps-process-chevron { transform: rotate(90deg); }
 .caps-process-command { margin: 0 2px 4px 26px; color: var(--theme-text-primary, #24364e); font-family: var(--assistant-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .caps-process-thought { margin: 0; border: none; background: none; color: inherit; }
-.caps-process-thought-body { padding: 2px 8px 8px 26px; color: var(--theme-text-primary, #24364e); max-height: 400px; overflow: auto; line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; font-size: 13px; }
+/* The thinking head mirrors the shared reasoning head: brain mark, label, and
+   no chevron. The body sits inline under it, open by default. */
+.caps-process-thought-head { gap: 6px; color: var(--theme-text-muted, #5b6b80); }
+.caps-process-thought-head .caps-process-body { flex: 0 1 auto; }
+.caps-process-thought-head .caps-process-trail { margin-left: 0; }
+.caps-process-thought-body { padding: 2px 0 4px 22px; color: var(--theme-text-primary, #24364e); line-height: 1.6; line-break: strict; word-break: normal; overflow-wrap: break-word; font-size: 13px; }
 .caps-process-item { min-width: 0; max-width: 100%; }
 .caps-process-note-line { margin: 0; padding: 0 2px 0 26px; font-size: 13px; line-height: 28px; }
 .caps-process-note-line--failed { color: #a16207; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -30133,7 +30125,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* :where() keeps this rule's specificity identical to the old plain-selector
    form (0,2,1) so every other header button resolves exactly as before; the
    sidebar toggle cluster stays ghost-styled by .sb-toggle-btn (110 partial). */
-.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
+/* .mc-task-pane__bubao excluded: the steward entry keeps a quiet transparent
+   tile (its own hover wash), not the solid accent paint the other header
+   buttons use. */
+.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
 .mc-task-pane .sidebar-task-row { margin: 2px; padding: 4px 6px 4px 8px !important; border-radius: var(--radius-md); }
 .mc-task-pane [data-task-kind] { margin-bottom: 0; }
 
@@ -30216,27 +30211,30 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     border: none;
     text-align: center;
 }
+/* Icon-forward rail bottom: no chip fills behind the glyphs — the entries read
+   as their icons, and selection lives on the row wash (.mc-nav-rail
+   .sidebar-item.active) exactly like every other rail item. The MBot entry is
+   the line-drawn robot head in the theme accent, deepening on hover and when
+   its page is open. */
 .sidebar .left-nav-item.left-nav-item--bot .bot-nav-icon-badge {
     position: static;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-lg);
-    filter: none;
-    opacity: 1;
-    color: var(--theme-primary-strong, var(--theme-primary));
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 34%, transparent);
-}
-.sidebar .left-nav-item.left-nav-item--bot.active .bot-nav-icon-badge {
-    color: var(--theme-on-primary, #fff);
-    background: var(--theme-primary);
+    width: 32px;
+    height: 32px;
+    color: var(--theme-primary);
+    background: transparent;
     box-shadow: none;
+    transition: color var(--transition-fast);
+}
+.sidebar .left-nav-item.left-nav-item--bot:hover .bot-nav-icon-badge,
+.sidebar .left-nav-item.left-nav-item--bot:focus-visible .bot-nav-icon-badge,
+.sidebar .left-nav-item.left-nav-item--bot.active .bot-nav-icon-badge {
+    color: var(--theme-primary-strong, var(--theme-primary));
 }
 /* Referral (推荐) rail entry: vertical pill geometry matching the Bot entry —
-   primary-tinted badge chip above the label, plus a static attention dot.
+   bare gift glyph above the label (no chip fill), plus a static attention dot.
    Excluded from the generic reset above so none of these declarations have
    to outrank it; the badge's filter:none wins over the 20-app-shell grayscale
    via source order (this partial assembles after 20-app-shell). */
@@ -30260,32 +30258,46 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-lg);
+    width: 24px;
+    height: 24px;
     filter: none;
     opacity: 1;
-    color: var(--theme-primary-strong, var(--theme-primary));
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 34%, transparent);
+    background: transparent;
+    box-shadow: none;
+    transition: color var(--transition-fast);
 }
-.sidebar .left-nav-item.left-nav-item--invite > .bot-nav-label { color: var(--theme-primary); }
+.sidebar .left-nav-item.left-nav-item--invite .sidebar-icon .invite-nav-icon-badge svg { width: 22px; height: 22px; }
+.sidebar .left-nav-item.left-nav-item--invite:focus-visible .sidebar-icon .invite-nav-icon-badge { color: var(--theme-primary-strong, var(--theme-primary)); }
+/* Attention dot follows the accent-for-state lane: an invitation being
+   available is a normal state, not an error, so it does not spend red. The
+   surface ring keeps it crisp over both the glyph and the rail fill. */
 .sidebar .left-nav-item.left-nav-item--invite .sidebar-icon .invite-nav-icon-badge::before {
     content: '';
     position: absolute;
-    top: -3px;
-    right: -3px;
-    width: 9px;
-    height: 9px;
+    top: -1px;
+    right: -2px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: var(--theme-danger);
+    background: var(--theme-primary);
+    box-shadow: 0 0 0 2px var(--theme-surface);
 }
 .sidebar .left-nav-item:not(.left-nav-item--bot) > span:last-child { font-size: 12px !important; line-height: 1.2 !important; font-weight: 600 !important; }
-.sidebar .left-nav-item.left-nav-item--bot > .bot-nav-label {
-    color: var(--theme-primary-strong, var(--theme-primary));
+/* Labels speak the rail's ink (secondary, 600) instead of a permanent blue:
+   hover and selection tint them via the rules below. */
+.sidebar .left-nav-item.left-nav-item--bot > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--invite > .bot-nav-label {
+    color: var(--theme-text-secondary);
     font-size: 12px;
     line-height: 1.2;
-    font-weight: 700;
+    font-weight: 600;
+}
+.sidebar .left-nav-item.left-nav-item--bot:hover > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--invite:hover > .bot-nav-label {
+    color: var(--theme-primary-strong, var(--theme-primary));
+}
+.sidebar .left-nav-item.left-nav-item--bot.active > .bot-nav-label {
+    color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 /* Reference dashboard quick and recent task areas */
@@ -31284,6 +31296,27 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   margin: auto;
 }
 .mc-task-execution-actions .task-icon-btn[aria-busy="true"] svg { opacity: 0.3; }
+/* 布宝归家（任务 header）：这个任务是从布宝工作台转过来的，顶上留一条回去
+   的路。图标自己说话 —— 布宝的彩色头像 + 一间小屋；文字在 aria-label /
+   title 里。比方形图标按钮宽一点，两个图标并排才不挤。 */
+.mc-task-execution-actions .task-bubao-return-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  height: 32px;
+  padding: 0 9px;
+  box-sizing: border-box;
+}
+.mc-task-execution-actions .task-bubao-return-btn img {
+  display: block;
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.mc-task-execution-actions .task-bubao-return-btn svg { color: var(--mc-accent, #2e75cb); }
 .mc-task-execution-actions .task-voice-btn[data-playing="true"] svg {
   animation: task-voice-pulse 1s ease-in-out infinite;
 }
@@ -31730,7 +31763,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     margin: 0 3px;
     background: var(--theme-border-subtle, #e6edf5);
 }
-.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar > button.mc-task-pane__create-group {
+.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar  button.mc-task-pane__create-group {
     display: inline-flex;
     align-items: center;
     flex: 0 1 auto;
@@ -31765,11 +31798,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     letter-spacing: 0 !important;
     white-space: nowrap;
 }
-.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar > button.mc-task-pane__create-group:hover:not(:disabled) {
+.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar  button.mc-task-pane__create-group:hover:not(:disabled) {
     background: var(--theme-primary-soft) !important;
     color: var(--theme-primary-strong) !important;
 }
-.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar > button.mc-task-pane__create-group:disabled {
+.mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar  button.mc-task-pane__create-group:disabled {
     cursor: default;
     opacity: 0.55;
 }
@@ -31793,6 +31826,1544 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     padding: 0;
     border: 0;
     background: transparent;
+}
+.mc-task-pane__create-cluster {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+.mc-task-pane__bubao {
+    /* 未读角标挂在按钮的右上角。 */
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--theme-text-secondary);
+    cursor: pointer;
+    transition: background 120ms ease;
+}
+.mc-task-pane__bubao:hover {
+    background: var(--theme-primary-soft, rgba(46, 117, 203, 0.12));
+}
+.mc-task-pane__bubao:active {
+    background: color-mix(in srgb, var(--theme-primary) 18%, transparent);
+}
+.mc-task-pane__bubao:focus-visible {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: 1px;
+}
+.mc-task-pane__bubao img {
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+    pointer-events: none;
+}
+/* Unread count on the 布宝 button's top-right corner. Same language as the
+   status-row bell badge (.mc-workbench-status-bell__badge): red pill, 9+ when
+   capped. The ring matches the toolbar background so the pill reads as
+   sitting on the button instead of floating over it. */
+.mc-task-pane__bubao__badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 8px;
+    box-sizing: border-box;
+    background: var(--theme-danger, #b74a4a);
+    box-shadow: 0 0 0 2px var(--theme-surface-muted, #fff);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 14px;
+    text-align: center;
+    pointer-events: none;
+}
+[data-ai-theme='dark'] .mc-task-pane__bubao:hover {
+    background: color-mix(in srgb, var(--theme-primary) 18%, transparent);
+}
+.mc-task-pane__toolbar[data-bubao='on'] .mc-task-pane__tool-group {
+    gap: 1px;
+}
+.mc-task-pane__toolbar[data-bubao='on'] .mc-task-pane__toolbar-divider {
+    margin: 0 1px;
+}
+.bubao-cover {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-overlay, 9999);
+    display: flex;
+    /* --theme-bg does not exist; the page token is the themed value
+       (light #f7f9fc, dark #050505). A bare #fff fallback would paint the
+       whole cover white in dark themes. */
+    background: var(--theme-page-bg, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+/* 字号基准是 cover 根的内联 font-size（BubaoWorkbench 从聊天字体设置写入
+   chatFontSize，缺省 14 与 agent 轨迹一致）；本块所有 em 字号都相对它缩放。
+   聊天正文（气泡/历史/确认问句）再取会话字形（--bubao-chat-font，同一份
+   会话字体选择）；板面、按钮和输入框保持系统栈 —— 输入框镜像 agent
+   composer 的固定 14px 字段，不随设置缩放。 */
+.bubao-chat__log,
+.bubao-history__body,
+.bubao-history__who,
+.bubao-confirm__card p {
+    font-family: var(--bubao-chat-font, inherit);
+}
+/* 标题条拉通整个工作台：它是工作台的第一行、跨两列；下一行才是
+   「聊天 | 任务栏」两栏。任务栏只是标题条下面的分栏，不再有自己的
+   独立标题行（它的 任务/搜索/新建 行落在分栏里）。 */
+.bubao-workbench {
+    /* 任务栏宽度只有一个来源：断点改它，列定义和将来任何取用都跟着走。 */
+    --bubao-board-width: 340px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--bubao-board-width);
+    grid-template-rows: auto minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+.bubao-chat {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 24px 16px;
+    gap: 12px;
+}
+.bubao-board {
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    border-left: 1px solid var(--theme-border, #e6edf5);
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    gap: 10px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+.bubao-confirm {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: color-mix(in srgb, var(--theme-page-bg, #fff) 62%, transparent);
+    backdrop-filter: blur(6px);
+}
+.bubao-confirm__card {
+    width: min(100%, 28rem);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 16px 40px color-mix(in srgb, #000 22%, transparent);
+    animation: bubao-confirm-in 160ms ease-out;
+}
+@keyframes bubao-confirm-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.98); }
+}
+.bubao-confirm__card p {
+    margin: 0;
+    font-size: 1em;
+    color: var(--theme-text-primary, #1a1a1a);
+    line-height: 1.6;
+}
+.bubao-confirm__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+.bubao-confirm__actions button {
+    height: 32px;
+    min-width: 76px;
+    padding: 0 12px;
+    border-radius: var(--radius-md, 8px);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+}
+.bubao-confirm__actions button:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+.bubao-confirm__actions [data-testid="bubao-cancel"] {
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-confirm__actions [data-testid="bubao-cancel"]:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 12%, transparent);
+}
+.bubao-confirm__actions [data-testid="bubao-confirm"] {
+    border: 0;
+    background: var(--theme-primary, #2e75cb);
+    color: var(--theme-on-primary, #fff);
+}
+.bubao-confirm__actions [data-testid="bubao-confirm"]:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
+}
+.bubao-chat__bar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    /* 标题条占满整窗：左缘与聊天正文对齐（24），右侧留给窗口控制（12）。 */
+    padding: 12px 12px 12px 24px;
+    border-bottom: 1px solid var(--theme-border, #e6edf5);
+}
+/* Title + the steward tagline read as one block: the tagline follows the
+   title on the same line and ellipsizes before the title does. */
+.bubao-chat__titles {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.bubao-chat__bar h1 {
+    margin: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+}
+.bubao-chat__tagline {
+    /* Shrinks before the title does: the workbench name stays readable and
+       the identity note ellipsizes (then disappears) as the bar narrows. */
+    flex: 0 4 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-chat__avatar {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    object-fit: contain;
+    border-radius: 0;
+}
+/* 占位留在名字左边，走动的那一张脱离文档流，走到第一个按钮前再折返。
+   她盖过标题文字，但不接点击，标题拖动和按钮照旧。 */
+.bubao-chat__avatar--slot {
+    display: block;
+    visibility: hidden;
+}
+.bubao-chat__avatar--walker {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 2;
+    display: block;
+    pointer-events: none;
+    transform-origin: center center;
+    will-change: transform;
+}
+/* 窗口控制对（最大化/隐藏）与清屏同一条安静 chip 配方：28px、透明底、
+   悬停淡洗。最大化 pressed 态给一层内描边，与主标题条的 active 样式同义。 */
+.bubao-chat__maximize,
+.bubao-chat__hide,
+.bubao-chat__clear {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+/* Voice-readback toggle: same quiet chip recipe as the close button; the
+   pressed state tints the speaker with the theme accent. */
+.bubao-chat__voice {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-chat__voice:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__voice:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-chat__voice[aria-pressed='true'] {
+    color: var(--theme-primary, #2e75cb);
+}
+.bubao-chat__voice svg { display: block; }
+/* Bug report: the shared agent control (BugReportButton), skinned to this
+   bar's quiet chips. The wrapper owns the no-drag region — the shared
+   button itself knows nothing about window chrome. */
+.bubao-chat__bug {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+}
+.bubao-chat__bar .task-bug-report-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-chat__bar .task-bug-report-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__bar .task-bug-report-btn:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-chat__bar .task-bug-report-btn svg { display: block; }
+/* The global button[aria-busy] spinner is inline and would spill out of this
+   28px chip; center it over the icon like the agent header does. */
+.bubao-chat__bar .task-bug-report-btn[aria-busy='true']::after {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+}
+.bubao-chat__bar .task-bug-report-btn[aria-busy='true'] svg { opacity: 0.3; }
+.bubao-chat__bar .task-bug-report-btn:disabled { cursor: progress; opacity: 0.72; }
+.bubao-chat__maximize:hover,
+.bubao-chat__hide:hover,
+.bubao-chat__clear:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__maximize:focus-visible,
+.bubao-chat__hide:focus-visible,
+.bubao-chat__clear:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-chat__maximize[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    box-shadow: inset 0 0 0 1px var(--theme-border, #d5e0ef);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__maximize svg,
+.bubao-chat__hide svg,
+.bubao-chat__clear svg { display: block; }
+.bubao-chat__log {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-inline: clamp(0px, calc((100% - 48rem) / 2), 72px);
+    scrollbar-gutter: stable;
+}
+.bubao-bubble {
+    /* 没有全局 box-sizing 重置：content-box 下 100% 上限再加左右 padding
+       会把卡片撑出聊天区（窄面板出现横向滚动条）。 */
+    box-sizing: border-box;
+    max-width: min(100%, 42rem);
+    margin: 0;
+    padding: 10px 14px;
+    border-radius: var(--radius-lg, 12px);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.bubao-bubble[data-role="assistant"] {
+    align-self: flex-start;
+    border-bottom-left-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-bubble[data-role="user"] {
+    align-self: flex-end;
+    border-bottom-right-radius: var(--radius-sm, 6px);
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 32%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
+}
+/* 助手气泡走 Markdown 管线：换行与段间距由渲染器自己的行块决定，
+   pre-wrap 会把源缩进和多余空格一起留下。用户气泡保持 pre-wrap 纯文本。 */
+.bubao-bubble[data-role="assistant"][data-markdown="true"] {
+    white-space: normal;
+}
+/* 「查看历史消息」横条：挂在 .bubao-chat__log 滚动内容的最顶部，钉在底部
+   时看不见，往上翻才露出来 —— 与 agent 面板的归档横条同款（静置渲染，
+   可见性由滚动位置决定）。 */
+.bubao-history-banner {
+    flex: 0 0 auto;
+    align-self: center;
+    max-width: 100%;
+    margin: 2px 0;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.857em;
+    line-height: 1.4;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-history-banner:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface-muted, #f4f7fb));
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-history-banner:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+/* 历史对话框：agent「更早的对话」同款固定浮层（inset 48px 24px），
+   走布宝的 --theme-* 变量；层次盖在 cover 内其它浮层之上。 */
+.bubao-history {
+    position: fixed;
+    inset: 48px 24px;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+    outline: none;
+}
+.bubao-history__bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--theme-border, #e6edf5);
+}
+.bubao-history__bar > span {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.929em;
+    font-weight: 600;
+}
+.bubao-history__close {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-history__close:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-history__close:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-history__close svg { display: block; }
+.bubao-history__scroll {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px 14px;
+}
+.bubao-history__row {
+    margin-bottom: 12px;
+    min-width: 0;
+}
+.bubao-history__who {
+    font-size: 0.786em;
+    line-height: 1.4;
+    color: var(--theme-text-muted, #94a3b8);
+    margin-bottom: 2px;
+}
+/* 归档正文与活动气泡同字号（1em）：同一段对话，读起来不该有两种大小。 */
+.bubao-history__body {
+    font-size: 1em;
+    line-height: 1.55;
+    min-width: 0;
+    overflow-wrap: break-word;
+}
+/* 用户行保持 pre-wrap 纯文本；助手行走 Markdown 管线，正文用正常折行。 */
+.bubao-history__body[data-role='user'] { white-space: pre-wrap; }
+.bubao-history__empty {
+    font-size: 0.857em;
+    line-height: 1.5;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-history__more {
+    display: block;
+    margin: 4px auto 8px;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.857em;
+    line-height: 1.4;
+    cursor: pointer;
+}
+.bubao-history__more:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface-muted, #f4f7fb));
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-history__more:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+/* 布宝工作台 composer：视觉词汇对齐 agent 输入区（AssistantInputComposer /
+   AssistantInputComposerStyles / getInputActionButtonStyle）——14px 圆角浮卡、
+   1.5px 边框、浅投影、focus 柔光环；工具行是 agent 的 30×28 圆角 10px 控件
+   （--mc-composer-control-height）。交互语义留在布宝这边：附件识别徽章、
+   录音红点、Enter 语义与 agent 一致但行内结构保持扁平。 */
+.bubao-composer {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 8px 12px 6px;
+    border: 1.5px solid var(--theme-border, #e6edf5);
+    border-radius: 14px;
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+    min-height: 56px;
+    /* Agent card behavior (AssistantInputComposerStyles): content never
+       pokes past the rounded corners — a transient wide hint row must not
+       push the send button past the padding edge. Nothing overlays outward
+       from inside this card. */
+    overflow: hidden;
+    transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* Agent 主面板的焦点词汇（.mc-input-stack:focus-within）：accent 边框 +
+   --theme-primary-soft 光环。 */
+.bubao-composer:focus-within {
+    border-color: var(--theme-primary, #2e75cb);
+    box-shadow: 0 0 0 3px var(--theme-primary-soft, rgba(47, 120, 208, 0.10));
+}
+.bubao-composer textarea {
+    width: 100%;
+    min-height: 74px;
+    max-height: 220px;
+    resize: none;
+    /* Same field type as the agent composer (AssistantInputComposerStyles). */
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--theme-text-primary, #1a1a1a);
+    background: transparent;
+    border: 0;
+    outline: none;
+    padding: 4px 4px 6px;
+    overflow: auto;
+    /* Agent panel field: content scrolls without a native scrollbar. */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.bubao-composer textarea::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+}
+.bubao-composer textarea::placeholder {
+    /* Matches the agent composer's placeholder (--mc-muted → text-muted). */
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-composer__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0 0;
+    min-height: var(--mc-composer-control-height, 28px);
+    flex-shrink: 0;
+    /* Agent toolbar parity: positions the zero-size hint measure host. */
+    position: relative;
+    /* 宠物商店皮肤有一句 [class*='composer'] 通配（100-pet-store-mc.css），
+       会给所有类名含 composer 的元素刷 --office-panel 底色 —— 暗色下工作台
+       卡片 #101010、皮肤面板 #1d2030，行上就显出一条色带。行自己不该有底色，
+       显式清掉（BEM 特异性压过 :where 的零特异性）。 */
+    background: transparent;
+}
+/* 行宽放不下快捷键句子时（hintFits=false，JS 测量）：句子离场，右侧按钮簇
+   仍要贴边 —— 撑开任务交给橡皮擦的 auto 边距。 */
+.bubao-composer__actions--tight .bubao-composer__clear { margin-left: auto; }
+.bubao-composer__tool,
+.bubao-composer__send {
+    height: var(--mc-composer-control-height, 28px);
+    min-height: var(--mc-composer-control-height, 28px);
+    width: 30px;
+    min-width: 30px;
+    padding: 0;
+    border: 1px solid;
+    border-radius: 10px;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.bubao-composer__tool--icon {
+    position: relative;
+}
+/* Recording affordance: a pulsing red corner dot while the mic is live
+   (listening/transcribing), stronger than the pressed wash alone. */
+.bubao-composer__tool--icon[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--theme-danger, #dc1f25);
+    animation: bubao-mic-pulse 1.4s ease-in-out infinite;
+}
+@keyframes bubao-mic-pulse {
+    50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-composer__tool--icon[aria-pressed="true"]::after { animation: none; }
+}
+.bubao-composer__tool--icon svg { display: block; }
+/* attach 色调（getInputActionButtonStyle 'attach'）：accent 淡底 + accent 图标。 */
+.bubao-composer__tool--attach {
+    color: var(--theme-primary, #2e75cb);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+/* voice / neutral 色调：field 底 + 细边 + 次级图标。 */
+.bubao-composer__tool--voice,
+.bubao-composer__clear {
+    color: var(--theme-text-secondary, #5b6b80);
+    border-color: var(--theme-border-subtle, #e2e9f3);
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+/* 悬停要跟 agent composer 同一词汇（蓝色 accent 洗色）。宠物商店皮肤的
+   :where(...composer...) button:hover 用 !important 刷 --office-accent
+   —— 浅色下是紫罗兰，跟工作台的蓝色 accent 不是一个产品；agent 面板的
+   同类按钮靠 120-app-responsive 的同权重 !important 压过它，这里同样
+   用 !important + 更高特异性拿回蓝色。 */
+.bubao-composer__tool:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 9%, var(--theme-surface, #fff)) !important;
+    border-color: var(--theme-primary, #2e75cb);
+    color: var(--theme-primary-strong, #1e6bc5) !important;
+}
+.bubao-composer__tool:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+/* 录音中的按压态：accent 洗色 + 描边环（agent voiceHold 色调），红点脉冲保留。 */
+.bubao-composer__tool[aria-pressed="true"] {
+    color: var(--theme-primary, #2e75cb);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface, #fff));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+/* send 色调（getInputActionButtonStyle 'send'）：实心 accent + 同色调投影。 */
+.bubao-composer__send {
+    border-color: var(--theme-primary, #2e75cb);
+    background: var(--theme-primary, #2e75cb);
+    color: var(--theme-on-primary, #fff);
+    font-weight: 600;
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.bubao-composer__send svg { display: block; }
+.bubao-composer__tool:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+/* 快捷键句子：agent 的 COMPOSER_SHORTCUT_HINT_FONT（12px），muted 色。 */
+.bubao-composer__hint {
+    margin-left: auto;
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+    color: var(--theme-text-muted, #94a3b8);
+    user-select: none;
+    flex-shrink: 0;
+}
+/* 零尺寸裁剪的测量宿主（COMPOSER_SHORTCUT_MEASURE_* 同款）：自己的盒子
+   max-content，读出句子画出来的宽度，又不拉伸行。 */
+.bubao-composer__hint-measure-host {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+}
+.bubao-composer__hint-measure-host > span {
+    display: inline-block;
+    width: max-content;
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+}
+.bubao-send-spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--theme-on-primary, #fff) 42%, transparent);
+    border-top-color: transparent;
+    animation: bubao-send-spin 0.8s linear infinite;
+}
+@keyframes bubao-send-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-send-spinner { animation: none; }
+}
+/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深的 accent 实心。 */
+.bubao-composer__send:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010) !important;
+    color: var(--theme-on-primary, #fff) !important;
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent);
+}
+.bubao-composer__send:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-composer__send:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.bubao-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 4px;
+    padding: 0;
+    list-style: none;
+}
+.bubao-files li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 3px 5px 3px 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-primary, #1a1a1a);
+    font-size: 12px;
+}
+/* The chip's leading icon is the host OS association (shell-resolved PNG);
+    the letter badge holds its square while the shell is asked and is the
+    fallback for a suffix nothing claims. */
+.bubao-files li > .bubao-file-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    object-fit: contain;
+    display: block;
+}
+.bubao-files li > .bubao-file-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 16%, transparent);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 7px;
+    font-weight: 800;
+    letter-spacing: 0;
+    line-height: 1;
+}
+.bubao-files li > .bubao-file-badge.is-long { font-size: 5.5px; }
+.bubao-files li > span {
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bubao-files button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-files button:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 16%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-files button:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+/* ---- 布宝工作台 right column: the task board --------------------------
+   The board reads as sections (进行中 / 待处理 / 已结束), each holding
+   cards. A card is a task: its head carries the name, the child count and
+   the relative time; the body carries the rows and the attached files. */
+
+.bubao-board__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+.bubao-board__bar h2 {
+    margin: 0;
+    font-size: 0.857em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.4;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-board__tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.bubao-board__tool {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-muted, #94a3b8);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-board__tool:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-board__tool:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-board__tool[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
+    color: var(--theme-primary, #2e75cb);
+}
+.bubao-board__tool svg { display: block; }
+.bubao-board__search {
+    flex: 0 0 auto;
+    width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-md, 8px);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+    font-size: 0.857em;
+    line-height: 1.4;
+}
+.bubao-board__search:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-board__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.bubao-board__section-title {
+    margin: 0;
+    font-size: 0.786em;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    color: var(--theme-text-muted, #94a3b8);
+}
+/* A card: one task Bubao arranged, plus the rows recorded against it. */
+.bubao-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--theme-surface, #fff);
+}
+.bubao-card__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    /* Chromium UA styles <button> at 13.3333px; the em-sized children below
+       must scale from the cover's chat-font base, not that default. */
+    font-size: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.bubao-card__head:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm, 6px);
+}
+.bubao-card__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+}
+.bubao-card__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.929em;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.bubao-card__count {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.857em;
+    line-height: 1;
+}
+.bubao-card__chevron {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-card__meta {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1;
+    white-space: nowrap;
+}
+.bubao-card__running {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--theme-primary, #2e75cb);
+}
+/* The live dot in front of the running count. */
+.bubao-card__dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: bubao-running-pulse 1.6s ease-in-out infinite;
+}
+.bubao-card__body {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 2px;
+}
+.bubao-card__body[data-open='true'] {
+    display: flex;
+}
+.bubao-card__summary {
+    margin: 0;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.857em;
+    line-height: 1.5;
+}
+.bubao-card__rows[data-open='false'] {
+    display: none;
+}
+.bubao-card__rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+/* 资料: the files the task was given, with the kind filter the reference
+   puts on the right of the section head. */
+.bubao-card__files {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px solid var(--theme-border, #e6edf5);
+}
+.bubao-card__files-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.bubao-card__files-title {
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.786em;
+    font-weight: 500;
+}
+.bubao-card__files-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+.bubao-card__filter {
+    padding: 2px 6px;
+    border: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-card__filter:hover {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-card__filter:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-card__filter[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
+    color: var(--theme-primary, #2e75cb);
+}
+.bubao-card__file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.bubao-card__file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.786em;
+    line-height: 1.5;
+}
+.bubao-card__file svg { display: block; flex: 0 0 auto; }
+.bubao-card__file > .bubao-file-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    object-fit: contain;
+    display: block;
+}
+.bubao-card__file > .bubao-file-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 16%, transparent);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.545em;
+    font-weight: 800;
+    line-height: 1;
+}
+/* Same 4-letter guard as the composer chip, in em of the 11px card row. */
+.bubao-card__file > .bubao-file-badge.is-long { font-size: 0.455em; }
+.bubao-card__file-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bubao-card__file-kind {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-card__files-empty {
+    margin: 0;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1.5;
+}
+/* 已结束: the settled rows of a card, folded away by default. */
+.bubao-card__ended {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.bubao-card__ended-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    padding: 4px 0 0;
+    border: 0;
+    border-top: 1px solid var(--theme-border, #e6edf5);
+    background: transparent;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+}
+.bubao-card__ended-head:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+/* The live ring in front of a running row. */
+.bubao-task__run {
+    flex: 0 0 auto;
+    color: var(--theme-primary, #2e75cb);
+    animation: bubao-run-spin 1.4s linear infinite;
+}
+@keyframes bubao-run-spin {
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-task__run { animation: none; }
+    .bubao-card__dot { animation: none; }
+}
+/* The quiet dot in front of a row that is not running. */
+.bubao-task__dot {
+    flex: 0 0 auto;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--theme-text-muted, #94a3b8);
+}
+.bubao-task__dot[data-tone='attention'] { background: var(--theme-warning, #aa5d05); }
+.bubao-task__dot[data-tone='done'] { background: var(--theme-success, #11813a); }
+.bubao-task__dot[data-tone='cancelled'] { background: var(--theme-danger, #dc1f25); }
+.bubao-task__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+/* The relative time on a row: how long ago Bubao set it up. */
+.bubao-task__ago {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.bubao-board h2 {
+    margin: 0;
+    font-size: 0.857em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.4;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-board__idle {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 0;
+    text-align: center;
+}
+.bubao-board__pet {
+    width: 46px;
+    height: 46px;
+    object-fit: contain;
+    opacity: 0.92;
+}
+.bubao-board__empty {
+    margin: 0;
+    max-width: 16em;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.857em;
+    letter-spacing: 0.02em;
+    line-height: 1.7;
+}
+.bubao-board__idle .bubao-board__new {
+    align-self: center;
+}
+/* The board's 新建任务 mirrors the task-pane toolbar button: the same + glyph
+   with 13px/600 theme-primary text on a quiet transparent chip. Rendered only
+   inside .bubao-board__idle, which centers it. */
+.bubao-board__new {
+    height: 30px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-primary, #2e75cb);
+    font-family: inherit;
+    font-size: 0.929em;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-board__new svg {
+    display: block;
+}
+.bubao-board__new:hover {
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.10));
+    color: var(--theme-primary, #2e75cb);
+}
+.bubao-board__new:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+
+.bubao-task-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.bubao-task {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: inherit;
+    /* Same UA-button guard as .bubao-card__head: the em-sized rows inside
+       scale from the cover base. */
+    font-size: inherit;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+}
+.bubao-task:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 26%, var(--theme-border, #e6edf5));
+}
+.bubao-task:active {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
+}
+.bubao-task:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+
+/* Path-less rows (待处理 schedules, 需要处理 failures) can be dropped
+   outright: the × reveals on row hover, and stays visible while focused. */
+.bubao-task__delete {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-muted, #94a3b8);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.bubao-task-row:hover .bubao-task__delete,
+.bubao-task__delete:focus-visible {
+    opacity: 1;
+}
+.bubao-task__delete:hover {
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+    color: var(--theme-danger, #dc1f25);
+}
+.bubao-task__delete:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-task__delete svg { display: block; }
+.bubao-task__files {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    line-height: 1;
+}
+.bubao-task__files svg { display: block; }
+.bubao-task__time {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.bubao-task__status {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.857em;
+    line-height: 1.4;
+}
+.bubao-task__status[data-tone="running"] {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
+    color: var(--theme-primary, #2e75cb);
+}
+/* A breathing dot inside the running pill: the row reads "alive" at a
+   glance. CSS-only ::before keeps the pill's textContent (test-pinned). */
+.bubao-task__status[data-tone="running"]::before {
+    content: "";
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 1px;
+    animation: bubao-running-pulse 1.6s ease-in-out infinite;
+}
+@keyframes bubao-running-pulse {
+    50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-task__status[data-tone="running"]::before { animation: none; }
+}
+.bubao-task__status[data-tone="paused"] {
+    /* Inset ring, not a border: the dashed outline must not make the paused
+       pill 2px taller than its siblings in the same row. */
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-text-muted, #94a3b8) 40%, transparent);
+}
+.bubao-task__status[data-tone="cancelled"] {
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+    color: var(--theme-danger, #dc1f25);
+}
+.bubao-task__status[data-tone="done"] {
+    background: color-mix(in srgb, var(--theme-success, #11813a) 12%, transparent);
+    color: var(--theme-success, #11813a);
+}
+/* 需要处理 is the one genuine needs-action word: amber stays reserved for it
+   (same vocabulary as the plan-gate chips). */
+.bubao-task__status[data-tone="attention"] {
+    background: color-mix(in srgb, var(--theme-warning, #aa5d05) 10%, transparent);
+    color: var(--theme-warning, #aa5d05);
+}
+/* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
+   依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
+   点击目标，动作就是两个图标按钮。 */
+.bubao-board__sched-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.bubao-sched {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-md, 10px);
+    background: var(--theme-surface, #fff);
+}
+.bubao-sched__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+.bubao-sched__when {
+    /* 可以收缩：窄板上让名字和频率一起省略，行永远不横向溢出。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--theme-text-muted, #94a3b8);
+    font-size: 0.786em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.bubao-sched__next {
+    flex: 0 0 auto;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.714em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.bubao-sched__actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 2px;
+}
+.bubao-sched__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+}
+.bubao-sched__btn:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-sched__btn:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-sched__btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.bubao-sched__btn--danger:hover {
+    color: var(--theme-danger, #dc1f25);
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+}
+@media (max-width: 1024px) {
+    .bubao-workbench { --bubao-board-width: 264px; }
+}
+@media (max-width: 820px) {
+    .bubao-workbench { --bubao-board-width: 220px; }
+    .bubao-board { padding: 12px; }
+    /* 220px 的板装不下整行：下次执行只在宽板展示，行仍带 data-next 供测试。 */
+    .bubao-sched__next { display: none; }
+}
+[data-ai-theme='dark'] .bubao-confirm__card {
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+/* Dark card shadow: the agent composer's dark-surface pair — deeper drop, no
+   white inset highlights. */
+[data-ai-theme='dark'] .bubao-composer {
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+[data-ai-theme='dark'] .bubao-composer__tool--attach,
+[data-ai-theme='dark'] .bubao-composer__tool--voice,
+[data-ai-theme='dark'] .bubao-composer__clear,
+[data-ai-theme='dark'] .bubao-composer__tool[aria-pressed="true"] {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+[data-ai-theme='dark'] .bubao-composer__send {
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+[data-ai-theme='dark'] .bubao-composer__send:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 78%, #ffffff);
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-confirm__card { animation: none; }
+}
+/* Settings band readout: the current provider·model renders as a quiet chip,
+   matching the status-pill vocabulary of the workbench rows. */
+[data-testid="bubao-model-assignment"] .llm-profile-band__body > p {
+    margin: 0;
+    justify-self: start;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
 }
 .mc-task-pane > .mc-task-pane__header .mc-task-pane__tool-group > button {
     display: inline-flex;
@@ -31827,12 +33398,12 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     background: var(--theme-surface-muted);
     border-color: var(--theme-border);
 }
-[data-ai-theme='dark'] .mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar > button.mc-task-pane__create-group {
+[data-ai-theme='dark'] .mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar  button.mc-task-pane__create-group {
     background: transparent !important;
     border-color: transparent !important;
     color: var(--theme-primary) !important;
 }
-[data-ai-theme='dark'] .mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar > button.mc-task-pane__create-group:hover:not(:disabled) {
+[data-ai-theme='dark'] .mc-task-pane > .mc-task-pane__header .mc-task-pane__toolbar  button.mc-task-pane__create-group:hover:not(:disabled) {
     background: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-surface)) !important;
     border-color: transparent !important;
     color: var(--theme-primary) !important;
@@ -31977,18 +33548,27 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   box-shadow: 0 3px 10px rgba(47,128,237,.14);
 }
 .mc-profile-rail__avatar--image { object-fit: cover; }
+/* Icon-forward like the Bot/Referral entries above: the trigger is the bare
+   gear glyph in rail ink, no chip fill. Hover and the current system page
+   tint the glyph; selection needs no fill of its own. */
 .mc-profile-rail .mc-profile-rail__avatar--system {
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgba(255, 255, 255, .24);
-  border-radius: var(--radius-md);
-  background: linear-gradient(145deg, #2b7cf4 0%, var(--mc-accent, #2e75cb) 58%, #1059c9 100%);
-  color: #fff;
-  box-shadow: 0 7px 16px rgba(23, 105, 232, .24), inset 0 1px 0 rgba(255, 255, 255, .18);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 0;
+  color: var(--theme-text-secondary);
+  background: transparent;
+  box-shadow: none;
+  transition: color var(--transition-fast);
 }
-.mc-profile-rail__avatar--system svg { width: 20px; height: 20px; display: block; }
+.mc-profile-rail__avatar--system svg { width: 22px; height: 22px; display: block; }
 .mc-profile-rail:hover .mc-profile-rail__avatar,
 .mc-profile-rail:focus-visible .mc-profile-rail__avatar { border-color: var(--mc-accent, #2e75cb); }
+.mc-profile-rail:hover .mc-profile-rail__avatar--system,
+.mc-profile-rail:focus-visible .mc-profile-rail__avatar--system,
+.mc-profile-rail[aria-current='page'] .mc-profile-rail__avatar--system {
+  color: var(--theme-primary-strong, #2e75cb);
+}
 /* Keep the system-menu trigger visually transparent: the generic office-theme
    .sidebar button rules (hover/active background, 10px radius, inset bar)
    would otherwise paint a full-size light panel behind the 34px icon square. */

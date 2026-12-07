@@ -7,6 +7,21 @@ export const AppsRailIcon = () => (
     </svg>
 );
 
+/** 轨道 MBot 头像 — 线条机器人头（天线 + 侧耳 + 眼睛/嘴巴）。
+ *  全部笔画走 currentColor（主题蓝，悬停/选中加深），与侧栏线稿图标同语言；
+ *  2.2 笔画在 32px 下仍清晰，替代实心头与「豆豆」圆脸。 */
+export const BotHeadMark = ({ size = 32, testId = 'sidebar-bot-head' }: { size?: number; testId?: string } = {}) => (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-testid={testId}>
+        <path d="M16 8.5V5.2" />
+        <circle cx="16" cy="3.4" r="1.6" fill="currentColor" stroke="none" />
+        <path d="M2.9 14.2v4.4M29.1 14.2v4.4" />
+        <rect x="5.6" y="8.5" width="20.8" height="17.6" rx="5.4" />
+        <circle cx="11.7" cy="15.2" r="1.5" fill="currentColor" stroke="none" />
+        <circle cx="20.3" cy="15.2" r="1.5" fill="currentColor" stroke="none" />
+        <path d="M12.6 20.6h6.8" />
+    </svg>
+);
+
 /** 专家&工具 — 学士帽。单形体在 18px 侧栏比「帽+人」更易辨认。 */
 export const ExpertRailIcon = ({ marked = true }: { marked?: boolean } = {}) => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...(marked ? { 'data-testid': 'sidebar-expert-icon' } : {})}>

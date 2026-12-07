@@ -607,6 +607,9 @@
   inventory 顺序的第一个命中** —— 库存顺序不是用户的话。
 - 没点名时的确认文案说「新建一个云端 Agent」，不要写「云端没有现成的
   Agent」—— 可能有，只是用户没点名。
+- 复用（用户点名）时的文案必须说清是**在这个 Agent 上新建一个任务**，
+  不要写「把任务发过去」：实例名就是它第一个任务的名字，那种说法会让
+  用户以为新任务并进了旧任务（2026-12-07 的「串任务」观感）。
 - 前端 `stewardCloudTargetReply` / `stewardTargetConfirmQuestion` 的
   cloud 分支和 `BubaoWorkbench` 的 routed create 都按 `cloud_agent_id`
   空值走新建；测试：`TestBubaoFinalizeCloudReusesOnlyTheAgentTheOperatorNamed`、

@@ -14,6 +14,14 @@ import (
 // Chromium shows a modal "Open xdg-open?" confirmation that eats every click
 // on the page until it is answered, and an unattended bot cannot answer it.
 // excluded=true blocks the handoff silently — no dialog at all.
+//
+// Measured on Chromium 156 (2026-12-08): the "excluded_schemes" pref is dead
+// there — the string is not in the binary any more, and a profile that still
+// carries it shows the prompt anyway. Chromium has no "block this scheme"
+// setting left, so the only ways out are to answer the prompt or to allow
+// the scheme (protocol_handler.allowed_origin_protocol_pairs), which hands
+// the URL to the OS instead. The Linux desktop cancels the prompt instead;
+// see desktopd/image/desktop_supervisor.py (dismiss_external_protocol_dialog).
 var managedExcludedSchemes = []string{
 	"jdmobile", "openapp.jdmobile", "jd", "jdcaller",
 	"taobao", "tbopen", "tmall", "alipay", "alipays", "alipayqr",

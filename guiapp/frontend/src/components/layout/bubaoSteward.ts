@@ -18,6 +18,7 @@ export type StewardKind =
     | 'command'
     | 'resume'
     | 'improve'
+    | 'status_query'
     | 'create_task';
 
 export type StewardEffect =
@@ -245,6 +246,8 @@ export function resetStewardForTests() {
     reports = [];
     pendingReports = [];
     resumeFinishHold.clear();
+    catalogRows = [];
+    catalogLivePaths = [];
     notify();
 }
 
@@ -1205,7 +1208,325 @@ function domainVerb(text: string): boolean {
     return /写代码|改文件|\bshell\b|\bssh\b|\bshop\b/i.test(text);
 }
 
-function classify(text: string): StewardKind {
+/** What a status question sounds like. 「怎么样/进展/状态/结果/做完了吗」
+ * — the sentence asks ABOUT work, it does not ask FOR work. */
+const STATUS_ASK_PATTERN = /怎么样|怎样|咋样|情况|进展|状态|进度|好了[吗嘛没]|完[了吗嘛没]|完成[了吗嘛没]|做完[了吗嘛没]|跑完[了吗嘛没]|写完[了吗嘛没]|结束[了吗嘛没]|出来[了吗嘛没]|结果|在干[什什]么|在做什么|还在[跑做干写]|还没[完好]|how\s+(is|are|did)|what('s|\s+is)\s+the\s+(status|progress)|\bstatus\b|\bprogress\b|done\s+yet|still\s+running/i;
+
+/** Cues that make the sentence a handout even though a status word rode
+ * along. 「做个任务查天气」 is new work; 「取消那个任务」 acts on it. */
+const NOT_STATUS_PATTERN = /建[个一]|创建|新建|开[个一]|来[个一]|写[个一]|做[个一]|跑[个一]|排[个一]|再试|再跑|再做|再写|再来|重做|重跑|重来|重新|删除|取消|暂停|停止|先停|别做|别跑|命令|密钥|部署|花钱|支付|定时|每天|每晚|每周|每月|每隔|发[我给到]|导出|分享/i;
+
+/** The sentence points at work that already exists: the word 任务 itself, a
+ * 「刚才/上次」 referent, or an existing board row's name in the sentence. */
+const STATUS_REFERENT_PATTERN = /任务|task\b|刚才|刚刚|上次|上一次|之前|那个/i;
+
+/** The operator asks about a task that is already on the board (「刚才的
+ * 北京天气任务怎么样了」). That is a question, not a new handout: 布宝
+ * answers from the board instead of putting the sentence on another task.
+ * It only takes the create_task fallback slot — every specific intent
+ * (delete/secret/schedule/pause/…) wins before this runs. */
+export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[] = tasks): boolean {
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    if (!STATUS_ASK_PATTERN.test(trimmed)) return false;
+    if (NOT_STATUS_PATTERN.test(trimmed)) return false;
+    // A compound sentence whose later clause asks for new work (「北京天气
+    // 任务怎么样了，顺便把上海也查了」) stays a handout: the status question
+    // is riding along with a request.
+    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
+    if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    if (STATUS_REFERENT_PATTERN.test(trimmed)) return true;
+    // No 任务 word and no 刚才-class referent: only a board row's own name
+    // makes it a status question (「北京天气怎么样」 with a 北京天气 row).
+    const lower = trimmed.toLowerCase();
+    return rows.some((row) => {
+        const name = (row.name || '').trim().toLowerCase();
+        return name.length >= 2 && lower.includes(name);
+    });
+}
+
+/** The task name the question asks about, peeled out of 「刚才的北京天气
+ * 任务怎么样了」 → 「北京天气」. Empty when no name is in it (「刚才的
+ * 任务怎么样了」 falls back to the newest handout). */
+function statusQueryTaskName(text: string): string {
+    const head = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
+    if (!/任务|task\b/i.test(head)) return '';
+    const peeled = head
+        .replace(/^(刚才那个|刚才|刚刚|之前|上次|上一次|那个|请问|帮我看看|帮我查查|帮我|麻烦|看看|查一下|看一下)+/i, '')
+        .replace(/^的/, '');
+    const match = peeled.match(/^(.*?)(?:任务|tasks?\b)/i);
+    let name = (match ? match[1] : peeled).trim();
+    // Sentence grammar that rides along with the peel is not a name:
+    // 「我交代的任务」「上次交待的任务」 peel pronoun and verb+的 leftovers,
+    // so trailing particles come off before the trailing verb.
+    name = name
+        .replace(/^(我|我们|你|您|咱们|大家|他|她|它)/i, '')
+        .replace(/^的/, '')
+        .replace(/的$/, '')
+        .replace(/(交代|交待|布置|说|让)$/i, '')
+        .replace(/的$/, '')
+        .trim();
+    if (Array.from(name).length < 2) return '';
+    // An English peel that starts with the sentence's own grammar is not a
+    // name (「what's the status of the weather task」 peels a clause). Without
+    // a name the turn falls back to the newest task instead of quoting junk.
+    if (/^(what|how|is|are|was|were|the|does|do|did|why|when|where|can|could|would|should|please|any)\b/i.test(name)) return '';
+    return clipRunes(name, 24);
+}
+
+/** A row whose own name reads as a status question (「刚才的北京天气任务
+ * 怎样了？」) is an old turn that was itself routed as a task. It sits in
+ * every later status question about the same topic, but it is not the task
+ * the sentence names — it drops out of the direct match and can only win
+ * through the ask-based fuzzy match (closest name). */
+function rowNameReadsAsStatusQuestion(name: string): boolean {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    return STATUS_ASK_PATTERN.test(trimmed) && STATUS_REFERENT_PATTERN.test(trimmed);
+}
+
+/** Which board row the status question is about. A row whose name or goal
+ * sits in the sentence wins (longest name first); then a peeled name that
+ * a row's own name contains (closest name first); 「刚才的任务」 falls back
+ * to the newest row. */
+function stewardStatusTarget(text: string, rows: readonly StewardTask[]): StewardTask | null {
+    if (rows.length === 0) return null;
+    const lower = text.trim().toLowerCase();
+    let best: StewardTask | null = null;
+    let bestLen = 0;
+    for (const row of rows) {
+        if (rowNameReadsAsStatusQuestion(row.name || '')) continue;
+        const name = (row.name || '').trim().toLowerCase();
+        const goal = (row.goal || '').trim().toLowerCase();
+        const hit = Math.max(
+            name.length >= 2 && lower.includes(name) ? name.length : 0,
+            goal.length >= 2 && lower.includes(goal) ? goal.length : 0,
+        );
+        if (hit > bestLen) {
+            best = row;
+            bestLen = hit;
+        }
+    }
+    if (best) return best;
+    const asked = statusQueryTaskName(text).toLowerCase();
+    if (asked) {
+        let hit: StewardTask | null = null;
+        let hitLen = 0;
+        for (const row of rows) {
+            const name = (row.name || '').trim().toLowerCase();
+            if (!name || !(name.includes(asked) || asked.includes(name))) continue;
+            // The asked name may sit inside a longer row name — an old turn
+            // that was itself routed as a task keeps its question as the row
+            // name. The row whose name is closest to the ask is the one the
+            // sentence means.
+            if (!hit || name.length < hitLen) {
+                hit = row;
+                hitLen = name.length;
+            }
+        }
+        // null when the board does not have it.
+        return hit;
+    }
+    let newest = rows[0];
+    for (const row of rows) if (row.recency >= newest.recency) newest = row;
+    return newest;
+}
+
+/** The status line for one board row. It names the row and its real state —
+ * that is the whole answer, so the wording stays the host's own and no
+ * rewording can drop the status. */
+function stewardStatusSentence(row: StewardTask, lang?: string): string {
+    const label = (row.name || row.goal || '').trim()
+        || localizeText(lang, 'the task', '这个任务', '這個任務');
+    switch (row.status) {
+        case '进行中':
+            return localizeText(
+                lang,
+                `"${label}" is still running; I will report here the moment it lands.`,
+                `「${label}」还在做，一有结果我就在这块面板上汇报。`,
+                `「${label}」還在做，一有結果我就在這塊面板上匯報。`,
+            );
+        case '待处理':
+            return localizeText(
+                lang,
+                `"${label}" is queued; it starts when its turn comes.`,
+                `「${label}」还在排队，轮到它就开跑。`,
+                `「${label}」還在排隊，輪到它就開跑。`,
+            );
+        case '需要处理':
+            return localizeText(
+                lang,
+                `"${label}" did not finish its last round; say the word and I will have it try again.`,
+                `「${label}」上一轮没有跑完，需要处理 —— 你说一声我就让它重试。`,
+                `「${label}」上一輪沒有跑完，需要處理 —— 你說一聲我就讓它重試。`,
+            );
+        case '已暂停':
+            return localizeText(
+                lang,
+                `"${label}" is on hold; say continue and it picks up where it stopped.`,
+                `「${label}」先停着，你说继续它就接上。`,
+                `「${label}」先停著，你說繼續它就接上。`,
+            );
+        case '已完成':
+            return localizeText(
+                lang,
+                `"${label}" is done; the report is on this panel.`,
+                `「${label}」已经完成，汇报就在这块面板上。`,
+                `「${label}」已經完成，匯報就在這塊面板上。`,
+            );
+        case '已取消':
+            return localizeText(
+                lang,
+                `"${label}" was cancelled.`,
+                `「${label}」已经取消了。`,
+                `「${label}」已經取消了。`,
+            );
+        default:
+            return localizeText(
+                lang,
+                `"${label}" currently reads "${row.status}".`,
+                `「${label}」目前记的状态是「${row.status}」。`,
+                `「${label}」目前記的狀態是「${row.status}」。`,
+            );
+    }
+}
+
+/** The answer to a status question. It never hands out a task and never
+ * invents one: the board is the live truth, and the task list is the
+ * persisted one — the question is answered from what 布宝 already knows. */
+export function stewardStatusReply(text: string, lang?: string): string {
+    const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
+    if (target) return stewardStatusSentence(target, lang);
+    const asked = statusQueryTaskName(text);
+    if (asked) {
+        return localizeText(
+            lang,
+            `Nothing named "${asked}" shows up in my records — it may have been handed out somewhere else.`,
+            `我这边没有「${asked}」这条任务的记录 —— 可能不是从这里交待的。`,
+            `我這邊沒有「${asked}」這條任務的記錄 —— 可能不是從這裡交待的。`,
+        );
+    }
+    return localizeText(
+        lang,
+        'Nothing is running or waiting on the board right now.',
+        '板面上现在没有在跟的任务 —— 没有在跑的，也没有在等的。',
+        '板面上現在沒有在跟的任務 —— 沒有在跑的，也沒有在等的。',
+    );
+}
+
+/** Where the status answer comes from, for diagnostics: the live board, the
+ * persisted task list, or nowhere. The workbench logs it on every status
+ * turn so a wrong-tier answer shows up in the log instead of a guess. */
+export interface StewardStatusResolution {
+    tier: 'board' | 'catalog' | 'none';
+    name: string;
+    status: string;
+}
+
+export function resolveStewardStatus(text: string): StewardStatusResolution {
+    const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
+    if (target) {
+        return {
+            tier: target.id.startsWith('catalog:') ? 'catalog' : 'board',
+            name: (target.name || target.goal || '').trim(),
+            status: target.status,
+        };
+    }
+    return { tier: 'none', name: statusQueryTaskName(text), status: '' };
+}
+
+/** The persisted task list, noted by the workbench whenever its catalog
+ * changes. The board is process-local: after an app restart it is empty,
+ * but the task list still knows the tasks this panel handed out — a status
+ * question must still find them there instead of going off to investigate. */
+let catalogRows: ResumeCatalogRow[] = [];
+let catalogLivePaths: readonly string[] = [];
+
+export function noteStewardCatalog(rows: readonly ResumeCatalogRow[] | undefined, livePaths: readonly string[] = []): void {
+    catalogRows = (rows || []).map((row) => ({
+        name: row.name,
+        project_path: row.project_path,
+        status: row.status,
+        has_output: row.has_output,
+        active_workflow: row.active_workflow ? { ...row.active_workflow } : null,
+        last_activity: row.last_activity,
+    }));
+    catalogLivePaths = livePaths.slice();
+}
+
+/** The status word a catalog row reads as, in board vocabulary. */
+function stewardCatalogStatus(item: ResumeCatalogRow, livePaths: readonly string[]): string {
+    const path = (item.project_path || '').trim();
+    if (path && livePaths.some((live) => sameStewardPath(live, path))) return '进行中';
+    if (catalogTaskLooksCancelled(item)) return '已取消';
+    if (catalogTaskLooksFinished(item)) return '已完成';
+    if (catalogTaskLooksFailed(item)) return '需要处理';
+    return catalogOpenStatus(item, false) || '进行中';
+}
+
+function catalogRowTask(row: ResumeCatalogRow, livePaths: readonly string[]): StewardTask {
+    const name = (row.name || '').trim();
+    const path = (row.project_path || '').trim();
+    const recency = Date.parse(row.last_activity || '') || 0;
+    return {
+        id: `catalog:${path || name}`,
+        name,
+        goal: '',
+        status: stewardCatalogStatus(row, livePaths),
+        recency,
+        hostAuthored: false,
+        referenceFiles: [],
+        projectPath: path,
+    };
+}
+
+/** The catalog row the status question is about, same three passes as the
+ * board: a row name inside the sentence, then a peeled name a row's own
+ * name contains, then 「刚才的任务」 → the row with the latest activity. */
+function stewardCatalogTarget(text: string): StewardTask | null {
+    if (catalogRows.length === 0) return null;
+    const lower = text.trim().toLowerCase();
+    let best: StewardTask | null = null;
+    let bestLen = 0;
+    let newest: { task: StewardTask; recency: number } | null = null;
+    for (const row of catalogRows) {
+        const name = (row.name || '').trim();
+        const path = (row.project_path || '').trim();
+        if (!name && !path) continue;
+        const task = catalogRowTask(row, catalogLivePaths);
+        const recency = Date.parse(row.last_activity || '') || 0;
+        if (!newest || recency >= newest.recency) newest = { task, recency };
+        if (name.length >= 2 && !rowNameReadsAsStatusQuestion(name) && lower.includes(name.toLowerCase())) {
+            if (name.length > bestLen) {
+                best = task;
+                bestLen = name.length;
+            }
+        }
+    }
+    if (best) return best;
+    const asked = statusQueryTaskName(text).toLowerCase();
+    if (asked) {
+        let hit: StewardTask | null = null;
+        let hitLen = 0;
+        for (const row of catalogRows) {
+            const name = (row.name || '').trim().toLowerCase();
+            if (!name || !(name.includes(asked) || asked.includes(name))) continue;
+            // Same rule as the board: the row whose name is closest to the
+            // ask is the one the sentence means — an old turn that became a
+            // task keeps the whole question as its name, and it must not win
+            // over the task the sentence actually names.
+            if (!hit || name.length < hitLen) {
+                hit = catalogRowTask(row, catalogLivePaths);
+                hitLen = name.length;
+            }
+        }
+        // null when neither the board nor the list has it.
+        return hit;
+    }
+    return newest?.task || null;
+}
+
+function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (/删除|刪除|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
     if (/部署|\bdeploy\b/i.test(text)) return 'deploy';
@@ -1220,6 +1541,7 @@ function classify(text: string): StewardKind {
     if (/暂停|暫停|\bpause\b/i.test(text)) return 'pause';
     if (isCommandUtterance(text)) return 'command';
     if (resumeUtterance(text)) return 'resume';
+    if (isStatusQueryUtterance(text, rows)) return 'status_query';
     return 'create_task';
 }
 
@@ -1411,9 +1733,11 @@ export function stewardConfirmQuestion(kind: StewardKind, lang?: string): string
 }
 
 /** A turn that waits for a confirmation keeps the host's own wording: the
- * operator has to read the question, and a key can travel in the words. */
+ * operator has to read the question, and a key can travel in the words. A
+ * status answer keeps it too: the sentence names a row and its real state,
+ * and a rewording can only lose the status. */
 export function stewardReplyIsComposable(plan: StewardPlan): boolean {
-    return !plan.needsConfirm;
+    return !plan.needsConfirm && plan.kind !== 'status_query';
 }
 
 export function stewardFirstReply(
@@ -1578,7 +1902,7 @@ export function stewardFirstReply(
 export function planStewardTurn(text: string, files: StewardFile[] = [], resumeTargets: ResumeTarget[] = [], lang?: string): StewardPlan {
     const trimmed = text.trim();
     const attachmentOnly = !trimmed && files.length > 0;
-    const kind: StewardKind = attachmentOnly || !trimmed ? 'create_task' : classify(trimmed);
+    const kind: StewardKind = attachmentOnly || !trimmed ? 'create_task' : classify(trimmed, tasks);
     const needsConfirm = kind === 'delete' || kind === 'secret' || kind === 'deploy' || kind === 'spend';
     let goal = trimmed;
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
@@ -1604,13 +1928,16 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
             ? (commandVictim?.name || commandVictim?.goal || '')
             : '';
     const name = taskNameFromGoal(goal, lang);
-    let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
+    // A status turn's reply is the board's own answer, built below; the
+    // create receipt would only be built to be thrown away.
+    let reply = kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,
         victimName,
     });
     if (continuing) reply = resumeReply(resumeTargets, lang);
+    else if (kind === 'status_query') reply = stewardStatusReply(trimmed, lang);
     else if (scheduleWithoutClock) reply = localizeText(
         lang,
         'A schedule needs a specific time; give me one, like 8:30 daily or every 30 minutes, and I will put the task on it.',
@@ -1894,11 +2221,14 @@ export function stewardMBotReuseReply(plan: StewardPlan, lang?: string, hasFiles
 
 function stewardCloudTargetReply(plan: StewardPlan, lang?: string): string {
     if (plan.cloudAgentName) {
+        // A cloud agent's name is the task that created it; "sending the task
+        // to it" reads like the two tasks are the same one. The dispatch
+        // actually creates a NEW task on that agent — say so.
         return localizeText(
             lang,
-            `Cloud agent "${plan.cloudAgentName}" is already there; I will send the task to it after you confirm.`,
-            `云端已经有「${plan.cloudAgentName}」了，我把任务发过去 —— 确认后开始。`,
-            `雲端已經有「${plan.cloudAgentName}」了，我把任務發過去 —— 確認後開始。`,
+            `Cloud agent "${plan.cloudAgentName}" is already there; I will create a new task on it after you confirm.`,
+            `云端已经有「${plan.cloudAgentName}」了，我会在它上面新建一个任务 —— 确认后开始。`,
+            `雲端已經有「${plan.cloudAgentName}」了，我會在它上面新建一個任務 —— 確認後開始。`,
         );
     }
     return localizeText(
@@ -1933,11 +2263,14 @@ export function stewardTargetConfirmQuestion(plan: StewardPlan, lang?: string, h
     }
     if (plan.place === 'cloud') {
         if (plan.cloudAgentName) {
+            // A new task on the named agent, not "send it over": the agent's
+            // name is its first task, and the operator must not read this as
+            // appending to that task.
             return localizeText(
                 lang,
-                `Send the task to cloud agent "${plan.cloudAgentName}"?`,
-                `把任务发到云端 Agent「${plan.cloudAgentName}」上执行？`,
-                `把任務發到雲端 Agent「${plan.cloudAgentName}」上執行？`,
+                `This creates a new task on cloud agent "${plan.cloudAgentName}" and runs it there. Confirm?`,
+                `要在云端 Agent「${plan.cloudAgentName}」上新建一个任务并执行吗？`,
+                `要在雲端 Agent「${plan.cloudAgentName}」上新建一個任務並執行嗎？`,
             ) + note;
         }
         return localizeText(
@@ -2160,6 +2493,11 @@ export function commitStewardPlan(
     opts: { confirmed: boolean; files?: StewardFile[] },
 ): { effects: StewardEffect[]; task: StewardTask | null; droppedRow?: StewardTask | null } {
     if (plan.needsConfirm && !opts.confirmed) {
+        return { effects: [], task: null };
+    }
+    // A status question hands out nothing: the answer is the whole turn, and
+    // no row is appended for it.
+    if (plan.kind === 'status_query') {
         return { effects: [], task: null };
     }
     const effect = effectFor(plan.kind);

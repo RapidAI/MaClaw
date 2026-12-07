@@ -7,6 +7,7 @@ import {
     getBubaoArchivedMessages,
     getBubaoChatCleared,
     getBubaoChatMessages,
+    getBubaoUserPromptRows,
     hydrateBubaoChatFromBackend,
     resetBubaoChatForTests,
     setBubaoChatPersistBridgeForTests,
@@ -231,5 +232,54 @@ describe('bubaoChat 存档', () => {
             '「贪吃蛇」完成了。',
         )).toBe(-1);
         expect(getBubaoChatMessages().length).toBe(0);
+    });
+});
+
+describe('bubaoChat 用户原话行（输入区召回源）', () => {
+    beforeEach(() => {
+        resetBubaoChatForTests();
+    });
+
+    it('只取用户行，按旧→新排序，跳过空文本（纯附件发送）', () => {
+        appendBubaoChatMessage('user', '第一句');
+        appendBubaoChatMessage('assistant', '回答');
+        appendBubaoChatMessage('user', '   ');
+        appendBubaoChatMessage('user', '第二句');
+        const rows = getBubaoUserPromptRows();
+        expect(rows.map((row) => row.text)).toEqual(['第一句', '第二句']);
+        expect(rows[0]?.id).toBeLessThan(rows[1]?.id ?? 0);
+    });
+
+    it('连续相同的文本只留一行，隔行的相同文本保留', () => {
+        appendBubaoChatMessage('user', '继续');
+        appendBubaoChatMessage('assistant', '…');
+        appendBubaoChatMessage('user', '继续');
+        appendBubaoChatMessage('user', '再改一次');
+        appendBubaoChatMessage('user', ' 继续 ');
+        const rows = getBubaoUserPromptRows();
+        expect(rows.map((row) => row.text)).toEqual(['继续', '再改一次', ' 继续 ']);
+    });
+
+    it('封顶取最新 100 条，归档里的旧行也是源', () => {
+        for (let i = 0; i < 120; i++) {
+            appendBubaoChatMessage('user', `第 ${i} 句`);
+            appendBubaoChatMessage('assistant', `回 ${i}`);
+        }
+        const rows = getBubaoUserPromptRows();
+        expect(rows.length).toBe(100);
+        expect(rows[0]?.text).toBe('第 20 句');
+        expect(rows[rows.length - 1]?.text).toBe('第 119 句');
+    });
+
+    it('引用稳定：两次通知之间返回同一份缓存，变更后换新', () => {
+        appendBubaoChatMessage('user', 'a');
+        const first = getBubaoUserPromptRows();
+        expect(getBubaoUserPromptRows()).toBe(first);
+        appendBubaoChatMessage('user', 'b');
+        const second = getBubaoUserPromptRows();
+        expect(second).not.toBe(first);
+        expect(second.map((row) => row.text)).toEqual(['a', 'b']);
+        clearBubaoChat();
+        expect(getBubaoUserPromptRows()).toEqual([]);
     });
 });

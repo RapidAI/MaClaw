@@ -20,7 +20,7 @@ interface AssistantInputHistoryOptions {
     inputValue: string;
     submittedPrompts: string[];
     /** Parallel to submittedPrompts. Missing rows mean that entry had no files. */
-    submittedPromptAttachments?: PromptHistoryAttachment[][];
+    submittedPromptAttachments?: ReadonlyArray<PromptHistoryAttachment[] | undefined>;
 }
 
 function emptySnapshot(): ComposerAttachmentSnapshot {
@@ -38,7 +38,7 @@ function cloneSnapshot(snapshot: ComposerAttachmentSnapshot | null | undefined):
 function attachmentsForIndex(
     index: number,
     edits: Record<number, PromptHistoryAttachment[]>,
-    saved: PromptHistoryAttachment[][] | undefined,
+    saved: ReadonlyArray<PromptHistoryAttachment[] | undefined> | undefined,
 ): PromptHistoryAttachment[] {
     if (Object.prototype.hasOwnProperty.call(edits, index)) return edits[index];
     return historyAttachmentsFromSources(saved?.[index] || [], []);

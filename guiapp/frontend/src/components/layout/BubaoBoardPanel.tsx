@@ -4,6 +4,7 @@ import { useDialog } from "../CustomDialog";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { localizeText } from "../../i18n";
+import { cutAtRune } from "../../utils/textClip";
 import { getPetSkinOption } from "../petSkins";
 import { openNewTaskWizard } from "../ai/task-config/openNewTaskWizard";
 import {
@@ -158,6 +159,40 @@ function cardSection(card: BoardCard): BubaoBoardSection {
     return section;
 }
 
+/** One tooltip line. A goal can be a path dump of megabytes, and a title
+ * attribute that big lands on every row render; 300 runes is the same
+ * tooltip budget the coding round-goal line uses. */
+const TOOLTIP_LINE_MAX = 300;
+
+function tooltipLine(text: string): string {
+    const clean = text.trim();
+    if (clean.length <= TOOLTIP_LINE_MAX) return clean;
+    return cutAtRune(clean, TOOLTIP_LINE_MAX - 1) + "…";
+}
+
+/** The whole task on one row tooltip: the row truncates the name and shows
+ * the files only as a count, so hovering tells what was cut off — the full
+ * name, the goal the task carries, the file names, and the elsewhere hint
+ * for rows that run on another machine/MBot. Native titles render \n. */
+function bubaoTaskTitle(task: StewardTask, lang?: string): string {
+    const name = tooltipLine(task.name);
+    const goal = tooltipLine(task.goal);
+    const lines: string[] = [];
+    if (name) lines.push(name);
+    if (goal && goal !== name) lines.push(goal);
+    const files = tooltipLine(task.referenceFiles.map((file) => file.name.trim()).filter(Boolean).join(', '));
+    if (files) lines.push(files);
+    if (task.place === 'remote' || task.place === 'mbot') {
+        lines.push(localizeText(
+            lang,
+            'This task runs elsewhere; open it from its own machine or MBot.',
+            '这个任务在别处执行 —— 请到对应的机器或 MBot 里查看。',
+            '這個任務在別處執行 —— 請到對應的機器或 MBot 裡查看。',
+        ));
+    }
+    return lines.join('\n');
+}
+
 const Chevron = ({ open }: { open: boolean }) => (
     <svg className="bubao-card__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
         stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
@@ -253,22 +288,15 @@ export function BubaoBoardPanel({
     const renderRow = (task: StewardTask) => {
         const tone = bubaoStatusTone(task.status);
         const timeLabel = stewardBoardTimeLabel(task.recency, lang);
-        // 云端行点击就能开（activateCloudTask），不算是「别处」；只有
-        // 远程机器和 MBot 的行才是状态行，要开去对应的工作台。
-        const elsewhere = task.place === "remote" || task.place === "mbot";
+        // 云端行点击就能开（activateCloudTask），不算是「别处」；tooltip 的
+        // 「在别处执行」提示由 bubaoTaskTitle 只给 remote/mbot 的行加。
+        const title = bubaoTaskTitle(task, lang);
         return (
             <li key={task.id} className="bubao-task-row" data-status={task.status}>
                 <button
                     type="button"
                     className="bubao-task"
-                    title={elsewhere
-                        ? localizeText(
-                            lang,
-                            "This task runs elsewhere; open it from its own machine or MBot.",
-                            "这个任务在别处执行 —— 请到对应的机器或 MBot 里查看。",
-                            "這個任務在別處執行 —— 請到對應的機器或 MBot 裡查看。",
-                        )
-                        : task.name}
+                    title={title}
                     data-testid="bubao-task"
                     data-id={task.id}
                     data-goal={task.goal}
@@ -364,11 +392,21 @@ export function BubaoBoardPanel({
         const next = bubaoScheduleNext(row, lang);
         const when = bubaoScheduleWhen(row, lang);
         const name = row.name || row.action;
+        // 整条排期放在行级 tooltip：名字和频率在窄板上都会省略，动作平时
+        // 根本不显示 —— 悬停就给全。三个 span 不再各带 title，免得局部
+        // tooltip 盖住这份完整信息；暂停/删除按钮的 title 是子元素的，
+        // 仍然各自优先。
+        const info: string[] = [];
+        if (name) info.push(tooltipLine(name));
+        if (row.action && row.action !== name) info.push(tooltipLine(row.action));
+        info.push(tooltipLine(when));
+        if (next) info.push(tooltipLine(next));
         return (
             <li
                 key={row.id}
                 className="bubao-sched"
                 data-testid="bubao-schedule"
+                title={info.join('\n')}
                 data-id={row.id}
                 data-status={status}
                 data-raw-status={row.status}
@@ -377,9 +415,9 @@ export function BubaoBoardPanel({
                 data-busy={busy ? "true" : undefined}
             >
                 <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
-                <span className="bubao-sched__name" title={row.action && row.action !== name ? row.action : undefined}>{name}</span>
-                <span className="bubao-sched__when" title={when}>{when}</span>
-                {next ? <span className="bubao-sched__next" title={next}>{next}</span> : null}
+                <span className="bubao-sched__name">{name}</span>
+                <span className="bubao-sched__when">{when}</span>
+                {next ? <span className="bubao-sched__next">{next}</span> : null}
                 <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(status, lang)}</span>
                 <span className="bubao-sched__actions">
                     <button
@@ -439,6 +477,10 @@ export function BubaoBoardPanel({
                     className="bubao-card__head"
                     data-testid="bubao-card-head"
                     aria-expanded={open}
+                    title={[
+                        tooltipLine(card.title),
+                        summary && summary !== card.title ? tooltipLine(summary) : "",
+                    ].filter(Boolean).join("\n")}
                     onClick={() => toggleCard(card)}
                 >
                     <span className="bubao-card__title">

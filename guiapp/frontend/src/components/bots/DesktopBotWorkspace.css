@@ -4643,14 +4643,10 @@
 /* 同一列的头像不要齐刷刷地动：行与行再错开一点相位，一列看下来才像
    一堆各自活着的小家伙，而不是整列一起呼吸。
    身体用 --bot-avatar-row-phase；眼睛另有一份 --bot-avatar-eye-delay——
-   眼睛周期只有 2.4s，跟着身体相位走会撞车（第 2、4 行落在同一帧）。
-   眼睛这份是**负**延迟：变忙后不必等一个完整周期才动——正延迟
-   （+0.6…+3.3）会把首次眨眼推到 3.7s 之后，信号太晚。但要说准：负延迟
-   只保证"四行互不同时"，**不保证每行起手都在眨**——2.4s 的周期里只有
-   16%~88% 是有动作的部分，四行起手分别是 25%（在眨眼中段）、62.5%
-   （半眯 + 正在往右瞟）、0%（全睁静止，0.38s 后才首次眨眼）、37.5%
-   （几乎静止，≈1.9s 后才首次眨眼）。后两行"在忙"的即时信号靠琥珀光晕
-   和身体加速扛，不靠眼睛。 */
+   眼睛周期是 2s，跟着身体相位走会撞车。
+   眼睛这份是负延迟：变忙后不用等一个整周期。2s 周期下四行起手分别是
+   30%（正盯着左边）、75%（正盯着右边）、20%（刚转到左边）、65%（正在
+   转向右边）。四处都已经离开正中，所以不会有一行先干瞪着眼。 */
 .desktop-bot-workspace__row:nth-child(4n+1) .bot-avatar { --bot-avatar-row-phase: -0.2s; --bot-avatar-eye-delay: -0.6s; }
 .desktop-bot-workspace__row:nth-child(4n+2) .bot-avatar { --bot-avatar-row-phase: -1.5s; --bot-avatar-eye-delay: -1.5s; }
 .desktop-bot-workspace__row:nth-child(4n+3) .bot-avatar { --bot-avatar-row-phase: -2.8s; --bot-avatar-eye-delay: -2.4s; }
@@ -4691,19 +4687,38 @@
     50% { transform: translateY(calc(-3px * var(--bot-avatar-amp))) scale(calc(1 + 0.16 * var(--bot-avatar-amp))); }
 }
 
-/* 忙时的眼睛：眯一下 → 睁开 → 往左瞟 → 往右瞟（顺便眯）→ 睁开。
-   两只点一起动，读起来是「它在盯着活儿干」。
-   位移**不乘** --bot-avatar-amp：眼睛的变换发生在 SVG 内部（用户单位），
-   永远出不了头像盒子；amp 是给身体动作用的（身体会把整个头像甩出药丸按钮）。
-   折半会把聊天标题栏那枚药丸里的"瞟一眼"砍掉一半——38px 上从 ±2.6px 变成
-   ±1.3px，那点位移读不出来（两只眼之间的距离没变，还是 7 个单位）。 */
+/* 忙时的眼睛：先盯住一边，就在那边眯上再睁开，然后才离开。
+   两只点一起动，读起来是「它在看手上的活」。
+   缝如果在移回正中的路上才睁开，36px 的头上那一眨是抹开的，
+   看起来像眼睛滑回中间时消失了一下。
+   位移是眼睛自己包围盒的百分比（直径 4 个用户单位，transform-box: fill-box）：
+   ±150% = ±6 个用户单位。36px 的列表头像上大约 ±6.8px，比整颗眼睛还宽。
+   左边：22%–30% 睁眼，34%–42% 缝（约 160ms），46%–50% 再睁开，然后才离开。
+   右边：72%–80% 睁眼，84%–92% 缝（约 160ms），96% 再睁开，一直停到循环接上。
+   循环两端都是右边的睁眼，接得上。
+   每一瞥是一整段 linear，脸中间不再插一帧。插在时间中点以外的那一帧
+   会把同一段路切成两截：靠近中线 280ms、离开中线 160ms，眼睛过正中会突然加速。
+   0%→22% 与 50%→72% 都是 22%（440ms），速度一样。
+   元素上的 ease-in-out 会在每一帧把速度降到零，所以只有这两段写 linear。
+   眨眼段不写 timing，眯和睁仍是缓的。
+   长扫上的 linear 也让四行错峰分得开：30% 仍是盯左的最后一帧，20% 还在路上；
+   75% 仍在右边的睁眼里，65% 还在转向右边。
+   聊天标题栏没有行延迟，两端若停在正中，每圈都要干瞪约 280ms。
+   干活时眼睛保持 1.35，小图标上两点才站得住。闲着的脸不走这段动画，仍是
+   原来的大小，所以也不缩回 1。
+   缝高 0.42：36px 上大约 1.9px，读得成「眨了一下」。0.12 只有大约 0.5px，
+   再只点到一帧，看起来是眼睛消失了。
+   translate 写在 scale 左边，所以位移不会再被放大乘一次。
+   不乘 --bot-avatar-amp：眼睛在 SVG 里面，出不了头像盒子。amp 只收身体，
+   免得聊天标题栏的药丸被晃出去。轮廓裁切在 BotAvatar 里。 */
 @keyframes bot-avatar-eye-work {
-    0%, 100% { transform: scaleY(1) translateX(0); }
-    16% { transform: scaleY(0.28) translateX(0); }
-    32% { transform: scaleY(1) translateX(0); }
-    52% { transform: scaleY(1) translateX(-2.2px); }
-    72% { transform: scaleY(0.4) translateX(2.2px); }
-    88% { transform: scaleY(1) translateX(0); }
+    0%, 100% { transform: translateX(150%) scale(1.35); animation-timing-function: linear; }
+    22%, 30% { transform: translateX(-150%) scale(1.35); }
+    34%, 42% { transform: translateX(-150%) scale(1.35, 0.42); }
+    46%, 50% { transform: translateX(-150%) scale(1.35); animation-timing-function: linear; }
+    72%, 80% { transform: translateX(150%) scale(1.35); }
+    84%, 92% { transform: translateX(150%) scale(1.35, 0.42); }
+    96% { transform: translateX(150%) scale(1.35); }
 }
 
 /* 形状选择器里那六个小图标和聊天行文里的小头像不动：
@@ -4736,7 +4751,7 @@
 }
 
 /* 身体动作在小图标上还是太轻，眼睛这一下才看得见：忙的时候两只白点
-   眯一下、再左右瞟一眼。闲的时候眼睛不动（脸还是那张熟悉的脸）。
+   先盯住一边，在那边眯上再睁开，然后才离开。闲的时候眼睛不动（脸还是那张熟悉的脸）。
    钩子与身体同一套：列表行带 is-busy，聊天标题栏用 :has() 看状态，
    右栏大头像由选中项的忙碌态给 is-busy。
 
@@ -4752,7 +4767,7 @@
     .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
     .desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
         animation-name: bot-avatar-eye-work;
-        animation-duration: 2.4s;
+        animation-duration: 2s;
         animation-timing-function: ease-in-out;
         animation-iteration-count: infinite;
         animation-delay: var(--bot-avatar-eye-delay, 0s);

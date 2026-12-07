@@ -10359,6 +10359,32 @@ func TestCompactPublicWebResultsStaysOutOfTheToolTranscript(t *testing.T) {
 	}
 }
 
+func TestEmptyLibraryToolAnswerIsNotAFact(t *testing.T) {
+	for _, raw := range []string{
+		"No matching knowledge found.",
+		"No matching memory found.",
+		"No relevant memories found.",
+		"No matching knowledge found.\n若与记忆不一致，以本条知识库结果为准，不要问用户选哪一份。两边都没有所需事实时，再用网络。",
+	} {
+		if got := userFacingToolAnswer(raw); got != "" {
+			t.Fatalf("empty library leaked %q as %q", raw, got)
+		}
+	}
+	if got := userFacingToolAnswer("[system rejected] database is locked"); got != "[system rejected] database is locked" {
+		t.Fatalf("rejection=%q", got)
+	}
+	if got := userFacingToolAnswer("上海今日多云，18度。"); got != "上海今日多云，18度。" {
+		t.Fatalf("real body=%q", got)
+	}
+	history := []ConversationEntry{
+		{Role: "tool", ToolOutcome: string(ToolExecutionOutcomeOK), Content: "No matching knowledge found."},
+		{Role: "tool", ToolOutcome: string(ToolExecutionOutcomeOK), Content: "上海今日多云，18度。"},
+	}
+	if got := latestUserFacingToolAnswer(history); got != "上海今日多云，18度。" {
+		t.Fatalf("later fact=%q", got)
+	}
+}
+
 func TestRunLoop_NamelessCallUsesSoleWebSearch(t *testing.T) {
 	serverCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -11833,6 +11859,91 @@ func TestRunLoop_RoutedWorkStopEmptyDoesNotAcceptTheAnnouncement(t *testing.T) {
 	}
 	if n.Load() != 2 {
 		t.Fatalf("requests=%d", n.Load())
+	}
+}
+
+func TestRunLoop_RoutedWorkStopDropsEmptyLibraryAnnouncement(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round := n.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if round == 1 {
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"knowledge_search","arguments":"{\"query\":\"北京天气\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"我先查一下北京今天的天气，然后生成 PDF 给你。"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	const unresolved = "这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。"
+	cb := &routedWorkOutcomeCallbacks{
+		unresolved: unresolved,
+		routedWorkStopCallbacks: routedWorkStopCallbacks{
+			left: 0,
+			mockCallbacks: mockCallbacks{
+				config:     corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
+				maxIter:    6,
+				sysPrompt:  "sys",
+				toolResult: "No matching knowledge found.\n若与记忆不一致，以本条知识库结果为准。",
+				tools: []map[string]interface{}{
+					tooldef.BuildToolDef("knowledge_search", "Search knowledge", map[string]interface{}{"type": "object"}),
+				},
+			},
+		},
+	}
+	result := RunLoop(cb, "北京天气，生成pdf", nil, server.Client())
+	if !result.HardExit || result.Text != unresolved || result.Error != unresolved {
+		t.Fatalf("result=%#v", result)
+	}
+	if strings.Contains(result.Text, "我先查一下") || strings.Contains(result.Text, "No matching") {
+		t.Fatalf("announcement or empty library kept: %q", result.Text)
+	}
+	if n.Load() != 2 {
+		t.Fatalf("requests=%d", n.Load())
+	}
+}
+
+func TestRunLoop_RoutedWorkStopPrependsTheUnquotedFact(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round := n.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if round == 1 {
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"knowledge_search","arguments":"{\"query\":\"上海天气\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"我先查一下北京今天的天气，然后生成 PDF 给你。"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	const (
+		fact       = "上海今日多云，18度。"
+		unresolved = "这一步没有完成检索，还没有调用 web_search。"
+	)
+	cb := &routedWorkOutcomeCallbacks{
+		unresolved: unresolved,
+		routedWorkStopCallbacks: routedWorkStopCallbacks{
+			left: 0,
+			mockCallbacks: mockCallbacks{
+				config:     corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
+				maxIter:    6,
+				sysPrompt:  "sys",
+				toolResult: fact,
+				tools: []map[string]interface{}{
+					tooldef.BuildToolDef("knowledge_search", "Search knowledge", map[string]interface{}{"type": "object"}),
+				},
+			},
+		},
+	}
+	result := RunLoop(cb, "北京天气，生成pdf", nil, server.Client())
+	if !result.HardExit || result.Text != result.Error {
+		t.Fatalf("result=%#v", result)
+	}
+	if result.Text != fact+"\n"+unresolved {
+		t.Fatalf("text=%q", result.Text)
+	}
+	if strings.Contains(result.Text, "我先查一下") {
+		t.Fatalf("announcement kept: %q", result.Text)
 	}
 }
 

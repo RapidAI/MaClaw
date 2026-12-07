@@ -1160,6 +1160,70 @@ func TestHostOwnedFileAttachDoesNotRelabelNonPDFAsPDF(t *testing.T) {
 	}
 }
 
+func TestHostOwnedFileAttachKeepsContentRetrievalHardExit(t *testing.T) {
+	const sentence = "这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。"
+	resp := &IMAgentResponse{
+		Text:          sentence,
+		Error:         "上海今日多云，18度。\n" + sentence,
+		HardExit:      true,
+		FileMimeType:  "text/plain",
+		FileName:      "notes.txt",
+		LocalFilePath: `C:\tmp\notes.txt`,
+	}
+	finalizeHostOwnedFileResponse(resp, &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf"})
+	if resp.Error != "上海今日多云，18度。\n"+sentence || !resp.HardExit {
+		t.Fatalf("unrelated file cleared the retrieval sentence: error=%q hard=%v", resp.Error, resp.HardExit)
+	}
+
+	pdf := &IMAgentResponse{
+		Text:          sentence,
+		Error:         sentence,
+		HardExit:      true,
+		FileMimeType:  "application/pdf",
+		FileName:      "weather.pdf",
+		LocalFilePath: `C:\tmp\weather.pdf`,
+	}
+	finalizeHostOwnedFileResponse(pdf, &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf"})
+	if pdf.Error != sentence || !pdf.HardExit {
+		t.Fatalf("a PDF path without this turn's publish cleared the sentence: error=%q hard=%v", pdf.Error, pdf.HardExit)
+	}
+}
+
+func TestHostOwnedFileAttachClearsContentRetrievalHardExitForPublishedPDF(t *testing.T) {
+	const sentence = "这一步没有调用 generate_pdf，文件还没有生成。"
+	resp := &IMAgentResponse{
+		Text:          sentence,
+		Error:         sentence,
+		HardExit:      true,
+		FileMimeType:  "application/pdf",
+		FileName:      "weather.pdf",
+		LocalFilePath: `C:\tmp\weather.pdf`,
+	}
+	cb := &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf", turnPublishedPDF: true}
+	finalizeHostOwnedFileResponse(resp, cb)
+	if resp.Error != "" || resp.HardExit {
+		t.Fatalf("published PDF left the sentence: error=%q hard=%v text=%q", resp.Error, resp.HardExit, resp.Text)
+	}
+
+	loopResult := &agent.LoopResult{Error: sentence, HardExit: true}
+	settled := &IMAgentResponse{Error: ""}
+	recorder := &TrajectoryRecorder{session: &TrajectorySession{Status: "hard_exit", Error: sentence, Iterations: 3}}
+	noteHostSettledContentRetrieval(loopResult, settled, recorder)
+	if loopResult.Error != "" || loopResult.HardExit || settled.HardExit {
+		t.Fatalf("settled loop=%#v resp hard=%v", loopResult, settled.HardExit)
+	}
+	if recorder.session.Status != "success" || recorder.session.Error != "" || recorder.session.Iterations != 3 {
+		t.Fatalf("trajectory=%#v", recorder.session)
+	}
+
+	kept := &agent.LoopResult{Error: sentence, HardExit: true}
+	still := &IMAgentResponse{Error: sentence, HardExit: true}
+	noteHostSettledContentRetrieval(kept, still, recorder)
+	if kept.Error != sentence || !kept.HardExit {
+		t.Fatalf("uncleared response rewrote the loop result: %#v", kept)
+	}
+}
+
 func TestHostOwnedFileAttachKeepsPolicyErrors(t *testing.T) {
 	cb := weatherPDFDesktopReadyAfterSearch(t)
 	name, grant := soleLiveSemanticGrantByAdapter(cb.semanticSurface, "generate_pdf")

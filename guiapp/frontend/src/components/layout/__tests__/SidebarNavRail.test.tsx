@@ -673,10 +673,12 @@ describe('SidebarNavRail favorite employees', () => {
         const employees = screen.getByTestId('sidebar-digital-employees-nav');
 
         expect(bot.classList.contains('left-nav-item--bot')).toBe(true);
-        expect(bot.querySelector('[data-testid="sidebar-bot-icon"]')?.getAttribute('width')).toBe('22');
+        // The rail entry is the line-drawn robot-head mark, not a glyph inside
+        // a filled chip.
         const badge = bot.querySelector('.bot-nav-icon-badge');
         expect(badge).toBeTruthy();
         expect(badge?.classList.contains('left-nav-item__badge')).toBe(false);
+        expect(badge?.querySelector('[data-testid="sidebar-bot-head"]')).toBeTruthy();
         const css = readFileSync(join(process.cwd(), 'src/App.css'), 'utf8');
         expect(css).toContain('.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) .sidebar-icon');
         expect(css).toMatch(/\.sidebar \.left-nav-item\.left-nav-item--bot \{[^}]*overflow:\s*visible/);

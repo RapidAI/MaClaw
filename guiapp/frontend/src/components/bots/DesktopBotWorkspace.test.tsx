@@ -1126,6 +1126,10 @@ describe('DesktopBotWorkspace', () => {
         await screen.findByText('Bot 1');
         const rowAvatar = view.container.querySelector('.desktop-bot-workspace__avatar');
         expect(rowAvatar?.querySelectorAll('.bot-avatar__eye').length).toBe(2);
+        // 大幅度的一瞟会被身体轮廓裁住，云朵和水滴边上不会飘出一截白点。
+        const eyeClip = rowAvatar?.querySelector('.bot-avatar__eye')?.parentElement;
+        expect(eyeClip?.tagName.toLowerCase()).toBe('g');
+        expect(eyeClip?.getAttribute('clip-path') || '').toMatch(/^url\(#bot-avatar-clip-/);
 
         const fromFrontend = join(process.cwd(), 'src/components/bots/DesktopBotWorkspace.css');
         const cssPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/components/bots/DesktopBotWorkspace.css');
@@ -1159,13 +1163,36 @@ describe('DesktopBotWorkspace', () => {
         expect(css).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
         expect(css).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
         expect(css).toContain('@keyframes bot-avatar-eye-work');
-        // 眼睛的位移不折半：它在 SVG 内部（用户单位），折半只是把位移
-        // 减半（38px 上 ±2.6px → ±1.3px），这点位移读不出来；两眼间距
-        // 恒为 7 个用户单位，折半并不会让两点挨近。
+        // 眼睛的位移不走 --bot-avatar-amp，也不用 px。px 不跟头像一起缩放，
+        // 而且 ±2.2px 只在某一帧擦一下，36px 的头上被身体晃动盖掉。
+        // 位移是眼睛自己包围盒的百分比。眨眼在左右注视上眯完再睁开，然后才离开。
+        // 缝若在回正中的路上才睁开，36px 上那一眨是抹开的。缝停约 160ms、scaleY 0.42，
+        // 不是只擦到一帧的 0.12（36px 上大约 0.5px，读成眼睛消失）。
+        // 循环两端是右边的睁眼，接得上。每一瞥是一整段 linear（0%→22%、50%→72%），
+        // 两边一样长。脸中间不再插一帧：插在时间中点以外会把同一段路切成两截，
+        // 眼睛过正中会突然加速。长扫上的 linear 让 20% 停在去左边的路上，
+        // 不会提前贴上 30% 的注视。眨眼段不写 linear，眯和睁仍用元素上的 ease-in-out。
+        // 干活时保持 1.35，不缩回 1。translate 写在 scale 左边，位移不会再被放大乘一次。
         const eyeKeyframes = blockOf('@keyframes bot-avatar-eye-work');
-        expect(eyeKeyframes).toContain('translateX(-2.2px)');
-        expect(eyeKeyframes).toContain('translateX(2.2px)');
+        expect(eyeKeyframes).toMatch(/0%,\s*100%\s*\{[^}]*translateX\(150%\)\s*scale\(1\.35\)/);
+        expect(eyeKeyframes).toMatch(/22%,\s*30%\s*\{[^}]*translateX\(-150%\)\s*scale\(1\.35\)/);
+        expect(eyeKeyframes).toMatch(/34%,\s*42%\s*\{[^}]*translateX\(-150%\)\s*scale\(1\.35,\s*0\.42\)/);
+        expect(eyeKeyframes).toMatch(/46%,\s*50%\s*\{[^}]*translateX\(-150%\)\s*scale\(1\.35\)/);
+        expect(eyeKeyframes).toMatch(/72%,\s*80%\s*\{[^}]*translateX\(150%\)\s*scale\(1\.35\)/);
+        expect(eyeKeyframes).toMatch(/84%,\s*92%\s*\{[^}]*translateX\(150%\)\s*scale\(1\.35,\s*0\.42\)/);
+        expect(eyeKeyframes).toMatch(/96%\s*\{[^}]*translateX\(150%\)\s*scale\(1\.35\)/);
+        expect(eyeKeyframes).not.toMatch(/translateX\(0\)/);
+        expect(eyeKeyframes).not.toMatch(/scale\([^)]*0\.12\)/);
         expect(eyeKeyframes).not.toContain('var(--bot-avatar-amp)');
+        expect(eyeKeyframes).not.toMatch(/translateX\([^)]*px\)/);
+        expect(eyeKeyframes).toMatch(/0%,\s*100%\s*\{[^}]*animation-timing-function:\s*linear/);
+        expect(eyeKeyframes).toMatch(/50%\s*\{[^}]*animation-timing-function:\s*linear/);
+        for (const hold of [/22%,\s*30%\s*\{[^}]*\}/, /34%,\s*42%\s*\{[^}]*\}/, /72%,\s*80%\s*\{[^}]*\}/, /84%,\s*92%\s*\{[^}]*\}/]) {
+            const rule = hold.exec(eyeKeyframes)?.[0] ?? '';
+            expect(rule, hold.source).not.toBe('');
+            expect(rule, hold.source).not.toContain('linear');
+        }
+        expect(motionBlock).toMatch(/animation-timing-function:\s*ease-in-out/);
         // 右栏大头像：光晕 + 身体加速，两样都得在。光晕不是动画，减动时
         // 眼睛停了它要留着（信息不丢），加速则是"它真的在忙"的另一半。
         const panelRule = /(\.desktop-bot-panel__avatar[^{]*\.is-busy)\s*\{([^}]*)\}/.exec(css);

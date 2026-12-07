@@ -102,10 +102,11 @@ export function promptHistoryFromPersisted(prompts: unknown, attachments: unknow
     })));
 }
 
-/** Newest history row with this exact text, or null when the text was never submitted. */
+/** Newest history row with this exact text, or null when the text was never submitted.
+ * Attachment rows may have holes (an entry without files) — missing rows mean none. */
 export function findNewestHistoryAttachments(
     prompts: readonly string[],
-    attachments: readonly PromptHistoryAttachment[][] | undefined,
+    attachments: ReadonlyArray<PromptHistoryAttachment[] | undefined> | undefined,
     text: string,
 ): PromptHistoryAttachment[] | null {
     const rows = attachments || [];
@@ -118,7 +119,7 @@ export function findNewestHistoryAttachments(
 
 export function imageCountsForHistoryMatches(
     prompts: readonly string[],
-    attachments: readonly PromptHistoryAttachment[][] | undefined,
+    attachments: ReadonlyArray<PromptHistoryAttachment[] | undefined> | undefined,
     matches: readonly string[],
 ): number[] {
     return matches.map(text => {

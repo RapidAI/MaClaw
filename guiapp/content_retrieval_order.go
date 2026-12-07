@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/mailbox"
 )
 
 // Content retrieval on a desktop model-discovery turn is a fixed ladder:
@@ -489,10 +490,17 @@ func (c *sharedAgentLoopCallbacks) runContentMemoryRecall(argsJSON string) strin
 	})
 	c.contentRetrievalMemoryDone = true
 	if err != nil {
+		// A store error is not an empty library. The empty flag stays false
+		// so a later rebuild cannot treat the failure as "nothing found".
 		return "[system rejected] " + err.Error() + contentRetrievalMemoryFooter
 	}
-	if strings.TrimSpace(text) == "" {
-		text = "No matching memory found."
+	if contentRetrievalEmptyLibraryBody(text) {
+		c.contentRetrievalMemoryEmpty = true
+		if strings.TrimSpace(text) == "" {
+			text = "No matching memory found."
+		}
+	} else {
+		c.contentRetrievalMemoryEmpty = false
 	}
 	return text + contentRetrievalMemoryFooter
 }
@@ -519,12 +527,21 @@ func (c *sharedAgentLoopCallbacks) runContentKnowledgeSearch(argsJSON string) st
 	if err != nil {
 		// An error is not an empty library. Recording it as consulted used to
 		// open ssh and the network, which is the skip this ladder exists to stop.
-		// The no-progress stop ends a store that keeps failing.
+		// The no-progress stop ends a store that keeps failing. Neither the
+		// empty flag nor the facts flag is set: a bare done bit is not a miss,
+		// and a failure is not a fact.
 		return "[system rejected] " + err.Error() + "\n知识库这一步没有完成。请重试 knowledge_search。完成前不要用网络、craft_tool、本机文件或 ssh。"
 	}
 	c.contentRetrievalKnowledgeDone = true
-	if strings.TrimSpace(text) == "" {
-		text = "No matching knowledge found."
+	if contentRetrievalEmptyLibraryBody(text) {
+		c.contentRetrievalKnowledgeEmpty = true
+		c.contentRetrievalKnowledgeFacts = false
+		if strings.TrimSpace(text) == "" {
+			text = "No matching knowledge found."
+		}
+	} else {
+		c.contentRetrievalKnowledgeEmpty = false
+		c.contentRetrievalKnowledgeFacts = true
 	}
 	return text + contentRetrievalKnowledgeFooter
 }
@@ -581,6 +598,224 @@ func (c *sharedAgentLoopCallbacks) ContentRetrievalStopNudge() string {
 		return "[系统] " + contentRetrievalNeedKnowledge
 	}
 	return ""
+}
+
+// contentRetrievalRoutedNudgeCap is the reminder budget for one owed call
+// after the library ladder. Two reminders, then the unresolved sentence.
+// The loop's own routed-work cap is six, so this stays inside it.
+const contentRetrievalRoutedNudgeCap = 2
+
+// contentRetrievalRoutedNudge is the discovery debt after both library reads
+// have finished. An empty knowledge result still owes web_search. A PDF the
+// person asked for is owed only once that network debt is gone or the
+// library already has facts. A stored-cue lookup is not forced onto the web.
+func (c *sharedAgentLoopCallbacks) contentRetrievalRoutedNudge() string {
+	if c == nil || !c.contentRetrievalOwned() {
+		return ""
+	}
+	if c.contentRetrievalOwesWeb() {
+		if c.contentRetrievalWebNudges >= contentRetrievalRoutedNudgeCap {
+			return ""
+		}
+		c.contentRetrievalWebNudges++
+		return contentRetrievalWebNudge(c.contentRetrievalToolListed("web_search"))
+	}
+	if c.contentRetrievalOwesPDF() {
+		if c.contentRetrievalPDFNudges >= contentRetrievalRoutedNudgeCap {
+			return ""
+		}
+		c.contentRetrievalPDFNudges++
+		return contentRetrievalPDFNudge(c.contentRetrievalToolListed("generate_pdf"))
+	}
+	return ""
+}
+
+// contentRetrievalRoutedUnresolved is the hard exit after that tool's
+// reminders are spent. Before they are spent it stays empty, so an
+// iteration-budget death does not announce a call the turn was not yet
+// asked to make.
+func (c *sharedAgentLoopCallbacks) contentRetrievalRoutedUnresolved() string {
+	if c == nil || !c.contentRetrievalOwned() {
+		return ""
+	}
+	if c.contentRetrievalOwesWeb() {
+		if c.contentRetrievalWebNudges < contentRetrievalRoutedNudgeCap {
+			return ""
+		}
+		text := "这一步没有完成检索，还没有调用 web_search。"
+		if mailbox.QueryWantsNewPDF(c.userText) && !c.contentRetrievalToolAttempted("generate_pdf") {
+			text += "PDF 也还没有生成。"
+		}
+		return text
+	}
+	if c.contentRetrievalOwesPDF() {
+		if c.contentRetrievalPDFNudges < contentRetrievalRoutedNudgeCap {
+			return ""
+		}
+		return "这一步没有调用 generate_pdf，文件还没有生成。"
+	}
+	return ""
+}
+
+func (c *sharedAgentLoopCallbacks) contentRetrievalStoresDone() bool {
+	memory, knowledge := c.contentRetrievalProgress()
+	return memory && knowledge
+}
+
+// contentRetrievalOwesWeb is an empty knowledge lookup on a discovery turn
+// that is not a stored-server cue. A real knowledge body does not force the
+// network. A web_search that already ran, successfully or not, is not asked
+// for again.
+func (c *sharedAgentLoopCallbacks) contentRetrievalOwesWeb() bool {
+	if c == nil || !c.contentRetrievalOwned() || !c.contentRetrievalStoresDone() {
+		return false
+	}
+	if contentRetrievalStoredCue(c.userText) {
+		return false
+	}
+	miss, _ := c.contentRetrievalKnowledgeAccount()
+	if !miss {
+		return false
+	}
+	return !c.contentRetrievalToolAttempted("web_search")
+}
+
+// contentRetrievalOwesPDF is a new PDF the person asked for, after the
+// network debt is discharged or not applicable. A done flag with no empty
+// marker and no facts is neither a miss nor a fact, so it does not owe the
+// file. A stored-cue empty lookup owes neither the web nor the PDF.
+func (c *sharedAgentLoopCallbacks) contentRetrievalOwesPDF() bool {
+	if c == nil || !c.contentRetrievalOwned() || !c.contentRetrievalStoresDone() {
+		return false
+	}
+	if !mailbox.QueryWantsNewPDF(c.userText) || c.contentRetrievalToolAttempted("generate_pdf") {
+		return false
+	}
+	if c.contentRetrievalOwesWeb() {
+		return false
+	}
+	miss, facts := c.contentRetrievalKnowledgeAccount()
+	if contentRetrievalStoredCue(c.userText) && miss {
+		return false
+	}
+	return facts || c.contentRetrievalToolAttempted("web_search")
+}
+
+// contentRetrievalKnowledgeAccount reads the latest finished knowledge row.
+// The body is the text before the footer: the footer itself is a second
+// line and must not turn an empty marker into a fact. A rebuilt callback
+// has no in-memory flags, so the row is the authority. With no such row,
+// a live facts flag wins, then a done-and-empty flag. Anything else is
+// unknown: a bare done flag is not a miss and is not facts.
+func (c *sharedAgentLoopCallbacks) contentRetrievalKnowledgeAccount() (miss bool, facts bool) {
+	saw := false
+	for _, entry := range c.contentRetrievalTurnTools() {
+		if strings.TrimSpace(entry.ToolName) != "knowledge_search" {
+			continue
+		}
+		text := conversationEntryText(entry.Content)
+		idx := strings.Index(text, contentRetrievalKnowledgeFooter)
+		if idx < 0 {
+			continue
+		}
+		saw = true
+		if contentRetrievalEmptyLibraryBody(text[:idx]) {
+			miss, facts = true, false
+		} else {
+			miss, facts = false, true
+		}
+	}
+	if saw {
+		return miss, facts
+	}
+	if c != nil && c.contentRetrievalKnowledgeFacts {
+		return false, true
+	}
+	if c != nil && c.contentRetrievalKnowledgeDone && c.contentRetrievalKnowledgeEmpty {
+		return true, false
+	}
+	return false, false
+}
+
+func (c *sharedAgentLoopCallbacks) contentRetrievalToolAttempted(name string) bool {
+	if c == nil {
+		return false
+	}
+	switch name {
+	case "web_search":
+		if c.contentRetrievalWebSearchTried {
+			return true
+		}
+	case "generate_pdf":
+		if c.contentRetrievalPDFTried {
+			return true
+		}
+	}
+	for _, entry := range c.contentRetrievalTurnTools() {
+		if strings.TrimSpace(entry.ToolName) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// contentRetrievalToolListed is a name the model can call on this turn:
+// a visible definition, or a semantic grant. Permission filtering is a
+// different question and must not hide a tool the prompt already listed.
+func (c *sharedAgentLoopCallbacks) contentRetrievalToolListed(name string) bool {
+	if c == nil {
+		return false
+	}
+	if semanticVisibleToolNames(c.tools)[name] {
+		return true
+	}
+	if c.semanticSurface != nil {
+		if _, ok := c.semanticSurface.grants[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func contentRetrievalWebNudge(listed bool) string {
+	if listed {
+		return "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。"
+	}
+	return `[系统] 当前事实还没有检索到。请调用 tools_search，needs 写 ["web_search"]，加载后调用 web_search。不要只说明将要查询。`
+}
+
+func contentRetrievalPDFNudge(listed bool) string {
+	if listed {
+		return "[系统] 请直接调用 generate_pdf，传入完整 Markdown。不要只说明将要生成 PDF。"
+	}
+	return `[系统] 请调用 tools_search，needs 写 ["generate_pdf"]，加载后调用 generate_pdf。不要只说明将要生成 PDF。`
+}
+
+// contentRetrievalEmptyLibraryBody is an empty lookup before the footer is
+// appended. An empty string counts. A second line of real text does not:
+// calling this on a result that already includes the footer would hide the
+// marker. The loop's own empty-library filter is the one that drops a
+// footer already glued on.
+func contentRetrievalEmptyLibraryBody(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	line, rest, _ := strings.Cut(raw, "\n")
+	switch strings.TrimSpace(line) {
+	case "No matching knowledge found.", "No matching memory found.", "No relevant memories found.":
+		return strings.TrimSpace(rest) == ""
+	default:
+		return false
+	}
+}
+
+// contentRetrievalHardExitSentence is the unresolved retrieval or PDF
+// sentence, including when tool facts were prepended to it. An unrelated
+// file attach must not wipe that sentence into success.
+func contentRetrievalHardExitSentence(err string) bool {
+	return strings.Contains(err, "这一步没有完成检索，还没有调用 web_search。") ||
+		strings.Contains(err, "这一步没有调用 generate_pdf，文件还没有生成。")
 }
 
 // contentRetrievalConsultQuery is the text actually searched. The model query

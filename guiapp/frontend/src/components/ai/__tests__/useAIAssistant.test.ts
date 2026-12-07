@@ -4998,6 +4998,43 @@ describe('useAIAssistant property tests', () => {
         expect(result.current.messages.some((message) => message.role === 'error')).toBe(false);
     });
 
+    it('keeps a retrieval hard-exit sentence and marks the turn incomplete', async () => {
+        const pending = deferred<{ text: string; error: string; trace_status: string; fields: null; actions: null; request_id: string }>();
+        (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
+
+        const { result } = renderAssistantHook();
+
+        await act(async () => {
+            void result.current.sendMessage('北京天气，生成pdf');
+        });
+
+        const req = requestEvent();
+        const announcement = '我先查一下北京今天的天气，然后生成 PDF 给你。';
+        const sentence = '这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。';
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-new-round', req);
+            emitRuntimeEvent('ai-assistant-token', { request_id: req.request_id, text: announcement });
+        });
+
+        await act(async () => {
+            pending.resolve({
+                text: sentence,
+                error: sentence,
+                trace_status: 'failed',
+                fields: null,
+                actions: null,
+                request_id: req.request_id || '',
+            });
+            await pending.promise;
+        });
+
+        const assistant = [...result.current.messages].reverse().find((message) => message.role === 'assistant');
+        expect(assistant?.content).toContain(sentence);
+        expect(assistant?.content || '').not.toContain(announcement);
+        expect(assistant?.resultStatus).toBe('incomplete');
+        expect(result.current.messages.some((message) => message.role === 'error')).toBe(false);
+    });
+
     it.each([
         ['请求超时', 'partial output before timeout'],
         ['context deadline exceeded', 'partial output before deadline'],

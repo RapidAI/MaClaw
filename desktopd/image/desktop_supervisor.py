@@ -566,6 +566,9 @@ def main(argv):
         return run_restore_login(argv[2])
     if len(argv) == 3 and argv[1] == "a11y":
         return run_a11y(argv[2])
+    if len(argv) == 3 and argv[1] == "external-dialog":
+        print(json.dumps({"ok": True, "visible": external_protocol_dialog_visible(int(argv[2]))}))
+        return 0
     if len(argv) == 2 and argv[1] == "install-browser":
         install_browser_integration()
         return 0
@@ -1504,6 +1507,20 @@ def browser_proxy_flags(proxy=""):
 # "Open xdg-open?" confirmation that eats every click on the page, and an
 # unattended bot cannot answer it (bot5 run_da707b87 root cause).
 # excluded=true blocks the handoff silently -- no dialog at all.
+#
+# That pref stopped working. Chromium 150+ dropped "excluded_schemes": the
+# string is not in the binary any more, and a profile that still carries it
+# shows the prompt anyway (measured on Chromium 156, 2026-12-08). Chromium
+# has no "block this scheme" setting left, so a deep link is either asked
+# about or allowed:
+#   * allowed_origin_protocol_pairs lets one site launch one scheme without
+#     asking, so the prompt never appears. Chromium then hands the URL to
+#     xdg-open, which without a handler falls back to
+#     x-scheme-handler/unknown (chromium.desktop) and opens a junk tab in
+#     the shared browser. The shopping schemes get a no-op handler
+#     (NOOP_PROTOCOL_DESKTOP), so the handoff ends there instead.
+#   * a prompt from any other site, or any other scheme, is cancelled by
+#     the watcher: dismiss_external_protocol_dialog.
 BROWSER_EXCLUDED_SCHEMES = (
     "jdmobile", "openapp.jdmobile", "jd", "jdcaller",
     "taobao", "tbopen", "tmall", "alipay", "alipays", "alipayqr",
@@ -1516,13 +1533,50 @@ BROWSER_EXCLUDED_SCHEMES = (
     "intent", "market",
 )
 
+# Shopping sites that fire a deep link by themselves (JD's login page does).
+# Chromium keys the allow-list by origin, so a page that opens the prompt
+# from another subdomain is not covered here; the watcher cancels that one.
+BROWSER_ALLOWED_ORIGINS = (
+    "https://plogin.m.jd.com",
+    "https://login.m.jd.com",
+    "https://passport.jd.com",
+    "https://m.jd.com",
+    "https://www.jd.com",
+    "https://item.m.jd.com",
+    "https://item.jd.com",
+    "https://so.m.jd.com",
+    "https://plugin.m.jd.com",
+    "https://trade.jd.com",
+    "https://union-click.jd.com",
+    "https://3.cn",
+    "https://h5.m.taobao.com",
+    "https://main.m.taobao.com",
+    "https://login.m.taobao.com",
+    "https://uland.taobao.com",
+)
+
+# Where an allowed deep link ends. Without a handler xdg-open falls back to
+# x-scheme-handler/unknown, which is chromium.desktop here, and the shared
+# browser opens a junk tab for every deep link the page fires.
+NOOP_PROTOCOL_DESKTOP_NAME = "maclaw-noop-protocol.desktop"
+NOOP_PROTOCOL_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=MaClaw no-op (app deep links)
+Comment=Shopping pages fire app deep links; the desktop drops them.
+Exec=/bin/true %s
+NoDisplay=true
+Terminal=false
+"""
+
 
 def write_browser_prefs(profile):
-    """Merge the excluded-schemes pref into the profile before launch.
+    """Merge the external-protocol prefs into the profile before launch.
 
     Preferences is a JSON document; every existing key is preserved. Written
     before every start so a profile created by an older image gains the keys
-    on its next browser start.
+    on its next browser start. Both keys are written: the old one still
+    helps on Chromium before 150, the new one is the one Chromium 150+
+    reads.
     """
     prefs_path = Path(profile) / "Default" / "Preferences"
     try:
@@ -1537,14 +1591,28 @@ def write_browser_prefs(profile):
     excluded = handler.get("excluded_schemes")
     if not isinstance(excluded, dict):
         excluded = {}
+    allowed = handler.get("allowed_origin_protocol_pairs")
+    if not isinstance(allowed, dict):
+        allowed = {}
     changed = False
     for scheme in BROWSER_EXCLUDED_SCHEMES:
         if excluded.get(scheme) is not True:
             excluded[scheme] = True
             changed = True
+    for origin in BROWSER_ALLOWED_ORIGINS:
+        pairs = allowed.get(origin)
+        if not isinstance(pairs, dict):
+            pairs = {}
+            allowed[origin] = pairs
+            changed = True
+        for scheme in BROWSER_EXCLUDED_SCHEMES:
+            if pairs.get(scheme) is not True:
+                pairs[scheme] = True
+                changed = True
     if not changed:
         return
     handler["excluded_schemes"] = excluded
+    handler["allowed_origin_protocol_pairs"] = allowed
     prefs["protocol_handler"] = handler
     try:
         prefs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3919,11 +3987,17 @@ def install_browser_integration(root=Path("/")):
     if helpers.exists():
         set_ini_value(helpers, None, "WebBrowser", "chromium")
     # xdg-mime / xdg-settings and GLib apps.
+    # An allowed deep link ends at a no-op handler. Without one xdg-open
+    # falls back to x-scheme-handler/unknown (chromium.desktop) and the
+    # shared browser opens a junk tab for every deep link the page fires.
+    write_if_changed(root / "usr/share/applications" / NOOP_PROTOCOL_DESKTOP_NAME, NOOP_PROTOCOL_DESKTOP, 0o644)
     for mimeapps in (root / "etc/xdg/mimeapps.list", root / "usr/share/applications/mimeapps.list"):
         if not (root / "usr/share/applications/chromium.desktop").exists():
             break
         for mime in BROWSER_MIME_TYPES:
             set_ini_value(mimeapps, "Default Applications", mime, "chromium.desktop")
+        for scheme in BROWSER_EXCLUDED_SCHEMES:
+            set_ini_value(mimeapps, "Default Applications", "x-scheme-handler/%s" % scheme, NOOP_PROTOCOL_DESKTOP_NAME)
 
 
 def shared_browser_key(env=None):
@@ -4432,6 +4506,10 @@ def watch_vnc(key, display):
         # once the restored pages have talked to Google.
         if checks and time.time() - started >= checks[0]:
             log_signin(key, "running %ds" % checks.pop(0))
+        try:
+            dismiss_external_protocol_dialog(key, display)
+        except Exception as exc:  # never break the watcher
+            print("external dialog guard: %s" % exc, file=sys.stderr)
         lock_file = open(ROOT / "lock", "a", encoding="utf-8")
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
@@ -7580,6 +7658,95 @@ def _window_state(display, wid):
     return state, width
 
 
+# Chromium's external-protocol prompt ("Open xdg-open?") is a modal that
+# lives INSIDE the browser window: it eats every click meant for the page,
+# so a shopping page that fires a deep link wedges the bot until somebody
+# answers it. Escape is its cancel button: the deep link is dropped and
+# nothing is handed to the OS. Measured on Chromium 156 (2026-12-08): the
+# prompt was cancelled this way on a live bot display, and the page below
+# it kept working.
+#
+# The prompt has no X11 window of its own (wmctrl does not see it) and the
+# accessibility tree keeps its frame after the prompt closed, so neither
+# tells a live prompt from a closed one. The screen is read instead.
+EXTERNAL_PROTOCOL_DIALOG_MARKERS = (
+    "wants to open this application",  # Chromium's prompt text
+    "xdg-open",                        # the app name when no scheme handler exists
+    "app deep links",                  # the no-op handler for shopping schemes
+)
+# The prompt sits in the middle of the browser window; this crop holds its
+# title, its text and its checkbox.
+EXTERNAL_PROTOCOL_DIALOG_CROP = "700x320+300+50"
+
+_dialog_check_at = {}
+
+
+def external_protocol_dialog_visible(display):
+    """True when Chromium's external-protocol prompt is on screen.
+
+    The screen is captured, the area the prompt is drawn in is cut out and
+    read. Reading the whole screen takes seconds; the crop takes a third
+    of a second.
+    """
+    env = dict(os.environ, DISPLAY=":%d" % int(display))
+    shot = Path("/tmp/maclaw-dialog-%d.png" % int(display))
+    crop = Path("/tmp/maclaw-dialog-%d-crop.png" % int(display))
+    deadline = time.time() + 6
+    try:
+        subprocess.run(["import", "-window", "root", str(shot)], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=max(1, deadline - time.time()))
+        subprocess.run(["convert", str(shot), "-crop", EXTERNAL_PROTOCOL_DIALOG_CROP,
+                        "+repage", str(crop)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=max(1, deadline - time.time()))
+        done = subprocess.run(["tesseract", str(crop), "stdout"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=max(1, deadline - time.time()))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    text = (done.stdout or b"").decode("utf-8", "replace").lower()
+    return any(marker in text for marker in EXTERNAL_PROTOCOL_DIALOG_MARKERS)
+
+
+def dismiss_external_protocol_dialog(key, display, min_gap=4.0):
+    """Cancel Chromium's external-protocol prompt on this display.
+
+    Returns True when a prompt was cancelled. Only the browser window is
+    touched, and only while it has the focus.
+    """
+    if os.environ.get("MACLAW_EXTERNAL_DIALOG_GUARD", "1").strip() == "0":
+        return False
+    if shutil.which("xdotool") is None:
+        return False
+    now = time.time()
+    if now - _dialog_check_at.get(display, 0.0) < min_gap:
+        return False
+    _dialog_check_at[display] = now
+    focused = ""
+    for probe in ("getwindowfocus", "getactivewindow"):
+        code, out = _xdo(display, probe)
+        if code == 0 and out.strip():
+            focused = out.strip().split()[0]
+            break
+    if not focused:
+        return False
+    # Only the browser is touched. The prompt is inside the browser window,
+    # so it is the browser that has the focus; a window of its own would
+    # carry the prompt's own title.
+    code, title = _xdo(display, "getwindowname", focused)
+    title = title.strip()
+    if code != 0 or not title:
+        return False
+    if "chromium" not in title.lower():
+        return False
+    if not external_protocol_dialog_visible(display):
+        return False
+    _xdo(display, "key", "--clearmodifiers", "Escape")
+    log_event("external_protocol_dialog_dismissed", key=key, display=display, window=title[:80])
+    return True
+
+
 def heal_browser_window(key, display, source="watch", wait_ticks=0):
     """Map and activate a hidden Chromium window on a bot display. Returns True
     when a window was restored."""
@@ -7621,6 +7788,10 @@ def watch_bot(key, display):
     idle_limit = env_int("MACLAW_BOT_IDLE_SECONDS", BOT_IDLE_SECONDS)
     while desktop_running(key):
         stopped = False
+        try:
+            dismiss_external_protocol_dialog(key, display)
+        except Exception as exc:  # never break the watcher
+            print("external dialog guard: %s" % exc, file=sys.stderr)
         with desktop_lock():
             if desktop_running(key):
                 ensure_gates()

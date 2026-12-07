@@ -853,6 +853,7 @@ func (h *IMMessageHandler) executeSharedTurn(
 	// deferred backup.
 	stopBeforeSettlement := loopResult.Error
 	noteHostSettledRequiredEffect(outHistory, len(history), &loopResult, resp, startState.Recorder)
+	noteHostSettledContentRetrieval(&loopResult, resp, startState.Recorder)
 	if recordRequiredEffectAfterSettlement && shouldSaveSharedLoopTerminalHistory(loopResult, cb) {
 		requiredEffectHistorySaved = true
 		h.saveConversationHistoryTimed(userID, outHistory, &IMAgentResponse{})
@@ -1721,6 +1722,16 @@ func finalizeHostOwnedFileResponse(resp *IMAgentResponse, cb *sharedAgentLoopCal
 	if strings.TrimSpace(resp.Error) == "required_effect_unsettled" {
 		return
 	}
+	// The retrieval sentence names a call that never ran. An unrelated
+	// file must not turn that into success. The PDF this turn published
+	// is the discharge: the receipt rewrite above already ran only when
+	// that publish is set.
+	if contentRetrievalHardExitSentence(resp.Error) {
+		if !(hostResponseHasPDF(resp) && hostTurnPublishedPDF(cb)) {
+			return
+		}
+		resp.HardExit = false
+	}
 	log.Printf("[semantic] host artifact attach recovered turn; clearing stale error %q", resp.Error)
 	resp.Error = ""
 }
@@ -1772,6 +1783,28 @@ func noteHostSettledRequiredEffect(history []agent.ConversationEntry, turnStart 
 		}
 	}
 	return false
+}
+
+// noteHostSettledContentRetrieval clears the loop result after a published
+// PDF has already discharged the retrieval sentence on the response. The
+// trajectory was stamped hard_exit before the file attached. Trace status
+// is computed from the response error later, so clearing the response is
+// not enough: the hop and the trajectory still say the turn failed.
+// stopBeforeSettlement stays the loop's own stop, so this does not schedule
+// a degraded recovery of work the file already finished.
+func noteHostSettledContentRetrieval(loopResult *agent.LoopResult, resp *IMAgentResponse, recorder *TrajectoryRecorder) {
+	if loopResult == nil || resp == nil || !contentRetrievalHardExitSentence(loopResult.Error) {
+		return
+	}
+	if strings.TrimSpace(resp.Error) != "" {
+		return
+	}
+	loopResult.Error = ""
+	loopResult.HardExit = false
+	resp.HardExit = false
+	if recorder != nil {
+		recorder.SetOutcome("success", "", -1, -1, -1, -1)
+	}
 }
 
 // sharedLoopSchedulesDegradedRecovery reports a turn that stopped with nothing
@@ -2176,6 +2209,22 @@ type sharedAgentLoopCallbacks struct {
 	// latch the next iteration would run that failed read again.
 	contentRetrievalHostMemoryRan    bool
 	contentRetrievalHostKnowledgeRan bool
+	// contentRetrievalKnowledgeEmpty is an empty library, not a store error
+	// and not "done with no evidence". contentRetrievalKnowledgeFacts is a
+	// real knowledge body on this live turn. Checkpoint history is not
+	// updated until a tool batch commits, and the host ladder does not
+	// commit one, so the live turn cannot tell those apart from the done
+	// flag alone. A rebuilt callback derives the same pair from the row.
+	contentRetrievalMemoryEmpty    bool
+	contentRetrievalKnowledgeEmpty bool
+	contentRetrievalKnowledgeFacts bool
+	// contentRetrievalWebSearchTried and contentRetrievalPDFTried record a
+	// call that reached the engine, success or failure. The nudge counts
+	// are per owed tool, same shape as the library reminders.
+	contentRetrievalWebSearchTried bool
+	contentRetrievalPDFTried       bool
+	contentRetrievalWebNudges      int
+	contentRetrievalPDFNudges      int
 	// visualPreview holds the page or deck written by the current tool call.
 	// The next tool return reads it; the loop closes the browser when the turn ends.
 	visualPreview *visualPreviewState
@@ -12150,6 +12199,15 @@ func (c *sharedAgentLoopCallbacks) OnToolExecuted(name, argsJSON, result string,
 		return
 	}
 	c.toolCalls++
+	// A call that reached the engine, including a failed one, discharges
+	// that discovery debt. memory_recall and knowledge_search are the
+	// library ladder and do not count as the network or the PDF.
+	switch strings.TrimSpace(name) {
+	case "web_search":
+		c.contentRetrievalWebSearchTried = true
+	case "generate_pdf":
+		c.contentRetrievalPDFTried = true
+	}
 	if c.codingWorkflowImplementationConstraintActive() && classifyAgentToolKind(name) == agentToolKindDelegateTask {
 		var args struct {
 			Agent string `json:"agent"`
@@ -12663,42 +12721,52 @@ func (c *sharedAgentLoopCallbacks) codingWorkflowImplementationConstraintActive(
 	return c.handler.shouldConstrainCodingWorkflowImplementationMainLoop(owner)
 }
 
-// RoutedWorkStopNudge implements agent.RoutedWorkStopGuard for the coding
-// workflow implementation phase. The main workflow agent is intentionally not
-// a coding executor: a tool-less close-out must first be redirected to the
-// internal CodingSubAgent handoff, matching the legacy no-tool recovery ladder.
+// RoutedWorkStopNudge implements agent.RoutedWorkStopGuard. The coding
+// workflow implementation phase still has to delegate: the main workflow
+// agent is not a coding executor, so a tool-less close-out is redirected
+// to the internal CodingSubAgent handoff. When that constraint is inactive,
+// a discovery content turn that finished the library ladder still owes the
+// network or the PDF it has not produced. Any other turn stays quiet.
 func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
-		return ""
+	if c.codingWorkflowImplementationConstraintActive() {
+		if c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
+			return ""
+		}
+		if c.codingWorkflowNoToolNudges >= maxConsecutiveNoTool {
+			return ""
+		}
+		c.codingWorkflowNoToolNudges++
+		if c.codingWorkflowNoToolNudges == 1 {
+			return buildCodingWorkflowImplementationNoToolActionPrompt()
+		}
+		return buildCodingWorkflowImplementationNoToolStallRecoverPrompt(c.codingWorkflowNoToolNudges)
 	}
-	if c.codingWorkflowNoToolNudges >= maxConsecutiveNoTool {
-		return ""
-	}
-	c.codingWorkflowNoToolNudges++
-	if c.codingWorkflowNoToolNudges == 1 {
-		return buildCodingWorkflowImplementationNoToolActionPrompt()
-	}
-	return buildCodingWorkflowImplementationNoToolStallRecoverPrompt(c.codingWorkflowNoToolNudges)
+	return c.contentRetrievalRoutedNudge()
 }
 
 // UnresolvedRoutedWork implements agent.RoutedWorkStopOutcome. After the
-// legacy-equivalent reminder budget is spent, the phase must end as a workflow
-// tooling error rather than as direct main-agent implementation prose.
+// legacy-equivalent reminder budget is spent, a coding-workflow phase must
+// end as a workflow tooling error rather than as direct main-agent
+// implementation prose. A discovery content turn ends with the sentence for
+// the call it still owes, and only after that call's own reminders are spent.
 func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
-	// The nudge count is deliberately not a precondition. corelib stops
-	// consulting the guard once the iteration or loop-nudge budget is spent,
-	// so a turn that burned its iterations on read-only exploration and then
-	// closed with prose reaches this outcome with zero nudges injected. That
-	// turn still never delegated, and ending it as ordinary implementation
-	// prose is exactly the false close-out this guard exists to reject.
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
-		return ""
+	if c.codingWorkflowImplementationConstraintActive() {
+		if c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
+			return ""
+		}
+		// The nudge count is deliberately not a precondition. corelib stops
+		// consulting the guard once the iteration or loop-nudge budget is spent,
+		// so a turn that burned its iterations on read-only exploration and then
+		// closed with prose reaches this outcome with zero nudges injected. That
+		// turn still never delegated, and ending it as ordinary implementation
+		// prose is exactly the false close-out this guard exists to reject.
+		taskHint := ""
+		if c.loopCtx != nil {
+			taskHint = c.handler.pendingBackgroundTaskHint(c.loopCtx.StartedAt)
+		}
+		return buildCodingWorkflowImplementationToolingFailureText("the model repeatedly responded without calling delegate_task(agent=\"coding_workflow\")", taskHint)
 	}
-	taskHint := ""
-	if c.loopCtx != nil {
-		taskHint = c.handler.pendingBackgroundTaskHint(c.loopCtx.StartedAt)
-	}
-	return buildCodingWorkflowImplementationToolingFailureText("the model repeatedly responded without calling delegate_task(agent=\"coding_workflow\")", taskHint)
+	return c.contentRetrievalRoutedUnresolved()
 }
 
 // UnassignedDeliverables reports required outputs this turn has not finished.

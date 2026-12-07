@@ -14,6 +14,7 @@ import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
 import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
+import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
 import { getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
@@ -402,6 +403,8 @@ describe('布宝工作台', () => {
         resetStewardForTests();
         // 聊天 store 是模块级状态（bubaoChat.ts），跨用例共享。
         resetBubaoChatForTests();
+        // 附件召回历史同样是模块级状态（bubaoInputHistory.ts）。
+        resetBubaoInputHistoryForTests();
         // 未读角标的计数同样是模块级状态（bubaoUnread.ts），跨用例共享。
         resetBubaoUnreadForTests();
         // 「布宝归家」的来路也是模块级状态（bubaoReturn.ts）。
@@ -481,6 +484,7 @@ describe('布宝工作台', () => {
         cleanup();
         resetStewardForTests();
         resetBubaoChatForTests();
+        resetBubaoInputHistoryForTests();
         resetBubaoUnreadForTests();
         resetBubaoReturnTaskForTests();
         resetBubaoMbotReportsForTests();
@@ -2788,6 +2792,10 @@ describe('布宝工作台', () => {
             sendDraft('在云端整理周报');
             const dialog = await screen.findByRole('dialog');
             expect(dialog.textContent).toContain('云A');
+            // The agent's name is its first task; the operator must read this
+            // as a NEW task on that agent, not as appending to the old one.
+            expect(dialog.textContent).toContain('新建一个任务');
+            expect(replyText()).toContain('新建一个任务');
             expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
             fireEvent.click(screen.getByTestId('bubao-confirm'));
             await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalledTimes(1));
@@ -2987,6 +2995,128 @@ describe('布宝工作台', () => {
             expect(card?.textContent).toContain('删除');
             expect(card?.textContent).toContain('任务');
             expect(card?.textContent).not.toContain('事项');
+        });
+    });
+
+    describe('输入区历史召回（↑/↓）', () => {
+        async function pressArrow(key: 'ArrowUp' | 'ArrowDown', times = 1) {
+            const draft = screen.getByTestId('bubao-draft');
+            for (let i = 0; i < times; i++) {
+                await act(async () => {
+                    fireEvent.keyDown(draft, { key });
+                });
+            }
+            return draft;
+        }
+
+        function sendSpinner(): Element | null {
+            return screen.getByTestId('bubao-send').querySelector('.bubao-send-spinner');
+        }
+
+        // 一轮真正跑完：任务行落板 + 发送钮的 working spinner 消失。之后的
+        // 第二次发送才不会被 busyRef/working 挡掉。
+        async function waitTurnDone(goal: string) {
+            await taskByGoal(goal);
+            await waitFor(() => expect(sendSpinner()).toBeNull());
+        }
+
+        it('空输入框 ↑ 召回最新用户原话，↑↓ 行走，到底 ↓ 放回走前草稿', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('整理周报');
+            await waitTurnDone('整理周报');
+            sendDraft('再跑一遍冒烟');
+            await waitTurnDone('再跑一遍冒烟');
+
+            expect(await pressArrow('ArrowUp')).toHaveValue('再跑一遍冒烟');
+            expect(await pressArrow('ArrowUp')).toHaveValue('整理周报');
+            // 到顶再 ↑ 停在最早一条。
+            expect(await pressArrow('ArrowUp')).toHaveValue('整理周报');
+            expect(await pressArrow('ArrowDown')).toHaveValue('再跑一遍冒烟');
+            expect(await pressArrow('ArrowDown')).toHaveValue('');
+        });
+
+        it('Esc 退出历史放回走前草稿，盖子不跟着收；再按一次才是收盖子', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('整理周报');
+            await waitTurnDone('整理周报');
+
+            await pressArrow('ArrowUp');
+            expect(screen.getByTestId('bubao-draft')).toHaveValue('整理周报');
+            fireEvent.keyDown(screen.getByTestId('bubao-draft'), { key: 'Escape' });
+            expect(screen.getByTestId('bubao-draft')).toHaveValue('');
+            // 退出历史的 Esc 不收盖子：textarea 置 historyEscapeRef，document
+            // 级的收盖子监听看到就让路。
+            expect(screen.getByTestId('bubao-cover')).toBeTruthy();
+            // 不在行走中，Esc 回到标准语义：收盖子。
+            fireEvent.keyDown(screen.getByTestId('bubao-draft'), { key: 'Escape' });
+            await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
+        });
+
+        it('行走时改字按条保留，召回的文本直接发送并入历史', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('第一句');
+            await waitTurnDone('第一句');
+            sendDraft('第二句');
+            await waitTurnDone('第二句');
+
+            expect(await pressArrow('ArrowUp')).toHaveValue('第二句');
+            typeDraft('第二句（改）');
+            expect(await pressArrow('ArrowUp')).toHaveValue('第一句');
+            expect(await pressArrow('ArrowDown')).toHaveValue('第二句（改）');
+            fireEvent.click(screen.getByTestId('bubao-send'));
+            await waitFor(() => {
+                const users = screen.getAllByTestId('bubao-user');
+                expect(users[users.length - 1]?.textContent).toBe('第二句（改）');
+            });
+            expect(await pressArrow('ArrowUp')).toHaveValue('第二句（改）');
+        });
+
+        it('带附件的行连附件一起召回，无附件的行把 chips 替换为空', async () => {
+            selectAIAssistantFilesMock.mockResolvedValue(['D:/docs/周报.xlsx']);
+            renderDesk();
+            await openWorkbench();
+            fireEvent.click(screen.getByTestId('bubao-file'));
+            await waitFor(() => expect(screen.getByTestId('bubao-attachment')).toBeTruthy());
+            sendDraft('按这个表整理');
+            await waitTurnDone('按这个表整理');
+            sendDraft('纯文字的一句');
+            await waitTurnDone('纯文字的一句');
+
+            expect(await pressArrow('ArrowUp')).toHaveValue('纯文字的一句');
+            expect(screen.queryByTestId('bubao-attachment')).toBeNull();
+            expect(await pressArrow('ArrowUp')).toHaveValue('按这个表整理');
+            expect(screen.getByTestId('bubao-attachment')).toBeTruthy();
+        });
+
+        it('清屏之后无可召回；纯附件发送不落空用户气泡，也不进行走列表', async () => {
+            selectAIAssistantFilesMock.mockResolvedValue(['D:/docs/brief.pdf']);
+            renderDesk();
+            await openWorkbench();
+            sendDraft('要被清掉的话');
+            await waitTurnDone('要被清掉的话');
+            fireEvent.click(screen.getByTestId('bubao-clear'));
+            expect(await pressArrow('ArrowUp')).toHaveValue('');
+
+            // 纯附件发送（文本为空）：不再落空文本用户气泡 —— 应答自己点名
+            // 附件，主面板与归档对话框都不会出现空行；↑ 仍然无事发生。
+            fireEvent.click(screen.getByTestId('bubao-file'));
+            await waitFor(() => expect(screen.getByTestId('bubao-attachment')).toBeTruthy());
+            fireEvent.click(screen.getByTestId('bubao-send'));
+            await waitFor(() => expect(sendSpinner()).toBeNull());
+            expect(screen.queryByTestId('bubao-user')).toBeNull();
+            await waitFor(() => expect(replyText()).toContain('brief.pdf'));
+            expect(await pressArrow('ArrowUp')).toHaveValue('');
+        });
+
+        it('重启回来的用户行（聊天存档）也能召回，会话级附件不跟着回来', async () => {
+            appendBubaoChatMessage('user', '上一场对话里的请求');
+            renderDesk();
+            await openWorkbench();
+            expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
+            expect(screen.queryByTestId('bubao-attachment')).toBeNull();
         });
     });
 });

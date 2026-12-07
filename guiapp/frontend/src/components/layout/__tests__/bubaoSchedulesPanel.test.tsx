@@ -100,6 +100,37 @@ describe('布宝工作台 定时任务段', () => {
         expect(rows[1].textContent).toContain('已暂停');
     });
 
+    it('puts the whole schedule on the row tooltip: name, action, cadence, next run', async () => {
+        listScheduledTasksMock.mockResolvedValue([
+            wireRow({
+                id: 's9',
+                name: '每10分盯一次进度',
+                action: '查询北京天气并汇报',
+                hour: 5,
+                minute: 44,
+                interval_minutes: 10,
+                status: 'active',
+                next_run_at: '2026-12-08T05:44:00+08:00',
+            }),
+        ]);
+        renderBoard();
+        await waitFor(() => expect(screen.getAllByTestId('bubao-schedule').length).toBe(1));
+        const row = screen.getByTestId('bubao-schedule');
+        const tip = row.getAttribute('title') || '';
+        // 截掉的名字给全：这是这条 tooltip 存在的理由。
+        expect(tip).toContain('每10分盯一次进度');
+        // 平时不显示的动作也在。
+        expect(tip).toContain('查询北京天气并汇报');
+        // 行上显示的频率和下次执行原样出现在 tooltip 里 —— 对着行自己的
+        // data-* 断言，不把断言钉死在测试机的时区上。
+        expect(tip).toContain(row.getAttribute('data-when') || 'data-when missing');
+        expect(tip).toContain(row.getAttribute('data-next') || 'data-next missing');
+        expect(row.getAttribute('data-when')).toContain('每10分钟');
+        // 三个 span 不再各带局部 title，免得盖住行级 tooltip。
+        expect(row.querySelector('.bubao-sched__name')?.getAttribute('title')).toBeNull();
+        expect(row.querySelector('.bubao-sched__when')?.getAttribute('title')).toBeNull();
+    });
+
     it('stays hidden while the scheduler has no local rows', () => {
         listScheduledTasksMock.mockResolvedValue([]);
         renderBoard();

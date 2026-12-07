@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from "react";
 import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -10,8 +10,11 @@ import {
     windowMaximizeLabel,
 } from "../ai/aiAssistantControls";
 import { WindowCloseIcon, WindowMaximizeIcon, WindowRestoreIcon } from "./WindowControlIcons";
+import { logBubaoWorkbench } from "./bubaoWorkbenchDiag";
 import { insertTextareaLineBreak, isLineBreakShortcut, isPlainEnter } from "../ai/assistantInputShortcuts";
 import { composerShortcutHint } from "../ai/composerShortcutHint";
+import { findNewestHistoryAttachments, historyAttachmentsFromSources } from "../ai/promptHistory";
+import { useAssistantInputHistory, type ComposerAttachmentSnapshot } from "../ai/useAssistantInputHistory";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
 import { resolveAssistantFont } from "../ai/assistantFonts";
@@ -24,7 +27,7 @@ import { refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
-import { getPetSkinOption } from "../petSkins";
+import { BubaoTitlePet } from "./BubaoTitlePet";
 import {
     applyStewardRoute,
     applyStewardTaskStatus,
@@ -43,6 +46,8 @@ import {
     holdStewardFinishUntilLive,
     latestStewardTaskWithPath,
     noteResumedTasks,
+    noteStewardCatalog,
+    resolveStewardStatus,
     planStewardTurn,
     removeStewardTask,
     resolveBubaoModel,
@@ -59,6 +64,7 @@ import {
     stewardMBotReuseReply,
     stewardRemoteTargetReply,
     stewardReportSentence,
+    stewardReportBoardStatus,
     stewardReplyIsComposable,
     stewardRouteIsEligible,
     stewardRouteNeedsAnswer,
@@ -88,12 +94,19 @@ import {
     getBubaoArchivedCount,
     getBubaoChatCleared,
     getBubaoChatMessages,
+    getBubaoUserPromptRows,
     subscribeBubaoChat,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
 } from "./bubaoChat";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
+import {
+    getBubaoInputEntries,
+    historyAttachmentsToStewardFiles,
+    rememberBubaoInputEntry,
+    subscribeBubaoInputHistory,
+} from "./bubaoInputHistory";
 import {
     loadBubaoVoiceReadback,
     playBubaoAnnouncement,
@@ -224,6 +237,55 @@ export function BubaoWorkbench({
     }, undefined, { petIntegration: false, externalStartEvent: false, commandFilter: false });
     const textComposition = useTextCompositionGuard();
 
+    // —— 输入区历史召回（↑/↓，agent composer 同一套 hook）——
+    // 文字源 = bubaoChat 的用户行（聊天存档，重启后仍在，清屏即清空）；
+    // 附件源 = bubaoInputHistory（会话级，发送时记录，重启后只有文字可召回）。
+    const userPromptRows = useSyncExternalStore(subscribeBubaoChat, getBubaoUserPromptRows, getBubaoUserPromptRows);
+    const inputEntries = useSyncExternalStore(subscribeBubaoInputHistory, getBubaoInputEntries, getBubaoInputEntries);
+    const submittedPrompts = useMemo(() => userPromptRows.map((row) => row.text), [userPromptRows]);
+    const submittedPromptAttachments = useMemo(() => {
+        const sideTexts = inputEntries.map((entry) => entry.text);
+        const sideAttachments = inputEntries.map((entry) => entry.attachments);
+        return userPromptRows.map((row) => findNewestHistoryAttachments(sideTexts, sideAttachments, row.text) || undefined);
+    }, [userPromptRows, inputEntries]);
+
+    // 召回后光标落到行尾：接着改这条历史要直接能打字（FileCompanionComposer 同款）。
+    const applyDraftValue = useCallback((next: string) => {
+        const clipped = clipStewardDraft(next);
+        setDraft(clipped);
+        requestAnimationFrame(() => {
+            const input = draftRef.current;
+            if (!input) return;
+            input.focus();
+            input.setSelectionRange(clipped.length, clipped.length);
+        });
+    }, []);
+
+    const applyHistoryAttachments = useCallback((snapshot: ComposerAttachmentSnapshot) => {
+        setAttached(historyAttachmentsToStewardFiles(snapshot.pending));
+    }, []);
+
+    const readHistoryAttachments = useCallback((): ComposerAttachmentSnapshot => ({
+        pending: historyAttachmentsFromSources(attached.map((file) => ({ filePath: file.path, fileName: file.name })), []),
+        selectedFilePaths: [],
+    }), [attached]);
+
+    const {
+        exitHistoryBrowsing,
+        isSelectionCollapsedAtBoundary,
+        recallHistory,
+        rememberHistoryEdit,
+        resetHistoryBrowsing,
+    } = useAssistantInputHistory({
+        applyInputValue: applyDraftValue,
+        applyInputAttachments: applyHistoryAttachments,
+        readInputAttachments: readHistoryAttachments,
+        inputRef: draftRef,
+        inputValue: draft,
+        submittedPrompts,
+        submittedPromptAttachments,
+    });
+
     // Agent composer vocabulary (AssistantInputComposer): the shortcut
     // sentence lives on the row only while it fits; the send tooltip keeps
     // it when the row is narrow. Same zero-size clipped measure + observer
@@ -321,6 +383,13 @@ export function BubaoWorkbench({
         }
     }, [catalog, stewardTasks, livePaths]);
 
+    // 状态问句要能在重启后找到任务：板面是进程内的，任务列表不是。
+    // catalog 一变就记一份快照，status_query 的应答在板面没有匹配时
+    // 回落到这里（ListTasks 的持久行 + livePaths）。
+    useEffect(() => {
+        noteStewardCatalog(catalog, livePaths ?? LIVE_PATHS_EMPTY);
+    }, [catalog, livePaths]);
+
     // 自动滚动：贴底跟随。消息活得比 cover 久、还有归档横条之后，
     // 用户会往上翻着看 —— 这时候新到的汇报不能把他拽回底部；
     // 只有本来就贴在底部（或刚挂载还没钉过、用户刚发了消息）才钉到底。
@@ -364,6 +433,14 @@ export function BubaoWorkbench({
             .map((report) => ({ report, text: stewardReportSentence(report, lang) }))
             .filter((item) => item.text.trim() !== "");
         if (spoken.length === 0) return;
+        for (const item of spoken) {
+            logBubaoWorkbench("report", {
+                reason: item.report.reason,
+                board_status: stewardReportBoardStatus(item.report.reason),
+                has_summary: !!item.report.summary,
+                attempts: item.report.attempts ?? 0,
+            });
+        }
         for (const item of spoken) {
             // 同一条汇报只占一个气泡：后端先报状态，再补发结论、完整回答和
             // 产出物，第二次来的落回原来那个气泡，把内容补齐。
@@ -415,6 +492,9 @@ export function BubaoWorkbench({
         if (!pending) return;
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== "Escape") return;
+            // 确认框在顶上时收盖监听已卸载，这里顺手清掉可能残留的
+            // 历史召回标志：别让它把确认框关掉之后的第一次收盖 Esc 吞掉。
+            historyEscapeRef.current = false;
             event.preventDefault();
             cancel();
         };
@@ -438,10 +518,19 @@ export function BubaoWorkbench({
     useEffect(() => {
         historyOpenRef.current = historyOpen;
     }, [historyOpen]);
+    // 输入区召回的 Esc 已在 textarea 的 onKeyDown 里处理掉（退出历史行走）：
+    // 那里置位，这里的 document 监听看到就让路 —— 与 historyOpenRef 同一个
+    // 让位模式，否则退出历史会连盖子一起收掉（preventDefault 拦不住
+    // document 监听）。
+    const historyEscapeRef = useRef(false);
     useEffect(() => {
         if (pending) return;
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== "Escape") return;
+            if (historyEscapeRef.current) {
+                historyEscapeRef.current = false;
+                return;
+            }
             if (historyOpenRef.current) return;
             event.preventDefault();
             requestClose();
@@ -697,6 +786,12 @@ export function BubaoWorkbench({
 
     async function finish(plan: StewardPlan, files: StewardFile[]) {
         const result = commitStewardPlan(plan, { confirmed: true, files });
+        logBubaoWorkbench("commit", {
+            kind: plan.kind,
+            effects: result.effects.join(","),
+            has_task: !!result.task,
+            dropped_row: !!result.droppedRow,
+        });
         setEffects(result.effects);
         // A dropped 待处理/需要处理 row may own a live scheduler entry; delete
         // it so the schedule does not outlive the row it came from.
@@ -877,6 +972,11 @@ export function BubaoWorkbench({
                         botName,
                         String(outcome?.request_id || ""),
                     );
+                    logBubaoWorkbench("dispatch", {
+                        place: "mbot",
+                        create: plan.mbotAction === "create",
+                        has_warning: String(outcome?.warning || "").trim() !== "",
+                    });
                     const warning = String(outcome?.warning || "").trim();
                     if (warning) {
                         appendBubaoChatMessage("assistant", localizeText(
@@ -909,6 +1009,15 @@ export function BubaoWorkbench({
                 } else if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
                     applyStewardTaskStatus(task.id, "已完成");
                 }
+                logBubaoWorkbench("dispatch", {
+                    place: plan.place,
+                    routed: plan.place !== "local" || plan.location !== "",
+                    has_path: path !== "",
+                    failed: view?.failed === true,
+                    board_status: view?.failed ? "需要处理"
+                        : catalogTaskLooksFinished({ status: String(view?.status || "") }) ? "已完成" : "进行中",
+                    has_warning: String(view?.warning || "").trim() !== "",
+                });
                 const warning = String(view?.warning || "").trim();
                 if (warning) {
                     const failed = view?.failed === true;
@@ -932,6 +1041,7 @@ export function BubaoWorkbench({
                 // The row stays, but it is not running. A path-less 进行中 row
                 // would be the next pause, and the real task would keep going.
                 applyStewardTaskStatus(task.id, "需要处理");
+                logBubaoWorkbench("dispatch", { place: plan.place, error: true }, "error");
                 const detail = String(
                     (error as { message?: unknown } | null)?.message
                     || error
@@ -1100,9 +1210,17 @@ export function BubaoWorkbench({
                 confirm: facts.confirm,
             });
             const reply = String(result?.reply || "").trim();
+            // 模型没回话时气泡停在宿主那句上 —— 这正是「套话」留在屏幕上的
+            // 时刻，日志要能把它和「改写成功」区分开。
+            logBubaoWorkbench("compose", {
+                intent: facts.intent,
+                ok: reply !== "",
+                reply_len: reply.length,
+            }, reply !== "" ? "info" : "warn");
             clearVoiceDeadline(replyId);
             updateBubaoChatMessage(replyId, reply, { composing: false });
         } catch {
+            logBubaoWorkbench("compose", { intent: facts.intent, ok: false, error: true }, "error");
             clearVoiceDeadline(replyId);
             updateBubaoChatMessage(replyId, "", { composing: false });
         }
@@ -1138,13 +1256,36 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang);
+        const routeEligible = stewardRouteIsEligible(plan);
+        logBubaoWorkbench("turn", {
+            kind: plan.kind,
+            place: plan.place,
+            mode: plan.mode,
+            needs_confirm: plan.needsConfirm,
+            route_eligible: routeEligible,
+            files: files.length,
+            reply_len: plan.reply.length,
+        });
+        if (plan.kind === "status_query") {
+            // 状态问句答得对不对，取决于它落在哪一层：板面（活）、任务
+            // 列表（持久）、还是哪里都没有。这一行让答错层级在日志里可见。
+            const status = resolveStewardStatus(text);
+            logBubaoWorkbench("status", { tier: status.tier, name: status.name, board_status: status.status });
+        }
         // 用户刚发了话，这一轮必须回到底部（即使之前上翻着读历史）。
         forceFollowRef.current = true;
-        appendBubaoChatMessage("user", text);
-        const routeEligible = stewardRouteIsEligible(plan);
+        // 纯附件发送（文本为空）不落用户气泡：空的 <p> 在主面板和归档对话框
+        // 里都只是一条空行；应答自己会点名附件（stewardFirstReply 的
+        // attachmentOnly 分支），轮次不缺头部。召回列表本来也跳过空行。
+        if (text.trim()) appendBubaoChatMessage("user", text);
+        // 附件随行记进会话级召回历史（文字的召回源就是聊天行本身）。
+        rememberBubaoInputEntry(text, files);
         // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
         // 用户看到的已经是完整的一句。路由轮次等结果回来再交给改写模型。
         const composableNow = !routeEligible && stewardReplyIsComposable(plan) && !!plan.facts;
+        if (!composableNow && !plan.needsConfirm) {
+            logBubaoWorkbench("compose-skip", { kind: plan.kind, has_facts: !!plan.facts });
+        }
         // A route turn's first sentence has no target yet. Keep it composing
         // so voice readback cannot speak "this computer" before the route
         // model answers; the turn clears it with the final sentence.
@@ -1156,6 +1297,8 @@ export function BubaoWorkbench({
         }
         setDraft("");
         setAttached([]);
+        // 发送结束本次行走：下一条 ↑ 从最新记录重新走。
+        resetHistoryBrowsing();
         void SetBubaoPetWorking(true);
         workingRef.current = true;
         setWorking(true);
@@ -1180,6 +1323,14 @@ export function BubaoWorkbench({
             if (turn !== turnSeqRef.current) return;
             const finalFiles = filesWithDigests(files);
             const finalPlan = await analyzeTurn(plan, text, finalFiles);
+            logBubaoWorkbench("route", {
+                place: finalPlan.place,
+                mode: finalPlan.mode,
+                question: finalPlan.routeQuestion || "",
+                cloud_agent: !!finalPlan.cloudAgentId || !!finalPlan.cloudAgentName,
+                remote_machine: finalPlan.remoteMachine || "",
+                mbot_action: finalPlan.mbotAction || "",
+            });
             if (turn !== turnSeqRef.current) return;
             if (stewardRouteNeedsAnswer(finalPlan)) {
                 // No model rewording for a question: clear composing with the
@@ -1191,6 +1342,9 @@ export function BubaoWorkbench({
                 return;
             }
             const composable = stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
+            if (!composable && !finalPlan.needsConfirm) {
+                logBubaoWorkbench("compose-skip", { kind: finalPlan.kind, has_facts: !!finalPlan.facts, routed: true });
+            }
             if (composable) {
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
                 armVoiceDeadline(replyId, finalPlan.reply);
@@ -1265,6 +1419,28 @@ export function BubaoWorkbench({
 
     function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
         if (textComposition.shouldIgnoreKeyDown(event)) return;
+        // 历史召回（agent composer 同款顺序）：↑/↓ 在光标贴边（折叠且不跨行）
+        // 时走历史，Esc 退出并放回走前草稿。命中 Esc 时置 historyEscapeRef，
+        // 让 document 级的盖子收起监听让路。
+        if (event.key === "ArrowUp" && isSelectionCollapsedAtBoundary("up")) {
+            if (recallHistory("up")) {
+                event.preventDefault();
+                return;
+            }
+        }
+        if (event.key === "ArrowDown" && isSelectionCollapsedAtBoundary("down")) {
+            if (recallHistory("down")) {
+                event.preventDefault();
+                return;
+            }
+        }
+        if (event.key === "Escape") {
+            if (exitHistoryBrowsing()) {
+                event.preventDefault();
+                historyEscapeRef.current = true;
+            }
+            return;
+        }
         // Agent composer contract: Ctrl/⌘+Enter inserts the break explicitly
         // (some embedded WebViews swallow it in controlled textareas), plain
         // Enter sends, any other modifier keeps native behavior.
@@ -1326,7 +1502,16 @@ export function BubaoWorkbench({
     // attachments are removed per chip, so a full reset is not implied.
     function clearDraft() {
         setDraft("");
+        resetHistoryBrowsing();
         draftRef.current?.focus();
+    }
+
+    // 输入 onChange：截长 + 记录行走中的编辑（historyIndex < 0 时是空操作，
+    // hook 自己按光标行步捕获 DOM 值，这里只保兜底一致）。
+    function onDraftChange(event: ChangeEvent<HTMLTextAreaElement>) {
+        const clipped = clipStewardDraft(event.target.value);
+        setDraft(clipped);
+        rememberHistoryEdit(clipped);
     }
 
     // 汇报卡片上的「亲自操作任务」：跳到这个任务的 agent 会话，
@@ -1441,7 +1626,7 @@ export function BubaoWorkbench({
                     {...windowDragHandleProps(true, { userSelect: "none" })}
                     onDoubleClick={() => { onToggleMaximize?.(); }}
                 >
-                    <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
+                    <BubaoTitlePet skin={pet.skin} />
                     <div className="bubao-chat__titles">
                         <h1>{title}</h1>
                         {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}
@@ -1637,7 +1822,7 @@ export function BubaoWorkbench({
                             value={draft}
                             aria-label={localizeText(lang, "Tell me what to arrange", "跟我说要安排的事", "跟我說要安排的事")}
                             placeholder={localizeText(lang, "Tell me what to arrange", "跟我说要安排的事", "跟我說要安排的事")}
-                            onChange={(event) => setDraft(clipStewardDraft(event.target.value))}
+                            onChange={onDraftChange}
                             onCompositionStart={textComposition.onCompositionStart}
                             onCompositionEnd={textComposition.onCompositionEnd}
                             onKeyDown={onDraftKey}

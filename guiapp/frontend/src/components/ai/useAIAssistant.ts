@@ -4158,6 +4158,15 @@ function resolveSendResult(messages: ChatMessage[], assistantMessageId: string |
         if (isTerminalClassCode(responseError) && hasVisibleTerminalPayload(response)) {
             return finalizeRoundMessage(messages, assistantMessageId, requestId, response, preferences);
         }
+        // A hard exit whose sentence is already the reply is the same shape
+        // as a class code: the bubble keeps the sentence and the turn stays
+        // incomplete. Any other failure sentence still replaces the round.
+        // An empty text does not match, so a bare provider error stays an
+        // error bubble.
+        const responseText = typeof response?.text === 'string' ? response.text : '';
+        if (isFailedTerminalTraceStatus(response?.trace_status) && responseText.includes(responseError) && hasVisibleTerminalPayload(response)) {
+            return finalizeRoundMessage(messages, assistantMessageId, requestId, response, preferences);
+        }
         return replaceRoundWithError(messages, assistantMessageId, requestId, responseError, isTimeoutErrorText(responseError));
     }
     return finalizeRoundMessage(messages, assistantMessageId, requestId, response, preferences);

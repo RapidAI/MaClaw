@@ -43,6 +43,10 @@ const previewFontSize = Number(new URLSearchParams(window.location.search).get('
 // ?maximized=1 previews the □ control's restore state (还原窗口 + pressed)。
 // 预览没有真窗口，最大化/隐藏回调只是占位：隐藏弹提示，最大化翻转本地状态。
 const previewMaximized = new URLSearchParams(window.location.search).get('maximized') === '1'
+// ?pet=ragdoll shows the title stroll. The default stays penguin so the
+// working-state swap (penguin at rest, ragdoll while a task is pending) is
+// still what this page opens on.
+const previewPet = new URLSearchParams(window.location.search).get('pet') || 'penguin'
 
 
 /** Seed a few steward rows so the board renders with real content. The
@@ -205,7 +209,7 @@ function Preview() {
                             lang={previewLang}
                             underlyingTabId={keptTask.project_path}
                             tasks={resumeCatalog}
-                            savedPet={{ skin: 'penguin', enabled: false }}
+                            savedPet={{ skin: previewPet, enabled: false }}
                             chatFontSize={previewFontSize}
                             theme={previewTheme === 'dark' ? darkTheme : overlayTheme}
                             onHideWindow={() => { window.alert('preview: WindowHide()') }}

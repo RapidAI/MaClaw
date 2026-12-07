@@ -153,23 +153,28 @@
 
   /* 眼睛：所有形状共用，都是两只白点 */
   .eye{transform-box:fill-box; transform-origin:center}
-  /* 忙时的眼睛：眯一下 → 睁开 → 往左瞟 → 往右瞟（顺便眯）→ 睁开。
-     两只点一起动，读起来是「它在盯着活儿干」。 */
+  /* 忙时的眼睛：先盯住一边，就在那边眯上再睁开（scaleY .42，约 160ms），然后才离开。
+     ±150% 是眼睛自己包围盒的宽度（直径 4 个用户单位 → ±6）。
+     循环接在右边的睁眼上。每一瞥是一整段 linear（0%→22%、50%→72%，都是 440ms）。
+     脸中间不再插一帧：插在时间中点以外会把同一段路切成两截，过正中会突然加速。
+     眨眼段不写 timing，仍用下面的 ease-in-out。干活时保持 1.35。
+     translate 写在 scale 左边。与产品 CSS 同款。 */
   @keyframes eye-work{
-    0%,100%{transform:scaleY(1) translateX(0)}
-    16%{transform:scaleY(.28) translateX(0)}
-    32%{transform:scaleY(1) translateX(0)}
-    52%{transform:scaleY(1) translateX(-2.2px)}
-    72%{transform:scaleY(.4) translateX(2.2px)}
-    88%{transform:scaleY(1) translateX(0)}
+    0%,100%{transform:translateX(150%) scale(1.35);animation-timing-function:linear}
+    22%,30%{transform:translateX(-150%) scale(1.35)}
+    34%,42%{transform:translateX(-150%) scale(1.35, .42)}
+    46%,50%{transform:translateX(-150%) scale(1.35);animation-timing-function:linear}
+    72%,80%{transform:translateX(150%) scale(1.35)}
+    84%,92%{transform:translateX(150%) scale(1.35, .42)}
+    96%{transform:translateX(150%) scale(1.35)}
   }
   /* 眼睛的忙碌动作整体放在 no-preference 里（与产品 CSS 同款）：减动时它压根
      不生效，不用在减动块里再抄一遍去压。 */
   @media (prefers-reduced-motion:no-preference){
-    .is-busy .eye{animation-name:eye-work;animation-duration:2.4s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:var(--eye-delay,0s)}
+    .is-busy .eye{animation-name:eye-work;animation-duration:2s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-delay:var(--eye-delay,0s)}
   }
   /* 同一列几个 bot 同时忙时，眼睛要错峰，不能齐刷刷地眨（与产品同款）。
-     负延迟：一变忙眼睛立刻就在眨，"在忙"的信号不迟到。 */
+     负延迟：一变忙眼睛已经离开正中，不用干等一个周期。 */
   .ml__row:nth-child(4n+1){--eye-delay:-.6s}
   .ml__row:nth-child(4n+2){--eye-delay:-1.5s}
   .ml__row:nth-child(4n+3){--eye-delay:-2.4s}
@@ -272,7 +277,7 @@
         <tr><td><b>方块</b> square</td><td>机械微跳</td><td class="mono">6px · 分档</td><td>方块很硬，动起来一顿一顿的</td><td class="mono">2.4s → 1.2s</td></tr>
         <tr><td><b>胶囊</b> pill</td><td>一鼓一扁</td><td class="mono">16% / 16%</td><td>像在呼吸，横着鼓就纵向扁</td><td class="mono">3.2s → 1.7s</td></tr>
         <tr><td><b>圆球</b> circle</td><td>呼吸缩放</td><td class="mono">16% + 3px</td><td>圆的只会鼓，没有别的花样</td><td class="mono">3.9s → 2s</td></tr>
-        <tr><td><b>眼睛</b> eye</td><td>眯一下 + 左右瞟</td><td class="mono">scaleY .28 / ±2.2px</td><td>小图标上身体动作太轻，眼睛这一下最容易被看见</td><td class="mono">只在忙时动</td></tr>
+        <tr><td><b>眼睛</b> eye</td><td>盯住一边，眯完再离开</td><td class="mono">缝 0.42 停 160ms / ±150% / 放大 1.35</td><td>缝若在回正中的路上才睁开，36px 上那一眨是抹开的。每一瞥是一整段匀速，过脸中间不会突然加速。循环接在右边的注视上</td><td class="mono">只在忙时动 · 2s</td></tr>
       </tbody>
     </table>
   </section>
@@ -295,10 +300,10 @@
           <span class="chip">闲时不动</span>
         </div>
         <div class="vs__stage">
-          <span class="av av--gloss">
-            <svg viewBox="0 0 32 32"><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="#4f46e5"/><path d="M16 2.5c7.6 0 13.5 4.6 13.5 12.6S24.4 29.5 16 29.5 2.5 24.7 2.5 15.6 8.4 2.5 16 2.5z" fill="url(#gloss)"/><circle class="eye" cx="12.5" cy="16" r="2" fill="#fff"/><circle class="eye" cx="19.5" cy="16" r="2" fill="#fff"/></svg>
+          <span class="av av--gloss is-busy">
+            <svg viewBox="0 0 32 32"><defs><clipPath id="eye-clip-a"><path d="M16 3a13 13 0 1 1 0 26 13 13 0 0 1 0-26z"/></clipPath></defs><path d="M16 3a13 13 0 1 1 0 26 13 13 0 0 1 0-26z" fill="#12a150"/><path d="M16 3a13 13 0 1 1 0 26 13 13 0 0 1 0-26z" fill="url(#gloss)"/><g clip-path="url(#eye-clip-a)"><circle class="eye" cx="12.5" cy="16" r="2" fill="#fff"/><circle class="eye" cx="19.5" cy="16" r="2" fill="#fff"/></g></svg>
           </span>
-          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">脸还是两只白点，<b>闲的时候一动不动</b>；<b>在忙</b>时眼睛眯一下、再左右瞟一眼，和身体加速、琥珀光晕一起说「它在忙」。</p>
+          <p style="margin:0;font-size:13.5px;color:var(--ink-2)">脸还是两只白点，<b>闲的时候一动不动</b>；<b>在忙</b>时眼睛眨成一条缝，再左右盯住停一会儿（这只就是在忙的）。</p>
         </div>
         <p>所有 bot 的脸都保持用户熟悉的样子，形状选择器里的预览也不用改；只有真在干活的时候，眼睛才会动一下。</p>
       </div>
@@ -331,7 +336,7 @@
       </div>
       <div class="note">
         <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>眼睛在忙的时候才动</h4>
-        <p>闲的时候两只白点一动不动，还是用户熟悉的那张脸；bot 干活时眼睛眯一下（<code>scaleY .28</code>）再左右瞟一眼（<code>±2.2px</code>）。小图标上身体动作太轻，这一眯一瞟才是"它在忙"最容易被看见的地方。</p>
+        <p>闲的时候两只白点一动不动，还是用户熟悉的那张脸；bot 干活时眼睛先盯住一边（<code>±150%</code>，大约 ±6.8px），就在那边眯上再睁开（<code>scaleY 0.42</code>，大约 160ms，36px 上约 1.9px），然后才离开。每一瞥是一整段匀速，过脸中间不会突然加速。循环接在右边的注视上。干活时眼睛保持 1.35，不在每一圈里缩回去。小图标上身体动作太轻，这一盯才是"它在忙"最容易被看见的地方。</p>
       </div>
       <div class="note">
         <h4><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/></svg>选形状就是选性格</h4>
@@ -365,20 +370,24 @@
   ];
   var TINTS = { blob:'#4f46e5', cloud:'#0891b2', leaf:'#0891b2', square:'#7c3aed', pill:'#db2777', circle:'#4f46e5' };
 
+  var clipSeq = 0;
   function eyeY(shape){ return shape === 'cloud' ? 19 : shape === 'leaf' ? 19.5 : 16; }
-  function eyes(shape, cls){
-    var y = eyeY(shape), out = '';
+  function eyes(shape, path){
+    var y = eyeY(shape);
+    var id = 'eye-clip-' + (++clipSeq);
+    var out = '<defs><clipPath id="' + id + '"><path d="' + path + '"/></clipPath></defs>';
+    out += '<g clip-path="url(#' + id + ')">';
     for (var i = 0; i < 2; i++) {
-      out += '<circle class="eye ' + cls + '" cx="' + (i === 0 ? 12.5 : 19.5) + '" cy="' + y + '" r="2" fill="#fff"/>';
+      out += '<circle class="eye" cx="' + (i === 0 ? 12.5 : 19.5) + '" cy="' + y + '" r="2" fill="#fff"/>';
     }
-    return out;
+    return out + '</g>';
   }
   function avatar(shape, cls, size){
     var p = PATHS[shape], c = TINTS[shape];
     return '<span class="av ' + (cls || '') + ' ' + (size === 'lg' ? 'av--lg' : '') + '"><svg viewBox="0 0 32 32">'
       + '<path d="' + p + '" fill="' + c + '"/>'
       + '<path d="' + p + '" fill="url(#gloss)"/>'
-      + eyes(shape, '') + '</svg></span>';
+      + eyes(shape, p) + '</svg></span>';
   }
 
   /* 形状板 */
@@ -396,7 +405,7 @@
   var ROWS = [
     { name:'Data Assistant', desc:'Pull web reports into Excel every morning.', shape:'blob',   color:'#0f766e' },
     { name:'Forum Handy',    desc:'Community moderation: refresh the queue, clear the backlog.', shape:'cloud', color:'#b91c1c' },
-    { name:'Scheduler Sister', desc:'Travel and schedule portals, all day long.', shape:'leaf', color:'#be185d', busy:true },
+    { name:'Scheduler Sister', desc:'Travel and schedule portals, all day long.', shape:'circle', color:'#12a150', busy:true },
     { name:'Night Watch',    desc:'Keeps an eye on the build machine overnight.', shape:'square', color:'#7c3aed' }
   ];
   var GRIP = '<svg class="ml__grip" viewBox="0 0 6 16" fill="currentColor" aria-hidden="true">'
@@ -404,12 +413,11 @@
     + '<circle cx="5" cy="8" r="1"/><circle cx="1" cy="13" r="1"/><circle cx="5" cy="13" r="1"/></svg>';
 
   function rowFor(r){
-    var p = PATHS[r.shape], y = eyeY(r.shape);
+    var p = PATHS[r.shape];
     var av = '<span class="av av--gloss m-' + r.shape + '"><svg viewBox="0 0 32 32">'
       + '<path d="' + p + '" fill="' + r.color + '"/>'
       + '<path d="' + p + '" fill="url(#gloss)"/>'
-      + '<circle class="eye" cx="12.5" cy="' + y + '" r="2" fill="#fff"/>'
-      + '<circle class="eye" cx="19.5" cy="' + y + '" r="2" fill="#fff"/></svg></span>';
+      + eyes(r.shape, p) + '</svg></span>';
     return '<li class="ml__row' + (r.busy ? ' is-busy' : '') + '">' + GRIP + av
       + '<span class="ml__who"><b>' + r.name + '</b><i>' + r.desc + '</i></span>'
       + (r.busy ? '<span class="ml__lamp"></span>' : '') + '</li>';

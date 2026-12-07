@@ -19,6 +19,7 @@
 // 按原顺序补回来，谁都不丢。
 
 import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
+import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
 
 /** 汇报气泡带着的那份报告。
@@ -86,6 +87,7 @@ let seq = 0;
 const listeners = new Set<Listener>();
 
 function notify() {
+    userPromptRowsCache = null;
     listeners.forEach((listener) => listener());
 }
 
@@ -266,6 +268,38 @@ export function getBubaoArchivedMessages(): BubaoChatMessage[] {
 
 export function getBubaoArchivedCount(): number {
     return archived.length;
+}
+
+/** 输入区历史召回（↑/↓）的数据源：活窗口加归档里的用户原话行（旧→新）。
+ *
+ * 与聊天存档同源 —— 重启后仍在，清屏即清空，不另设一套历史。空文本行
+ * （纯附件发送）不进行走列表；连续相同的文本只留一行，省一个 ↑ 行程。
+ * 封顶取最新的 PROMPT_HISTORY_LIMIT 条，与 agent 输入区同一上限。
+ *
+ * 结果缓存到下一次 notify：useSyncExternalStore 的 getSnapshot 必须在
+ * 两次通知之间返回同一个引用，这里每次重算新数组都会让 React 无限重渲染。 */
+export interface BubaoUserPromptRow {
+    id: number;
+    text: string;
+}
+
+let userPromptRowsCache: BubaoUserPromptRow[] | null = null;
+
+export function getBubaoUserPromptRows(): BubaoUserPromptRow[] {
+    if (userPromptRowsCache) return userPromptRowsCache;
+    const rows: BubaoUserPromptRow[] = [];
+    for (const row of [...archived, ...messages]) {
+        if (row.role !== "user") continue;
+        const text = row.text.trim();
+        if (!text) continue;
+        const last = rows[rows.length - 1];
+        if (last && last.text === text) continue;
+        rows.push({ id: row.id, text: row.text });
+    }
+    userPromptRowsCache = rows.length > PROMPT_HISTORY_LIMIT
+        ? rows.slice(rows.length - PROMPT_HISTORY_LIMIT)
+        : rows;
+    return userPromptRowsCache;
 }
 
 export function getBubaoChatCleared(): boolean {
