@@ -11,13 +11,36 @@
 // 清屏（clearBubaoChat）只清对话与归档；任务板（stewardTasks）是另一个
 // store，清屏不碰它。
 
+import type { StewardAttachment } from "./bubaoSteward";
+
+/** 汇报气泡带着的那份报告。
+ *
+ * 与板面说的是同一件事（同 reason/路径），另外还带结论、完整回答和产出物。
+ * key 是去重键：同一条汇报的补发要落回同一个气泡，不是新开一个。 */
+export interface BubaoChatReport {
+    reason: string;
+    projectPath: string;
+    /** 去重键：任务 + 轮次 + 原因。 */
+    key?: string;
+    /** 任务名。 */
+    name?: string;
+    /** 任务自己那一句结果。 */
+    text?: string;
+    /** 布宝自己写的结论。 */
+    conclusion?: string;
+    /** 任务自己的完整回答。 */
+    body?: string;
+    /** 这一轮交付的文件。 */
+    attachments?: StewardAttachment[];
+}
+
 export interface BubaoChatMessage {
     role: "user" | "assistant";
     text: string;
     /** 单调递增的序号。语音播报按它推进，清屏不会让计数倒退。 */
     id: number;
     /** 布宝 watcher 的汇报气泡：与板面说的是同一件事（同 reason/路径）。 */
-    report?: { reason: string; projectPath: string };
+    report?: BubaoChatReport;
     /** 措辞还没定稿：模型正在改写这句话。定稿前不播报，免得声音和
      * 屏幕上的字对不上。 */
     composing?: boolean;
@@ -78,7 +101,7 @@ export function bubaoChatHotCut(rows: BubaoChatMessage[], hot = BUBAO_CHAT_HOT_M
 export function appendBubaoChatMessage(
     role: BubaoChatMessage["role"],
     text: string,
-    report?: { reason: string; projectPath: string },
+    report?: BubaoChatReport,
     options?: { composing?: boolean },
 ): number {
     seq += 1;
@@ -106,7 +129,7 @@ export function appendBubaoChatMessage(
 export function updateBubaoChatMessage(
     id: number,
     text: string,
-    options?: { composing?: boolean },
+    options?: { composing?: boolean; report?: BubaoChatReport },
 ): boolean {
     const patch = (row: BubaoChatMessage): BubaoChatMessage => {
         const next = { ...row };
@@ -115,6 +138,7 @@ export function updateBubaoChatMessage(
             if (options.composing) next.composing = true;
             else delete next.composing;
         }
+        if (options?.report) next.report = options.report;
         return next;
     };
     let hit = false;
@@ -133,6 +157,28 @@ export function updateBubaoChatMessage(
     archived = nextArchived;
     notify();
     return true;
+}
+
+/** 把一条汇报落成一个气泡。
+ *
+ * 同一条汇报只会占一个气泡：后端先发状态，再补发结论、完整回答和产出物，
+ * 第二次来的还是那件事 —— 它落回原来那个气泡，把内容补齐，而不是再开
+ * 一个把同一件事说两遍。 */
+export function upsertBubaoChatReport(report: BubaoChatReport, text: string): number {
+    const key = (report.key || "").trim();
+    if (key) {
+        const live = messages.find((row) => row.report?.key === key);
+        if (live) {
+            updateBubaoChatMessage(live.id, text, { report });
+            return live.id;
+        }
+        const archivedRow = archived.find((row) => row.report?.key === key);
+        if (archivedRow) {
+            updateBubaoChatMessage(archivedRow.id, text, { report });
+            return archivedRow.id;
+        }
+    }
+    return appendBubaoChatMessage("assistant", text, report);
 }
 
 /** 仅清屏：对话与归档都清掉；进行中的轮次之后照常把新消息追加进来，

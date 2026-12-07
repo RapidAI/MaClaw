@@ -11,7 +11,7 @@ import {
     type BubaoCatalogTask,
 } from '../bubaoBoard';
 import { BubaoBoardPanel } from '../BubaoBoardPanel';
-import type { StewardFile, StewardTask } from '../bubaoSteward';
+import { stewardReportBoardStatus, stewardReportTone, type StewardFile, type StewardTask } from '../bubaoSteward';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -32,6 +32,22 @@ function row(over: Partial<StewardTask> & { id: string }): StewardTask {
 const file = (name: string, kind: StewardFile['kind']): StewardFile => ({ name, kind });
 
 describe('布宝工作台 board', () => {
+    it('turns a report into the status of the board row it belongs to', () => {
+        expect(stewardReportBoardStatus('completed')).toBe('已完成');
+        // 改进之后达标了：这轮的结果就是完成。
+        expect(stewardReportBoardStatus('improved')).toBe('已完成');
+        expect(stewardReportBoardStatus('failed')).toBe('需要处理');
+        expect(stewardReportBoardStatus('stalled')).toBe('需要处理');
+        expect(stewardReportBoardStatus('attention')).toBe('需要处理');
+        // 试过了还是不行：要人去看。
+        expect(stewardReportBoardStatus('unimprovable')).toBe('需要处理');
+        expect(stewardReportBoardStatus('cancelled')).toBe('已取消');
+        // 还在跑不是结局：板面本来就写着「进行中」。
+        expect(stewardReportBoardStatus('running')).toBe('');
+        expect(stewardReportTone('improved')).toBe('done');
+        expect(stewardReportTone('unimprovable')).toBe('attention');
+    });
+
     it('reads the section off the row status', () => {
         expect(stewardBoardSection('进行中')).toBe('running');
         expect(stewardBoardSection('待处理')).toBe('waiting');

@@ -957,7 +957,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 			}
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
-		} else if item.RunID != "" && s.CancelDesktopRunWithReason(ctx, tenantID, userID, botID, item.RunID, "用户要求停止这轮任务") == nil {
+		} else if item.RunID != "" && s.CancelDesktopRunWithReason(ctx, tenantID, userID, botID, item.RunID, DesktopRunStopReason) == nil {
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
 		}

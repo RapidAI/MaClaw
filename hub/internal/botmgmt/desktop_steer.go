@@ -209,7 +209,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
-		} else if s.CancelDesktopRunWithReason(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "用户要求停止这轮任务") == nil {
+		} else if s.CancelDesktopRunWithReason(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, DesktopRunStopReason) == nil {
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil

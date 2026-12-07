@@ -1911,6 +1911,74 @@ describe('布宝工作台', () => {
             await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
         });
 
+        // 任务跑完，用户要的是结果：状态、结论、完整回答、产出物，外加一扇
+        // 直接跳进那个任务去接着操作的门。
+        it('汇报卡片给出结论、完整回答和产出物，还能跳进那个任务', async () => {
+            const { onOpenTask } = renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    conclusion: '周报已经写好，产出物就在输出目录里。',
+                    body: '我把三份表合成了周报，放在 D:\\out\\report.docx。',
+                    attachments: [{ name: 'report.docx', path: 'D:\\out\\report.docx' }],
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            expect(card.getAttribute('data-reason')).toBe('completed');
+            expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('周报已经写好');
+            expect(screen.getByTestId('bubao-report-body').textContent).toContain('report.docx');
+            expect(screen.getAllByTestId('bubao-report-artifact').length).toBe(1);
+            // 「亲自操作任务」把用户送进那个任务的 agent 会话。
+            fireEvent.click(screen.getByTestId('bubao-report-open-task'));
+            expect(onOpenTask).toHaveBeenCalledWith('D:/work/tasks/made');
+        });
+
+        it('后端补发的结论和产出物并进同一条汇报，不另开一个气泡', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor());
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            act(() => {
+                applyStewardReport(reportFor({
+                    conclusion: '周报已经写好。',
+                    body: '完整回答',
+                    attachments: [{ name: 'report.docx', path: 'D:/out/report.docx' }],
+                    enriched: true,
+                }));
+            });
+            await waitFor(() => {
+                expect(screen.getAllByTestId('bubao-report').length).toBe(1);
+            });
+            expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('周报已经写好');
+            expect(screen.getByTestId('bubao-report-body').textContent).toContain('完整回答');
+        });
+
+        it('后端载荷里的结论、完整回答和产出物都读得出来', () => {
+            const parsed = parseStewardReport({
+                project_path: 'D:/work/tasks/made',
+                name: '安排周报',
+                reason: 'completed',
+                mcp_status: 'completed',
+                text: '全部做完了',
+                run_id: 'run-3',
+                conclusion: '周报已经写好。',
+                body: '完整回答',
+                attachments: [{ name: 'report.docx', path: 'D:/out/report.docx' }],
+                enriched: true,
+            });
+            expect(parsed?.conclusion).toBe('周报已经写好。');
+            expect(parsed?.body).toBe('完整回答');
+            expect(parsed?.attachments?.length).toBe(1);
+            expect(parsed?.attachments?.[0]?.name).toBe('report.docx');
+            expect(parsed?.enriched).toBe(true);
+        });
+
         it('后端推来的汇报进到板面和聊天里', async () => {
             const captured: { handler?: (...args: unknown[]) => void } = {};
             eventsOnMock.mockImplementation((...args: unknown[]) => {

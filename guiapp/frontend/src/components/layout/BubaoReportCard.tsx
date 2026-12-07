@@ -1,0 +1,169 @@
+import { OpenFileOrShowInFolder, ShowItemInFolder } from "../../../wailsjs/go/main/App";
+import { localizeText } from "../../i18n";
+import { stewardReportStatusSentence, stewardReportTone, type StewardReport } from "./bubaoSteward";
+import type { BubaoChatReport } from "./bubaoChat";
+
+/** 布宝汇报一张卡片。
+ *
+ * 任务跑完，用户要的是结果，不是「任务完成了」这一句话。这张卡片一次
+ * 给全：状态、布宝的结论、任务自己的完整回答、这一轮交付的文件，还有
+ * 一扇直接跳进那个任务去接着操作的门。 */
+export function BubaoReportCard({
+    report,
+    lang,
+    onOpenTask,
+}: {
+    report: BubaoChatReport;
+    lang?: string;
+    onOpenTask: (projectPath: string) => void;
+}) {
+    const status = stewardReportStatusSentence(report, lang);
+    const conclusion = (report.conclusion || "").trim();
+    const body = (report.body || report.text || "").trim();
+    const attachments = report.attachments || [];
+    const tone = stewardReportTone(report.reason);
+    return (
+        <div
+            className="bubao-bubble"
+            data-role="assistant"
+            data-testid="bubao-report"
+            data-reason={report.reason}
+            data-tone={tone}
+            style={{
+                whiteSpace: "normal",
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                maxWidth: "min(100%, 46rem)",
+                padding: "12px 14px",
+            }}
+        >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 13 }}>
+                <span
+                    aria-hidden="true"
+                    style={{
+                        display: "inline-grid",
+                        placeItems: "center",
+                        width: 20,
+                        height: 20,
+                        flex: "none",
+                        borderRadius: 999,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: tone === "done" ? "var(--theme-success, #11813a)" : tone === "attention" ? "var(--theme-warning, #b26a00)" : "var(--theme-text-muted, #94a3b8)",
+                        background: tone === "done" ? "color-mix(in srgb, var(--theme-success, #11813a) 14%, transparent)" : tone === "attention" ? "color-mix(in srgb, var(--theme-warning, #b26a00) 14%, transparent)" : "var(--theme-surface-muted, #eef2f7)",
+                    }}
+                >
+                    {tone === "done" ? "✓" : tone === "attention" ? "!" : tone === "cancelled" ? "×" : "…"}
+                </span>
+                <span data-testid="bubao-report-status">{status}</span>
+            </div>
+            {conclusion ? (
+                <div
+                    data-testid="bubao-report-conclusion"
+                    style={{ fontSize: 13, lineHeight: 1.7, color: "var(--theme-text-primary, #1a1a1a)" }}
+                >
+                    {conclusion}
+                </div>
+            ) : null}
+            {body ? (
+                <div
+                    data-testid="bubao-report-body"
+                    style={{
+                        fontSize: 12,
+                        lineHeight: 1.7,
+                        color: "var(--theme-text-secondary, #5b6b80)",
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                        borderTop: "1px solid var(--theme-border, #e6edf5)",
+                        paddingTop: 8,
+                    }}
+                >
+                    {body}
+                </div>
+            ) : null}
+            {attachments.length > 0 ? (
+                <div className="mc-task-artifacts" data-testid="bubao-report-artifacts">
+                    <div className="mc-task-artifacts__head">
+                        <span className="mc-task-artifacts__glyph" aria-hidden="true">◈</span>
+                        <span className="mc-task-artifacts__label">{localizeText(lang, "Artifacts", "产出物", "產出物")}</span>
+                        <span className="mc-task-artifacts__count">{attachments.length}</span>
+                    </div>
+                    <div className="mc-task-artifacts__row">
+                        {attachments.map((file) => (
+                            <div className="mc-task-artifact-item" key={file.path} data-testid="bubao-report-artifact">
+                                <div className="mc-task-artifact-item__head">
+                                    <a
+                                        className="mc-task-artifact"
+                                        href="#"
+                                        title={file.path}
+                                        onClick={(event) => {
+                                            event.preventDefault();
+                                            openArtifact(file.path);
+                                        }}
+                                    >
+                                        <span className="mc-task-artifact__icon mc-task-artifact__icon--glyph" aria-hidden="true">▤</span>
+                                        <span className="mc-task-artifact__name">{file.name}</span>
+                                        <span className="mc-task-artifact__open" aria-hidden="true">↗</span>
+                                    </a>
+                                </div>
+                                {file.remote ? (
+                                    <div style={{ fontSize: 11, color: "var(--theme-text-muted, #94a3b8)", marginTop: 4 }}>
+                                        {localizeText(lang, "On another machine", "在另一台机器上", "在另一台機器上")}
+                                    </div>
+                                ) : (
+                                    <div className="mc-task-result-card__actions mc-task-artifact-item__actions">
+                                        <button
+                                            type="button"
+                                            className="mc-artifact-btn--fill"
+                                            data-testid="bubao-report-artifact-open"
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                openArtifact(file.path);
+                                            }}
+                                        >
+                                            {localizeText(lang, "Open", "打开", "打開")}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            data-testid="bubao-report-artifact-reveal"
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                void ShowItemInFolder(file.path).catch(() => {});
+                                            }}
+                                        >
+                                            {localizeText(lang, "Reveal", "定位", "定位")}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
+            <div className="mc-task-result-card__actions">
+                <button
+                    type="button"
+                    className="mc-artifact-btn--fill"
+                    data-testid="bubao-report-open-task"
+                    onClick={() => onOpenTask(report.projectPath)}
+                >
+                    {localizeText(lang, "Take over the task", "亲自操作任务", "親自操作任務")}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+/** openArtifact hands a delivered file to the shell.
+ *
+ * A missing binding throws synchronously: the file must not read as a
+ * broken one just because the opener is not here. */
+function openArtifact(path: string) {
+    if (!path) return;
+    try {
+        void OpenFileOrShowInFolder(path).catch(() => {});
+    } catch {
+        // no-op: the shell opener is unavailable on this machine
+    }
+}

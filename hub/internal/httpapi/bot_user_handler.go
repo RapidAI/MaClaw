@@ -844,7 +844,9 @@ func PostBotRunCancelHandler(svc *botmgmt.Service, identity botAuthenticator) ht
 		}
 		botID := strings.TrimSpace(r.PathValue("id"))
 		runID := strings.TrimSpace(r.PathValue("runID"))
-		if err := svc.CancelDesktopRun(r.Context(), principal.TenantID, principal.UserID, botID, runID); err != nil {
+		// The person said stop. The reason goes with it, so the run's own
+		// record says why it stopped instead of a bare "run cancelled".
+		if err := svc.CancelDesktopRunWithReason(r.Context(), principal.TenantID, principal.UserID, botID, runID, botmgmt.DesktopRunStopReason); err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}

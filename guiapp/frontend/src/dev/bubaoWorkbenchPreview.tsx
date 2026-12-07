@@ -8,9 +8,11 @@ import { DialogProvider } from '../components/CustomDialog'
 import { SidebarTaskManagement } from '../components/layout/SidebarTaskManagement'
 import { BubaoWorkbenchHost } from '../components/layout/BubaoWorkbenchHost'
 import { EVENT_OPEN_BUBAO_WORKBENCH } from '../constants/events'
-import { applyStewardTaskStatus, attachStewardProjectPath, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
+import { applyStewardReport, applyStewardTaskStatus, attachStewardProjectPath, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
 import { appendBubaoChatMessage } from '../components/layout/bubaoChat'
 import { bumpBubaoUnread } from '../components/layout/bubaoUnread'
+import { AssistantTitleBar } from '../components/ai/AssistantTitleBar'
+import { overlayTheme } from '../components/ai/aiAssistantPanelTheme'
 
 const keptTask = {
     id: 'task-kept',
@@ -115,6 +117,28 @@ function Preview() {
                 appendBubaoChatMessage('assistant', '好，我先看一下数据目录的结构，再整理成周报。\n\n**要点**：\n- 先核对文件\n- 再汇总成表格')
                 for (let i = 0; i < 45; i++) appendBubaoChatMessage('assistant', `更早的填充消息 ${i}`)
             }
+            // ?report=1：放一条任务完成汇报，视觉验证汇报卡片（状态、结论、
+            // 完整回答、产出物、亲自操作任务）。它必须在打开事件之前种下：
+            // 布宝一开口就会把攒着的汇报说成气泡。
+            if (new URLSearchParams(window.location.search).get('report') === '1') {
+                applyStewardReport({
+                    projectPath: 'D:/work/tasks/kb',
+                    name: '知识库同步脚本',
+                    reason: 'completed',
+                    mcpStatus: 'completed',
+                    text: '同步脚本跑完了，新增的验证用例都通过。',
+                    runId: 'run-preview-1',
+                    conclusion: '同步脚本跑完了：新增的 12 条验证用例全部通过，用时 3 分 40 秒。报告和用例清单都在产出物里。',
+                    body: '我在 D:\\work\\output 跑了一遍同步脚本，新增的 12 条验证用例全部通过，耗时 3 分 40 秒。\n\n同步结果与用例清单已经整理成文件，你直接拿去用就行。',
+                    attachments: [
+                        { name: '同步报告.md', path: 'D:/work/output/同步报告.md' },
+                        { name: '验证结果.csv', path: 'D:/work/output/验证结果.csv' },
+                        { name: '流程图.png', path: 'D:/work/output/流程图.png' },
+                    ],
+                    at: Date.now(),
+                    key: '',
+                })
+            }
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH))
             // ?unread=N：给侧边栏布宝按钮放一个未读角标，视觉验证角标的
             // 位置、配色和 9+ 封顶。种子要放在打开事件之后 —— 打开工作台
@@ -127,6 +151,23 @@ function Preview() {
     return (
         <div id="App" data-ai-theme="light" data-nav-tab="ai">
             <div className="bwp-page">
+                {/* 任务界面顶上那一排：右侧的「找布宝」按钮就在这里。 */}
+                <div className="bwp-titlebar">
+                    <AssistantTitleBar
+                        active
+                        clearHistory={() => {}}
+                        inline
+                        lang={previewLang}
+                        maximized={false}
+                        onClose={() => {}}
+                        refreshNews={() => {}}
+                        showMaximizeToggle={false}
+                        theme={overlayTheme}
+                        themeMode="light"
+                        title="知识库同步脚本"
+                        trialReflectEnabled={false}
+                    />
+                </div>
                 <div className="bwp-stage">
                     <div className="bwp-side">
                         <SidebarTaskManagement

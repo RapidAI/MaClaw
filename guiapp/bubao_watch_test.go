@@ -116,21 +116,7 @@ func TestBubaoWatchVerdictKeepsANewTaskQuiet(t *testing.T) {
 
 // TestBubaoWatchCheckReportsATaskOnce 任务跑完了要汇报，而且同一轮只汇报一次。
 func TestBubaoWatchCheckReportsATaskOnce(t *testing.T) {
-	resetBubaoWatch(t)
-	app := &App{}
-	var events []string
-	var payloads []map[string]any
-	app.testEmit = func(name string, data ...interface{}) {
-		if name != EventBubaoTaskStatus {
-			return
-		}
-		events = append(events, name)
-		if len(data) > 0 {
-			if payload, ok := data[0].(map[string]any); ok {
-				payloads = append(payloads, payload)
-			}
-		}
-	}
+	app, collector := newBubaoTestApp(t)
 	path := "D:/tasks/report"
 	app.mcpStoreRun(&mcpRunRecord{
 		ProjectPath: path,
@@ -142,10 +128,11 @@ func TestBubaoWatchCheckReportsATaskOnce(t *testing.T) {
 	bubaoWatchTask(path, "报告任务")
 
 	app.bubaoWatchCheck(path)
-	if len(events) != 1 {
-		t.Fatalf("events = %v, want exactly one %s", events, EventBubaoTaskStatus)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %v, want exactly one report", reports)
 	}
-	payload := payloads[0]
+	payload := reports[0]
 	if payload["reason"] != bubaoReasonCompleted {
 		t.Fatalf("reason = %v, want %q", payload["reason"], bubaoReasonCompleted)
 	}
@@ -167,25 +154,15 @@ func TestBubaoWatchCheckReportsATaskOnce(t *testing.T) {
 
 	// 同一轮再问一次，不该再报一次。
 	app.bubaoWatchCheck(path)
-	if len(events) != 1 {
-		t.Fatalf("the same run must not be reported twice, got %d events", len(events))
+	if reports := collector.reports(); len(reports) != 1 {
+		t.Fatalf("the same run must not be reported twice, got %d reports", len(reports))
 	}
 }
 
 // TestBubaoWatchCheckReportsAFailureWithItsReason 失败要带上原因，
 // 不能只说一句"失败了"。
 func TestBubaoWatchCheckReportsAFailureWithItsReason(t *testing.T) {
-	resetBubaoWatch(t)
-	app := &App{}
-	var payload map[string]any
-	app.testEmit = func(name string, data ...interface{}) {
-		if name != EventBubaoTaskStatus || len(data) == 0 {
-			return
-		}
-		if p, ok := data[0].(map[string]any); ok {
-			payload = p
-		}
-	}
+	app, collector := newBubaoTestApp(t)
 	path := "D:/tasks/broken"
 	app.mcpStoreRun(&mcpRunRecord{
 		ProjectPath: path,
@@ -196,9 +173,11 @@ func TestBubaoWatchCheckReportsAFailureWithItsReason(t *testing.T) {
 	})
 	bubaoWatchTask(path, "会坏的活")
 	app.bubaoWatchCheck(path)
-	if payload == nil {
-		t.Fatal("a failed task must be reported")
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("a failed task must be reported, got %d reports", len(reports))
 	}
+	payload := reports[0]
 	if payload["reason"] != bubaoReasonFailed {
 		t.Fatalf("reason = %v, want %q", payload["reason"], bubaoReasonFailed)
 	}

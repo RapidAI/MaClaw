@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantTitleBar } from '../AssistantTitleBar';
 import { overlayTheme } from '../aiAssistantPanelTheme';
 import { ChooseFileCompanionFiles, LaunchFileCompanion } from '../../../../wailsjs/go/main/App';
+import { bumpBubaoUnread, resetBubaoUnreadForTests } from '../../layout/bubaoUnread';
 
 const notificationState = vi.hoisted(() => ({
     current: {
@@ -66,6 +67,7 @@ const renderTitleBar = (active = true, inline = false) => render(
 
 describe('AssistantTitleBar', () => {
     beforeEach(() => {
+        resetBubaoUnreadForTests();
         notificationState.current.notifications = [];
         notificationState.current.unreadCount = 0;
         notificationState.current.panelOpen = false;
@@ -105,6 +107,27 @@ describe('AssistantTitleBar', () => {
         fireEvent.mouseDown(report);
         expect(opened).toHaveLength(1);
         window.removeEventListener('maclaw:open-problem-report', listener);
+    });
+
+    it('opens the 布宝 workbench from the title-bar pet button', () => {
+        const opened: Event[] = [];
+        const listener = (event: Event) => opened.push(event);
+        window.addEventListener('maclaw:open-bubao-workbench', listener);
+        renderTitleBar(true, true);
+        const btn = screen.getByTestId('ai-titlebar-bubao');
+        expect(btn.getAttribute('aria-label')).toBe('布宝');
+        expect(btn.querySelector('img')).toBeTruthy();
+        fireEvent.mouseDown(btn);
+        expect(opened).toHaveLength(1);
+        window.removeEventListener('maclaw:open-bubao-workbench', listener);
+    });
+
+    it('counts the unread 布宝 messages on the title-bar button', () => {
+        bumpBubaoUnread();
+        renderTitleBar();
+        const btn = screen.getByTestId('ai-titlebar-bubao');
+        expect(btn.getAttribute('data-unread')).toBe('true');
+        expect(btn.textContent).toContain('1');
     });
 
     it('exposes mobile documents as a title-bar icon near tools', () => {

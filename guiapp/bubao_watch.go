@@ -324,7 +324,8 @@ func (a *App) bubaoWatchCheck(path string) {
 	if reason == "" {
 		return
 	}
-	if reason == bubaoReasonCompleted || reason == bubaoReasonFailed {
+	// 停滞也是没达标：它没有结果，一条更好的命令比干看着强。
+	if reason == bubaoReasonCompleted || reason == bubaoReasonFailed || reason == bubaoReasonStalled {
 		if a.bubaoWatchJudge(path, view, reason) {
 			return
 		}
@@ -411,7 +412,7 @@ func (a *App) bubaoJudgeAndImprove(path string, view mcpTaskView, reason string)
 	verdict, err := a.bubaoImproveJudge(ctx, bubaoImproveRequest{
 		Goal:     goal,
 		Result:   result,
-		Failed:   reason == bubaoReasonFailed,
+		Failed:   reason != bubaoReasonCompleted,
 		Attempts: attempts,
 		TaskName: taskName,
 	})
@@ -551,6 +552,11 @@ func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[str
 		payload[key] = value
 	}
 	a.emitEvent(EventBubaoTaskStatus, payload)
+	// The rich report follows: the conclusion, the complete answer and the
+	// delivered files. It carries the same task, run and reason, so the UI
+	// folds it into the bubble it already showed instead of raising a second
+	// one.
+	a.emitBubaoTaskReport(view, reason)
 }
 
 // bubaoWatchReportText 是汇报里给用户看的那句话。

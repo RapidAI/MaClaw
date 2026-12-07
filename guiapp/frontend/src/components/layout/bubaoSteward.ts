@@ -17,6 +17,7 @@ export type StewardKind =
     | 'pause'
     | 'command'
     | 'resume'
+    | 'improve'
     | 'create_task';
 
 export type StewardEffect =
@@ -29,7 +30,8 @@ export type StewardEffect =
     | 'manage_cloud'
     | 'manage_mbot'
     | 'command'
-    | 'resume';
+    | 'resume'
+    | 'improve';
 
 export type StewardFileKind = 'image' | 'document';
 
@@ -114,7 +116,7 @@ export interface BubaoModelChoice {
 
 const EFFECT_ALLOW: readonly StewardEffect[] = [
     'create_task', 'schedule', 'pause', 'delete', 'config',
-    'manage_local', 'manage_cloud', 'manage_mbot', 'command', 'resume',
+    'manage_local', 'manage_cloud', 'manage_mbot', 'command', 'resume', 'improve',
 ];
 
 const HUB_NAME_ALIASES = [
@@ -198,12 +200,23 @@ export function applyStewardTaskStatus(id: string, status: string) {
  *
  * 后端 watcher 独立于工作台窗口轮询：工作台关着的时候任务照样会跑完，
  * 跑完的那一条必须记下来，等用户再打开工作台时仍然看得见。 */
+/** 任务这一轮交付的一个文件。 */
+export interface StewardAttachment {
+    /** 文件名。 */
+    name: string;
+    /** 本机上的完整路径。 */
+    path: string;
+    /** 文件在别的机器上：本机打不开，只报个名字。 */
+    remote?: boolean;
+}
+
 export interface StewardReport {
     /** 任务目录（project path）。 */
     projectPath: string;
     /** 任务名。 */
     name: string;
-    /** 汇报原因：running / completed / failed / stalled / attention / cancelled。 */
+    /** 汇报原因：running / completed / failed / stalled / attention / cancelled /
+     * improved / unimprovable。 */
     reason: string;
     /** 后端 MCP 的原始状态词。 */
     mcpStatus: string;
@@ -213,6 +226,22 @@ export interface StewardReport {
     runId: string;
     /** 后端记录的结束时间（文本）。 */
     finishedAt?: string;
+    /** 已经试过几轮改进。 */
+    attempts?: number;
+    /** 改了什么：一句话，用户看得懂的那种。 */
+    summary?: string;
+    /** 每一轮改了什么，从早到晚。 */
+    history?: string[];
+    /** 差在哪：没达标的原因。 */
+    gap?: string;
+    /** 任务自己的完整回答：用户要的是结果，不是一句摘要。 */
+    body?: string;
+    /** 布宝自己写的结论：这段结果意味着什么。 */
+    conclusion?: string;
+    /** 这一轮交付的文件。 */
+    attachments?: StewardAttachment[];
+    /** 这是补发的富汇报（结论 + 完整回答 + 产出物）。 */
+    enriched?: boolean;
     /** 到达时间戳（毫秒）。 */
     at: number;
     /** 去重键：任务 + 轮次 + 原因。 */
@@ -228,12 +257,49 @@ interface StewardReportPayload {
     text?: unknown;
     run_id?: unknown;
     finished_at?: unknown;
+    attempts?: unknown;
+    summary?: unknown;
+    history?: unknown;
+    gap?: unknown;
+    body?: unknown;
+    conclusion?: unknown;
+    attachments?: unknown;
+    enriched?: unknown;
 }
 
 function stewardReportField(value: unknown): string {
     if (typeof value === "string") return value.trim();
     if (typeof value === "number" || typeof value === "boolean") return String(value);
     return "";
+}
+
+function stewardReportNumber(value: unknown): number {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function stewardReportHistory(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    return value.map((item) => stewardReportField(item)).filter((item) => item !== "");
+}
+
+/** 这一轮交付的文件。后端给的是 {name, path, remote?}。 */
+function stewardReportAttachments(value: unknown): StewardAttachment[] {
+    if (!Array.isArray(value)) return [];
+    const out: StewardAttachment[] = [];
+    const seen = new Set<string>();
+    for (const item of value) {
+        if (!item || typeof item !== "object") continue;
+        const source = item as { name?: unknown; path?: unknown; remote?: unknown };
+        const path = stewardReportField(source.path);
+        if (!path) continue;
+        const key = path.replace(/\\/g, "/").toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const name = stewardReportField(source.name) || path.split(/[/\\]/).filter(Boolean).pop() || path;
+        out.push({ name, path, remote: source.remote === true });
+    }
+    return out;
 }
 
 /** 把后端的事件载荷读成一条汇报。
@@ -264,6 +330,14 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
         text: stewardReportField(source.text),
         runId: stewardReportField(source.run_id),
         finishedAt: stewardReportField(source.finished_at),
+        attempts: stewardReportNumber(source.attempts),
+        summary: stewardReportField(source.summary),
+        history: stewardReportHistory(source.history),
+        gap: stewardReportField(source.gap),
+        body: stewardReportField(source.body),
+        conclusion: stewardReportField(source.conclusion),
+        attachments: stewardReportAttachments(source.attachments),
+        enriched: source.enriched === true,
         at: Date.now(),
         key: "",
     };
@@ -273,9 +347,13 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
 export function stewardReportBoardStatus(reason: string): string {
     switch (reason) {
     case "completed": return "已完成";
+    // 改进之后达标了：这轮的结果就是完成。
+    case "improved": return "已完成";
     case "failed": return "需要处理";
     case "stalled": return "需要处理";
     case "attention": return "需要处理";
+    // 试过了还是不行：要人去看。
+    case "unimprovable": return "需要处理";
     case "cancelled": return "已取消";
     default: return "";
     }
@@ -285,9 +363,11 @@ export function stewardReportBoardStatus(reason: string): string {
 export function stewardReportTone(reason: string): "done" | "attention" | "cancelled" | "running" {
     switch (reason) {
     case "completed": return "done";
+    case "improved": return "done";
     case "failed": return "attention";
     case "stalled": return "attention";
     case "attention": return "attention";
+    case "unimprovable": return "attention";
     case "cancelled": return "cancelled";
     default: return "running";
     }
@@ -308,13 +388,43 @@ export function stewardReportKey(report: StewardReport): string {
  * 了隐式契约 —— 先问后收，顺序一颠倒，未读角标会静默地再也不涨。
  * 同一条汇报被前端重复投递不算新的（后端已按 run+reason 去重过，这里是
  * 第二道保险）；没带任务目录的汇报一律不收。 */
+/** 同一件事的补充：结论、完整回答、产出物。
+ *
+ * 后端先发状态，再补发富汇报：同一个任务、同一轮、同一个原因。第二条
+ * 不是新消息，是第一条的后半截。空的那一边保留原来的值：状态先到，
+ * 富汇报后到，谁都不许把对方说的抹掉。 */
+function mergeStewardReport(base: StewardReport, next: StewardReport): StewardReport {
+    const merged: StewardReport = { ...base };
+    if (next.text) merged.text = next.text;
+    if (next.body) merged.body = next.body;
+    if (next.conclusion) merged.conclusion = next.conclusion;
+    if (next.attachments?.length) merged.attachments = next.attachments;
+    if (next.summary) merged.summary = next.summary;
+    if (next.gap) merged.gap = next.gap;
+    if (next.history?.length) merged.history = next.history;
+    if (next.attempts) merged.attempts = next.attempts;
+    if (next.finishedAt) merged.finishedAt = next.finishedAt;
+    if (next.enriched) merged.enriched = true;
+    return merged;
+}
+
 export function acceptStewardReport(report: StewardReport): boolean {
     const path = (report.projectPath || "").trim();
     if (!path) return false;
     const boardStatus = stewardReportBoardStatus(report.reason);
     // 同一轮、同一个原因只留一条。
     const key = stewardReportKey(report);
-    if (reports.some((item) => item.key === key)) return false;
+    const existingIndex = reports.findIndex((item) => item.key === key);
+    if (existingIndex >= 0) {
+        // 第二条不是新消息，是同一件事的后半截：后端先报状态，再补发结论、
+        // 完整回答和产出物。把它并进已经那一条，而不是再报一次。
+        const merged = mergeStewardReport(reports[existingIndex], report);
+        reports = reports.map((item, index) => (index === existingIndex ? merged : item));
+        // 布宝还没开口的那一条也要补上：它开口时说的应该是完整的那份。
+        pendingReports = [...pendingReports.filter((item) => item.key !== key), merged].slice(-20);
+        notify();
+        return false;
+    }
     const stored = { ...report, key, at: report.at || Date.now() };
     const next = [...reports, stored];
     // 只留最近的这些，旧的汇报不再占位置。
@@ -364,9 +474,8 @@ export function pendingStewardReportCount(): number {
  *
  * 这是布宝自己的话，不是系统提示：任务跑完了，是布宝去告诉用户，
  * 而不是让用户自己去任务列表里翻。 */
-export function stewardReportSentence(report: StewardReport, lang?: string): string {
+export function stewardReportStatusSentence(report: { name?: string; reason: string; summary?: string; attempts?: number; gap?: string }, lang?: string): string {
     const name = (report.name || "").trim();
-    const body = (report.text || "").trim();
     const quoted = name ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`) : "";
     let sentence = "";
     switch (report.reason) {
@@ -395,9 +504,56 @@ export function stewardReportSentence(report: StewardReport, lang?: string): str
             ? localizeText(lang, `${quoted} was cancelled.`, `${quoted}已取消。`, `${quoted}已取消。`)
             : localizeText(lang, "The task was cancelled.", "这项任务已取消。", "這項任務已取消。");
         break;
+    case "improved": {
+        const summary = (report.summary || "").trim();
+        const detail = summary
+            ? localizeText(
+                lang,
+                `I changed the command and ran it again — it worked: ${summary}`,
+                `我改了命令又跑了一遍，效果好了：${summary}`,
+                `我改了命令又跑了一遍，效果好了：${summary}`,
+            )
+            : localizeText(
+                lang,
+                "I changed the command and ran it again — it worked.",
+                "我改了命令又跑了一遍，效果好了。",
+                "我改了命令又跑了一遍，效果好了。",
+            );
+        const head = quoted
+            ? localizeText(lang, `${quoted} is done.`, `${quoted}完成了。`, `${quoted}完成了。`)
+            : localizeText(lang, "The task is done.", "任务完成了。", "任務完成了。");
+        sentence = head + " " + detail;
+        break;
+    }
+    case "unimprovable": {
+        const attempts = Math.max(0, Number(report.attempts || 0));
+        const gap = (report.gap || report.summary || "").trim();
+        const detail = attempts > 0
+            ? (gap
+                ? localizeText(lang, `I tried ${attempts} times and could not get it there: ${gap}`, `我试了 ${attempts} 次都没能改进：${gap}`, `我試了 ${attempts} 次都沒能改進：${gap}`)
+                : localizeText(lang, `I tried ${attempts} times and could not get it there.`, `我试了 ${attempts} 次都没能改进。`, `我試了 ${attempts} 次都沒能改進。`))
+            : (gap
+                ? localizeText(lang, `I could not improve it: ${gap}`, `我没能改进它：${gap}`, `我沒能改進它：${gap}`)
+                : localizeText(lang, "I could not improve it.", "我没能改进它。", "我沒能改進它。"));
+        const head = quoted
+            ? localizeText(lang, `${quoted} did not get there.`, `${quoted}的结果还是没达标。`, `${quoted}的結果還是沒達標。`)
+            : localizeText(lang, "The result did not get there.", "这个任务的结果还是没达标。", "這個任務的結果還是沒達標。");
+        sentence = head + " " + detail;
+        break;
+    }
     default:
         return "";
     }
+    return sentence;
+}
+
+/** 状态那一句，加上任务自己那一句结果。
+ *
+ * 归档和语音读的是这一份：先说结局，再把结果接上。 */
+export function stewardReportSentence(report: StewardReport, lang?: string): string {
+    const sentence = stewardReportStatusSentence(report, lang);
+    if (!sentence) return "";
+    const body = (report.text || "").trim();
     if (!body) return sentence;
     return sentence + "\n" + body;
 }
@@ -408,7 +564,7 @@ export function stewardReportSentence(report: StewardReport, lang?: string): str
  * 再来一条应用内提示就是同一件事说两遍。失败、停滞和"在等你"才是
  * 真正会安静下来的那种——不吭声就等于布宝交待完就不管了。 */
 export function stewardReportNeedsToast(reason: string): boolean {
-    return reason === "failed" || reason === "stalled" || reason === "attention";
+    return reason === "failed" || reason === "stalled" || reason === "attention" || reason === "unimprovable";
 }
 
 /** 应用内提示的语气。 */
@@ -435,6 +591,10 @@ export function stewardReportToastText(report: StewardReport, lang?: string): st
         return quoted
             ? localizeText(lang, `${quoted} is waiting for you.`, `${quoted}在等你处理。`, `${quoted}在等你處理。`)
             : localizeText(lang, "A task is waiting for you.", "有任务在等你处理。", "有任務在等你處理。");
+    case "unimprovable":
+        return quoted
+            ? localizeText(lang, `${quoted} did not get there and I could not improve it. Open it to see why.`, `${quoted}还是没达标，我也没能改进它，去看看原因。`, `${quoted}還是沒達標，我也沒能改進它，去看看原因。`)
+            : localizeText(lang, "A task did not get there and I could not improve it. Open it to see why.", "有任务还是没达标，我也没能改进它，去看看原因。", "有任務還是沒達標，我也沒能改進它，去看看原因。");
     default:
         return "";
     }
@@ -856,6 +1016,15 @@ function parseClock(text: string): { hour?: number; minute?: number } {
     return {};
 }
 
+/** The operator asks for the task to be better, not for a new task.
+ * "改进这个任务" is about the task that is already there. "优化代码" is
+ * not: that is work in its own right, so it stays a create_task. */
+function isImproveUtterance(text: string): boolean {
+    if (/再试一次|再試一次|再改一次|再来一次|再來一次|重做|\bimprove\b|\brefine\b|\bredo\b/i.test(text)) return true;
+    if (/改进|改進|再优化|再優化/.test(text) && /任务|任務|结果|結果|方案|它|这个|這個|那个|那個/.test(text)) return true;
+    return false;
+}
+
 function isCommandUtterance(text: string): boolean {
     if (/发命令|发一条命令/.test(text)) return true;
     if (/^命令[:：\s]/.test(text)) return true;
@@ -877,6 +1046,7 @@ function classify(text: string): StewardKind {
     if (/云端|雲端|\bcloud\b/i.test(text)) return 'manage_cloud';
     if (/本机|本地助手|本機|local agent/i.test(text)) return 'manage_local';
     if (/配置|设置|設定|\bsettings?\b|\bconfigure\b/i.test(text)) return 'config';
+    if (isImproveUtterance(text)) return 'improve';
     if (/暂停|暫停|\bpause\b/i.test(text)) return 'pause';
     if (isCommandUtterance(text)) return 'command';
     if (resumeUtterance(text)) return 'resume';
@@ -1168,6 +1338,13 @@ export function stewardFirstReply(
                 `命令我送到「${victim}」這個任務上了 —— 它自己接著辦。`,
             );
         }
+        case 'improve':
+            return localizeText(
+                lang,
+                'I will look at what the task produced, and have it try again if it falls short.',
+                '我去看看这个任务做出来的东西，不够就让它自己再改一次。',
+                '我去看看這個任務做出來的東西，不夠就讓它自己再改一次。',
+            );
         case 'resume':
             return localizeText(
                 lang,
@@ -1288,6 +1465,8 @@ function effectFor(kind: StewardKind): StewardEffect {
             return 'command';
         case 'resume':
             return 'resume';
+        case 'improve':
+            return 'improve';
         case 'manage_local':
             return 'manage_local';
         case 'manage_cloud':
@@ -1328,7 +1507,10 @@ export function commitStewardPlan(
     }
     // Do not append a row. A 进行中 command row has no project path, so the
     // next pause would treat it as the live task and leave the real one running.
-    if (plan.kind === 'command') {
+    // A command and an improvement both address a task that is already there.
+    // Neither appends a row: a row with no project path would be picked up by
+    // the next pause and leave the real task running.
+    if (plan.kind === 'command' || plan.kind === 'improve') {
         if (!latestStewardTaskWithPath()) return { effects: [], task: null };
         return { effects: [effect], task: null };
     }

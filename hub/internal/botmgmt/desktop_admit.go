@@ -838,9 +838,9 @@ func (s *Service) noteDesktopRunFailure(tenantID, userID, botID, runID, instance
 	s.persistDesktopState(tenantID)
 }
 
-// desktopRunStopReason is the reason a stop the person asked for leaves
+// DesktopRunStopReason is the reason a stop the person asked for leaves
 // behind. Such a stop must stay quiet: the person already knows.
-const desktopRunStopReason = "用户要求停止这轮任务"
+const DesktopRunStopReason = "用户要求停止这轮任务"
 
 // desktopRunFailureIsQuiet reports whether a run's reason says nothing the
 // reader did not already know. A stop the person asked for is quiet; a reason
@@ -850,7 +850,7 @@ func desktopRunFailureIsQuiet(reason string) bool {
 	if reason == "" {
 		return true
 	}
-	if strings.Contains(reason, desktopRunStopReason) {
+	if strings.Contains(reason, DesktopRunStopReason) {
 		return true
 	}
 	return strings.EqualFold(reason, "run cancelled")

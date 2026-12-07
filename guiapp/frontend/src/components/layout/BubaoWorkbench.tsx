@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { BubaoComposeReply, BubaoCreateTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoComposeReply, BubaoCreateTask, BubaoImproveTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
@@ -37,7 +37,6 @@ import {
     stewardCreatePrompt,
     stewardFileKind,
     stewardReportSentence,
-    stewardReportTone,
     stewardReplyIsComposable,
     stewardSessionKey,
     subscribeStewardReports,
@@ -59,7 +58,9 @@ import {
     getBubaoChatMessages,
     subscribeBubaoChat,
     updateBubaoChatMessage,
+    upsertBubaoChatReport,
 } from "./bubaoChat";
+import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
 import {
     loadBubaoVoiceReadback,
@@ -229,11 +230,9 @@ export function BubaoWorkbench({
             .filter((item) => item.text.trim() !== "");
         if (spoken.length === 0) return;
         for (const item of spoken) {
-            appendBubaoChatMessage(
-                "assistant",
-                item.text,
-                { reason: item.report.reason, projectPath: item.report.projectPath },
-            );
+            // 同一条汇报只占一个气泡：后端先报状态，再补发结论、完整回答和
+            // 产出物，第二次来的落回原来那个气泡，把内容补齐。
+            upsertBubaoChatReport(item.report, item.text);
         }
     }, [stewardReports, lang]);
 
@@ -426,6 +425,62 @@ export function BubaoWorkbench({
                         "這條命令沒有送達到任務，稍後再試一次。",
                     ));
                 }
+            }
+            return;
+        }
+        if (result.effects.includes("improve")) {
+            const victim = latestStewardTaskWithPath();
+            if (!victim?.projectPath) {
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    "There is no task to improve yet.",
+                    "还没有可以改进的任务。",
+                    "還沒有可以改進的任務。",
+                ));
+                return;
+            }
+            try {
+                // 布宝自己看结果、自己下改进命令：用户只管说"改进一下"。
+                const outcome = await BubaoImproveTask(victim.projectPath);
+                const summary = String(outcome?.summary || "").trim();
+                if (outcome?.sent) {
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        summary
+                            ? `I sent it a better command: ${summary}`
+                            : "I sent it a better command. It will run again.",
+                        summary
+                            ? `我给它送了一条更好的命令：${summary}`
+                            : "我给它送了一条更好的命令，它会再跑一遍。",
+                        summary
+                            ? `我給它送了一條更好的命令：${summary}`
+                            : "我給它送了一條更好的命令，它會再跑一遍。",
+                    ));
+                    return;
+                }
+                if (outcome?.satisfied) {
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        "It already meets the requirement, so there is nothing to improve.",
+                        "它已经满足要求了，没有要改的。",
+                        "它已經滿足要求了，沒有要改的。",
+                    ));
+                    return;
+                }
+                const gap = String(outcome?.gap || summary || "").trim();
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    gap ? `I could not improve it: ${gap}` : "I could not improve it.",
+                    gap ? `我没能改进它：${gap}` : "我没能改进它。",
+                    gap ? `我沒能改進它：${gap}` : "我沒能改進它。",
+                ));
+            } catch {
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    "The improvement did not go through. Try again shortly.",
+                    "改进没有送出去，稍后再试一次。",
+                    "改進沒有送出去，稍後再試一次。",
+                ));
             }
             return;
         }
@@ -713,6 +768,16 @@ export function BubaoWorkbench({
         setAttached((prev) => prev.filter((_, i) => i !== index));
     }
 
+    // 汇报卡片上的「亲自操作任务」：跳到这个任务的 agent 会话，
+    // 并把布宝的盖子收起来 —— 用户要看的是那个任务，不是这张卡片。
+    function openReportTask(projectPath: string) {
+        const path = (projectPath || "").trim();
+        if (!path) return;
+        EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
+        onOpenTask(path);
+        onClose();
+    }
+
     function activate(task: StewardTask) {
         let path = task.projectPath;
         if (!path) {
@@ -842,17 +907,24 @@ export function BubaoWorkbench({
                             </>
                         ) : null}
                         {chatMessages.map((bubble) => (
-                            <p
-                                key={bubble.id}
-                                className="bubao-bubble"
-                                data-role={bubble.role}
-                                data-testid={bubble.report ? "bubao-report" : bubble.role === "assistant" ? "bubao-reply" : "bubao-user"}
-                                data-host-authored="false"
-                                data-reason={bubble.report?.reason}
-                                data-tone={bubble.report ? stewardReportTone(bubble.report.reason) : undefined}
-                            >
-                                {bubble.text}
-                            </p>
+                            bubble.report ? (
+                                <BubaoReportCard
+                                    key={bubble.id}
+                                    report={bubble.report}
+                                    lang={lang}
+                                    onOpenTask={openReportTask}
+                                />
+                            ) : (
+                                <p
+                                    key={bubble.id}
+                                    className="bubao-bubble"
+                                    data-role={bubble.role}
+                                    data-testid={bubble.role === "assistant" ? "bubao-reply" : "bubao-user"}
+                                    data-host-authored="false"
+                                >
+                                    {bubble.text}
+                                </p>
+                            )
                         ))}
                     </div>
                     <div className="bubao-composer">

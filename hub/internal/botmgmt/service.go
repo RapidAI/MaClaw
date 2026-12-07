@@ -1157,7 +1157,11 @@ func (s *Service) stopInstanceRuns(ctx context.Context, rec record, token, insta
 			continue
 		}
 		cancelPath := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID) + "/cancel"
-		if err := s.doAuth(ctx, rec, token, http.MethodPost, cancelPath, nil, nil); err != nil && !runAlreadyStopped(err) {
+		// The instance is going away, so the run stops with it. The reason
+		// goes with the stop: "run cancelled" alone says nothing about why
+		// the work ended (2026-12-07, Bot 2).
+		cancelBody := map[string]string{"reason": "机器人实例已删除，这轮任务随之结束"}
+		if err := s.doAuth(ctx, rec, token, http.MethodPost, cancelPath, cancelBody, nil); err != nil && !runAlreadyStopped(err) {
 			if first == nil {
 				first = err
 			}

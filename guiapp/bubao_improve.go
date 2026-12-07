@@ -73,11 +73,21 @@ type bubaoImproveRequest struct {
 	TaskName string `json:"task_name"`
 }
 
+var (
+	// bubaoImproveJudgeFn replaces the judgment call in tests.
+	bubaoImproveJudgeFn func(a *App, ctx context.Context, req bubaoImproveRequest) (bubaoImproveVerdict, error)
+	// bubaoImproveSendFn replaces the command send in tests.
+	bubaoImproveSendFn func(a *App, path, command string) error
+)
+
 // bubaoImproveJudge asks the model whether the result meets the requirement,
 // and what to do about it when it does not.
 func (a *App) bubaoImproveJudge(ctx context.Context, req bubaoImproveRequest) (bubaoImproveVerdict, error) {
 	if strings.TrimSpace(req.Goal) == "" {
 		return bubaoImproveVerdict{}, errors.New("没有可比的要求")
+	}
+	if bubaoImproveJudgeFn != nil {
+		return bubaoImproveJudgeFn(a, ctx, req)
 	}
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
@@ -177,6 +187,9 @@ func (a *App) bubaoImproveSend(path, command string) error {
 	if command == "" {
 		return errors.New("改进命令是空的")
 	}
+	if bubaoImproveSendFn != nil {
+		return bubaoImproveSendFn(a, path, command)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := a.mcpSendCommand(ctx, path, command, "", "", false); err != nil {
@@ -211,6 +224,10 @@ func (a *App) BubaoImproveTask(projectPath string) (map[string]any, error) {
 	view, err := a.mcpGetTask(ctx, path, "")
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(view.Status) == mcpStatusRunning {
+		// 还在跑就没有结果：半截结果拿去和用户的要求比，比出来的结论是假的。
+		return nil, errors.New("这个任务还在跑，跑完了再改进")
 	}
 	result := strings.TrimSpace(view.Text)
 	if result == "" {

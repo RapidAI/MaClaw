@@ -1,0 +1,550 @@
+package guiapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+)
+
+// 布宝的任务自我改进。
+//
+// 改进是布宝自己的活：结果不满足用户当初的要求时，它自己判断、自己下一条
+// 改进命令、让任务再跑一遍。测试把判断和送命令都替掉，所以这里不碰模型、
+// 不碰真的任务，只钉住三件事：什么时候动手、动手几轮、试完了怎么报告。
+
+// bubaoEventCollector 收集 watcher 推给前端的事件。
+//
+// 富汇报（bubao_report.go）在自己的 goroutine 里补发一条同名事件，所以收集
+// 器用锁保护，并且把普通汇报和富汇报分开数：一条任务一轮只应该有一条普通
+// 汇报，富汇报是同一件事的补充，不是第二条消息。
+type bubaoEventCollector struct {
+	mu       sync.Mutex
+	payloads []map[string]any
+}
+
+func (c *bubaoEventCollector) add(payload map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.payloads = append(c.payloads, payload)
+}
+
+// reports 返回普通汇报（不带 enriched 标记的那一条）。
+func (c *bubaoEventCollector) reports() []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []map[string]any
+	for _, payload := range c.payloads {
+		if enriched, _ := payload["enriched"].(bool); enriched {
+			continue
+		}
+		out = append(out, payload)
+	}
+	return out
+}
+
+// newBubaoTestApp 造一个只够跑 watcher 的 App。
+//
+// 空的 home 有两个用处：读不到任何 provider，汇报里的模型调用因此不会真的
+// 发出去；数据目录落在临时目录里，测试不会碰到用户自己的任务记录。
+//
+// 富汇报要读会话历史，裸 App 服务不了——真读的话它会把整套交互基建（模型、
+// embedding）在测试里拉起来。所以这里让它读不到东西。
+func newBubaoTestApp(t *testing.T) (*App, *bubaoEventCollector) {
+	t.Helper()
+	resetBubaoWatch(t)
+	app := &App{}
+	app.testHomeDir = t.TempDir()
+	collector := &bubaoEventCollector{}
+	app.testEmit = func(name string, data ...interface{}) {
+		if name != EventBubaoTaskStatus || len(data) == 0 {
+			return
+		}
+		payload, ok := data[0].(map[string]any)
+		if !ok {
+			return
+		}
+		collector.add(payload)
+	}
+	original := bubaoReportHistoryFunc
+	bubaoReportHistoryFunc = func(a *App, path string) []ProjectConversationHistoryItem { return nil }
+	t.Cleanup(func() { bubaoReportHistoryFunc = original })
+	return app, collector
+}
+
+// stubBubaoImprove 把判断和送命令都替掉。
+func stubBubaoImprove(t *testing.T, judge func(req bubaoImproveRequest) (bubaoImproveVerdict, error), send func(path, command string) error) {
+	t.Helper()
+	originalJudge := bubaoImproveJudgeFn
+	originalSend := bubaoImproveSendFn
+	t.Cleanup(func() {
+		bubaoImproveJudgeFn = originalJudge
+		bubaoImproveSendFn = originalSend
+	})
+	bubaoImproveJudgeFn = func(a *App, ctx context.Context, req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+		return judge(req)
+	}
+	bubaoImproveSendFn = func(a *App, path, command string) error {
+		return send(path, command)
+	}
+}
+
+// registerBubaoTask 登记一项被观察的任务，并记下用户当初的要求。
+func registerBubaoTask(t *testing.T, app *App, path, name, goal, status, runID, text, taskErr string) {
+	t.Helper()
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: path,
+		Name:        name,
+		Status:      status,
+		RunID:       runID,
+		Text:        text,
+		Error:       taskErr,
+	})
+	bubaoWatchTask(path, name)
+	if goal != "" {
+		bubaoWatchGoal(path, goal)
+	}
+}
+
+// waitForBubaoAttempts 等改进轮次记上。判断在别的 goroutine 里跑，测试不能
+// 假设它已经结束。
+func waitForBubaoAttempts(t *testing.T, path string, want int, within time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if bubaoWatchAttempts(path) == want {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// TestParseBubaoImproveVerdictReadsTheJudge 裁判的 JSON 要读得对：差在哪、
+// 下一条命令是什么、给用户的一句话。
+func TestParseBubaoImproveVerdictReadsTheJudge(t *testing.T) {
+	raw := `{"satisfied": false, "gap": "指标只到 85%", "command": "把并发调到 16 再跑一遍", "summary": "我把并发调大了"}`
+	verdict, err := parseBubaoImproveVerdict(raw, false)
+	if err != nil {
+		t.Fatalf("verdict: %v", err)
+	}
+	if verdict.Satisfied {
+		t.Fatal("a result that falls short is not satisfied")
+	}
+	if verdict.Gap != "指标只到 85%" {
+		t.Fatalf("gap = %q", verdict.Gap)
+	}
+	if verdict.Command != "把并发调到 16 再跑一遍" {
+		t.Fatalf("command = %q", verdict.Command)
+	}
+	if verdict.Summary != "我把并发调大了" {
+		t.Fatalf("summary = %q", verdict.Summary)
+	}
+}
+
+// TestParseBubaoImproveVerdictTreatsAFailureAsUnsatisfied 失败永远不是达标：
+// 裁判说达标也不算。
+func TestParseBubaoImproveVerdictTreatsAFailureAsUnsatisfied(t *testing.T) {
+	verdict, err := parseBubaoImproveVerdict(`{"satisfied": true, "summary": "应该没问题"}`, true)
+	if err != nil {
+		t.Fatalf("verdict: %v", err)
+	}
+	if verdict.Satisfied {
+		t.Fatal("a failed round is never satisfied")
+	}
+}
+
+// TestParseBubaoImproveVerdictRejectsAnAnswerWithoutJSON 读不出 JSON 就老实
+// 报错：不能猜一个结论出来。
+func TestParseBubaoImproveVerdictRejectsAnAnswerWithoutJSON(t *testing.T) {
+	if _, err := parseBubaoImproveVerdict("我觉得还行吧", false); err == nil {
+		t.Fatal("an answer without JSON must be an error")
+	}
+}
+
+// TestBubaoJudgeAndImproveSendsABetterCommandAndStaysQuiet 结果不达标时布宝
+// 自己下一条更好的命令，并让任务再跑一遍——这一轮不汇报：用户不用盯着。
+func TestBubaoJudgeAndImproveSendsABetterCommandAndStaysQuiet(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/perf"
+	registerBubaoTask(t, app, path, "性能任务", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			if req.Goal != "性能指标要达到 90%" {
+				t.Errorf("goal = %q", req.Goal)
+			}
+			if req.Failed {
+				t.Errorf("a completed round is not a failed one")
+			}
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我把并发调大了",
+			}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	view := mcpTaskView{ProjectPath: path, Name: "性能任务", Status: mcpStatusCompleted, RunID: "run-1", Text: "吞吐 85%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	select {
+	case command := <-sent:
+		if command != "把并发调到 16 再跑一遍" {
+			t.Fatalf("command = %q", command)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the improvement command never went out")
+	}
+	if attempts := bubaoWatchAttempts(path); attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+	if reports := collector.reports(); len(reports) != 0 {
+		t.Fatalf("an intermediate round must stay quiet, got %v", reports)
+	}
+}
+
+// TestBubaoJudgeAndImproveReportsTheResultWhenTheJudgeFails 判断不了的时候
+// 不能让用户什么都听不到：任务跑完了就是跑完了，照实汇报。
+func TestBubaoJudgeAndImproveReportsTheResultWhenTheJudgeFails(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/judgeless"
+	registerBubaoTask(t, app, path, "判不了的活", "把周报整理出来", mcpStatusCompleted, "run-1", "周报写好了", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{}, errors.New("模型没答上来")
+		},
+		func(p, command string) error {
+			t.Errorf("no command may go out when the judge failed")
+			return nil
+		})
+	view := mcpTaskView{ProjectPath: path, Name: "判不了的活", Status: mcpStatusCompleted, RunID: "run-1", Text: "周报写好了"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("the user must still hear the result, got %d reports", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonCompleted {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonCompleted)
+	}
+}
+
+// TestBubaoJudgeAndImproveReportsUnimprovableAfterTheRoundsRunOut 试完了还是
+// 不行：诚实报告结果与改不动的原因，不再偷偷试。
+func TestBubaoJudgeAndImproveReportsUnimprovableAfterTheRoundsRunOut(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/stubborn"
+	registerBubaoTask(t, app, path, "改不动的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	for i := 0; i < bubaoImproveMaxRounds; i++ {
+		bubaoWatchRecordAttempt(path, bubaoImproveVerdict{Summary: fmt.Sprintf("第 %d 次", i+1)})
+	}
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "并发调到 32 也只有 85%",
+				Command:   "再试一次",
+				Summary:   "还是没到",
+			}, nil
+		},
+		func(p, command string) error {
+			t.Errorf("the rounds are used up, no command may go out")
+			return nil
+		})
+	view := mcpTaskView{ProjectPath: path, Name: "改不动的活", Status: mcpStatusCompleted, RunID: "run-1", Text: "吞吐 85%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one honest report", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonUnimprovable {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonUnimprovable)
+	}
+	attempts, ok := reports[0]["attempts"].(int)
+	if !ok || attempts != bubaoImproveMaxRounds {
+		t.Fatalf("attempts = %v, want %d", reports[0]["attempts"], bubaoImproveMaxRounds)
+	}
+	if gap, _ := reports[0]["gap"].(string); gap != "并发调到 32 也只有 85%" {
+		t.Fatalf("gap = %v", reports[0]["gap"])
+	}
+}
+
+// TestBubaoJudgeAndImproveReportsImprovedAfterTheRetryWorks 改过之后达标了：
+// 告诉用户改了什么、效果好了。
+func TestBubaoJudgeAndImproveReportsImprovedAfterTheRetryWorks(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/improved"
+	registerBubaoTask(t, app, path, "改好了的活", "性能指标要达到 90%", mcpStatusCompleted, "run-2", "吞吐 93%", "")
+	bubaoWatchRecordAttempt(path, bubaoImproveVerdict{Summary: "我把并发调大了"})
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			if req.Attempts != 1 {
+				t.Errorf("attempts = %d, want 1", req.Attempts)
+			}
+			return bubaoImproveVerdict{Satisfied: true, Summary: "这次到了"}, nil
+		},
+		func(p, command string) error {
+			t.Errorf("a satisfied result needs no command")
+			return nil
+		})
+	view := mcpTaskView{ProjectPath: path, Name: "改好了的活", Status: mcpStatusCompleted, RunID: "run-2", Text: "吞吐 93%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one report", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonImproved {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproved)
+	}
+	if summary, _ := reports[0]["summary"].(string); summary != "我把并发调大了" {
+		t.Fatalf("summary = %v, want what changed", reports[0]["summary"])
+	}
+}
+
+// TestBubaoJudgeAndImproveDoesNotCountACommandThatFailedToGoOut 命令没送出去
+// 就不算一次改进：否则「试了 N 次」是假的。
+func TestBubaoJudgeAndImproveDoesNotCountACommandThatFailedToGoOut(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/unsent"
+	registerBubaoTask(t, app, path, "送不出去的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我改了并发",
+			}, nil
+		},
+		func(p, command string) error {
+			return errors.New("任务不接这条命令")
+		})
+	view := mcpTaskView{ProjectPath: path, Name: "送不出去的活", Status: mcpStatusCompleted, RunID: "run-1", Text: "吞吐 85%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	if attempts := bubaoWatchAttempts(path); attempts != 0 {
+		t.Fatalf("attempts = %d, want 0", attempts)
+	}
+	reports := collector.reports()
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonUnimprovable {
+		t.Fatalf("reports = %v, want one unimprovable report", reports)
+	}
+}
+
+// TestBubaoWatchCheckJudgesATaskThatFallsShort watcher 自己会发现结果不达标，
+// 自己改进，用户不用盯着。
+func TestBubaoWatchCheckJudgesATaskThatFallsShort(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/judged"
+	registerBubaoTask(t, app, path, "要判的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我把并发调大了",
+			}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	app.bubaoWatchCheck(path)
+	select {
+	case command := <-sent:
+		if command != "把并发调到 16 再跑一遍" {
+			t.Fatalf("command = %q", command)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher never sent an improvement command")
+	}
+	if !waitForBubaoAttempts(t, path, 1, 3*time.Second) {
+		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
+	}
+	if reports := collector.reports(); len(reports) != 0 {
+		t.Fatalf("the watcher must stay quiet this round, got %v", reports)
+	}
+}
+
+// TestBubaoWatchCheckSkipsTheJudgeWithoutARecordedGoal 没有记下用户的要求
+// 就没有什么可比：没有可比就不判断，任务照常汇报。
+func TestBubaoWatchCheckSkipsTheJudgeWithoutARecordedGoal(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/nogoal"
+	registerBubaoTask(t, app, path, "没有要求的活", "", mcpStatusCompleted, "run-1", "做完了", "")
+	judged := make(chan struct{}, 1)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			judged <- struct{}{}
+			return bubaoImproveVerdict{Satisfied: true}, nil
+		},
+		func(p, command string) error { return nil })
+	app.bubaoWatchCheck(path)
+	select {
+	case <-judged:
+		t.Fatal("a task without a recorded requirement has nothing to be measured against")
+	default:
+	}
+	reports := collector.reports()
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonCompleted {
+		t.Fatalf("reports = %v, want one plain completion report", reports)
+	}
+}
+
+// TestBubaoWatchCheckJudgesAStalledRound 停滞也是没达标：它没有结果，改进
+// 命令比干看着强。
+func TestBubaoWatchCheckJudgesAStalledRound(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/stalled"
+	registerBubaoTask(t, app, path, "卡住的活", "把周报整理出来", mcpStatusFailed, "run-1", "", errMCPRunStalled.Error())
+	seen := make(chan bubaoImproveRequest, 1)
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			seen <- req
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "卡住了",
+				Command:   "先看看数据目录在哪",
+				Summary:   "我换了条路",
+			}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	app.bubaoWatchCheck(path)
+	select {
+	case req := <-seen:
+		if !req.Failed {
+			t.Fatal("a stalled round is a failed round")
+		}
+		if req.Goal != "把周报整理出来" {
+			t.Fatalf("goal = %q", req.Goal)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher never judged the stalled round")
+	}
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher never sent an improvement command for the stalled round")
+	}
+	if reports := collector.reports(); len(reports) != 0 {
+		t.Fatalf("the watcher must stay quiet this round, got %v", reports)
+	}
+}
+
+// TestBubaoImproveTaskSendsAnImprovementOnDemand 用户自己说「改进这个任务」
+// 时，布宝照样自己判断、自己下一条命令。
+func TestBubaoImproveTaskSendsAnImprovementOnDemand(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	path := "D:/tasks/manual"
+	registerBubaoTask(t, app, path, "手动改进的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我把并发调大了",
+			}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	outcome, err := app.BubaoImproveTask(path)
+	if err != nil {
+		t.Fatalf("improve: %v", err)
+	}
+	if outcome["sent"] != true {
+		t.Fatalf("sent = %v, want true", outcome["sent"])
+	}
+	if outcome["command"] != "把并发调到 16 再跑一遍" {
+		t.Fatalf("command = %v", outcome["command"])
+	}
+	select {
+	case command := <-sent:
+		if command != "把并发调到 16 再跑一遍" {
+			t.Fatalf("command = %q", command)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the improvement command never went out")
+	}
+	if attempts := bubaoWatchAttempts(path); attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
+
+// TestBubaoImproveTaskSaysItIsAlreadyGoodEnough 已经达标了就不用改：用户
+// 要的是省注意力，不是多一次任务运行。
+func TestBubaoImproveTaskSaysItIsAlreadyGoodEnough(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	path := "D:/tasks/goodenough"
+	registerBubaoTask(t, app, path, "够好了的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 94%", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{Satisfied: true, Summary: "已经达标"}, nil
+		},
+		func(p, command string) error {
+			t.Errorf("a satisfied task needs no command")
+			return nil
+		})
+	outcome, err := app.BubaoImproveTask(path)
+	if err != nil {
+		t.Fatalf("improve: %v", err)
+	}
+	if outcome["sent"] != false {
+		t.Fatalf("sent = %v, want false", outcome["sent"])
+	}
+	if outcome["satisfied"] != true {
+		t.Fatalf("satisfied = %v, want true", outcome["satisfied"])
+	}
+	if attempts := bubaoWatchAttempts(path); attempts != 0 {
+		t.Fatalf("attempts = %d, want 0", attempts)
+	}
+}
+
+// TestBubaoImproveTaskNeedsATaskBubaoKnows 没有交待过的任务布宝改进不了：
+// 它连用户当初的要求都没有。
+func TestBubaoImproveTaskNeedsATaskBubaoKnows(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	if _, err := app.BubaoImproveTask("D:/tasks/unknown"); err == nil {
+		t.Fatal("an unknown task must be refused")
+	}
+}
+
+// TestBubaoImproveTaskNeedsARecordedRequirement 没有记下用户的要求就没有尺子，
+// 没有尺子就没有「没达标」这回事。
+func TestBubaoImproveTaskNeedsARecordedRequirement(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	path := "D:/tasks/nogoal-manual"
+	registerBubaoTask(t, app, path, "没要求的活", "", mcpStatusCompleted, "run-1", "做完了", "")
+	if _, err := app.BubaoImproveTask(path); err == nil {
+		t.Fatal("without a recorded requirement there is nothing to compare against")
+	}
+}
+
+// TestBubaoImproveTaskRefusesToJudgeARunningTask 还在跑的任务没有结果可改：
+// 半截结果拿去和用户的要求比，比出来的结论是假的。
+func TestBubaoImproveTaskRefusesToJudgeARunningTask(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	path := "D:/tasks/running"
+	registerBubaoTask(t, app, path, "还在跑的活", "性能指标要达到 90%", mcpStatusRunning, "run-1", "跑到一半", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			t.Errorf("a running task must not be judged")
+			return bubaoImproveVerdict{Satisfied: true}, nil
+		},
+		func(p, command string) error { return nil })
+	if _, err := app.BubaoImproveTask(path); err == nil {
+		t.Fatal("a running task has no result to improve yet")
+	}
+}
