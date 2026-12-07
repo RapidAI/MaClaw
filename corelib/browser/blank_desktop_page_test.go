@@ -74,17 +74,60 @@ func TestPickSiteTabSkipsAnotherRunsTab(t *testing.T) {
 // The note only applies once the run has opened a site: a fresh session on
 // the start tab is normal and must stay quiet.
 func TestDesktopBlankPageNoteNeedsASite(t *testing.T) {
-	if note := desktopBlankPageNoteFor("about:blank", ""); note != "" {
+	if note := desktopBlankPageNoteFor("about:blank", "", blankPageState{}); note != "" {
 		t.Fatalf("a session that never navigated must stay quiet: %q", note)
 	}
-	if note := desktopBlankPageNoteFor("https://www.jd.com/", "jd.com"); note != "" {
+	if note := desktopBlankPageNoteFor("https://www.jd.com/", "jd.com", blankPageState{}); note != "" {
 		t.Fatalf("a real page must stay quiet: %q", note)
 	}
-	note := desktopBlankPageNoteFor("about:blank", "jd.com")
-	if !strings.Contains(note, "request_takeover") {
-		t.Fatalf("the blank page note must hand the window to the person: %q", note)
+}
+
+// The advice has to follow what is true: telling the run not to navigate on
+// a page whose site is gone strands it, and telling it to navigate on a page
+// that holds the site starts the reload loop.
+func TestDesktopBlankPageNoteFollowsTheSite(t *testing.T) {
+	// The site is open in another tab the run may not move to.
+	elsewhere := desktopBlankPageNoteFor("about:blank", "jd.com", blankPageState{SiteTabFound: true})
+	if !strings.Contains(elsewhere, "Do not navigate again") {
+		t.Fatalf("the site is elsewhere, the run must not reload it: %q", elsewhere)
 	}
-	if !strings.Contains(note, "Do not navigate again") {
-		t.Fatalf("the blank page note must stop the reload loop: %q", note)
+	// The site is gone: navigating again is the way back.
+	gone := desktopBlankPageNoteFor("about:blank", "jd.com", blankPageState{})
+	if !strings.Contains(gone, "Navigating again") {
+		t.Fatalf("a gone site must be reachable again: %q", gone)
+	}
+	// The retries ran out: the person has to look.
+	tired := desktopBlankPageNoteFor("about:blank", "jd.com", blankPageState{Retries: desktopBlankRetryLimit})
+	if !strings.Contains(tired, "Stop navigating") {
+		t.Fatalf("the run must stop reloading and ask the person: %q", tired)
+	}
+	// The run moved to the tab that holds the site and that tab is empty
+	// too: the site itself is not serving the run.
+	moved := desktopBlankPageNoteFor("about:blank", "jd.com", blankPageState{Moved: true, SiteTabFound: true})
+	if !strings.Contains(moved, "the site itself is not serving") {
+		t.Fatalf("an empty site page must say so: %q", moved)
+	}
+	// request_takeover is a desktop action: it must not be named in a
+	// session that no desktop run owns.
+	if strings.Contains(gone, "request_takeover") {
+		t.Fatalf("a session without a desktop run must not name a desktop action: %q", gone)
+	}
+	desktop := desktopBlankPageNoteFor("about:blank", "jd.com", blankPageState{Desktop: true})
+	if !strings.Contains(desktop, "request_takeover") {
+		t.Fatalf("a desktop run must be able to hand the window over: %q", desktop)
+	}
+}
+
+// A stale tab the ledger never saw must not outrank the tab the run owns.
+func TestPickSiteTabPrefersTheRunsOwnTab(t *testing.T) {
+	NoteRunTab("bot-y", "run-mine", "tab-mine")
+	t.Cleanup(func() { EndRunTabs("run-mine") })
+	pages := []TargetInfo{
+		{ID: "blank", Type: "page", URL: "about:blank"},
+		{ID: "tab-stale", Type: "page", URL: "https://www.jd.com/stale"},
+		{ID: "tab-mine", Type: "page", URL: "https://www.jd.com/mine"},
+	}
+	if got := pickSiteTab(pages, "blank", "jd.com", "run-mine"); got != "tab-mine" {
+		t.Fatalf("the run's own tab must win over a stale one, got %q", got)
 	}
 }

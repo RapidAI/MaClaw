@@ -330,14 +330,16 @@ func desktopSecondBrowserProgram(base string) bool {
 var desktopBrowserLaunchWrappers = map[string]bool{
 	"sudo": true, "nohup": true, "command": true, "exec": true, "env": true,
 	"timeout": true, "nice": true, "ionice": true, "setsid": true,
-	"stdbuf": true, "taskset": true, "xvfb-run": true,
+	"stdbuf": true, "taskset": true, "xvfb-run": true, "xargs": true,
 }
 
 // desktopWrapperValueFlags take a value, so the value is skipped with
 // them. Each wrapper has its own: sudo -u root skips the user, while
 // command -p takes no value and the program follows it directly.
 var desktopWrapperValueFlags = map[string]map[string]bool{
-	"sudo":     {"-u": true, "-g": true, "-m": true, "-C": true, "--user": true, "--group": true, "--chdir": true},
+	// sudo -m is --preserve-env: a flag, not a value. Leaving it out
+	// keeps the program name in front of the matcher.
+	"sudo":     {"-u": true, "-g": true, "-C": true, "--user": true, "--group": true, "--chdir": true},
 	"env":      {"-u": true, "-C": true, "-S": true, "--chdir": true},
 	"timeout":  {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
 	"nice":     {"-n": true, "--adjustment": true},
@@ -348,8 +350,10 @@ var desktopWrapperValueFlags = map[string]map[string]bool{
 }
 
 // desktopBrowserHarmlessFlags only report the version or the help.
+// They are Chromium's long flags: "-v" and "-h" are not its version and help
+// flags, so "chromium -v https://x" starts a browser.
 var desktopBrowserHarmlessFlags = map[string]bool{
-	"--version": true, "-v": true, "--help": true, "-h": true,
+	"--version": true, "--help": true,
 }
 
 // desktopRefuseBrowserLaunch rejects a shell command that starts a second
@@ -390,15 +394,22 @@ func desktopSegmentStartsBrowser(segment string) bool {
 	}
 	base := desktopProgramBase(fields[0])
 	if desktopSecondBrowserProgram(base) {
-		if len(fields) > 1 && desktopBrowserHarmlessFlags[fields[1]] {
+		// Only a program that was asked for its version or its help and
+		// nothing else prints and exits. "chromium --version https://x"
+		// still opens a browser.
+		if len(fields) == 2 && desktopBrowserHarmlessFlags[fields[1]] {
 			return false
 		}
 		return true
 	}
-	// sh -c "chromium ..." starts a browser too.
+	// sh -c "chromium ..." starts a browser too. The flag may be bundled:
+	// "bash -lc", "sh -ec".
 	if base == "bash" || base == "sh" || base == "zsh" {
 		for i, field := range fields {
-			if field == "-c" && i+1 < len(fields) {
+			if i == 0 || !desktopShellCommandFlag(field) {
+				continue
+			}
+			if i+1 < len(fields) {
 				return desktopCommandStartsBrowser(fields[i+1])
 			}
 		}
@@ -443,8 +454,21 @@ func desktopCommandSubstitutions(segment string) []string {
 	return payloads
 }
 
+// desktopShellCommandFlag reports whether a shell flag asks for the command
+// to run: "-c", and the bundled forms like "-lc" or "-ec". A long option
+// ("--norc") is a name, not a flag cluster.
+func desktopShellCommandFlag(field string) bool {
+	if len(field) < 2 || field[0] != '-' || field[1] == '-' {
+		return false
+	}
+	return strings.ContainsRune(field[1:], 'c')
+}
+
 // desktopSkipWrappers drops the wrappers and their arguments, so the program
 // the command really runs comes first.
+//
+// A wrapper can follow another wrapper: "sudo env chromium" runs chromium,
+// and so does "nohup setsid chromium".
 func desktopSkipWrappers(fields []string) []string {
 	for len(fields) > 0 {
 		base := desktopProgramBase(fields[0])
@@ -453,6 +477,7 @@ func desktopSkipWrappers(fields []string) []string {
 		}
 		valueFlags := desktopWrapperValueFlags[base]
 		fields = fields[1:]
+	skipArgs:
 		for len(fields) > 0 {
 			field := fields[0]
 			switch {
@@ -464,10 +489,12 @@ func desktopSkipWrappers(fields []string) []string {
 				}
 			case strings.HasPrefix(field, "-"):
 				fields = fields[1:]
-			case desktopIsAssignment(field), desktopIsNumber(field):
+			case desktopIsAssignment(field), desktopIsNumber(field), desktopIsDuration(field):
 				fields = fields[1:]
 			default:
-				return fields
+				// Another wrapper may follow: keep looking for the
+				// program the command really runs.
+				break skipArgs
 			}
 		}
 	}
@@ -506,6 +533,26 @@ func desktopIsNumber(field string) bool {
 		}
 	}
 	return true
+}
+
+// desktopIsDuration reports a timeout argument: "60", "60s", "5m".
+func desktopIsDuration(field string) bool {
+	if field == "" {
+		return false
+	}
+	digits := 0
+	for i, r := range field {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == 's' || r == 'm' || r == 'h' || r == 'd':
+			// The unit closes the argument and nothing follows it.
+			return i == digits && digits > 0
+		default:
+			return false
+		}
+	}
+	return digits > 0
 }
 
 // desktopShellSegments splits a command at the operators that start a new

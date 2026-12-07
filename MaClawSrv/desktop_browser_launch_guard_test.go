@@ -33,6 +33,23 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 		"echo ok; chromium https://m.jd.com",
 		"echo $(chromium https://www.jd.com)",
 		"echo `chromium https://www.jd.com`",
+		// The shapes the second review found: a wrapper that eats the
+		// program name, a wrapper behind a wrapper, a bundled shell flag,
+		// and a version flag in front of a URL.
+		"sudo -m chromium https://www.jd.com",
+		"sudo env chromium https://www.jd.com",
+		"sudo -u root env chromium https://www.jd.com",
+		"nohup setsid chromium https://www.jd.com",
+		"env timeout 60 chromium https://www.jd.com",
+		"timeout 60s chromium https://www.jd.com",
+		"timeout 5m chromium https://www.jd.com",
+		"xargs chromium https://www.jd.com",
+		"bash -lc \"chromium https://www.jd.com\"",
+		"sh -lc \"chromium --user-data-dir=/tmp/x https://m.jd.com\"",
+		"nohup bash -lc \"chromium --user-data-dir=/tmp/x https://m.jd.com\" &",
+		"chromium --version https://www.jd.com",
+		"chromium --help https://www.jd.com",
+		"chromium -v https://www.jd.com",
 	} {
 		if err := desktopRefuseBrowserLaunch(cmd); err == nil {
 			t.Fatalf("%q was not refused", cmd)
@@ -51,6 +68,7 @@ func TestDesktopRefuseBrowserLaunch(t *testing.T) {
 		"grep 'chromium started' /var/log/app.log",
 		"chromium --version",
 		"chromium --help",
+		"find . -name '*.log' | xargs rm",
 		"ls -la /tmp/jdtest",
 		"wmctrl -a chromium",
 		"echo hello",

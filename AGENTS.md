@@ -3859,7 +3859,30 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   输入的登录表单**上就交还窗口，违反仓库规矩「登录页本身不等于接管」
   （`corelib/browser/playbook.go`）。登录/扫码是**人**的动作，由桌面层把 page flags 转成
   一次结构化提问（`MaClawSrv/desktop_runtime.go`）；浏览器层只保留空白页那一条提示
-  （`desktopBlankPageNote`：不要再导航、不要自启浏览器、该请人看一眼）。
+  （`desktopBlankPageNoteFor`）。
+- **守门员要按「命令位」追到底，不能只剥一层包装器**（2026-12-07 第二轮复核
+  抓到的四个 MAJOR）：`desktopSkipWrappers` 原来遇到第一个非选项就返回，于是
+  `sudo env chromium`、`nohup setsid chromium`、`env timeout 60 chromium` 全放行；
+  `sudo -m`（= `--preserve-env`）被当成取值选项，把程序名吃掉了；`timeout 60s`
+  的时长不是数字；`bash -lc "chromium …"` 的 `-c` 不是独立字段；
+  `chromium --version https://x` 只看第 2 个字段就当无害。规矩：包装器可以套
+  包装器（`default` 分支回到外层继续剥）、时长认 `^\d+[smhd]?$`、shell 的 `-c`
+  认任何**短选项簇**里含 c 的旗标（`-lc`/`-ec`，长选项 `--norc` 不算）、无害
+  旗标只有 `--version`/`--help` 且必须**是最后一个字段**（Chromium 没有 `-v`/
+  `-h` 这两个旗标）。**每补一条旁路形态就补一条用例**——那四个 MAJOR 全是缺用例。
+- **空页提示要说真话，不能一刀切说「不要再导航」**（2026-12-07 第二轮复核）：
+  三种情况分开说：(1) 站点在**另一个标签**，或刚搬过去仍为空 → 不要导航、把窗口
+  交给人；(2) 站点**已经不在任何标签** → 再导航一次才是回站的路（站点带着人的
+  登录态），但别自己起浏览器；(3) 连着 `desktopBlankRetryLimit=3` 次空页 → 停止
+  导航、请人看一眼。`request_takeover` 是桌面动作，提示里只在**桌面 run**
+  （`Session.tabRun` 非空）才出现。
+- **导航留下的站点不能跨 run，认领标签要挑最近用过的那个**（2026-12-07 第二轮
+  复核）：导航是异步的，run 在加载等待中被换掉时，旧 run 的 URL 会在
+  `clearNavigationState` 之后才写回，新 run 于是继承上一个 run 的站点、可能认领
+  它的标签——规矩是记站点时带上发起导航的 run id，写入前比对当前 `tabRun`，不一致
+  就丢弃。同一站点可能留着上一次会话的旧标签（账本没见过它），按列表顺序取第一个
+  会认错页——规矩是账本里有「本 run 拥有 + 最近使用时间」的标签优先（`TabRunUsage`），
+  账本没见过的时间戳为零，排后面。
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 
 - `useConversationRenderWindow` unmounts history rows above a screen-based
