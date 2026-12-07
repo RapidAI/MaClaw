@@ -341,3 +341,20 @@ desktopd 的 `.env` 追加了 `DESKTOPD_DNS_SERVERS=223.5.5.5,119.29.29.29`（�
 4. **容器 DNS 生效**：bot 2 的容器里 `cat /etc/resolv.conf` 现在是 `nameserver 223.5.5.5` + `nameserver 119.29.29.29`——这是**已有**的容器，新 desktopd 在连 adb 时补写的，不是重建出来的。
 
 发布说明：生产上跑的二进制 = `main@ce0d835f` + 本轮改动。部署之后 `main` 又前进了一个与本轮无关的提交（`fix(coding): 顾问载荷把宿主上下文标成了「用户原话」`），没有为此重新发版。
+
+### 7.7 本轮测试结论（含一条本机既有的挂死）
+
+| 包 | 结果 |
+|---|---|
+| `corelib/desktop`、`corelib/desktop/computeruse`、`corelib/desktop/desktopmcp` | ok |
+| `hub/internal/httpapi`、`hub/internal/desktoppool`、`hub/internal/botmgmt`（全量） | ok |
+| `MaClawSrv` 桌面切片 | 只剩 AGENTS.md 已记录的 Windows 已知失败 + 一个负载下的时间敏感 flake（单跑通过） |
+| `desktopd`（全量） | 3 处失败，**在 origin/main 基线上逐条复现**，与本轮无关 |
+
+`desktopd` 的 3 处失败（都在 Windows 本机出现，基线 `941554f8` 同样失败）：
+
+1. `TestDesktopBotWakeCases` —— 挂死在 `wake_case_test.go:281` 的 `<-started`（无超时的裸阻塞）。基线与本分支的 goroutine 栈完全一致，所以是本机既有问题，不是本轮引入。**副作用**：`go test ./desktopd/` 的包级结果永远拿不到绿（20m 预算被这条用例吃光）。想看其余用例，用 `go test ./desktopd/ -skip TestDesktopBotWakeCases`。
+2. `TestCachePathIsAbsoluteEvenWhenConfiguredRelative` —— `filepath.Rel` 跨盘失败（临时目录在 C:、包目录在 D:）。
+3. `TestSupervisorTakeoverEndsWhenSignedIn` —— 用例内嵌的 python 脚本在 Windows 上退出码 1。
+
+这三条都不在安卓输入、浏览器、DNS 的改动路径上（分别是 wake 飞行、fdroid 缓存路径、supervisor 接管）。
