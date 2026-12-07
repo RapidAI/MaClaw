@@ -7438,3 +7438,13 @@ export function CloseDesktopBotSSHSession(arg1, arg2) {
 export function KillDesktopBotSSHBackgroundTask(arg1, arg2) {
   return window['go']['main']['App']['KillDesktopBotSSHBackgroundTask'](arg1, arg2);
 }
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go LoadBubaoChatState.
+export function LoadBubaoChatState() {
+  return window['go']['main']['App']['LoadBubaoChatState']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go SaveBubaoChatState.
+export function SaveBubaoChatState(arg1) {
+  return window['go']['main']['App']['SaveBubaoChatState'](arg1);
+}

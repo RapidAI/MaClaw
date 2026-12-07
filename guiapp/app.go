@@ -447,6 +447,7 @@ type App struct {
 	answerCacheMu         sync.Mutex
 	answerCache           *answerCacheStore
 	aiAssistantUIStateDB  *aiAssistantUIStateDatabase
+	bubaoChatStateDB      *bubaoChatStateDatabase
 	maclawAppRunHistoryDB *maclawAppRunHistoryDatabase
 	maclawAppApprovalDB   *maclawAppApprovalDatabase
 	maclawAppInstallDB    *maclawAppInstallDatabase
@@ -4003,6 +4004,9 @@ func (a *App) shutdown(ctx context.Context) {
 	aiAssistantUIStateMu.Lock()
 	a.closeAIAssistantUIStateDBLocked()
 	aiAssistantUIStateMu.Unlock()
+	bubaoChatStateMu.Lock()
+	a.closeBubaoChatStateDBLocked()
+	bubaoChatStateMu.Unlock()
 	maclawAppRunHistoryMu.Lock()
 	a.closeMaclawAppRunHistoryDB()
 	maclawAppRunHistoryMu.Unlock()
@@ -7134,6 +7138,9 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 	aiAssistantUIStateMu.Lock()
 	a.closeAIAssistantUIStateDBLocked()
 	aiAssistantUIStateMu.Unlock()
+	bubaoChatStateMu.Lock()
+	a.closeBubaoChatStateDBLocked()
+	bubaoChatStateMu.Unlock()
 	maclawAppRunHistoryMu.Lock()
 	a.closeMaclawAppRunHistoryDB()
 	maclawAppRunHistoryMu.Unlock()

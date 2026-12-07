@@ -10,7 +10,15 @@
 //
 // 清屏（clearBubaoChat）只清对话与归档；任务板（stewardTasks）是另一个
 // store，清屏不碰它。
+//
+// 持久化：整份状态落进后端 SQLite（bubao_chat_state.db，App 的
+// LoadBubaoChatState / SaveBubaoChatState）。localStorage 不接 —— WebView
+// 的 profile 可能被清掉，存那儿等于没存。模块级变量管「盖子重开还在」，
+// 这里管「程序重启还在」：宿主挂载时水合一次，之后每次变更防抖落盘。
+// 水合开始后到落定前落进来的消息（事件比装载快的那一小段）在水合完成时
+// 按原顺序补回来，谁都不丢。
 
+import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
 import type { StewardAttachment } from "./bubaoSteward";
 
 /** 汇报气泡带着的那份报告。
@@ -81,6 +89,150 @@ function notify() {
     listeners.forEach((listener) => listener());
 }
 
+// —— 持久化（bubao_chat_state.db）——
+
+/** 防抖窗口：汇报是成对来的（状态一条、富汇报紧跟着一条），立刻写盘会
+ * 把同一份状态写两遍。400ms 内的变更合并成一次整表落盘。 */
+const BUBAO_CHAT_SAVE_DEBOUNCE_MS = 400;
+
+/** 落盘的那份状态。字段与后端 BubaoChatState 一一对应（camelCase）。 */
+export interface BubaoChatPersistedState {
+    messages: BubaoChatMessage[];
+    archived: BubaoChatMessage[];
+    spokenKeys: string[];
+    cleared: boolean;
+    lastSeq: number;
+}
+
+/** 可替换的存取通道：生产走 wails 绑定，测试注入假通道验证行为。
+ * 绑定缺失（预览页、旧 webview）时调用会抛错，这里接住：读不到存档不是
+ * 错误，聊天照旧在内存里活着。 */
+export interface BubaoChatPersistBridge {
+    load(): Promise<BubaoChatPersistedState>;
+    save(state: BubaoChatPersistedState): Promise<void>;
+}
+
+function defaultBubaoChatPersistBridge(): BubaoChatPersistBridge {
+    return {
+        load: () => LoadBubaoChatState() as unknown as Promise<BubaoChatPersistedState>,
+        save: (state) => SaveBubaoChatState(state as never) as unknown as Promise<void>,
+    };
+}
+
+let persistBridge: BubaoChatPersistBridge = defaultBubaoChatPersistBridge();
+
+export function setBubaoChatPersistBridgeForTests(bridge: BubaoChatPersistBridge | null): void {
+    persistBridge = bridge ?? defaultBubaoChatPersistBridge();
+}
+
+let hydrated = false;
+let hydrating = false;
+/** 水合开始后落进来的消息：装载落定后按原顺序补回来，谁都不丢。 */
+let arrivedDuringHydration: BubaoChatMessage[] = [];
+/** 水合期间用户清了屏：清屏的意图压过装载回来的旧状态。 */
+let clearedDuringHydration = false;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** 上一次写盘的内容指纹：内容没变就不用再写一次。 */
+let lastPersistedFingerprint = "";
+
+/** 从后端存档水合一次。模块级幂等：宿主每次挂载都调，只有第一次生效。
+ *
+ * 装载是异步的，这期间事件可能已经把消息推进了内存 —— 它们被记下来，
+ * 装载落定后按原 id 按原顺序补回（id 不能变：拿着它找这条气泡的改写
+ * 必须还找得到）。汇报走同去重键合并：同一件事在存档里已有气泡就并进去，
+ * 不开新的。装载失败（数据库被锁、预览页）不是错误：内存照旧，这正是它
+ * 之前一直的行为。 */
+export function hydrateBubaoChatFromBackend(): void {
+    if (hydrated || hydrating) return;
+    hydrating = true;
+    let pending: Promise<BubaoChatPersistedState>;
+    try {
+        pending = persistBridge.load();
+    } catch (err) {
+        // 绑定不在（预览页、旧 webview）：读不到存档不是错误，内存照旧。
+        hydrating = false;
+        hydrated = true;
+        console.warn('bubao chat state load skipped:', err);
+        return;
+    }
+    void pending
+        .catch(() => null)
+        .then((state: BubaoChatPersistedState | null) => {
+            hydrating = false;
+            hydrated = true;
+            const arrived = arrivedDuringHydration;
+            arrivedDuringHydration = [];
+            if (state) {
+                const spoken = state.spokenKeys || [];
+                spokenReportKeys.length = 0;
+                spokenReportKeySet.clear();
+                for (const key of spoken) rememberSpokenReportKey(key);
+                seq = Math.max(seq, state.lastSeq || 0);
+                for (const row of state.messages || []) seq = Math.max(seq, row.id || 0);
+                for (const row of state.archived || []) seq = Math.max(seq, row.id || 0);
+                if (clearedDuringHydration) {
+                    // 清屏先于装载落定：清屏就是清屏，旧状态不许复活。
+                    messages = [];
+                    archived = [];
+                    cleared = true;
+                } else {
+                    messages = (state.messages || []).map((row) => ({ ...row }));
+                    archived = (state.archived || []).map((row) => ({ ...row }));
+                    cleared = !!state.cleared;
+                }
+            }
+            if (clearedDuringHydration) {
+                arrived.length = 0;
+            }
+            for (const row of arrived) {
+                restoreBubaoChatRow(row);
+            }
+            if (state || arrived.length > 0) persistBubaoChatSoon();
+            notify();
+        });
+}
+
+/** 变更后防抖落盘。水合没落定不写：那段时间的真相由水合落定时一起写。 */
+function persistBubaoChatSoon(): void {
+    if (!hydrated) return;
+    if (saveTimer != null) return;
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        void persistBubaoChatNow();
+    }, BUBAO_CHAT_SAVE_DEBOUNCE_MS);
+}
+
+async function persistBubaoChatNow(): Promise<void> {
+    const snapshot = snapshotBubaoChat();
+    // 内容没变就不写：整表重写不便宜，没必要为同一份状态再付一次。
+    const fingerprint = JSON.stringify(snapshot);
+    if (fingerprint === lastPersistedFingerprint) return;
+    try {
+        await persistBridge.save(snapshot);
+        lastPersistedFingerprint = fingerprint;
+    } catch {
+        // 存不进去就在内存里活着 —— 这正是它之前一直的行为。
+    }
+}
+
+/** 当前内存状态的落盘快照。composing 剥掉：那是「改写在途」的临时状态，
+ * 重启后没有改写在进行，宿主那句当定稿。 */
+function snapshotBubaoChat(): BubaoChatPersistedState {
+    const strip = (row: BubaoChatMessage): BubaoChatMessage => {
+        if (!row.composing) return row;
+        const rest = { ...row };
+        delete rest.composing;
+        return rest;
+    };
+    return {
+        messages: messages.map(strip),
+        archived: archived.map(strip),
+        spokenKeys: [...spokenReportKeys],
+        cleared,
+        lastSeq: seq,
+    };
+}
+
 export function getBubaoChatMessages(): BubaoChatMessage[] {
     return messages;
 }
@@ -115,16 +267,12 @@ export function bubaoChatHotCut(rows: BubaoChatMessage[], hot = BUBAO_CHAT_HOT_M
     return cut;
 }
 
-export function appendBubaoChatMessage(
-    role: BubaoChatMessage["role"],
-    text: string,
-    report?: BubaoChatReport,
-    options?: { composing?: boolean },
-): number {
-    seq += 1;
-    const row: BubaoChatMessage = { role, text, id: seq };
-    if (report) row.report = report;
-    if (options?.composing) row.composing = true;
+/** 把一条已经成形的行放进活窗口（归档补位照旧）。
+ *
+ * 水合期间落进来的消息带着它自己的 id 补回来：id 不能变 —— 拿着旧 id
+ * 找这条气泡的改写（措辞定稿）必须还能找到它。 */
+function appendBubaoChatRow(row: BubaoChatMessage): void {
+    if (row.id > seq) seq = row.id;
     let next = [...messages, row];
     let nextArchived = archived;
     const cut = bubaoChatHotCut(next);
@@ -137,8 +285,42 @@ export function appendBubaoChatMessage(
     }
     messages = next;
     archived = nextArchived;
+    if (hydrating) arrivedDuringHydration.push(row);
+    persistBubaoChatSoon();
     notify();
-    return seq;
+}
+
+/** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
+ * 没有就按原 id 补一条新的。 */
+function restoreBubaoChatRow(row: BubaoChatMessage): void {
+    const key = (row.report?.key || "").trim();
+    if (key) {
+        const live = messages.find((item) => item.report?.key === key);
+        if (live) {
+            updateBubaoChatMessage(live.id, row.text, { report: row.report });
+            return;
+        }
+        const archivedRow = archived.find((item) => item.report?.key === key);
+        if (archivedRow) {
+            updateBubaoChatMessage(archivedRow.id, row.text, { report: row.report });
+            return;
+        }
+    }
+    appendBubaoChatRow(row);
+}
+
+export function appendBubaoChatMessage(
+    role: BubaoChatMessage["role"],
+    text: string,
+    report?: BubaoChatReport,
+    options?: { composing?: boolean },
+): number {
+    seq += 1;
+    const row: BubaoChatMessage = { role, text, id: seq };
+    if (report) row.report = report;
+    if (options?.composing) row.composing = true;
+    appendBubaoChatRow(row);
+    return row.id;
 }
 
 /** 就地改一条消息的措辞：模型回话后，宿主那句被换成模型那句。
@@ -172,6 +354,13 @@ export function updateBubaoChatMessage(
     if (!hit) return false;
     messages = nextMessages;
     archived = nextArchived;
+    if (hydrating) {
+        // 水合期间的改写也要跟上快照：补回的是改写后的样子，不是旧的。
+        arrivedDuringHydration = arrivedDuringHydration.map((item) => (
+            item.id === id ? patch(item) : item
+        ));
+    }
+    persistBubaoChatSoon();
     notify();
     return true;
 }
@@ -221,6 +410,8 @@ export function clearBubaoChat(): void {
     messages = [];
     archived = [];
     cleared = true;
+    if (hydrating) clearedDuringHydration = true;
+    persistBubaoChatSoon();
     notify();
 }
 
@@ -231,5 +422,14 @@ export function resetBubaoChatForTests(): void {
     seq = 0;
     spokenReportKeys.length = 0;
     spokenReportKeySet.clear();
+    hydrated = false;
+    hydrating = false;
+    arrivedDuringHydration = [];
+    clearedDuringHydration = false;
+    if (saveTimer != null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    lastPersistedFingerprint = "";
     notify();
 }

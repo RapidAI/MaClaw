@@ -1,0 +1,223 @@
+package guiapp
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+// 布宝工作台的聊天存档（bubao_chat_state.db）。
+//
+// 聊天气泡原本只活在模块级 store（bubaoChat.ts）里，盖子卸载不丢、但
+// 程序重启就没了。这里照 ai_assistant_ui_state.db 的先例落到数据目录，
+// 让布宝说过的话和听过的汇报重启后还在。前端是唯一的写者：汇报、回复、
+// 用户发言都先进前端 store，再整体落盘，所以这里没有增量写、没有签名
+// 对账 —— 状态有界（活窗口 40 + 归档 200 + 去重键 200），整表重写便宜。
+
+const bubaoChatHotLocation = 0
+const bubaoChatArchiveLocation = 1
+
+const bubaoChatStateSQLiteSchema = `
+CREATE TABLE IF NOT EXISTS bubao_chat_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bubao_chat_messages (
+    location INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    report_json TEXT,
+    PRIMARY KEY(location, position)
+);
+CREATE INDEX IF NOT EXISTS idx_bubao_chat_messages_id ON bubao_chat_messages(message_id);
+`
+
+type bubaoChatStateDatabase struct {
+	db   *sql.DB
+	path string
+}
+
+func (a *App) bubaoChatStateDBPath() string {
+	return filepath.Join(a.GetDataDir(), "bubao_chat_state.db")
+}
+
+func (a *App) closeBubaoChatStateDBLocked() {
+	if a == nil || a.bubaoChatStateDB == nil {
+		return
+	}
+	_ = a.bubaoChatStateDB.db.Close()
+	a.bubaoChatStateDB = nil
+}
+
+func (a *App) bubaoChatStateDBLocked() (*sql.DB, error) {
+	if a == nil {
+		return nil, os.ErrInvalid
+	}
+	path := a.bubaoChatStateDBPath()
+	if a.bubaoChatStateDB != nil && a.bubaoChatStateDB.path != path {
+		a.closeBubaoChatStateDBLocked()
+	}
+	if a.bubaoChatStateDB == nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+		if err != nil {
+			return nil, err
+		}
+		db.SetMaxOpenConns(1)
+		if testing.Testing() {
+			db.SetMaxIdleConns(0)
+		} else {
+			db.SetMaxIdleConns(1)
+		}
+		if _, err := db.Exec(bubaoChatStateSQLiteSchema); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		a.bubaoChatStateDB = &bubaoChatStateDatabase{db: db, path: path}
+	}
+	return a.bubaoChatStateDB.db, nil
+}
+
+// loadBubaoChatStateLocked 读回整个存档。空库不是错误：返回的是零值状态，
+// 前端照常从一片空白开始。
+func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{},
+		Archived: []BubaoChatMessageRow{},
+	}
+	db, err := a.bubaoChatStateDBLocked()
+	if err != nil {
+		return state, err
+	}
+	var cleared string
+	err = db.QueryRow(`SELECT COALESCE((SELECT value FROM bubao_chat_meta WHERE key='cleared'), '')`).Scan(&cleared)
+	if err != nil {
+		return state, err
+	}
+	state.Cleared = cleared == "1"
+	var lastSeq int64
+	var spokenKeys string
+	err = db.QueryRow(`SELECT
+		COALESCE((SELECT value FROM bubao_chat_meta WHERE key='last_seq'), '0'),
+		COALESCE((SELECT value FROM bubao_chat_meta WHERE key='spoken_keys'), '')`).Scan(&lastSeq, &spokenKeys)
+	if err != nil {
+		return state, err
+	}
+	state.LastSeq = lastSeq
+	if spokenKeys != "" {
+		_ = json.Unmarshal([]byte(spokenKeys), &state.SpokenKeys)
+	}
+	state.Messages, err = loadBubaoChatMessageRows(db, bubaoChatHotLocation)
+	if err != nil {
+		return state, err
+	}
+	state.Archived, err = loadBubaoChatMessageRows(db, bubaoChatArchiveLocation)
+	if err != nil {
+		return state, err
+	}
+	return state, nil
+}
+
+func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, error) {
+	rows, err := db.Query(`SELECT message_id, role, content, report_json
+		FROM bubao_chat_messages WHERE location=? ORDER BY position`, location)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []BubaoChatMessageRow{}
+	for rows.Next() {
+		var row BubaoChatMessageRow
+		var reportJSON sql.NullString
+		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON); err != nil {
+			return nil, err
+		}
+		if reportJSON.Valid && reportJSON.String != "" {
+			report := &BubaoChatReportRow{}
+			if err := json.Unmarshal([]byte(reportJSON.String), report); err != nil {
+				return nil, fmt.Errorf("decode bubao chat report: %w", err)
+			}
+			row.Report = report
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// saveBubaoChatStateLocked 整表重写。行数有界（前端各自封顶），一个事务
+// 里的 DELETE + 重插是最便宜也最不会出错的写法。
+func (a *App) saveBubaoChatStateLocked(state BubaoChatState) error {
+	state = normalizeBubaoChatState(state)
+	db, err := a.bubaoChatStateDBLocked()
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_messages`); err != nil {
+		return err
+	}
+	if err := writeBubaoChatMessageRows(tx, bubaoChatHotLocation, state.Messages); err != nil {
+		return err
+	}
+	if err := writeBubaoChatMessageRows(tx, bubaoChatArchiveLocation, state.Archived); err != nil {
+		return err
+	}
+	spokenKeys := "[]"
+	if len(state.SpokenKeys) > 0 {
+		raw, err := json.Marshal(state.SpokenKeys)
+		if err != nil {
+			return err
+		}
+		spokenKeys = string(raw)
+	}
+	for key, value := range map[string]string{
+		"cleared":     boolSQLiteWord(state.Cleared),
+		"last_seq":    fmt.Sprintf("%d", state.LastSeq),
+		"spoken_keys": spokenKeys,
+	} {
+		if _, err := tx.Exec(`INSERT INTO bubao_chat_meta(key, value) VALUES(?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func writeBubaoChatMessageRows(tx *sql.Tx, location int, messages []BubaoChatMessageRow) error {
+	for position, row := range messages {
+		var reportJSON sql.NullString
+		if row.Report != nil {
+			raw, err := json.Marshal(row.Report)
+			if err != nil {
+				return fmt.Errorf("encode bubao chat report: %w", err)
+			}
+			reportJSON = sql.NullString{String: string(raw), Valid: true}
+		}
+		if _, err := tx.Exec(`INSERT INTO bubao_chat_messages(
+			location, position, message_id, role, content, report_json)
+			VALUES(?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func boolSQLiteWord(value bool) string {
+	if value {
+		return "1"
+	}
+	return ""
+}

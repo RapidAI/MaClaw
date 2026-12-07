@@ -3685,3 +3685,9 @@ export function SaveChatMediaAs(arg1:string, arg2:string, arg3:string, arg4:stri
 export function ListDesktopBotSSHState(arg1:string):Promise<{scope:string,sessions:Array<{session_id:string,host_id:string,host_label?:string,status:string,last_output?:string,created_at?:string,updated_at?:number}>,background_tasks:Array<{task_id:string,session_id:string,command:string,task_role?:string,status:string,pid?:string,started_at?:string,last_check?:string}>}>;
 export function CloseDesktopBotSSHSession(arg1:string,arg2:string):Promise<void>;
 export function KillDesktopBotSSHBackgroundTask(arg1:string,arg2:string):Promise<void>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go LoadBubaoChatState.
+export function LoadBubaoChatState():Promise<main.BubaoChatState>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go SaveBubaoChatState.
+export function SaveBubaoChatState(arg1:main.BubaoChatState):Promise<void>;
