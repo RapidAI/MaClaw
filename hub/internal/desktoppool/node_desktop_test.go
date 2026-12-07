@@ -33,8 +33,8 @@ func TestNodeDesktopCountAndOwnedServersWithDesktopNodes(t *testing.T) {
 	if len(servers) != 1 || servers[0].NodeID != "dn_lab" {
 		t.Fatalf("servers = %+v", servers)
 	}
-	if active != "" {
-		t.Fatalf("active = %q", active)
+	if active != servers[0].ID {
+		t.Fatalf("active = %q, want the service just attached", active)
 	}
 	if !withDesktop["dn_lab"] || withDesktop["dn_srv"] {
 		t.Fatalf("withDesktop = %+v", withDesktop)
