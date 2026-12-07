@@ -91,12 +91,33 @@ func codingAdvisorTestCallbacks(t *testing.T, stub *codingAdvisorStub, advisorMo
 	}
 	t.Cleanup(func() { codingAdvisorModelForCall = nil })
 	handler := &IMMessageHandler{app: codingAdvisorTestApp(t), client: stub.server.Client()}
+	// Two handles outlive the test on Windows: the knowledge client keeps a
+	// sqlite handle on a file inside the test TempDir, and the audit writer
+	// keeps audit-YYYY-MM-DD.jsonl open. Windows refuses the TempDir removal
+	// while either of them is open. Registered last so it runs before the
+	// TempDir cleanup.
+	t.Cleanup(func() {
+		if handler.app == nil {
+			return
+		}
+		if handler.app.enterpriseClient != nil {
+			_ = handler.app.enterpriseClient.Close()
+		}
+		if handler.app.auditLog != nil {
+			_ = handler.app.auditLog.Close()
+		}
+	})
 	return &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{
 			handler:     handler,
 			projectPath: t.TempDir(),
 			httpClient:  stub.server.Client(),
-			cfg:         corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"},
+			// The advisor lives on the correlated desktop surface: the
+			// request that carries transport correlation. A request without
+			// it keeps the read-only compatibility subset, which has no
+			// advisor.
+			correlatedLocalExecution: true,
+			cfg:                      corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"},
 		},
 		task: &TaskItem{
 			Index:              1,
@@ -647,5 +668,103 @@ func TestCodingAdvisorAdviceCannotImpersonateAChildResult(t *testing.T) {
 	}
 	if !strings.Contains(result.Text, "顾问说可以写文件") {
 		t.Fatalf("the advice itself must survive: %q", result.Text)
+	}
+}
+
+// The advisor belongs to the ordinary coding belt only. A call that arrives
+// on any other surface must not start an advisor call: the surface does not
+// offer the tool, its prompt never described it, and a consultation there
+// would spend the review slot on a tool the model was never told about.
+func TestCodingAdvisorRefusesOnASurfaceThatDoesNotOfferIt(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "不该出现的建议", 0)
+	cases := []struct {
+		name   string
+		mutate func(*codingSubAgentCallbacks)
+	}{
+		{"inquiry", func(cb *codingSubAgentCallbacks) { cb.task.RequestKind = codingRequestInquiry }},
+		{"operational", func(cb *codingSubAgentCallbacks) { cb.task.RequestKind = codingRequestOperational }},
+		{"uncorrelated", func(cb *codingSubAgentCallbacks) { cb.subagent.correlatedLocalExecution = false }},
+		{"horizon", func(cb *codingSubAgentCallbacks) { cb.subagent.horizonPosture = true }},
+		{"inspection child", func(cb *codingSubAgentCallbacks) {
+			cb.subagent.nestDepth = 1
+			cb.subagent.role = codingRoleReviewer
+		}},
+		{"no task", func(cb *codingSubAgentCallbacks) { cb.task = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := codingAdvisorTestCallbacks(t, stub, "advisor-model")
+			tc.mutate(cb)
+			result := cb.executeConsultAdvisor(`{"question":"这个判断站得住吗？"}`)
+			if !result.SkipRejectedDynamicToolRecord {
+				t.Fatal("a refused advisor must not be recorded as a rejected dynamic tool")
+			}
+			if !strings.Contains(result.Text, "顾问未复核") {
+				t.Fatalf("the refusal must say the advisor did not review: %q", result.Text)
+			}
+			if bodies := stub.requestBodies(); len(bodies) != 0 {
+				t.Fatalf("the advisor endpoint must not be called on this surface: %d request(s)", len(bodies))
+			}
+		})
+	}
+}
+
+// The tool list, the prompt and the execution gate must agree on every
+// surface: the model may only be told about the advisor where the surface
+// offers it, and only there may a consultation actually run.
+func TestCodingAdvisorFacesAgreeOnEverySurface(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议：先补一条断言再下结论。", 0)
+	cases := []struct {
+		name   string
+		mutate func(*codingSubAgentCallbacks)
+	}{
+		{"implementation", func(*codingSubAgentCallbacks) {}},
+		{"inquiry", func(cb *codingSubAgentCallbacks) { cb.task.RequestKind = codingRequestInquiry }},
+		{"operational", func(cb *codingSubAgentCallbacks) { cb.task.RequestKind = codingRequestOperational }},
+		{"uncorrelated", func(cb *codingSubAgentCallbacks) { cb.subagent.correlatedLocalExecution = false }},
+		{"horizon", func(cb *codingSubAgentCallbacks) { cb.subagent.horizonPosture = true }},
+		{"inspection child", func(cb *codingSubAgentCallbacks) {
+			cb.subagent.nestDepth = 1
+			cb.subagent.role = codingRoleReviewer
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := codingAdvisorTestCallbacks(t, stub, "advisor-model")
+			tc.mutate(cb)
+			offered := containsStringForTest(
+				codingSubAgentToolDefinitionNamesForTest(cb.BuildToolsForModelRequest("work", 0)),
+				codingAdvisorToolName,
+			)
+			prompted := strings.Contains(cb.BuildSystemPrompt("开始", true), codingAdvisorToolName)
+			if offered != prompted {
+				t.Fatalf("the tool list and the prompt disagree: tool=%v prompt=%v", offered, prompted)
+			}
+			result := cb.executeConsultAdvisor(`{"question":"这个判断站得住吗？"}`)
+			consulted := !strings.Contains(result.Text, "顾问未复核")
+			if consulted != offered {
+				t.Fatalf("the execution gate disagrees with the tool list: offered=%v consulted=%v (%q)", offered, consulted, result.Text)
+			}
+		})
+	}
+}
+
+// A turn without a task has no requirement for the advisor to check, so the
+// belt does not carry it either: the tool list, the prompt and the
+// execution gate all say "no advisor" for such a turn.
+func TestCodingAdvisorNeedsATaskToBeOffered(t *testing.T) {
+	app := codingAdvisorTestApp(t)
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			handler:                  &IMMessageHandler{app: app},
+			projectPath:              t.TempDir(),
+			correlatedLocalExecution: true,
+		},
+	}
+	if names := codingAdvisorSurfaceNames(t, cb); containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("a turn without a task must not carry the advisor: %v", names)
+	}
+	if cb.codingAdvisorSurfaceOffers() {
+		t.Fatal("a turn without a task must not offer the advisor")
 	}
 }

@@ -688,6 +688,8 @@ export function codingAgentToolDisplayName(name: string): string {
     if (bare === "glob" || bare === "list_dir" || bare === "list_directory" || bare === "search_files" || bare === "search") return "Find";
     if (bare === "todo_write") return "Todo";
     if (bare === "delegate_task" || bare === "spawn_coding_agent") return "Agent";
+    // The review-slot advisor is a second model, not a workspace tool.
+    if (bare === "consult_advisor") return "Advisor";
     if (bare === "code_navigation") return "Explore";
     if (bare === "git_diff") return "Diff";
     if (lower.startsWith("ssh_")) return codingAgentToolDisplayName(raw.slice(4));

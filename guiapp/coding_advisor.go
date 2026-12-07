@@ -111,7 +111,8 @@ func (c *codingSubAgentCallbacks) codingAdvisorOn() bool {
 // conditions: the advisor belongs to the ordinary coding belt only. A
 // goal-plan turn has its own review channel, a read-only inquiry turn has
 // nothing to check, and a run/build turn has nothing to change direction
-// about. The prompt section and the rendered tool must agree.
+// about. The prompt section, the rendered tool and the execution gate all
+// agree on this answer.
 func codingAdvisorToolAvailableForTask(task *TaskItem, reqCtx string) bool {
 	if task == nil {
 		return false
@@ -128,24 +129,53 @@ func codingAdvisorToolAvailableForTask(task *TaskItem, reqCtx string) bool {
 	return true
 }
 
-// codingPromptAdvisorState reports whether the advisor section is part of
-// THIS surface's system prompt. It is the single answer used both when the
-// prompt is built and when the cached prompt is replayed, so the prompt and
-// the rendered tool list can never disagree.
+// codingAdvisorSurfaceOffers reports whether THIS request surface offers the
+// advisor tool.
 //
-// The uncorrelated compatibility surface and the horizon surface never carry
-// the section: their tool lists have no advisor either.
-func (c *codingSubAgentCallbacks) codingPromptAdvisorState() bool {
+// It is the single answer for all three faces of the advisor:
+//
+//   - the rendered tool list: the ordinary coding belt carries the advisor,
+//     and the posture, role and compatibility filters drop it elsewhere;
+//   - the prompt section: a prompt that names an uncallable tool creates a
+//     failed-call loop;
+//   - the execution gate: a call that arrives on a surface without the
+//     advisor must not spend the review slot.
+//
+// The prompt cache is scoped to it as well: replaying a prompt whose advisor
+// state no longer holds would leave the model reading about a tool the
+// surface does not offer.
+func (c *codingSubAgentCallbacks) codingAdvisorSurfaceOffers() bool {
 	if c == nil || c.subagent == nil {
 		return false
 	}
+	if !c.codingAdvisorOn() {
+		return false
+	}
+	// Horizon owns its own frozen episode surface; the advisor is not in it.
 	if c.subagent.horizonPosture {
 		return false
 	}
+	// The uncorrelated compatibility surface has no transport correlation:
+	// its prompt never mentions the advisor and its tool list drops it.
 	if c.usesUncorrelatedStaticCompatibilityModelSurface() {
 		return false
 	}
-	return codingAdvisorPromptAllowed(c.task, c.reqCtx, []codingSystemPromptOptions{{advisorEnabled: c.codingAdvisorOn()}})
+	// A read-only inspection child renders a lean brief and a role-filtered
+	// tool list. Neither of them carries the advisor.
+	if c.codingAdvisorInspectionRole() {
+		return false
+	}
+	return codingAdvisorToolAvailableForTask(c.task, c.reqCtx)
+}
+
+// codingAdvisorInspectionRole reports whether this subagent is a read-only
+// inspection child. Those children get their own lean prompt and a
+// role-filtered tool list, so neither of them carries the advisor.
+func (c *codingSubAgentCallbacks) codingAdvisorInspectionRole() bool {
+	if c == nil || c.subagent == nil || c.subagent.nestDepth <= 0 {
+		return false
+	}
+	return c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer
 }
 
 // codingAdvisorPromptAllowed decides whether the prompt may mention the
@@ -236,6 +266,18 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	// a call that arrives anyway must not spend the review slot.
 	if !c.codingAdvisorOn() {
 		return codingAdvisorNotReviewedResult("顾问未复核：审查模型顾问未启用。", codingToolOutcomeBlocked)
+	}
+	// Defense in depth, second gate: the tool list, the prompt and this
+	// branch must agree. A surface that does not offer the advisor (a plan,
+	// inquiry or run/build turn, a horizon episode, a read-only inspection
+	// child, or a request without transport correlation) must not start an
+	// advisor call: it would spend the review slot on a surface whose prompt
+	// never described it.
+	if !c.codingAdvisorSurfaceOffers() {
+		return codingAdvisorNotReviewedResult(
+			"顾问未复核：本回合不提供顾问（该界面的工具与提示词都没有顾问）。请按自己的判断继续推进。",
+			codingToolOutcomeBlocked,
+		)
 	}
 	// Every attempt counts, including a malformed one: the cap bounds the
 	// task, not just the money.
