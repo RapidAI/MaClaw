@@ -169,7 +169,7 @@ func codingAdvisorPromptAllowed(task *TaskItem, reqCtx string, opts []codingSyst
 func buildCodingAdvisorToolDefinition() map[string]interface{} {
 	return buildToolDef(
 		codingAdvisorToolName,
-		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
+		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。调用前先用一句话在对话里说明你要核对什么、为什么现在问。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
 		map[string]interface{}{
 			"question": map[string]interface{}{
 				"type":        "string",

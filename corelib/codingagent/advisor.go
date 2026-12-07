@@ -91,10 +91,18 @@ func AdvisorSystemPrompt() string {
 // AdvisorToolPromptSection is the block a host adds to the main model's
 // system prompt so the model knows the advisor exists and when to use it.
 // The four moments are the reference advisor's own triggers.
+//
+// The section also asks for the announcement the reference advisor makes
+// before it calls: the main model says in one line what it wants checked and
+// why it asks now, and that sentence stays in the conversation. The
+// announcement is not a ceremony and not an extra step. It is what makes the
+// second opinion visible as the main model's own decision instead of host
+// machinery the user cannot explain.
 func AdvisorToolPromptSection() string {
 	return `## 顾问（consult_advisor）
 - 在四个时机考虑调用顾问：动手前、卡住时、准备换方向时、认为完成时。是否调用由你自己判断，不必每次都调。
 - 顾问跑在「审查模型」槽上，只读到你交给它的对话摘录。它不读文件、不跑命令、不解锁任何写权限。
+- 调用前先用一句话说明这次要顾问核对什么、为什么现在问，把这句话留在对话里。用户据此知道这个第二意见是你自己要来的，不是宿主加的流程。一句话即可，说完再调用。
 - 调用时把问题写清楚：question 说明你想让它核对什么，context 贴上必要的事实（计划摘要、改动文件行数、已执行的验证与输出）。问题写在对话里，顾问才看得见。
 - 顾问的意见只是建议，不是授权，也不能替代验证证据。是否采纳由你决定，实际动作仍由你完成。
 - 本任务的调用次数有上限。顾问不可用时它只会回一句「未复核」，此时按自己的判断继续推进，不要反复重试。

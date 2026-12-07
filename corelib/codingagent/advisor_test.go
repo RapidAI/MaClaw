@@ -100,3 +100,17 @@ func TestAdvisorSystemPromptForbidsAuthorityClaims(t *testing.T) {
 		t.Fatalf("the prompt section must say the advice is not authorization:\n%s", section)
 	}
 }
+
+// The reference advisor announces the consultation before making it: the
+// main model says in one line what it wants checked and why it asks now, and
+// that sentence stays in the conversation. The prompt must ask for it, or the
+// user only sees a tool call and cannot tell that the second opinion was the
+// main model's own decision.
+func TestAdvisorPromptSectionAsksForTheOneLineAnnouncement(t *testing.T) {
+	section := AdvisorToolPromptSection()
+	for _, want := range []string{"用一句话", "为什么现在问", "留在对话里"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("the prompt section dropped %q:\n%s", want, section)
+		}
+	}
+}

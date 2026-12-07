@@ -499,6 +499,30 @@ func TestCodingAdvisorCapturesTheRoundTraceFromTheRequestContext(t *testing.T) {
 	}
 }
 
+// The tool description is where the model decides to call. It must ask for
+// the one-line announcement: that sentence stays in the conversation, so the
+// user can see the second opinion was the main model's own decision.
+func TestCodingAdvisorToolAsksForTheAnnouncement(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	description := ""
+	for _, def := range cb.BuildTools("work") {
+		fn, ok := def["function"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _ := fn["name"].(string); name != codingAdvisorToolName {
+			continue
+		}
+		description, _ = fn["description"].(string)
+	}
+	if description == "" {
+		t.Fatal("the advisor tool must carry a description")
+	}
+	if !strings.Contains(description, "用一句话") {
+		t.Fatalf("the advisor tool description must ask for the announcement: %q", description)
+	}
+}
+
 // A consultation that cannot run must NOT fail the coding task. The advisor
 // is advisory: the quality gate counts a rejected dynamic tool as a task
 // failure, so recording the advisor's own failure would fail the task over an
