@@ -12,7 +12,7 @@ import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
-import { applyStewardReport, parseStewardReport, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
+import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
 import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
@@ -539,6 +539,30 @@ describe('布宝工作台', () => {
         const wrapper = within(bar as HTMLElement).getByTestId('bubao-bug-report');
         expect(wrapper.contains(bug)).toBe(true);
         expect(isWindowDragArmTarget(bug)).toBe(false);
+    });
+
+    it('spans the title bar across the workbench; the board is a column beneath it', async () => {
+        renderDesk();
+        const cover = await openWorkbench();
+        const workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
+        const bar = cover.querySelector<HTMLElement>('.bubao-chat__bar');
+        const chat = cover.querySelector<HTMLElement>('.bubao-chat');
+        const board = screen.getByTestId('bubao-board');
+        // 标题条是工作台的直接子节点、不属于聊天列：它横贯整个窗口；
+        // 任务栏只是它下面的分栏（板的 任务/搜索/新建 行落在分栏里）。
+        expect(bar?.parentElement).toBe(workbench);
+        expect(bar?.closest('.bubao-chat')).toBeNull();
+        expect(chat?.parentElement).toBe(workbench);
+        expect(board.parentElement).toBe(workbench);
+        expect(bar!.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(within(board).getByTestId('bubao-board-search')).toBeTruthy();
+        expect(within(board).getByTestId('bubao-board-new')).toBeTruthy();
+        // jsdom 不做布局：把「跨两列、下一行才是分栏」钉在 CSS 上。
+        const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+        expect(css).toMatch(/\.bubao-workbench\s*\{[^}]*display:\s*grid/);
+        expect(css).toMatch(/\.bubao-chat__bar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+        expect(css).toMatch(/\.bubao-chat\s*\{[^}]*grid-column:\s*1/);
+        expect(css).toMatch(/\.bubao-board\s*\{[^}]*grid-column:\s*2/);
     });
 
     it('opens the same capture flow as the agent when the bug-report button is clicked', async () => {
@@ -2772,6 +2796,41 @@ describe('布宝工作台', () => {
             expect(request.cloud_agent_id).toBe('cag_1');
             expect(request.grant_id).toBe('');
             expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        });
+
+        it('creates a new cloud agent when the operator did not name one', async () => {
+            // 2026-12-07 incident: 「在云端开发一个c++贪吃蛇游戏」 was sent into
+            // the running 「北京天气，生成pdf」 agent. The host no longer picks an
+            // existing instance on its own, so the confirm offers a new agent.
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({ place: 'cloud', mode: 'coding', confidence: 0.9 });
+            bubaoCreateRoutedTaskMock.mockResolvedValueOnce({
+                project_path: 'cloud-agent/cag_new/task_1', status: 'running', name: '贪吃蛇', task_id: 'task_1',
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('在云端开发一个 c++ 贪吃蛇游戏');
+            const dialog = await screen.findByRole('dialog');
+            expect(dialog.textContent).toContain('新建一个 Agent');
+            expect(dialog.textContent).not.toContain('北京天气');
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoCreateRoutedTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.location).toBe('cloud');
+            expect(request.cloud_agent_id).toBe('');
+        });
+
+        it('never names a cloud agent the dispatch will not reuse', () => {
+            // A route that carries only a name (no id) must not put that name
+            // in the confirmation: the dispatch would create a new agent.
+            const plan = planStewardTurn('做一份周报', [], [], 'zh-Hans');
+            const next = applyStewardRoute(plan, {
+                place: 'cloud',
+                mode: 'chat',
+                cloud_agent_name: '北京天气，生成pdf',
+            }, 'zh-Hans');
+            expect(next.cloudAgentId).toBe('');
+            expect(next.cloudAgentName).toBe('');
+            expect(next.confirmQuestion).toContain('新建一个 Agent');
         });
 
         it('asks which MBot when the operator did not name one, then dispatches to the answer', async () => {

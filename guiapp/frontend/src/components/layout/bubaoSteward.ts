@@ -1751,7 +1751,10 @@ export function applyStewardRoute(
         }
     } else if (place === 'cloud') {
         next.cloudAgentId = (route.cloud_agent_id || '').trim();
-        next.cloudAgentName = (route.cloud_agent_name || '').trim();
+        // A name without an id is not a reuse target: the confirmation must
+        // never name an agent the dispatch will not use (that is how the
+        // 2026-12-07 「北京天气」 confirm ended up on a brand-new task).
+        next.cloudAgentName = next.cloudAgentId ? (route.cloud_agent_name || '').trim() : '';
         if (next.routeQuestion) {
             // cloud_unavailable / cloud_list_failed: there is no target to
             // promise. Replace the host sentence so it cannot read as "I
@@ -1900,9 +1903,9 @@ function stewardCloudTargetReply(plan: StewardPlan, lang?: string): string {
     }
     return localizeText(
         lang,
-        'There is no cloud agent yet; I will create one and run the task there after you confirm.',
-        '云端还没有现成的 Agent，我会新建一个来做这件事 —— 确认后开始。',
-        '雲端還沒有現成的 Agent，我會新建一個來做這件事 —— 確認後開始。',
+        'I will create a new cloud agent and run the task there after you confirm.',
+        '我会在云端新建一个 Agent 来做这件事 —— 确认后开始。',
+        '我會在雲端新建一個 Agent 來做這件事 —— 確認後開始。',
     );
 }
 
@@ -1939,9 +1942,9 @@ export function stewardTargetConfirmQuestion(plan: StewardPlan, lang?: string, h
         }
         return localizeText(
             lang,
-            'No cloud agent is ready, so this creates a new one and runs the task there. Confirm?',
-            '云端没有现成的 Agent，要新建一个并在上面执行吗？',
-            '雲端沒有現成的 Agent，要新建一個並在上面執行嗎？',
+            'This creates a new cloud agent and runs the task there. Confirm?',
+            '要在云端新建一个 Agent 并在上面执行吗？',
+            '要在雲端新建一個 Agent 並在上面執行嗎？',
         ) + note;
     }
     if (plan.place === 'remote') {

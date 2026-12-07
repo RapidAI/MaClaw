@@ -591,6 +591,26 @@
   (`joinCodingUnderstandingAndBody`), so that analysis stays on screen when
   「## 需要确认执行计划」 arrives.
 
+## 布宝的云端/远控/MBot 路由 (guiapp)
+
+- 目标只由操作者自己的话决定。`bubaoFinalizeCloud` 只在用户文本里出现了
+  某个已有云端 Agent 的名字（实例名就是当初的任务名）时才复用那个实例；
+  否则 `cloud_agent_id` 留空 = 新建一个。**不要恢复
+  `bubaoPickCloudAgent` 那种「随便挑一个现成的」兜底** —— 一个实例带着
+  那个任务的 workspace 和会话，把「在云端开发一个c++贪吃蛇游戏」塞进
+  正在跑的「北京天气，生成pdf」实例就是 2026-12-07 的串任务事故。
+- 路由模型返回的 `cloud_agent` 只作参考、不作目标：模型看得到 inventory，
+  会替用户挑一个他从没提过的 Agent。复用还要过
+  `bubaoCloudAgentKindMatches`（coding 任务不进 session 实例）。
+- 没点名时的确认文案说「新建一个云端 Agent」，不要写「云端没有现成的
+  Agent」—— 可能有，只是用户没点名。
+- 前端 `stewardCloudTargetReply` / `stewardTargetConfirmQuestion` 的
+  cloud 分支和 `BubaoWorkbench` 的 routed create 都按 `cloud_agent_id`
+  空值走新建；测试：`TestBubaoFinalizeCloudReusesOnlyTheAgentTheOperatorNamed`、
+  `TestBubaoRouteKeepsAnUnnamedCloudTaskOnANewAgent`，前端
+  `bubaoWorkbench.test.tsx` 的「creates a new cloud agent when the operator
+  did not name one」。
+
 ## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
 
 布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要

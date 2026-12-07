@@ -137,14 +137,54 @@ func TestBubaoExtractRejectsUnsupportedImageFormat(t *testing.T) {
 	}
 }
 
-func TestBubaoPickCloudAgentPrefersRunningAndKeepsStoppedReusable(t *testing.T) {
-	running := CloudAgentRow{ID: "a-running", Name: "运行中", Kind: "session", Status: "running"}
-	stopped := CloudAgentRow{ID: "a-stopped", Name: "已停止", Kind: "session", Status: "stopped"}
-	if got, ok := bubaoPickCloudAgent([]CloudAgentRow{stopped, running}, "chat"); !ok || got.ID != "a-running" {
-		t.Fatalf("running pick = %+v ok=%v", got, ok)
+func TestBubaoFinalizeCloudReusesOnlyTheAgentTheOperatorNamed(t *testing.T) {
+	inv := bubaoRouteInventory{
+		cloudReady: true,
+		agents: []CloudAgentRow{
+			{ID: "a-weather", Name: "北京天气，生成pdf", Kind: "coding", Status: "running"},
+			{ID: "a-report", Name: "周报整理", Kind: "coding", Status: "idle"},
+			{ID: "a-chat", Name: "天气问答", Kind: "session", Status: "idle"},
+		},
 	}
-	if got, ok := bubaoPickCloudAgent([]CloudAgentRow{stopped}, "chat"); !ok || got.ID != "a-stopped" {
-		t.Fatalf("stopped must stay reusable = %+v ok=%v", got, ok)
+	// 2026-12-07 incident: 「在云端开发一个c++贪吃蛇游戏」 was sent into the
+	// running 「北京天气，生成pdf」 agent. A new task must create its own
+	// agent even when the route model names one — the operator never did.
+	got := bubaoFinalizeCloud(
+		BubaoIntentResult{Place: "cloud", Mode: "coding", CloudAgentName: "北京天气，生成pdf"},
+		inv,
+		"在云端开发一个c++贪吃蛇游戏。",
+	)
+	if got.CloudAgentID != "" || got.CloudAgentName != "" {
+		t.Fatalf("unnamed agent must create a new one: %+v", got)
+	}
+	// Naming the agent's own title is the reuse signal.
+	got = bubaoFinalizeCloud(
+		BubaoIntentResult{Place: "cloud", Mode: "coding"},
+		inv,
+		"在云端用「周报整理」把这个也跑一遍",
+	)
+	if got.CloudAgentID != "a-report" || got.CloudAgentName != "周报整理" {
+		t.Fatalf("named reuse = %+v", got)
+	}
+	// A named agent of the wrong kind is still not a target.
+	got = bubaoFinalizeCloud(
+		BubaoIntentResult{Place: "cloud", Mode: "coding"},
+		inv,
+		"在云端用「天气问答」改这个程序",
+	)
+	if got.CloudAgentID != "" {
+		t.Fatalf("wrong-kind reuse = %+v", got)
+	}
+	// A row without an id cannot be a reuse target: the dispatch would create
+	// a new agent while the confirm named the old one.
+	inv.agents = append(inv.agents, CloudAgentRow{Name: "无编号", Kind: "coding", Status: "idle"})
+	got = bubaoFinalizeCloud(
+		BubaoIntentResult{Place: "cloud", Mode: "coding"},
+		inv,
+		"在云端用「无编号」跑一下",
+	)
+	if got.CloudAgentID != "" || got.CloudAgentName != "" {
+		t.Fatalf("id-less reuse = %+v", got)
 	}
 }
 
@@ -269,7 +309,7 @@ func TestBubaoFinalizeRemoteAsksWhenMultiple(t *testing.T) {
 	}
 }
 
-func TestBubaoRouteUsesModelAndResolvesExistingCloudAgent(t *testing.T) {
+func TestBubaoRouteKeepsAnUnnamedCloudTaskOnANewAgent(t *testing.T) {
 	prevAsk := bubaoRouteAskLLM
 	prevMode := bubaoModeForFn
 	prevInv := bubaoLoadInventoryFn
@@ -295,11 +335,41 @@ func TestBubaoRouteUsesModelAndResolvesExistingCloudAgent(t *testing.T) {
 		HostKind: "create_task",
 		HostMode: "chat",
 	})
-	if got.Place != "cloud" || got.CloudAgentID != "a1" || got.CloudAgentName != "云A" {
+	// The route model never names an agent here, and the operator did not
+	// either: the work goes to a NEW agent, not to 云A's workspace.
+	if got.Place != "cloud" || got.CloudAgentID != "" || got.CloudAgentName != "" {
 		t.Fatalf("cloud route = %+v", got)
 	}
 	if got.Mode != "coding" || got.Source != "model" {
 		t.Fatalf("mode/source = %+v", got)
+	}
+}
+
+func TestBubaoRouteReusesTheCloudAgentTheOperatorNamed(t *testing.T) {
+	prevAsk := bubaoRouteAskLLM
+	prevMode := bubaoModeForFn
+	prevInv := bubaoLoadInventoryFn
+	t.Cleanup(func() {
+		bubaoRouteAskLLM = prevAsk
+		bubaoModeForFn = prevMode
+		bubaoLoadInventoryFn = prevInv
+	})
+	inv := bubaoRouteInventory{
+		agents:     []CloudAgentRow{{ID: "a1", Name: "云A", Kind: "coding", Status: "running"}},
+		cloudReady: true,
+	}
+	bubaoLoadInventoryFn = func(a *App, text, digest string) bubaoRouteInventory { return inv }
+	bubaoModeForFn = func(a *App, text, digest string) string { return "" }
+	bubaoRouteAskLLM = func(ctx context.Context, a *App, req BubaoIntentRequest, digest string, got bubaoRouteInventory) (string, error) {
+		return `{"place":"cloud","mode":"coding","cloud_agent":"云A","confidence":0.9}`, nil
+	}
+	got := (&App{}).BubaoAnalyzeIntent(BubaoIntentRequest{
+		Text:     "在云端用云A把这个 bug 修了",
+		HostKind: "create_task",
+		HostMode: "chat",
+	})
+	if got.CloudAgentID != "a1" || got.CloudAgentName != "云A" {
+		t.Fatalf("named reuse = %+v", got)
 	}
 }
 
