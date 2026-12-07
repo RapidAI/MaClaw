@@ -231,10 +231,12 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 
 ### 5.5 这次修复没有解决的事（重要）
 
-1. **安卓 bot 仍然只能「看」，不能「点」。** MaClawSrv 的桌面工具面里没有安卓输入动作：desktopd 支持 `android_input`（tap/swipe/text/key，走 adb），但只有 Hub 与 GUI 观众能发，bot 自己发不出去。也就是说修好开机之后，这台平板上 bot 能截图、能读屏幕方向，但下单/点击这类任务仍然做不了——**这是一个独立的工具面缺口，需要另开一轮**。
-2. **平板上依然没有浏览器。** 见 4.3：装真浏览器 + 修 DNS 仍需单独授权并在生产装 APK。
-3. **生产尚未生效。** 本分支只改代码，未部署、未重启 maclaw-hub / maclawsrv。
-4. `build_number` 未递增：版本号随发布批次走，部署时统一 bump。
+1. **安卓 bot 仍然只能「看」，不能「点」。** 桌面工具的动作词表（`corelib/desktopbot/steps.go`）里是 `navigate / click / type / press / app_run / app_open / computer / rich_fill / clipboard_set / window …`，**没有任何安卓输入动作**：`android_input`（tap/swipe/text/key，走 adb）只作为 Hub 侧 ctl op 存在于 `corelib/desktop/ctl.go`，能发的只有 Hub 与 GUI 观众（h264 直播通道），bot 自己发不出去。修好开机之后，这台平板上 bot 能截图、能读屏幕方向，但下单/点击这类任务仍然做不了——**这是一个独立的工具面缺口，需要另开一轮**。
+2. **安卓回合的动作面被明确收窄。** 拿到安卓会话后，`operateDesktopBody` 只放行 `screenshot` 与 `screen_info`；其余动作（navigate / click / app_run / probe / verify_state / wait_until / window_list …）一律回一句「这台是安卓设备，没有浏览器也没有 X 显示，请用 screenshot 看屏幕」，而不是去驱动主人的 Linux 屏。这是本次修复带来的一处**行为收窄**，特此写明。
+3. **平板上依然没有浏览器。** 见 4.3：装真浏览器 + 修 DNS 仍需单独授权并在生产装 APK。
+4. **生产尚未生效。** 本分支只改代码，未部署、未重启 maclaw-hub / maclawsrv。
+5. **发布顺序：先 MaClawSrv，后 Hub。** 新 Hub 配旧 MaClawSrv 时，Hub 会返回空 `cdp_url` + adb serial，旧 `Session()` 直接判 `desktopInvalidBodyError`——安卓 bot 的屏幕步骤会**从「静默开错桌面」变成「明确报错」**，失败得更响，但仍是失败。反过来（旧 Hub 配新 MaClawSrv）行为不变：会话照旧开 Linux 屏，新 MaClawSrv 也照常读旧的 Linux 响应。**所以先发 MaClawSrv，再发 Hub。**
+6. `build_number` 未递增：版本号随发布批次走，部署时统一 bump。
 
 ## 六、本次（修复轮）未做的事
 
