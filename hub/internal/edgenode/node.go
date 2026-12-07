@@ -90,6 +90,11 @@ type Node struct {
 	// desktop of a GUI machine, "ios_simulator" for an iOS simulator on that
 	// machine. Empty is a container node.
 	DeviceKind string `json:"device_kind,omitempty"`
+	// Platform is the host OS a desktop-environment computer reported:
+	// "windows", "linux", or "macos". It is how the admin list tells a
+	// Windows own-screen computer from a Linux one. Empty is an older
+	// client that did not report it.
+	Platform string `json:"platform,omitempty"`
 	// IssuedBy is the account that generated the enrollment code: an admin
 	// for a shared node, the user themself for a personal desktop node.
 	IssuedBy  string    `json:"issued_by,omitempty"`
@@ -120,6 +125,9 @@ type Code struct {
 	// DeviceKind is the device the enrolled node drives. It rides the code
 	// into the node so the Hub knows which kind of computer the owner picked.
 	DeviceKind string
+	// Platform is the host OS the enrolling computer reported (windows,
+	// linux, macos). It rides the code into the node like DeviceKind.
+	Platform string
 }
 
 // Registry stores nodes per tenant and answers tunnel auth.
@@ -296,14 +304,14 @@ func (r *Registry) issue(ctx context.Context, tenantID, name, owner, issuer stri
 // The code lasts codeTTL, is spent on the first enroll attempt, and cannot
 // be reused by another account.
 func (r *Registry) IssueDesktopEnvCode(ctx context.Context, tenantID, account, name string) (Code, error) {
-	return r.IssueDesktopEnvCodeBy(ctx, tenantID, account, name, account, "")
+	return r.IssueDesktopEnvCodeBy(ctx, tenantID, account, name, account, "", "")
 }
 
 // IssueDesktopEnvCodeBy starts a one-time code for the account that owns the
 // computer and records who asked for it. issuedBy differs from the owner when
-// one account registers a computer for another account, and deviceKind names
-// the device that computer drives.
-func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUserID, name, issuedBy, deviceKind string) (Code, error) {
+// one account registers a computer for another account, deviceKind names the
+// device that computer drives, and platform is its host OS.
+func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUserID, name, issuedBy, deviceKind, platform string) (Code, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if ownerUserID == "" {
 		return Code{}, errors.New("account is required")
@@ -317,6 +325,7 @@ func (r *Registry) IssueDesktopEnvCodeBy(ctx context.Context, tenantID, ownerUse
 	stored.BoundAccount = ownerUserID
 	stored.HostKind = "gui"
 	stored.DeviceKind = strings.TrimSpace(deviceKind)
+	stored.Platform = strings.TrimSpace(platform)
 	if issuer := strings.TrimSpace(issuedBy); issuer != "" {
 		stored.IssuedBy = issuer
 	}
@@ -425,6 +434,7 @@ func (r *Registry) Enroll(ctx context.Context, code, desktopdKey, srvAdmin, vers
 		BoundAccount: item.BoundAccount,
 		HostKind:     item.HostKind,
 		DeviceKind:   item.DeviceKind,
+		Platform:     item.Platform,
 		CreatedAt:    r.now(),
 	}
 	if item.BoundAccount != "" && !strings.EqualFold(item.BoundAccount, item.OwnerUserID) && item.OwnerUserID != "" {
@@ -464,6 +474,12 @@ func (r *Registry) Enroll(ctx context.Context, code, desktopdKey, srvAdmin, vers
 		node.CreatedAt = previous.CreatedAt
 		node.DirectBase = previous.DirectBase
 		node.DirectBaseAdmin = previous.DirectBaseAdmin
+		// A rotate code carries no computer identity, so the computer the
+		// node drives and its host OS stay what they were: a GUI desktop
+		// must not come back from a reconnect as an untyped container node.
+		node.HostKind = previous.HostKind
+		node.DeviceKind = previous.DeviceKind
+		node.Platform = previous.Platform
 	} else if err := r.admitNewNode(ctx, node.TenantID); err != nil {
 		r.restoreCode(item)
 		return EnrollResult{}, err

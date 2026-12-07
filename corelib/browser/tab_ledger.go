@@ -62,6 +62,46 @@ func TouchRunTab(targetID string) {
 	runTabs.Touch(targetID)
 }
 
+// TabRunOwner reports the run that opened a tab. A tab the ledger never saw
+// belongs to nobody.
+func TabRunOwner(targetID string) (string, bool) {
+	return runTabs.Owner(targetID)
+}
+
+// TabRunUsage reports the run that opened a tab and when it was last used.
+// A tab the ledger never saw belongs to nobody and was never used.
+func TabRunUsage(targetID string) (string, time.Time, bool) {
+	return runTabs.Usage(targetID)
+}
+
+func (l *TabLedger) Usage(targetID string) (string, time.Time, bool) {
+	if l == nil {
+		return "", time.Time{}, false
+	}
+	targetID = strings.TrimSpace(targetID)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	note := l.tabs[targetID]
+	if note == nil {
+		return "", time.Time{}, false
+	}
+	return note.run, note.used, true
+}
+
+func (l *TabLedger) Owner(targetID string) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	targetID = strings.TrimSpace(targetID)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	note := l.tabs[targetID]
+	if note == nil {
+		return "", false
+	}
+	return note.run, true
+}
+
 // EndRunTabs forgets the tabs one run opened and returns their ids.
 // Tabs another run opened are left in the ledger.
 func EndRunTabs(runID string) []string {

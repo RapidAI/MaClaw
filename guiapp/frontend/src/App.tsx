@@ -1518,6 +1518,15 @@ function App() {
         setAILightSchemeId(schemeId);
         writeStoredAssistantLightSchemeId(schemeId);
     }, []);
+    // 布宝工作台的 Markdown（气泡、汇报正文）要一份完整 Theme：面板外的
+    // useAssistantTheme 只能按存储解析，这里用 App 的实时状态算 —— 切主题
+    // 工作台立刻跟着变，不用等重挂。
+    const bubaoWorkbenchTheme = useMemo(() => {
+        const base = aiThemeMode === 'dark'
+            ? getAssistantDarkScheme(aiDarkSchemeId).assistantTheme
+            : getAssistantLightScheme(aiLightSchemeId).assistantTheme;
+        return Object.assign({}, base, { isDark: aiThemeMode === 'dark' });
+    }, [aiThemeMode, aiDarkSchemeId, aiLightSchemeId]);
     // macOS / Windows 11: OS provides native rounded corners for the window.
     // When true, CSS border-radius/border/box-shadow on #App are removed.
     const [nativeRounded, setNativeRounded] = useState(() => {
@@ -6539,6 +6548,10 @@ ${instruction}`;
                         livePaths={bubaoLivePaths}
                         chatFontSize={chatFontSize}
                         chatFontFamily={chatFontFamily}
+                        theme={bubaoWorkbenchTheme}
+                        onHideWindow={() => { void callBackend(() => WindowHide()); }}
+                        onToggleMaximize={handleAIPanelMaximizeToggle}
+                        maximized={aiPanelMaximized}
                         onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
                     />
                     </div>

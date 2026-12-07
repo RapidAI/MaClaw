@@ -963,6 +963,15 @@
     background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
 }
 
+/* 没有画面的私有服务行：radio 禁用，整行压暗。复合选择器
+   （:has(input:disabled)）比 :hover 深一层，所以禁用行悬停时也不会
+   被选中态盖回去。 */
+.bot-edit-dialog__card:has(input:disabled) {
+    border-color: var(--theme-border-subtle, #e2e9f3);
+    background: var(--theme-surface-muted, #f7f9fc);
+    color: var(--theme-text-muted, #5b6b80);
+}
+
 .bot-edit-dialog__card input[type='radio'] {
     accent-color: var(--theme-primary, #2f6fbc);
 }

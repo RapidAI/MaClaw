@@ -643,3 +643,37 @@ func TestLLMContinuationFastOnlyStopsAfterExponentialBudget(t *testing.T) {
 		t.Fatalf("outage after the exponential budget kind=%d, want stop", kind)
 	}
 }
+
+func TestLLMContinuationWindowStopsTheEpisode(t *testing.T) {
+	now := time.Date(2026, 10, 13, 5, 45, 0, 0, time.UTC)
+	busy := &llm.HTTPStatusError{StatusCode: http.StatusBadGateway, Body: []byte("unavailable")}
+	budget := llmContinuationBudget{window: 5 * time.Minute}
+	// The first failure arms the window; it does not stop the episode.
+	if _, kind := budget.next(busy, now); kind != llmContinueFast {
+		t.Fatalf("first failure kind=%d, want a fast retry inside the window", kind)
+	}
+	// Spend the fast budget inside the window, then run keep-going up to its edge.
+	for i := 1; i < maxLLMRetries; i++ {
+		if _, kind := budget.next(busy, now.Add(time.Duration(i)*time.Second)); kind != llmContinueFast {
+			t.Fatalf("fast retry %d kind=%d", i+1, kind)
+		}
+	}
+	for elapsed := 2 * time.Minute; elapsed < 5*time.Minute; elapsed += 32 * time.Second {
+		if _, kind := budget.next(busy, now.Add(elapsed)); kind != llmContinueKeepGoing {
+			t.Fatalf("keep-going at %s kind=%d, want keep going inside the window", elapsed, kind)
+		}
+	}
+	if _, kind := budget.next(busy, now.Add(5*time.Minute)); kind != llmContinueStop {
+		t.Fatalf("failure at the window edge kind=%d, want stop", kind)
+	}
+	// A window that has not elapsed yet keeps the ordinary phases.
+	fresh := llmContinuationBudget{window: time.Hour}
+	for i := 0; i < maxLLMRetries; i++ {
+		if _, kind := fresh.next(busy, now); kind != llmContinueFast {
+			t.Fatalf("fresh budget fast retry %d kind=%d", i+1, kind)
+		}
+	}
+	if _, kind := fresh.next(busy, now); kind != llmContinueKeepGoing {
+		t.Fatalf("fresh budget keep-going kind=%d", kind)
+	}
+}

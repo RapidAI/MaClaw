@@ -109,6 +109,42 @@ describe('create bot computer choice', () => {
         expect(onSubmit).toHaveBeenLastCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), false, undefined, undefined, '');
     });
 
+    it('shows a private service without a desktop but keeps it unselectable', () => {
+        const onSubmit = vi.fn();
+        render(
+            <BotEditDialog
+                initialTitle="Bot 1"
+                initialDescription=""
+                labels={labels}
+                notice=""
+                saving={false}
+                onClose={() => {}}
+                onSubmit={onSubmit}
+                computer={{
+                    label: '这个 bot 需要电脑',
+                    quota: '',
+                    locked: false,
+                    cloudLabel: '云端电脑',
+                    server: 'dn_srv',
+                    servers: [
+                        { id: 'dn_a', label: 'znsoft@192.168.1.49' },
+                        { id: 'dn_srv', label: 'root@42.192.45.37', noDesktop: true },
+                    ],
+                    noDesktopTag: '无画面',
+                    noDesktopHint: '这台私有服务没有装 desktopd，没有画面。',
+                }}
+            />,
+        );
+        // The service is visible: the owner finds their own private service.
+        expect(screen.getByTestId('bot-create-server-nodesktop-tag-dn_srv').textContent).toBe('无画面');
+        // It cannot be picked: the hub refuses a bot whose computer has no screen.
+        const box = screen.getByTestId('bot-create-server-dn_srv') as HTMLInputElement;
+        expect(box.disabled).toBe(true);
+        expect((screen.getByTestId('bot-create-computer-cloud') as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(screen.getByTestId('bot-edit-save'));
+        expect(onSubmit).toHaveBeenCalledWith('Bot 1', '', expect.objectContaining({ color: expect.any(String) }), true, '', 'linux', '');
+    });
+
     it('selects the cloud computer when the suggested server is not listed', () => {
         const onSubmit = vi.fn();
         render(

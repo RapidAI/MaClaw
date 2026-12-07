@@ -675,6 +675,15 @@ func VEStatusHandler(system store.SystemSettingsRepository, authenticator veMach
 	}
 }
 
+// veDiscoverableCacheKey names one machine's discoverable list. The help and
+// authorization flags belong in the key: the same machine asks for a
+// different list when either flag changes. Handler and tests must both
+// build the key with this function — a hand-written key goes stale the
+// moment the format changes, and the lookup is exact.
+func veDiscoverableCacheKey(tenantID, userID, machineID string, helpOn, authOn bool) string {
+	return strings.ToLower(fmt.Sprintf("%s|%s|%s|h:%t|a:%t", strings.TrimSpace(tenantID), strings.TrimSpace(userID), strings.TrimSpace(machineID), helpOn, authOn))
+}
+
 func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator veMachineAuthenticator, options ...any) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -704,7 +713,7 @@ func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator 
 			}
 			return
 		}
-		cacheKey := strings.ToLower(fmt.Sprintf("%s|%s|%s|h:%t|a:%t", strings.TrimSpace(principal.TenantID), strings.TrimSpace(principal.UserID), strings.TrimSpace(principal.MachineID), helpOn, authOn))
+		cacheKey := veDiscoverableCacheKey(principal.TenantID, principal.UserID, principal.MachineID, helpOn, authOn)
 		if entry, ok := getVEDiscoverableCache(cacheKey, time.Now()); ok {
 			observeVEDiscoverableCache(true)
 			w.Header().Set("X-VE-Cache", "hit")

@@ -180,7 +180,8 @@ function createHarness(options) {
         assignments: opts.assignments || [{ id: 'a1', scope: 'global', target_id: '', server_id: 's1' }],
         users: opts.viewUsers === undefined
           ? [{ id: 'u_alice', label: 'alice@example.com' }, { id: 'u_bob', label: 'bob@example.com' }]
-          : opts.viewUsers
+          : opts.viewUsers,
+        desktops: opts.desktops
       });
     }
     if (url === '/api/admin/bots/nodes') {
@@ -205,10 +206,23 @@ function createHarness(options) {
       });
     }
     if (url.indexOf('/api/admin/bots/nodes/') === 0 && (url.slice(-6) === '/share' || url.slice(-9) === '/settings') && request && request.method === 'POST') {
+      if (opts.nodeSettingsWarning) {
+        // The Hub warns when the scope change cannot reach a computer list:
+        // the node has no desktop service record.
+        return Promise.resolve({
+          updated: 'n1',
+          warning_code: 'NODE_WITHOUT_DESKTOP',
+          warning: 'node without a desktop service record'
+        });
+      }
       return Promise.resolve({ updated: 'n1' });
     }
     if (url.indexOf('/api/admin/bots/nodes/') === 0 && request && request.method === 'DELETE') {
       return Promise.resolve({ deleted: true });
+    }
+    if (url === '/api/admin/desktop-services/desktops' || url === '/api/admin/desktop-services/desktops/stop') {
+      if (opts.runError) return Promise.reject(new Error(opts.runError));
+      return Promise.resolve({ user_id: 'u_alice', status: url.slice(-5) === '/stop' ? 'stopped' : 'running', server_name: 'dockerd-a' });
     }
     if (url.indexOf('/api/admin/desktop-services/') === 0 && url.slice(-13) === '/capabilities') {
       if (opts.capabilityError) return Promise.reject(new Error(opts.capabilityError));
@@ -289,11 +303,12 @@ function createHarness(options) {
 
   function overlay() { return elements.desktopVncOverlay || null; }
 
-  function pickUser() {
+  function pickUser(id) {
     const select = elements.desktopUser;
-    select.value = 'u_alice';
+    select.value = id || 'user:u_alice';
     select.selectedIndex = 1;
     select.options = [{ textContent: '请选择' }, { textContent: 'Alice' }];
+    fire(select, 'change');
   }
 
   return {
@@ -438,7 +453,7 @@ async function testNodeBackedServiceAndUserShowHostOnlineState() {
   harness.mount();
   await harness.load();
   assertIncludes(harness.elements.desktopServerList.innerHTML, 'desktopd \u79bb\u7ebf', 'the service row says its host node is offline');
-  assertIncludes(harness.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 desktopd \u79bb\u7ebf', 'the check-desktop user says the host node is offline');
+  assertIncludes(harness.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 Linux \u7535\u8111 \u00b7 desktopd \u79bb\u7ebf', 'the check-desktop user says the host node is offline');
 
   const online = createHarness({
     servers: [{ id: 's-node', name: 'rapidai', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: true, token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
@@ -447,7 +462,91 @@ async function testNodeBackedServiceAndUserShowHostOnlineState() {
   online.mount();
   await online.load();
   assertIncludes(online.elements.desktopServerList.innerHTML, 'desktopd \u5728\u7ebf', 'the service row says its host node is online');
-  assertIncludes(online.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 desktopd \u5728\u7ebf', 'the check-desktop user says the host node is online');
+  assertIncludes(online.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 Linux \u7535\u8111 \u00b7 desktopd \u5728\u7ebf', 'the check-desktop user says the host node is online');
+}
+
+async function testDesktopListShowsEveryType() {
+  console.log('  Test: the dropdown lists every desktop type the user has');
+  const harness = createHarness({
+    desktops: [
+      { id: 'user:u_alice', user_id: 'u_alice', label: 'alice@example.com', kind: 'linux', online: true, start: true, stop: true, view: true },
+      { id: 'bot:bot_1', user_id: 'u_alice', label: 'alice@example.com', kind: 'android_phone', bot_id: 'bot_1', bot_name: 'Bot 1', online: true, start: true, view: true },
+      { id: 'computer:dsrv_1', user_id: 'u_bob', label: 'bob@example.com', kind: 'macos', server_id: 'dsrv_1', node_id: 'n_mac', node_name: 'MacBook', online: true, start: false, stop: false, view: true },
+      { id: 'computer:dsrv_2', user_id: 'u_bob', label: 'bob@example.com', kind: 'ios_simulator', server_id: 'dsrv_2', node_id: 'n_sim', node_name: 'MacBook', online: false, start: false, stop: false, view: true },
+      { id: 'computer:dsrv_3', user_id: 'u_bob', label: 'bob@example.com', kind: 'host', platform: 'windows', server_id: 'dsrv_3', node_id: 'n_win', node_name: 'WorkPC', online: true, start: false, stop: false, view: true },
+      { id: 'computer:dsrv_4', user_id: 'u_bob', label: 'bob@example.com', kind: 'host', platform: 'linux', server_id: 'dsrv_4', node_id: 'n_linux', node_name: 'BuildBox', online: true, start: false, stop: false, view: true },
+      { id: 'computer:dsrv_5', user_id: 'u_bob', label: 'bob@example.com', kind: 'host', server_id: 'dsrv_5', node_id: 'n_legacy', node_name: 'LegacyPC', online: true, start: false, stop: false, view: true }
+    ]
+  });
+  harness.mount();
+  await harness.load();
+  const html = harness.elements.desktopUser.innerHTML;
+  assertIncludes(html, 'alice@example.com \u00b7 Linux \u7535\u8111', 'the Linux desktop is listed');
+  assertIncludes(html, 'alice@example.com \u00b7 Android \u624b\u673a \u00b7 Bot 1', 'the Android bot display is listed');
+  assertIncludes(html, 'bob@example.com \u00b7 macOS \u7535\u8111 \u00b7 MacBook \u00b7 \u5728\u7ebf', 'the macOS computer is listed');
+  assertIncludes(html, 'bob@example.com \u00b7 iOS \u6a21\u62df\u5668 \u00b7 MacBook \u00b7 \u79bb\u7ebf', 'the iOS simulator is listed');
+  assertIncludes(html, 'bob@example.com \u00b7 Windows \u7535\u8111 \u00b7 WorkPC \u00b7 \u5728\u7ebf', 'a Windows computer is named');
+  assertIncludes(html, 'bob@example.com \u00b7 Linux \u7535\u8111 \u00b7 BuildBox \u00b7 \u5728\u7ebf', 'a Linux computer is named');
+  assertIncludes(html, 'bob@example.com \u00b7 \u7535\u8111 \u00b7 LegacyPC \u00b7 \u5728\u7ebf', 'a platform-less computer keeps the generic label');
+}
+
+async function testButtonsFollowTheDesktopType() {
+  console.log('  Test: the actions offered follow the selected desktop type');
+  const harness = createHarness({
+    desktops: [
+      { id: 'user:u_alice', user_id: 'u_alice', label: 'alice@example.com', kind: 'linux', online: true, start: true, stop: true, view: true },
+      { id: 'bot:bot_1', user_id: 'u_alice', label: 'alice@example.com', kind: 'android_phone', bot_id: 'bot_1', bot_name: 'Bot 1', online: true, start: true, stop: false, view: true },
+      { id: 'computer:dsrv_1', user_id: 'u_bob', label: 'bob@example.com', kind: 'macos', server_id: 'dsrv_1', node_id: 'n_mac', node_name: 'MacBook', online: true, start: false, stop: false, view: true }
+    ]
+  });
+  harness.mount();
+  await harness.load();
+
+  harness.pickUser('computer:dsrv_1');
+  assertEqual(harness.elements.desktopStart.disabled, true, 'a registered computer cannot be created');
+  assertEqual(harness.elements.desktopStop.disabled, true, 'a registered computer cannot be stopped here');
+  assertEqual(harness.elements.desktopView.disabled, false, 'a registered computer can be viewed');
+  assertIncludes(harness.elements.desktopStop.title, '\u4e0d\u5728\u8fd9\u91cc\u505c\u6b62', 'the stop button explains why it is off');
+
+  harness.pickUser('bot:bot_1');
+  assertEqual(harness.elements.desktopStart.disabled, false, 'an Android display can be woken');
+  assertEqual(harness.elements.desktopStop.disabled, true, 'an Android display stops on its own');
+  assertEqual(harness.elements.desktopView.disabled, false, 'an Android display can be viewed');
+
+  harness.pickUser('user:u_alice');
+  assertEqual(harness.elements.desktopStart.disabled, false, 'a Linux desktop can be created');
+  assertEqual(harness.elements.desktopStop.disabled, false, 'a Linux desktop can be stopped');
+}
+
+async function testViewRequestCarriesTheDesktopTarget() {
+  console.log('  Test: viewing a bot or a computer names that target in the request');
+  const harness = createHarness({
+    desktops: [
+      { id: 'bot:bot_1', user_id: 'u_alice', label: 'alice@example.com', kind: 'android_phone', bot_id: 'bot_1', bot_name: 'Bot 1', online: true, start: true, view: true },
+      { id: 'computer:dsrv_1', user_id: 'u_bob', label: 'bob@example.com', kind: 'macos', server_id: 'dsrv_1', node_id: 'n_mac', node_name: 'MacBook', online: true, view: true }
+    ]
+  });
+  harness.mount();
+  await harness.load();
+
+  harness.pickUser('bot:bot_1');
+  harness.fire(harness.elements.desktopView, 'click');
+  await flush();
+  let call = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/desktops/view'; })[0];
+  assertEqual(call.body, JSON.stringify({ user_id: 'u_alice', bot_id: 'bot_1', desktop_type: 'android_phone' }), 'the bot view names the bot and its kind');
+
+  harness.fire(harness.elements.desktopVncClose, 'click');
+  harness.pickUser('computer:dsrv_1');
+  harness.fire(harness.elements.desktopView, 'click');
+  await flush();
+  call = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/desktops/view'; })[1];
+  assertEqual(call.body, JSON.stringify({ user_id: 'u_bob', node_id: 'n_mac' }), 'the computer view pins the node');
+
+  harness.pickUser('bot:bot_1');
+  harness.fire(harness.elements.desktopStart, 'click');
+  await flush();
+  const create = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/desktops'; })[0];
+  assertEqual(create.body, JSON.stringify({ user_id: 'u_alice', bot_id: 'bot_1', desktop_type: 'android_phone' }), 'waking a bot names the bot and its kind');
 }
 
 async function testUserListCarriesOnlyAuthorizedUsers() {
@@ -502,7 +601,7 @@ async function testViewOpensFramedDesktop() {
   assertEqual(frames.length, 1, 'one noVNC frame is created');
   assertEqual(frames[0].src, HANDOFF, 'the frame points at the Hub handoff path');
   assertEqual(harness.elements.desktopRunStatus.textContent, 'VNC \u5df2\u6253\u5f00', 'the run status says the viewer opened');
-  assertEqual(harness.elements.desktopVncTitle.textContent, 'VNC \u67e5\u770b \u00b7 Alice', 'the viewer names the user');
+  assertEqual(harness.elements.desktopVncTitle.textContent, 'VNC \u67e5\u770b \u00b7 alice@example.com \u00b7 Linux \u7535\u8111', 'the viewer names the desktop');
   assertIncludes(harness.elements.desktopVncNote.textContent, '30 \u5206\u949f', 'the viewer explains that the desktop stays up');
 }
 
@@ -614,16 +713,17 @@ async function testSwitchingUserOpensThatDesktop() {
   await flush();
   assert(harness.frames().length === 1, 'the first desktop is open');
 
-  harness.elements.desktopUser.value = 'u_bob';
+  harness.elements.desktopUser.value = 'user:u_bob';
   harness.elements.desktopUser.selectedIndex = 2;
   harness.elements.desktopUser.options = [{ textContent: '\u8bf7\u9009\u62e9' }, { textContent: 'Alice' }, { textContent: 'Bob' }];
+  harness.fire(harness.elements.desktopUser, 'change');
   harness.fire(harness.elements.desktopView, 'click');
   await flush();
 
   const calls = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/desktops/view'; });
   assertEqual(calls.length, 2, 'the new user is requested');
   assertEqual(calls[1].body, JSON.stringify({ user_id: 'u_bob' }), 'the request carries the new user');
-  assertEqual(harness.elements.desktopVncTitle.textContent, 'VNC \u67e5\u770b \u00b7 Bob', 'the viewer names the new user');
+  assertEqual(harness.elements.desktopVncTitle.textContent, 'VNC \u67e5\u770b \u00b7 bob@example.com \u00b7 Linux \u7535\u8111', 'the viewer names the new desktop');
 }
 
 async function testNodeSettingsEditsNameAndOwnership() {
@@ -682,6 +782,26 @@ async function testNodeSettingsEditsNameAndOwnership() {
   assert(!!clearCall, 'the clear request is sent');
   assertEqual(clearCall && JSON.parse(clearCall.body).direct_base, '', 'an emptied direct URL posts the clear');
   assertEqual(harness.elements.desktopNodeSettingsOverlay.classList.contains('show'), false, 'the dialog closes after clearing');
+}
+
+async function testNodeSettingsWarnsAboutANodeWithoutDesktop() {
+  console.log('  Test: a scope change that cannot reach a computer list is reported');
+  const harness = createHarness({
+    servers: [],
+    nodes: [{ id: 'n1', name: 'private-srv', online: true, has_srv: true, owner_user_id: '' }],
+    nodeSettingsWarning: true
+  });
+  harness.mount();
+  await harness.load();
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+  harness.elements.desktopNodeEditOwner.value = 'u_alice';
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const warned = harness.toasts.filter(function (t) { return t.kind === 'warn'; });
+  assertEqual(warned.length, 1, 'the warning is toasted once');
+  assert(warned[0] && warned[0].msg.indexOf('desktopd') >= 0, 'the warning says the node needs desktopd');
+  assertEqual(harness.elements.desktopNodeSettingsOverlay.classList.contains('show'), false, 'the dialog still closes after saving');
 }
 
 async function testNodeSettingsDialogClosesWithoutSaving() {
@@ -942,10 +1062,14 @@ Promise.resolve()
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
   .then(testIntranetNodeNamesTheRegistrant)
   .then(testNodeSettingsEditsNameAndOwnership)
+  .then(testNodeSettingsWarnsAboutANodeWithoutDesktop)
   .then(testNodeSettingsDialogClosesWithoutSaving)
   .then(testNodeBackedServiceAndUserShowHostOnlineState)
   .then(testUserListCarriesOnlyAuthorizedUsers)
   .then(testUserListEmptyShowsTheAssignmentHint)
+  .then(testDesktopListShowsEveryType)
+  .then(testButtonsFollowTheDesktopType)
+  .then(testViewRequestCarriesTheDesktopTarget)
   .then(testViewButtonFollowsStopButton)
   .then(testViewOpensFramedDesktop)
   .then(testCloseButtonDropsTheFrame)

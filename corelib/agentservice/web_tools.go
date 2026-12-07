@@ -18,6 +18,12 @@ func webDesktopFault(kind string, err error) string {
 	if desktopbot.IsDesktopAsleep(err) {
 		return "Error: " + desktopbot.AsWakeFault(err).Error()
 	}
+	// A fault that already is the wake system fault keeps its own text: it
+	// says the step did not happen and that the person does not have to do
+	// anything about it. "search failed" would hide both.
+	if strings.Contains(err.Error(), desktopbot.WakeSystemFault) {
+		return "Error: " + err.Error()
+	}
 	return fmt.Sprintf("Error: %s failed: %v", kind, err)
 }
 

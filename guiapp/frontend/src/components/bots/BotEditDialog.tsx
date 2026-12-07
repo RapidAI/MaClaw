@@ -25,6 +25,10 @@ export type BotEditDialogLabels = {
 export type BotServerChoice = {
     id: string;
     label: string;
+    /** True for a private service without a desktop of its own: it runs bots
+     * but shows no screen, so it cannot be picked as the computer a bot
+     * drives. The row stays visible so the owner sees the service. */
+    noDesktop?: boolean;
 };
 
 /** One cloud container kind offered as its own row at the end of the
@@ -82,6 +86,10 @@ export type BotComputerChoice = {
     computerLegend?: string;
     /** Row tag for a machine that runs the bot itself (a srv server). */
     runHereTag?: string;
+    /** Row tag for a private service that has no desktop of its own. */
+    noDesktopTag?: string;
+    /** Why a private service without a desktop cannot be picked. */
+    noDesktopHint?: string;
     /** Row tag for a machine the cloud bot drives from afar. */
     runCloudTag?: string;
     /** One-line explanation of the run-here vs driven-remotely model. */
@@ -97,10 +105,12 @@ type BotComputerPick = '' | `srv:${string}` | `scr:${string}` | `and:${string}`;
 function initialComputerPick(computer?: BotComputerChoice): BotComputerPick {
     const wantScreen = (computer?.computerNodeID || '').trim();
     if (wantScreen && (computer?.computers ?? []).some(item => item.id === wantScreen)) return `scr:${wantScreen}`;
+    // A private service without a desktop cannot be picked, so it is never
+    // preselected — not from the account's active server either.
     const wantSrv = (computer?.server || '').trim();
-    if (wantSrv && (computer?.servers ?? []).some(item => item.id === wantSrv)) return `srv:${wantSrv}`;
+    if (wantSrv && (computer?.servers ?? []).some(item => item.id === wantSrv && !item.noDesktop)) return `srv:${wantSrv}`;
     if (computer?.cloudAvailable === false) {
-        const first = (computer?.servers ?? [])[0]?.id;
+        const first = (computer?.servers ?? []).find(item => !item.noDesktop)?.id;
         if (first) return `srv:${first}`;
     }
     return '';
@@ -202,7 +212,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
             // (The cloud-with-no-row case cannot happen: while untouched the
             // pick derives to the first server, and the cloud row only renders
             // when the cloud is available.)
-            if (effectivePick.startsWith('srv:') && !servers.some(item => item.id === effectivePick.slice(4))) {
+            if (effectivePick.startsWith('srv:') && !servers.some(item => item.id === effectivePick.slice(4) && !item.noDesktop)) {
                 setChoiceError(computer?.serverMissing || 'Choose a computer');
                 return;
             }
@@ -416,18 +426,26 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                                 </label>
                                             ) : null}
                                             {(computer.servers ?? []).map(item => (
-                                                <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
+                                                <label
+                                                    key={item.id}
+                                                    className="bot-edit-dialog__computer bot-edit-dialog__card"
+                                                    title={item.noDesktop ? (computer.noDesktopHint || '') : undefined}
+                                                >
                                                     <input
                                                         type="radio"
                                                         name="bot-create-computer"
                                                         data-testid={`bot-create-server-${item.id}`}
                                                         checked={effectivePick === `srv:${item.id}`}
-                                                        disabled={saving}
+                                                        disabled={saving || !!item.noDesktop}
                                                         onChange={() => { choiceTouched.current = true; setChoiceError(''); setPick(`srv:${item.id}`); }}
                                                     />
                                                     <span className="bot-edit-dialog__row-icon" aria-hidden="true"><DesktopTypeIcon id="linux" /></span>
                                                     <span className="bot-edit-dialog__row-label">{item.label}</span>
-                                                    {computer.runHereTag ? <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-server-tag-${item.id}`}>{computer.runHereTag}</span> : null}
+                                                    {item.noDesktop ? (
+                                                        <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-server-nodesktop-tag-${item.id}`}>{computer.noDesktopTag || 'No screen'}</span>
+                                                    ) : computer.runHereTag ? (
+                                                        <span className="bot-edit-dialog__card-tag" data-testid={`bot-create-server-tag-${item.id}`}>{computer.runHereTag}</span>
+                                                    ) : null}
                                                 </label>
                                             ))}
                                             {(computer.computers ?? []).filter(item => !(computer.servers ?? []).some(srv => srv.id === item.id)).map(item => (

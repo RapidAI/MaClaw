@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantTitleBar } from '../AssistantTitleBar';
 import { overlayTheme } from '../aiAssistantPanelTheme';
 import { ChooseFileCompanionFiles, LaunchFileCompanion } from '../../../../wailsjs/go/main/App';
 import { bumpBubaoUnread, resetBubaoUnreadForTests } from '../../layout/bubaoUnread';
+import { getBubaoCoverOpen, noteBubaoCoverOpen, resetBubaoCoverForTests } from '../../layout/bubaoCover';
 
 const notificationState = vi.hoisted(() => ({
     current: {
@@ -68,6 +69,8 @@ const renderTitleBar = (active = true, inline = false) => render(
 describe('AssistantTitleBar', () => {
     beforeEach(() => {
         resetBubaoUnreadForTests();
+        // 盖子开闭是模块级状态（bubaoCover.ts），标题条整条跟着它让位。
+        resetBubaoCoverForTests();
         notificationState.current.notifications = [];
         notificationState.current.unreadCount = 0;
         notificationState.current.panelOpen = false;
@@ -220,6 +223,29 @@ describe('AssistantTitleBar', () => {
         expect(brand.textContent).toContain('MaClaw');
         expect(brand.querySelector('.mc-header-brand-mark')).toBeTruthy();
         expect(brand.querySelector('.mc-header-brand-mark svg path')?.getAttribute('d')).toBe('M14 58V22l26 25 26-25v36');
+    });
+
+    it('yields the whole inline bar while the bubao cover is open', () => {
+        noteBubaoCoverOpen(true);
+        expect(getBubaoCoverOpen()).toBe(true);
+        renderTitleBar(true, true);
+
+        // 盖子开着：工作台自己的标题条（布宝工作台，带拖动把手）就是顶栏，
+        // 面板这条标题条（新建任务导引页同款）整条让位 —— display:none 让位
+        // 而不是卸载，通知宿主等仍挂在原处。
+        expect(screen.getByTestId('ai-title-bar').style.display).toBe('none');
+        // 组件保持挂载：品牌区仍在 DOM 里，内容是 MaClaw（盖子关掉后可见）。
+        expect(screen.getByTestId('ai-titlebar-brand').textContent).toContain('MaClaw');
+        act(() => { noteBubaoCoverOpen(false); });
+        expect(screen.getByTestId('ai-title-bar').style.display).toBe('flex');
+        expect(screen.getByTestId('ai-titlebar-brand').textContent).toContain('MaClaw');
+    });
+
+    it('keeps the non-inline bar mounted while the bubao cover is open', () => {
+        // 盖子只住在主窗口的 AI 标签页上；独立窗口的标题条不受它牵连。
+        noteBubaoCoverOpen(true);
+        renderTitleBar(true, false);
+        expect(screen.getByTestId('ai-title-bar').style.display).toBe('flex');
     });
 
     it('does not keep a search field in the title bar', () => {

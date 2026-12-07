@@ -294,8 +294,8 @@ func (p *Pool) BindServerNode(ctx context.Context, tenantID, serverID, nodeID st
 	return p.viewForServer(ctx, tenantID, normalized), nil
 }
 
-// viewForServer stamps the live tunnel state and the picture diagnosis onto
-// one service.
+// viewForServer stamps the live tunnel state, the computer's identity, and
+// the picture diagnosis onto one service.
 func (p *Pool) viewForServer(ctx context.Context, tenantID string, server Server) ServerView {
 	view := serverView(server)
 	nodeID := strings.TrimSpace(server.NodeID)
@@ -303,6 +303,7 @@ func (p *Pool) viewForServer(ctx context.Context, tenantID string, server Server
 	if nodeID != "" {
 		online = p.nodeAvailable(ctx, tenantID, nodeID)
 		view.NodeOnline = online
+		view.NodeName, view.HostKind, view.DeviceKind, view.Platform = p.nodeInfo(ctx, tenantID, nodeID)
 	}
 	view.OriginKind, view.PictureReady, view.PictureReason = pictureDiagnosis(nodeID, server.BaseURL, online)
 	return view

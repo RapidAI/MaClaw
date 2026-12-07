@@ -300,6 +300,339 @@ func desktopRefuseInputInjection(command string) error {
 	return nil
 }
 
+// desktopSecondBrowserProgram reports whether a program starts a browser of
+// its own.
+//
+// The platform already knows which programs are browsers:
+// desktopIsBrowserProgram is what turns an app_open of a browser into a
+// navigate, and corelib/desktop.openProgramBlocked refuses the same names.
+// The guard reuses that word list instead of keeping a second one that can
+// drift away from it.
+//
+// A second browser has no login, no gate and no takeover: it opens a scratch
+// profile, the site answers with a login wall, and its window keeps reloading
+// in front of the person while the run burns its actions on a page nobody is
+// reading. The desktop's own browser is the supervised one, and the run drives
+// it with navigate/probe/click.
+func desktopSecondBrowserProgram(base string) bool {
+	if desktopIsBrowserProgram(base) {
+		return true
+	}
+	switch base {
+	case "chromedriver", "msedge", "microsoft-edge":
+		return true
+	}
+	return false
+}
+
+// desktopBrowserLaunchWrappers still run a program: the browser is what they
+// start.
+var desktopBrowserLaunchWrappers = map[string]bool{
+	"sudo": true, "nohup": true, "command": true, "exec": true, "env": true,
+	"timeout": true, "nice": true, "ionice": true, "setsid": true,
+	"stdbuf": true, "taskset": true, "xvfb-run": true, "xargs": true,
+}
+
+// desktopWrapperValueFlags take a value, so the value is skipped with
+// them. Each wrapper has its own: sudo -u root skips the user, while
+// command -p takes no value and the program follows it directly.
+var desktopWrapperValueFlags = map[string]map[string]bool{
+	// sudo -m is --preserve-env: a flag, not a value. Leaving it out
+	// keeps the program name in front of the matcher.
+	"sudo":     {"-u": true, "-g": true, "-C": true, "--user": true, "--group": true, "--chdir": true},
+	"env":      {"-u": true, "-C": true, "-S": true, "--chdir": true},
+	"timeout":  {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
+	"nice":     {"-n": true, "--adjustment": true},
+	"ionice":   {"-n": true, "-c": true, "--class": true},
+	"taskset":  {"-p": true, "-c": true},
+	"stdbuf":   {"-i": true, "-o": true, "-e": true},
+	"xvfb-run": {"-e": true, "-f": true, "-n": true, "-s": true, "-d": true, "-p": true, "--server-num": true, "--server-args": true},
+}
+
+// desktopBrowserHarmlessFlags only report the version or the help.
+// They are Chromium's long flags: "-v" and "-h" are not its version and help
+// flags, so "chromium -v https://x" starts a browser.
+var desktopBrowserHarmlessFlags = map[string]bool{
+	"--version": true, "--help": true,
+}
+
+// desktopRefuseBrowserLaunch rejects a shell command that starts a second
+// browser. The error names the gated equivalent so the model loses no
+// capability.
+func desktopRefuseBrowserLaunch(command string) error {
+	if desktopCommandStartsBrowser(command) {
+		return fmt.Errorf("this command starts a second browser — the desktop already runs one browser that holds the person's login and every gate (checkout, payment permit, takeover). A second browser has no login: the site answers with a login wall and its window keeps reloading in front of the person. Drive the desktop's own browser with action=navigate/probe/click, and call action=request_takeover when the page asks for a login")
+	}
+	return nil
+}
+
+// desktopCommandStartsBrowser reports whether a shell command starts a
+// browser. Only the program position counts: "chromium https://x" starts
+// one, while "grep chromium /var/log/app.log" and "pkill -f chromium"
+// only talk about one.
+func desktopCommandStartsBrowser(command string) bool {
+	for _, segment := range desktopShellSegments(stripShellHeredocs(command)) {
+		if desktopSegmentStartsBrowser(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopSegmentStartsBrowser(segment string) bool {
+	fields := desktopShellFields(segment)
+	if len(fields) == 0 {
+		return false
+	}
+	// "command -v chromium" asks where the program is; it does not start it.
+	if desktopProgramBase(fields[0]) == "command" && len(fields) > 1 && fields[1] == "-v" {
+		return false
+	}
+	fields = desktopSkipWrappers(fields)
+	if len(fields) == 0 {
+		return false
+	}
+	base := desktopProgramBase(fields[0])
+	if desktopSecondBrowserProgram(base) {
+		// Only a program that was asked for its version or its help and
+		// nothing else prints and exits. "chromium --version https://x"
+		// still opens a browser.
+		if len(fields) == 2 && desktopBrowserHarmlessFlags[fields[1]] {
+			return false
+		}
+		return true
+	}
+	// sh -c "chromium ..." starts a browser too. The flag may be bundled:
+	// "bash -lc", "sh -ec".
+	if base == "bash" || base == "sh" || base == "zsh" {
+		for i, field := range fields {
+			if i == 0 || !desktopShellCommandFlag(field) {
+				continue
+			}
+			if i+1 < len(fields) {
+				return desktopCommandStartsBrowser(fields[i+1])
+			}
+		}
+	}
+	// A command substitution runs a command too: echo $(chromium https://x).
+	for _, payload := range desktopCommandSubstitutions(segment) {
+		if desktopCommandStartsBrowser(payload) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopCommandSubstitutions returns the commands a segment substitutes:
+// $(...) and `...` run a program just like a plain command does.
+func desktopCommandSubstitutions(segment string) []string {
+	var payloads []string
+	for i := 0; i < len(segment); i++ {
+		if segment[i] == '$' && i+1 < len(segment) && segment[i+1] == '(' {
+			depth := 0
+			for j := i + 1; j < len(segment); j++ {
+				switch segment[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						payloads = append(payloads, segment[i+2:j])
+						i = j
+					}
+				}
+			}
+			continue
+		}
+		if segment[i] == '`' {
+			if end := strings.IndexByte(segment[i+1:], '`'); end >= 0 {
+				payloads = append(payloads, segment[i+1:i+1+end])
+				i += end + 1
+			}
+		}
+	}
+	return payloads
+}
+
+// desktopShellCommandFlag reports whether a shell flag asks for the command
+// to run: "-c", and the bundled forms like "-lc" or "-ec". A long option
+// ("--norc") is a name, not a flag cluster.
+func desktopShellCommandFlag(field string) bool {
+	if len(field) < 2 || field[0] != '-' || field[1] == '-' {
+		return false
+	}
+	return strings.ContainsRune(field[1:], 'c')
+}
+
+// desktopSkipWrappers drops the wrappers and their arguments, so the program
+// the command really runs comes first.
+//
+// A wrapper can follow another wrapper: "sudo env chromium" runs chromium,
+// and so does "nohup setsid chromium".
+func desktopSkipWrappers(fields []string) []string {
+	for len(fields) > 0 {
+		base := desktopProgramBase(fields[0])
+		if !desktopBrowserLaunchWrappers[base] {
+			return fields
+		}
+		valueFlags := desktopWrapperValueFlags[base]
+		fields = fields[1:]
+	skipArgs:
+		for len(fields) > 0 {
+			field := fields[0]
+			switch {
+			case valueFlags[field]:
+				if len(fields) > 1 {
+					fields = fields[2:]
+				} else {
+					fields = fields[1:]
+				}
+			case strings.HasPrefix(field, "-"):
+				fields = fields[1:]
+			case desktopIsAssignment(field), desktopIsNumber(field), desktopIsDuration(field):
+				fields = fields[1:]
+			default:
+				// Another wrapper may follow: keep looking for the
+				// program the command really runs.
+				break skipArgs
+			}
+		}
+	}
+	return fields
+}
+
+func desktopProgramBase(program string) string {
+	base := strings.ToLower(strings.TrimSpace(program))
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	return base
+}
+
+func desktopIsAssignment(field string) bool {
+	i := strings.Index(field, "=")
+	if i <= 0 {
+		return false
+	}
+	for _, r := range field[:i] {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func desktopIsNumber(field string) bool {
+	if field == "" {
+		return false
+	}
+	for _, r := range field {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// desktopIsDuration reports a timeout argument: "60", "60s", "5m".
+func desktopIsDuration(field string) bool {
+	if field == "" {
+		return false
+	}
+	digits := 0
+	for i, r := range field {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == 's' || r == 'm' || r == 'h' || r == 'd':
+			// The unit closes the argument and nothing follows it.
+			return i == digits && digits > 0
+		default:
+			return false
+		}
+	}
+	return digits > 0
+}
+
+// desktopShellSegments splits a command at the operators that start a new
+// command, outside quotes.
+func desktopShellSegments(command string) []string {
+	var segments []string
+	var cur strings.Builder
+	quote := byte(0)
+	escaped := false
+	flush := func() {
+		if strings.TrimSpace(cur.String()) != "" {
+			segments = append(segments, cur.String())
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			cur.WriteByte(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			cur.WriteByte(c)
+			escaped = true
+		case quote != 0:
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+			cur.WriteByte(c)
+		case c == ';' || c == '\n' || c == '|' || c == '&':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return segments
+}
+
+// desktopShellFields splits a command into words and drops the quotes.
+func desktopShellFields(command string) []string {
+	var fields []string
+	var cur strings.Builder
+	quote := byte(0)
+	escaped := false
+	flush := func() {
+		if cur.Len() > 0 {
+			fields = append(fields, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			cur.WriteByte(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == ' ' || c == '\t' || c == '\n':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return fields
+}
+
 func desktopWindowPixmapCommand(command string) bool {
 	text := stripShellHeredocs(command)
 	for _, match := range desktopPixmapImportRe.FindAllStringSubmatch(text, -1) {

@@ -139,12 +139,17 @@ type Instance struct {
 	// SrvNodeID is the private node srv this instance was provisioned on.
 	// Empty means the public connection. The pin that created it may move;
 	// the instance keeps running where it was provisioned.
-	SrvNodeID     string     `json:"srv_node_id,omitempty"`
-	RuntimeStatus string     `json:"runtime_status,omitempty"`
-	Git           *GitPublic `json:"git,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	DeletedAt     time.Time  `json:"-"`
+	SrvNodeID     string `json:"srv_node_id,omitempty"`
+	RuntimeStatus string `json:"runtime_status,omitempty"`
+	// RelaySocksEnabled says whether this instance may open a SOCKS tunnel
+	// through the person's computer. It is the instance's own capability:
+	// off by default, never granted by the computer's own policy, and it
+	// says nothing about which hosts the tunnel may reach.
+	RelaySocksEnabled bool       `json:"relay_socks_enabled,omitempty"`
+	Git               *GitPublic `json:"git,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	DeletedAt         time.Time  `json:"-"`
 }
 
 // AdminView is the tenant default the limits card reads and writes.

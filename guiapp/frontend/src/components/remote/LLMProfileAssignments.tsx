@@ -1020,22 +1020,11 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     <p className="llm-profile-band__desc">{t("Coding workbench and coding tasks", "编程工作台与编程任务")}</p>
                 </div>
                 <div className="llm-profile-band__body">
-                    <div className="llm-profile-role">
-                        <div className="llm-profile-role__head">
-                            <span className="llm-profile-role__tag">{t("Review", "审查")}</span>
-                            <label className="llm-profile-follow">
-                                <input type="checkbox" checked={codingFollows} disabled={controlsLocked} onChange={e => setCodingFollows(e.target.checked)} />
-                                <span className="llm-profile-follow-track" aria-hidden="true" />
-                                <span className="llm-profile-follow-text">{t("Follow Chat Agent", "跟随会话 Agent")}</span>
-                            </label>
-                        </div>
-                        {codingFollows ? (
-                            <div className="llm-profile-effective" aria-live="polite">
-                                <span className="llm-profile-effective__text">{followingPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{followingAssistantProviderName} · {followingAssistantModel}</span>
-                            </div>
-                        ) : renderSelectors("coding", coding || {})}
-                        {renderProbeAction("coding")}
-                    </div>
+                    {/* Display order is coding-first by product decision (2026-12-07): the coding
+                        pick is the primary assignment. The follow chain itself is unchanged —
+                        review follows the chat agent, coding follows review — so the coding
+                        row's "Same as review" toggle still resolves through the review pair
+                        even though review renders below it. */}
                     <div className="llm-profile-role">
                         <div className="llm-profile-role__head">
                             <span className="llm-profile-role__tag">{t("Coding", "编码")}</span>
@@ -1076,6 +1065,22 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                 </div>
                             </div>
                         )}
+                    </div>
+                    <div className="llm-profile-role">
+                        <div className="llm-profile-role__head">
+                            <span className="llm-profile-role__tag">{t("Review", "审查")}</span>
+                            <label className="llm-profile-follow">
+                                <input type="checkbox" checked={codingFollows} disabled={controlsLocked} onChange={e => setCodingFollows(e.target.checked)} />
+                                <span className="llm-profile-follow-track" aria-hidden="true" />
+                                <span className="llm-profile-follow-text">{t("Follow Chat Agent", "跟随会话 Agent")}</span>
+                            </label>
+                        </div>
+                        {codingFollows ? (
+                            <div className="llm-profile-effective" aria-live="polite">
+                                <span className="llm-profile-effective__text">{followingPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{followingAssistantProviderName} · {followingAssistantModel}</span>
+                            </div>
+                        ) : renderSelectors("coding", coding || {})}
+                        {renderProbeAction("coding")}
                     </div>
                 </div>
             </section>
@@ -1135,19 +1140,9 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                         <p className="llm-profile-band__desc">{t("Model for cloud coding tasks. Review plans the turn; coding edits the files.", "云端编程任务使用的模型。审查负责规划本轮，编码负责修改文件。")}</p>
                     </div>
                     <div className="llm-profile-band__body">
-                        <div className="llm-profile-role">
-                            <div className="llm-profile-role__head">
-                                <span className="llm-profile-role__tag">{t("Review", "审查")}</span>
-                                <label className="llm-profile-follow">
-                                    <input type="checkbox" checked={cloudReviewFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_review", e.target.checked, { providerId: cloudChatFollows ? assistant?.provider_id : cloudChat?.provider_id, model: cloudChatFollows ? assistant?.model : cloudChat?.model })} />
-                                    <span className="llm-profile-follow-track" aria-hidden="true" />
-                                    <span className="llm-profile-follow-text">{t("Same as cloud chat", "与云端会话相同")}</span>
-                                </label>
-                            </div>
-                            {cloudReviewFollows
-                                ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{cloudReviewPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{cloudReviewEffectiveText}</span></div>
-                                : renderSelectors("cloud_coding_review", cloudReview || {})}
-                        </div>
+                        {/* Same coding-first display order as the local coding band; the
+                            cloud chain is unchanged — review follows cloud chat, implement
+                            follows review. */}
                         <div className="llm-profile-role">
                             <div className="llm-profile-role__head">
                                 <span className="llm-profile-role__tag">{t("Coding", "编码")}</span>
@@ -1160,6 +1155,19 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             {cloudImplementFollows
                                 ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{cloudImplementPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{cloudImplementEffectiveText}</span></div>
                                 : renderSelectors("cloud_coding_implement", cloudImplement || {})}
+                        </div>
+                        <div className="llm-profile-role">
+                            <div className="llm-profile-role__head">
+                                <span className="llm-profile-role__tag">{t("Review", "审查")}</span>
+                                <label className="llm-profile-follow">
+                                    <input type="checkbox" checked={cloudReviewFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_review", e.target.checked, { providerId: cloudChatFollows ? assistant?.provider_id : cloudChat?.provider_id, model: cloudChatFollows ? assistant?.model : cloudChat?.model })} />
+                                    <span className="llm-profile-follow-track" aria-hidden="true" />
+                                    <span className="llm-profile-follow-text">{t("Same as cloud chat", "与云端会话相同")}</span>
+                                </label>
+                            </div>
+                            {cloudReviewFollows
+                                ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{cloudReviewPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{cloudReviewEffectiveText}</span></div>
+                                : renderSelectors("cloud_coding_review", cloudReview || {})}
                         </div>
                     </div>
                 </section>

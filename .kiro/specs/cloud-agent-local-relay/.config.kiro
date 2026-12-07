@@ -1,0 +1,6 @@
+{
+  "specId": "c7e1b4a9-2f63-4d58-9a17-5e0c3b8d71a4",
+  "workflowType": "requirements-first",
+  "specType": "feature",
+  "featureName": "cloud-agent-local-relay"
+}

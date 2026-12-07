@@ -441,6 +441,20 @@ func (s *BrowserAgentSession) finishFastBatch() (*BrowserObservation, error) {
 	return s.observeFiltered("", true, true)
 }
 
+// observePayload runs the observe script and parses the page payload.
+func (s *BrowserAgentSession) observePayload(sess *Session, script string, probe, keepProbeText bool) (observePayload, error) {
+	result, err := sess.evalIsolated(script, false, DefaultCmdTimeout)
+	if err != nil {
+		return observePayload{}, err
+	}
+	var payload observePayload
+	if err := json.Unmarshal([]byte(result), &payload); err != nil {
+		return observePayload{}, fmt.Errorf("parse browser observation: %w", err)
+	}
+	dropProbePageText(probe, keepProbeText, &payload)
+	return payload, nil
+}
+
 // ObserveFiltered captures a snapshot, optionally keeping refs whose name/text/role match query.
 func (s *BrowserAgentSession) ObserveFiltered(query string) (*BrowserObservation, error) {
 	return s.observeFiltered(query, false, false)
@@ -459,22 +473,46 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	if sess == nil {
 		return nil, fmt.Errorf("browser session not connected")
 	}
-	challengeNote := sess.waitForChallengeSnapshot()
-
 	script := browserObserveScript
 	if probe {
 		script = browserProbeScript
 	}
-	result, err := sess.evalIsolated(script, false, DefaultCmdTimeout)
+	payload, err := s.observePayload(sess, script, probe, keepProbeText)
 	if err != nil {
 		return nil, err
 	}
-	var payload observePayload
-	if err := json.Unmarshal([]byte(result), &payload); err != nil {
-		return nil, fmt.Errorf("parse browser observation: %w", err)
-	}
 
-	dropProbePageText(probe, keepProbeText, &payload)
+	// The attached tab can come back empty while the site this run opened is
+	// still open in another tab: the browser restored its start tab. Read the
+	// tab that holds the site, so the run keeps working on the page it opened
+	// instead of reloading it.
+	adopted := false
+	siteTabFound := false
+	if blankDesktopPageURL(payload.URL) && sess.lastNavigatedHost() != "" {
+		target, found := adoptNavigatedSiteTab(sess)
+		siteTabFound = found
+		if target != "" {
+			adopted = true
+			// The switch closed the old CDP client: the target, the snapshots
+			// and the event pump have to follow the tab we moved to.
+			s.adoptSwitchedTab()
+			payload, err = s.observePayload(sess, script, probe, keepProbeText)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	// An empty page in a row is counted: after a few of them the run stops
+	// navigating and asks the person instead of reloading forever.
+	blankRetries := 0
+	if blankDesktopPageURL(payload.URL) {
+		if sess.lastNavigatedHost() != "" {
+			blankRetries = sess.noteBlankPage()
+		}
+	} else {
+		sess.notePageSeen()
+	}
+	challengeNote := sess.waitForChallengeSnapshot()
 	jsFrames := payload.FrameTree
 	cdpFrames := sess.frameTree()
 	if len(cdpFrames) > 0 {
@@ -559,6 +597,17 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	}
 	s.addSnapshot(snapshot)
 	display := formatObserveDisplay(snapshot)
+	if adopted {
+		display += "; the page moved to the tab that holds the site, and the element refs of the previous page are gone — probe again before clicking"
+	}
+	if note := desktopBlankPageNoteFor(snapshot.URL, sess.lastNavigatedHost(), blankPageState{
+		SiteTabFound: siteTabFound,
+		Moved:        adopted,
+		Desktop:      sess.desktopRun(),
+		Retries:      blankRetries,
+	}); note != "" {
+		display += note
+	}
 	if challengeNote != "" {
 		display += "\n" + challengeNote
 	}
@@ -586,6 +635,74 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	s.activityLog = appendCapped(s.activityLog, display, browserAgentConsoleLimit)
 	return obs, nil
 }
+
+// blankPageState is what the browser layer knows about an empty page.
+type blankPageState struct {
+	// SiteTabFound: another tab holds the site the run opened.
+	SiteTabFound bool
+	// Moved: the run just moved to the tab that holds the site.
+	Moved bool
+	// Desktop: a desktop run owns the session, so request_takeover is an
+	// action the model can actually take.
+	Desktop bool
+	// Retries: empty pages in a row.
+	Retries int
+}
+
+// desktopBlankPageNoteFor is the note for a page that came back empty while
+// the run had already opened a site. A fresh session on a blank start tab is
+// normal, so the site has to be there before the note applies.
+//
+// The advice follows what is true, because the wrong advice is worse than no
+// advice: telling the run not to navigate again on a page whose site is gone
+// strands it, and telling it to navigate again on a page that holds the site
+// starts the reload loop the person watches.
+func desktopBlankPageNoteFor(url, lastNavHost string, state blankPageState) string {
+	if lastNavHost == "" || !blankDesktopPageURL(url) {
+		return ""
+	}
+	var note string
+	switch {
+	case state.Moved:
+		note = desktopBlankPageEmptySiteNote
+	case state.SiteTabFound:
+		note = desktopBlankPageOtherTabNote
+	case state.Retries >= desktopBlankRetryLimit:
+		note = desktopBlankPageGiveUpNote
+	default:
+		note = desktopBlankPageSiteGoneNote
+	}
+	if state.Desktop {
+		note += desktopBlankPageTakeoverNote
+	}
+	return note
+}
+
+// desktopBlankRetryLimit is how many empty pages in a row the run may meet
+// before it stops navigating and asks the person. Navigating again is the
+// right way back from an empty page, but only a few times.
+const desktopBlankRetryLimit = 3
+
+// desktopBlankPageEmptySiteNote names the empty page on the tab that holds
+// the site: the site itself is not serving the run.
+const desktopBlankPageEmptySiteNote = "; this page is empty even on the tab that holds the site, so the site itself is not serving the run. Do not navigate again and do not start your own browser"
+
+// desktopBlankPageOtherTabNote names the empty page whose site is open in a
+// tab the run may not move to.
+const desktopBlankPageOtherTabNote = "; this page is empty and the site you opened is open in another tab that the run may not move to. Do not navigate again and do not start your own browser"
+
+// desktopBlankPageSiteGoneNote names the empty page whose site is in no tab
+// any more. Navigating again is the way back: the site keeps the person's
+// login.
+const desktopBlankPageSiteGoneNote = "; this page is empty and the tab that held the site is gone. Navigating again is the right way back — the site keeps the person's login — but do not start your own browser"
+
+// desktopBlankPageGiveUpNote names the empty page that stayed empty through
+// every retry.
+const desktopBlankPageGiveUpNote = "; this page stayed empty through every retry and the site is not in any tab. Stop navigating and do not start your own browser"
+
+// desktopBlankPageTakeoverNote hands the window to the person. It is only
+// added for a desktop run: request_takeover is a desktop action.
+const desktopBlankPageTakeoverNote = ": take action=screenshot to see the window, and call action=request_takeover so the person can look at it (a site that asks for a login shows that login page there)"
 
 func formatObserveDisplay(snapshot BrowserSnapshot) string {
 	verb := "observed"
@@ -629,6 +746,11 @@ func formatObserveDisplay(snapshot BrowserSnapshot) string {
 	} else if len(flags) > 0 {
 		display += "; page flags: " + strings.Join(flags, ",")
 	}
+	// The login wall and the QR code are the person's step, and the desktop
+	// layer turns these flags into one structured question. A second
+	// instruction here would push the model to hand the window over on the
+	// first typeable sign-in form, which the repo's rule (a sign-in page is
+	// not a takeover by itself) does not allow.
 	if snapshot.VisionExcerpt != "" {
 		display += "; vision excerpt available"
 	}

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
+import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { useOptionalToast } from "../Toast";
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
 import {
@@ -22,8 +23,10 @@ import {
     parseBubaoMbotDelivery,
     parseBubaoMbotResponse,
 } from "./bubaoMbot";
-import { upsertBubaoChatReport } from "./bubaoChat";
+import { hydrateBubaoChatFromBackend, upsertBubaoChatReport } from "./bubaoChat";
 import { bumpBubaoUnread, clearBubaoUnread } from "./bubaoUnread";
+import { clearBubaoReturnTask } from "./bubaoReturn";
+import { noteBubaoCoverOpen } from "./bubaoCover";
 
 interface Props {
     lang?: string;
@@ -40,9 +43,17 @@ interface Props {
     /** 聊天字体设置（与 agent 轨迹同一份），转发给工作台。 */
     chatFontSize?: number;
     chatFontFamily?: string;
+    /** Markdown 渲染用的主题；App 按当前明暗方案传下来，预览/测试省略时
+     * 工作台按存储的外观设置自行解析。 */
+    theme?: Theme;
     /** 启动默认盖子在布宝工作台上：挂载即打开，不再等侧边栏按钮。
      * 用户关掉之后不再自动重开 —— 「默认」只管这一次启动。 */
     defaultOpen?: boolean;
+    /** 工作台右上角的窗口控制对（与其它 agent 界面同款）：×＝隐藏窗口，
+     * □＝最大化/还原。缺省时两个按钮都不渲染。 */
+    onHideWindow?: () => void;
+    onToggleMaximize?: () => void;
+    maximized?: boolean;
     onOpenTask: (projectPath: string) => void;
 }
 
@@ -58,7 +69,11 @@ export function BubaoWorkbenchHost({
     availability,
     chatFontSize,
     chatFontFamily,
+    theme,
     defaultOpen = false,
+    onHideWindow,
+    onToggleMaximize,
+    maximized,
     onOpenTask,
 }: Props) {
     const [open, setOpen] = useState(defaultOpen);
@@ -75,6 +90,8 @@ export function BubaoWorkbenchHost({
             setOpen(true);
             // 用户把工作台打开了：没说过的那几条这就在聊天里了，角标归零。
             clearBubaoUnread();
+            // 已经回到布宝这边了：任务顶上那条「归家」的路收起来。
+            clearBubaoReturnTask();
         };
         window.addEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
         return () => window.removeEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
@@ -85,6 +102,8 @@ export function BubaoWorkbenchHost({
     // 的那一刻 —— 盖子又开了，未读却还挂着。
     useEffect(() => {
         if (openRef.current) clearBubaoUnread();
+        // 启动就盖在工作台上：工作台就在眼前，不存在「归家」这条路。
+        if (openRef.current) clearBubaoReturnTask();
     }, []);
 
     // 布宝 watcher 的汇报通道。
@@ -99,8 +118,25 @@ export function BubaoWorkbenchHost({
     const langRef = useRef(lang);
     const toastRef = useRef(toast);
     useEffect(() => { openRef.current = open; }, [open]);
+    // 标题条跟着盖子让位：盖子开着，面板标题条（新建任务导引页同款）整条
+    // 隐藏，工作台自己的标题条（布宝工作台）就是顶栏；关了恢复面板标题条。
+    // 开闭状态发布到 bubaoCover（模块级，与标题条没有共同父组件）。
+    // 用 useLayoutEffect：发布必须落在首帧绘制之前 —— 启动默认盖子开着
+    // （defaultOpen），等普通 effect 再发布，面板标题条会先画一帧再隐藏，
+    // 用户看到的就是「布宝工作台跳变成布宝管家」那一下。
+    // 卸载时发 false：切走 AI 标签页宿主整个卸载，不能把「开着」留在
+    // 模块状态里；回来时宿主重挂，这条 effect 会再补上真值。
+    useLayoutEffect(() => {
+        noteBubaoCoverOpen(open);
+        return () => noteBubaoCoverOpen(false);
+    }, [open]);
     useEffect(() => { langRef.current = lang; }, [lang]);
     useEffect(() => { toastRef.current = toast; }, [toast]);
+    // 聊天存档水合：宿主挂载时从后端 SQLite 装回上一次的对话。模块级
+    // 幂等 —— 宿主随 AI 页签重挂不会重复装载，重挂时早已是水合过的状态。
+    useEffect(() => {
+        hydrateBubaoChatFromBackend();
+    }, []);
     useEffect(() => {
         const off = EventsOn(EVENT_BUBAO_TASK_STATUS, (payload: unknown) => {
             const report = parseStewardReport(payload);
@@ -174,6 +210,10 @@ export function BubaoWorkbenchHost({
             availability={availability}
             chatFontSize={chatFontSize}
             chatFontFamily={chatFontFamily}
+            theme={theme}
+            onHideWindow={onHideWindow}
+            onToggleMaximize={onToggleMaximize}
+            maximized={maximized}
             onOpenTask={onOpenTask}
             onClose={() => {
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。

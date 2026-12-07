@@ -45,11 +45,15 @@ func UserKey(tenant, user string) string {
 
 // Grant is one token the cloud desktop may present to Hub.
 type Grant struct {
-	Token     string `json:"-"`
-	ID        string `json:"id"`
-	Key       string `json:"-"`
-	BotID     string `json:"bot_id"`
-	BotName   string `json:"bot_name,omitempty"`
+	Token   string `json:"-"`
+	ID      string `json:"id"`
+	Key     string `json:"-"`
+	BotID   string `json:"bot_id"`
+	BotName string `json:"bot_name,omitempty"`
+	// Caller is the kind of caller the grant was minted for. It rides the
+	// grant because the connect path carries only a token: the person's
+	// computer must know who is asking.
+	Caller    string `json:"caller,omitempty"`
 	RunID     string `json:"run_id,omitempty"`
 	Kind      string `json:"kind"`
 	LocalPath string `json:"local_path,omitempty"`
@@ -614,7 +618,7 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 	var up, down int64
 	target := ""
 	defer func() { b.release(g.Token, up, down, target) }()
-	req := Request{BotID: g.BotID, BotName: g.BotName, RunID: g.RunID, Remote: g.Remote}
+	req := Request{BotID: g.BotID, BotName: g.BotName, RunID: g.RunID, Remote: g.Remote, Caller: g.Caller}
 	switch g.Kind {
 	case KindToCloud:
 		req.Op, req.Path = OpRead, g.LocalPath

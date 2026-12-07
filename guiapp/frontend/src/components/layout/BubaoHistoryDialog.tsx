@@ -9,11 +9,9 @@
 // 打开/关闭由 BubaoWorkbench 管（它还要在 Escape 处理器里让位给本对话框）；
 // 这里只负责对话框内部：焦点进出、Escape 关闭、分页。
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
-import { getAssistantDarkScheme, readStoredAssistantDarkSchemeId } from "../ai/assistantDarkSchemes";
-import { getAssistantLightScheme, readStoredAssistantLightSchemeId } from "../ai/assistantLightSchemes";
-import { useAssistantThemeMode } from "../ai/useAssistantThemeMode";
+import { useAssistantTheme } from "../ai/useAssistantTheme";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { localizeText } from "../../i18n";
 import { getBubaoArchivedMessages, subscribeBubaoChat, type BubaoChatMessage } from "./bubaoChat";
@@ -54,18 +52,13 @@ const BubaoHistoryRow = memo(function BubaoHistoryRow({
     );
 });
 
-export function BubaoHistoryDialog({ lang, onClose }: { lang?: string; onClose: () => void }) {
+export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?: string; theme?: Theme; onClose: () => void }) {
     const archived = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedMessages, getBubaoArchivedMessages);
     const [mountedCount, setMountedCount] = useState(BUBAO_HISTORY_PAGE);
-    // 与 agent 面板同一套主题来源：跟随助手的明暗模式与配色方案，
+    // 与工作台同一套主题来源：跟随助手的明暗模式与配色方案，
     // Markdown 渲染的观感和 agent 的历史对话框一致。
-    const { themeMode } = useAssistantThemeMode(undefined);
-    const theme = useMemo<Theme>(() => {
-        const base = themeMode === "dark"
-            ? getAssistantDarkScheme(readStoredAssistantDarkSchemeId()).assistantTheme
-            : getAssistantLightScheme(readStoredAssistantLightSchemeId()).assistantTheme;
-        return Object.assign({}, base, { isDark: themeMode === "dark" });
-    }, [themeMode]);
+    const storedTheme = useAssistantTheme();
+    const theme = themeProp ?? storedTheme;
     const dialogRef = useRef<HTMLDivElement>(null);
     const scrollerRef = useRef<HTMLDivElement>(null);
     const sentinelRef = useRef<HTMLDivElement>(null);

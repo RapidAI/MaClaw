@@ -1,19 +1,69 @@
 import { useEffect, useState } from "react";
+import { AIAssistantDefaultImageIconDataURL } from "../../../wailsjs/go/main/App";
 import { attachmentKindLabel, fileTypeIconCacheKey, loadFileTypeIcon, resolvedFileTypeIcons } from "../ai/attachmentFileTypeIcon";
 import type { StewardFile } from "./bubaoSteward";
 
-/** The chip's leading icon: the icon the operating system associates with the
+// The Windows classic image-type icon, resolved once per session. Image
+// attachments show this type icon instead of whatever app currently claims
+// the extension: an association can register a placeholder-looking glyph (a
+// viewer hijacking .gif, for one), and a chip showing that reads as a broken
+// image. Documents stay on the real association, where the shell's answer is
+// meaningful (PDF reader, editor, ...).
+let defaultImageIconURL: string | null = null;
+let defaultImageIconFlight: Promise<string> | null = null;
+
+function loadDefaultImageIcon(): Promise<string> {
+    if (defaultImageIconURL) return Promise.resolve(defaultImageIconURL);
+    if (!defaultImageIconFlight) {
+        // The host answers ErrFileTypeIconUnsupported on a platform with no
+        // icon mechanism — definitive, cached, and resolved to the letter
+        // badge below.
+        defaultImageIconFlight = (async () => {
+            try {
+                return String(await AIAssistantDefaultImageIconDataURL() || "");
+            } catch {
+                return "";
+            }
+        })();
+        void defaultImageIconFlight.then(url => {
+            defaultImageIconURL = url;
+        });
+    }
+    return defaultImageIconFlight;
+}
+
+export function resetBubaoDefaultImageIconForTests(): void {
+    defaultImageIconURL = null;
+    defaultImageIconFlight = null;
+}
+
+/** The chip's leading icon: the operating system's answer for the
  * attachment's file type, resolved by the shell through the shared attachment
  * cache. Documents answer from the association, an exe or shortcut from its
- * own icon; the lookup never opens the file. While the shell is asked the
- * badge reserves its square, and a type nothing claims (or a host with no
- * icon mechanism) falls back to the extension's letter badge. */
+ * own icon; the lookup never opens the file. Image files answer with the
+ * classic Windows image-type icon. While the shell is asked the badge
+ * reserves its square, and a type nothing claims (or a host with no icon
+ * mechanism) falls back to the extension's letter badge. */
 export function BubaoFileIcon({ file }: { file: StewardFile }) {
+    const isImage = file.kind === "image";
     const filePath = file.path?.trim() || file.name;
     const cacheKey = fileTypeIconCacheKey(filePath);
-    const [iconURL, setIconURL] = useState<string | null>(() => resolvedFileTypeIcons.get(cacheKey) ?? null);
+    const [iconURL, setIconURL] = useState<string | null>(() => (
+        isImage ? defaultImageIconURL : resolvedFileTypeIcons.get(cacheKey)
+    ) ?? null);
     useEffect(() => {
         let active = true;
+        if (isImage) {
+            if (defaultImageIconURL) {
+                setIconURL(defaultImageIconURL);
+                return;
+            }
+            setIconURL(null);
+            void loadDefaultImageIcon().then(url => {
+                if (active) setIconURL(url);
+            });
+            return () => { active = false; };
+        }
         const known = resolvedFileTypeIcons.get(cacheKey);
         if (known) {
             setIconURL(known);
@@ -24,7 +74,7 @@ export function BubaoFileIcon({ file }: { file: StewardFile }) {
             if (active) setIconURL(url);
         });
         return () => { active = false; };
-    }, [cacheKey, filePath]);
+    }, [isImage, cacheKey, filePath]);
     if (iconURL) {
         // A data URL the WebView cannot decode must not leave a broken-image
         // glyph in the chip: downgrade to the letter badge. The shared cache

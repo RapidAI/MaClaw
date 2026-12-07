@@ -130,6 +130,9 @@ func (rt *Runtime) runCoding(ctx context.Context, inst *instance, requestID, tas
 	if ctx.Err() != nil {
 		return
 	}
+	// The checkpoint of an interrupted turn is read before the start
+	// beat, so building the prompt never waits on the database.
+	ctx = withRecoveryNote(ctx, rt.turnRecoveryNote(inst, taskID))
 	rt.noteTurnStarted(inst, taskID, requestID)
 	content, asError, files := rt.codingResult(ctx, inst, taskID, requestID, text)
 	if ctx.Err() != nil {
@@ -358,10 +361,11 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 	if strings.TrimSpace(result.Error) != "" {
 		rt.emitCodingTaskStatus(inst, taskID, requestID, "failed", input)
 		rt.settlePlan(inst, taskID, requestID, true)
-		rt.publishTerminal(inst, taskID, requestID, result.Error, true, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": result.Error}, files),
+		errText := cloudTerminalErrorText(inst, result.Error)
+		rt.publishTerminal(inst, taskID, requestID, errText, true, files, map[string]any{
+			"terminal": attachFiles(map[string]any{"text": errText}, files),
 		})
-		return result.Error, true, files
+		return errText, true, files
 	}
 	rt.emitCodingTaskStatus(inst, taskID, requestID, "completed", input)
 	rt.settlePlan(inst, taskID, requestID, false)
@@ -777,6 +781,9 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 		base += "\n\n## Final answer — coding-agent summary contract\n" + codingagent.FinalAnswerPresentationContract()
 		base += "\n" + cloudVisualPreviewPromptSentence
 	}
+	if note := h.recoveryNote(); note != "" {
+		base += "\n\n## 上一轮中断的检查点\n" + note
+	}
 	if h.plan != nil && len(h.plan.Steps) > 0 {
 		base += "\n本次任务按用户已确认的计划执行：\n" + planTextOf(h.plan.Steps)
 		if !h.routed.active {
@@ -835,6 +842,14 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			},
 			"required": []string{"path", "content"},
 		}),
+	}
+	// The local bridge reaches the person's own computer and their
+	// network. A child agent does not get it: the bridge asks the person
+	// for every new target, and that belongs to the agent the person is
+	// talking to.
+	if h.policy.Role == "" {
+		tools = append(tools, h.cloudRelayTool())
+		tools = append(tools, sshToolDef())
 	}
 	if !h.coding {
 		return tools
@@ -1119,6 +1134,12 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 	end := h.beginTurnJail()
 	defer end()
 	switch name {
+	case localRelayToolName:
+		out, failed := h.execLocalRelay(argsJSON)
+		return out, failed
+	case sshToolName:
+		out, failed := h.execSSH(argsJSON)
+		return out, failed
 	case "bash":
 		out, failed := h.rt.execBash(h.turn, h.inst, h.root, argsJSON)
 		var body struct {
@@ -1273,6 +1294,44 @@ func (h *agentHost) OnProgress(text string) {
 		return
 	}
 	h.rt.publish(h.inst, h.task, h.request, "progress", text, nil)
+}
+
+// cloudCustomLLMRetryWindow bounds one custom-model retry episode on the
+// cloud. The cloud box dials the saved endpoint directly (llm.go keeps a
+// custom URL on the default transport), so a LAN address can never come
+// back no matter how long the loop waits — and a wedged round pins the
+// task busy, parking every queued message behind it. Five minutes still
+// rides out a brief restart of a reachable endpoint without sitting
+// through the generic 5-fast + 40-keep-going budget (~25-45 minutes).
+const cloudCustomLLMRetryWindow = 5 * time.Minute
+
+// LLMRetryWindow arms the retry window for custom models only. Official
+// turns keep the generic budget: hub period waits already follow Hub's
+// own clock, and an official outage longer than the window is rarer than
+// the LAN-endpoint case this window exists for.
+func (h *agentHost) LLMRetryWindow() time.Duration {
+	if h == nil || h.inst == nil || h.inst.meta.LLMMode != llmCustom {
+		return 0
+	}
+	return cloudCustomLLMRetryWindow
+}
+
+// cloudCustomLLMFailureNote is appended to a failed custom-model terminal so
+// the remedy is on screen with the error. The error already names the URL;
+// what it does not say is that a LAN address can never answer from the
+// cloud, and that official is the escape. The wording stays true for a
+// public endpoint too: reachability is the question, not the verdict.
+const cloudCustomLLMFailureNote = "\n\n（云端没能从这个模型地址拿到回复，这一轮已停止。请确认该地址从云端可达——内网地址在云端是连不通的——或改用官方模型。）"
+
+// cloudTerminalErrorText returns the user-facing failure text. The note is
+// scoped to custom models: an official failure has its own guidance and the
+// turn's own error already names the endpoint.
+func cloudTerminalErrorText(inst *instance, resultError string) string {
+	if inst == nil || inst.meta.LLMMode != llmCustom ||
+		!strings.HasPrefix(resultError, "LLM call failed:") {
+		return resultError
+	}
+	return resultError + cloudCustomLLMFailureNote
 }
 func (h *agentHost) OnToolCall(string)   {}
 func (h *agentHost) OnToolResult(string) {}

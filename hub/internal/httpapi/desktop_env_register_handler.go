@@ -31,6 +31,9 @@ type desktopEnvRegisterBody struct {
 	// screen, "ios_simulator" for a simulator on that machine. Empty is the
 	// machine's own screen.
 	Device string `json:"device"`
+	// Platform is the host OS: windows, linux, or macos. It lets the admin
+	// check list name a Windows computer and a Linux computer differently.
+	Platform string `json:"platform"`
 	// DesktopdKey is the key the client generated for its own desktopd.
 	DesktopdKey string `json:"desktopd_key"`
 	// Version and the host facts are what the edge enroll path records.
@@ -78,7 +81,7 @@ func PostDesktopEnvRegisterHandler(identity desktopEnvAccounts, reg *edgenode.Re
 			writeError(w, http.StatusForbidden, "DESKTOP_ENV_ACCOUNT", err.Error())
 			return
 		}
-		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), principal.TenantID, account, desktopEnvNodeName(in.Name), account, desktopEnvDeviceKind(in.Device))
+		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), principal.TenantID, account, desktopEnvNodeName(in.Name), account, desktopEnvDeviceKind(in.Device), desktopEnvPlatform(in.Platform))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
 			return

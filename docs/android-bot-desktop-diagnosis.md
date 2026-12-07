@@ -184,6 +184,7 @@ session, err := pool.OpenDesktop(r.Context(), in.TenantID, in.UserID)
 
 ---
 
+
 ## 五、已实施的修复（分支 `fix/android-bot-desktop-kind`）
 
 按 4.1 + 4.2 落地方案 A。改的是 Hub 与 MaClawSrv 两处契约，**没有改 MaClawSrv 的请求协议**：kind 由 Hub 从自己的 bot 记录反查（`bots.DesktopScreenIdentity`），MaClawSrv 发来的 `user_id` 已是 `owner::desk::bot_id` 形式，Hub 认得出来。
@@ -243,4 +244,5 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 - 未在生产服务器部署或重启任何服务
 - 未在平板上安装任何 APK、未改容器内 DNS
 - 未改动主人自己的 Linux 桌面路径的行为（由测试锁定）
+
 - `hub.log` 不记录路由，`desktop-services/session` 在 hub 日志里 0 命中，故「这一轮由哪个 HTTP 端点开的机」是**由代码路径 + desktopd 日志 + 分辨率三方交叉推定**，而非直接抓到那条 HTTP 请求。desktopd 侧证据（`:22` 是 1280×800 Xvfb、Linux 分支 proxy entry、窗口内零 redroid 日志）是硬证据。

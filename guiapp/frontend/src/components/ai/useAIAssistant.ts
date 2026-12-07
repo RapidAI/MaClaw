@@ -260,6 +260,12 @@ interface AIAssistantStreamEvent {
      * normalizes each piece. Callers that only concatenate keep using text.
      */
     deltas?: string[];
+    /**
+     * The round belongs to a task left running in the background (布宝's
+     * workbench created or commanded it). It must never paint into the
+     * visible transcript unless its own session is the visible one.
+     */
+    background?: boolean;
 }
 
 export function sanitizeAIAssistantStreamText(value: string): string {
@@ -4234,6 +4240,7 @@ function normalizeStreamEvent(raw: unknown): AIAssistantStreamEvent {
             return undefined;
         };
         const deltas = deltaListField('deltas', 'Deltas');
+        const background = event.background === true || event.Background === true;
         return {
             request_id: stringField('request_id', 'requestId', 'RequestID'),
             text: sanitizeAIAssistantStreamText(stringField('text', 'Text')),
@@ -4242,6 +4249,7 @@ function normalizeStreamEvent(raw: unknown): AIAssistantStreamEvent {
             event_scope_id: stringField('event_scope_id', 'eventScopeId', 'EventScopeID'),
             sequence: numberField('sequence', 'seq', 'Sequence', 'Seq'),
             ...(deltas ? { deltas } : {}),
+            ...(background ? { background: true } : {}),
         };
     }
     if (typeof raw === 'string') {
@@ -5938,8 +5946,14 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         if (!explicitSession && activeKey !== 'desktop-user') return null;
         const sessionKey = normalizeRuntimeSessionKey(explicitSession || 'desktop-user');
         // ACP Mode B (programming agent): accept rounds even if another tab is
-        // active so request_id-matched tokens still stream into the chat.
-        const isDetachedBackendRound = requestId.startsWith('acp-') || requestId.startsWith('horizon-') || requestId.startsWith('mcp-');
+        // active so request_id-matched tokens still stream into the chat. A
+        // background round is the opposite: it belongs to a task whose tab is
+        // intentionally not open, so it must stay offscreen until adopted.
+        const isDetachedBackendRound = !event.background && (
+            requestId.startsWith('acp-')
+            || requestId.startsWith('horizon-')
+            || requestId.startsWith('mcp-')
+        );
         if (!isDetachedBackendRound && !isMatchingSessionEvent({ ...event, session_key: sessionKey }, activeSessionKeyForEvents())) {
             // Goal and session-round continuations keep running in the backend
             // while the user looks at another task. Their tokens stay out of the

@@ -90,6 +90,9 @@ type desktopEnvEnrollBody struct {
 	// Device names what this computer drives: "macos" for the machine's own
 	// screen, "ios_simulator" for an iOS simulator on that machine.
 	Device string `json:"device"`
+	// Platform is the host OS: windows, linux, or macos. It lets the admin
+	// check list name a Windows computer and a Linux computer differently.
+	Platform string `json:"platform"`
 }
 
 // PostDesktopEnvEnrollHandler POST /api/v1/edge/desktop-env/enroll
@@ -154,7 +157,7 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		// The code was issued to the account that will own the computer. The
 		// requester is the machine that asked for it, which is another
 		// account when somebody registers a computer for somebody else.
-		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, device)
+		issued, err := reg.IssueDesktopEnvCodeBy(r.Context(), in.TenantID, account, desktopEnvNodeName(in.Name), spent.IssuedBy, device, desktopEnvPlatform(in.Platform))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "DESKTOP_ENV_ENROLL", err.Error())
 			return
@@ -221,6 +224,22 @@ func desktopEnvNodeName(name string) string {
 // that drives the machine's own screen.
 func desktopEnvDeviceKind(device string) string {
 	return desktop.NormalizeDeviceKind(device)
+}
+
+// desktopEnvPlatform canonicalizes the host OS a desktop-environment
+// computer reported. "darwin" is the macOS GOOS spelling, so it folds onto
+// macos. An unknown or missing value stays empty: an older client still
+// enrolls, and the admin list falls back to the generic computer label.
+func desktopEnvPlatform(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "windows":
+		return "windows"
+	case "linux":
+		return "linux"
+	case "darwin", "macos", "mac":
+		return "macos"
+	}
+	return ""
 }
 
 // DeleteDesktopEnvHandler DELETE /api/v1/self-desktop-env/{node_id}

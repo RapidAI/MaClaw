@@ -7,8 +7,9 @@ import { getTitleBarToolButtonStyle, type Theme } from "./aiAssistantPanelTheme"
 
 /** 布宝自己的彩色图标（和新建任务右侧那个是同一张）。
  *
- * 提上来放在模块里：这张图是死的，每次渲染去查一遍只是白费力气。 */
-const BUBAAO_ICON = getPetSkinOption("ragdoll").image;
+ * 提上来放在模块里：这张图是死的，每次渲染去查一遍只是白费力气。
+ * 标题条品牌区（盖子开着时）也用这一张，全窗口的布宝只有一个长相。 */
+export const BUBAAO_ICON = getPetSkinOption("ragdoll").image;
 
 /** 找布宝：任何任务界面顶上都能把布宝叫过来。
  *

@@ -13,6 +13,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+	"github.com/RapidAI/CodeClaw/hub/internal/cloudagent"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -144,6 +145,12 @@ type localRelayRequest struct {
 	// Machine names one computer of this person to serve the request.
 	// Empty means the newest live computer of this person.
 	Machine string `json:"machine"`
+
+	// SocksAllowed is the caller's SOCKS capability bit. It is not part of
+	// the wire body: each entry decides it from its own state (MBot keeps
+	// the old behaviour, a cloud agent needs the instance bit on). The
+	// computer's own "full control" never turns it on.
+	SocksAllowed bool `json:"-"`
 }
 
 func writeRelayFailure(w http.ResponseWriter, err error) {
@@ -159,6 +166,210 @@ func relayMachineField(out map[string]any, machine string) map[string]any {
 		out["machine"] = machine
 	}
 	return out
+}
+
+// PostLocalRelayHandler is MaClawSrv's side: status, listing, and minting
+// tokens after the GUI approved the file or target. Each answer is the
+// GUI's own result, or the exact reason it could not be reached.
+// serveLocalRelayOp runs one relay op for one caller. The MBot entry and
+// the cloud-agent entry share it, so both sides behave the same: the only
+// differences between them are the caller recorded on the request and the
+// SOCKS capability bit.
+func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request, in localRelayRequest) (map[string]any, error) {
+	botID, botName := base.BotID, base.BotName
+	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(in.UserID))
+	ping := func() (*localrelay.Summary, string, error) {
+		req := base
+		req.Op = localrelay.OpPing
+		pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
+		defer pcancel()
+		resp, err := localRelay.Call(pctx, key, req)
+		if err != nil {
+			return nil, "", err
+		}
+		sum := resp.Summary
+		if sum == nil {
+			sum = &localrelay.Summary{}
+		}
+		return sum, resp.Machine, nil
+	}
+	switch strings.TrimSpace(in.Op) {
+	case "status":
+		online, machine, since := localRelay.Online(key)
+		out := map[string]any{"ok": true, "online": online, "bot_id": botID, "bot_name": botName}
+		if machines := localRelay.Machines(key); len(machines) > 0 {
+			out["machines"] = machines
+		}
+		if online {
+			out["machine"] = machine
+			out["since"] = since.Format(time.RFC3339)
+			sum, served, err := ping()
+			switch {
+			case err == nil:
+				out["summary"] = sum
+				if served != "" {
+					out["machine"] = served
+				}
+			case strings.TrimSpace(in.Machine) == "":
+				return nil, err
+			default:
+				// The computer the caller named is offline. The list
+				// above still answers, so the caller can pick one that
+				// is online instead of being told to ask again.
+				out["machine_error"] = err.Error()
+			}
+		}
+		out["grants"] = localRelay.List(key, botID)
+		return out, nil
+	case "list":
+		req := base
+		req.Op, req.Path = localrelay.OpList, in.Path
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		return relayMachineField(map[string]any{"ok": true, "path": resp.Path, "entries": resp.Entries, "truncated": resp.Truncated, "summary": resp.Summary}, resp.Machine), nil
+	case "grant_to_cloud":
+		req := base
+		req.Op, req.Path = localrelay.OpCheckRead, in.Path
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, Caller: base.Caller, RunID: base.RunID, Kind: localrelay.KindToCloud, LocalPath: resp.Path, Name: resp.Name, Size: resp.Size, Remote: base.Remote, Machine: resp.Machine})
+		log.Printf("[local-relay] grant op=%s kind=%s caller=%s machine=%s id=%s", in.Op, g.Kind, g.Caller, g.Machine, g.ID)
+		return relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine), nil
+	case "grant_to_local":
+		sum, _, err := ping()
+		if err != nil {
+			return nil, err
+		}
+		req := base
+		req.Op, req.Path, req.Name = localrelay.OpCheckWrite, in.Path, in.Name
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		max := int64(sum.MaxTransferMB) << 20
+		g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, Caller: base.Caller, RunID: base.RunID, Kind: localrelay.KindToLocal, LocalPath: resp.Path, Name: resp.Name, MaxSize: max, Remote: base.Remote, Machine: resp.Machine})
+		log.Printf("[local-relay] grant op=%s kind=%s caller=%s machine=%s id=%s", in.Op, g.Kind, g.Caller, g.Machine, g.ID)
+		return relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "folder": resp.Path, "name": resp.Name, "max_bytes": max}, resp.Machine), nil
+	case "fetch_to_local":
+		// The cloud file is already in Hub's bot file store; the person's
+		// computer pulls it over HTTP (Range, resume) into the folder.
+		if botFiles == nil {
+			return nil, &localrelay.Err{Code: localrelay.CodeFailed, Message: "this server has no file store"}
+		}
+		tenant, fileOwner := botFileOwner(in.TenantID, owner)
+		m, err := botFiles.Get(tenant, fileOwner, strings.TrimSpace(in.Ref))
+		if err != nil {
+			return nil, &localrelay.Err{Code: localrelay.CodeNotFound, Message: "the uploaded file is not on the server: " + err.Error()}
+		}
+		link, _ := botFiles.SignedPath(m)
+		req := base
+		req.Path, req.Name, req.Size, req.URL, req.Ref, req.SHA256 = in.Path, firstNonBlank(in.Name, m.Name), m.Size, link, m.ID, m.SHA256
+		resp, err := localRelay.Fetch(ctx, key, req, 9*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": m.Size}
+		return relayMachineField(out, resp.Machine), nil
+	case "grant_forward", "grant_socks":
+		// The SOCKS capability bit is the only thing that opens a general
+		// proxy. The computer's own "full control" and a whitelist hit
+		// never turn it on: this is the instance's own capability. It is
+		// checked before the computer is asked, so a caller without the
+		// bit learns the reason right away instead of waiting for a
+		// computer that may be asleep.
+		if in.Op == "grant_socks" && !in.SocksAllowed {
+			return nil, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "this cloud instance did not open the general proxy; turn it on in the instance settings"}
+		}
+		sum, _, err := ping()
+		if err != nil {
+			return nil, err
+		}
+		if !sum.NetworkEnabled {
+			return nil, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "the person turned off network access on their computer (本地访问设置)"}
+		}
+		g := localrelay.Grant{Key: key, BotID: botID, BotName: botName, Caller: base.Caller, RunID: base.RunID, Kind: localrelay.KindSocks, Idle: time.Duration(sum.TunnelIdleMinutes) * time.Minute}
+		addr := ""
+		if in.Op == "grant_forward" {
+			req := base
+			req.Op, req.Host, req.Port = localrelay.OpCheckDial, strings.TrimSpace(in.Host), in.Port
+			resp, err := localRelay.Call(ctx, key, req)
+			if err != nil {
+				return nil, err
+			}
+			g.Kind, g.Host, g.Port, addr = localrelay.KindForward, req.Host, req.Port, resp.Addr
+			g.Machine = resp.Machine
+		} else {
+			// A SOCKS proxy resolves every host on the computer that
+			// serves it. It stays on that computer instead of following
+			// whoever answers next, so the network it reaches does not
+			// change under the bot's feet. A computer the caller named
+			// wins over the newest one online.
+			machine := strings.TrimSpace(in.Machine)
+			if machine == "" {
+				_, machine, _ = localRelay.Online(key)
+			}
+			g.Machine = machine
+		}
+		g = localRelay.Mint(g)
+		return relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)}, g.Machine), nil
+	case "lan_copy":
+		// The computer pulls bytes directly from the SSH host. This Hub
+		// process forwards only the small control request and result.
+		req := base
+		req.Path, req.Name = in.Path, in.Name
+		req.Host, req.Port = strings.TrimSpace(in.Host), in.Port
+		req.User, req.Password = strings.TrimSpace(in.User), in.Password
+		req.PrivateKey, req.KeyPassphrase = in.PrivateKey, in.KeyPassphrase
+		req.RemotePath, req.HostKeyFingerprint = strings.TrimSpace(in.RemotePath), strings.TrimSpace(in.HostKeyFingerprint)
+		resp, err := localRelay.LanCopy(ctx, key, req, 9*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return relayMachineField(map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine), nil
+	case "reach_check":
+		// Which of the person's computers can reach this address? They
+		// may sit on different networks, and an address learned on one
+		// of them is unreachable from another, so the bot has to know
+		// the owner of the address before it opens a tunnel there. The
+		// computer is named in the request: a named computer answers or
+		// nobody does, so the answer never lands on another one.
+		req := base
+		req.Op, req.Host, req.Port = localrelay.OpDial, strings.TrimSpace(in.Host), in.Port
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			// The computer is named when it answered and refused: the
+			// broker fills the machine in before it reads the refusal.
+			// When nobody answered there is no machine to name, and the
+			// error text says which computer was asked for.
+			return relayMachineField(map[string]any{"ok": false, "code": localrelay.CodeOf(err), "error": err.Error()}, resp.Machine), nil
+		}
+		return relayMachineField(map[string]any{"ok": true, "addr": resp.Addr}, resp.Machine), nil
+	case "mcp_call":
+		req := base
+		req.Op = localrelay.OpMCP
+		req.Server, req.Tool, req.Args = strings.TrimSpace(in.Server), strings.TrimSpace(in.Tool), in.Args
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		return relayMachineField(map[string]any{"ok": true, "text": resp.Text}, resp.Machine), nil
+	case "close":
+		found := localRelay.Revoke(key, strings.TrimSpace(in.ID))
+		return map[string]any{"ok": true, "closed": found}, nil
+	case "grants":
+		return map[string]any{"ok": true, "grants": localRelay.List(key, botID)}, nil
+	case "capabilities":
+		// What this caller may open at all. The SOCKS bit is the
+		// instance's own capability: the computer's policy never turns it
+		// on, so the caller can keep the tool out of its list.
+		return map[string]any{"ok": true, "socks": in.SocksAllowed}, nil
+	default:
+		return nil, errors.New("unknown relay op " + in.Op)
+	}
 }
 
 // PostLocalRelayHandler is MaClawSrv's side: status, listing, and minting
@@ -193,201 +404,88 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 		if botID == "" {
 			botID = firstNonBlank(isolatedBot, "bot")
 		}
-		base := localrelay.Request{BotID: botID, BotName: botName, RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote), Machine: strings.TrimSpace(in.Machine)}
+		base := localrelay.Request{BotID: botID, BotName: botName, Caller: string(localrelay.CallerMBot), RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote), Machine: strings.TrimSpace(in.Machine)}
 		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Minute)
 		defer cancel()
-		ping := func() (*localrelay.Summary, string, error) {
-			req := base
-			req.Op = localrelay.OpPing
-			pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
-			defer pcancel()
-			resp, err := localRelay.Call(pctx, key, req)
-			if err != nil {
-				return nil, "", err
-			}
-			sum := resp.Summary
-			if sum == nil {
-				sum = &localrelay.Summary{}
-			}
-			return sum, resp.Machine, nil
+		// MBot has always been able to open a SOCKS tunnel. The computer
+		// still decides which hosts the tunnel may reach.
+		in.SocksAllowed = true
+		out, err := serveLocalRelayOp(ctx, key, base, in)
+		if err != nil {
+			writeRelayFailure(w, err)
+			return
 		}
-		switch strings.TrimSpace(in.Op) {
-		case "status":
-			online, machine, since := localRelay.Online(key)
-			out := map[string]any{"ok": true, "online": online, "bot_id": botID, "bot_name": botName}
-			if machines := localRelay.Machines(key); len(machines) > 0 {
-				out["machines"] = machines
-			}
-			if online {
-				out["machine"] = machine
-				out["since"] = since.Format(time.RFC3339)
-				sum, served, err := ping()
-				switch {
-				case err == nil:
-					out["summary"] = sum
-					if served != "" {
-						out["machine"] = served
-					}
-				case strings.TrimSpace(in.Machine) == "":
-					writeRelayFailure(w, err)
-					return
-				default:
-					// The computer the caller named is offline. The list
-					// above still answers, so the caller can pick one that
-					// is online instead of being told to ask again.
-					out["machine_error"] = err.Error()
-				}
-			}
-			out["grants"] = localRelay.List(key, botID)
-			writeJSON(w, http.StatusOK, out)
-		case "list":
-			req := base
-			req.Op, req.Path = localrelay.OpList, in.Path
-			resp, err := localRelay.Call(ctx, key, req)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "path": resp.Path, "entries": resp.Entries, "truncated": resp.Truncated, "summary": resp.Summary}, resp.Machine))
-		case "grant_to_cloud":
-			req := base
-			req.Op, req.Path = localrelay.OpCheckRead, in.Path
-			resp, err := localRelay.Call(ctx, key, req)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToCloud, LocalPath: resp.Path, Name: resp.Name, Size: resp.Size, Remote: base.Remote, Machine: resp.Machine})
-			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine))
-		case "grant_to_local":
-			sum, _, err := ping()
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			req := base
-			req.Op, req.Path, req.Name = localrelay.OpCheckWrite, in.Path, in.Name
-			resp, err := localRelay.Call(ctx, key, req)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			max := int64(sum.MaxTransferMB) << 20
-			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToLocal, LocalPath: resp.Path, Name: resp.Name, MaxSize: max, Remote: base.Remote, Machine: resp.Machine})
-			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "folder": resp.Path, "name": resp.Name, "max_bytes": max}, resp.Machine))
-		case "fetch_to_local":
-			// The cloud file is already in Hub's bot file store; the person's
-			// computer pulls it over HTTP (Range, resume) into the folder.
-			if botFiles == nil {
-				writeRelayFailure(w, &localrelay.Err{Code: localrelay.CodeFailed, Message: "this server has no file store"})
-				return
-			}
-			tenant, fileOwner := botFileOwner(in.TenantID, owner)
-			m, err := botFiles.Get(tenant, fileOwner, strings.TrimSpace(in.Ref))
-			if err != nil {
-				writeRelayFailure(w, &localrelay.Err{Code: localrelay.CodeNotFound, Message: "the uploaded file is not on the server: " + err.Error()})
-				return
-			}
-			link, _ := botFiles.SignedPath(m)
-			req := base
-			req.Path, req.Name, req.Size, req.URL, req.Ref, req.SHA256 = in.Path, firstNonBlank(in.Name, m.Name), m.Size, link, m.ID, m.SHA256
-			resp, err := localRelay.Fetch(ctx, key, req, 9*time.Minute)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			out := map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": m.Size}
-			writeJSON(w, http.StatusOK, relayMachineField(out, resp.Machine))
-		case "grant_forward", "grant_socks":
-			sum, _, err := ping()
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			if !sum.NetworkEnabled {
-				writeRelayFailure(w, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "the person turned off network access for bots on their computer (MBot管理 → 设置 → 本地访问)"})
-				return
-			}
-			g := localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindSocks, Idle: time.Duration(sum.TunnelIdleMinutes) * time.Minute}
-			addr := ""
-			if in.Op == "grant_forward" {
-				req := base
-				req.Op, req.Host, req.Port = localrelay.OpCheckDial, strings.TrimSpace(in.Host), in.Port
-				resp, err := localRelay.Call(ctx, key, req)
-				if err != nil {
-					writeRelayFailure(w, err)
-					return
-				}
-				g.Kind, g.Host, g.Port, addr = localrelay.KindForward, req.Host, req.Port, resp.Addr
-				g.Machine = resp.Machine
-			} else {
-				// A SOCKS proxy resolves every host on the computer that
-				// serves it. It stays on that computer instead of following
-				// whoever answers next, so the network it reaches does not
-				// change under the bot's feet. A computer the caller named
-				// wins over the newest one online.
-				machine := strings.TrimSpace(in.Machine)
-				if machine == "" {
-					_, machine, _ = localRelay.Online(key)
-				}
-				g.Machine = machine
-			}
-			g = localRelay.Mint(g)
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)}, g.Machine))
-		case "lan_copy":
-			// The computer pulls bytes directly from the SSH host. This Hub
-			// process forwards only the small control request and result.
-			req := base
-			req.Path, req.Name = in.Path, in.Name
-			req.Host, req.Port = strings.TrimSpace(in.Host), in.Port
-			req.User, req.Password = strings.TrimSpace(in.User), in.Password
-			req.PrivateKey, req.KeyPassphrase = in.PrivateKey, in.KeyPassphrase
-			req.RemotePath, req.HostKeyFingerprint = strings.TrimSpace(in.RemotePath), strings.TrimSpace(in.HostKeyFingerprint)
-			resp, err := localRelay.LanCopy(ctx, key, req, 9*time.Minute)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine))
-		case "reach_check":
-			// Which of the person's computers can reach this address? They
-			// may sit on different networks, and an address learned on one
-			// of them is unreachable from another, so the bot has to know
-			// the owner of the address before it opens a tunnel there. The
-			// computer is named in the request: a named computer answers or
-			// nobody does, so the answer never lands on another one.
-			req := base
-			req.Op, req.Host, req.Port = localrelay.OpDial, strings.TrimSpace(in.Host), in.Port
-			resp, err := localRelay.Call(ctx, key, req)
-			if err != nil {
-				// The computer is named when it answered and refused: the
-				// broker fills the machine in before it reads the refusal.
-				// When nobody answered there is no machine to name, and the
-				// error text says which computer was asked for.
-				writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": false, "code": localrelay.CodeOf(err), "error": err.Error()}, resp.Machine))
-				return
-			}
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "addr": resp.Addr}, resp.Machine))
-		case "mcp_call":
-			req := base
-			req.Op = localrelay.OpMCP
-			req.Server, req.Tool, req.Args = strings.TrimSpace(in.Server), strings.TrimSpace(in.Tool), in.Args
-			resp, err := localRelay.Call(ctx, key, req)
-			if err != nil {
-				writeRelayFailure(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, relayMachineField(map[string]any{"ok": true, "text": resp.Text}, resp.Machine))
-		case "close":
-			found := localRelay.Revoke(key, strings.TrimSpace(in.ID))
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "closed": found})
-		case "grants":
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grants": localRelay.List(key, botID)})
-		default:
-			writeRelayFailure(w, errors.New("unknown relay op "+in.Op))
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// CloudAgentRelayHandler is the cloud agent's way into the person's
+// computer. The instance id in the path is the only identity: the tenant
+// and the owner are resolved on the server, so a cloud agent can never
+// reach another person's computer by naming one in the body.
+func CloudAgentRelayHandler(svc *cloudagent.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "云端运行时不可用")
+			return
 		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		tenantID, ownerID, srvNode, err := svc.InstanceOwner(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这个云端实例")
+			return
+		}
+		// A node srv reaches Hub over the open network, so its admin
+		// secret is the gate; the public connection stays loopback-only.
+		isNode, authed := svc.SrvAuth(r.Context(), tenantID, srvNode, r.Header.Get("X-MaClaw-Admin-Secret"))
+		if !isNode && !cloudagent.LoopbackAddr(r.RemoteAddr) {
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "云端运行时不可用")
+			return
+		}
+		if !authed {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "管理凭证无效")
+			return
+		}
+		// The same switch that decides whether this owner's cloud agents may
+		// run decides whether they may reach the person's computer: a scope
+		// the admin turned off takes the bridge with it.
+		_, _, enabled, err := svc.EffectiveLimits(r.Context(), tenantID, ownerID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "云端运行时不可用")
+			return
+		}
+		if !enabled {
+			writeError(w, http.StatusForbidden, "CLOUD_AGENTS_DISABLED", cloudagent.DisabledMessage)
+			return
+		}
+		var in localRelayRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid relay request")
+			return
+		}
+		// The body may not name a tenant or an owner: the instance id
+		// already decided both.
+		in.TenantID, in.UserID = tenantID, ownerID
+		name, err := svc.InstanceName(r.Context(), tenantID, ownerID, id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这个云端实例")
+			return
+		}
+		socks, err := svc.RelaySocksEnabled(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这个云端实例")
+			return
+		}
+		base := localrelay.Request{BotID: id, BotName: name, Caller: string(localrelay.CallerCloudAgent), RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote), Machine: strings.TrimSpace(in.Machine)}
+		in.SocksAllowed = socks
+		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Minute)
+		defer cancel()
+		out, err := serveLocalRelayOp(ctx, localRelayKey(tenantID, ownerID), base, in)
+		if err != nil {
+			writeRelayFailure(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

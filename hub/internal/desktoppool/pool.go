@@ -281,6 +281,19 @@ type ServerView struct {
 	// NodeOnline is the live tunnel state for a node-backed service. It is
 	// meaningless on a direct service; those rows have no node_id.
 	NodeOnline bool `json:"node_online"`
+	// NodeName is the computer name the owner sees for a node-backed
+	// service. Empty on a direct service.
+	NodeName string `json:"node_name,omitempty"`
+	// HostKind is "gui" when the node is a desktop environment computer (a
+	// Mac or a PC running the desktop service), empty for a container node.
+	HostKind string `json:"host_kind,omitempty"`
+	// DeviceKind is what that computer drives: "macos", "ios_simulator", or
+	// empty for its own screen. It is the check-desktop list's desktop type.
+	DeviceKind string `json:"device_kind,omitempty"`
+	// Platform is the computer's host OS: windows, linux, or macos. It tells
+	// a Windows own-screen computer from a Linux one, which DeviceKind cannot
+	// (both are the untyped own screen).
+	Platform string `json:"platform,omitempty"`
 	// OriginKind says where this service's picture address comes from:
 	// a node tunnel or a plain address.
 	OriginKind string `json:"origin_kind"`
@@ -325,6 +338,7 @@ type AuthorizedUser struct {
 	ID         string `json:"id"`
 	Label      string `json:"label"`
 	Email      string `json:"-"`
+	ServerID   string `json:"server_id,omitempty"`
 	NodeID     string `json:"node_id,omitempty"`
 	NodeOnline bool   `json:"node_online,omitempty"`
 }
@@ -366,6 +380,11 @@ type Pool struct {
 	// NodeOnline reports whether that Bot node's tunnel is live now. Nil means
 	// the pool cannot prove liveness from the registry and relies on the dial.
 	NodeOnline func(ctx context.Context, tenantID, nodeID string) bool
+	// NodeInfo names the computer behind a node-backed service and says what
+	// it drives: hostKind "gui" is a desktop environment computer, deviceKind
+	// is "macos", "ios_simulator", or empty for its own screen, and platform
+	// is the host OS (windows, linux, macos). Nil leaves those fields empty.
+	NodeInfo func(ctx context.Context, tenantID, nodeID string) (name, hostKind, deviceKind, platform string)
 	// Home is the computer one bot uses. An empty nodeID with ok true is the
 	// cloud computer. ok false leaves the user's current assignment. Desktop
 	// users that do not name a bot never call Home.
@@ -448,6 +467,8 @@ func (p *Pool) viewWithNodeStates(ctx context.Context, tenantID string, view Vie
 		if nodeID != "" {
 			online = p.nodeAvailable(ctx, tenantID, nodeID)
 			view.Servers[i].NodeOnline = online
+			view.Servers[i].NodeName, view.Servers[i].HostKind, view.Servers[i].DeviceKind, view.Servers[i].Platform =
+				p.nodeInfo(ctx, tenantID, nodeID)
 		}
 		view.Servers[i].OriginKind, view.Servers[i].PictureReady, view.Servers[i].PictureReason =
 			pictureDiagnosis(nodeID, view.Servers[i].BaseURL, online)
@@ -495,7 +516,7 @@ func (p *Pool) filterAuthorizedUsers(ctx context.Context, tenantID string, candi
 		if err != nil {
 			continue
 		}
-		user := AuthorizedUser{ID: id, Label: candidate.Label}
+		user := AuthorizedUser{ID: id, Label: candidate.Label, ServerID: serverID}
 		if nodeID := strings.TrimSpace(server.NodeID); nodeID != "" {
 			user.NodeID = nodeID
 			user.NodeOnline = p.nodeAvailable(ctx, tenantID, nodeID)
@@ -886,14 +907,18 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		return DesktopSession{}, err
 	}
 	// A redroid session has no CDP. Its display is the adb serial. A Linux
-	// session still has to return an http(s) CDP URL.
+	// session still has to return an http(s) CDP URL. A desktop-environment
+	// computer drives a screen rather than a browser — the iOS Simulator has
+	// no CDP at all — so its session is valid with just the picture.
 	desktopType, _ := body["desktop_type"].(string)
 	if desktop.BotDesktopTypeIsAndroid(desktopType) {
 		if !desktop.ValidRedroidADBSerial(out.Display) {
 			return DesktopSession{}, fmt.Errorf("%w: redroid adb serial is invalid", ErrService)
 		}
 	} else if !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
-		return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
+		if _, hostKind, _, _ := p.nodeInfo(ctx, tenantID, server.NodeID); hostKind != "gui" {
+			return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
+		}
 	}
 	return DesktopSession{
 		CDP:      nodeEndpoint(server, out.CDP),
@@ -1991,6 +2016,23 @@ func (p *Pool) nodeAvailable(ctx context.Context, tenantID, nodeID string) bool 
 		return false
 	}
 	return true
+}
+
+// nodeInfo names the computer behind a node, what it drives, and its host
+// OS. Nil keeps the fields empty; a node the registry cannot read is not an
+// error.
+func (p *Pool) nodeInfo(ctx context.Context, tenantID, nodeID string) (string, string, string, string) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" || p == nil || p.NodeInfo == nil {
+		return "", "", "", ""
+	}
+	return p.NodeInfo(ctx, tenantID, nodeID)
+}
+
+// NodeComputer is nodeInfo for admin callers that need the computer's name
+// without opening its desktop (the check-desktop reply names what it woke).
+func (p *Pool) NodeComputer(ctx context.Context, tenantID, nodeID string) (name, hostKind, deviceKind, platform string) {
+	return p.nodeInfo(ctx, tenantID, nodeID)
 }
 
 // clientFor returns the process-wide client when the server is dialed

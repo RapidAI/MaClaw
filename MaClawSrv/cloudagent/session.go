@@ -452,6 +452,9 @@ func (rt *Runtime) runSession(ctx context.Context, inst *instance, requestID, ta
 	if ctx.Err() != nil {
 		return
 	}
+	// The checkpoint of an interrupted turn is read before the start
+	// beat, so building the prompt never waits on the database.
+	ctx = withRecoveryNote(ctx, rt.turnRecoveryNote(inst, taskID))
 	rt.noteTurnStarted(inst, taskID, requestID)
 	rt.publish(inst, taskID, requestID, "round_started", text, map[string]any{"display_text": text})
 	route := rt.workflowRoute(inst, taskID, text)
@@ -554,10 +557,11 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 		return question, false, files
 	}
 	if strings.TrimSpace(result.Error) != "" {
-		rt.publishTerminal(inst, taskID, requestID, result.Error, true, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": result.Error}, files),
+		errText := cloudTerminalErrorText(inst, result.Error)
+		rt.publishTerminal(inst, taskID, requestID, errText, true, files, map[string]any{
+			"terminal": attachFiles(map[string]any{"text": errText}, files),
 		})
-		return result.Error, true, files
+		return errText, true, files
 	}
 	rt.publishTerminal(inst, taskID, requestID, result.Text, false, files, map[string]any{
 		"terminal": attachFiles(map[string]any{"text": result.Text}, files),

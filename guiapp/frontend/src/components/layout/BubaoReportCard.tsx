@@ -1,6 +1,8 @@
 import { memo } from "react";
 import { OpenFileOrShowInFolder, ShowItemInFolder } from "../../../wailsjs/go/main/App";
 import { localizeText } from "../../i18n";
+import { MessageContentRenderer } from "../ai/MessageContentRenderer";
+import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { stewardReportStatusSentence, stewardReportTone } from "./bubaoSteward";
 import type { BubaoChatReport } from "./bubaoChat";
 
@@ -8,14 +10,19 @@ import type { BubaoChatReport } from "./bubaoChat";
  *
  * 任务跑完，用户要的是结果，不是「任务完成了」这一句话。这张卡片一次
  * 给全：状态、布宝的结论、任务自己的完整回答、这一轮交付的文件，还有
- * 一扇直接跳进那个任务去接着操作的门。 */
+ * 一扇直接跳进那个任务去接着操作的门。
+ *
+ * 结论与完整回答都走 Markdown 管线：任务自己的回答就是模型写的正文
+ * （标题、列表、加粗、表格），原样摊开会把 ** 和 - 显示出来。 */
 export const BubaoReportCard = memo(function BubaoReportCard({
     report,
     lang,
+    theme,
     onOpenTask,
 }: {
     report: BubaoChatReport;
     lang?: string;
+    theme: Theme;
     onOpenTask: (projectPath: string) => void;
 }) {
     const status = stewardReportStatusSentence(report, lang);
@@ -69,7 +76,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                     data-testid="bubao-report-conclusion"
                     style={{ fontSize: 13, lineHeight: 1.7, color: "var(--theme-text-primary, #1a1a1a)" }}
                 >
-                    {conclusion}
+                    <MessageContentRenderer content={conclusion} theme={theme} />
                 </div>
             ) : null}
             {body ? (
@@ -79,13 +86,12 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                         fontSize: 12,
                         lineHeight: 1.7,
                         color: "var(--theme-text-secondary, #5b6b80)",
-                        whiteSpace: "pre-wrap",
                         overflowWrap: "anywhere",
                         borderTop: "1px solid var(--theme-border, #e6edf5)",
                         paddingTop: 8,
                     }}
                 >
-                    {body}
+                    <MessageContentRenderer content={body} theme={theme} />
                 </div>
             ) : null}
             {attachments.length > 0 ? (

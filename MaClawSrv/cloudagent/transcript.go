@@ -104,6 +104,11 @@ CREATE TABLE IF NOT EXISTS plan_state (
 	revision INTEGER NOT NULL DEFAULT 0,
 	updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recovery_notes (
+	task_id TEXT PRIMARY KEY,
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turn_events (
 	request_id TEXT NOT NULL,
 	task_id TEXT NOT NULL,

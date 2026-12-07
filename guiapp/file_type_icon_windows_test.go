@@ -336,3 +336,40 @@ func TestShellIconVisibleRejectsBlankImages(t *testing.T) {
 		t.Fatal("glyph should be visible")
 	}
 }
+
+// Image attachments answer with the classic Windows image-type icon, not
+// whatever app currently claims the extension: an association can register a
+// placeholder-looking glyph that reads as a broken image in a small chip.
+func TestAIAssistantDefaultImageIconDataURLReturnsTheClassicTypeIcon(t *testing.T) {
+	app := &App{}
+	url, err := app.AIAssistantDefaultImageIconDataURL()
+	if err != nil {
+		t.Fatalf("image type icon: %v", err)
+	}
+	pngBytes := decodeFileTypeIcon(t, url)
+	img := decodeIconImage(t, pngBytes)
+	if img.Bounds().Dx() < 16 || img.Bounds().Dy() < 16 || img.Bounds().Dx() > shellIconMaxEdge || img.Bounds().Dy() > shellIconMaxEdge {
+		t.Fatalf("image type icon bounds = %v", img.Bounds())
+	}
+	if !shellIconVisible(img) {
+		t.Fatal("image type icon has no visible pixels")
+	}
+
+	// One shared answer for every caller.
+	second, err := app.AIAssistantDefaultImageIconDataURL()
+	if err != nil {
+		t.Fatalf("second image type icon: %v", err)
+	}
+	if second != url {
+		t.Fatal("the classic image type icon should resolve once and be reused")
+	}
+
+	// Documents stay on the association; the type icon is a different answer.
+	pdf, err := app.AIAssistantFileTypeIconDataURL("x.pdf")
+	if err != nil {
+		t.Fatalf("pdf association icon: %v", err)
+	}
+	if pdf == url {
+		t.Fatal("the classic image type icon must not be the pdf association icon")
+	}
+}

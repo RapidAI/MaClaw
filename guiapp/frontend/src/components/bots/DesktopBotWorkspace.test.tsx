@@ -65,6 +65,7 @@ const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, n
 const createBot = vi.hoisted(() => vi.fn(async (name: string, description: string, _nodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const createBotChoice = vi.hoisted(() => vi.fn(async (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, _nodeID?: string, _computerNodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const listEnvComputers = vi.hoisted(() => vi.fn(async () => [] as Array<{ node_id: string; name?: string; device_kind?: string; online?: boolean }>));
+const listSelfDesktopServices = vi.hoisted(() => vi.fn(async () => [] as Array<{ node_id: string; name?: string; online?: boolean; with_srv?: boolean }>));
 const setAppearance = vi.hoisted(() => vi.fn(async (_botId?: string, _color?: string, _shape?: string): Promise<{ color?: string; shape?: string }> => ({})));
 const renameBot = vi.hoisted(() => vi.fn(async (_id: string, _name: string, _description: string) => undefined));
 const deleteBot = vi.hoisted(() => vi.fn(async (_id: string) => undefined));
@@ -197,6 +198,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     CreateDesktopBotWithComputer: (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, nodeID?: string) => createBot(name, description, nodeID),
     CreateDesktopBotWithComputerChoice: (name: string, description: string, color?: string, shape?: string, needs?: boolean, nodeID?: string, computerNodeID?: string) => createBotChoice(name, description, color, shape, needs, nodeID, computerNodeID),
     GetDesktopEnvComputers: () => listEnvComputers(),
+    GetSelfDesktopServices: () => listSelfDesktopServices(),
     SetDesktopBotAppearance: (botId: string, color: string, shape: string) => setAppearance(botId, color, shape),
     GetDesktopBotStyle: vi.fn(),
     SaveDesktopBotStyle: vi.fn(),
@@ -457,6 +459,8 @@ beforeEach(() => {
     createBotChoice.mockImplementation(async (name: string, description: string) => ({ id: 'bot_1', title: name, description, instance_id: '' }));
     listEnvComputers.mockReset();
     listEnvComputers.mockResolvedValue([]);
+    listSelfDesktopServices.mockReset();
+    listSelfDesktopServices.mockResolvedValue([]);
     getDesktopComputer.mockReset();
     getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0 });
     resetDesktopComputer.mockReset();
@@ -5661,6 +5665,27 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('bot-edit-save'));
         await waitFor(() => expect(createBot).toHaveBeenCalled());
         expect(createBot.mock.calls.at(-1)?.[2]).toBe('dn_b');
+    });
+
+    it('shows a private service without a desktop as a row that cannot be picked', async () => {
+        listBots.mockResolvedValue([]);
+        listDesktopNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [
+                { id: 'n2', name: 'spare', mode: 'ssh', host: '192.168.1.50', user: 'znsoft', status: 'ready', active: true, node_id: 'dn_b', with_srv: true },
+            ],
+        });
+        listSelfDesktopServices.mockResolvedValue([
+            { node_id: 'dn_srv', name: 'root@42.192.45.37', online: true, with_srv: true },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(screen.getByTestId('desktop-bot-create'));
+        // The account's own private service is visible: the owner finds it.
+        expect(await screen.findByTestId('bot-create-server-dn_srv')).toBeTruthy();
+        expect(screen.getByTestId('bot-create-server-nodesktop-tag-dn_srv').textContent).toBe('无画面');
+        // It cannot be picked: it shows no screen, so the hub would refuse it.
+        expect((screen.getByTestId('bot-create-server-dn_srv') as HTMLInputElement).disabled).toBe(true);
+        expect((screen.getByTestId('bot-create-server-dn_b') as HTMLInputElement).disabled).toBe(false);
     });
 
     it('defaults to the cloud computer when the desktop in use cannot host a bot', async () => {

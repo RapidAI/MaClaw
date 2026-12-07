@@ -57,8 +57,16 @@
       assign: '\u4fdd\u5b58\u5206\u914d',
       relayDelay: '\u8fd9\u4e2a\u7ec4\u5408\u5ef6\u8fdf\u8f83\u9ad8',
       desktop: '\u68c0\u67e5\u684c\u9762',
-      desktopHint: '\u6309\u8fd9\u4e2a\u7528\u6237\u7684\u5206\u914d\u62c9\u8d77\u6216\u505c\u6b62\u684c\u9762\u3002\u53ea\u5217\u51fa\u5f00\u901a\u8303\u56f4\u91cc\u5df2\u6388\u6743\u3001\u4e14\u5df2\u5206\u914d Docker \u670d\u52a1\u7684\u7528\u6237\u3002',
-      userId: '\u7528\u6237',
+      desktopHint: '\u6309\u7528\u6237\u5217\u51fa\u53ef\u68c0\u67e5\u7684\u684c\u9762\uff1aLinux \u7535\u8111\u3001Android \u5e73\u677f/\u624b\u673a Bot\uff0c\u4ee5\u53ca\u7528\u6237\u6ce8\u518c\u7684\u684c\u9762\u73af\u5883\u7535\u8111\uff08Windows/Linux/macOS\uff09\u548c iOS \u6a21\u62df\u5668\u3002\u53ea\u5217\u51fa\u5f00\u901a\u8303\u56f4\u91cc\u5df2\u6388\u6743\u3001\u4e14\u80fd\u89e3\u6790\u5230\u684c\u9762\u7684\u7528\u6237\u3002',
+      desktopLinux: 'Linux \u7535\u8111',
+      desktopWindows: 'Windows \u7535\u8111',
+      desktopHost: '\u7535\u8111',
+      desktopAndroidTablet: 'Android \u5e73\u677f',
+      desktopAndroidPhone: 'Android \u624b\u673a',
+      desktopMacos: 'macOS \u7535\u8111',
+      desktopIosSim: 'iOS \u6a21\u62df\u5668',
+      desktopStopSelf: '\u6b64\u684c\u9762\u7531\u5b83\u81ea\u5df1\u7ba1\u7406\uff0c\u4e0d\u5728\u8fd9\u91cc\u505c\u6b62',
+      userId: '\u684c\u9762',
       start: '\u521b\u5efa\u684c\u9762',
       stop: '\u505c\u6b62\u684c\u9762',
       view: 'VNC \u67e5\u770b',
@@ -112,6 +120,7 @@
       nodeOwnerScope: '\u4f7f\u7528\u8303\u56f4',
       nodeOwnerShared: '\u5171\u4eab\uff08\u5206\u914d\u7ed9\u4efb\u4f55\u5e10\u6237\uff09',
       nodeOwnerExclusive: '\u72ec\u4eab',
+      nodeWithoutDesktop: '\u8fd9\u4e2a\u8282\u70b9\u6ca1\u6709\u684c\u9762\u670d\u52a1\u8bb0\u5f55\uff1a\u4f7f\u7528\u8303\u56f4\u53ea\u5f71\u54cd\u79c1\u6709\u4e91\u7aef\u670d\u52a1\uff08\u4e91\u7aef agent\uff09\uff0c\u4e0d\u4f1a\u51fa\u73b0\u5728\u7528\u6237\u7684\u7535\u8111\u5217\u8868\u91cc\uff1b\u88c5\u4e0a desktopd \u4e4b\u540e\u624d\u4f1a\u6709\u7535\u8111\u3002',
       serverShared: '\u5171\u7528',
       serverPersonal: '\u72ec\u4eab',
       exclusiveAssign: '\u8be5\u670d\u52a1\u662f\u72ec\u4eab\u684c\u9762\uff0c\u53ea\u80fd\u5206\u914d\u7ed9\u5b83\u7684\u5e10\u53f7\uff0c\u6216\u5728\u8282\u70b9\u8bbe\u7f6e\u91cc\u6539\u4e3a\u5171\u4eab',
@@ -195,8 +204,16 @@
       assign: 'Save assignment',
       relayDelay: 'This pairing goes through the Hub, so it is slower',
       desktop: 'Check a desktop',
-      desktopHint: 'Starts or stops a desktop using the service assigned to this user. Only users enabled under Who can use MBots who also have a Docker service are listed.',
-      userId: 'User',
+      desktopHint: 'Lists the desktops an admin can check: Linux computers, Android tablet/phone bots, and the desktop-environment computers users registered (Windows/Linux/macOS and the iOS Simulator). Only users enabled under Who can use MBots whose desktop resolves are listed.',
+      desktopLinux: 'Linux computer',
+      desktopWindows: 'Windows computer',
+      desktopHost: 'Computer',
+      desktopAndroidTablet: 'Android tablet',
+      desktopAndroidPhone: 'Android phone',
+      desktopMacos: 'macOS computer',
+      desktopIosSim: 'iOS Simulator',
+      desktopStopSelf: 'This desktop is managed by its own machine and is not stopped here',
+      userId: 'Desktop',
       start: 'Create desktop',
       stop: 'Stop desktop',
       view: 'View VNC',
@@ -250,6 +267,7 @@
       nodeOwnerScope: 'Who can use it',
       nodeOwnerShared: 'Shared \u2014 assigned accounts',
       nodeOwnerExclusive: 'Personal',
+      nodeWithoutDesktop: 'This node has no desktop service record: the scope only moves the private cloud service (cloud agent). It stays out of the user\'s computer list until desktopd is installed.',
       serverShared: 'Shared',
       serverPersonal: 'Personal',
       exclusiveAssign: 'This service is exclusive to one account - assign it to that account, or share the node first.',
@@ -458,6 +476,7 @@
     byID('desktopStart').addEventListener('click', function () { runDesktop(true); });
     byID('desktopStop').addEventListener('click', function () { runDesktop(false); });
     byID('desktopView').addEventListener('click', viewDesktop);
+    byID('desktopUser').addEventListener('change', syncDesktopActions);
     closeVncOnTabSwitch();
     applyDesktopI18n();
   }
@@ -541,22 +560,128 @@
       && String(parsed.pathname || '').indexOf('..') === -1;
   }
 
-  // The check-desktop list is the intersection the backend already computed:
-  // a user enabled scope covers, and a Docker assignment (user, department chain,
-  // or everyone) that a desktop call can resolve. Anyone else is omitted.
+  // The check-desktop entry is a desktop, not just a person. The backend
+  // already joined the three sources: the desktop a user's assignment
+  // resolves to, every desktop-environment computer the user registered,
+  // and every Android tablet/phone bot the user created. An older hub sends
+  // only users; those stay one Linux entry each, the way the page always
+  // read them.
+  function desktopOptions() {
+    var panel = host();
+    var view = (panel && panel._view) || {};
+    if (Array.isArray(view.desktops) && view.desktops.length) return view.desktops;
+    return (Array.isArray(view.users) ? view.users : []).map(function (item) {
+      return {
+        id: 'user:' + String(item.id || ''),
+        user_id: item.id,
+        label: item.label || item.id,
+        kind: 'linux',
+        server_id: item.server_id,
+        node_id: item.node_id,
+        node_name: '',
+        online: item.node_id ? !!item.node_online : true,
+        start: true,
+        stop: true,
+        view: true
+      };
+    });
+  }
+
+  function desktopKindLabel(item) {
+    var kind = String(item.kind || '');
+    // A PC's own screen has no device kind (both Windows and Linux report
+    // the empty one); the host OS is what names it.
+    if (kind === 'host' || kind === '') {
+      switch (String(item.platform || '')) {
+        case 'windows':
+          return text().desktopWindows;
+        case 'linux':
+          return text().desktopLinux;
+        case 'macos':
+          return text().desktopMacos;
+      }
+    }
+    switch (kind) {
+      case 'linux':
+        return text().desktopLinux;
+      case 'android_tablet':
+        return text().desktopAndroidTablet;
+      case 'android_phone':
+        return text().desktopAndroidPhone;
+      case 'macos':
+        return text().desktopMacos;
+      case 'ios_simulator':
+        return text().desktopIosSim;
+      default:
+        return text().desktopHost;
+    }
+  }
+
+  function desktopOptionLabel(item) {
+    var parts = [String(item.label || item.user_id || '')];
+    parts.push(desktopKindLabel(item));
+    if (item.bot_id) {
+      parts.push(String(item.bot_name || item.bot_id));
+      if (item.node_name) parts.push(String(item.node_name));
+      if (item.online === false) parts.push(text().nodeOffline);
+    } else if (item.node_id && item.node_name) {
+      parts.push(String(item.node_name));
+      parts.push(item.online === false ? text().nodeOffline : text().nodeOnline);
+    } else if (item.node_id) {
+      parts.push(text().nodeDesktop + ' ' + (item.online === false ? text().nodeOffline : text().nodeOnline));
+    } else if (item.online === false) {
+      parts.push(text().nodeOffline);
+    }
+    return parts.filter(function (part) { return !!part; }).join(' \u00b7 ');
+  }
+
+  function selectedDesktop() {
+    var select = byID('desktopUser');
+    var panel = host();
+    var options = (panel && panel._desktops) || [];
+    if (!select) return null;
+    for (var i = 0; i < options.length; i += 1) {
+      if (String(options[i].id || '') === String(select.value || '')) return options[i];
+    }
+    return null;
+  }
+
+  // The actions a desktop supports depend on what it is: a Linux container
+  // is created and stopped here, an Android display only wakes, and a
+  // registered computer is already on.
+  function syncDesktopActions() {
+    var item = selectedDesktop();
+    var start = byID('desktopStart');
+    var stop = byID('desktopStop');
+    var view = byID('desktopView');
+    if (start) start.disabled = !item || item.start === false;
+    if (stop) {
+      stop.disabled = !item || item.stop === false;
+      stop.title = item && item.stop === false ? text().desktopStopSelf : '';
+    }
+    if (view) view.disabled = !item || item.view === false;
+  }
+
   function fillUserSelect() {
     var select = byID('desktopUser');
     if (!select) return;
     var previous = select.value;
+    var options = desktopOptions();
     var panel = host();
-    var users = (panel && panel._view && panel._view.users) || [];
-    var placeholder = users.length ? text().targetPick : text().userEmpty;
-    select.innerHTML = '<option value="">' + escapeHtml(placeholder) + '</option>' + users.map(function (item) {
-      var label = item.label || item.id;
-      if (item.node_id) label += ' \u00b7 ' + text().nodeDesktop + ' ' + (item.node_online ? text().nodeOnline : text().nodeOffline);
-      return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(label) + '</option>';
+    if (panel) panel._desktops = options;
+    var placeholder = options.length ? text().targetPick : text().userEmpty;
+    select.innerHTML = '<option value="">' + escapeHtml(placeholder) + '</option>' + options.map(function (item) {
+      return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(desktopOptionLabel(item)) + '</option>';
     }).join('');
-    if (previous) select.value = previous;
+    var keep = false;
+    for (var i = 0; i < options.length; i += 1) {
+      if (String(options[i].id || '') === String(previous || '')) {
+        keep = true;
+        break;
+      }
+    }
+    if (keep) select.value = previous;
+    syncDesktopActions();
   }
 
   function clearForm() {
@@ -908,6 +1033,15 @@
     }
   }
 
+  // nodeSettingsWarning reads the warning the Hub sent with a node save.
+  // The client knows the code, so it can speak the admin's language; the
+  // server text is the fallback for a code this build does not know.
+  function nodeSettingsWarning(out) {
+    if (!out || !out.warning_code) return '';
+    if (out.warning_code === 'NODE_WITHOUT_DESKTOP') return text().nodeWithoutDesktop;
+    return String(out.warning || '');
+  }
+
   function saveNodeSettings() {
     var id = editingNodeID;
     if (!id) return;
@@ -932,8 +1066,13 @@
     api('/api/admin/bots/nodes/' + encodeURIComponent(id) + '/settings', {
       method: 'POST',
       body: JSON.stringify({ name: name, owner_user_id: owner, direct_base: direct })
-    }).then(function () {
+    }).then(function (out) {
       closeNodeSettings();
+      // The Hub answers a warning when the scope change cannot reach the
+      // user's computer list (a node without a desktop service). The admin
+      // must see it, or the user waits for a computer that never shows up.
+      var warning = nodeSettingsWarning(out);
+      if (warning) showToast(warning, 'warn');
       return load();
     }).catch(function (err) { showToast(messageOf(err), 'error'); }).then(function () {
       if (panel) panel._savingNodeSettings = false;
@@ -1690,24 +1829,43 @@
     var start = byID('desktopStart');
     var stop = byID('desktopStop');
     var view = byID('desktopView');
-    if (start) start.disabled = busy;
-    if (stop) stop.disabled = busy;
-    if (view) view.disabled = busy;
+    if (busy) {
+      if (start) start.disabled = true;
+      if (stop) stop.disabled = true;
+      if (view) view.disabled = true;
+      return;
+    }
+    syncDesktopActions();
+  }
+
+  // desktopBody is the action body for the selected entry: the owner, plus
+  // the bot or computer the entry names. A Linux entry names no extra
+  // target; its assignment resolves the computer.
+  function desktopBody(item) {
+    var body = { user_id: String(item.user_id || '') };
+    if (item.bot_id) {
+      body.bot_id = String(item.bot_id);
+      if (item.kind) body.desktop_type = String(item.kind);
+    } else if (item.node_id && String(item.kind || '') !== 'linux') {
+      body.node_id = String(item.node_id);
+    }
+    return body;
   }
 
   function runDesktop(create) {
     var panel = host();
     if (panel && panel._running) return;
-    var userID = (byID('desktopUser').value || '').trim();
-    if (!userID) {
+    var item = selectedDesktop();
+    if (!item) {
       showToast(text().targetPick, 'error');
       return;
     }
+    if (create ? item.start === false : item.stop === false) return;
     if (panel) panel._running = true;
     setRunning(true);
     setRunStatus(text().working);
     var path = create ? '/api/admin/desktop-services/desktops' : '/api/admin/desktop-services/desktops/stop';
-    return api(path, { method: 'POST', body: JSON.stringify({ user_id: userID }) }).then(function (result) {
+    return api(path, { method: 'POST', body: JSON.stringify(desktopBody(item)) }).then(function (result) {
       var service = result && (result.server_name || result.server_id) || '';
       var detail = [service, statusLabel(result && result.status)].filter(Boolean).join(' ');
       var msg = (create ? text().started : text().stopped) + (detail ? ' ' + detail : '');
@@ -1723,23 +1881,21 @@
     });
   }
 
-  function userLabel() {
-    var select = byID('desktopUser');
-    if (!select || select.selectedIndex < 0) return '';
-    var option = select.options[select.selectedIndex];
-    return option ? String(option.textContent || '').trim() : '';
-  }
-
   function viewDesktop() {
     var panel = host();
     if (panel && panel._running) return;
-    var userID = (byID('desktopUser').value || '').trim();
-    if (!userID) {
+    var item = selectedDesktop();
+    if (!item) {
       showToast(text().targetPick, 'error');
       return;
     }
+    if (item.view === false) return;
+    // The frame belongs to one desktop, not one person: the same user may
+    // switch from their Linux desktop to an Android bot, and reusing the
+    // old frame would show the wrong screen.
+    var key = String(item.id || item.user_id || '');
     // Already watching this desktop: reconnecting would only drop the session.
-    if (vncFrame && vncUser === userID) {
+    if (vncFrame && vncUser === key) {
       if (vncFrame.contentWindow) {
         try { vncFrame.contentWindow.focus(); } catch (err) { /* focus is best effort */ }
       }
@@ -1748,10 +1904,11 @@
     if (panel) panel._running = true;
     setRunning(true);
     setRunStatus(text().working);
-    openVncModal('', text().view + (userLabel() ? ' \u00b7 ' + userLabel() : ''), userID);
+    var label = desktopOptionLabel(item);
+    openVncModal('', text().view + (label ? ' \u00b7 ' + label : ''), key);
     showVncMessage(text().working);
     var seq = vncRequestSeq;
-    return api('/api/admin/desktop-services/desktops/view', { method: 'POST', body: JSON.stringify({ user_id: userID }) }).then(function (result) {
+    return api('/api/admin/desktop-services/desktops/view', { method: 'POST', body: JSON.stringify(desktopBody(item)) }).then(function (result) {
       if (seq !== vncRequestSeq) return;
       var url = safeFrameUrl(result && result.novnc_url);
       if (!url) throw new Error(text().viewMissing);

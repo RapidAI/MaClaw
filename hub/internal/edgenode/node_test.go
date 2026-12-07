@@ -697,3 +697,43 @@ func TestUpdateNodeRenamesAndReassignsThePersonalOwner(t *testing.T) {
 		t.Fatalf("a 27-character name was rejected: %v", err)
 	}
 }
+
+// TestDesktopEnvEnrollCarriesTheHostPlatform checks the host OS rides the
+// enrollment code onto the node: both a Windows PC and a Linux PC drive the
+// empty device kind, so this field is what tells them apart.
+func TestDesktopEnvEnrollCarriesTheHostPlatform(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	reg := NewRegistry(&memSettings{})
+	ctx := context.Background()
+	code, err := reg.IssueDesktopEnvCodeBy(ctx, "tenant-a", "alice", "WorkPC", "alice", "", "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := reg.Enroll(ctx, code.Code, "desk-key", "", "gui-desktopd", true, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := reg.Lookup(ctx, out.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.Platform != "windows" || node.HostKind != "gui" || node.DeviceKind != "" {
+		t.Fatalf("platform=%q host=%q device=%q, want the windows own screen", node.Platform, node.HostKind, node.DeviceKind)
+	}
+	// A reconnect rotates the secret through a code that carries no computer
+	// identity. The computer the node drives and its host OS must survive.
+	rotated, err := reg.IssueRotateCode(ctx, "tenant-a", out.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Enroll(ctx, rotated.Code, "desk-key-2", "", "gui-desktopd", true, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	node, err = reg.Lookup(ctx, out.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.Platform != "windows" || node.HostKind != "gui" {
+		t.Fatalf("after rotate platform=%q host=%q, want the computer identity kept", node.Platform, node.HostKind)
+	}
+}

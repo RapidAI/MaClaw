@@ -459,7 +459,7 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 	}
 	target := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
 	if !nd.Allowed {
-		if err := a.approve(ctx, s, req.BotID, nd.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "network", Target: target, Private: nd.Private, Local: nd.Local}); err != nil {
+		if err := a.approve(ctx, s, CallerOf(req.Caller), resourceNetwork, req.BotID, nd.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "network", Target: target, Private: nd.Private, Local: nd.Local}); err != nil {
 			return err
 		}
 	}
@@ -492,7 +492,7 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 		shownSize = 0
 	}
 	remoteShown := target + ":" + remote
-	if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
 		return err
 	}
 	if err := WriteLine(stream, Response{OK: true, Path: d.Resolved, Name: name, Size: shownSize, State: "running"}); err != nil {

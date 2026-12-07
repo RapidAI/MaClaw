@@ -21,4 +21,8 @@ func TestFileTypeIconUnsupportedPlatformIsDefinitive(t *testing.T) {
 	if _, err := app.AIAssistantFileTypeIconDataURL("file.pdf"); err == nil {
 		t.Fatal("the shared attachment path should still report the platform limitation")
 	}
+
+	if _, err := app.AIAssistantDefaultImageIconDataURL(); err == nil {
+		t.Fatal("the image type icon should report the platform limitation")
+	}
 }

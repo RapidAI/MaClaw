@@ -2247,6 +2247,129 @@ func TestProfilePanelStateListsTUIZhipuCurrentWithoutProfiles(t *testing.T) {
 	}
 }
 
+// A config with no saved provider selection (fresh install, or a config whose
+// provider block was lost outside the app) must still open 模型分配. The legacy
+// profile read falls back to the first available provider exactly like the
+// provider loader does; before that it failed with
+// `legacy current provider "" not found`, which broke the panel read and every
+// assignment save, leaving no way to configure a replacement from the UI.
+func TestProfilePanelStateFallsBackWithoutLegacyCurrentProvider(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	first := defaultMaclawLLMProviders()[0]
+	if got := state.Profiles.Assistant.Model; got != first.Model {
+		t.Fatalf("assistant model = %q, want first provider default %q", got, first.Model)
+	}
+	if !strings.EqualFold(state.Assistant.ProviderName, first.Name) {
+		t.Fatalf("assistant summary provider = %q, want %q", state.Assistant.ProviderName, first.Name)
+	}
+	// The fallback provider is referenced by the assistant draft, so the
+	// assignment directory still offers it; an unreferenced untested provider
+	// stays hidden.
+	listed := false
+	for _, provider := range state.Providers {
+		if corelib.MaclawLLMProviderNameEqual(provider.Name, first.Name) {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		t.Fatalf("assignment providers = %#v, want the fallback provider listed", state.Providers)
+	}
+
+	// The save path resolves the same legacy config for its `previous`
+	// snapshot, so saving the assignment the panel just showed must work.
+	if err := app.SaveMaclawLLMProfiles(state.Profiles, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles: %v", err)
+	}
+	saved, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState after save: %v", err)
+	}
+	if strings.TrimSpace(saved.Profiles.Assistant.ProviderID) == "" || saved.Profiles.Assistant.Model != first.Model {
+		t.Fatalf("saved assistant assignment = %#v, want provider + %q", saved.Profiles.Assistant, first.Model)
+	}
+}
+
+// A legacy current-provider name that no longer exists in the list is the
+// other half of the loader's migration: the first available provider wins, so
+// the panel cannot fail on a stale retired preset.
+func TestProfilePanelStateFallsBackFromRetiredLegacyCurrentProvider(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "kept", Name: "Kept provider", URL: "https://kept.example/v1", Key: "key", Model: "kept-model", ConnectionTestPassed: true},
+		},
+		MaclawLLMCurrentProvider: "Retired provider",
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	if got := state.Profiles.Assistant.Model; got != "kept-model" {
+		t.Fatalf("assistant model = %q, want first available provider model", got)
+	}
+	if !strings.EqualFold(state.Assistant.ProviderName, "Kept provider") {
+		t.Fatalf("assistant provider = %q, want Kept provider", state.Assistant.ProviderName)
+	}
+	// The same legacy read backs the save path's `previous` snapshot, so an
+	// assignment save must not be blocked by the retired name either.
+	if err := app.SaveMaclawLLMProfiles(state.Profiles, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles: %v", err)
+	}
+}
+
+// The fallback must canonicalize legacy Hub/Volcengine names before matching,
+// exactly like maclawLLMProvidersFromConfig; otherwise a renamed saved value
+// would skip the intended row and land on the first provider instead.
+func TestLegacyCurrentProviderNameMirrorsLoaderMigration(t *testing.T) {
+	providers := []corelib.MaclawLLMProvider{
+		{Name: "OpenAI", Model: "gpt-default"},
+		{Name: hubServiceProviderName, Model: "auto"},
+		{Name: volcengineAgentPlanProviderName, Model: "glm-5.2"},
+		{Name: zhipuCodingProviderName, Model: "glm-5.3-flash"},
+	}
+	cases := []struct {
+		current string
+		want    string
+	}{
+		{"", "OpenAI"},
+		{"Retired provider", "OpenAI"},
+		{"openai", "OpenAI"},
+		{legacyHubServiceProviderName, hubServiceProviderName},
+		{legacyVolcengineTokenPlanProviderName, volcengineAgentPlanProviderName},
+		{legacyVolcengineTokenPlanAnthropicProviderNameAlt, volcengineAgentPlanProviderName},
+		{"Zhipu GLM Coding", zhipuCodingProviderName},
+	}
+	for _, tc := range cases {
+		if got := legacyMaclawLLMCurrentProviderName(tc.current, providers); got != tc.want {
+			t.Fatalf("legacyMaclawLLMCurrentProviderName(%q) = %q, want %q", tc.current, got, tc.want)
+		}
+	}
+	// A blank placeholder row and an empty selection are the same "" value; the
+	// fallback must skip it and land on the first real provider instead.
+	blankFirst := []corelib.MaclawLLMProvider{{Model: "orphan"}, {Name: "OpenAI", Model: "gpt-default"}}
+	if got := legacyMaclawLLMCurrentProviderName("", blankFirst); got != "OpenAI" {
+		t.Fatalf("blank placeholder matched an empty selection: got %q, want OpenAI", got)
+	}
+}
+
 func TestGetMaclawLLMProvidersDoesNotInsertZhipuDefaultWhenTUIAliasExists(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("USERPROFILE", tmpHome)

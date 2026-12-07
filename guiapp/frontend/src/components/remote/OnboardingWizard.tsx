@@ -45,6 +45,7 @@ import { mergeHubCreditGrants } from "../../utils/hubCredits";
 import { KNOWN_USER_AGENTS, withLiveAgentType } from "./userAgent";
 import { useCustomUserAgentField } from "./useCustomUserAgentField";
 import { canSubmitEmailVerification, emailVerificationCooldownSeconds, normalizeEmailVerificationTarget, sanitizeEmailVerificationCode } from "./emailVerification";
+import { checkRegistrationIdentity, type RegistrationIdentityCheck } from "./registrationIdentity";
 import { resetRegistrationVerification, resetVerificationForInvitationChange, type RegistrationTarget } from "./onboardingRegistration";
 import {
     completeOnboardingAfterMigration,
@@ -59,13 +60,7 @@ import {
     shouldShowMigrationPassword,
     type OnboardingMigrationPackage,
 } from "./onboardingMigration";
-
-function extractDailySMSLimit(message: string): number | null {
-    const match = message.match(/max\s+(\d+)\s+per\s+day/i);
-    if (!match) return null;
-    const limit = Number(match[1]);
-    return Number.isFinite(limit) && limit > 0 ? limit : null;
-}
+import { localizeOnboardingRegistrationError, onboardingErrorText } from "./onboardingErrors";
 
 export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId, brandDisplayName, onClose, onLLMConfigured, onRegistered, onMigrationCompleted, onOnboardingCompleted, onSaveField }: Props) {
     const t = useCallback((zh: string, en: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant), [lang]);
@@ -698,10 +693,28 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         setRedeemCode("");
     }, []);
 
+    const registrationPrefixedIdentityText = useCallback((prefix: string): string =>
+        t(`用户ID不能带 "${prefix}" 前缀，请直接填写邮箱或手机号`, `The user ID must not carry the "${prefix}" prefix. Enter the email address or phone number directly.`, `使用者ID不可帶 "${prefix}" 前綴，請直接填寫電子郵件或手機號`), [t]);
+
+    const registrationIdentityProblemText = useCallback((check: RegistrationIdentityCheck): string => {
+        if (check.problem === "empty") return t("请输入用户ID", "Please enter user ID");
+        if (check.problem === "prefixed") return registrationPrefixedIdentityText(check.prefix || "");
+        if (check.problem === "invalid-email") return t("邮箱格式不正确，请检查后重试", "The email address is not valid. Check it and try again.", "電子郵件格式不正確，請檢查後重試");
+        return t("手机号格式不正确，请检查后重试", "The phone number is not valid. Check it and try again.", "手機號格式不正確，請檢查後重試");
+    }, [registrationPrefixedIdentityText, t]);
+
     const handleRegistrationIdentityContinue = useCallback(async () => {
         if (registrationTargetResolving) return;
         if (!trimmedRegistrationIdentity) {
             setRegResult({ ok: false, msg: t("请输入用户ID", "Please enter user ID") });
+            return;
+        }
+        // A scheme-qualified or malformed user ID can never be registered.
+        // Reject it here so the operator gets the reason instead of an
+        // opaque hub error after a round trip.
+        const identityCheck = checkRegistrationIdentity(trimmedRegistrationIdentity);
+        if (identityCheck.problem !== "ok") {
+            setRegResult({ ok: false, msg: registrationIdentityProblemText(identityCheck) });
             return;
         }
         setRegResult(null);
@@ -751,18 +764,18 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             setRegistrationStage("details");
         } catch (e) {
             if (targetVersion !== registrationTargetVersionRef.current) return;
-            const errMsg = String(e || "");
+            const errMsg = onboardingErrorText(e);
             const authConfigFailed = /registration auth config|Hub registration method/i.test(errMsg);
             setRegResult({
                 ok: false,
                 msg: authConfigFailed
                     ? t("已找到可用 Hub，但无法确认该租户的注册验证方式。请检查 Hub 租户系统设置和 /api/enroll/registration-auth 接口后重试。", "A Hub route was found, but the tenant registration verification method could not be confirmed. Check the Hub tenant System Settings and /api/enroll/registration-auth, then try again.")
-                    : errMsg,
+                    : localizeOnboardingRegistrationError(errMsg, lang),
             });
         } finally {
             if (targetVersion === registrationTargetVersionRef.current) setRegistrationTargetResolving(false);
         }
-    }, [registrationIdentityDigits, registrationIdentityLooksPhone, registrationTargetResolving, t, trimmedRegistrationIdentity]);
+    }, [registrationIdentityDigits, registrationIdentityLooksPhone, registrationIdentityProblemText, registrationTargetResolving, t, trimmedRegistrationIdentity]);
 
     const updateField = useCallback((field: keyof LLMProvider, value: string) => {
         if (selectedIdx === null) return;
@@ -828,7 +841,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 setLlmDone(true);
                 onLLMConfigured();
         } catch (e) {
-            setLlmResult({ ok: false, msg: formatProviderTestErrorOrFallback(String(e), hubT) });
+            setLlmResult({ ok: false, msg: formatProviderTestErrorOrFallback(onboardingErrorText(e), hubT) });
         } finally {
             setLlmSaving(false);
         }
@@ -873,7 +886,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             onLLMConfigured();
         } catch (e) {
             if (oauthAttempt !== oauthAttemptRef.current) return;
-            setLlmResult({ ok: false, msg: formatProviderTestErrorOrFallback(String(e), hubT) });
+            setLlmResult({ ok: false, msg: formatProviderTestErrorOrFallback(onboardingErrorText(e), hubT) });
         } finally {
             if (oauthAttempt === oauthAttemptRef.current) {
                 setOauthBusy(false);
@@ -948,9 +961,9 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             }
         } catch (e) {
             setEmbeddedSSOLoading(false);
-            const errMsg = String(e);
+            const errMsg = onboardingErrorText(e);
             setEmbeddedSSOError(errMsg);
-            setSsoResult({ ok: false, msg: errMsg });
+            setSsoResult({ ok: false, msg: localizeOnboardingRegistrationError(errMsg, lang) });
         } finally {
             setSsoBusy(false);
         }
@@ -970,34 +983,10 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     }, [maclawModel, claudeCodeModel]);
 
     // ── Registration ──
-    const localizeRegistrationSMSError = useCallback((error: unknown): string => {
-        const errMsg = String(error || "");
-        if (errMsg.includes("SMS_DAILY_LIMIT_REACHED")) {
-            const limit = extractDailySMSLimit(errMsg);
-            return limit
-                ? t(`今日短信验证码次数已达上限（每天最多 ${limit} 次），请明天再试或联系管理员。`, `Daily SMS verification limit reached (max ${limit} per day). Try again tomorrow or contact an administrator.`)
-                : t("今日短信验证码次数已达上限，请明天再试或联系管理员。", "Daily SMS verification limit reached. Try again tomorrow or contact an administrator.");
-        }
-        if (errMsg.includes("PHONE_ALREADY_REGISTERED")) {
-            return t("该手机号已注册，请不要重复注册。", "This phone number is already registered.");
-        }
-        if (errMsg.includes("INVALID_PHONE_NUMBER") || errMsg.includes("valid phone number is required")) {
-            return t("请输入有效手机号", "Please enter a valid phone number");
-        }
-        if (errMsg.includes("SMS_PROVIDER_NOT_CONFIGURED")) {
-            return t("短信验证服务尚未配置，请联系管理员。", "SMS verification is not configured. Contact an administrator.");
-        }
-        if (errMsg.includes("SMS_SEND_FAILED")) {
-            return t("短信验证码发送失败，请稍后重试。", "Failed to send SMS verification code. Please try again later.");
-        }
-        if (errMsg.includes("INVALID_SMS_VERIFY_CODE")) {
-            return t("短信验证码不正确，请重新输入。", "The SMS verification code is incorrect. Please enter it again.");
-        }
-        if (errMsg.includes("INVALID_SMS_VERIFY_REQUEST")) {
-            return t("短信验证码格式不正确，请检查位数。", "The SMS verification code format is invalid. Check the code length.");
-        }
-        return errMsg;
-    }, [t]);
+    const localizeRegistrationSMSError = useCallback(
+        (error: unknown): string => localizeOnboardingRegistrationError(error, lang),
+        [lang],
+    );
 
     const handleSendSMSCode = async () => {
         const normalizedPhone = normalizeSMSPhone(regPhone);
@@ -1046,13 +1035,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             setRegResult({ ok: true, msg: t("验证码已发送，请查收短信", "Verification code sent. Please check your SMS.") });
         } catch (e) {
             if (smsCodeRequestRef.current !== requestID) return;
-            const errMsg = String(e);
+            const errMsg = onboardingErrorText(e);
             if (/SMS_|PHONE_ALREADY_REGISTERED|INVALID_PHONE_NUMBER/.test(errMsg)) {
                 setRegResult({ ok: false, msg: localizeRegistrationSMSError(e) });
             } else if (/INVITATION_CODE_NOT_ROUTED|INVALID_INVITATION_CODE/.test(errMsg)) {
                 setRegResult({ ok: false, msg: t("邀请码无效或无法找到对应 Hub", "The invitation code is invalid or cannot be routed to a Hub.") });
             } else {
-                setRegResult({ ok: false, msg: errMsg });
+                setRegResult({ ok: false, msg: localizeOnboardingRegistrationError(errMsg, lang) });
             }
         } finally {
             if (smsCodeRequestRef.current === requestID) setSmsSending(false);
@@ -1114,12 +1103,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 }
             } catch (e) {
                 if (attemptID !== invitationRegistrationAttemptRef.current) return;
-                const message = String(e || "");
+                const message = onboardingErrorText(e);
                 if (/INVITATION_CODE_NOT_ROUTED|INVALID_INVITATION_CODE/i.test(message)) {
                     setInvError(t("邀请码无效或无法找到对应 Hub", "The invitation code is invalid or cannot be routed to a Hub."));
                     return;
                 }
-                setRegResult({ ok: false, msg: message });
+                setRegResult({ ok: false, msg: localizeOnboardingRegistrationError(message, lang) });
                 return;
             }
         }
@@ -1132,6 +1121,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const handleSendEmailCode = async () => {
         const target = normalizeEmailVerificationTarget(regEmail);
         if (!target || emailCodeSending || emailCodeCountdown > 0) return;
+        // The identity field stays editable between the route lookup and the
+        // code request, so re-check the target before it reaches the hub.
+        const targetCheck = checkRegistrationIdentity(target);
+        if (targetCheck.problem !== "ok") {
+            setEmailCodeError(registrationIdentityProblemText(targetCheck));
+            return;
+        }
         const requestID = emailCodeRequestRef.current + 1;
         // Keep the resolved endpoint available to the failure UI. A HubCenter
         // route may differ from the Hub shown before identity resolution, so
@@ -1210,19 +1206,9 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     };
 
     const localizeEmailVerificationError = (error: unknown, hubURL = "") => {
-        const message = String(error || "");
         let hubHost = "";
         try { hubHost = new URL(hubURL).host; } catch { hubHost = hubURL.replace(/^https?:\/\//i, "").replace(/\/$/, ""); }
-        const hubLabel = hubHost ? ` (${hubHost})` : "";
-        if (/INVALID_VERIFY_CODE/i.test(message)) return t("验证码不正确或已过期，请重新输入", "The verification code is incorrect or expired.");
-        if (/VERIFY_LOCKED/i.test(message)) return t("错误次数过多，请重新获取验证码", "Too many attempts. Request a new code.");
-        if (/RATE_LIMITED/i.test(message)) return t("验证码发送过于频繁，请稍后重试", "Please wait before requesting another code.");
-        if (/MAIL_NOT_CONFIGURED/i.test(message)) return t(`该 Hub${hubLabel} 尚未配置邮件服务，请联系管理员`, `This Hub${hubLabel} has not configured email delivery. Contact an administrator.`);
-        if (/MAIL_SEND_FAILED/i.test(message)) return t(`Hub${hubLabel} 邮件服务器未能投递验证码。请让管理员检查 SMTP 日志或发送测试邮件`, `The Hub${hubLabel} mail server could not deliver the code. Ask an administrator to check SMTP logs or send a test email.`);
-        if (/REGISTRATION_METHOD_CHANGED_TO_PHONE/i.test(message)) return t("注册路由已更新为仅支持手机号，请返回后使用手机号继续", "The registration route now accepts phone numbers only. Go back and use a phone number.");
-        if (/REGISTRATION_ROUTE_NOT_FOUND/i.test(message)) return t("当前没有可用的注册路由，请稍后重试", "No registration route is currently available. Please try again shortly.");
-        if (/INVITATION_CODE_NOT_ROUTED|INVALID_INVITATION_CODE/i.test(message)) return t("邀请码无效或无法找到对应 Hub", "The invitation code is invalid or cannot be routed to a Hub.");
-        return message;
+        return localizeOnboardingRegistrationError(error, lang, { hubLabel: hubHost ? ` (${hubHost})` : "" });
     };
 
     const formatMigrationBytes = (value: number) => {
@@ -1560,7 +1546,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 msg: `${successMessage}${redeemNote}`,
             });
         } catch (e) {
-            const errMsg = String(e);
+            const errMsg = onboardingErrorText(e);
             if (errMsg.includes("INVITATION_CODE_REQUIRED")) {
                 setInvRequired(true);
                 setRegResult({ ok: false, msg: t("请输入邀请码后重试", "Invitation code required") });
@@ -1618,7 +1604,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                     setEmailCodeTarget("");
                     setEmailCodeCountdown(0);
                 }
-                setRegResult({ ok: false, msg: errMsg });
+                setRegResult({ ok: false, msg: localizeOnboardingRegistrationError(errMsg, lang) });
             }
         } finally {
             setRegBusy(false);
@@ -1717,7 +1703,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             };
             doPoll();
         } catch (e) {
-            setWxMsg(String(e));
+            setWxMsg(onboardingErrorText(e));
             setWxStatus("error");
             setWxLoading(false);
         }
@@ -1930,7 +1916,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 }
                                             }
                                             setRegDone(true);
-                                        }).catch(e => setSsoResult({ ok: false, msg: String(e) }));
+                                        }).catch(e => setSsoResult({ ok: false, msg: onboardingErrorText(e) }));
                                     }} style={{
                                         ...wizardGhostButtonBlockStyle, color: colors.primaryDark,
                                     }}>
@@ -2228,7 +2214,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                             setLlmResult({ ok: true, msg: msg || "Devin 登录成功" });
                                                             setLlmDone(true);
                                                             onLLMConfigured();
-                                                        }).catch(e => setLlmResult({ ok: false, msg: String(e) }));
+                                                        }).catch(e => setLlmResult({ ok: false, msg: onboardingErrorText(e) }));
                                                     }} style={{ ...wizardGhostButtonBlockStyle, width: "auto", padding: "0 14px" }}>
                                                         {t("完成", "Done")}
                                                     </button>

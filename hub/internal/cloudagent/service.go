@@ -134,6 +134,7 @@ func (s *Service) ensureSchema(ctx context.Context) error {
 			status TEXT NOT NULL,
 			cloud_workspace_id TEXT NOT NULL DEFAULT '',
 			srv_node_id TEXT NOT NULL DEFAULT '',
+			relay_socks_enabled TEXT NOT NULL DEFAULT '0',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			deleted_at TEXT NOT NULL DEFAULT ''
@@ -164,6 +165,9 @@ func (s *Service) ensureSchema(ctx context.Context) error {
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `ALTER TABLE cloud_agents ADD COLUMN srv_node_id TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE cloud_agents ADD COLUMN relay_socks_enabled TEXT NOT NULL DEFAULT '0'`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return err
 	}
 	if err := s.ensureLimits(ctx); err != nil {
@@ -556,6 +560,49 @@ func (s *Service) InstanceOwner(ctx context.Context, id string) (tenantID, userI
 	return inst.TenantID, inst.OwnerUserID, inst.SrvNodeID, nil
 }
 
+// InstanceName returns the instance's display name for its owner. It does not
+// probe the runtime: the relay entry only needs the name the person sees.
+func (s *Service) InstanceName(ctx context.Context, tenantID, userID, id string) (string, error) {
+	inst, err := s.getOwned(ctx, tenantID, userID, id)
+	if err != nil {
+		return "", err
+	}
+	return inst.Name, nil
+}
+
+// RelaySocksEnabled reports whether this instance may open a SOCKS tunnel
+// through the person's computer. The bit is off unless the owner turned it
+// on: the computer's own policy never opens it, and a whitelist hit or a
+// "full control" answer does not either.
+func (s *Service) RelaySocksEnabled(ctx context.Context, id string) (bool, error) {
+	inst, err := s.getByID(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return inst.RelaySocksEnabled, nil
+}
+
+// SetRelaySocks turns the instance's SOCKS capability on or off. Only the
+// owner may change it: the bit says what this instance may do on the
+// person's computer, so it belongs to the instance and not to the tenant.
+func (s *Service) SetRelaySocks(ctx context.Context, tenantID, userID, id string, enabled bool) (Instance, error) {
+	inst, err := s.getOwned(ctx, tenantID, userID, id)
+	if err != nil {
+		return Instance{}, err
+	}
+	flag := "0"
+	if enabled {
+		flag = "1"
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE cloud_agents SET relay_socks_enabled = ?, updated_at = ? WHERE id = ? AND deleted_at = ''`,
+		flag, formatTS(s.now()), inst.ID); err != nil {
+		return Instance{}, err
+	}
+	inst.RelaySocksEnabled = enabled
+	inst.UpdatedAt = s.now()
+	return inst, nil
+}
+
 // Patch renames an instance or changes its saved LLM label. A different kind is rejected and nothing is written.
 func (s *Service) Patch(ctx context.Context, tenantID, userID, id string, in PatchInput) (Instance, error) {
 	inst, err := s.getOwned(ctx, tenantID, userID, id)
@@ -673,7 +720,7 @@ func (s *Service) Resume(ctx context.Context, tenantID, userID, id string) (Inst
 	return s.Get(ctx, inst.TenantID, inst.OwnerUserID, inst.ID)
 }
 
-const instanceSelect = `SELECT id, tenant_id, owner_user_id, name, kind, llm_mode, llm_label, llm_model, status, cloud_workspace_id, srv_node_id, created_at, updated_at, deleted_at FROM cloud_agents`
+const instanceSelect = `SELECT id, tenant_id, owner_user_id, name, kind, llm_mode, llm_label, llm_model, status, cloud_workspace_id, srv_node_id, relay_socks_enabled, created_at, updated_at, deleted_at FROM cloud_agents`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -681,15 +728,16 @@ type scanner interface {
 
 func scanInstance(row scanner) (Instance, error) {
 	var inst Instance
-	var created, updated, deleted string
+	var socks, created, updated, deleted string
 	err := row.Scan(
 		&inst.ID, &inst.TenantID, &inst.OwnerUserID, &inst.Name, &inst.Kind,
 		&inst.LLMMode, &inst.LLMLabel, &inst.LLMModel, &inst.Status, &inst.CloudWorkspaceID,
-		&inst.SrvNodeID, &created, &updated, &deleted,
+		&inst.SrvNodeID, &socks, &created, &updated, &deleted,
 	)
 	if err != nil {
 		return Instance{}, err
 	}
+	inst.RelaySocksEnabled = socks == "1" || strings.EqualFold(strings.TrimSpace(socks), "true")
 	inst.CreatedAt = parseTS(created)
 	inst.UpdatedAt = parseTS(updated)
 	inst.DeletedAt = parseTS(deleted)

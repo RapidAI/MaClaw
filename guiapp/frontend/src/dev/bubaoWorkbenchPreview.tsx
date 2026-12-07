@@ -1,6 +1,6 @@
 // Dev-only preview for the 布宝 toolbar control and workbench. Never loaded
 // by the product app. Open bubao-workbench-preview.html via vite dev.
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../style.css'
 import '../App.css'
@@ -40,6 +40,9 @@ const previewTheme = new URLSearchParams(window.location.search).get('theme') ==
 // ?fontsize= previews the chat-font setting (12–24, the agent transcript's
 // slider). The whole workbench scales with it; omit for the 14 default.
 const previewFontSize = Number(new URLSearchParams(window.location.search).get('fontsize')) || undefined
+// ?maximized=1 previews the □ control's restore state (还原窗口 + pressed)。
+// 预览没有真窗口，最大化/隐藏回调只是占位：隐藏弹提示，最大化翻转本地状态。
+const previewMaximized = new URLSearchParams(window.location.search).get('maximized') === '1'
 
 
 /** Seed a few steward rows so the board renders with real content. The
@@ -109,15 +112,17 @@ function seedPreviewBoard() {
 }
 
 function Preview() {
+    const [previewMaximizedState, setPreviewMaximizedState] = useState(previewMaximized)
     useEffect(() => {
         const timer = window.setTimeout(() => {
             seedPreviewBoard()
             // ?chat=1：给聊天区放一点消息和归档，视觉验证清屏按钮与
-            // 「查看历史消息」横条/对话框。默认不开，保持干净的首次观感。
+            // 「查看历史消息」横条/对话框。填充消息先发：超过活窗口的部分
+            // 进归档，最后这两条留在活窗口里，顺带验证气泡的 Markdown 渲染。
             if (new URLSearchParams(window.location.search).get('chat') === '1') {
+                for (let i = 0; i < 45; i++) appendBubaoChatMessage('assistant', `更早的填充消息 ${i}`)
                 appendBubaoChatMessage('user', '帮我把昨天的实验数据整理成周报')
                 appendBubaoChatMessage('assistant', '好，我先看一下数据目录的结构，再整理成周报。\n\n**要点**：\n- 先核对文件\n- 再汇总成表格')
-                for (let i = 0; i < 45; i++) appendBubaoChatMessage('assistant', `更早的填充消息 ${i}`)
             }
             // ?report=1：放一条任务完成汇报，视觉验证汇报卡片（状态、结论、
             // 完整回答、产出物、亲自操作任务）。它必须在打开事件之前种下：
@@ -130,8 +135,10 @@ function Preview() {
                     mcpStatus: 'completed',
                     text: '同步脚本跑完了，新增的验证用例都通过。',
                     runId: 'run-preview-1',
-                    conclusion: '同步脚本跑完了：新增的 12 条验证用例全部通过，用时 3 分 40 秒。报告和用例清单都在产出物里。',
-                    body: '我在 D:\\work\\output 跑了一遍同步脚本，新增的 12 条验证用例全部通过，耗时 3 分 40 秒。\n\n同步结果与用例清单已经整理成文件，你直接拿去用就行。',
+                    // 结论与正文都带 Markdown：视觉验证标题、列表、表格、行内代码
+                    // 在卡片里按结构渲染（任务自己的回答就是模型写的正文）。
+                    conclusion: '同步脚本跑完了：**新增的 12 条验证用例全部通过**，用时 3 分 40 秒。报告和用例清单都在产出物里。',
+                    body: '## 同步结果\n\n我在 `D:\\work\\output` 跑了一遍同步脚本：\n\n- **验证用例**：12 / 12 通过\n- **耗时**：3 分 40 秒\n- 失败用例：0\n\n| 项目 | 结果 |\n| --- | --- |\n| 新增用例 | 12 |\n| 失败 | 0 |\n\n同步结果与用例清单已经整理成文件，你直接拿去用就行。',
                     attachments: [
                         { name: '同步报告.md', path: 'D:/work/output/同步报告.md' },
                         { name: '验证结果.csv', path: 'D:/work/output/验证结果.csv' },
@@ -200,6 +207,10 @@ function Preview() {
                             tasks={resumeCatalog}
                             savedPet={{ skin: 'penguin', enabled: false }}
                             chatFontSize={previewFontSize}
+                            theme={previewTheme === 'dark' ? darkTheme : overlayTheme}
+                            onHideWindow={() => { window.alert('preview: WindowHide()') }}
+                            onToggleMaximize={() => { setPreviewMaximizedState((value) => !value) }}
+                            maximized={previewMaximizedState}
                             onOpenTask={() => {}}
                         />
                     </div>

@@ -1027,7 +1027,11 @@ func searchStrategyEngineWithTimeout(parent context.Context, query string, maxRe
 		case "bing_cn":
 			results, err = searchBingDirectWithBaseURL(ctx, query, maxResults, engine.BaseURL)
 		case "baidu":
-			results, err = searchBaiduDirectWithBaseURL(ctx, query, maxResults, engine.BaseURL)
+			// Baidu answers a desktop agent with a security check page, and
+			// the page that answers a mobile agent is the old mobile one,
+			// which carries the same result markup. The page and the agent
+			// are fixed here instead of being a setting.
+			results, err = searchBaiduMobilePage(ctx, query, maxResults, baiduStrategyBaseURL(engine.BaseURL))
 		case "duckduckgo":
 			results, err = searchDuckDuckGo(ctx, corelib.WebSearchProvider{Type: engine.ID, BaseURL: engine.BaseURL}, query, maxResults)
 		default:

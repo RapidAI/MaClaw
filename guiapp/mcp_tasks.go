@@ -2216,7 +2216,7 @@ func (a *App) mcpStartPrompt(parent context.Context, view mcpTaskView, prompt st
 	// finished and the waiter was only packaging the result.
 	a.mcpReleaseTurn(path, token)
 	if promptFn == nil {
-		a.mirrorMCPUser(prompt, requestID, userID, path, view.Name, view.Mode)
+		a.mirrorMCPUser(prompt, requestID, userID, path, view.Name, view.Mode, mcpCallOptsFrom(parent).FromBubao)
 	}
 	bound := mcpBindActionCommand(prompt)
 
@@ -3197,7 +3197,7 @@ func (a *App) mcpConfirmRecovery(ctx context.Context, view mcpTaskView, command,
 	userID := desktopAIAssistantUserIDForProjectPath(view.ProjectPath)
 	requestID := "mcp-" + randomHexID(8)
 	view.RequestID = requestID
-	a.mirrorMCPUser(command, requestID, userID, view.ProjectPath, view.Name, view.Mode)
+	a.mirrorMCPUser(command, requestID, userID, view.ProjectPath, view.Name, view.Mode, mcpCallOptsFrom(ctx).FromBubao)
 	rec := &mcpRunRecord{
 		ProjectPath:      view.ProjectPath,
 		Name:             view.Name,
@@ -4840,12 +4840,12 @@ func mcpLastAssistantText(items []ProjectConversationHistoryItem) string {
 	return ""
 }
 
-func (a *App) mirrorMCPUser(text, requestID, sessionKey, projectPath, name, mode string) {
+func (a *App) mirrorMCPUser(text, requestID, sessionKey, projectPath, name, mode string, background bool) {
 	if a == nil || strings.TrimSpace(requestID) == "" {
 		return
 	}
 	uiSession := acpMirrorUISessionKey(projectPath, sessionKey)
-	payload, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"source":       "mcp-host",
 		"role":         "user",
 		"text":         text,
@@ -4854,17 +4854,25 @@ func (a *App) mirrorMCPUser(text, requestID, sessionKey, projectPath, name, mode
 		"request_id":   requestID,
 		"session_key":  uiSession,
 		"project_path": projectPath,
-	})
+	}
+	// A round 布宝 started for a background task must not open its tab: the
+	// user is in the workbench, and pulling them into the task is not an
+	// activation they asked for.
+	if background {
+		payload["background"] = true
+	}
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	a.emitEvent("mcp-host-message", string(payload))
+	a.emitEvent("mcp-host-message", string(encoded))
 	display := mcpDisplayPrefix(projectPath) + text
 	a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", AIAssistantStreamEvent{
 		RequestID:   requestID,
 		Text:        text,
 		SessionKey:  uiSession,
 		DisplayText: display,
+		Background:  background,
 	})
 	a.appendHostRoundToUIState(display, requestID, uiSession, "mcp-host", "mcp")
 }

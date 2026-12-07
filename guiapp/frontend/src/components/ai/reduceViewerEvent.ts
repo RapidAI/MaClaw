@@ -1,5 +1,6 @@
 import { parseCodingAgentProgress } from './CodingAgentProgressStatus';
 import { isProgressOnlyToolAction, parseAssistantToolStatus } from './assistantToolCall';
+import { liveStatusProgress } from './aiAssistantProgressUtils';
 import { sanitizeVisibleChatText } from './visibleChatText';
 
 export interface ViewerThinking {
@@ -13,6 +14,9 @@ export interface ViewerTimelineRow {
     title: string;
     runId: string;
     text: string;
+    /** Live-status slot ([LiveStatus:<slot>]). A later sentence for the same
+     * slot updates this row instead of stacking a new one. */
+    slot?: string;
 }
 
 export interface ViewerCard {
@@ -136,8 +140,21 @@ function rowFromCoding(coding: Record<string, unknown>, fallback: string): Viewe
  * delivery of the same running step must not stack rows. Coding rows
  * identify by phase+task+title (the compat text key, run_id excluded the
  * same way the chat's content equality is); unparseable plain rows by their
- * exact text. */
+ * exact text. Live-status rows go further: every sentence for one slot
+ * updates that slot's row in place, so a long model-retry countdown is one
+ * row, not a stack of 44. */
 function pushTimelineRow(state: ViewerReduceState, row: ViewerTimelineRow): void {
+    if (row.slot) {
+        for (let index = state.timeline.length - 1; index >= 0; index--) {
+            if (state.timeline[index].slot === row.slot) {
+                if (state.timeline[index].text === row.text) return;
+                state.timeline[index] = { ...row };
+                return;
+            }
+        }
+        state.timeline.push(row);
+        return;
+    }
     const tail = state.timeline[state.timeline.length - 1];
     if (tail) {
         const same = tail.taskId || row.taskId
@@ -165,6 +182,14 @@ function rowFromProgressText(raw: string): ViewerTimelineRow | null {
     const tool = parseAssistantToolStatus(raw);
     if (tool && !isProgressOnlyToolAction(tool.action)) {
         return { phase: '', taskId: '', title: '', runId: '', text: raw };
+    }
+    // Agent-loop live status ([LiveStatus:llm-retry] 正在重新请求模型（第 N 次）)
+    // is plain text the cloud mirror used to drop entirely — a round stuck on
+    // an unreachable model then showed nothing at all. Keep it as a slotted
+    // row; the marker is the row's identity, not display text.
+    const live = liveStatusProgress(raw);
+    if (live.slot) {
+        return { phase: '', taskId: '', title: '', runId: '', text: live.text, slot: live.slot };
     }
     return null;
 }
@@ -195,6 +220,11 @@ function applyPayload(state: ViewerReduceState, event: ViewerEvent): void {
         state.responded = false;
         state.gap = false;
         state.displayText = text(event.display_text);
+        // Progress rows belong to the round that produced them. The tray
+        // renders plain rows now (live-status slots), so a stale row would
+        // otherwise carry the previous round's retry countdown into the
+        // next one — the trail builder resets on the same boundary.
+        state.timeline = [];
         // The terminal sentence and its trial echo belong to the request that
         // produced them. Leaving them set makes the next round render the
         // previous answer (visible wins over the new draft) and carry the

@@ -1,11 +1,19 @@
 package remote
 
 import (
+	"context"
 	"net"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Dialer 建连时被调用。为 nil 时按现在的直连方式拨号。
+//
+// 云端 Agent 注入一个走本地桥的拨号器：内网地址先直连，直连不通时
+// 改走 per-host 隧道。拨号器只换底层传输路径，host key 仍然按真实
+// 地址校验。
+type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // SSHHostConfig 描述一个 SSH 远程主机的连接配置。
 type SSHHostConfig struct {
@@ -44,6 +52,9 @@ type SSHHostConfig struct {
 	// this from ProxyJump so the session can be reconnected without reading
 	// ssh config again.
 	JumpHosts []SSHHostConfig `json:"jump_hosts,omitempty"`
+	// Dialer 建连时使用的拨号器。nil 时保持直连。
+	// json:"-" 表示它不进入配置序列化。
+	Dialer Dialer `json:"-"`
 	// IdentityFiles are OpenSSH identity files in the order the client offers them.
 	IdentityFiles []string `json:"identity_files,omitempty"`
 	// CertificateFiles are OpenSSH certificate files. A sibling "<key>-cert.pub"

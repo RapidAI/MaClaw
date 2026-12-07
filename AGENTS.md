@@ -646,6 +646,31 @@ router 才跟人说话）。
 - **观察名单是进程内的**：`BubaoCreateTask` / `BubaoSendTaskCommand` 登记，
   `BubaoStopTask` 注销（用户自己停掉的不用再汇报）。应用重启后名单清零，
   与板面本身也是会话级状态这件事一致。
+- **布宝归家**：从工作台点开的任务，agent 顶栏要留一条回去的路
+  （`AssistantBubaoReturn`：布宝头像 + 小屋图标，`task-bubao-return-btn`，
+  tooltip「布宝归家 · 返回布宝工作台」）。来路放在模块级 store
+  `layout/bubaoReturn.ts`：工作台是盖子、点开任务就卸载，面板是另一个组件，
+  两边没有一个共同父组件能存它。两个跳转口子（看板行的 `activate` 与汇报卡片的
+  `openReportTask`）都要 `noteBubaoReturnTask(path)`；路径先过标签页同一套
+  `normalizeProjectSessionPath`（折叠分隔符、去掉 `.`/`..`、规范盘符）再折
+  大小写，匹配当前 `activeTab.projectPath`，否则带 `..` 或重复分隔符的任务会
+  对不上。只有本地任务分支渲染，
+  `remoteChat` 与 warmup 分支没有。点按钮 = `clearBubaoReturnTask()` +
+  `EVENT_OPEN_BUBAO_WORKBENCH`；工作台从任何路径重新打开（宿主 `onOpen`）
+  也会清掉 —— 已经在布宝这边了，就不存在「归家」这条路。
+- **工作台右上角的窗口控制对（2026-12-07）**：×＝隐藏窗口（实为
+  `WindowHide`，与主标题条/其它 agent 界面同款；盖子**不**跟着关 ——
+  窗口再显示时工作台还在原地，进行中状态不清），□＝最大化/还原
+  （借 AI 面板的窗口机制 `handleAIPanelMaximizeToggle`，与
+  `aiPanelMaximized` 同源；盖子只存在于 `ai` 页签，共用是安全的）。
+  **×不再关闭盖子**：盖子的收起走 Escape、底下页签激活、板面任务行、
+  新建向导事件（都进 `requestClose`），与远端盖子「无关闭按钮」的先例
+  一致，不要把「关闭盖子」的 × 加回来。顶栏双击＝最大化切换（与
+  `AssistantTitleBar` 同款）；顶栏所有按钮 `onDoubleClick` 一律
+  `stopWindowControlEvent`，连点不能把最大化也翻一遍。测试里点
+  `bubao-close` 关盖子的老写法已迁到 Escape（确认框在顶上时用
+  `EVENT_OPEN_NEW_TASK_WIZARD`，Escape 只会取消确认）。宿主没传回调
+  （预览/测试）时两个按钮都不渲染，渲染条件与其它 agent 界面一致。
 
 ## 布宝的自我改进：结果不达标就自己改 (guiapp)
 
@@ -693,6 +718,39 @@ router 才跟人说话）。
   都结束了它还在写测试的临时目录，临时目录删不掉，用例就挂。测试用
   `bubaoReportEnabled` 这个缝把富汇报关掉，并且给 App 一个空的 `testHomeDir`：
   否则会读用户自己的配置、发出真的模型请求。
+
+## 布宝工作台的聊天存档 (guiapp)
+
+聊天气泡原本只活在模块级 store（`bubaoChat.ts`）：盖子卸载不丢，程序重启
+就没了。现在整份状态落进数据目录的 `bubao_chat_state.db`
+（`bubao_chat_state.go` / `bubao_chat_state_sqlite.go`，照
+`ai_assistant_ui_state.db` 的先例）。**localStorage 不接** —— WebView 的
+profile 可能被清掉，存那儿等于没存。
+
+- **前端是唯一写者**：汇报/回复/用户发言先进 store（去重、合并、改写都
+  在那儿发生），`SaveBubaoChatState` 400ms 防抖整表落盘，内容指纹没变不
+  重写；宿主挂载时 `hydrateBubaoChatFromBackend` 水合一次（模块级幂等，
+  宿主重挂不重装）。后端不自己写：写库只写前端去重、改写后的最终样子。
+- **水合期间落进来的消息按原 id 补回**（`restoreBubaoChatRow`）：措辞
+  定稿的改写拿着 id 找气泡，id 不能变。与存档撞号时（本轮 seq 从 1 起
+  数，存档也是）存档行让路重编号。水合期间清了屏：清屏的意图压过装载
+  回来的旧状态。
+- **清屏就是清屏，跨重启也算**：`cleared` 标志与「说过的汇报键」名册
+  一起落盘，重启后补发的富汇报不能把清屏前的气泡复活。名册不只存键
+  列表 —— 存档里带键的汇报气泡本身也回填进名册，键列表滚出 200 条后
+  这道保险不缺口。
+- `composing`（改写在途）不落盘；绑定缺失（预览页）读不到存档不是错误，
+  内存照旧。改动三处都要跟 store 同步：`appendBubaoChatRow` /
+  `updateBubaoChatMessage` / `clearBubaoChat` 里的持久化钩子。
+- 后端写侧护栏（`normalizeBubaoChatState`）：只收 user/assistant 两种
+  角色，行数封顶照前端（40/200/200），单条文本与汇报正文 64K 封顶
+  （头尾保留 + 「中间省略」标注），产出物列表封 32 条、文件名/路径
+  512 字 —— **不改调用方的结构**。一条读不懂的 report_json 只丢卡片
+  不拖垮整个存档。
+- 句柄生命周期照 `aiAssistantUIStateDB`：shutdown 与数据目录变更两处
+  钩子点 close（app.go），WAL，`testing.Testing()` 下 MaxIdleConns(0)。
+- 测试：`TestBubaoChatState*`（guiapp）、`bubaoChat.test.ts` 的
+  「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`）。
 
 ## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
 
@@ -2102,6 +2160,59 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   the receiving computer's guess writes only where nothing is on record. A
   note written here that then arrives again from a computer which cannot say
   where it was written keeps this computer.
+
+## 云端 Agent 本地桥 (corelib/localrelay + MaClawSrv/cloudagent + hub)
+
+- 云端 Agent（驻留在 maclawsrv 的 7×24 云端智能体）复用**同一座**本地桥：
+  `corelib/localrelay` 是共享内核（协议 / 策略 / 审批 / Broker），maclawsrv 侧
+  只有一个桥服务 `MaClawSrv/relayservice/`，MBot 与云端 Agent 是它的两个前端。
+  两侧不复制一份代码；工具面各有一份（参数不同：MBot 的 `local_computer` 带
+  `machine` 与容器语义），身份适配器可插拔
+  （`localrelay.Identity` / `StaticIdentity{Kind,ID,Name}`）。
+  `MaClawSrv` 是 package main，`MaClawSrv/cloudagent` 无法 import 它，所以共享服务
+  落成 MaClawSrv 下的独立包。
+- **调用方三态**（ask / full / denied，默认 ask）按调用方分桶：
+  `Settings.Callers[mbot|cloud-agent].{Files,Network}`。`Normalize()` 把旧的全局
+  `Permission` 回落给 mbot 桶，cloud-agent 缺项一律 ask（不继承 full）；写回时
+  `Callers["mbot"]` 与全局 `Permission` 双写，旧版 GUI 仍读到「完全访问」。
+  判定顺序只有一处实现：**三态先判** → denied 全拒（**含白名单命中**）→ full
+  放行 → ask 才看白名单。调用方闸门在 `Agent.handle`，白名单命中由 `approve`
+  依 class 前缀（`root:` / `netrule:`）判定。问档下白名单命中不再询问，
+  目录侧与主机侧一致。
+- **白名单是这台电脑共享的**：目录列表与主机列表不按调用方分桶，用户批准过的
+  目标自动沉淀进去，任何调用方命中即不再询问；调用方之间的隔离由「禁止」档
+  承担。
+- **SOCKS 不在三态里**：它由 Hub 侧**实例级能力位** `relay_socks_enabled` 控制，
+  默认关；能力位在 ping 电脑之前判定（fail fast），不因「完全控制」或白名单命中
+  而放行。开关 API 是 `POST /api/v1/cloud-agents/{id}/relay-socks`（仅 owner），
+  租户管理员保留全局关停权（`EffectiveLimits`）。云端 agent 的工具表在能力位
+  关闭时**不出现** `socks_open`。
+- **Hub 的云端 agent 入口**是 `POST /api/v1/cloud-agents/{id}/relay`：归属由服务端
+  `InstanceOwner` 解析，请求体里的 tenant_id / user_id 一律忽略；鉴权用 srv
+  admin secret（`SrvAuth`），非 node srv 限 loopback。
+- **工具列表构造阶段不许联网**：`MaClawSrv/cloudagent` 在构造工具列表时发起
+  Hub 调用会挤掉「第一条 Hub 调用必须是原请求」的断言（既有恢复用例守护）。
+  能力位探测因此分两半：`cloudSocksAllowed` 只读缓存，`cloudSocksRefresh` 由
+  runtime 心跳 tick 刷新（5 分钟缓存）。
+- **轮次开始前读检查点，提示词里不再碰数据库**
+  （`MaClawSrv/cloudagent/recovery.go`）：检查点在 `runSession` / `runCoding`
+  里**先读一次**、随 ctx 传进提示词（`withRecoveryNote`）。两个原因：book 只有
+  一条 sqlite 连接（`SetMaxOpenConns(1)`），提示词里再查会与这一轮其它写操作
+  抢连接；更要紧的是轮次的 start beat（`noteTurnStarted`）是异步的，beat 与模型
+  调用之间多一次数据库往返，慢 beat 会先取消这一轮 —— 表现为
+  `TestPulseHonorsHeartbeat/disabled` 的「session turn did not reach the model」。
+  检查点的读写都带 2 秒上限（`recoveryTimeout`）：检查点是加分项，不是轮次的前置。
+- **离线不重试**（R5）：人的电脑离线是常态，`relayFailure` 对
+  `CodeOffline` / `CodeTimeout` 直接给「挂起等用户上线，不要反复重试」的话术，
+  比原计划的「最多重试一次」更保守。
+- **SSH 走桥要注入拨号器**：`corelib/remote` 的 `SSHHostConfig.Dialer` 为 nil 时
+  直连；云端 agent 的 `bridgeDialer` 先直连（短超时）、失败且目标是内网才申请
+  per-host 隧道。`ssh.NewClientConn` 的 addr 仍传真实地址，host key 校验不退化；
+  模型只写真实 host / port，不需要改写成 127.0.0.1。
+- **隧道状态与实例无关**，持久化在 maclawsrv 数据目录
+  （`<rt.root>/relay/relay-tunnels.json`），重启后重铸授权再重建监听器；
+  `Restore` 要**先解析实例身份再重铸授权**，否则客户端拿不到实例 id，隧道会被
+  跳过。实例已消失的隧道直接 closed。
 
 ## 桌面任务台账：取消是请求，不是结局 (hub botmgmt + MaClawSrv)
 
@@ -3750,6 +3861,63 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   状态（页面的「支付成功」过了多订单那关，是页面事实；行级只属于那一行）；**没有可读
   时间的订单不算反证**（时间只用来排除，不能用来否定）；`Next`（下一步动作）按这一单
   重算（`browser.ShopOrderNext`），不要继承整页的（比如购物车的「去结算」）。
+- **bot 自己拉起浏览器 = 丢登录态 + 页面永远空白**（2026-12-07 现场：hub.mypapers.top
+  上报的「Bot 1」京东下单来回刷新、进不了下单状态；服务端对应 bot id 未查实，
+  bot_7d3043e8ffd973a4 与 bot_a5f039618db7ab65 两个 run 的形态一致）：run 用 bash
+  起了**自己的** chromium
+  （`chromium https://www.jd.com/ --user-data-dir=/tmp/jdtest --no-sandbox
+  --proxy-server=…`）——新 profile 没有登录态，站点回登录墙（二维码浮层），而托管浏览器
+  的 CDP 里只有 `chrome://newtab`。`navigate` 全部返回 ok（导航**成功**了，只是进了错
+  的那个浏览器），`probe` 却读到 `probed page about:blank … interactive elements: 0`。
+  桌面镜像里 `/etc/chromium.d/zz-maclaw-shared-browser` 会把**不带** `--user-data-dir`
+  的 chromium 并进受管浏览器（同 profile、同登录态），带 `--user-data-dir` 才逃出去——
+  现场的形态正是逃出去那一种。
+  两条教训：(1) **桌面层不许 run 自起浏览器**：`MaClawSrv/desktop_runtime.go` 的
+  `action=bash` 分支先过 `desktopRefuseBrowserLaunch`，按**命令位**判定
+  （`desktopCommandStartsBrowser`：跳过 `sudo/env/timeout/nice/setsid/xvfb-run` 等包装器
+  及其带值参数、识别 `sh -c`/`$(…)`/反引号），**不要**用一条正则匹配 "chromium"——
+  那会误伤 `grep chromium app.log`、`pkill -f chromium`、`chromium --version`；程序名
+  复用平台已有的 `desktopIsBrowserProgram`（app_open 走浏览器时就是靠它转成
+  navigate），**不要**再维护第二份词表。**已知边界**：
+  `python3 -c "subprocess.run(['chromium',…])"` 这种把浏览器藏进解释器的形态，
+  命令位判定抓不到。(2) **导航成功 ≠ 页面在**：
+  浏览器层要记住本 run 最后导航的**站点根**（`Session.lastNavURL`，`SetTabOwner` 发现
+  run 变化就清零），`probe` 读到空白页时**才**去 CDP `/json/list` 找同站点根的标签认领
+  （`pickSiteTab`：跳过**别的 run** 的标签、同一标签不重复认领、单会话最多搬
+  `desktopAdoptLimit=3` 次），搬完必须 `adoptSwitchedTab()` 同步 target/快照/事件泵，
+  并**告诉模型 refs 已作废、要重新 probe**。
+- **登录墙/二维码的交接只由桌面层负责，浏览器层不许再喊 request_takeover**
+  （2026-12-07）：`corelib/browser/observe.go` 的 `formatObserveDisplay` 曾对
+  `login_wall`/`login_qr` 追加「call action=request_takeover」，那会让模型在**第一个可
+  输入的登录表单**上就交还窗口，违反仓库规矩「登录页本身不等于接管」
+  （`corelib/browser/playbook.go`）。登录/扫码是**人**的动作，由桌面层把 page flags 转成
+  一次结构化提问（`MaClawSrv/desktop_runtime.go`）；浏览器层只保留空白页那一条提示
+  （`desktopBlankPageNoteFor`）。
+- **守门员要按「命令位」追到底，不能只剥一层包装器**（2026-12-07 第二轮复核
+  抓到的四个 MAJOR）：`desktopSkipWrappers` 原来遇到第一个非选项就返回，于是
+  `sudo env chromium`、`nohup setsid chromium`、`env timeout 60 chromium` 全放行；
+  `sudo -m`（= `--preserve-env`）被当成取值选项，把程序名吃掉了；`timeout 60s`
+  的时长不是数字；`bash -lc "chromium …"` 的 `-c` 不是独立字段；
+  `chromium --version https://x` 只看第 2 个字段就当无害。规矩：包装器可以套
+  包装器（`default` 分支回到外层继续剥）、时长认 `^\d+[smhd]?$`、shell 的 `-c`
+  认任何**短选项簇**里含 c 的旗标（`-lc`/`-ec`，长选项 `--norc` 不算）、无害
+  旗标只有 `--version`/`--help` 且必须**是最后一个字段**（Chromium 没有 `-v`/
+  `-h` 这两个旗标）。**每补一条旁路形态就补一条用例**——那四个 MAJOR 全是缺用例。
+- **空页提示要说真话，不能一刀切说「不要再导航」**（2026-12-07 第二轮复核）：
+  三种情况分开说：(1) 站点在**另一个标签**，或刚搬过去仍为空 → 不要导航、把窗口
+  交给人；(2) 站点**已经不在任何标签** → 再导航一次才是回站的路（站点带着人的
+  登录态），但别自己起浏览器；(3) 连着 `desktopBlankRetryLimit=3` 次空页 → 停止
+  导航、请人看一眼。`request_takeover` 是桌面动作，提示里只在**桌面 run**
+  （`Session.tabBot`/`tabRun` 非空）才出现。认领的**决策半边**抽成纯函数
+  `decideSiteAdoption`（候选标签、上次搬到的标签、已搬次数 → 搬不搬、站点在不在），
+  不用 CDP 就能单测「搬够上限」「不重复搬同一个标签」这两条规则。
+- **导航留下的站点不能跨 run，认领标签要挑最近用过的那个**（2026-12-07 第二轮
+  复核）：导航是异步的，run 在加载等待中被换掉时，旧 run 的 URL 会在
+  `clearNavigationState` 之后才写回，新 run 于是继承上一个 run 的站点、可能认领
+  它的标签——规矩是记站点时带上发起导航的 run id，写入前比对当前 `tabRun`，不一致
+  就丢弃。同一站点可能留着上一次会话的旧标签（账本没见过它），按列表顺序取第一个
+  会认错页——规矩是账本里有「本 run 拥有 + 最近使用时间」的标签优先（`TabRunUsage`），
+  账本没见过的时间戳为零，排后面。
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 
 - `useConversationRenderWindow` unmounts history rows above a screen-based
@@ -4892,6 +5060,7 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **桌面注册是客户端主动注册的，不再要人发注册码**：GUI 调 `POST /api/v1/bots/desktop-env/enroll`（机器鉴权），Hub 在这一次调用里内部签发并立即消费一次性码（`IssueDesktopEnvCodeBy` → `PostEdgeEnrollHandler`），**码不出 Hub**，所以自己的电脑不用再找管理员要码。账号只能是自己那个：Hub 把手打的帐号解析成 user id 再跟 principal 比，不是本人的就 403 `DESKTOP_ENV_ACCOUNT`，GUI 随即回退到 claim/verify（验证码流程）；Hub 还没有这个端点（老版本）时 GUI 收到 404 同样回退，行为与从前一致。
 - **粘贴注册码那条路留着**（跨 Hub、无法自动换取码时）：`POST /api/v1/edge/desktop-env/enroll` 先 `Peek` 读码的 device_kind，设备不匹配就**不烧码**，再 `Spend` + `IssueDesktopEnvCodeBy`（`hub/internal/httpapi/desktop_env_handler.go`）。
 - **电脑列表以 Hub 的帐号清单为准**：创建 bot 时能选的电脑来自 `GET /api/v1/bots/desktop-node`（GUI `GetDesktopEnvComputers`），那是**账号级**清单而不是这台机器装过什么——同帐号的另一台机器注册的私有桌面也在里面，所以别的机器上同帐号同样能选到。srv 那组也是 Hub 的清单（`ListDesktopNodes` 把 Hub 节点并进本地记录，本地文件只是缓存）。
+- **没有桌面的私有服务也要在账号清单里露面**：私有云端服务（只有 srv、没有 desktopd）不产生桌面服务记录，所以它从来不在那份清单里，账号看着是空的；管理员在节点设置里把「使用范围」改成独享也是空操作（`SetNodeServersOwner` 只改写该节点**已有**的桌面服务记录，没有就静默返回 nil）。现在账号清单额外带上自己名下没有桌面记录的节点并标 `no_desktop`：电脑列表跳过它，创建 bot 的界面（GUI `GetSelfDesktopServices`）把它列成「无画面」的**不可选**行——这一组选项问的是「画面来自哪台电脑」，而它没有画面；Hub 只在 bot 需要电脑时才校验节点有没有 desktopd（`LanDesktopAvailable`，缺了就回 `NODE_DESKTOP_UNAVAILABLE`），所以这一行不给选。GUI 侧不许把 `no_desktop` 节点收编成桌面记录（`adoptHubDesktopNodes` 跳过它），否则会出现一台没有画面的「电脑」卡片。管理员改「使用范围」时，若该节点没有桌面服务记录，Hub 回 `warning_code=NODE_WITHOUT_DESKTOP`，后台把它 toast 出来，不再静默保存。清单一次读租户记录就够：`OwnedServersWithDesktopNodes` 同时给出「我自己的服务」和「哪些节点有桌面记录」，别为了凑这个清单再读一遍。GUI 侧 `hubServerIDForNode` 必须跳过 `no_desktop` 节点——它没有 Hub 服务记录，认了会拿空 server id 去调 Hub（删私有 srv 节点就会删空 id）。
 - macOS 本机与 iOS 模拟器**各自算一台独立电脑** = 两个 Hub 节点（各自凭据/端口/隧道/节点名）：节点名 = 机器名，模拟器那台 = `<机器名> · iOS 模拟器`（≤80 字符）。
 - **界面按平台渲染，不许在 Windows 上出现 macOS/iOS 模拟器字样**：只有 macOS 有两台电脑可选（本机 + 模拟器），其它平台的「电脑」只有一台（`desktopEnvHubKind` 把非 Mac 的本机屏幕映射成空设备种类，Hub 侧因此没有设备种类），选择器就只写「这台电脑」且不给勾选框——勾掉它后端仍会注册本机屏幕，给一个骗人的开关比不给更糟。状态卡里的设备名同理：macOS 叫「macOS 电脑」，其它平台叫「本机屏幕」。平台来自 `DesktopEnvStatus.OS`（= `runtime.GOOS`），前端一律按 `status.os === 'darwin'` 分支。
 - **srv 与电脑解耦**：bot 的 agent 跑在云端或私有 srv 上，电脑只提供画面。字段是 `Bot.ComputerNodeID`（JSON `computer_node_id`），和 `node_id`（srv/节点）不是一回事；`botmgmt.desktopComputerFor` 优先用 `bot.ComputerNodeID` 选画面来源，`botmgmt.CreateBotForUserDesktopKindWithComputer` / GUI `CreateDesktopBotWithComputerChoice` 走这条路径，自带电脑时跳过 `CloudDesktopAssigned` 检查。

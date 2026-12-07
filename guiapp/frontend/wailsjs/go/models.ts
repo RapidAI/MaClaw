@@ -22202,5 +22202,151 @@ export namespace tool {
 	        this.FingerprintProviders = source["FingerprintProviders"];
 	    }
 	}
+	// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go BubaoChatState.
+	export class BubaoChatState {
+	    messages: BubaoChatMessageRow[];
+	    archived: BubaoChatMessageRow[];
+	    spokenKeys?: string[];
+	    cleared?: boolean;
+	    lastSeq?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BubaoChatState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.messages = this.convertValues(source["messages"], BubaoChatMessageRow);
+	        this.archived = this.convertValues(source["archived"], BubaoChatMessageRow);
+	        this.spokenKeys = source["spokenKeys"];
+	        this.cleared = source["cleared"];
+	        this.lastSeq = source["lastSeq"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		if (!a) {
+			return a;
+		}
+		if (a.slice && a.map) {
+			return (a as any[]).map(elem => this.convertValues(elem, classs));
+		} else if ("object" === typeof a) {
+			if (asMap) {
+				for (const key of Object.keys(a)) {
+					a[key] = new classs(a[key]);
+				}
+				return a;
+			}
+			return new classs(a);
+		}
+		return a;
+	}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go BubaoChatMessageRow.
+	export class BubaoChatMessageRow {
+	    id: number;
+	    role: string;
+	    text: string;
+	    report?: BubaoChatReportRow;
+	
+	    static createFrom(source: any = {}) {
+	        return new BubaoChatMessageRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.role = source["role"];
+	        this.text = source["text"];
+	        this.report = this.convertValues(source["report"], BubaoChatReportRow);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		if (!a) {
+			return a;
+		}
+		if (a.slice && a.map) {
+			return (a as any[]).map(elem => this.convertValues(elem, classs));
+		} else if ("object" === typeof a) {
+			if (asMap) {
+				for (const key of Object.keys(a)) {
+					a[key] = new classs(a[key]);
+				}
+				return a;
+			}
+			return new classs(a);
+		}
+		return a;
+	}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go BubaoChatReportRow.
+	export class BubaoChatReportRow {
+	    reason?: string;
+	    projectPath?: string;
+	    key?: string;
+	    name?: string;
+	    location?: string;
+	    botName?: string;
+	    text?: string;
+	    conclusion?: string;
+	    body?: string;
+	    attachments?: BubaoAttachmentRow[];
+	    attachmentsTotal?: number;
+	    attachmentsTruncated?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BubaoChatReportRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.reason = source["reason"];
+	        this.projectPath = source["projectPath"];
+	        this.key = source["key"];
+	        this.name = source["name"];
+	        this.location = source["location"];
+	        this.botName = source["botName"];
+	        this.text = source["text"];
+	        this.conclusion = source["conclusion"];
+	        this.body = source["body"];
+	        this.attachments = this.convertValues(source["attachments"], BubaoAttachmentRow);
+	        this.attachmentsTotal = source["attachmentsTotal"];
+	        this.attachmentsTruncated = source["attachmentsTruncated"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		if (!a) {
+			return a;
+		}
+		if (a.slice && a.map) {
+			return (a as any[]).map(elem => this.convertValues(elem, classs));
+		} else if ("object" === typeof a) {
+			if (asMap) {
+				for (const key of Object.keys(a)) {
+					a[key] = new classs(a[key]);
+				}
+				return a;
+			}
+			return new classs(a);
+		}
+		return a;
+	}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go BubaoAttachmentRow.
+	export class BubaoAttachmentRow {
+	    name: string;
+	    path: string;
+	    remote?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BubaoAttachmentRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.remote = source["remote"];
+	    }
+	}
 
 }

@@ -157,6 +157,11 @@ type mcpCallOpts struct {
 	ReviewModel    string
 	CodingProvider string
 	CodingModel    string
+	// FromBubao marks a call the in-process 布宝 workbench made, not a remote
+	// MCP client. Its round runs for a task the user deliberately left in the
+	// background: the GUI must not open or activate that task's tab and pull
+	// the user out of the workbench.
+	FromBubao bool
 }
 
 func mcpContextWithOpts(ctx context.Context, opts mcpCallOpts) context.Context {
@@ -164,6 +169,14 @@ func mcpContextWithOpts(ctx context.Context, opts mcpCallOpts) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, mcpCallOptKey{}, opts)
+}
+
+// mcpContextWithBubao marks a call as made from 布宝's workbench. The marker
+// rides the request context so the MCP task methods keep their signatures.
+func mcpContextWithBubao(ctx context.Context) context.Context {
+	opts := mcpCallOptsFrom(ctx)
+	opts.FromBubao = true
+	return mcpContextWithOpts(ctx, opts)
 }
 
 func mcpCallOptsFrom(ctx context.Context) mcpCallOpts {

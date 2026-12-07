@@ -44,6 +44,12 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 		"systemctl restart maclaw-srv",
 		"宿主机不用安装 Python",
 		"maclaw-gui:2",
+		"CONFIG_ANDROID_BINDERFS",
+		"/dev/binderfs",
+		"mount -t binder",
+		"binder_linux",
+		"nofail",
+		"x-systemd.before=docker.service",
 	} {
 		if !strings.Contains(body, phrase) {
 			t.Fatalf("runbook missing %q", phrase)

@@ -512,6 +512,20 @@ func NewRouter(
 			node, err := edgeRegistry.Lookup(ctx, nodeID)
 			return err == nil && node.HasDesktopd && !edgeTenantMismatch(node.TenantID, tenantID)
 		}
+		// NodeInfo names the computer, the device it drives, and its host OS,
+		// so the check-desktop list can tell a Windows computer, a Linux
+		// computer, a Mac, or an iOS simulator apart and label the entry the
+		// admin is about to open.
+		desktopPool.NodeInfo = func(ctx context.Context, tenantID, nodeID string) (string, string, string, string) {
+			if edgeRegistry == nil {
+				return "", "", "", ""
+			}
+			node, err := edgeRegistry.Lookup(ctx, nodeID)
+			if err != nil || edgeTenantMismatch(node.TenantID, tenantID) || !node.HasDesktopd {
+				return "", "", "", ""
+			}
+			return node.Name, node.HostKind, node.DeviceKind, node.Platform
+		}
 		mux.HandleFunc("GET /api/admin/bots/nodes", requireTenantAdmin(GetEdgeNodesAdminHandler(edgeRegistry, edgeBroker)))
 		mux.HandleFunc("GET /api/admin/platform/edge-nodes", requireGlobalAdmin(GetEdgeNodesPlatformHandler(edgeRegistry, edgeBroker)))
 		mux.HandleFunc("GET /api/admin/platform/tenants/{tenantId}/edge-policy", requireGlobalAdmin(GetEdgePolicyPlatformHandler(edgeRegistry)))
@@ -1728,6 +1742,8 @@ func NewRouter(
 			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/git", users.ConnectGit)
 			mux.HandleFunc("DELETE /api/v1/cloud-agents/{id}/git", users.DisconnectGit)
 			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/stop", users.Stop)
+			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/relay", CloudAgentRelayHandler(cloudSvc))
+			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/relay-socks", users.SetRelaySocks)
 			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/resume", users.Resume)
 			mux.HandleFunc("POST /api/v1/cloud-agents/{id}/control-grant", users.ControlGrant)
 			srvChoice := cloudAgentUserSrv(edgeRegistry, edgeBroker, botSvc, cloudAgentViewer(identity))

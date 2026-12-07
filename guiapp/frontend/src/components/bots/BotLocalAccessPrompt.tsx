@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { AnswerBotLocalAccessPrompt, GetBotLocalAccess, GetPendingBotLocalAccessPrompts, SaveBotLocalAccess } from '../../../wailsjs/go/main/App';
 import { localizeText } from '../../i18n';
-import { formatBytes, type BotLocalAccessPrompt as Prompt, type BotLocalAccessState } from './botLocalAccess';
+import { formatBytes, promptCallerName, type BotLocalAccessPrompt as Prompt, type BotLocalAccessState } from './botLocalAccess';
 
 /**
  * The question a cloud bot raises before it touches something new on this
@@ -35,7 +35,9 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
     const p = queue[0];
     if (!p) return null;
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
-    const who = p.bot_name || 'MBot';
+    // The question has to say who is asking: the cloud agent is a
+    // different party from the MBot, and the person decides for both.
+    const who = promptCallerName(p, lang);
     const action = p.kind === 'network'
         ? L(`${who} wants to connect to ${p.target} through this computer`, `${who} 想经由这台电脑连接 ${p.target}`, `${who} 想經由這台電腦連線 ${p.target}`)
         : p.kind === 'write'

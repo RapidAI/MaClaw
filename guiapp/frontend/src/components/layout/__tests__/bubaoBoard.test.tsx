@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
+    bubaoCloudAgentInstanceId,
     bubaoStatusLabel,
     bubaoStatusTone,
     stewardBoardSection,
@@ -263,5 +264,38 @@ describe('布宝工作台 board', () => {
         expect(opened).toEqual(['a']);
         fireEvent.click(screen.getByTestId('bubao-task-delete'));
         expect(removed).toEqual(['a']);
+    });
+
+    it('reads the cloud row like an openable one; only remote/mbot point elsewhere', () => {
+        // 云端行点击就开进云端会话，tooltip 不该再说「到别的机器看」。
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'a', name: '云上整理', place: 'cloud' }),
+                    row({ id: 'b', name: '远端巡检', place: 'remote' }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const tasks = screen.getAllByTestId('bubao-task');
+        expect(tasks[0].getAttribute('title')).toBe('云上整理');
+        expect(tasks[1].getAttribute('title')).toContain('别处执行');
+    });
+});
+
+describe('bubaoCloudAgentInstanceId', () => {
+    it('reads the instance out of the host cloud-agent key', () => {
+        expect(bubaoCloudAgentInstanceId('cloud-agent/cag_1/task_9')).toBe('cag_1');
+        // Windows 落库的是反斜杠（filepath.Join/ Clean），同样要解析得出。
+        expect(bubaoCloudAgentInstanceId('cloud-agent\\cag_1\\task_9')).toBe('cag_1');
+    });
+
+    it('rejects everything that is not a cloud-agent key', () => {
+        expect(bubaoCloudAgentInstanceId('D:/work/tasks/made')).toBe('');
+        expect(bubaoCloudAgentInstanceId('cloud-agent/only-instance')).toBe('');
+        expect(bubaoCloudAgentInstanceId('cloud-agent/cag_1/task_9/extra')).toBe('');
+        expect(bubaoCloudAgentInstanceId('')).toBe('');
     });
 });

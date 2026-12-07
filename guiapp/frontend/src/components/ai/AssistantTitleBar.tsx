@@ -1,4 +1,4 @@
-import { type MouseEvent } from "react";
+import { useSyncExternalStore, type MouseEvent } from "react";
 import { ChooseFileCompanionFiles, LaunchFileCompanion, LoadConfig } from "../../../wailsjs/go/main/App";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { buildHubCardStoreURL } from "../../utils/hubCredits";
@@ -16,6 +16,7 @@ import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
 import { EVENT_OPEN_PROBLEM_REPORT } from "../../constants/events";
 import { AssistantTitleBarBubao } from "./AssistantTitleBarBubao";
 import { NewTaskWizardRunningBanner } from "./NewTaskWizardRunningBanner";
+import { getBubaoCoverOpen, subscribeBubaoCoverOpen } from "../layout/bubaoCover";
 
 type WailsDragStyle = WindowDragStyle;
 
@@ -104,8 +105,15 @@ async function chooseAndOpenFileCompanion() {
 export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
     // Keep title-bar state controls on the active shell palette in both schemes.
     const themeSuccess = "var(--theme-success, #11813a)";
+    // 布宝工作台盖子开着时，工作台自己的标题条（布宝工作台）就是顶栏；
+    // 面板这条标题条（新建任务导引页同款）整条让位，不能叠在它上面 ——
+    // 与执行视图的 display:none 同款：组件保持挂载，通知宿主等不受影响
+    // （状态在 bubaoCover，由 BubaoWorkbenchHost 宣布；只有 inline 主窗口
+    // 标题条响应它）。
+    const bubaoCoverOpen = useSyncExternalStore(subscribeBubaoCoverOpen, getBubaoCoverOpen, getBubaoCoverOpen);
+    const bubaoCoverOwnsTop = inline && bubaoCoverOpen;
     const rootStyle: WailsDragStyle = {
-        display: "flex",
+        display: bubaoCoverOwnsTop ? "none" : "flex",
         alignItems: "center",
         justifyContent: "space-between",
         padding: inline ? "0 18px 0 24px" : "0 12px 0 10px",

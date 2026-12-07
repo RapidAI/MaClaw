@@ -46,6 +46,14 @@ var (
 	genericFileTypeIconErr  error
 )
 
+// defaultImageIconPNG is the Windows classic image-type icon, resolved once
+// for every image attachment in every surface.
+var (
+	defaultImageIconOnce sync.Once
+	defaultImageIconPNG  []byte
+	defaultImageIconErr  error
+)
+
 const genericFileTypeIconProbeName = "file.maclaw-no-association"
 
 func loadGenericFileTypeIconPNG() ([]byte, error) {
@@ -95,6 +103,23 @@ func (a *App) AIAssistantFileTypeIconDataURL(path string) (string, error) {
 		return "", err
 	}
 	return entry.url, nil
+}
+
+// AIAssistantDefaultImageIconDataURL returns a PNG data URL of the Windows
+// classic image-type icon. Image attachments show the type everyone
+// recognizes instead of whatever app currently claims the extension: an
+// association can register a placeholder-looking icon (a viewer hijacking
+// .gif), which reads as a broken image in a small chip. Documents stay on the
+// real association. A platform with no icon mechanism answers
+// ErrFileTypeIconUnsupported, so callers fall back and stop asking.
+func (a *App) AIAssistantDefaultImageIconDataURL() (string, error) {
+	defaultImageIconOnce.Do(func() {
+		defaultImageIconPNG, defaultImageIconErr = shellDefaultImageIconPNG()
+	})
+	if defaultImageIconErr != nil {
+		return "", defaultImageIconErr
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(defaultImageIconPNG), nil
 }
 
 // AIAssistantFileTypeIconDataURLIfAssociated is the cloud drive's variant. It

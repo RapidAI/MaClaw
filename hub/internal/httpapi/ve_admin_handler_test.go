@@ -3208,7 +3208,12 @@ func TestVEDiscoverableServesStaleCacheWhenBuildsOverloaded(t *testing.T) {
 	}
 	payload := []byte(`{"employees":[{"id":"ve_stale","machine_id":"machine-stale-a","owner_user_id":"user-stale-a","name":"Stale Researcher","skill_description":"","access_policy":"","status":"active","online_status":"online"}],"max_group_participants":3}`)
 	etag := veResponseETag(payload)
-	cacheKey := strings.ToLower("tenant-a|user-stale-b|machine-stale-b")
+	// The same key the handler builds: same scoped settings, same flags.
+	principal := &auth.MachinePrincipal{TenantID: "tenant-a", UserID: "user-stale-b", MachineID: "machine-stale-b"}
+	scoped := veSystemSettingsForMachine(settings, principal)
+	cacheKey := veDiscoverableCacheKey(principal.TenantID, principal.UserID, principal.MachineID,
+		onlineHelpEnabled(context.Background(), scoped),
+		veAuthorizationActive(loadVEDigitalEmployeeAuthorization(context.Background(), scoped)))
 	veDiscoverableCache.Lock()
 	veDiscoverableCache.Entries[cacheKey] = veDiscoverableCacheEntry{Data: payload, ETag: etag, Employees: 1, ExpiresAt: time.Now().Add(-time.Second)}
 	veDiscoverableCache.Unlock()

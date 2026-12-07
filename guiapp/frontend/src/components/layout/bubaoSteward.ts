@@ -106,6 +106,9 @@ export interface StewardPlan {
     facts?: StewardReplyFacts;
     hour?: number;
     minute?: number;
+    /** Repeat gap in minutes for an interval schedule (每10分钟 → 10).
+     * Undefined keeps the clock-only schedule. */
+    intervalMinutes?: number;
     mode: 'coding_dev' | 'chat';
     /** The 5th argument of the legacy create binding. Local stays '' so the
      * existing call shape is unchanged; cloud/remote reach the routed create. */
@@ -1106,6 +1109,50 @@ export function pauseExistingStewardTask(): StewardTask | null {
     return next;
 }
 
+/** The repeat gap the operator asked for, in minutes. 「每10分钟」→ 10,
+ * 「每小时」→ 60, 「每2小时」→ 120, 「每隔3天」→ 4320. Seconds round up to
+ * one minute: the scheduler's grid is minute-grained. Undefined means the
+ * sentence named no interval. */
+export function parseIntervalMinutes(text: string): number | undefined {
+    const body = (text || '').trim();
+    if (!body) return undefined;
+    const halfHour = body.match(/每\s*半\s*(?:个)?\s*(?:小时|小時)/) || /\bevery half (?:an )?hour\b/i.test(body) ? 30 : 0;
+    if (halfHour) return halfHour;
+    const patterns: Array<[RegExp, number]> = [
+        [/每\s*隔?\s*(\d+)\s*分钟/g, 1],
+        [/每\s*隔?\s*(\d+)\s*分鐘/g, 1],
+        [/每\s*隔?\s*(\d+)\s*(?:小时|小時|时|時)/g, 60],
+        [/每\s*隔?\s*(\d+)\s*天/g, 1440],
+        // Seconds live on the minute grid too: 每30秒 rounds up to 1 分钟.
+        [/每\s*隔?\s*(\d+)\s*秒/g, 1 / 60],
+        [/\bevery\s+(\d+)\s*(?:minutes?|mins?)\b/gi, 1],
+        [/\bevery\s+(\d+)\s*(?:hours?|hrs?)\b/gi, 60],
+        [/\bevery\s+(\d+)\s*days?\b/gi, 1440],
+    ];
+    let best: number | undefined;
+    for (const [pattern, unit] of patterns) {
+        pattern.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(body)) !== null) {
+            const value = Number(match[1]);
+            if (!Number.isFinite(value) || value <= 0) continue;
+            let minutes = Math.round(value * unit);
+            // A sub-minute ask (每30秒) still repeats on the minute grid.
+            if (minutes < 1) minutes = 1;
+            if (best === undefined || minutes < best) best = minutes;
+        }
+    }
+    if (best === undefined) {
+        if (/每小时|每小時|every hour\b/i.test(body)) return 60;
+        if (/每分钟|每分鐘|every minute\b/i.test(body)) return 1;
+        return undefined;
+    }
+    // One week of minutes is as long as a repeat gap gets; beyond that the
+    // sentence is prose, not a schedule.
+    if (best > 7 * 24 * 60) return undefined;
+    return best;
+}
+
 function clipRunes(text: string, max: number): string {
     return Array.from(text).slice(0, max).join('');
 }
@@ -1163,7 +1210,8 @@ function classify(text: string): StewardKind {
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
     if (/部署|\bdeploy\b/i.test(text)) return 'deploy';
     if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(text)) return 'spend';
-    if (/定时|定時|排期|每天|每晚|\bschedule\b|\bcron\b|\bdaily\b|\bweekly\b|\bevery day\b|\bremind me\b/i.test(text)) return 'schedule';
+    // 排期不止钟点：每N分钟/每小时这类间隔式定时也是排期（见 parseIntervalMinutes）。
+    if (/定时|定時|排期|每天|每晚|每周|每週|每月|每\s*\d+\s*(?:秒|分钟|分鐘|小时|小時|天)|每隔|每小时|每小時|每半小时|每半小時|\bschedule\b|\bcron\b|\bdaily\b|\bweekly\b|\bmonthly\b|\bhourly\b|\bevery day\b|\bevery (?:\d+|hour|half an hour|other day)\b|\bremind me\b/i.test(text)) return 'schedule';
     if (/\bmbot\b/i.test(text)) return 'manage_mbot';
     if (/云端|雲端|\bcloud\b/i.test(text)) return 'manage_cloud';
     if (/本机|本地助手|本機|local agent/i.test(text)) return 'manage_local';
@@ -1186,6 +1234,8 @@ export interface StewardReplyOptions {
     /** The parsed clock of a schedule turn. */
     hour?: number;
     minute?: number;
+    /** The parsed repeat gap of an interval schedule turn. */
+    intervalMinutes?: number;
     /** The board row a pause or a command addresses. */
     victimName?: string;
 }
@@ -1283,6 +1333,44 @@ function clockText(hour?: number, minute?: number): string {
     if (hour == null || minute == null) return '';
     if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
     return `${hour}:${String(minute).padStart(2, '0')}`;
+}
+
+/** The repeat gap in words: 每10分钟 / 每小时 / 每2天. The units follow the
+ * scheduler's own FormatInterval so the reply and the schedule row agree. */
+export function stewardIntervalText(intervalMinutes: number, lang?: string): string {
+    if (intervalMinutes % 1440 === 0) {
+        const days = intervalMinutes / 1440;
+        return localizeText(lang, days === 1 ? 'every day' : `every ${days} days`, `每${days}天`, `每${days}天`);
+    }
+    if (intervalMinutes % 60 === 0) {
+        const hours = intervalMinutes / 60;
+        if (hours === 1) return localizeText(lang, 'every hour', '每小时', '每小時');
+        return localizeText(lang, `every ${hours} hours`, `每${hours}小时`, `每${hours}小時`);
+    }
+    return localizeText(lang, `every ${intervalMinutes} min`, `每${intervalMinutes}分钟`, `每${intervalMinutes}分鐘`);
+}
+
+/** What a schedule repeats as, in the operator's language: 「每10分钟」 for
+ * an interval turn, 「8:30」 for a clock turn. With both, the anchor is only
+ * named when it does not land on the interval grid — an anchor that hits the
+ * same instants as the bare cadence adds nothing. */
+export function scheduleCadenceText(hour: number | undefined, minute: number | undefined, intervalMinutes: number | undefined, lang?: string): string {
+    if (intervalMinutes && intervalMinutes > 0) {
+        const interval = stewardIntervalText(intervalMinutes, lang);
+        if (hour != null && minute != null && Number.isFinite(hour) && Number.isFinite(minute)) {
+            const onGrid = (hour * 60 + minute) % intervalMinutes === 0;
+            if (!onGrid) {
+                return localizeText(
+                    lang,
+                    `${interval} (from ${clockText(hour, minute)})`,
+                    `${interval}（从 ${clockText(hour, minute)} 起）`,
+                    `${interval}（從 ${clockText(hour, minute)} 起）`,
+                );
+            }
+        }
+        return interval;
+    }
+    return clockText(hour, minute);
 }
 
 /** The question the confirm gate asks. It is the operator's to read, so it
@@ -1399,13 +1487,21 @@ export function stewardFirstReply(
             );
         }
         case 'schedule': {
-            const at = clockText(opts.hour, opts.minute);
+            const at = scheduleCadenceText(opts.hour, opts.minute, opts.intervalMinutes, lang);
             if (!at) {
                 return localizeText(
                     lang,
-                    'A schedule needs a specific time; give me one, like 8:30 daily.',
-                    '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30。',
-                    '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30。',
+                    'A schedule needs a specific time; give me one, like 8:30 daily or every 30 minutes.',
+                    '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30，或者每 30 分钟一次。',
+                    '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30，或者每 30 分鐘一次。',
+                );
+            }
+            if (opts.intervalMinutes && opts.intervalMinutes > 0) {
+                return localizeText(
+                    lang,
+                    `I scheduled the task to run ${at}; it wakes up on its own when the time comes.`,
+                    `这项任务我排好了 —— ${at}它自己起来做一遍。`,
+                    `這項任務我排好了 —— ${at}它自己起來做一遍。`,
                 );
             }
             return localizeText(
@@ -1489,8 +1585,11 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
     const clock = kind === 'schedule' ? parseClock(trimmed) : {};
+    const intervalMinutes = kind === 'schedule' ? parseIntervalMinutes(trimmed) : undefined;
     const continuing = kind === 'resume';
-    const scheduleWithoutClock = kind === 'schedule' && clock.hour == null;
+    // An interval (每10分钟) is a schedule in its own right: the repeat gap
+    // needs no clock.
+    const scheduleWithoutClock = kind === 'schedule' && clock.hour == null && !intervalMinutes;
     // A running row wins over a newer schedule that only waits.
     const pauseVictim = newestWithStatus('进行中') || newestWithStatus('待处理');
     const pauseWithoutVictim = kind === 'pause' && !pauseVictim;
@@ -1508,14 +1607,15 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
         minute: clock.minute,
+        intervalMinutes,
         victimName,
     });
     if (continuing) reply = resumeReply(resumeTargets, lang);
     else if (scheduleWithoutClock) reply = localizeText(
         lang,
-        'A schedule needs a specific time; give me one, like 8:30 daily, and I will put the task on it.',
-        '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30，这项任务我就排上。',
-        '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30，這項任務我就排上。',
+        'A schedule needs a specific time; give me one, like 8:30 daily or every 30 minutes, and I will put the task on it.',
+        '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30，或者每 30 分钟一次，这项任务我就排上。',
+        '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30，或者每 30 分鐘一次，這項任務我就排上。',
     );
     else if (pauseWithoutVictim) reply = localizeText(
         lang,
@@ -1532,7 +1632,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     // The fact sheet is what the reply model is allowed to reword. Every
     // required string has to survive the composed reply: a reply that drops
     // a fact is worse than the host's own wording.
-    const schedule = clockText(clock.hour, clock.minute);
+    const schedule = scheduleCadenceText(clock.hour, clock.minute, intervalMinutes, lang);
     const resumeLines = continuing ? resumeTargets.map((target) => resumeStandingLine(target, lang)) : [];
     const required: string[] = [];
     if (schedule) required.push(schedule);
@@ -1561,6 +1661,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         },
         hour: clock.hour,
         minute: clock.minute,
+        intervalMinutes,
         mode: modeFor(kind, trimmed),
         location: '',
         place: 'local',
@@ -2067,8 +2168,9 @@ export function commitStewardPlan(
     if (plan.kind === 'resume') {
         return { effects: [effect], task: null };
     }
-    // A clock-less "每天" must not become a midnight job.
-    if (plan.kind === 'schedule' && (plan.hour == null || plan.minute == null)) {
+    // A clock-less "每天" must not become a midnight job. An interval plan
+    // (每10分钟) is different: the repeat gap is the whole schedule.
+    if (plan.kind === 'schedule' && (plan.hour == null || plan.minute == null) && !(plan.intervalMinutes && plan.intervalMinutes > 0)) {
         return { effects: [], task: null };
     }
     // Do not append a row. A 进行中 command row has no project path, so the
