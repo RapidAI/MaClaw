@@ -812,6 +812,13 @@ func (s *Service) noteDesktopRunFailure(tenantID, userID, botID, runID, instance
 	}
 	state.mu.Lock()
 	state.done = true
+	if quiet && strings.TrimSpace(reason) != "" {
+		// A stop the person asked for delivered nothing: the poll must
+		// not go back to MaClawSrv for media this run never had. A run
+		// that failed with a reason may still have files, and those are
+		// fetched on demand.
+		state.mediaFetched = true
+	}
 	if trimmed := strings.TrimSpace(status); trimmed != "" {
 		state.status = trimmed
 	}

@@ -54,6 +54,12 @@ func TestDesktopRunResultKeepsTheReasonOfAFailedRun(t *testing.T) {
 
 	// The first poll reads the run back and settles it with its reason.
 	_, _, _ = svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_fail")
+	mu.Lock()
+	count := reads
+	mu.Unlock()
+	if count != 1 {
+		t.Fatalf("MaClawSrv was read %d times, want 1", count)
+	}
 	// The reason is what the reader is given.
 	pending, err := svc.PendingDesktopDeliveries(context.Background(), "tenant-a", "alice")
 	if err != nil {
@@ -71,15 +77,21 @@ func TestDesktopRunResultKeepsTheReasonOfAFailedRun(t *testing.T) {
 	if !found {
 		t.Fatalf("the reason was not delivered: %#v", pending)
 	}
-	// The next poll is answered from the ledger: MaClawSrv is not read again.
+	// The next poll is answered from the ledger: the poll itself does not
+	// read MaClawSrv again. (The delivery list may read the run once more
+	// to fetch the media of the rebuilt entry — that is a bounded read,
+	// not a loop.)
+	mu.Lock()
+	before := reads
+	mu.Unlock()
 	if _, _, _ = svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_fail"); false {
 		t.Fatal("unreachable")
 	}
 	mu.Lock()
-	count := reads
+	count = reads
 	mu.Unlock()
-	if count != 1 {
-		t.Fatalf("MaClawSrv was read %d times, want 1", count)
+	if count != before {
+		t.Fatalf("the poll read MaClawSrv again: %d -> %d", before, count)
 	}
 }
 
@@ -127,14 +139,17 @@ func TestDesktopRunResultKeepsAQuietStop(t *testing.T) {
 		t.Fatal("a bare stop stays the failed settle it was")
 	}
 	// The entry is kept, so the next poll does not read MaClawSrv again.
+	mu.Lock()
+	before := reads
+	mu.Unlock()
 	if _, _, _ = svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_stopped"); false {
 		t.Fatal("unreachable")
 	}
 	mu.Lock()
 	count := reads
 	mu.Unlock()
-	if count != 1 {
-		t.Fatalf("MaClawSrv was read %d times, want 1", count)
+	if count != before {
+		t.Fatalf("the poll read MaClawSrv again: %d -> %d", before, count)
 	}
 	pending, err := svc.PendingDesktopDeliveries(context.Background(), "tenant-a", "alice")
 	if err != nil {

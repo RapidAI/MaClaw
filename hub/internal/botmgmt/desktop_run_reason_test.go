@@ -284,3 +284,27 @@ func TestDesktopRunResultDoesNotCountUnreachableReads(t *testing.T) {
 		t.Fatalf("reply = %#v", reply)
 	}
 }
+
+// The reason a terminal run is reported with. A recorded reason wins: the
+// run ended without a result, and the reason is what the reader needs.
+// A handoff is a result the person can act on, but it does not turn a
+// failed run into a success — the settle keeps the handoff and reports
+// the failure with it.
+func TestDesktopTerminalMissUsesTheRecordedReason(t *testing.T) {
+	if err := desktopTerminalMiss("run_1", "succeeded", "做完了。", "", false); err != nil {
+		t.Fatalf("a finished run is not a miss: %v", err)
+	}
+	if err := desktopTerminalMiss("run_1", "cancelled", "", "", false); err == nil {
+		t.Fatal("a cancelled run without a result is a miss")
+	}
+	if err := desktopTerminalMiss("run_1", "cancelled", "做完了。", "", false); err != nil {
+		t.Fatalf("a run with a result is not a miss: %v", err)
+	}
+	if err := desktopTerminalMiss("run_1", "cancelled", "", "", true); err != nil {
+		t.Fatalf("a handoff is a result: %v", err)
+	}
+	err := desktopTerminalMiss("run_1", "cancelled", "", DesktopRunStopReason, false)
+	if err == nil || err.Error() != DesktopRunStopReason {
+		t.Fatalf("the recorded reason must be the error: %v", err)
+	}
+}
