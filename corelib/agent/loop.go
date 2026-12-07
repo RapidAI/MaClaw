@@ -202,6 +202,16 @@ type LLMSelectionRefresh interface {
 	RefreshLLMSelection(current corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool)
 }
 
+// LLMRetryWindowSource is an optional host hook bounding how long one LLM
+// call may spend retrying a transient failure. The window measures from
+// the first failure of the episode; a short outage still rides the
+// exponential schedule inside it, and a genuinely changed model selection
+// still gets its one attempt after the window stops the wait. Zero keeps
+// the generic attempt budget.
+type LLMRetryWindowSource interface {
+	LLMRetryWindow() time.Duration
+}
+
 // llmErrStatus returns the HTTP status carried by an LLM error, or 0.
 func llmErrStatus(err error) int {
 	var sc interface{ HTTPStatusCode() int }
@@ -2960,6 +2970,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// prompt, so those stay on the exponential schedule and stop
 			// once that budget is spent.
 			continuation := llmContinuationBudget{fastOnly: containAmbiguousDelivery}
+			if src, ok := cb.(LLMRetryWindowSource); ok {
+				continuation.window = src.LLMRetryWindow()
+			}
 			for canRetry && err != nil {
 				// A stop or steer during the previous send must not flash another
 				// countdown. The context can already be done while canRetry, which

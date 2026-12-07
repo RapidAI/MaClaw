@@ -557,10 +557,11 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 		return question, false, files
 	}
 	if strings.TrimSpace(result.Error) != "" {
-		rt.publishTerminal(inst, taskID, requestID, result.Error, true, files, map[string]any{
-			"terminal": attachFiles(map[string]any{"text": result.Error}, files),
+		errText := cloudTerminalErrorText(inst, result.Error)
+		rt.publishTerminal(inst, taskID, requestID, errText, true, files, map[string]any{
+			"terminal": attachFiles(map[string]any{"text": errText}, files),
 		})
-		return result.Error, true, files
+		return errText, true, files
 	}
 	rt.publishTerminal(inst, taskID, requestID, result.Text, false, files, map[string]any{
 		"terminal": attachFiles(map[string]any{"text": result.Text}, files),

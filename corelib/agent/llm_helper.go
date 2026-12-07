@@ -104,6 +104,13 @@ type llmContinuationBudget struct {
 	period   int
 	extra    int
 	fastOnly bool
+	// window caps the wall-clock span of one retry episode, measured from
+	// the first failure. A host whose endpoint cannot recover by waiting
+	// (a cloud box dialing a LAN address, for example) arms it so the
+	// episode ends while the generic 5-fast + 40-keep-going attempt budget
+	// would still be spinning. Zero keeps the attempt budget alone.
+	window    time.Duration
+	startedAt time.Time
 }
 
 func (b *llmContinuationBudget) next(err error, now time.Time) (time.Duration, llmContinueKind) {
@@ -119,6 +126,13 @@ func (b *llmContinuationBudget) next(err error, now time.Time) (time.Duration, l
 	}
 	if !shouldRetrySimpleLLMError(err) {
 		return 0, llmContinueStop
+	}
+	if b.window > 0 {
+		if b.startedAt.IsZero() {
+			b.startedAt = now
+		} else if now.Sub(b.startedAt) >= b.window {
+			return 0, llmContinueStop
+		}
 	}
 	if b.fast < maxLLMRetries {
 		b.fast++

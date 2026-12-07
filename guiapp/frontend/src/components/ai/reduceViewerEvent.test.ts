@@ -145,3 +145,40 @@ describe('resync snapshot preserves same-round event state', () => {
         expect(state.requestId).toBe('req-2');
     });
 });
+
+describe('live-status progress rows', () => {
+    it('keeps one sticky row per live-status slot', () => {
+        let state = emptyViewerState();
+        state = reduceViewerEvent(state, {
+            event: 'progress',
+            text: '[LiveStatus:llm-retry] 仍在重试，第 43 次：服务暂时不可用，32 秒后继续',
+        });
+        expect(state.timeline).toHaveLength(1);
+        expect(state.timeline[0]).toMatchObject({
+            slot: 'llm-retry',
+            text: '仍在重试，第 43 次：服务暂时不可用，32 秒后继续',
+        });
+        state = reduceViewerEvent(state, {
+            event: 'progress',
+            text: '[LiveStatus:llm-retry] 正在重新请求模型（第 44 次）',
+        });
+        expect(state.timeline).toHaveLength(1);
+        expect(state.timeline[0].text).toBe('正在重新请求模型（第 44 次）');
+        // The marker is the row's identity, never display text.
+        expect(state.timeline[0].text).not.toContain('LiveStatus');
+    });
+
+    it('updates slots independently and keeps dropping plain rows', () => {
+        let state = emptyViewerState();
+        state = reduceViewerEvent(state, { event: 'progress', text: '[LiveStatus:llm-retry] 重试 1/5：API 暂时不可用，2 秒后重试' });
+        state = reduceViewerEvent(state, { event: 'progress', text: '[LiveStatus:custom] 另一个槽位' });
+        expect(state.timeline.map(row => row.slot)).toEqual(['llm-retry', 'custom']);
+        // Plain text that parses to nothing is still dropped, slot or not.
+        state = reduceViewerEvent(state, { event: 'progress', text: '一段无法解析的纯文本' });
+        expect(state.timeline).toHaveLength(2);
+        state = reduceViewerEvent(state, { event: 'progress', text: '[LiveStatus:llm-retry] 正在重新请求模型（第 2 次）' });
+        expect(state.timeline).toHaveLength(2);
+        expect(state.timeline[0].text).toBe('正在重新请求模型（第 2 次）');
+        expect(state.timeline[1].text).toBe('另一个槽位');
+    });
+});

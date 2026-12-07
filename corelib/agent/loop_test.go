@@ -11875,3 +11875,37 @@ func TestRunLoopNotifiesAssistantResponseObserver(t *testing.T) {
 		t.Fatalf("observer calls contents=%q toolRounds=%v iterations=%v", cb.contents, cb.toolRounds, cb.iterations)
 	}
 }
+
+type retryWindowCallbacks struct {
+	retryProgressCallbacks
+}
+
+func (m *retryWindowCallbacks) LLMRetryWindow() time.Duration { return time.Millisecond }
+
+func TestRunLoopLLMRetryWindowStopsAnUnavailableEndpoint(t *testing.T) {
+	useLLMRetryBackoff(t, time.Millisecond)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":{"message":"down"}}`)
+	}))
+	defer server.Close()
+
+	cb := &retryWindowCallbacks{retryProgressCallbacks: retryProgressCallbacks{
+		hostDeadlineCallbacks: hostDeadlineCallbacks{
+			mockCallbacks: mockCallbacks{
+				config: corelib.MaclawLLMConfig{URL: server.URL, Model: "test"}, maxIter: 1, sysPrompt: "sys",
+			},
+			ctx: context.Background(),
+		},
+	}}
+	result := RunLoop(cb, "test", nil, server.Client())
+	if result.Text != "" || !strings.Contains(result.Error, "LLM call failed") {
+		t.Fatalf("result=%+v progress=%q, want the LLM failure", result, cb.progress)
+	}
+	if got := requests.Load(); got < 2 || got >= maxLLMRetries {
+		t.Fatalf("requests=%d, want the window to end the episode after the first failure", got)
+	}
+}
