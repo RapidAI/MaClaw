@@ -55,24 +55,33 @@ func (h *HubLink) ReportCapabilities(ctx context.Context, caps Capabilities) err
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("hub has no capability route yet")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("hub did not store the capability report (%d)", resp.StatusCode)
 	}
-	log.Printf("[desktopd] capability report sent node=%s bytes=%d", creds.NodeID, len(raw))
 	return nil
 }
 
 // reportCapabilities takes the snapshot and sends it. A failure is logged
-// and forgotten: the next report says the same thing.
+// once per distinct error: the report repeats every few minutes, and the
+// same failure would otherwise fill the journal.
 func (h *HubLink) reportCapabilities(ctx context.Context) {
 	if h == nil || h.CapabilitySnapshot == nil {
 		return
 	}
-	if err := h.ReportCapabilities(ctx, h.CapabilitySnapshot(ctx)); err != nil {
+	err := h.ReportCapabilities(ctx, h.CapabilitySnapshot(ctx))
+	h.mu.Lock()
+	previous := h.lastReportErr
+	if err == nil {
+		h.lastReportErr = ""
+	} else {
+		h.lastReportErr = err.Error()
+	}
+	h.mu.Unlock()
+	if err != nil && err.Error() != previous {
 		log.Printf("[desktopd] capability report was not sent err=%v", err)
 	}
 }

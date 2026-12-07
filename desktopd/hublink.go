@@ -51,7 +51,11 @@ type HubLink struct {
 	cancel  context.CancelFunc
 	online  bool
 	lastErr string
-	since   time.Time
+	// lastReportErr is the last capability report failure. The report
+	// repeats every few minutes, so the same failure is logged once and
+	// not on every round.
+	lastReportErr string
+	since         time.Time
 }
 
 // HubLinkStatus is what the GUI shows. It has no secret.

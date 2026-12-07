@@ -887,6 +887,7 @@ async function testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair() {
   assert(!!repairCall, 'the repair request is sent');
   assertEqual(repairCall.method, 'POST', 'the repair request is a POST');
   assertEqual(JSON.parse(repairCall.body).target, 'image', 'the repair names what is missing');
+  assertEqual(JSON.parse(repairCall.body).image, 'maclaw-redroid:12', 'the repair names the image that is missing');
 }
 
 async function testCapabilityOfAServiceThatDoesNotAnswerSaysSo() {
@@ -913,6 +914,19 @@ async function testCapabilityReportIsReadWhenTheTabOpens() {
   assertIncludes(harness.elements.desktopServerList.innerHTML, 'Android \u624b\u673a', 'the device kinds are shown right away');
   assertIncludes(harness.elements.desktopServerList.innerHTML, 'data-desktop-repair-target="binder"', 'the missing repair is offered right away');
 }
+
+async function testRunningRepairSaysSoOnTheButton() {
+  console.log('  Test: a repair that runs shows as running on the button');
+  const harness = createHarness({});
+  harness.mount();
+  await harness.load();
+  await flush();
+  const repair = harness.elements.desktopServerList.querySelectorAll('[data-desktop-repair]')[0];
+  harness.fire(repair, 'click');
+  const during = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(during, '\u4fee\u590d\u4e2d', 'the running repair says so');
+  await flush();
+}
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
@@ -920,6 +934,7 @@ Promise.resolve()
   .then(testCapabilityReportIsReadWhenTheTabOpens)
   .then(testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair)
   .then(testCapabilityOfAServiceThatDoesNotAnswerSaysSo)
+  .then(testRunningRepairSaysSoOnTheButton)
   .then(testCheckButtonExplainsTheService)
   .then(testServiceEditBindsAndUnbindsANode)
   .then(testNodeRowNamesItsDesktopService)

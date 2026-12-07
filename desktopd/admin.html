@@ -320,6 +320,10 @@ async function loadDash() {
   loadHubLink();
 }
 
+// capMissingImage is the image this machine lacks, so the repair button
+// fixes that one and not the other.
+let capMissingImage = '';
+
 function renderCapabilities(c) {
   const rows = [];
   const badge = (ok) => ok ? '<span class="badge ok">可用</span>' : '<span class="badge bad">不可用</span>';
@@ -328,7 +332,9 @@ function renderCapabilities(c) {
   (c.desktop_types || []).forEach((t) => {
     rows.push('<dt>' + esc(t.type) + '</dt><dd>' + (t.supported ? badge(true) : badge(false) + ' ' + esc(t.reason || '')) + '</dd>');
   });
+  capMissingImage = '';
   (c.images || []).forEach((img) => {
+    if (!img.present && !capMissingImage) capMissingImage = img.name || '';
     rows.push('<dt>' + esc(img.name) + '</dt><dd>' + (img.present ? badge(true) : badge(false)) +
       ' <span class="muted">' + esc(img.state) + (img.source ? ' · ' + esc(img.source) : '') + '</span>' +
       (img.detail ? ' ' + esc(img.detail) : '') + '</dd>');
@@ -343,7 +349,7 @@ function renderCapabilities(c) {
 $('capFixImage').onclick = async () => {
   $('capErr').textContent = '';
   try {
-    await api('repair', { method: 'POST', body: { target: 'image' } });
+    await api('repair', { method: 'POST', body: { target: 'image', image: capMissingImage } });
     // The pull runs in the background: the report below shows it arriving.
     toast('已开始补齐镜像，完成后刷新查看');
     await loadDash();

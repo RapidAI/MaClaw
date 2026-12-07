@@ -633,14 +633,22 @@
     return Promise.all([services, loadNodes()]);
   }
 
-  // ensureCapabilities asks every service what it can do, once. The answer
-  // stays under its service until the admin refreshes it.
+  // ensureCapabilities asks every service what it can do, once. The reads
+  // run together, so the list is redrawn twice: once with the services
+  // marked as reading, once with the answers.
   function ensureCapabilities(view) {
     var servers = (view && view.servers) || [];
+    var pending = [];
     servers.forEach(function (server) {
       if (!server || !server.id) return;
       if (capabilityResults[server.id]) return;
-      loadCapability(server.id);
+      capabilityResults[server.id] = { state: 'working' };
+      pending.push(server.id);
+    });
+    if (!pending.length) return;
+    renderCapabilityView();
+    Promise.all(pending.map(fetchCapability)).then(function () {
+      renderCapabilityView();
     });
   }
 
@@ -1100,17 +1108,23 @@
     parts.push('<span>' + escapeHtml(t.capIsolation + ': ' + (isolation.enabled ? t.capOn : t.capOff)) + '</span>');
     if (caps.at) parts.push('<span>' + escapeHtml(t.capAt + ' ' + caps.at) + '</span>');
     if (data.detail) parts.push('<span>' + escapeHtml(t.capDetail + ': ' + data.detail) + '</span>');
-    // A repair is only offered for what is actually missing.
+    // A repair is only offered for what is actually missing. While one
+    // runs, its button says so instead of offering itself again.
+    var panel = host();
+    var repairing = panel && panel._repairing ? String(panel._repairing) : '';
+    var repairButton = function (target, label, image) {
+      var busy = repairing === String(id) + ':' + target;
+      return '<button type="button" class="btn-secondary" data-desktop-repair="' + escapeHtml(id)
+        + '" data-desktop-repair-target="' + escapeHtml(target) + '"'
+        + (image ? ' data-desktop-repair-image="' + escapeHtml(image) + '"' : '')
+        + (busy ? ' disabled' : '') + '>' + escapeHtml(busy ? t.capRepairing : label) + '</button>';
+    };
     var repairs = '';
-    var missingImage = (caps.images || []).some(function (image) { return image && image.present !== true; });
-    if (missingImage) {
-      repairs += '<button type="button" class="btn-secondary" data-desktop-repair="' + escapeHtml(id)
-        + '" data-desktop-repair-target="image">' + escapeHtml(t.capRepairImage) + '</button>';
-    }
-    if (binder.available !== true) {
-      repairs += '<button type="button" class="btn-secondary" data-desktop-repair="' + escapeHtml(id)
-        + '" data-desktop-repair-target="binder">' + escapeHtml(t.capRepairBinder) + '</button>';
-    }
+    // The repair names the image that is missing: the Linux desktop image
+    // and the Android one are different pulls.
+    var missing = (caps.images || []).filter(function (image) { return image && image.present !== true; });
+    if (missing.length) repairs += repairButton('image', t.capRepairImage, String(missing[0].name || ''));
+    if (binder.available !== true) repairs += repairButton('binder', t.capRepairBinder, '');
     if (repairs) parts.push('<span>' + repairs + '</span>');
     return '<div class="bot-desktop-probe">' + parts.join(' ') + '</div>';
   }
@@ -1122,36 +1136,42 @@
     render(panel && panel._view ? panel._view : { servers: [], assignments: [] });
   }
 
-  // loadCapability asks one service what it can do: the device kinds a bot
-  // can have there, the images it needs, and the host prerequisites that
-  // are missing.
-  function loadCapability(id) {
-    if (!id) return;
-    capabilityResults[id] = { state: 'working' };
-    renderCapabilityView();
-    api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/capabilities')
+  // fetchCapability asks one service what it can do and keeps the answer
+  // under that service. It never rejects: a service that cannot answer
+  // gets an error entry the panel shows.
+  function fetchCapability(id) {
+    return api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/capabilities')
       .then(function (out) {
         capabilityResults[id] = { state: 'done', data: out || {} };
       })
       .catch(function (err) {
         capabilityResults[id] = { state: 'error', message: messageOf(err) };
-      })
-      .then(function () {
-        renderCapabilityView();
       });
+  }
+
+  // loadCapability reads one service again, at the admin's request.
+  function loadCapability(id) {
+    if (!id) return;
+    capabilityResults[id] = { state: 'working' };
+    renderCapabilityView();
+    fetchCapability(id).then(function () {
+      renderCapabilityView();
+    });
   }
 
   // repairService asks one service to fix what it is missing: a desktop
   // image, or the host binderfs the Android containers need. The service
   // works in the background, so its report is read again afterwards.
-  function repairService(id, target) {
+  function repairService(id, target, image) {
     if (!id || !target) return;
     var panel = host();
     if (panel) panel._repairing = id + ':' + target;
     renderCapabilityView();
+    var body = { target: target };
+    if (image) body.image = image;
     api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/repair', {
       method: 'POST',
-      body: JSON.stringify({ target: target })
+      body: JSON.stringify(body)
     }).then(function () {
       showToast(text().capRepairSent, 'success');
     }).catch(function (err) {
@@ -1338,7 +1358,8 @@
       });
       list.querySelectorAll('[data-desktop-repair]').forEach(function (button) {
         button.addEventListener('click', function () {
-          repairService(button.getAttribute('data-desktop-repair'), button.getAttribute('data-desktop-repair-target'));
+          repairService(button.getAttribute('data-desktop-repair'), button.getAttribute('data-desktop-repair-target'),
+            button.getAttribute('data-desktop-repair-image'));
         });
       });
     }
