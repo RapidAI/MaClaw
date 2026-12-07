@@ -339,6 +339,11 @@ desktopd 的 `.env` 追加了 `DESKTOPD_DNS_SERVERS=223.5.5.5,119.29.29.29`（�
    - `key`（code 66）：进入 `maclaw` 搜索并开始加载；
    - `swipe`（960,1000 → 960,300）：页面从顶部滚到新闻流中部（前后两张截图 sha256 不同）。
 4. **容器 DNS 生效**：bot 2 的容器里 `cat /etc/resolv.conf` 现在是 `nameserver 223.5.5.5` + `nameserver 119.29.29.29`——这是**已有**的容器，新 desktopd 在连 adb 时补写的，不是重建出来的。
+5. **部署后的浏览器自动装机路径也验过**：把平板上的 DuckDuckGo 卸掉，再开一次会话，desktopd 自己把浏览器装回去了（`versionCode=53040000`，日志无错误）。走的是缓存文件 `/data/soft/maclaw_desktopd/data/browser.apk`（sha256 `480d35685894f0df48e1881ad3cb87e0103273d7e4675e3a8213560b4a7f4b26`，与钉住的摘要一致），不是在线下载——生产出网只有约 13 KB/s。
+
+生产上**只有** `bot_7d3043e8ffd973a4` 这一个 bot 在 Hub 记录里带 `desktop_type=android_tablet`。其余 13 个 redroid 容器属于已删除的 bot（Hub 的 `bot_management` 记录里没有它们），那些 bot 开会话时开的是主人的 Linux 桌面（`display=":20"`），这是记录本身的配置，不是回退。
+
+安卓侧解析器**仍然**是镜像写死的 8.8.8.8（`dumpsys connectivity` → `DnsAddresses: [ /8.8.8.8 ]`），网页可达靠的是系统代理 `172.17.0.1:18083`——与 7.3 的结论一致，本次部署没有改变这一点。
 
 发布说明：生产上跑的二进制 = `main@ce0d835f` + 本轮改动。部署之后 `main` 又前进了一个与本轮无关的提交（`fix(coding): 顾问载荷把宿主上下文标成了「用户原话」`），没有为此重新发版。
 
