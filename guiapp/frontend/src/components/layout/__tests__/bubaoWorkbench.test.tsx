@@ -2831,6 +2831,8 @@ describe('布宝工作台', () => {
             expect(next.cloudAgentId).toBe('');
             expect(next.cloudAgentName).toBe('');
             expect(next.confirmQuestion).toContain('新建一个 Agent');
+            expect(next.reply).toContain('新建一个');
+            expect(next.reply).not.toContain('北京天气');
         });
 
         it('asks which MBot when the operator did not name one, then dispatches to the answer', async () => {

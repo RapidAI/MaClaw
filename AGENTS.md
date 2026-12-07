@@ -602,6 +602,9 @@
 - 路由模型返回的 `cloud_agent` 只作参考、不作目标：模型看得到 inventory，
   会替用户挑一个他从没提过的 Agent。复用还要过
   `bubaoCloudAgentKindMatches`（coding 任务不进 session 实例）。
+- 名字匹配走 `bubaoLongestNamedMatch`（Agent / 远控机器 / Bot 共用）：
+  名字嵌套时取最长的那个（「周报整理」优先于「周报」），**不要退回
+  inventory 顺序的第一个命中** —— 库存顺序不是用户的话。
 - 没点名时的确认文案说「新建一个云端 Agent」，不要写「云端没有现成的
   Agent」—— 可能有，只是用户没点名。
 - 前端 `stewardCloudTargetReply` / `stewardTargetConfirmQuestion` 的

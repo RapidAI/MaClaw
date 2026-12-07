@@ -1357,17 +1357,29 @@ func bubaoMBotActionVerb(lower string) bool {
 	return false
 }
 
-func bubaoNamedBotInText(lower string, bots []DesktopBotInfo) (DesktopBotInfo, bool) {
-	for _, bot := range bots {
-		name := strings.ToLower(strings.TrimSpace(bot.Title))
-		if utf8.RuneCountInString(name) < 2 {
+// bubaoLongestNamedMatch picks the row whose name appears in the operator's
+// lowercased text. When names nest (「周报」 inside 「周报整理」), the longest
+// one is the name the operator actually said, so inventory order must not
+// decide which target wins.
+func bubaoLongestNamedMatch[T any](lower string, rows []T, nameOf func(T) string) (T, bool) {
+	var best T
+	bestLen := 0
+	for _, row := range rows {
+		name := strings.ToLower(strings.TrimSpace(nameOf(row)))
+		runes := utf8.RuneCountInString(name)
+		if runes < 2 || runes <= bestLen {
 			continue
 		}
 		if strings.Contains(lower, name) {
-			return bot, true
+			best = row
+			bestLen = runes
 		}
 	}
-	return DesktopBotInfo{}, false
+	return best, bestLen > 0
+}
+
+func bubaoNamedBotInText(lower string, bots []DesktopBotInfo) (DesktopBotInfo, bool) {
+	return bubaoLongestNamedMatch(lower, bots, func(bot DesktopBotInfo) string { return bot.Title })
 }
 
 func bubaoNamedBotCreate(lower string, bots []DesktopBotInfo) string {
@@ -1441,29 +1453,11 @@ func bubaoRemoteAction(lower string) bool {
 }
 
 func bubaoNamedCloudAgentInText(lower string, agents []CloudAgentRow) (CloudAgentRow, bool) {
-	for _, agent := range agents {
-		name := strings.ToLower(strings.TrimSpace(agent.Name))
-		if utf8.RuneCountInString(name) < 2 {
-			continue
-		}
-		if strings.Contains(lower, name) {
-			return agent, true
-		}
-	}
-	return CloudAgentRow{}, false
+	return bubaoLongestNamedMatch(lower, agents, func(agent CloudAgentRow) string { return agent.Name })
 }
 
 func bubaoNamedRemoteInText(lower string, grants []RemoteControlGrant) (RemoteControlGrant, bool) {
-	for _, grant := range grants {
-		name := strings.ToLower(strings.TrimSpace(bubaoRemoteGrantName(grant)))
-		if utf8.RuneCountInString(name) < 2 {
-			continue
-		}
-		if strings.Contains(lower, name) {
-			return grant, true
-		}
-	}
-	return RemoteControlGrant{}, false
+	return bubaoLongestNamedMatch(lower, grants, bubaoRemoteGrantName)
 }
 
 func bubaoLooksLikePureStatusQuery(lower string) bool {

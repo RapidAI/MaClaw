@@ -948,8 +948,10 @@
    「聊天 | 任务栏」两栏。任务栏只是标题条下面的分栏，不再有自己的
    独立标题行（它的 任务/搜索/新建 行落在分栏里）。 */
 .bubao-workbench {
+    /* 任务栏宽度只有一个来源：断点改它，列定义和将来任何取用都跟着走。 */
+    --bubao-board-width: 340px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) var(--bubao-board-width);
     grid-template-rows: auto minmax(0, 1fr);
     flex: 1;
     min-width: 0;
@@ -2328,10 +2330,10 @@
     background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
 }
 @media (max-width: 1024px) {
-    .bubao-workbench { grid-template-columns: minmax(0, 1fr) 264px; }
+    .bubao-workbench { --bubao-board-width: 264px; }
 }
 @media (max-width: 820px) {
-    .bubao-workbench { grid-template-columns: minmax(0, 1fr) 220px; }
+    .bubao-workbench { --bubao-board-width: 220px; }
     .bubao-board { padding: 12px; }
     /* 220px 的板装不下整行：下次执行只在宽板展示，行仍带 data-next 供测试。 */
     .bubao-sched__next { display: none; }

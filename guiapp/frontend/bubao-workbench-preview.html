@@ -7,10 +7,12 @@
     <style>
       html, body, #root { margin: 0; width: 100%; min-height: 100%; background: #eef3f8; }
       html body, body #root, #root #App { height: auto; min-height: 100%; overflow: visible; }
-      .bwp-page { box-sizing: border-box; padding: 16px; }
-      .bwp-titlebar { width: 1100px; margin: 0 0 12px; border: 1px solid #d5e0ef; border-radius: 12px; overflow: hidden; background: #fff; }
-      .bwp-stage { display: flex; width: 1100px; height: 720px; background: #fff; border: 1px solid #d5e0ef; border-radius: 12px; overflow: hidden; }
-      .bwp-side { width: 380px; flex: 0 0 380px; min-width: 0; height: 100%; overflow: auto; }
+      .bwp-page { box-sizing: border-box; flex: 1 1 auto; min-width: 0; padding: 16px; }
+      /* 舞台在空间足够时保持 1100×720 的产品窗口比例；面板被拉窄时跟着
+         收缩，窄视口下整块舞台仍然完整可见（不会被横向裁掉右半）。 */
+      .bwp-titlebar { width: min(1100px, 100%); margin: 0 0 12px; border: 1px solid #d5e0ef; border-radius: 12px; overflow: hidden; background: #fff; }
+      .bwp-stage { display: flex; width: min(1100px, 100%); height: clamp(360px, calc(100vh - 140px), 720px); background: #fff; border: 1px solid #d5e0ef; border-radius: 12px; overflow: hidden; }
+      .bwp-side { width: clamp(220px, 34%, 380px); flex: 0 0 clamp(220px, 34%, 380px); min-width: 0; height: 100%; overflow: auto; }
       .bwp-side .mc-task-pane { height: 100%; }
       .bwp-main { position: relative; flex: 1; min-width: 0; min-height: 0; background: #f7f9fc; }
       #preview-hint { max-width: 720px; margin: 48px auto; padding: 18px 20px; border: 1px solid #d5e0ef; border-radius: 14px; background: #fff; color: #24364e; font: 14px/1.6 system-ui, sans-serif; }

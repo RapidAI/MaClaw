@@ -186,6 +186,20 @@ func TestBubaoFinalizeCloudReusesOnlyTheAgentTheOperatorNamed(t *testing.T) {
 	if got.CloudAgentID != "" || got.CloudAgentName != "" {
 		t.Fatalf("id-less reuse = %+v", got)
 	}
+	// Two agents can share a prefix; the longer (more specific) name wins even
+	// when the shorter one comes first in the inventory.
+	inv.agents = []CloudAgentRow{
+		{ID: "a-short", Name: "周报", Kind: "coding", Status: "idle"},
+		{ID: "a-long", Name: "周报整理", Kind: "coding", Status: "idle"},
+	}
+	got = bubaoFinalizeCloud(
+		BubaoIntentResult{Place: "cloud", Mode: "coding"},
+		inv,
+		"在云端用「周报整理」跑一遍",
+	)
+	if got.CloudAgentID != "a-long" {
+		t.Fatalf("most specific name = %+v", got)
+	}
 }
 
 func TestBubaoFinalizeCloudDistinguishesListFailure(t *testing.T) {
@@ -370,6 +384,44 @@ func TestBubaoRouteReusesTheCloudAgentTheOperatorNamed(t *testing.T) {
 	})
 	if got.CloudAgentID != "a1" || got.CloudAgentName != "云A" {
 		t.Fatalf("named reuse = %+v", got)
+	}
+}
+
+func TestBubaoHostRouteReusesTheCloudAgentNamedInText(t *testing.T) {
+	inv := bubaoRouteInventory{
+		agents:     []CloudAgentRow{{ID: "a1", Name: "云A", Kind: "session", Status: "running"}},
+		cloudReady: true,
+	}
+	req := BubaoIntentRequest{Text: "在云端用云A跑这个", HostMode: "chat"}
+	got := bubaoFinalizeRoute(bubaoHostRoute(req, "", inv), req, inv)
+	if got.Place != "cloud" || got.CloudAgentID != "a1" || got.CloudAgentName != "云A" {
+		t.Fatalf("host named reuse = %+v", got)
+	}
+	req = BubaoIntentRequest{Text: "在云端跑这个", HostMode: "chat"}
+	got = bubaoFinalizeRoute(bubaoHostRoute(req, "", inv), req, inv)
+	if got.Place != "cloud" || got.CloudAgentID != "" {
+		t.Fatalf("host unnamed must create a new one = %+v", got)
+	}
+}
+
+func TestBubaoNamedTargetsPreferTheLongestName(t *testing.T) {
+	bots := []DesktopBotInfo{{ID: "b1", Title: "小助"}, {ID: "b2", Title: "小助理"}}
+	if bot, ok := bubaoNamedBotInText("让小助理整理", bots); !ok || bot.ID != "b2" {
+		t.Fatalf("bot longest name = %+v ok=%v", bot, ok)
+	}
+	grants := []RemoteControlGrant{
+		{ID: "g1", MachineName: "办公室"},
+		{ID: "g2", MachineName: "办公室电脑"},
+	}
+	if grant, ok := bubaoNamedRemoteInText("用办公室电脑跑", grants); !ok || grant.ID != "g2" {
+		t.Fatalf("remote longest name = %+v ok=%v", grant, ok)
+	}
+	agents := []CloudAgentRow{
+		{ID: "a1", Name: "周报"},
+		{ID: "a2", Name: "周报整理"},
+	}
+	if agent, ok := bubaoNamedCloudAgentInText("在云端用周报整理跑", agents); !ok || agent.ID != "a2" {
+		t.Fatalf("cloud longest name = %+v ok=%v", agent, ok)
 	}
 }
 
