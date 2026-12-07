@@ -5,13 +5,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 type handoffView struct {
@@ -141,25 +142,10 @@ func (s *Service) handoffTokenAliveLocked(token string) bool {
 var HandoffOriginDialable = dialableHandoffHost
 
 // dialableHandoffHost reports whether a published desktop origin can be
-// dialed from Hub. Loopback, unspecified, and localhost literally mean "the
-// dialer itself": an intranet desktopd publishes such an address on purpose
-// and expects Hub to rewrite it onto the node tunnel first. Handing the raw
-// address out makes the proxy dial Hub's own port — another desktopd that
-// answers 502 for every key it does not host.
+// dialed from Hub. The rule is shared with the admin page's diagnosis, so
+// the panel and this gate always agree about one address.
 func dialableHandoffHost(hostport string) bool {
-	host, _, err := net.SplitHostPort(hostport)
-	if err != nil {
-		host = hostport
-	}
-	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return false
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return true
-	}
-	return !ip.IsLoopback() && !ip.IsUnspecified()
+	return desktop.DialableOrigin(hostport)
 }
 
 func (s *Service) handoffOrigin(token string) string {

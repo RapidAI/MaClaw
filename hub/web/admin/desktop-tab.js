@@ -4,6 +4,14 @@
   // Keep in step with corelib/desktop (DefaultImage, DefaultMemory, DefaultCPUs, DefaultShmSize).
   var defaults = { image: 'maclaw-gui:2', memory: '3g', cpus: '1.5', shm: '1g' };
   var editingId = '';
+  // The service being edited, and the real address it answers on. A node
+  // owns the address of a bound service, so the form keeps the last real
+  // one to hand back when the admin takes the service off the node.
+  var editingServer = null;
+  var nodeFreeBaseURL = '';
+  // Probe answers, keyed by service id, so the result stays under the
+  // service it belongs to.
+  var probeResults = {};
   // Bumped when the noVNC frame is closed, so a request still in flight does
   // not reopen a frame the admin just dismissed.
   var vncRequestSeq = 0;
@@ -103,7 +111,28 @@
       nodeOwnerExclusive: '\u72ec\u4eab',
       serverShared: '\u5171\u7528',
       serverPersonal: '\u72ec\u4eab',
-      exclusiveAssign: '\u8be5\u670d\u52a1\u662f\u72ec\u4eab\u684c\u9762\uff0c\u53ea\u80fd\u5206\u914d\u7ed9\u5b83\u7684\u5e10\u53f7\uff0c\u6216\u5728\u8282\u70b9\u8bbe\u7f6e\u91cc\u6539\u4e3a\u5171\u4eab'
+      exclusiveAssign: '\u8be5\u670d\u52a1\u662f\u72ec\u4eab\u684c\u9762\uff0c\u53ea\u80fd\u5206\u914d\u7ed9\u5b83\u7684\u5e10\u53f7\uff0c\u6216\u5728\u8282\u70b9\u8bbe\u7f6e\u91cc\u6539\u4e3a\u5171\u4eab',
+      originNode: '\u8282\u70b9\u96a7\u9053',
+      originDirect: '\u76f4\u8fde\u5730\u5740',
+      pictureReady: '\u753b\u9762\u53ef\u7528',
+      pictureNodeOffline: '\u8282\u70b9\u96a7\u9053\u79bb\u7ebf',
+      pictureNoNode: '\u672a\u7ed1\u5b9a\u8282\u70b9\uff0c\u9700\u68c0\u67e5',
+      pictureBaseUndiallable: '\u670d\u52a1\u5730\u5740\u4e0d\u53ef\u8fbe',
+      picturePublishedUndiallable: '\u53d1\u5e03\u5730\u5740\u4e0d\u53ef\u8fbe',
+      pictureOldDesktopd: '\u684c\u9762\u670d\u52a1\u7248\u672c\u8fc7\u65e7',
+      probeReachable: '\u53ef\u8fbe',
+      probeUnreachable: '\u4e0d\u53ef\u8fbe',
+      probePublished: '\u53d1\u5e03\u5730\u5740',
+      probeEffective: '\u5b9e\u9645\u5730\u5740',
+      probeReason: '\u539f\u56e0',
+      probeDetail: '\u8be6\u60c5',
+      probeWorking: '\u68c0\u67e5\u4e2d...',
+      check: '\u68c0\u67e5',
+      bindNode: '\u7ed1\u5b9a\u8282\u70b9',
+      bindNodeNone: '\u4e0d\u7ed1\u5b9a\u8282\u70b9',
+      nodeAddressLocked: '\u5730\u5740\u7531\u8282\u70b9\u751f\u6210\uff0c\u4e0d\u80fd\u624b\u5de5\u4fee\u6539',
+      unbindNeedsRealUrl: '\u89e3\u9664\u7ed1\u5b9a\u9700\u8981\u586b\u5199\u771f\u5b9e\u4e14\u53ef\u8fbe\u7684\u670d\u52a1\u5730\u5740',
+      nodeIdLabel: '\u8282\u70b9 ID'
     },
     en: {
       servers: 'Docker services',
@@ -194,7 +223,28 @@
       nodeOwnerExclusive: 'Personal',
       serverShared: 'Shared',
       serverPersonal: 'Personal',
-      exclusiveAssign: 'This service is exclusive to one account - assign it to that account, or share the node first.'
+      exclusiveAssign: 'This service is exclusive to one account - assign it to that account, or share the node first.',
+      originNode: 'Node tunnel',
+      originDirect: 'Direct address',
+      pictureReady: 'Picture ready',
+      pictureNodeOffline: 'Node tunnel offline',
+      pictureNoNode: 'Not bound to a node - run a check',
+      pictureBaseUndiallable: 'Service address unreachable',
+      picturePublishedUndiallable: 'Published address unreachable',
+      pictureOldDesktopd: 'Desktop service too old',
+      probeReachable: 'Reachable',
+      probeUnreachable: 'Unreachable',
+      probePublished: 'Published address',
+      probeEffective: 'Effective address',
+      probeReason: 'Reason',
+      probeDetail: 'Detail',
+      probeWorking: 'Checking...',
+      check: 'Check',
+      bindNode: 'Bind node',
+      bindNodeNone: 'Not bound',
+      nodeAddressLocked: 'The address comes from the node and cannot be edited by hand',
+      unbindNeedsRealUrl: 'Unbinding a node needs a real service address the hub can reach',
+      nodeIdLabel: 'Node ID'
     }
   };
 
@@ -226,6 +276,7 @@
     if (raw.indexOf('exclusive to') !== -1) return text().exclusiveAssign;
     if (raw.indexOf('memory is invalid') !== -1 || raw.indexOf('image is invalid') !== -1 || raw.indexOf('cpus is invalid') !== -1 || raw.indexOf('shm_size is invalid') !== -1) return text().badResources;
     if (raw.indexOf('base_url is invalid') !== -1) return text().badUrl;
+    if (raw.indexOf('unbinding a node needs a real service address') !== -1) return text().unbindNeedsRealUrl;
     if (raw.indexOf('direct base must be an http url') !== -1) return text().badDirectUrl;
     if (raw.indexOf('vnc') !== -1) return text().viewMissing;
     return raw || text().failed;
@@ -255,6 +306,7 @@
     }
     setLabel('desktopNameLabel', t.name);
     setLabel('desktopUrlLabel', t.url);
+    setLabel('desktopNodeLabel', t.bindNode);
     setLabel('desktopTokenLabel', t.token);
     setLabel('desktopTokenHint', editingId ? t.tokenKeep : t.tokenHint);
     setLabel('desktopImageLabel', t.image);
@@ -284,6 +336,7 @@
     fillTargets();
     render(panel._view || { servers: [], assignments: [] });
     if (panel._nodes) renderNodes(panel._nodes);
+    fillNodeSelect(selectedNodeID());
     applyVncI18n();
   }
 
@@ -305,6 +358,8 @@
       + '<div class="bot-form">'
       + '<div class="bot-field"><label id="desktopNameLabel" for="desktopName"></label><input id="desktopName" maxlength="80" autocomplete="off"></div>'
       + '<div class="bot-field"><label id="desktopUrlLabel" for="desktopUrl"></label><input id="desktopUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false"></div>'
+      + '<div class="bot-field bot-field-wide" id="desktopNodeField" hidden><label id="desktopNodeLabel" for="desktopNodeSelect"></label><select id="desktopNodeSelect"></select>'
+      + '<p class="bot-field-note" id="desktopNodeHint"></p></div>'
       + '<div class="bot-field bot-field-wide"><label id="desktopTokenLabel" for="desktopToken"></label><input id="desktopToken" type="password" autocomplete="new-password">'
       + '<p class="bot-field-note" id="desktopTokenHint"></p></div>'
       + '</div>'
@@ -335,6 +390,7 @@
     byID('desktopCpus').value = defaults.cpus;
     byID('desktopShm').value = defaults.shm;
     byID('desktopAdd').addEventListener('click', saveServer);
+    byID('desktopNodeSelect').addEventListener('change', onNodeSelectChange);
     byID('desktopNodeCode').addEventListener('click', issueNodeCode);
     byID('desktopNodeList').addEventListener('click', onNodeListClick);
     byID('desktopCancel').addEventListener('click', function () { clearForm(); });
@@ -450,6 +506,13 @@
 
   function clearForm() {
     editingId = '';
+    editingServer = null;
+    var nodeField = byID('desktopNodeField');
+    if (nodeField) nodeField.hidden = true;
+    var nodeSelect = byID('desktopNodeSelect');
+    if (nodeSelect) nodeSelect.value = '';
+    setLabel('desktopNodeHint', '');
+    setUrlReadonly(false);
     var name = byID('desktopName');
     var url = byID('desktopUrl');
     var token = byID('desktopToken');
@@ -472,6 +535,9 @@
     servers.forEach(function (item) { if (item.id === id) server = item; });
     if (!server) return;
     editingId = id;
+    editingServer = server;
+    var nodeField = byID('desktopNodeField');
+    if (nodeField) nodeField.hidden = false;
     byID('desktopName').value = server.name || '';
     byID('desktopUrl').value = server.base_url || '';
     byID('desktopToken').value = '';
@@ -479,6 +545,18 @@
     byID('desktopMemory').value = server.memory || defaults.memory;
     byID('desktopCpus').value = server.cpus || defaults.cpus;
     byID('desktopShm').value = server.shm_size || defaults.shm;
+    fillNodeSelect(String(server.node_id || ''));
+    // The real address of this service, kept aside so unbinding it can
+    // hand the address back instead of a virtual host.
+    nodeFreeBaseURL = (!server.node_id || !isVirtualHost(server.base_url)) ? String(server.base_url || '') : '';
+    if (server.node_id) {
+      byID('desktopUrl').value = nodeVirtualBase(server.node_id);
+      setUrlReadonly(true);
+      setLabel('desktopNodeHint', text().nodeAddressLocked);
+    } else {
+      setUrlReadonly(false);
+      setLabel('desktopNodeHint', '');
+    }
     setLabel('desktopAdd', text().saveEdit);
     setLabel('desktopTokenHint', text().tokenKeep);
     byID('desktopCancel').hidden = false;
@@ -552,6 +630,7 @@
       if (node.version) tags.push('<span class="bot-node-tag bot-node-tag-dim">' + escapeHtml(t.nodeVersion + ' ' + node.version) + '</span>');
       var owner = nodeOwnerLabel(node, users);
       var sub = [];
+      if (node.id) sub.push('<span>' + escapeHtml(t.nodeIdLabel + ' ' + node.id) + '</span>');
       if (owner) sub.push('<span>' + escapeHtml(t.nodeOwner) + ' <strong>' + escapeHtml(owner) + '</strong></span>');
       else if (node.issued_by) sub.push('<span>' + escapeHtml(t.nodeIssuer) + ' <strong>' + escapeHtml(node.issued_by) + '</strong></span>');
       var created = nodeTime(node.created_at);
@@ -559,6 +638,12 @@
       var seen = nodeTime(node.last_seen);
       if (seen) sub.push('<span>' + escapeHtml(t.nodeLastSeen) + ' ' + escapeHtml(seen) + '</span>');
       if (node.direct_base) sub.push('<span>' + escapeHtml(t.nodeDirect) + ' ' + escapeHtml(node.direct_base) + '</span>');
+      // Which desktop service runs on this node is a question about the
+      // desktop service view too, so the bot module answers it.
+      if (typeof global.mbotNodeDesktopServiceHTML === 'function') {
+        var serviceLine = global.mbotNodeDesktopServiceHTML(node);
+        if (serviceLine) sub.push(serviceLine);
+      }
       var letter = String(node.name || node.id || '?').trim().charAt(0).toUpperCase() || '?';
       return '<div class="bot-node-row"' + (online ? ' data-online="1"' : '') + '>'
         + '<span class="bot-node-avatar" aria-hidden="true">' + escapeHtml(letter) + '</span>'
@@ -820,6 +905,175 @@
     return id;
   }
 
+  // The picture reasons the backend reports. They are codes, not sentences:
+  // the panel turns them into text the admin reads.
+  function pictureReasonText(reason) {
+    var t = text();
+    var code = String(reason || '');
+    if (code === 'ok') return t.pictureReady;
+    if (code === 'node_offline') return t.pictureNodeOffline;
+    if (code === 'no_node') return t.pictureNoNode;
+    if (code === 'base_undialable') return t.pictureBaseUndiallable;
+    if (code === 'unreachable') return t.probeUnreachable;
+    if (code === 'published_undialable') return t.picturePublishedUndiallable;
+    if (code === 'old_desktopd') return t.pictureOldDesktopd;
+    return code;
+  }
+
+  // The probe answer, rendered under the service it belongs to.
+  function probeResultHTML(entry) {
+    var t = text();
+    if (!entry) return '';
+    if (entry.state === 'working') {
+      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-dim">'
+        + escapeHtml(t.probeWorking) + '</span></div>';
+    }
+    if (entry.state === 'error') {
+      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-own">'
+        + escapeHtml(t.probeUnreachable) + '</span> ' + escapeHtml(entry.message || t.failed) + '</div>';
+    }
+    var data = entry.data || {};
+    var parts = [];
+    parts.push('<span class="bot-node-tag' + (data.reachable ? '' : ' bot-node-tag-own') + '">'
+      + escapeHtml(data.reachable ? t.probeReachable : t.probeUnreachable) + '</span>');
+    if (data.version) parts.push('<span>' + escapeHtml(t.nodeVersion + ' ' + data.version) + '</span>');
+    if (data.published_base) parts.push('<span>' + escapeHtml(t.probePublished + ': ' + data.published_base) + '</span>');
+    if (data.effective_origin) parts.push('<span>' + escapeHtml(t.probeEffective + ': ' + data.effective_origin) + '</span>');
+    if (data.reason) parts.push('<span>' + escapeHtml(t.probeReason + ': ' + pictureReasonText(data.reason)) + '</span>');
+    if (data.detail) parts.push('<span>' + escapeHtml(t.probeDetail + ': ' + data.detail) + '</span>');
+    return '<div class="bot-desktop-probe">' + parts.join(' ') + '</div>';
+  }
+
+  // probeServer asks one service how it is doing. The answer says whether
+  // the picture can be fetched and, when it cannot, which address stands
+  // in the way.
+  function probeServer(id) {
+    if (!id) return;
+    var panel = host();
+    if (panel && panel._probing === id) return;
+    if (panel) panel._probing = id;
+    probeResults[id] = { state: 'working' };
+    render(host() && host()._view ? host()._view : { servers: [], assignments: [] });
+    api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/probe', { method: 'POST', body: '{}' })
+      .then(function (out) {
+        probeResults[id] = { state: 'done', data: out || {} };
+      })
+      .catch(function (err) {
+        probeResults[id] = { state: 'error', message: messageOf(err) };
+      })
+      .then(function () {
+        if (panel) panel._probing = '';
+        render(host() && host()._view ? host()._view : { servers: [], assignments: [] });
+      });
+  }
+
+  // nodeVirtualBase is the address a node-backed service answers on. It
+  // never resolves on its own: the node tunnel carries it.
+  function nodeVirtualBase(nodeID) {
+    return 'http://desktopd.' + String(nodeID || '').trim() + '.node.invalid';
+  }
+
+  // isVirtualHost reports whether an address is one of those node hosts.
+  function isVirtualHost(value) {
+    var raw = String(value || '').trim();
+    var parsed;
+    try { parsed = new URL(raw); } catch (err) { return false; }
+    var host = String(parsed.hostname || '').toLowerCase().replace(/\.+$/, '');
+    return host === 'node.invalid' || host.endsWith('.node.invalid');
+  }
+
+  function setUrlReadonly(on) {
+    var url = byID('desktopUrl');
+    if (!url) return;
+    url.readOnly = !!on;
+    if (url.setAttribute) url.setAttribute('readonly', on ? 'readonly' : '');
+    if (on === false && url.removeAttribute) url.removeAttribute('readonly');
+  }
+
+  // selectedNodeID is the node the admin picked, '' for not bound.
+  function selectedNodeID() {
+    var select = byID('desktopNodeSelect');
+    return select ? String(select.value || '') : '';
+  }
+
+  // fillNodeSelect lists the nodes an admin can bind a service to. The node
+  // a service is bound to stays in the list even when the node list does
+  // not carry it, so saving never unbinds it by accident.
+  function fillNodeSelect(selected) {
+    var select = byID('desktopNodeSelect');
+    if (!select) return;
+    var panel = host();
+    var nodes = (panel && panel._nodes && panel._nodes.nodes) || [];
+    var t = text();
+    var html = '<option value="">' + escapeHtml(t.bindNodeNone) + '</option>';
+    var seen = {};
+    nodes.forEach(function (node) {
+      if (!node || !node.id) return;
+      seen[node.id] = true;
+      var label = String(node.name || node.id) + ' \u00b7 ' + (node.online ? t.nodeOnline : t.nodeOffline);
+      html += '<option value="' + escapeHtml(node.id) + '">' + escapeHtml(label) + '</option>';
+    });
+    var current = String(selected || '');
+    if (current && !seen[current]) {
+      html += '<option value="' + escapeHtml(current) + '">' + escapeHtml(current) + '</option>';
+    }
+    select.innerHTML = html;
+    select.value = current;
+  }
+
+  // onNodeSelectChange follows the admin's pick: a bound service answers on
+  // the node address and the field is locked, an unbound one names a real
+  // address again.
+  function onNodeSelectChange() {
+    var select = byID('desktopNodeSelect');
+    var url = byID('desktopUrl');
+    if (!select || !url) return;
+    var nodeID = String(select.value || '');
+    var t = text();
+    if (nodeID) {
+      var current = String(url.value || '').trim();
+      if (current && !isVirtualHost(current)) nodeFreeBaseURL = current;
+      url.value = nodeVirtualBase(nodeID);
+      setUrlReadonly(true);
+      setLabel('desktopNodeHint', t.nodeAddressLocked);
+      return;
+    }
+    setUrlReadonly(false);
+    // A service that was on a node needs a real address again, so the last
+    // one it answered on is handed back to the field.
+    if (nodeFreeBaseURL) url.value = nodeFreeBaseURL;
+    if (editingServer && editingServer.node_id) setLabel('desktopNodeHint', t.unbindNeedsRealUrl);
+    else setLabel('desktopNodeHint', '');
+  }
+
+  // nodeIDToSend is the binding the request carries. An empty value takes
+  // the service off its node; no value at all leaves the binding as it is.
+  function nodeIDToSend() {
+    if (!editingId) return undefined;
+    return selectedNodeID();
+  }
+
+  // postedBaseURL is the address the request carries. The node owns the
+  // address of a bound service and the backend rewrites it anyway, so a
+  // service that was not on a node yet keeps its own address instead of a
+  // virtual host the update would reject.
+  function postedBaseURL(nodeID) {
+    var raw = byID('desktopUrl').value.trim();
+    if (!nodeID) return raw;
+    if (editingServer && !editingServer.node_id) return nodeFreeBaseURL || raw;
+    return raw;
+  }
+
+  // validFormBaseURL checks the address the admin sees. A bound service
+  // carries the address of its node, an unbound one a real address.
+  function validFormBaseURL(body) {
+    var nodeID = String(body.node_id || '');
+    var shown = byID('desktopUrl').value.trim();
+    if (nodeID) return sameStoredUrl(shown, nodeVirtualBase(nodeID));
+    if (isVirtualHost(shown)) return false;
+    return validServiceUrl(shown);
+  }
+
   function render(view) {
     var panel = host();
     if (panel) panel._view = view;
@@ -831,20 +1085,43 @@
       (view.assignments || []).forEach(function (item) { if (item && item.server_id) assignedIds[item.server_id] = true; });
       var orgUsers = orgChoices().users || [];
       list.innerHTML = servers.length ? servers.map(function (server) {
-        var token = server.token_set ? text().tokenSet : text().tokenMissing;
+        var t = text();
+        var token = server.token_set ? t.tokenSet : t.tokenMissing;
         var inUse = !!assignedIds[server.id];
         var ownTag = server.owner_user_id
-          ? text().serverPersonal + ' ' + nodeOwnerLabel(server, orgUsers)
-          : text().serverShared;
+          ? t.serverPersonal + ' ' + nodeOwnerLabel(server, orgUsers)
+          : t.serverShared;
         var nodeState = server.node_id
-          ? ' <span class="bot-node-tag' + (server.node_online ? '' : ' bot-node-tag-own') + '">' + escapeHtml(text().nodeDesktop + ' ' + (server.node_online ? text().nodeOnline : text().nodeOffline)) + '</span>'
+          ? ' <span class="bot-node-tag' + (server.node_online ? '' : ' bot-node-tag-own') + '">' + escapeHtml(t.nodeDesktop + ' ' + (server.node_online ? t.nodeOnline : t.nodeOffline)) + '</span>'
           : '';
+        // Where the picture address comes from: a node tunnel carries it, a
+        // plain address is dialed as it is.
+        var kind = server.origin_kind || (server.node_id ? 'node' : 'direct');
+        var originChip = '<span class="bot-node-tag bot-node-tag-dim">'
+          + escapeHtml(kind === 'node' ? t.originNode : t.originDirect) + '</span>';
+        var pictureChip = '';
+        if (server.picture_reason) {
+          var ready = server.picture_ready === true || server.picture_reason === 'ok';
+          // A direct service nobody has checked yet is not a fault: it is
+          // a question the admin answers with the check button.
+          var unchecked = server.picture_reason === 'no_node';
+          var chipClass = ready ? 'bot-node-tag'
+            : (unchecked ? 'bot-node-tag bot-node-tag-dim' : 'bot-node-tag bot-node-tag-own');
+          pictureChip = '<span class="' + chipClass + '">'
+            + escapeHtml(pictureReasonText(server.picture_reason)) + '</span>';
+        }
+        var probe = probeResults[server.id] ? probeResultHTML(probeResults[server.id]) : '';
         return '<div class="bot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
           + ' <span class="bot-node-tag' + (server.owner_user_id ? ' bot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
           + nodeState
+          + ' ' + originChip
+          + ' ' + pictureChip
           + '<div>' + escapeHtml(server.base_url) + '</div>'
-          + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small></div>'
-          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(text().edit) + '</button>'
+          + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small>'
+          + probe
+          + '</div>'
+          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-probe="' + escapeHtml(server.id) + '">' + escapeHtml(t.check) + '</button>'
+          + '<button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(t.edit) + '</button>'
           + '<button type="button" class="btn-danger" data-desktop-delete="' + escapeHtml(server.id) + '"'
           + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button></div></div>';
       }).join('') : '<p>' + escapeHtml(text().empty) + '</p>';
@@ -853,6 +1130,9 @@
       });
       list.querySelectorAll('[data-desktop-delete]').forEach(function (button) {
         button.addEventListener('click', function () { removeServer(button.getAttribute('data-desktop-delete')); });
+      });
+      list.querySelectorAll('[data-desktop-probe]').forEach(function (button) {
+        button.addEventListener('click', function () { probeServer(button.getAttribute('data-desktop-probe')); });
       });
     }
     var select = byID('desktopServer');
@@ -866,6 +1146,9 @@
     }
     renderAssignments(view);
     relayHint();
+    // The node rows name the desktop service on each node, so they follow
+    // the service view.
+    if (panel && panel._nodes) renderNodes(panel._nodes);
   }
 
   function relayHint() {
@@ -914,14 +1197,19 @@
   }
 
   function formBody() {
-    return {
+    var nodeID = nodeIDToSend();
+    var body = {
       name: byID('desktopName').value.trim(),
-      base_url: byID('desktopUrl').value.trim(),
+      base_url: postedBaseURL(nodeID),
       image: byID('desktopImage').value.trim(),
       memory: byID('desktopMemory').value.trim(),
       cpus: byID('desktopCpus').value.trim(),
       shm_size: byID('desktopShm').value.trim()
     };
+    // The node binding rides along with the edit: absent leaves it as it is,
+    // an empty value takes the service off the node.
+    if (typeof nodeID === 'string') body.node_id = nodeID;
+    return body;
   }
 
   function issueNodeCode() {
@@ -953,7 +1241,7 @@
       showToast(text().needFields, 'error');
       return;
     }
-    if (!validServiceUrl(body.base_url)) {
+    if (!validFormBaseURL(body)) {
       showToast(text().badUrl, 'error');
       return;
     }

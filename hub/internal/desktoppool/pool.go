@@ -274,7 +274,14 @@ type ServerView struct {
 	NodeID   string `json:"node_id,omitempty"`
 	// NodeOnline is the live tunnel state for a node-backed service. It is
 	// meaningless on a direct service; those rows have no node_id.
-	NodeOnline      bool   `json:"node_online"`
+	NodeOnline bool `json:"node_online"`
+	// OriginKind says where this service's picture address comes from:
+	// a node tunnel or a plain address.
+	OriginKind string `json:"origin_kind"`
+	// PictureReady reports whether the picture address can be fetched now.
+	PictureReady bool `json:"picture_ready"`
+	// PictureReason is a code the admin page turns into text.
+	PictureReason   string `json:"picture_reason"`
 	OwnerID         string `json:"owner_user_id,omitempty"`
 	Intranet        bool   `json:"intranet,omitempty"`
 	ResourcesAuto   bool   `json:"resources_auto,omitempty"`
@@ -431,9 +438,13 @@ func (p *Pool) ViewAuthorized(ctx context.Context, tenantID string, candidates [
 func (p *Pool) viewWithNodeStates(ctx context.Context, tenantID string, view View) View {
 	for i := range view.Servers {
 		nodeID := strings.TrimSpace(view.Servers[i].NodeID)
+		online := false
 		if nodeID != "" {
-			view.Servers[i].NodeOnline = p.nodeAvailable(ctx, tenantID, nodeID)
+			online = p.nodeAvailable(ctx, tenantID, nodeID)
+			view.Servers[i].NodeOnline = online
 		}
+		view.Servers[i].OriginKind, view.Servers[i].PictureReady, view.Servers[i].PictureReason =
+			pictureDiagnosis(nodeID, view.Servers[i].BaseURL, online)
 	}
 	return view
 }
@@ -507,7 +518,7 @@ func (p *Pool) CreateServer(ctx context.Context, tenantID string, in Server) (Se
 	if err := p.save(ctx, tenantID, rec); err != nil {
 		return ServerView{}, err
 	}
-	return serverView(server), nil
+	return p.viewForServer(ctx, tenantID, server), nil
 }
 
 func (p *Pool) UpdateServer(ctx context.Context, tenantID, serverID string, in Server, tokenProvided bool) (ServerView, error) {
@@ -569,7 +580,7 @@ func (p *Pool) UpdateServer(ctx context.Context, tenantID, serverID string, in S
 	if err := p.save(ctx, tenantID, rec); err != nil {
 		return ServerView{}, err
 	}
-	return serverView(server), nil
+	return p.viewForServer(ctx, tenantID, server), nil
 }
 
 func (p *Pool) DeleteServer(ctx context.Context, tenantID, serverID string) error {

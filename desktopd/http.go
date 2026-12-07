@@ -56,6 +56,9 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			"built_at":         info.BuiltAt,
 			"version_info":     info,
 			"isolation":        svc.IsolationStatus(),
+			// publish tells the Hub admin which address this desktop
+			// hands out for a picture, and whether the Hub can dial it.
+			"publish": svc.PublishStatus(),
 		})
 	})
 	if svc != nil && svc.HubLink != nil {

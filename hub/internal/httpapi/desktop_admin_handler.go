@@ -19,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
+	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/security"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -355,7 +356,7 @@ func PostDesktopServiceAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
 	}
 }
 
-func PatchDesktopServiceAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
+func PatchDesktopServiceAdminHandler(pool *desktoppool.Pool, reg *edgenode.Registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pool == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
@@ -369,6 +370,9 @@ func PatchDesktopServiceAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
 			Memory      string  `json:"memory"`
 			CPUs        string  `json:"cpus"`
 			ShmSize     string  `json:"shm_size"`
+			// NodeID binds this service to a node, or takes it off one.
+			// A missing field leaves the binding as it is.
+			NodeID *string `json:"node_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop service settings")
@@ -382,7 +386,33 @@ func PatchDesktopServiceAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
 		if in.AccessToken != nil {
 			token = *in.AccessToken
 		}
-		view, err := pool.UpdateServer(r.Context(), desktopTenantID(r), r.PathValue("id"), desktoppool.Server{
+		tenantID := desktopTenantID(r)
+		nodeID := ""
+		if in.NodeID != nil {
+			nodeID = strings.TrimSpace(*in.NodeID)
+			if nodeID != "" {
+				// A bound service is reached through the node tunnel, so
+				// the node has to exist in this tenant.
+				if reg == nil {
+					writeError(w, http.StatusServiceUnavailable, "EDGE_DISABLED", "bot nodes are not available")
+					return
+				}
+				node, lookupErr := reg.Lookup(r.Context(), nodeID)
+				if lookupErr != nil || edgeTenantMismatch(node.TenantID, tenantID) {
+					writeError(w, http.StatusNotFound, "EDGE_NOT_FOUND", "that bot node was not found")
+					return
+				}
+			} else if !desktoppool.ServiceAddressIsDirect(in.BaseURL) || !desktoppool.ServiceAddressIsDialable(in.BaseURL) {
+				// Leaving a node needs a real address: the virtual host
+				// belongs to the node, and a loopback address is the Hub
+				// itself, so neither can be reached. Checked before the
+				// update, so a refused unbind leaves the record exactly
+				// as it was instead of half applied.
+				writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "unbinding a node needs a real service address")
+				return
+			}
+		}
+		view, err := pool.UpdateServer(r.Context(), tenantID, r.PathValue("id"), desktoppool.Server{
 			Name: in.Name, BaseURL: in.BaseURL, AccessToken: token,
 			Image: in.Image, Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize,
 		}, in.AccessToken != nil)
@@ -390,7 +420,33 @@ func PatchDesktopServiceAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
 			writeDesktopError(w, err)
 			return
 		}
+		if in.NodeID != nil {
+			view, err = pool.BindServerNode(r.Context(), tenantID, r.PathValue("id"), nodeID)
+			if err != nil {
+				writeDesktopError(w, err)
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, view)
+	}
+}
+
+// PostDesktopServiceProbeAdminHandler POST /api/admin/desktop-services/{id}/probe
+// asks one desktop service how it is doing. The answer says whether the
+// picture can be fetched and, when it cannot, which address stands in the
+// way - the thing an operator otherwise learns from a log line.
+func PostDesktopServiceProbeAdminHandler(pool *desktoppool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if pool == nil {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
+			return
+		}
+		health, err := pool.ProbeServer(r.Context(), desktopTenantID(r), r.PathValue("id"))
+		if err != nil {
+			writeDesktopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, health)
 	}
 }
 

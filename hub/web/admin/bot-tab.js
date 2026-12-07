@@ -164,7 +164,12 @@
       llmProviderGone: '\u670d\u52a1\u5546\u5df2\u4e0d\u5b58\u5728\uff0c\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5',
       llmTagInUse: '\u524d\u53f0\u4f7f\u7528\u4e2d',
       llmRolesColRole: '\u89d2\u8272',
-      llmRolesColProvider: '\u670d\u52a1\u5546'
+      llmRolesColProvider: '\u670d\u52a1\u5546',
+      nodeIdLabel: '\u8282\u70b9 ID',
+      nodeDesktopService: '\u684c\u9762\u670d\u52a1',
+      nodeServiceAssigned: '\u5df2\u5206\u914d',
+      nodeServiceUnassigned: '\u672a\u5206\u914d',
+      nodeNoDesktopService: '\u5c1a\u672a\u7ed1\u5b9a\u684c\u9762\u670d\u52a1'
     },
     en: {
       title: 'MBot management',
@@ -328,7 +333,12 @@
       llmProviderGone: 'The provider no longer exists; reload the page and retry',
       llmTagInUse: 'Used by chat',
       llmRolesColRole: 'Role',
-      llmRolesColProvider: 'Provider'
+      llmRolesColProvider: 'Provider',
+      nodeIdLabel: 'Node ID',
+      nodeDesktopService: 'Desktop service',
+      nodeServiceAssigned: 'Assigned',
+      nodeServiceUnassigned: 'Not assigned',
+      nodeNoDesktopService: 'No desktop service yet'
     }
   };
 
@@ -656,6 +666,8 @@
       + '#tab-bots .bot-node-sub{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;font-size:11px;line-height:1.5;color:#64748b}'
       + '#tab-bots .bot-node-sub strong{font-weight:650;color:#243244}'
       + '#tab-bots .bot-node-sep{color:#cbd5e1}'
+      + '#tab-bots .bot-node-service{color:#243244;font-weight:650}'
+      + '#tab-bots .bot-desktop-probe{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px;font-size:11px;line-height:1.5;color:#64748b}'
       + '#tab-bots .bot-node-enroll{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}'
       + '#tab-bots .bot-node-enroll button{height:36px;min-height:36px;padding:0 14px;font-size:12px;white-space:nowrap}'
       + '#tab-bots #desktopNodeCodeOut code{padding:2px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font:700 13px/1.4 Consolas,monospace;letter-spacing:.08em;user-select:all}'
@@ -3087,6 +3099,42 @@
     if (host === 'node.invalid' || host.endsWith('.node.invalid')) return false;
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.host && !parsed.username && !parsed.password;
   }
+
+  // Which desktop service runs on a node, and whether anybody uses it. The
+  // node list and the desktop service list are two views of one panel, so
+  // the join lives here, next to the words that explain it.
+  function desktopServiceOnNode(nodeID) {
+    var id = String(nodeID || '').trim();
+    if (!id) return null;
+    var panel = byID('botDesktopHost');
+    var view = (panel && panel._view) || {};
+    var server = null;
+    (view.servers || []).forEach(function (item) {
+      if (item && String(item.node_id || '').trim() === id) server = item;
+    });
+    if (!server) return null;
+    var assigned = (view.assignments || []).some(function (item) {
+      return item && String(item.server_id || '').trim() === String(server.id || '').trim();
+    });
+    return { id: server.id, name: server.name || server.id, assigned: assigned };
+  }
+
+  // nodeDesktopServiceHTML is the line under a node row: the desktop
+  // service that runs on it, or a short note that it has none yet.
+  function nodeDesktopServiceHTML(node) {
+    var t = text();
+    var info = desktopServiceOnNode(node && node.id);
+    if (!info) {
+      if (node && node.has_desktopd) {
+        return '<span class="bot-node-service">' + escapeHtml(t.nodeNoDesktopService) + '</span>';
+      }
+      return '';
+    }
+    var state = info.assigned ? t.nodeServiceAssigned : t.nodeServiceUnassigned;
+    return '<span class="bot-node-service">' + escapeHtml(t.nodeDesktopService + ': ' + info.name)
+      + ' (' + escapeHtml(state) + ')</span>';
+  }
+  global.mbotNodeDesktopServiceHTML = nodeDesktopServiceHTML;
 
   if (global.AdminTabRegistry && typeof global.AdminTabRegistry.registerTab === 'function') {
     global.AdminTabRegistry.registerTab({

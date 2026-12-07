@@ -173,7 +173,7 @@ function createHarness(options) {
     if (url === '/api/admin/desktop-services') {
       return Promise.resolve({
         servers: opts.servers || [{ id: 's1', name: 'dockerd-a', base_url: 'http://docker-host:18081', token_set: true, image: 'maclaw-gui:1', memory: '2500m', cpus: '1.5', shm_size: '512m' }],
-        assignments: [{ id: 'a1', scope: 'global', target_id: '', server_id: 's1' }],
+        assignments: opts.assignments || [{ id: 'a1', scope: 'global', target_id: '', server_id: 's1' }],
         users: opts.viewUsers === undefined
           ? [{ id: 'u_alice', label: 'alice@example.com' }, { id: 'u_bob', label: 'bob@example.com' }]
           : opts.viewUsers
@@ -182,6 +182,23 @@ function createHarness(options) {
     if (url === '/api/admin/bots/nodes') {
       if (!opts.nodes) return Promise.reject(new Error('edge disabled'));
       return Promise.resolve({ nodes: opts.nodes });
+    }
+    if (url.indexOf('/api/admin/desktop-services/') === 0 && url.slice(-6) === '/probe' && request && request.method === 'POST') {
+      if (opts.probeError) return Promise.reject(new Error(opts.probeError));
+      return Promise.resolve(opts.probe || {
+        server_id: 's1',
+        name: 'dockerd-a',
+        reachable: true,
+        detail: '',
+        version: 'v9',
+        published_base: 'http://published.example',
+        publish_intranet: false,
+        origin_kind: 'node',
+        origin_dialable: true,
+        effective_origin: 'http://desktopd.n1.node.invalid',
+        picture_ready: true,
+        reason: 'ok'
+      });
     }
     if (url.indexOf('/api/admin/bots/nodes/') === 0 && (url.slice(-6) === '/share' || url.slice(-9) === '/settings') && request && request.method === 'POST') {
       return Promise.resolve({ updated: 'n1' });
@@ -208,14 +225,22 @@ function createHarness(options) {
   context.currentLang = 'zh';
   context.api = api;
   context.showToast = function (msg, kind) { toasts.push({ msg: msg, kind: kind }); };
-  context.botOrgChoices = function () {
+  function harnessOrgChoices() {
     return {
       ready: true,
       departments: [{ id: 'dept-finance', label: 'Finance' }],
       users: [{ id: 'u_alice', label: 'Alice' }, { id: 'u_stranger', label: 'Stranger' }]
     };
-  };
+  }
+  context.botOrgChoices = harnessOrgChoices;
   context.AdminTabRegistry = { onLanguageChange: function () {} };
+
+  if (opts.loadBotTab) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'bot-tab.js'), 'utf8'), context, { filename: 'bot-tab.js' });
+    // The harness owns the org directory, so its stub replaces the one the
+    // module installs.
+    context.botOrgChoices = harnessOrgChoices;
+  }
 
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'desktop-tab.js'), 'utf8'), context, { filename: 'desktop-tab.js' });
 
@@ -686,9 +711,132 @@ async function testNodeSettingsDialogClosesWithoutSaving() {
   assertEqual(JSON.parse(settingsCalls[0].body).direct_base, 'http://192.168.1.30:18081', 'a valid direct URL rides the save');
 }
 
+async function testServiceCardShowsPictureOriginAndStatus() {
+  console.log('  Test: a service card shows where its picture comes from and if it works');
+  const harness = createHarness({
+    servers: [
+      { id: 's-node', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: false, origin_kind: 'node', picture_ready: false, picture_reason: 'node_offline', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' },
+      { id: 's-direct', name: 'cloud', base_url: 'http://cloud.example', origin_kind: 'direct', picture_ready: true, picture_reason: 'ok', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' },
+      { id: 's-ask', name: 'lab2', base_url: 'http://cloud2.example', origin_kind: 'direct', picture_ready: false, picture_reason: 'no_node', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }
+    ],
+    nodes: [{ id: 'n1', name: 'lab', online: false, has_desktopd: true }]
+  });
+  harness.mount();
+  await harness.load();
+  const html = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(html, '<span class="bot-node-tag bot-node-tag-dim">节点隧道</span>', 'a node-backed service says where its picture comes from');
+  assertIncludes(html, '<span class="bot-node-tag bot-node-tag-dim">直连地址</span>', 'a direct service says where its picture comes from');
+  assertIncludes(html, '<span class="bot-node-tag bot-node-tag-own">节点隧道离线</span>', 'an offline node tunnel is called out');
+  assertIncludes(html, '<span class="bot-node-tag">画面可用</span>', 'a ready picture says so');
+  assertIncludes(html, '<span class="bot-node-tag bot-node-tag-dim">未绑定节点，需检查</span>', 'a direct service nobody checked is a question, not a fault');
+  assertIncludes(html, 'data-desktop-probe="s-node"', 'the check button is offered');
+  assertIncludes(html, 'data-desktop-edit="s-node"', 'the edit button still works');
+  assertIncludes(html, 'data-desktop-delete="s-node"', 'the delete button still works');
+}
+
+async function testCheckButtonExplainsTheService() {
+  console.log('  Test: the check button reports what it found');
+  const harness = createHarness({
+    servers: [{ id: 's-node', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: true, origin_kind: 'node', picture_ready: true, picture_reason: 'ok', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true }]
+  });
+  harness.mount();
+  await harness.load();
+  const check = harness.elements.desktopServerList.querySelectorAll('[data-desktop-probe]')[0];
+  harness.fire(check, 'click');
+  await flush();
+  const probeCall = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/s-node/probe'; })[0];
+  assert(!!probeCall, 'the probe request is sent');
+  assertEqual(probeCall && probeCall.method, 'POST', 'the probe request is a POST');
+  const html = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(html, '>可达</span>', 'the answer says the service answers');
+  assertIncludes(html, '版本 v9', 'the answer carries the desktopd version');
+  assertIncludes(html, '发布地址: http://published.example', 'the answer carries the published address');
+  assertIncludes(html, '实际地址: http://desktopd.n1.node.invalid', 'the answer carries the effective address');
+  assertIncludes(html, '原因: 画面可用', 'the answer carries the reason');
+
+  const broken = createHarness({
+    servers: [{ id: 's-direct', name: 'cloud', base_url: 'http://cloud.example', origin_kind: 'direct', picture_ready: false, picture_reason: 'base_undialable', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    probe: { server_id: 's-direct', name: 'cloud', reachable: false, detail: 'connection refused', version: '', published_base: 'http://cloud.example', effective_origin: 'http://cloud.example', reason: 'unreachable', picture_ready: false }
+  });
+  broken.mount();
+  await broken.load();
+  const brokenCheck = broken.elements.desktopServerList.querySelectorAll('[data-desktop-probe]')[0];
+  broken.fire(brokenCheck, 'click');
+  await flush();
+  const brokenHtml = broken.elements.desktopServerList.innerHTML;
+  assertIncludes(brokenHtml, '>不可达</span>', 'a service that does not answer says so');
+  assertIncludes(brokenHtml, '详情: connection refused', 'the failure carries the detail');
+}
+
+async function testServiceEditBindsAndUnbindsANode() {
+  console.log('  Test: editing a service binds it to a node and can take it off again');
+  const harness = createHarness({
+    servers: [{ id: 's-node', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: true, token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true }]
+  });
+  harness.mount();
+  await harness.load();
+  const edit = harness.elements.desktopServerList.querySelectorAll('[data-desktop-edit]')[0];
+  harness.fire(edit, 'click');
+  assertEqual(harness.elements.desktopNodeSelect.value, 'n1', 'the bound node is selected');
+  assertIncludes(harness.elements.desktopNodeSelect.innerHTML, 'lab', 'the node list names the node');
+  assertEqual(harness.elements.desktopUrl.value, 'http://desktopd.n1.node.invalid', 'the node address is shown');
+  assertEqual(harness.elements.desktopUrl.readOnly, true, 'the node address cannot be typed over');
+  harness.fire(harness.elements.desktopAdd, 'click');
+  await flush();
+  const patches = function () {
+    return harness.calls.filter(function (c) { return c.method === 'PATCH' && c.path === '/api/admin/desktop-services/s-node'; });
+  };
+  assertEqual(patches().length, 1, 'the service is saved');
+  const body = JSON.parse(patches()[0].body);
+  assertEqual(body.node_id, 'n1', 'the binding rides along with the edit');
+  assertEqual(body.base_url, 'http://desktopd.n1.node.invalid', 'the node address is sent');
+
+  // Taking the service off the node needs a real address.
+  harness.elements.desktopNodeSelect.value = '';
+  harness.fire(harness.elements.desktopNodeSelect, 'change');
+  assertEqual(harness.elements.desktopUrl.readOnly, false, 'the address is editable again');
+  harness.elements.desktopUrl.value = 'http://desktopd.n1.node.invalid';
+  harness.fire(harness.elements.desktopAdd, 'click');
+  await flush();
+  assertEqual(patches().length, 1, 'a virtual address is not posted when unbinding');
+  assertIncludes(harness.toasts[harness.toasts.length - 1].msg, 'http://', 'the admin is told the address has to be a real one');
+  harness.elements.desktopUrl.value = 'http://cloud.example';
+  harness.fire(harness.elements.desktopAdd, 'click');
+  await flush();
+  assertEqual(patches().length, 2, 'the unbind is saved');
+  const unbound = JSON.parse(patches()[1].body);
+  assertEqual(unbound.node_id, '', 'the unbind is posted');
+  assertEqual(unbound.base_url, 'http://cloud.example', 'the real address is posted');
+}
+
+async function testNodeRowNamesItsDesktopService() {
+  console.log('  Test: a node row names the desktop service on it');
+  const harness = createHarness({
+    loadBotTab: true,
+    servers: [{ id: 's-node', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: true, token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    assignments: [{ id: 'a1', scope: 'global', target_id: '', server_id: 's-node' }],
+    nodes: [
+      { id: 'n1', name: 'lab', online: true, has_desktopd: true, direct_base: 'http://192.168.1.20:18081' },
+      { id: 'n2', name: 'ops', online: false, has_desktopd: true }
+    ]
+  });
+  harness.mount();
+  await harness.load();
+  const html = harness.elements.desktopNodeList.innerHTML;
+  assertIncludes(html, '节点 ID n1', 'the node id is shown');
+  assertIncludes(html, 'http://192.168.1.20:18081', 'the direct address is shown');
+  assertIncludes(html, '桌面服务: lab (已分配)', 'the bound desktop service is named with its state');
+  assertIncludes(html, '尚未绑定桌面服务', 'a node with desktopd but no service says so');
+}
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
+  .then(testServiceCardShowsPictureOriginAndStatus)
+  .then(testCheckButtonExplainsTheService)
+  .then(testServiceEditBindsAndUnbindsANode)
+  .then(testNodeRowNamesItsDesktopService)
   .then(testIntranetNodesStayHiddenUntilTheFeatureIsOn)
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
   .then(testIntranetNodeNamesTheRegistrant)

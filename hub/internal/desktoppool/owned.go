@@ -177,7 +177,7 @@ func (p *Pool) AttachOwnedServer(ctx context.Context, tenantID, userID string, i
 	if err := p.save(ctx, tenantID, rec); err != nil {
 		return ServerView{}, err
 	}
-	return serverView(server), nil
+	return p.viewForServer(ctx, tenantID, server), nil
 }
 
 // ActivateOwnedServer points the user's desktop at one of their own services.
