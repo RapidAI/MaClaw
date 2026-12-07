@@ -218,12 +218,20 @@ export function BubaoBoardPanel({
     const renderRow = (task: StewardTask) => {
         const tone = bubaoStatusTone(task.status);
         const timeLabel = stewardBoardTimeLabel(task.recency, lang);
+        const nonLocal = task.place === "cloud" || task.place === "remote" || task.place === "mbot";
         return (
             <li key={task.id} className="bubao-task-row" data-status={task.status}>
                 <button
                     type="button"
                     className="bubao-task"
-                    title={task.name}
+                    title={nonLocal
+                        ? localizeText(
+                            lang,
+                            "This task runs elsewhere; open it from its own machine or MBot.",
+                            "这个任务在别处执行 —— 请到对应的机器或 MBot 里查看。",
+                            "這個任務在別處執行 —— 請到對應的機器或 MBot 裡查看。",
+                        )
+                        : task.name}
                     data-testid="bubao-task"
                     data-id={task.id}
                     data-goal={task.goal}

@@ -97,6 +97,13 @@ function filePromptKey(file: StewardFile): string {
     return ((file.path || file.name) || "").trim().toLowerCase();
 }
 
+/** Bound a user-facing warning without splitting a surrogate pair. */
+function clipUiText(text: string, max: number): string {
+    const runes = Array.from((text || "").trim());
+    if (runes.length <= max) return runes.join("");
+    return `${runes.slice(0, max).join("")}…`;
+}
+
 const LIVE_PATHS_EMPTY: readonly string[] = [];
 /** 语音等模型回话的时限：超时先说宿主那句，嘴不能一直闲着。 */
 const BUBBAO_VOICE_DEADLINE_MS = 2000;
@@ -491,7 +498,7 @@ export function BubaoWorkbench({
                         mbotName: choice.bot.name,
                         needsConfirm: false,
                     };
-                    next.reply = stewardMBotReuseReply(next, lang);
+                    next.reply = stewardMBotReuseReply(next, lang, files.length > 0);
                     appendBubaoChatMessage("assistant", next.reply);
                     await finish(next, files);
                 } else {
@@ -505,10 +512,19 @@ export function BubaoWorkbench({
                         mbotName: choice.name,
                         needsConfirm: false,
                     };
-                    next.reply = stewardMBotCreateReply(next, lang);
+                    next.reply = stewardMBotCreateReply(next, lang, files.length > 0);
                     appendBubaoChatMessage("assistant", next.reply);
                     await finish(next, files);
                 }
+            } catch {
+                // The answer was consumed even if dispatch broke. Treating it
+                // as a new request would run the same sentence twice.
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    "That MBot hand-off did not go through. Try again shortly.",
+                    "这次没能交给 MBot，稍后再试一次。",
+                    "這次沒能交給 MBot，稍後再試一次。",
+                ));
             } finally {
                 markIdle();
             }
@@ -740,6 +756,9 @@ export function BubaoWorkbench({
         if (createsTask) {
             try {
                 const prompt = stewardCreatePrompt(plan.goal, files, lang);
+                const attachments = files
+                    .map((file) => (file.path || "").trim())
+                    .filter((path) => path !== "");
                 if (plan.place === "mbot") {
                     const outcome = await BubaoRunMBotTask({
                         bot_id: plan.mbotId || "",
@@ -748,6 +767,7 @@ export function BubaoWorkbench({
                         name: plan.mbotName || plan.name,
                         description: plan.goal,
                         text: prompt,
+                        attachments,
                     });
                     const botName = String(outcome?.bot_name || plan.mbotName || "MBot");
                     attachStewardMBotRun(
@@ -756,7 +776,15 @@ export function BubaoWorkbench({
                         botName,
                         String(outcome?.request_id || ""),
                     );
-                    if (plan.mbotAction === "create" || plan.needsConfirm) {
+                    const warning = String(outcome?.warning || "").trim();
+                    if (warning) {
+                        appendBubaoChatMessage("assistant", localizeText(
+                            lang,
+                            `It is with the MBot, but some attachments did not upload: ${clipUiText(warning, 300)}`,
+                            `已经交给 MBot 了，但有附件没有送过去：${clipUiText(warning, 300)}`,
+                            `已經交給 MBot 了，但有附件沒有送過去：${clipUiText(warning, 300)}`,
+                        ));
+                    } else if (plan.mbotAction === "create" || plan.needsConfirm) {
                         appendBubaoChatMessage("assistant", stewardStartedSentence({ ...plan, mbotName: botName }));
                     }
                     return;
@@ -770,14 +798,33 @@ export function BubaoWorkbench({
                         location: plan.place === "cloud" ? "cloud" : plan.place === "remote" ? "remote_device" : "local",
                         grant_id: plan.remoteGrantId || "",
                         cloud_agent_id: plan.cloudAgentId || "",
+                        attachments,
                     })
                     : await BubaoCreateTask(plan.name, prompt, plan.mode, "", plan.location);
                 const path = String(view?.project_path || "");
                 if (path) attachStewardProjectPath(task.id, path);
-                if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
+                if (view?.failed) {
+                    applyStewardTaskStatus(task.id, "需要处理");
+                } else if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
                     applyStewardTaskStatus(task.id, "已完成");
                 }
-                if (plan.needsConfirm && plan.place !== "local") {
+                const warning = String(view?.warning || "").trim();
+                if (warning) {
+                    const failed = view?.failed === true;
+                    appendBubaoChatMessage("assistant", failed
+                        ? localizeText(
+                            lang,
+                            `The task was created but did not start: ${clipUiText(warning, 300)}`,
+                            `任务建好了，但没有启动：${clipUiText(warning, 300)}`,
+                            `任務建好了，但沒有啟動：${clipUiText(warning, 300)}`,
+                        )
+                        : localizeText(
+                            lang,
+                            `The task is up, but some attachments did not upload: ${clipUiText(warning, 300)}`,
+                            `任务已经建好，但有附件没有送过去：${clipUiText(warning, 300)}`,
+                            `任務已經建好，但有附件沒有送過去：${clipUiText(warning, 300)}`,
+                        ));
+                } else if (plan.needsConfirm && plan.place !== "local" && !view?.failed) {
                     appendBubaoChatMessage("assistant", stewardStartedSentence(plan));
                 }
             } catch (error) {
@@ -788,7 +835,8 @@ export function BubaoWorkbench({
                     (error as { message?: unknown } | null)?.message
                     || error
                     || "",
-                );
+                ).trim();
+                const shortDetail = Array.from(detail).slice(0, 200).join("");
                 if (plan.place === "local" && plan.mode === "coding_dev" && detail.includes("项目目录")) {
                     appendBubaoChatMessage("assistant", localizeText(
                         lang,
@@ -796,6 +844,20 @@ export function BubaoWorkbench({
                         "这是编程任务，但还没有选项目目录 —— 先在顶栏选一个目录，再跟我说一次。",
                         "這是編程任務，但還沒有選項目目錄 —— 先在頂欄選一個目錄，再跟我說一次。",
                     ));
+                } else if (shortDetail && plan.place !== "local") {
+                    appendBubaoChatMessage("assistant", plan.place === "mbot"
+                        ? localizeText(
+                            lang,
+                            `Could not hand it to the MBot: ${shortDetail}`,
+                            `没能交给 MBot：${shortDetail}`,
+                            `沒能交給 MBot：${shortDetail}`,
+                        )
+                        : localizeText(
+                            lang,
+                            `The task did not go out: ${shortDetail}`,
+                            `任务没有发出去：${shortDetail}`,
+                            `任務沒有發出去：${shortDetail}`,
+                        ));
                 } else {
                     appendBubaoChatMessage("assistant", localizeText(
                         lang,
@@ -932,7 +994,12 @@ export function BubaoWorkbench({
         if (pendingRouteRef.current) {
             const pending = pendingRouteRef.current;
             try {
-                if (await resolvePendingRoute(pending.plan, pending.files, text)) return;
+                if (await resolvePendingRoute(pending.plan, pending.files, text)) {
+                    // The answer consumed the question. A stale copy would
+                    // make the next message answer it all over again.
+                    pendingRouteRef.current = null;
+                    return;
+                }
             } catch {
                 // The choice did not land; the text becomes a new request.
             }
@@ -958,7 +1025,11 @@ export function BubaoWorkbench({
         // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
         // 用户看到的已经是完整的一句。路由轮次等结果回来再交给改写模型。
         const composableNow = !routeEligible && stewardReplyIsComposable(plan) && !!plan.facts;
-        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: composableNow });
+        // A route turn's first sentence has no target yet. Keep it composing
+        // so voice readback cannot speak "this computer" before the route
+        // model answers; the turn clears it with the final sentence.
+        const initialComposing = routeEligible || composableNow;
+        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
@@ -990,8 +1061,10 @@ export function BubaoWorkbench({
             const finalFiles = filesWithDigests(files);
             const finalPlan = await analyzeTurn(plan, text, finalFiles);
             if (turn !== turnSeqRef.current) return;
-            updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
             if (stewardRouteNeedsAnswer(finalPlan)) {
+                // No model rewording for a question: clear composing with the
+                // final host sentence, then add the question.
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
                 const question = stewardRouteQuestionText(finalPlan, lang);
                 if (question) appendBubaoChatMessage("assistant", question);
                 pendingRouteRef.current = { plan: finalPlan, files: finalFiles };
@@ -1002,6 +1075,10 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
                 armVoiceDeadline(replyId, finalPlan.reply);
                 void composeReply(replyId, finalPlan, text);
+            } else {
+                // A confirmation keeps the host wording; speak that, not a
+                // stale target-less draft.
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
             }
             if (finalPlan.needsConfirm) {
                 // A pending confirmation keeps 布宝 working until the operator
@@ -1128,10 +1205,11 @@ export function BubaoWorkbench({
     }, [onOpenTask, onClose]);
 
     function activate(task: StewardTask) {
-        // Cloud and remote tasks have no local task view. Their board card is
-        // a status line; opening the task happens in the machine's own task
-        // list, not by handing a foreign path to the local resume path.
-        if (task.place === "cloud" || task.place === "remote") return;
+        // Cloud, remote and MBot tasks have no local task view. Their board
+        // card is a status line; opening the task happens in the machine's own
+        // task list or the bot workspace, not by handing a foreign path (or a
+        // same-named local path) to the local resume path.
+        if (task.place === "cloud" || task.place === "remote" || task.place === "mbot") return;
         let path = task.projectPath;
         if (!path) {
             const hit = catalog.find((item) => {

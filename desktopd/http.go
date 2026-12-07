@@ -61,8 +61,49 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			"publish": svc.PublishStatus(),
 		})
 	})
+	// GET /v1/capabilities reports what this service can do right now:
+	// the device kinds a bot can have here, the images it needs, and the
+	// host prerequisites (adb, binderfs) that are missing. The Hub admin
+	// reads it to show an operator, and this process's own panel uses it
+	// to offer the repairs.
+	mux.HandleFunc("GET /v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		writeJSON(w, http.StatusOK, svc.Capabilities(r.Context()))
+	})
+	// POST /v1/repair starts one maintenance action on this service:
+	// rebuild a desktop image that is missing, or mount the host
+	// binderfs the Android containers need. It is the same action the
+	// admin panel offers, on the API the Hub already authenticates with,
+	// so the Hub admin can repair a service without a login here.
+	mux.HandleFunc("POST /v1/repair", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var in struct {
+			Target string `json:"target"`
+			Image  string `json:"image"`
+		}
+		if !decodeBody(w, r, &in) {
+			return
+		}
+		out, err := svc.Repair(r.Context(), in.Target, in.Image)
+		if err != nil {
+			if errors.Is(err, ErrInvalid) {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
 	if svc != nil && svc.HubLink != nil {
 		svc.HubLink.Keys = admin
+		svc.HubLink.CapabilitySnapshot = svc.Capabilities
 		registerHubLinkRoutes(mux, svc.HubLink, authOK)
 	}
 	mux.HandleFunc("POST /v1/desktops/memory", func(w http.ResponseWriter, r *http.Request) {

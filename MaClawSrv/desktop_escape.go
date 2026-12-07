@@ -32,6 +32,8 @@ var desktopObserveActions = map[string]bool{
 	"clipboard_get": true, "window_list": true, "screen_info": true,
 	"list_assignments": true, "shop_readback": true, "shop_compare_offers": true,
 	"proxy_mode": true, "goal_check": true,
+	// CUA checks only read a window or wait for one. They never click or type.
+	"verify_state": true, "wait_until": true,
 }
 
 // desktopEscapeAction: observation, or handing the step to the person.

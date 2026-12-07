@@ -80,6 +80,17 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
     </div>
 
     <div class="card">
+      <h2>机器能力</h2>
+      <p class="muted" style="font-size:13px">这台机器现在能开哪些桌面、缺什么。缺的东西可以在下面直接修。</p>
+      <dl class="kv" id="capInfo"></dl>
+      <p class="err" id="capErr"></p>
+      <div class="row">
+        <button type="button" class="ghost" id="capFixImage">补齐缺失的桌面镜像</button>
+        <button type="button" class="ghost" id="capFixBinder">挂载 binderfs</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>桌面大小</h2>
       <p class="muted" style="font-size:13px">安装时按这台机器自动确定。保存后的大小会固定下来，下一台桌面按它打开。恢复自动则重新按这台机器确定。</p>
       <form id="resourceForm">
@@ -305,7 +316,47 @@ async function loadDash() {
     '<tr><td class="mono">' + esc(d.container) + '</td><td class="mono">' + esc(d.tenant_id) + '</td><td class="mono">' + esc(d.user_id) + '</td><td>' + esc(d.status) + '</td></tr>');
   $('desktopRows').innerHTML = rows2.join('');
   $('desktopEmpty').textContent = rows2.length ? '' : '当前没有运行中的桌面容器。';
+  renderCapabilities(o.capabilities || {});
   loadHubLink();
+}
+
+function renderCapabilities(c) {
+  const rows = [];
+  const badge = (ok) => ok ? '<span class="badge ok">可用</span>' : '<span class="badge bad">不可用</span>';
+  const d = c.docker || {};
+  rows.push('<dt>Docker</dt><dd>' + (d.ok ? badge(true) + ' ' + esc(d.version) + (d.arch ? ' (' + esc(d.arch) + ')' : '') : badge(false) + ' ' + esc(d.detail || '')) + '</dd>');
+  (c.desktop_types || []).forEach((t) => {
+    rows.push('<dt>' + esc(t.type) + '</dt><dd>' + (t.supported ? badge(true) : badge(false) + ' ' + esc(t.reason || '')) + '</dd>');
+  });
+  (c.images || []).forEach((img) => {
+    rows.push('<dt>' + esc(img.name) + '</dt><dd>' + (img.present ? badge(true) : badge(false)) +
+      ' <span class="muted">' + esc(img.state) + (img.source ? ' · ' + esc(img.source) : '') + '</span>' +
+      (img.detail ? ' ' + esc(img.detail) : '') + '</dd>');
+  });
+  const a = c.adb || {};
+  rows.push('<dt>adb</dt><dd>' + (a.available ? badge(true) + ' ' + esc(a.version || '') : badge(false) + ' ' + esc(a.detail || '主机上没有 adb')) + '</dd>');
+  const b = c.binder || {};
+  rows.push('<dt>binderfs</dt><dd>' + (b.available ? badge(true) + ' ' + esc(b.path || '') : badge(false) + ' ' + esc(b.detail || '')) + '</dd>');
+  $('capInfo').innerHTML = rows.join('');
+}
+
+$('capFixImage').onclick = async () => {
+  $('capErr').textContent = '';
+  try {
+    await api('repair', { method: 'POST', body: { target: 'image' } });
+    // The pull runs in the background: the report below shows it arriving.
+    toast('已开始补齐镜像，完成后刷新查看');
+    await loadDash();
+  } catch (err) { $('capErr').textContent = err.message; }
+};
+
+$('capFixBinder').onclick = async () => {
+  $('capErr').textContent = '';
+  try {
+    await api('repair', { method: 'POST', body: { target: 'binder' } });
+    toast('binderfs 已挂载');
+    await loadDash();
+  } catch (err) { $('capErr').textContent = err.message; }
 }
 
 $('resourceForm').onsubmit = async (e) => {

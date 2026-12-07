@@ -115,13 +115,17 @@ function createHarness(options) {
         const name = /^\[([A-Za-z0-9_-]+)\]$/.exec(String(selector || ''));
         if (!name) return [];
         const attr = name[1];
-        const re = new RegExp(attr + '="([^"]*)"', 'g');
+        // A rendered button carries every attribute it was written with, so
+        // a test can read the extra ones the way a browser would.
+        const re = new RegExp('<button[^>]*\\b' + attr + '="([^"]*)"[^>]*>', 'g');
         const html = this._html || '';
         const out = [];
         let match;
         while ((match = re.exec(html))) {
           const button = createElement('button');
-          button.setAttribute(attr, match[1]);
+          const attrs = /([A-Za-z-]+)="([^"]*)"/g;
+          let one;
+          while ((one = attrs.exec(match[0]))) button.setAttribute(one[1], one[2]);
           out.push(button);
         }
         this._queries[selector] = out;
@@ -205,6 +209,32 @@ function createHarness(options) {
     }
     if (url.indexOf('/api/admin/bots/nodes/') === 0 && request && request.method === 'DELETE') {
       return Promise.resolve({ deleted: true });
+    }
+    if (url.indexOf('/api/admin/desktop-services/') === 0 && url.slice(-13) === '/capabilities') {
+      if (opts.capabilityError) return Promise.reject(new Error(opts.capabilityError));
+      return Promise.resolve(opts.capability || {
+        server_id: 's1',
+        live: true,
+        capabilities: {
+          docker: { ok: true, version: '29.1.3', arch: 'amd64' },
+          desktop_types: [
+            { type: 'linux', supported: true },
+            { type: 'android_phone', supported: false, reason: '\u4e3b\u673a\u6ca1\u6709 binderfs\uff08/dev/binderfs\uff09\uff0c\u5b89\u5353\u5bb9\u5668\u8d77\u4e0d\u6765' }
+          ],
+          images: [
+            { name: 'maclaw-gui:2', present: true, state: 'present' },
+            { name: 'maclaw-redroid:12', present: false, state: 'missing' }
+          ],
+          adb: { available: true, version: '1.0.41' },
+          binder: { available: false, detail: '\u4e3b\u673a\u6ca1\u6709 binderfs\uff08/dev/binderfs\uff09\uff0c\u5b89\u5353\u5bb9\u5668\u8d77\u4e0d\u6765' },
+          isolation: { enabled: true },
+          at: '2026-12-07T08:00:00Z'
+        }
+      });
+    }
+    if (url.indexOf('/api/admin/desktop-services/') === 0 && url.slice(-7) === '/repair' && request && request.method === 'POST') {
+      if (opts.repairError) return Promise.reject(new Error(opts.repairError));
+      return Promise.resolve({ ok: true, target: JSON.parse(request.body || '{}').target });
     }
     if (url === '/api/admin/desktop-services/desktops/view') {
       if (opts.viewError) return Promise.reject(new Error(opts.viewError));
@@ -830,10 +860,53 @@ async function testNodeRowNamesItsDesktopService() {
   assertIncludes(html, '桌面服务: lab (已分配)', 'the bound desktop service is named with its state');
   assertIncludes(html, '尚未绑定桌面服务', 'a node with desktopd but no service says so');
 }
+
+async function testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair() {
+  console.log('  Test: the capability report names the device kinds and offers the missing repair');
+  const harness = createHarness({});
+  harness.mount();
+  await harness.load();
+  const check = harness.elements.desktopServerList.querySelectorAll('[data-desktop-capability]')[0];
+  assert(!!check, 'the service row offers a capability check');
+  harness.fire(check, 'click');
+  await flush();
+  const call = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/s1/capabilities'; })[0];
+  assert(!!call, 'the capability report is requested');
+  const html = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(html, 'Android \u624b\u673a', 'the phone kind is named');
+  assertIncludes(html, '\u4e3b\u673a\u6ca1\u6709 binderfs', 'the missing prerequisite is named');
+  assertIncludes(html, 'maclaw-redroid:12', 'the image that is missing is named');
+  assertIncludes(html, 'data-desktop-repair-target="image"', 'the missing image can be fetched');
+  assertIncludes(html, 'data-desktop-repair-target="binder"', 'the binderfs can be mounted');
+  assertIncludes(html, '\u5b9e\u65f6', 'the report says it is live');
+
+  const repair = harness.elements.desktopServerList.querySelectorAll('[data-desktop-repair]')[0];
+  harness.fire(repair, 'click');
+  await flush();
+  const repairCall = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/s1/repair'; })[0];
+  assert(!!repairCall, 'the repair request is sent');
+  assertEqual(repairCall.method, 'POST', 'the repair request is a POST');
+  assertEqual(JSON.parse(repairCall.body).target, 'image', 'the repair names what is missing');
+}
+
+async function testCapabilityOfAServiceThatDoesNotAnswerSaysSo() {
+  console.log('  Test: a service that cannot answer says so instead of showing nothing');
+  const harness = createHarness({ capabilityError: 'service is unreachable' });
+  harness.mount();
+  await harness.load();
+  const check = harness.elements.desktopServerList.querySelectorAll('[data-desktop-capability]')[0];
+  harness.fire(check, 'click');
+  await flush();
+  const html = harness.elements.desktopServerList.innerHTML;
+  assertIncludes(html, '\u8bfb\u53d6\u5931\u8d25', 'the failure is named');
+  assertIncludes(html, 'service is unreachable', 'the failure carries the detail');
+}
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
   .then(testServiceCardShowsPictureOriginAndStatus)
+  .then(testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair)
+  .then(testCapabilityOfAServiceThatDoesNotAnswerSaysSo)
   .then(testCheckButtonExplainsTheService)
   .then(testServiceEditBindsAndUnbindsANode)
   .then(testNodeRowNamesItsDesktopService)

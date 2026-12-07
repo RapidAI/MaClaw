@@ -51,6 +51,12 @@ const RedroidImagePrev = "maclaw-redroid:12-prev"
 // It is always published to a per-bot host port.
 const RedroidADBContainerPort = 5555
 
+// RedroidBinderFSPath is where the host's binderfs is bound inside an
+// Android container. Android's own init mounts its binderfs over this path
+// and creates the binder, hwbinder and vndbinder devices there; a container
+// without the bind never finishes booting.
+const RedroidBinderFSPath = "/dev/binderfs"
+
 // Redroid container label keys. They record the same bookkeeping the Linux
 // containers carry so inspect-based reconciliation can tell a redroid
 // container from a Linux desktop container on the same host.
@@ -291,6 +297,14 @@ type RedroidResolved struct {
 	// in phase 1: redroid is not given --userns=host yet.
 	Network    string
 	UsernsHost bool
+	// BinderFSPath is the host's binderfs instance bound into the
+	// container. Linux 5.0 and newer have binderfs instead of the old
+	// /dev/binder node, and Android's init mounts its own binderfs over
+	// /dev/binderfs and creates the binder devices there. Without this
+	// bind the device never finishes booting and no picture appears.
+	// Empty means the host has no binderfs: an Android container cannot
+	// run without binder.
+	BinderFSPath string
 }
 
 // NormalizeRedroidSpec validates a redroid spec and derives every field the
@@ -405,6 +419,14 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 	}
 	if r.UsernsHost {
 		args = append(args, "--userns", "host")
+	}
+	if path := strings.TrimSpace(r.BinderFSPath); path != "" {
+		// A mount option is one comma separated list: a path with a
+		// comma or a space would change what docker mounts.
+		if strings.ContainsAny(path, ", \t\r\n") || strings.HasPrefix(path, "-") {
+			return nil, fmt.Errorf("%w: binderfs path is invalid", ErrInvalid)
+		}
+		args = append(args, "--mount", "type=bind,source="+path+",target="+RedroidBinderFSPath)
 	}
 	args = append(args, r.Spec.Image,
 		"androidboot.redroid_width="+strconv.Itoa(r.BootWidth),

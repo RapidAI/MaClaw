@@ -16,6 +16,12 @@ var bubaoCreateTaskFn = func(a *App, args mcpCreateArgs) (mcpTaskView, error) {
 	return a.mcpCreateTask(context.Background(), args)
 }
 
+// bubaoSendCommandFn starts the first turn after an attachment upload. It is
+// separate from mcpSendCommand so the two-step flow can be tested offline.
+var bubaoSendCommandFn = func(a *App, projectPath, command string) (mcpTaskView, error) {
+	return a.mcpSendCommand(context.Background(), projectPath, command, "", "", false)
+}
+
 // MBot seams. They keep the routing tests offline and let a unit test prove
 // which bot was chosen without a Hub.
 var (
@@ -63,13 +69,14 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 // agent; empty means "create a new one". GrantID is required for a remote
 // device.
 type BubaoCreateTaskOptions struct {
-	Name         string `json:"name"`
-	Prompt       string `json:"prompt"`
-	Mode         string `json:"mode"`
-	WorkingDir   string `json:"working_dir,omitempty"`
-	Location     string `json:"location,omitempty"`
-	GrantID      string `json:"grant_id,omitempty"`
-	CloudAgentID string `json:"cloud_agent_id,omitempty"`
+	Name         string   `json:"name"`
+	Prompt       string   `json:"prompt"`
+	Mode         string   `json:"mode"`
+	WorkingDir   string   `json:"working_dir,omitempty"`
+	Location     string   `json:"location,omitempty"`
+	GrantID      string   `json:"grant_id,omitempty"`
+	CloudAgentID string   `json:"cloud_agent_id,omitempty"`
+	Attachments  []string `json:"attachments,omitempty"`
 }
 
 // BubaoCreateTask creates a task through the same function the MCP host
@@ -96,6 +103,21 @@ func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (
 // old path's watch registration, so cloud and remote tasks are reported the
 // same way local ones are.
 func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any, error) {
+	location := strings.ToLower(strings.TrimSpace(opts.Location))
+	if normalized, normalizeErr := mcpNormalizeLocation(mcpCreateArgs{
+		Location: opts.Location,
+		GrantID:  opts.GrantID,
+	}); normalizeErr == nil {
+		location = normalized
+	}
+	var transferWarnings []string
+	if location == mcpLocationCloud || location == mcpLocationRemoteDevice {
+		if len(opts.Attachments) > 0 {
+			files, warnings := bubaoCleanAttachmentPaths(opts.Attachments)
+			transferWarnings = warnings
+			return a.bubaoCreateRoutedTaskWithAttachments(opts, files, transferWarnings)
+		}
+	}
 	view, err := a.bubaoCreateTask(mcpCreateArgs{
 		Name:         strings.TrimSpace(opts.Name),
 		Prompt:       opts.Prompt,
@@ -112,10 +134,78 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 	if id := strings.TrimSpace(opts.CloudAgentID); id != "" {
 		result["cloud_agent_id"] = id
 	}
+	if warning := bubaoAttachmentWarnings(transferWarnings); warning != "" {
+		result["warning"] = warning
+	}
+	return result, nil
+}
+
+// bubaoCreateRoutedTaskWithAttachments creates the task first, uploads the
+// originals into the target's reachable space, then sends the first turn with
+// the local paths rewritten to the uploaded ones. An upload failure does not
+// kill the task: the prompt keeps the OCR excerpt and the warning reaches the
+// operator.
+func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, files, warnings []string) (map[string]any, error) {
+	location := strings.ToLower(strings.TrimSpace(opts.Location))
+	if normalized, normalizeErr := mcpNormalizeLocation(mcpCreateArgs{
+		Location: opts.Location,
+		GrantID:  opts.GrantID,
+	}); normalizeErr == nil {
+		location = normalized
+	}
+	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
+		Name:         strings.TrimSpace(opts.Name),
+		Prompt:       "",
+		Mode:         opts.Mode,
+		WorkingDir:   strings.TrimSpace(opts.WorkingDir),
+		Location:     strings.TrimSpace(opts.Location),
+		GrantID:      strings.TrimSpace(opts.GrantID),
+		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
+	}, opts.Prompt)
+	if err != nil {
+		return nil, err
+	}
+	replacements := map[string]string{}
+	var transferWarnings []string
+	if len(files) > 0 {
+		switch location {
+		case mcpLocationCloud:
+			instanceID, taskID, ok := mcpParseCloudAgentKey(view.ProjectPath)
+			if !ok {
+				transferWarnings = []string{"没有找到云端 Agent，附件没有上传"}
+			} else {
+				replacements, transferWarnings = a.bubaoTransferCloudAttachments(
+					instanceID,
+					bubaoAttachmentBatchID(taskID),
+					files,
+				)
+			}
+		case mcpLocationRemoteDevice:
+			replacements, transferWarnings = a.bubaoTransferRemoteAttachments(view.GrantID, view.ProjectPath, files)
+		}
+	}
+	allWarnings := append(warnings, transferWarnings...)
+	prompt := bubaoApplyAttachmentPaths(opts.Prompt, replacements)
+	prompt = bubaoApplyAttachmentFailures(prompt, opts.Attachments, replacements)
+	sent, sendErr := bubaoSendCommandFn(a, view.ProjectPath, prompt)
+	result := bubaoTaskMap(view)
+	if sendErr != nil {
+		result["failed"] = true
+		allWarnings = append(allWarnings, "首条指令没有发出去："+sendErr.Error())
+	} else {
+		result = bubaoTaskMap(sent)
+	}
+	if warning := bubaoAttachmentWarnings(allWarnings); warning != "" {
+		result["warning"] = warning
+	}
 	return result, nil
 }
 
 func (a *App) bubaoCreateTask(args mcpCreateArgs) (mcpTaskView, error) {
+	return a.bubaoCreateTaskWithGoal(args, args.Prompt)
+}
+
+func (a *App) bubaoCreateTaskWithGoal(args mcpCreateArgs, goal string) (mcpTaskView, error) {
 	args.WorkingDir = a.bubaoResolveCreateWorkingDir(args.Mode, args.WorkingDir, args.Location)
 	if strings.EqualFold(strings.TrimSpace(args.Location), mcpLocationLocal) ||
 		strings.TrimSpace(args.Location) == "" {
@@ -129,7 +219,7 @@ func (a *App) bubaoCreateTask(args mcpCreateArgs) (mcpTaskView, error) {
 	}
 	bubaoWatchTask(view.ProjectPath, view.Name)
 	// 用户当初的要求是结果的那把尺子。没有它，布宝无从判断这个结果够不够。
-	bubaoWatchGoal(view.ProjectPath, args.Prompt)
+	bubaoWatchGoal(view.ProjectPath, goal)
 	return view, nil
 }
 
@@ -157,13 +247,14 @@ func (a *App) bubaoResolveCreateWorkingDir(mode, workingDir, location string) st
 // BotName is matched against the signed-in account's bots. Create allows a
 // new bot when no match exists, and is always confirmed by the workbench.
 type BubaoMBotTaskRequest struct {
-	BotID       string `json:"bot_id,omitempty"`
-	BotName     string `json:"bot_name,omitempty"`
-	Create      bool   `json:"create,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	Text        string `json:"text"`
-	RequestID   string `json:"request_id,omitempty"`
+	BotID       string   `json:"bot_id,omitempty"`
+	BotName     string   `json:"bot_name,omitempty"`
+	Create      bool     `json:"create,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Text        string   `json:"text"`
+	RequestID   string   `json:"request_id,omitempty"`
+	Attachments []string `json:"attachments,omitempty"`
 }
 
 // BubaoRunMBotTask resolves the bot and sends the task. The send is
@@ -203,6 +294,7 @@ func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error)
 		if description == "" {
 			description = clipBubaoRunes(text, 200)
 		}
+		description = clipBubaoRunes(description, 500)
 		created, err := bubaoCreateBotFn(a, clipBubaoRunes(name, 40), description)
 		if err != nil {
 			return nil, err
@@ -217,6 +309,16 @@ func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error)
 	if requestID == "" {
 		requestID = "desktop-bot-bubao-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
+	files, cleanWarnings := bubaoCleanAttachmentPaths(req.Attachments)
+	warnings := append([]string{}, cleanWarnings...)
+	replacements := map[string]string{}
+	if len(files) > 0 {
+		var transferWarnings []string
+		replacements, transferWarnings = a.bubaoTransferMBotAttachments(botID, files)
+		warnings = append(warnings, transferWarnings...)
+	}
+	text = bubaoApplyAttachmentPaths(text, replacements)
+	text = bubaoApplyAttachmentFailures(text, req.Attachments, replacements)
 	resp, err := bubaoSendBotTaskFn(a, botID, text, "execute", requestID)
 	if err != nil {
 		return nil, err
@@ -224,12 +326,16 @@ func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error)
 	if resp != nil && strings.TrimSpace(resp.RequestID) != "" {
 		requestID = strings.TrimSpace(resp.RequestID)
 	}
-	return map[string]any{
+	result := map[string]any{
 		"bot_id":     botID,
 		"bot_name":   botName,
 		"request_id": requestID,
 		"location":   "mbot",
-	}, nil
+	}
+	if warning := bubaoAttachmentWarnings(warnings); warning != "" {
+		result["warning"] = warning
+	}
+	return result, nil
 }
 
 // BubaoStopTask stops a task through mcpStopTask.

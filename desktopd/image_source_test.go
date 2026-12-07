@@ -18,6 +18,7 @@ type pullDocker struct {
 	commands  []string
 	local     map[string]bool // local image names that exist
 	ids       map[string]string
+	live      map[string]bool // image ids that still exist on the daemon
 	noShell   map[string]bool // image ids whose /bin/sh is missing (contract cannot run)
 	buildErr  error
 	pullErr   error
@@ -28,7 +29,7 @@ type pullDocker struct {
 }
 
 func newPullDocker(local ...string) *pullDocker {
-	f := &pullDocker{local: map[string]bool{}}
+	f := &pullDocker{local: map[string]bool{}, live: map[string]bool{}}
 	for _, image := range local {
 		f.local[image] = true
 	}
@@ -46,10 +47,12 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.local[image] {
-			if id := f.ids[image]; id != "" {
-				return id, nil
+			id := f.ids[image]
+			if id == "" {
+				id = "sha256:" + strings.Repeat("a", 12)
 			}
-			return "sha256:" + strings.Repeat("a", 12), nil
+			f.live[id] = true
+			return id, nil
 		}
 		return "", errString("Error: No such image: " + image)
 	case args[0] == "pull":
@@ -79,9 +82,14 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 		// cannot even start the entrypoint, like the official redroid image.
 		f.mu.Lock()
 		shellLess := len(args) > 4 && f.noShell[args[4]]
+		// An image whose last tag was removed is gone for real.
+		gone := len(args) > 4 && args[4] != "" && !f.live[args[4]]
 		f.mu.Unlock()
 		if shellLess {
 			return "", errString(`docker: Error response from daemon: failed to create task: exec: "sh": executable file not found in $PATH`)
+		}
+		if gone {
+			return "", errString("docker: Error response from daemon: No such image: " + args[4])
 		}
 		return "missing startxfce4", f.contract
 	case args[0] == "build":
@@ -101,20 +109,44 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 			f.ids = map[string]string{}
 		}
 		f.ids[tag] = "sha256:" + strings.Repeat("b", 12)
+		f.live[f.ids[tag]] = true
 		return "", nil
 	case args[0] == "tag":
 		f.mu.Lock()
 		f.local[args[2]] = true
-		if f.ids != nil {
-			if id := f.ids[args[1]]; id != "" {
-				f.ids[args[2]] = id
-			}
+		if f.ids == nil {
+			f.ids = map[string]string{}
+		}
+		// The source of a tag is a name or a raw image id.
+		id := f.ids[args[1]]
+		if id == "" && strings.HasPrefix(args[1], "sha256:") {
+			id = args[1]
+		}
+		if id != "" {
+			f.ids[args[2]] = id
+			f.live[id] = true
 		}
 		f.mu.Unlock()
 		return "", nil
 	case args[0] == "rmi":
 		f.mu.Lock()
-		delete(f.local, args[len(args)-1])
+		name := args[len(args)-1]
+		id := f.ids[name]
+		delete(f.local, name)
+		delete(f.ids, name)
+		// Docker deletes an image whose last tag is removed.
+		if id != "" {
+			stillTagged := false
+			for _, other := range f.ids {
+				if other == id {
+					stillTagged = true
+					break
+				}
+			}
+			if !stillTagged {
+				delete(f.live, id)
+			}
+		}
 		f.mu.Unlock()
 		return "", nil
 	}
@@ -496,10 +528,10 @@ func TestShellLayerBuildPassesContractAndIsTagged(t *testing.T) {
 		t.Fatalf("thin-layer id was never contract-checked: %v", f.commands)
 	}
 	// Only the thin-layer id may be tagged, never the shell-less upstream.
-	if f.has("tag sha256:"+strings.Repeat("a", 12)) {
+	if f.has("tag sha256:" + strings.Repeat("a", 12)) {
 		t.Fatalf("the bare shell-less upstream id was tagged: %v", f.commands)
 	}
-	if !f.has("tag "+layer+" maclaw-redroid:12-"+strings.Repeat("b", 12)) {
+	if !f.has("tag " + layer + " maclaw-redroid:12-" + strings.Repeat("b", 12)) {
 		t.Fatalf("thin-layer generation was not pinned: %v", f.commands)
 	}
 	if !f.has("tag " + layer + " " + desktop.RedroidImage) {
@@ -521,6 +553,48 @@ func TestShellLayerBuildPassesContractAndIsTagged(t *testing.T) {
 	// The temporary build tag is dropped afterwards.
 	if !f.has("rmi maclaw-redroid-build:") {
 		t.Fatalf("temporary build tag was not removed: %v", f.commands)
+	}
+}
+
+// The thin layer must survive the removal of its scratch build tag. Docker
+// deletes an image whose last tag is removed, and the scratch tag is the only
+// name the freshly built layer has until the durable names are applied.
+// Dropping it too early loses the layer, the contract check then runs against
+// an id that no longer exists, and the Android image is never inventoried:
+// that is what kept a phone-type desktop from coming up on a host without a
+// local maclaw-redroid:12.
+func TestShellLayerSurvivesTheScratchTagRemoval(t *testing.T) {
+	f := newPullDocker()
+	f.noShell = map[string]bool{"sha256:" + strings.Repeat("a", 12): true}
+	if err := redroidService(f).installImage(context.Background(), desktop.RedroidImage); err != nil {
+		t.Fatalf("install = %v, commands = %v", err, f.commands)
+	}
+	layer := "sha256:" + strings.Repeat("b", 12)
+	rmiAt, localAt, pinAt := -1, -1, -1
+	for i, line := range f.commands {
+		if strings.HasPrefix(line, "rmi maclaw-redroid-build:") {
+			rmiAt = i
+		}
+		if line == "tag "+layer+" "+desktop.RedroidImage {
+			localAt = i
+		}
+		if strings.HasPrefix(line, "tag "+layer+" maclaw-redroid:12-") {
+			pinAt = i
+		}
+	}
+	if rmiAt < 0 || localAt < 0 || pinAt < 0 {
+		t.Fatalf("commands = %v", f.commands)
+	}
+	if rmiAt < localAt || rmiAt < pinAt {
+		t.Fatalf("the scratch tag was removed before the durable names existed: %v", f.commands)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.local[desktop.RedroidImage] {
+		t.Fatalf("%s was not inventoried: %v", desktop.RedroidImage, f.commands)
+	}
+	if !f.live[layer] {
+		t.Fatalf("the thin layer was deleted together with its scratch tag: %v", f.commands)
 	}
 }
 

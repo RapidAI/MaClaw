@@ -442,6 +442,8 @@ func (a *App) executeRemoteControl(op string, body json.RawMessage, grantIDs ...
 			return nil, errors.New("这个任务不在这台电脑的 Bot 里，无法接收附件")
 		}
 		return map[string]any{"task_dir": target.TaskDir, "bot_id": target.BotID, "node_id": target.NodeID}, nil
+	case "attach_write":
+		return a.remoteControlWriteAttachment(body)
 	case "fetch_file":
 		return a.remoteControlTaskFile(body)
 	case "watch_task":

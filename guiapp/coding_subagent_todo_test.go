@@ -930,7 +930,9 @@ func TestCodingAgentTodoChineseStatusAliases(t *testing.T) {
 }
 
 func TestPublishCodingAgentTodosSkipsUnchangedEmit(t *testing.T) {
-	userID := "desktop-user:todo-noop-emit"
+	// The workbench state is written next to the project path. A temp
+	// directory keeps the test from leaving a file in the repository.
+	userID := "desktop-user:" + t.TempDir()
 	h := &IMMessageHandler{}
 	items := []codingAgentTodoItem{{ID: "1", Content: "x", Status: codingAgentTodoInProgress}}
 	publishCodingAgentTodosToUI(h, userID, items)
@@ -1046,7 +1048,9 @@ func TestLocalBuildToolsIncludesTodoWrite(t *testing.T) {
 }
 
 func TestPublishCodingAgentTodosDebounced(t *testing.T) {
-	userID := "desktop-user:todo-debounce"
+	// The workbench state is written next to the project path. A temp
+	// directory keeps the test from leaving a file in the repository.
+	userID := "desktop-user:" + t.TempDir()
 	h := &IMMessageHandler{}
 	publishCodingAgentTodosToUI(h, userID, []codingAgentTodoItem{
 		{ID: "1", Content: "x", Status: codingAgentTodoInProgress},

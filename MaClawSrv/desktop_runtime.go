@@ -87,8 +87,12 @@ func (desktopRuntimeModule) Descriptor() agentruntime.ModuleDescriptor {
 // turn so the model is not offered a machine it does not have.
 func desktopRoomSayTool() agentruntime.ToolDefinition {
 	return agentruntime.ToolDefinition{
-		Name:        desktopToolName,
-		Description: "Post this turn's reply into the group room. Call action=say once. room is the room id in the person's message. message is your own short first-person reply. The room shows only this call. Ending text is not posted. Do not call any other action.",
+		Name: desktopToolName,
+		// The call posts a reply. The desktop name is a continuous tool,
+		// and an unclassified success is recorded as a look. This post is
+		// a change, so a second identical say still stops.
+		ChangesState: func(map[string]any) bool { return true },
+		Description:  "Post this turn's reply into the group room. Call action=say once. room is the room id in the person's message. message is your own short first-person reply. The room shows only this call. Ending text is not posted. Do not call any other action.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -108,15 +112,70 @@ func desktopRoomSayTool() agentruntime.ToolDefinition {
 // re-observation, and ending the whole turn on it threw away a run whose
 // work was already done (Bot 5, 2026-12-06: three posts were published
 // and the turn was killed by a repeated action=navigate).
+//
+// The restart ledger's non-mutating set is the authority for an action
+// name. A second, shorter list here used to omit shop_readback and the
+// other reads, so three identical reads were classified as a second commit
+// and the turn stopped. navigate and open_screen stay looks as well: the
+// same page or the same display is a re-observation, while a restart must
+// not replay them. script and cap_mcp stay looks because one action name
+// covers both a read and a write, and the guard cannot tell them apart.
+//
+// bash, computer, app_run, and publish are names execution already splits
+// per call. A shell command is a look only when SideEffect says that
+// command may run again. A step batch is a look only when none of its
+// steps click, type, or press. explore and check_posted are the recovery
+// gate's reads: they return before a fill or a submit. The action names
+// themselves stay side-effecting, so a restart and an impaired run do not
+// treat every bash, computer, or publish call as safe.
 func desktopCallIsObservation(args map[string]any) bool {
-	switch strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))) {
-	case "navigate", "probe", "screenshot", "script", "wait", "open_screen",
-		"file_read", "file_list", "clipboard_get", "app_probe", "app_list",
-		"window_list", "screen_info", "skill_list", "cap_list", "cap_skill",
-		"cap_mcp", "job_status", "job_list", "check_inbox":
+	action := strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))
+	if desktopObserveActions[action] {
 		return true
 	}
+	switch action {
+	case "navigate", "open_screen", "script", "cap_mcp":
+		return true
+	case "bash":
+		return !desktopbot.SideEffect("bash", desktopArg(args, "command"))
+	case "computer", "app_run":
+		return desktopStepBatchOnlyLooks(action, args)
+	case "publish":
+		return desktopPublishOnlyLooks(args)
+	}
 	return false
+}
+
+// desktopPublishOnlyLooks follows desktopRecoveryBefore. explore probes the
+// editor and check_posted reads the post list; both return before anything
+// is filled or submitted. A post, a retry, or a republish stays a change.
+// The same boolean reader is used, so a value execution ignores stays a change.
+func desktopPublishOnlyLooks(args map[string]any) bool {
+	if args == nil {
+		return false
+	}
+	return desktopArgBool(args, "explore") || desktopArgBool(args, "check_posted")
+}
+
+// desktopStepBatchOnlyLooks classifies the batch this action will run.
+// computer reads actions, steps, or one computer_action. app_run reads
+// steps only, which is the batch operateDesktop runs. A batch that does
+// not parse is a change: the caller did not show a read.
+func desktopStepBatchOnlyLooks(action string, args map[string]any) bool {
+	var raw any
+	switch action {
+	case "computer":
+		raw = desktopComputerActions(args)
+	default:
+		if args != nil {
+			raw = args["steps"]
+		}
+	}
+	steps, err := computeruse.ParseSteps(raw)
+	if err != nil || len(steps) == 0 {
+		return false
+	}
+	return computeruse.StepsOnlyObserve(steps)
 }
 
 func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRequest) ([]agentruntime.ToolDefinition, error) {
