@@ -379,7 +379,7 @@ export function BubaoBoardPanel({
                 <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
                 <span className="bubao-sched__name" title={row.action && row.action !== name ? row.action : undefined}>{name}</span>
                 <span className="bubao-sched__when" title={when}>{when}</span>
-                {next ? <span className="bubao-sched__next">{next}</span> : null}
+                {next ? <span className="bubao-sched__next" title={next}>{next}</span> : null}
                 <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(status, lang)}</span>
                 <span className="bubao-sched__actions">
                     <button

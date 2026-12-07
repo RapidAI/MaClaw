@@ -2265,7 +2265,12 @@
     font-weight: 600;
 }
 .bubao-sched__when {
-    flex: 0 0 auto;
+    /* 可以收缩：窄板上让名字和频率一起省略，行永远不横向溢出。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--theme-text-muted, #94a3b8);
     font-size: 0.786em;
     font-variant-numeric: tabular-nums;
@@ -2316,6 +2321,8 @@
 }
 @media (max-width: 820px) {
     .bubao-board { width: 220px; flex-basis: 220px; padding: 12px; }
+    /* 220px 的板装不下整行：下次执行只在宽板展示，行仍带 data-next 供测试。 */
+    .bubao-sched__next { display: none; }
 }
 [data-ai-theme='dark'] .bubao-confirm__card {
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);

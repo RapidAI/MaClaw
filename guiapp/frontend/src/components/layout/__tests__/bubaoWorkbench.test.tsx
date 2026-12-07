@@ -898,6 +898,33 @@ describe('布宝工作台', () => {
         expect(cancelSessionMock).not.toHaveBeenCalled();
     });
 
+    it('puts an interval ask on the minute grid instead of making a task', async () => {
+        // 2026-12-07 的事故：每10分钟列下进行中的任务状态 → 立刻起了一个
+        // 一次性普通任务。间隔式定时必须落在调度器上：间隔占第 7 参，
+        // 时钟只作锚点，间隔任务把锚点交给调度器的午夜网格。
+        renderDesk();
+        await openWorkbench();
+        sendDraft('每10分钟列下进行中的任务状态');
+        const row = await taskByGoal('每10分钟列下进行中的任务状态');
+        expect(row).toHaveAttribute('data-status', '待处理');
+        expect(row.getAttribute('data-hour')).toBeNull();
+        await waitFor(() => expect(createScheduledTaskMock).toHaveBeenCalledWith(
+            '每10分钟列下进行中的任务状态',
+            '每10分钟列下进行中的任务状态',
+            0,
+            0,
+            -1,
+            -1,
+            10,
+            '',
+            '',
+            'process',
+        ));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(replyText()).toContain('每10分钟');
+        expect(replyText()).toContain('排好了');
+    });
+
     it('shows 已完成 when the catalog task finishes', async () => {
         const { showCatalog } = renderDesk();
         await openWorkbench();

@@ -147,6 +147,20 @@ function weekdayName(day: number, lang?: string): string {
     return table[day] || "";
 }
 
+/** 间隔行的星期/几号限定（Go FormatSchedule 的 day 段）。间隔 cadence 已经
+ * 说了「每」，这里的星期名不再加「每」。 */
+function bubaoScheduleDayText(row: BubaoScheduleRow, lang?: string): string {
+    const parts: string[] = [];
+    if (row.dayOfMonth > 0) {
+        parts.push(localizeText(lang, `day ${row.dayOfMonth}`, `每月${row.dayOfMonth}号`, `每月${row.dayOfMonth}號`));
+    }
+    if (row.dayOfWeek >= 0 && row.dayOfWeek <= 6) {
+        const name = weekdayName(row.dayOfWeek, lang);
+        if (name) parts.push(name);
+    }
+    return parts.join(" ");
+}
+
 /** What the schedule repeats as: 每10分钟 / 每天 08:30 / 每周一 08:30. The
  * same shapes the schedule panel and the Go FormatSchedule print. */
 export function bubaoScheduleWhen(row: BubaoScheduleRow, lang?: string): string {
@@ -156,13 +170,20 @@ export function bubaoScheduleWhen(row: BubaoScheduleRow, lang?: string): string 
         // An anchor that lands on the interval grid is the same instants as
         // the bare cadence; naming it adds nothing (matches the Go rule).
         const onGrid = row.intervalMinutes % 1440 === 0 || (row.hour * 60 + row.minute) % row.intervalMinutes === 0;
-        if (onGrid) return base;
-        return localizeText(
-            lang,
-            `${base} (from ${time})`,
-            `${base}（从 ${time} 起）`,
-            `${base}（從 ${time} 起）`,
-        );
+        let text = base;
+        if (!onGrid) {
+            text = localizeText(
+                lang,
+                `${base} (from ${time})`,
+                `${base}（从 ${time} 起）`,
+                `${base}（從 ${time} 起）`,
+            );
+        }
+        // Go 的 FormatSchedule 把星期/几号附在 cadence 之后；间隔 cadence 已经
+        // 说了「每」，这里的星期名不再加「每」。day 本身已按语言渲染，直接拼接。
+        const day = bubaoScheduleDayText(row, lang);
+        if (day) text = `${text} ${day}`;
+        return text;
     }
     const oneTime = !!row.startDate && !!row.endDate && row.startDate === row.endDate;
     if (oneTime) {
