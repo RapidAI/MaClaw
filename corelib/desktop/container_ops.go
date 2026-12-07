@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
 const (
@@ -250,45 +252,6 @@ func PublicURL(raw string) (string, error) {
 	return raw, nil
 }
 
-// DuckDuckGoURL is the HTML search page fetched from inside the container.
-func DuckDuckGoURL(query string) (string, error) {
-	query, err := searchQueryValue(query)
-	if err != nil {
-		return "", err
-	}
-	return "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(query), nil
-}
-
-// BingSearchURL builds the Bing HTML search page URL for a query.
-func BingSearchURL(query string) (string, error) {
-	query, err := searchQueryValue(query)
-	if err != nil {
-		return "", err
-	}
-	return "https://www.bing.com/search?q=" + url.QueryEscape(query), nil
-}
-
-// BaiduSearchURL builds the Baidu HTML search page URL for a query.
-func BaiduSearchURL(query string) (string, error) {
-	query, err := searchQueryValue(query)
-	if err != nil {
-		return "", err
-	}
-	return "https://www.baidu.com/s?wd=" + url.QueryEscape(query), nil
-}
-
-// searchQueryValue checks one search query and returns the text that goes on
-// the request line. An empty query, a line break or NUL byte, and a query
-// past the length cap are refused. The query is not shortened into a
-// different query to make it fit.
-func searchQueryValue(query string) (string, error) {
-	query = strings.TrimSpace(query)
-	if query == "" || strings.ContainsAny(query, "\r\n\x00") || len(query) > 500 {
-		return "", fmt.Errorf("%w: query is empty", ErrInvalid)
-	}
-	return query, nil
-}
-
 const curlMarker = "\n__MACLAW_HTTP__"
 
 // CurlGetArgs fetches one URL with the container's curl. The container
@@ -301,14 +264,20 @@ func CurlGetArgs(container, rawURL string, maxBytes int) ([]string, error) {
 	if maxBytes < 1 {
 		maxBytes = HTTPBodyMax
 	}
-	return []string{
+	args := []string{
 		"exec", container, "curl", "-sS", "-L",
 		"--max-time", "25",
 		"--max-filesize", strconv.Itoa(maxBytes),
-		"-A", "Mozilla/5.0",
 		"-w", curlMarker + "%{http_code} %{content_type}",
-		"--", rawURL,
-	}, nil
+	}
+	// The fetch must look like a browser navigation. The truncated
+	// "Mozilla/5.0" agent loses the DuckDuckGo HTML results entirely: the
+	// page answers, but no result link is in it, so a search through this
+	// container read as "no results".
+	for _, header := range websearch.BrowserHeaderLines() {
+		args = append(args, "-H", header)
+	}
+	return append(args, "--", rawURL), nil
 }
 
 // SplitCurl separates a curl body from the status marker written by CurlGetArgs.
@@ -344,208 +313,15 @@ func CapTail(text string, max int) string {
 }
 
 var (
-	ddgResult    = regexp.MustCompile(`(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>`)
 	tagPattern   = regexp.MustCompile(`(?s)<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>`)
 	spacePattern = regexp.MustCompile(`[ \t]+`)
 	blankPattern = regexp.MustCompile(`\n{3,}`)
 )
 
-var (
-	bingResult = regexp.MustCompile(`(?is)<h2[^>]*>\s*<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>\s*</h2>`)
-	bingAlgo   = regexp.MustCompile(`(?is)<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>`)
-	bingAnchor = regexp.MustCompile(`(?is)<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>`)
-
-	baiduResult = regexp.MustCompile(`(?is)<div[^>]*class="[^"]*\bresult\b[^"]*"[^>]*>(.*?)</div>`)
-	baiduTitle  = regexp.MustCompile(`(?is)<h3[^>]*class="[^"]*\bt\b[^"]*"[^>]*>(.*?)</h3>`)
-	baiduAnchor = regexp.MustCompile(`(?is)<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>`)
-)
-
-// bingChromePaths are the Bing paths that lead back into Bing's own result
-// machinery instead of to a result page.
-var bingChromePaths = map[string]bool{
-	"/": true, "/ck": true, "/search": true, "/images": true, "/videos": true,
-	"/news": true, "/maps": true, "/aclick": true, "/preferences": true,
-	"/flac": true, "/copilotsearch": true,
-}
-
 // SearchHit is one result read from a search page fetched in the container.
 type SearchHit struct {
 	Title string
 	URL   string
-}
-
-// ParseDuckDuckGo reads result links from the DuckDuckGo HTML page.
-func ParseDuckDuckGo(page string) []SearchHit {
-	matches := ddgResult.FindAllStringSubmatch(page, 20)
-	hits := make([]SearchHit, 0, len(matches))
-	seen := map[string]bool{}
-	for _, match := range matches {
-		link := cleanSearchURL(html.UnescapeString(match[1]))
-		title := strings.TrimSpace(spacePattern.ReplaceAllString(stripTags(html.UnescapeString(match[2])), " "))
-		if link == "" || title == "" || seen[link] {
-			continue
-		}
-		if parsed, err := url.Parse(link); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			continue
-		}
-		seen[link] = true
-		hits = append(hits, SearchHit{Title: title, URL: link})
-	}
-	return hits
-}
-
-// ParseBing reads result links from a Bing HTML search page.
-func ParseBing(page string) []SearchHit {
-	hits := make([]SearchHit, 0, 20)
-	seen := map[string]bool{}
-	add := func(rawURL, rawTitle string) {
-		if len(hits) >= 20 {
-			return
-		}
-		link := bingResultURL(rawURL)
-		title := searchHitTitle(rawTitle)
-		if link == "" || title == "" || seen[link] {
-			return
-		}
-		seen[link] = true
-		hits = append(hits, SearchHit{Title: title, URL: link})
-	}
-	// The result title sits in the heading of the result block.
-	for _, match := range bingResult.FindAllStringSubmatch(page, 40) {
-		add(match[1], match[2])
-	}
-	// A result block without a heading still carries its link.
-	for _, block := range bingAlgo.FindAllString(page, 40) {
-		anchor := bingAnchor.FindStringSubmatch(block)
-		if anchor == nil {
-			continue
-		}
-		add(anchor[1], anchor[2])
-	}
-	return hits
-}
-
-// ParseBaidu reads result links from a Baidu HTML search page.
-func ParseBaidu(page string) []SearchHit {
-	hits := make([]SearchHit, 0, 20)
-	seen := map[string]bool{}
-	add := func(rawURL, rawTitle string) {
-		if len(hits) >= 20 {
-			return
-		}
-		link := baiduResultURL(rawURL)
-		title := searchHitTitle(rawTitle)
-		if link == "" || title == "" || seen[link] {
-			return
-		}
-		seen[link] = true
-		hits = append(hits, SearchHit{Title: title, URL: link})
-	}
-	// A result block holds the title link and its abstract.
-	for _, block := range baiduResult.FindAllString(page, 40) {
-		anchor := baiduAnchor.FindStringSubmatch(block)
-		if anchor == nil {
-			continue
-		}
-		add(anchor[1], anchor[2])
-	}
-	// A result title heading on its own is read as well.
-	for _, block := range baiduTitle.FindAllString(page, 40) {
-		anchor := baiduAnchor.FindStringSubmatch(block)
-		if anchor == nil {
-			continue
-		}
-		add(anchor[1], anchor[2])
-	}
-	return hits
-}
-
-// searchHitTitle reads the visible text of one result anchor.
-func searchHitTitle(raw string) string {
-	return strings.TrimSpace(spacePattern.ReplaceAllString(stripTags(html.UnescapeString(raw)), " "))
-}
-
-// bingResultURL turns one href from a Bing result page into an absolute
-// page URL. A relative href resolves against the Bing host. A link that
-// points back into Bing's own machinery is not a result.
-func bingResultURL(raw string) string {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
-	if raw == "" {
-		return ""
-	}
-	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "mailto:") {
-		return ""
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	if parsed.Scheme == "" {
-		base, err := url.Parse("https://www.bing.com")
-		if err != nil {
-			return ""
-		}
-		parsed = base.ResolveReference(parsed)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return ""
-	}
-	if bingInternalLink(parsed) {
-		return ""
-	}
-	return parsed.String()
-}
-
-// bingInternalLink reports whether a resolved link points back into Bing's
-// own chrome instead of at a result page.
-func bingInternalLink(parsed *url.URL) bool {
-	host := strings.ToLower(parsed.Hostname())
-	if host != "bing.com" && !strings.HasSuffix(host, ".bing.com") {
-		return false
-	}
-	path := strings.TrimRight(strings.ToLower(parsed.Path), "/")
-	if path == "" {
-		path = "/"
-	}
-	if bingChromePaths[path] {
-		return true
-	}
-	return strings.HasPrefix(path, "/ck/")
-}
-
-// baiduResultURL keeps one href from a Baidu result page as it is written.
-// Baidu links are redirect links, so the target behind them is not resolved
-// here.
-func baiduResultURL(raw string) string {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
-	if raw == "" {
-		return ""
-	}
-	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "mailto:") {
-		return ""
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
-		return ""
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return ""
-	}
-	return raw
-}
-
-func cleanSearchURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	if target := parsed.Query().Get("uddg"); target != "" {
-		return target
-	}
-	return raw
 }
 
 // HTMLText drops scripts, styles, and tags. It is the page text a fetch returns.

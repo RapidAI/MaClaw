@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
@@ -131,6 +133,144 @@ func TestDesktopSearchWithoutAStoredStrategyUsesBingFirst(t *testing.T) {
 	}
 	if !strings.Contains(pageCalls[0], "bing.com") || !strings.Contains(pageCalls[1], "baidu.com") {
 		t.Fatalf("page calls = %#v", pageCalls)
+	}
+}
+
+func TestDesktopSearchReadsTheRuntimeEnginePage(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	var pageCalls []string
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		pageCalls = append(pageCalls, rawURL)
+		if strings.Contains(rawURL, "bing.com") {
+			return `<ol id="b_results"><li class="b_algo"><h2><a href="https://go.dev/">The Go Programming Language</a></h2></li></ol>`, 200, "text/html", nil
+		}
+		return "<html></html>", 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if !strings.Contains(out, "https://go.dev/") {
+		t.Fatalf("output = %q", out)
+	}
+	// The container must ask the page the runtime asks, so both stacks read
+	// the same markup.
+	if len(pageCalls) == 0 || !strings.Contains(pageCalls[0], "cn.bing.com") {
+		t.Fatalf("page calls = %#v", pageCalls)
+	}
+}
+
+func TestDesktopSearchReportsAFailedSearch(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(context.Context, string, string, string) (string, int, string, error) {
+		return "", 0, "", fmt.Errorf("proxy refused the connection")
+	}
+
+	_, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err == nil {
+		t.Fatal("a search that could not run must be an error, not an empty result set")
+	}
+	if !strings.Contains(err.Error(), "proxy refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "no results") {
+		t.Fatalf("a failed search must not read as an empty result set: %v", err)
+	}
+}
+
+func TestDesktopSearchSurfacesTheWakeFault(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(context.Context, string, string, string) (string, int, string, error) {
+		return "", 0, "", desktopbot.AsleepError{}
+	}
+
+	_, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err == nil {
+		t.Fatal("a sleeping desktop must be an error")
+	}
+	if !strings.Contains(err.Error(), "系统故障") {
+		t.Fatalf("the wake fault must reach the caller: %v", err)
+	}
+	if strings.Contains(err.Error(), "no results") {
+		t.Fatalf("a sleeping desktop must not read as an empty result set: %v", err)
+	}
+}
+
+func TestDesktopSearchNamesTheSecurityCheck(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		if strings.Contains(rawURL, "baidu.com") {
+			return "<html><head><title>百度安全验证</title></head><body>captcha</body></html>", 200, "text/html", nil
+		}
+		return "<html></html>", 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if !strings.Contains(out, "blocked") {
+		t.Fatalf("output = %q", out)
+	}
+	if strings.Contains(out, "returned no results") {
+		t.Fatalf("a blocked page must not read as an empty result set: %q", out)
+	}
+}
+
+func TestDesktopSearchNamesALayoutDrift(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		if strings.Contains(rawURL, "bing.com") {
+			return `<ol id="b_results"><li class="b_something_else"></li></ol>`, 200, "text/html", nil
+		}
+		return "<html></html>", 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if !strings.Contains(out, "layout changed") {
+		t.Fatalf("output = %q", out)
+	}
+	if strings.Contains(out, "returned no results") {
+		t.Fatalf("a page that could not be read must not read as an empty result set: %q", out)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
@@ -32,6 +33,31 @@ type desktopSearchEngine struct {
 	baseURL   string
 }
 
+// desktopSearchAttempt is what one engine answered. Telling "the page
+// carried no results" apart from "the page could not be read" is the whole
+// point of this struct: a bot that cannot tell them apart tells the person
+// that the web has nothing about the question, even when the search never
+// ran.
+type desktopSearchAttempt struct {
+	hits    []desktop.SearchHit
+	source  string
+	status  int
+	blocked bool
+	drift   bool
+	err     error
+}
+
+// desktopSearchRun holds what the engines answered so far.
+type desktopSearchRun struct {
+	query      string
+	status     int
+	blocked    bool
+	drift      bool
+	engineName string
+	lastErr    error
+	wakeErr    error
+}
+
 // desktopSearch runs the owner's configured engines in order. The free HTML
 // engines are fetched through the desktop network — the bot's own network,
 // the one its proxy mode shapes — while a paid engine is called directly
@@ -39,37 +65,86 @@ type desktopSearchEngine struct {
 //
 // The first engine that answers wins: a paid engine that the owner paid
 // for must not sit behind a free engine that already returned hits.
+//
+// A search that could not run is an error, not an empty result set.
 func desktopSearch(ctx context.Context, tenantID, userID, query string) (string, error) {
 	engines := desktopSearchEngines(tenantID, userID)
+	run := &desktopSearchRun{query: query}
 	tried := make(map[string]bool, len(engines))
-	status := 0
 	for _, engine := range engines {
 		tried[engine.id] = true
-		hits, source, engineStatus, err := desktopSearchWithEngine(ctx, tenantID, userID, query, engine)
-		if engineStatus > 0 {
-			status = engineStatus
+		if text, done := run.record(engine, desktopSearchWithEngine(ctx, tenantID, userID, query, engine)); done {
+			return text, nil
 		}
-		if err != nil || len(hits) == 0 {
-			continue
-		}
-		return formatDesktopSearchResults(query, hits, source), nil
 	}
 	// The legacy path stays the last resort, so a search never gets worse
 	// than it was before the search engines could be configured.
 	if !tried["duckduckgo"] {
 		engine := desktopSearchEngine{id: "duckduckgo", name: "DuckDuckGo", transport: corelib.WebSearchTransportHTTPHTML}
-		hits, source, engineStatus, err := desktopSearchWithEngine(ctx, tenantID, userID, query, engine)
-		if engineStatus > 0 {
-			status = engineStatus
-		}
-		if err == nil && len(hits) > 0 {
-			return formatDesktopSearchResults(query, hits, source), nil
+		if text, done := run.record(engine, desktopSearchWithEngine(ctx, tenantID, userID, query, engine)); done {
+			return text, nil
 		}
 	}
-	if status > 0 {
-		return fmt.Sprintf("Search %q returned no results from this desktop's network (HTTP %d).", query, status), nil
+	// Every engine failed. Say why instead of reporting an empty result
+	// set: "no results" reads as "the web has nothing about this", and the
+	// bot then reports that to the person.
+	if run.wakeErr != nil {
+		return "", run.wakeErr
 	}
-	return fmt.Sprintf("Search %q returned no results from this desktop's network.", query), nil
+	if run.lastErr != nil {
+		return "", fmt.Errorf("search failed on this desktop's network: %w", run.lastErr)
+	}
+	if run.blocked {
+		return fmt.Sprintf("Search %q was blocked by %s's security check on this desktop's network (HTTP %d). The engine answered with a check page, not with results.", run.query, run.engineName, run.status), nil
+	}
+	if run.drift {
+		return fmt.Sprintf("Search %q reached %s on this desktop's network (HTTP %d), but no result could be read from the page it returned. The engine's page layout changed, so this search cannot answer the question.", run.query, run.engineName, run.status), nil
+	}
+	if run.status > 0 {
+		return fmt.Sprintf("Search %q returned no results from this desktop's network (HTTP %d).", run.query, run.status), nil
+	}
+	return fmt.Sprintf("Search %q returned no results from this desktop's network.", run.query), nil
+}
+
+// record folds one engine's answer into the run. It returns the result text
+// when an engine answered with hits.
+func (r *desktopSearchRun) record(engine desktopSearchEngine, attempt desktopSearchAttempt) (string, bool) {
+	if attempt.status > 0 {
+		r.status = attempt.status
+	}
+	switch {
+	case attempt.err != nil:
+		// A sleeping desktop is a system fault, not a failed search. It
+		// must reach the caller as an error so the fault text and the wake
+		// hint survive.
+		if desktopbot.IsDesktopAsleep(attempt.err) || desktopbot.IsWaking(attempt.err) ||
+			strings.Contains(attempt.err.Error(), desktopbot.WakeSystemFault) {
+			if r.wakeErr == nil {
+				r.wakeErr = desktopbot.AsWakeFault(attempt.err)
+			}
+			return "", false
+		}
+		if r.lastErr == nil {
+			r.lastErr = attempt.err
+		}
+		return "", false
+	case attempt.blocked:
+		r.blocked = true
+		if r.engineName == "" {
+			r.engineName = engine.name
+		}
+		return "", false
+	case attempt.drift:
+		r.drift = true
+		if r.engineName == "" {
+			r.engineName = engine.name
+		}
+		return "", false
+	case len(attempt.hits) == 0:
+		return "", false
+	default:
+		return formatDesktopSearchResults(r.query, attempt.hits, attempt.source), true
+	}
 }
 
 // desktopSearchEngines is the engine list of one bot turn. A stored strategy
@@ -126,47 +201,85 @@ func desktopSearchEngineName(engineID string) string {
 // desktopSearchWithEngine runs one engine. The source string names where the
 // hits came from: the desktop network for a free engine, the engine itself
 // for a paid API call.
-func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string, engine desktopSearchEngine) ([]desktop.SearchHit, string, int, error) {
+func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string, engine desktopSearchEngine) desktopSearchAttempt {
 	if engine.transport == corelib.WebSearchTransportAPI {
 		hits, err := desktopAPIEngineSearch(ctx, query, engine)
-		return hits, engine.name, 0, err
+		if err != nil {
+			return desktopSearchAttempt{err: err}
+		}
+		return desktopSearchAttempt{hits: hits, source: engine.name}
 	}
 	link, err := desktopSearchPageURL(engine.id, query)
 	if err != nil {
-		return nil, engine.name, 0, err
+		return desktopSearchAttempt{err: err}
 	}
 	body, status, _, err := desktopContainerHTTP(ctx, tenantID, userID, link)
 	if err != nil {
-		return nil, "this desktop's network", status, err
+		return desktopSearchAttempt{status: status, err: err}
 	}
-	return desktopParseSearchPage(engine.id, body), "this desktop's network", status, nil
+	if websearch.BodyContainsAntiBotMarker([]byte(body)) {
+		return desktopSearchAttempt{status: status, blocked: true, source: "this desktop's network"}
+	}
+	hits := desktopParseSearchPage(engine.id, body)
+	if len(hits) == 0 && desktopSearchPageHasResults(engine.id, body) {
+		// The page carried a result section, but no result could be read
+		// from it. The engine's markup moved; the search did not run.
+		return desktopSearchAttempt{status: status, drift: true, source: "this desktop's network"}
+	}
+	return desktopSearchAttempt{hits: hits, status: status, source: "this desktop's network"}
 }
 
-// desktopSearchPageURL is the HTML search page of one free engine.
+// desktopSearchPageURL is the HTML search page of one free engine. It is the
+// page the runtime searches, so both stacks read the same markup.
 func desktopSearchPageURL(engineID, query string) (string, error) {
 	switch engineID {
 	case "bing_cn":
-		return desktop.BingSearchURL(query)
+		return websearch.BingSearchURL(query, desktopSearchMaxResults)
 	case "baidu":
-		return desktop.BaiduSearchURL(query)
+		return websearch.BaiduSearchURL(query, desktopSearchMaxResults)
 	case "duckduckgo":
-		return desktop.DuckDuckGoURL(query)
+		return websearch.DuckDuckGoSearchURL(query, desktopSearchMaxResults)
 	default:
 		return "", fmt.Errorf("search engine %s has no html search page", engineID)
 	}
 }
 
-// desktopParseSearchPage reads the result links of one free engine page.
+// desktopParseSearchPage reads one engine page with the parser the runtime
+// uses. The two parsers drifted apart before: the runtime read the engine's
+// own result markup, the container read a different page with its own rules,
+// and the bot reported "no results".
 func desktopParseSearchPage(engineID, page string) []desktop.SearchHit {
+	var results []websearch.SearchResult
 	switch engineID {
 	case "bing_cn":
-		return desktop.ParseBing(page)
+		results = websearch.ParseBingResultsHTML(page, desktopSearchMaxResults)
 	case "baidu":
-		return desktop.ParseBaidu(page)
+		results = websearch.ParseBaiduResultsHTML(page, desktopSearchMaxResults)
 	case "duckduckgo":
-		return desktop.ParseDuckDuckGo(page)
+		results = websearch.ParseDuckDuckGoResultsHTML(page, desktopSearchMaxResults)
 	default:
 		return nil
+	}
+	hits := make([]desktop.SearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, desktop.SearchHit{Title: result.Title, URL: result.URL})
+	}
+	return hits
+}
+
+// desktopSearchPageHasResults reports whether the page is a result page at
+// all. A result page with no readable result means the engine's markup
+// moved, not that the web has nothing about the query.
+func desktopSearchPageHasResults(engineID, page string) bool {
+	switch engineID {
+	case "bing_cn":
+		return strings.Contains(page, "id=\"b_results\"")
+	case "baidu":
+		return strings.Contains(page, "class=\"result")
+	case "duckduckgo":
+		return strings.Contains(page, "class=\"result__a\"") || strings.Contains(page, "result-link")
+	default:
+		return false
 	}
 }
 

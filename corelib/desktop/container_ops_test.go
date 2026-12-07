@@ -84,11 +84,20 @@ func TestBashAndCurlStayInTheContainerArgv(t *testing.T) {
 	}
 }
 
-func TestDuckDuckGoResultsComeFromThePage(t *testing.T) {
-	page := `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1">Example <b>Page</b></a>`
-	hits := ParseDuckDuckGo(page)
-	if len(hits) != 1 || hits[0].URL != "https://example.com/a" || hits[0].Title != "Example Page" {
-		t.Fatalf("hits=%#v", hits)
+func TestTheContainerFetchLooksLikeABrowser(t *testing.T) {
+	args, err := CurlGetArgs("maclaw-desktop-1", "https://example.com/a", 100)
+	if err != nil {
+		t.Fatalf("CurlGetArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)") {
+		t.Fatalf("the fetch is not a browser one: %v", args)
+	}
+	if !strings.Contains(joined, "Accept-Language:") {
+		t.Fatalf("the fetch carries no language header: %v", args)
+	}
+	if args[len(args)-1] != "https://example.com/a" {
+		t.Fatalf("the url must stay the last argument: %v", args)
 	}
 	text := HTMLText("<style>x</style><p>Hello</p><script>no</script>")
 	if strings.Contains(text, "no") || !strings.Contains(text, "Hello") {
