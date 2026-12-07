@@ -240,6 +240,10 @@ export interface StewardReport {
     conclusion?: string;
     /** 这一轮交付的文件。 */
     attachments?: StewardAttachment[];
+    /** 一共交付了多少个（列出来的可能只有前面这些）。 */
+    attachmentsTotal?: number;
+    /** 文件太多没列全：卡片上得说清楚还剩几个。 */
+    attachmentsTruncated?: boolean;
     /** 这是补发的富汇报（结论 + 完整回答 + 产出物）。 */
     enriched?: boolean;
     /** 到达时间戳（毫秒）。 */
@@ -264,6 +268,8 @@ interface StewardReportPayload {
     body?: unknown;
     conclusion?: unknown;
     attachments?: unknown;
+    attachments_total?: unknown;
+    attachments_truncated?: unknown;
     enriched?: unknown;
 }
 
@@ -322,6 +328,8 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
     const projectPath = stewardReportField(source.project_path);
     const reason = stewardReportField(source.reason);
     if (!projectPath || !reason) return null;
+    const attachments = stewardReportAttachments(source.attachments);
+    const attachmentsTotal = stewardReportNumber(source.attachments_total);
     return {
         projectPath,
         name: stewardReportField(source.name),
@@ -336,7 +344,9 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
         gap: stewardReportField(source.gap),
         body: stewardReportField(source.body),
         conclusion: stewardReportField(source.conclusion),
-        attachments: stewardReportAttachments(source.attachments),
+        attachments,
+        attachmentsTotal: attachmentsTotal || attachments.length,
+        attachmentsTruncated: source.attachments_truncated === true,
         enriched: source.enriched === true,
         at: Date.now(),
         key: "",
@@ -379,15 +389,6 @@ export function stewardReportKey(report: StewardReport): string {
     return path + "|" + report.runId + "|" + report.reason;
 }
 
-/** 接住一条汇报。返回 true 表示这是一条新汇报。
- *
- * 落在模块级状态里，不在组件里：工作台关掉时组件不挂载，那段时间的汇报
- * 不能跟着一起没了。
- *
- * 「是不是新的」和「收下它」必须合成一件事：拆成两次调用时，调用顺序就成
- * 了隐式契约 —— 先问后收，顺序一颠倒，未读角标会静默地再也不涨。
- * 同一条汇报被前端重复投递不算新的（后端已按 run+reason 去重过，这里是
- * 第二道保险）；没带任务目录的汇报一律不收。 */
 /** 同一件事的补充：结论、完整回答、产出物。
  *
  * 后端先发状态，再补发富汇报：同一个任务、同一轮、同一个原因。第二条
@@ -399,6 +400,9 @@ function mergeStewardReport(base: StewardReport, next: StewardReport): StewardRe
     if (next.body) merged.body = next.body;
     if (next.conclusion) merged.conclusion = next.conclusion;
     if (next.attachments?.length) merged.attachments = next.attachments;
+    // 产出物的总数也一起带过来：状态那条没有它，只有富汇报知道一共几个。
+    if (next.attachmentsTotal) merged.attachmentsTotal = next.attachmentsTotal;
+    if (next.attachmentsTruncated) merged.attachmentsTruncated = next.attachmentsTruncated;
     if (next.summary) merged.summary = next.summary;
     if (next.gap) merged.gap = next.gap;
     if (next.history?.length) merged.history = next.history;
@@ -408,6 +412,15 @@ function mergeStewardReport(base: StewardReport, next: StewardReport): StewardRe
     return merged;
 }
 
+/** 接住一条汇报。返回 true 表示这是一条新汇报。
+ *
+ * 落在模块级状态里，不在组件里：工作台关掉时组件不挂载，那段时间的汇报
+ * 不能跟着一起没了。
+ *
+ * 「是不是新的」和「收下它」必须合成一件事：拆成两次调用时，调用顺序就成
+ * 了隐式契约 —— 先问后收，顺序一颠倒，未读角标会静默地再也不涨。
+ * 同一条汇报被前端重复投递不算新的（后端已按 run+reason 去重过，这里是
+ * 第二道保险）；没带任务目录的汇报一律不收。 */
 export function acceptStewardReport(report: StewardReport): boolean {
     const path = (report.projectPath || "").trim();
     if (!path) return false;
@@ -553,9 +566,11 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
 export function stewardReportSentence(report: StewardReport, lang?: string): string {
     const sentence = stewardReportStatusSentence(report, lang);
     if (!sentence) return "";
-    const body = (report.text || "").trim();
-    if (!body) return sentence;
-    return sentence + "\n" + body;
+    // 结论优先：那是布宝自己写的人话。结论还在路上（只有状态那一条）时，
+    // 先用任务自己那一句结果顶着。
+    const detail = (report.conclusion || report.text || "").trim();
+    if (!detail) return sentence;
+    return sentence + "\n" + detail;
 }
 
 /** 这些结局要人管。

@@ -32,6 +32,10 @@ export interface BubaoChatReport {
     body?: string;
     /** 这一轮交付的文件。 */
     attachments?: StewardAttachment[];
+    /** 一共交付了多少个（列出来的可能只有前面这些）。 */
+    attachmentsTotal?: number;
+    /** 文件太多没列全：卡片上得说清楚还剩几个。 */
+    attachmentsTruncated?: boolean;
 }
 
 export interface BubaoChatMessage {
@@ -55,6 +59,14 @@ type Listener = () => void;
 
 let messages: BubaoChatMessage[] = [];
 let archived: BubaoChatMessage[] = [];
+/** 已经说过的汇报（按去重键）。
+ *
+ * 清屏把气泡清掉了，但这条汇报用户早就听过了：后端补发的富汇报不该把它
+ * 原样复活 —— 清屏就是清屏。键留在记忆里，气泡走了键还在。 */
+const spokenReportKeys: string[] = [];
+const spokenReportKeySet = new Set<string>();
+/** 键的记忆有上限：留太多也没用，早期的汇报就当没说过。 */
+const SPOKEN_REPORT_KEYS_CAP = 200;
 /** 清屏置位：连静态欢迎气泡一起清掉，置位后欢迎语不再回来（重启才复位）。 */
 let cleared = false;
 let seq = 0;
@@ -177,8 +189,24 @@ export function upsertBubaoChatReport(report: BubaoChatReport, text: string): nu
             updateBubaoChatMessage(archivedRow.id, text, { report });
             return archivedRow.id;
         }
+        // 气泡已经被清屏清掉了，而这条汇报用户早就听过了：补发的富汇报
+        // 不该把它原样复活。清屏就是清屏。
+        if (spokenReportKeySet.has(key)) return -1;
     }
-    return appendBubaoChatMessage("assistant", text, report);
+    const id = appendBubaoChatMessage("assistant", text, report);
+    if (key) rememberSpokenReportKey(key);
+    return id;
+}
+
+/** 记住这条汇报说过了：清屏之后也不许它原样回来。 */
+function rememberSpokenReportKey(key: string) {
+    if (!key || spokenReportKeySet.has(key)) return;
+    spokenReportKeySet.add(key);
+    spokenReportKeys.push(key);
+    if (spokenReportKeys.length > SPOKEN_REPORT_KEYS_CAP) {
+        const dropped = spokenReportKeys.shift();
+        if (dropped) spokenReportKeySet.delete(dropped);
+    }
 }
 
 /** 仅清屏：对话与归档都清掉；进行中的轮次之后照常把新消息追加进来，
@@ -196,5 +224,7 @@ export function resetBubaoChatForTests(): void {
     archived = [];
     cleared = false;
     seq = 0;
+    spokenReportKeys.length = 0;
+    spokenReportKeySet.clear();
     notify();
 }

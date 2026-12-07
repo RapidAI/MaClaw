@@ -1069,7 +1069,24 @@ func newContentToolCallDeltaFilterWithCompactNames(downstream TokenCallback, all
 }
 
 func (f *contentToolCallDeltaFilter) Write(delta string) {
-	if f == nil || f.downstream == nil || f.suppressed {
+	if f == nil || f.downstream == nil {
+		return
+	}
+	// A leading U+0002 drops the draft. Do this before the suppress return:
+	// a held suffix would otherwise glue the marker into the scratchpad, and
+	// the host only resets when the marker is leading. Suppression of a tool
+	// body stays in force for the text that follows.
+	if strings.HasPrefix(delta, "\x02") {
+		f.pending.Reset()
+		f.downstream("\x02")
+		rest := delta[1:]
+		if rest == "" || f.suppressed {
+			return
+		}
+		f.Write(rest)
+		return
+	}
+	if f.suppressed {
 		return
 	}
 	f.pending.WriteString(delta)

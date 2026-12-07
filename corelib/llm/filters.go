@@ -213,6 +213,18 @@ func (f *reasoningProtocolFilter) Write(delta string) {
 	if f == nil || delta == "" {
 		return
 	}
+	// A leading U+0002 drops the draft already shown. A held tag suffix is
+	// the unsent tail of that draft; gluing the marker onto it would hide
+	// the retract from the host.
+	if strings.HasPrefix(delta, "\x02") {
+		f.pending.Reset()
+		f.closer = ""
+		f.emit("\x02")
+		if len(delta) > 1 {
+			f.Write(delta[1:])
+		}
+		return
+	}
 	// Prose tokens never touch the tag scanner. This is the common path.
 	if f.closer == "" && f.pending.Len() == 0 && strings.IndexByte(delta, '<') < 0 {
 		f.emit(delta)

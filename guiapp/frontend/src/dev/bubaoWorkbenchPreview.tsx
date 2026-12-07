@@ -12,7 +12,7 @@ import { applyStewardReport, applyStewardTaskStatus, attachStewardProjectPath, c
 import { appendBubaoChatMessage } from '../components/layout/bubaoChat'
 import { bumpBubaoUnread } from '../components/layout/bubaoUnread'
 import { AssistantTitleBar } from '../components/ai/AssistantTitleBar'
-import { overlayTheme } from '../components/ai/aiAssistantPanelTheme'
+import { darkTheme, overlayTheme } from '../components/ai/aiAssistantPanelTheme'
 
 const keptTask = {
     id: 'task-kept',
@@ -35,6 +35,8 @@ const resumeCatalog = new URLSearchParams(window.location.search).get('resume') 
 // ?lang= overrides the preview's interface language (zh default) so the
 // steward replies can be checked in en without the product app.
 const previewLang = new URLSearchParams(window.location.search).get('lang') || 'zh'
+// ?theme=dark 走暗色方案：汇报卡片与任务标题栏都要在暗色下读得清。
+const previewTheme = new URLSearchParams(window.location.search).get('theme') === 'dark' ? 'dark' : 'light'
 // ?fontsize= previews the chat-font setting (12–24, the agent transcript's
 // slider). The whole workbench scales with it; omit for the 14 default.
 const previewFontSize = Number(new URLSearchParams(window.location.search).get('fontsize')) || undefined
@@ -135,6 +137,9 @@ function Preview() {
                         { name: '验证结果.csv', path: 'D:/work/output/验证结果.csv' },
                         { name: '流程图.png', path: 'D:/work/output/流程图.png' },
                     ],
+                    // 文件太多没列全的样子：卡片上要说清楚还剩几个。
+                    attachmentsTotal: 9,
+                    attachmentsTruncated: true,
                     at: Date.now(),
                     key: '',
                 })
@@ -149,7 +154,7 @@ function Preview() {
         return () => window.clearTimeout(timer)
     }, [])
     return (
-        <div id="App" data-ai-theme="light" data-nav-tab="ai">
+        <div id="App" data-ai-theme={previewTheme} data-nav-tab="ai">
             <div className="bwp-page">
                 {/* 任务界面顶上那一排：右侧的「找布宝」按钮就在这里。 */}
                 <div className="bwp-titlebar">
@@ -162,8 +167,8 @@ function Preview() {
                         onClose={() => {}}
                         refreshNews={() => {}}
                         showMaximizeToggle={false}
-                        theme={overlayTheme}
-                        themeMode="light"
+                        theme={previewTheme === 'dark' ? darkTheme : overlayTheme}
+                        themeMode={previewTheme}
                         title="知识库同步脚本"
                         trialReflectEnabled={false}
                     />

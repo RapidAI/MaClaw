@@ -1,6 +1,7 @@
+import { memo } from "react";
 import { OpenFileOrShowInFolder, ShowItemInFolder } from "../../../wailsjs/go/main/App";
 import { localizeText } from "../../i18n";
-import { stewardReportStatusSentence, stewardReportTone, type StewardReport } from "./bubaoSteward";
+import { stewardReportStatusSentence, stewardReportTone } from "./bubaoSteward";
 import type { BubaoChatReport } from "./bubaoChat";
 
 /** 布宝汇报一张卡片。
@@ -8,7 +9,7 @@ import type { BubaoChatReport } from "./bubaoChat";
  * 任务跑完，用户要的是结果，不是「任务完成了」这一句话。这张卡片一次
  * 给全：状态、布宝的结论、任务自己的完整回答、这一轮交付的文件，还有
  * 一扇直接跳进那个任务去接着操作的门。 */
-export function BubaoReportCard({
+export const BubaoReportCard = memo(function BubaoReportCard({
     report,
     lang,
     onOpenTask,
@@ -21,6 +22,9 @@ export function BubaoReportCard({
     const conclusion = (report.conclusion || "").trim();
     const body = (report.body || report.text || "").trim();
     const attachments = report.attachments || [];
+    // 文件可能有没列全的：说清楚一共几个、还剩几个没列，用户才知道该找谁。
+    const attachmentsTotal = report.attachmentsTotal ?? attachments.length;
+    const attachmentsTruncated = report.attachmentsTruncated === true && attachmentsTotal > attachments.length;
     const tone = stewardReportTone(report.reason);
     return (
         <div
@@ -29,6 +33,7 @@ export function BubaoReportCard({
             data-testid="bubao-report"
             data-reason={report.reason}
             data-tone={tone}
+            data-host-authored="false"
             style={{
                 whiteSpace: "normal",
                 display: "flex",
@@ -87,7 +92,7 @@ export function BubaoReportCard({
                     <div className="mc-task-artifacts__head">
                         <span className="mc-task-artifacts__glyph" aria-hidden="true">◈</span>
                         <span className="mc-task-artifacts__label">{localizeText(lang, "Artifacts", "产出物", "產出物")}</span>
-                        <span className="mc-task-artifacts__count">{attachments.length}</span>
+                        <span className="mc-task-artifacts__count">{attachmentsTotal}</span>
                     </div>
                     <div className="mc-task-artifacts__row">
                         {attachments.map((file) => (
@@ -139,6 +144,19 @@ export function BubaoReportCard({
                             </div>
                         ))}
                     </div>
+                    {attachmentsTruncated ? (
+                        <div
+                            data-testid="bubao-report-artifacts-more"
+                            style={{ fontSize: 11, color: "var(--theme-text-muted, #94a3b8)", marginTop: 6 }}
+                        >
+                            {localizeText(
+                                lang,
+                                (attachmentsTotal - attachments.length) + " more files are not listed",
+                                "还有 " + (attachmentsTotal - attachments.length) + " 个文件没有列出来",
+                                "還有 " + (attachmentsTotal - attachments.length) + " 個檔案沒有列出來",
+                            )}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
             <div className="mc-task-result-card__actions">
@@ -153,7 +171,7 @@ export function BubaoReportCard({
             </div>
         </div>
     );
-}
+});
 
 /** openArtifact hands a delivered file to the shell.
  *

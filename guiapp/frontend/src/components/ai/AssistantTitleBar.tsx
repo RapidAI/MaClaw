@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type MouseEvent } from "react";
+import { type MouseEvent } from "react";
 import { ChooseFileCompanionFiles, LaunchFileCompanion, LoadConfig } from "../../../wailsjs/go/main/App";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { buildHubCardStoreURL } from "../../utils/hubCredits";
@@ -13,9 +13,8 @@ import { AssistantUpdateNotice, type AssistantUpdatePayload } from "./AssistantU
 import { AssistantMobileDocsControl } from "./AssistantMobileDocsControl";
 import { AssistantTitleBarNotifications } from "./AssistantTitleBarNotifications";
 import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
-import { EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_PROBLEM_REPORT } from "../../constants/events";
-import { getPetSkinOption } from "../petSkins";
-import { getBubaoUnreadCount, subscribeBubaoUnread } from "../layout/bubaoUnread";
+import { EVENT_OPEN_PROBLEM_REPORT } from "../../constants/events";
+import { AssistantTitleBarBubao } from "./AssistantTitleBarBubao";
 import { NewTaskWizardRunningBanner } from "./NewTaskWizardRunningBanner";
 
 type WailsDragStyle = WindowDragStyle;
@@ -105,13 +104,6 @@ async function chooseAndOpenFileCompanion() {
 export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
     // Keep title-bar state controls on the active shell palette in both schemes.
     const themeSuccess = "var(--theme-success, #11813a)";
-    // 找布宝：任何任务界面的顶上都能把布宝叫过来。未读有几条，
-    // 角标说几条 —— 用户不用先猜布宝有没有话说。
-    const bubaoUnread = useSyncExternalStore(subscribeBubaoUnread, getBubaoUnreadCount, getBubaoUnreadCount);
-    const bubaoLabel = bubaoUnread > 0
-        ? chromeText(lang, "Bubao, " + bubaoUnread + " unread", "布宝，" + bubaoUnread + " 条未读", "布寶，" + bubaoUnread + " 條未讀")
-        : chromeText(lang, "Bubao", "布宝", "布寶");
-    const openBubao = () => { window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH)); };
     const rootStyle: WailsDragStyle = {
         display: "flex",
         alignItems: "center",
@@ -173,45 +165,7 @@ export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDis
                     <button className="ai-titlebar-tool" {...(inline ? { onMouseDown: refreshNews } : { onClick: refreshNews })} style={getTitleBarToolButtonStyle(t)} title={(chromeText(lang, "Refresh news", "\u5237\u65b0\u6d88\u606f"))}><TitleBarToolIcon name="refresh" /></button>
                     <button className="ai-titlebar-tool" disabled={!!clearHistoryDisabled} {...(inline ? { onMouseDown: clearHistoryDisabled ? undefined : clearHistory } : { onClick: clearHistoryDisabled ? undefined : clearHistory })} style={{ ...getTitleBarToolButtonStyle(t), ...(clearHistoryDisabled ? { opacity: 0.4, cursor: "not-allowed" } : {}) }} title={clearHistoryDisabled ? ((chromeText(lang, "Please wait for the current task to finish", "\u8bf7\u7b49\u5f85\u5f53\u524d\u4efb\u52a1\u5b8c\u6210"))) : ((chromeText(lang, "New conversation", "\u5f00\u59cb\u65b0\u5bf9\u8bdd")))}><TitleBarToolIcon name="eraser" /></button>
                     {/* 找布宝：带布宝彩色图标，和新建任务右侧那个是同一张。 */}
-                    <button
-                        className="ai-titlebar-tool"
-                        data-testid="ai-titlebar-bubao"
-                        data-unread={bubaoUnread > 0 ? "true" : "false"}
-                        aria-label={bubaoLabel}
-                        {...(inline ? { onMouseDown: stopMouse(openBubao) } : { onClick: openBubao })}
-                        style={{ ...getTitleBarToolButtonStyle(t), position: "relative", padding: 0 }}
-                        title={bubaoLabel}
-                    >
-                        <img
-                            src={getPetSkinOption("ragdoll").image}
-                            alt=""
-                            style={{ display: "block", width: 20, height: 20, objectFit: "contain", pointerEvents: "none" }}
-                        />
-                        {bubaoUnread > 0 ? (
-                            <span
-                                aria-hidden="true"
-                                style={{
-                                    position: "absolute",
-                                    top: -3,
-                                    right: -3,
-                                    minWidth: 14,
-                                    height: 14,
-                                    padding: "0 3px",
-                                    borderRadius: 8,
-                                    boxSizing: "border-box",
-                                    background: "var(--theme-danger, #b74a4a)",
-                                    color: "#fff",
-                                    fontSize: 9,
-                                    fontWeight: 600,
-                                    lineHeight: "14px",
-                                    textAlign: "center",
-                                    pointerEvents: "none",
-                                }}
-                            >
-                                {bubaoUnread > 9 ? "9+" : bubaoUnread}
-                            </span>
-                        ) : null}
-                    </button>
+                    <AssistantTitleBarBubao lang={lang} theme={t} inline={inline} />
                 </div>
                 <div data-testid="ai-titlebar-window-group" style={{ display: "flex", gap: "2px", alignItems: "center", flexShrink: 0, boxSizing: "border-box", marginLeft: inline ? "16px" : "12px", paddingLeft: inline ? "14px" : "12px", paddingTop: 1, borderLeft: `1px solid ${t.titleBarBorder}` }}>
                     {inline && onHideWindow && <button type="button" className="ai-window-control" onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)} onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)} data-testid="ai-hide-toggle" aria-label={windowHideLabel(lang)} style={getWindowControlButtonStyle(t, "hide")} title={windowHideLabel(lang)}><WindowCloseIcon /></button>}

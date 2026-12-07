@@ -43,6 +43,17 @@ func (f *detailsFilter) Write(delta string) {
 	if f == nil || f.downstream == nil {
 		return
 	}
+	// A leading U+0002 drops the draft. Pending text is an unsent tail of
+	// that draft, so it must not travel in the same chunk as the marker.
+	if strings.HasPrefix(delta, "\x02") {
+		f.pending.Reset()
+		f.inside = false
+		f.downstream("\x02")
+		if len(delta) > 1 {
+			f.Write(delta[1:])
+		}
+		return
+	}
 	f.pending.WriteString(delta)
 	f.drain(false)
 }

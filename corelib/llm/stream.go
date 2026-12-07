@@ -540,7 +540,11 @@ func DivertInlineThinkTags(onVisible, onReasoning TokenCallback) (write func(str
 // SplitInlineThinkTags is the whole-string form of DivertInlineThinkTags.
 // Either close marker ends either open marker, so an escaped close cannot
 // leave the answer inside an unclosed literal block. The inside of each
-// block is reasoning. Visible text is otherwise unchanged.
+// block is reasoning. A close with no earlier open in this completion is
+// the vLLM prefill shape: the template already opened the thought, so the
+// prefix is reasoning and only the text after that closer is the answer.
+// One such close is consumed. A later close stays visible text. Visible
+// text is otherwise unchanged.
 func SplitInlineThinkTags(content string) (visible, reasoning string) {
 	if content == "" || !strings.ContainsAny(content, "<&") {
 		return content, ""
@@ -553,8 +557,31 @@ func splitInlineThinkTagsWalk(content string) (visible, reasoning string) {
 	var parts []string
 	rest := content
 	inside := false
+	implicitClosed := false
+	sawExplicitOpen := false
 	var cur strings.Builder
 	for rest != "" {
+		if !inside && !implicitClosed && !sawExplicitOpen {
+			openIdx, openN := thinkMarkerAt(rest, thinkOpenMarkers)
+			closeIdx, closeN := thinkMarkerAt(rest, thinkCloseMarkers)
+			if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
+				if text := strings.TrimSpace(rest[:closeIdx]); text != "" {
+					parts = append(parts, text)
+				}
+				implicitClosed = true
+				rest = rest[closeIdx+closeN:]
+				continue
+			}
+			if openIdx < 0 {
+				vis.WriteString(rest)
+				break
+			}
+			vis.WriteString(rest[:openIdx])
+			sawExplicitOpen = true
+			inside = true
+			rest = rest[openIdx+openN:]
+			continue
+		}
 		markers := thinkOpenMarkers
 		if inside {
 			markers = thinkCloseMarkers
@@ -577,6 +604,7 @@ func splitInlineThinkTagsWalk(content string) (visible, reasoning string) {
 			inside = false
 		} else {
 			vis.WriteString(rest[:idx])
+			sawExplicitOpen = true
 			inside = true
 		}
 		rest = rest[idx+n:]
@@ -670,6 +698,14 @@ func partialThinkMarkerSuffixLen(s string, markers []string) int {
 // first chunk of the next block, so "<think>a</think><think>b</think>" becomes
 // "a\nb". Chunks of the same block stay glued, including a close tag that
 // arrives in the following delta.
+//
+// vLLM's Qwen chat template opens <think> in the prompt, so the completion
+// often contains only the closer. Until that closer or a real open tag
+// arrives, streamed text is still the answer: a reply that never closes
+// stays visible. The closer moves the prefix onto the reasoning lane. If
+// that prefix was already published, one leading U+0002 tells the host to
+// drop the draft. A second filter on the same bytes must forward that
+// marker and must not peel the prefix again.
 type openAIThinkTagStreamFilter struct {
 	onVisible         TokenCallback
 	onReasoning       TokenCallback
@@ -677,6 +713,10 @@ type openAIThinkTagStreamFilter struct {
 	separateNext      bool
 	blockHadReasoning bool
 	reasoningEndedNL  bool
+	sawExplicitOpen   bool
+	implicitClosed    bool
+	implicitEmitted   bool
+	emittedImplicit   strings.Builder
 	pending           strings.Builder
 }
 
@@ -688,12 +728,26 @@ func (f *openAIThinkTagStreamFilter) Write(delta string) {
 	if f == nil || delta == "" {
 		return
 	}
+	// An upstream filter already moved the prefix to reasoning. Forward the
+	// retract as its own delta and stop treating the rest as an implicit thought.
+	if strings.HasPrefix(delta, "\x02") {
+		f.emittedImplicit.Reset()
+		f.implicitEmitted = false
+		f.implicitClosed = true
+		f.pending.Reset()
+		f.inside = false
+		if f.onVisible != nil {
+			f.onVisible("\x02")
+		}
+		if len(delta) > 1 {
+			f.Write(delta[1:])
+		}
+		return
+	}
 	// Ordinary answer tokens have neither bracket. Skip the scan; the cloud
 	// turn already runs this filter more than once.
 	if !f.inside && f.pending.Len() == 0 && !strings.ContainsAny(delta, "<&") {
-		if f.onVisible != nil {
-			f.onVisible(delta)
-		}
+		f.emitVisible(delta)
 		return
 	}
 	f.pending.WriteString(delta)
@@ -713,26 +767,50 @@ func (f *openAIThinkTagStreamFilter) drain(force bool) {
 			return
 		}
 		if !f.inside {
-			if idx, n := thinkMarkerAt(s, thinkOpenMarkers); idx >= 0 {
-				if idx > 0 && f.onVisible != nil {
-					f.onVisible(s[:idx])
+			if f.implicitWindowOpen() {
+				openIdx, openN := thinkMarkerAt(s, thinkOpenMarkers)
+				closeIdx, closeN := thinkMarkerAt(s, thinkCloseMarkers)
+				if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
+					f.retractImplicitPrefix(s[:closeIdx])
+					f.pending.Reset()
+					if rest := s[closeIdx+closeN:]; rest != "" {
+						f.pending.WriteString(rest)
+					}
+					continue
+				}
+				if openIdx >= 0 {
+					// Text before a real open stays the answer. Forget the
+					// implicit copy without retracting what was already shown.
+					f.sawExplicitOpen = true
+					f.emittedImplicit.Reset()
+					f.implicitEmitted = false
+					if openIdx > 0 {
+						f.emitVisible(s[:openIdx])
+					}
+					f.inside = true
+					f.pending.Reset()
+					f.pending.WriteString(s[openIdx+openN:])
+					continue
+				}
+			} else if idx, n := thinkMarkerAt(s, thinkOpenMarkers); idx >= 0 {
+				f.sawExplicitOpen = true
+				if idx > 0 {
+					f.emitVisible(s[:idx])
 				}
 				f.inside = true
 				f.pending.Reset()
 				f.pending.WriteString(s[idx+n:])
 				continue
 			}
-			if suffixLen := partialThinkMarkerSuffixLen(s, thinkOpenMarkers); suffixLen > 0 && !force {
-				if len(s) > suffixLen && f.onVisible != nil {
-					f.onVisible(s[:len(s)-suffixLen])
+			if suffixLen := f.visibleTagSuffixLen(s); suffixLen > 0 && !force {
+				if len(s) > suffixLen {
+					f.emitVisible(s[:len(s)-suffixLen])
 				}
 				f.pending.Reset()
 				f.pending.WriteString(s[len(s)-suffixLen:])
 				return
 			}
-			if f.onVisible != nil {
-				f.onVisible(s)
-			}
+			f.emitVisible(s)
 			f.pending.Reset()
 			return
 		}
@@ -780,6 +858,60 @@ func (f *openAIThinkTagStreamFilter) emitReasoning(delta string) {
 	f.blockHadReasoning = true
 	f.reasoningEndedNL = strings.HasSuffix(delta, "\n")
 	f.onReasoning(delta)
+}
+
+func (f *openAIThinkTagStreamFilter) implicitWindowOpen() bool {
+	return f != nil && !f.inside && !f.implicitClosed && !f.sawExplicitOpen
+}
+
+// visibleTagSuffixLen is the trailing span that could still grow into a think
+// tag. While the implicit window is open that includes a close, because the
+// completion may contain only </think>. After the window closes, only an open
+// is held, so a close in the answer streams through.
+func (f *openAIThinkTagStreamFilter) visibleTagSuffixLen(s string) int {
+	if f.implicitWindowOpen() {
+		n := partialThinkMarkerSuffixLen(s, thinkOpenMarkers)
+		if c := partialThinkMarkerSuffixLen(s, thinkCloseMarkers); c > n {
+			return c
+		}
+		return n
+	}
+	return partialThinkMarkerSuffixLen(s, thinkOpenMarkers)
+}
+
+func (f *openAIThinkTagStreamFilter) emitVisible(delta string) {
+	if f == nil || delta == "" {
+		return
+	}
+	if f.implicitWindowOpen() {
+		f.emittedImplicit.WriteString(delta)
+		f.implicitEmitted = true
+	}
+	if f.onVisible != nil {
+		f.onVisible(delta)
+	}
+}
+
+// retractImplicitPrefix moves the not-yet-closed prefix onto the reasoning
+// lane and drops the closer. U+0002 is sent only when that prefix was already
+// published as visible text. A single Write that still holds the whole
+// completion emits reasoning and the answer, with no retract.
+func (f *openAIThinkTagStreamFilter) retractImplicitPrefix(pendingPrefix string) {
+	combined := f.emittedImplicit.String() + pendingPrefix
+	emitted := f.implicitEmitted
+	f.emittedImplicit.Reset()
+	f.implicitEmitted = false
+	f.implicitClosed = true
+	if text := strings.TrimSpace(combined); text != "" {
+		f.emitReasoning(text)
+	}
+	if f.blockHadReasoning {
+		f.separateNext = true
+	}
+	f.blockHadReasoning = false
+	if emitted && f.onVisible != nil {
+		f.onVisible("\x02")
+	}
 }
 
 func partialThinkTagSuffixLen(s, tag string) int {

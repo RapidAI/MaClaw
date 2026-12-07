@@ -280,6 +280,28 @@ func TestBubaoWatchStartStopIsIdempotent(t *testing.T) {
 		t.Fatal("the watcher must be stopped after stop")
 	}
 }
+// TestBubaoWatchPollReportsEveryWatchedTask 一轮轮询要把所有被观察的任务都
+// 看一遍：并发查也不能漏掉谁。
+func TestBubaoWatchPollReportsEveryWatchedTask(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	for _, name := range []string{"one", "two", "three"} {
+		path := "D:/tasks/poll-" + name
+		app.mcpStoreRun(&mcpRunRecord{
+			ProjectPath: path,
+			Name:        name,
+			Status:      mcpStatusCompleted,
+			RunID:       "run-" + name,
+			Text:        "做完了",
+		})
+		bubaoWatchTask(path, name)
+	}
+	app.bubaoWatchPoll()
+	reports := collector.reports()
+	if len(reports) != 3 {
+		t.Fatalf("reports = %d, want one per watched task: %v", len(reports), reports)
+	}
+}
+
 // TestBubaoWatchDropsTheOldestTaskWhenFull 观察名单满了就挤掉最老的那一项。
 func TestBubaoWatchDropsTheOldestTaskWhenFull(t *testing.T) {
 	resetBubaoWatch(t)

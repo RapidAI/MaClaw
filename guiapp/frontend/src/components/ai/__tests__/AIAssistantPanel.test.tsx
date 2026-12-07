@@ -1862,6 +1862,8 @@ describe('AIAssistantPanel property tests', () => {
             'Open with companion',
             'Refresh news',
             'New conversation',
+            // 找布宝：标题栏最后那个按钮。
+            'Bubao',
         ]);
         // The bell left this group. The visible control is the sidebar status
         // row; the title bar keeps a hidden host for that bell's event.

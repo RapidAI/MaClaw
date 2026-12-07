@@ -17,7 +17,7 @@ import (
 // 任务跑完只说一句「完成了」是不够的：用户要的是结果。这一层负责把
 // 结果凑齐，再交给前端摆成一张卡片：
 //
-//   - 结论：布宝自己用模型写的一段话，说清楚这件事做成了什么；
+//   - 结论：布宝自己用模型写的一段话，说清楚这一轮到底怎么样；
 //   - 完整回答：任务自己最后那一条回复，不截断；
 //   - 产出物：任务这一轮交付的文件，用户点开就能用；
 //   - 状态：跑完了、没成功、卡住了、在等人。
@@ -35,6 +35,10 @@ const (
 	bubaoReportConclusionMaxRunes = 400
 	// bubaoReportBodyMaxRunes bounds the complete answer carried along.
 	bubaoReportBodyMaxRunes = 6000
+	// bubaoReportModelInputMaxRunes bounds what the model reads. Two or
+	// three sentences of conclusion do not need the whole transcript, and
+	// a shorter prompt is a cheaper and faster one.
+	bubaoReportModelInputMaxRunes = 1500
 	// bubaoReportMaxAttachments bounds how many delivered files the report
 	// lists. A task that produced a hundred files still reads as a report.
 	bubaoReportMaxAttachments = 12
@@ -77,25 +81,69 @@ func bubaoReportIdentity(path string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "\\", "/"))
 }
 
-// bubaoReportBody is the task's own complete answer.
+// bubaoReportClipRunes bounds a string by rune count and marks the cut: a
+// report that ends mid-sentence has to say so.
+//
+// It trims and adds the ellipsis, which clipBubaoRunes does not: the
+// report's words go straight to the user, and a half sentence with no
+// mark reads as broken.
+func bubaoReportClipRunes(text string, max int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= max {
+		return string(runes)
+	}
+	return string(runes[:max]) + "…"
+}
+
+// bubaoReportBody is what the task said about this round.
 //
 // The MCP view carries a short result; the transcript carries the whole
-// thing. The transcript wins when it has one: the user asked for the
-// result, not a teaser.
-func bubaoReportBody(items []ProjectConversationHistoryItem, view mcpTaskView) string {
-	for i := len(items) - 1; i >= 0; i-- {
-		role := strings.ToLower(strings.TrimSpace(items[i].Role))
-		if role != "assistant" {
-			continue
+// thing. Which one counts as "the answer" depends on how the round ended:
+// a round that broke is described by its error, a round that finished is
+// described by its last reply.
+func bubaoReportBody(items []ProjectConversationHistoryItem, view mcpTaskView, reason string) string {
+	transcript := func() string {
+		for i := len(items) - 1; i >= 0; i-- {
+			role := strings.ToLower(strings.TrimSpace(items[i].Role))
+			if role != "assistant" {
+				continue
+			}
+			// A planning echo only repeats the reasoning of a tool turn.
+			// It is not the task's answer to the user.
+			if items[i].planningEcho {
+				continue
+			}
+			if text := strings.TrimSpace(items[i].Content); text != "" {
+				return bubaoReportClipRunes(text, bubaoReportBodyMaxRunes)
+			}
 		}
-		if text := strings.TrimSpace(items[i].Content); text != "" {
-			return clipBubaoRunes(text, bubaoReportBodyMaxRunes)
+		return ""
+	}
+	switch reason {
+	case bubaoReasonFailed, bubaoReasonStalled:
+		// The error is what the user has to act on.
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoReportClipRunes(detail, bubaoReportBodyMaxRunes)
 		}
+		if text := transcript(); text != "" {
+			return text
+		}
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoReportClipRunes(text, bubaoReportBodyMaxRunes)
+		}
+		return ""
+	default:
+		if text := transcript(); text != "" {
+			return text
+		}
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoReportClipRunes(text, bubaoReportBodyMaxRunes)
+		}
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoReportClipRunes(detail, bubaoReportBodyMaxRunes)
+		}
+		return ""
 	}
-	if text := strings.TrimSpace(view.Text); text != "" {
-		return clipBubaoRunes(text, bubaoReportBodyMaxRunes)
-	}
-	return ""
 }
 
 // bubaoReportAttachments lists the files this task delivered.
@@ -104,9 +152,14 @@ func bubaoReportBody(items []ProjectConversationHistoryItem, view mcpTaskView) s
 // task interface's 产出物 card reads. A remote task's files live on the
 // other machine: they are listed, but marked so the UI does not offer to
 // open them here.
-func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool) []map[string]any {
+//
+// It also returns how many files there were in all. The list is capped, the
+// count is not: a report that quietly drops files reads as "these are all
+// of them", and that is a lie.
+func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool) ([]map[string]any, int) {
 	var out []map[string]any
 	seen := map[string]bool{}
+	total := 0
 	for _, item := range items {
 		// Only the task's own turns deliver files. A user turn carries the
 		// file the user handed in — the user already knows that one, and
@@ -124,6 +177,12 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 				continue
 			}
 			seen[key] = true
+			total++
+			// 超过上限的文件不列，但要记进总数：卡片上得说清楚还有几个没
+			// 列出来，不能让人以为就这些。
+			if len(out) >= bubaoReportMaxAttachments {
+				continue
+			}
 			entry := map[string]any{
 				"name": bubaoReportFileName(trimmed),
 				"path": trimmed,
@@ -132,12 +191,9 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 				entry["remote"] = true
 			}
 			out = append(out, entry)
-			if len(out) >= bubaoReportMaxAttachments {
-				return out
-			}
 		}
 	}
-	return out
+	return out, total
 }
 
 // emitBubaoTaskReport sends the rich report: the conclusion, the complete
@@ -164,29 +220,42 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string) {
 	}
 	go func() {
 		items := bubaoReportHistoryFunc(a, path)
-		body := bubaoReportBody(items, view)
+		body := bubaoReportBody(items, view, reason)
 		remote := strings.TrimSpace(view.RemoteHost) != ""
-		attachments := bubaoReportAttachments(items, remote)
+		attachments, attachmentsTotal := bubaoReportAttachments(items, remote)
 		goal := bubaoWatchGoalFor(path)
 		lang := bubaoReportLanguage(goal+"\n"+body, a.bubaoReportAppLanguage())
 		ctx, cancel := context.WithTimeout(context.Background(), bubaoReportTimeout)
 		defer cancel()
-		conclusion := a.bubaoReportConclusion(ctx, lang, name, goal, body)
-		payload := map[string]any{
-			"project_path": path,
-			"name":         name,
-			"reason":       reason,
-			"mcp_status":   strings.TrimSpace(view.Status),
-			"text":         bubaoWatchReportText(view, reason),
-			"run_id":       strings.TrimSpace(view.RunID),
-			"finished_at":  strings.TrimSpace(view.FinishedAt),
-			"body":         body,
-			"conclusion":   conclusion,
-			"attachments":  attachments,
-			"enriched":     true,
-		}
-		a.emitEvent(EventBubaoTaskStatus, payload)
+		conclusion := a.bubaoReportConclusion(ctx, lang, name, goal, body, reason)
+		a.emitEvent(EventBubaoTaskStatus, bubaoReportPayload(view, reason, name, path, body, conclusion, attachments, attachmentsTotal))
 	}()
+}
+
+// bubaoReportPayload is the enriched report the frontend folds into the
+// bubble it already showed.
+//
+// The dedup key is built from the task, the run and the reason, so this
+// payload must carry exactly the same run and reason as the status that
+// went out first. A different run id here would open a second bubble and
+// say the same thing twice.
+func bubaoReportPayload(view mcpTaskView, reason, name, path, body, conclusion string, attachments []map[string]any, attachmentsTotal int) map[string]any {
+	return map[string]any{
+		"project_path": path,
+		"name":         name,
+		"reason":       reason,
+		"mcp_status":   strings.TrimSpace(view.Status),
+		"text":         bubaoWatchReportText(view, reason),
+		"run_id":       strings.TrimSpace(view.RunID),
+		"finished_at":  strings.TrimSpace(view.FinishedAt),
+		"body":         body,
+		"conclusion":   conclusion,
+		"attachments":  attachments,
+		// 一共交付了多少个：列出来的只是前面这些，剩下还有几个也要说清楚。
+		"attachments_total":     attachmentsTotal,
+		"attachments_truncated": attachmentsTotal > len(attachments),
+		"enriched":              true,
+	}
 }
 
 // bubaoReportConclusion asks 布宝's own model what happened, in a few
@@ -195,7 +264,7 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string) {
 // It never fails the report: a model that is throttled, down or careless
 // leaves the report without a conclusion, and the task's own answer still
 // stands in the card.
-func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body string) string {
+func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body, reason string) string {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return ""
@@ -204,13 +273,13 @@ func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body 
 	if !ok {
 		return ""
 	}
-	conclusion, err := a.bubaoReportAsk(ctx, cfg, lang, name, goal, body)
+	conclusion, err := a.bubaoReportAsk(ctx, cfg, lang, name, goal, body, reason)
 	if err != nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
 		// The pinned model is throttled or down: the settings promise a
 		// fall back to MaClaw official auto, so try that once.
 		if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
 			log.Printf("[bubao] report conclusion falls back to official auto: %v", err)
-			conclusion, err = a.bubaoReportAsk(ctx, fallback, lang, name, goal, body)
+			conclusion, err = a.bubaoReportAsk(ctx, fallback, lang, name, goal, body, reason)
 		}
 	}
 	if err != nil {
@@ -221,10 +290,10 @@ func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body 
 }
 
 // bubaoReportAsk sends one conclusion request and reads the raw model text.
-func (a *App) bubaoReportAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, lang, name, goal, body string) (string, error) {
+func (a *App) bubaoReportAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, lang, name, goal, body, reason string) (string, error) {
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": bubaoReportSystemPrompt(lang)},
-		map[string]string{"role": "user", "content": bubaoReportFactSheet(name, goal, body)},
+		map[string]string{"role": "system", "content": bubaoReportSystemPrompt(lang, reason)},
+		map[string]string{"role": "user", "content": bubaoReportFactSheet(name, goal, body, reason)},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-report"})
 	client := &http.Client{Timeout: bubaoReportTimeout}
@@ -242,28 +311,71 @@ func (a *App) bubaoReportAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, l
 //
 // A conclusion is a summary of what happened, not a second copy of the
 // task's answer and not a promise about the future.
-func bubaoReportSystemPrompt(lang string) string {
+func bubaoReportSystemPrompt(lang, reason string) string {
 	language := bubaoReplyLanguage(lang)
-	return "你是布宝，MaClaw 的管家助手。你交待出去的任务刚跑完，你要向用户汇报结果。\n\n" +
+	return "你是布宝，MaClaw 的管家助手。你交待出去的任务这一轮结束了，你要向用户汇报。\n\n" +
 		"规则如下：\n" +
-		"- 用" + language + "写 2 到 3 句话：说清楚这件事做完了什么、结果是什么、用户接下来能拿到什么。\n" +
+		"- 用" + language + "写 2 到 3 句话：" + bubaoReportConclusionBrief(reason) + "\n" +
 		"- 不要复述用户当初的要求，不要用「任务完成了」这种空话开头，直接讲结果。\n" +
 		"- 不要 Markdown、不要标题、不要列表、不要代码块、不要表情。\n" +
 		"- " + bubaoReplyTermRule(language) + "\n" +
 		"- 只输出这几句话本身，不要解释，不要在前后加引号。"
 }
 
+// bubaoReportConclusionBrief says what this round's conclusion must talk
+// about.
+//
+// A failure is not a success: telling the user what "got done" about a
+// round that broke would be a lie, so each ending gets its own brief.
+func bubaoReportConclusionBrief(reason string) string {
+	switch reason {
+	case bubaoReasonFailed:
+		return "说清楚这件事为什么没成、错在哪里、用户接下来该做什么。"
+	case bubaoReasonStalled:
+		return "说清楚这件事卡在了哪里、为什么没有进展、用户接下来该做什么。"
+	case bubaoReasonAttention:
+		return "说清楚这件事进行到哪一步、现在在等用户做什么。"
+	case bubaoReasonUnimprovable:
+		return "说清楚试过之后仍然差在哪里、为什么改不动、用户接下来该做什么。"
+	case bubaoReasonImproved:
+		return "说清楚改了什么、这一遍做成了什么、结果是什么。"
+	default:
+		return "说清楚这件事做完了什么、结果是什么、用户接下来能拿到什么。"
+	}
+}
+
 // bubaoReportFactSheet is what the model gets to look at.
-func bubaoReportFactSheet(name, goal, body string) string {
+//
+// The label of the body follows the ending: calling a failure "任务的结果"
+// invites the model to write a success story about it.
+func bubaoReportFactSheet(name, goal, body, reason string) string {
 	var lines []string
 	if trimmed := strings.TrimSpace(name); trimmed != "" {
 		lines = append(lines, "任务名："+trimmed)
 	}
 	if trimmed := strings.TrimSpace(goal); trimmed != "" {
-		lines = append(lines, "用户的要求："+clipBubaoRunes(trimmed, bubaoReportGoalMaxRunes))
+		lines = append(lines, "用户的要求："+bubaoReportClipRunes(trimmed, bubaoReportGoalMaxRunes))
 	}
-	lines = append(lines, "任务的结果："+clipBubaoRunes(strings.TrimSpace(body), bubaoReportBodyMaxRunes))
+	lines = append(lines, bubaoReportBodyLabel(reason)+"："+bubaoReportClipRunes(body, bubaoReportModelInputMaxRunes))
 	return strings.Join(lines, "\n")
+}
+
+// bubaoReportBodyLabel names what the model is looking at.
+func bubaoReportBodyLabel(reason string) string {
+	switch reason {
+	case bubaoReasonFailed:
+		return "失败的原因"
+	case bubaoReasonStalled:
+		return "卡住的地方"
+	case bubaoReasonAttention:
+		return "当前的进展"
+	case bubaoReasonUnimprovable:
+		return "试过之后的结果"
+	case bubaoReasonImproved:
+		return "这一遍的结果"
+	default:
+		return "任务的结果"
+	}
 }
 
 // sanitizeBubaoReportConclusion is the guard on the conclusion.

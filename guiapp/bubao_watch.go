@@ -42,6 +42,8 @@ const (
 	bubaoWatchQuietAfter = 60 * time.Second
 	// bubaoWatchMaxTasks 是同时观察的任务上限。
 	bubaoWatchMaxTasks = 64
+	// bubaoWatchPollConcurrency 是同时检查几项任务。慢任务不许拖住别人的汇报。
+	bubaoWatchPollConcurrency = 8
 	// bubaoWatchReportRunes 是汇报正文的长度上限。完整答案在任务里看。
 	bubaoWatchReportRunes = 200
 )
@@ -83,6 +85,9 @@ type bubaoWatchEntry struct {
 	attempts int
 	// history 记着每一轮改了什么，最后汇报给用户时用得上。
 	history []string
+	// judgedPrint 是上一次判断时看到的那份结果。任务重跑之后结果会变，
+	// 指纹变了才值得再判一次：否则同一个结果会被反复改进。
+	judgedPrint string
 }
 
 // bubaoWatchState 是 watcher 的全部状态。
@@ -297,13 +302,42 @@ func (a *App) stopBubaoWatch() {
 }
 
 // bubaoWatchPoll 走一轮所有被观察的任务。
+//
+// 几项任务一起查，不是一个查完再查下一个：一个慢任务（远程任务要回读远端）
+// 逐个查的话会把后面所有任务的汇报一起拖住 —— 用户看到的是「任务早就跑完了，
+// 布宝一直没说话」。上限保证并发不会把机器压满。
 func (a *App) bubaoWatchPoll() {
 	if a == nil {
 		return
 	}
-	for _, path := range bubaoWatchPaths() {
-		a.bubaoWatchCheck(path)
+	paths := bubaoWatchPaths()
+	if len(paths) == 0 {
+		return
 	}
+	if len(paths) == 1 {
+		a.bubaoWatchCheck(paths[0])
+		return
+	}
+	workers := bubaoWatchPollConcurrency
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	queue := make(chan string)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range queue {
+				a.bubaoWatchCheck(path)
+			}
+		}()
+	}
+	for _, path := range paths {
+		queue <- path
+	}
+	close(queue)
+	wg.Wait()
 }
 
 // bubaoWatchCheck 看一项任务的当前状态，决定要不要汇报。
@@ -385,12 +419,42 @@ func (a *App) bubaoWatchJudge(path string, view mcpTaskView, reason string) bool
 		// 没有记下用户的要求，就没有什么可比。没有可比就不判断，照常汇报。
 		return false
 	}
+	print := bubaoWatchResultPrint(view)
 	if !bubaoWatchClaim(entry, view, reason) {
-		// 这一轮已经判过了。
-		return true
+		// 这一轮已经判过了。只有结果真的换了才重新判：任务重跑过了，
+		// 这是一份新结果。否则同一个结果会被反复改进。
+		if !bubaoWatchJudgedResultChanged(entry, print) {
+			return true
+		}
 	}
+	bubaoWatchRecordJudgedResult(entry, print)
 	go a.bubaoJudgeAndImprove(path, view, reason)
 	return true
+}
+
+// bubaoWatchResultPrint 是结果的指纹：用户最后看到的那份东西。
+func bubaoWatchResultPrint(view mcpTaskView) string {
+	return strings.TrimSpace(view.Text) + "|" + strings.TrimSpace(view.Error)
+}
+
+// bubaoWatchJudgedResultChanged 说这次的结果是不是新的。
+func bubaoWatchJudgedResultChanged(entry *bubaoWatchEntry, print string) bool {
+	if entry == nil {
+		return false
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	return entry.judgedPrint != "" && entry.judgedPrint != print
+}
+
+// bubaoWatchRecordJudgedResult 记下这次判断看到的结果。
+func bubaoWatchRecordJudgedResult(entry *bubaoWatchEntry, print string) {
+	if entry == nil {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry.judgedPrint = print
 }
 
 // bubaoJudgeAndImprove judges one result and, when it falls short, sends a
@@ -556,8 +620,19 @@ func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[str
 	// delivered files. It carries the same task, run and reason, so the UI
 	// folds it into the bubble it already showed instead of raising a second
 	// one.
-	a.emitBubaoTaskReport(view, reason)
+	if bubaoReportEnabled(a) {
+		a.emitBubaoTaskReport(view, reason)
+	}
 }
+
+// bubaoReportEnabled says whether the rich report follows a status event.
+//
+// Production always runs it: the conclusion, the complete answer and the
+// delivered files are what the user actually came for. Tests turn it off —
+// the report reads the conversation memory, and on a bare App that spins up
+// the whole interaction stack (models, embedding, sqlite) inside a unit test,
+// then writes into the test's temp home while the test is already over.
+var bubaoReportEnabled = func(a *App) bool { return a != nil }
 
 // bubaoWatchReportText 是汇报里给用户看的那句话。
 func bubaoWatchReportText(view mcpTaskView, reason string) string {

@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func TestRolePrefixRejectMarkerDropsTheUnflushedDraft(t *testing.T) {
+	var got []string
+	f := newRolePrefixStreamFilter(func(s string) { got = append(got, s) })
+	f.Write("Need web access. Check the catalog for web tools.")
+	f.Write("\x02")
+	f.Write("我先查一下可用的联网工具，然后获取北京实时天气。")
+	f.Flush()
+
+	if len(got) != 2 || got[0] != "\x02" {
+		t.Fatalf("deltas=%#v", got)
+	}
+	if strings.Contains(got[1], "Need web") || got[1] != "我先查一下可用的联网工具，然后获取北京实时天气。" {
+		t.Fatalf("answer=%q", got[1])
+	}
+	if f.Halted() {
+		t.Fatal("a retract is not a role prefix")
+	}
+}
+
 func TestRolePrefixStreamFilter_NoPrefix(t *testing.T) {
 	var out strings.Builder
 	f := newRolePrefixStreamFilter(func(s string) { out.WriteString(s) })

@@ -12,7 +12,7 @@ import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
-import { applyStewardReport, parseStewardReport, resetStewardForTests, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
+import { applyStewardReport, parseStewardReport, resetStewardForTests, stewardReportSentence, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
 import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
@@ -34,6 +34,7 @@ const {
     bubaoCreateTaskMock,
     bubaoStopTaskMock,
     bubaoSendCommandMock,
+    bubaoImproveTaskMock,
     bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
     resolveBubaoModelMock,
@@ -61,6 +62,7 @@ const {
     bubaoCreateTaskMock: vi.fn(),
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
+    bubaoImproveTaskMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
     resolveBubaoModelMock: vi.fn(),
@@ -152,6 +154,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
+    BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
     BubaoComposeReply: (...args: unknown[]) => bubaoComposeReplyMock(...args),
     SpeakBubaoMessage: (...args: unknown[]) => speakBubaoMessageMock(...args),
     SetBubaoPetWorking: (...args: unknown[]) => setBubaoPetWorkingMock(...args),
@@ -365,6 +368,8 @@ describe('布宝工作台', () => {
         bubaoStopTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'cancelled', name: 'made', task_id: 'task-made' });
         bubaoSendCommandMock.mockReset();
         bubaoSendCommandMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        bubaoImproveTaskMock.mockReset();
+        bubaoImproveTaskMock.mockResolvedValue({ sent: true, satisfied: false, command: '把并发调到 16 再跑一遍', summary: '我把并发调大了' });
         bubaoComposeReplyMock.mockReset();
     // 没有模型时后端回空：宿主那句留在屏幕上，不动。
     bubaoComposeReplyMock.mockResolvedValue({ reply: '', source: 'template' });
@@ -1935,6 +1940,22 @@ describe('布宝工作台', () => {
             expect(onOpenTask).toHaveBeenCalledWith('D:/work/tasks/made');
         });
 
+        it('远程任务的产出物只报个名字，不提供本机打开', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    attachments: [{ name: 'remote.pdf', path: '/home/ops/remote.pdf', remote: true }],
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            expect(card.textContent).toContain('在另一台机器上');
+            expect(card.textContent).toContain('remote.pdf');
+            expect(screen.queryByTestId('bubao-report-artifact-open')).toBeNull();
+        });
+
         it('后端补发的结论和产出物并进同一条汇报，不另开一个气泡', async () => {
             renderDesk();
             await openWorkbench();
@@ -1957,6 +1978,79 @@ describe('布宝工作台', () => {
             });
             expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('周报已经写好');
             expect(screen.getByTestId('bubao-report-body').textContent).toContain('完整回答');
+        });
+
+        // 清屏就是清屏：用户看过并清掉的那条汇报，补发的时候不许原样回来。
+        it('清屏之后补发的汇报不把气泡复活', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor());
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            fireEvent.click(screen.getByTestId('bubao-clear'));
+            await waitFor(() => expect(screen.queryByTestId('bubao-report')).toBeNull());
+            // 后端补发的富汇报这时才到：用户已经看过并清掉了，不该回来。
+            act(() => {
+                applyStewardReport(reportFor({
+                    conclusion: '周报已经写好。',
+                    body: '完整回答',
+                    attachments: [{ name: 'report.docx', path: 'D:/out/report.docx' }],
+                    enriched: true,
+                }));
+            });
+            await act(async () => { await Promise.resolve(); });
+            expect(screen.queryByTestId('bubao-report')).toBeNull();
+        });
+
+        // 文件太多列不下的时候，得说清楚一共几个、还剩几个没列。
+        it('文件太多没列全的时候说清楚还剩几个', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    attachments: [{ name: 'a.txt', path: 'D:/out/a.txt' }],
+                    attachmentsTotal: 5,
+                    attachmentsTruncated: true,
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            expect(card.textContent).toContain('a.txt');
+            expect(screen.getByTestId('bubao-report-artifacts-more').textContent).toContain('4');
+        });
+
+        // 总数是跟着富汇报一起到的：并进原来那条时不能把它弄丢。
+        it('补发的富汇报带过来的产出物总数并进原来那条', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor());
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            act(() => {
+                applyStewardReport(reportFor({
+                    attachments: [{ name: 'a.txt', path: 'D:/out/a.txt' }],
+                    attachmentsTotal: 5,
+                    attachmentsTruncated: true,
+                    enriched: true,
+                }));
+            });
+            await waitFor(() => {
+                expect(screen.getByTestId('bubao-report-artifacts-more').textContent).toContain('4');
+            });
+            expect(screen.getAllByTestId('bubao-report').length).toBe(1);
+        });
+
+        // 结论是布宝自己写的人话：它得进布宝说出口的那一句里。
+        it('结论进布宝自己的话里', () => {
+            const report = reportFor({ text: '全部做完了', conclusion: '周报已经写好，产出物就在输出目录里。' });
+            expect(stewardReportSentence(report, 'zh')).toContain('周报已经写好');
         });
 
         it('后端载荷里的结论、完整回答和产出物都读得出来', () => {
@@ -2192,6 +2286,19 @@ describe('布宝工作台', () => {
             });
             expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')?.textContent).toBe('1');
         });
+    });
+
+    // 用户自己要求改进：布宝自己去看结果、自己下改进命令，用户不用盯着。
+    it('用户说「改进这个任务」，布宝自己去改进', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await taskByGoal('安排周报');
+        sendDraft('改进这个任务');
+        await waitFor(() => expect(bubaoImproveTaskMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        // 布宝说清楚它干了什么：不是空口一句「改好了」。
+        await waitFor(() => expect(replyText()).toContain('更好的命令'));
+        expect(replyText()).toContain('我把并发调大了');
     });
 
     it('清屏只清聊天与归档，任务板保持原样', async () => {

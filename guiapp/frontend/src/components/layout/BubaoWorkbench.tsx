@@ -770,13 +770,16 @@ export function BubaoWorkbench({
 
     // 汇报卡片上的「亲自操作任务」：跳到这个任务的 agent 会话，
     // 并把布宝的盖子收起来 —— 用户要看的是那个任务，不是这张卡片。
-    function openReportTask(projectPath: string) {
+    //
+    // 这个回调的身份要稳：卡片是 memo 的，回调每换一次身份，全部卡片就得
+    // 跟着重画一遍（用户每敲一个字都重来一遍）。
+    const openReportTask = useCallback((projectPath: string) => {
         const path = (projectPath || "").trim();
         if (!path) return;
         EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
         onOpenTask(path);
         onClose();
-    }
+    }, [onOpenTask, onClose]);
 
     function activate(task: StewardTask) {
         let path = task.projectPath;

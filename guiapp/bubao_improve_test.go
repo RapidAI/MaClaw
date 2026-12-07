@@ -68,9 +68,16 @@ func newBubaoTestApp(t *testing.T) (*App, *bubaoEventCollector) {
 		}
 		collector.add(payload)
 	}
-	original := bubaoReportHistoryFunc
+	// 富汇报不在单元测试里跑：它读会话记忆，裸 App 会在测试里把整套
+	// 交互基建（模型、embedding、sqlite）拉起来，测试早就结束了它还在写
+	// 临时目录。
+	originalReport := bubaoReportEnabled
+	bubaoReportEnabled = func(a *App) bool { return false }
+	t.Cleanup(func() { bubaoReportEnabled = originalReport })
+	// 第二道闸：会话记忆裸 App 服务不了，让它读不到东西。
+	originalHistory := bubaoReportHistoryFunc
 	bubaoReportHistoryFunc = func(a *App, path string) []ProjectConversationHistoryItem { return nil }
-	t.Cleanup(func() { bubaoReportHistoryFunc = original })
+	t.Cleanup(func() { bubaoReportHistoryFunc = originalHistory })
 	return app, collector
 }
 
@@ -546,5 +553,156 @@ func TestBubaoImproveTaskRefusesToJudgeARunningTask(t *testing.T) {
 		func(p, command string) error { return nil })
 	if _, err := app.BubaoImproveTask(path); err == nil {
 		t.Fatal("a running task has no result to improve yet")
+	}
+}
+
+// waitForBubaoReports 等汇报落下来。判断在别的 goroutine 里跑，测试不能假设
+// 它已经结束。
+func waitForBubaoReports(t *testing.T, collector *bubaoEventCollector, want int, within time.Duration) []map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if reports := collector.reports(); len(reports) >= want {
+			return reports
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return collector.reports()
+}
+
+// TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID 任务重跑
+// 之后结果换了就该重新判：改进达标的汇报不能被吞掉。
+func TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/samerun"
+	registerBubaoTask(t, app, path, "同轮改进的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			if req.Attempts == 0 {
+				return bubaoImproveVerdict{
+					Satisfied: false,
+					Gap:       "吞吐只到 85%",
+					Command:   "把并发调到 16 再跑一遍",
+					Summary:   "我把并发调大了",
+				}, nil
+			}
+			// 重跑之后的结果达标了。
+			return bubaoImproveVerdict{Satisfied: true, Summary: "这次到了"}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	app.bubaoWatchCheck(path)
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher never sent an improvement command")
+	}
+	if !waitForBubaoAttempts(t, path, 1, 3*time.Second) {
+		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
+	}
+	// 第一轮是静默的：改进在跑，用户不用盯着。
+	if reports := collector.reports(); len(reports) != 0 {
+		t.Fatalf("the first round must stay quiet, got %v", reports)
+	}
+	// 任务重跑了，轮次标识没换，但结果换了。
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: path,
+		Name:        "同轮改进的活",
+		Status:      mcpStatusCompleted,
+		RunID:       "run-1",
+		Text:        "吞吐 93%",
+	})
+	app.bubaoWatchCheck(path)
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one report", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonImproved {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproved)
+	}
+}
+
+// TestBubaoJudgeAndImproveReportsUnimprovableForAStalledRound 停滞的轮次也
+// 走改进，但轮次用完了就诚实报告：不能悄悄再跑一遍。
+func TestBubaoJudgeAndImproveReportsUnimprovableForAStalledRound(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/stalled-unimprovable"
+	registerBubaoTask(t, app, path, "卡住又改不动的活", "把周报整理出来", mcpStatusFailed, "run-1", "", errMCPRunStalled.Error())
+	for i := 0; i < bubaoImproveMaxRounds; i++ {
+		bubaoWatchRecordAttempt(path, bubaoImproveVerdict{Summary: fmt.Sprintf("第 %d 次", i+1)})
+	}
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			if !req.Failed {
+				t.Errorf("a stalled round is a failed round")
+			}
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "换条路也不行",
+				Command:   "再试一次",
+				Summary:   "还是卡住",
+			}, nil
+		},
+		func(p, command string) error {
+			t.Errorf("the rounds are used up, no command may go out")
+			return nil
+		})
+	view := mcpTaskView{
+		ProjectPath: path,
+		Name:        "卡住又改不动的活",
+		Status:      mcpStatusFailed,
+		RunID:       "run-1",
+		Error:       errMCPRunStalled.Error(),
+	}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonStalled)
+	reports := collector.reports()
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonUnimprovable {
+		t.Fatalf("reports = %v, want one unimprovable report", reports)
+	}
+}
+
+// TestBubaoImproveTaskIgnoresTheAutomaticRoundLimit 用户自己又要求改进时不受
+// 自动轮次上限限制：上限是给布宝自己省事用的，不是用来驳回用户的。
+func TestBubaoImproveTaskIgnoresTheAutomaticRoundLimit(t *testing.T) {
+	app, _ := newBubaoTestApp(t)
+	path := "D:/tasks/manual-again"
+	registerBubaoTask(t, app, path, "再来一次也不怕的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	for i := 0; i < bubaoImproveMaxRounds; i++ {
+		bubaoWatchRecordAttempt(path, bubaoImproveVerdict{Summary: fmt.Sprintf("第 %d 次", i+1)})
+	}
+	sent := make(chan string, 4)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "再调一档",
+				Summary:   "我又改了",
+			}, nil
+		},
+		func(p, command string) error {
+			sent <- command
+			return nil
+		})
+	outcome, err := app.BubaoImproveTask(path)
+	if err != nil {
+		t.Fatalf("improve: %v", err)
+	}
+	if outcome["sent"] != true {
+		t.Fatalf("sent = %v, want true: the user asked again", outcome["sent"])
+	}
+	select {
+	case command := <-sent:
+		if command != "再调一档" {
+			t.Fatalf("command = %q", command)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the improvement command never went out")
+	}
+	if attempts := bubaoWatchAttempts(path); attempts != bubaoImproveMaxRounds+1 {
+		t.Fatalf("attempts = %d, want %d", attempts, bubaoImproveMaxRounds+1)
 	}
 }

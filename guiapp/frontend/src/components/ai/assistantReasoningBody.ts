@@ -185,9 +185,12 @@ function partialThinkSuffixLen(source: string, markers: string[]): number {
 
 /**
  * Move inline think blocks out of a visible reply. The inside is reasoning.
- * While live, a trailing fragment of a tag stays out of the bubble until the
- * next chunk shows whether it is a tag. Matching folds ASCII only, so a
- * character whose lowercase form grows cannot shift the cut.
+ * A close with no earlier open is the vLLM prefill shape: the prefix is
+ * reasoning and only the text after that closer stays in the bubble. One
+ * such close is consumed; a later close stays visible. While live, a
+ * trailing fragment of a tag stays out of the bubble until the next chunk
+ * shows whether it is a tag. Matching folds ASCII only, so a character
+ * whose lowercase form grows cannot shift the cut.
  */
 export function splitInlineThinkTags(text: string, holdPartial = false): { content: string; reasoning: string } {
     const source = text || "";
@@ -197,7 +200,40 @@ export function splitInlineThinkTags(text: string, holdPartial = false): { conte
     let reasoning = "";
     let i = 0;
     let inside = false;
+    let implicitClosed = false;
+    let sawExplicitOpen = false;
+    const pushThought = (thought: string) => {
+        const trimmed = thought.trim();
+        if (!trimmed) return;
+        reasoning = reasoning ? `${reasoning}\n${trimmed}` : trimmed;
+    };
     while (i < source.length) {
+        if (!inside && !implicitClosed && !sawExplicitOpen) {
+            const open = thinkMarkerAt(source, i, THINK_OPEN_MARKERS);
+            const close = thinkMarkerAt(source, i, THINK_CLOSE_MARKERS);
+            if (close && (!open || close.at < open.at)) {
+                pushThought(source.slice(i, close.at));
+                i = close.at + close.len;
+                implicitClosed = true;
+                continue;
+            }
+            if (!open) {
+                let rest = source.slice(i);
+                if (holdPartial) {
+                    let n = partialThinkSuffixLen(rest, THINK_OPEN_MARKERS);
+                    const c = partialThinkSuffixLen(rest, THINK_CLOSE_MARKERS);
+                    if (c > n) n = c;
+                    if (n > 0) rest = rest.slice(0, -n);
+                }
+                content += rest;
+                break;
+            }
+            content += source.slice(i, open.at);
+            i = open.at + open.len;
+            inside = true;
+            sawExplicitOpen = true;
+            continue;
+        }
         if (!inside) {
             const open = thinkMarkerAt(source, i, THINK_OPEN_MARKERS);
             if (!open) {
@@ -212,6 +248,7 @@ export function splitInlineThinkTags(text: string, holdPartial = false): { conte
             content += source.slice(i, open.at);
             i = open.at + open.len;
             inside = true;
+            sawExplicitOpen = true;
             continue;
         }
         const close = thinkMarkerAt(source, i, THINK_CLOSE_MARKERS);
@@ -221,12 +258,10 @@ export function splitInlineThinkTags(text: string, holdPartial = false): { conte
                 const n = partialThinkSuffixLen(rest, THINK_CLOSE_MARKERS);
                 if (n > 0) rest = rest.slice(0, -n);
             }
-            const thought = rest.trim();
-            if (thought) reasoning = reasoning ? `${reasoning}\n${thought}` : thought;
+            pushThought(rest);
             break;
         }
-        const thought = source.slice(i, close.at).trim();
-        if (thought) reasoning = reasoning ? `${reasoning}\n${thought}` : thought;
+        pushThought(source.slice(i, close.at));
         i = close.at + close.len;
         inside = false;
     }

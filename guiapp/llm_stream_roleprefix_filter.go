@@ -68,6 +68,19 @@ func newRolePrefixStreamFilter(downstream llm.TokenCallback) *rolePrefixStreamFi
 }
 
 func (f *rolePrefixStreamFilter) Write(delta string) {
+	if delta == "" {
+		return
+	}
+	// A leading U+0002 drops this round's streamed draft. The line buffer is
+	// that draft when the model has not emitted a newline yet. Forward the
+	// marker immediately so it stays leading.
+	if strings.HasPrefix(delta, "\x02") {
+		f.lineBuf.Reset()
+		if f.downstream != nil {
+			f.downstream(delta)
+		}
+		return
+	}
 	if f.halted {
 		f.suppressedRunes += utf8.RuneCountInString(delta)
 		return

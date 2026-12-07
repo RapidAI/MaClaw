@@ -85,6 +85,54 @@ describe("splitInlineThinkTags", () => {
         expect(split.reasoning).toBe("plan");
     });
 
+    const vllmAnswer = "Need web access. Check the catalog for web tools. </think> 我先查一下可用的联网工具，然后获取北京实时天气。";
+    const vllmThinkOnly = "I need the latest weather info from the web. Let me search for web tools in the catalog. </think>";
+
+    it("peels a vLLM orphan close into reasoning and keeps the answer", () => {
+        const split = splitInlineThinkTags(vllmAnswer);
+        expect(split.content).toBe(" 我先查一下可用的联网工具，然后获取北京实时天气。");
+        expect(split.reasoning).toBe("Need web access. Check the catalog for web tools.");
+        expect(split.content).not.toContain("</think>");
+        const shown = visibleAssistantReplyForMessage(vllmAnswer, "");
+        expect(shown.content).toContain("我先查一下可用的联网工具");
+        expect(shown.content).not.toContain("</think>");
+        expect(shown.content).not.toContain("Need web access");
+        expect(shown.reasoning).toContain("Need web access. Check the catalog for web tools.");
+    });
+
+    it("parks a think-only orphan close off the bubble", () => {
+        const split = splitInlineThinkTags(vllmThinkOnly);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toBe("I need the latest weather info from the web. Let me search for web tools in the catalog.");
+        const shown = visibleAssistantReplyForMessage(vllmThinkOnly, "");
+        expect(shown.content).toBe("");
+        expect(shown.reasoning).toContain("I need the latest weather info");
+    });
+
+    it("keeps a real open after an orphan close and a later stray close", () => {
+        const followed = splitInlineThinkTags("scratch </think> answer <think>more</think> tail");
+        expect(followed.content).toBe(" answer  tail");
+        expect(followed.reasoning).toBe("scratch\nmore");
+        const stray = splitInlineThinkTags("<think>plan</think> answer </think> stays");
+        expect(stray.content).toBe(" answer </think> stays");
+        expect(stray.reasoning).toBe("plan");
+        const second = splitInlineThinkTags("scratch </think> mid </think> end");
+        expect(second.content).toBe(" mid </think> end");
+        expect(second.reasoning).toBe("scratch");
+    });
+
+    it("holds a live orphan close fragment and an escaped orphan close", () => {
+        const held = splitInlineThinkTags("Ready </thi", true);
+        expect(held.content).toBe("Ready ");
+        expect(held.reasoning).toBe("");
+        const escaped = splitInlineThinkTags("plan &lt;/think&gt; Ready");
+        expect(escaped.content).toBe(" Ready");
+        expect(escaped.reasoning).toBe("plan");
+        const ordinary = splitInlineThinkTags("see </ note");
+        expect(ordinary.content).toBe("see </ note");
+        expect(ordinary.reasoning).toBe("");
+    });
+
     it("keeps a reasoning-lane review with the peeled scratchpad", () => {
         const split = visibleAssistantReplyForMessage("<think>The user wants a plan.</think>", longReview);
         expect(split.content).toBe("");

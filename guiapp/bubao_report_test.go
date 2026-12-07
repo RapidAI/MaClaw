@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestBubaoReportBodyTakesTheCompleteAnswer(t *testing.T) {
 		{Role: "assistant", Content: "周报已经写好，放在 D:\\out\\report.docx。"},
 	}
 	view := mcpTaskView{Text: "短摘要"}
-	body := bubaoReportBody(items, view)
+	body := bubaoReportBody(items, view, bubaoReasonCompleted)
 	if body != "周报已经写好，放在 D:\\out\\report.docx。" {
 		t.Fatalf("body = %q, want the last assistant answer", body)
 	}
@@ -26,7 +27,7 @@ func TestBubaoReportBodyTakesTheCompleteAnswer(t *testing.T) {
 
 func TestBubaoReportBodyFallsBackToTheView(t *testing.T) {
 	view := mcpTaskView{Text: "任务视图里的结果"}
-	if body := bubaoReportBody(nil, view); body != "任务视图里的结果" {
+	if body := bubaoReportBody(nil, view, bubaoReasonCompleted); body != "任务视图里的结果" {
 		t.Fatalf("body = %q, want the view text", body)
 	}
 }
@@ -35,8 +36,23 @@ func TestBubaoReportBodySkipsTheUserRows(t *testing.T) {
 	items := []ProjectConversationHistoryItem{
 		{Role: "user", Content: "用户说的话不是任务的结果"},
 	}
-	if body := bubaoReportBody(items, mcpTaskView{}); body != "" {
+	if body := bubaoReportBody(items, mcpTaskView{}, bubaoReasonCompleted); body != "" {
 		t.Fatalf("body = %q, want empty", body)
+	}
+}
+
+// A round that broke is described by its error: that is what the user has to
+// act on, not the last thing the task said before it died.
+func TestBubaoReportBodyUsesTheErrorForABrokenRound(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "assistant", Content: "我先看看数据目录。"},
+	}
+	view := mcpTaskView{Text: "短摘要", Error: "编译失败"}
+	if body := bubaoReportBody(items, view, bubaoReasonFailed); body != "编译失败" {
+		t.Fatalf("body = %q, want the error", body)
+	}
+	if body := bubaoReportBody(items, view, bubaoReasonStalled); body != "编译失败" {
+		t.Fatalf("body = %q, want the error for a stalled round", body)
 	}
 }
 
@@ -46,9 +62,13 @@ func TestBubaoReportAttachmentsListsDeliveredFiles(t *testing.T) {
 		{Role: "assistant", LocalFilePaths: []string{"D:\\out\\notes.md"}},
 		{Role: "user", LocalFilePaths: []string{"D:/out/not-delivered.txt"}},
 	}
-	got := bubaoReportAttachments(items, false)
+	got, total := bubaoReportAttachments(items, false)
 	if len(got) != 2 {
 		t.Fatalf("attachments = %#v, want two files", got)
+	}
+	// 用户自己交进去的文件不算产出：总数也不算。
+	if total != 2 {
+		t.Fatalf("total = %d, want 2", total)
 	}
 	if got[0]["name"] != "report.pdf" {
 		t.Fatalf("first name = %v, want report.pdf", got[0]["name"])
@@ -65,12 +85,76 @@ func TestBubaoReportAttachmentsMarksRemoteFiles(t *testing.T) {
 	items := []ProjectConversationHistoryItem{
 		{Role: "assistant", LocalFilePaths: []string{"D:/out/report.pdf"}},
 	}
-	got := bubaoReportAttachments(items, true)
+	got, total := bubaoReportAttachments(items, true)
 	if len(got) != 1 {
 		t.Fatalf("attachments = %#v, want one file", got)
 	}
+	if total != 1 {
+		t.Fatalf("total = %d, want 1", total)
+	}
 	if got[0]["remote"] != true {
 		t.Fatalf("a remote file must be marked: %#v", got[0])
+	}
+}
+
+// The list is capped, the count is not: a report that quietly drops files
+// reads as "these are all of them", and that is a lie.
+func TestBubaoReportAttachmentsCountsBeyondTheCap(t *testing.T) {
+	var files []string
+	for i := 0; i < bubaoReportMaxAttachments+3; i++ {
+		files = append(files, fmt.Sprintf("D:/out/file-%d.bin", i))
+	}
+	items := []ProjectConversationHistoryItem{{Role: "assistant", LocalFilePaths: files}}
+	got, total := bubaoReportAttachments(items, false)
+	if len(got) != bubaoReportMaxAttachments {
+		t.Fatalf("listed = %d, want the cap %d", len(got), bubaoReportMaxAttachments)
+	}
+	if total != bubaoReportMaxAttachments+3 {
+		t.Fatalf("total = %d, want %d", total, bubaoReportMaxAttachments+3)
+	}
+}
+
+// The enriched report must land on the bubble the status already opened:
+// same task, same run, same reason. A different run id there would say the
+// same thing twice.
+func TestBubaoReportPayloadCarriesTheResult(t *testing.T) {
+	view := mcpTaskView{
+		ProjectPath: "D:/work/tasks/kb",
+		Name:        "知识库同步脚本",
+		Status:      mcpStatusCompleted,
+		Text:        "短摘要",
+		RunID:       "run-1",
+		FinishedAt:  "2026-12-06T08:00:00Z",
+	}
+	attachments := []map[string]any{{"name": "report.docx", "path": "D:/out/report.docx"}}
+	payload := bubaoReportPayload(view, bubaoReasonCompleted, "知识库同步脚本", "D:/work/tasks/kb", "完整回答", "结论", attachments, 1)
+	if payload["body"] != "完整回答" {
+		t.Fatalf("body = %v, want the complete answer", payload["body"])
+	}
+	if payload["conclusion"] != "结论" {
+		t.Fatalf("conclusion = %v, want the conclusion", payload["conclusion"])
+	}
+	if payload["enriched"] != true {
+		t.Fatalf("enriched = %v, want true", payload["enriched"])
+	}
+	if payload["run_id"] != "run-1" {
+		t.Fatalf("run_id = %v, want the same run as the status", payload["run_id"])
+	}
+	if payload["reason"] != bubaoReasonCompleted {
+		t.Fatalf("reason = %v, want the same reason as the status", payload["reason"])
+	}
+	if payload["project_path"] != "D:/work/tasks/kb" {
+		t.Fatalf("project_path = %v", payload["project_path"])
+	}
+	files, ok := payload["attachments"].([]map[string]any)
+	if !ok || len(files) != 1 {
+		t.Fatalf("attachments = %#v", payload["attachments"])
+	}
+	if payload["attachments_total"] != 1 {
+		t.Fatalf("attachments_total = %v, want 1", payload["attachments_total"])
+	}
+	if payload["attachments_truncated"] != false {
+		t.Fatalf("attachments_truncated = %v, want false", payload["attachments_truncated"])
 	}
 }
 
@@ -112,5 +196,95 @@ func TestBubaoReportLanguageReadsTheTaskWords(t *testing.T) {
 	}
 	if got := bubaoReportLanguage("write the weekly report", "zh"); got != "zh-Hans" {
 		t.Fatalf("language = %q, want zh-Hans from the app setting", got)
+	}
+}
+
+// 规划回声只是工具轮的自言自语，不是给用户的回答。
+func TestBubaoReportBodySkipsThePlanningEcho(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "assistant", Content: "周报已经写好。"},
+		{Role: "assistant", Content: "（规划回声）", planningEcho: true},
+	}
+	if body := bubaoReportBody(items, mcpTaskView{}, bubaoReasonCompleted); body != "周报已经写好。" {
+		t.Fatalf("body = %q, want the real answer", body)
+	}
+}
+
+// 超过上限的文件不列，但总数要如实说：用户得知道还有几个没列出来。
+func TestBubaoReportAttachmentsCountsTheFilesItDidNotList(t *testing.T) {
+	var paths []string
+	for i := 0; i < bubaoReportMaxAttachments+3; i++ {
+		paths = append(paths, "D:/out/file"+string(rune('a'+i))+".txt")
+	}
+	items := []ProjectConversationHistoryItem{{Role: "assistant", LocalFilePaths: paths}}
+	got, total := bubaoReportAttachments(items, false)
+	if len(got) != bubaoReportMaxAttachments {
+		t.Fatalf("listed = %d, want the cap %d", len(got), bubaoReportMaxAttachments)
+	}
+	if total != bubaoReportMaxAttachments+3 {
+		t.Fatalf("total = %d, want %d", total, bubaoReportMaxAttachments+3)
+	}
+}
+
+// 截断的时候必须说得清楚：卡片上写着几个，载荷里也得带着总数。
+func TestBubaoReportPayloadSaysHowManyFilesWereLeftOut(t *testing.T) {
+	attachments := []map[string]any{{"name": "a.txt", "path": "D:/out/a.txt"}}
+	payload := bubaoReportPayload(mcpTaskView{}, bubaoReasonCompleted, "周报", "D:/work/tasks/kb", "完整回答", "结论", attachments, 9)
+	if payload["attachments_total"] != 9 {
+		t.Fatalf("attachments_total = %v, want 9", payload["attachments_total"])
+	}
+	if payload["attachments_truncated"] != true {
+		t.Fatalf("attachments_truncated = %v, want true", payload["attachments_truncated"])
+	}
+}
+
+// 结论问什么，取决于这一轮怎么结束的：失败不能按成功问。
+func TestBubaoReportConclusionBriefFollowsTheEnding(t *testing.T) {
+	failed := bubaoReportConclusionBrief(bubaoReasonFailed)
+	if failed == bubaoReportConclusionBrief(bubaoReasonCompleted) {
+		t.Fatal("a failure must not be briefed like a success")
+	}
+	if !strings.Contains(failed, "没成") {
+		t.Fatalf("failed brief = %q, want it to say it did not work out", failed)
+	}
+	completed := bubaoReportConclusionBrief(bubaoReasonCompleted)
+	if !strings.Contains(completed, "做完了什么") {
+		t.Fatalf("completed brief = %q", completed)
+	}
+	stalled := bubaoReportConclusionBrief(bubaoReasonStalled)
+	if strings.Contains(stalled, "做完了什么") {
+		t.Fatalf("stalled brief = %q, must not claim the task got done", stalled)
+	}
+}
+
+func TestBubaoReportSystemPromptFollowsTheEnding(t *testing.T) {
+	failed := bubaoReportSystemPrompt("zh-Hans", bubaoReasonFailed)
+	completed := bubaoReportSystemPrompt("zh-Hans", bubaoReasonCompleted)
+	if failed == completed {
+		t.Fatal("the prompt must differ between a failure and a success")
+	}
+	if !strings.Contains(failed, bubaoReportConclusionBrief(bubaoReasonFailed)) {
+		t.Fatalf("failed prompt = %q", failed)
+	}
+}
+
+// 事实单上那一行标签要跟着结局走：把失败叫「任务的结果」，模型就会写成功故事。
+func TestBubaoReportFactSheetNamesTheBody(t *testing.T) {
+	failed := bubaoReportFactSheet("周报", "整理周报", "编译失败", bubaoReasonFailed)
+	if !strings.Contains(failed, "失败的原因：编译失败") {
+		t.Fatalf("fact sheet = %q", failed)
+	}
+	completed := bubaoReportFactSheet("周报", "整理周报", "周报写好了", bubaoReasonCompleted)
+	if !strings.Contains(completed, "任务的结果：周报写好了") {
+		t.Fatalf("fact sheet = %q", completed)
+	}
+}
+
+func TestBubaoReportClipRunesMarksTheCut(t *testing.T) {
+	if got := bubaoReportClipRunes("一二三四五", 3); got != "一二三…" {
+		t.Fatalf("clip = %q", got)
+	}
+	if got := bubaoReportClipRunes("一二三", 5); got != "一二三" {
+		t.Fatalf("clip = %q", got)
 	}
 }

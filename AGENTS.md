@@ -647,6 +647,53 @@ router 才跟人说话）。
   `BubaoStopTask` 注销（用户自己停掉的不用再汇报）。应用重启后名单清零，
   与板面本身也是会话级状态这件事一致。
 
+## 布宝的自我改进：结果不达标就自己改 (guiapp)
+
+用户交待一件事，布宝把它变成任务；任务跑完了，布宝还要看一眼这个结果满不
+满足用户当初的要求。不满足就自己分析、自己下一条改进命令、让任务再跑一遍，
+用户不用盯着任务，也不用一遍遍问「好了没」。
+
+- **尺子是用户当初的要求**：`BubaoCreateTask` 把交待的那句话记进观察项
+  （`bubaoWatchGoal`，只记第一条）。没有尺子就没有「没达标」，也就没有改进
+  这回事 —— 这种任务照常汇报，不判断。
+- **判断用布宝自己绑的模型**（`guiapp/bubao_improve.go`：`bubaoReplyLLMConfig`
+  ＋ `doSimpleLLMRequest`，trace caller=`bubao-improve`）；限流或临时故障时
+  退回 MaClaw 官方 auto，和 `bubao_reply.go` 同一套退路。
+- **裁判说失败就是失败**：`parseBubaoImproveVerdict` 里 `failed` 强制
+  `satisfied=false`，模型嘴硬不算数；裁判读不出 JSON 就报错，不猜结论。
+- **改进循环静默进行**：中间轮次不汇报（用户不用盯着），只在有结论时说话 ——
+  达标（reason=`improved`，带 summary/history/attempts）、改不动
+  （reason=`unimprovable`，带 gap）。
+- **改进上限 2 轮**（`bubaoImproveMaxRounds`）：每一轮都是一次真实的任务运行，
+  试完就诚实报告结果与改不动的原因。停滞（stalled）也算没达标，一样进改进；
+  轮次用完就诚实汇报，不会悄悄再跑一遍。**上限只管自动**：用户自己再说一次
+  「改进这个任务」不受它限制 —— 上限是给布宝自己省事用的，不是用来驳回用户的。
+- **结果指纹决定要不要重新判**（`bubaoWatchResultPrint`）：判过一次之后，只有结果
+  换了才重新判。否则同一个结果会被反复改进；反过来，任务重跑之后即使轮次标识
+  没换，改进了的汇报也不会被吞掉。
+- **命令没送出去就不算一轮**（`bubaoWatchRecordAttempt` 只在送出之后调用）：
+  否则「我试了 N 次」是假的。
+- **判断不了也要汇报**：裁判出错时按原样汇报这一轮的结果 —— 不能因为判断
+  失败就让用户什么都听不到。
+- **改进命令仍是普通任务命令**（`mcpSendCommand`）：任务自己的删除/密钥/部署/
+  花钱确认门照旧要过。布宝替用户省掉的是「盯着」的功夫，不是安全门。
+- **用户也可以主动要求**：前端「改进这个任务」→ `improve` 意图 →
+  `BubaoImproveTask(projectPath)`，与 watcher 走同一个裁判，所以两边说法
+  一致。还在跑的任务不判断（半截结果比出来的结论是假的）。
+- **「优化代码」不算改进**：那是新活，仍然是 create_task。只有「改进/再优化
+  ＋任务类词」或「再试一次/重做/improve/redo」才判成 improve
+  （`isImproveUtterance`）。
+- **富汇报会补发一条同名事件**（`guiapp/bubao_report.go`）：`emitBubaoTaskStatus`
+  之后另起 goroutine 发一条带 `enriched:true` 的 `bubao:task-status`，前端
+  据此把它并进已经那条气泡，不另开一个气泡。测试数汇报时要把 enriched 的
+  那条排除掉，并用锁保护收集器 —— 它在别的 goroutine 里落。
+- **富汇报在测试里会拉起整套交互基建**：它读会话历史
+  （`LoadProjectConversationHistory` → `ensureInteractionInfra` → 模型、
+  embedding、sqlite），而且是 `emitBubaoTaskStatus` 之后另起的 goroutine —— 测试
+  都结束了它还在写测试的临时目录，临时目录删不掉，用例就挂。测试用
+  `bubaoReportEnabled` 这个缝把富汇报关掉，并且给 App 一个空的 `testHomeDir`：
+  否则会读用户自己的配置、发出真的模型请求。
+
 ## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
 
 用户定案的样式（2026-12-05，按 MiniMax Code 截图改造，覆盖**所有**界面的
@@ -2055,6 +2102,32 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   the receiving computer's guess writes only where nothing is on record. A
   note written here that then arrives again from a computer which cannot say
   where it was written keeps this computer.
+
+## 桌面任务台账：取消是请求，不是结局 (hub botmgmt + MaClawSrv)
+
+2026-12-07 的复审把「停止 / 取消 / 失败」这条链补齐了。三条规矩都是踩过的坑：
+
+- **取消请求 ≠ run 结束**。`CancelDesktopRunWithReason` 只记原因
+  （`noteDesktopRunReason`），绝不碰 `done` / `delivered`。取消请求发出去时
+  run 还在跑：提前标 done 会让真正的结果既不投递也不重投
+  （`desktop_result_safeguard.go` 用 `done && !delivered` 判要不要重投）。
+- **停止原因要端到端送达**：Hub 台账（`state.err`）+ MaClawSrv 的
+  `run.Error`（`CancelRunWithReason` → `run cancelled: <原因>`）+ 审计事件。
+  Hub 读回时用 `desktopRunEffectiveReason(台账已知原因, run 自己的错误)` 合并：
+  run 自己的错误只说「停了」就用台账的原因；run 自己的错误更具体就两个都留。
+  裸的 `run cancelled` 等于没有原因——Bot 2 那轮就是这样，人和 Bot 9 都没等到。
+- **readmit 上限只数终态读**。`noteDesktopReadmit` 只在读到终态 run 时计数；
+  把「MaClawSrv 暂时不可达」也算进去，五次抖动就会永久丢掉一个还没读过的结果。
+
+另外两条同源的规矩：失败 settle 会删掉台账条目，重建的条目必须带上
+**任务名**和 **instance**（`noteDesktopRunFailure` + `noteDesktopRunTask`），
+否则状态问句匹配不上它——「游戏开发进度」会退回成一句「我没对上你说的那件」
+加一串 run id（2026-12-07，Bot 9）；台账重建还要保留 MaClawSrv 给的
+`bot_task`（`desktopServerRunTaskMeta`），不然 Hub 重启后连名字都不知道。
+
+停止的原因分两种，人点的和机器带出来的，都写进 run 的记录：
+`DesktopRunStopReason`（用户要求停止这轮任务）、实例删除带出来的
+「机器人实例已删除，这轮任务随之结束」。
 
 ## Knowledge cloud sync (guiapp → hub → MaClawSrv library)
 
