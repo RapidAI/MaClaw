@@ -310,6 +310,7 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	sameModel := codingAdvisorSameModelAsTurn(cfg, c.subagent.cfg)
 	payload := codingagent.BuildAdvisorUserPrompt(codingagent.AdvisorRequest{
 		Requirement:    c.codingAdvisorRequirement(),
+		HostContext:    c.codingAdvisorHostContext(),
 		Plan:           c.codingAdvisorGoal(),
 		Changes:        c.codingAdvisorChanges(),
 		Verification:   c.codingAdvisorVerification(),
@@ -538,25 +539,51 @@ func (c *codingSubAgentCallbacks) codingAdvisorPreviousAdvice() string {
 }
 
 // codingAdvisorRequirement quotes the confirmed task: what the user asked for.
+//
+// A goal continuation carries the host's phase contract ("[系统续接] ..."), and
+// that contract is a host script, not a user request. The contract belongs to
+// the host context; the user's objective inside it is the requirement.
 func (c *codingSubAgentCallbacks) codingAdvisorRequirement() string {
 	if c == nil || c.task == nil {
 		return ""
 	}
 	var b strings.Builder
-	if title := strings.TrimSpace(c.task.Title); title != "" {
+	if title := strings.TrimSpace(c.task.Title); title != "" && !isGoalSystemContinuation(title) {
 		b.WriteString(title)
 		b.WriteString("\n")
 	}
-	if desc := strings.TrimSpace(c.task.Description); desc != "" {
+	if desc := strings.TrimSpace(c.task.Description); desc != "" && !isGoalSystemContinuation(desc) {
 		b.WriteString(desc)
 		b.WriteString("\n")
 	}
-	if summary := codingPromptChannelText(c.reqCtx, 1200); summary != "" {
-		b.WriteString("\n用户原话摘要：\n")
-		b.WriteString(summary)
+	// A goal continuation states the user's objective inside the contract.
+	if objective := goalContinuationObjective(goalContinuationSource(c.task, c.reqCtx)); objective != "" {
+		b.WriteString(objective)
 		b.WriteString("\n")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// codingAdvisorHostContext is the host's own context for this turn: the
+// requirement summary the workbench prepared, the goal continuation contract,
+// or the delegation brief of a nested worker.
+//
+// None of it is the user's own message. The advisor contract says only the
+// user's message counts as the requirement, so this text must not be quoted as
+// one: it travels in its own, marked section instead.
+func (c *codingSubAgentCallbacks) codingAdvisorHostContext() string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	contract := strings.TrimSpace(goalContinuationSource(c.task, c.reqCtx))
+	if contract != "" {
+		parts = append(parts, contract)
+	}
+	if ctx := codingPromptChannelText(c.reqCtx, 1200); ctx != "" && ctx != contract {
+		parts = append(parts, ctx)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // codingAdvisorGoal is the plan side of the payload: what the task must
