@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
+import {
+    hideWindowFromControlEvent,
+    stopWindowControlEvent,
+    toggleWindowOnce,
+    windowHideLabel,
+    windowMaximizeLabel,
+} from "../ai/aiAssistantControls";
+import { WindowCloseIcon, WindowMaximizeIcon, WindowRestoreIcon } from "./WindowControlIcons";
 import { insertTextareaLineBreak, isLineBreakShortcut, isPlainEnter } from "../ai/assistantInputShortcuts";
 import { composerShortcutHint } from "../ai/composerShortcutHint";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
@@ -68,7 +76,11 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
+import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
+import { cloudAgentCatalog, cloudAgentsFromList, openCloudAgent } from "./cloudAgentAssistant";
+import type { CloudAgentListItem } from "./taskPlace";
+import { dismissNewTaskCover } from "../ai/task-config/newTaskCoverHold";
 import {
     appendBubaoChatMessage,
     clearBubaoChat,
@@ -139,6 +151,14 @@ interface Props {
     theme?: Theme;
     onOpenTask: (projectPath: string) => void;
     onClose: () => void;
+    /** ×＝隐藏窗口：与其它 agent 界面同款（实为 WindowHide）。盖子不跟着
+     * 关 —— 窗口再显示时工作台还在原地。缺省时该按钮不渲染。 */
+    onHideWindow?: () => void;
+    /** 最大化/还原切换。盖子的最大化借用 AI 面板的窗口机制（App 的
+     * handleAIPanelMaximizeToggle），缺省时按钮不渲染、标题条双击不响应。 */
+    onToggleMaximize?: () => void;
+    /** 当前是否处于最大化：决定 □/还原图标与 pressed 态。 */
+    maximized?: boolean;
 }
 
 /** A stable empty catalog: a fresh [] on every render would break the board's memo. */
@@ -159,6 +179,9 @@ export function BubaoWorkbench({
     theme: themeProp,
     onOpenTask,
     onClose,
+    onHideWindow,
+    onToggleMaximize,
+    maximized = false,
 }: Props) {
     // 气泡与汇报卡片里的 Markdown 需要一份 Theme。产品里 App 把当前方案的
     // Theme 传下来（明暗切换即时生效）；预览/测试没传就按存储的设置解析。
@@ -1302,11 +1325,16 @@ export function BubaoWorkbench({
     }, [onOpenTask, onClose]);
 
     function activate(task: StewardTask) {
-        // Cloud, remote and MBot tasks have no local task view. Their board
-        // card is a status line; opening the task happens in the machine's own
-        // task list or the bot workspace, not by handing a foreign path (or a
-        // same-named local path) to the local resume path.
-        if (task.place === "cloud" || task.place === "remote" || task.place === "mbot") return;
+        // 云端任务有它自己的 agent 界面（主面板的云端会话）：从行上的
+        // cloud-agent 键解析实例，走任务列表同一条 openCloudAgent 路。
+        // remote / MBot 任务才真的没有本机的任务视图 —— 它们的卡片只是一
+        // 条状态行，要开就去对应机器或 MBot 的工作台，不能把外来的路径（或
+        // 同名的本地路径）递给本地 resume。
+        if (task.place === "cloud") {
+            void activateCloudTask(task);
+            return;
+        }
+        if (task.place === "remote" || task.place === "mbot") return;
         let path = task.projectPath;
         if (!path) {
             const hit = catalog.find((item) => {
@@ -1321,6 +1349,48 @@ export function BubaoWorkbench({
         EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
         onOpenTask(path);
         onClose();
+    }
+
+    /** 打开一张云端卡片背后的实例。行（或目录）的 project_path 是宿主的
+     * cloud-agent 键，实例 id 就在第二段；实例行从 Hub 的列表里对出来，拿
+     * 不到（没登录、列表失败）就退回最小行 —— openCloudAgent 真正需要的是
+     * id，name/kind 只喂显示。归家小条只挂在本地任务的顶栏上，云端会话不
+     * 渲染它，所以这一跳不 noteBubaoReturnTask。 */
+    async function activateCloudTask(task: StewardTask) {
+        const instanceId = cloudInstanceIdForTask(task);
+        if (!instanceId) return;
+        let item: CloudAgentListItem | null = null;
+        try {
+            const rows = cloudAgentCatalog(await ListCloudAgents());
+            item = cloudAgentsFromList(rows.instances).find((row) => row.id === instanceId) || null;
+        } catch {
+            // 列表拿不到不挡跳转：下面的最小行顶上。
+        }
+        if (!item) {
+            item = {
+                id: instanceId,
+                name: (task.name || task.goal || "").trim(),
+                kind: "session",
+                status: "",
+                updatedAt: "",
+            };
+        }
+        // 与任务列表开云端行同一套让位：云端会话开在共享的远端面上，不
+        // 激活任务标签页，开着的新建向导盖子得先收掉。
+        dismissNewTaskCover();
+        void openCloudAgent(item, lang ?? "");
+        onClose();
+    }
+
+    /** 行自身的 cloud-agent 键优先；没记上的行退到目录里同名的那条。 */
+    function cloudInstanceIdForTask(task: StewardTask): string {
+        const own = bubaoCloudAgentInstanceId(task.projectPath);
+        if (own) return own;
+        const hit = catalog.find((item) => {
+            const name = item.name || "";
+            return !!item.project_path && (name === task.goal || name === task.name);
+        });
+        return hit ? bubaoCloudAgentInstanceId(hit.project_path || "") : "";
     }
 
     return (
@@ -1344,7 +1414,11 @@ export function BubaoWorkbench({
         >
             <section className="bubao-workbench" aria-label={title}>
                 <div className="bubao-chat">
-                    <header className="bubao-chat__bar" {...windowDragHandleProps(true, { userSelect: "none" })}>
+                    <header
+                        className="bubao-chat__bar"
+                        {...windowDragHandleProps(true, { userSelect: "none" })}
+                        onDoubleClick={() => { onToggleMaximize?.(); }}
+                    >
                         <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
                         <div className="bubao-chat__titles">
                             <h1>{title}</h1>
@@ -1353,7 +1427,12 @@ export function BubaoWorkbench({
                                 {localizeText(lang, "Your MaClaw steward", "您的 MaClaw 管家", "您的 MaClaw 管家")}
                             </span>
                         </div>
-                        <span className="bubao-chat__bug" data-testid="bubao-bug-report" {...windowNoDragRegionProps()}>
+                        <span
+                            className="bubao-chat__bug"
+                            data-testid="bubao-bug-report"
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                        >
                             <BugReportButton lang={lang ?? ""} />
                         </span>
                         <button
@@ -1361,6 +1440,7 @@ export function BubaoWorkbench({
                             className="bubao-chat__voice"
                             data-testid="bubao-voice-toggle"
                             {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
                             aria-pressed={voiceOn}
                             aria-label={localizeText(
                                 lang,
@@ -1393,6 +1473,7 @@ export function BubaoWorkbench({
                             className="bubao-chat__clear"
                             data-testid="bubao-clear"
                             {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
                             aria-label={localizeText(lang, "Clear chat", "清屏", "清屏")}
                             title={localizeText(lang, "Clear the chat; task status stays", "清屏（不影响任务状态）", "清屏（不影響任務狀態）")}
                             onClick={clearChatLog}
@@ -1403,17 +1484,40 @@ export function BubaoWorkbench({
                                 <path d="m5 11 9 9" />
                             </svg>
                         </button>
-                        <button
-                            type="button"
-                            className="bubao-chat__close"
-                            data-testid="bubao-close"
-                            {...windowNoDragRegionProps()}
-                            aria-label={localizeText(lang, "Close", "关闭", "關閉")}
-                            title={localizeText(lang, "Close", "关闭", "關閉")}
-                            onClick={requestClose}
-                        >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
-                        </button>
+                        {/* 窗口控制对，与主标题条同款（AssistantTitleBar）：最大化
+                            在左、×在右。盖子全窗口盖着工作台，最大化是给整个窗口
+                            的；×是隐藏（实为 WindowHide），不关盖子 —— 盖子由
+                            Escape、底下的页签激活、板面任务行来收。 */}
+                        {onToggleMaximize && (
+                            <button
+                                type="button"
+                                className="bubao-chat__maximize"
+                                data-testid="bubao-maximize-toggle"
+                                {...windowNoDragRegionProps()}
+                                aria-pressed={maximized}
+                                aria-label={windowMaximizeLabel(lang ?? "", maximized)}
+                                title={windowMaximizeLabel(lang ?? "", maximized)}
+                                onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
+                                onDoubleClick={stopWindowControlEvent}
+                            >
+                                {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
+                            </button>
+                        )}
+                        {onHideWindow && (
+                            <button
+                                type="button"
+                                className="bubao-chat__hide"
+                                data-testid="bubao-hide-window"
+                                {...windowNoDragRegionProps()}
+                                aria-label={windowHideLabel(lang ?? "")}
+                                title={windowHideLabel(lang ?? "")}
+                                onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
+                                onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
+                                onDoubleClick={stopWindowControlEvent}
+                            >
+                                <WindowCloseIcon />
+                            </button>
+                        )}
                     </header>
                     <div className="bubao-chat__log" ref={logRef} role="log" aria-live="polite">
                         {/* 归档横条挂在滚动内容的最顶部：钉在底部时看不见，

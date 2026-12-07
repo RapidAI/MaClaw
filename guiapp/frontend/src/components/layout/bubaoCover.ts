@@ -1,4 +1,6 @@
-// 布宝工作台盖子开没开 —— 标题条品牌区靠它切换。
+// 布宝工作台盖子开没开 —— 面板标题条靠它整条让位：盖子开着时，工作台
+// 自己的标题条（布宝工作台）就是顶栏，面板标题条（新建任务导引页同款）
+// 隐藏；盖子关了恢复。
 //
 // 和 bubaoUnread / bubaoReturn 同一个模式：盖子开闭的状态住在
 // BubaoWorkbenchHost（组件树的 App 层），而标题条是 AssistantTitleBar
@@ -16,7 +18,7 @@ function notify() {
     listeners.forEach((listener) => listener());
 }
 
-/** 布宝工作台盖子现在开着吗（默认关 —— 应用启动时宿主会立刻补上真值）。 */
+/** 布宝工作台盖子现在开着吗（默认关 —— 应用启动时宿主会在首帧前补上真值）。 */
 export function getBubaoCoverOpen(): boolean {
     return coverOpen;
 }

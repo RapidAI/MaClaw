@@ -1,6 +1,6 @@
 // Dev-only preview for the 布宝 toolbar control and workbench. Never loaded
 // by the product app. Open bubao-workbench-preview.html via vite dev.
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../style.css'
 import '../App.css'
@@ -40,6 +40,9 @@ const previewTheme = new URLSearchParams(window.location.search).get('theme') ==
 // ?fontsize= previews the chat-font setting (12–24, the agent transcript's
 // slider). The whole workbench scales with it; omit for the 14 default.
 const previewFontSize = Number(new URLSearchParams(window.location.search).get('fontsize')) || undefined
+// ?maximized=1 previews the □ control's restore state (还原窗口 + pressed)。
+// 预览没有真窗口，最大化/隐藏回调只是占位：隐藏弹提示，最大化翻转本地状态。
+const previewMaximized = new URLSearchParams(window.location.search).get('maximized') === '1'
 
 
 /** Seed a few steward rows so the board renders with real content. The
@@ -109,6 +112,7 @@ function seedPreviewBoard() {
 }
 
 function Preview() {
+    const [previewMaximizedState, setPreviewMaximizedState] = useState(previewMaximized)
     useEffect(() => {
         const timer = window.setTimeout(() => {
             seedPreviewBoard()
@@ -204,6 +208,9 @@ function Preview() {
                             savedPet={{ skin: 'penguin', enabled: false }}
                             chatFontSize={previewFontSize}
                             theme={previewTheme === 'dark' ? darkTheme : overlayTheme}
+                            onHideWindow={() => { window.alert('preview: WindowHide()') }}
+                            onToggleMaximize={() => { setPreviewMaximizedState((value) => !value) }}
+                            maximized={previewMaximizedState}
                             onOpenTask={() => {}}
                         />
                     </div>

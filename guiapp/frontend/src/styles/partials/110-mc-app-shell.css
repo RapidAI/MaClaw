@@ -688,22 +688,6 @@
   height: 25px;
   display: block;
 }
-/* 布宝工作台盖子开着时的品牌区：布宝头像代替品牌标。尺寸按 AI 标题条
-   的视觉走（那里 M 标被隐藏、只剩字），头像略高于字才立得住。 */
-.mc-header-brand-bubao .mc-header-brand-avatar {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  object-fit: contain;
-  border-radius: var(--radius-md);
-}
-@media (max-width: 700px) {
-  .mc-header-brand-bubao .mc-header-brand-avatar {
-    width: 23px;
-    height: 23px;
-    flex-basis: 23px;
-  }
-}
 /* The monitor title sits in the generous top bar rather than hugging its
    upper edge; keep the brand/title group optically centered on that surface. */
 #App[data-nav-tab='remote'] .top-header h2 {
@@ -1099,7 +1083,10 @@
     object-fit: contain;
     border-radius: var(--radius-md, 8px);
 }
-.bubao-chat__close,
+/* 窗口控制对（最大化/隐藏）与清屏同一条安静 chip 配方：28px、透明底、
+   悬停淡洗。最大化 pressed 态给一层内描边，与主标题条的 active 样式同义。 */
+.bubao-chat__maximize,
+.bubao-chat__hide,
 .bubao-chat__clear {
     flex: 0 0 auto;
     display: inline-flex;
@@ -1186,17 +1173,25 @@
 }
 .bubao-chat__bar .task-bug-report-btn[aria-busy='true'] svg { opacity: 0.3; }
 .bubao-chat__bar .task-bug-report-btn:disabled { cursor: progress; opacity: 0.72; }
-.bubao-chat__close:hover,
+.bubao-chat__maximize:hover,
+.bubao-chat__hide:hover,
 .bubao-chat__clear:hover {
     background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
     color: var(--theme-text-primary, #1a1a1a);
 }
-.bubao-chat__close:focus-visible,
+.bubao-chat__maximize:focus-visible,
+.bubao-chat__hide:focus-visible,
 .bubao-chat__clear:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
-.bubao-chat__close svg,
+.bubao-chat__maximize[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    box-shadow: inset 0 0 0 1px var(--theme-border, #d5e0ef);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__maximize svg,
+.bubao-chat__hide svg,
 .bubao-chat__clear svg { display: block; }
 .bubao-chat__log {
     flex: 1;

@@ -6549,6 +6549,9 @@ ${instruction}`;
                         chatFontSize={chatFontSize}
                         chatFontFamily={chatFontFamily}
                         theme={bubaoWorkbenchTheme}
+                        onHideWindow={() => { void callBackend(() => WindowHide()); }}
+                        onToggleMaximize={handleAIPanelMaximizeToggle}
+                        maximized={aiPanelMaximized}
                         onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
                     />
                     </div>

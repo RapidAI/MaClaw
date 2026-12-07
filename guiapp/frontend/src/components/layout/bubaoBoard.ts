@@ -94,3 +94,13 @@ export function stewardFilesForFilter(files: readonly StewardFile[], filter: Bub
     if (filter === "all") return [...files];
     return files.filter((file) => file.kind === filter);
 }
+
+/** The cloud instance a board row points at. A cloud row's project path is
+ * the host's cloud-agent key — `cloud-agent/<instance>/<task>` (Windows may
+ * store it with backslashes, so both separators parse) — and the instance id
+ * is what opens that agent's session in the main panel. Everything else
+ * (a local task path, an empty one) is not a cloud row. */
+export function bubaoCloudAgentInstanceId(projectPath: string): string {
+    const parts = (projectPath || "").trim().replace(/\\/g, "/").split("/");
+    return parts.length === 3 && parts[0] === "cloud-agent" ? parts[1] : "";
+}

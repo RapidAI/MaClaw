@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
@@ -49,6 +49,11 @@ interface Props {
     /** 启动默认盖子在布宝工作台上：挂载即打开，不再等侧边栏按钮。
      * 用户关掉之后不再自动重开 —— 「默认」只管这一次启动。 */
     defaultOpen?: boolean;
+    /** 工作台右上角的窗口控制对（与其它 agent 界面同款）：×＝隐藏窗口，
+     * □＝最大化/还原。缺省时两个按钮都不渲染。 */
+    onHideWindow?: () => void;
+    onToggleMaximize?: () => void;
+    maximized?: boolean;
     onOpenTask: (projectPath: string) => void;
 }
 
@@ -66,6 +71,9 @@ export function BubaoWorkbenchHost({
     chatFontFamily,
     theme,
     defaultOpen = false,
+    onHideWindow,
+    onToggleMaximize,
+    maximized,
     onOpenTask,
 }: Props) {
     const [open, setOpen] = useState(defaultOpen);
@@ -110,11 +118,15 @@ export function BubaoWorkbenchHost({
     const langRef = useRef(lang);
     const toastRef = useRef(toast);
     useEffect(() => { openRef.current = open; }, [open]);
-    // 标题条的品牌区跟着盖子走：盖子开着显示布宝，关了恢复 MaClaw。
+    // 标题条跟着盖子让位：盖子开着，面板标题条（新建任务导引页同款）整条
+    // 隐藏，工作台自己的标题条（布宝工作台）就是顶栏；关了恢复面板标题条。
     // 开闭状态发布到 bubaoCover（模块级，与标题条没有共同父组件）。
+    // 用 useLayoutEffect：发布必须落在首帧绘制之前 —— 启动默认盖子开着
+    // （defaultOpen），等普通 effect 再发布，面板标题条会先画一帧再隐藏，
+    // 用户看到的就是「布宝工作台跳变成布宝管家」那一下。
     // 卸载时发 false：切走 AI 标签页宿主整个卸载，不能把「开着」留在
     // 模块状态里；回来时宿主重挂，这条 effect 会再补上真值。
-    useEffect(() => {
+    useLayoutEffect(() => {
         noteBubaoCoverOpen(open);
         return () => noteBubaoCoverOpen(false);
     }, [open]);
@@ -194,6 +206,9 @@ export function BubaoWorkbenchHost({
             chatFontSize={chatFontSize}
             chatFontFamily={chatFontFamily}
             theme={theme}
+            onHideWindow={onHideWindow}
+            onToggleMaximize={onToggleMaximize}
+            maximized={maximized}
             onOpenTask={onOpenTask}
             onClose={() => {
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。

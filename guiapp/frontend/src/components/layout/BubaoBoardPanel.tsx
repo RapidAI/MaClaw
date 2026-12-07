@@ -218,13 +218,15 @@ export function BubaoBoardPanel({
     const renderRow = (task: StewardTask) => {
         const tone = bubaoStatusTone(task.status);
         const timeLabel = stewardBoardTimeLabel(task.recency, lang);
-        const nonLocal = task.place === "cloud" || task.place === "remote" || task.place === "mbot";
+        // 云端行点击就能开（activateCloudTask），不算是「别处」；只有
+        // 远程机器和 MBot 的行才是状态行，要开去对应的工作台。
+        const elsewhere = task.place === "remote" || task.place === "mbot";
         return (
             <li key={task.id} className="bubao-task-row" data-status={task.status}>
                 <button
                     type="button"
                     className="bubao-task"
-                    title={nonLocal
+                    title={elsewhere
                         ? localizeText(
                             lang,
                             "This task runs elsewhere; open it from its own machine or MBot.",

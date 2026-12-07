@@ -65,6 +65,9 @@ const {
     listExpertsMock,
     cloudWorkspaceEntitlementMock,
     captureBugReportMock,
+    listCloudAgentsMock,
+    bubaoHideWindowMock,
+    bubaoMaximizeToggleMock,
 } = vi.hoisted(() => ({
     voiceHandlers: [] as Array<(text: string) => void>,
     voiceOptions: [] as unknown[],
@@ -99,6 +102,9 @@ const {
     listExpertsMock: vi.fn(),
     cloudWorkspaceEntitlementMock: vi.fn(),
     captureBugReportMock: vi.fn().mockResolvedValue(''),
+    listCloudAgentsMock: vi.fn(),
+    bubaoHideWindowMock: vi.fn(),
+    bubaoMaximizeToggleMock: vi.fn(),
 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -188,6 +194,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SaveMaclawLLMProfiles: vi.fn().mockResolvedValue(undefined),
     FetchMaclawLLMProfileModels: vi.fn().mockResolvedValue([]),
     TestMaclawLLMProfile: vi.fn().mockResolvedValue(undefined),
+    ListCloudAgents: (...args: unknown[]) => listCloudAgentsMock(...args),
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({
@@ -258,6 +265,11 @@ function renderDesk(extra?: {
     providers?: BubaoProviderRef[];
     availability?: string;
     defaultOpen?: boolean;
+    /** 工作台右上角的窗口控制对。缺省给两个空 mock —— 产品里 App 总是
+     * 传，测试的 DOM 因此与生产一致；传 undefined 才是「没有这对按钮」。 */
+    onHideWindow?: () => void | undefined;
+    onToggleMaximize?: () => void | undefined;
+    maximized?: boolean;
 }) {
     const onOpenTask = vi.fn();
     const state = {
@@ -271,6 +283,11 @@ function renderDesk(extra?: {
         providers: extra?.providers,
         availability: extra?.availability,
         defaultOpen: extra?.defaultOpen,
+        // 传键但值为 undefined = 「宿主没给这对回调」（按钮不渲染）；
+        // 不传键 = 缺省 mock，DOM 与生产一致。
+        onHideWindow: extra && 'onHideWindow' in extra ? extra.onHideWindow : bubaoHideWindowMock,
+        onToggleMaximize: extra && 'onToggleMaximize' in extra ? extra.onToggleMaximize : bubaoMaximizeToggleMock,
+        maximized: extra?.maximized ?? false,
     };
     function Desk() {
         return (
@@ -303,6 +320,9 @@ function renderDesk(extra?: {
                     providers={state.providers}
                     availability={state.availability}
                     defaultOpen={state.defaultOpen}
+                    onHideWindow={state.onHideWindow}
+                    onToggleMaximize={state.onToggleMaximize}
+                    maximized={state.maximized}
                     onOpenTask={onOpenTask}
                 />
             </DialogProvider>
@@ -386,8 +406,11 @@ describe('布宝工作台', () => {
         resetBubaoUnreadForTests();
         // 「布宝归家」的来路也是模块级状态（bubaoReturn.ts）。
         resetBubaoReturnTaskForTests();
-        // 盖子开闭的发布值同样住在模块级（bubaoCover.ts），标题条读它换品牌。
+        // 盖子开闭的发布值同样住在模块级（bubaoCover.ts），面板标题条读它让位。
         resetBubaoCoverForTests();
+        // 右上角窗口控制对的回调也是跨用例共享的 mock。
+        bubaoHideWindowMock.mockReset();
+        bubaoMaximizeToggleMock.mockReset();
         resetBubaoMbotReportsForTests();
         voiceOptions.length = 0;
         voiceToggle.mockReset();
@@ -446,6 +469,8 @@ describe('布宝工作台', () => {
         listExpertsMock.mockResolvedValue('[]');
         cloudWorkspaceEntitlementMock.mockReset();
         cloudWorkspaceEntitlementMock.mockResolvedValue({ enabled: false });
+        listCloudAgentsMock.mockReset();
+        listCloudAgentsMock.mockRejectedValue(new Error('no cloud list in this test'));
         getPanelMock.mockReset();
         getPanelMock.mockResolvedValue(panelState);
         eventsOnMock.mockReset();
@@ -1093,6 +1118,60 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-cover')).toBeTruthy();
     });
 
+    // 云端行的跳转：行上的 project_path 是宿主的 cloud-agent 键，点击把
+    // 实例开进主面板的云端会话（与任务列表 openCloudRow 同一条路），工作台
+    // 的盖子收起来。remote / MBot 行照旧原地不动。
+    describe('板面云端行跳到云端 agent 会话', () => {
+        /** 造一条云端行：走完 analyze → 确认 → routed create 的生产路径，
+            返回值把行钉到 cloud-agent 键上 —— 不走捷径另造行形状。 */
+        async function seedCloudRow(): Promise<HTMLElement> {
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'cloud', mode: 'chat', cloud_agent_id: 'cag_1', cloud_agent_name: '云A', confidence: 0.9,
+            });
+            bubaoCreateRoutedTaskMock.mockResolvedValueOnce({
+                project_path: 'cloud-agent\\cag_1\\task_9', status: 'running', name: '云上整理', task_id: 'task_9',
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('在云端整理周报');
+            fireEvent.click(await screen.findByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalledTimes(1));
+            const row = await taskByGoal('在云端整理周报');
+            await waitFor(() => expect(row).toHaveAttribute('data-project-path', 'cloud-agent\\cag_1\\task_9'));
+            return row;
+        }
+
+        function bindCloudBindings(op: (grant: string, name: string) => Promise<string>) {
+            const grant = vi.fn(async () => 'grant-9');
+            (window as unknown as { go?: unknown }).go = { main: { App: { OpenCloudAgentGrant: grant, RemoteControlOp: op } } };
+            return grant;
+        }
+
+        it('opens the instance session in the main panel and closes the cover', async () => {
+            const row = await seedCloudRow();
+            listCloudAgentsMock.mockResolvedValueOnce({
+                instances: [{ id: 'cag_1', name: '云A', kind: 'session', status: 'running', updated_at: '2026-12-07T00:00:00Z' }],
+                enabled: true,
+            });
+            const grant = bindCloudBindings(vi.fn(async (_grant: string, name: string) => (
+                name === 'cloud_list_tasks' ? '{"tasks":[{"id":"task_9"}]}' : '{}'
+            )));
+            fireEvent.click(row);
+            await waitFor(() => expect(grant).toHaveBeenCalledWith('cag_1'));
+            expect(screen.queryByTestId('bubao-cover')).toBeNull();
+            // 云端会话不挂归家小条，这一跳也就不记来路。
+            expect(getBubaoReturnTask()).toBe('');
+        });
+
+        it('still jumps on the row id when the hub list is unreachable', async () => {
+            const row = await seedCloudRow();
+            const grant = bindCloudBindings(vi.fn(async () => '{}'));
+            fireEvent.click(row);
+            await waitFor(() => expect(grant).toHaveBeenCalledWith('cag_1'));
+            expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        });
+    });
+
     it('does not write task recency or project history when the workbench opens and closes', async () => {
         renderDesk();
         await screen.findByTestId('task-pane-bubao');
@@ -1104,7 +1183,8 @@ describe('布宝工作台', () => {
         };
         try {
             await openWorkbench();
-            fireEvent.click(screen.getByTestId('bubao-close'));
+            // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
             expect(screen.queryByTestId('bubao-cover')).toBeNull();
             expect(keys).not.toContain('ai_assistant_project_tab_histories');
             expect(keys).not.toContain(LEGACY_TASK_LIST_ORDER_STORAGE_KEY);
@@ -1115,15 +1195,16 @@ describe('布宝工作台', () => {
         expect(setBubaoPetWorkingMock).not.toHaveBeenCalled();
     });
 
-    it('announces the cover state so the title bar can swap the brand', async () => {
+    it('announces the cover state so the panel title bar can yield to it', async () => {
         const desk = renderDesk();
         expect(getBubaoCoverOpen()).toBe(false);
         await openWorkbench();
         expect(getBubaoCoverOpen()).toBe(true);
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
         expect(getBubaoCoverOpen()).toBe(false);
-        // defaultOpen 的宿主一挂载就发布「开着」；卸载要收回，否则切走
-        // AI 标签页后标题条还以为自己盖着布宝。
+        // defaultOpen 的宿主一挂载就发布「开着」（useLayoutEffect，首帧前
+        // 落地）；卸载要收回，否则切走 AI 标签页后标题条还以为自己盖着布宝。
         cleanup();
         renderDesk({ defaultOpen: true });
         expect(getBubaoCoverOpen()).toBe(true);
@@ -1139,16 +1220,64 @@ describe('布宝工作台', () => {
         expect(bar!.hasAttribute('data-window-drag')).toBe(true);
         expect(bar!.style.getPropertyValue('--wails-draggable')).toBe('drag');
         expect(bar!.style.getPropertyValue('user-select')).toBe('none');
-        // The heading and avatar arm the native move; the close button is a
-        // plain control inside the region, so clicking it never drags.
+        // The heading and avatar arm the native move; the window controls are
+        // plain controls inside the region, so clicking them never drags.
         expect(isWindowDragArmTarget(within(bar as HTMLElement).getByRole('heading', { level: 1 }))).toBe(true);
-        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-close'))).toBe(false);
+        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-hide-window'))).toBe(false);
+        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-maximize-toggle'))).toBe(false);
         // Every bar control overrides the inherited CSS drag var for the
         // macOS/Linux path, where computed style inherits from the region.
-        for (const testid of ['bubao-bug-report', 'bubao-voice-toggle', 'bubao-clear', 'bubao-close']) {
+        for (const testid of ['bubao-bug-report', 'bubao-voice-toggle', 'bubao-clear', 'bubao-maximize-toggle', 'bubao-hide-window']) {
             const control = within(bar as HTMLElement).getByTestId(testid) as HTMLElement;
             expect(control.style.getPropertyValue('--wails-draggable')).toBe('no-drag');
         }
+    });
+
+    it('hides the window from the × control without closing the cover', async () => {
+        // ×与其它 agent 界面同款：实为隐藏窗口（WindowHide）。盖子不跟着
+        // 关 —— 窗口再显示时工作台还在原地，布宝的进行中状态也不清。
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(screen.getByTestId('bubao-hide-window'));
+        expect(bubaoHideWindowMock).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId('bubao-cover')).not.toBeNull();
+        expect(setBubaoPetWorkingMock).not.toHaveBeenCalled();
+    });
+
+    it('toggles maximize from the □ control and reads the maximized state', async () => {
+        const desk = renderDesk();
+        await openWorkbench();
+        const maximize = screen.getByTestId('bubao-maximize-toggle');
+        expect(maximize).toHaveAttribute('aria-pressed', 'false');
+        expect(maximize).toHaveAttribute('title', '最大化窗口');
+        fireEvent.click(maximize);
+        expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(1);
+        // 盖子开着的时候由 App 把最大化翻成真状态（aiPanelMaximized）；
+        // 状态回来后按钮变还原（pressed + 还原窗口）。
+        desk.updateDesk({ maximized: true });
+        expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('title', '还原窗口');
+        desk.updateDesk({ maximized: false });
+        expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('double-click on the bar toggles maximize, bar controls do not leak it', async () => {
+        renderDesk();
+        const cover = await openWorkbench();
+        const bar = cover.querySelector<HTMLElement>('.bubao-chat__bar');
+        fireEvent.dblClick(bar as HTMLElement);
+        expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(1);
+        // 顶栏自己的按钮（语音）双击不能把最大化也翻一遍。
+        fireEvent.dblClick(screen.getByTestId('bubao-voice-toggle'));
+        expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits the window-control pair when the host does not provide it', async () => {
+        // 预览/测试没传窗口回调时按钮不渲染：渲染条件与其它 agent 界面一致。
+        renderDesk({ onHideWindow: undefined, onToggleMaximize: undefined });
+        await openWorkbench();
+        expect(screen.queryByTestId('bubao-hide-window')).toBeNull();
+        expect(screen.queryByTestId('bubao-maximize-toggle')).toBeNull();
     });
 
     it('retires the cover when another tab activates underneath it', async () => {
@@ -1184,7 +1313,8 @@ describe('布宝工作台', () => {
 
     it('stays closed once the default cover is dismissed', () => {
         const desk = renderDesk({ defaultOpen: true });
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         // 之后的普通重渲染（任务列表刷新等）不得把盖子重新盖上：
         // 「默认」只管这一次启动。
@@ -1200,7 +1330,8 @@ describe('布宝工作台', () => {
         fireEvent.click(toggle);
         expect(toggle).toHaveAttribute('aria-pressed', 'false');
         expect(window.localStorage.getItem(BUBAO_VOICE_STORAGE_KEY)).toBe('off');
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         await openWorkbench();
         expect(screen.getByTestId('bubao-voice-toggle')).toHaveAttribute('aria-pressed', 'false');
@@ -1252,7 +1383,8 @@ describe('布宝工作台', () => {
         expect(cover).toHaveAttribute('data-pet-enabled', 'false');
         expect(setBubaoPetWorkingMock).toHaveBeenLastCalledWith(false);
         expect(setBubaoPetWorkingMock).toHaveBeenCalledTimes(2);
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
         expect(setBubaoPetWorkingMock).toHaveBeenCalledTimes(2);
     });
 
@@ -1278,7 +1410,9 @@ describe('布宝工作台', () => {
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
 
         sendDraft('部署到生产环境');
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // 盖子的让位路径换成向导事件：×已经是隐藏窗口了，而确认框占着
+        // Escape（按一下只会取消确认）。requestClose 的收尾逻辑不变。
+        act(() => { window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD)); });
         expect(setBubaoPetWorkingMock).toHaveBeenLastCalledWith(false);
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
@@ -2012,7 +2146,8 @@ describe('布宝工作台', () => {
             await openWorkbench();
             sendDraft('安排周报');
             await taskByGoal('安排周报');
-            fireEvent.click(screen.getByTestId('bubao-close'));
+            // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
             await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
             // 盖子关着的时候任务跑完了。汇报要攒着，不能跟着界面一起没了。
             act(() => {
@@ -2395,7 +2530,8 @@ describe('布宝工作台', () => {
 
             // 归零不是把计数关掉：盖子再关上，下一条还没说出口的汇报要重新
             // 点亮角标。
-            fireEvent.click(screen.getByTestId('bubao-close'));
+            // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
             await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
             act(() => {
                 captured.handler?.(reportPayload('run-2'));
@@ -2478,7 +2614,8 @@ describe('布宝工作台', () => {
         sendDraft('安排周报');
         await taskByGoal('安排周报');
         expect(screen.getAllByTestId('bubao-user').length).toBe(1);
-        fireEvent.click(screen.getByTestId('bubao-close'));
+        // ×是隐藏窗口了；盖子的关闭走 Escape（requestClose 的正式入口）。
+fireEvent.keyDown(document, { key: 'Escape' });
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
         await openWorkbench();
         expect(screen.getAllByTestId('bubao-user').length).toBe(1);

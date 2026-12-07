@@ -14,7 +14,7 @@ import { AssistantMobileDocsControl } from "./AssistantMobileDocsControl";
 import { AssistantTitleBarNotifications } from "./AssistantTitleBarNotifications";
 import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
 import { EVENT_OPEN_PROBLEM_REPORT } from "../../constants/events";
-import { AssistantTitleBarBubao, BUBAAO_ICON } from "./AssistantTitleBarBubao";
+import { AssistantTitleBarBubao } from "./AssistantTitleBarBubao";
 import { NewTaskWizardRunningBanner } from "./NewTaskWizardRunningBanner";
 import { getBubaoCoverOpen, subscribeBubaoCoverOpen } from "../layout/bubaoCover";
 
@@ -105,12 +105,15 @@ async function chooseAndOpenFileCompanion() {
 export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
     // Keep title-bar state controls on the active shell palette in both schemes.
     const themeSuccess = "var(--theme-success, #11813a)";
-    // 布宝工作台盖子开着时，品牌区从 MaClaw 换成布宝（状态在 bubaoCover，
-    // 由 BubaoWorkbenchHost 宣布；只有 inline 主窗口标题条响应它）。
+    // 布宝工作台盖子开着时，工作台自己的标题条（布宝工作台）就是顶栏；
+    // 面板这条标题条（新建任务导引页同款）整条让位，不能叠在它上面 ——
+    // 与执行视图的 display:none 同款：组件保持挂载，通知宿主等不受影响
+    // （状态在 bubaoCover，由 BubaoWorkbenchHost 宣布；只有 inline 主窗口
+    // 标题条响应它）。
     const bubaoCoverOpen = useSyncExternalStore(subscribeBubaoCoverOpen, getBubaoCoverOpen, getBubaoCoverOpen);
-    const bubaoBrandLabel = chromeText(lang, "Bubao Steward", "布宝管家", "布寶管家");
+    const bubaoCoverOwnsTop = inline && bubaoCoverOpen;
     const rootStyle: WailsDragStyle = {
-        display: "flex",
+        display: bubaoCoverOwnsTop ? "none" : "flex",
         alignItems: "center",
         justifyContent: "space-between",
         padding: inline ? "0 18px 0 24px" : "0 12px 0 10px",
@@ -134,24 +137,14 @@ export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDis
                     row; the header shows it just while the pane is collapsed. */}
                 {inline && sidebarToggles?.paneCollapsed && <SidebarToggleCluster {...sidebarToggles} lang={lang} />}
                 {inline && <>
-                    {bubaoCoverOpen ? (
-                        /* 布宝工作台盖子开着：品牌区换成布宝头像 + 名字。这里
-                           保持普通 span（没有按钮、没有 data-window-no-drag），
-                           标题条的拖动把手和双击最大化在这块照常工作。 */
-                        <span className="mc-header-brand mc-header-brand-bubao" data-testid="ai-titlebar-brand" aria-label={bubaoBrandLabel}>
-                            <img className="mc-header-brand-avatar" src={BUBAAO_ICON} alt="" aria-hidden="true" />
-                            <span>{bubaoBrandLabel}</span>
+                    <span className="mc-header-brand" data-testid="ai-titlebar-brand" aria-label="MaClaw">
+                        <span className="mc-header-brand-mark" aria-hidden="true">
+                            <svg viewBox="0 0 80 80" focusable="false">
+                                <path d="M14 58V22l26 25 26-25v36" fill="none" stroke="currentColor" strokeWidth="10.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
                         </span>
-                    ) : (
-                        <span className="mc-header-brand" data-testid="ai-titlebar-brand" aria-label="MaClaw">
-                            <span className="mc-header-brand-mark" aria-hidden="true">
-                                <svg viewBox="0 0 80 80" focusable="false">
-                                    <path d="M14 58V22l26 25 26-25v36" fill="none" stroke="currentColor" strokeWidth="10.5" strokeLinecap="round" strokeLinejoin="round" />
-                                </svg>
-                            </span>
-                            <span>MaClaw</span>
-                        </span>
-                    )}
+                        <span>MaClaw</span>
+                    </span>
                     <span className="mc-header-ready" data-testid="ai-titlebar-ready"><i aria-hidden="true" />{(chromeText(lang, "Ready", "准备就绪"))}</span>
                 </>}
                 {!inline && <div className="atb-win-controls"><span style={{ ...dotBase, background: t.closeBtnColor }} onClick={onClose} title={(chromeText(lang, "Close", "\u5173\u95ed"))} /></div>}
