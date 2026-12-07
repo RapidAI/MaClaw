@@ -326,10 +326,16 @@ func (s *Service) pullImageFromSource(image, source string) error {
 			return fail("contract check", err)
 		}
 		log.Printf("[desktopd] %s has no usable shell (%v); building the shell thin layer over it", source, err)
-		id, err = s.buildRedroidShellLayer(ctx, source)
+		var scratch string
+		id, scratch, err = s.buildRedroidShellLayer(ctx, source)
 		if err != nil {
 			return fail("shell layer build", err)
 		}
+		// The scratch tag is the only name the freshly built layer has, and
+		// docker deletes an image whose last tag is removed. It may only go
+		// once the durable names below exist, the same order
+		// remote_deploy.sh uses.
+		defer s.removeImageTag(ctx, scratch)
 		if out, err := s.docker(ctx, "run", "--rm", "--entrypoint", "sh", id, "-c", imageContractScript(image)); err != nil {
 			if strings.TrimSpace(out) != "" {
 				err = fmt.Errorf("%v (%s)", err, strings.TrimSpace(out))
@@ -358,22 +364,27 @@ func (s *Service) pullImageFromSource(image, source string) error {
 
 // buildRedroidShellLayer builds the shell-only thin layer of
 // image/Dockerfile.redroid over the pulled redroid source and returns the
-// new image id. The Dockerfile under the working directory is used when
-// present; otherwise the embedded copy is written to a temp dir, so a host
-// that only carries the desktopd binary can still finish the prefetch. The
-// build's temporary tag is removed before returning; a build failure never
-// touches any existing image.
-func (s *Service) buildRedroidShellLayer(ctx context.Context, source string) (string, error) {
+// new image id plus the scratch tag that names it. The Dockerfile under the
+// working directory is used when present; otherwise the embedded copy is
+// written to a temp dir, so a host that only carries the desktopd binary can
+// still finish the prefetch. A build failure never touches any existing
+// image.
+//
+// The scratch tag is returned instead of being dropped here: it is the only
+// name the new image has, and docker deletes an image whose last tag is
+// removed. The caller applies the durable names first and drops the scratch
+// tag afterwards.
+func (s *Service) buildRedroidShellLayer(ctx context.Context, source string) (string, string, error) {
 	dir, err := os.MkdirTemp("", "maclaw-redroid-build")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer os.RemoveAll(dir)
 	dockerfile := filepath.Join("image", "Dockerfile.redroid")
 	if _, err := os.Stat(dockerfile); err != nil {
 		dockerfile = filepath.Join(dir, "Dockerfile.redroid")
 		if err := os.WriteFile(dockerfile, redroidShellDockerfile, 0o644); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	tag := fmt.Sprintf("maclaw-redroid-build:%d", os.Getpid())
@@ -383,21 +394,31 @@ func (s *Service) buildRedroidShellLayer(ctx context.Context, source string) (st
 		if strings.TrimSpace(out) != "" {
 			err = fmt.Errorf("%v (%s)", err, lastLines(out, 5))
 		}
-		return "", err
+		return "", "", err
 	}
 	id, err := s.docker(ctx, "image", "inspect", "--format", "{{.Id}}", tag)
-	// The temporary tag only names the build result; the caller tags the id
-	// under its real names. Dropping it must not fail the inventory.
-	if _, rerr := s.docker(ctx, "rmi", tag); rerr != nil {
-		log.Printf("[desktopd] removing temporary build tag %s failed: %v", tag, rerr)
-	}
 	if err != nil || strings.TrimSpace(id) == "" {
 		if err == nil {
 			err = errors.New("built image has no id")
 		}
-		return "", err
+		// A build without a usable id leaves the scratch tag behind.
+		// Dropping it now removes the half-built image with it.
+		s.removeImageTag(ctx, tag)
+		return "", "", err
 	}
-	return strings.TrimSpace(id), nil
+	return strings.TrimSpace(id), tag, nil
+}
+
+// removeImageTag drops one scratch tag. Docker deletes an image when its
+// last tag is removed, so this may only run once a durable name of the image
+// exists. A failed removal is logged and never fails the inventory.
+func (s *Service) removeImageTag(ctx context.Context, tag string) {
+	if strings.TrimSpace(tag) == "" {
+		return
+	}
+	if _, err := s.docker(ctx, "rmi", tag); err != nil {
+		log.Printf("[desktopd] removing temporary build tag %s failed: %v", tag, err)
+	}
 }
 
 // lastLines returns the last n non-empty lines of build output, so a build
