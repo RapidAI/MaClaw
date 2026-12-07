@@ -64,3 +64,30 @@ func TestGetDesktopEnvServicesKeepsTheServicesWithoutADesktop(t *testing.T) {
 		t.Fatalf("service = %+v", services[0])
 	}
 }
+// A private service without a desktop has no Hub server record, so it must
+// not answer a server id: the account list carries it so the owner finds
+// the service, but a delete must not ask the Hub to delete an empty id.
+func TestHubServerIDForNodeSkipsAServiceWithoutADesktop(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bots/desktop-node" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"enabled":true,"nodes":[
+			{"node_id":"node-mac","server_id":"srv-mac","name":"MacBook-Pro","online":true},
+			{"node_id":"node-srv","name":"root@42.192.45.37","online":true,"no_desktop":true,"with_srv":true}
+		]}`))
+	}))
+	defer hub.Close()
+	app := desktopEnvTestApp(t, hub.URL)
+
+	if _, err := app.hubServerIDForNode("node-srv"); err == nil {
+		t.Fatal("a service without a desktop must not answer a server id")
+	}
+	id, err := app.hubServerIDForNode("node-mac")
+	if err != nil || id != "srv-mac" {
+		t.Fatalf("id = %q err=%v", id, err)
+	}
+}
+

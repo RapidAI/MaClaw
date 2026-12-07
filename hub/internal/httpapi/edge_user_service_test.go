@@ -191,3 +191,48 @@ func TestNodeSettingsStaysQuietWhenTheNodeHasADesktop(t *testing.T) {
 		t.Fatalf("a node with a desktop must not warn: %v", view)
 	}
 }
+// Another account’s desktop must not hide the caller’s own service: the
+// service has no desktop row of its own, so it belongs in the account list
+// even though the tenant has desktops.
+func TestSelfDesktopListKeepsTheOwnServiceBesideAnotherDesktop(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	broker := edgenode.NewBroker(reg)
+	ctx := context.Background()
+
+	code, err := reg.IssueOwnedCode(ctx, store.DefaultTenantID, "alice", "private-srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := reg.Enroll(ctx, code.Code, "", "srv-admin", "v1", false, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCode, err := reg.IssueOwnedCode(ctx, store.DefaultTenantID, "bob", "bob-desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk, err := reg.Enroll(ctx, otherCode.Code, "desk-key", "srv-admin", "v1", true, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.AttachOwnedServer(ctx, store.DefaultTenantID, "bob", desktoppool.Server{
+		Name: "desk", BaseURL: desktoppool.NodeBaseURL(desk.NodeID), AccessToken: "desk-key", NodeID: desk.NodeID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := selfDesktopList(ctx, pool, reg, broker, store.DefaultTenantID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Nodes) != 1 {
+		t.Fatalf("nodes = %+v", view.Nodes)
+	}
+	if view.Nodes[0].NodeID != mine.NodeID || !view.Nodes[0].NoDesktop {
+		t.Fatalf("entry = %+v", view.Nodes[0])
+	}
+}
+

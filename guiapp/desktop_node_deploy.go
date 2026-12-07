@@ -1959,6 +1959,12 @@ func (a *App) hubServerIDForNode(nodeID string) (string, error) {
 		return "", err
 	}
 	for _, node := range hub.Nodes {
+		if node.NoDesktop || strings.TrimSpace(node.ServerID) == "" {
+			// A private service without a desktop has no Hub server record,
+			// so it cannot answer a server id. The account list carries it so
+			// the owner finds the service, but it is not a desktop.
+			continue
+		}
 		if strings.TrimSpace(node.NodeID) == strings.TrimSpace(nodeID) {
 			return node.ServerID, nil
 		}

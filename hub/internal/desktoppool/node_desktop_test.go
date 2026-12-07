@@ -7,8 +7,10 @@ import (
 
 // A node with a desktop service row can be picked as the computer a bot
 // drives; a node without one is a private service only. The admin needs to
-// tell them apart before it says that a scope change reached the user.
-func TestNodeDesktopCountAndNodeIDsWithDesktop(t *testing.T) {
+// tell them apart before it says that a scope change reached the user, and
+// the account list needs both the owned services and the nodes that own a
+// desktop at all — from one read of the tenant record.
+func TestNodeDesktopCountAndOwnedServersWithDesktopNodes(t *testing.T) {
 	pool := New(&memSettings{}, memDir{})
 	ctx := context.Background()
 	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "alice", Server{
@@ -24,8 +26,17 @@ func TestNodeDesktopCountAndNodeIDsWithDesktop(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("count of a node without a desktop = %d err=%v", count, err)
 	}
-	ids, err := pool.NodeIDsWithDesktop(ctx, "tenant-a")
-	if err != nil || !ids["dn_lab"] || ids["dn_srv"] {
-		t.Fatalf("ids = %+v err=%v", ids, err)
+	servers, active, withDesktop, err := pool.OwnedServersWithDesktopNodes(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].NodeID != "dn_lab" {
+		t.Fatalf("servers = %+v", servers)
+	}
+	if active != "" {
+		t.Fatalf("active = %q", active)
+	}
+	if !withDesktop["dn_lab"] || withDesktop["dn_srv"] {
+		t.Fatalf("withDesktop = %+v", withDesktop)
 	}
 }

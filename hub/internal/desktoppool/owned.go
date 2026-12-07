@@ -103,12 +103,22 @@ func (p *Pool) StopUserOn(ctx context.Context, tenantID, serverID, userID string
 // OwnedServers lists the desktop services a user registered for themselves,
 // oldest first, and the one their desktop uses now ("" when none of them).
 func (p *Pool) OwnedServers(ctx context.Context, tenantID, userID string) ([]Server, string, error) {
+	servers, active, _, err := p.OwnedServersWithDesktopNodes(ctx, tenantID, userID)
+	return servers, active, err
+}
+
+// OwnedServersWithDesktopNodes lists the desktop services a user registered
+// for themselves and, from the same read of the tenant record, the nodes
+// that own a desktop service at all. The account list needs both: the
+// computers the account owns, and the nodes that are services without a
+// desktop. One read, because this list is asked for on every poll.
+func (p *Pool) OwnedServersWithDesktopNodes(ctx context.Context, tenantID, userID string) ([]Server, string, map[string]bool, error) {
 	userID = strings.TrimSpace(userID)
 	p.mu.Lock()
 	rec, err := p.load(ctx, tenantID)
 	p.mu.Unlock()
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	var out []Server
 	for _, server := range rec.Servers {
@@ -124,7 +134,13 @@ func (p *Pool) OwnedServers(ctx context.Context, tenantID, userID string) ([]Ser
 			}
 		}
 	}
-	return out, active, nil
+	withDesktop := make(map[string]bool, len(rec.Servers))
+	for _, server := range rec.Servers {
+		if id := strings.TrimSpace(server.NodeID); id != "" {
+			withDesktop[id] = true
+		}
+	}
+	return out, active, withDesktop, nil
 }
 
 // AttachOwnedServer records one more service only userID's desktop uses and
@@ -513,26 +529,6 @@ func (p *Pool) NodeDesktopCount(ctx context.Context, tenantID, nodeID string) (i
 		}
 	}
 	return count, nil
-}
-
-// NodeIDsWithDesktop lists the node ids that have a desktop service row in
-// this tenant. A node outside this set is a private service without a
-// desktop: it runs bots but shows no screen, so it cannot be picked as the
-// computer a bot drives.
-func (p *Pool) NodeIDsWithDesktop(ctx context.Context, tenantID string) (map[string]bool, error) {
-	p.mu.Lock()
-	rec, err := p.load(ctx, tenantID)
-	p.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	for _, server := range rec.Servers {
-		if id := strings.TrimSpace(server.NodeID); id != "" {
-			out[id] = true
-		}
-	}
-	return out, nil
 }
 
 // ownedStopTimeout bounds the background stop of a desktop left behind on

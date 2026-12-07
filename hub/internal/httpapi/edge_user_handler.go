@@ -69,7 +69,7 @@ type selfDesktopView struct {
 }
 
 func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.Registry, broker *edgenode.Broker, tenantID, userID string) (selfDesktopView, error) {
-	servers, active, err := pool.OwnedServers(ctx, tenantID, userID)
+	servers, active, withDesktop, err := pool.OwnedServersWithDesktopNodes(ctx, tenantID, userID)
 	if err != nil {
 		return selfDesktopView{}, err
 	}
@@ -105,7 +105,7 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 	// service row, so the loop above never sees it. The owner must still
 	// find it here: without it the account looks empty even though the node
 	// is registered, online and theirs.
-	if err := appendOwnServiceNodes(ctx, pool, reg, broker, tenantID, userID, &view); err != nil {
+	if err := appendOwnServiceNodes(ctx, reg, broker, tenantID, userID, withDesktop, &view); err != nil {
 		return selfDesktopView{}, err
 	}
 	return view, nil
@@ -116,17 +116,13 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 // NoDesktop: a client must not offer it as the computer a bot drives, and
 // the admin must know that an owner change on it moves the private service
 // only.
-func appendOwnServiceNodes(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.Registry, broker *edgenode.Broker, tenantID, userID string, view *selfDesktopView) error {
-	if pool == nil || reg == nil {
+func appendOwnServiceNodes(ctx context.Context, reg *edgenode.Registry, broker *edgenode.Broker, tenantID, userID string, withDesktop map[string]bool, view *selfDesktopView) error {
+	if reg == nil {
 		return nil
 	}
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil
-	}
-	withDesktop, err := pool.NodeIDsWithDesktop(ctx, tenantID)
-	if err != nil {
-		return err
 	}
 	nodes, err := reg.List(ctx, tenantID)
 	if err != nil {
