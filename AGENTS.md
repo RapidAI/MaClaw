@@ -4371,9 +4371,28 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   `EnsureManagedProfilePrefs` (corelib/browser/profile_prefs.go) merges
   `protocol_handler.excluded_schemes` into the managed profile's
   `Default/Preferences` before every launch (launchDebugBrowserCtx, persistent
-  + isolated-debug profiles only); excluded=true suppresses the dialog
-  entirely. Only applies at browser LAUNCH — long-running browsers keep the
-  old behavior until the browser restarts.
+  + isolated-debug profiles only). MEASURED 2026-12-08: that pref is DEAD on
+  Chromium 150+ — the string is not in the binary any more, a profile that
+  still carries it shows the prompt anyway, and per-site blocking is gone.
+  The pref is still written (harmless), but the live defences are: Linux
+  `protocol_handler.allowed_origin_protocol_pairs` (origin → {scheme:true})
+  plus a no-op XDG handler (`maclaw-noop-protocol.desktop` → /bin/true), so an
+  allowed scheme opens nothing; and the container watchdog
+  (desktopd/image/desktop_supervisor.py: dismiss_external_protocol_dialog —
+  read the screen, OCR the prompt, send Escape), which cancels a prompt that
+  still shows up. Only applies at browser LAUNCH — long-running browsers keep
+  the old behavior until the browser restarts.
+- Windows external-protocol prompt (2026-12-08): there is no modal box and
+  no xdg-open — Chromium draws the question as an OWNED top-level window of
+  the browser window (class `Chrome_WidgetWin_1`, no caption, a strip at the
+  window's bottom-left). It does NOT block CDP, and only a real user gesture
+  raises it: a CDP-synthesized click carries no transient user activation, so
+  Chromium drops the external launch before it asks. Its text is unreadable
+  with Win32 (WM_GETTEXT is empty; only UI Automation shows the URL), so
+  `corelib/browser/external_protocol_guard_windows.go` identifies it by
+  owner + class + caption + geometry and closes it with WM_CLOSE, without
+  stealing the focus. Do NOT port the Linux allow-pairs semantics to Windows:
+  allowing hands the URL to the OS, which pops "how do you want to open this?".
 - Window-close guard: `action=window do=close` resolving (via window_list ctl
   lookup) to a browser-class window (chromium/chrome/firefox/edge/brave class
   or "- Chromium" style title suffix) is REFUSED with teaching text — closing
