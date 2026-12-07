@@ -36,6 +36,7 @@
 
 - Linux x86_64 或 aarch64，systemd
 - Docker，并且当前用户是 root 或可以 sudo
+- 内核提供 binderfs（主线 Linux 5.0 起，内核配置 `CONFIG_ANDROID_BINDERFS`），第 5 节会把它挂到 `/dev/binderfs`。要在这台节点上跑 `android_tablet` / `android_phone` 的 bot 就必须有；内核没有 binderfs 的机器只能跑 Linux 桌面
 - Git、curl、Go 1.26 或更新、openssl。写配置时用 `base64`（coreutils）或 `openssl`，二选一即可
 - 出站能访问 `HUB_URL`
 
@@ -215,6 +216,40 @@ chmod 600 /etc/maclaw/desktopd.env
 ```
 
 已经装过 desktopd、只是接错了 Hub 或选错了私有/公网时，再跑上面对应的那一支。它会留下原来的 `DESKTOPD_TOKEN`，并换掉其余行。然后 `systemctl restart maclaw-desktopd`。健康检查通过之后才写注册码。状态文件里已经有 `node_id` 时不要再注册，也不要删这个文件。
+
+### Android 手机 / 平板：配置 binder
+
+节点上要开 `android_tablet` 或 `android_phone` 的 bot 时，宿主机内核必须提供 binderfs，并且挂到 `/dev/binderfs`。desktopd 建安卓容器前会把这份 binderfs 绑进容器的 `/dev/binderfs`，Android 的 init 会在容器里挂上 binderfs，并创建 binder / hwbinder / vndbinder 设备节点。没有它，每个 Android 进程一启动就退出，设备永远不报 `boot_completed`，画面一直是黑的。
+
+desktopd 建容器时会补挂一次（宿主机已有就不动），但内核没有 binderfs 时它只能报错。安装时先配好，不要等到用户打开手机 bot 才发现。每次安装 desktopd 都做这一小节；调用方明确说这节点只跑 Linux 桌面时才可以跳过。
+
+```sh
+grep -qE '^[^#]*[[:space:]]/dev/binderfs[[:space:]]' /etc/fstab || {
+  if [ -s /etc/fstab ] && [ -n "$(tail -c 1 /etc/fstab)" ]; then
+    printf '\n' >> /etc/fstab
+  fi
+  printf 'none /dev/binderfs binder defaults,nofail,x-systemd.before=docker.service 0 0\n' >> /etc/fstab
+}
+systemctl daemon-reload || exit 1
+command -v modprobe >/dev/null && { modprobe binder_linux 2>/dev/null || true; }
+mkdir -p /dev/binderfs || exit 1
+if ! mountpoint -q /dev/binderfs; then
+  if ! mount -t binder none /dev/binderfs; then
+    echo "binderfs mount failed; Android bots cannot run on this host"
+    exit 1
+  fi
+fi
+grep -qE '^[^ ]+ /dev/binderfs binder ' /proc/self/mounts || {
+  echo "/dev/binderfs is not a binderfs mount"
+  exit 1
+}
+```
+
+fstab 那一行是给开机用的：`x-systemd.before=docker.service` 让挂载排在 docker 之前，宿主机重启后 Docker 用 `unless-stopped` 拉起已有安卓容器时，`/dev/binderfs` 已经挂好。`nofail` 保证这一行挂不上时只记一次失败，不把机器带进 emergency。上面手工执行的 `mount -t binder none /dev/binderfs` 立刻补齐当前这次安装用的挂载。
+
+`mount` 报 `unknown filesystem type 'binder'` 时，先看是不是模块包没装：Ubuntu 的 `binder_linux` 常在附加内核模块包里，`apt-get install -y linux-modules-extra-$(uname -r)` 之后再重跑这一小节。装不上，或系统里没有这个包，就按这个内核没有 binderfs 处理。
+
+这时停下来告诉调用方：这台节点只能跑 Linux 桌面，安卓 bot 在这里起不来。不要换成别的挂载方式硬上，也不要在这台机器上开安卓桌面。fstab 那一行留着不会挡 Linux 桌面启动；以后补上内核支持，重启后它自己就生效。
 
 写入 `/etc/systemd/system/maclaw-desktopd.service`：
 
@@ -483,6 +518,17 @@ fi
 DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
 curl -fsS -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1/health
 ```
+
+节点要跑安卓 bot 时，再确认 binderfs 和 desktopd 都看见了：
+
+```sh
+grep -qE '^[^ ]+ /dev/binderfs binder ' /proc/self/mounts || exit 1
+DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
+curl -fsS -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1/capabilities \
+  | grep -q '"binder":{"available":true' || exit 1
+```
+
+`grep` 那条要成功，说明内核的 binderfs 真的挂在 `/dev/binderfs`。`curl` 那条是 desktopd 自己的判断，`binder.available` 应为 `true`，`path` 是 `/dev/binderfs`。`desktop_types` 里的安卓项仍可能是 `supported:false`：安卓镜像还没拉到、主机还没有 adb 时都会这样，`reason` 会写明缺的是哪一件。
 
 同时安装了 MaClawSrv 时：
 

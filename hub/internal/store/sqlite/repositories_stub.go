@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -448,6 +449,11 @@ func (r *userRepo) Create(ctx context.Context, user *store.User) error {
 	tenantID := normalizeTenantID(user.TenantID)
 	account := normalizeEmailLikeAccount(user.Email)
 	identityType, identityValue := normalizeUserIdentityFromAccount(account)
+	if account != "" && identityType == "" && identityValue == "" {
+		// A scheme-qualified account the hub cannot store must not become a
+		// half-formed user without a reachable identity.
+		return fmt.Errorf("user account %s is not a supported identity", account)
+	}
 	if primaryUserID, err := r.primaryAccountOwnerUserID(ctx, tenantID, account); err != nil {
 		return err
 	} else if primaryUserID != "" && primaryUserID != user.ID {
@@ -1176,10 +1182,29 @@ func scanUserIdentity(row rowScanner) (*store.UserIdentity, error) {
 	return &item, nil
 }
 
+// userIdentitySchemePattern matches a scheme-qualified account such as
+// "phone:13800138000" or "mail:someone@qq.com".
+var userIdentitySchemePattern = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*):(.+)$`)
+
+// userIdentitySchemePrefix splits a scheme-qualified account. The hub
+// defines exactly one scheme, "phone:". Any other prefix is an account the
+// hub cannot store: keeping it would leave the prefix inside the identity
+// value, so no later lookup by the bare address could ever reach it.
+func userIdentitySchemePrefix(account string) (string, bool) {
+	match := userIdentitySchemePattern.FindStringSubmatch(strings.TrimSpace(account))
+	if match == nil {
+		return "", false
+	}
+	return match[1] + ":", true
+}
+
 func normalizeUserIdentityFromAccount(account string) (string, string) {
 	account = normalizeEmailLikeAccount(account)
 	if strings.HasPrefix(account, "phone:") {
 		return normalizeUserIdentity("phone", strings.TrimPrefix(account, "phone:"))
+	}
+	if _, ok := userIdentitySchemePrefix(account); ok {
+		return "", ""
 	}
 	return normalizeUserIdentity("email", account)
 }

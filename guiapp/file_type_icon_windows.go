@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
@@ -48,6 +49,7 @@ var (
 type shellIconProcs struct {
 	shGetFileInfo    *windows.LazyProc
 	shGetImageList   *windows.LazyProc
+	shDefExtractIcon *windows.LazyProc
 	destroyIcon      *windows.LazyProc
 	getIconInfo      *windows.LazyProc
 	getObject        *windows.LazyProc
@@ -110,6 +112,7 @@ func loadShellIconProcs() {
 	shellIconProc = shellIconProcs{
 		shGetFileInfo:    shell32.NewProc("SHGetFileInfoW"),
 		shGetImageList:   shell32.NewProc("SHGetImageList"),
+		shDefExtractIcon: shell32.NewProc("SHDefExtractIconW"),
 		destroyIcon:      user32.NewProc("DestroyIcon"),
 		getIconInfo:      user32.NewProc("GetIconInfo"),
 		getObject:        gdi32.NewProc("GetObjectW"),
@@ -141,12 +144,76 @@ func shellFileTypeIconPNG(path string) ([]byte, error) {
 	}
 	// Encoding does not touch the shell, so the next type can enter the image
 	// list while this PNG is written.
+	return encodeIconPNG(img)
+}
+
+// encodeIconPNG scales the icon to the chip ceiling and serializes it.
+func encodeIconPNG(img *image.NRGBA) ([]byte, error) {
 	img = fitIcon(img, shellIconMaxEdge)
 	var out bytes.Buffer
 	if err := png.Encode(&out, img); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// defaultImageIconResourceID is giffile's DefaultIcon entry: imageres.dll,-71.
+// A negative registry index addresses the icon by resource ID.
+const defaultImageIconResourceID = -71
+
+// shellDefaultImageIconPNG returns the Windows classic image-type icon — the
+// one the giffile ProgId registers from imageres.dll — not any app's current
+// association. An association can claim an image extension with a
+// placeholder-looking glyph (a viewer hijacking .gif, for one), and a 16px
+// attachment chip showing that reads as a broken image. The type icon
+// everyone recognizes is the better answer for image attachments.
+func shellDefaultImageIconPNG() ([]byte, error) {
+	shellIconMu.Lock()
+	defer shellIconMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	shellIconProcOnce.Do(loadShellIconProcs)
+
+	systemRoot := os.Getenv("SystemRoot")
+	if systemRoot == "" {
+		systemRoot = `C:\Windows`
+	}
+	ptr, err := windows.UTF16PtrFromString(filepath.Join(systemRoot, "System32", "imageres.dll"))
+	if err != nil {
+		return nil, err
+	}
+	// The resource id is negative: a registry index, not a name. It is
+	// held in a variable because a negative constant cannot be converted
+	// to uintptr at compile time.
+	iconResourceID := int64(defaultImageIconResourceID)
+	// Large first (256 in the high word of nIconSize, 48 in the low word),
+	// then a plain 48px call for a resource that ships no jumbo frame.
+	for _, size := range []uintptr{uintptr(256)<<16 | uintptr(48), uintptr(48)<<16 | uintptr(48)} {
+		var large, small uintptr
+		hr, _, _ := shellIconProc.shDefExtractIcon.Call(
+			uintptr(unsafe.Pointer(ptr)),
+			uintptr(iconResourceID),
+			0,
+			uintptr(unsafe.Pointer(&large)),
+			uintptr(unsafe.Pointer(&small)),
+			size,
+		)
+		if int32(hr) < 0 {
+			continue
+		}
+		for _, hicon := range []uintptr{large, small} {
+			if hicon == 0 {
+				continue
+			}
+			// nrgbaFromHICON destroys the handle on both paths.
+			img, convErr := nrgbaFromHICON(hicon)
+			if convErr != nil {
+				continue
+			}
+			return encodeIconPNG(img)
+		}
+	}
+	return nil, errors.New("shell has no classic image type icon")
 }
 
 func shellFileTypeIconImage(path string) (*image.NRGBA, error) {

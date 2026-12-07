@@ -329,6 +329,9 @@ func (rt *Runtime) Start(ctx context.Context) {
 	rt.stop = cancel
 	rt.mu.Unlock()
 	go rt.loop(ctx)
+	// A tunnel that was open before the restart is rebuilt here: the
+	// grant is minted again and the listener starts on the same port.
+	go cloudRestoreTunnels(context.WithoutCancel(ctx), rt)
 }
 
 func (rt *Runtime) loop(ctx context.Context) {
@@ -343,10 +346,23 @@ func (rt *Runtime) loop(ctx context.Context) {
 		case now := <-heart.C:
 			rt.pulse(ctx, now)
 			rt.idleUnload(15 * time.Minute)
+			rt.refreshRelayCapabilities(ctx)
 		case now := <-sweep.C:
 			rt.pruneBrowseArchives(now)
 			_ = rt.Sweep(now)
 		}
+	}
+}
+
+// refreshRelayCapabilities keeps the general-proxy capability of every
+// instance fresh. The tool list reads the cached answer, so a turn never
+// waits on this call.
+func (rt *Runtime) refreshRelayCapabilities(ctx context.Context) {
+	if rt == nil {
+		return
+	}
+	for _, inst := range rt.snapshot() {
+		cloudSocksRefresh(ctx, rt, inst)
 	}
 }
 
@@ -357,6 +373,9 @@ func (rt *Runtime) loop(ctx context.Context) {
 // input queue either — the next turn's start beat independently retires any
 // older shadow row.
 func (rt *Runtime) finishTurn(inst *instance, requestID, taskID, content string, asError bool, files []string, now time.Time) {
+	// The checkpoint belongs to the turn that read it: a later turn must
+	// not be told about an interruption it did not live through.
+	_ = inst.book.recoveryClear(taskID)
 	wrote, err := inst.book.Finish(requestID, content, asError, files, now)
 	slog.Debug("cloudagent finish turn",
 		slog.String("instance", inst.meta.ID), slog.String("task", taskID),
@@ -409,6 +428,9 @@ func (rt *Runtime) Recover() error {
 	ids, err := rt.interrupt(time.Now(), restartNote, time.Time{})
 	rt.cancelIDs(ids)
 	for _, inst := range rt.snapshot() {
+		// The interrupted turn leaves a checkpoint behind: the steps that
+		// passed are done and are not replayed, the rest is planned again.
+		rt.recordRecovery(inst)
 		go rt.drainQueue(inst)
 	}
 	return err

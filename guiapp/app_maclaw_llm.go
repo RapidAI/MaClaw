@@ -1825,6 +1825,34 @@ func (a *App) attachWorkBuddyAccount(cfg corelib.MaclawLLMConfig, p corelib.Macl
 	return cfg
 }
 
+// legacyMaclawLLMCurrentProviderName resolves a name-only (pre-profile)
+// current-provider selection the same way the provider loader does
+// (maclawLLMProvidersFromConfig): legacy Hub/Volcengine aliases canonicalize
+// before matching, an empty selection — a config that never saved a provider,
+// or one restored without the provider block — and a name that no longer
+// exists both fall back to the first available provider.
+// Returning the stored name for a match keeps the provider row's spelling, so
+// aliases (the TUI Zhipu names) stay on the row they already match.
+func legacyMaclawLLMCurrentProviderName(current string, providers []corelib.MaclawLLMProvider) string {
+	current = canonicalVolcengineTokenPlanProviderName(canonicalHubServiceProviderName(strings.TrimSpace(current)))
+	if current != "" {
+		for _, provider := range providers {
+			if corelib.MaclawLLMProviderNameEqual(provider.Name, current) {
+				return strings.TrimSpace(provider.Name)
+			}
+		}
+	}
+	// No usable selection (or a retired name): fall back to the first provider
+	// that actually has a name. A blank placeholder row must not become the
+	// assistant selection merely because "" equals "".
+	for _, provider := range providers {
+		if name := strings.TrimSpace(provider.Name); name != "" {
+			return name
+		}
+	}
+	return current
+}
+
 func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) (*corelib.MaclawLLMProfiles, error) {
 	if cfg.MaclawLLMProfiles != nil {
 		profiles := *cfg.MaclawLLMProfiles
@@ -1844,7 +1872,12 @@ func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.Macla
 	}
 	// Legacy configs retain name-based selection only until a controlled write.
 	// Resolve the name in memory; never materialize IDs or profiles while reading.
-	current = strings.TrimSpace(current)
+	// A config with no saved selection (fresh install, or a config whose
+	// provider block was lost) resolves to the first provider, exactly like the
+	// provider loader; otherwise the assignment panel and every save would fail
+	// with `legacy current provider "" not found` and there would be no way to
+	// configure a replacement from the UI.
+	current = legacyMaclawLLMCurrentProviderName(current, providers)
 	for _, provider := range providers {
 		if corelib.MaclawLLMProviderNameEqual(provider.Name, current) {
 			profiles := &corelib.MaclawLLMProfiles{

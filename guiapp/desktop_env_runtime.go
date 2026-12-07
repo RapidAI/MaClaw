@@ -203,6 +203,9 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		"name":         name,
 		// The device kind must match the kind the code was issued for.
 		"device": s.hubDeviceKind(kind),
+		// The host OS lets Hub tell a Windows computer from a Linux one.
+		// The device kind is empty for both when they drive their own screen.
+		"platform": runtime.GOOS,
 	}
 	var out edgelink.Credentials
 	if err := s.postJSON(ctx, hub+"/api/v1/edge/desktop-env/enroll", body, &out); err != nil {
@@ -251,6 +254,8 @@ func (s *desktopEnvService) enrollDeviceDirect(ctx context.Context, hub, account
 		"device":       s.hubDeviceKind(kind),
 		"desktopd_key": key,
 		"version":      "gui-desktopd",
+		// The host OS lets Hub tell a Windows computer from a Linux one.
+		"platform": runtime.GOOS,
 	}
 	out := struct {
 		edgelink.Credentials

@@ -130,6 +130,9 @@ func (rt *Runtime) runCoding(ctx context.Context, inst *instance, requestID, tas
 	if ctx.Err() != nil {
 		return
 	}
+	// The checkpoint of an interrupted turn is read before the start
+	// beat, so building the prompt never waits on the database.
+	ctx = withRecoveryNote(ctx, rt.turnRecoveryNote(inst, taskID))
 	rt.noteTurnStarted(inst, taskID, requestID)
 	content, asError, files := rt.codingResult(ctx, inst, taskID, requestID, text)
 	if ctx.Err() != nil {
@@ -777,6 +780,9 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 		base += "\n\n## Final answer — coding-agent summary contract\n" + codingagent.FinalAnswerPresentationContract()
 		base += "\n" + cloudVisualPreviewPromptSentence
 	}
+	if note := h.recoveryNote(); note != "" {
+		base += "\n\n## 上一轮中断的检查点\n" + note
+	}
 	if h.plan != nil && len(h.plan.Steps) > 0 {
 		base += "\n本次任务按用户已确认的计划执行：\n" + planTextOf(h.plan.Steps)
 		if !h.routed.active {
@@ -835,6 +841,14 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 			},
 			"required": []string{"path", "content"},
 		}),
+	}
+	// The local bridge reaches the person's own computer and their
+	// network. A child agent does not get it: the bridge asks the person
+	// for every new target, and that belongs to the agent the person is
+	// talking to.
+	if h.policy.Role == "" {
+		tools = append(tools, h.cloudRelayTool())
+		tools = append(tools, sshToolDef())
 	}
 	if !h.coding {
 		return tools
@@ -1119,6 +1133,12 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 	end := h.beginTurnJail()
 	defer end()
 	switch name {
+	case localRelayToolName:
+		out, failed := h.execLocalRelay(argsJSON)
+		return out, failed
+	case sshToolName:
+		out, failed := h.execSSH(argsJSON)
+		return out, failed
 	case "bash":
 		out, failed := h.rt.execBash(h.turn, h.inst, h.root, argsJSON)
 		var body struct {

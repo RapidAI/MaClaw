@@ -452,6 +452,9 @@ func (rt *Runtime) runSession(ctx context.Context, inst *instance, requestID, ta
 	if ctx.Err() != nil {
 		return
 	}
+	// The checkpoint of an interrupted turn is read before the start
+	// beat, so building the prompt never waits on the database.
+	ctx = withRecoveryNote(ctx, rt.turnRecoveryNote(inst, taskID))
 	rt.noteTurnStarted(inst, taskID, requestID)
 	rt.publish(inst, taskID, requestID, "round_started", text, map[string]any{"display_text": text})
 	route := rt.workflowRoute(inst, taskID, text)

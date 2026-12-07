@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -718,4 +719,368 @@ func mustJSONOrNil(v any) string {
 		return "<unserializable>"
 	}
 	return string(raw)
+}
+
+// guiDesktopRecorder keeps the session bodies a desktop-environment computer
+// received, so a test can prove the pool named the Android bot or the
+// registered computer instead of the owner's Linux screen.
+type guiDesktopRecorder struct {
+	mu     sync.Mutex
+	bodies []map[string]any
+}
+
+// guiDesktopFake serves the two calls a desktop-environment computer
+// answers: ensure (the screen is up as soon as the machine answers) and
+// session. display is the adb serial for an Android bot, or a display name
+// for a computer.
+func guiDesktopFake(t *testing.T, novnc, display string) (*httptest.Server, *guiDesktopRecorder) {
+	t.Helper()
+	rec := &guiDesktopRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/desktops/ensure":
+			writeJSON(w, http.StatusOK, map[string]string{"status": "running"})
+		case "/v1/desktops/session":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			rec.mu.Lock()
+			rec.bodies = append(rec.bodies, body)
+			rec.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]string{
+				"cdp_url":   "http://dockerd.example:19020",
+				"display":   display,
+				"novnc_url": novnc,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, rec
+}
+
+func (r *guiDesktopRecorder) sessionBodies() []map[string]any {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]map[string]any(nil), r.bodies...)
+}
+
+// nodeAwarePool is a pool whose nodes all answer as live desktop
+// environments. info supplies each node's computer name, device kind, and
+// host OS; every node dials the plain HTTP client, which keeps the tunnel
+// out of these tests.
+func nodeAwarePool(system *desktopSettingsMem, info func(nodeID string) (string, string, string, string)) *desktoppool.Pool {
+	pool := desktoppool.New(system, nil)
+	pool.Nodes = func(context.Context, string, string, string) *http.Client {
+		// A transport is required: a nil one is how the pool detects a
+		// missing tunnel.
+		return &http.Client{Transport: http.DefaultTransport}
+	}
+	pool.NodeOnline = func(context.Context, string, string) bool { return true }
+	pool.NodeInfo = func(_ context.Context, _ string, nodeID string) (string, string, string, string) {
+		if info == nil {
+			return "", "", "", ""
+		}
+		return info(nodeID)
+	}
+	return pool
+}
+
+func TestDesktopServicesViewListsEveryCheckDesktop(t *testing.T) {
+	tenantUsers := []*store.User{
+		{ID: "alice", TenantID: "tenant-a", Email: "alice@example.com"},
+		{ID: "bob", TenantID: "tenant-a", Email: "bob@example.com"},
+	}
+	system := newDesktopSettingsMem()
+	docker, _ := dockerDesktopFake(t, "http://dockerd.example:6080/vnc.html?autoconnect=1")
+	pool := nodeAwarePool(system, func(nodeID string) (string, string, string, string) {
+		switch nodeID {
+		case "node_mac":
+			return "MacBook", "gui", "macos", "macos"
+		case "node_sim":
+			return "MacBook", "gui", "ios_simulator", "macos"
+		}
+		return "", "", "", ""
+	})
+	ctx := context.Background()
+	dockerServer, err := pool.CreateServer(ctx, "tenant-a", desktoppool.Server{Name: "dockerd", BaseURL: docker.URL, AccessToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.CreateAssignment(ctx, "tenant-a", desktoppool.Assignment{Scope: desktoppool.ScopeGlobal, ServerID: dockerServer.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// Bob's own computers: a Mac and the iOS simulator on it. Attaching the
+	// simulator second makes it his active desktop; the Mac stays owned.
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "bob", desktoppool.Server{Name: "MacBook", BaseURL: docker.URL, NodeID: "node_mac", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "bob", desktoppool.Server{Name: "MacBook Sim", BaseURL: docker.URL, NodeID: "node_sim", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	botRecord := `{"bots":[{"id":"bot_1","name":"Bot 1","owner_user_id":"alice","instance_id":"inst_1","created_at":"2026-01-01T00:00:00Z","desktop_mode":"isolated","desktop_type":"android_phone"}],"grants":[{"id":"g1","scope":"global"}]}`
+	if err := system.Set(ctx, "tenant:tenant-a:"+botmgmt.SettingsKey, botRecord); err != nil {
+		t.Fatal(err)
+	}
+	bots := botmgmt.NewService(system)
+
+	rec := httptest.NewRecorder()
+	GetDesktopServicesAdminHandler(pool, desktopTestUsers{items: tenantUsers}, bots).ServeHTTP(rec, adminRequest(http.MethodGet, "/api/admin/desktop-services", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Desktops []adminCheckDesktop `json:"desktops"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]adminCheckDesktop, len(out.Desktops))
+	for _, item := range out.Desktops {
+		byID[item.ID] = item
+	}
+	alice := byID["user:alice"]
+	if alice.Kind != "linux" || !alice.Start || !alice.Stop || !alice.View || !alice.Online {
+		t.Fatalf("alice=%s, want a live Linux desktop with every action", mustJSONOrNil(alice))
+	}
+	bot := byID["bot:bot_1"]
+	if bot.Kind != "android_phone" || bot.BotName != "Bot 1" || !bot.Start || bot.Stop || !bot.View {
+		t.Fatalf("bot=%s, want the Android display that wakes but does not stop", mustJSONOrNil(bot))
+	}
+	// Bob's active desktop is the newest owned computer; the Mac remains a
+	// second entry so both of his screens can be checked.
+	bobPrimary := byID["user:bob"]
+	if bobPrimary.Kind != "ios_simulator" || bobPrimary.NodeName != "MacBook" || bobPrimary.Platform != "macos" || !bobPrimary.View || bobPrimary.Start || bobPrimary.Stop {
+		t.Fatalf("bob primary=%s, want the active iOS simulator", mustJSONOrNil(bobPrimary))
+	}
+	var bobEntries []adminCheckDesktop
+	for _, item := range out.Desktops {
+		if item.UserID == "bob" {
+			bobEntries = append(bobEntries, item)
+		}
+	}
+	if len(bobEntries) != 2 {
+		t.Fatalf("bob desktops=%s, want the active simulator and the Mac", mustJSONOrNil(bobEntries))
+	}
+	macFound := false
+	for _, item := range bobEntries {
+		if item.ID != "user:bob" && item.Kind == "macos" && item.NodeName == "MacBook" && item.ServerID != "" {
+			macFound = true
+		}
+	}
+	if !macFound {
+		t.Fatalf("bob desktops=%s, want the owned Mac as its own entry", mustJSONOrNil(bobEntries))
+	}
+}
+
+// TestDesktopServicesViewNamesWindowsAndLinuxComputers pins the one thing a
+// device kind cannot say: both a Windows PC and a Linux PC drive their own
+// screen (the empty device kind), so the host platform is what names them.
+func TestDesktopServicesViewNamesWindowsAndLinuxComputers(t *testing.T) {
+	tenantUsers := []*store.User{{ID: "carol", TenantID: "tenant-a", Email: "carol@example.com"}}
+	system := newDesktopSettingsMem()
+	docker, _ := dockerDesktopFake(t, "http://dockerd.example:6080/vnc.html?autoconnect=1")
+	pool := nodeAwarePool(system, func(nodeID string) (string, string, string, string) {
+		switch nodeID {
+		case "node_win":
+			return "WorkPC", "gui", "", "windows"
+		case "node_linux":
+			return "BuildBox", "gui", "", "linux"
+		}
+		return "", "", "", ""
+	})
+	ctx := context.Background()
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "carol", desktoppool.Server{Name: "WorkPC", BaseURL: docker.URL, NodeID: "node_win", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	// Attaching the Linux box second makes it carol's active desktop; the
+	// Windows PC stays listed as her other computer.
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "carol", desktoppool.Server{Name: "BuildBox", BaseURL: docker.URL, NodeID: "node_linux", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	bots := grantBotScope(t, system, nil, botmgmt.Grant{Scope: botmgmt.ScopeUser, TargetID: "carol"})
+
+	rec := httptest.NewRecorder()
+	GetDesktopServicesAdminHandler(pool, desktopTestUsers{items: tenantUsers}, bots).ServeHTTP(rec, adminRequest(http.MethodGet, "/api/admin/desktop-services", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Desktops []adminCheckDesktop `json:"desktops"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	platformByNode := map[string]string{}
+	kindByNode := map[string]string{}
+	for _, item := range out.Desktops {
+		if item.UserID != "carol" || item.NodeID == "" {
+			continue
+		}
+		platformByNode[item.NodeID] = item.Platform
+		kindByNode[item.NodeID] = item.Kind
+	}
+	if platformByNode["node_win"] != "windows" || kindByNode["node_win"] != "host" {
+		t.Fatalf("windows entry=%v/%q, want the host kind with the windows platform", platformByNode, kindByNode["node_win"])
+	}
+	if platformByNode["node_linux"] != "linux" || kindByNode["node_linux"] != "host" {
+		t.Fatalf("linux entry=%v/%q, want the host kind with the linux platform", platformByNode, kindByNode["node_linux"])
+	}
+}
+
+func TestDesktopViewAdminHandlerUsesTheBotDesktopKind(t *testing.T) {
+	system := newDesktopSettingsMem()
+	ctx := context.Background()
+	botRecord := `{"bots":[{"id":"bot_1","name":"Bot 1","owner_user_id":"alice","instance_id":"inst_1","created_at":"2026-01-01T00:00:00Z","desktop_mode":"isolated","desktop_type":"android_phone"}],"grants":[{"id":"g1","scope":"global"}]}`
+	if err := system.Set(ctx, "tenant:tenant-a:"+botmgmt.SettingsKey, botRecord); err != nil {
+		t.Fatal(err)
+	}
+	fake, recorded := guiDesktopFake(t, "http://dockerd.example:6080/vnc.html?autoconnect=1", "127.0.0.1:5555")
+	pool := desktoppool.New(system, nil)
+	server, err := pool.CreateServer(ctx, "tenant-a", desktoppool.Server{Name: "dockerd", BaseURL: fake.URL, AccessToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.CreateAssignment(ctx, "tenant-a", desktoppool.Assignment{Scope: desktoppool.ScopeGlobal, ServerID: server.ID}); err != nil {
+		t.Fatal(err)
+	}
+	bots := botmgmt.NewService(system)
+
+	rec := httptest.NewRecorder()
+	PostDesktopViewAdminHandler(pool, bots).ServeHTTP(rec, desktopViewRequest(`{"user_id":"alice","bot_id":"bot_1","desktop_type":"android_phone"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	bodies := recorded.sessionBodies()
+	if len(bodies) != 1 {
+		t.Fatalf("session calls=%d, want one", len(bodies))
+	}
+	if got := bodies[0]["user_id"]; got != "alice::desk::bot_1" {
+		t.Fatalf("session user=%v, want the bot's own display", got)
+	}
+	if got := bodies[0]["desktop_type"]; got != "android_phone" {
+		t.Fatalf("session desktop_type=%v, want the bot's kind", got)
+	}
+	var out struct {
+		Novnc string `json:"novnc_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Novnc == "" {
+		t.Fatalf("novnc=%q err=%v, want the gated page", out.Novnc, err)
+	}
+}
+
+func TestDesktopCreateAdminHandlerOpensARegisteredComputer(t *testing.T) {
+	system := newDesktopSettingsMem()
+	ctx := context.Background()
+	fake, recorded := guiDesktopFake(t, "http://dockerd.example:6080/vnc.html?autoconnect=1", ":1")
+	pool := nodeAwarePool(system, func(nodeID string) (string, string, string, string) {
+		if nodeID == "node_mac" {
+			return "MacBook", "gui", "macos", "macos"
+		}
+		return "", "", "", ""
+	})
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "bob", desktoppool.Server{Name: "MacBook", BaseURL: fake.URL, NodeID: "node_mac", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	bots := botmgmt.NewService(system)
+
+	rec := httptest.NewRecorder()
+	PostDesktopCreateAdminHandler(pool, bots).ServeHTTP(rec, adminRequest(http.MethodPost, "/api/admin/desktop-services/desktops", `{"user_id":"bob","node_id":"node_mac"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out desktoppool.Desktop
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "running" || out.ServerName != "MacBook" {
+		t.Fatalf("desktop=%s, want the Mac's session", mustJSONOrNil(out))
+	}
+	bodies := recorded.sessionBodies()
+	if len(bodies) != 1 || bodies[0]["user_id"] != "bob" {
+		t.Fatalf("session bodies=%v, want one call for bob", bodies)
+	}
+}
+
+func TestDesktopStopRejectsADesktopThatStopsItself(t *testing.T) {
+	pool := desktopUserPool(t, newDesktopSettingsMem(), []desktoppool.Assignment{{Scope: desktoppool.ScopeGlobal}})
+	bots := botmgmt.NewService(newDesktopSettingsMem())
+	rec := httptest.NewRecorder()
+	PostDesktopStopAdminHandler(pool, bots).ServeHTTP(rec, adminRequest(http.MethodPost, "/api/admin/desktop-services/desktops/stop", `{"user_id":"alice","bot_id":"bot_1"}`))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stop status=%d body=%s, want 409", rec.Code, rec.Body.String())
+	}
+}
+
+// iosSimulatorFake is one desktop-environment computer that drives a screen
+// and no browser: its session has a picture but no CDP, like the iOS
+// Simulator.
+func iosSimulatorFake(t *testing.T, novnc, udid string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/desktops/ensure":
+			writeJSON(w, http.StatusOK, map[string]string{"status": "running"})
+		case "/v1/desktops/session":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"display":       udid,
+				"novnc_url":     novnc,
+				"desktop_type":  "ios_simulator",
+				"desktop_state": "running",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestDesktopViewAdminHandlerOpensAnIOSSimulator(t *testing.T) {
+	system := newDesktopSettingsMem()
+	ctx := context.Background()
+	novnc := "http://127.0.0.1:28006/v1/desktops/frame/ticket/view.html"
+	fake := iosSimulatorFake(t, novnc, "SIM-UDID")
+	pool := nodeAwarePool(system, func(nodeID string) (string, string, string, string) {
+		if nodeID == "node_sim" {
+			return "MacBook", "gui", "ios_simulator", "macos"
+		}
+		return "", "", "", ""
+	})
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "bob", desktoppool.Server{Name: "MacBook Sim", BaseURL: fake.URL, NodeID: "node_sim", AccessToken: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	bots := botmgmt.NewService(system)
+
+	rec := httptest.NewRecorder()
+	PostDesktopViewAdminHandler(pool, bots).ServeHTTP(rec, desktopViewRequest(`{"user_id":"bob","node_id":"node_sim"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view status=%d body=%s, want the simulator picture", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Novnc string `json:"novnc_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Novnc == "" {
+		t.Fatalf("novnc=%q err=%v, want the gated simulator page", out.Novnc, err)
+	}
+}
+
+func TestDesktopEnvPlatformNormalizesTheHostOS(t *testing.T) {
+	cases := map[string]string{
+		"windows": "windows",
+		"Windows": "windows",
+		" linux ": "linux",
+		"darwin":  "macos",
+		"macOS":   "macos",
+		"":        "",
+		"freebsd": "",
+	}
+	for raw, want := range cases {
+		if got := desktopEnvPlatform(raw); got != want {
+			t.Fatalf("desktopEnvPlatform(%q)=%q, want %q", raw, got, want)
+		}
+	}
 }

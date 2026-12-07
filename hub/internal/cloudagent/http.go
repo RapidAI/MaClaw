@@ -198,6 +198,32 @@ func (h UserHandler) DisconnectGit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// SetRelaySocks turns the instance's SOCKS capability on or off. It is the
+// instance's own setting: the person's computer still decides which hosts a
+// tunnel may reach, the instance decides whether it may open one at all.
+func (h UserHandler) SetRelaySocks(w http.ResponseWriter, r *http.Request) {
+	principal, _, ok := h.open(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "INVALID", "请选择是否开放通用代理")
+		return
+	}
+	inst, err := h.Svc.SetRelaySocks(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"), *in.Enabled)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inst)
+}
+
 func (h UserHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	principal, _, ok := h.open(w, r)
 	if !ok {

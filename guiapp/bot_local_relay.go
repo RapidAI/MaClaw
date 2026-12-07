@@ -15,8 +15,8 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
-	"github.com/gorilla/websocket"
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
+	"github.com/gorilla/websocket"
 )
 
 // The local relay lets the person's cloud bots reach this computer: files in
@@ -90,6 +90,15 @@ func loadLocalRelaySettingsLocked() localrelay.Settings {
 
 func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	s = s.Normalize()
+	// The legacy permission field is the MBot caller's answer. Keeping
+	// both in sync lets an older GUI read the same decision. "denied"
+	// has no legacy spelling, and the old GUI asks rather than refuses.
+	switch s.FileAccess(string(localrelay.CallerMBot)) {
+	case localrelay.AccessModeFull:
+		s.Permission = localrelay.PermissionFull
+	default:
+		s.Permission = localrelay.PermissionAsk
+	}
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -105,12 +114,46 @@ func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	return os.Rename(tmp, p)
 }
 
-func rememberLocalRelayApproval(key string) error {
+// rememberLocalRelayApproval stores one "always allow" answer.
+//
+// The answer also lands in the shared whitelist: the person said this
+// folder or this host may be used, and the whitelist is what every
+// caller on this computer reads. The per-agent key stays for the
+// answers the whitelist cannot carry.
+func rememberLocalRelayApproval(key string, whitelist localrelay.WhitelistEntry) error {
 	localRelaySettingsMu.Lock()
 	defer localRelaySettingsMu.Unlock()
 	s := loadLocalRelaySettingsLocked()
 	s.Approved = append(s.Approved, key)
+	if p := strings.TrimSpace(whitelist.Path); p != "" {
+		if !localRelayRootListed(s.Roots, p) {
+			s.Roots = append(s.Roots, localrelay.Root{Path: p, Write: whitelist.Write})
+		}
+	}
+	if h := strings.TrimSpace(whitelist.Host); h != "" && !localRelayHostListed(s.NetAllow, h) {
+		s.NetAllow = append(s.NetAllow, h)
+	}
 	return saveLocalRelaySettingsLocked(s)
+}
+
+// localRelayRootListed reports whether a folder is already allowed.
+func localRelayRootListed(roots []localrelay.Root, path string) bool {
+	for _, r := range roots {
+		if strings.EqualFold(strings.TrimSpace(r.Path), path) {
+			return true
+		}
+	}
+	return false
+}
+
+// localRelayHostListed reports whether a host:port is already allowed.
+func localRelayHostListed(list []string, host string) bool {
+	for _, v := range list {
+		if strings.EqualFold(strings.TrimSpace(v), host) {
+			return true
+		}
+	}
+	return false
 }
 
 // startLocalRelay keeps the link to Hub up for the life of the app.
@@ -320,7 +363,11 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 		if who == "" {
 			who = "Bot"
 		}
-		ShowNotification("MaClaw："+who+" 请求访问这台电脑", trayBalloonBody(localRelayPromptLine(p)), 2)
+		title := "MaClaw：" + who + " 请求访问这台电脑"
+		if localrelay.CallerOf(p.Caller) == localrelay.CallerCloudAgent {
+			title = "MaClaw：云端 Agent「" + who + "」请求访问这台电脑"
+		}
+		ShowNotification(title, trayBalloonBody(localRelayPromptLine(p)), 2)
 	}
 	select {
 	case ans := <-ch:

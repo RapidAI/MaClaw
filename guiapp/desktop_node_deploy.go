@@ -151,6 +151,10 @@ type hubSelfDesktopNode struct {
 	// GUI machine, "ios_simulator" for the simulator on it. Empty is a
 	// container node.
 	DeviceKind string `json:"device_kind"`
+	// NoDesktop marks a private service that runs bots but shows no screen:
+	// it has no desktop service of its own, so it is not a computer a bot can
+	// drive. It is still the account's own service.
+	NoDesktop bool `json:"no_desktop"`
 }
 
 type hubSelfDesktopView struct {
@@ -580,6 +584,12 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 	}
 	for _, node := range hub.Nodes {
 		id := strings.TrimSpace(node.NodeID)
+		if node.NoDesktop {
+			// A private service without a desktop is not a computer. The
+			// create-bot dialog lists it from the account's service list, with
+			// the reason it cannot be picked.
+			continue
+		}
 		if id != "" && (seen[id] || desktopNodesCoverHub(records, node)) {
 			continue
 		}
@@ -686,6 +696,12 @@ func adoptHubDesktopNodes(records []DesktopNodeRecord, nodes []hubSelfDesktopNod
 	for _, node := range nodes {
 		nodeID := strings.TrimSpace(node.NodeID)
 		if nodeID == "" {
+			continue
+		}
+		if node.NoDesktop {
+			// A private service without a desktop is not a computer: it has
+			// no desktop record to adopt, and adopting it would put a desktop
+			// card on a service that shows no screen.
 			continue
 		}
 		if i, ok := matchHubDesktopNode(records, byNode, byServer, node); ok {

@@ -247,10 +247,11 @@ func cloudAgentLLMDefaultSelection(cfg corelib.AppConfig, providers []corelib.Ma
 func cloudAgentLLMSelectionForKind(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string, kind cloudAgentLLMKind) (corelib.MaclawLLMProvider, string, bool) {
 	profiles, profilesErr := effectiveMaclawLLMProfiles(cfg, providers, current)
 	if profilesErr != nil {
-		// A legacy config whose current provider no longer matches has no
-		// resolvable assistant — but its cloud_agent_llm_provider pick still
-		// applies on its own. Nothing configured resolves to the official
-		// model.
+		// No provider row can resolve the assistant (an empty provider list; a
+		// stale or empty legacy current name already falls back to the first
+		// row). The legacy cloud_agent_llm_provider pick still applies on its
+		// own whenever the provider snapshot it needs is present. Nothing
+		// configured resolves to the official model.
 		if cfg.MaclawLLMProfiles != nil {
 			return corelib.MaclawLLMProvider{}, "", false
 		}

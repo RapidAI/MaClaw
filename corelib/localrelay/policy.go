@@ -36,10 +36,71 @@ type Settings struct {
 	// ConfirmSeconds is how long a question waits for the person.
 	ConfirmSeconds int `json:"confirm_seconds"`
 	// Permission is ask (the default: confirm each new folder or host) or
-	// full (write files and reach local resources without asking).
+	// full (write files and reach local resources without asking). It is
+	// the MBot caller's permission and is kept in sync with
+	// Callers["mbot"], so an older GUI still reads the same answer.
 	Permission string `json:"permission"`
+	// Callers holds the per-caller access: ask, full or denied, for the
+	// local files and for this computer's network.
+	//
+	// The whitelist (Roots, NetAllow) is NOT per caller: it says which
+	// resources the person opened, and every caller shares it. The
+	// isolation between callers is the denied bucket.
+	Callers map[string]CallerAccess `json:"callers,omitempty"`
 	// Approved are "always allow" answers: "<bot id>|<class>".
 	Approved []string `json:"approved"`
+}
+
+// AccessMode is one caller's permission for one kind of resource.
+type AccessMode string
+
+const (
+	// AccessModeAsk confirms each new folder or host. It is the default.
+	AccessModeAsk AccessMode = "ask"
+	// AccessModeFull lets the caller act without a question.
+	AccessModeFull AccessMode = "full"
+	// AccessModeDenied refuses the caller outright, whatever the whitelist says.
+	AccessModeDenied AccessMode = "denied"
+)
+
+// Caller names one kind of caller of the local relay.
+type Caller string
+
+const (
+	// CallerMBot is a bot's cloud desktop on maclawsrv.
+	CallerMBot Caller = "mbot"
+	// CallerCloudAgent is a cloud agent instance on maclawsrv.
+	CallerCloudAgent Caller = "cloud-agent"
+)
+
+// CallerOf maps a wire caller name to a Caller. An empty name is the MBot
+// path: the bridge existed for bots before cloud agents joined it.
+func CallerOf(name string) Caller {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case string(CallerCloudAgent):
+		return CallerCloudAgent
+	default:
+		return CallerMBot
+	}
+}
+
+// CallerAccess is one caller's access to the local files and the network.
+type CallerAccess struct {
+	// Files is the access to the folders on this computer.
+	Files AccessMode `json:"files,omitempty"`
+	// Network is the access to the hosts on this computer's network.
+	Network AccessMode `json:"network,omitempty"`
+}
+
+// WhitelistEntry is the shared-whitelist item an "always allow" answer
+// implies. It is empty when the answer needs no whitelist entry.
+type WhitelistEntry struct {
+	// Path is a folder to add to the allowed roots.
+	Path string
+	// Write is true when the answer covered a write.
+	Write bool
+	// Host is a "host:port" target to add to the allowed network targets.
+	Host string
 }
 
 const (
@@ -101,6 +162,7 @@ func (s Settings) Normalize() Settings {
 	default:
 		s.Permission = PermissionAsk
 	}
+	s.Callers = normalizeCallers(s.Callers, s.Permission)
 	seen := map[string]int{}
 	var roots []Root
 	for _, r := range s.Roots {
@@ -139,8 +201,102 @@ func cleanList(in []string) []string {
 
 // FullAccess reports whether bots may write files and reach local resources
 // without a question. Anything else, including an empty value, asks.
+//
+// It is the MBot caller's answer: the legacy name is kept because the
+// summary the bots read still carries it.
 func (s Settings) FullAccess() bool {
+	if _, ok := s.lookupCaller(string(CallerMBot)); ok {
+		return s.FileAccess(string(CallerMBot)) == AccessModeFull
+	}
 	return strings.EqualFold(strings.TrimSpace(s.Permission), PermissionFull)
+}
+
+// FileAccess returns the caller's access to the folders on this computer.
+// An unknown caller gets AccessModeAsk: the bridge asks before it acts.
+func (s Settings) FileAccess(caller string) AccessMode {
+	return s.callerAccess(caller).Files
+}
+
+// NetworkAccess returns the caller's access to this computer's network.
+func (s Settings) NetworkAccess(caller string) AccessMode {
+	return s.callerAccess(caller).Network
+}
+
+// callerAccess answers for one caller. A settings value that was never
+// normalized still answers for the MBot caller: the legacy permission is
+// that caller's permission.
+func (s Settings) callerAccess(caller string) CallerAccess {
+	key := strings.ToLower(strings.TrimSpace(caller))
+	if acc, ok := s.lookupCaller(key); ok {
+		return CallerAccess{
+			Files:   normalizeAccess(acc.Files, AccessModeAsk),
+			Network: normalizeAccess(acc.Network, AccessModeAsk),
+		}
+	}
+	if key == string(CallerMBot) {
+		legacy := legacyAccess(s.Permission)
+		return CallerAccess{Files: legacy, Network: legacy}
+	}
+	return CallerAccess{Files: AccessModeAsk, Network: AccessModeAsk}
+}
+
+// lookupCaller finds one caller's bucket, case-insensitively.
+func (s Settings) lookupCaller(caller string) (CallerAccess, bool) {
+	key := strings.ToLower(strings.TrimSpace(caller))
+	if key == "" {
+		return CallerAccess{}, false
+	}
+	if acc, ok := s.Callers[key]; ok {
+		return acc, true
+	}
+	for name, acc := range s.Callers {
+		if strings.ToLower(strings.TrimSpace(name)) == key {
+			return acc, true
+		}
+	}
+	return CallerAccess{}, false
+}
+
+// normalizeCallers fills the per-caller buckets. The MBot bucket falls back
+// to the legacy global permission; the cloud agent bucket defaults to ask
+// and never inherits a global "full".
+func normalizeCallers(callers map[string]CallerAccess, legacy string) map[string]CallerAccess {
+	out := map[string]CallerAccess{}
+	for name, acc := range callers {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" {
+			continue
+		}
+		out[key] = CallerAccess{Files: acc.Files, Network: acc.Network}
+	}
+	mbot := out[string(CallerMBot)]
+	mbot.Files = normalizeAccess(mbot.Files, legacyAccess(legacy))
+	mbot.Network = normalizeAccess(mbot.Network, legacyAccess(legacy))
+	out[string(CallerMBot)] = mbot
+	cloud := out[string(CallerCloudAgent)]
+	cloud.Files = normalizeAccess(cloud.Files, AccessModeAsk)
+	cloud.Network = normalizeAccess(cloud.Network, AccessModeAsk)
+	out[string(CallerCloudAgent)] = cloud
+	return out
+}
+
+// legacyAccess maps the old two-state permission onto a three-state access.
+func legacyAccess(permission string) AccessMode {
+	if strings.EqualFold(strings.TrimSpace(permission), PermissionFull) {
+		return AccessModeFull
+	}
+	return AccessModeAsk
+}
+
+// normalizeAccess keeps a known access and fills an empty one with fallback.
+func normalizeAccess(value AccessMode, fallback AccessMode) AccessMode {
+	switch AccessMode(strings.ToLower(strings.TrimSpace(string(value)))) {
+	case AccessModeFull:
+		return AccessModeFull
+	case AccessModeDenied:
+		return AccessModeDenied
+	}
+	return fallback
 }
 
 // MaxBytes is the per-file cap in bytes.

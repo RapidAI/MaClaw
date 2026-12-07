@@ -208,8 +208,9 @@ func TestLanCopyThroughGUI(t *testing.T) {
 	if old, _ := os.ReadFile(filepath.Join(folder, "report.txt")); string(old) != "old" {
 		t.Fatal("existing file overwritten")
 	}
-	if n := r.prompts.Load(); n != 2 {
-		t.Fatalf("network + write approvals = %d, want 2", n)
+	// The folder is on the shared list, so only the host is asked about.
+	if n := r.prompts.Load(); n != 1 {
+		t.Fatalf("network approvals = %d, want 1", n)
 	}
 	fake.mu.Lock()
 	commands := append([]string(nil), fake.commands...)

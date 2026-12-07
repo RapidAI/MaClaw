@@ -46,6 +46,10 @@ export function AIAssistantFileTypeIconDataURLIfAssociated(arg1) {
   return window['go']['main']['App']['AIAssistantFileTypeIconDataURLIfAssociated'](arg1);
 }
 
+export function AIAssistantDefaultImageIconDataURL() {
+  return window['go']['main']['App']['AIAssistantDefaultImageIconDataURL']();
+}
+
 export function AIAssistantAttachmentOpeningPreview(arg1) {
   return window['go']['main']['App']['AIAssistantAttachmentOpeningPreview'](arg1);
 }
@@ -7051,6 +7055,10 @@ export function VerifyDesktopEnvRegistration(arg1) {
 export function GetDesktopEnvComputers() {
   return window['go']['main']['App']['GetDesktopEnvComputers']();
 }
+
+export function GetSelfDesktopServices() {
+  return window['go']['main']['App']['GetSelfDesktopServices']();
+}
 export function ResolveDesktopEnvAuth(arg1, arg2) {
   return window['go']['main']['App']['ResolveDesktopEnvAuth'](arg1, arg2);
 }
@@ -7313,6 +7321,14 @@ export function AnswerBotLocalAccessPrompt(arg1, arg2) {
 
 export function GetPendingBotLocalAccessPrompts() {
   return window['go']['main']['App']['GetPendingBotLocalAccessPrompts']();
+}
+
+export function GetCloudAgentLocalAccess() {
+  return window['go']['main']['App']['GetCloudAgentLocalAccess']();
+}
+
+export function SaveCloudAgentLocalAccess(arg1) {
+  return window['go']['main']['App']['SaveCloudAgentLocalAccess'](arg1);
 }
 
 export function GetCloudSrvChoice() {

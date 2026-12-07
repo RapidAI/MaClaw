@@ -92,6 +92,7 @@ import {
     SetBotControlMode,
     ListDesktopBots,
     ListDesktopNodes,
+    GetSelfDesktopServices,
     LoadDesktopBotOrder,
     SaveDesktopBotOrder,
     ClearDesktopBotOrder,
@@ -1624,6 +1625,8 @@ function copy(lang: string) {
             serverLegend: 'Which computer',
             serverMissing: 'Choose a local computer',
             computerRunHereTag: 'Runs here',
+            computerNoDesktopTag: 'No screen',
+            computerNoDesktopHint: 'This private service has no desktop installed, so it shows no screen. Install desktopd on it to use it as a computer.',
             computerRunCloudTag: 'Runs in cloud',
             computerChoiceHint: 'Each row is one device and its type is fixed — pick the device and the type follows. A row tagged "Runs here" runs the bot on that machine; the rest are driven from the cloud; Android tablet/phone are cloud containers.',
             computerContainerTag: 'Cloud container',
@@ -2012,6 +2015,8 @@ ${command}`,
             serverLegend: '用哪台電腦',
             serverMissing: '請選擇一台本地電腦',
             computerRunHereTag: '本機運行',
+            computerNoDesktopTag: '無畫面',
+            computerNoDesktopHint: '這台私有服務沒有裝 desktopd，沒有畫面，不能作為 Bot 的運行位置；裝上 desktopd 後才能選。',
             computerRunCloudTag: '雲端運行',
             computerChoiceHint: '每行一台設備，類型固定，選設備即選類型；標了「本機運行」的電腦會在那台機器上運行 Bot，其餘由雲端控制；Android 平板/手機是雲端容器。',
             computerContainerTag: '雲端容器',
@@ -2394,6 +2399,8 @@ ${command}`,
         serverLegend: '用哪台电脑',
         serverMissing: '请选择一台本地电脑',
         computerRunHereTag: '本机运行',
+        computerNoDesktopTag: '无画面',
+        computerNoDesktopHint: '这台私有服务没有装 desktopd，没有画面，不能作为 Bot 的运行位置；装上 desktopd 后才能选。',
         computerRunCloudTag: '云端运行',
         computerChoiceHint: '每行一台设备，类型固定，选设备即选类型；标了「本机运行」的电脑会在那台机器上运行 Bot，其余由云端控制；Android 平板/手机是云端容器。',
         computerContainerTag: '云端容器',
@@ -3607,7 +3614,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [createSaving, setCreateSaving] = useState(false);
     const [createNotice, setCreateNotice] = useState('');
     const [createQuota, setCreateQuota] = useState<{ limit: number | null; used: number; cloud: boolean | null } | null>(null);
-    const [createServers, setCreateServers] = useState<{ id: string; label: string }[]>([]);
+    const [createServers, setCreateServers] = useState<{ id: string; label: string; noDesktop?: boolean }[]>([]);
     const [createServer, setCreateServer] = useState('');
     // The computers this account owns: the screens a bot can drive.
     const [createComputers, setCreateComputers] = useState<{ id: string; label: string; deviceKind?: string; online?: boolean }[]>([]);
@@ -7277,16 +7284,31 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setCreateOpen(true);
         const quotaGen = createQuotaGen.current + 1;
         createQuotaGen.current = quotaGen;
-        void ListDesktopNodes().then(view => {
+        // The private services this account owns without a desktop of their
+        // own (私有云端服务). They are not computers, so a hub that cannot
+        // answer the list must not empty the list of the machines that can.
+        const servicesPromise = GetSelfDesktopServices()
+            .then(list => (Array.isArray(list) ? list : []))
+            .catch(() => [] as { node_id?: string; name?: string }[]);
+        void Promise.all([ListDesktopNodes(), servicesPromise]).then(([view, services]) => {
             if (quotaGen !== createQuotaGen.current) return;
             const nodes = Array.isArray(view?.nodes) ? view.nodes : [];
-            const choices: { id: string; label: string }[] = [];
+            const choices: { id: string; label: string; noDesktop?: boolean }[] = [];
             const seen = new Set<string>();
             for (const node of nodes) {
                 const id = (node?.node_id || '').trim();
                 if (!id || !node.with_srv || seen.has(id)) continue;
                 seen.add(id);
                 choices.push({ id, label: intranetDesktopWhere(node) || (node.name || '').trim() || id });
+            }
+            // A private service without a desktop is the account's own service
+            // too: show it, but it cannot be picked as the computer a bot
+            // drives — the hub refuses a bot whose computer has no screen.
+            for (const service of services) {
+                const id = (service?.node_id || '').trim();
+                if (!id || seen.has(id)) continue;
+                seen.add(id);
+                choices.push({ id, label: (service?.name || '').trim() || id, noDesktop: true });
             }
             const activeID = (nodes.find(node => node?.active && (node.node_id || '').trim() && node.with_srv)?.node_id || '').trim();
             setCreateServers(choices);
@@ -11305,6 +11327,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             cloudLabel: text.cloudComputer,
                             serverMissing: text.serverMissing,
                             runHereTag: text.computerRunHereTag,
+                            noDesktopTag: text.computerNoDesktopTag,
+                            noDesktopHint: text.computerNoDesktopHint,
                             runCloudTag: text.computerRunCloudTag,
                             computerHint: text.computerChoiceHint,
                             containerTypes: [

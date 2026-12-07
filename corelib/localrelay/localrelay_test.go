@@ -166,6 +166,9 @@ type rig struct {
 	home    string
 	prompts atomic.Int32
 	cancel  context.CancelFunc
+	// remembered collects the shared-whitelist entries an "always allow"
+	// answer implies.
+	remembered []WhitelistEntry
 }
 
 func newRig(t *testing.T, s Settings, ask func(context.Context, Prompt) Answer) *rig {
@@ -173,9 +176,13 @@ func newRig(t *testing.T, s Settings, ask func(context.Context, Prompt) Answer) 
 	r := &rig{broker: &Broker{}, key: UserKey("t1", "u1"), home: t.TempDir()}
 	settings := s
 	r.agent = &Agent{
-		Home:     r.home,
-		Load:     func() Settings { return settings },
-		Remember: func(k string) error { settings.Approved = append(settings.Approved, k); return nil },
+		Home: r.home,
+		Load: func() Settings { return settings },
+		Remember: func(k string, wl WhitelistEntry) error {
+			settings.Approved = append(settings.Approved, k)
+			r.remembered = append(r.remembered, wl)
+			return nil
+		},
 	}
 	r.agent.Ask = func(ctx context.Context, p Prompt) Answer {
 		r.prompts.Add(1)
@@ -241,8 +248,9 @@ func TestRelayUploadLargeFileStreams(t *testing.T) {
 	r := newRig(t, Settings{}, nil)
 	docs := filepath.Join(r.home, "Documents")
 	os.MkdirAll(docs, 0o755)
+	// The file is not on the shared list, so the person is asked once.
 	r.agent.Load = func() Settings {
-		return Settings{FilesEnabled: true, Roots: []Root{{Path: docs}}, MaxTransferMB: 50}
+		return Settings{FilesEnabled: true, Roots: []Root{{Path: filepath.Join(r.home, "MaClaw"), Write: true}}, MaxTransferMB: 50}
 	}
 	data := make([]byte, 6<<20+123) // several yamux windows
 	rand.Read(data)
@@ -356,21 +364,28 @@ func TestRelayAlwaysIsRemembered(t *testing.T) {
 	docs := filepath.Join(r.home, "Docs")
 	os.MkdirAll(docs, 0o755)
 	os.WriteFile(filepath.Join(docs, "a.txt"), []byte("a"), 0o644)
-	s := Settings{FilesEnabled: true, Roots: []Root{{Path: docs}}}
+	// The folder is not on the shared list yet, so the person is asked.
+	s := Settings{FilesEnabled: true}
 	r.agent.Load = func() Settings { return s }
-	r.agent.Remember = func(k string) error { s.Approved = append(s.Approved, k); return nil }
+	r.agent.Remember = func(k string, wl WhitelistEntry) error {
+		s.Approved = append(s.Approved, k)
+		s.Roots = append(s.Roots, Root{Path: wl.Path})
+		r.remembered = append(r.remembered, wl)
+		return nil
+	}
 	for i := 0; i < 3; i++ {
 		if _, err := r.broker.Call(context.Background(), r.key, Request{Op: OpList, BotID: "b1", Path: docs}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if r.prompts.Load() != 1 || len(s.Approved) != 1 || !strings.HasPrefix(s.Approved[0], "b1|root:read:") {
+	if r.prompts.Load() != 1 || len(s.Approved) != 1 || !strings.HasPrefix(s.Approved[0], "b1|path:read:") {
 		t.Fatalf("prompts=%d approved=%v", r.prompts.Load(), s.Approved)
 	}
-	// Another bot asks again: approvals are per bot.
+	// The answer put the folder on the shared whitelist, so another
+	// caller may use it without a question of its own.
 	r.broker.Call(context.Background(), r.key, Request{Op: OpList, BotID: "b2", Path: docs})
-	if r.prompts.Load() != 2 {
-		t.Fatalf("a second bot reused the first bot's approval")
+	if r.prompts.Load() != 1 {
+		t.Fatalf("the shared whitelist did not open the folder for another caller")
 	}
 }
 
@@ -555,7 +570,8 @@ func TestFullAccessCoversTheQuestionAlreadyWaiting(t *testing.T) {
 	if err := os.MkdirAll(docs, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	current := Settings{FilesEnabled: true, Roots: []Root{{Path: docs}}}
+	// The folder is not on the shared list, so a question opens.
+	current := Settings{FilesEnabled: true, Roots: []Root{{Path: filepath.Join(r.home, "MaClaw"), Write: true}}}
 	r.agent.Load = func() Settings {
 		mu.Lock()
 		defer mu.Unlock()
@@ -583,7 +599,7 @@ func TestFullAccessCoversTheQuestionAlreadyWaiting(t *testing.T) {
 	}
 	go call()
 	mu.Lock()
-	current = Settings{FilesEnabled: true, Permission: PermissionFull, Roots: []Root{{Path: docs}}}
+	current = Settings{FilesEnabled: true, Permission: PermissionFull, Roots: []Root{{Path: filepath.Join(r.home, "MaClaw"), Write: true}}}
 	mu.Unlock()
 	close(release)
 	for i := 0; i < 2; i++ {

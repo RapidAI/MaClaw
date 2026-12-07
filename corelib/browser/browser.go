@@ -37,8 +37,12 @@ type Session struct {
 	client *CDPClient
 	addr   string // e.g. "http://127.0.0.1:9222"
 
-	activeTabID         string
-	activeFrameID       string
+	activeTabID   string
+	activeFrameID string
+	// lastNavURL is the site this session last navigated to. The desktop
+	// browser can hand the agent a blank tab while the page it opened is
+	// still open in another tab, and the site is what tells the two apart.
+	lastNavURL          string
 	recentNetwork       []string
 	recentErrors        []string
 	challenge           *documentChallenge
@@ -355,7 +359,91 @@ func (s *Session) Navigate(url string) (string, error) {
 	active := s.activeTabID
 	s.mu.Unlock()
 	TouchRunTab(active)
+	s.noteNavigatedURL(url)
 	return string(result), nil
+}
+
+// noteNavigatedURL remembers the site this session navigated to.
+func (s *Session) noteNavigatedURL(raw string) {
+	if s == nil {
+		return
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	s.mu.Lock()
+	s.lastNavURL = raw
+	s.mu.Unlock()
+}
+
+// lastNavigatedHost is the host of the site this session navigated to.
+func (s *Session) lastNavigatedHost() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	raw := s.lastNavURL
+	s.mu.Unlock()
+	return hostFromURL(raw)
+}
+
+// blankDesktopPageURL reports the empty pages a desktop browser hands back:
+// the start tab, a tab that only carries a saved login, or a page the
+// browser reset.
+func blankDesktopPageURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return true
+	}
+	return lower == "about:blank" || strings.HasPrefix(lower, "data:") ||
+		strings.HasPrefix(lower, "chrome://") || strings.HasPrefix(lower, "chrome-untrusted://")
+}
+
+// adoptNavigatedSiteTab puts the session back on the tab that holds the site
+// it navigated to when the attached tab came back empty.
+//
+// The desktop browser restores a blank tab (the person's start page) while
+// the page the run opened is still open in another tab. The agent then reads
+// an empty page, believes the site is broken, and navigates again: the
+// person's window reloads over and over and the run never reaches the order
+// page. Reading the tab that actually holds the site keeps the run on the
+// page it opened.
+func adoptNavigatedSiteTab(session *Session) string {
+	if session == nil {
+		return ""
+	}
+	host := session.lastNavigatedHost()
+	if host == "" {
+		return ""
+	}
+	pages, err := session.ListPages()
+	if err != nil {
+		return ""
+	}
+	current := activeTargetID(session)
+	currentURL := ""
+	for _, page := range pages {
+		if page.ID == current && page.Type == "page" {
+			currentURL = page.URL
+		}
+	}
+	if currentURL != "" && !blankDesktopPageURL(currentURL) && hostFromURL(currentURL) == host {
+		return ""
+	}
+	for _, page := range pages {
+		if page.Type != "page" || page.ID == "" || page.ID == current {
+			continue
+		}
+		if !sharedDesktopRealPage(page.URL) || hostFromURL(page.URL) != host {
+			continue
+		}
+		if err := session.SwitchPage(page.ID); err != nil {
+			continue
+		}
+		return page.ID
+	}
+	return ""
 }
 
 func (s *Session) reuseExistingPage(rawURL string) string {
@@ -2854,6 +2942,7 @@ func (s *Session) openTargetInOwnTab(rawURL string) (string, error) {
 					return "", err
 				}
 			}
+			s.noteNavigatedURL(rawURL)
 			return " (switched to the open " + host + " tab; the previous tab was kept)", nil
 		}
 	}
@@ -2877,6 +2966,7 @@ func (s *Session) openTargetInOwnTab(rawURL string) (string, error) {
 		return "", err
 	}
 	s.noteOpenedTab(payload.TargetID)
+	s.noteNavigatedURL(rawURL)
 	return " (opened in a new tab; the previous tab was kept)", nil
 }
 

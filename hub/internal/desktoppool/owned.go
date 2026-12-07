@@ -491,6 +491,50 @@ func (p *Pool) SetNodeServersOwner(ctx context.Context, tenantID, nodeID, owner 
 	return nil
 }
 
+// NodeDesktopCount returns how many desktop services this node owns in the
+// tenant. A node without one cannot appear in any user's computer list, so
+// the admin needs the number to say what an owner change did: setting the
+// owner of such a node moves the private service only.
+func (p *Pool) NodeDesktopCount(ctx context.Context, tenantID, nodeID string) (int, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return 0, nil
+	}
+	p.mu.Lock()
+	rec, err := p.load(ctx, tenantID)
+	p.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, server := range rec.Servers {
+		if strings.TrimSpace(server.NodeID) == nodeID {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// NodeIDsWithDesktop lists the node ids that have a desktop service row in
+// this tenant. A node outside this set is a private service without a
+// desktop: it runs bots but shows no screen, so it cannot be picked as the
+// computer a bot drives.
+func (p *Pool) NodeIDsWithDesktop(ctx context.Context, tenantID string) (map[string]bool, error) {
+	p.mu.Lock()
+	rec, err := p.load(ctx, tenantID)
+	p.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, server := range rec.Servers {
+		if id := strings.TrimSpace(server.NodeID); id != "" {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
 // ownedStopTimeout bounds the background stop of a desktop left behind on
 // the service a user just moved away from.
 const ownedStopTimeout = 30 * time.Second

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
+import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { useOptionalToast } from "../Toast";
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
 import {
@@ -24,6 +25,8 @@ import {
 } from "./bubaoMbot";
 import { upsertBubaoChatReport } from "./bubaoChat";
 import { bumpBubaoUnread, clearBubaoUnread } from "./bubaoUnread";
+import { clearBubaoReturnTask } from "./bubaoReturn";
+import { noteBubaoCoverOpen } from "./bubaoCover";
 
 interface Props {
     lang?: string;
@@ -40,6 +43,9 @@ interface Props {
     /** 聊天字体设置（与 agent 轨迹同一份），转发给工作台。 */
     chatFontSize?: number;
     chatFontFamily?: string;
+    /** Markdown 渲染用的主题；App 按当前明暗方案传下来，预览/测试省略时
+     * 工作台按存储的外观设置自行解析。 */
+    theme?: Theme;
     /** 启动默认盖子在布宝工作台上：挂载即打开，不再等侧边栏按钮。
      * 用户关掉之后不再自动重开 —— 「默认」只管这一次启动。 */
     defaultOpen?: boolean;
@@ -58,6 +64,7 @@ export function BubaoWorkbenchHost({
     availability,
     chatFontSize,
     chatFontFamily,
+    theme,
     defaultOpen = false,
     onOpenTask,
 }: Props) {
@@ -75,6 +82,8 @@ export function BubaoWorkbenchHost({
             setOpen(true);
             // 用户把工作台打开了：没说过的那几条这就在聊天里了，角标归零。
             clearBubaoUnread();
+            // 已经回到布宝这边了：任务顶上那条「归家」的路收起来。
+            clearBubaoReturnTask();
         };
         window.addEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
         return () => window.removeEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
@@ -85,6 +94,8 @@ export function BubaoWorkbenchHost({
     // 的那一刻 —— 盖子又开了，未读却还挂着。
     useEffect(() => {
         if (openRef.current) clearBubaoUnread();
+        // 启动就盖在工作台上：工作台就在眼前，不存在「归家」这条路。
+        if (openRef.current) clearBubaoReturnTask();
     }, []);
 
     // 布宝 watcher 的汇报通道。
@@ -99,6 +110,14 @@ export function BubaoWorkbenchHost({
     const langRef = useRef(lang);
     const toastRef = useRef(toast);
     useEffect(() => { openRef.current = open; }, [open]);
+    // 标题条的品牌区跟着盖子走：盖子开着显示布宝，关了恢复 MaClaw。
+    // 开闭状态发布到 bubaoCover（模块级，与标题条没有共同父组件）。
+    // 卸载时发 false：切走 AI 标签页宿主整个卸载，不能把「开着」留在
+    // 模块状态里；回来时宿主重挂，这条 effect 会再补上真值。
+    useEffect(() => {
+        noteBubaoCoverOpen(open);
+        return () => noteBubaoCoverOpen(false);
+    }, [open]);
     useEffect(() => { langRef.current = lang; }, [lang]);
     useEffect(() => { toastRef.current = toast; }, [toast]);
     useEffect(() => {
@@ -174,6 +193,7 @@ export function BubaoWorkbenchHost({
             availability={availability}
             chatFontSize={chatFontSize}
             chatFontFamily={chatFontFamily}
+            theme={theme}
             onOpenTask={onOpenTask}
             onClose={() => {
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。

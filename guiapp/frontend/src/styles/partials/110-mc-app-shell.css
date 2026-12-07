@@ -322,6 +322,27 @@
   margin: auto;
 }
 .mc-task-execution-actions .task-icon-btn[aria-busy="true"] svg { opacity: 0.3; }
+/* 布宝归家（任务 header）：这个任务是从布宝工作台转过来的，顶上留一条回去
+   的路。图标自己说话 —— 布宝的彩色头像 + 一间小屋；文字在 aria-label /
+   title 里。比方形图标按钮宽一点，两个图标并排才不挤。 */
+.mc-task-execution-actions .task-bubao-return-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  height: 32px;
+  padding: 0 9px;
+  box-sizing: border-box;
+}
+.mc-task-execution-actions .task-bubao-return-btn img {
+  display: block;
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.mc-task-execution-actions .task-bubao-return-btn svg { color: var(--mc-accent, #2e75cb); }
 .mc-task-execution-actions .task-voice-btn[data-playing="true"] svg {
   animation: task-voice-pulse 1s ease-in-out infinite;
 }
@@ -666,6 +687,22 @@
   width: 25px;
   height: 25px;
   display: block;
+}
+/* 布宝工作台盖子开着时的品牌区：布宝头像代替品牌标。尺寸按 AI 标题条
+   的视觉走（那里 M 标被隐藏、只剩字），头像略高于字才立得住。 */
+.mc-header-brand-bubao .mc-header-brand-avatar {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+}
+@media (max-width: 700px) {
+  .mc-header-brand-bubao .mc-header-brand-avatar {
+    width: 23px;
+    height: 23px;
+    flex-basis: 23px;
+  }
 }
 /* The monitor title sits in the generous top bar rather than hugging its
    upper edge; keep the brand/title group optically centered on that surface. */
@@ -1022,9 +1059,18 @@
     padding-bottom: 12px;
     border-bottom: 1px solid var(--theme-border, #e6edf5);
 }
+/* Title + the steward tagline read as one block: the tagline follows the
+   title on the same line and ellipsizes before the title does. */
+.bubao-chat__titles {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
 .bubao-chat__bar h1 {
     margin: 0;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1033,6 +1079,18 @@
     font-weight: 600;
     letter-spacing: -0.01em;
     line-height: 1.3;
+}
+.bubao-chat__tagline {
+    /* Shrinks before the title does: the workbench name stays readable and
+       the identity note ellipsizes (then disappears) as the bar narrows. */
+    flex: 0 4 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--theme-text-muted, #94a3b8);
 }
 .bubao-chat__avatar {
     flex: 0 0 auto;
@@ -1086,6 +1144,48 @@
     color: var(--theme-primary, #2e75cb);
 }
 .bubao-chat__voice svg { display: block; }
+/* Bug report: the shared agent control (BugReportButton), skinned to this
+   bar's quiet chips. The wrapper owns the no-drag region — the shared
+   button itself knows nothing about window chrome. */
+.bubao-chat__bug {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+}
+.bubao-chat__bar .task-bug-report-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-chat__bar .task-bug-report-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-chat__bar .task-bug-report-btn:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-chat__bar .task-bug-report-btn svg { display: block; }
+/* The global button[aria-busy] spinner is inline and would spill out of this
+   28px chip; center it over the icon like the agent header does. */
+.bubao-chat__bar .task-bug-report-btn[aria-busy='true']::after {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+}
+.bubao-chat__bar .task-bug-report-btn[aria-busy='true'] svg { opacity: 0.3; }
+.bubao-chat__bar .task-bug-report-btn:disabled { cursor: progress; opacity: 0.72; }
 .bubao-chat__close:hover,
 .bubao-chat__clear:hover {
     background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
@@ -1110,6 +1210,9 @@
     scrollbar-gutter: stable;
 }
 .bubao-bubble {
+    /* 没有全局 box-sizing 重置：content-box 下 100% 上限再加左右 padding
+       会把卡片撑出聊天区（窄面板出现横向滚动条）。 */
+    box-sizing: border-box;
     max-width: min(100%, 42rem);
     margin: 0;
     padding: 10px 14px;
@@ -1130,6 +1233,11 @@
     border-bottom-right-radius: var(--radius-sm, 6px);
     border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 32%, var(--theme-border, #e6edf5));
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
+}
+/* 助手气泡走 Markdown 管线：换行与段间距由渲染器自己的行块决定，
+   pre-wrap 会把源缩进和多余空格一起留下。用户气泡保持 pre-wrap 纯文本。 */
+.bubao-bubble[data-role="assistant"][data-markdown="true"] {
+    white-space: normal;
 }
 /* 「查看历史消息」横条：挂在 .bubao-chat__log 滚动内容的最顶部，钉在底部
    时看不见，往上翻才露出来 —— 与 agent 面板的归档横条同款（静置渲染，
@@ -1266,25 +1374,39 @@
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+/* 布宝工作台 composer：视觉词汇对齐 agent 输入区（AssistantInputComposer /
+   AssistantInputComposerStyles / getInputActionButtonStyle）——14px 圆角浮卡、
+   1.5px 边框、浅投影、focus 柔光环；工具行是 agent 的 30×28 圆角 10px 控件
+   （--mc-composer-control-height）。交互语义留在布宝这边：附件识别徽章、
+   录音红点、Enter 语义与 agent 一致但行内结构保持扁平。 */
 .bubao-composer {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid var(--theme-border, #e6edf5);
-    border-radius: var(--radius-lg, 12px);
+    gap: 0;
+    padding: 8px 12px 6px;
+    border: 1.5px solid var(--theme-border, #e6edf5);
+    border-radius: 14px;
     background: var(--theme-surface, #fff);
-    transition: border-color 120ms ease, box-shadow 120ms ease;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+    min-height: 56px;
+    /* Agent card behavior (AssistantInputComposerStyles): content never
+       pokes past the rounded corners — a transient wide hint row must not
+       push the send button past the padding edge. Nothing overlays outward
+       from inside this card. */
+    overflow: hidden;
+    transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+/* Agent 主面板的焦点词汇（.mc-input-stack:focus-within）：accent 边框 +
+   --theme-primary-soft 光环。 */
 .bubao-composer:focus-within {
-    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, var(--theme-border, #e6edf5));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent);
+    border-color: var(--theme-primary, #2e75cb);
+    box-shadow: 0 0 0 3px var(--theme-primary-soft, rgba(47, 120, 208, 0.10));
 }
 .bubao-composer textarea {
     width: 100%;
-    min-height: 56px;
+    min-height: 74px;
     max-height: 220px;
-    resize: vertical;
+    resize: none;
     /* Same field type as the agent composer (AssistantInputComposerStyles). */
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
     font-size: 14px;
@@ -1292,7 +1414,16 @@
     color: var(--theme-text-primary, #1a1a1a);
     background: transparent;
     border: 0;
-    padding: 4px;
+    outline: none;
+    padding: 4px 4px 6px;
+    overflow: auto;
+    /* Agent panel field: content scrolls without a native scrollbar. */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.bubao-composer textarea::-webkit-scrollbar {
+    width: 0;
+    height: 0;
 }
 .bubao-composer textarea::placeholder {
     /* Matches the agent composer's placeholder (--mc-muted → text-muted). */
@@ -1301,25 +1432,43 @@
 .bubao-composer__actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    padding: 2px 0 0;
+    min-height: var(--mc-composer-control-height, 28px);
+    flex-shrink: 0;
+    /* Agent toolbar parity: positions the zero-size hint measure host. */
+    position: relative;
+    /* 宠物商店皮肤有一句 [class*='composer'] 通配（100-pet-store-mc.css），
+       会给所有类名含 composer 的元素刷 --office-panel 底色 —— 暗色下工作台
+       卡片 #101010、皮肤面板 #1d2030，行上就显出一条色带。行自己不该有底色，
+       显式清掉（BEM 特异性压过 :where 的零特异性）。 */
+    background: transparent;
 }
+/* 行宽放不下快捷键句子时（hintFits=false，JS 测量）：句子离场，右侧按钮簇
+   仍要贴边 —— 撑开任务交给橡皮擦的 auto 边距。 */
+.bubao-composer__actions--tight .bubao-composer__clear { margin-left: auto; }
 .bubao-composer__tool,
 .bubao-composer__send {
-    height: 32px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: var(--radius-md, 8px);
-    font: inherit;
-    font-weight: 500;
-    cursor: pointer;
-}
-.bubao-composer__tool--icon {
-    position: relative;
+    height: var(--mc-composer-control-height, 28px);
+    min-height: var(--mc-composer-control-height, 28px);
     width: 30px;
+    min-width: 30px;
     padding: 0;
+    border: 1px solid;
+    border-radius: 10px;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    box-sizing: border-box;
+    transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.bubao-composer__tool--icon {
+    position: relative;
 }
 /* Recording affordance: a pulsing red corner dot while the mic is live
    (listening/transcribing), stronger than the pressed wash alone. */
@@ -1341,37 +1490,85 @@
     .bubao-composer__tool--icon[aria-pressed="true"]::after { animation: none; }
 }
 .bubao-composer__tool--icon svg { display: block; }
-.bubao-composer__tool {
-    background: transparent;
-    color: var(--theme-text-secondary, #5b6b80);
-    transition: background 120ms ease, color 120ms ease;
+/* attach 色调（getInputActionButtonStyle 'attach'）：accent 淡底 + accent 图标。 */
+.bubao-composer__tool--attach {
+    color: var(--theme-primary, #2e75cb);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
-.bubao-composer__tool:hover {
-    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
-    color: var(--theme-text-primary, #1a1a1a);
+/* voice / neutral 色调：field 底 + 细边 + 次级图标。 */
+.bubao-composer__tool--voice,
+.bubao-composer__clear {
+    color: var(--theme-text-secondary, #5b6b80);
+    border-color: var(--theme-border-subtle, #e2e9f3);
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+/* 悬停要跟 agent composer 同一词汇（蓝色 accent 洗色）。宠物商店皮肤的
+   :where(...composer...) button:hover 用 !important 刷 --office-accent
+   —— 浅色下是紫罗兰，跟工作台的蓝色 accent 不是一个产品；agent 面板的
+   同类按钮靠 120-app-responsive 的同权重 !important 压过它，这里同样
+   用 !important + 更高特异性拿回蓝色。 */
+.bubao-composer__tool:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 9%, var(--theme-surface, #fff)) !important;
+    border-color: var(--theme-primary, #2e75cb);
+    color: var(--theme-primary-strong, #1e6bc5) !important;
 }
 .bubao-composer__tool:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+/* 录音中的按压态：accent 洗色 + 描边环（agent voiceHold 色调），红点脉冲保留。 */
 .bubao-composer__tool[aria-pressed="true"] {
-    background: var(--theme-primary-soft, transparent);
     color: var(--theme-primary, #2e75cb);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface, #fff));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
+/* send 色调（getInputActionButtonStyle 'send'）：实心 accent + 同色调投影。 */
 .bubao-composer__send {
-    margin-left: auto;
-    width: 32px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: var(--radius-pill, 999px);
+    border-color: var(--theme-primary, #2e75cb);
     background: var(--theme-primary, #2e75cb);
     color: var(--theme-on-primary, #fff);
     font-weight: 600;
-    transition: background 120ms ease, box-shadow 120ms ease;
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .bubao-composer__send svg { display: block; }
+.bubao-composer__tool:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+/* 快捷键句子：agent 的 COMPOSER_SHORTCUT_HINT_FONT（12px），muted 色。 */
+.bubao-composer__hint {
+    margin-left: auto;
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+    color: var(--theme-text-muted, #94a3b8);
+    user-select: none;
+    flex-shrink: 0;
+}
+/* 零尺寸裁剪的测量宿主（COMPOSER_SHORTCUT_MEASURE_* 同款）：自己的盒子
+   max-content，读出句子画出来的宽度，又不拉伸行。 */
+.bubao-composer__hint-measure-host {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+}
+.bubao-composer__hint-measure-host > span {
+    display: inline-block;
+    width: max-content;
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+}
 .bubao-send-spinner {
     width: 13px;
     height: 13px;
@@ -1387,8 +1584,10 @@
 @media (prefers-reduced-motion: reduce) {
     .bubao-send-spinner { animation: none; }
 }
+/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深的 accent 实心。 */
 .bubao-composer__send:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010) !important;
+    color: var(--theme-on-primary, #fff) !important;
     box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent);
 }
 .bubao-composer__send:focus-visible {
@@ -1403,7 +1602,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin: 0;
+    margin: 0 0 4px;
     padding: 0;
     list-style: none;
 }
@@ -2049,6 +2248,20 @@
 }
 [data-ai-theme='dark'] .bubao-confirm__card {
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+/* Dark card shadow: the agent composer's dark-surface pair — deeper drop, no
+   white inset highlights. */
+[data-ai-theme='dark'] .bubao-composer {
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+[data-ai-theme='dark'] .bubao-composer__tool--attach,
+[data-ai-theme='dark'] .bubao-composer__tool--voice,
+[data-ai-theme='dark'] .bubao-composer__clear,
+[data-ai-theme='dark'] .bubao-composer__tool[aria-pressed="true"] {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+[data-ai-theme='dark'] .bubao-composer__send {
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 [data-ai-theme='dark'] .bubao-composer__send:hover:not(:disabled) {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 78%, #ffffff);

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	stdmail "net/mail"
+	"regexp"
 	"strings"
 	"time"
 
@@ -54,8 +55,9 @@ func RegistrationContactSendCodeHandler(identity *auth.IdentityService, mailer *
 			email := strings.TrimSpace(strings.ToLower(req.Email))
 			emailLog := registrationEmailLogIdentity(email)
 			if !looksLikeRegistrationContactEmail(email) {
-				log.Printf("[registration-contact] email send_code_rejected tenant_id=%s user_id=%s email=%s code=INVALID_EMAIL elapsed=%s", principal.TenantID, user.ID, emailLog, time.Since(startedAt))
-				writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+				code, message := registrationContactEmailError(email)
+				log.Printf("[registration-contact] email send_code_rejected tenant_id=%s user_id=%s email=%s code=%s elapsed=%s", principal.TenantID, user.ID, emailLog, code, time.Since(startedAt))
+				writeError(w, http.StatusBadRequest, code, message)
 				return
 			}
 			// Proving the mailbox is local. Hub route ownership is checked when
@@ -127,7 +129,8 @@ func RegistrationContactVerifyHandler(identity *auth.IdentityService, system sto
 		case "email":
 			email := strings.TrimSpace(strings.ToLower(req.Email))
 			if !looksLikeRegistrationContactEmail(email) {
-				writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+				code, message := registrationContactEmailError(email)
+				writeError(w, http.StatusBadRequest, code, message)
 				return
 			}
 			key := registrationContactEmailKey(user.ID, email)
@@ -271,6 +274,28 @@ func normalizeRegistrationContactKind(kind string) string {
 
 func registrationContactEmailKey(userID, email string) string {
 	return "profile:" + strings.TrimSpace(userID) + ":" + strings.TrimSpace(strings.ToLower(email))
+}
+
+// registrationIdentitySchemePattern matches a scheme-qualified identity
+// such as "mail:someone@qq.com" or "phone:13800138000".
+var registrationIdentitySchemePattern = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*):(.+)$`)
+
+// looksLikePrefixedRegistrationIdentity reports whether a contact value
+// carries a scheme prefix instead of a bare address. The Hub defines exactly
+// one scheme ("phone:"), so any other prefix that reaches an email field is
+// a typo the operator has to fix. Reporting it as a plain invalid address
+// hides the cause behind "Valid email is required".
+func looksLikePrefixedRegistrationIdentity(value string) bool {
+	return registrationIdentitySchemePattern.MatchString(strings.TrimSpace(value))
+}
+
+// registrationContactEmailError maps a rejected contact value to the error
+// code and message the client should surface.
+func registrationContactEmailError(value string) (string, string) {
+	if looksLikePrefixedRegistrationIdentity(value) {
+		return "INVALID_IDENTITY_FORMAT", "User ID contains an unexpected prefix"
+	}
+	return "INVALID_EMAIL", "Valid email is required"
 }
 
 func looksLikeRegistrationContactEmail(email string) bool {

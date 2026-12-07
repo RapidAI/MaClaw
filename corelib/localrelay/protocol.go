@@ -80,6 +80,9 @@ type Request struct {
 	BotID   string `json:"bot_id,omitempty"`
 	BotName string `json:"bot_name,omitempty"`
 	RunID   string `json:"run_id,omitempty"`
+	// Caller is the kind of caller: "mbot" or "cloud-agent". An empty
+	// value means the MBot path, so an older peer keeps working.
+	Caller string `json:"caller,omitempty"`
 	// Machine names one computer of this person. When set, that computer
 	// answers the request and the bytes follow it; another computer of the
 	// same person is used only when this one cannot serve the request.
@@ -136,6 +139,12 @@ type Summary struct {
 	TunnelIdleMinutes int `json:"tunnel_idle_minutes,omitempty"`
 	// Permission is ask or full. Empty means an older app that still asks.
 	Permission string `json:"permission,omitempty"`
+	// Caller is the kind of caller this summary answers for.
+	Caller string `json:"caller,omitempty"`
+	// FilePermission and NetworkPermission are the caller's own answers:
+	// ask, full or denied.
+	FilePermission    string `json:"file_permission,omitempty"`
+	NetworkPermission string `json:"network_permission,omitempty"`
 }
 
 // Response is the GUI's answer line.

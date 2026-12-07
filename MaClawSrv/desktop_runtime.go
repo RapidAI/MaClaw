@@ -1190,6 +1190,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if err := desktopRefuseInputInjection(desktopArg(args, "command")); err != nil {
 			return "", err
 		}
+		if err := desktopRefuseBrowserLaunch(desktopArg(args, "command")); err != nil {
+			return "", err
+		}
 	}
 	if action == "bash" && !desktopLongJobInternal(ctx) && desktopLongJobShouldStart(args) {
 		ctx = withDesktopBashSecrets(ctx, desktopBashSecretNames(args))

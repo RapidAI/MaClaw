@@ -88,10 +88,15 @@ func (r *DeviceCredentialIdentityRestorer) restore(ctx context.Context, tenants 
 		if exists != 0 {
 			continue
 		}
+		identityType, identityValue := normalizeUserIdentityFromAccount(user.Email)
+		if identityType == "" && identityValue == "" {
+			// A scheme-qualified account the hub cannot store must not be
+			// restored as a half-formed user without a reachable identity.
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, tenant_id, email, sn, status, enrollment_status, smart_route, email_verified, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, user.ID, normalizeTenantID(user.TenantID), user.Email, user.SN, user.Status, user.EnrollmentStatus, boolToInt(user.SmartRoute), boolToInt(user.EmailVerified), timeStringOrEmpty(user.EmailVerifiedAt), user.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), user.UpdatedAt.Format("2006-01-02T15:04:05Z07:00")); err != nil {
 			return err
 		}
-		identityType, identityValue := normalizeUserIdentityFromAccount(user.Email)
 		if identityType != "" && identityValue != "" {
 			identityVerified := user.EmailVerified || identityType == "phone"
 			if _, err := tx.ExecContext(ctx, `INSERT INTO user_identities (id, tenant_id, user_id, type, value, verified, verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, user.ID+"_"+identityType, normalizeTenantID(user.TenantID), user.ID, identityType, identityValue, boolToInt(identityVerified), timeStringOrEmpty(user.EmailVerifiedAt), user.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), user.UpdatedAt.Format("2006-01-02T15:04:05Z07:00")); err != nil {

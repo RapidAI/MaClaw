@@ -9,9 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -23,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
+	"github.com/RapidAI/CodeClaw/MaClawSrv/relayservice"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
@@ -88,70 +87,26 @@ func localRelayBashCtx(ctx context.Context) context.Context {
 	return ctx
 }
 
-type localRelayReply struct {
-	OK      bool   `json:"ok"`
-	Code    string `json:"code"`
-	Error   string `json:"error"`
-	Online  bool   `json:"online"`
-	Machine string `json:"machine"`
-	// Machines are the person's computers that are online right now,
-	// newest first. A bot that must work on one of them names it.
-	Machines []string `json:"machines"`
-	// MachineError says why the computer the caller named did not answer.
-	// The list of online computers is still there, so the caller can pick
-	// another one.
-	MachineError string              `json:"machine_error"`
-	BotName      string              `json:"bot_name"`
-	Summary      *localrelay.Summary `json:"summary"`
-	Path         string              `json:"path"`
-	Entries      []localrelay.Entry  `json:"entries"`
-	Truncated    bool                `json:"truncated"`
-	ID           string              `json:"id"`
-	Token        string              `json:"token"`
-	LocalPath    string              `json:"local_path"`
-	Folder       string              `json:"folder"`
-	Name         string              `json:"name"`
-	Size         int64               `json:"size"`
-	MaxBytes     int64               `json:"max_bytes"`
-	Addr         string              `json:"addr"`
-	Kind         string              `json:"kind"`
-	Text         string              `json:"text"`
-	IdleMin      int                 `json:"idle_minutes"`
-	Closed       bool                `json:"closed"`
-	Grants       []localrelay.Grant  `json:"grants"`
-	State        string              `json:"state"`
-}
+// localRelayReply is the shared reply type: the bot's cloud desktop
+// and the cloud agent read the same Hub answer, so there is one shape
+// for it.
+type localRelayReply = localrelay.Reply
 
+// localRelayPostHub posts one op to Hub through the shared local-bridge
+// client: the desktop entry is the one that trusts the tenant and the
+// user in the body, and the cloud agent entry lives next to it.
 func localRelayPostHub(ctx context.Context, body map[string]any) (localRelayReply, error) {
 	client := desktopHubClientFromEnv()
 	if client == nil {
 		return localRelayReply{}, fmt.Errorf("this server is not connected to Hub, so the person's computer cannot be reached")
 	}
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.baseURL+"/api/v1/desktop-services/relay", bytes.NewReader(raw))
-	if err != nil {
-		return localRelayReply{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+client.token)
-	req.Header.Set("Content-Type", "application/json")
+	op, _ := body["op"].(string)
 	// An approval waits for the person (up to 10 minutes on the GUI side).
-	resp, err := (&http.Client{Timeout: 12 * time.Minute}).Do(req)
-	if err != nil {
-		return localRelayReply{}, fmt.Errorf("Hub is unreachable: %v", err)
-	}
-	defer resp.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		return localRelayReply{}, fmt.Errorf("this server's Hub does not have the local relay yet (it needs the newer Hub build)")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return localRelayReply{}, fmt.Errorf("%s", desktopRejectedMessage(payload))
-	}
-	var out localRelayReply
-	if err := json.Unmarshal(payload, &out); err != nil {
-		return localRelayReply{}, fmt.Errorf("Hub returned an unreadable relay answer")
-	}
-	return out, nil
+	return relayservice.PostHub(ctx, relayservice.PostOptions{
+		BaseURL: client.baseURL,
+		Token:   client.token,
+		Timeout: 12 * time.Minute,
+	}, "", op, body)
 }
 
 // localRelayHubURL is Hub as the cloud desktop reaches it. MACLAW_RELAY_HUB_URL

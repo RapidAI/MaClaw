@@ -441,6 +441,20 @@ func (s *BrowserAgentSession) finishFastBatch() (*BrowserObservation, error) {
 	return s.observeFiltered("", true, true)
 }
 
+// observePayload runs the observe script and parses the page payload.
+func (s *BrowserAgentSession) observePayload(sess *Session, script string, probe, keepProbeText bool) (observePayload, error) {
+	result, err := sess.evalIsolated(script, false, DefaultCmdTimeout)
+	if err != nil {
+		return observePayload{}, err
+	}
+	var payload observePayload
+	if err := json.Unmarshal([]byte(result), &payload); err != nil {
+		return observePayload{}, fmt.Errorf("parse browser observation: %w", err)
+	}
+	dropProbePageText(probe, keepProbeText, &payload)
+	return payload, nil
+}
+
 // ObserveFiltered captures a snapshot, optionally keeping refs whose name/text/role match query.
 func (s *BrowserAgentSession) ObserveFiltered(query string) (*BrowserObservation, error) {
 	return s.observeFiltered(query, false, false)
@@ -459,22 +473,31 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	if sess == nil {
 		return nil, fmt.Errorf("browser session not connected")
 	}
-	challengeNote := sess.waitForChallengeSnapshot()
-
 	script := browserObserveScript
 	if probe {
 		script = browserProbeScript
 	}
-	result, err := sess.evalIsolated(script, false, DefaultCmdTimeout)
+	payload, err := s.observePayload(sess, script, probe, keepProbeText)
 	if err != nil {
 		return nil, err
 	}
-	var payload observePayload
-	if err := json.Unmarshal([]byte(result), &payload); err != nil {
-		return nil, fmt.Errorf("parse browser observation: %w", err)
-	}
 
-	dropProbePageText(probe, keepProbeText, &payload)
+	// The attached tab can come back empty while the site this run opened is
+	// still open in another tab: the browser restored its start tab. Read the
+	// tab that holds the site, so the run keeps working on the page it opened
+	// instead of reloading it.
+	if blankDesktopPageURL(payload.URL) && sess.lastNavigatedHost() != "" {
+		if adoptNavigatedSiteTab(sess) != "" {
+			// The switch closed the old CDP client: the target, the snapshots
+			// and the event pump have to follow the tab we moved to.
+			s.adoptSwitchedTab()
+			payload, err = s.observePayload(sess, script, probe, keepProbeText)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	challengeNote := sess.waitForChallengeSnapshot()
 	jsFrames := payload.FrameTree
 	cdpFrames := sess.frameTree()
 	if len(cdpFrames) > 0 {
@@ -559,6 +582,9 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	}
 	s.addSnapshot(snapshot)
 	display := formatObserveDisplay(snapshot)
+	if note := desktopBlankPageNoteFor(snapshot.URL, sess.lastNavigatedHost()); note != "" {
+		display += note
+	}
 	if challengeNote != "" {
 		display += "\n" + challengeNote
 	}
@@ -586,6 +612,23 @@ func (s *BrowserAgentSession) observeFiltered(query string, probe, keepProbeText
 	s.activityLog = appendCapped(s.activityLog, display, browserAgentConsoleLimit)
 	return obs, nil
 }
+
+// desktopBlankPageNoteFor is the note for a page that came back empty while
+// the run had already opened a site. A fresh session on a blank start tab is
+// normal, so the site has to be there before the note applies.
+func desktopBlankPageNoteFor(url, lastNavHost string) string {
+	if lastNavHost == "" || !blankDesktopPageURL(url) {
+		return ""
+	}
+	return desktopBlankPageNote
+}
+
+// desktopBlankPageNote names the empty page the desktop handed back. The
+// model reads "no text, no links" and reloads the page again and again,
+// which is what the person watches as the window refreshing itself. One
+// clear sentence keeps the run on the page and hands the window to the
+// person when the site wants a login.
+const desktopBlankPageNote = "; this desktop page is empty — the site you opened is not in this tab. Do not navigate again and do not start your own browser: take action=screenshot to see the window, and call action=request_takeover so the person can look at it (a site that asks for a login shows that login page there)."
 
 func formatObserveDisplay(snapshot BrowserSnapshot) string {
 	verb := "observed"
@@ -628,6 +671,9 @@ func formatObserveDisplay(snapshot BrowserSnapshot) string {
 		display += "; page flags: " + strings.Join(flags, ",") + " — solve the captcha in the browser, then probe before clicking"
 	} else if len(flags) > 0 {
 		display += "; page flags: " + strings.Join(flags, ",")
+	}
+	if snapshot.PageFlags.LoginWall || snapshot.PageFlags.LoginQR {
+		display += "; the page asks the person to sign in: call action=request_takeover so they can log in, then probe again before doing anything else"
 	}
 	if snapshot.VisionExcerpt != "" {
 		display += "; vision excerpt available"

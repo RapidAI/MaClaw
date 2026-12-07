@@ -300,6 +300,25 @@ func desktopRefuseInputInjection(command string) error {
 	return nil
 }
 
+// desktopBrowserLaunchRe matches a shell command that starts its own
+// browser. The desktop already runs one browser: it holds the person's
+// login and every gate (checkout, payment permit, takeover). A second one
+// has none of that. It opens a scratch profile, the site answers with a
+// login wall, and its window keeps reloading in front of the person while
+// the run burns its actions on a page nobody is reading.
+var desktopBrowserLaunchRe = regexp.MustCompile("(?i)(?:^|[;&|\\n(\"'`]\\s*)(?:(?:sudo|nohup|command|exec|env)\\s+)*(?:/[\\w./-]*/)?(?:chromium|chromium-browser|google-chrome|google-chrome-stable|chrome|chromedriver|msedge|microsoft-edge)(?:\\s|$)")
+
+// desktopRefuseBrowserLaunch rejects a shell command that starts a second
+// browser. The error names the gated equivalent so the model loses no
+// capability.
+func desktopRefuseBrowserLaunch(command string) error {
+	cleaned := stripShellHeredocs(command)
+	if desktopBrowserLaunchRe.MatchString(cleaned) {
+		return fmt.Errorf("this command starts a second browser — the desktop already runs one browser that holds the person's login and every gate (checkout, payment permit, takeover). A second browser has no login: the site answers with a login wall and its window keeps reloading in front of the person. Drive the desktop's own browser with action=navigate/probe/click, and call action=request_takeover when the page asks for a login")
+	}
+	return nil
+}
+
 func desktopWindowPixmapCommand(command string) bool {
 	text := stripShellHeredocs(command)
 	for _, match := range desktopPixmapImportRe.FindAllStringSubmatch(text, -1) {

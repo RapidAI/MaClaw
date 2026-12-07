@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,13 +18,26 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+// DialSSH opens one SSH connection with the given configuration.
+//
+// It is the entry for callers outside this package: the cloud agent uses
+// it to reach an intranet host through the local bridge, with a Dialer
+// that carries the connection over the person's computer.
+func DialSSH(cfg SSHHostConfig) (*ssh.Client, error) {
+	return dialSSH(cfg)
+}
+
 // dialSSH 根据 SSHHostConfig 建立 SSH 连接。
 // OpenSSH 别名（含 ProxyJump）在这里解析。直连使用 TCP keepalive，防止空闲连接被 NAT/防火墙断开。
 func dialSSH(cfg SSHHostConfig) (*ssh.Client, error) {
+	// The dialer belongs to the caller, not to the OpenSSH config file:
+	// the resolution below rebuilds the config and would drop it.
+	dialer := cfg.Dialer
 	resolved, err := ApplyOpenSSHClientConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
+	resolved.Dialer = dialer
 	cfg = resolved
 	if len(cfg.JumpHosts) > 0 {
 		return dialSSHViaJump(cfg)
@@ -52,7 +66,15 @@ func dialSSHDirect(cfg SSHHostConfig) (*ssh.Client, error) {
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
 
 	// 先建立 TCP 连接并启用 TCP keepalive，再在其上建立 SSH
-	tcpConn, err := net.DialTimeout("tcp", addr, cfg.ConnectTimeout)
+	var tcpConn net.Conn
+	if cfg.Dialer != nil {
+		// The dialer may carry the connection through the person's own
+		// computer. The address the host key is checked against stays the
+		// real one: only the transport changes.
+		tcpConn, err = cfg.Dialer(context.Background(), "tcp", addr)
+	} else {
+		tcpConn, err = net.DialTimeout("tcp", addr, cfg.ConnectTimeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("tcp connect to %s: %w", addr, err)
 	}

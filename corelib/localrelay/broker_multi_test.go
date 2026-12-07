@@ -154,7 +154,9 @@ func TestBrokerFallsBackWhenOneComputerHasNobodyToAnswer(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ask := Settings{FilesEnabled: true, Permission: PermissionAsk, ConfirmSeconds: 1, Roots: []Root{{Path: dir}}}
+	// The second computer does not have the file on its shared list,
+	// so it asks and nobody answers there.
+	ask := Settings{FilesEnabled: true, Permission: PermissionAsk, ConfirmSeconds: 1, Roots: []Root{{Path: t.TempDir()}}}
 	full := Settings{FilesEnabled: true, Permission: PermissionFull, Roots: []Root{{Path: dir}}}
 	attachAgent(t, br, key, "m1", dir, full, nil)
 	attachAgent(t, br, key, "m2", dir, ask, func(ctx context.Context, p Prompt) Answer {

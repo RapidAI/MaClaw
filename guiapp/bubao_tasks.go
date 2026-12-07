@@ -12,14 +12,17 @@ import (
 // bubaoCreateTaskFn is the in-process create path. Tests replace it to
 // record arguments without standing up a zero App, which panics inside
 // mcpCreateTaskBody. The default calls mcpCreateTask directly.
+//
+// The call carries 布宝's origin marker: the task runs in the background, so
+// the GUI must not open its tab and pull the user out of the workbench.
 var bubaoCreateTaskFn = func(a *App, args mcpCreateArgs) (mcpTaskView, error) {
-	return a.mcpCreateTask(context.Background(), args)
+	return a.mcpCreateTask(mcpContextWithBubao(context.Background()), args)
 }
 
 // bubaoSendCommandFn starts the first turn after an attachment upload. It is
 // separate from mcpSendCommand so the two-step flow can be tested offline.
 var bubaoSendCommandFn = func(a *App, projectPath, command string) (mcpTaskView, error) {
-	return a.mcpSendCommand(context.Background(), projectPath, command, "", "", false)
+	return a.mcpSendCommand(mcpContextWithBubao(context.Background()), projectPath, command, "", "", false)
 }
 
 // MBot seams. They keep the routing tests offline and let a unit test prove
@@ -357,7 +360,10 @@ func (a *App) BubaoStopTask(projectPath string) (map[string]any, error) {
 // A command starts a new round, so the task goes back on the watch list: the
 // user asked for more work, and the answer to that work is still owed.
 func (a *App) BubaoSendTaskCommand(projectPath, command string) (map[string]any, error) {
-	view, err := a.mcpSendCommand(context.Background(), projectPath, command, "", "", false)
+	// 布宝 commands a task it is watching, not the task the user is looking
+	// at. The origin marker keeps the round off the visible transcript and
+	// stops the GUI from opening that task's tab.
+	view, err := a.mcpSendCommand(mcpContextWithBubao(context.Background()), projectPath, command, "", "", false)
 	if err != nil {
 		return nil, err
 	}

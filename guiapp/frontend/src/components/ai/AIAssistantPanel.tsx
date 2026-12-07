@@ -100,6 +100,7 @@ import { closeAssistantProjectTab } from "./assistantProjectTabClose";
 import { releaseIdleTaskTabs, type IdleTaskSwitchContext } from "./idleTaskTabClose";
 import { composerExpertForOpenTab, projectSendExpertId, SessionWorkingDirChip } from "./SessionWorkingDirChip";
 import { normalizeCloudTaskKind, TaskExecutionHeading } from "./TaskExecutionHeading";
+import { AssistantBubaoReturn } from "./AssistantBubaoReturn";
 import { assistantTaskTitle } from "./taskListTitle";
 import { looksLikeRawParticipantId } from "./localAIIdentity";
 import { useAddGroupParticipantToTab } from "./useAddGroupParticipantToTab";
@@ -3854,6 +3855,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 return;
             }
             if (!data || data.role !== "user") return;
+            // 布宝 created or commanded this task from its workbench. The round
+            // runs in the background while the user stays in the workbench, so
+            // opening/activating the task tab here would yank them out of it.
+            // The round itself is background-marked and stays offscreen until
+            // that task's own tab is opened.
+            if (data.background === true) return;
             const projectPath = normalizeProjectSessionPath(String(data.project_path || data.projectPath || ""));
             if (!projectPath) return;
             const sessionKey = String(data.session_key || data.sessionKey || "").trim();
@@ -8171,6 +8178,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />
                         <BugReportButton lang={lang} />
                         </> : startupWarmup ? null : <>
+                        {/* 布宝归家：这个任务是从布宝工作台转过来的，给一条回去的路。 */}
+                        <AssistantBubaoReturn lang={lang} activeProjectPath={activeTab?.type === "project" ? activeTab.projectPath : ""} />
                         {skillRecordingHere ? <button className="task-skill-pause-btn" data-testid="skill-recording-pause-btn" type="button" onClick={handleToggleSkillRecording} disabled={skillRecordingBusy} aria-busy={skillRecordingBusy} aria-label={localizeText(lang, "Pause skill recording", "暂停 Skill 录制", "暫停 Skill 錄製")} title={localizeText(lang, `Pause skill recording (${skillRecordingCount} steps)`, `暂停 Skill 录制（已记录 ${skillRecordingCount} 步）`, `暫停 Skill 錄製（已記錄 ${skillRecordingCount} 步）`)}><span className="aiti-recording-dot" aria-hidden="true" /><IconPause size={14} /></button> : null}
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />
                         <BugReportButton lang={lang} />

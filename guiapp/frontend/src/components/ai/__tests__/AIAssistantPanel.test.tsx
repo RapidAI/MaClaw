@@ -21,6 +21,7 @@ import { PREVIEW_TASK_RESULT_EVENT } from '../taskResultPreview';
 import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
 import { expertTaskPreviewKey } from '../assistantPreviewState';
 import { noteNonAppendStreamText } from '../streamTextRevision';
+import { noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../../layout/bubaoReturn';
 
 const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMock, loadProjectContextMock, loadProjectConversationHistoryMock, loadProjectTabConversationMock, loadProjectTabIndexMock, createProjectTabSessionMock, cancelSessionForSessionMock, clearAIAssistantHistoryForSessionMock, saveCurrentChatAsTaskMock, suggestCurrentTaskNameMock, renameTaskMock, exportChatPDFMock, listVirtualEmployeesMock, initiateVEConversationMock, addVEToGroupMock, renameGroupDiscussionMock, getConversationBranchPointsMock, patchConfigFieldsMock, getCodingWorkbenchStatusMock, prepareRemoteCodingEnvironmentMock, prepareRemoteOpsDiagnosisEnvironmentMock, setCodingWorkbenchSessionPlanMock, getTabWorkingDirMock, setTabWorkingDirMock, selectWorkingDirMock, startWorkflowTemplateInTabMock, resumeCloudWorkspaceTaskMock, createTaskUnifiedMock, listManagedIndustryExpertsMock, listPendingScopeApprovalsMock, runtimeEventsOnMock, runtimeEventsOffMock } = vi.hoisted(() => ({
     openFileOrShowInFolderMock: vi.fn().mockResolvedValue(undefined),
@@ -470,6 +471,8 @@ describe('AIAssistantPanel property tests', () => {
     afterEach(() => {
         vi.mocked(PreviewTaskResultFile).mockClear();
         cleanup();
+        // 布宝归家的来路是模块级 store，跨用例共享。
+        resetBubaoReturnTaskForTests();
         vi.useRealTimers();
         window.localStorage.clear();
         scrollIntoViewMock.mockClear();
@@ -3881,6 +3884,58 @@ describe('AIAssistantPanel property tests', () => {
         expect(document.body.textContent || '').toContain('结论：支持 AVX512');
         expect(document.body.textContent || '').not.toContain(joinedReasoning);
         expect(loadProjectConversationHistoryMock).not.toHaveBeenCalled();
+    });
+
+    it('does not open a task tab for a bubao background round', async () => {
+        renderPanel();
+        const handler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'mcp-host-message')
+            .at(-1)?.[1] as ((payload: unknown) => void) | undefined;
+        expect(handler, 'mcp-host-message handler should be registered').toBeTruthy();
+        createProjectTabSessionMock.mockClear();
+
+        act(() => {
+            handler?.(JSON.stringify({
+                source: 'mcp-host',
+                role: 'user',
+                text: '查询北京天气，生成pdf',
+                name: '查询北京天气',
+                mode: 'chat',
+                request_id: 'mcp-bubao-background',
+                session_key: 'desktop-user:D:/tasks/bubao-created',
+                project_path: 'D:/tasks/bubao-created',
+                background: true,
+            }));
+        });
+        await act(async () => { await Promise.resolve(); });
+
+        // The user is talking to 布宝 in the workbench. Opening the created
+        // task here would activate its tab and retire the workbench cover.
+        expect(createProjectTabSessionMock).not.toHaveBeenCalled();
+    });
+
+    it('opens the task tab for an external MCP round', async () => {
+        renderPanel();
+        const handler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'mcp-host-message')
+            .at(-1)?.[1] as ((payload: unknown) => void) | undefined;
+        expect(handler, 'mcp-host-message handler should be registered').toBeTruthy();
+        createProjectTabSessionMock.mockClear();
+
+        act(() => {
+            handler?.(JSON.stringify({
+                source: 'mcp-host',
+                role: 'user',
+                text: '跑一下构建',
+                name: '构建',
+                mode: 'coding_dev',
+                request_id: 'mcp-external',
+                session_key: 'desktop-user:D:/tasks/mcp-build',
+                project_path: 'D:/tasks/mcp-build',
+            }));
+        });
+
+        await waitFor(() => expect(createProjectTabSessionMock).toHaveBeenCalled());
     });
 
     it('restores backend conversation when a cloud workspace task is opened as a new-agent tab', async () => {
@@ -10972,6 +11027,25 @@ describe('AIAssistantPanel property tests', () => {
         const leftoverTitleBar = getByTestId('ai-execution-secondary-titlebar');
         expect(leftoverTitleBar.style.pointerEvents).toBe('none');
         expect(leftoverTitleBar.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('offers the way home on a task the 布宝 workbench opened', async () => {
+        const projectPath = 'D:/tasks/bubao-return';
+        noteBubaoReturnTask(projectPath);
+        const onHandled = vi.fn();
+        const { getByTestId } = renderPanel({
+            lang: 'zh-Hans',
+            activeAssistantTask: { projectPath },
+            pendingProjectTabOpen: { projectPath, taskTitle: '布宝归家任务', autoSend: false },
+            onPendingProjectTabOpenHandled: onHandled,
+            state: { messages: [{ id: 'msg-1', role: 'user', content: '查北京天气' }], sending: false, streaming: false, ready: true },
+        });
+        await waitFor(() => expect(onHandled).toHaveBeenCalled());
+        const projectTab = document.querySelector('[data-testid^="ai-tab-proj-"]') as HTMLElement | null;
+        expect(projectTab).toBeTruthy();
+        fireEvent.click(getByTestId(projectTab!.getAttribute('data-testid')!));
+        const home = await waitFor(() => getByTestId('bubao-return-btn'));
+        expect(home.getAttribute('aria-label')).toBe('布宝归家 · 返回布宝工作台');
     });
 
     it('starts skill recording from the more menu and puts pause left of tasks', async () => {

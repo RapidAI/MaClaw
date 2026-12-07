@@ -2474,6 +2474,11 @@ type AIAssistantStreamEvent struct {
 	// ContextCacheHitRate is cached/total input of the latest provider sample
 	// (0..1). Zero means no provider sample reported a cached leg yet.
 	ContextCacheHitRate float64 `json:"context_cache_hit_rate,omitempty"`
+	// Background marks a round this process started for a task the user left
+	// running in the background (布宝's workbench created or commanded a task).
+	// The UI must not open or activate that task's tab for it; tokens stay off
+	// the visible transcript unless the task's own tab is already active.
+	Background bool `json:"background,omitempty"`
 }
 
 // AIAssistantContextBreakdown carries the context-capacity card's bucket

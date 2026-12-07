@@ -45,6 +45,10 @@ type selfDesktopNode struct {
 	// of a GUI machine, "ios_simulator" for an iOS simulator on that
 	// machine. Empty is a container node.
 	DeviceKind string `json:"device_kind,omitempty"`
+	// NoDesktop marks a private service that runs bots but shows no screen:
+	// it has no desktop service of its own, so it cannot be picked as the
+	// computer a bot drives. It is still the account's own service.
+	NoDesktop bool `json:"no_desktop,omitempty"`
 	// Reach is how the owner updates this desktop. It is stored on Hub so
 	// another computer signed in to the same account can see it. Online is
 	// the live tunnel, not the client's last install job.
@@ -97,7 +101,55 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 		}
 		view.Nodes = append(view.Nodes, entry)
 	}
+	// A private service without a desktop (私有云端服务) has no desktop
+	// service row, so the loop above never sees it. The owner must still
+	// find it here: without it the account looks empty even though the node
+	// is registered, online and theirs.
+	if err := appendOwnServiceNodes(ctx, pool, reg, broker, tenantID, userID, &view); err != nil {
+		return selfDesktopView{}, err
+	}
 	return view, nil
+}
+
+// appendOwnServiceNodes adds the caller's own nodes that have no desktop
+// service row. Such a node runs bots but shows no screen, so it is marked
+// NoDesktop: a client must not offer it as the computer a bot drives, and
+// the admin must know that an owner change on it moves the private service
+// only.
+func appendOwnServiceNodes(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.Registry, broker *edgenode.Broker, tenantID, userID string, view *selfDesktopView) error {
+	if pool == nil || reg == nil {
+		return nil
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil
+	}
+	withDesktop, err := pool.NodeIDsWithDesktop(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	nodes, err := reg.List(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if strings.TrimSpace(node.OwnerUserID) != userID {
+			continue
+		}
+		if withDesktop[node.ID] {
+			// The desktop row above already lists this node.
+			continue
+		}
+		hasSrv := node.HasSrv
+		view.Nodes = append(view.Nodes, selfDesktopNode{
+			NodeID:    node.ID,
+			Name:      node.Name,
+			Online:    broker.Online(node.ID),
+			NoDesktop: true,
+			WithSrv:   &hasSrv,
+		})
+	}
+	return nil
 }
 
 // GetSelfDesktopNodesHandler GET /api/v1/bots/desktop-node

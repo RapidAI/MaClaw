@@ -617,7 +617,7 @@ func (a *Agent) fetch(ctx context.Context, stream net.Conn, s Settings, req Requ
 	if a.Fetch == nil {
 		return &Err{Code: CodeFailed, Message: "this MaClaw app cannot download from the server; update it"}
 	}
-	if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
 		return err
 	}
 	if err := WriteLine(stream, Response{OK: true, Path: d.Resolved, Name: name, State: "running"}); err != nil {

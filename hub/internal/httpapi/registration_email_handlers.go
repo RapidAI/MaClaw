@@ -61,8 +61,9 @@ func RegistrationEmailSendCodeHandler(identity *auth.IdentityService, mailer *ma
 		}
 		log.Printf("[onboarding-email] send_code_begin email=%s domain=%s tenant_hint=%s invite=%d", emailLog, domainLog, tenantHint, invitePresent)
 		if !looksLikeRegistrationContactEmail(email) {
-			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s code=INVALID_EMAIL elapsed=%s", emailLog, domainLog, time.Since(startedAt))
-			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+			code, message := registrationContactEmailError(email)
+			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s code=%s elapsed=%s", emailLog, domainLog, code, time.Since(startedAt))
+			writeError(w, http.StatusBadRequest, code, message)
 			return
 		}
 		tenantID := tenantHint
@@ -170,8 +171,9 @@ func RegistrationEmailVerifyAndStartHandler(identity *auth.IdentityService, invS
 		}
 		log.Printf("[onboarding-email] verify_begin email=%s domain=%s tenant_hint=%s client_id=%s machine_name=%q invite=%d", emailLog, domainLog, tenantHint, clientID, strings.TrimSpace(req.MachineName), invitePresent)
 		if !looksLikeRegistrationContactEmail(email) {
-			log.Printf("[onboarding-email] verify_rejected email=%s domain=%s code=INVALID_EMAIL elapsed=%s", emailLog, domainLog, time.Since(startedAt))
-			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+			code, message := registrationContactEmailError(email)
+			log.Printf("[onboarding-email] verify_rejected email=%s domain=%s code=%s elapsed=%s", emailLog, domainLog, code, time.Since(startedAt))
+			writeError(w, http.StatusBadRequest, code, message)
 			return
 		}
 		tenantID := tenantHint

@@ -219,15 +219,34 @@ func TestAuthorizedUsersListsOnlyAssignedUsers(t *testing.T) {
 		{ID: "bob", Label: "bob@example.com"},
 		{ID: "carol", Label: "carol@example.com"},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if len(got) != len(want) {
 		t.Fatalf("department+user assignments authorized=%s want=%s", mustJSON(got), mustJSON(want))
+	}
+	// Every authorized user names the server their desktop would use, so the
+	// check-desktop list does not resolve the assignment a second time.
+	serverID := got[0].ServerID
+	if serverID == "" {
+		t.Fatal("authorized users must carry the resolved server")
+	}
+	for i, item := range got {
+		if item.ID != want[i].ID || item.Label != want[i].Label || item.ServerID != serverID {
+			t.Fatalf("department+user assignments authorized=%s want=%s", mustJSON(got), mustJSON(want))
+		}
 	}
 	// A global assignment covers everyone, whoever their department is.
 	pool = newCandidatePool(t, assignments(true))
 	got = pool.AuthorizedUsers(context.Background(), "tenant-a", candidates)
-	want = append([]AuthorizedUser{}, candidates...)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("global assignment authorized=%s want=%s", mustJSON(got), mustJSON(want))
+	if len(got) != len(candidates) {
+		t.Fatalf("global assignment authorized=%s want=%s", mustJSON(got), mustJSON(candidates))
+	}
+	globalServerID := got[0].ServerID
+	if globalServerID == "" {
+		t.Fatal("global assignment users must carry the resolved server")
+	}
+	for i, item := range got {
+		if item.ID != candidates[i].ID || item.Label != candidates[i].Label || item.ServerID != globalServerID {
+			t.Fatalf("global assignment authorized=%s want=%s", mustJSON(got), mustJSON(candidates))
+		}
 	}
 }
 

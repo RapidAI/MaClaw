@@ -192,7 +192,9 @@ func (a *App) bubaoImproveSend(path, command string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := a.mcpSendCommand(ctx, path, command, "", "", false); err != nil {
+	// 布宝's own improvement round is background work on a task the user may
+	// not be looking at. The origin marker keeps it from opening a tab.
+	if _, err := a.mcpSendCommand(mcpContextWithBubao(ctx), path, command, "", "", false); err != nil {
 		return err
 	}
 	return nil

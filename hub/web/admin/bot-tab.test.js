@@ -209,7 +209,8 @@ function createHarness(options) {
     if (url === '/api/admin/desktop-services') {
       return Promise.resolve({
         servers: [{ id: 's1', name: 'dockerd-a', base_url: 'http://docker-host:18081', token_set: true, image: 'maclaw-gui:1', memory: '2500m', cpus: '1.5', shm_size: '512m' }],
-        assignments: [{ id: 'a1', scope: 'department', target_id: 'dept-finance', server_id: 's1' }]
+        assignments: [{ id: 'a1', scope: 'department', target_id: 'dept-finance', server_id: 's1' }],
+        users: [{ id: 'u_alice', label: 'alice@example.com' }]
       });
     }
     if (request && request.method === 'PATCH' && /^\/api\/admin\/bots\/grants\//.test(url)) {
@@ -749,7 +750,7 @@ async function testDesktopCheckNamesTheService() {
   const harness = createHarness({ loadDesktop: true });
   await harness.open();
   await flush();
-  harness.elements.desktopUser.value = 'u_alice';
+  harness.elements.desktopUser.value = 'user:u_alice';
   harness.elements.desktopStart.listeners.click[0]();
   await flush();
   assertIncludes(harness.elements.desktopRunStatus.textContent, 'dockerd-a', 'names the Docker service that was used');
@@ -765,7 +766,7 @@ async function testDesktopCheckKeepsTheError() {
   const harness = createHarness({ loadDesktop: true, failDesktop: true });
   await harness.open();
   await flush();
-  harness.elements.desktopUser.value = 'u_alice';
+  harness.elements.desktopUser.value = 'user:u_alice';
   harness.elements.desktopStart.listeners.click[0]();
   await flush();
   assertIncludes(harness.elements.desktopRunStatus.textContent, '\u8fd8\u6ca1\u6709\u5206\u914d', 'keeps the failure on the status line');

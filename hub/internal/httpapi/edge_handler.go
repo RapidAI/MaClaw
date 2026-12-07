@@ -264,7 +264,18 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			// the previous owner's (a shared node may have pinned several).
 			_ = bots.UnpinNodeExcept(r.Context(), node.TenantID, node.ID, in.OwnerUserID)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"updated": node.ID})
+		out := map[string]any{"updated": node.ID}
+		// A node without a desktop service row cannot appear in any user's
+		// computer list, so an owner change on it moves the private service
+		// (the cloud agent pin) only. Say so, instead of saving silently and
+		// leaving the user waiting for a computer that never shows up.
+		if pool != nil && in.OwnerUserID != prevOwner {
+			if count, countErr := pool.NodeDesktopCount(r.Context(), node.TenantID, node.ID); countErr == nil && count == 0 {
+				out["warning_code"] = "NODE_WITHOUT_DESKTOP"
+				out["warning"] = "这个节点没有桌面服务记录：使用范围只影响私有云端服务（云端 agent），它不会出现在用户的「画面来自哪台电脑」列表里；装上 desktopd 之后才会有电脑。"
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

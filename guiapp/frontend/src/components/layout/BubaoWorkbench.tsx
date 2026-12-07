@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
+import { BugReportButton } from "../ai/BugReportButton";
+import { insertTextareaLineBreak, isLineBreakShortcut, isPlainEnter } from "../ai/assistantInputShortcuts";
+import { composerShortcutHint } from "../ai/composerShortcutHint";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
 import { resolveAssistantFont } from "../ai/assistantFonts";
-import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
+import { AssistantInputIcon, type Theme } from "../ai/aiAssistantPanelTheme";
+import { MessageContentRenderer } from "../ai/MessageContentRenderer";
+import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
+import { noteBubaoReturnTask } from "./bubaoReturn";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
@@ -128,6 +134,9 @@ interface Props {
      * 缺省 14 与 agent 面板一致。 */
     chatFontSize?: number;
     chatFontFamily?: string;
+    /** Markdown 渲染用的主题。产品里由 App 按当前明暗方案传下来（切主题
+     * 立刻生效）；预览/测试不传时按存储里的外观设置解析。 */
+    theme?: Theme;
     onOpenTask: (projectPath: string) => void;
     onClose: () => void;
 }
@@ -147,9 +156,14 @@ export function BubaoWorkbench({
     availability = "",
     chatFontSize = 14,
     chatFontFamily = "system",
+    theme: themeProp,
     onOpenTask,
     onClose,
 }: Props) {
+    // 气泡与汇报卡片里的 Markdown 需要一份 Theme。产品里 App 把当前方案的
+    // Theme 传下来（明暗切换即时生效）；预览/测试没传就按存储的设置解析。
+    const storedTheme = useAssistantTheme();
+    const theme = themeProp ?? storedTheme;
     const stewardTasks = useSyncExternalStore(subscribeStewardTasks, getStewardTasks, getStewardTasks);
     const stewardReports = useSyncExternalStore(subscribeStewardReports, getStewardReports, getStewardReports);
     // 聊天消息在模块级 store（bubaoChat.ts）：cover 切走任务 tab 时整体卸载，
@@ -185,6 +199,69 @@ export function BubaoWorkbench({
         setDraft((prev) => clipStewardDraft(`${prev}${spoken}`));
     }, undefined, { petIntegration: false, externalStartEvent: false, commandFilter: false });
     const textComposition = useTextCompositionGuard();
+
+    // Agent composer vocabulary (AssistantInputComposer): the shortcut
+    // sentence lives on the row only while it fits; the send tooltip keeps
+    // it when the row is narrow. Same zero-size clipped measure + observer
+    // pattern, sized for this flat actions row.
+    const shortcutHint = composerShortcutHint(lang ?? "zh-Hans");
+    const actionsRef = useRef<HTMLDivElement>(null);
+    const [hintFits, setHintFits] = useState(true);
+    useLayoutEffect(() => {
+        const row = actionsRef.current;
+        if (!row) return;
+        let cancelled = false;
+        const apply = () => {
+            if (cancelled) return;
+            const measure = row.querySelector<HTMLElement>("[data-bubao-hint-measure]");
+            if (!measure) return;
+            const natural = measure.offsetWidth;
+            if (natural <= 0) return; // layout not ready yet: keep showing
+            const style = getComputedStyle(row);
+            const rowWidth = Math.max(0, row.clientWidth
+                - (parseFloat(style.paddingLeft || "") || 0)
+                - (parseFloat(style.paddingRight || "") || 0));
+            // Buttons only. The hint counts as a slot when it is in flow
+            // (display:none reports offsetWidth 0), so the gap count is right
+            // in both states: hidden → 3 gaps, visible → 4 (it sits between
+            // the mic and the eraser). The visible hint's own width is the
+            // measured natural width (flex-shrink: 0, nowrap).
+            const hint = row.querySelector<HTMLElement>("[data-bubao-hint]");
+            const hintInFlow = !!hint && hint.offsetWidth > 0;
+            let fixed = 0;
+            let count = 0;
+            for (const node of Array.from(row.children)) {
+                const child = node as HTMLElement;
+                if (child.hasAttribute("data-bubao-hint-measure-host")) continue;
+                if (child === hint) continue;
+                if (child.offsetWidth <= 0 && child.offsetHeight <= 0) continue;
+                fixed += child.offsetWidth;
+                count += 1;
+            }
+            if (hintInFlow) count += 1;
+            const gap = parseFloat(style.columnGap || "") || 0;
+            const occupied = fixed + gap * (count - 1) + (hintInFlow ? natural : 0);
+            setHintFits(occupied <= rowWidth);
+        };
+        const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+        resize?.observe(row);
+        apply();
+        return () => {
+            cancelled = true;
+            resize?.disconnect();
+        };
+    }, [shortcutHint]);
+
+    // Agent composer growth (useResizableAssistantInput.resizeInput): the
+    // field grows with its content — no manual resize handle. The CSS floor
+    // (74px) and ceiling (220px) keep the box in the agent's proportions.
+    const resizeDraftInput = useCallback(() => {
+        const input = draftRef.current;
+        if (!input) return;
+        input.style.height = "auto";
+        input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+    }, []);
+    useEffect(() => { resizeDraftInput(); }, [draft, resizeDraftInput]);
 
     // The board array has to keep its identity between renders: the panel
     // memoizes its cards on it, and a fresh array every render would rebuild
@@ -1145,7 +1222,18 @@ export function BubaoWorkbench({
 
     function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
         if (textComposition.shouldIgnoreKeyDown(event)) return;
-        if (event.key !== "Enter" || event.shiftKey) return;
+        // Agent composer contract: Ctrl/⌘+Enter inserts the break explicitly
+        // (some embedded WebViews swallow it in controlled textareas), plain
+        // Enter sends, any other modifier keeps native behavior.
+        if (isLineBreakShortcut(event)) {
+            event.preventDefault();
+            const input = draftRef.current;
+            if (input) {
+                insertTextareaLineBreak(input, (next) => setDraft(clipStewardDraft(next)), resizeDraftInput);
+            }
+            return;
+        }
+        if (!isPlainEnter(event)) return;
         event.preventDefault();
         void send();
     }
@@ -1191,6 +1279,13 @@ export function BubaoWorkbench({
         setAttached((prev) => prev.filter((_, i) => i !== index));
     }
 
+    // Agent composer's eraser (ai-clear-input): drops the typed text only —
+    // attachments are removed per chip, so a full reset is not implied.
+    function clearDraft() {
+        setDraft("");
+        draftRef.current?.focus();
+    }
+
     // 汇报卡片上的「亲自操作任务」：跳到这个任务的 agent 会话，
     // 并把布宝的盖子收起来 —— 用户要看的是那个任务，不是这张卡片。
     //
@@ -1199,6 +1294,8 @@ export function BubaoWorkbench({
     const openReportTask = useCallback((projectPath: string) => {
         const path = (projectPath || "").trim();
         if (!path) return;
+        // 这一跳是从布宝这边过去的：任务顶上要留一条回来找布宝的路。
+        noteBubaoReturnTask(path);
         EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
         onOpenTask(path);
         onClose();
@@ -1219,6 +1316,8 @@ export function BubaoWorkbench({
             path = hit?.project_path || "";
         }
         if (!path) return;
+        // 这一跳是从布宝这边过去的：任务顶上要留一条回来找布宝的路。
+        noteBubaoReturnTask(path);
         EventsEmit(EVENT_PROJECT_TASK_ACTIVATE, { projectPath: path, local: true });
         onOpenTask(path);
         onClose();
@@ -1247,7 +1346,16 @@ export function BubaoWorkbench({
                 <div className="bubao-chat">
                     <header className="bubao-chat__bar" {...windowDragHandleProps(true, { userSelect: "none" })}>
                         <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
-                        <h1>{title}</h1>
+                        <div className="bubao-chat__titles">
+                            <h1>{title}</h1>
+                            {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}
+                            <span className="bubao-chat__tagline" data-testid="bubao-tagline">
+                                {localizeText(lang, "Your MaClaw steward", "您的 MaClaw 管家", "您的 MaClaw 管家")}
+                            </span>
+                        </div>
+                        <span className="bubao-chat__bug" data-testid="bubao-bug-report" {...windowNoDragRegionProps()}>
+                            <BugReportButton lang={lang ?? ""} />
+                        </span>
                         <button
                             type="button"
                             className="bubao-chat__voice"
@@ -1343,14 +1451,30 @@ export function BubaoWorkbench({
                                     key={bubble.id}
                                     report={bubble.report}
                                     lang={lang}
+                                    theme={theme}
                                     onOpenTask={openReportTask}
                                 />
+                            ) : bubble.role === "assistant" ? (
+                                // 助手气泡走完整 Markdown 管线：布宝和汇报正文都是
+                                // 模型写的，加粗/列表/表格/代码该按结构显示，而不是
+                                // 把 ** 和 - 原样摊在屏幕上。
+                                <div
+                                    key={bubble.id}
+                                    className="bubao-bubble"
+                                    data-role="assistant"
+                                    data-markdown="true"
+                                    data-testid="bubao-reply"
+                                    data-host-authored="false"
+                                >
+                                    <MessageContentRenderer content={bubble.text} theme={theme} />
+                                </div>
                             ) : (
+                                // 用户消息保持 pre-wrap 纯文本：人敲的话不该被当成 Markdown 解析。
                                 <p
                                     key={bubble.id}
                                     className="bubao-bubble"
-                                    data-role={bubble.role}
-                                    data-testid={bubble.role === "assistant" ? "bubao-reply" : "bubao-user"}
+                                    data-role="user"
+                                    data-testid="bubao-user"
                                     data-host-authored="false"
                                 >
                                     {bubble.text}
@@ -1392,40 +1516,70 @@ export function BubaoWorkbench({
                             onCompositionEnd={textComposition.onCompositionEnd}
                             onKeyDown={onDraftKey}
                         />
-                        <div className="bubao-composer__actions">
+                        <div
+                            className={`bubao-composer__actions${hintFits ? "" : " bubao-composer__actions--tight"}`}
+                            ref={actionsRef}
+                        >
                             <button
                                 type="button"
-                                className="bubao-composer__tool bubao-composer__tool--icon"
+                                className="bubao-composer__tool bubao-composer__tool--icon bubao-composer__tool--attach"
                                 data-testid="bubao-file"
                                 aria-label={localizeText(lang, "Choose file", "选择文件", "選擇檔案")}
                                 title={localizeText(lang, "Choose file", "选择文件", "選擇檔案")}
                                 onClick={() => { void pickFiles(); }}
                             >
-                                <AssistantInputIcon name="paperclip" size={16} />
+                                <AssistantInputIcon name="paperclip" size={13} />
                             </button>
                             <button
                                 type="button"
-                                className="bubao-composer__tool bubao-composer__tool--icon"
+                                className="bubao-composer__tool bubao-composer__tool--icon bubao-composer__tool--voice"
                                 data-testid="bubao-voice"
                                 aria-pressed={voice.state !== "idle"}
                                 aria-label={localizeText(lang, "Voice", "语音", "語音")}
                                 title={localizeText(lang, "Voice", "语音", "語音")}
                                 onClick={() => { void voice.toggle(); }}
                             >
-                                <AssistantInputIcon name="mic" size={16} />
+                                <AssistantInputIcon name="mic" size={13} />
+                            </button>
+                            <span
+                                className="bubao-composer__hint"
+                                data-bubao-hint="true"
+                                style={hintFits ? undefined : { display: "none" }}
+                            >
+                                {shortcutHint}
+                            </span>
+                            <span
+                                className="bubao-composer__hint-measure-host"
+                                aria-hidden="true"
+                                data-bubao-hint-measure-host="true"
+                            >
+                                <span data-bubao-hint-measure="true">{shortcutHint}</span>
+                            </span>
+                            <button
+                                type="button"
+                                className="bubao-composer__tool bubao-composer__tool--icon bubao-composer__clear"
+                                data-testid="bubao-clear-input"
+                                aria-label={localizeText(lang, "Clear input", "清空输入", "清空輸入")}
+                                title={localizeText(lang, "Clear input", "清空输入", "清空輸入")}
+                                disabled={!draft.trim()}
+                                onClick={clearDraft}
+                            >
+                                <AssistantInputIcon name="eraser" size={13} />
                             </button>
                             <button
                                 type="button"
                                 className="bubao-composer__send"
                                 data-testid="bubao-send"
                                 aria-label={localizeText(lang, "Send", "发送", "傳送")}
-                                title={localizeText(lang, "Send", "发送", "傳送")}
+                                title={hintFits
+                                    ? localizeText(lang, "Send (Enter)", "发送 (Enter)", "傳送 (Enter)")
+                                    : shortcutHint}
                                 disabled={(!draft.trim() && attached.length === 0) || pending != null || working}
                                 onClick={() => { void send(); }}
                             >
                                 {working
                                     ? <span className="bubao-send-spinner" aria-hidden="true" />
-                                    : <AssistantInputIcon name="cornerDownLeft" size={16} />}
+                                    : <AssistantInputIcon name="cornerDownLeft" size={13} />}
                             </button>
                         </div>
                     </div>
@@ -1461,7 +1615,7 @@ export function BubaoWorkbench({
                     </div>
                 </div>
             )}
-            {historyOpen ? <BubaoHistoryDialog lang={lang} onClose={closeHistory} /> : null}
+            {historyOpen ? <BubaoHistoryDialog lang={lang} theme={theme} onClose={closeHistory} /> : null}
         </div>
     );
 }

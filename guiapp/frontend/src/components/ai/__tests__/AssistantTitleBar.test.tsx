@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantTitleBar } from '../AssistantTitleBar';
 import { overlayTheme } from '../aiAssistantPanelTheme';
 import { ChooseFileCompanionFiles, LaunchFileCompanion } from '../../../../wailsjs/go/main/App';
 import { bumpBubaoUnread, resetBubaoUnreadForTests } from '../../layout/bubaoUnread';
+import { getBubaoCoverOpen, noteBubaoCoverOpen, resetBubaoCoverForTests } from '../../layout/bubaoCover';
+import { isWindowDragArmTarget } from '../../../utils/windowDrag';
 
 const notificationState = vi.hoisted(() => ({
     current: {
@@ -68,6 +70,8 @@ const renderTitleBar = (active = true, inline = false) => render(
 describe('AssistantTitleBar', () => {
     beforeEach(() => {
         resetBubaoUnreadForTests();
+        // 盖子开闭是模块级状态（bubaoCover.ts），标题条品牌区跟着它换。
+        resetBubaoCoverForTests();
         notificationState.current.notifications = [];
         notificationState.current.unreadCount = 0;
         notificationState.current.panelOpen = false;
@@ -220,6 +224,34 @@ describe('AssistantTitleBar', () => {
         expect(brand.textContent).toContain('MaClaw');
         expect(brand.querySelector('.mc-header-brand-mark')).toBeTruthy();
         expect(brand.querySelector('.mc-header-brand-mark svg path')?.getAttribute('d')).toBe('M14 58V22l26 25 26-25v36');
+    });
+
+    it('swaps the inline brand to 布宝管家 while the bubao cover is open', () => {
+        noteBubaoCoverOpen(true);
+        expect(getBubaoCoverOpen()).toBe(true);
+        renderTitleBar(true, true);
+
+        const brand = screen.getByTestId('ai-titlebar-brand');
+        expect(brand.textContent).toContain('布宝管家');
+        expect(brand.textContent).not.toContain('MaClaw');
+        expect(brand.querySelector('.mc-header-brand-avatar')).toBeTruthy();
+        // 标题条是拖动把手：品牌区保持普通 span（不是按钮、不在 no-drag
+        // 区里），按住它照旧拖得动窗口。
+        expect(brand.tagName).toBe('SPAN');
+        expect(brand.closest('[data-window-drag]')).toBeTruthy();
+        expect(isWindowDragArmTarget(brand)).toBe(true);
+        expect(isWindowDragArmTarget(brand.querySelector('.mc-header-brand-avatar'))).toBe(true);
+    });
+
+    it('restores the MaClaw brand when the bubao cover closes again', () => {
+        noteBubaoCoverOpen(true);
+        renderTitleBar(true, true);
+        expect(screen.getByTestId('ai-titlebar-brand').textContent).toContain('布宝管家');
+
+        act(() => { noteBubaoCoverOpen(false); });
+        const brand = screen.getByTestId('ai-titlebar-brand');
+        expect(brand.textContent).toContain('MaClaw');
+        expect(brand.querySelector('.mc-header-brand-mark')).toBeTruthy();
     });
 
     it('does not keep a search field in the title bar', () => {

@@ -2868,6 +2868,61 @@ describe('useAIAssistant property tests', () => {
         expect(result.current.sending).toBe(false);
     });
 
+    it('keeps a bubao background round off the visible transcript until its tab opens', async () => {
+        // 布宝 creates the task from its workbench: the round runs for a task
+        // whose tab is intentionally not open. The mcp- request id must not
+        // paint into the visible transcript just because that prefix used to
+        // mean "detached backend round".
+        const session = 'desktop-user:C:/work/tasks/bubao-created';
+        const requestId = 'mcp-bubao-background';
+        const { result, rerender } = renderHook(
+            (props: { activeSessionKey: string }) => useAIAssistant({ activeSessionKey: props.activeSessionKey }),
+            { initialProps: { activeSessionKey: 'desktop-user:C:/work/tasks/visible' } },
+        );
+
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-foreground-round-started', {
+                request_id: requestId,
+                session_key: session,
+                text: '查询北京天气，生成pdf',
+                display_text: '查询北京天气，生成pdf',
+                background: true,
+            });
+        });
+
+        expect(result.current.messages).toHaveLength(0);
+        expect(result.current.sending).toBe(false);
+        expect(result.current.offscreenLiveSessionKeys).toEqual([session]);
+
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-token', { request_id: requestId, session_key: session, text: '正在查询天气' });
+            emitRuntimeEvent('ai-assistant-progress', { request_id: requestId, session_key: session, text: '正在生成 PDF' });
+        });
+
+        expect(result.current.messages).toHaveLength(0);
+        expect(result.current.progressMessages).toHaveLength(0);
+        expect(result.current.offscreenLiveSessionKeys).toEqual([session]);
+
+        // Opening the new task's own tab adopts the hidden round.
+        rerender({ activeSessionKey: session });
+        await waitFor(() => expect(result.current.busySessionKeys).toEqual([session]));
+        expect(result.current.offscreenLiveSessionKeys).toEqual([]);
+        expect(result.current.messages.length).toBeGreaterThan(0);
+
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-response', {
+                request_id: requestId,
+                session_key: session,
+                text: '北京今天晴，PDF 已生成。',
+                error: '',
+                fields: null,
+                actions: null,
+            });
+        });
+        expect(result.current.sending).toBe(false);
+        expect(assistantMessages(result.current.messages).at(-1)?.content).toContain('PDF 已生成');
+    });
+
     it('continues the same task without a user line or an error close', async () => {
         const session = 'desktop-user:C:/work/tasks/visible';
         const { result } = renderAssistantHook({ activeSessionKey: session });

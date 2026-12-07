@@ -43,7 +43,7 @@ var publicDocs = []hubPublicDoc{
 	},
 	{
 		Path:    "/docs/botnode",
-		Summary: "用注册码把 bot 节点注册到指定 Hub 的租户。私有走内网隧道，公网另填对外地址。可选同时安装 MaClawSrv。",
+		Summary: "用注册码把 bot 节点注册到指定 Hub 的租户。私有走内网隧道，公网另填对外地址。可选同时安装 MaClawSrv；要跑安卓 bot 的节点另配内核 binderfs。",
 		Body:    botnodeDoc,
 	},
 	{

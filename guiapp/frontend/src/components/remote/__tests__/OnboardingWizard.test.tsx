@@ -220,6 +220,22 @@ describe('OnboardingWizard registration', () => {
         }));
     };
 
+    it('rejects a scheme-qualified user ID before contacting the hub', async () => {
+        render(<OnboardingWizard {...baseProps} />);
+
+        const identityInput = await screen.findByPlaceholderText(/Email or phone|邮箱或手机号/);
+        fireEvent.change(identityInput, { target: { value: 'mail:121438331@qq.com' } });
+        await waitFor(() => {
+            expect((screen.getByRole('button', { name: /Continue|继续/ }) as HTMLButtonElement).disabled).toBe(false);
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Continue|继续/ }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent || '').toContain('must not carry the "mail:" prefix');
+        expect(ResolveRemoteRegistrationTargetMock).not.toHaveBeenCalled();
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+    });
+
     it('uses MaClaw official service for a fresh TigerClaw install', async () => {
         render(<OnboardingWizard {...baseProps} brandId="qianxin" brandDisplayName="TigerClaw" />);
 
@@ -714,6 +730,38 @@ describe('OnboardingWizard registration', () => {
 
         await waitFor(() => expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(screen.queryByText(/not configured email delivery/i)).toBeNull());
+    });
+
+    it('localizes the INVALID_EMAIL send error without the Wails RuntimeError prefix', async () => {
+        SendRemoteRegistrationEmailMock.mockRejectedValueOnce(
+            Object.assign(new Error('INVALID_EMAIL: valid email is required'), { name: 'RuntimeError' }),
+        );
+
+        render(<OnboardingWizard {...baseProps} />);
+        // The identity itself is valid: this case pins the localization of
+        // the hub's rejection. A malformed identity is now stopped locally
+        // before any request is sent.
+        await continueRegistrationIdentity('user@example.com');
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+        expect(await screen.findByText('Please enter a valid email address.')).toBeTruthy();
+        expect(screen.queryByText(/RuntimeError/i)).toBeNull();
+        expect(screen.queryByText(/INVALID_EMAIL/)).toBeNull();
+    });
+
+    it('localizes an unmapped hub code in the registration fallthrough without the RuntimeError prefix', async () => {
+        ActivateRemoteMock.mockRejectedValueOnce(
+            Object.assign(new Error('MACHINE_UNAUTHORIZED: registered machine credentials are required'), { name: 'RuntimeError' }),
+        );
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('user@example.com');
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        await confirmEmailRegistration();
+
+        expect(await screen.findByText(/machine credentials are missing or expired/i)).toBeTruthy();
+        expect(screen.queryByText(/RuntimeError/i)).toBeNull();
+        expect(screen.queryByText(/MACHINE_UNAUTHORIZED/)).toBeNull();
     });
 
 	it('reroutes email verification with an invitation before sending the code', async () => {

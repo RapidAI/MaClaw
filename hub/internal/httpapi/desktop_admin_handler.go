@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -247,6 +248,45 @@ func writeDesktopError(w http.ResponseWriter, err error) {
 	}
 }
 
+// adminCheckDesktop is one entry of the check-desktop dropdown: a desktop a
+// person can actually open, not just a person. One account may have several:
+// the Linux container its assignment resolves to, each Android bot's own
+// redroid screen, and each computer it registered from the desktop
+// environment (a Mac, the iOS simulator on it, or a PC's own screen).
+//
+// Kind is "linux" for the container desktop, the bot's desktop type for an
+// Android display, and the node's device kind ("macos", "ios_simulator") or
+// "host" for a computer's own screen. Platform is that computer's host OS
+// (windows, linux, macos): the own screen of a Windows PC and of a Linux PC
+// share the "host" kind, so the label needs this to name them. Start and
+// Stop say whether the two buttons apply: a computer is already on, and an
+// Android display stops on its own idle timeout.
+type adminCheckDesktop struct {
+	ID         string `json:"id"`
+	UserID     string `json:"user_id"`
+	Label      string `json:"label"`
+	Kind       string `json:"kind"`
+	Platform   string `json:"platform,omitempty"`
+	BotID      string `json:"bot_id,omitempty"`
+	BotName    string `json:"bot_name,omitempty"`
+	ServerID   string `json:"server_id,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
+	NodeID     string `json:"node_id,omitempty"`
+	NodeName   string `json:"node_name,omitempty"`
+	Online     bool   `json:"online"`
+	Start      bool   `json:"start"`
+	Stop       bool   `json:"stop"`
+	View       bool   `json:"view"`
+}
+
+// desktopServicesAdminView is the GET payload: the desktop service settings
+// the page already read, plus every desktop the check section may offer.
+// Embedding keeps the older users/servers/assignments fields unchanged.
+type desktopServicesAdminView struct {
+	desktoppool.View
+	Desktops []adminCheckDesktop `json:"desktops,omitempty"`
+}
+
 func GetDesktopServicesAdminHandler(pool *desktoppool.Pool, users store.UserRepository, bots *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pool == nil {
@@ -262,8 +302,174 @@ func GetDesktopServicesAdminHandler(pool *desktoppool.Pool, users store.UserRepo
 			writeDesktopError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, view)
+		writeJSON(w, http.StatusOK, desktopServicesAdminView{
+			View:     view,
+			Desktops: buildCheckDesktops(r.Context(), view, bots, tenantID),
+		})
 	}
+}
+
+// buildCheckDesktops joins the three desktop sources the check section
+// offers: the desktop each authorized user's assignment resolves to, every
+// desktop-environment computer those users own, and every Android bot they
+// created. A type the user does not have is not listed. The primary entry
+// wins over the owned-computer entry for the same server, so one computer
+// never appears twice.
+func buildCheckDesktops(ctx context.Context, view desktoppool.View, bots *botmgmt.Service, tenantID string) []adminCheckDesktop {
+	servers := make(map[string]desktoppool.ServerView, len(view.Servers))
+	// The node behind a server answers two questions each bot entry asks: is
+	// that computer online, and can it run a redroid container.
+	nodeOnline := make(map[string]bool, len(view.Servers))
+	nodeOnDesktop := make(map[string]bool, len(view.Servers))
+	nodeNames := make(map[string]string, len(view.Servers))
+	for _, server := range view.Servers {
+		servers[strings.TrimSpace(server.ID)] = server
+		nodeID := strings.TrimSpace(server.NodeID)
+		if nodeID == "" {
+			continue
+		}
+		nodeOnline[nodeID] = server.NodeOnline
+		nodeOnDesktop[nodeID] = server.HostKind == "gui"
+		if name := strings.TrimSpace(server.NodeName); name != "" {
+			nodeNames[nodeID] = name
+		}
+	}
+	authorized := make(map[string]desktoppool.AuthorizedUser, len(view.Users))
+	seenServer := make(map[string]bool, len(view.Users))
+	out := make([]adminCheckDesktop, 0, len(view.Users))
+	for _, user := range view.Users {
+		id := strings.TrimSpace(user.ID)
+		if id == "" {
+			continue
+		}
+		authorized[id] = user
+		server, hasServer := servers[strings.TrimSpace(user.ServerID)]
+		kind := "linux"
+		if hasServer && server.HostKind == "gui" {
+			kind = strings.TrimSpace(server.DeviceKind)
+			if kind == "" {
+				kind = "host"
+			}
+		}
+		entry := adminCheckDesktop{
+			ID:       "user:" + id,
+			UserID:   id,
+			Label:    userLabelOf(user),
+			Kind:     kind,
+			ServerID: strings.TrimSpace(user.ServerID),
+			NodeID:   strings.TrimSpace(user.NodeID),
+			Online:   user.NodeID == "" || user.NodeOnline,
+			View:     true,
+		}
+		if hasServer {
+			entry.ServerName = server.Name
+			entry.NodeName = server.NodeName
+			entry.Platform = server.Platform
+			if entry.NodeID == "" {
+				entry.NodeID = server.NodeID
+			}
+		}
+		if kind == "linux" {
+			entry.Start, entry.Stop = true, true
+			if hasServer && entry.NodeID != "" {
+				entry.Online = server.NodeOnline
+			}
+		}
+		if entry.ServerID != "" {
+			seenServer[entry.ServerID] = true
+		}
+		out = append(out, entry)
+	}
+	// Every computer the user registered, not only the active one: a Mac and
+	// the iOS simulator on it are separate nodes, and only one is the
+	// user's current desktop.
+	for _, server := range view.Servers {
+		owner := strings.TrimSpace(server.OwnerID)
+		if owner == "" || server.HostKind != "gui" || seenServer[server.ID] {
+			continue
+		}
+		user, ok := authorized[owner]
+		if !ok {
+			continue
+		}
+		kind := strings.TrimSpace(server.DeviceKind)
+		if kind == "" {
+			kind = "host"
+		}
+		out = append(out, adminCheckDesktop{
+			ID:         "computer:" + server.ID,
+			UserID:     owner,
+			Label:      userLabelOf(user),
+			Kind:       kind,
+			Platform:   server.Platform,
+			ServerID:   server.ID,
+			ServerName: server.Name,
+			NodeID:     strings.TrimSpace(server.NodeID),
+			NodeName:   server.NodeName,
+			Online:     server.NodeOnline,
+			View:       true,
+		})
+	}
+	if bots != nil {
+		if settings, err := bots.View(ctx, tenantID); err == nil {
+			for _, bot := range settings.Bots {
+				owner := strings.TrimSpace(bot.OwnerUserID)
+				user, ok := authorized[owner]
+				if !ok || !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+					continue
+				}
+				if strings.TrimSpace(bot.DesktopMode) != desktop.BotDesktopModeIsolated {
+					continue
+				}
+				online := true
+				computerNodeID := strings.TrimSpace(bot.ComputerNodeID)
+				if computerNodeID != "" {
+					if known, ok := nodeOnline[computerNodeID]; ok {
+						online = known
+					}
+					// A desktop-environment computer cannot run a redroid
+					// container; listing it as an Android display would open
+					// that machine's own screen.
+					if nodeOnDesktop[computerNodeID] {
+						continue
+					}
+				}
+				out = append(out, adminCheckDesktop{
+					ID:       "bot:" + bot.ID,
+					UserID:   owner,
+					Label:    userLabelOf(user),
+					Kind:     bot.DesktopType,
+					BotID:    bot.ID,
+					BotName:  bot.Name,
+					NodeID:   computerNodeID,
+					NodeName: nodeNames[computerNodeID],
+					Online:   online,
+					Start:    true,
+					View:     true,
+				})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Label != out[j].Label {
+			return out[i].Label < out[j].Label
+		}
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		if out[i].BotName != out[j].BotName {
+			return out[i].BotName < out[j].BotName
+		}
+		return out[i].NodeName < out[j].NodeName
+	})
+	return out
+}
+
+func userLabelOf(user desktoppool.AuthorizedUser) string {
+	if label := strings.TrimSpace(user.Label); label != "" {
+		return label
+	}
+	return strings.TrimSpace(user.ID)
 }
 
 // desktopCandidatesInBotScope keeps users 开通范围 covers. The Docker
@@ -272,7 +478,9 @@ func GetDesktopServicesAdminHandler(pool *desktoppool.Pool, users store.UserRepo
 // No grants means the feature is off, so a global Docker assignment does
 // not put the whole tenant in the dropdown.
 func desktopCandidatesInBotScope(ctx context.Context, bots *botmgmt.Service, tenantID string, candidates []desktoppool.AuthorizedUser) []desktoppool.AuthorizedUser {
-	if len(candidates) == 0 {
+	// No grant store means the feature is off: listing everyone would put
+	// users in front of a desktop call their scope never opened.
+	if bots == nil || len(candidates) == 0 {
 		return nil
 	}
 	subjects := make([]botmgmt.GrantSubject, 0, len(candidates))
@@ -535,28 +743,113 @@ func PostDesktopStopAdminHandler(pool *desktoppool.Pool, bots *botmgmt.Service) 
 	return desktopUserAction(pool, bots, false)
 }
 
+// desktopCheckRequest is the body of the three check-desktop actions. A
+// plain user_id is the Linux desktop the user's assignment resolves to;
+// bot_id names one Android bot's own display; node_id pins one registered
+// desktop-environment computer (those have no /v1/desktops create, only a
+// session call).
+type desktopCheckRequest struct {
+	UserID      string `json:"user_id"`
+	BotID       string `json:"bot_id"`
+	DesktopType string `json:"desktop_type"`
+	NodeID      string `json:"node_id"`
+}
+
+// adminDesktopTarget is the one pool call a check action makes.
+type adminDesktopTarget struct {
+	ctx    context.Context
+	userID string
+	name   string
+}
+
+// resolveAdminDesktopTarget turns the check-desktop request into the desktop
+// user and pool context the call needs. A bot names its own redroid display
+// (owner::desk::bot plus its kind and last rotation); a node pins the
+// computer the entry belongs to; otherwise the user's current assignment
+// decides.
+func resolveAdminDesktopTarget(ctx context.Context, bots *botmgmt.Service, tenantID string, in desktopCheckRequest) (adminDesktopTarget, error) {
+	userID := strings.TrimSpace(in.UserID)
+	botID := strings.TrimSpace(in.BotID)
+	nodeID := strings.TrimSpace(in.NodeID)
+	kind := strings.TrimSpace(in.DesktopType)
+	if userID == "" {
+		return adminDesktopTarget{}, fmt.Errorf("%w: user is required", botmgmt.ErrInvalidInput)
+	}
+	if botID == "" {
+		if nodeID != "" {
+			ctx = desktoppool.WithComputer(ctx, nodeID)
+		}
+		return adminDesktopTarget{ctx: ctx, userID: userID}, nil
+	}
+	if bots == nil {
+		return adminDesktopTarget{}, botmgmt.ErrSettingsUnavailable
+	}
+	desktopUser, botKind, orientation, err := bots.DesktopUserForScreenView(ctx, tenantID, userID, botID)
+	if err != nil {
+		return adminDesktopTarget{}, err
+	}
+	if kind != "" && kind != botKind {
+		return adminDesktopTarget{}, fmt.Errorf("%w: desktop_type does not match the bot's desktop", botmgmt.ErrInvalidInput)
+	}
+	ctx = desktoppool.WithDesktopKind(ctx, botKind)
+	if orientation != "" {
+		ctx = desktoppool.WithDesktopOrientation(ctx, orientation)
+	}
+	ctx = botComputerContext(ctx, bots, tenantID, desktopUser, botID)
+	name := botID
+	if view, err := bots.View(ctx, tenantID); err == nil {
+		for _, bot := range view.Bots {
+			if bot.ID == botID {
+				name = bot.Name
+				break
+			}
+		}
+	}
+	return adminDesktopTarget{ctx: ctx, userID: desktopUser, name: name}, nil
+}
+
 func desktopUserAction(pool *desktoppool.Pool, bots *botmgmt.Service, create bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pool == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
 			return
 		}
-		var in struct {
-			UserID string `json:"user_id"`
-		}
+		var in desktopCheckRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop service settings")
 			return
 		}
-		var (
-			desktop desktoppool.Desktop
-			err     error
-		)
 		tenantID := desktopTenantID(r)
-		if create {
-			desktop, err = pool.CreateDesktop(r.Context(), tenantID, in.UserID)
-		} else {
-			desktop, err = pool.StopDesktop(r.Context(), tenantID, in.UserID)
+		// A registered computer is already on, and a redroid display stops on
+		// its own idle timeout. 停止桌面 has nothing to do for either.
+		if !create && (strings.TrimSpace(in.BotID) != "" || strings.TrimSpace(in.NodeID) != "") {
+			writeError(w, http.StatusConflict, "DESKTOP_NOT_STOPPABLE", "this desktop is not stopped from here")
+			return
+		}
+		target, err := resolveAdminDesktopTarget(r.Context(), bots, tenantID, in)
+		if err != nil {
+			writeBotError(w, err)
+			return
+		}
+		var desktop desktoppool.Desktop
+		switch {
+		case !create:
+			desktop, err = pool.StopDesktop(target.ctx, tenantID, target.userID)
+		case strings.TrimSpace(in.BotID) != "" || strings.TrimSpace(in.NodeID) != "":
+			// A desktop-environment computer has no create endpoint, and a
+			// redroid display is itself the create-or-start of its container.
+			// The session call is the one both of them answer.
+			if _, openErr := pool.OpenDesktop(target.ctx, tenantID, target.userID); openErr != nil {
+				err = openErr
+			} else {
+				name := target.name
+				if name == "" && strings.TrimSpace(in.NodeID) != "" {
+					name, _, _, _ = pool.NodeComputer(r.Context(), tenantID, strings.TrimSpace(in.NodeID))
+				}
+				desktop = desktoppool.Desktop{UserID: target.userID, ServerName: name, Status: "running"}
+			}
+		default:
+			desktop, err = pool.CreateDesktop(target.ctx, tenantID, target.userID)
 		}
 		if err != nil {
 			writeDesktopError(w, err)
@@ -566,7 +859,7 @@ func desktopUserAction(pool *desktoppool.Pool, bots *botmgmt.Service, create boo
 		// is gone too. Leaving it behind would hand the chat a dead page.
 		// "idle" is an isolated bot display that was left running.
 		if bots != nil && !create && desktop.Status != "idle" {
-			bots.ForgetDesktopView(tenantID, in.UserID)
+			bots.ForgetDesktopView(tenantID, target.userID)
 		}
 		writeJSON(w, http.StatusOK, desktop)
 	}
@@ -582,15 +875,18 @@ func PostDesktopViewAdminHandler(pool *desktoppool.Pool, bots *botmgmt.Service) 
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
 			return
 		}
-		var in struct {
-			UserID string `json:"user_id"`
-		}
+		var in desktopCheckRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop service settings")
 			return
 		}
 		tenantID := desktopTenantID(r)
-		session, err := pool.OpenDesktop(r.Context(), tenantID, in.UserID)
+		target, err := resolveAdminDesktopTarget(r.Context(), bots, tenantID, in)
+		if err != nil {
+			writeBotError(w, err)
+			return
+		}
+		session, err := pool.OpenDesktop(target.ctx, tenantID, target.userID)
 		if err != nil {
 			writeDesktopError(w, err)
 			return
@@ -600,11 +896,11 @@ func PostDesktopViewAdminHandler(pool *desktoppool.Pool, bots *botmgmt.Service) 
 			writeError(w, http.StatusBadGateway, "DESKTOP_NOVNC_UNAVAILABLE", "docker service returned no vnc address")
 			return
 		}
-		bots.NoteDesktopView(tenantID, in.UserID, novnc)
+		bots.NoteDesktopView(tenantID, target.userID, novnc)
 		// The admin is watching this desktop now. A bot command that finishes
 		// mid-check must not pull it out from under the open noVNC page.
-		bots.NoteDesktopAdminView(tenantID, in.UserID)
-		gated := bots.DesktopViewURL(tenantID, in.UserID)
+		bots.NoteDesktopAdminView(tenantID, target.userID)
+		gated := bots.DesktopViewURL(tenantID, target.userID)
 		if gated == "" {
 			// Never fall back to the raw address: it points at the Docker
 			// host's published port and carries the VNC token as userinfo.
@@ -612,7 +908,7 @@ func PostDesktopViewAdminHandler(pool *desktoppool.Pool, bots *botmgmt.Service) 
 			return
 		}
 		body := map[string]string{"novnc_url": gated}
-		if direct := edgeDirectURL(tenantID, in.UserID, novnc, true); direct != "" {
+		if direct := edgeDirectURL(tenantID, target.userID, novnc, true); direct != "" {
 			body["direct_url"] = direct
 		}
 		writeJSON(w, http.StatusOK, body)

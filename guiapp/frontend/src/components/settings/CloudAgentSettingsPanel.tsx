@@ -12,6 +12,7 @@ import {
 import { localizeText } from '../../i18n';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { useDialog } from '../CustomDialog';
+import { CloudAgentLocalAccessCard } from './CloudAgentLocalAccessCard';
 
 type CloudSrvNode = {
     node_id: string;
@@ -517,6 +518,8 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                     </div>
                 )}
             </section>
+
+            <CloudAgentLocalAccessCard lang={lang} showToastMessage={showToastMessage} />
 
             <section className="im-settings-card">
                 <div className="cloud-agent-section-head">

@@ -37,6 +37,9 @@ type Prompt struct {
 	BotName string `json:"bot_name"`
 	// Kind is read, write, list or network.
 	Kind string `json:"kind"`
+	// Caller is the kind of caller asking: "mbot" or "cloud-agent".
+	// The person sees who is asking.
+	Caller string `json:"caller,omitempty"`
 	// Target is the local path or host:port.
 	Target string `json:"target"`
 	// Remote is the cloud-side path of a transfer.
@@ -73,8 +76,9 @@ type Agent struct {
 	Home string
 	// Load returns the current policy. Required.
 	Load func() Settings
-	// Remember persists an "always allow" key.
-	Remember func(key string) error
+	// Remember persists an "always allow" decision: the key, and the
+	// shared-whitelist entry the decision implies.
+	Remember func(key string, whitelist WhitelistEntry) error
 	// Ask shows a question and waits; nil answers no to everything new.
 	Ask func(ctx context.Context, p Prompt) Answer
 	// Notify receives transfer progress; may be nil.
@@ -144,8 +148,20 @@ func (a *Agent) granted(key string, s Settings) bool {
 // access skips the question. A switch to full access is read again after
 // the wait, so a question already on screen and the request queued behind
 // it are allowed too, without storing a per-path grant.
-func (a *Agent) approve(ctx context.Context, s Settings, botID, class string, p Prompt) error {
-	if s.FullAccess() {
+//
+// kind picks the half of the caller's access that applies: files or
+// network. The caller's own switch decides whether the question is asked
+// at all.
+func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, botID, class string, p Prompt) error {
+	if a.accessFor(s, caller, kind) == AccessModeFull {
+		return nil
+	}
+	// A target on the shared whitelist does not ask: the person opened
+	// this folder (or this host) for every caller on this computer, so
+	// another caller may use it without a question of its own. This is
+	// what makes "always allow" worth anything: the answer lands in the
+	// shared list and nobody asks again.
+	if whitelistHit(class) {
 		return nil
 	}
 	key := strings.TrimSpace(botID) + "|" + class
@@ -156,18 +172,19 @@ func (a *Agent) approve(ctx context.Context, s Settings, botID, class string, p 
 	l.Lock()
 	defer l.Unlock()
 	fresh := a.settings()
-	if fresh.FullAccess() || a.granted(key, fresh) {
+	if a.accessFor(fresh, caller, kind) == AccessModeFull || a.granted(key, fresh) {
 		return nil
 	}
 	if a.Ask == nil {
 		return &Err{Code: CodeDenied, Message: "this computer cannot show the question, so the request was refused"}
 	}
 	p.ID = newID()
+	p.Caller = string(caller)
 	p.Seconds = fresh.ConfirmSeconds
 	askCtx, cancel := context.WithTimeout(ctx, time.Duration(fresh.ConfirmSeconds)*time.Second)
 	defer cancel()
 	answer := a.Ask(askCtx, p)
-	if a.settings().FullAccess() {
+	if a.accessFor(a.settings(), caller, kind) == AccessModeFull {
 		return nil
 	}
 	switch answer {
@@ -179,7 +196,7 @@ func (a *Agent) approve(ctx context.Context, s Settings, botID, class string, p 
 		a.grants[key] = time.Now().Add(onceTTL(class))
 		a.mu.Unlock()
 		if answer == AnswerAlways && a.Remember != nil {
-			if err := a.Remember(key); err != nil {
+			if err := a.Remember(key, whitelistFor(class, p)); err != nil {
 				botlog.Write(botID, "localrelay.remember", err)
 			}
 		}
@@ -248,11 +265,84 @@ func firstNonEmpty(v ...string) string {
 	return ""
 }
 
-var errFilesOff = &Err{Code: CodeDisabled, Message: "bots may not use files on this computer: it is turned off in MBot管理 → 设置 → 本地访问"}
-var errNetOff = &Err{Code: CodeDisabled, Message: "bots may not reach this computer's network: it is turned off in MBot管理 → 设置 → 本地访问"}
+var errFilesOff = &Err{Code: CodeDisabled, Message: "bots may not use files on this computer: it is turned off in the 本地访问 settings"}
+var errNetOff = &Err{Code: CodeDisabled, Message: "bots may not reach this computer's network: it is turned off in the 本地访问 settings"}
+
+// Resource kinds: which half of a caller's access a request touches.
+const (
+	resourceFiles   = "files"
+	resourceNetwork = "network"
+)
+
+// errCallerDenied refuses one caller for one kind of resource. The person
+// turned that caller off in the settings, so the refusal is final: the
+// caller must not retry it.
+func errCallerDenied(caller Caller, what string) error {
+	return &Err{Code: CodeDenied, Message: fmt.Sprintf("%s may not use %s on this computer: it is turned off in %s", callerLabel(caller), what, callerSettingsPath(caller))}
+}
+
+// callerLabel names the caller for the bot that reads the refusal.
+func callerLabel(caller Caller) string {
+	if caller == CallerCloudAgent {
+		return "the cloud agent"
+	}
+	return "bots"
+}
+
+// callerSettingsPath names where the person turns this caller back on.
+func callerSettingsPath(caller Caller) string {
+	if caller == CallerCloudAgent {
+		return "MaClaw 设置 → 云端 Agent"
+	}
+	return "MBot管理 → 设置 → 本地访问"
+}
+
+// whitelistHit reports whether the class names a target the person
+// already allowed for every caller: a folder inside the shared roots, or
+// a host that matched a shared rule. The class prefix is what CheckPath
+// and CheckNet computed, so the answer follows the same decision.
+func whitelistHit(class string) bool {
+	return strings.HasPrefix(class, "root:") || strings.HasPrefix(class, "netrule:")
+}
+
+// accessFor returns the caller's access for one kind of resource.
+func (a *Agent) accessFor(s Settings, caller Caller, kind string) AccessMode {
+	if kind == resourceNetwork {
+		return s.NetworkAccess(string(caller))
+	}
+	return s.FileAccess(string(caller))
+}
+
+// whitelistFor turns an "always allow" answer into the shared-whitelist
+// entry it implies. A folder outside the allowed roots becomes a root; a
+// network target becomes an allowed host. A target that is already a root
+// or a rule needs no entry.
+func whitelistFor(class string, p Prompt) WhitelistEntry {
+	switch {
+	case strings.HasPrefix(class, "path:"):
+		return WhitelistEntry{Path: strings.TrimSpace(p.Target), Write: strings.Contains(class, ":write:")}
+	case strings.HasPrefix(class, "net:"):
+		return WhitelistEntry{Host: strings.TrimSpace(p.Target)}
+	}
+	return WhitelistEntry{}
+}
 
 func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error {
 	s := a.settings()
+	caller := CallerOf(req.Caller)
+	// The caller's own switch comes first: a caller that is turned off is
+	// refused whatever the shared whitelist says. The whitelist says which
+	// resources the person opened; the caller bucket says who may use them.
+	switch req.Op {
+	case OpList, OpCheckRead, OpRead, OpCheckWrite, OpWrite, OpFetch, OpLanCopy, OpMCP:
+		if s.FileAccess(string(caller)) == AccessModeDenied {
+			return errCallerDenied(caller, "files")
+		}
+	case OpCheckDial, OpDial:
+		if s.NetworkAccess(string(caller)) == AccessModeDenied {
+			return errCallerDenied(caller, "local resources")
+		}
+	}
 	switch req.Op {
 	case OpPing:
 		return WriteLine(stream, Response{OK: true, Summary: a.summary(s, req)})
@@ -307,7 +397,11 @@ func (a *Agent) mcp(ctx context.Context, stream net.Conn, req Request) error {
 }
 
 func (a *Agent) summary(s Settings, req Request) *Summary {
+	caller := CallerOf(req.Caller)
 	out := &Summary{FilesEnabled: s.FilesEnabled, NetworkEnabled: s.NetworkEnabled, MaxTransferMB: s.MaxTransferMB, OS: runtime.GOOS, TunnelIdleMinutes: s.TunnelIdleMinutes, Permission: s.Permission}
+	out.Caller = string(caller)
+	out.FilePermission = string(s.FileAccess(string(caller)))
+	out.NetworkPermission = string(s.NetworkAccess(string(caller)))
 	if s.FilesEnabled {
 		for _, r := range s.Roots {
 			out.Roots = append(out.Roots, Entry{Name: r.Path, Dir: true, Write: r.Write})
@@ -336,7 +430,7 @@ func (a *Agent) list(ctx context.Context, stream net.Conn, s Settings, req Reque
 	if !info.IsDir() {
 		return &Err{Code: CodeInvalid, Message: d.Resolved + " is a file, not a folder"}
 	}
-	if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "list", Target: d.Resolved, Outside: d.Outside}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "list", Target: d.Resolved, Outside: d.Outside}); err != nil {
 		return err
 	}
 	items, err := os.ReadDir(d.Resolved)
@@ -382,7 +476,7 @@ func (a *Agent) read(ctx context.Context, stream net.Conn, s Settings, req Reque
 	if info.Size() > s.MaxBytes() {
 		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("%s is %s, above the %d MB limit set on this computer", d.Resolved, HumanSize(info.Size()), s.MaxTransferMB)}
 	}
-	if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
 		return err
 	}
 	if req.Op == OpCheckRead {
@@ -453,7 +547,7 @@ func (a *Agent) write(ctx context.Context, stream net.Conn, s Settings, req Requ
 	if req.Size < 0 || req.Size > s.MaxBytes() {
 		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the file is %s, above the %d MB limit set on this computer", HumanSize(req.Size), s.MaxTransferMB)}
 	}
-	if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: req.Remote, Outside: d.Outside, Size: req.Size}); err != nil {
 		return err
 	}
 	if req.Op == OpCheckWrite {
@@ -500,7 +594,7 @@ func (a *Agent) dial(ctx context.Context, stream net.Conn, s Settings, req Reque
 	}
 	target := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
 	if !d.Allowed {
-		if err := a.approve(ctx, s, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "network", Target: target, Private: d.Private, Local: d.Local}); err != nil {
+		if err := a.approve(ctx, s, CallerOf(req.Caller), resourceNetwork, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "network", Target: target, Private: d.Private, Local: d.Local}); err != nil {
 			return err
 		}
 	}

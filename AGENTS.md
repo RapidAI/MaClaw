@@ -646,6 +646,18 @@ router 才跟人说话）。
 - **观察名单是进程内的**：`BubaoCreateTask` / `BubaoSendTaskCommand` 登记，
   `BubaoStopTask` 注销（用户自己停掉的不用再汇报）。应用重启后名单清零，
   与板面本身也是会话级状态这件事一致。
+- **布宝归家**：从工作台点开的任务，agent 顶栏要留一条回去的路
+  （`AssistantBubaoReturn`：布宝头像 + 小屋图标，`task-bubao-return-btn`，
+  tooltip「布宝归家 · 返回布宝工作台」）。来路放在模块级 store
+  `layout/bubaoReturn.ts`：工作台是盖子、点开任务就卸载，面板是另一个组件，
+  两边没有一个共同父组件能存它。两个跳转口子（看板行的 `activate` 与汇报卡片的
+  `openReportTask`）都要 `noteBubaoReturnTask(path)`；路径先过标签页同一套
+  `normalizeProjectSessionPath`（折叠分隔符、去掉 `.`/`..`、规范盘符）再折
+  大小写，匹配当前 `activeTab.projectPath`，否则带 `..` 或重复分隔符的任务会
+  对不上。只有本地任务分支渲染，
+  `remoteChat` 与 warmup 分支没有。点按钮 = `clearBubaoReturnTask()` +
+  `EVENT_OPEN_BUBAO_WORKBENCH`；工作台从任何路径重新打开（宿主 `onOpen`）
+  也会清掉 —— 已经在布宝这边了，就不存在「归家」这条路。
 
 ## 布宝的自我改进：结果不达标就自己改 (guiapp)
 
@@ -2102,6 +2114,59 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   the receiving computer's guess writes only where nothing is on record. A
   note written here that then arrives again from a computer which cannot say
   where it was written keeps this computer.
+
+## 云端 Agent 本地桥 (corelib/localrelay + MaClawSrv/cloudagent + hub)
+
+- 云端 Agent（驻留在 maclawsrv 的 7×24 云端智能体）复用**同一座**本地桥：
+  `corelib/localrelay` 是共享内核（协议 / 策略 / 审批 / Broker），maclawsrv 侧
+  只有一个桥服务 `MaClawSrv/relayservice/`，MBot 与云端 Agent 是它的两个前端。
+  两侧不复制一份代码；工具面各有一份（参数不同：MBot 的 `local_computer` 带
+  `machine` 与容器语义），身份适配器可插拔
+  （`localrelay.Identity` / `StaticIdentity{Kind,ID,Name}`）。
+  `MaClawSrv` 是 package main，`MaClawSrv/cloudagent` 无法 import 它，所以共享服务
+  落成 MaClawSrv 下的独立包。
+- **调用方三态**（ask / full / denied，默认 ask）按调用方分桶：
+  `Settings.Callers[mbot|cloud-agent].{Files,Network}`。`Normalize()` 把旧的全局
+  `Permission` 回落给 mbot 桶，cloud-agent 缺项一律 ask（不继承 full）；写回时
+  `Callers["mbot"]` 与全局 `Permission` 双写，旧版 GUI 仍读到「完全访问」。
+  判定顺序只有一处实现：**三态先判** → denied 全拒（**含白名单命中**）→ full
+  放行 → ask 才看白名单。调用方闸门在 `Agent.handle`，白名单命中由 `approve`
+  依 class 前缀（`root:` / `netrule:`）判定。问档下白名单命中不再询问，
+  目录侧与主机侧一致。
+- **白名单是这台电脑共享的**：目录列表与主机列表不按调用方分桶，用户批准过的
+  目标自动沉淀进去，任何调用方命中即不再询问；调用方之间的隔离由「禁止」档
+  承担。
+- **SOCKS 不在三态里**：它由 Hub 侧**实例级能力位** `relay_socks_enabled` 控制，
+  默认关；能力位在 ping 电脑之前判定（fail fast），不因「完全控制」或白名单命中
+  而放行。开关 API 是 `POST /api/v1/cloud-agents/{id}/relay-socks`（仅 owner），
+  租户管理员保留全局关停权（`EffectiveLimits`）。云端 agent 的工具表在能力位
+  关闭时**不出现** `socks_open`。
+- **Hub 的云端 agent 入口**是 `POST /api/v1/cloud-agents/{id}/relay`：归属由服务端
+  `InstanceOwner` 解析，请求体里的 tenant_id / user_id 一律忽略；鉴权用 srv
+  admin secret（`SrvAuth`），非 node srv 限 loopback。
+- **工具列表构造阶段不许联网**：`MaClawSrv/cloudagent` 在构造工具列表时发起
+  Hub 调用会挤掉「第一条 Hub 调用必须是原请求」的断言（既有恢复用例守护）。
+  能力位探测因此分两半：`cloudSocksAllowed` 只读缓存，`cloudSocksRefresh` 由
+  runtime 心跳 tick 刷新（5 分钟缓存）。
+- **轮次开始前读检查点，提示词里不再碰数据库**
+  （`MaClawSrv/cloudagent/recovery.go`）：检查点在 `runSession` / `runCoding`
+  里**先读一次**、随 ctx 传进提示词（`withRecoveryNote`）。两个原因：book 只有
+  一条 sqlite 连接（`SetMaxOpenConns(1)`），提示词里再查会与这一轮其它写操作
+  抢连接；更要紧的是轮次的 start beat（`noteTurnStarted`）是异步的，beat 与模型
+  调用之间多一次数据库往返，慢 beat 会先取消这一轮 —— 表现为
+  `TestPulseHonorsHeartbeat/disabled` 的「session turn did not reach the model」。
+  检查点的读写都带 2 秒上限（`recoveryTimeout`）：检查点是加分项，不是轮次的前置。
+- **离线不重试**（R5）：人的电脑离线是常态，`relayFailure` 对
+  `CodeOffline` / `CodeTimeout` 直接给「挂起等用户上线，不要反复重试」的话术，
+  比原计划的「最多重试一次」更保守。
+- **SSH 走桥要注入拨号器**：`corelib/remote` 的 `SSHHostConfig.Dialer` 为 nil 时
+  直连；云端 agent 的 `bridgeDialer` 先直连（短超时）、失败且目标是内网才申请
+  per-host 隧道。`ssh.NewClientConn` 的 addr 仍传真实地址，host key 校验不退化；
+  模型只写真实 host / port，不需要改写成 127.0.0.1。
+- **隧道状态与实例无关**，持久化在 maclawsrv 数据目录
+  （`<rt.root>/relay/relay-tunnels.json`），重启后重铸授权再重建监听器；
+  `Restore` 要**先解析实例身份再重铸授权**，否则客户端拿不到实例 id，隧道会被
+  跳过。实例已消失的隧道直接 closed。
 
 ## 桌面任务台账：取消是请求，不是结局 (hub botmgmt + MaClawSrv)
 
@@ -4892,6 +4957,7 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - **桌面注册是客户端主动注册的，不再要人发注册码**：GUI 调 `POST /api/v1/bots/desktop-env/enroll`（机器鉴权），Hub 在这一次调用里内部签发并立即消费一次性码（`IssueDesktopEnvCodeBy` → `PostEdgeEnrollHandler`），**码不出 Hub**，所以自己的电脑不用再找管理员要码。账号只能是自己那个：Hub 把手打的帐号解析成 user id 再跟 principal 比，不是本人的就 403 `DESKTOP_ENV_ACCOUNT`，GUI 随即回退到 claim/verify（验证码流程）；Hub 还没有这个端点（老版本）时 GUI 收到 404 同样回退，行为与从前一致。
 - **粘贴注册码那条路留着**（跨 Hub、无法自动换取码时）：`POST /api/v1/edge/desktop-env/enroll` 先 `Peek` 读码的 device_kind，设备不匹配就**不烧码**，再 `Spend` + `IssueDesktopEnvCodeBy`（`hub/internal/httpapi/desktop_env_handler.go`）。
 - **电脑列表以 Hub 的帐号清单为准**：创建 bot 时能选的电脑来自 `GET /api/v1/bots/desktop-node`（GUI `GetDesktopEnvComputers`），那是**账号级**清单而不是这台机器装过什么——同帐号的另一台机器注册的私有桌面也在里面，所以别的机器上同帐号同样能选到。srv 那组也是 Hub 的清单（`ListDesktopNodes` 把 Hub 节点并进本地记录，本地文件只是缓存）。
+- **没有桌面的私有服务也要在账号清单里露面**：私有云端服务（只有 srv、没有 desktopd）不产生桌面服务记录，所以它从来不在那份清单里，账号看着是空的；管理员在节点设置里把「使用范围」改成独享也是空操作（`SetNodeServersOwner` 只改写该节点**已有**的桌面服务记录，没有就静默返回 nil）。现在账号清单额外带上自己名下没有桌面记录的节点并标 `no_desktop`：电脑列表跳过它，创建 bot 的界面（GUI `GetSelfDesktopServices`）把它列成「无画面」的**不可选**行——`LanDesktopAvailable` 要求节点自己有 desktopd，没有画面的服务不能当 bot 的运行位置，硬选只会被 Hub 拒（`NODE_DESKTOP_UNAVAILABLE`）。GUI 侧不许把 `no_desktop` 节点收编成桌面记录（`adoptHubDesktopNodes` 跳过它），否则会出现一台没有画面的「电脑」卡片。管理员改「使用范围」时，若该节点没有桌面服务记录，Hub 回 `warning_code=NODE_WITHOUT_DESKTOP`，后台把它 toast 出来，不再静默保存。
 - macOS 本机与 iOS 模拟器**各自算一台独立电脑** = 两个 Hub 节点（各自凭据/端口/隧道/节点名）：节点名 = 机器名，模拟器那台 = `<机器名> · iOS 模拟器`（≤80 字符）。
 - **界面按平台渲染，不许在 Windows 上出现 macOS/iOS 模拟器字样**：只有 macOS 有两台电脑可选（本机 + 模拟器），其它平台的「电脑」只有一台（`desktopEnvHubKind` 把非 Mac 的本机屏幕映射成空设备种类，Hub 侧因此没有设备种类），选择器就只写「这台电脑」且不给勾选框——勾掉它后端仍会注册本机屏幕，给一个骗人的开关比不给更糟。状态卡里的设备名同理：macOS 叫「macOS 电脑」，其它平台叫「本机屏幕」。平台来自 `DesktopEnvStatus.OS`（= `runtime.GOOS`），前端一律按 `status.os === 'darwin'` 分支。
 - **srv 与电脑解耦**：bot 的 agent 跑在云端或私有 srv 上，电脑只提供画面。字段是 `Bot.ComputerNodeID`（JSON `computer_node_id`），和 `node_id`（srv/节点）不是一回事；`botmgmt.desktopComputerFor` 优先用 `bot.ComputerNodeID` 选画面来源，`botmgmt.CreateBotForUserDesktopKindWithComputer` / GUI `CreateDesktopBotWithComputerChoice` 走这条路径，自带电脑时跳过 `CloudDesktopAssigned` 检查。
