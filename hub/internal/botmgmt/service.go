@@ -467,6 +467,11 @@ type Service struct {
 	// deleted once it is acked, so this ledger is what keeps the same run
 	// from being delivered twice. Guarded by mu.
 	desktopServerRunClaims map[string]time.Time
+	// desktopReadmitCounts counts how often one run was read back from
+	// MaClawSrv with no ledger entry to answer from. A run that ended
+	// without a result used to be read again and again — 123 times for
+	// Bot 2's cancelled test run (2026-12-07) — so the count is capped.
+	desktopReadmitCounts map[string]int
 	// desktopReconcileMu guards desktopReconcileAt, the last time this Hub
 	// probed MaClawSrv for finished runs it never admitted. The delivery
 	// poll runs often; the probe must not follow every poll.

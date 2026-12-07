@@ -8,6 +8,9 @@ import { DialogProvider } from '../components/CustomDialog'
 import { SidebarTaskManagement } from '../components/layout/SidebarTaskManagement'
 import { BubaoWorkbenchHost } from '../components/layout/BubaoWorkbenchHost'
 import { EVENT_OPEN_BUBAO_WORKBENCH } from '../constants/events'
+import { applyStewardTaskStatus, attachStewardProjectPath, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
+import { appendBubaoChatMessage } from '../components/layout/bubaoChat'
+import { bumpBubaoUnread } from '../components/layout/bubaoUnread'
 
 const keptTask = {
     id: 'task-kept',
@@ -30,11 +33,94 @@ const resumeCatalog = new URLSearchParams(window.location.search).get('resume') 
 // ?lang= overrides the preview's interface language (zh default) so the
 // steward replies can be checked in en without the product app.
 const previewLang = new URLSearchParams(window.location.search).get('lang') || 'zh'
+// ?fontsize= previews the chat-font setting (12–24, the agent transcript's
+// slider). The whole workbench scales with it; omit for the 14 default.
+const previewFontSize = Number(new URLSearchParams(window.location.search).get('fontsize')) || undefined
+
+
+/** Seed a few steward rows so the board renders with real content. The
+ * preview only needs the shape, not the backend. */
+function seedPreviewBoard() {
+    const now = Date.now();
+    const seeds: Array<{ plan: StewardPlan; path?: string; status?: string; ago: number; files?: StewardFile[] }> = [
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把知识库同步脚本跑一遍，确认新增的验证用例都通过',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '知识库同步脚本',
+            },
+            path: 'D:/work/tasks/kb', status: '进行中', ago: 8 * 60 * 60 * 1000,
+            files: [
+                { name: '同步脚本说明.pdf', kind: 'document' },
+                { name: '流程图.png', kind: 'image' },
+            ],
+        },
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '补一条校验用例，覆盖重复导入的场景',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '补充校验用例',
+            },
+            path: 'D:/work/tasks/kb', status: '待处理', ago: 25 * 60 * 1000,
+        },
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把上一次的同步步骤跑完',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '同步步骤收尾',
+            },
+            path: 'D:/work/tasks/kb', status: '已完成', ago: 2 * 24 * 60 * 60 * 1000,
+        },
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '排查 bot 7 的网络连接问题',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: 'bot 7 网络排查',
+            },
+            path: 'D:/work/tasks/bot7', status: '进行中', ago: 3 * 60 * 60 * 1000,
+        },
+        {
+            plan: {
+                kind: 'schedule', needsConfirm: false, goal: '每天整理周报', hostAuthored: false,
+                reply: '', mode: 'chat', location: '', name: '每天整理周报', hour: 8, minute: 30,
+            },
+            status: '待处理', ago: 60 * 60 * 1000,
+        },
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把 GUI 样式整理一遍，收敛重复的规则',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: 'GUI 样式整理',
+            },
+            path: 'D:/work/tasks/gui', status: '已完成', ago: 26 * 60 * 60 * 1000,
+        },
+    ];
+    for (const seed of seeds) {
+        const result = commitStewardPlan(seed.plan, { confirmed: true, files: seed.files ?? [] });
+        const task = result.task;
+        if (!task) continue;
+        // The row was arranged when the plan was committed; the preview pushes
+        // the timestamps back so the board shows real relative times. This has
+        // to happen before the path/status helpers run: those replace the row
+        // with a copy, so a later write would land on a stale object.
+        task.recency = now - seed.ago;
+        if (seed.path) attachStewardProjectPath(task.id, seed.path);
+        if (seed.status) applyStewardTaskStatus(task.id, seed.status);
+    }
+}
 
 function Preview() {
     useEffect(() => {
         const timer = window.setTimeout(() => {
+            seedPreviewBoard()
+            // ?chat=1：给聊天区放一点消息和归档，视觉验证清屏按钮与
+            // 「查看历史消息」横条/对话框。默认不开，保持干净的首次观感。
+            if (new URLSearchParams(window.location.search).get('chat') === '1') {
+                appendBubaoChatMessage('user', '帮我把昨天的实验数据整理成周报')
+                appendBubaoChatMessage('assistant', '好，我先看一下数据目录的结构，再整理成周报。\n\n**要点**：\n- 先核对文件\n- 再汇总成表格')
+                for (let i = 0; i < 45; i++) appendBubaoChatMessage('assistant', `更早的填充消息 ${i}`)
+            }
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH))
+            // ?unread=N：给侧边栏布宝按钮放一个未读角标，视觉验证角标的
+            // 位置、配色和 9+ 封顶。种子要放在打开事件之后 —— 打开工作台
+            // 会把未读归零。
+            const unread = Number(new URLSearchParams(window.location.search).get('unread')) || 0
+            for (let i = 0; i < unread; i += 1) bumpBubaoUnread()
         }, 50)
         return () => window.clearTimeout(timer)
     }, [])
@@ -67,6 +153,7 @@ function Preview() {
                             underlyingTabId={keptTask.project_path}
                             tasks={resumeCatalog}
                             savedPet={{ skin: 'penguin', enabled: false }}
+                            chatFontSize={previewFontSize}
                             onOpenTask={() => {}}
                         />
                     </div>

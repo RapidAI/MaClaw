@@ -1167,6 +1167,14 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	run.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	msg.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	run.WaitingForUser = true
+	// A round that reported no change has nothing to say. The bookkeeping
+	// above still stands — the run produced no evidence, so the commitment
+	// is not verified — but the words must not be built from it. The
+	// verification notice attached to a silent round is what carried the
+	// machine token into the chat (2026-12-07, Bot 9).
+	if commitmentSilentMessage(msg) {
+		return
+	}
 	notice := "这件还不能确认已经完成：系统没有拿到可核验的结果证据，不能只凭执行自述视为完成。"
 	msg.Content = prependCommitmentVerificationNotice(msg.Content, notice)
 	if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
@@ -1245,6 +1253,67 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 	return "任务状态有更新。"
 }
 
+// commitmentSilentToken is the word a watcher turn uses to say "nothing
+// new to report". It is a machine signal, not a sentence for the person.
+//
+// The long-job watcher drops it on its own delivery path (MaClawSrv's
+// desktopLongJobWatchReply), but the commitment notice is a SEPARATE
+// channel: the watcher turn is also a commitment run, so this path queues
+// its reply as a user-visible notice. Without this filter the token
+// reached the chat verbatim, next to the verification notice, and the
+// person read a machine word as an answer (2026-12-07, Bot 9).
+const commitmentSilentToken = "NO_UPDATE"
+
+// commitmentNotificationIsSilent reports whether a body is only the machine
+// silent token. A body that also carries a sentence for the person is not
+// silent: the sentence is what the person must read, and it must keep its
+// verification notice.
+func commitmentNotificationIsSilent(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.TrimSpace(line) != commitmentSilentToken {
+			return false
+		}
+	}
+	return true
+}
+
+// commitmentNotificationBody drops the machine token from a notice body. A
+// watcher round answers a sweep with that word and drops it on its own
+// delivery path; the commitment notice is a separate channel, and the token
+// reached the chat there verbatim (2026-12-07, Bot 9). A body that was only
+// the token has nothing left to say, so it is not queued at all.
+func commitmentNotificationBody(body string) (string, bool) {
+	lines := strings.Split(body, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == commitmentSilentToken {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	cleaned := strings.TrimSpace(strings.Join(kept, "\n"))
+	return cleaned, cleaned != ""
+}
+
+// commitmentSilentMessage reports whether the round's own words are only the
+// machine token. Such a round reported no change; it has nothing to say.
+func commitmentSilentMessage(msg *Message) bool {
+	if msg == nil {
+		return false
+	}
+	if commitmentNotificationIsSilent(msg.Content) {
+		return true
+	}
+	return commitmentNotificationIsSilent(msg.Metadata["send_to_user"])
+}
+
 // queueCommitmentRunNotification writes the user-visible delivery fact before
 // trying to deliver it. If the run already committed an assistant report, the
 // outbox row is still useful as the durable receipt pointer; delivery then
@@ -1283,8 +1352,8 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	if !notify {
 		return
 	}
-	body := commitmentNotificationText(s.store, c, run)
-	if strings.TrimSpace(body) == "" {
+	body, keep := commitmentNotificationBody(commitmentNotificationText(s.store, c, run))
+	if !keep {
 		return
 	}
 	payload := `{"run_id":` + quoteJSON(run.ID) + `,"assistant_message_id":` + quoteJSON(run.AssistantMessageID) + `,"instance_id":` + quoteJSON(run.InstanceID) + `,"task_outcome":` + quoteJSON(run.Metadata[TaskOutcomeKey]) + `}`

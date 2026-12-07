@@ -979,8 +979,28 @@ func (s *HTTPServer) handleListRunSupplements(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// handleCancelRun stops a run. The reason is optional — a client with
+// nothing to say about the stop sends no body at all — and it is what the
+// reader gets instead of a bare "run cancelled" (2026-12-07, Bot 2's
+// cancelled test run reached nobody). A malformed body does not block the
+// stop: the run is stopped without the reason, which is still better than a
+// run that keeps going.
 func (s *HTTPServer) handleCancelRun(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
-	out, err := s.svc.CancelRun(r.Context(), p, r.PathValue("instanceId"), r.PathValue("runId"))
+	reason := ""
+	if r.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
+			var in struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				log.Printf("[http] cancel run %s: unreadable reason body: %v", r.PathValue("runId"), err)
+			} else {
+				reason = strings.TrimSpace(in.Reason)
+			}
+		}
+	}
+	out, err := s.svc.CancelRunWithReason(r.Context(), p, r.PathValue("instanceId"), r.PathValue("runId"), reason)
 	if err != nil {
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return

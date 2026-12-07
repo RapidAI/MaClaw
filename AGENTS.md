@@ -591,6 +591,62 @@
   (`joinCodingUnderstandingAndBody`), so that analysis stays on screen when
   「## 需要确认执行计划」 arrives.
 
+## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
+
+布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要
+主动汇报，而不是建完就不管。对标 hub 侧的
+`hub/internal/botmgmt/desktop_task_patrol.go`（watcher 报给 router，
+router 才跟人说话）。
+
+- **watcher 在后端**（`guiapp/bubao_watch.go`，10s 轮询），不在前端：工作台
+  盖子关掉时 `BubaoWorkbench` 整个不挂载，前端轮询会跟着停——那正是
+  「不管了」的根源。后端 watcher 与盖子无关。
+- **权威状态是 MCP 任务视图**（`mcpGetTask` → `mcpTaskView.Status`），
+  不是前端 catalog 的 `has_output` 猜测。
+- **停滞不另设时钟**：MCP 自己有 30 分钟看门狗（`mcpRunStallWindow`），
+  它把那种轮次判成 failed、错误文本是 `errMCPRunStalled`；布宝按这个
+  权威结论说「没有进展」（reason=stalled），不自己再跑一个计时器跟它
+  对着干。
+- **running 不报**：还在跑不是结局，板面本来就写着「进行中」。
+- **去重**：同一 run + 同一 reason 只报一次；换一轮（RunID 变了）是一件
+  新的事。后端按 `runID|reason` 去重，前端再按 `path|runId|reason`
+  二次去重（`applyStewardReport`），双保险防刷屏。
+- **安静期 60s**（`bubaoWatchQuietAfter`）：刚建的任务先不说「在等你」
+  （用户就在旁边看着，那是噪音）。安静期只推迟不取消：60s 后还在等，
+  才报一次。这与 MBot 的「silent raise 才值得再提」是同一个取舍。
+- **汇报通道是布宝自己的**：板面状态行（已完成/需要处理/已取消）+ 工作台
+  聊天气泡（`data-testid="bubao-report"`、`data-reason`）。**不弹系统
+  托盘气泡**：完成本身已经走过 `mirrorMCPFinal → emitAIAssistantResponse
+  → notifyTaskResponseTray`，再弹一次就是同一件事打扰用户两次。真正缺
+  通知的是失败/停滞（托盘路径受 `shouldTrayNotify` 限制，窗口在前台时
+  不弹；`resp == nil` 的失败轮次更是完全没有托盘提示），由前端在盖子
+  关着的时候（宿主的 open=false）补一条应用内 toast（`useOptionalToast`，
+  没有 ToastProvider 时静默跳过）。盖子开着时不再弹提示：布宝在聊天里
+  说这句话就够了，两边都响就是同一件事敲两次门。注意 AI 标签页被隐藏
+  时盖子仍然算「开着」（App.tsx 用 hidden 保留挂载），那种情况下不弹
+  提示，汇报留在板面和聊天里等用户回来。
+- **事件名双侧同步**：`bubao:task-status` 必须同时出现在 `guiapp/events.go`
+  与 `guiapp/frontend/src/constants/events.ts`，少一边就静默失效。
+- **监听挂在宿主**（`BubaoWorkbenchHost`），不挂在 `BubaoWorkbench`：后者
+  随盖子卸载，挂在它上面的监听会跟着一起消失，汇报就没人接了。
+- **汇报积压在模块级**（`bubaoSteward.ts` 的 `reports` / `pendingReports`）：
+  盖子关着的时候组件不挂载，那段时间跑完的任务不能跟着界面一起没了。
+  聊天消息本身也在模块级 store（`bubaoChat.ts`），盖子重开还在。
+- **未读角标也在模块级**（`bubaoUnread.ts`）：侧边栏布宝按钮右上角的未读数字
+  不能放组件里 —— 侧边栏面板会随窗口形态重挂，组件本地的 state 跟着丢就再也
+  不会回来。计数规则：**盖子开着的时候布宝在聊天里自己说，用户正看着，不算
+  未读；盖子关着的时候来的汇报才计一条**。打开工作台即归零
+  （`BubaoWorkbenchHost` 收到 `EVENT_OPEN_BUBAO_WORKBENCH` 时清零）。
+  重复投递的同一条汇报不重复计数：`acceptStewardReport` 一次就回答
+  「收下没有、是不是新的」，别把它拆成两次调用 —— 顺序一颠倒，角标会静默地
+  再也不涨。样式沿用铃铛那套（`.mc-workbench-status-bell__badge`）：红底白字、
+  14px 圆角胶囊，超过 9 显示 `9+`；角标本体 `aria-hidden`，条数走按钮的
+  `aria-label` / `title` 播报。视觉验证走
+  `bubao-workbench-preview.html?unread=N`。
+- **观察名单是进程内的**：`BubaoCreateTask` / `BubaoSendTaskCommand` 登记，
+  `BubaoStopTask` 注销（用户自己停掉的不用再汇报）。应用重启后名单清零，
+  与板面本身也是会话级状态这件事一致。
+
 ## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
 
 用户定案的样式（2026-12-05，按 MiniMax Code 截图改造，覆盖**所有**界面的

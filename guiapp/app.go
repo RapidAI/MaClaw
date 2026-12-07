@@ -3436,6 +3436,10 @@ func (a *App) finishDomReady(ctx context.Context) {
 	// Always arm the loop: each attempt re-reads check_update_on_startup so
 	// enabling/disabling mid-session takes effect without a restart.
 	a.startBackgroundUpdateChecks()
+	// 布宝 watches the tasks it arranged. The watcher has to run whether or
+	// not the workbench cover is open: a task that finishes while the cover
+	// is closed still has to be reported.
+	a.startBubaoWatch()
 	// Startup may begin maximised (low-res policy). Clamp after first paint so
 	// Win10 frameless windows do not sit under the taskbar.
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)
@@ -3892,6 +3896,7 @@ func (a *App) shutdown(ctx context.Context) {
 	abandonDesktopSurface()
 	a.stopCompanionGroupInviteWatch()
 	a.stopFileCompanionNotificationWatch()
+	a.stopBubaoWatch()
 	a.stopFileCompanionShareDiscussionWatch()
 	closeKnowledgeEmbeddingRefresh()
 	a.stopKnowledgeFolderWatch()

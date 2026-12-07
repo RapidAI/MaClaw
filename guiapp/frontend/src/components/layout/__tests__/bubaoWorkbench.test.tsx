@@ -5,12 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DialogProvider } from '../../CustomDialog';
-import { EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
+import { ToastProvider } from '../../Toast';
+import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { LEGACY_TASK_LIST_ORDER_STORAGE_KEY } from '../SidebarTaskManagement';
 import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
+import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
-import { resetStewardForTests, type BubaoProfileRef, type BubaoProviderRef } from '../bubaoSteward';
+import { applyStewardReport, parseStewardReport, resetStewardForTests, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
+import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
+import { resetBubaoUnreadForTests } from '../bubaoUnread';
+import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
+import { isWindowDragArmTarget } from '../../../utils/windowDrag';
 
 // The suite registers these matchers through expect.extend below; declare them
 // so tsc (npm run build) sees the augmented Assertion instead of TS2339.
@@ -28,6 +34,7 @@ const {
     bubaoCreateTaskMock,
     bubaoStopTaskMock,
     bubaoSendCommandMock,
+    bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
     resolveBubaoModelMock,
     saveConfigMock,
@@ -35,10 +42,12 @@ const {
     pauseScheduledTaskMock,
     cancelSessionMock,
     selectAIAssistantFilesMock,
+    fileTypeIconMock,
     createDesktopBotMock,
     createCloudAgentMock,
     toolsCallMock,
     localRelayMCPMock,
+    speakBubaoMessageMock,
     eventsEmitMock,
     eventsOnMock,
     getPanelMock,
@@ -52,6 +61,7 @@ const {
     bubaoCreateTaskMock: vi.fn(),
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
+    bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
     resolveBubaoModelMock: vi.fn(),
     saveConfigMock: vi.fn(),
@@ -59,12 +69,14 @@ const {
     pauseScheduledTaskMock: vi.fn(),
     cancelSessionMock: vi.fn(),
     selectAIAssistantFilesMock: vi.fn(),
+    fileTypeIconMock: vi.fn(),
     createDesktopBotMock: vi.fn(),
     createCloudAgentMock: vi.fn(),
     toolsCallMock: vi.fn(),
     localRelayMCPMock: vi.fn(),
+    speakBubaoMessageMock: vi.fn(),
     eventsEmitMock: vi.fn(),
-    eventsOnMock: vi.fn(() => vi.fn()),
+    eventsOnMock: vi.fn((..._args: unknown[]) => vi.fn()),
     getPanelMock: vi.fn(),
     loadConfigMock: vi.fn(),
     listExpertsMock: vi.fn(),
@@ -133,12 +145,15 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     PauseScheduledTask: (...args: unknown[]) => pauseScheduledTaskMock(...args),
     CancelAIAssistantSessionForSession: (...args: unknown[]) => cancelSessionMock(...args),
     SelectAIAssistantFiles: (...args: unknown[]) => selectAIAssistantFilesMock(...args),
+    AIAssistantFileTypeIconDataURL: (...args: unknown[]) => fileTypeIconMock(...args),
     CreateDesktopBot: (...args: unknown[]) => createDesktopBotMock(...args),
     toolsCall: (...args: unknown[]) => toolsCallMock(...args),
     localRelayMCP: (...args: unknown[]) => localRelayMCPMock(...args),
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
+    BubaoComposeReply: (...args: unknown[]) => bubaoComposeReplyMock(...args),
+    SpeakBubaoMessage: (...args: unknown[]) => speakBubaoMessageMock(...args),
     SetBubaoPetWorking: (...args: unknown[]) => setBubaoPetWorkingMock(...args),
     ResolveBubaoAssistantModel: (...args: unknown[]) => resolveBubaoModelMock(...args),
     GetMaclawLLMProfilePanelState: (...args: unknown[]) => getPanelMock(...args),
@@ -149,7 +164,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
 
 vi.mock('../../../../wailsjs/runtime', () => ({
     EventsEmit: (...args: unknown[]) => eventsEmitMock(...args),
-    EventsOn: (..._args: unknown[]) => eventsOnMock(),
+    EventsOn: (...args: unknown[]) => eventsOnMock(...args),
     EventsOff: vi.fn(),
 }));
 
@@ -207,16 +222,19 @@ const panelState = {
 
 function renderDesk(extra?: {
     underlyingTabId?: string | null;
+    activeTabKey?: string;
     catalog?: BubaoCatalogTask[];
     livePaths?: readonly string[];
     savedPet?: BubaoSavedPet;
     profile?: BubaoProfileRef | null;
     providers?: BubaoProviderRef[];
     availability?: string;
+    defaultOpen?: boolean;
 }) {
     const onOpenTask = vi.fn();
     const state = {
         underlyingTabId: extra?.underlyingTabId ?? keptTask.project_path,
+        activeTabKey: extra?.activeTabKey,
         catalog: extra?.catalog ?? [keptTask],
         livePaths: extra?.livePaths,
         sidebarTasks: [keptTask],
@@ -224,6 +242,7 @@ function renderDesk(extra?: {
         profile: extra?.profile,
         providers: extra?.providers,
         availability: extra?.availability,
+        defaultOpen: extra?.defaultOpen,
     };
     function Desk() {
         return (
@@ -248,12 +267,14 @@ function renderDesk(extra?: {
                 <BubaoWorkbenchHost
                     lang="zh"
                     underlyingTabId={state.underlyingTabId}
+                    activeTabKey={state.activeTabKey}
                     tasks={state.catalog}
                     livePaths={state.livePaths}
                     savedPet={state.savedPet}
                     profile={state.profile}
                     providers={state.providers}
                     availability={state.availability}
+                    defaultOpen={state.defaultOpen}
                     onOpenTask={onOpenTask}
                 />
             </DialogProvider>
@@ -331,6 +352,10 @@ async function taskByGoal(goal: string): Promise<HTMLElement> {
 describe('布宝工作台', () => {
     beforeEach(() => {
         resetStewardForTests();
+        // 聊天 store 是模块级状态（bubaoChat.ts），跨用例共享。
+        resetBubaoChatForTests();
+        // 未读角标的计数同样是模块级状态（bubaoUnread.ts），跨用例共享。
+        resetBubaoUnreadForTests();
         voiceHandlers.length = 0;
         voiceOptions.length = 0;
         voiceToggle.mockReset();
@@ -340,6 +365,11 @@ describe('布宝工作台', () => {
         bubaoStopTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'cancelled', name: 'made', task_id: 'task-made' });
         bubaoSendCommandMock.mockReset();
         bubaoSendCommandMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        bubaoComposeReplyMock.mockReset();
+    // 没有模型时后端回空：宿主那句留在屏幕上，不动。
+    bubaoComposeReplyMock.mockResolvedValue({ reply: '', source: 'template' });
+    speakBubaoMessageMock.mockReset();
+        window.localStorage.removeItem(BUBAO_VOICE_STORAGE_KEY);
         setBubaoPetWorkingMock.mockReset();
         setBubaoPetWorkingMock.mockResolvedValue(undefined);
         resolveBubaoModelMock.mockReset();
@@ -353,6 +383,11 @@ describe('布宝工作台', () => {
         cancelSessionMock.mockResolvedValue('');
         selectAIAssistantFilesMock.mockReset();
         selectAIAssistantFilesMock.mockResolvedValue([]);
+        // A shell lookup must not answer from an earlier test's cache: the
+        // shared attachment cache keeps one entry per extension across cases.
+        fileTypeIconMock.mockReset();
+        fileTypeIconMock.mockRejectedValue(new Error('no shell icon in tests'));
+        resetAttachmentFileTypeIconCacheForTests();
         createDesktopBotMock.mockReset();
         createCloudAgentMock.mockReset();
         toolsCallMock.mockReset();
@@ -373,6 +408,8 @@ describe('布宝工作台', () => {
     afterEach(() => {
         cleanup();
         resetStewardForTests();
+        resetBubaoChatForTests();
+        resetBubaoUnreadForTests();
         resetCloudTaskPlaceForTests();
         resetCloudAgentsEnabledForTests();
         resetCloudAssistantForTests();
@@ -475,6 +512,62 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-model', 'auto');
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-fallback', 'false');
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-official', 'true');
+    });
+
+    it('paints the picked attachments with the shell icon for their type and keeps the name', async () => {
+        renderDesk();
+        await openWorkbench();
+        fileTypeIconMock.mockImplementation(async (path: string) => {
+            if (path === 'D:\\materials\\brief.pdf') return 'data:image/png;base64,SHELLPDF';
+            if (path === 'D:\\materials\\shot.png') return 'data:image/png;base64,SHELLPNG';
+            throw new Error(`unexpected path ${path}`);
+        });
+        selectAIAssistantFilesMock.mockResolvedValueOnce(['D:\\materials\\brief.pdf', 'D:\\materials\\shot.png']);
+        fireEvent.click(screen.getByTestId('bubao-file'));
+        const chips = await screen.findAllByTestId('bubao-attachment');
+        expect(chips.map((node) => node.textContent || '')).toEqual([
+            expect.stringContaining('brief.pdf'),
+            expect.stringContaining('shot.png'),
+        ]);
+        // The icons come from the shell per file type, keyed by the picker path.
+        const icons = await screen.findAllByTestId('bubao-attachment-icon');
+        expect(icons.map((node) => (node as HTMLImageElement).getAttribute('src'))).toEqual([
+            'data:image/png;base64,SHELLPDF',
+            'data:image/png;base64,SHELLPNG',
+        ]);
+        for (const icon of icons) {
+            expect(icon.className).toContain('bubao-file-icon');
+            expect(icon.getAttribute('alt')).toBe('');
+        }
+        // Hovering the name tells the full path the chip stands for.
+        expect((chips[0].querySelector('span') as HTMLElement).title).toBe('D:\\materials\\brief.pdf');
+    });
+
+    it('falls back to the extension letter badge when the shell has no association', async () => {
+        renderDesk();
+        await openWorkbench();
+        // The default beforeEach mock rejects: no shell answer for anything.
+        selectAIAssistantFilesMock.mockResolvedValueOnce(['D:\\materials\\brief.pdf']);
+        fireEvent.click(screen.getByTestId('bubao-file'));
+        await screen.findByTestId('bubao-attachment');
+        const badge = await screen.findByTestId('bubao-attachment-badge');
+        expect(badge.textContent).toBe('PDF');
+        expect(screen.queryByTestId('bubao-attachment-icon')).toBeNull();
+        // The chip still names the file while the icon is being resolved.
+        expect(screen.getByTestId('bubao-attachment').textContent).toContain('brief.pdf');
+    });
+
+    it('downgrades to the letter badge when the shell icon cannot be decoded', async () => {
+        renderDesk();
+        await openWorkbench();
+        fileTypeIconMock.mockResolvedValue('data:image/png;base64,BROKEN');
+        selectAIAssistantFilesMock.mockResolvedValueOnce(['D:\\materials\\brief.pdf']);
+        fireEvent.click(screen.getByTestId('bubao-file'));
+        const icon = await screen.findByTestId('bubao-attachment-icon');
+        fireEvent.error(icon);
+        const badge = await screen.findByTestId('bubao-attachment-badge');
+        expect(badge.textContent).toBe('PDF');
+        expect(screen.queryByTestId('bubao-attachment-icon')).toBeNull();
     });
 
     it('lands recognized speech in the draft and does not send it', async () => {
@@ -913,6 +1006,104 @@ describe('布宝工作台', () => {
         expect(setBubaoPetWorkingMock).not.toHaveBeenCalled();
     });
 
+    it('lets the title bar drag the window but keeps the close button out of it', async () => {
+        renderDesk();
+        const cover = await openWorkbench();
+        const bar = cover.querySelector<HTMLElement>('.bubao-chat__bar');
+        expect(bar).toBeTruthy();
+        expect(bar!.hasAttribute('data-window-drag')).toBe(true);
+        expect(bar!.style.getPropertyValue('--wails-draggable')).toBe('drag');
+        expect(bar!.style.getPropertyValue('user-select')).toBe('none');
+        // The heading and avatar arm the native move; the close button is a
+        // plain control inside the region, so clicking it never drags.
+        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByRole('heading', { level: 1 }))).toBe(true);
+        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-close'))).toBe(false);
+        // Both bar controls override the inherited CSS drag var for the
+        // macOS/Linux path, where computed style inherits from the region.
+        for (const testid of ['bubao-voice-toggle', 'bubao-clear', 'bubao-close']) {
+            const control = within(bar as HTMLElement).getByTestId(testid) as HTMLElement;
+            expect(control.style.getPropertyValue('--wails-draggable')).toBe('no-drag');
+        }
+    });
+
+    it('retires the cover when another tab activates underneath it', async () => {
+        const desk = renderDesk({ activeTabKey: 'expert-a|' });
+        await openWorkbench();
+        // Re-reporting the same identity is not a tab activation.
+        desk.updateDesk({ activeTabKey: 'expert-a|' });
+        expect(screen.queryByTestId('bubao-cover')).not.toBeNull();
+        // A sidebar row click switches the visible tab under the cover; the
+        // cover must retire or that task opens invisibly underneath.
+        desk.updateDesk({ activeTabKey: '|D:/work/tasks/other' });
+        await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
+    });
+
+    it('retires the cover when the new-task wizard opens over it', async () => {
+        renderDesk();
+        await openWorkbench();
+        // The wizard is a screen inside the panel; under this cover it would
+        // be invisible, so the cover steps aside instead.
+        act(() => { window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD)); });
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+    });
+
+    it('opens by default at startup and retires when a tab activates underneath', async () => {
+        // 启动默认盖子在布宝工作台上：不等侧边栏按钮，挂载即打开。
+        const desk = renderDesk({ defaultOpen: true });
+        expect(screen.getByTestId('bubao-cover')).not.toBeNull();
+        // 盖子底下的任务页签被激活（比如启动恢复了上次的任务）—— 与
+        // 事件打开的盖子同一条让位规则，不能把任务藏在自己身后。
+        desk.updateDesk({ activeTabKey: '|D:/work/tasks/other' });
+        await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
+    });
+
+    it('stays closed once the default cover is dismissed', () => {
+        const desk = renderDesk({ defaultOpen: true });
+        fireEvent.click(screen.getByTestId('bubao-close'));
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        // 之后的普通重渲染（任务列表刷新等）不得把盖子重新盖上：
+        // 「默认」只管这一次启动。
+        desk.updateDesk({});
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+    });
+
+    it('starts voice readback on, persists an off choice, and reopens with it', async () => {
+        renderDesk();
+        await openWorkbench();
+        const toggle = screen.getByTestId('bubao-voice-toggle');
+        expect(toggle).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-pressed', 'false');
+        expect(window.localStorage.getItem(BUBAO_VOICE_STORAGE_KEY)).toBe('off');
+        fireEvent.click(screen.getByTestId('bubao-close'));
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        await openWorkbench();
+        expect(screen.getByTestId('bubao-voice-toggle')).toHaveAttribute('aria-pressed', 'false');
+        // Turning it back on clears the stored off so the default still rules.
+        fireEvent.click(screen.getByTestId('bubao-voice-toggle'));
+        expect(screen.getByTestId('bubao-voice-toggle')).toHaveAttribute('aria-pressed', 'true');
+        expect(window.localStorage.getItem(BUBAO_VOICE_STORAGE_KEY)).toBeNull();
+    });
+
+    it('speaks the assistant reply once and leaves the user row silent', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('帮我查一下北京天气');
+        await settleTurn();
+        expect(speakBubaoMessageMock).toHaveBeenCalledTimes(1);
+        expect(String(speakBubaoMessageMock.mock.calls[0][0] || '').length).toBeGreaterThan(0);
+    });
+
+    it('stays silent while voice readback is off', async () => {
+        window.localStorage.setItem(BUBAO_VOICE_STORAGE_KEY, 'off');
+        renderDesk();
+        await openWorkbench();
+        expect(screen.getByTestId('bubao-voice-toggle')).toHaveAttribute('aria-pressed', 'false');
+        sendDraft('帮我查一下北京天气');
+        await settleTurn();
+        expect(speakBubaoMessageMock).not.toHaveBeenCalled();
+    });
+
     it('shows 布偶娘 while working and restores the saved pet without persisting it', async () => {
         let resolveCreate: (value: Record<string, string>) => void = () => {};
         bubaoCreateTaskMock.mockImplementation(() => new Promise((resolve) => {
@@ -1013,6 +1204,38 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-fallback', 'false');
     });
 
+    it('sizes the cover with the chat font setting and takes the conversation face', () => {
+        render(
+            <BubaoWorkbench
+                lang="zh"
+                chatFontSize={18}
+                chatFontFamily="maple-mono"
+                onOpenTask={vi.fn()}
+                onClose={vi.fn()}
+            />,
+        );
+        const cover = screen.getByTestId('bubao-cover');
+        // The cover root carries the setting: every em font-size in the bubao
+        // block scales from it, the same way the agent transcript container
+        // takes chatFontSize inline.
+        expect(cover.style.fontSize).toBe('18px');
+        expect(cover.style.getPropertyValue('--bubao-chat-font')).toContain('Maple Mono');
+    });
+
+    it('keeps the agent default 14px and system face when the setting is absent', () => {
+        render(
+            <BubaoWorkbench
+                lang="zh"
+                onOpenTask={vi.fn()}
+                onClose={vi.fn()}
+            />,
+        );
+        const cover = screen.getByTestId('bubao-cover');
+        expect(cover.style.fontSize).toBe('14px');
+        // system = the assistant stack, not an empty declaration.
+        expect(cover.style.getPropertyValue('--bubao-chat-font')).toContain('Segoe UI');
+    });
+
     it('edits the 布宝助手 assignment without following the chat agent', async () => {
         const seen: Array<BubaoProfileRef | null> = [];
         function Harness() {
@@ -1059,20 +1282,38 @@ describe('布宝工作台', () => {
         expect(replyText()).not.toContain('事项');
     });
 
-    it('focuses the composer from the empty board without opening the wizard', async () => {
+    it('opens the new-task wizard page from the empty board and retires the cover', async () => {
         renderDesk();
         await openWorkbench();
         const idle = document.querySelector('.bubao-board__idle');
         expect(idle).toBeTruthy();
+        // The CTA reads "+新建任务": the same plus glyph as the task-pane
+        // toolbar button, before the localized label.
+        const cta = idle?.querySelector('.bubao-board__new');
+        expect(cta?.querySelector('svg')).toBeTruthy();
+        expect(cta?.textContent).toContain('新建任务');
         expect(idle?.textContent).toContain('交给我的任务会出现在这里');
         expect(idle?.textContent).not.toContain('事项');
         const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
         expect(css).toMatch(/\.bubao-board__idle\s*\{[^}]*justify-content:\s*center/);
+        // Typography contract of the 2026-12-07 pass: the composer field reads
+        // like the agent composer, the +CTA like the task-pane toolbar button,
+        // and the empty hint stays quieter than the CTA.
+        expect(css).toMatch(/\.bubao-composer textarea\s*\{[^}]*BlinkMacSystemFont/);
+        expect(css).toMatch(/\.bubao-composer textarea\s*\{[^}]*font-size:\s*14px/);
+        expect(css).toMatch(/\.bubao-board__new\s*\{[^}]*background:\s*transparent/);
+        expect(css).toMatch(/\.bubao-board__new\s*\{[^}]*color:\s*var\(--theme-primary/);
+        // The 布宝 surface sizes itself in em against the 14px composer base,
+        // so the same 13px/12px steps read 0.929em/0.857em here.
+        expect(css).toMatch(/\.bubao-board__new\s*\{[^}]*font-size:\s*0\.929em/);
+        expect(css).toMatch(/\.bubao-board__empty\s*\{[^}]*font-size:\s*0\.857em/);
         const wizard = vi.fn();
         window.addEventListener(EVENT_OPEN_NEW_TASK_WIZARD, wizard);
         fireEvent.click(screen.getByTestId('bubao-new-task'));
-        expect(document.activeElement).toBe(screen.getByTestId('bubao-draft'));
-        expect(wizard).not.toHaveBeenCalled();
+        // The wizard lives inside the assistant panel; the cover retires on the
+        // same event so the wizard page is the thing the operator now sees.
+        expect(wizard).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
         window.removeEventListener(EVENT_OPEN_NEW_TASK_WIZARD, wizard);
     });
 
@@ -1578,5 +1819,422 @@ describe('布宝工作台', () => {
         expect(document.querySelector('.bubao-board__idle')).toBeNull();
         const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
         expect(css).toMatch(/\.bubao-task__status\s*\{[^}]*border-radius:\s*999px/);
+    });
+
+    // 布宝 watcher：任务跑完、失败、卡住都要主动汇报，不能交待完就不管。
+    describe('布宝 watcher 的任务汇报', () => {
+        const reportFor = (over: Partial<StewardReport> = {}): StewardReport => ({
+            projectPath: 'D:/work/tasks/made',
+            name: '安排周报',
+            reason: 'completed',
+            mcpStatus: 'completed',
+            text: '全部做完了',
+            runId: 'run-1',
+            at: Date.now(),
+            key: '',
+            ...over,
+        });
+
+        it('看不懂的后端载荷不能变成一条汇报', () => {
+            expect(parseStewardReport(null)).toBeNull();
+            expect(parseStewardReport('not json')).toBeNull();
+            expect(parseStewardReport({})).toBeNull();
+            expect(parseStewardReport({ project_path: 'D:/work/tasks/made' })).toBeNull();
+            const parsed = parseStewardReport({
+                project_path: 'D:/work/tasks/made',
+                name: '安排周报',
+                reason: 'completed',
+                mcp_status: 'completed',
+                text: '全部做完了',
+                run_id: 'run-9',
+            });
+            expect(parsed?.runId).toBe('run-9');
+            expect(parsed?.mcpStatus).toBe('completed');
+        });
+
+        it('失败的任务在板面上记成需要处理', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({ reason: 'failed', mcpStatus: 'failed', text: '编译失败' }));
+            });
+            await waitFor(() => {
+                expect(screen.getAllByTestId('bubao-task').find((row) => row.getAttribute('data-goal') === '安排周报'))
+                    .toHaveAttribute('data-status', '需要处理');
+            });
+        });
+
+        it('跑完的任务从进行中挪到已结束', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor());
+            });
+            // 这一行的结局由后端的权威状态说了算：板面直接记成已完成。
+            const row = await taskByGoal('安排周报');
+            expect(row).toHaveAttribute('data-status', '已完成');
+        });
+
+        it('工作台关着的时候跑完了，打开时布宝把这件事说出来', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            fireEvent.click(screen.getByTestId('bubao-close'));
+            await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
+            // 盖子关着的时候任务跑完了。汇报要攒着，不能跟着界面一起没了。
+            act(() => {
+                applyStewardReport(reportFor());
+            });
+            expect(screen.queryByTestId('bubao-report')).toBeNull();
+            await openWorkbench();
+            const bubble = await screen.findByTestId('bubao-report');
+            expect(bubble.textContent).toContain('安排周报');
+            expect(bubble.textContent).toContain('全部做完了');
+            expect(bubble).toHaveAttribute('data-reason', 'completed');
+            expect(bubble).toHaveAttribute('data-role', 'assistant');
+        });
+
+        it('同一条汇报不刷屏', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({ reason: 'failed', mcpStatus: 'failed', text: '编译失败' }));
+                applyStewardReport(reportFor({ reason: 'failed', mcpStatus: 'failed', text: '编译失败' }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+        });
+
+        it('后端推来的汇报进到板面和聊天里', async () => {
+            const captured: { handler?: (...args: unknown[]) => void } = {};
+            eventsOnMock.mockImplementation((...args: unknown[]) => {
+                const [name, cb] = args;
+                if (name === EVENT_BUBAO_TASK_STATUS && typeof cb === 'function') {
+                    captured.handler = cb as (...args: unknown[]) => void;
+                }
+                return vi.fn();
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            expect(captured.handler).toBeTruthy();
+            act(() => {
+                captured.handler?.({
+                    project_path: 'D:/work/tasks/made',
+                    name: '安排周报',
+                    reason: 'stalled',
+                    mcp_status: 'failed',
+                    text: '这一轮没有进展',
+                    run_id: 'run-7',
+                });
+            });
+            await waitFor(() => {
+                expect(screen.getAllByTestId('bubao-task').find((row) => row.getAttribute('data-goal') === '安排周报'))
+                    .toHaveAttribute('data-status', '需要处理');
+            });
+            const bubble = await screen.findByTestId('bubao-report');
+            expect(bubble).toHaveAttribute('data-reason', 'stalled');
+            expect(bubble.textContent).toContain('没有进展');
+        });
+        // 汇报的桥接在宿主上：把后端事件的回调抓下来，才能演一遍真实的通路。
+        const captureReportHandler = () => {
+            const captured: { handler?: (...args: unknown[]) => void } = {};
+            eventsOnMock.mockImplementation((...args: unknown[]) => {
+                const [name, cb] = args;
+                if (name === EVENT_BUBAO_TASK_STATUS && typeof cb === 'function') {
+                    captured.handler = cb as (...args: unknown[]) => void;
+                }
+                return vi.fn();
+            });
+            return captured;
+        };
+
+        const renderWithToast = () => {
+            const onOpenTask = vi.fn();
+            render(
+                <ToastProvider>
+                    <DialogProvider>
+                        <SidebarTaskManagement
+                            lang="zh"
+                            tasks={[keptTask]}
+                            renamingTaskPath={null}
+                            setRenamingTaskPath={vi.fn()}
+                            renameValue=""
+                            setRenameValue={vi.fn()}
+                            resumeTask={onOpenTask}
+                            createTask={vi.fn()}
+                            refreshTasks={vi.fn()}
+                            taskContextMenu={null}
+                            setTaskContextMenu={vi.fn()}
+                            renameTask={vi.fn()}
+                            pinTask={vi.fn()}
+                            hideTask={vi.fn()}
+                            showCloudWorkspaceManagement
+                        />
+                        <BubaoWorkbenchHost
+                            lang="zh"
+                            underlyingTabId={keptTask.project_path}
+                            tasks={[keptTask]}
+                            onOpenTask={onOpenTask}
+                        />
+                    </DialogProvider>
+                </ToastProvider>
+            );
+        };
+
+        it('盖子关着的时候，失败的任务会弹一条应用内提示', async () => {
+            const captured = captureReportHandler();
+            renderWithToast();
+            act(() => {
+                captured.handler?.({
+                    // 后端送的是 Windows 路径。
+                    project_path: 'D:\\work\\tasks\\made',
+                    name: '会坏的活',
+                    reason: 'failed',
+                    mcp_status: 'failed',
+                    text: '编译失败',
+                    run_id: 'run-1',
+                });
+            });
+            await waitFor(() => {
+                const alerts = screen.getAllByRole('alert');
+                expect(alerts.some((node) => (node.textContent || '').includes('会坏的活'))).toBe(true);
+            });
+        });
+
+        it('盖子开着的时候，布宝在聊天里说，不再多敲一次门', async () => {
+            const captured = captureReportHandler();
+            renderWithToast();
+            await openWorkbench();
+            act(() => {
+                captured.handler?.({
+                    project_path: 'D:\\work\\tasks\\made',
+                    name: '会坏的活',
+                    reason: 'failed',
+                    mcp_status: 'failed',
+                    text: '编译失败',
+                    run_id: 'run-1',
+                });
+            });
+            const bubble = await screen.findByTestId('bubao-report');
+            expect(bubble.textContent).toContain('会坏的活');
+            expect(screen.queryAllByRole('alert').length).toBe(0);
+        });
+
+        it('后端送来的 Windows 路径也能对上板面那一行', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport({
+                    projectPath: 'D:\\work\\tasks\\made',
+                    name: '安排周报',
+                    reason: 'failed',
+                    mcpStatus: 'failed',
+                    text: '编译失败',
+                    runId: 'run-1',
+                    at: Date.now(),
+                    key: '',
+                });
+            });
+            await waitFor(() => {
+                expect(screen.getAllByTestId('bubao-task').find((row) => row.getAttribute('data-goal') === '安排周报'))
+                    .toHaveAttribute('data-status', '需要处理');
+            });
+        });
+
+        // 侧边栏布宝按钮上的未读角标。
+        function reportPayload(runId: string, reason = 'completed') {
+            return {
+                project_path: 'D:/work/tasks/made',
+                name: '安排周报',
+                reason,
+                mcp_status: reason,
+                text: '这一轮的结果',
+                run_id: runId,
+            };
+        }
+
+        it('盖子关着的时候布宝来消息，侧边栏按钮上留一个未读角标，打开工作台后归零', async () => {
+            const captured = captureReportHandler();
+            renderDesk();
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')).toBeNull();
+            expect(screen.getByTestId('task-pane-bubao')).toHaveAttribute('aria-label', '布宝工作台');
+
+            act(() => {
+                captured.handler?.(reportPayload('run-1'));
+            });
+
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')?.textContent).toBe('1');
+            expect(screen.getByTestId('task-pane-bubao')).toHaveAttribute('aria-label', '布宝工作台，1 条未读');
+            expect(screen.getByTestId('task-pane-bubao')).toHaveAttribute('data-unread', 'true');
+
+            // 用户打开工作台 → 布宝在聊天里把这件事说了 → 角标归零。
+            await openWorkbench();
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')).toBeNull();
+            expect(screen.getByTestId('task-pane-bubao')).toHaveAttribute('aria-label', '布宝工作台');
+
+            // 归零不是把计数关掉：盖子再关上，下一条还没说出口的汇报要重新
+            // 点亮角标。
+            fireEvent.click(screen.getByTestId('bubao-close'));
+            await waitFor(() => expect(screen.queryByTestId('bubao-cover')).toBeNull());
+            act(() => {
+                captured.handler?.(reportPayload('run-2'));
+            });
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')?.textContent).toBe('1');
+        });
+
+        it('未读角标超过 9 条显示 9+，读屏播报真实条数', async () => {
+            const captured = captureReportHandler();
+            renderDesk();
+            act(() => {
+                for (let i = 0; i < 12; i += 1) {
+                    captured.handler?.(reportPayload(`run-${i}`));
+                }
+            });
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')?.textContent).toBe('9+');
+            expect(screen.getByTestId('task-pane-bubao')).toHaveAttribute('aria-label', '布宝工作台，12 条未读');
+        });
+
+        it('盖子开着的时候来的汇报不算未读', async () => {
+            const captured = captureReportHandler();
+            renderDesk();
+            await openWorkbench();
+            act(() => {
+                captured.handler?.(reportPayload('run-1'));
+            });
+            // 用户正看着，布宝在聊天里自己说了，角标不用再亮。
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')).toBeNull();
+        });
+
+        it('同一条汇报重复投递不重复计未读', async () => {
+            const captured = captureReportHandler();
+            renderDesk();
+            act(() => {
+                captured.handler?.(reportPayload('run-1'));
+                captured.handler?.(reportPayload('run-1'));
+            });
+            expect(screen.getByTestId('task-pane-bubao').querySelector('.mc-task-pane__bubao__badge')?.textContent).toBe('1');
+        });
+    });
+
+    it('清屏只清聊天与归档，任务板保持原样', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await taskByGoal('安排周报');
+        expect(screen.getAllByTestId('bubao-reply').length).toBeGreaterThan(0);
+        // 归档里也放一点历史，让清屏有东西可清。
+        act(() => {
+            for (let i = 0; i < 45; i++) appendBubaoChatMessage('assistant', `填充 ${i}`);
+        });
+        expect(screen.queryByTestId('bubao-history-banner')).not.toBeNull();
+        fireEvent.click(screen.getByTestId('bubao-clear'));
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        expect(screen.queryByTestId('bubao-history-banner')).toBeNull();
+        // 欢迎语跟着清掉：清屏之后聊天区是空的，重启才会再欢迎一次。
+        expect(screen.queryByText('有要安排的，直接跟我说。')).toBeNull();
+        // 任务板不受影响：行还在，状态没被清屏动过。
+        const row = await taskByGoal('安排周报');
+        expect(row.getAttribute('data-status')).toBe('进行中');
+    });
+
+    it('切走任务再切回来，聊天内容还在', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await taskByGoal('安排周报');
+        expect(screen.getAllByTestId('bubao-user').length).toBe(1);
+        fireEvent.click(screen.getByTestId('bubao-close'));
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        await openWorkbench();
+        expect(screen.getAllByTestId('bubao-user').length).toBe(1);
+        expect(replyText().length).toBeGreaterThan(0);
+    });
+
+    it('超过活窗口的历史自动归档，横条打开分页的历史对话框', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await taskByGoal('安排周报');
+        act(() => {
+            for (let i = 0; i < 20; i++) appendBubaoChatMessage('assistant', `填充 ${i}`);
+            appendBubaoChatMessage('assistant', '**加粗**说明');
+            for (let i = 20; i < 90; i++) appendBubaoChatMessage('assistant', `填充 ${i}`);
+        });
+        const banner = screen.getByTestId('bubao-history-banner');
+        expect(banner.textContent).toContain('查看历史消息');
+        fireEvent.click(banner);
+        const dialog = screen.getByTestId('bubao-history-dialog');
+        // 归档 53 条（93 − 40），第一页只渲染 24 条。
+        let rows = within(dialog).getAllByTestId('bubao-history-row');
+        expect(rows.length).toBe(24);
+        // 助手行走 MessageContentRenderer 的 Markdown 管线。
+        expect(within(dialog).getAllByText('加粗').some((node) => node.tagName === 'STRONG')).toBe(true);
+        fireEvent.click(within(dialog).getByTestId('bubao-history-more'));
+        rows = within(dialog).getAllByTestId('bubao-history-row');
+        expect(rows.length).toBe(48);
+        fireEvent.click(within(dialog).getByTestId('bubao-history-more'));
+        rows = within(dialog).getAllByTestId('bubao-history-row');
+        expect(rows.length).toBe(53);
+        expect(within(dialog).queryByTestId('bubao-history-more')).toBeNull();
+        fireEvent.click(within(dialog).getByTestId('bubao-history-close'));
+        expect(screen.queryByTestId('bubao-history-dialog')).toBeNull();
+    });
+
+    it('Escape 关掉历史对话框，盖子留着', async () => {
+        renderDesk();
+        await openWorkbench();
+        act(() => {
+            for (let i = 0; i < 50; i++) appendBubaoChatMessage('assistant', `填充 ${i}`);
+        });
+        fireEvent.click(screen.getByTestId('bubao-history-banner'));
+        const dialog = screen.getByTestId('bubao-history-dialog');
+        fireEvent.keyDown(dialog, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-history-dialog')).toBeNull();
+        expect(screen.queryByTestId('bubao-cover')).not.toBeNull();
+    });
+
+    // 布宝用自己的模型改写措辞：事实是宿主算好的，模型只换说法。
+    it('lets the bound model reword the reply, and keeps the host wording when the model says nothing', async () => {
+        bubaoComposeReplyMock.mockResolvedValueOnce({
+            reply: '贪吃蛇交给任务了 —— 它自己写、自己跑一遍，有问题自己改。',
+            source: 'model',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个 c++ 的贪吃蛇游戏');
+        // 宿主那句先落屏，模型的话到了才换上去。
+        expect(screen.getByTestId('bubao-reply').textContent).toContain('任务');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('贪吃蛇交给任务了'));
+        expect(bubaoComposeReplyMock).toHaveBeenCalledTimes(1);
+        const request = bubaoComposeReplyMock.mock.calls[0][0] as Record<string, unknown>;
+        expect(String(request.goal || '')).toContain('贪吃蛇');
+        expect(request.confirm).toBe(false);
+        // 模型的话也是任务口径，不说「事项」。
+        expect(screen.getByTestId('bubao-reply').textContent).not.toContain('事项');
+    });
+
+    describe('keeps a confirmation turn in the host wording and never sends it to the model', () => {
+        it('keeps a confirmation turn in the host wording and never sends it to the model', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('删除这项任务');
+            await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+            expect(bubaoComposeReplyMock).not.toHaveBeenCalled();
+            const card = screen.getByRole('dialog').querySelector('.bubao-confirm__card');
+            expect(card?.textContent).toContain('删除');
+            expect(card?.textContent).toContain('任务');
+            expect(card?.textContent).not.toContain('事项');
+        });
     });
 });

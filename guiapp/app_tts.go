@@ -269,6 +269,62 @@ func (a *App) speakAgentOutputSummary(text string) error {
 	return nil
 }
 
+// SpeakBubaoMessage speaks one bubao workbench notification through the same
+// local Kokoro voice. The workbench owns its own frontend toggle (default on,
+// localStorage), so this is deliberately NOT gated by the master TTS or agent
+// switches — either of those would silently swallow a default-on announcement.
+// The audio returns on its own event: reusing tts:audio would let the
+// assistant panel's queue play it a second time.
+func (a *App) SpeakBubaoMessage(text string) error {
+	text = strings.TrimSpace(text)
+	if a == nil || text == "" {
+		return nil
+	}
+	go func() {
+		if err := a.speakBubaoMessage(text); err != nil {
+			fmt.Printf("[tts] bubao message: %v\n", err)
+		}
+	}()
+	return nil
+}
+
+func (a *App) speakBubaoMessage(text string) error {
+	// Tests must not download Kokoro.
+	if testing.Testing() {
+		return nil
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if err := a.ensureTTSAssetsForUse(cfg.RemoteHubURL, false); err != nil {
+		fmt.Printf("[tts] bubao message assets: %v\n", err)
+		return err
+	}
+	// One synthesizer at a time, waiting like the agent summary path so an
+	// announcement queued behind a settled reply still plays.
+	ttsSpeakMu.Lock()
+	defer ttsSpeakMu.Unlock()
+	manager := a.ensureSummaryTTSManager()
+	if manager == nil {
+		return fmt.Errorf("bubao tts unavailable")
+	}
+	summary := tts.CapSpeechText(text, tts.AutoSpeechMaxRunes)
+	if summary == "" {
+		return nil
+	}
+	wav, err := manager.SynthesizeText(summary)
+	if err != nil {
+		fmt.Printf("[tts] bubao synthesize error: %v\n", err)
+		return err
+	}
+	if len(wav) == 0 {
+		return nil
+	}
+	a.emitEvent("bubao:tts:audio", base64EncodeWAV(wav))
+	return nil
+}
+
 // CheckTTSModel returns model file status.
 func (a *App) CheckTTSModel() map[string]interface{} {
 	modelPath, err := ttsModelPath()

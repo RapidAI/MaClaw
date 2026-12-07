@@ -320,7 +320,7 @@ func (s *Service) holdAtStepBoundary(runID string) {
 		return
 	}
 	botlog.Write(runID, "srv.run_pause_timeout", nil, "run", runID)
-	_, _ = s.CancelRun(context.Background(), g.principal, g.instanceID, runID)
+	_, _ = s.CancelRunWithReason(context.Background(), g.principal, g.instanceID, runID, "暂停超时：这轮任务暂停后没有恢复，已结束")
 	s.pauses.mu.Lock()
 	s.pauses.finish(runID, "timed_out")
 	s.pauses.mu.Unlock()

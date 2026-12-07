@@ -6532,9 +6532,13 @@ ${instruction}`;
                     />
                     <BubaoWorkbenchHost
                         lang={lang}
+                        defaultOpen
                         underlyingTabId={activeAssistantTask?.projectPath || null}
+                        activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}
                         tasks={taskItems}
                         livePaths={bubaoLivePaths}
+                        chatFontSize={chatFontSize}
+                        chatFontFamily={chatFontFamily}
                         onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
                     />
                     </div>

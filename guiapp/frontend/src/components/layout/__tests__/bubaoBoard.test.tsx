@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import {
+    bubaoStatusLabel,
+    bubaoStatusTone,
+    stewardBoardSection,
+    stewardBoardTimeLabel,
+    stewardFilesForFilter,
+    stewardRowIsSettled,
+    type BubaoCatalogTask,
+} from '../bubaoBoard';
+import { BubaoBoardPanel } from '../BubaoBoardPanel';
+import type { StewardFile, StewardTask } from '../bubaoSteward';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+function row(over: Partial<StewardTask> & { id: string }): StewardTask {
+    return {
+        name: 'row ' + over.id,
+        goal: 'goal ' + over.id,
+        status: '进行中',
+        recency: Date.now(),
+        hostAuthored: false,
+        referenceFiles: [],
+        projectPath: 'D:/work/tasks/' + over.id,
+        ...over,
+    };
+}
+
+const file = (name: string, kind: StewardFile['kind']): StewardFile => ({ name, kind });
+
+describe('布宝工作台 board', () => {
+    it('reads the section off the row status', () => {
+        expect(stewardBoardSection('进行中')).toBe('running');
+        expect(stewardBoardSection('待处理')).toBe('waiting');
+        expect(stewardBoardSection('需要处理')).toBe('waiting');
+        expect(stewardBoardSection('已暂停')).toBe('waiting');
+        expect(stewardBoardSection('已完成')).toBe('settled');
+        expect(stewardBoardSection('已取消')).toBe('settled');
+    });
+
+    it('reads the relative time off the row recency', () => {
+        const now = Date.now();
+        expect(stewardBoardTimeLabel(now, 'zh', now)).toBe('刚刚');
+        expect(stewardBoardTimeLabel(now - 5 * MINUTE, 'zh', now)).toBe('5 分钟前');
+        expect(stewardBoardTimeLabel(now - 8 * HOUR, 'zh', now)).toBe('8 小时前');
+        expect(stewardBoardTimeLabel(now - 26 * HOUR, 'zh', now)).toBe('昨天');
+        expect(stewardBoardTimeLabel(now - 3 * 24 * HOUR, 'zh', now)).toBe('3 天前');
+        expect(stewardBoardTimeLabel(0, 'zh', now)).toBe('');
+    });
+
+    it('counts days by calendar day, the way the task list counts them', () => {
+        // 26 hours ago is the day before yesterday once the clock passes
+        // midnight: the board must not say "昨天" where the task list says
+        // "2 天前".
+        const early = Date.parse('2026-12-07T01:00:00');
+        expect(stewardBoardTimeLabel(Date.parse('2026-12-05T23:00:00'), 'zh', early)).toBe('2 天前');
+        expect(stewardBoardTimeLabel(Date.parse('2026-12-05T23:00:00'), 'zh-Hant', early)).toBe('2 天前');
+        // An hour before yesterday still reads as yesterday.
+        const noon = Date.parse('2026-12-07T12:00:00');
+        expect(stewardBoardTimeLabel(Date.parse('2026-12-06T11:00:00'), 'zh', noon)).toBe('昨天');
+    });
+
+    it('keeps the status vocabulary and its tones', () => {
+        expect(bubaoStatusLabel('进行中', 'zh')).toBe('进行中');
+        expect(bubaoStatusLabel('已完成', 'zh')).toBe('已完成');
+        expect(bubaoStatusLabel('进行中', 'en')).toBe('Running');
+        expect(bubaoStatusTone('进行中')).toBe('running');
+        expect(bubaoStatusTone('需要处理')).toBe('attention');
+        expect(bubaoStatusTone('已完成')).toBe('done');
+    });
+
+    it('treats done and cancelled rows as settled', () => {
+        expect(stewardRowIsSettled('已完成')).toBe(true);
+        expect(stewardRowIsSettled('已取消')).toBe(true);
+        expect(stewardRowIsSettled('进行中')).toBe(false);
+    });
+
+    it('narrows the 资料 list by file kind', () => {
+        const files = [file('a.png', 'image'), file('b.pdf', 'document')];
+        expect(stewardFilesForFilter(files, 'all').map((item) => item.name)).toEqual(['a.png', 'b.pdf']);
+        expect(stewardFilesForFilter(files, 'image').map((item) => item.name)).toEqual(['a.png']);
+        expect(stewardFilesForFilter(files, 'document').map((item) => item.name)).toEqual(['b.pdf']);
+    });
+
+    it('groups the rows of one task into a card and shows the sections', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'a', name: '知识库同步', projectPath: 'D:/work/tasks/kb', status: '进行中' }),
+                    row({ id: 'b', name: '知识库同步', projectPath: 'D:/work/tasks/kb', status: '已完成', recency: Date.now() - HOUR }),
+                    row({ id: 'c', name: '周报', projectPath: 'D:/work/tasks/report', status: '待处理' }),
+                ]}
+                catalog={[{ name: '知识库 macmini 信息', project_path: 'D:/work/tasks/kb' }]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        // One card for the task, one for the waiting row.
+        const cards = screen.getAllByTestId('bubao-card');
+        expect(cards.length).toBe(2);
+        // The card takes the catalog's task name, and counts its rows.
+        expect(cards[0].textContent).toContain('知识库 macmini 信息');
+        expect(cards[0].textContent).toContain('· 2');
+        // The running card is open; the settled row waits in its own group.
+        expect(cards[0].getAttribute('data-open')).toBe('true');
+        const headings = Array.from(document.querySelectorAll('.bubao-board__section-title'))
+            .map((node) => node.textContent || '');
+        expect(headings).toEqual(['进行中', '待处理']);
+    });
+
+    it('opens and folds a card from its head', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '知识库同步', status: '待处理' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const card = screen.getByTestId('bubao-card');
+        expect(card.getAttribute('data-open')).toBe('false');
+        fireEvent.click(screen.getByTestId('bubao-card-head'));
+        expect(card.getAttribute('data-open')).toBe('true');
+        fireEvent.click(screen.getByTestId('bubao-card-head'));
+        expect(card.getAttribute('data-open')).toBe('false');
+    });
+
+    it('filters the board by the search field', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'a', name: '知识库同步' }),
+                    row({ id: 'b', name: '周报整理' }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        expect(screen.getAllByTestId('bubao-card').length).toBe(2);
+        fireEvent.click(screen.getByTestId('bubao-board-search'));
+        fireEvent.change(screen.getByTestId('bubao-board-search-input'), { target: { value: '周报' } });
+        expect(screen.getAllByTestId('bubao-card').length).toBe(1);
+        expect(screen.getByTestId('bubao-card').textContent).toContain('周报整理');
+        fireEvent.change(screen.getByTestId('bubao-board-search-input'), { target: { value: '没有这个' } });
+        expect(screen.getByTestId('bubao-board-no-match')).toBeTruthy();
+    });
+
+    it('drops the filter when the search box closes', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'a', name: '知识库同步' }),
+                    row({ id: 'b', name: '周报整理' }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('bubao-board-search'));
+        fireEvent.change(screen.getByTestId('bubao-board-search-input'), { target: { value: '周报' } });
+        expect(screen.getAllByTestId('bubao-card').length).toBe(1);
+        // Closing the search must not leave the board filtered with nothing
+        // on screen to clear it.
+        fireEvent.click(screen.getByTestId('bubao-board-search'));
+        expect(screen.queryByTestId('bubao-board-search-input')).toBeNull();
+        expect(screen.getAllByTestId('bubao-card').length).toBe(2);
+    });
+
+    it('lists the materials of a card and narrows them by kind', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '整理材料', status: '进行中', referenceFiles: [file('brief.pdf', 'document'), file('shot.png', 'image')] })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        expect(screen.getAllByTestId('bubao-card-file').map((node) => node.textContent || '').join('|')).toContain('brief.pdf');
+        fireEvent.click(screen.getAllByTestId('bubao-file-filter').find((node) => node.getAttribute('data-kind') === 'image')!);
+        const shown = screen.getAllByTestId('bubao-card-file').map((node) => node.textContent || '').join('|');
+        expect(shown).toContain('shot.png');
+        expect(shown).not.toContain('brief.pdf');
+    });
+
+    it('keeps a settled row on the board', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '跑完的任务', status: '已完成' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        expect(screen.getByTestId('bubao-task').getAttribute('data-status')).toBe('已完成');
+    });
+
+    it('folds the finished rows of a live card under 已结束', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'a', name: '在跑的任务', status: '进行中', projectPath: 'D:/work/tasks/one' }),
+                    row({ id: 'b', name: '跑完的任务', status: '已完成', projectPath: 'D:/work/tasks/one' }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const ended = screen.getByTestId('bubao-card-ended');
+        expect(ended.textContent).toContain('已结束');
+        // The finished row stays reachable inside the folded group.
+        const folded = ended.closest('.bubao-card__ended')?.querySelector('[data-testid="bubao-task"]');
+        expect(folded?.getAttribute('data-status')).toBe('已完成');
+    });
+
+    it('does not repeat 已结束 inside a card that is entirely finished', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '跑完的任务', status: '已完成' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        expect(screen.queryByTestId('bubao-card-ended')).toBeNull();
+        expect(screen.getByTestId('bubao-task').getAttribute('data-status')).toBe('已完成');
+    });
+
+    it('opens the task behind a row and removes a path-less one', () => {
+        const opened: string[] = [];
+        const removed: string[] = [];
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '没有落点的安排', projectPath: '' })]}
+                onActivate={(task) => opened.push(task.id)}
+                onRemove={(task) => removed.push(task.id)}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('bubao-task'));
+        expect(opened).toEqual(['a']);
+        fireEvent.click(screen.getByTestId('bubao-task-delete'));
+        expect(removed).toEqual(['a']);
+    });
+});

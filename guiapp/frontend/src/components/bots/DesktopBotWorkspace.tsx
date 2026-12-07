@@ -8124,7 +8124,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         };
         return { hadNext, release };
     };
-    const statusSpokenRun = async (ownerId: string, botId: string): Promise<string> => {
+    // hint is the person's own words about which task they mean. It goes to
+    // Hub with the question, so the answer is about that task and not about
+    // whatever ran last. An empty hint asks for the recent runs, which is
+    // what a question without a task name means.
+    const statusSpokenRun = async (ownerId: string, botId: string, hint: string): Promise<string> => {
         const local = await runsOnThisDesktop(botId);
         if (userIdRef.current !== ownerId) return '';
         const running = local?.filter(run => !run.waiting) || [];
@@ -8134,7 +8138,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         // this closure still holds the previous render. The ref is updated
         // with the event, before React renders.
         if (desktopRunByBotRef.current[botId]) return desktopBotAdmittingSentence(lang);
-        const remote = String(await withinBudget(QueryDesktopBotTaskStatus(botId, '', lang), 800) || '').trim();
+        const remote = String(await withinBudget(QueryDesktopBotTaskStatus(botId, hint, lang), 800) || '').trim();
         if (userIdRef.current !== ownerId) return '';
         return remote || desktopBotStatusUnreachableSentence(lang);
     };
@@ -8309,7 +8313,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
           try {
             const answer = (control === 'stop' || control === 'pause') && held
                 ? await stopSpokenRun(ownerId, botId, held, control === 'pause' ? 'pause' : 'stop', source !== 'takeover', content)
-                : await statusSpokenRun(ownerId, botId);
+                : await statusSpokenRun(ownerId, botId, content);
             if (userIdRef.current !== ownerId || !answer) return;
             const stored = transcriptForBot(ownerId, botId);
             commit(botId, [...stored, { id: messageID(), role: 'assistant', content: answer, chat: true }]);

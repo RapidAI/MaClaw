@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { BubaoCreateTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
-import { EventsEmit } from "../../../wailsjs/runtime";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { BubaoComposeReply, BubaoCreateTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
+import { resolveAssistantFont } from "../ai/assistantFonts";
 import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
-import { EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
+import { BubaoFileIcon } from "./bubaoFileIcon";
+import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
+import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { getPetSkinOption } from "../petSkins";
 import {
     applyStewardTaskStatus,
@@ -16,6 +19,7 @@ import {
     clipStewardDraft,
     commitStewardPlan,
     displayPet,
+    getStewardReports,
     getStewardTasks,
     holdStewardFinishUntilLive,
     latestStewardTaskWithPath,
@@ -32,28 +36,40 @@ import {
     stewardPathIsLive,
     stewardCreatePrompt,
     stewardFileKind,
+    stewardReportSentence,
+    stewardReportTone,
+    stewardReplyIsComposable,
     stewardSessionKey,
+    subscribeStewardReports,
     subscribeStewardTasks,
+    takeStewardReports,
     type BubaoProfileRef,
     type BubaoProviderRef,
     type StewardFile,
     type StewardPlan,
     type StewardTask,
 } from "./bubaoSteward";
+import { BubaoBoardPanel } from "./BubaoBoardPanel";
+import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
+import {
+    appendBubaoChatMessage,
+    clearBubaoChat,
+    getBubaoArchivedCount,
+    getBubaoChatCleared,
+    getBubaoChatMessages,
+    subscribeBubaoChat,
+    updateBubaoChatMessage,
+} from "./bubaoChat";
+import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
+import {
+    loadBubaoVoiceReadback,
+    playBubaoAnnouncement,
+    saveBubaoVoiceReadback,
+    speakBubaoMessage,
+    stopBubaoAnnouncements,
+} from "./bubaoVoice";
 
-export interface BubaoCatalogTask {
-    name?: string;
-    project_path?: string;
-    status?: string;
-    has_output?: boolean;
-    active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;
-    last_activity?: string;
-}
-
-export interface BubaoSavedPet {
-    skin?: string;
-    enabled?: boolean;
-}
+export type { BubaoCatalogTask, BubaoSavedPet };
 
 function fileNameFromPath(path: string): string {
     const trimmed = path.trim().replace(/[\\/]+$/, "");
@@ -61,52 +77,17 @@ function fileNameFromPath(path: string): string {
     return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 }
 
-/** Status-pill tone: running is live, the settled words each get a quieter
-    distinct wash, and 需要处理 is the one genuine needs-action state (amber);
-    anything unrecognized stays the neutral settle. */
-function bubaoStatusTone(status: string): string {
-    if (status === "进行中") return "running";
-    if (status === "待处理") return "pending";
-    if (status === "已暂停") return "paused";
-    if (status === "已取消") return "cancelled";
-    if (status === "已完成") return "done";
-    if (status === "需要处理") return "attention";
-    return "settle";
-}
-
-/** The raw status word is protocol vocabulary (catalog matching, tests);
-    the pill DISPLAYS the interface word while data-status keeps the raw one. */
-const BUBAO_STATUS_LABELS: Record<string, [string, string, string]> = {
-    "进行中": ["Running", "进行中", "進行中"],
-    "待处理": ["Waiting", "待处理", "待處理"],
-    "已暂停": ["Paused", "已暂停", "已暫停"],
-    "已取消": ["Cancelled", "已取消", "已取消"],
-    "已完成": ["Done", "已完成", "已完成"],
-    "需要处理": ["Needs attention", "需要处理", "需要處理"],
-};
-
-function bubaoStatusLabel(status: string, lang?: string): string {
-    const entry = BUBAO_STATUS_LABELS[status];
-    if (!entry) return status;
-    return localizeText(lang, entry[0], entry[1], entry[2]);
-}
-
-/** Daily schedule clock on a board row, zero-padded so digits do not jitter. */
-function bubaoTaskClock(hour: number, minute?: number | null): string {
-    const pad = (value: number) => String(value).padStart(2, "0");
-    return `${pad(hour)}:${pad(minute ?? 0)}`;
-}
-
-interface Bubble {
-    role: "user" | "assistant";
-    text: string;
-}
-
 const LIVE_PATHS_EMPTY: readonly string[] = [];
+/** 语音等模型回话的时限：超时先说宿主那句，嘴不能一直闲着。 */
+const BUBBAO_VOICE_DEADLINE_MS = 2000;
 
 interface Props {
     lang?: string;
     underlyingTabId?: string | null;
+    /** Live visible-tab identity key (`expertId|projectPath`, empty on the
+     * local AI tab). While the cover is open a change means another tab was
+     * activated underneath — the cover retires so that task shows. */
+    activeTabKey?: string;
     tasks?: BubaoCatalogTask[];
     /** Catalog paths that are executing right now. Leftover output on one of
      * these must not flip the board row to 已完成. */
@@ -115,29 +96,47 @@ interface Props {
     profile?: BubaoProfileRef | null;
     providers?: BubaoProviderRef[];
     availability?: string;
+    /** 聊天字体设置：与 agent 轨迹同一份（12–24 的字号 + 会话字体）。
+     * 整个工作台按字号缩放；聊天正文（气泡/历史/确认问句）再取会话字形。
+     * 缺省 14 与 agent 面板一致。 */
+    chatFontSize?: number;
+    chatFontFamily?: string;
     onOpenTask: (projectPath: string) => void;
     onClose: () => void;
 }
 
+/** A stable empty catalog: a fresh [] on every render would break the board's memo. */
+const NO_TASKS: BubaoCatalogTask[] = [];
+
 export function BubaoWorkbench({
     lang,
     underlyingTabId,
-    tasks: catalog = [],
+    activeTabKey,
+    tasks: catalog = NO_TASKS,
     livePaths,
     savedPet,
     profile,
     providers = [],
     availability = "",
+    chatFontSize = 14,
+    chatFontFamily = "system",
     onOpenTask,
     onClose,
 }: Props) {
     const stewardTasks = useSyncExternalStore(subscribeStewardTasks, getStewardTasks, getStewardTasks);
+    const stewardReports = useSyncExternalStore(subscribeStewardReports, getStewardReports, getStewardReports);
+    // 聊天消息在模块级 store（bubaoChat.ts）：cover 切走任务 tab 时整体卸载，
+    // 组件本地的 useState 会跟着丢，模块级状态不会 —— 切回来聊天还在。
+    const chatMessages = useSyncExternalStore(subscribeBubaoChat, getBubaoChatMessages, getBubaoChatMessages);
+    const archivedCount = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedCount, getBubaoArchivedCount);
+    const chatCleared = useSyncExternalStore(subscribeBubaoChat, getBubaoChatCleared, getBubaoChatCleared);
+    const [historyOpen, setHistoryOpen] = useState(false);
     const [draft, setDraft] = useState("");
     const [attached, setAttached] = useState<StewardFile[]>([]);
-    const [bubbles, setBubbles] = useState<Bubble[]>([]);
     const [pending, setPending] = useState<StewardPlan | null>(null);
     const [working, setWorking] = useState(false);
     const [effects, setEffects] = useState<string[]>([]);
+    const [voiceOn, setVoiceOn] = useState(() => loadBubaoVoiceReadback());
     const draftRef = useRef<HTMLTextAreaElement>(null);
     const logRef = useRef<HTMLDivElement>(null);
     const cancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -152,10 +151,15 @@ export function BubaoWorkbench({
     }, undefined, { petIntegration: false, externalStartEvent: false, commandFilter: false });
     const textComposition = useTextCompositionGuard();
 
-    const board = [...stewardTasks].sort((a, b) => b.recency - a.recency);
+    // The board array has to keep its identity between renders: the panel
+    // memoizes its cards on it, and a fresh array every render would rebuild
+    // every card on every keystroke in the composer.
+    const board = useMemo(() => [...stewardTasks].sort((a, b) => b.recency - a.recency), [stewardTasks]);
     const pet = displayPet(savedPet, working || pending != null);
     const model = resolveBubaoModel(profile, providers, availability);
     const title = localizeText(lang, "Bubao workbench", "布宝工作台", "布寶工作台");
+    // 聊天正文的字形取设置里选的会话字体（agent 轨迹同一份选择）。
+    const chatFace = resolveAssistantFont("conversation", chatFontFamily);
 
     useEffect(() => {
         const live = livePaths ?? LIVE_PATHS_EMPTY;
@@ -181,11 +185,89 @@ export function BubaoWorkbench({
         }
     }, [catalog, stewardTasks, livePaths]);
 
+    // 自动滚动：贴底跟随。消息活得比 cover 久、还有归档横条之后，
+    // 用户会往上翻着看 —— 这时候新到的汇报不能把他拽回底部；
+    // 只有本来就贴在底部（或刚挂载还没钉过、用户刚发了消息）才钉到底。
+    const pinnedRef = useRef(false);
+    const forceFollowRef = useRef(false);
     useEffect(() => {
         const log = logRef.current;
-        if (!log || bubbles.length === 0) return;
-        log.scrollTop = log.scrollHeight;
-    }, [bubbles]);
+        if (!log || chatMessages.length === 0) return;
+        const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 80;
+        if (forceFollowRef.current || !pinnedRef.current || atBottom) {
+            log.scrollTop = log.scrollHeight;
+            pinnedRef.current = true;
+        }
+        forceFollowRef.current = false;
+    }, [chatMessages]);
+
+    // Voice-readback mirror: the announce effect must read the CURRENT switch,
+    // not the one captured when the effect bound.
+    const voiceOnRef = useRef(voiceOn);
+    useEffect(() => { voiceOnRef.current = voiceOn; }, [voiceOn]);
+
+    // 聊天消息现在活得比 cover 久：重新打开盖子时，历史气泡已经在了，
+    // 不能把它们当成「新到的」再播一遍。挂载时先把已存在的最大序号吃进
+    // 播报指针；这一步必须排在下面「汇报转气泡」的 effect 之前 —— 挂载
+    // 那一轮 drain 出来的汇报是真正的新消息，初始化不能把它们吃掉。
+    const spokenIdsRef = useRef<Set<number>>(new Set());
+    // 模型的话迟到时，语音最多等这么久就先说宿主那句。
+    const voiceDeadlinesRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+    useEffect(() => {
+        for (const bubble of getBubaoChatMessages()) spokenIdsRef.current.add(bubble.id);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // 布宝 watcher 的汇报，变成布宝自己的话。
+    //
+    // 汇报是模块级状态：工作台关着的时候这个组件不挂载，那段时间跑完的
+    // 任务也要记着，等盖子再打开的时候布宝才把它们说出来。盖着的时候来的
+    // 汇报，这一句直接接在聊天末尾。
+    useEffect(() => {
+        const spoken = takeStewardReports()
+            .map((report) => ({ report, text: stewardReportSentence(report, lang) }))
+            .filter((item) => item.text.trim() !== "");
+        if (spoken.length === 0) return;
+        for (const item of spoken) {
+            appendBubaoChatMessage(
+                "assistant",
+                item.text,
+                { reason: item.report.reason, projectPath: item.report.projectPath },
+            );
+        }
+    }, [stewardReports, lang]);
+
+    // Announce new assistant bubbles while the toggle is on. A bubble that is
+    // still being composed waits: its wording is not final yet, and speaking
+    // the host sentence would leave the voice out of sync with the text. The
+    // spoken set walks message ids, so 清屏 resets the array without rewinding
+    // it, and a bubble that landed while the switch was off stays silent.
+    useEffect(() => {
+        for (const bubble of chatMessages) {
+            if (bubble.composing) continue;
+            if (spokenIdsRef.current.has(bubble.id)) continue;
+            spokenIdsRef.current.add(bubble.id);
+            if (!voiceOnRef.current) continue;
+            if (bubble.role !== "assistant") continue;
+            speakBubaoMessage(bubble.text);
+        }
+    }, [chatMessages]);
+
+    // Playback for the backend's announcements. The audio event is this
+    // surface's own channel; closing the cover drops whatever is queued or
+    // playing with it.
+    useEffect(() => {
+        const off = EventsOn("bubao:tts:audio", (b64wav: string) => {
+            playBubaoAnnouncement(String(b64wav || ""));
+        });
+        return () => {
+            if (typeof off === "function") off();
+            else EventsOff("bubao:tts:audio");
+            stopBubaoAnnouncements();
+            for (const timer of voiceDeadlinesRef.current.values()) clearTimeout(timer);
+            voiceDeadlinesRef.current.clear();
+        };
+    }, []);
 
     // Opening the cover must land focus inside it: keyboard users otherwise
     // stay on body, and focusing the composer means the first message can be
@@ -215,10 +297,18 @@ export function BubaoWorkbench({
     // Without a confirm dialog, Escape closes the cover — the standard
     // full-surface affordance. With one up, the pending effect above owns
     // Escape (cancel first), and this listener is not mounted meanwhile.
+    // With the history dialog open it stands down too: document listeners
+    // run before the dialog's window listener, so the ref check is what
+    // keeps one Escape from closing both.
+    const historyOpenRef = useRef(false);
+    useEffect(() => {
+        historyOpenRef.current = historyOpen;
+    }, [historyOpen]);
     useEffect(() => {
         if (pending) return;
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== "Escape") return;
+            if (historyOpenRef.current) return;
             event.preventDefault();
             requestClose();
         };
@@ -227,6 +317,35 @@ export function BubaoWorkbench({
         // requestClose reads refs only; pending flips ownership of Escape.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pending]);
+
+    // The cover sits over the chat column: a tab activated under it (sidebar
+    // row click, resume, switcher) opens invisibly underneath — the same
+    // "clicked, nothing happened" the remote cover fixes with
+    // useRemoteCoverRetireOnTabActivate. The live visible-tab identity key
+    // changing IS that activation; retire through requestClose so the pet
+    // working state clears exactly like the close button. The ref starts at
+    // the mount value, so opening the cover never retires itself.
+    const activeTabKeyRef = useRef(activeTabKey);
+    useEffect(() => {
+        if (activeTabKey === activeTabKeyRef.current) return;
+        activeTabKeyRef.current = activeTabKey;
+        requestClose();
+        // requestClose reads refs only; a key change is the only trigger.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTabKey]);
+
+    // The new-task wizard opens as a screen INSIDE the panel, while this cover
+    // is an App-level sibling of the panel (z-index 9999) — the wizard would
+    // open invisibly underneath. The remote cover can stack the wizard over
+    // itself because both live inside the panel; this one retires instead.
+    // requestClose keeps the pet-working cleanup identical to the close button.
+    useEffect(() => {
+        const onWizard = () => requestClose();
+        window.addEventListener(EVENT_OPEN_NEW_TASK_WIZARD, onWizard);
+        return () => window.removeEventListener(EVENT_OPEN_NEW_TASK_WIZARD, onWizard);
+        // requestClose reads refs only.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     async function finish(plan: StewardPlan, files: StewardFile[]) {
         const result = commitStewardPlan(plan, { confirmed: true, files });
@@ -262,12 +381,12 @@ export function BubaoWorkbench({
                         }
                     } catch {
                         // The row stays 已暂停 — the schedule really did not resume.
-                        setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                        appendBubaoChatMessage("assistant", localizeText(
                             lang,
                             `The schedule for "${target.name}" did not resume. Try again shortly.`,
                             `「${target.name}」的排期没能恢复，稍后再试一次。`,
                             `「${target.name}」的排期沒能恢復，稍後再試一次。`,
-                        ) }]);
+                        ));
                     }
                     continue;
                 }
@@ -282,12 +401,12 @@ export function BubaoWorkbench({
                             break;
                         }
                     }
-                    setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                    appendBubaoChatMessage("assistant", localizeText(
                         lang,
                         `"${target.name}" did not pick the message up, so I marked it needs attention.`,
                         `「${target.name}」没能接上，我把它标成需要处理。`,
                         `「${target.name}」沒能接上，我把它標成需要處理。`,
-                    ) }]);
+                    ));
                 }
             }
             return;
@@ -300,12 +419,12 @@ export function BubaoWorkbench({
                 } catch {
                     // The row keeps its own status (no row was invented); say
                     // plainly that the command did not land.
-                    setBubbles((prev) => [...prev, { role: "assistant", text: localizeText(
+                    appendBubaoChatMessage("assistant", localizeText(
                         lang,
                         "The command did not reach the task. Try again shortly.",
                         "这条命令没有送达到任务，稍后再试一次。",
                         "這條命令沒有送達到任務，稍後再試一次。",
-                    ) }]);
+                    ));
                 }
             }
             return;
@@ -343,15 +462,12 @@ export function BubaoWorkbench({
                 // The row stays, but it is not running. A path-less 进行中 row
                 // would be the next pause, and the real task would keep going.
                 applyStewardTaskStatus(task.id, "需要处理");
-                setBubbles((prev) => [
-                    ...prev,
-                    { role: "assistant", text: localizeText(
-                        lang,
-                        "That task did not come up, so I marked it needs attention.",
-                        "这项任务没有建起来，所以我把它标成需要处理。",
-                        "這項任務沒有建起來，所以我把它標成需要處理。",
-                    ) },
-                ]);
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    "That task did not come up, so I marked it needs attention.",
+                    "这项任务没有建起来，所以我把它标成需要处理。",
+                    "這項任務沒有建起來，所以我把它標成需要處理。",
+                ));
             }
         }
         if (result.effects.includes("schedule") && plan.hour != null && plan.minute != null) {
@@ -413,6 +529,59 @@ export function BubaoWorkbench({
         removeStewardTask(task.id);
     }
 
+    /** 模型的话迟到时，语音先说宿主那句：嘴不能一直等着。 */
+    function armVoiceDeadline(replyId: number, hostText: string) {
+        const timer = setTimeout(() => {
+            voiceDeadlinesRef.current.delete(replyId);
+            if (spokenIdsRef.current.has(replyId)) return;
+            spokenIdsRef.current.add(replyId);
+            if (!voiceOnRef.current) return;
+            speakBubaoMessage(hostText);
+        }, BUBBAO_VOICE_DEADLINE_MS);
+        voiceDeadlinesRef.current.set(replyId, timer);
+    }
+
+    function clearVoiceDeadline(replyId: number) {
+        const timer = voiceDeadlinesRef.current.get(replyId);
+        if (timer === undefined) return;
+        clearTimeout(timer);
+        voiceDeadlinesRef.current.delete(replyId);
+    }
+
+    /** 让布宝用自己的模型把这句话说成人话。
+     *
+     * 模型只改措辞：事实清单是宿主算好的，模型回的话必须原样带着这些
+     * 事实，否则这一轮丢掉模型的话，保留宿主自己那句。模型没回、回了
+     * 废稿、或者超时，气泡都留在宿主那句上。 */
+    async function composeReply(replyId: number, plan: StewardPlan, text: string) {
+        const facts = plan.facts;
+        if (!facts) {
+            clearVoiceDeadline(replyId);
+            updateBubaoChatMessage(replyId, "", { composing: false });
+            return;
+        }
+        try {
+            const result = await BubaoComposeReply({
+                user_text: text,
+                lang: lang || "",
+                intent: facts.intent,
+                task_name: facts.task_name,
+                goal: facts.goal,
+                files: facts.files,
+                schedule: facts.schedule,
+                resume: facts.resume,
+                required: facts.required,
+                confirm: facts.confirm,
+            });
+            const reply = String(result?.reply || "").trim();
+            clearVoiceDeadline(replyId);
+            updateBubaoChatMessage(replyId, reply, { composing: false });
+        } catch {
+            clearVoiceDeadline(replyId);
+            updateBubaoChatMessage(replyId, "", { composing: false });
+        }
+    }
+
     async function send() {
         if (pendingRef.current || busyRef.current) return;
         const text = draft;
@@ -423,11 +592,17 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang);
-        setBubbles((prev) => [
-            ...prev,
-            { role: "user", text },
-            { role: "assistant", text: plan.reply },
-        ]);
+        // 用户刚发了话，这一轮必须回到底部（即使之前上翻着读历史）。
+        forceFollowRef.current = true;
+        appendBubaoChatMessage("user", text);
+        // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
+        // 用户看到的已经是完整的一句。
+        const composable = stewardReplyIsComposable(plan) && !!plan.facts;
+        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: composable });
+        if (composable) {
+            armVoiceDeadline(replyId, plan.reply);
+            void composeReply(replyId, plan, text);
+        }
         setDraft("");
         setAttached([]);
         void SetBubaoPetWorking(true);
@@ -476,6 +651,21 @@ export function BubaoWorkbench({
         onClose();
     }
 
+    // 仅清屏：聊天与归档清掉，任务板（stewardTasks）、未确认的计划和
+    // 进行中的轮次都不动；清屏之后照常能继续发消息。
+    function clearChatLog() {
+        clearBubaoChat();
+        setHistoryOpen(false);
+    }
+
+    const closeHistory = useCallback(() => setHistoryOpen(false), []);
+
+    function toggleVoice() {
+        const next = !voiceOn;
+        setVoiceOn(next);
+        saveBubaoVoiceReadback(next);
+    }
+
     function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
         if (textComposition.shouldIgnoreKeyDown(event)) return;
         if (event.key !== "Enter" || event.shiftKey) return;
@@ -520,7 +710,7 @@ export function BubaoWorkbench({
     }
 
     function removeFile(index: number) {
-        setAttached((prev) => prev.filter((_, item) => item !== index));
+        setAttached((prev) => prev.filter((_, i) => i !== index));
     }
 
     function activate(task: StewardTask) {
@@ -552,16 +742,68 @@ export function BubaoWorkbench({
             data-bubao-fallback={model.fellBack ? "true" : "false"}
             data-bubao-official={model.official ? "true" : "false"}
             data-bubao-provider={model.providerId}
+            style={{
+                fontSize: `${chatFontSize}px`,
+                ["--bubao-chat-font" as string]: chatFace.contentFamily,
+            } as React.CSSProperties}
         >
             <section className="bubao-workbench" aria-label={title}>
                 <div className="bubao-chat">
-                    <header className="bubao-chat__bar">
+                    <header className="bubao-chat__bar" {...windowDragHandleProps(true, { userSelect: "none" })}>
                         <img className="bubao-chat__avatar" src={getPetSkinOption(pet.skin).image} alt="" />
                         <h1>{title}</h1>
                         <button
                             type="button"
+                            className="bubao-chat__voice"
+                            data-testid="bubao-voice-toggle"
+                            {...windowNoDragRegionProps()}
+                            aria-pressed={voiceOn}
+                            aria-label={localizeText(
+                                lang,
+                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
+                            )}
+                            title={localizeText(
+                                lang,
+                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
+                            )}
+                            onClick={toggleVoice}
+                        >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                                {voiceOn ? (
+                                    <>
+                                        <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+                                        <path d="M19.5 6a9 9 0 0 1 0 12" />
+                                    </>
+                                ) : (
+                                    <path d="M17 9.5l5 5M22 9.5l-5 5" />
+                                )}
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
+                            className="bubao-chat__clear"
+                            data-testid="bubao-clear"
+                            {...windowNoDragRegionProps()}
+                            aria-label={localizeText(lang, "Clear chat", "清屏", "清屏")}
+                            title={localizeText(lang, "Clear the chat; task status stays", "清屏（不影响任务状态）", "清屏（不影響任務狀態）")}
+                            onClick={clearChatLog}
+                        >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                                <path d="M22 21H7" />
+                                <path d="m5 11 9 9" />
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
                             className="bubao-chat__close"
                             data-testid="bubao-close"
+                            {...windowNoDragRegionProps()}
                             aria-label={localizeText(lang, "Close", "关闭", "關閉")}
                             title={localizeText(lang, "Close", "关闭", "關閉")}
                             onClick={requestClose}
@@ -570,21 +812,44 @@ export function BubaoWorkbench({
                         </button>
                     </header>
                     <div className="bubao-chat__log" ref={logRef} role="log" aria-live="polite">
-                        <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "I am Bubao, the steward of MaClaw.", "我是布宝，MaClaw 的管家。", "我是布寶，MaClaw 的管家。")}</p>
-                        <p className="bubao-bubble" data-role="assistant">{localizeText(
-                            lang,
-                            "Hand me task arrangement, system settings, the local assistant, cloud agents, and MBot. I arrange the work. Writing code, editing files, and running commands happen inside the task. I ask before a deletion, a key change, a deploy, or spending.",
-                            "任务安排、系统配置、本机助手、云端 Agent 和 MBot，都可以交给我。我负责安排；写代码、改文件、跑命令这些具体的事，交给对应的任务去做。删除、改密钥、部署或花钱之前，我会先问你。",
-                            "任務安排、系統設定、本機助手、雲端 Agent 和 MBot，都可以交給我。我負責安排；寫程式、改檔案、跑命令這些具體的事，交給對應的任務去做。刪除、改密鑰、部署或花錢之前，我會先問你。",
-                        )}</p>
-                        <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "Tell me what to arrange.", "有要安排的，直接跟我说。", "有要安排的，直接跟我說。")}</p>
-                        {bubbles.map((bubble, index) => (
+                        {/* 归档横条挂在滚动内容的最顶部：钉在底部时看不见，
+                            往上翻就露出来 —— 与 agent 面板「查看更早的对话」同款。 */}
+                        {archivedCount > 0 ? (
+                            <button
+                                type="button"
+                                className="bubao-history-banner"
+                                data-testid="bubao-history-banner"
+                                onClick={() => setHistoryOpen(true)}
+                            >
+                                {localizeText(
+                                    lang,
+                                    `View earlier messages (${archivedCount})`,
+                                    `查看历史消息（${archivedCount}）`,
+                                    `查看歷史訊息（${archivedCount}）`,
+                                )}
+                            </button>
+                        ) : null}
+                        {!chatCleared && chatMessages.length === 0 ? (
+                            <>
+                                <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "I am Bubao, the steward of MaClaw.", "我是布宝，MaClaw 的管家。", "我是布寶，MaClaw 的管家。")}</p>
+                                <p className="bubao-bubble" data-role="assistant">{localizeText(
+                                    lang,
+                                    "Hand me task arrangement, system settings, the local assistant, cloud agents, and MBot. I arrange the work. Writing code, editing files, and running commands happen inside the task. I ask before a deletion, a key change, a deploy, or spending.",
+                                    "任务安排、系统配置、本机助手、云端 Agent 和 MBot，都可以交给我。我负责安排；写代码、改文件、跑命令这些具体的事，交给对应的任务去做。删除、改密钥、部署或花钱之前，我会先问你。",
+                                    "任務安排、系統設定、本機助手、雲端 Agent 和 MBot，都可以交給我。我負責安排；寫程式、改檔案、跑命令這些具體的事，交給對應的任務去做。刪除、改密鑰、部署或花錢之前，我會先問你。",
+                                )}</p>
+                                <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "Tell me what to arrange.", "有要安排的，直接跟我说。", "有要安排的，直接跟我說。")}</p>
+                            </>
+                        ) : null}
+                        {chatMessages.map((bubble) => (
                             <p
-                                key={`${bubble.role}-${index}`}
+                                key={bubble.id}
                                 className="bubao-bubble"
                                 data-role={bubble.role}
-                                data-testid={bubble.role === "assistant" ? "bubao-reply" : "bubao-user"}
+                                data-testid={bubble.report ? "bubao-report" : bubble.role === "assistant" ? "bubao-reply" : "bubao-user"}
                                 data-host-authored="false"
+                                data-reason={bubble.report?.reason}
+                                data-tone={bubble.report ? stewardReportTone(bubble.report.reason) : undefined}
                             >
                                 {bubble.text}
                             </p>
@@ -595,7 +860,8 @@ export function BubaoWorkbench({
                             <ul className="bubao-files">
                                 {attached.map((file, index) => (
                                     <li key={`${file.path}-${index}`} data-testid="bubao-attachment">
-                                        <span>{file.name}</span>
+                                        <BubaoFileIcon file={file} />
+                                        <span title={file.path || file.name}>{file.name}</span>
                                         <button
                                             type="button"
                                             aria-label={localizeText(lang, `Remove ${file.name}`, `移除${file.name}`, `移除${file.name}`)}
@@ -656,64 +922,14 @@ export function BubaoWorkbench({
                         </div>
                     </div>
                 </div>
-                <aside className="bubao-board" data-testid="bubao-board">
-                    <h2>{localizeText(lang, "Tasks", "任务", "任務")}</h2>
-                    {board.length === 0 ? (
-                        <div className="bubao-board__idle">
-                            <img className="bubao-board__pet" src={getPetSkinOption(pet.skin).image} alt="" />
-                            <p className="bubao-board__empty">{localizeText(lang, "Tasks I am stewarding show up here", "交给我的任务会出现在这里", "交給我的任務會出現在這裡")}</p>
-                            <button type="button" className="bubao-board__new" data-testid="bubao-new-task" onClick={() => draftRef.current?.focus()}>
-                                {localizeText(lang, "New task", "新建任务", "新建任務")}
-                            </button>
-                        </div>
-                    ) : board.map((task) => (
-                        <div key={task.id} className="bubao-task-row">
-                            <button
-                                type="button"
-                                className="bubao-task"
-                                title={task.name}
-                                data-testid="bubao-task"
-                                data-id={task.id}
-                                data-goal={task.goal}
-                                data-status={task.status}
-                                data-recency={String(task.recency)}
-                                data-files={task.referenceFiles.map((file) => file.name).join(",")}
-                                data-project-path={task.projectPath}
-                                data-host-authored="false"
-                                data-hour={task.hour == null ? undefined : String(task.hour)}
-                                data-minute={task.minute == null ? undefined : String(task.minute)}
-                                onClick={() => activate(task)}
-                            >
-                                <span>{task.name}</span>
-                                {task.referenceFiles.length > 0 && (
-                                    <span
-                                        className="bubao-task__files"
-                                        title={task.referenceFiles.map((file) => file.name).join(", ")}
-                                    >
-                                        <AssistantInputIcon name="paperclip" size={11} />
-                                        {task.referenceFiles.length}
-                                    </span>
-                                )}
-                                {task.hour != null && (
-                                    <span className="bubao-task__time">{bubaoTaskClock(task.hour, task.minute)}</span>
-                                )}
-                                <span className="bubao-task__status" data-tone={bubaoStatusTone(task.status)}>{bubaoStatusLabel(task.status, lang)}</span>
-                            </button>
-                            {!task.projectPath && (
-                                <button
-                                    type="button"
-                                    className="bubao-task__delete"
-                                    data-testid="bubao-task-delete"
-                                    aria-label={localizeText(lang, `Remove "${task.name}"`, `删除「${task.name}」`, `刪除「${task.name}」`)}
-                                    title={localizeText(lang, "Remove from the board", "从板移除", "從板移除")}
-                                    onClick={() => { void dropBoardRow(task); }}
-                                >
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
-                                </button>
-                            )}
-                        </div>
-                    ))}
-                </aside>
+                <BubaoBoardPanel
+                    lang={lang}
+                    rows={board}
+                    catalog={catalog}
+                    savedPet={savedPet}
+                    onActivate={activate}
+                    onRemove={(task) => { void dropBoardRow(task); }}
+                />
             </section>
             {pending && (
                 <div
@@ -725,7 +941,7 @@ export function BubaoWorkbench({
                     onKeyDown={trapConfirmFocus}
                 >
                     <div className="bubao-confirm__card" onClick={(event) => event.stopPropagation()}>
-                        <p id="bubao-confirm-question">{pending.reply}</p>
+                        <p id="bubao-confirm-question">{pending.confirmQuestion || pending.reply}</p>
                         <div className="bubao-confirm__actions">
                             <button type="button" ref={cancelBtnRef} data-testid="bubao-cancel" onClick={cancel}>
                                 {localizeText(lang, "Cancel", "取消", "取消")}
@@ -737,6 +953,7 @@ export function BubaoWorkbench({
                     </div>
                 </div>
             )}
+            {historyOpen ? <BubaoHistoryDialog lang={lang} onClose={closeHistory} /> : null}
         </div>
     );
 }

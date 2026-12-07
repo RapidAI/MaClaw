@@ -192,14 +192,25 @@ export type OpenCreateCodingTaskDetail = {
 };
 
 /**
- * Dispatched by the task-pane "新建任务" header button. Opens the same AI
- * assistant guide page the app shows at startup. That page is the new-task
- * surface: the task is created when the user sends the first message.
+ * Dispatched by the task-pane "新建任务" header button. Opens the AI
+ * assistant guide page (that page is the new-task surface: the task is
+ * created when the user sends the first message). Startup lands on the
+ * 布宝工作台 cover instead; the guide page is what shows once that cover
+ * is closed.
  */
 export const EVENT_OPEN_NEW_TASK_WIZARD = "maclaw:open-new-task-wizard";
 
 /** Task-pane ragdoll control. Opens the 布宝工作台 cover over the assistant. */
 export const EVENT_OPEN_BUBAO_WORKBENCH = "maclaw:open-bubao-workbench";
+
+/**
+ * A task the steward is watching reached a state worth reporting: completed,
+ * failed, stalled, waiting for a confirmation, or cancelled.
+ * Payload: {project_path, name, reason, mcp_status, text, run_id, finished_at}.
+ * The backend emits it whether or not the workbench is open, so a task that
+ * finishes while the cover is closed is still reported when it comes back.
+ */
+export const EVENT_BUBAO_TASK_STATUS = "bubao:task-status";
 
 /**
  * Pinned banner create-task link. The detail is a CreateTaskLink from

@@ -127,4 +127,12 @@ const (
 	// Payload: {id, bot_id, reason, direction}. direction is to_android
 	// (screenshot box or this computer's camera) or to_gui (show the bot screen).
 	EventAndroidQRScan = "android-qr-scan"
+
+	// EventBubaoTaskStatus reports a task the steward is watching reaching a
+	// state worth telling the user about: completed, failed, stalled,
+	// waiting for a confirmation, or cancelled.
+	// Payload: {project_path, name, reason, mcp_status, text, run_id, finished_at}.
+	// The backend watcher emits it independently of the workbench window, so
+	// a task that finishes while the workbench is closed is still reported.
+	EventBubaoTaskStatus = "bubao:task-status"
 )

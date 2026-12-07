@@ -5966,6 +5966,16 @@ export function BubaoCreateTask(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['BubaoCreateTask'](arg1, arg2, arg3, arg4, arg5);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_reply.go BubaoComposeReplyRequest.
+export function BubaoComposeReply(arg1) {
+  return window['go']['main']['App']['BubaoComposeReply'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_improve.go BubaoImproveTask.
+export function BubaoImproveTask(arg1) {
+  return window['go']['main']['App']['BubaoImproveTask'](arg1);
+}
+
 export function BubaoStopTask(arg1) {
   return window['go']['main']['App']['BubaoStopTask'](arg1);
 }
@@ -6204,6 +6214,10 @@ export function ShowToast(arg1, arg2) {
 
 export function SpeakAgentOutputSummary(arg1) {
   return window['go']['main']['App']['SpeakAgentOutputSummary'](arg1);
+}
+
+export function SpeakBubaoMessage(arg1) {
+  return window['go']['main']['App']['SpeakBubaoMessage'](arg1);
 }
 
 export function SpeakDesktopBotReply(arg1) {

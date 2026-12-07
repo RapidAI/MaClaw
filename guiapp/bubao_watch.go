@@ -1,0 +1,602 @@
+package guiapp
+
+import (
+	"context"
+	"log"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 布宝 watcher.
+//
+// 布宝把任务交待出去之后必须自己盯着：任务跑完了、失败了、卡住了，都要
+// 主动汇报，而不是建完就不管。
+//
+// 这个 watcher 在后台独立轮询，不依赖布宝工作台是否打开——工作台关着的
+// 时候，任务同样会跑完，同样要汇报。工作台是布宝的嘴，后端是布宝的眼睛。
+//
+// 权威状态是 MCP 任务视图（mcpTaskView.Status），不是前端 catalog 的
+// has_output 猜测。判定语义对齐 hub 侧的 desktop_task_patrol.go：
+//
+//   - 同一个 run + 同一个原因只汇报一次，绝不刷屏；
+//   - 换了一轮（新的 RunID）就是一件新的事，可以再报一次；
+//   - 刚建的任务先安静一会儿，避免把还没开始跑的轮次说成在等人。
+//
+// 汇报走一条新的 Wails 事件（bubao:task-status），由前端落到板面状态行
+// 和工作台聊天气泡。
+//
+// 这里不弹系统托盘气泡：任务完成本身已经走过 mirrorMCPFinal ->
+// emitAIAssistantResponse -> notifyTaskResponseTray，再弹一次就是同一件事
+// 打扰用户两次。真正缺通知的是失败和停滞——那两种只有在窗口被遮挡时才
+// 有系统气泡（shouldTrayNotify），窗口在前台时用户是收不到的，所以由
+// 前端补一条应用内提示。
+
+const (
+	// bubaoWatchInterval 是轮询间隔。
+	bubaoWatchInterval = 10 * time.Second
+	// bubaoWatchQuietAfter 是任务登记后的安静期。这段时间里不说"在等你
+	// 确认"：刚建的任务常常先走一次计划确认门，用户就在旁边看着，
+	// 这时候报一次是纯噪音。
+	bubaoWatchQuietAfter = 60 * time.Second
+	// bubaoWatchMaxTasks 是同时观察的任务上限。
+	bubaoWatchMaxTasks = 64
+	// bubaoWatchReportRunes 是汇报正文的长度上限。完整答案在任务里看。
+	bubaoWatchReportRunes = 200
+)
+
+// 布宝汇报的原因。
+const (
+	// bubaoReasonCompleted 任务跑完了。
+	bubaoReasonCompleted = "completed"
+	// bubaoReasonFailed 任务失败了。
+	bubaoReasonFailed = "failed"
+	// bubaoReasonStalled 任务长时间没有进展，被看门狗判停。
+	bubaoReasonStalled = "stalled"
+	// bubaoReasonAttention 任务停在等人确认/审阅的地方。
+	bubaoReasonAttention = "attention"
+	// bubaoReasonCancelled 任务被取消了。
+	bubaoReasonCancelled = "cancelled"
+	// bubaoReasonImproved 任务改进之后达标了。
+	bubaoReasonImproved = "improved"
+	// bubaoReasonUnimprovable 试了几次都没能改进。
+	bubaoReasonUnimprovable = "unimprovable"
+)
+
+// bubaoWatchEntry 是一项被布宝盯着的任务。
+type bubaoWatchEntry struct {
+	// path 是任务目录（project path），也是任务的唯一标识。
+	path string
+	// name 是任务名，汇报时用来称呼它。
+	name string
+	// goal 是用户当初的要求。它是结果的那把尺子：没有它就没有什么可比，
+	// 也就没有"自己改进"这回事。
+	goal string
+	// startedAt 是这项任务开始被观察的时间。
+	startedAt time.Time
+	// reportedRun 是上一次汇报时所在的 run。换 run 就换一套去重键。
+	reportedRun string
+	// reported 是这个 run 已经汇报过的原因。
+	reported map[string]bool
+	// attempts 是已经发出去的改进轮数。
+	attempts int
+	// history 记着每一轮改了什么，最后汇报给用户时用得上。
+	history []string
+}
+
+// bubaoWatchState 是 watcher 的全部状态。
+type bubaoWatchState struct {
+	mu      sync.Mutex
+	tasks   map[string]*bubaoWatchEntry
+	stop    chan struct{}
+	running bool
+}
+
+// bubaoWatch 是进程内唯一的布宝 watcher 状态。
+var bubaoWatch = struct {
+	sync.Mutex
+	state bubaoWatchState
+}{}
+
+// bubaoWatchPaths 取出当前观察中的任务路径。
+func bubaoWatchPaths() []string {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	out := make([]string, 0, len(bubaoWatch.state.tasks))
+	for path := range bubaoWatch.state.tasks {
+		out = append(out, path)
+	}
+	return out
+}
+
+// bubaoWatchTask 登记一项要被观察的任务。同一项任务重复登记只更新名字。
+func bubaoWatchTask(path, name string) {
+	path = normalizeProjectSessionPath(path)
+	if path == "" {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	if bubaoWatch.state.tasks == nil {
+		bubaoWatch.state.tasks = map[string]*bubaoWatchEntry{}
+	}
+	if entry, ok := bubaoWatch.state.tasks[path]; ok {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			entry.name = trimmed
+		}
+		return
+	}
+	if len(bubaoWatch.state.tasks) >= bubaoWatchMaxTasks {
+		// 满了就挤掉最老的那一项。布宝一次不会交待这么多任务，真正到
+		// 上限时丢掉最老的观察比停止观察新的更合理。
+		oldestPath := ""
+		var oldest time.Time
+		for key, entry := range bubaoWatch.state.tasks {
+			if oldestPath == "" || entry.startedAt.Before(oldest) {
+				oldestPath = key
+				oldest = entry.startedAt
+			}
+		}
+		if oldestPath != "" {
+			delete(bubaoWatch.state.tasks, oldestPath)
+		}
+	}
+	bubaoWatch.state.tasks[path] = &bubaoWatchEntry{
+		path:      path,
+		name:      strings.TrimSpace(name),
+		startedAt: time.Now(),
+		reported:  map[string]bool{},
+	}
+}
+
+// bubaoWatchForget 停止观察一项任务。用户自己停掉的任务不用再汇报。
+func bubaoWatchForget(path string) {
+	path = normalizeProjectSessionPath(path)
+	if path == "" {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	delete(bubaoWatch.state.tasks, path)
+}
+
+// bubaoWatchEntryFor 取一项被观察的任务。
+func bubaoWatchEntryFor(path string) *bubaoWatchEntry {
+	key := normalizeProjectSessionPath(path)
+	if key == "" {
+		return nil
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	return bubaoWatch.state.tasks[key]
+}
+
+// bubaoWatchGoal 记下用户当初的要求。它是结果的那把尺子：没有要求就
+// 没有什么可比，没有可比就不判断，任务照常汇报。
+func bubaoWatchGoal(path, goal string) {
+	key := normalizeProjectSessionPath(path)
+	goal = strings.TrimSpace(goal)
+	if key == "" || goal == "" {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry := bubaoWatch.state.tasks[key]
+	if entry == nil {
+		return
+	}
+	// 第一条要求才是尺子：后面的改进命令不是新的要求。
+	if entry.goal == "" {
+		entry.goal = goal
+	}
+}
+
+// bubaoWatchGoalFor 读回这项任务当初的要求。读和写一样要在锁内：要求是
+// 另一条线上写进来的（bubaoWatchGoal），锁外读会和那次写撞车。
+func bubaoWatchGoalFor(path string) string {
+	key := normalizeProjectSessionPath(path)
+	if key == "" {
+		return ""
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry := bubaoWatch.state.tasks[key]
+	if entry == nil {
+		return ""
+	}
+	return strings.TrimSpace(entry.goal)
+}
+
+// bubaoWatchAttempts 已经发出去几轮改进。
+func bubaoWatchAttempts(path string) int {
+	entry := bubaoWatchEntryFor(path)
+	if entry == nil {
+		return 0
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	return entry.attempts
+}
+
+// bubaoWatchRecordAttempt 记下一轮改进。命令没送出去就不算一轮：
+// 否则次数会白涨，最后一句"试了 N 次"就是假的。
+func bubaoWatchRecordAttempt(path string, verdict bubaoImproveVerdict) {
+	entry := bubaoWatchEntryFor(path)
+	if entry == nil {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry.attempts++
+	summary := strings.TrimSpace(verdict.Summary)
+	if summary == "" {
+		summary = strings.TrimSpace(verdict.Command)
+	}
+	if summary == "" {
+		return
+	}
+	entry.history = append(entry.history, clipBubaoRunes(summary, bubaoImproveSummaryMaxRunes))
+	if len(entry.history) > bubaoImproveMaxRounds+1 {
+		entry.history = entry.history[len(entry.history)-bubaoImproveMaxRounds-1:]
+	}
+}
+
+// bubaoWatchHistory 取回改进记录。
+func bubaoWatchHistory(path string) []string {
+	entry := bubaoWatchEntryFor(path)
+	if entry == nil {
+		return nil
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	return append([]string(nil), entry.history...)
+}
+
+// startBubaoWatch 开始后台轮询。调用两次保留已经在跑的那个。
+func (a *App) startBubaoWatch() {
+	if a == nil {
+		return
+	}
+	bubaoWatch.Lock()
+	if bubaoWatch.state.running {
+		bubaoWatch.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	bubaoWatch.state.stop = stop
+	bubaoWatch.state.running = true
+	bubaoWatch.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(bubaoWatchInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				a.bubaoWatchPoll()
+			}
+		}
+	}()
+}
+
+// stopBubaoWatch 结束后台轮询。
+func (a *App) stopBubaoWatch() {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	if !bubaoWatch.state.running {
+		return
+	}
+	bubaoWatch.state.running = false
+	if bubaoWatch.state.stop != nil {
+		close(bubaoWatch.state.stop)
+		bubaoWatch.state.stop = nil
+	}
+}
+
+// bubaoWatchPoll 走一轮所有被观察的任务。
+func (a *App) bubaoWatchPoll() {
+	if a == nil {
+		return
+	}
+	for _, path := range bubaoWatchPaths() {
+		a.bubaoWatchCheck(path)
+	}
+}
+
+// bubaoWatchCheck 看一项任务的当前状态，决定要不要汇报。
+func (a *App) bubaoWatchCheck(path string) {
+	if a == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	view, err := a.mcpGetTask(ctx, path, "")
+	if err != nil || strings.TrimSpace(view.Status) == "" {
+		// 读不到不是失败：任务可能刚被删掉，或者轮次还没落盘。这一轮跳过，
+		// 下一轮再看。不给用户报任何东西。
+		return
+	}
+	// 一个结果要过一遍用户当初的要求。不满足就自己改进，用户不用盯着。
+	reason := bubaoWatchReason(view)
+	if reason == "" {
+		return
+	}
+	if reason == bubaoReasonCompleted || reason == bubaoReasonFailed {
+		if a.bubaoWatchJudge(path, view, reason) {
+			return
+		}
+	}
+	reason, ok := a.bubaoWatchVerdict(path, view)
+	if !ok {
+		return
+	}
+	a.emitBubaoTaskStatus(view, reason, nil)
+}
+
+// bubaoWatchVerdict 判定这次轮询要不要汇报。
+//
+// 判定按优先级：
+//  1. 失败和停滞是终态，汇报一次。
+//  2. 需要确认（needs_confirmation / waiting_review / blocked_unknown）是
+//     "轮次结束了但球在人这边"，汇报一次。
+//  3. 完成是终态，汇报一次。
+//  4. 取消也是终态，汇报一次。
+//
+// 停滞不另设一个时钟：MCP 自己有 30 分钟的无进展看门狗
+// （mcpRunStallWindow），它会把那种轮次判成失败，错误文本就是
+// errMCPRunStalled。布宝按这个权威结论说"没有进展"，而不是自己再跑一个
+// 计时器跟它对着干——两套时钟早晚会互相矛盾。
+func (a *App) bubaoWatchVerdict(path string, view mcpTaskView) (string, bool) {
+	bubaoWatch.Lock()
+	entry := bubaoWatch.state.tasks[normalizeProjectSessionPath(path)]
+	bubaoWatch.Unlock()
+	if entry == nil {
+		return "", false
+	}
+	reason := bubaoWatchReason(view)
+	if reason == "" {
+		return "", false
+	}
+	if reason == bubaoReasonAttention && time.Since(entry.startedAt) < bubaoWatchQuietAfter {
+		// 刚建的任务先安静一会儿。
+		return "", false
+	}
+	if !bubaoWatchClaim(entry, view, reason) {
+		return "", false
+	}
+	return reason, true
+}
+
+// bubaoWatchJudge takes one terminal round through the requirement check.
+//
+// It returns true when the round is handled here: the task is being improved,
+// or the judge could not tell and the report went out as the result stands.
+// The user must never be left without a word because a judgment failed.
+func (a *App) bubaoWatchJudge(path string, view mcpTaskView, reason string) bool {
+	entry := bubaoWatchEntryFor(path)
+	if entry == nil {
+		return false
+	}
+	if bubaoWatchGoalFor(path) == "" {
+		// 没有记下用户的要求，就没有什么可比。没有可比就不判断，照常汇报。
+		return false
+	}
+	if !bubaoWatchClaim(entry, view, reason) {
+		// 这一轮已经判过了。
+		return true
+	}
+	go a.bubaoJudgeAndImprove(path, view, reason)
+	return true
+}
+
+// bubaoJudgeAndImprove judges one result and, when it falls short, sends a
+// better command and lets the task run again.
+//
+// The judgment runs off the poll: a slow model must not hold up the other
+// tasks. The user hears nothing about an intermediate round — that is the
+// whole point: they should not have to watch the task to get its result.
+func (a *App) bubaoJudgeAndImprove(path string, view mcpTaskView, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoImproveTimeout)
+	defer cancel()
+	result := strings.TrimSpace(view.Text)
+	if result == "" {
+		result = strings.TrimSpace(view.Error)
+	}
+	goal := bubaoWatchGoalFor(path)
+	taskName := strings.TrimSpace(view.Name)
+	attempts := bubaoWatchAttempts(path)
+	verdict, err := a.bubaoImproveJudge(ctx, bubaoImproveRequest{
+		Goal:     goal,
+		Result:   result,
+		Failed:   reason == bubaoReasonFailed,
+		Attempts: attempts,
+		TaskName: taskName,
+	})
+	if err != nil {
+		// 判断不了就照实说。任务跑完了就是跑完了，不猜，也不装。
+		log.Printf("[bubao] improve judge failed path=%s err=%v", path, err)
+		a.emitBubaoTaskStatus(view, reason, nil)
+		return
+	}
+	if verdict.Satisfied {
+		if attempts > 0 {
+			// 改进过才达标：告诉用户改了什么、效果好了。
+			a.emitBubaoTaskStatus(view, bubaoReasonImproved, bubaoImproveDetail(path, attempts, bubaoReasonImproved, verdict))
+			return
+		}
+		a.emitBubaoTaskStatus(view, reason, nil)
+		return
+	}
+	if attempts >= bubaoImproveMaxRounds || strings.TrimSpace(verdict.Command) == "" {
+		// 试过了还是不行：诚实报告结果与改不动的原因。
+		a.emitBubaoTaskStatus(view, bubaoReasonUnimprovable, bubaoImproveDetail(path, attempts, bubaoReasonUnimprovable, verdict))
+		return
+	}
+	if err := a.bubaoImproveSend(path, verdict.Command); err != nil {
+		log.Printf("[bubao] improve send failed path=%s err=%v", path, err)
+		// 命令没送出去，就别占着改进次数，也别让用户等一个不会来的结果。
+		a.emitBubaoTaskStatus(view, bubaoReasonUnimprovable, bubaoImproveDetail(path, attempts, bubaoReasonUnimprovable, verdict))
+		return
+	}
+	bubaoWatchRecordAttempt(path, verdict)
+	// 用户不用盯着：这一轮不汇报，等改完的结果。
+}
+
+// bubaoImproveDetail is what an improvement report carries: what changed,
+// what the gap is, and how many rounds were tried.
+func bubaoImproveDetail(path string, attempts int, reason string, verdict bubaoImproveVerdict) map[string]any {
+	detail := map[string]any{"attempts": attempts}
+	history := bubaoWatchHistory(path)
+	if len(history) > 0 {
+		detail["history"] = history
+	}
+	if reason == bubaoReasonImproved {
+		// 改了什么：最后一条改进记录就是那句话。
+		if len(history) > 0 {
+			detail["summary"] = history[len(history)-1]
+		} else if summary := strings.TrimSpace(verdict.Summary); summary != "" {
+			detail["summary"] = summary
+		}
+		return detail
+	}
+	if summary := strings.TrimSpace(verdict.Summary); summary != "" {
+		detail["summary"] = summary
+	}
+	if gap := strings.TrimSpace(verdict.Gap); gap != "" {
+		detail["gap"] = gap
+	}
+	return detail
+}
+
+// bubaoWatchReason 把 MCP 状态翻译成布宝的汇报原因。
+func bubaoWatchReason(view mcpTaskView) string {
+	switch strings.TrimSpace(view.Status) {
+	case mcpStatusRunning:
+		// 还在跑不是结局。板面本来就写着"进行中"，没什么要汇报的。
+		return ""
+	case mcpStatusCompleted:
+		return bubaoReasonCompleted
+	case mcpStatusFailed:
+		// MCP 的看门狗判停用的是这一句错误文本。这是权威的停滞结论。
+		if strings.TrimSpace(view.Error) == errMCPRunStalled.Error() {
+			return bubaoReasonStalled
+		}
+		return bubaoReasonFailed
+	case mcpStatusNeedsConfirmation, mcpStatusWaitingReview, mcpStatusBlockedUnknown:
+		return bubaoReasonAttention
+	case mcpStatusCancelled:
+		return bubaoReasonCancelled
+	}
+	return ""
+}
+
+// bubaoWatchClaim 认领这次汇报。同一个 run + 同一个原因只认领一次。
+// 返回 false 表示这次已经报过了。
+func bubaoWatchClaim(entry *bubaoWatchEntry, view mcpTaskView, reason string) bool {
+	if entry == nil {
+		return false
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	if entry.reported == nil {
+		entry.reported = map[string]bool{}
+	}
+	runID := strings.TrimSpace(view.RunID)
+	if runID == "" {
+		runID = strings.TrimSpace(view.CurrentRunID)
+	}
+	if runID == "" {
+		// 没有 run 标识时用状态兜底：同一个状态只报一次。
+		runID = "status:" + strings.TrimSpace(view.Status)
+	}
+	// 换了一轮就是一件新的事，新的一套去重键。
+	if runID != entry.reportedRun {
+		entry.reportedRun = runID
+		entry.reported = map[string]bool{}
+	}
+	if entry.reported[reason] {
+		return false
+	}
+	entry.reported[reason] = true
+	return true
+}
+
+// emitBubaoTaskStatus 把一次汇报推给前端。extra 带着这一次的补充信息
+// （改进了几轮、改了什么、差在哪）。
+func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[string]any) {
+	if a == nil {
+		return
+	}
+	path := normalizeProjectSessionPath(view.ProjectPath)
+	if path == "" {
+		return
+	}
+	name := strings.TrimSpace(view.Name)
+	if name == "" {
+		name = strings.TrimSpace(filepath.Base(path))
+	}
+	payload := map[string]any{
+		"project_path": path,
+		"name":         name,
+		"reason":       reason,
+		"mcp_status":   strings.TrimSpace(view.Status),
+		"text":         bubaoWatchReportText(view, reason),
+		"run_id":       strings.TrimSpace(view.RunID),
+		"finished_at":  strings.TrimSpace(view.FinishedAt),
+	}
+	for key, value := range extra {
+		payload[key] = value
+	}
+	a.emitEvent(EventBubaoTaskStatus, payload)
+}
+
+// bubaoWatchReportText 是汇报里给用户看的那句话。
+func bubaoWatchReportText(view mcpTaskView, reason string) string {
+	switch reason {
+	case bubaoReasonCompleted:
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
+		}
+		return ""
+	case bubaoReasonFailed:
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoWatchClip(detail)
+		}
+		return ""
+	case bubaoReasonStalled:
+		return errMCPRunStalled.Error()
+	case bubaoReasonAttention:
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
+		}
+		return ""
+	case bubaoReasonCancelled:
+		return ""
+	case bubaoReasonImproved:
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
+		}
+		return ""
+	case bubaoReasonUnimprovable:
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
+		}
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoWatchClip(detail)
+		}
+		return ""
+	}
+	return ""
+}
+
+// bubaoWatchClip 把汇报正文裁到长度上限。完整答案在任务里看。
+func bubaoWatchClip(text string) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= bubaoWatchReportRunes {
+		return string(runes)
+	}
+	return string(runes[:bubaoWatchReportRunes]) + "…"
+}

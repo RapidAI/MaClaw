@@ -372,6 +372,18 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 			}
 		}
 		if len(matched) == 0 {
+			// The person wrote the question word onto the name of the task
+			// they mean (「游戏开发进度」). The full name is in no task, so
+			// the name alone is tried (2026-12-07, Bot 9).
+			if short := desktopTaskShortenedNeedle(hint); short != "" {
+				for _, item := range items {
+					if desktopTaskNeedleMatches(short, item.Task) {
+						matched = append(matched, item)
+					}
+				}
+			}
+		}
+		if len(matched) == 0 {
 			return formatDesktopTaskStatus(nil, items, lang, false), nil, nil
 		}
 		chosen = preferDesktopTaskMatches(hint, matched)
@@ -974,7 +986,15 @@ func trimDesktopTaskParticles(field string) string {
 }
 
 func desktopTaskMatches(hint, task string) bool {
-	needle := desktopTaskHint(hint)
+	return desktopTaskNeedleMatches(desktopTaskHint(hint), task)
+}
+
+// desktopTaskNeedleMatches reports whether the task is the one a name points
+// at. The name is not necessarily one word: the person writes 「游戏开发」
+// while the task says 「开发…游戏…」. Every piece of the name has to be in
+// the task, so one shared word is still not enough ("download report" must
+// not answer "annual report").
+func desktopTaskNeedleMatches(needle, task string) bool {
 	if needle == "" {
 		return true
 	}
@@ -985,10 +1005,8 @@ func desktopTaskMatches(hint, task string) bool {
 	if strings.Contains(hay, strings.ReplaceAll(needle, " ", "")) || strings.Contains(hay, needle) {
 		return true
 	}
-	// Every remaining word has to be in the task. One shared word is not
-	// enough: "download report" must not answer "annual report".
 	saw := false
-	for _, part := range strings.Fields(needle) {
+	for _, part := range desktopTaskParts(needle) {
 		if utf8.RuneCountInString(part) < 2 {
 			continue
 		}
@@ -998,6 +1016,103 @@ func desktopTaskMatches(hint, task string) bool {
 		}
 	}
 	return saw
+}
+
+// desktopTaskParts splits a name into the pieces that must each appear in
+// the task. A Chinese name is cut into two-rune pieces, because the person
+// writes it in one order and the task writes it in another (「游戏开发」 vs
+// 「开发…游戏…」). A last odd rune stays with the piece before it, so 目的地
+// stays one piece. A latin word is never cut.
+func desktopTaskParts(needle string) []string {
+	parts := make([]string, 0, 8)
+	for _, field := range strings.Fields(needle) {
+		parts = append(parts, desktopTaskFieldParts(field)...)
+	}
+	return parts
+}
+
+func desktopTaskFieldParts(field string) []string {
+	runes := []rune(field)
+	parts := make([]string, 0, 4)
+	for i := 0; i < len(runes); {
+		cjk := isDesktopTaskCJK(runes[i])
+		j := i
+		for j < len(runes) && isDesktopTaskCJK(runes[j]) == cjk {
+			j++
+		}
+		if cjk {
+			parts = append(parts, desktopTaskCJKParts(runes[i:j])...)
+		} else {
+			parts = append(parts, string(runes[i:j]))
+		}
+		i = j
+	}
+	return parts
+}
+
+func desktopTaskCJKParts(run []rune) []string {
+	if len(run) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(run)/2+1)
+	for i := 0; i < len(run); i += 2 {
+		end := i + 2
+		if end > len(run) {
+			end = len(run)
+		}
+		parts = append(parts, string(run[i:end]))
+	}
+	if len(parts) > 1 && utf8.RuneCountInString(parts[len(parts)-1]) == 1 {
+		last := parts[len(parts)-1]
+		parts[len(parts)-2] += last
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
+// isDesktopTaskCJK reports whether the rune is a Chinese character.
+func isDesktopTaskCJK(r rune) bool {
+	return r >= 0x3400 && r <= 0x9FFF
+}
+
+// desktopTaskStatusWords are the question words a person glues onto the name
+// of the task they mean: 「游戏开发进度」 is the task 游戏开发 asked about.
+var desktopTaskStatusWords = []string{"进度", "状态", "进展", "progress", "status"}
+
+// desktopTaskShortenedNeedle is the name without that question word. The
+// full name matches no task, so the name alone is tried next; a task that is
+// really called 项目进度 still matches the full name first and is never
+// reached here (2026-12-07, Bot 9).
+func desktopTaskShortenedNeedle(hint string) string {
+	needle := desktopTaskHint(hint)
+	if needle == "" {
+		return ""
+	}
+	fields := strings.Fields(needle)
+	last := fields[len(fields)-1]
+	shortened := trimDesktopTaskStatusWord(last)
+	if shortened == last {
+		return ""
+	}
+	fields[len(fields)-1] = shortened
+	out := strings.TrimSpace(strings.Join(fields, " "))
+	if out == "" {
+		return ""
+	}
+	return out
+}
+
+// trimDesktopTaskStatusWord drops a trailing question word from a name. It
+// goes even without a particle in front of it, because here the word is the
+// question and not part of the name.
+func trimDesktopTaskStatusWord(field string) string {
+	for _, word := range desktopTaskStatusWords {
+		if len(field) <= len(word) || !strings.HasSuffix(field, word) {
+			continue
+		}
+		return strings.TrimSpace(strings.TrimSuffix(field, word))
+	}
+	return field
 }
 
 // preferDesktopTaskMatches keeps the tasks that also contain the progress

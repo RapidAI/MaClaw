@@ -93,6 +93,14 @@ func (s *Service) GetRun(ctx context.Context, p Principal, instanceID, runID str
 var AfterRunCancelled func(instanceID, runID string)
 
 func (s *Service) CancelRun(ctx context.Context, p Principal, instanceID, runID string) (*Run, error) {
+	return s.CancelRunWithReason(ctx, p, instanceID, runID, "")
+}
+
+// CancelRunWithReason stops a run and records why it stopped. The reason is
+// what the reader can act on: "run cancelled" alone is a dead end, because
+// nothing says whether the person asked, the desktop hung, or the host gave
+// up (2026-12-07, Bot 2's cancelled test run reached nobody).
+func (s *Service) CancelRunWithReason(ctx context.Context, p Principal, instanceID, runID, reason string) (*Run, error) {
 	if err := s.beginRequest(); err != nil {
 		return nil, err
 	}
@@ -133,9 +141,12 @@ func (s *Service) CancelRun(ctx context.Context, p Principal, instanceID, runID 
 	s.reapRunSupplements(run.ID)
 	run.Status = RunStatusCancelled
 	run.Error = "run cancelled"
+	if trimmed := strings.TrimSpace(reason); trimmed != "" {
+		run.Error = "run cancelled: " + trimmed
+	}
 	run.CompletedAt = &completed
 	run.DurationMs = completed.Sub(run.StartedAt).Milliseconds()
-	cancelledEvent := runTerminalEventFor(run, "run.cancelled", map[string]any{"error": run.Error})
+	cancelledEvent := runTerminalEventFor(run, "run.cancelled", map[string]any{"error": run.Error, "reason": strings.TrimSpace(reason)})
 	committed, terminalErr := s.saveRunTerminalWithEvents(run, []RunEvent{cancelledEvent})
 	if terminalErr != nil {
 		// Keep cancellation authoritative even when an optional event
@@ -150,7 +161,7 @@ func (s *Service) CancelRun(ctx context.Context, p Principal, instanceID, runID 
 	if !committed {
 		s.emitRunEvent(run, cancelledEvent.Type, cancelledEvent.Payload)
 	}
-	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.cancel_requested", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID}})
+	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.cancel_requested", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID, "reason": strings.TrimSpace(reason)}})
 	if AfterRunCancelled != nil {
 		AfterRunCancelled(instanceID, run.ID)
 	}

@@ -45,13 +45,36 @@ export interface StewardPlan {
     needsConfirm: boolean;
     goal: string;
     hostAuthored: false;
+    /** What 布宝 says in the chat. It is the host's own wording: it stays
+     * correct with no model, and the reply model only rewords it. */
     reply: string;
+    /** The question the confirm gate asks. It is separate from the reply so
+     * the operator reads one precise question instead of the same sentence
+     * twice. */
+    confirmQuestion?: string;
+    /** The host's fact sheet for the reply model. Every string in the
+     * required list has to survive the composed reply. */
+    facts?: StewardReplyFacts;
     hour?: number;
     minute?: number;
     mode: 'coding_dev' | 'chat';
     location: '';
     name: string;
     resumeTargets?: ResumeTarget[];
+}
+
+/** The host's fact sheet for one reply. The reply model may reword these
+ * facts, never change them: every string in the required list has to
+ * survive the composed reply, or the host keeps its own wording. */
+export interface StewardReplyFacts {
+    intent: string;
+    task_name: string;
+    goal: string;
+    files: string[];
+    schedule: string;
+    resume: string[];
+    required: string[];
+    confirm: boolean;
 }
 
 export interface StewardTask {
@@ -108,13 +131,22 @@ type Listener = () => void;
 let tasks: StewardTask[] = [];
 let seq = 0;
 const listeners = new Set<Listener>();
+/** 汇报的订阅者。板面和工作台读同一份状态，但订阅分开：
+ * "任务变了"不该把"汇报来了"也一起吵醒。 */
+const reportListeners = new Set<Listener>();
 /** Paths we just resumed while the catalog already looked finished.
  * That snapshot is the earlier run. It must not flip the row to 已完成
  * until this path is seen live again. */
 const resumeFinishHold = new Set<string>();
+/** 积压的 watcher 汇报。模块级状态：工作台关掉时组件不挂载，
+ * 那段时间的汇报不能跟着一起没了。 */
+let reports: StewardReport[] = [];
+/** 还没说出口的汇报。布宝把它们变成工作台里的对话气泡。 */
+let pendingReports: StewardReport[] = [];
 
 function notify() {
     listeners.forEach((listener) => listener());
+    reportListeners.forEach((listener) => listener());
 }
 
 export function getStewardTasks(): StewardTask[] {
@@ -136,14 +168,276 @@ function replaceTasks(next: StewardTask[]) {
 export function resetStewardForTests() {
     seq = 0;
     tasks = [];
+    reports = [];
+    pendingReports = [];
     resumeFinishHold.clear();
     notify();
+}
+
+/** 最近汇报的快照。给 useSyncExternalStore 用：除非真的有新汇报进来，
+ * 否则一直是同一个数组引用，不会白白重画。 */
+export function getStewardReports(): StewardReport[] {
+    return reports;
+}
+
+/** 订阅汇报。 */
+export function subscribeStewardReports(listener: Listener): () => void {
+    reportListeners.add(listener);
+    return () => {
+        reportListeners.delete(listener);
+    };
 }
 
 export function applyStewardTaskStatus(id: string, status: string) {
     const current = tasks.find((task) => task.id === id);
     if (!current || current.status === status) return;
     replaceTasks(tasks.map((task) => (task.id === id ? { ...task, status } : task)));
+}
+
+/** 布宝 watcher 汇报的一条任务状态。
+ *
+ * 后端 watcher 独立于工作台窗口轮询：工作台关着的时候任务照样会跑完，
+ * 跑完的那一条必须记下来，等用户再打开工作台时仍然看得见。 */
+export interface StewardReport {
+    /** 任务目录（project path）。 */
+    projectPath: string;
+    /** 任务名。 */
+    name: string;
+    /** 汇报原因：running / completed / failed / stalled / attention / cancelled。 */
+    reason: string;
+    /** 后端 MCP 的原始状态词。 */
+    mcpStatus: string;
+    /** 结果或错误的正文。 */
+    text: string;
+    /** 这一轮的执行 id。 */
+    runId: string;
+    /** 后端记录的结束时间（文本）。 */
+    finishedAt?: string;
+    /** 到达时间戳（毫秒）。 */
+    at: number;
+    /** 去重键：任务 + 轮次 + 原因。 */
+    key: string;
+}
+
+/** 后端 watcher 推来的事件载荷。字段名是后端 emitEvent 的键。 */
+interface StewardReportPayload {
+    project_path?: unknown;
+    name?: unknown;
+    reason?: unknown;
+    mcp_status?: unknown;
+    text?: unknown;
+    run_id?: unknown;
+    finished_at?: unknown;
+}
+
+function stewardReportField(value: unknown): string {
+    if (typeof value === "string") return value.trim();
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+    return "";
+}
+
+/** 把后端的事件载荷读成一条汇报。
+ *
+ * 读不出来就返回 null：一条看不懂的汇报不能变成一个空气泡，更不能
+ * 在板面上写出一个假的"已完成"。 */
+export function parseStewardReport(payload: unknown): StewardReport | null {
+    let raw: unknown = payload;
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        try {
+            raw = JSON.parse(trimmed);
+        } catch {
+            return null;
+        }
+    }
+    if (!raw || typeof raw !== "object") return null;
+    const source = raw as StewardReportPayload;
+    const projectPath = stewardReportField(source.project_path);
+    const reason = stewardReportField(source.reason);
+    if (!projectPath || !reason) return null;
+    return {
+        projectPath,
+        name: stewardReportField(source.name),
+        reason,
+        mcpStatus: stewardReportField(source.mcp_status),
+        text: stewardReportField(source.text),
+        runId: stewardReportField(source.run_id),
+        finishedAt: stewardReportField(source.finished_at),
+        at: Date.now(),
+        key: "",
+    };
+}
+
+/** 后端汇报对应的板面状态词。running 不改板面：板面本来就是"进行中"。 */
+export function stewardReportBoardStatus(reason: string): string {
+    switch (reason) {
+    case "completed": return "已完成";
+    case "failed": return "需要处理";
+    case "stalled": return "需要处理";
+    case "attention": return "需要处理";
+    case "cancelled": return "已取消";
+    default: return "";
+    }
+}
+
+/** 汇报原因对应的语气。failed/stalled/attention 是真的要人管。 */
+export function stewardReportTone(reason: string): "done" | "attention" | "cancelled" | "running" {
+    switch (reason) {
+    case "completed": return "done";
+    case "failed": return "attention";
+    case "stalled": return "attention";
+    case "attention": return "attention";
+    case "cancelled": return "cancelled";
+    default: return "running";
+    }
+}
+
+/** 去重键：任务 + 轮次 + 原因。同一轮同一原因只算一件事。 */
+export function stewardReportKey(report: StewardReport): string {
+    const path = (report.projectPath || "").trim();
+    return path + "|" + report.runId + "|" + report.reason;
+}
+
+/** 接住一条汇报。返回 true 表示这是一条新汇报。
+ *
+ * 落在模块级状态里，不在组件里：工作台关掉时组件不挂载，那段时间的汇报
+ * 不能跟着一起没了。
+ *
+ * 「是不是新的」和「收下它」必须合成一件事：拆成两次调用时，调用顺序就成
+ * 了隐式契约 —— 先问后收，顺序一颠倒，未读角标会静默地再也不涨。
+ * 同一条汇报被前端重复投递不算新的（后端已按 run+reason 去重过，这里是
+ * 第二道保险）；没带任务目录的汇报一律不收。 */
+export function acceptStewardReport(report: StewardReport): boolean {
+    const path = (report.projectPath || "").trim();
+    if (!path) return false;
+    const boardStatus = stewardReportBoardStatus(report.reason);
+    // 同一轮、同一个原因只留一条。
+    const key = stewardReportKey(report);
+    if (reports.some((item) => item.key === key)) return false;
+    const stored = { ...report, key, at: report.at || Date.now() };
+    const next = [...reports, stored];
+    // 只留最近的这些，旧的汇报不再占位置。
+    reports = next.slice(-20);
+    // 还没说出口的攒着，等布宝开口。攒太多就没意义了，只留最近的这些。
+    pendingReports = [...pendingReports, stored].slice(-20);
+    // 板面上对应的行跟着翻状态。用户看到板面就知道这件事的结局。
+    // 一个任务目录可以有好几行（安排、推进……），它们说的是同一件事，
+    // 结局也要一样：只翻一行的话，卡片上会留着一行假的"进行中"。
+    if (boardStatus) {
+        let changed = false;
+        const next = tasks.map((task) => {
+            if (!sameStewardPath(task.projectPath, path)) return task;
+            if (task.status === boardStatus) return task;
+            changed = true;
+            return { ...task, status: boardStatus };
+        });
+        if (changed) replaceTasks(next);
+    }
+    notify();
+    return true;
+}
+
+/** 后端 watcher 推来的汇报：收下它，返回当前的汇报列表。
+ *
+ * 只回答「收下了没有」；需要「这是不是新消息」的（侧边栏未读角标）用
+ * acceptStewardReport，它一次就把两件事都说了。 */
+export function applyStewardReport(report: StewardReport): StewardReport[] {
+    acceptStewardReport(report);
+    return reports;
+}
+
+/** 取走还没说出口的汇报（渲染成工作台里的对话气泡）。 */
+export function takeStewardReports(): StewardReport[] {
+    if (pendingReports.length === 0) return [];
+    const out = pendingReports;
+    pendingReports = [];
+    return out;
+}
+
+/** 还没说出口的汇报有几条。 */
+export function pendingStewardReportCount(): number {
+    return pendingReports.length;
+}
+
+/** 布宝怎么把一次汇报说出来。
+ *
+ * 这是布宝自己的话，不是系统提示：任务跑完了，是布宝去告诉用户，
+ * 而不是让用户自己去任务列表里翻。 */
+export function stewardReportSentence(report: StewardReport, lang?: string): string {
+    const name = (report.name || "").trim();
+    const body = (report.text || "").trim();
+    const quoted = name ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`) : "";
+    let sentence = "";
+    switch (report.reason) {
+    case "completed":
+        sentence = quoted
+            ? localizeText(lang, `${quoted} is done.`, `${quoted}完成了。`, `${quoted}完成了。`)
+            : localizeText(lang, "The task is done.", "任务完成了。", "任務完成了。");
+        break;
+    case "failed":
+        sentence = quoted
+            ? localizeText(lang, `${quoted} did not succeed.`, `${quoted}没有成功。`, `${quoted}沒有成功。`)
+            : localizeText(lang, "The task did not succeed.", "这项任务没有成功。", "這項任務沒有成功。");
+        break;
+    case "stalled":
+        sentence = quoted
+            ? localizeText(lang, `${quoted} stopped making progress.`, `${quoted}长时间没有进展，已经停下了。`, `${quoted}長時間沒有進展，已經停下了。`)
+            : localizeText(lang, "The task stopped making progress.", "这项任务长时间没有进展，已经停下了。", "這項任務長時間沒有進展，已經停下了。");
+        break;
+    case "attention":
+        sentence = quoted
+            ? localizeText(lang, `${quoted} needs you.`, `${quoted}在等你处理。`, `${quoted}在等你處理。`)
+            : localizeText(lang, "The task needs you.", "这项任务在等你处理。", "這項任務在等你處理。");
+        break;
+    case "cancelled":
+        sentence = quoted
+            ? localizeText(lang, `${quoted} was cancelled.`, `${quoted}已取消。`, `${quoted}已取消。`)
+            : localizeText(lang, "The task was cancelled.", "这项任务已取消。", "這項任務已取消。");
+        break;
+    default:
+        return "";
+    }
+    if (!body) return sentence;
+    return sentence + "\n" + body;
+}
+
+/** 这些结局要人管。
+ *
+ * 完成不在这儿：完成已经有系统托盘气泡（notifyTaskResponseTray），
+ * 再来一条应用内提示就是同一件事说两遍。失败、停滞和"在等你"才是
+ * 真正会安静下来的那种——不吭声就等于布宝交待完就不管了。 */
+export function stewardReportNeedsToast(reason: string): boolean {
+    return reason === "failed" || reason === "stalled" || reason === "attention";
+}
+
+/** 应用内提示的语气。 */
+export function stewardReportToastType(reason: string): "error" | "warning" {
+    return reason === "attention" ? "warning" : "error";
+}
+
+/** 应用内提示的一句话。
+ *
+ * 它要短：提示是敲门，细节留在工作台的气泡里。 */
+export function stewardReportToastText(report: StewardReport, lang?: string): string {
+    const name = (report.name || "").trim();
+    const quoted = name ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`) : "";
+    switch (report.reason) {
+    case "failed":
+        return quoted
+            ? localizeText(lang, `${quoted} failed. Open it to see why.`, `${quoted}失败了，去看看原因。`, `${quoted}失敗了，去看看原因。`)
+            : localizeText(lang, "A task failed. Open it to see why.", "有任务失败了，去看看原因。", "有任務失敗了，去看看原因。");
+    case "stalled":
+        return quoted
+            ? localizeText(lang, `${quoted} stopped making progress. Open it to see why.`, `${quoted}长时间没有进展，去看看原因。`, `${quoted}長時間沒有進展，去看看原因。`)
+            : localizeText(lang, "A task stopped making progress. Open it to see why.", "有任务长时间没有进展，去看看原因。", "有任務長時間沒有進展，去看看原因。");
+    case "attention":
+        return quoted
+            ? localizeText(lang, `${quoted} is waiting for you.`, `${quoted}在等你处理。`, `${quoted}在等你處理。`)
+            : localizeText(lang, "A task is waiting for you.", "有任务在等你处理。", "有任務在等你處理。");
+    default:
+        return "";
+    }
 }
 
 export function attachStewardProjectPath(id: string, projectPath: string) {
@@ -457,17 +751,17 @@ export function resumeReply(targets: readonly ResumeTarget[], lang?: string): st
     if (targets.length === 0) {
         return localizeText(
             lang,
-            'Got it. There is no unfinished task to continue right now.',
-            '我收到了。现在没有未完成的任务可以接着推进。',
-            '我收到了。現在沒有未完成的任務可以接著推進。',
+            'There is no unfinished task to pick up right now; say what you want next and I will put it on a task.',
+            '现在没有未完成的任务可以接着推 —— 先给我一个方向，或者说一句要做什么。',
+            '現在沒有未完成的任務可以接著推 —— 先給我一個方向，或者說一句要做什麼。',
         );
     }
     const named = targets.map((target) => resumeStandingLine(target, lang)).join('\n');
     return localizeText(
         lang,
-        `Got it. I found the unfinished tasks and arranged them to continue:\n${named}\nThe work itself stays inside those tasks.`,
-        `我收到了。我找出还没完成的任务，安排它们接着做：\n${named}\n具体的事仍由这些任务自己做。`,
-        `我收到了。我找出還沒完成的任務，安排它們接著做：\n${named}\n具體的事仍由這些任務自己做。`,
+        `These tasks keep going:\n${named}\nThe work itself stays inside them; I only keep them moving.`,
+        `这几个任务我接着往下推：\n${named}\n具体的事还是它们自己做，我只管催到位。`,
+        `這幾個任務我接著往下推：\n${named}\n具體的事還是它們自己做，我只管催到位。`,
     );
 }
 
@@ -595,121 +889,294 @@ function modeFor(kind: StewardKind, text: string): 'coding_dev' | 'chat' {
     return 'chat';
 }
 
-function quoteOf(text: string): string {
-    return clipRunes(text.trim(), 80);
+/** What the reply needs to know about the turn it describes. */
+export interface StewardReplyOptions {
+    /** The parsed clock of a schedule turn. */
+    hour?: number;
+    minute?: number;
+    /** The board row a pause or a command addresses. */
+    victimName?: string;
 }
 
-export function stewardFirstReply(kind: StewardKind, text: string, files: StewardFile[], lang?: string): string {
-    const quoted = quoteOf(text);
-    const names = files.map((file) => file.name).join('、');
+/** What kind of work the operator asked for. The reply names the kind so
+ * the sentence says what will happen instead of repeating the request. */
+type StewardTopic = 'game' | 'code' | 'write' | 'sort' | 'read' | 'data' | 'plain';
+
+function stewardTopic(text: string): StewardTopic {
+    if (/游戏|遊戲|贪吃蛇|貪食蛇|棋牌|棋|game/i.test(text)) return 'game';
+    if (/写代码|寫代碼|开发|開發|实现|實現|修复|修復|重构|重構|编译|編譯|报错|報錯|调试|調試|代码|代碼|程序|脚本|腳本|函数|函數|接口|单元测试|前端|后端|後端|数据库|數據庫|算法|演算法|\bc\+\+\b|\bgolang\b|\bpython\b|\brust\b|\bjava\b/i.test(text)) return 'code';
+    // 「整理」得真的在整理材料：整理周报是写一份周报，不是理一堆材料。
+    if (/(整理|归档|歸檔|分类|分類|归拢|歸攏)[^，。\n]{0,8}(材料|文件|附件|文档|文檔|资料|資料|图片|圖片|照片|清单|清單)|(材料|文件|附件|文档|文檔|资料|資料|图片|圖片|照片|清单|清單)[^，。\n]{0,8}(整理|归档|歸檔|分类|分類|归拢|歸攏)/i.test(text)) return 'sort';
+    if (/写|寫|起草|周报|週報|日报|日報|月报|月報|纪要|紀要|总结|總結|简报|簡報|报告|報告|文档|文檔|PPT|幻灯|幻燈|邮件|郵件|信件|方案|文章|稿|翻译|翻譯|润色|潤色|标题|標題/i.test(text)) return 'write';
+    if (/查|搜|调研|調研|资料|資料|信息|看看|了解一下|研究|搜索|search/i.test(text)) return 'read';
+    if (/数据|數據|统计|統計|表格|excel|csv|报表|報表|指标|指標/i.test(text)) return 'data';
+    return 'plain';
+}
+
+/** The clause that says what the task will do. It is the difference between
+ * a receipt and a reply: the operator reads what happens next. */
+function stewardTopicClause(topic: StewardTopic, lang?: string): string {
+    switch (topic) {
+        case 'game':
+            return localizeText(
+                lang,
+                'the task builds it and runs it; you only find out whether it is any fun once it runs',
+                '这个交给任务去做了 —— 游戏得自己写、自己跑起来才知道好不好玩',
+                '這個交給任務去做了 —— 遊戲得自己寫、自己跑起來才知道好不好玩',
+            );
+        case 'code':
+            return localizeText(
+                lang,
+                'the task writes the code, compiles it and runs it, and fixes what breaks on its own',
+                '交给任务去写了 —— 代码、编译、跑一遍它自己走，中间有问题它自己修',
+                '交給任務去寫了 —— 程式、編譯、跑一遍它自己走，中間有問題它自己修',
+            );
+        case 'write':
+            return localizeText(
+                lang,
+                'the task drafts it, and you take a look before it counts',
+                '交给任务去写了 —— 初稿它出，你看过再定',
+                '交給任務去寫了 —— 初稿它出，你看過再定',
+            );
+        case 'sort':
+            return localizeText(
+                lang,
+                'the task sorts these out and hands them back in a usable shape',
+                '这堆材料交给任务去理了 —— 它会照你的要求理成能用的东西',
+                '這堆材料交給任務去理了 —— 它會照你的要求理成能用的東西',
+            );
+        case 'read':
+            return localizeText(
+                lang,
+                'the task looks it up and brings it back sorted',
+                '任务去查了 —— 查完整理好摆给你看',
+                '任務去查了 —— 查完整理好擺給你看',
+            );
+        case 'data':
+            return localizeText(
+                lang,
+                'the task runs it and hands back the numbers with the conclusion',
+                '交给任务去跑了 —— 数据和结论它一块给你',
+                '交給任務去跑了 —— 資料和結論它一塊給你',
+            );
+        default:
+            return localizeText(
+                lang,
+                'I put this on a task, and the result comes back to this panel',
+                '这件事我交给一个任务去做，做完会回到这块面板上',
+                '這件事我交給一個任務去做，做完會回到這塊面板上',
+            );
+    }
+}
+
+function stewardCreateReply(topic: StewardTopic, names: string, lang?: string): string {
+    const clause = stewardTopicClause(topic, lang);
+    const lead = localizeText(lang, `Sure, ${clause}.`, `好，${clause}。`, `好，${clause}。`);
+    if (!names) return lead;
+    const attachment = localizeText(
+        lang,
+        `I hand these over as reference too: ${names}.`,
+        `这几份材料我也一起交给任务当参考：${names}。`,
+        `這幾份材料我也一起交給任務當參考：${names}。`,
+    );
+    return `${lead} ${attachment}`;
+}
+
+function joinNames(names: readonly string[], lang?: string): string {
+    const separator = (lang || '').toLowerCase().startsWith('en') ? ', ' : '、';
+    return names.map((name) => name.trim()).filter(Boolean).join(separator);
+}
+
+function clockText(hour?: number, minute?: number): string {
+    if (hour == null || minute == null) return '';
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
+    return `${hour}:${String(minute).padStart(2, '0')}`;
+}
+
+/** The question the confirm gate asks. It is the operator's to read, so it
+ * stays exact and separate from the chat reply. */
+export function stewardConfirmQuestion(kind: StewardKind, lang?: string): string {
+    switch (kind) {
+        case 'delete':
+            return localizeText(
+                lang,
+                'Delete this task? I will cancel it once you confirm; it does not come back.',
+                '删除这项任务？确认后我会取消它 —— 撤不回来了。',
+                '刪除這項任務？確認後我會取消它 —— 撤不回來了。',
+            );
+        case 'secret':
+            return localizeText(
+                lang,
+                'Replace the key on this task? Nothing is written until you confirm.',
+                '把这项任务的密钥换掉？确认前我不会写入任何东西。',
+                '把這項任務的密鑰換掉？確認前我不會寫入任何東西。',
+            );
+        case 'deploy':
+            return localizeText(
+                lang,
+                'Deploy this task? I will not schedule the deployment until you confirm.',
+                '部署这项任务？确认前我不会安排上线。',
+                '部署這項任務？確認前我不會安排上線。',
+            );
+        case 'spend':
+            return localizeText(
+                lang,
+                'Spend money on this task? I will not arrange it until you confirm.',
+                '为这项任务花钱？确认前我不会安排。',
+                '為這項任務花錢？確認前我不會安排。',
+            );
+        default:
+            return '';
+    }
+}
+
+/** A turn that waits for a confirmation keeps the host's own wording: the
+ * operator has to read the question, and a key can travel in the words. */
+export function stewardReplyIsComposable(plan: StewardPlan): boolean {
+    return !plan.needsConfirm;
+}
+
+export function stewardFirstReply(
+    kind: StewardKind,
+    text: string,
+    files: StewardFile[],
+    lang?: string,
+    opts: StewardReplyOptions = {},
+): string {
+    const names = joinNames(files.map((file) => file.name), lang);
     if (!text.trim() && files.length === 0) {
         return localizeText(
             lang,
-            'Got it. I will arrange that as you said; the work itself happens inside the task.',
-            '我收到了。我按你刚才的话去安排，具体的事交给对应的任务。',
-            '我收到了。我按你剛才的話去安排，具體的事交給對應的任務。',
+            'Sure - tell me what to arrange and I will put it on a task.',
+            '好 —— 跟我说要安排什么，我给它安排一个任务。',
+            '好 —— 跟我說要安排什麼，我給它安排一個任務。',
         );
     }
     if (!text.trim() && files.length > 0) {
         return localizeText(
             lang,
-            `Got it. These attachments go to the task as reference: ${names}.`,
-            `我收到了。这些附件交给这项任务做参考：${names}。`,
-            `我收到了。這些附件交給這項任務做參考：${names}。`,
+            `I hand these over as reference: ${names}.`,
+            `这几份材料交给任务当参考了：${names}。`,
+            `這幾份材料交給任務當參考了：${names}。`,
         );
     }
     switch (kind) {
         case 'delete':
             return localizeText(
                 lang,
-                'Got it. Deleting this task needs your confirmation first. I will not cancel it until you confirm.',
-                '我收到了。删除这项任务要先等你确认。确认前我不会取消它。',
-                '我收到了。刪除這項任務要先等你確認。確認前我不會取消它。',
+                'Deleting a task is not my call; say the word and I will do it.',
+                '删任务这种事我不自己拿主意 —— 你点一下确认，我就动手。',
+                '刪任務這種事我不自己拿主意 —— 你點一下確認，我就動手。',
             );
         case 'secret':
             return localizeText(
                 lang,
-                'Got it. Changing the key needs your confirmation first. Nothing is written until you confirm.',
-                '我收到了。改密钥要先等你确认。确认前我不会写入这项任务的密钥，现在还没改。',
-                '我收到了。改密鑰要先等你確認。確認前我不會寫入這項任務的密鑰，現在還沒改。',
+                'I do not touch a key until you confirm; the task stays as it is for now.',
+                '密钥我等你点头再动 —— 在那之前，这个任务不会改。',
+                '密鑰我等你點頭再動 —— 在那之前，這個任務不會改。',
             );
         case 'deploy':
             return localizeText(
                 lang,
-                'Got it. Deploying needs your confirmation first. I will not schedule the deployment until you confirm.',
-                '我收到了。部署要先等你确认。确认前我不会安排这项任务去部署。',
-                '我收到了。部署要先等你確認。確認前我不會安排這項任務去部署。',
+                'A deploy needs your sign-off; confirm it and the task goes live.',
+                '上线这种事我不自己拍板 —— 你确认了，任务才上去。',
+                '上線這種事我不自己拍板 —— 你確認了，任務才上去。',
             );
         case 'spend':
             return localizeText(
                 lang,
-                'Got it. Spending needs your confirmation first. I will not arrange this task until you confirm.',
-                '我收到了。花钱要先等你确认。确认前我不会安排这项任务。',
-                '我收到了。花錢要先等你確認。確認前我不會安排這項任務。',
+                'Spending is your call; confirm it and the task will pay.',
+                '花钱我先问你一句 —— 你确认了，任务才去付。',
+                '花錢我先問你一句 —— 你確認了，任務才去付。',
             );
-        case 'pause':
+        case 'pause': {
+            const victim = (opts.victimName || '').trim();
+            if (!victim) {
+                return localizeText(
+                    lang,
+                    'I put that task on hold; say continue and it picks up where it stopped.',
+                    '这项任务我先停下了 —— 你说了继续，它再接上。',
+                    '這項任務我先停下了 —— 你說了繼續，它再接上。',
+                );
+            }
             return localizeText(
                 lang,
-                `Got it. Pausing a task as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话暂停这项任务：「${quoted}」。`,
-                `我收到了。我按你剛才的話暫停這項任務：「${quoted}」。`,
+                `I put "${victim}" on hold; say continue and it picks up where it stopped.`,
+                `「${victim}」这个任务我先停下了 —— 你说了继续，它再接上。`,
+                `「${victim}」這個任務我先停下了 —— 你說了繼續，它再接上。`,
             );
-        case 'schedule':
+        }
+        case 'schedule': {
+            const at = clockText(opts.hour, opts.minute);
+            if (!at) {
+                return localizeText(
+                    lang,
+                    'A schedule needs a specific time; give me one, like 8:30 daily.',
+                    '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30。',
+                    '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30。',
+                );
+            }
             return localizeText(
                 lang,
-                `Got it. Scheduling a task as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话排期这项任务：「${quoted}」。`,
-                `我收到了。我按你剛才的話排期這項任務：「${quoted}」。`,
+                `I scheduled the task for ${at}; it wakes up on its own when the time comes.`,
+                `这项任务我排到 ${at} 了 —— 到点它自己起来做。`,
+                `這項任務我排到 ${at} 了 —— 到點它自己起來做。`,
             );
+        }
         case 'manage_mbot':
             return localizeText(
                 lang,
-                `Got it. Arranging a task to check MBot as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话安排这项任务，去看 MBot：「${quoted}」。`,
-                `我收到了。我按你剛才的話安排這項任務，去看 MBot：「${quoted}」。`,
+                'I put a task on it to look at MBot; it reports back when it knows something.',
+                '我让任务去看看 MBot —— 有情况它回来说。',
+                '我讓任務去看看 MBot —— 有情況它回來說。',
             );
         case 'manage_cloud':
             return localizeText(
                 lang,
-                `Got it. Arranging a task to manage cloud agents as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话安排这项任务，去管云端 Agent：「${quoted}」。`,
-                `我收到了。我按你剛才的話安排這項任務，去管雲端 Agent：「${quoted}」。`,
+                'I put a task on it to mind the cloud agents; it keeps an eye on them.',
+                '我让任务去管云端 Agent —— 它自己盯着。',
+                '我讓任務去管雲端 Agent —— 它自己盯著。',
             );
         case 'manage_local':
             return localizeText(
                 lang,
-                `Got it. Arranging a task to manage the local assistant as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话安排这项任务，去管本机助手：「${quoted}」。`,
-                `我收到了。我按你剛才的話安排這項任務，去管本機助手：「${quoted}」。`,
+                'I put a task on it to mind the local assistant; it follows along.',
+                '我让任务去照看本机助手 —— 它自己跟进。',
+                '我讓任務去照看本機助手 —— 它自己跟進。',
             );
         case 'config':
             return localizeText(
                 lang,
-                `Got it. Arranging this task's configuration as you said: "${quoted}".`,
-                `我收到了。我按你刚才的话安排这项任务的配置：「${quoted}」。`,
-                `我收到了。我按你剛才的話安排這項任務的配置：「${quoted}」。`,
+                'The task takes the settings; the panel shows the new ones afterwards.',
+                '配置交给任务去调 —— 调完面板上就是新的。',
+                '設定交給任務去調 —— 調完面板上就是新的。',
             );
-        case 'command':
+        case 'command': {
+            const victim = (opts.victimName || '').trim();
+            if (!victim) {
+                return localizeText(
+                    lang,
+                    'I sent the command; the task picks it up from there.',
+                    '命令我送过去了 —— 它自己接着办。',
+                    '命令我送過去了 —— 它自己接著辦。',
+                );
+            }
             return localizeText(
                 lang,
-                `Got it. Sending your command to the task: "${quoted}".`,
-                `我收到了。我按你刚才的话给这项任务发命令：「${quoted}」。`,
-                `我收到了。我按你剛才的話給這項任務發命令：「${quoted}」。`,
+                `I sent the command to "${victim}"; the task picks it up from there.`,
+                `命令我送到「${victim}」这个任务上了 —— 它自己接着办。`,
+                `命令我送到「${victim}」這個任務上了 —— 它自己接著辦。`,
             );
+        }
         case 'resume':
             return localizeText(
                 lang,
-                'Got it. I found the unfinished tasks and arranged them to continue. The work itself stays inside those tasks.',
-                '我收到了。我找出还没完成的任务，安排它们接着做。具体的事仍由这些任务自己做。',
-                '我收到了。我找出還沒完成的任務，安排它們接著做。具體的事仍由這些任務自己做。',
+                'I am picking up the tasks that are still open.',
+                '我去把还没做完的任务挑出来，接着推。',
+                '我去把還沒做完的任務挑出來，接著推。',
             );
         default:
-            return localizeText(
-                lang,
-                `Got it. I arranged a task for what you said: "${quoted}". The work itself happens inside the task.`,
-                `我收到了。我按你刚才的话安排一个任务：「${quoted}」。具体的事交给这个任务去做。`,
-                `我收到了。我按你剛才的話安排一個任務：「${quoted}」。具體的事交給這個任務去做。`,
-            );
+            return stewardCreateReply(stewardTopic(text), names, lang);
     }
 }
 
@@ -725,41 +1192,79 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     const clock = kind === 'schedule' ? parseClock(trimmed) : {};
     const continuing = kind === 'resume';
     const scheduleWithoutClock = kind === 'schedule' && clock.hour == null;
-    const pauseWithoutVictim = kind === 'pause' && !newestWithStatus('进行中') && !newestWithStatus('待处理');
+    // A running row wins over a newer schedule that only waits.
+    const pauseVictim = newestWithStatus('进行中') || newestWithStatus('待处理');
+    const pauseWithoutVictim = kind === 'pause' && !pauseVictim;
     // A command addresses an existing task. With nobody to receive it, say so
     // before any board row could be invented.
-    const commandWithoutTarget = kind === 'command' && !latestStewardTaskWithPath();
-    let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang);
+    const commandVictim = latestStewardTaskWithPath();
+    const commandWithoutTarget = kind === 'command' && !commandVictim;
+    // The reply names the row it acts on instead of repeating the request.
+    const victimName = kind === 'pause'
+        ? (pauseVictim?.name || pauseVictim?.goal || '')
+        : kind === 'command'
+            ? (commandVictim?.name || commandVictim?.goal || '')
+            : '';
+    const name = taskNameFromGoal(goal, lang);
+    let reply = stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
+        hour: clock.hour,
+        minute: clock.minute,
+        victimName,
+    });
     if (continuing) reply = resumeReply(resumeTargets, lang);
     else if (scheduleWithoutClock) reply = localizeText(
         lang,
-        'Got it. Scheduling needs a specific time, like 8:30 daily. Nothing was scheduled yet.',
-        '我收到了。排期要有具体时间，例如每天 8:30。我还没有排这项任务。',
-        '我收到了。排期要有具體時間，例如每天 8:30。我還沒排這項任務。',
+        'A schedule needs a specific time; give me one, like 8:30 daily, and I will put the task on it.',
+        '排期得有个具体时间 —— 你给我一个点子，比如每天 8:30，这项任务我就排上。',
+        '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30，這項任務我就排上。',
     );
     else if (pauseWithoutVictim) reply = localizeText(
         lang,
-        'Got it. There is no running or waiting task to pause.',
-        '我收到了。现在没有进行中或待处理的任务可以暂停。',
-        '我收到了。現在沒有進行中或待處理的任務可以暫停。',
+        'There is no running or waiting task to pause right now.',
+        '现在没有进行中或待处理的任务可以暂停 —— 先安排一个，我再帮你看。',
+        '現在沒有進行中或待處理的任務可以暫停 —— 先安排一個，我再幫你看。',
     );
     else if (commandWithoutTarget) reply = localizeText(
         lang,
-        'Got it. There is no task to receive the command. Nothing was sent.',
-        '我收到了。现在没有可以发命令的任务。我还没有发出这条命令。',
-        '我收到了。現在沒有可以發命令的任務。我還沒發出這條命令。',
+        'There is no task to receive the command; nothing was sent.',
+        '现在没有可以发命令的任务 —— 你先安排一个，我再把命令送过去。',
+        '現在沒有可以發命令的任務 —— 你先安排一個，我再把命令送過去。',
     );
+    // The fact sheet is what the reply model is allowed to reword. Every
+    // required string has to survive the composed reply: a reply that drops
+    // a fact is worse than the host's own wording.
+    const schedule = clockText(clock.hour, clock.minute);
+    const resumeLines = continuing ? resumeTargets.map((target) => resumeStandingLine(target, lang)) : [];
+    const required: string[] = [];
+    if (schedule) required.push(schedule);
+    for (const line of resumeLines) required.push(line);
+    for (const file of files) {
+        const fileName = (file.name || '').trim();
+        if (fileName) required.push(fileName);
+    }
+    if (victimName) required.push(victimName);
     return {
         kind,
         needsConfirm,
         goal,
         hostAuthored: false,
         reply,
+        confirmQuestion: needsConfirm ? stewardConfirmQuestion(kind, lang) : '',
+        facts: {
+            intent: kind,
+            task_name: name,
+            goal: needsConfirm ? '' : trimmed,
+            files: files.map((file) => file.name),
+            schedule,
+            resume: resumeLines,
+            required,
+            confirm: needsConfirm,
+        },
         hour: clock.hour,
         minute: clock.minute,
         mode: modeFor(kind, trimmed),
         location: '',
-        name: taskNameFromGoal(goal, lang),
+        name,
         resumeTargets: continuing ? resumeTargets : undefined,
     };
 }

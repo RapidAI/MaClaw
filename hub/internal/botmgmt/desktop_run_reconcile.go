@@ -351,11 +351,22 @@ func desktopServerRunReply(view desktopRunView) Reply {
 // recorded one.
 func desktopServerRunTask(row desktopServerRunRow, view desktopRunView) string {
 	for _, meta := range []map[string]string{row.Metadata, view.Metadata} {
-		if task := strings.TrimSpace(meta["bot_task"]); task != "" {
+		if task := desktopServerRunTaskMeta(meta); task != "" {
 			return task
 		}
 	}
 	return ""
+}
+
+// desktopServerRunTaskMeta is the name MaClawSrv gave the run. The run keeps
+// the short line the task list shows, so a Hub that rebuilds an entry can
+// name it too. A rebuilt entry without a name cannot be matched by a status
+// question, and the answer falls back to the run id (2026-12-07, Bot 9).
+func desktopServerRunTaskMeta(meta map[string]string) string {
+	if meta == nil {
+		return ""
+	}
+	return strings.TrimSpace(meta["bot_task"])
 }
 
 // desktopServerRunSession is the conversation the result belongs to. The

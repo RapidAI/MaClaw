@@ -1,0 +1,473 @@
+import { useMemo, useState } from "react";
+import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
+import { BubaoFileIcon } from "./bubaoFileIcon";
+import { localizeText } from "../../i18n";
+import { getPetSkinOption } from "../petSkins";
+import { openNewTaskWizard } from "../ai/task-config/openNewTaskWizard";
+import {
+    bubaoStatusLabel,
+    bubaoStatusTone,
+    bubaoTaskClock,
+    stewardBoardSection,
+    stewardBoardTimeLabel,
+    stewardFilesForFilter,
+    stewardRowIsSettled,
+    type BubaoBoardSection,
+    type BubaoCatalogTask,
+    type BubaoFileFilter,
+    type BubaoSavedPet,
+} from "./bubaoBoard";
+import type { StewardFile, StewardTask } from "./bubaoSteward";
+
+/** One card: the task Bubao arranged, plus every row recorded against it.
+ * A project path groups its rows (arrange, resume, cancel...); a path-less
+ * row (a waiting schedule, a create that needs attention) is its own card. */
+interface BoardCard {
+    key: string;
+    title: string;
+    projectPath: string;
+    children: StewardTask[];
+    /** The row that speaks for the card: a running row IS the task. */
+    primary: StewardTask;
+    runningCount: number;
+    /** The catalog knows this group's real task name. */
+    named: boolean;
+    latestRecency: number;
+    files: StewardFile[];
+}
+
+interface Props {
+    lang?: string;
+    /** Steward rows only — the board is what Bubao arranged, not the whole
+     * task list. */
+    rows: StewardTask[];
+    /** Task catalog, used for a group's real task name. */
+    catalog?: BubaoCatalogTask[];
+    savedPet?: BubaoSavedPet;
+    /** Open the task behind a row. */
+    onActivate: (task: StewardTask) => void;
+    /** Drop a path-less row from the board. */
+    onRemove: (task: StewardTask) => void;
+}
+
+function pathKey(path: string): string {
+    return path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function mergeFiles(children: StewardTask[]): StewardFile[] {
+    const out: StewardFile[] = [];
+    const seen = new Set<string>();
+    for (const child of children) {
+        for (const file of child.referenceFiles) {
+            const key = (file.path || file.name).trim().toLowerCase();
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            out.push(file);
+        }
+    }
+    return out;
+}
+
+/** Group rows into cards. A card is a task; its children are the rows
+ * recorded against it, newest first. */
+function buildCards(rows: readonly StewardTask[], catalog: readonly BubaoCatalogTask[]): BoardCard[] {
+    const cards = new Map<string, BoardCard>();
+    // The catalog is scanned once: a board row finds its task by path, and a
+    // catalog entry without a path can never match one.
+    const catalogByPath = new Map<string, BubaoCatalogTask>();
+    for (const item of catalog) {
+        const path = pathKey(item.project_path || "");
+        if (!path || catalogByPath.has(path)) continue;
+        catalogByPath.set(path, item);
+    }
+    const ordered = [...rows].sort((a, b) => b.recency - a.recency);
+    for (const row of ordered) {
+        const path = row.projectPath.trim();
+        const key = path ? pathKey(path) : `row:${row.id}`;
+        let card = cards.get(key);
+        if (!card) {
+            const named = catalogByPath.get(key);
+            const catalogName = (named?.name || "").trim();
+            card = {
+                key: `row:${row.id}`,
+                title: catalogName || row.name || row.goal || "",
+                named: !!catalogName,
+                projectPath: path,
+                children: [],
+                primary: row,
+                runningCount: 0,
+                latestRecency: row.recency,
+                files: [],
+            };
+            cards.set(key, card);
+        }
+        card.children.push(row);
+        if (row.status === "进行中") card.runningCount += 1;
+        card.latestRecency = Math.max(card.latestRecency, row.recency);
+    }
+    for (const card of cards.values()) {
+        card.files = mergeFiles(card.children);
+        // The oldest row anchors the card, so the group keeps one identity.
+        const anchor = card.children.reduce((oldest, child) => (child.recency < oldest.recency ? child : oldest));
+        card.key = `row:${anchor.id}`;
+        // Without a catalog entry the card borrows the name of the row that
+        // stands for the task: a running row IS the task, a waiting row is the
+        // next step on it, and a card that only holds finished rows falls back
+        // to its newest row.
+        card.primary = primaryRow(card);
+        if (!card.named) {
+            card.title = (card.primary.name || card.primary.goal || card.title).trim();
+        }
+    }
+    return [...cards.values()].sort((a, b) => b.latestRecency - a.latestRecency);
+}
+
+/** The row that stands for the card. A running row IS the task; a waiting
+ * row is the next step on it; a card that only holds finished rows falls back
+ * to its newest row. Children arrive newest first. */
+function primaryRow(card: BoardCard): StewardTask {
+    return card.children.find((child) => child.status === "进行中")
+        || card.children.find((child) => !stewardRowIsSettled(child.status))
+        || card.children[0];
+}
+
+/** A card belongs to the section its loudest child belongs to: a running
+ * child first, then something waiting on the operator, then settled. The row
+ * rule is the shared one, so the card and its rows can never disagree. */
+function cardSection(card: BoardCard): BubaoBoardSection {
+    let section: BubaoBoardSection = "settled";
+    for (const child of card.children) {
+        const childSection = stewardBoardSection(child.status);
+        if (childSection === "running") return "running";
+        if (childSection === "waiting") section = "waiting";
+    }
+    return section;
+}
+
+const Chevron = ({ open }: { open: boolean }) => (
+    <svg className="bubao-card__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+        aria-hidden="true" focusable="false">
+        {open ? <path d="m6 9 6 6 6-6" /> : <path d="m9 6 6 6-6 6" />}
+    </svg>
+);
+
+/** The live ring the reference puts in front of a running row. */
+const RunRing = () => (
+    <svg className="bubao-task__run" width="12" height="12" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true" focusable="false">
+        <path d="M21 12a9 9 0 1 1-6.2-8.55" />
+    </svg>
+);
+
+const NO_CATALOG: BubaoCatalogTask[] = [];
+
+export function BubaoBoardPanel({
+    lang,
+    rows,
+    catalog = NO_CATALOG,
+    savedPet,
+    onActivate,
+    onRemove,
+}: Props) {
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [query, setQuery] = useState("");
+    /** Explicit expand/collapse choices. A card without an entry follows the
+     * default: a running card is open, a settled one is closed. */
+    const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+    const [endedOpen, setEndedOpen] = useState<Record<string, boolean>>({});
+    const [fileFilter, setFileFilter] = useState<Record<string, BubaoFileFilter>>({});
+
+    const cards = useMemo(() => buildCards(rows, catalog), [rows, catalog]);
+    const needle = query.trim().toLowerCase();
+    const visible = useMemo(() => {
+        if (!needle) return cards;
+        return cards.filter((card) => (
+            card.title.toLowerCase().includes(needle)
+            || card.children.some((child) => (
+                child.name.toLowerCase().includes(needle)
+                || child.goal.toLowerCase().includes(needle)
+                || child.referenceFiles.some((file) => file.name.toLowerCase().includes(needle))
+            ))
+        ));
+    }, [cards, needle]);
+
+    const sections = useMemo(() => {
+        const groups: Record<BubaoBoardSection, BoardCard[]> = { running: [], waiting: [], settled: [] };
+        for (const card of visible) groups[cardSection(card)].push(card);
+        return groups;
+    }, [visible]);
+
+    const isOpen = (card: BoardCard): boolean => {
+        const choice = expanded[card.key];
+        if (typeof choice === "boolean") return choice;
+        return cardSection(card) === "running";
+    };
+
+    const toggleCard = (card: BoardCard) => {
+        const next = !isOpen(card);
+        setExpanded((prev) => ({ ...prev, [card.key]: next }));
+    };
+
+    const runningWord = bubaoStatusLabel("进行中", lang);
+    const filesWord = localizeText(lang, "Materials", "资料", "資料");
+    const allWord = localizeText(lang, "All", "全部", "全部");
+    const imageWord = localizeText(lang, "Images", "图片", "圖片");
+    const docWord = localizeText(lang, "Documents", "文档", "文檔");
+
+    const renderRow = (task: StewardTask) => {
+        const tone = bubaoStatusTone(task.status);
+        const timeLabel = stewardBoardTimeLabel(task.recency, lang);
+        return (
+            <li key={task.id} className="bubao-task-row" data-status={task.status}>
+                <button
+                    type="button"
+                    className="bubao-task"
+                    title={task.name}
+                    data-testid="bubao-task"
+                    data-id={task.id}
+                    data-goal={task.goal}
+                    data-status={task.status}
+                    data-recency={String(task.recency)}
+                    data-files={task.referenceFiles.map((file) => file.name).join(",")}
+                    data-project-path={task.projectPath}
+                    data-host-authored={String(task.hostAuthored)}
+                    data-hour={task.hour == null ? undefined : String(task.hour)}
+                    data-minute={task.minute == null ? undefined : String(task.minute)}
+                    onClick={() => onActivate(task)}
+                >
+                    {task.status === "进行中"
+                        ? <RunRing />
+                        : <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />}
+                    <span className="bubao-task__name">{task.name}</span>
+                    {task.referenceFiles.length > 0 && (
+                        <span
+                            className="bubao-task__files"
+                            title={task.referenceFiles.map((file) => file.name).join(", ")}
+                        >
+                            <AssistantInputIcon name="paperclip" size={11} />
+                            {task.referenceFiles.length}
+                        </span>
+                    )}
+                    {task.hour != null && (
+                        <span className="bubao-task__time">{bubaoTaskClock(task.hour, task.minute)}</span>
+                    )}
+                    <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(task.status, lang)}</span>
+                    {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
+                </button>
+                {!task.projectPath && (
+                    <button
+                        type="button"
+                        className="bubao-task__delete"
+                        data-testid="bubao-task-delete"
+                        aria-label={localizeText(lang, `Remove "${task.name}"`, `删除「${task.name}」`, `刪除「${task.name}」`)}
+                        title={localizeText(lang, "Remove from the board", "从板移除", "從板移除")}
+                        onClick={() => onRemove(task)}
+                    >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                )}
+            </li>
+        );
+    };
+
+    const renderCard = (card: BoardCard) => {
+        const open = isOpen(card);
+        const timeLabel = stewardBoardTimeLabel(card.latestRecency, lang);
+        const settled = card.children.filter((child) => stewardRowIsSettled(child.status));
+        const active = card.children.filter((child) => !stewardRowIsSettled(child.status));
+        // A card whose every row finished has no live list of its own — its rows
+        // ARE the card. The 已结束 group would only repeat the section the card
+        // already sits in, so that card lists its rows directly.
+        const settledCard = active.length === 0;
+        const listed = settledCard ? card.children : active;
+        const newest = card.children[0];
+        // The card stands for the task, so it describes itself with the goal
+        // that row carried; a follow-up row does not rename the task.
+        const summary = (card.primary?.goal || newest?.goal || "").trim();
+        const endedOpenForCard = endedOpen[card.key] === true;
+        const filter = fileFilter[card.key] ?? "all";
+        const shownFiles = stewardFilesForFilter(card.files, filter);
+        return (
+            <article
+                key={card.key}
+                className="bubao-card"
+                data-testid="bubao-card"
+                data-open={open ? "true" : "false"}
+                data-running={String(card.runningCount)}
+            >
+                <button
+                    type="button"
+                    className="bubao-card__head"
+                    data-testid="bubao-card-head"
+                    aria-expanded={open}
+                    onClick={() => toggleCard(card)}
+                >
+                    <span className="bubao-card__title">
+                        <span className="bubao-card__name">{card.title}</span>
+                        <span className="bubao-card__count">· {card.children.length}</span>
+                    </span>
+                    <Chevron open={open} />
+                    <span className="bubao-card__meta">
+                        {card.runningCount > 0 && (
+                            <span className="bubao-card__running">
+                                <span className="bubao-card__dot" aria-hidden="true" />
+                                {card.runningCount} {runningWord}
+                            </span>
+                        )}
+                        {timeLabel && <span className="bubao-card__time">{timeLabel}</span>}
+                    </span>
+                </button>
+                <div className="bubao-card__body" data-open={open ? "true" : "false"}>
+                    {summary && <p className="bubao-card__summary">{summary}</p>}
+                    {listed.length > 0 && (
+                        <ul className="bubao-card__rows">
+                            {listed.map((child) => renderRow(child))}
+                        </ul>
+                    )}
+                    {card.files.length > 0 && (
+                        <div className="bubao-card__files">
+                            <div className="bubao-card__files-head">
+                                <span className="bubao-card__files-title">{filesWord}</span>
+                                <span className="bubao-card__files-filter" role="group">
+                                    {(["all", "image", "document"] as BubaoFileFilter[]).map((kind) => (
+                                        <button
+                                            key={kind}
+                                            type="button"
+                                            className="bubao-card__filter"
+                                            data-testid="bubao-file-filter"
+                                            data-kind={kind}
+                                            aria-pressed={filter === kind}
+                                            onClick={() => setFileFilter((prev) => ({ ...prev, [card.key]: kind }))}
+                                        >
+                                            {kind === "all" ? allWord : kind === "image" ? imageWord : docWord}
+                                        </button>
+                                    ))}
+                                </span>
+                            </div>
+                            {shownFiles.length > 0 ? (
+                                <ul className="bubao-card__file-list">
+                                    {shownFiles.map((file) => (
+                                        <li key={(file.path || file.name) + file.name} className="bubao-card__file" data-testid="bubao-card-file">
+                                            <BubaoFileIcon file={file} />
+                                            <span className="bubao-card__file-name">{file.name}</span>
+                                            <span className="bubao-card__file-kind">
+                                                {file.kind === "image" ? imageWord : docWord}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : (
+                                <p className="bubao-card__files-empty">
+                                    {localizeText(lang, "No file in this filter", "这个筛选下没有文件", "這個篩選下沒有檔案")}
+                                </p>
+                            )}
+                        </div>
+                    )}
+                    {!settledCard && settled.length > 0 && (
+                        <div className="bubao-card__ended">
+                            <button
+                                type="button"
+                                className="bubao-card__ended-head"
+                                data-testid="bubao-card-ended"
+                                aria-expanded={endedOpenForCard}
+                                onClick={() => setEndedOpen((prev) => ({ ...prev, [card.key]: !endedOpenForCard }))}
+                            >
+                                <span>
+                                    {localizeText(lang, "Finished", "已结束", "已結束")} · {settled.length}
+                                </span>
+                                <Chevron open={endedOpenForCard} />
+                            </button>
+                            <ul className="bubao-card__rows" data-open={endedOpenForCard ? "true" : "false"}>
+                                {settled.map((child) => renderRow(child))}
+                            </ul>
+                        </div>
+                    )}
+                </div>
+            </article>
+        );
+    };
+
+    const renderSection = (key: BubaoBoardSection, label: string) => {
+        const list = sections[key];
+        if (list.length === 0) return null;
+        return (
+            <section className="bubao-board__section" data-section={key}>
+                <h3 className="bubao-board__section-title">{label}</h3>
+                {list.map((card) => renderCard(card))}
+            </section>
+        );
+    };
+
+    const runningTitle = localizeText(lang, "Running", "进行中", "進行中");
+    const waitingTitle = localizeText(lang, "Waiting", "待处理", "待處理");
+    const settledTitle = localizeText(lang, "Finished", "已结束", "已結束");
+    const boardTitle = localizeText(lang, "Tasks", "任务", "任務");
+    const searchLabel = localizeText(lang, "Search tasks", "搜索任务", "搜尋任務");
+
+    return (
+        <aside className="bubao-board" data-testid="bubao-board">
+            <header className="bubao-board__bar">
+                <h2>{boardTitle}</h2>
+                <div className="bubao-board__tools">
+                    <button
+                        type="button"
+                        className="bubao-board__tool"
+                        data-testid="bubao-board-search"
+                        aria-pressed={searchOpen}
+                        aria-label={searchLabel}
+                        title={searchLabel}
+                        onClick={() => {
+                            setSearchOpen((prev) => {
+                                if (prev) setQuery("");
+                                return !prev;
+                            });
+                        }}
+                    >
+                        <AssistantInputIcon name="search" size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-board__tool"
+                        data-testid="bubao-board-new"
+                        aria-label={localizeText(lang, "New task", "新建任务", "新建任務")}
+                        title={localizeText(lang, "New task", "新建任务", "新建任務")}
+                        onClick={() => openNewTaskWizard()}
+                    >
+                        <AssistantInputIcon name="plus" size={14} />
+                    </button>
+                </div>
+            </header>
+            {searchOpen && (
+                <input
+                    className="bubao-board__search"
+                    data-testid="bubao-board-search-input"
+                    aria-label={searchLabel}
+                    placeholder={searchLabel}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                />
+            )}
+            {rows.length === 0 ? (
+                <div className="bubao-board__idle">
+                    <img className="bubao-board__pet" src={getPetSkinOption(savedPet?.skin).image} alt="" />
+                    <p className="bubao-board__empty">{localizeText(lang, "Tasks I am stewarding show up here", "交给我的任务会出现在这里", "交給我的任務會出現在這裡")}</p>
+                    <button type="button" className="bubao-board__new" data-testid="bubao-new-task" onClick={() => openNewTaskWizard()}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+                        <span>{localizeText(lang, "New task", "新建任务", "新建任務")}</span>
+                    </button>
+                </div>
+            ) : visible.length === 0 ? (
+                <p className="bubao-board__empty" data-testid="bubao-board-no-match">
+                    {localizeText(lang, "No task matches", "没有匹配的任务", "沒有符合的任務")}
+                </p>
+            ) : (
+                <>
+                    {renderSection("running", runningTitle)}
+                    {renderSection("waiting", waitingTitle)}
+                    {renderSection("settled", settledTitle)}
+                </>
+            )}
+        </aside>
+    );
+}

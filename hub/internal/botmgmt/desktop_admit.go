@@ -753,6 +753,223 @@ func (s *Service) followAdmittedDesktopRun(job admittedDesktopFollow) {
 	go s.watchAdmittedDesktopRun(job, state)
 }
 
+// noteDesktopRunTask records the name the task list shows for a run this Hub
+// rebuilt from MaClawSrv. The rebuild paths used to leave the name empty, so
+// a status question could not match the run: the answer fell back to the run
+// id and the person read "我没对上你说的那件" plus a row of ids (2026-12-07,
+// Bot 9 asked about a game build and was told about the weather).
+func (s *Service) noteDesktopRunTask(tenantID, userID, botID, runID, task string) {
+	task = strings.TrimSpace(task)
+	if s == nil || task == "" || strings.TrimSpace(runID) == "" {
+		return
+	}
+	key := desktopAdmitKey(tenantID, userID, botID, runID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.desktopAdmits[key]
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	if strings.TrimSpace(state.task) != "" {
+		state.mu.Unlock()
+		return
+	}
+	state.task = clipDesktopRunes(task, 500)
+	state.mu.Unlock()
+	s.persistDesktopState(tenantID)
+}
+
+// noteDesktopRunFailure keeps the ledger entry of a run that ended without a
+// result, and carries the reason.
+//
+// A run that ended as failed or cancelled has no result text, so settling it
+// fails; the failed settle used to drop the entry, and the next poll read
+// MaClawSrv again for the same answer — 123 times for Bot 2's cancelled test
+// run (2026-12-07). Keeping the entry ends that loop, and the reason on it
+// is what the person and the bot that delegated the work are told.
+//
+// quiet marks a stop the person asked for: the person already knows, so it
+// must not become a new bubble.
+func (s *Service) noteDesktopRunFailure(tenantID, userID, botID, runID, instanceID, status, reason string, quiet bool) {
+	reason = strings.TrimSpace(reason)
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	key := desktopAdmitKey(tenantID, userID, botID, runID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDesktopHydrated(tenantID)
+	state := s.desktopAdmits[key]
+	if state == nil {
+		state = &desktopAdmitState{
+			userID:     strings.TrimSpace(userID),
+			botID:      strings.TrimSpace(botID),
+			runID:      strings.TrimSpace(runID),
+			instanceID: strings.TrimSpace(instanceID),
+		}
+		s.desktopAdmits[key] = state
+	}
+	state.mu.Lock()
+	state.done = true
+	if trimmed := strings.TrimSpace(status); trimmed != "" {
+		state.status = trimmed
+	}
+	if state.finished.IsZero() {
+		state.finished = s.now()
+	}
+	if reason != "" {
+		state.err = taskStatusError(clipDesktopRunes(reason, 500))
+		if !quiet {
+			// A partial result that is already there is the run's own
+			// words; the reason joins it, it does not replace it.
+			if strings.TrimSpace(state.reply.Text) == "" {
+				state.reply.Text = reason
+			}
+			if strings.TrimSpace(state.reply.SendToUser) == "" {
+				state.reply.SendToUser = reason
+			}
+		}
+	}
+	if quiet {
+		state.delivered = true
+	}
+	state.mu.Unlock()
+	s.persistDesktopState(tenantID)
+}
+
+// desktopRunStopReason is the reason a stop the person asked for leaves
+// behind. Such a stop must stay quiet: the person already knows.
+const desktopRunStopReason = "用户要求停止这轮任务"
+
+// desktopRunFailureIsQuiet reports whether a run's reason says nothing the
+// reader did not already know. A stop the person asked for is quiet; a reason
+// with a cause in it is what somebody has to act on.
+func desktopRunFailureIsQuiet(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return true
+	}
+	if strings.Contains(reason, desktopRunStopReason) {
+		return true
+	}
+	return strings.EqualFold(reason, "run cancelled")
+}
+
+// desktopRunOwnErrorIsBare reports whether the run's own error says nothing
+// beyond "it stopped". MaClawSrv records that bare wording when a cancel
+// arrives without a cause, and it leaves the reader nothing to act on.
+func desktopRunOwnErrorIsBare(own string) bool {
+	own = strings.TrimSpace(own)
+	if own == "" {
+		return true
+	}
+	return strings.EqualFold(own, "run cancelled") || strings.EqualFold(own, "run canceled")
+}
+
+// desktopRunEffectiveReason is the reason a stopped run is reported with. The
+// reason this Hub already knows wins when the run's own error says nothing
+// more than "it stopped"; when the run's own error says more, both are kept,
+// so a stop is never the whole story.
+func desktopRunEffectiveReason(recorded, own string) string {
+	recorded = strings.TrimSpace(recorded)
+	own = strings.TrimSpace(own)
+	switch {
+	case recorded == "":
+		return own
+	case desktopRunOwnErrorIsBare(own):
+		return recorded
+	case own == recorded:
+		return own
+	case strings.Contains(own, recorded):
+		// The run's own error already names it ("run cancelled: <reason>").
+		// The reason alone reads better than the prefix around it.
+		return recorded
+	default:
+		return own + "：" + recorded
+	}
+}
+
+// noteDesktopRunReason records why a run is being stopped, on the entry the
+// run still holds. Nothing else changes: the run has not ended yet.
+func (s *Service) noteDesktopRunReason(tenantID, userID, botID, runID, reason string) {
+	reason = strings.TrimSpace(reason)
+	if s == nil || reason == "" || strings.TrimSpace(runID) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	if state.err == nil {
+		state.err = taskStatusError(clipDesktopRunes(reason, 500))
+	}
+	state.mu.Unlock()
+	// The reason is kept on disk as well: a Hub that restarts between the
+	// stop and the run's end must still be able to say why it stopped.
+	s.persistDesktopState(tenantID)
+}
+
+// desktopRunRecordedReason is the reason this Hub already knows about a run,
+// if any. It is read before a settle, because a failed settle drops the
+// entry that holds it.
+func (s *Service) desktopRunRecordedReason(tenantID, userID, botID, runID string) string {
+	s.mu.Lock()
+	state := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
+	s.mu.Unlock()
+	if state == nil {
+		return ""
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.err == nil {
+		return ""
+	}
+	return strings.TrimSpace(state.err.Error())
+}
+
+// desktopReadmitLimit caps how often one run is read back from MaClawSrv
+// with no ledger entry to answer from.
+const desktopReadmitLimit = 5
+
+// noteDesktopReadmit counts one read-back and reports whether the cap is
+// reached.
+func (s *Service) noteDesktopReadmit(tenantID, userID, botID, runID string) bool {
+	key := desktopAdmitKey(tenantID, userID, botID, runID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.desktopReadmitCounts == nil {
+		s.desktopReadmitCounts = map[string]int{}
+	}
+	if len(s.desktopReadmitCounts) > 512 {
+		// The counters only exist to stop a loop; a stale one must never
+		// grow without bound.
+		s.desktopReadmitCounts = map[string]int{}
+	}
+	s.desktopReadmitCounts[key]++
+	return s.desktopReadmitCounts[key] > desktopReadmitLimit
+}
+
+// readmitKnownReply answers a run this Hub has already read back too often.
+// The run is not read again; the answer is what the ledger already knows.
+func (s *Service) readmitKnownReply(tenantID, userID, botID, runID string) (Reply, bool, error) {
+	s.mu.Lock()
+	state := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
+	s.mu.Unlock()
+	if state == nil {
+		return Reply{}, false, nil
+	}
+	state.mu.Lock()
+	reply := state.reply
+	err := state.err
+	done := state.done
+	state.mu.Unlock()
+	return reply, done, err
+}
+
 // settleAdmittedDesktopRun records a run that had already finished when this
 // Hub was asked about it, once. It exists because settling has side effects
 // that do not repeat cleanly — the keyboard goes back, the hold clears, the
@@ -971,7 +1188,11 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 				job.Novnc, job.Opened = url, did
 			}
 		}
-		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, view.Error, body.Handoff)
+		// A stop this Hub was told about is the reason the reader needs:
+		// the run's own error only says that it stopped. The reason is read
+		// before the settle, because the settle overwrites it.
+		recorded := s.desktopRunRecordedReason(job.TenantID, job.UserID, job.BotID, job.RunID)
+		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, view.Error), body.Handoff)
 		body.DesktopUser = job.DesktopUser
 		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
 		state.mu.Lock()
@@ -1320,6 +1541,14 @@ func (s *Service) DesktopRunSupplements(ctx context.Context, tenantID, userID, b
 // work but never stop it, which is why it travels with the supplement route
 // rather than behind it.
 func (s *Service) CancelDesktopRun(ctx context.Context, tenantID, userID, botID, runID string) error {
+	return s.CancelDesktopRunWithReason(ctx, tenantID, userID, botID, runID, "")
+}
+
+// CancelDesktopRunWithReason stops a run and records why it stopped. The
+// reason is what the person and the bot that delegated the work are told: a
+// run that stops without one leaves them with nothing to act on (2026-12-07,
+// Bot 2's cancelled test run reached nobody).
+func (s *Service) CancelDesktopRunWithReason(ctx context.Context, tenantID, userID, botID, runID, reason string) error {
 	if s == nil {
 		return ErrSettingsUnavailable
 	}
@@ -1353,12 +1582,28 @@ func (s *Service) CancelDesktopRun(ctx context.Context, tenantID, userID, botID,
 		Status string `json:"status"`
 	}
 	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID) + "/cancel"
-	err = s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, nil, &out)
+	// The reason goes to MaClawSrv as well. The run's own record is where
+	// the stop is read back from, and a bare "run cancelled" there leaves
+	// every reader — this Hub included — with nothing to act on.
+	var body map[string]string
+	if trimmed := strings.TrimSpace(reason); trimmed != "" {
+		body = map[string]string{"reason": trimmed}
+	}
+	err = s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out)
 	if err != nil && !admitted {
 		// A run this Hub does not follow (left running by a restart) is
 		// closed on MaClawSrv under the owner's own principal and the bot's
 		// own instance. Anything MaClawSrv refuses is not this bot's run.
 		return ErrNotFound
+	}
+	if err == nil {
+		// Only the reason is recorded here. The cancel is a request: the
+		// run has not ended yet, and it ends when MaClawSrv says so.
+		// Marking it done at request time would swallow the real result
+		// — the ledger would claim the run is finished and delivered
+		// while it is still running, and the result would never reach
+		// anybody.
+		s.noteDesktopRunReason(tenantID, userID, botID, runID, reason)
 	}
 	return err
 }
@@ -1566,6 +1811,7 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 			InstanceID:  instanceID,
 			Novnc:       novnc,
 			RunID:       runID,
+			Task:        clipDesktopRunes(desktopServerRunTaskMeta(view.Metadata), 500),
 			Started:     time.Now(),
 			DesktopUser: desktopUser,
 		})
@@ -1575,6 +1821,19 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 			"status", view.Status,
 		)
 		return Reply{}, false, nil
+	}
+	// A run this Hub keeps reading back without a ledger entry to answer
+	// from is a loop: the same terminal state, read again and again. It ran
+	// 123 times for Bot 2's cancelled test run (2026-12-07), once every
+	// eleven seconds. Past the cap the run is not read again, and the
+	// answer is what the ledger already knows.
+	//
+	// Only a terminal read counts. A read that failed teaches this Hub
+	// nothing about the run, and counting it would let a MaClawSrv that is
+	// briefly unreachable burn the cap — five flaky reads would then strand
+	// a run whose result was never looked at.
+	if s.noteDesktopReadmit(tenantID, userID, botID, runID) {
+		return s.readmitKnownReply(tenantID, userID, botID, runID)
 	}
 	novnc, _, watchErr := s.DesktopWatch(ctx, tenantID, userID, botID)
 	if watchErr != nil {
@@ -1595,12 +1854,46 @@ func (s *Service) readmitDesktopRun(ctx context.Context, tenantID, userID, botID
 	// Settling is claimed, not repeated. The caller polls again whenever the
 	// answer was lost, and the desktop bookkeeping inside settle does not
 	// survive being run twice.
+	// The reason this Hub already knows about this run, if any. It is read
+	// before the settle, because a failed settle drops the entry that holds
+	// it.
+	recorded := s.desktopRunRecordedReason(tenantID, userID, botID, runID)
 	reply, settled, settleErr := s.settleAdmittedDesktopRun(tenantID, userID, botID, runID, func() (Reply, error) {
 		return s.settleDesktopCommand(tenantID, userID, botID, instanceID, novnc, false, body)
 	})
 	if settled {
 		s.noteDesktopTaskStatus(tenantID, userID, botID, instanceID, runID, view.Status)
 	}
+	if settleErr != nil && desktopRunTerminal(view.Status) {
+		// The run is over and it says why. Settling it fails because a
+		// terminal run has no result text, and a failed settle drops the
+		// entry — so the next poll reads MaClawSrv again for the same
+		// answer, forever. The entry is kept, with the reason on it: that
+		// ends the loop, and the reason is what the person and the bot
+		// that delegated the work are told (2026-12-07, Bot 2).
+		// This Hub may know why the run was stopped, and the run's own
+		// error may say only that it stopped. The reader needs the reason,
+		// and both when the run's own error says more.
+		reason := desktopRunEffectiveReason(recorded, view.Error)
+		if reason != "" {
+			quiet := desktopRunFailureIsQuiet(reason)
+			s.noteDesktopRunFailure(tenantID, userID, botID, runID, instanceID, view.Status, reason, quiet)
+			if !quiet {
+				// The reason is the answer: the run is over and it says
+				// why. A stop the person asked for keeps the bare wording
+				// and stays quiet.
+				reply = Reply{Text: reason, SendToUser: reason}
+				settleErr = nil
+				settled = true
+			}
+		}
+	}
+	// The name the task list shows is recorded on the entry that survives:
+	// a failed settle drops the entry and the failure block builds a new one,
+	// so this has to come after it. An entry without a name cannot be matched
+	// by a status question, which is the symptom this whole chain exists to
+	// remove (2026-12-07, Bot 9).
+	s.noteDesktopRunTask(tenantID, userID, botID, runID, desktopServerRunTaskMeta(view.Metadata))
 	traceBot(botID, "run_readmit", settleErr,
 		"instance", instanceID,
 		"run", runID,

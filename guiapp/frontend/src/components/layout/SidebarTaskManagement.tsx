@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
 import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
@@ -6,6 +6,8 @@ import { EventsEmit } from '../../../wailsjs/runtime';
 import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
 import { getPetSkinOption } from '../petSkins';
 import { localizeText } from '../../i18n';
+import { relativeTimeLabel } from './taskRelativeTime';
+import { getBubaoUnreadCount, subscribeBubaoUnread } from './bubaoUnread';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore } from '../../utils/cloudWorkspaceTaskRestore';
 import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
@@ -349,33 +351,14 @@ export function taskCreationLabel(value: string | undefined, lang: string): stri
     return textForLang(lang, `Created ${dateText}`, `创建于 ${dateText}`, `建立於 ${dateText}`);
 }
 
-/** Relative last-run time under the task name. `nowMs` is injectable for tests. */
+/** Relative last-run time under the task name. `nowMs` is injectable for tests.
+ * The wording itself lives in the shared helper: the 布宝 board reads a task
+ * the same way, so one task never says "昨天" in one place and "2 天前" in
+ * the other. */
 export function taskRecentTimeLabel(value: string | undefined, lang: string, nowMs = Date.now()): string {
     const timestamp = Date.parse(value || '');
     if (!Number.isFinite(timestamp)) return '';
-    const now = new Date(nowMs);
-    const date = new Date(timestamp);
-    const minute = 60_000;
-    const hour = 60 * minute;
-    const day = 24 * hour;
-    const delta = Math.max(0, nowMs - timestamp);
-    if (delta < minute) return textForLang(lang, 'Just now', '刚刚', '剛剛');
-    if (delta < hour) {
-        const n = Math.max(1, Math.floor(delta / minute));
-        return n === 1
-            ? textForLang(lang, '1 minute ago', '1 分钟前', '1 分鐘前')
-            : textForLang(lang, `${n} minutes ago`, `${n} 分钟前`, `${n} 分鐘前`);
-    }
-    if (delta < day) {
-        const n = Math.max(1, Math.floor(delta / hour));
-        return n === 1
-            ? textForLang(lang, '1 hour ago', '1 小时前', '1 小時前')
-            : textForLang(lang, `${n} hours ago`, `${n} 小时前`, `${n} 小時前`);
-    }
-    const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const dayDiff = Math.round((startOf(now) - startOf(date)) / day);
-    if (dayDiff <= 1) return textForLang(lang, 'Yesterday', '昨天', '昨天');
-    return textForLang(lang, `${dayDiff} days ago`, `${dayDiff} 天前`, `${dayDiff} 天前`);
+    return relativeTimeLabel(timestamp, lang, nowMs);
 }
 
 const TaskFolderChevron = () => (
@@ -2465,6 +2448,13 @@ export const SidebarTaskManagement = ({
     sidebarToggles,
 }: SidebarTaskManagementProps) => {
     const { showConfirm } = useDialog();
+    // 布宝按钮上的未读角标。计数在模块级 store（bubaoUnread.ts）：工作台
+    // 盖子关掉时这个组件可能一起卸载，组件本地的 state 跟着丢就再也不会
+    // 回来了。
+    const bubaoUnread = useSyncExternalStore(subscribeBubaoUnread, getBubaoUnreadCount, getBubaoUnreadCount);
+    const bubaoLabel = bubaoUnread > 0
+        ? textForLang(lang, `Bubao workbench, ${bubaoUnread} unread`, `布宝工作台，${bubaoUnread} 条未读`, `布寶工作台，${bubaoUnread} 條未讀`)
+        : textForLang(lang, 'Bubao workbench', '布宝工作台', '布寶工作台');
     const remote = useTaskRemoteControl();
     const remoteRef = useRef(remote);
     remoteRef.current = remote;
@@ -5958,13 +5948,19 @@ export const SidebarTaskManagement = ({
                 type="button"
                 className="mc-task-pane__bubao"
                 data-testid="task-pane-bubao"
-                aria-label={textForLang(lang, 'Bubao workbench', '布宝工作台', '布寶工作台')}
-                title={textForLang(lang, 'Bubao workbench', '布宝工作台', '布寶工作台')}
+                data-unread={bubaoUnread > 0 ? 'true' : 'false'}
+                aria-label={bubaoLabel}
+                title={bubaoLabel}
                 onClick={() => {
                     window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH));
                 }}
             >
                 <img src={getPetSkinOption('ragdoll').image} alt="" />
+                {bubaoUnread > 0 ? (
+                    <span className="mc-task-pane__bubao__badge" aria-hidden="true">
+                        {bubaoUnread > 9 ? '9+' : bubaoUnread}
+                    </span>
+                ) : null}
             </button>
             </span>
             <span className="mc-task-pane__toolbar-end">

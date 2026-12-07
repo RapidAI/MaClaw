@@ -2989,6 +2989,12 @@ export function SetBubaoPetWorking(arg1:boolean):Promise<void>;
 
 export function BubaoCreateTask(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<Record<string, any>>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_reply.go BubaoComposeReplyRequest.
+export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; intent?: string; task_name?: string; goal?: string; files?: Array<string>; schedule?: string; resume?: Array<string>; required?: Array<string>; confirm?: boolean }):Promise<{ reply?: string; source?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_improve.go BubaoImproveTask.
+export function BubaoImproveTask(arg1:string):Promise<Record<string, any>>;
+
 export function BubaoStopTask(arg1:string):Promise<Record<string, any>>;
 
 export function BubaoSendTaskCommand(arg1:string,arg2:string):Promise<Record<string, any>>;
@@ -3106,6 +3112,8 @@ export function ShowMessage(arg1:string,arg2:string):Promise<void>;
 export function ShowToast(arg1:string,arg2:string):Promise<void>;
 
 export function SpeakAgentOutputSummary(arg1:string):Promise<void>;
+
+export function SpeakBubaoMessage(arg1:string):Promise<void>;
 
 export function SpeakDesktopBotReply(arg1:string):Promise<void>;
 
