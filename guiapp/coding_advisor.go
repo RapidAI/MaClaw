@@ -169,7 +169,7 @@ func codingAdvisorPromptAllowed(task *TaskItem, reqCtx string, opts []codingSyst
 func buildCodingAdvisorToolDefinition() map[string]interface{} {
 	return buildToolDef(
 		codingAdvisorToolName,
-		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。调用前先用一句话在对话里说明你要核对什么、为什么现在问。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
+		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。调用前先用一句话在对话里说明你要核对什么、为什么现在问。question 必填，写清楚要核对什么；context 可选，贴宿主不知道、但顾问需要的事实（例如命令失败输出、你推断出的语义差别）；宿主已经给出的计划、改动与已执行的验证不用重复贴。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
 		map[string]interface{}{
 			"question": map[string]interface{}{
 				"type":        "string",
@@ -177,7 +177,7 @@ func buildCodingAdvisorToolDefinition() map[string]interface{} {
 			},
 			"context": map[string]interface{}{
 				"type":        "string",
-				"description": "可选。顾问需要的事实：目标、改动文件行数、已执行的验证与输出。",
+				"description": "可选。宿主不知道、但顾问需要的事实：命令失败输出、你推断出的语义差别等。宿主已提供的计划、改动与验证不用重复贴。",
 			},
 		},
 		nil,
@@ -271,6 +271,7 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 		Plan:           c.codingAdvisorGoal(),
 		Changes:        c.codingAdvisorChanges(),
 		Verification:   c.codingAdvisorVerification(),
+		Context:        args.Context,
 		Question:       args.Question,
 		PreviousAdvice: c.codingAdvisorPreviousAdvice(),
 		SameModel:      sameModel,

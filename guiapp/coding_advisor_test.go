@@ -523,6 +523,63 @@ func TestCodingAdvisorToolAsksForTheAnnouncement(t *testing.T) {
 	}
 }
 
+// The context parameter is a SUPPLEMENT: the host already gives the
+// advisor the plan, the changes and the verification. If the description
+// still told the model to paste those again, every consultation would
+// spend payload budget on material the advisor already has.
+func TestCodingAdvisorToolDescribesContextAsASupplement(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	description := ""
+	parameter := ""
+	for _, def := range cb.BuildTools("work") {
+		fn, ok := def["function"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _ := fn["name"].(string); name != codingAdvisorToolName {
+			continue
+		}
+		description, _ = fn["description"].(string)
+		if params, ok := fn["parameters"].(map[string]interface{}); ok {
+			if props, ok := params["properties"].(map[string]interface{}); ok {
+				if entry, ok := props["context"].(map[string]interface{}); ok {
+					parameter, _ = entry["description"].(string)
+				}
+			}
+		}
+	}
+	if description == "" || parameter == "" {
+		t.Fatalf("the advisor tool must describe the context parameter: desc=%q param=%q", description, parameter)
+	}
+	for _, want := range []string{"宿主不知道", "不用重复贴"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("the advisor tool description must say the context is a supplement (%q missing): %q", want, description)
+		}
+		if !strings.Contains(parameter, want) {
+			t.Fatalf("the context parameter must say it is a supplement (%q missing): %q", want, parameter)
+		}
+	}
+}
+
+// The tool schema offers the main model a context parameter and the prompt
+// section promises the advisor will see it. If the host dropped it, the
+// advisor would judge on less than the model asked for.
+func TestCodingAdvisorSendsTheModelContextToTheAdvisor(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	result := cb.executeToolWithOutcome(codingAdvisorToolName, `{"question":"核对一下","context":"go test ./... 失败：undefined: foo"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("the advisor must consult the review model: %#v", result)
+	}
+	bodies := stub.requestBodies()
+	if len(bodies) == 0 {
+		t.Fatal("the advisor must have called the review model")
+	}
+	if !strings.Contains(bodies[0], "undefined: foo") {
+		t.Fatalf("the advisor request lost the model's context: %s", bodies[0])
+	}
+}
+
 // A consultation that cannot run must NOT fail the coding task. The advisor
 // is advisory: the quality gate counts a rejected dynamic tool as a task
 // failure, so recording the advisor's own failure would fail the task over an

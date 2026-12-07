@@ -31,6 +31,95 @@ func TestBuildAdvisorUserPromptCarriesTheQuestionAndTheFacts(t *testing.T) {
 	}
 }
 
+// The tool schema offers the main model a context parameter, and the
+// prompt section promises the advisor will see it. A promised parameter
+// that the host drops makes the advisor judge on less than the model asked
+// for.
+func TestBuildAdvisorUserPromptCarriesTheModelSuppliedContext(t *testing.T) {
+	prompt := BuildAdvisorUserPrompt(AdvisorRequest{
+		Question: "请核对需求是否都满足了",
+		Context:  "go test ./... 失败：undefined: foo",
+	})
+	if !strings.Contains(prompt, "## 主模型补充的事实") {
+		t.Fatalf("the payload lost the model-supplied context section:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "undefined: foo") {
+		t.Fatalf("the payload dropped the model-supplied context:\n%s", prompt)
+	}
+	plain := BuildAdvisorUserPrompt(AdvisorRequest{Question: "核对一下"})
+	if strings.Contains(plain, "## 主模型补充的事实") {
+		t.Fatalf("an empty context must not leave an empty section behind:\n%s", plain)
+	}
+}
+
+// The whole payload is bounded, not just every section. A consultation that
+// quotes a log must not turn into a context dump, and a section that does
+// not fit is marked instead of being cut silently.
+func TestBuildAdvisorUserPromptKeepsTheWholePayloadInsideItsBudget(t *testing.T) {
+	huge := strings.Repeat("事实", 4000)
+	prompt := BuildAdvisorUserPrompt(AdvisorRequest{
+		Requirement:    huge,
+		Plan:           huge,
+		Changes:        huge,
+		Verification:   huge,
+		Context:        huge,
+		PreviousAdvice: huge,
+		Question:       "请核对这一轮的方向是否站得住",
+	})
+	if runes := len([]rune(prompt)); runes > AdvisorMaxPayloadRunes {
+		t.Fatalf("advisor payload = %d runes, want <= %d", runes, AdvisorMaxPayloadRunes)
+	}
+	if !strings.Contains(prompt, "请核对这一轮的方向是否站得住") {
+		t.Fatalf("the question must survive the payload budget:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, advisorPayloadDroppedMarker) {
+		t.Fatalf("a section that did not fit must be marked:\n%s", prompt)
+	}
+
+	// The cut order is fixed: the least important sections go first. The
+	// previous advice and the per-file change list are the first to go; the
+	// question, the requirement and the model's own context survive.
+	ordered := BuildAdvisorUserPrompt(AdvisorRequest{
+		Requirement:    "修复保存崩溃",
+		Context:        "崩溃发生在并发写同一个文件时",
+		Plan:           strings.Repeat("计划", 1500),
+		Changes:        strings.Repeat("改动", 1500),
+		Verification:   strings.Repeat("验证", 1500),
+		PreviousAdvice: strings.Repeat("旧建议", 1500),
+		Question:       "这个方向站得住吗",
+	})
+	if runes := len([]rune(ordered)); runes > AdvisorMaxPayloadRunes {
+		t.Fatalf("ordered payload = %d runes, want <= %d", runes, AdvisorMaxPayloadRunes)
+	}
+	if strings.Contains(ordered, "旧建议") {
+		t.Fatalf("the previous advice must be the first thing to go:\n%s", ordered)
+	}
+	for _, want := range []string{"修复保存崩溃", "崩溃发生在并发写同一个文件时", "这个方向站得住吗"} {
+		if !strings.Contains(ordered, want) {
+			t.Fatalf("the budget cut %q, which must survive:\n%s", want, ordered)
+		}
+	}
+
+	// An ordinary consultation must not be trimmed at all: the budget is a
+	// bound for the pathological case, not a routine tax.
+	ordinary := BuildAdvisorUserPrompt(AdvisorRequest{
+		Requirement:  "修复保存崩溃",
+		Plan:         "验收标准：保存不再崩溃",
+		Changes:      "- save.go +12 -3",
+		Verification: "- go test ./... → 成功",
+		Context:      "崩溃发生在并发写同一个文件时",
+		Question:     "这个方向站得住吗",
+	})
+	if strings.Contains(ordinary, advisorPayloadDroppedMarker) {
+		t.Fatalf("an ordinary payload must not be trimmed:\n%s", ordinary)
+	}
+	if strings.Contains(ordinary, "崩溃发生在并发写同一个文件时") {
+		// kept: the model-supplied context must survive an ordinary payload
+	} else {
+		t.Fatalf("an ordinary payload lost the model-supplied context:\n%s", ordinary)
+	}
+}
+
 func TestBuildAdvisorUserPromptExplainsTheSameModelPair(t *testing.T) {
 	prompt := BuildAdvisorUserPrompt(AdvisorRequest{Question: "核对一下", SameModel: true})
 	if !strings.Contains(prompt, "互补价值较弱") {
