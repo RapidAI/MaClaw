@@ -135,6 +135,8 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleLogout(w, r)
 	case path == "/api/overview":
 		a.withSession(w, r, a.handleOverview)
+	case path == "/api/repair":
+		a.withSession(w, r, a.handleRepair)
 	case path == "/api/resources":
 		a.withSession(w, r, a.handleResources)
 	case path == "/api/tokens":
@@ -815,6 +817,49 @@ func (a *adminServer) handleResources(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleRepair applies one maintenance action to this desktop service:
+// it rebuilds a missing desktop image, or mounts the host binderfs the
+// Android containers need. It never removes an image that is there and
+// never touches a running container.
+func (a *adminServer) handleRepair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var in struct {
+		Target string `json:"target"`
+		Image  string `json:"image"`
+	}
+	if !decodeMessage(w, r, "invalid repair request", &in) {
+		return
+	}
+	switch strings.TrimSpace(in.Target) {
+	case "image":
+		image := strings.TrimSpace(in.Image)
+		if image == "" {
+			image = desktop.RedroidImage
+		}
+		if image != DefaultImage && image != desktop.RedroidImage {
+			writeErr(w, http.StatusBadRequest, "only the desktop images can be repaired")
+			return
+		}
+		if err := a.svc.installImage(r.Context(), image); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": "image", "image": image})
+	case "binder":
+		path, err := a.svc.ensureBinderFS(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": "binder", "path": path})
+	default:
+		writeErr(w, http.StatusBadRequest, "target must be image or binder")
+	}
+}
+
 func (a *adminServer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	tokens, err := a.tokens()
 	if err != nil {
@@ -843,6 +888,10 @@ func (a *adminServer) handleOverview(w http.ResponseWriter, r *http.Request) {
 			return DefaultForwardProxyAddr
 		}(),
 		"desktop_proxy": a.svc.DesktopProxyURL,
+		// capabilities are what this machine can do right now: the
+		// device kinds a bot can have here, the images it needs, and
+		// the host prerequisites that are missing.
+		"capabilities": a.svc.Capabilities(r.Context()),
 	}
 	out["docker_ok"], out["docker_version"] = a.dockerProbe(r)
 	// The proxy key is displayed like the primary token: clear text on
