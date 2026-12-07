@@ -165,7 +165,7 @@ func TestBubaoRunMBotTaskUploadsAttachmentsBeforeSending(t *testing.T) {
 	}
 	var uploadedName string
 	bubaoMBotMaterialUploadFn = func(a *App, botID, uploadID, name string, offset, total int64, dataBase64 string) (*DesktopBotMaterialUpload, error) {
-		if botID != "b1" || !strings.HasPrefix(name, "01-") || !strings.HasSuffix(name, "-brief.txt") {
+		if botID != "b1" || name != "01-brief.txt" {
 			t.Fatalf("upload bot=%s name=%s", botID, name)
 		}
 		uploadedName = name

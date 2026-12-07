@@ -236,8 +236,10 @@ func (a *App) bubaoTransferCloudAttachments(instanceID, batch string, files []st
 }
 
 // bubaoTransferMBotAttachments uploads the originals to the bot's desktop
-// material directory and returns the paths the bot's agent can open.
-func (a *App) bubaoTransferMBotAttachments(botID, batch string, files []string) (map[string]string, []string) {
+// material directory and returns the paths the bot's agent can open. The Hub
+// appends the unique upload id to every stored material name, so no batch
+// prefix is needed here.
+func (a *App) bubaoTransferMBotAttachments(botID string, files []string) (map[string]string, []string) {
 	replacements := map[string]string{}
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
@@ -245,7 +247,7 @@ func (a *App) bubaoTransferMBotAttachments(botID, batch string, files []string) 
 	}
 	var warnings []string
 	for i, path := range files {
-		name := bubaoMBotAttachmentName(path, i, batch)
+		name := bubaoSafeAttachmentName(path, i)
 		remote, err := a.bubaoMBotUploadMaterial(botID, path, name, i)
 		if err != nil {
 			warnings = append(warnings, name+"："+err.Error())
@@ -254,16 +256,6 @@ func (a *App) bubaoTransferMBotAttachments(botID, batch string, files []string) 
 		replacements[path] = remote
 	}
 	return replacements, warnings
-}
-
-func bubaoMBotAttachmentName(path string, index int, batch string) string {
-	name := bubaoSafeAttachmentName(path, index)
-	batch = strings.TrimSpace(batch)
-	if batch == "" {
-		return name
-	}
-	// Keep the index first so the natural filename order stays readable.
-	return fmt.Sprintf("%02d-%s-%s", index+1, batch, strings.TrimPrefix(name, fmt.Sprintf("%02d-", index+1)))
 }
 
 func (a *App) bubaoMBotUploadMaterial(botID, localPath, name string, index int) (string, error) {

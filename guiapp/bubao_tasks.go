@@ -314,11 +314,7 @@ func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error)
 	replacements := map[string]string{}
 	if len(files) > 0 {
 		var transferWarnings []string
-		replacements, transferWarnings = a.bubaoTransferMBotAttachments(
-			botID,
-			bubaoAttachmentBatchID(requestID),
-			files,
-		)
+		replacements, transferWarnings = a.bubaoTransferMBotAttachments(botID, files)
 		warnings = append(warnings, transferWarnings...)
 	}
 	text = bubaoApplyAttachmentPaths(text, replacements)
