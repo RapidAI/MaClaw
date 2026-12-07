@@ -216,6 +216,8 @@ export interface AIAssistantPanelProps {
      */
     taskModelCoding?: {
         follows: boolean;
+        /** The coding pair equals the review pair; the advisor adds no second view. */
+        sameAsReview?: boolean;
         providerId: string;
         providerName: string;
         model: string;

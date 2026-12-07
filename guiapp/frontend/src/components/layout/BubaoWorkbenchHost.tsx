@@ -5,13 +5,24 @@ import { useOptionalToast } from "../Toast";
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
 import {
     acceptStewardReport,
+    applyStewardTaskStatus,
     parseStewardReport,
     stewardReportNeedsToast,
     stewardReportToastText,
     stewardReportToastType,
+    stewardTaskByMBotRequest,
     type BubaoProfileRef,
     type BubaoProviderRef,
 } from "./bubaoSteward";
+import {
+    acceptBubaoMbotReport,
+    bubaoMbotReportNeedsToast,
+    bubaoMbotReportSentence,
+    bubaoMbotReportStatus,
+    parseBubaoMbotDelivery,
+    parseBubaoMbotResponse,
+} from "./bubaoMbot";
+import { upsertBubaoChatReport } from "./bubaoChat";
 import { bumpBubaoUnread, clearBubaoUnread } from "./bubaoUnread";
 
 interface Props {
@@ -109,6 +120,44 @@ export function BubaoWorkbenchHost({
             );
         });
         return () => { off?.(); };
+    }, []);
+
+    // MBot 轮次的结果：本进程等的那一轮走 ai-assistant-response；窗口不在
+    // 或进程重启时由 Hub 补发的交付走 desktop-bot-report。两条通道都按
+    // request id 对到布宝派出的那一行，去重后只落一个气泡。
+    useEffect(() => {
+        const handle = (report: ReturnType<typeof parseBubaoMbotResponse>) => {
+            if (!report) return;
+            const task = stewardTaskByMBotRequest(report.requestId);
+            if (!task) return;
+            if (!acceptBubaoMbotReport(report)) return;
+            applyStewardTaskStatus(task.id, bubaoMbotReportStatus(report));
+            const sentence = bubaoMbotReportSentence(report, task.mbotBotName || "", langRef.current);
+            upsertBubaoChatReport({
+                reason: report.reason,
+                projectPath: "",
+                key: `mbot:${report.requestId}:${report.reason}`,
+                name: task.name,
+                text: sentence,
+                botName: task.mbotBotName,
+            }, sentence);
+            if (openRef.current) return;
+            bumpBubaoUnread();
+            if (!bubaoMbotReportNeedsToast(report)) return;
+            const show = toastRef.current;
+            if (!show) return;
+            show.showToast(sentence, report.reason === "failed" ? "error" : "warning");
+        };
+        const offResponse = EventsOn("ai-assistant-response", (payload: unknown) => {
+            handle(parseBubaoMbotResponse(payload));
+        });
+        const offDelivery = EventsOn("desktop-bot-report", (payload: unknown) => {
+            handle(parseBubaoMbotDelivery(payload));
+        });
+        return () => {
+            offResponse?.();
+            offDelivery?.();
+        };
     }, []);
 
     if (!open) return null;

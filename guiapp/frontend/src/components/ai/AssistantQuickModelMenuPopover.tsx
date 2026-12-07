@@ -56,6 +56,13 @@ export type AssistantQuickModelCodingSection = {
     /** Review pair this row applies, shown under the label. */
     followDetail?: string;
     follows: boolean;
+    /**
+     * The coding pair equals the review pair. The advisor runs on the review
+     * slot, so it cannot add a second view in this configuration.
+     */
+    sameAsReview?: boolean;
+    /** Advisory line shown under the coding role row. */
+    sameAsReviewHint?: string;
     currentProvider: SidebarLLMProviderSummary | null;
     switchableProviders: SidebarLLMProviderSummary[];
     showProviders: boolean;
@@ -524,7 +531,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const showReviewRows = !codingSection || codingLevel === "review";
     const showCodingRows = !!codingSection && codingLevel === "coding";
 
-    const renderRoleRow = (opts: { index: number; testId: string; label: string; detail: string; onOpen: () => void }) => {
+    const renderRoleRow = (opts: { index: number; testId: string; label: string; detail: string; hint?: string; onOpen: () => void }) => {
         const focused = opts.index === activeIndex;
         return (
             <button
@@ -550,6 +557,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     <span style={labelStyleBase}>{opts.label}</span>
                     {opts.detail ? (
                         <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{opts.detail}</span>
+                    ) : null}
+                    {opts.hint ? (
+                        <span data-testid="qs-model-menu-role-hint" style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{opts.hint}</span>
                     ) : null}
                 </span>
                 <span aria-hidden="true" style={{ color: t.textMuted, fontSize: 12, lineHeight: 1, flexShrink: 0, alignSelf: "center" }}>›</span>
@@ -625,6 +635,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         testId: "qs-model-menu-role-coding",
                         label: codingMenuLabel,
                         detail: codingRoleDetail,
+                        hint: codingSection.sameAsReview ? String(codingSection.sameAsReviewHint || "").trim() : "",
                         onOpen: () => enterCodingLevel("coding"),
                     })}
                 </>

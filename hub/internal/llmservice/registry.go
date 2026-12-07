@@ -752,6 +752,31 @@ func normalizeWorkloadRoutes(routes []llmpool.WorkloadRoute) []llmpool.WorkloadR
 	return out
 }
 
+// clampRegistryTime keeps a timestamp inside the range time.Time can
+// encode in JSON (year 0 through 9999). The whole registry is one JSON
+// document, so a single out-of-range timestamp would make every registry
+// write fail and take the tenant's billing, grants, and cards down with it.
+func clampRegistryTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	switch {
+	case t.Year() > 9999:
+		return time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+	case t.Year() < 0:
+		return time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return t
+}
+
+func clampGrantUsageWindowTimes(usage CreditPeriodUsage) CreditPeriodUsage {
+	usage.FiveHour.WindowStart = clampRegistryTime(usage.FiveHour.WindowStart)
+	usage.Daily.WindowStart = clampRegistryTime(usage.Daily.WindowStart)
+	usage.Weekly.WindowStart = clampRegistryTime(usage.Weekly.WindowStart)
+	usage.Monthly.WindowStart = clampRegistryTime(usage.Monthly.WindowStart)
+	return usage
+}
+
 func (r *Registry) Normalize() {
 	if r == nil {
 		return
@@ -805,6 +830,11 @@ func (r *Registry) Normalize() {
 	}
 	r.UserBindings = mergeUserBindings(r.UserBindings)
 	for i := range r.Cards {
+		r.Cards[i].CreatedAt = clampRegistryTime(r.Cards[i].CreatedAt)
+		if r.Cards[i].RedeemedAt != nil {
+			clamped := clampRegistryTime(*r.Cards[i].RedeemedAt)
+			r.Cards[i].RedeemedAt = &clamped
+		}
 		r.Cards[i].ID = strings.TrimSpace(r.Cards[i].ID)
 		r.Cards[i].CodeHash = strings.TrimSpace(r.Cards[i].CodeHash)
 		r.Cards[i].EncryptedCode = strings.TrimSpace(r.Cards[i].EncryptedCode)
@@ -839,6 +869,29 @@ func (r *Registry) Normalize() {
 		r.Grants[i].PeriodLimits = normalizeCreditPeriodLimits(r.Grants[i].PeriodLimits)
 		r.Grants[i].PeriodUsage = normalizeCreditPeriodUsage(r.Grants[i].PeriodUsage)
 		r.Grants[i].UsageEvents = normalizeCreditUsageEvents(r.Grants[i].UsageEvents)
+		r.Grants[i].StartsAt = clampRegistryTime(r.Grants[i].StartsAt)
+		r.Grants[i].ExpiresAt = clampRegistryTime(r.Grants[i].ExpiresAt)
+		r.Grants[i].CreatedAt = clampRegistryTime(r.Grants[i].CreatedAt)
+		for j := range r.Grants[i].UsageEvents {
+			r.Grants[i].UsageEvents[j].OccurredAt = clampRegistryTime(r.Grants[i].UsageEvents[j].OccurredAt)
+		}
+		r.Grants[i].PeriodUsage = clampGrantUsageWindowTimes(r.Grants[i].PeriodUsage)
+	}
+	for i := range r.ResetVouchers {
+		r.ResetVouchers[i].IssuedAt = clampRegistryTime(r.ResetVouchers[i].IssuedAt)
+		r.ResetVouchers[i].ExpiresAt = clampRegistryTime(r.ResetVouchers[i].ExpiresAt)
+		if r.ResetVouchers[i].RedeemedAt != nil {
+			clamped := clampRegistryTime(*r.ResetVouchers[i].RedeemedAt)
+			r.ResetVouchers[i].RedeemedAt = &clamped
+		}
+	}
+	for i := range r.BillingReservations {
+		r.BillingReservations[i].SentAt = clampRegistryTime(r.BillingReservations[i].SentAt)
+		r.BillingReservations[i].ExpiresAt = clampRegistryTime(r.BillingReservations[i].ExpiresAt)
+		r.BillingReservations[i].CreatedAt = clampRegistryTime(r.BillingReservations[i].CreatedAt)
+	}
+	for i := range r.BillingLedger {
+		r.BillingLedger[i].CreatedAt = clampRegistryTime(r.BillingLedger[i].CreatedAt)
 	}
 	r.SystemDefaultServiceGroupID = strings.TrimSpace(r.SystemDefaultServiceGroupID)
 	r.DefaultNewUserServiceGroups = normalizeStringSlice(r.DefaultNewUserServiceGroups)

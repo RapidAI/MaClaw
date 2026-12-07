@@ -1,0 +1,224 @@
+package guiapp
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBubaoInspectFilesReadsTextAndUsesPrefilledDigest(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(path, []byte("# 报错\n登录空指针"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	got := app.BubaoInspectFiles(BubaoInspectRequest{Files: []BubaoRouteFile{
+		{Name: "notes.md", Path: path, Kind: "document"},
+	}})
+	if len(got) != 1 {
+		t.Fatalf("digests = %d", len(got))
+	}
+	if got[0].Kind != "text" || !strings.Contains(got[0].Text, "登录空指针") || got[0].Error != "" {
+		t.Fatalf("text digest = %+v", got[0])
+	}
+
+	// The workbench may already hold the digest; a missing file must not
+	// erase it.
+	missing := filepath.Join(dir, "gone.md")
+	got = app.BubaoInspectFiles(BubaoInspectRequest{Files: []BubaoRouteFile{
+		{Name: "gone.md", Path: missing, Text: "已经识别过的正文"},
+	}})
+	if got[0].Text != "已经识别过的正文" || got[0].Error != "" {
+		t.Fatalf("prefilled digest = %+v", got[0])
+	}
+
+	blank := app.BubaoInspectFiles(BubaoInspectRequest{Files: []BubaoRouteFile{
+		{Name: "gone.md", Path: missing},
+	}})
+	if blank[0].Error == "" {
+		t.Fatalf("missing file must carry an error: %+v", blank[0])
+	}
+}
+
+func TestParseBubaoRouteReplyNormalizesAliases(t *testing.T) {
+	raw := "```json\n{\"place\":\"云上\",\"mode\":\"编程\",\"mbot_action\":\"新建\",\"confidence\":\"0.9\",\"reason\":\"ok\"}\n```"
+	parsed, ok := parseBubaoRouteReply(raw)
+	if !ok {
+		t.Fatal("route reply was rejected")
+	}
+	if parsed.Place != "cloud" || parsed.Mode != "coding" || parsed.MBotAction != "create" {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+	if got := bubaoRouteConfidence(parsed.Confidence); got != 0.9 {
+		t.Fatalf("confidence = %v", got)
+	}
+	if _, ok := parseBubaoRouteReply(`{"place":"moon"}`); ok {
+		t.Fatal("an unknown place must be rejected")
+	}
+}
+
+func TestBubaoHostRouteKeepsQueriesLocal(t *testing.T) {
+	inv := bubaoRouteInventory{
+		bots: []DesktopBotInfo{
+			{ID: "b1", Title: "小助"},
+			{ID: "b2", Title: "阿福"},
+		},
+		grants: []RemoteControlGrant{{
+			ID: "g1", MachineName: "家里的电脑", Status: "active", Permission: "operate", Online: true,
+		}},
+		agents:     []CloudAgentRow{{ID: "a1", Name: "云A", Kind: "session", Status: "running"}},
+		cloudReady: true,
+	}
+	cases := []struct {
+		text  string
+		place string
+	}{
+		{"帮我看一下 mbot", "local"},
+		{"看看云端 Agent 的状态", "local"},
+		{"看看远程电脑的状态", "local"},
+		{"在云端跑这个任务", "cloud"},
+		{"在远程电脑上跑这个任务", "remote"},
+		{"让 MBot 去做", "mbot"},
+		{"创建一个小助 MBot", "mbot"},
+	}
+	for _, tc := range cases {
+		got := bubaoHostRoute(BubaoIntentRequest{Text: tc.text, HostMode: "chat"}, "", inv)
+		if got.Place != tc.place {
+			t.Fatalf("%q -> %s, want %s (%+v)", tc.text, got.Place, tc.place, got)
+		}
+	}
+}
+
+func TestBubaoTextAllowsPlaceRequiresTheOperatorsCue(t *testing.T) {
+	if bubaoTextAllowsPlace("整理这张发票", "cloud") {
+		t.Fatal("a document's words must not choose the cloud")
+	}
+	if bubaoTextAllowsPlace("整理这张发票", "mbot") {
+		t.Fatal("a document's words must not choose an MBot")
+	}
+	if !bubaoTextAllowsPlace("在云端跑这个任务", "cloud") {
+		t.Fatal("the operator's own cloud cue must be accepted")
+	}
+	if !bubaoTextAllowsPlace("让 MBot 去做", "mbot") {
+		t.Fatal("the operator's own MBot cue must be accepted")
+	}
+}
+
+func TestBubaoFinalizeMBotAsksWhenUnnamed(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{
+		{ID: "b1", Title: "小助"},
+		{ID: "b2", Title: "阿福"},
+	}}
+	got := bubaoFinalizeRoute(BubaoIntentResult{Place: "mbot", MBotAction: "reuse"}, BubaoIntentRequest{}, inv)
+	if got.MBotAction != "ask" || got.Question != bubaoQuestionMBotChoose {
+		t.Fatalf("unnamed reuse = %+v", got)
+	}
+	if len(got.MBotCandidates) != 2 || got.MBotTotal != 2 {
+		t.Fatalf("candidates = %+v total=%d", got.MBotCandidates, got.MBotTotal)
+	}
+}
+
+func TestBubaoFinalizeMBotReusesNamed(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{{ID: "b1", Title: "小助"}}}
+	got := bubaoFinalizeRoute(
+		BubaoIntentResult{Place: "mbot", MBotAction: "reuse", MBotName: "小助"},
+		BubaoIntentRequest{Text: "交给小助"},
+		inv,
+	)
+	if got.MBotAction != "reuse" || got.MBotID != "b1" || got.MBotName != "小助" {
+		t.Fatalf("named reuse = %+v", got)
+	}
+}
+
+func TestBubaoFinalizeMBotCreatesNamedWhenMissing(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{{ID: "b1", Title: "小助"}}}
+	got := bubaoFinalizeRoute(
+		BubaoIntentResult{Place: "mbot", MBotAction: "reuse", MBotName: "新助手"},
+		BubaoIntentRequest{Text: "让新助手做"},
+		inv,
+	)
+	if got.MBotAction != "create" || got.MBotName != "新助手" || got.MBotID != "" {
+		t.Fatalf("missing named bot = %+v", got)
+	}
+}
+
+func TestBubaoFinalizeRemotePicksTheOnlyGrant(t *testing.T) {
+	inv := bubaoRouteInventory{grants: []RemoteControlGrant{{
+		ID: "g1", MachineName: "家里的电脑", Status: "active", Permission: "operate", Online: true,
+	}}}
+	got := bubaoFinalizeRoute(BubaoIntentResult{Place: "remote"}, BubaoIntentRequest{}, inv)
+	if got.RemoteGrantID != "g1" || got.RemoteMachine != "家里的电脑" || got.Question != "" {
+		t.Fatalf("single grant = %+v", got)
+	}
+}
+
+func TestBubaoFinalizeRemoteAsksWhenMultiple(t *testing.T) {
+	inv := bubaoRouteInventory{grants: []RemoteControlGrant{
+		{ID: "g1", MachineName: "电脑一", Status: "active", Permission: "operate", Online: true},
+		{ID: "g2", MachineName: "电脑二", Status: "active", Permission: "operate", Online: true},
+	}}
+	got := bubaoFinalizeRoute(BubaoIntentResult{Place: "remote"}, BubaoIntentRequest{}, inv)
+	if got.Question != bubaoQuestionRemoteMultiple || got.RemoteGrantID != "" || len(got.RemoteCandidates) != 2 {
+		t.Fatalf("multiple grants = %+v", got)
+	}
+}
+
+func TestBubaoRouteUsesModelAndResolvesExistingCloudAgent(t *testing.T) {
+	prevAsk := bubaoRouteAskLLM
+	prevMode := bubaoModeForFn
+	prevInv := bubaoLoadInventoryFn
+	t.Cleanup(func() {
+		bubaoRouteAskLLM = prevAsk
+		bubaoModeForFn = prevMode
+		bubaoLoadInventoryFn = prevInv
+	})
+	inv := bubaoRouteInventory{
+		agents:     []CloudAgentRow{{ID: "a1", Name: "云A", Kind: "session", Status: "running"}},
+		cloudReady: true,
+	}
+	bubaoLoadInventoryFn = func(a *App, text, digest string) bubaoRouteInventory { return inv }
+	bubaoModeForFn = func(a *App, text, digest string) string { return "coding" }
+	bubaoRouteAskLLM = func(ctx context.Context, a *App, req BubaoIntentRequest, digest string, got bubaoRouteInventory) (string, error) {
+		return `{"place":"cloud","mode":"coding","confidence":0.9,"reason":"cloud work"}`, nil
+	}
+	got := (&App{}).BubaoAnalyzeIntent(BubaoIntentRequest{
+		Text:     "在云端把这个 bug 修了",
+		HostKind: "create_task",
+		HostMode: "chat",
+	})
+	if got.Place != "cloud" || got.CloudAgentID != "a1" || got.CloudAgentName != "云A" {
+		t.Fatalf("cloud route = %+v", got)
+	}
+	if got.Mode != "coding" || got.Source != "model" {
+		t.Fatalf("mode/source = %+v", got)
+	}
+}
+
+func TestBubaoRouteFallsBackWhenModelIsUnsure(t *testing.T) {
+	prevAsk := bubaoRouteAskLLM
+	prevMode := bubaoModeForFn
+	prevInv := bubaoLoadInventoryFn
+	t.Cleanup(func() {
+		bubaoRouteAskLLM = prevAsk
+		bubaoModeForFn = prevMode
+		bubaoLoadInventoryFn = prevInv
+	})
+	bubaoLoadInventoryFn = func(a *App, text, digest string) bubaoRouteInventory {
+		return bubaoRouteInventory{cloudReady: true}
+	}
+	bubaoModeForFn = func(a *App, text, digest string) string { return "" }
+	bubaoRouteAskLLM = func(ctx context.Context, a *App, req BubaoIntentRequest, digest string, inv bubaoRouteInventory) (string, error) {
+		return `{"place":"mbot","mode":"chat","confidence":0.2}`, nil
+	}
+	got := (&App{}).BubaoAnalyzeIntent(BubaoIntentRequest{
+		Text:     "在云端跑这个",
+		HostKind: "create_task",
+		HostMode: "chat",
+	})
+	if got.Place != "cloud" || got.Source != "host" {
+		t.Fatalf("low-confidence model must fall back to the host: %+v", got)
+	}
+}

@@ -191,7 +191,11 @@ func codingStaticCompatibilityItemAllowedWithoutTransportCorrelation(item coding
 		switch item.Capability {
 		case tool.CapabilityTaskTrackLocal, tool.CapabilityGoalManageLongRunning:
 			return true
-		case tool.CapabilityAgentDelegateSubtask, tool.CapabilityID("code.localization_evidence"):
+		case tool.CapabilityAgentDelegateSubtask, tool.CapabilityID("code.localization_evidence"),
+			tool.CapabilityID("coding.advisor_consult"):
+			// The advisor spends the review slot on an independent model call,
+			// the same lifecycle cost the child delegation carries. A request
+			// surface without transport correlation must not start it.
 			return false
 		}
 	}

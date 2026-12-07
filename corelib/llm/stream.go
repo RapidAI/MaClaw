@@ -529,6 +529,20 @@ func parseSSEStream(body io.Reader, onToken TokenCallback) (*Response, error) {
 var thinkOpenMarkers = []string{"<think>", "&lt;think&gt;"}
 var thinkCloseMarkers = []string{"</think>", "&lt;/think&gt;"}
 
+// thinkMarkerOverlap is the longest marker minus one byte. A complete marker
+// that needs a newly arrived byte cannot start further back than this.
+var thinkMarkerOverlap = func() int {
+	best := 1
+	for _, tags := range [][]string{thinkOpenMarkers, thinkCloseMarkers} {
+		for _, tag := range tags {
+			if len(tag) > best {
+				best = len(tag)
+			}
+		}
+	}
+	return best - 1
+}()
+
 // DivertInlineThinkTags moves those blocks out of a visible token stream.
 // write is stateful across deltas. flush releases a held tag suffix when the
 // model call ends; an unclosed block is reasoning, not the answer.
@@ -700,12 +714,14 @@ func partialThinkMarkerSuffixLen(s string, markers []string) int {
 // arrives in the following delta.
 //
 // vLLM's Qwen chat template opens <think> in the prompt, so the completion
-// often contains only the closer. Until that closer or a real open tag
-// arrives, streamed text is still the answer: a reply that never closes
-// stays visible. The closer moves the prefix onto the reasoning lane. If
-// that prefix was already published, one leading U+0002 tells the host to
-// drop the draft. A second filter on the same bytes must forward that
-// marker and must not peel the prefix again.
+// often contains only the closer. expectPrefillThink holds that prefix until
+// the closer, an earlier open tag, a reasoning channel, or the end of the
+// stream. The closer moves the held prefix onto the reasoning lane once and
+// sends one leading U+0002 so the next splitter closes its own window. A
+// splitter that has not published the prefix swallows that marker, so the
+// bubble is not reset. A stream that was not held still publishes the prefix
+// as the answer, and the closer drops an already published prefix with one
+// leading U+0002 that the next splitter forwards.
 type openAIThinkTagStreamFilter struct {
 	onVisible         TokenCallback
 	onReasoning       TokenCallback
@@ -716,6 +732,8 @@ type openAIThinkTagStreamFilter struct {
 	sawExplicitOpen   bool
 	implicitClosed    bool
 	implicitEmitted   bool
+	prefillHold       bool
+	prefillScan       int
 	emittedImplicit   strings.Builder
 	pending           strings.Builder
 }
@@ -728,20 +746,32 @@ func (f *openAIThinkTagStreamFilter) Write(delta string) {
 	if f == nil || delta == "" {
 		return
 	}
-	// An upstream filter already moved the prefix to reasoning. Forward the
-	// retract as its own delta and stop treating the rest as an implicit thought.
+	// An upstream filter already classified the prefix. Close this window too.
+	// Forward the marker only when this filter already published that prefix.
+	// A hold upstream never published it, and forwarding would reset a bubble
+	// that never showed the thought.
 	if strings.HasPrefix(delta, "\x02") {
+		emitted := f.implicitEmitted
 		f.emittedImplicit.Reset()
 		f.implicitEmitted = false
 		f.implicitClosed = true
 		f.pending.Reset()
 		f.inside = false
-		if f.onVisible != nil {
+		f.prefillHold = false
+		f.prefillScan = 0
+		if emitted && f.onVisible != nil {
 			f.onVisible("\x02")
 		}
 		if len(delta) > 1 {
 			f.Write(delta[1:])
 		}
+		return
+	}
+	// The template already opened the thought. These bytes are not the answer
+	// until a closer, an earlier open tag, or the end of the stream says so.
+	if f.prefillHold && f.implicitWindowOpen() {
+		f.pending.WriteString(delta)
+		f.drain(false)
 		return
 	}
 	// Ordinary answer tokens have neither bracket. Skip the scan; the cloud
@@ -767,6 +797,12 @@ func (f *openAIThinkTagStreamFilter) drain(force bool) {
 			return
 		}
 		if !f.inside {
+			switch f.holdPrefill(s, force) {
+			case prefillHoldContinue:
+				continue
+			case prefillHoldStop:
+				return
+			}
 			if f.implicitWindowOpen() {
 				openIdx, openN := thinkMarkerAt(s, thinkOpenMarkers)
 				closeIdx, closeN := thinkMarkerAt(s, thinkCloseMarkers)
@@ -914,6 +950,129 @@ func (f *openAIThinkTagStreamFilter) retractImplicitPrefix(pendingPrefix string)
 	}
 }
 
+// expectPrefillThink marks a completion whose chat template already wrote
+// the opening <think>. The prefix stays in pending until it can be classified.
+func (f *openAIThinkTagStreamFilter) expectPrefillThink() {
+	if f != nil {
+		f.prefillHold = true
+	}
+}
+
+// releasePrefillHold ends the hold because the provider already separated
+// the thought onto a reasoning channel. Held content is the answer. A later
+// orphan close on that answer still uses the unflagged retract.
+func (f *openAIThinkTagStreamFilter) releasePrefillHold() {
+	if f == nil || !f.prefillHold {
+		return
+	}
+	f.prefillHold = false
+	f.prefillScan = 0
+	if f.inside || !f.implicitWindowOpen() || f.pending.Len() == 0 {
+		return
+	}
+	held := f.pending.String()
+	f.pending.Reset()
+	f.emitVisible(held)
+}
+
+type prefillHoldStep int
+
+const (
+	prefillHoldPassthrough prefillHoldStep = iota
+	prefillHoldContinue
+	prefillHoldStop
+)
+
+// holdPrefill classifies a prefix the template may have opened. A closer
+// parks the prefix as reasoning, tells the next splitter the window is
+// closed, and streams the rest. An earlier open tag means the prefix was
+// the answer. No marker stays buffered, and the end of the stream publishes
+// that buffer as the answer. The scan covers only the new tail plus the
+// longest marker; the whole prefix stays buffered so the close still carries
+// the thought.
+func (f *openAIThinkTagStreamFilter) holdPrefill(s string, force bool) prefillHoldStep {
+	if f == nil || !f.prefillHold || !f.implicitWindowOpen() {
+		return prefillHoldPassthrough
+	}
+	openIdx, openN, closeIdx, closeN := f.prefillMarkers(s)
+	if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
+		prefix := s[:closeIdx]
+		f.prefillHold = false
+		f.prefillScan = 0
+		f.implicitClosed = true
+		f.pending.Reset()
+		if text := strings.TrimSpace(prefix); text != "" {
+			f.emitReasoning(text)
+		}
+		if f.blockHadReasoning {
+			f.separateNext = true
+		}
+		f.blockHadReasoning = false
+		// The next splitter still has its implicit window open. One leading
+		// U+0002 closes it. That splitter swallows the marker when it has not
+		// published the prefix, so the bubble is not reset.
+		if f.onVisible != nil {
+			f.onVisible("\x02")
+		}
+		if rest := s[closeIdx+closeN:]; rest != "" {
+			f.pending.WriteString(rest)
+		}
+		return prefillHoldContinue
+	}
+	if openIdx >= 0 {
+		f.sawExplicitOpen = true
+		f.prefillHold = false
+		f.prefillScan = 0
+		f.pending.Reset()
+		if openIdx > 0 {
+			f.emitVisible(s[:openIdx])
+		}
+		f.inside = true
+		if rest := s[openIdx+openN:]; rest != "" {
+			f.pending.WriteString(rest)
+		}
+		return prefillHoldContinue
+	}
+	if !force {
+		next := len(s) - thinkMarkerOverlap
+		if next < 0 {
+			next = 0
+		}
+		f.prefillScan = next
+		return prefillHoldStop
+	}
+	f.prefillHold = false
+	f.prefillScan = 0
+	f.pending.Reset()
+	f.emitVisible(s)
+	return prefillHoldStop
+}
+
+// prefillMarkers searches the unscanned tail. Indexes are into s.
+func (f *openAIThinkTagStreamFilter) prefillMarkers(s string) (openIdx, openN, closeIdx, closeN int) {
+	openIdx, closeIdx = -1, -1
+	start := 0
+	if f != nil {
+		start = f.prefillScan
+	}
+	if start < 0 || start > len(s) {
+		start = 0
+	}
+	scan := s[start:]
+	if scan == "" || !strings.ContainsAny(scan, "<&") {
+		return -1, 0, -1, 0
+	}
+	openIdx, openN = thinkMarkerAt(scan, thinkOpenMarkers)
+	closeIdx, closeN = thinkMarkerAt(scan, thinkCloseMarkers)
+	if openIdx >= 0 {
+		openIdx += start
+	}
+	if closeIdx >= 0 {
+		closeIdx += start
+	}
+	return openIdx, openN, closeIdx, closeN
+}
+
 func partialThinkTagSuffixLen(s, tag string) int {
 	max := len(tag) - 1
 	if len(s) < max {
@@ -993,14 +1152,25 @@ const sseStreamMaxSkippedLines = 8
 // not wait for the final [DONE] event: hosts use the live callback to keep the
 // thinking panel expanded while a model such as DeepSeek is still working.
 func parseSSEStreamWithReasoning(body io.Reader, onToken TokenCallback, onReasoning TokenCallback) (*Response, error) {
-	return parseSSEStreamWithReasoningToolParser(body, onToken, onReasoning, nil)
+	return parseSSEStreamWithReasoningHold(body, onToken, onReasoning, false)
+}
+
+// parseSSEStreamWithReasoningHold is the same reader. prefillThink is set
+// when this request's chat template already opened <think>, so content is
+// held until a closer or a reasoning channel shows which lane it belongs to.
+func parseSSEStreamWithReasoningHold(body io.Reader, onToken TokenCallback, onReasoning TokenCallback, prefillThink bool) (*Response, error) {
+	return parseSSEStreamPrefill(body, onToken, onReasoning, nil, nil, prefillThink)
 }
 
 func parseSSEStreamWithReasoningToolParser(body io.Reader, onToken TokenCallback, onReasoning TokenCallback, contentToolParser contentToolCallParser) (*Response, error) {
-	return parseSSEStreamWithReasoningToolParserCompactNames(body, onToken, onReasoning, contentToolParser, nil)
+	return parseSSEStreamPrefill(body, onToken, onReasoning, contentToolParser, nil, false)
 }
 
 func parseSSEStreamWithReasoningToolParserCompactNames(body io.Reader, onToken TokenCallback, onReasoning TokenCallback, contentToolParser contentToolCallParser, allowCompactName func(string) bool) (*Response, error) {
+	return parseSSEStreamPrefill(body, onToken, onReasoning, contentToolParser, allowCompactName, false)
+}
+
+func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning TokenCallback, contentToolParser contentToolCallParser, allowCompactName func(string) bool, prefillThink bool) (*Response, error) {
 	var contentBuf, reasoningBuf strings.Builder
 	var finishReason string
 	var usage *Usage
@@ -1016,6 +1186,9 @@ func parseSSEStreamWithReasoningToolParserCompactNames(body io.Reader, onToken T
 			reasoningProtocol.Write(delta)
 		}
 	})
+	if prefillThink {
+		thinkFilter.expectPrefillThink()
+	}
 
 	type toolCallAcc struct {
 		ID      string
@@ -1084,11 +1257,18 @@ func parseSSEStreamWithReasoningToolParserCompactNames(body io.Reader, onToken T
 		// (Mistral content-part shape) may carry thinking and text in one
 		// chunk: route each part to its own lane.
 		text, thinking := openAIDeltaContent(delta.Content)
+		reasoning := openAISSEReasoningText(delta)
+		// A reasoning channel means the server already split the thought.
+		// Release any held content as the answer before this chunk's text,
+		// or a parser-on completion would wait until the closer that never comes.
+		if reasoning != "" || thinking != "" {
+			thinkFilter.releasePrefillHold()
+		}
 		if text != "" {
 			contentBuf.WriteString(text)
 			thinkFilter.Write(text)
 		}
-		if reasoning := openAISSEReasoningText(delta); reasoning != "" {
+		if reasoning != "" {
 			reasoningBuf.WriteString(reasoning)
 			if reasoningProtocol != nil {
 				reasoningProtocol.Write(reasoning)

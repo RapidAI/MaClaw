@@ -804,6 +804,9 @@ func TestApplyGlobalThinkingLevelMapsProviders(t *testing.T) {
 				if body["enable_thinking"] != false {
 					t.Fatalf("qwen none = %#v", body)
 				}
+				if _, ok := body["chat_template_kwargs"]; ok {
+					t.Fatalf("DashScope none gained chat_template_kwargs: %#v", body["chat_template_kwargs"])
+				}
 			},
 		},
 		{
@@ -813,6 +816,9 @@ func TestApplyGlobalThinkingLevelMapsProviders(t *testing.T) {
 			check: func(t *testing.T, body map[string]interface{}) {
 				if body["enable_thinking"] != true {
 					t.Fatalf("qwen low = %#v", body)
+				}
+				if _, ok := body["chat_template_kwargs"]; ok {
+					t.Fatalf("DashScope low gained chat_template_kwargs: %#v", body["chat_template_kwargs"])
 				}
 			},
 		},

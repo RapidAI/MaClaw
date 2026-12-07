@@ -25,6 +25,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
     // 文件可能有没列全的：说清楚一共几个、还剩几个没列，用户才知道该找谁。
     const attachmentsTotal = report.attachmentsTotal ?? attachments.length;
     const attachmentsTruncated = report.attachmentsTruncated === true && attachmentsTotal > attachments.length;
+    const localTask = !report.location || report.location === "local";
     const tone = stewardReportTone(report.reason);
     return (
         <div
@@ -159,16 +160,18 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                     ) : null}
                 </div>
             ) : null}
-            <div className="mc-task-result-card__actions">
-                <button
-                    type="button"
-                    className="mc-artifact-btn--fill"
-                    data-testid="bubao-report-open-task"
-                    onClick={() => onOpenTask(report.projectPath)}
-                >
-                    {localizeText(lang, "Take over the task", "亲自操作任务", "親自操作任務")}
-                </button>
-            </div>
+            {report.projectPath && localTask ? (
+                <div className="mc-task-result-card__actions">
+                    <button
+                        type="button"
+                        className="mc-artifact-btn--fill"
+                        data-testid="bubao-report-open-task"
+                        onClick={() => onOpenTask(report.projectPath)}
+                    >
+                        {localizeText(lang, "Take over the task", "亲自操作任务", "親自操作任務")}
+                    </button>
+                </div>
+            ) : null}
         </div>
     );
 });

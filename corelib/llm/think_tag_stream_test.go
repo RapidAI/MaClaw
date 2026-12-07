@@ -387,3 +387,411 @@ func assertLeadingRejectMarker(t *testing.T, deltas []string, held string) {
 		t.Fatalf("deltas=%#v", deltas)
 	}
 }
+
+func divertPrefillThink(onVisible, onReasoning TokenCallback) (write func(string), flush func()) {
+	filter := newOpenAIThinkTagStreamFilter(onVisible, onReasoning)
+	filter.expectPrefillThink()
+	return filter.Write, filter.Flush
+}
+
+func assertNoPrefillLeak(t *testing.T, deltas []string) {
+	t.Helper()
+	for _, delta := range deltas {
+		if delta == "\x02" {
+			continue
+		}
+		if strings.Contains(delta, "\x02") || strings.Contains(delta, "Need web") || strings.Contains(delta, "latest weather") || strings.Contains(delta, "</think>") {
+			t.Fatalf("published unresolved text %q in %#v", delta, deltas)
+		}
+	}
+}
+
+// visibleWithoutWindowSync drops a lone U+0002. That marker closes the next
+// splitter's implicit window. It is not answer text. A glued marker is kept
+// so the comparison fails.
+func visibleWithoutWindowSync(deltas []string) string {
+	var b strings.Builder
+	for _, delta := range deltas {
+		if delta == "\x02" {
+			continue
+		}
+		b.WriteString(delta)
+	}
+	return b.String()
+}
+
+func sawLoneWindowSync(deltas []string) bool {
+	n := 0
+	for _, delta := range deltas {
+		if delta == "\x02" {
+			n++
+			continue
+		}
+		if strings.Contains(delta, "\x02") {
+			return false
+		}
+	}
+	return n == 1
+}
+
+func TestVLLMPrefillHoldDoesNotPublishThePrefix(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	write, flush := divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	write(vllmOrphanThinkScratch + " </thi")
+	if len(visible) != 0 || len(reasoning) != 0 {
+		t.Fatalf("published before the closer visible=%#v reasoning=%#v", visible, reasoning)
+	}
+	write("nk> " + vllmOrphanThinkVisible)
+	write("。")
+	if strings.Join(reasoning, "") != vllmOrphanThinkScratch {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	assertNoPrefillLeak(t, visible)
+	if !sawLoneWindowSync(visible) || strings.TrimSpace(visibleWithoutWindowSync(visible)) != vllmOrphanThinkVisible+"。" {
+		t.Fatalf("visible=%#v", visible)
+	}
+	flush()
+
+	visible = nil
+	reasoning = nil
+	write, flush = divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	write(vllmOrphanThinkOnly)
+	flush()
+	assertNoPrefillLeak(t, visible)
+	if visibleWithoutWindowSync(visible) != "" || !sawLoneWindowSync(visible) || strings.Join(reasoning, "") != vllmOrphanThinkOnlyScratch {
+		t.Fatalf("think-only visible=%#v reasoning=%#v", visible, reasoning)
+	}
+}
+
+func TestVLLMPrefillHoldKeepsALaterCloseAndAnExplicitOpen(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	write, flush := divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	write(vllmOrphanThinkScratch + "</think> answer </think> tail")
+	flush()
+	if strings.Join(reasoning, "") != vllmOrphanThinkScratch {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	if !sawLoneWindowSync(visible) || strings.Contains(visibleWithoutWindowSync(visible), "Need web") {
+		t.Fatalf("visible=%#v", visible)
+	}
+	if got := visibleWithoutWindowSync(visible); got != " answer </think> tail" {
+		t.Fatalf("later close = %q", got)
+	}
+
+	visible = nil
+	reasoning = nil
+	write, flush = divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	write("preface <thi")
+	if len(visible) != 0 {
+		t.Fatalf("published before the open %#v", visible)
+	}
+	write("nk>secret</think>Ready")
+	flush()
+	if strings.Join(reasoning, "") != "secret" {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	if got := strings.Join(visible, ""); got != "preface Ready" {
+		t.Fatalf("visible=%q", got)
+	}
+	for _, delta := range visible {
+		if strings.Contains(delta, "\x02") {
+			t.Fatalf("retract %#v", visible)
+		}
+	}
+}
+
+func TestVLLMPrefillHoldFlushWithoutATagIsTheAnswer(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	write, flush := divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	write("use <third> in the answer")
+	if len(visible) != 0 || len(reasoning) != 0 {
+		t.Fatalf("published before flush visible=%#v reasoning=%#v", visible, reasoning)
+	}
+	flush()
+	if strings.Join(visible, "") != "use <third> in the answer" || len(reasoning) != 0 {
+		t.Fatalf("visible=%#v reasoning=%#v", visible, reasoning)
+	}
+	for _, delta := range visible {
+		if strings.Contains(delta, "\x02") {
+			t.Fatalf("retract %#v", visible)
+		}
+	}
+}
+
+func TestVLLMPrefillHoldReasoningChannelReleasesTheAnswer(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	filter := newOpenAIThinkTagStreamFilter(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	filter.expectPrefillThink()
+	filter.Write("The answer is ")
+	if len(visible) != 0 {
+		t.Fatalf("published while held %#v", visible)
+	}
+	filter.releasePrefillHold()
+	filter.Write("sunny.")
+	filter.Flush()
+	if strings.Join(visible, "") != "The answer is sunny." || len(reasoning) != 0 {
+		t.Fatalf("visible=%#v reasoning=%#v", visible, reasoning)
+	}
+
+	visible = nil
+	reasoning = nil
+	filter = newOpenAIThinkTagStreamFilter(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	filter.expectPrefillThink()
+	filter.Write("published ")
+	filter.releasePrefillHold()
+	filter.Write("</think> answer")
+	filter.Flush()
+	if strings.Join(reasoning, "") != "published" {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	reset := applyRejectedRoundDeltas(t, visible)
+	if strings.TrimSpace(reset) != "answer" {
+		t.Fatalf("after reset=%q deltas=%#v", reset, visible)
+	}
+}
+
+func TestVLLMPrefillHoldParseSSEParksWithoutPublishing(t *testing.T) {
+	body := strings.Join([]string{
+		sseContentDelta(vllmOrphanThinkScratch + " </thi"),
+		sseContentDelta("nk> " + vllmOrphanThinkVisible),
+		"data: [DONE]",
+		"",
+	}, "\n")
+	var visible []string
+	var reasoning []string
+	resp, err := parseSSEStreamWithReasoningHold(strings.NewReader(body),
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != vllmOrphanThinkVisible {
+		t.Fatalf("content=%q", msg.Content)
+	}
+	if msg.ReasoningContent != vllmOrphanThinkScratch || !msg.ThinkParked {
+		t.Fatalf("reasoning=%q parked=%v", msg.ReasoningContent, msg.ThinkParked)
+	}
+	assertNoPrefillLeak(t, visible)
+	if !sawLoneWindowSync(visible) || strings.TrimSpace(visibleWithoutWindowSync(visible)) != vllmOrphanThinkVisible {
+		t.Fatalf("visible=%#v", visible)
+	}
+	if strings.Join(reasoning, "") != vllmOrphanThinkScratch {
+		t.Fatalf("callback reasoning=%#v", reasoning)
+	}
+
+	onlyVisible := []string{}
+	only, err := parseSSEStreamWithReasoningHold(strings.NewReader(strings.Join([]string{
+		sseContentDelta(vllmOrphanThinkOnly),
+		"data: [DONE]",
+		"",
+	}, "\n")), func(delta string) { onlyVisible = append(onlyVisible, delta) }, func(string) {}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyMsg := only.Choices[0].Message
+	if onlyMsg.Content != "" || onlyMsg.ReasoningContent != vllmOrphanThinkOnlyScratch || !onlyMsg.ThinkParked {
+		t.Fatalf("think-only content=%q reasoning=%q parked=%v", onlyMsg.Content, onlyMsg.ReasoningContent, onlyMsg.ThinkParked)
+	}
+	assertNoPrefillLeak(t, onlyVisible)
+	if visibleWithoutWindowSync(onlyVisible) != "" || !sawLoneWindowSync(onlyVisible) {
+		t.Fatalf("think-only visible=%#v", onlyVisible)
+	}
+}
+
+func TestVLLMPrefillHoldParseSSEReleasesOnReasoningChannel(t *testing.T) {
+	body := strings.Join([]string{
+		sseContentDelta("The answer is "),
+		`data: {"choices":[{"delta":{"reasoning_content":"secret plan","content":"sunny."}}]}`,
+		"data: [DONE]",
+		"",
+	}, "\n")
+	var visible []string
+	var reasoning []string
+	resp, err := parseSSEStreamWithReasoningHold(strings.NewReader(body),
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(visible, "") != "The answer is sunny." {
+		t.Fatalf("visible=%#v", visible)
+	}
+	if strings.Join(reasoning, "") != "secret plan" {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	assertNoPrefillLeak(t, visible)
+	msg := resp.Choices[0].Message
+	if msg.Content != "The answer is sunny." || !strings.Contains(msg.ReasoningContent, "secret plan") || msg.ThinkParked {
+		t.Fatalf("message content=%q reasoning=%q parked=%v", msg.Content, msg.ReasoningContent, msg.ThinkParked)
+	}
+
+	part := strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"Ready."}]}}]}`,
+		"data: [DONE]",
+		"",
+	}, "\n")
+	visible = nil
+	reasoning = nil
+	resp, err = parseSSEStreamWithReasoningHold(strings.NewReader(part),
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(visible, "") != "Ready." || strings.Join(reasoning, "") != "plan" {
+		t.Fatalf("visible=%#v reasoning=%#v", visible, reasoning)
+	}
+	if resp.Choices[0].Message.Content != "Ready." {
+		t.Fatalf("content=%q", resp.Choices[0].Message.Content)
+	}
+}
+
+func TestVLLMPrefillHoldChainedFiltersDoNotRetract(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	note := func(delta string) { reasoning = append(reasoning, delta) }
+	outerWrite, outerFlush := DivertInlineThinkTags(
+		func(delta string) { visible = append(visible, delta) },
+		note,
+	)
+	innerWrite, innerFlush := divertPrefillThink(outerWrite, note)
+	innerWrite(vllmOrphanThinkScratch + " ")
+	innerWrite("</think> " + vllmOrphanThinkVisible)
+	innerFlush()
+	outerFlush()
+	if len(reasoning) != 1 || reasoning[0] != vllmOrphanThinkScratch {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	assertNoPrefillLeak(t, visible)
+	for _, delta := range visible {
+		if strings.Contains(delta, "\x02") {
+			t.Fatalf("outer saw the window sync %#v", visible)
+		}
+	}
+	if strings.TrimSpace(strings.Join(visible, "")) != vllmOrphanThinkVisible {
+		t.Fatalf("visible=%#v", visible)
+	}
+}
+
+func TestVLLMPrefillHoldChainedFiltersKeepALaterClose(t *testing.T) {
+	var visible []string
+	var reasoning []string
+	note := func(delta string) { reasoning = append(reasoning, delta) }
+	outerWrite, outerFlush := DivertInlineThinkTags(
+		func(delta string) { visible = append(visible, delta) },
+		note,
+	)
+	innerWrite, innerFlush := divertPrefillThink(outerWrite, note)
+	innerWrite(vllmOrphanThinkScratch + " ")
+	innerWrite("</think> answer ")
+	innerWrite("</think> tail")
+	innerFlush()
+	outerFlush()
+	if len(reasoning) != 1 || reasoning[0] != vllmOrphanThinkScratch {
+		t.Fatalf("reasoning=%#v", reasoning)
+	}
+	for _, delta := range visible {
+		if strings.Contains(delta, "\x02") || strings.Contains(delta, "Need web") {
+			t.Fatalf("visible=%#v", visible)
+		}
+	}
+	if got := strings.Join(visible, ""); got != " answer </think> tail" {
+		t.Fatalf("later close = %q", got)
+	}
+}
+
+func TestVLLMPrefillHoldScansOnlyTheNewTail(t *testing.T) {
+	if thinkMarkerOverlap != len("&lt;/think&gt;")-1 {
+		t.Fatalf("overlap=%d", thinkMarkerOverlap)
+	}
+	var visible []string
+	var reasoning []string
+	write, flush := divertPrefillThink(
+		func(delta string) { visible = append(visible, delta) },
+		func(delta string) { reasoning = append(reasoning, delta) },
+	)
+	var prose strings.Builder
+	for i := 0; i < 40; i++ {
+		piece := "step looks at the catalog. "
+		prose.WriteString(piece)
+		write(piece)
+		if len(visible) != 0 || len(reasoning) != 0 {
+			t.Fatalf("published early visible=%#v reasoning=%#v", visible, reasoning)
+		}
+	}
+	prose.WriteString("use <third> here")
+	write("use <third> here")
+	marker := "&lt;/think&gt;"
+	for i := 0; i < len(marker)-1; i++ {
+		write(marker[i : i+1])
+		if len(visible) != 0 || len(reasoning) != 0 {
+			t.Fatalf("published before the escaped closer visible=%#v reasoning=%#v", visible, reasoning)
+		}
+	}
+	write(marker[len(marker)-1:])
+	write(" Ready now")
+	flush()
+	if strings.Join(reasoning, "") != strings.TrimSpace(prose.String()) {
+		t.Fatalf("reasoning=%q want %q", strings.Join(reasoning, ""), strings.TrimSpace(prose.String()))
+	}
+	assertNoPrefillLeak(t, visible)
+	if !sawLoneWindowSync(visible) || visibleWithoutWindowSync(visible) != " Ready now" {
+		t.Fatalf("visible=%#v", visible)
+	}
+}
+
+func TestThinkFilterForwardsRejectMarkerOnlyAfterPublish(t *testing.T) {
+	var visible []string
+	write, _ := DivertInlineThinkTags(
+		func(delta string) { visible = append(visible, delta) },
+		func(string) {},
+	)
+	write("\x02 answer")
+	if len(visible) != 1 || visible[0] != " answer" {
+		t.Fatalf("unpublished window forwarded the marker %#v", visible)
+	}
+
+	visible = nil
+	write, _ = DivertInlineThinkTags(
+		func(delta string) { visible = append(visible, delta) },
+		func(string) {},
+	)
+	write("published ")
+	write("\x02 answer")
+	reset := applyRejectedRoundDeltas(t, visible)
+	if reset != " answer" {
+		t.Fatalf("after reset=%q deltas=%#v", reset, visible)
+	}
+}

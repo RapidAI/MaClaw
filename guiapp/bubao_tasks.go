@@ -2,7 +2,11 @@ package guiapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // bubaoCreateTaskFn is the in-process create path. Tests replace it to
@@ -12,13 +16,60 @@ var bubaoCreateTaskFn = func(a *App, args mcpCreateArgs) (mcpTaskView, error) {
 	return a.mcpCreateTask(context.Background(), args)
 }
 
+// MBot seams. They keep the routing tests offline and let a unit test prove
+// which bot was chosen without a Hub.
+var (
+	bubaoListBotsFn = func(a *App) ([]DesktopBotInfo, error) {
+		if a == nil {
+			return nil, errDesktopBotUnavailable
+		}
+		return a.ListDesktopBots()
+	}
+	bubaoCreateBotFn = func(a *App, name, description string) (DesktopBotInfo, error) {
+		if a == nil {
+			return DesktopBotInfo{}, errDesktopBotUnavailable
+		}
+		bot, err := a.CreateDesktopBot(name, description, "", "")
+		if err != nil {
+			return DesktopBotInfo{}, err
+		}
+		if bot == nil {
+			return DesktopBotInfo{}, errors.New("没有创建 MBot")
+		}
+		return *bot, nil
+	}
+	bubaoSendBotTaskFn = func(a *App, botID, text, phase, requestID string) (*IMAgentResponse, error) {
+		if a == nil {
+			return nil, errDesktopBotUnavailable
+		}
+		return a.SendDesktopBotTaskTo(botID, text, phase, "", "", requestID)
+	}
+)
+
 func bubaoTaskMap(view mcpTaskView) map[string]any {
 	return map[string]any{
 		"project_path": view.ProjectPath,
 		"status":       view.Status,
 		"name":         view.Name,
 		"task_id":      view.TaskID,
+		"mode":         view.Mode,
+		"location":     view.Location,
+		"grant_id":     view.GrantID,
 	}
+}
+
+// BubaoCreateTaskOptions is the routed create entry point. Location is
+// local, cloud, or remote_device. CloudAgentID reuses an existing cloud
+// agent; empty means "create a new one". GrantID is required for a remote
+// device.
+type BubaoCreateTaskOptions struct {
+	Name         string `json:"name"`
+	Prompt       string `json:"prompt"`
+	Mode         string `json:"mode"`
+	WorkingDir   string `json:"working_dir,omitempty"`
+	Location     string `json:"location,omitempty"`
+	GrantID      string `json:"grant_id,omitempty"`
+	CloudAgentID string `json:"cloud_agent_id,omitempty"`
 }
 
 // BubaoCreateTask creates a task through the same function the MCP host
@@ -28,7 +79,7 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 // arrange the work, so it also has to say when that work finished. The
 // watcher is independent of the workbench window.
 func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (map[string]any, error) {
-	view, err := bubaoCreateTaskFn(a, mcpCreateArgs{
+	view, err := a.bubaoCreateTask(mcpCreateArgs{
 		Name:       strings.TrimSpace(name),
 		Prompt:     prompt,
 		Mode:       mode,
@@ -38,10 +89,147 @@ func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (
 	if err != nil {
 		return nil, err
 	}
+	return bubaoTaskMap(view), nil
+}
+
+// BubaoCreateRoutedTask creates a task on the chosen target. It shares the
+// old path's watch registration, so cloud and remote tasks are reported the
+// same way local ones are.
+func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any, error) {
+	view, err := a.bubaoCreateTask(mcpCreateArgs{
+		Name:         strings.TrimSpace(opts.Name),
+		Prompt:       opts.Prompt,
+		Mode:         opts.Mode,
+		WorkingDir:   strings.TrimSpace(opts.WorkingDir),
+		Location:     strings.TrimSpace(opts.Location),
+		GrantID:      strings.TrimSpace(opts.GrantID),
+		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := bubaoTaskMap(view)
+	if id := strings.TrimSpace(opts.CloudAgentID); id != "" {
+		result["cloud_agent_id"] = id
+	}
+	return result, nil
+}
+
+func (a *App) bubaoCreateTask(args mcpCreateArgs) (mcpTaskView, error) {
+	args.WorkingDir = a.bubaoResolveCreateWorkingDir(args.Mode, args.WorkingDir, args.Location)
+	if strings.EqualFold(strings.TrimSpace(args.Location), mcpLocationLocal) ||
+		strings.TrimSpace(args.Location) == "" {
+		if normalizeBubaoMode(args.Mode) == "coding" && strings.TrimSpace(args.WorkingDir) == "" {
+			return mcpTaskView{}, errors.New("本机编程任务需要先选一个项目目录")
+		}
+	}
+	view, err := bubaoCreateTaskFn(a, args)
+	if err != nil {
+		return mcpTaskView{}, err
+	}
 	bubaoWatchTask(view.ProjectPath, view.Name)
 	// 用户当初的要求是结果的那把尺子。没有它，布宝无从判断这个结果够不够。
-	bubaoWatchGoal(view.ProjectPath, prompt)
-	return bubaoTaskMap(view), nil
+	bubaoWatchGoal(view.ProjectPath, args.Prompt)
+	return view, nil
+}
+
+// bubaoResolveCreateWorkingDir keeps the local coding task on the current
+// project instead of failing on an empty directory. Cloud and remote tasks
+// decide their own workspace, so they never inherit this computer's path.
+func (a *App) bubaoResolveCreateWorkingDir(mode, workingDir, location string) string {
+	workingDir = strings.TrimSpace(workingDir)
+	if workingDir != "" {
+		return workingDir
+	}
+	if normalizeBubaoMode(mode) != "coding" {
+		return ""
+	}
+	if loc := strings.TrimSpace(location); loc != "" && !strings.EqualFold(loc, mcpLocationLocal) {
+		return ""
+	}
+	if a == nil {
+		return ""
+	}
+	return a.currentTaskManagementWorkingDir()
+}
+
+// BubaoMBotTaskRequest hands one task to a bot. BotID wins; otherwise
+// BotName is matched against the signed-in account's bots. Create allows a
+// new bot when no match exists, and is always confirmed by the workbench.
+type BubaoMBotTaskRequest struct {
+	BotID       string `json:"bot_id,omitempty"`
+	BotName     string `json:"bot_name,omitempty"`
+	Create      bool   `json:"create,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Text        string `json:"text"`
+	RequestID   string `json:"request_id,omitempty"`
+}
+
+// BubaoRunMBotTask resolves the bot and sends the task. The send is
+// deferred: the frontend receives the result on ai-assistant-response (this
+// process is waiting) or desktop-bot-report (out-of-band delivery).
+func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error) {
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return nil, errors.New("交给 MBot 的任务不能为空")
+	}
+	botID := strings.TrimSpace(req.BotID)
+	botName := strings.TrimSpace(req.BotName)
+	if botID == "" {
+		bots, err := bubaoListBotsFn(a)
+		if err != nil && !req.Create {
+			return nil, fmt.Errorf("读不到 MBot 列表: %w", err)
+		}
+		if bot, ok := bubaoMatchBot(bots, botName); ok {
+			botID = strings.TrimSpace(bot.ID)
+			botName = strings.TrimSpace(bot.Title)
+		} else if !req.Create {
+			if botName != "" {
+				return nil, fmt.Errorf("没有找到叫「%s」的 MBot", botName)
+			}
+			return nil, errors.New("还没有可用的 MBot")
+		}
+	}
+	if botID == "" {
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			name = botName
+		}
+		if name == "" {
+			name = "布宝助手"
+		}
+		description := strings.TrimSpace(req.Description)
+		if description == "" {
+			description = clipBubaoRunes(text, 200)
+		}
+		created, err := bubaoCreateBotFn(a, clipBubaoRunes(name, 40), description)
+		if err != nil {
+			return nil, err
+		}
+		botID = strings.TrimSpace(created.ID)
+		botName = strings.TrimSpace(created.Title)
+		if botID == "" {
+			return nil, errors.New("没有创建 MBot")
+		}
+	}
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		requestID = "desktop-bot-bubao-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	resp, err := bubaoSendBotTaskFn(a, botID, text, "execute", requestID)
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil && strings.TrimSpace(resp.RequestID) != "" {
+		requestID = strings.TrimSpace(resp.RequestID)
+	}
+	return map[string]any{
+		"bot_id":     botID,
+		"bot_name":   botName,
+		"request_id": requestID,
+		"location":   "mbot",
+	}, nil
 }
 
 // BubaoStopTask stops a task through mcpStopTask.

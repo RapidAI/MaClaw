@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { BubaoComposeReply, BubaoCreateTask, BubaoImproveTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
 import { useVoiceInput } from "../ai/useVoiceInput";
@@ -11,11 +11,15 @@ import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { getPetSkinOption } from "../petSkins";
 import {
+    applyStewardRoute,
     applyStewardTaskStatus,
+    attachStewardMBotRun,
     attachStewardProjectPath,
     attachStewardScheduleId,
     catalogTaskLooksCancelled,
     catalogTaskLooksFinished,
+    chooseStewardMBotReply,
+    chooseStewardRemoteReply,
     clipStewardDraft,
     commitStewardPlan,
     displayPet,
@@ -36,9 +40,17 @@ import {
     stewardPathIsLive,
     stewardCreatePrompt,
     stewardFileKind,
+    stewardMBotCreateReply,
+    stewardMBotReuseReply,
+    stewardRemoteTargetReply,
     stewardReportSentence,
     stewardReplyIsComposable,
+    stewardRouteIsEligible,
+    stewardRouteNeedsAnswer,
+    stewardRouteQuestionText,
     stewardSessionKey,
+    stewardTargetConfirmQuestion,
+    stewardTargetName,
     subscribeStewardReports,
     subscribeStewardTasks,
     takeStewardReports,
@@ -46,6 +58,7 @@ import {
     type BubaoProviderRef,
     type StewardFile,
     type StewardPlan,
+    type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
@@ -76,6 +89,12 @@ function fileNameFromPath(path: string): string {
     const trimmed = path.trim().replace(/[\\/]+$/, "");
     const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
     return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+/** Identity of one attachment across the picker, the digest cache, and the
+ * preview's path-less rows. */
+function filePromptKey(file: StewardFile): string {
+    return ((file.path || file.name) || "").trim().toLowerCase();
 }
 
 const LIVE_PATHS_EMPTY: readonly string[] = [];
@@ -144,6 +163,14 @@ export function BubaoWorkbench({
     const confirmBtnRef = useRef<HTMLButtonElement>(null);
     const pendingRef = useRef<StewardPlan | null>(null);
     const pendingFilesRef = useRef<StewardFile[]>([]);
+    /** A route question (which MBot / which computer) owns the next message. */
+    const pendingRouteRef = useRef<{ plan: StewardPlan; files: StewardFile[] } | null>(null);
+    /** Per-attachment recognized text, keyed like filePromptKey. */
+    const inspectDigestsRef = useRef<Map<string, string>>(new Map());
+    /** In-flight inspections so a send can wait briefly for the text. */
+    const inspectPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
+    /** Invalidates a late route result after cancel/close. */
+    const turnSeqRef = useRef(0);
     const workingRef = useRef(false);
     const busyRef = useRef(false);
 
@@ -346,6 +373,211 @@ export function BubaoWorkbench({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    /** 选完文件就开始识别：OCR/文档提取比打字慢，不能等按发送才开始。 */
+    function inspectPickedFiles(picked: StewardFile[]) {
+        const binding = BubaoInspectFiles as unknown as ((req: unknown) => Promise<unknown>) | undefined;
+        if (typeof binding !== "function") return;
+        for (const file of picked) {
+            if (!file.path) continue;
+            const key = filePromptKey(file);
+            if (!key || inspectPromisesRef.current.has(key)) continue;
+            const task = (async () => {
+                try {
+                    const result = await binding({
+                        files: [{ name: file.name, path: file.path, kind: file.kind }],
+                    });
+                    const digest = Array.isArray(result)
+                        ? result[0] as { text?: string; error?: string } | undefined
+                        : undefined;
+                    const text = String(digest?.text || "").trim();
+                    const error = String(digest?.error || "").trim();
+                    if (text) inspectDigestsRef.current.set(key, text);
+                    setAttached((prev) => prev.map((row) => (
+                        filePromptKey(row) === key
+                            ? {
+                                ...row,
+                                text: text || row.text,
+                                recognized: !!text,
+                                recognizeError: error || row.recognizeError,
+                            }
+                            : row
+                    )));
+                } catch {
+                    setAttached((prev) => prev.map((row) => (
+                        filePromptKey(row) === key
+                            ? { ...row, recognizeError: "附件识别失败" }
+                            : row
+                    )));
+                }
+            })();
+            inspectPromisesRef.current.set(key, task);
+            void task.finally(() => { inspectPromisesRef.current.delete(key); });
+        }
+    }
+
+    /** Wait briefly for in-flight inspections. A cold OCR model must not hold
+     * task creation open forever; the names/paths still go through. */
+    async function waitForInspections(files: StewardFile[]) {
+        const jobs = files
+            .map((file) => inspectPromisesRef.current.get(filePromptKey(file)))
+            .filter((job): job is Promise<void> => !!job);
+        if (jobs.length === 0) return;
+        await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(finish, 6000);
+            void Promise.allSettled(jobs).then(finish);
+        });
+    }
+
+    function filesWithDigests(files: StewardFile[]): StewardFile[] {
+        return files.map((file) => {
+            const text = inspectDigestsRef.current.get(filePromptKey(file)) || file.text || "";
+            return text ? { ...file, text } : file;
+        });
+    }
+
+    /** Ask the backend where the work should run. Any failure keeps the host
+     * plan, so the turn never dies on a classifier. */
+    async function analyzeTurn(plan: StewardPlan, text: string, files: StewardFile[]): Promise<StewardPlan> {
+        if (!stewardRouteIsEligible(plan)) return plan;
+        const analyze = BubaoAnalyzeIntent as unknown as ((req: unknown) => Promise<StewardRoute | null | undefined>) | undefined;
+        if (typeof analyze !== "function") return plan;
+        try {
+            const route = await analyze({
+                text,
+                lang: lang || "",
+                files: files.map((file) => ({
+                    name: file.name,
+                    path: file.path || "",
+                    kind: file.kind,
+                    text: file.text || "",
+                })),
+                host_kind: plan.kind,
+                host_mode: plan.mode === "coding_dev" ? "coding" : "chat",
+            });
+            return applyStewardRoute(plan, route, lang, files.length > 0);
+        } catch {
+            return plan;
+        }
+    }
+
+    /** The operator answered "which MBot" or "which computer". Returns true
+     * when the answer belonged to the pending route. */
+    async function resolvePendingRoute(plan: StewardPlan, files: StewardFile[], text: string): Promise<boolean> {
+        const answer = text.trim();
+        if (!answer) return false;
+        if (plan.place === "mbot" && stewardRouteNeedsAnswer(plan)) {
+            const choice = chooseStewardMBotReply(answer, plan.mbotCandidates || []);
+            if (!choice) return false;
+            appendBubaoChatMessage("user", answer);
+            setDraft("");
+            busyRef.current = true;
+            workingRef.current = true;
+            setWorking(true);
+            void SetBubaoPetWorking(true);
+            try {
+                if (choice.bot) {
+                    const next: StewardPlan = {
+                        ...plan,
+                        routeQuestion: "",
+                        mbotAction: "reuse",
+                        mbotId: choice.bot.id,
+                        mbotName: choice.bot.name,
+                        needsConfirm: false,
+                    };
+                    next.reply = stewardMBotReuseReply(next, lang);
+                    appendBubaoChatMessage("assistant", next.reply);
+                    await finish(next, files);
+                } else {
+                    // An explicit "new" answers the question and creates the
+                    // bot; the operator already said they want one.
+                    const next: StewardPlan = {
+                        ...plan,
+                        routeQuestion: "",
+                        mbotAction: "create",
+                        mbotId: "",
+                        mbotName: choice.name,
+                        needsConfirm: false,
+                    };
+                    next.reply = stewardMBotCreateReply(next, lang);
+                    appendBubaoChatMessage("assistant", next.reply);
+                    await finish(next, files);
+                }
+            } finally {
+                markIdle();
+            }
+            return true;
+        }
+        if (plan.place === "remote" && stewardRouteNeedsAnswer(plan)) {
+            const grant = chooseStewardRemoteReply(answer, plan.remoteCandidates || []);
+            if (!grant) return false;
+            appendBubaoChatMessage("user", answer);
+            setDraft("");
+            const next: StewardPlan = {
+                ...plan,
+                routeQuestion: "",
+                remoteGrantId: grant.grantId,
+                remoteMachine: grant.name,
+                needsConfirm: true,
+            };
+            next.reply = stewardRemoteTargetReply(next, lang);
+            next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, files.length > 0);
+            appendBubaoChatMessage("assistant", next.reply);
+            pendingRef.current = next;
+            pendingFilesRef.current = files;
+            setPending(next);
+            setEffects([]);
+            // A pending confirmation keeps 布宝 working until the operator
+            // answers, matching the host-gate behavior.
+            busyRef.current = true;
+            workingRef.current = true;
+            setWorking(true);
+            void SetBubaoPetWorking(true);
+            return true;
+        }
+        return false;
+    }
+
+    function stewardStartedSentence(plan: StewardPlan): string {
+        if (plan.place === "mbot") {
+            return localizeText(
+                lang,
+                `MBot "${plan.mbotName || "MBot"}" has it.`,
+                `MBot「${plan.mbotName || "MBot"}」已经接手了。`,
+                `MBot「${plan.mbotName || "MBot"}」已經接手了。`,
+            );
+        }
+        if (plan.place === "cloud") {
+            return localizeText(
+                lang,
+                plan.cloudAgentName
+                    ? `The task is running on cloud agent "${plan.cloudAgentName}".`
+                    : "The task is running on the new cloud agent.",
+                plan.cloudAgentName
+                    ? `任务已经在云端 Agent「${plan.cloudAgentName}」上起来了。`
+                    : "任务已经在新建的云端 Agent 上起来了。",
+                plan.cloudAgentName
+                    ? `任務已經在雲端 Agent「${plan.cloudAgentName}」上起來了。`
+                    : "任務已經在新建的雲端 Agent 上起來了。",
+            );
+        }
+        if (plan.place === "remote") {
+            return localizeText(
+                lang,
+                `The task is on "${plan.remoteMachine}".`,
+                `任务已经发到「${plan.remoteMachine}」上了。`,
+                `任務已經發到「${plan.remoteMachine}」上了。`,
+            );
+        }
+        return "";
+    }
+
     async function finish(plan: StewardPlan, files: StewardFile[]) {
         const result = commitStewardPlan(plan, { confirmed: true, files });
         setEffects(result.effects);
@@ -507,22 +739,77 @@ export function BubaoWorkbench({
         ));
         if (createsTask) {
             try {
-                const view = await BubaoCreateTask(plan.name, stewardCreatePrompt(plan.goal, files, lang), plan.mode, "", plan.location);
+                const prompt = stewardCreatePrompt(plan.goal, files, lang);
+                if (plan.place === "mbot") {
+                    const outcome = await BubaoRunMBotTask({
+                        bot_id: plan.mbotId || "",
+                        bot_name: plan.mbotName || "",
+                        create: plan.mbotAction === "create",
+                        name: plan.mbotName || plan.name,
+                        description: plan.goal,
+                        text: prompt,
+                    });
+                    const botName = String(outcome?.bot_name || plan.mbotName || "MBot");
+                    attachStewardMBotRun(
+                        task.id,
+                        String(outcome?.bot_id || plan.mbotId || ""),
+                        botName,
+                        String(outcome?.request_id || ""),
+                    );
+                    if (plan.mbotAction === "create" || plan.needsConfirm) {
+                        appendBubaoChatMessage("assistant", stewardStartedSentence({ ...plan, mbotName: botName }));
+                    }
+                    return;
+                }
+                const routed = plan.place !== "local" || plan.location !== "";
+                const view = routed
+                    ? await BubaoCreateRoutedTask({
+                        name: plan.name,
+                        prompt,
+                        mode: plan.mode,
+                        location: plan.place === "cloud" ? "cloud" : plan.place === "remote" ? "remote_device" : "local",
+                        grant_id: plan.remoteGrantId || "",
+                        cloud_agent_id: plan.cloudAgentId || "",
+                    })
+                    : await BubaoCreateTask(plan.name, prompt, plan.mode, "", plan.location);
                 const path = String(view?.project_path || "");
                 if (path) attachStewardProjectPath(task.id, path);
                 if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
                     applyStewardTaskStatus(task.id, "已完成");
                 }
-            } catch {
+                if (plan.needsConfirm && plan.place !== "local") {
+                    appendBubaoChatMessage("assistant", stewardStartedSentence(plan));
+                }
+            } catch (error) {
                 // The row stays, but it is not running. A path-less 进行中 row
                 // would be the next pause, and the real task would keep going.
                 applyStewardTaskStatus(task.id, "需要处理");
-                appendBubaoChatMessage("assistant", localizeText(
-                    lang,
-                    "That task did not come up, so I marked it needs attention.",
-                    "这项任务没有建起来，所以我把它标成需要处理。",
-                    "這項任務沒有建起來，所以我把它標成需要處理。",
-                ));
+                const detail = String(
+                    (error as { message?: unknown } | null)?.message
+                    || error
+                    || "",
+                );
+                if (plan.place === "local" && plan.mode === "coding_dev" && detail.includes("项目目录")) {
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        "This one needs a project directory before it can start. Pick one in the top bar and tell me again.",
+                        "这是编程任务，但还没有选项目目录 —— 先在顶栏选一个目录，再跟我说一次。",
+                        "這是編程任務，但還沒有選項目目錄 —— 先在頂欄選一個目錄，再跟我說一次。",
+                    ));
+                } else {
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        plan.place === "mbot"
+                            ? "That task did not reach the MBot. Try again shortly."
+                            : "That task did not come up, so I marked it needs attention.",
+                        plan.place === "mbot"
+                            ? "这件事没能交给 MBot，稍后再试一次。"
+                            : "这项任务没有建起来，所以我把它标成需要处理。",
+                        plan.place === "mbot"
+                            ? "這件事沒能交給 MBot，稍後再試一次。"
+                            : "這項任務沒有建起來，所以我把它標成需要處理。",
+                    ));
+                }
             }
         }
         if (result.effects.includes("schedule") && plan.hour != null && plan.minute != null) {
@@ -625,6 +912,8 @@ export function BubaoWorkbench({
                 files: facts.files,
                 schedule: facts.schedule,
                 resume: facts.resume,
+                place: plan.place,
+                target: plan.place === "local" ? "" : stewardTargetName(plan, lang),
                 required: facts.required,
                 confirm: facts.confirm,
             });
@@ -640,9 +929,24 @@ export function BubaoWorkbench({
     async function send() {
         if (pendingRef.current || busyRef.current) return;
         const text = draft;
+        if (pendingRouteRef.current) {
+            const pending = pendingRouteRef.current;
+            try {
+                if (await resolvePendingRoute(pending.plan, pending.files, text)) return;
+            } catch {
+                // The choice did not land; the text becomes a new request.
+            }
+            if (!text.trim() && attached.length === 0) {
+                // An empty send must not throw the question away.
+                pendingRouteRef.current = pending;
+                return;
+            }
+            pendingRouteRef.current = null;
+        }
         const files = attached.slice();
         if (!text.trim() && files.length === 0) return;
         busyRef.current = true;
+        const turn = ++turnSeqRef.current;
         const resumeTargets = resumeUtterance(text)
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
@@ -650,11 +954,12 @@ export function BubaoWorkbench({
         // 用户刚发了话，这一轮必须回到底部（即使之前上翻着读历史）。
         forceFollowRef.current = true;
         appendBubaoChatMessage("user", text);
+        const routeEligible = stewardRouteIsEligible(plan);
         // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
-        // 用户看到的已经是完整的一句。
-        const composable = stewardReplyIsComposable(plan) && !!plan.facts;
-        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: composable });
-        if (composable) {
+        // 用户看到的已经是完整的一句。路由轮次等结果回来再交给改写模型。
+        const composableNow = !routeEligible && stewardReplyIsComposable(plan) && !!plan.facts;
+        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: composableNow });
+        if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
         }
@@ -663,17 +968,54 @@ export function BubaoWorkbench({
         void SetBubaoPetWorking(true);
         workingRef.current = true;
         setWorking(true);
-        if (plan.needsConfirm) {
-            pendingRef.current = plan;
-            pendingFilesRef.current = files;
-            setPending(plan);
-            setEffects([]);
+        if (!routeEligible) {
+            if (plan.needsConfirm) {
+                pendingRef.current = plan;
+                pendingFilesRef.current = files;
+                setPending(plan);
+                setEffects([]);
+                return;
+            }
+            try {
+                await finish(plan, files);
+            } finally {
+                markIdle();
+            }
             return;
         }
+        let keepWorking = false;
         try {
-            await finish(plan, files);
+            await waitForInspections(files);
+            if (turn !== turnSeqRef.current) return;
+            const finalFiles = filesWithDigests(files);
+            const finalPlan = await analyzeTurn(plan, text, finalFiles);
+            if (turn !== turnSeqRef.current) return;
+            updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
+            if (stewardRouteNeedsAnswer(finalPlan)) {
+                const question = stewardRouteQuestionText(finalPlan, lang);
+                if (question) appendBubaoChatMessage("assistant", question);
+                pendingRouteRef.current = { plan: finalPlan, files: finalFiles };
+                return;
+            }
+            const composable = stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
+            if (composable) {
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
+                armVoiceDeadline(replyId, finalPlan.reply);
+                void composeReply(replyId, finalPlan, text);
+            }
+            if (finalPlan.needsConfirm) {
+                // A pending confirmation keeps 布宝 working until the operator
+                // answers, matching the host-gate behavior.
+                keepWorking = true;
+                pendingRef.current = finalPlan;
+                pendingFilesRef.current = finalFiles;
+                setPending(finalPlan);
+                setEffects([]);
+                return;
+            }
+            await finish(finalPlan, finalFiles);
         } finally {
-            markIdle();
+            if (!keepWorking && turn === turnSeqRef.current) markIdle();
         }
     }
 
@@ -692,6 +1034,8 @@ export function BubaoWorkbench({
     }
 
     function cancel() {
+        turnSeqRef.current += 1;
+        pendingRouteRef.current = null;
         pendingRef.current = null;
         pendingFilesRef.current = [];
         setPending(null);
@@ -700,6 +1044,7 @@ export function BubaoWorkbench({
     }
 
     function requestClose() {
+        turnSeqRef.current += 1;
         if (workingRef.current || pendingRef.current) {
             void SetBubaoPetWorking(false);
         }
@@ -762,6 +1107,7 @@ export function BubaoWorkbench({
         }
         if (next.length === 0) return;
         setAttached((prev) => [...prev, ...next]);
+        inspectPickedFiles(next);
     }
 
     function removeFile(index: number) {
@@ -782,6 +1128,10 @@ export function BubaoWorkbench({
     }, [onOpenTask, onClose]);
 
     function activate(task: StewardTask) {
+        // Cloud and remote tasks have no local task view. Their board card is
+        // a status line; opening the task happens in the machine's own task
+        // list, not by handing a foreign path to the local resume path.
+        if (task.place === "cloud" || task.place === "remote") return;
         let path = task.projectPath;
         if (!path) {
             const hit = catalog.find((item) => {
@@ -934,7 +1284,12 @@ export function BubaoWorkbench({
                         {attached.length > 0 && (
                             <ul className="bubao-files">
                                 {attached.map((file, index) => (
-                                    <li key={`${file.path}-${index}`} data-testid="bubao-attachment">
+                                    <li
+                                        key={`${file.path}-${index}`}
+                                        data-testid="bubao-attachment"
+                                        data-recognized={file.recognized ? "true" : undefined}
+                                        data-recognize-error={file.recognizeError || undefined}
+                                    >
                                         <BubaoFileIcon file={file} />
                                         <span title={file.path || file.name}>{file.name}</span>
                                         <button

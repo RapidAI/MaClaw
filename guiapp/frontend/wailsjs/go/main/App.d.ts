@@ -2989,8 +2989,20 @@ export function SetBubaoPetWorking(arg1:boolean):Promise<void>;
 
 export function BubaoCreateTask(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<Record<string, any>>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_route.go BubaoInspectFiles.
+export function BubaoInspectFiles(arg1:{ files?: Array<{ name?: string; path?: string; kind?: string; text?: string }> }):Promise<Array<{ name: string; path: string; kind: string; format?: string; text?: string; chars?: number; ocr?: boolean; error?: string }>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_route.go BubaoAnalyzeIntent.
+export function BubaoAnalyzeIntent(arg1:{ text?: string; lang?: string; files?: Array<{ name?: string; path?: string; kind?: string; text?: string }>; host_kind?: string; host_mode?: string }):Promise<{ mode?: string; place: string; cloud_agent_id?: string; cloud_agent_name?: string; remote_grant_id?: string; remote_machine?: string; remote_candidates?: Array<{ grant_id: string; name: string; online?: boolean }>; mbot_action?: string; mbot_id?: string; mbot_name?: string; mbot_candidates?: Array<{ id: string; name: string; description?: string }>; mbot_total?: number; question?: string; confidence?: number; reason?: string; source?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
+export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string }):Promise<Record<string, any>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoRunMBotTask.
+export function BubaoRunMBotTask(arg1:{ bot_id?: string; bot_name?: string; create?: boolean; name?: string; description?: string; text: string; request_id?: string }):Promise<Record<string, any>>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_reply.go BubaoComposeReplyRequest.
-export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; intent?: string; task_name?: string; goal?: string; files?: Array<string>; schedule?: string; resume?: Array<string>; required?: Array<string>; confirm?: boolean }):Promise<{ reply?: string; source?: string }>;
+export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; intent?: string; task_name?: string; goal?: string; files?: Array<string>; schedule?: string; resume?: Array<string>; place?: string; target?: string; required?: Array<string>; confirm?: boolean }):Promise<{ reply?: string; source?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_improve.go BubaoImproveTask.
 export function BubaoImproveTask(arg1:string):Promise<Record<string, any>>;

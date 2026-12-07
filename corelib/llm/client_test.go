@@ -6363,6 +6363,9 @@ func TestBuildOpenAIChatRequestBody_ThinkingModeUsesProviderNativeControl(t *tes
 	if got := qwen["enable_thinking"]; got != false {
 		t.Fatalf("Qwen enable_thinking = %#v, want false", got)
 	}
+	if _, ok := qwen["chat_template_kwargs"]; ok {
+		t.Fatalf("DashScope body gained chat_template_kwargs: %#v", qwen["chat_template_kwargs"])
+	}
 }
 
 func TestBuildOpenAIChatRequestBodyAutoEffortUsesNativeControl(t *testing.T) {
@@ -6394,6 +6397,9 @@ func TestBuildOpenAIChatRequestBodyAutoEffortUsesNativeControl(t *testing.T) {
 	}, messages, OpenAIChatRequestOptions{})
 	if qwen["enable_thinking"] != true {
 		t.Fatalf("Qwen auto high enable_thinking = %#v", qwen["enable_thinking"])
+	}
+	if _, ok := qwen["chat_template_kwargs"]; ok {
+		t.Fatalf("DashScope auto high gained chat_template_kwargs: %#v", qwen["chat_template_kwargs"])
 	}
 	if _, ok := qwen["reasoning_effort"]; ok {
 		t.Fatalf("Qwen auto high gained reasoning_effort: %#v", qwen["reasoning_effort"])

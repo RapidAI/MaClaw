@@ -578,6 +578,71 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
   同一个用例上一轮已在干净 HEAD 工作树复现（假 LLM EOF + sqlite 文件锁清理），属既有问题；
   `runCodingBash` 这条所有 shell 调用共用的入口没有回归
 
+---
+
+## 13. 已实现：模型发起的「顾问」工具（2026-12-07 追加）
+
+### 13.1 形态与 §4 的差异：为什么不是宿主派生 reviewer 子代理
+
+§4 提的形态是**宿主派生**一个 `codingRoleReviewer` 只读子代理，父回合实现完成后再回灌结论。落地时改成**模型发起**：审查模型以一个工具 `consult_advisor` 出现在编码回合的可用工具面里，编码模型在四个时机自己决定要不要问。
+
+| | §4 原提案 | 本次实现 |
+|---|---|---|
+| 触发者 | 宿主（回合结束、verifier 通过后） | 编码模型自己（动手前 / 卡住时 / 准备换方向时 / 认为完成时） |
+| 覆盖的节点 | 只有「认为完成时」 | 四个节点共用同一个工具 |
+| 编排成本 | 一次子代理派生 + 一次交接通道 | 一次模型调用 + 一条工具结果 |
+| 与 MCode 契约 | 不一致 | 一致 |
+
+理由：MCode 官方顾问契约（`code.minimaxi.com/docs/code/agents/advisor`）明确「由主模型在四个节点自行判断调用」，顾问只读对话、只回文字建议、实际动作仍由主模型完成。§4 的宿主派生形态只覆盖四个节点中的一个，却要引入整套后台会话与交接通道。模型发起形态用一个机制覆盖全部四个节点，且不挤占主对话上下文：只有返回的建议作为一条工具结果留在对话里。
+
+代价与取舍（写清楚，便于日后回看）：宿主不再自动发起复核，复核变成**模型自觉**。编码模型不主动调用就不会有顾问意见。所以本实现保留了 §10.3 的成本收紧思路（每轮次数上限），并在系统提示词与工具描述里写清四个时机。
+
+### 13.2 落在哪里
+
+| 内容 | 位置 |
+|---|---|
+| 共享契约：工具名、系统提示词、三段式建议结构、≤300 词上限、「意见不是授权」规则、同款模型说明 | `corelib/codingagent/advisor.go` |
+| 宿主实现：工具定义、review 槽解析、有界数据包、次数上限、超时、降级 | `guiapp/coding_advisor.go` |
+| 工具注册 | `codingSubAgentDynamicToolNames`、本地只读 inventory 行、`BuildTools`、`executeToolWithOutcome` |
+| 编码系统提示词里的顾问说明 | `buildCodingSubAgentSystemPrompt`（按任务姿态条件出现） |
+| 同款模型提示 | 前端 `AssistantQuickModelMenuPopover` 的编码行 + 后端 `codingAdvisorSameModelAsTurn` |
+
+### 13.3 复核意见不是授权（红线 §5.4 的落地）
+
+- 顾问只返回文字：工具结果里没有任何可以解锁写权限的东西。
+- 顾问意见里如果出现 `## Runtime child-result review`（只读子代理的交接标题），宿主会把它删掉：顾问不是子代理，不能冒充子代理交接。
+- 顾问不回填任何 verifier 证据，不改任何门禁判定；写权限仍由既有门禁决定。
+- 顾问回答里即使写「已授权」「可以写文件」，宿主也不解析它。
+
+### 13.4 审查槽的保护（红线 §5.3 的落地）
+
+- 顾问复用 review 槽，走的是只读子代理同一套解析（`handler.codingPlanLLMConfigForSession`），不新增第三个槽。
+- 顾问调用不经过 `RouteTurn`，因此不会附带 Hub 工作量提示；`RouteSource` 置为 `coding-review`，与被锁住的审查模型享受同一保护。
+
+### 13.5 成本与取消
+
+- 每轮最多 `codingAdvisorMaxCallsPerTurn`（默认 3）次顾问调用，超出后宿主直接回「已达上限」。
+- 单次调用有 `codingAdvisorTimeout`（默认 2 分钟）上限。
+- 顾问调用使用本回合的 ctx（不是 `context.Background()`），用户停止会立刻中断顾问请求：`AwaitResponse` 让取消真的终止读取，而不是转为后台 detached read。
+
+### 13.6 与 §10.4 推进顺序的关系
+
+| 顺位 | 状态 |
+|---|---|
+| 1 同款提示 + 一键换模型 | **部分落地**：同款提示已落地（前端编码行提示 + 后端物化后比对）；「一键换模型」沿用既有的「与审查相同」跟随行，未新增按钮 |
+| 2 需求覆盖核对前移到计划批准前 | **未做**：本轮没有动计划流程 |
+| 3 产出复核回路 | **换形态落地**：模型发起的顾问工具，替代宿主派生的 reviewer 子代理 |
+| 4 触发策略 / 输出契约 / UI / 云端 | **部分落地**：输出契约与触发时机已落地（系统提示词 + 工具描述）；云端未做 |
+
+### 13.7 验证
+
+- `go build ./corelib/codingagent/ ./guiapp/` 通过
+- `go test ./corelib/codingagent/` 通过（新增顾问契约用例）
+- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理）
+- 前端 `npx vitest run src/components/ai/__tests__/AssistantQuickModelSwitcher.task.test.tsx` 通过（含同款提示用例）
+- 全部用例用 `httptest` 替身，**没有真跑模型**
+
+
 
 
 

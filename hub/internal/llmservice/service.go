@@ -877,7 +877,7 @@ func RedeemCardForUserID(ctx context.Context, system SystemSettingsRepository, s
 		if creditsPerGroup <= 0 {
 			startsAt = nextGrantStart(reg, owner, serviceGroupID, now)
 		}
-		expiresAt := startsAt.Add(time.Duration(days) * 24 * time.Hour)
+		expiresAt := grantExpiryAfter(startsAt, days)
 		reg.Grants = append(reg.Grants, Grant{
 			ID:             NewID("grant"),
 			UserID:         owner.UserID,
@@ -1007,10 +1007,13 @@ func nextGrantStart(reg *Registry, owner userAccountRef, serviceGroupID string, 
 			continue
 		}
 		// Track the latest expiry among active grants for queuing.
-		// A token-bank grant stores year 9999 so the quota stays valid. That
+		// A permanent grant stores year 9999 so the quota stays valid. That
 		// sentinel is not a service window: queuing a duration card, welcome
-		// credit, or invitation after it would leave the new grant unusable.
-		if !strings.EqualFold(strings.TrimSpace(g.Source), TokenBankGrantSource) && g.ExpiresAt.After(latestActiveExpiry) {
+		// credit, or invitation after it would leave the new grant unusable,
+		// and adding the new duration to it would land in year 10000, which
+		// time.Time cannot encode at all. A permanent grant therefore never
+		// anchors the next grant; the new grant starts now instead.
+		if !grantIsPermanentSentinel(g) && g.ExpiresAt.After(latestActiveExpiry) {
 			latestActiveExpiry = g.ExpiresAt
 		}
 		if !hasActiveWithCredits {
@@ -1029,6 +1032,36 @@ func nextGrantStart(reg *Registry, owner userAccountRef, serviceGroupID string, 
 	// There's still an active grant with remaining credits. Queue the new grant
 	// after the latest active grant's expiry to avoid overlap.
 	return latestActiveExpiry
+}
+
+// grantExpiryAfter returns the expiry of a grant that starts at startsAt and
+// lasts for the given number of days. The result is clamped to the last
+// timestamp time.Time can encode (year 9999): a permanent grant's far-future
+// expiry sentinel must never be used as a queue anchor, and even with that
+// anchor fixed, a long duration must not push the expiry into year 10000,
+// which time.Time cannot represent at all.
+func grantExpiryAfter(startsAt time.Time, days int) time.Time {
+	if days <= 0 {
+		return clampRegistryTime(startsAt)
+	}
+	expiresAt := startsAt.Add(time.Duration(days) * 24 * time.Hour)
+	return clampRegistryTime(expiresAt)
+}
+
+// permanentGrantExpiryYear is the year of the far-future expiry sentinel
+// permanent grants use to stay valid forever.
+const permanentGrantExpiryYear = 9999
+
+// grantIsPermanentSentinel reports whether a grant carries the far-future
+// expiry sentinel that permanent grants use to stay valid forever. The
+// sentinel is a storage marker, not a service window: it must never be used
+// as a queue anchor, because a new grant that starts there and adds its own
+// duration would end in year 10000, which time.Time cannot encode.
+func grantIsPermanentSentinel(g Grant) bool {
+	if strings.EqualFold(strings.TrimSpace(g.Source), TokenBankGrantSource) {
+		return true
+	}
+	return !g.ExpiresAt.IsZero() && g.ExpiresAt.Year() >= permanentGrantExpiryYear
 }
 
 func effectiveGrantExpiresAt(reg *Registry, owner userAccountRef, now time.Time) *time.Time {
@@ -2140,6 +2173,7 @@ func GrantInvitationCodeBenefitForUserID(ctx context.Context, system SystemSetti
 	}
 	now := time.Now().UTC()
 	startsAt := nextGrantStart(reg, owner, serviceGroupID, now)
+	expiresAt := grantExpiryAfter(startsAt, durationDays)
 	reg.Grants = append(reg.Grants, Grant{
 		ID:             NewID("grant"),
 		UserID:         owner.UserID,
@@ -2148,7 +2182,7 @@ func GrantInvitationCodeBenefitForUserID(ctx context.Context, system SystemSetti
 		Source:         "invitation_code",
 		CardID:         invitationCodeID,
 		StartsAt:       startsAt,
-		ExpiresAt:      startsAt.Add(time.Duration(durationDays) * 24 * time.Hour),
+		ExpiresAt:      expiresAt,
 		CreatedAt:      now,
 		CreditsTotal:   roundCredits(credits),
 	})
@@ -2457,7 +2491,7 @@ func grantNewUserBenefitForRegistry(ctx context.Context, system SystemSettingsRe
 			continue
 		}
 		startsAt := nextGrantStart(reg, owner, serviceGroupID, now)
-		expiresAt := startsAt.Add(time.Duration(days) * 24 * time.Hour)
+		expiresAt := grantExpiryAfter(startsAt, days)
 		if useRegistrationWindow {
 			base := findGrantWithSource(reg, owner, serviceGroupID, "new_user_default")
 			if base == nil {

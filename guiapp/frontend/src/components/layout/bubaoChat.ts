@@ -24,6 +24,11 @@ export interface BubaoChatReport {
     key?: string;
     /** 任务名。 */
     name?: string;
+    /** local / cloud / remote_device. Cloud and remote tasks have no local
+     * task view, so the report card must not offer a local "take over". */
+    location?: string;
+    /** 这条汇报来自哪个 MBot。空表示本机任务。 */
+    botName?: string;
     /** 任务自己那一句结果。 */
     text?: string;
     /** 布宝自己写的结论。 */

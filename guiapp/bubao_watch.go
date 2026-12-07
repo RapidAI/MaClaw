@@ -627,6 +627,7 @@ func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[str
 		"text":         bubaoWatchReportText(view, reason),
 		"run_id":       strings.TrimSpace(view.RunID),
 		"finished_at":  strings.TrimSpace(view.FinishedAt),
+		"location":     strings.TrimSpace(view.Location),
 	}
 	for key, value := range extra {
 		payload[key] = value

@@ -12,8 +12,9 @@ import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
-import { applyStewardReport, parseStewardReport, resetStewardForTests, stewardReportSentence, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
+import { applyStewardReport, parseStewardReport, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
 import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
+import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
 import { isWindowDragArmTarget } from '../../../utils/windowDrag';
@@ -32,6 +33,10 @@ const {
     voiceOptions,
     voiceToggle,
     bubaoCreateTaskMock,
+    bubaoAnalyzeIntentMock,
+    bubaoInspectFilesMock,
+    bubaoCreateRoutedTaskMock,
+    bubaoRunMBotTaskMock,
     bubaoStopTaskMock,
     bubaoSendCommandMock,
     bubaoImproveTaskMock,
@@ -60,6 +65,10 @@ const {
     voiceOptions: [] as unknown[],
     voiceToggle: vi.fn(),
     bubaoCreateTaskMock: vi.fn(),
+    bubaoAnalyzeIntentMock: vi.fn(),
+    bubaoInspectFilesMock: vi.fn(),
+    bubaoCreateRoutedTaskMock: vi.fn(),
+    bubaoRunMBotTaskMock: vi.fn(),
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
     bubaoImproveTaskMock: vi.fn(),
@@ -152,6 +161,10 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     toolsCall: (...args: unknown[]) => toolsCallMock(...args),
     localRelayMCP: (...args: unknown[]) => localRelayMCPMock(...args),
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
+    BubaoAnalyzeIntent: (...args: unknown[]) => bubaoAnalyzeIntentMock(...args),
+    BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
+    BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
+    BubaoRunMBotTask: (...args: unknown[]) => bubaoRunMBotTaskMock(...args),
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
@@ -359,11 +372,21 @@ describe('布宝工作台', () => {
         resetBubaoChatForTests();
         // 未读角标的计数同样是模块级状态（bubaoUnread.ts），跨用例共享。
         resetBubaoUnreadForTests();
-        voiceHandlers.length = 0;
+        resetBubaoMbotReportsForTests();
         voiceOptions.length = 0;
         voiceToggle.mockReset();
         bubaoCreateTaskMock.mockReset();
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        // Default route: no opinion. The host plan stays local, which is what
+        // every pre-routing case in this suite expects.
+        bubaoAnalyzeIntentMock.mockReset();
+        bubaoAnalyzeIntentMock.mockResolvedValue(undefined);
+        bubaoInspectFilesMock.mockReset();
+        bubaoInspectFilesMock.mockResolvedValue([]);
+        bubaoCreateRoutedTaskMock.mockReset();
+        bubaoCreateRoutedTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        bubaoRunMBotTaskMock.mockReset();
+        bubaoRunMBotTaskMock.mockResolvedValue({ bot_id: 'bot-1', bot_name: '小助', request_id: 'desktop-bot-bubao-test', location: 'mbot' });
         bubaoStopTaskMock.mockReset();
         bubaoStopTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'cancelled', name: 'made', task_id: 'task-made' });
         bubaoSendCommandMock.mockReset();
@@ -415,6 +438,7 @@ describe('布宝工作台', () => {
         resetStewardForTests();
         resetBubaoChatForTests();
         resetBubaoUnreadForTests();
+        resetBubaoMbotReportsForTests();
         resetCloudTaskPlaceForTests();
         resetCloudAgentsEnabledForTests();
         resetCloudAssistantForTests();
@@ -621,7 +645,7 @@ describe('布宝工作台', () => {
         sendDraft('安排周报');
         expect(screen.getByTestId('bubao-reply').textContent).toContain('任务');
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-model', 'auto');
-        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
         fireEvent.click(screen.getByTestId('bubao-send'));
         expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
         resolveCreate({ project_path: 'D:/work/tasks/made', status: 'running', name: '安排周报', task_id: 'task-made' });
@@ -1124,6 +1148,9 @@ describe('布宝工作台', () => {
         expect(cover).toHaveAttribute('data-pet-skin', 'ragdoll');
         expect(cover).toHaveAttribute('data-pet-enabled', 'true');
         expect(setBubaoPetWorkingMock).toHaveBeenCalledWith(true);
+        // Routing adds an async step before create; wait for it before
+        // releasing the pending create.
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
         resolveCreate({ project_path: 'D:/work/tasks/made', status: 'running', name: '安排周报', task_id: 'task-made' });
         await waitFor(() => expect(cover).toHaveAttribute('data-pet-skin', 'penguin'));
         expect(cover).toHaveAttribute('data-pet-enabled', 'false');
@@ -2397,6 +2424,129 @@ describe('布宝工作台', () => {
         expect(request.confirm).toBe(false);
         // 模型的话也是任务口径，不说「事项」。
         expect(screen.getByTestId('bubao-reply').textContent).not.toContain('事项');
+    });
+
+    describe('routes by attachment and target', () => {
+        it('feeds recognized attachment text into routing and the task prompt', async () => {
+            const path = 'D:\\materials\\shot.png';
+            selectAIAssistantFilesMock.mockResolvedValueOnce([path]);
+            bubaoInspectFilesMock.mockResolvedValueOnce([{
+                name: 'shot.png', path, kind: 'image', text: '报错：登录空指针', recognized: true,
+            }]);
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({ place: 'local', mode: 'coding', confidence: 0.9 });
+            renderDesk();
+            await openWorkbench();
+            fireEvent.click(screen.getByTestId('bubao-file'));
+            await waitFor(() => expect(screen.getByTestId('bubao-attachment')).toHaveAttribute('data-recognized', 'true'));
+            sendDraft('修一下这个报错');
+            await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+            const inspectRequest = bubaoInspectFilesMock.mock.calls[0][0] as { files?: Array<{ path?: string }> };
+            expect(inspectRequest.files?.[0]?.path).toBe(path);
+            const routeRequest = bubaoAnalyzeIntentMock.mock.calls[0][0] as { files?: Array<{ text?: string }>; host_mode?: string };
+            expect(routeRequest.files?.[0]?.text).toContain('登录空指针');
+            expect(routeRequest.host_mode).toBe('chat');
+            const create = bubaoCreateTaskMock.mock.calls[0] as unknown[];
+            expect(create[2]).toBe('coding_dev');
+            expect(String(create[1] || '')).toContain('登录空指针');
+        });
+
+        it('routes a cloud task through the confirmation and reuses the named agent', async () => {
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'cloud', mode: 'chat', cloud_agent_id: 'cag_1', cloud_agent_name: '云A', confidence: 0.9,
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('在云端整理周报');
+            const dialog = await screen.findByRole('dialog');
+            expect(dialog.textContent).toContain('云A');
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoCreateRoutedTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.location).toBe('cloud');
+            expect(request.cloud_agent_id).toBe('cag_1');
+            expect(request.grant_id).toBe('');
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        });
+
+        it('asks which MBot when the operator did not name one, then dispatches to the answer', async () => {
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'mbot',
+                mbot_action: 'ask',
+                question: 'mbot_choose',
+                mbot_candidates: [{ id: 'b1', name: '小助' }],
+                mbot_total: 1,
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('让 MBot 整理周报');
+            await waitFor(() => expect(replyText()).toContain('要交给哪个 MBot'));
+            expect(replyText()).toContain('小助');
+            expect(bubaoRunMBotTaskMock).not.toHaveBeenCalled();
+            expect(screen.queryByTestId('bubao-task')).toBeNull();
+            sendDraft('小助');
+            await waitFor(() => expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoRunMBotTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.bot_id).toBe('b1');
+            expect(request.bot_name).toBe('小助');
+            expect(request.create).toBe(false);
+            expect(String(request.text || '')).toContain('让 MBot 整理周报');
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        });
+
+        it('confirms a new MBot before creating and dispatching it', async () => {
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'mbot', mbot_action: 'create', mbot_name: '小助', confidence: 0.9,
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('创建一个 MBot 小助');
+            const dialog = await screen.findByRole('dialog');
+            expect(dialog.textContent).toContain('新建一个 MBot「小助」');
+            expect(bubaoRunMBotTaskMock).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoRunMBotTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.create).toBe(true);
+            expect(request.name).toBe('小助');
+            expect(request.bot_id).toBe('');
+        });
+
+        it('settles the board row and reports the MBot result event', async () => {
+            const captured: Record<string, (...args: unknown[]) => void> = {};
+            eventsOnMock.mockImplementation((...args: unknown[]) => {
+                const [name, cb] = args;
+                if (typeof name === 'string' && typeof cb === 'function') {
+                    captured[name] = cb as (...args: unknown[]) => void;
+                }
+                return vi.fn();
+            });
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'mbot', mbot_action: 'reuse', mbot_id: 'b1', mbot_name: '小助', confidence: 0.9,
+            });
+            renderDesk();
+            await openWorkbench();
+            sendDraft('让 MBot 整理周报');
+            await waitFor(() => expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1));
+            expect(typeof captured['ai-assistant-response']).toBe('function');
+            await waitFor(() => expect(stewardTaskByMBotRequest('desktop-bot-bubao-test')).toBeTruthy());
+            await taskByGoal('让 MBot 整理周报');
+            await act(async () => {
+                captured['ai-assistant-response']?.({
+                    request_id: 'desktop-bot-bubao-test',
+                    run_id: 'run-1',
+                    send_to_user: '周报整理好了',
+                });
+            });
+            await waitFor(() => expect(stewardTaskByMBotRequest('desktop-bot-bubao-test')?.status).toBe('已完成'));
+            await waitFor(() => {
+                expect(screen.getAllByTestId('bubao-task').find((node) => node.getAttribute('data-goal') === '让 MBot 整理周报'))
+                    .toHaveAttribute('data-status', '已完成');
+            });
+            const bubble = await screen.findByTestId('bubao-report');
+            expect(bubble.textContent).toContain('周报整理好了');
+            expect(bubble.textContent).toContain('MBot「小助」');
+        });
     });
 
     describe('keeps a confirmation turn in the host wording and never sends it to the model', () => {

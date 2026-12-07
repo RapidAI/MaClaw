@@ -65,6 +65,9 @@ type mcpCreateArgs struct {
 	Location         string
 	CloudWorkspaceID string
 	GrantID          string
+	// CloudAgentID reuses an existing cloud agent instead of creating one.
+	// It is set by 布宝's routed create path, not by the MCP tool schema.
+	CloudAgentID string
 	// ArgError is a parse failure, such as an ssh_port outside 1..65535.
 	ArgError string
 }

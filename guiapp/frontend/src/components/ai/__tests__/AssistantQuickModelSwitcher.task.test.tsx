@@ -153,6 +153,48 @@ describe('open-task model menu', () => {
         expect(screen.queryByTestId('qs-model-menu-back')).toBeNull();
     });
 
+    it('warns that a coding pair equal to the review pair leaves the advisor no second view', () => {
+        const renderMenu = (sameAsReview: boolean) => render(
+            <AssistantQuickModelSwitcher
+                lang="zh"
+                theme={overlayTheme}
+                availableProviders={[
+                    { id: 'devin', name: 'Devin', url: '', configured: true, isHubService: true },
+                ]}
+                currentModel="swe-2-max"
+                modelOptions={['swe-2-max']}
+                onSwitchProvider={vi.fn()}
+                onSwitchModel={vi.fn()}
+                chipTestId="composer-model-chip"
+                codingSection={{
+                    follows: true,
+                    sameAsReview,
+                    providerId: 'devin',
+                    providerName: 'Devin',
+                    model: 'swe-2-max',
+                    modelOptions: ['swe-2-max'],
+                    providers: [
+                        { id: 'devin', name: 'Devin', url: '', configured: true, isHubService: true },
+                    ],
+                    onFollow: vi.fn(),
+                    onSwitchProvider: vi.fn(),
+                    onSwitchModel: vi.fn(),
+                }}
+            />,
+        );
+        renderMenu(true);
+        fireEvent.click(screen.getByTestId('composer-model-chip'));
+        const codingRole = screen.getByTestId('qs-model-menu-role-coding');
+        expect(codingRole.textContent).toContain('与审查模型相同');
+        expect(codingRole.textContent).toContain('顾问无法提供独立视角');
+        cleanup();
+
+        // A distinct coding pair keeps the menu free of the advisory.
+        renderMenu(false);
+        fireEvent.click(screen.getByTestId('composer-model-chip'));
+        expect(screen.getByTestId('qs-model-menu-role-coding').textContent).not.toContain('顾问无法提供独立视角');
+    });
+
     it('highlights the current model inside the sublevel and keeps focus there', () => {
         render(
             <AssistantQuickModelSwitcher

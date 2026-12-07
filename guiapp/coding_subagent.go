@@ -1311,6 +1311,14 @@ type codingSubAgentCallbacks struct {
 	// acceptanceBrief is the record-only script from submit_interactive_acceptance.
 	// Nil means the model did not submit one. A console target still uses the default keys.
 	acceptanceBrief *codingAcceptanceBrief
+	// advisorCalls counts the advisor consultations this turn already spent.
+	// advisorLastAdvice keeps the newest answer so the next consultation can
+	// ask the advisor to follow up on it. Both are guarded by advisorMu: the
+	// model loop runs the tool from one goroutine, but a cancelled turn can
+	// still race the call.
+	advisorMu         sync.Mutex
+	advisorCalls      int
+	advisorLastAdvice string
 	// visualPreview holds the page or deck written by the current tool call.
 	visualPreview *visualPreviewState
 
@@ -1931,7 +1939,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	}
 	fullEnv := c != nil && c.subagent != nil && c.subagent.isFullEnvironment()
 	operational := c != nil && codingTaskLooksOperational(c.task)
-	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs)
+	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorOn()})
 	inspectionRole := c != nil && c.subagent != nil && c.subagent.nestDepth > 0 &&
 		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
 	if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
@@ -2249,6 +2257,15 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 		tools = append(tools, memorySearchToolDef())
 	}
 	tools = append(tools, buildCodingAcceptanceBriefToolDefinition())
+	// The advisor belongs to the ordinary coding belt only. The goal-plan,
+	// inquiry and operational filters below are allow-lists, so they drop it
+	// on their own: a plan turn has its own review channel, a read-only
+	// question turn has nothing to check, and a run/build turn has nothing
+	// to change direction about. It also stays off until the operator turns
+	// it on: the advisor spends the review slot.
+	if c.codingAdvisorOn() {
+		tools = append(tools, buildCodingAdvisorToolDefinition())
+	}
 	if c.task != nil && taskIsGoalPlanPhase(c.task, c.reqCtx) {
 		tools = filterGoalPlanPhaseTools(tools)
 		tools = filterCodingStaticCompatibilitySurface(codingStaticCompatibilityHostLocal, tools)
@@ -3297,6 +3314,8 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		return c.executeTodoWrite(argsJSON)
 	case codingAcceptanceBriefToolName:
 		return c.executeSubmitInteractiveAcceptance(argsJSON)
+	case codingAdvisorToolName:
+		return c.executeConsultAdvisor(argsJSON)
 	default:
 		return codingToolExecutionResult{Text: fmt.Sprintf("unknown tool: %s", name), Outcome: codingToolOutcomeFailed}
 	}
@@ -5663,7 +5682,6 @@ func hasRecursiveDeleteFlag(normalizedCommand string) bool {
 	}
 	return false
 }
-
 
 func (c *codingSubAgentCallbacks) toolGitDiffResult(args map[string]interface{}) codingToolExecutionResult {
 	workDir, _ := args["path"].(string)
@@ -19463,7 +19481,16 @@ func appendCodingWorkspaceProbe(prompt *string, c *codingSubAgentCallbacks) {
 	*prompt += "\n## 工作区概览（宿主 ReadDir，权威）\n" + probe + "\n"
 }
 
-func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string) string {
+// codingSystemPromptOptions carries the host decisions the pure prompt
+// builder cannot read for itself. The advisor flag lives here so the prompt
+// section and the rendered tool surface are decided together: a prompt that
+// names a tool the model cannot call is a deterministic failed-call loop.
+type codingSystemPromptOptions struct {
+	// advisorEnabled lets the prompt mention the review-slot advisor.
+	advisorEnabled bool
+}
+
+func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, opts ...codingSystemPromptOptions) string {
 	var b strings.Builder
 	source := goalContinuationSource(task, reqCtx)
 	if goalContinuationPhase(source) == "plan" {
@@ -19552,6 +19579,14 @@ func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, design
 - 禁止不读文件就直接修改；禁止无关重构、无关格式化、依赖 churn 或 speculative feature work。
 - 遇到无法解决的问题，说明具体原因，不要反复重试相同的失败操作。命令本身写错时先改命令再重跑。编译器已经点名文件和行时，改那些代码，不要改验证命令来躲开它。
 `)
+
+	// The advisor guidance only appears when the advisor tool is actually on
+	// this turn's surface. A prompt that names a tool the model cannot call
+	// is a deterministic failed-call loop.
+	if codingAdvisorPromptAllowed(task, reqCtx, opts) {
+		b.WriteString(codingagent.AdvisorToolPromptSection())
+		b.WriteString("\n")
+	}
 
 	b.WriteString(fmt.Sprintf(`
 ## Single-task contract
@@ -19874,6 +19909,7 @@ var codingSubAgentDynamicToolNames = map[string]bool{
 	codingSubAgentSpawnToolName:      true,
 	codingAgentTodoToolName:          true,
 	codingAcceptanceBriefToolName:    true,
+	codingAdvisorToolName:            true,
 	codeNavigationToolName:           true,
 	codeSearchToolName:               true,
 	reportLocalizationToolName:       true,

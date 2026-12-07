@@ -35,7 +35,9 @@ describe('ProgrammingToolsSettingsPanel quality gate', () => {
 
         const toggle = screen.getByLabelText('质量门') as HTMLInputElement;
         expect(toggle.checked).toBe(false);
-        expect(screen.getByText(/默认关闭/)).toBeTruthy();
+        // The help text is matched by its own sentence: the advisor row below
+        // also says the feature is off by default.
+        expect(screen.getByText(/编程任务结束时会检查探索、验证命令和 git diff/)).toBeTruthy();
     });
 
     it('persists turning the quality gate on', () => {
@@ -50,5 +52,34 @@ describe('ProgrammingToolsSettingsPanel quality gate', () => {
         fireEvent.click(screen.getByLabelText('质量门'));
 
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_quality_gate_enabled: true });
+    });
+});
+
+describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
+    it('shows the advisor off by default under coding settings', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = screen.getByLabelText('审查模型顾问') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+    });
+
+    it('persists turning the advisor on', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.click(screen.getByLabelText('审查模型顾问'));
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_advisor_enabled: true });
     });
 });

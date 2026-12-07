@@ -5966,6 +5966,26 @@ export function BubaoCreateTask(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['BubaoCreateTask'](arg1, arg2, arg3, arg4, arg5);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_route.go BubaoInspectFiles.
+export function BubaoInspectFiles(arg1) {
+  return window['go']['main']['App']['BubaoInspectFiles'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_route.go BubaoAnalyzeIntent.
+export function BubaoAnalyzeIntent(arg1) {
+  return window['go']['main']['App']['BubaoAnalyzeIntent'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
+export function BubaoCreateRoutedTask(arg1) {
+  return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoRunMBotTask.
+export function BubaoRunMBotTask(arg1) {
+  return window['go']['main']['App']['BubaoRunMBotTask'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_reply.go BubaoComposeReplyRequest.
 export function BubaoComposeReply(arg1) {
   return window['go']['main']['App']['BubaoComposeReply'](arg1);

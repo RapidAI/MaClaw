@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
 	"runtime/debug"
@@ -75,6 +76,9 @@ var (
 	mcpCloudAgentGrantFunc  func(a *App, instanceID string) (string, error)
 	mcpCloudAgentDeleteFunc func(a *App, instanceID string) error
 	mcpCloudAgentOpFunc     func(a *App, grantID, op, body string) (string, error)
+	// mcpCloudAgentListFunc replaces the existing-agent lookup used when
+	// create_task reuses a cloud agent instead of creating one.
+	mcpCloudAgentListFunc func(a *App) (CloudAgentList, error)
 	// mcpRemoteDeviceOpFunc replaces the remote-device control call in tests.
 	// Production leaves it nil and uses RemoteControlOp.
 	mcpRemoteDeviceOpFunc func(a *App, grantID, op, body string) (string, error)
@@ -328,7 +332,7 @@ func (a *App) mcpCreateTask(ctx context.Context, args mcpCreateArgs) (view mcpTa
 func mcpCreateClaimKey(args mcpCreateArgs) string {
 	location, locErr := mcpNormalizeLocation(args)
 	if locErr == nil && location == mcpLocationCloud {
-		return mcpClaimIdentity(
+		parts := []string{
 			strings.TrimSpace(args.Name),
 			mcpLocationCloud,
 			strings.TrimSpace(args.Mode),
@@ -340,7 +344,14 @@ func mcpCreateClaimKey(args mcpCreateArgs) string {
 			strings.TrimSpace(args.ReviewModel),
 			strings.TrimSpace(args.CodingProvider),
 			strings.TrimSpace(args.CodingModel),
-		)
+		}
+		// Only the routed create sets this field. Appending it conditionally
+		// keeps every pre-existing cloud claim identity byte-for-byte stable,
+		// so a request that was pending across an upgrade still replays.
+		if agentID := strings.TrimSpace(args.CloudAgentID); agentID != "" {
+			parts = append(parts, agentID)
+		}
+		return mcpClaimIdentity(parts...)
 	}
 	if locErr == nil && location == mcpLocationRemoteDevice {
 		return mcpClaimIdentity(
@@ -848,45 +859,65 @@ func (a *App) mcpStopRemoteDevice(view mcpTaskView) (mcpTaskView, error) {
 	return view, nil
 }
 
-// mcpCreateCloudAgentTask creates a cloud agent and one task on it.
-// A cloud workspace id is not an agent. The prompt goes out with
+// mcpCreateCloudAgentTask creates (or reuses) a cloud agent and one task on
+// it. A cloud workspace id is not an agent. The prompt goes out with
 // cloud_send_message. A failed delivery still returns the created task.
+//
+// args.CloudAgentID non-empty means 布宝 picked an existing instance; the
+// instance is never deleted on a later failure in that path.
 func (a *App) mcpCreateCloudAgentTask(ctx context.Context, args mcpCreateArgs, prompt, name, mode string, accept func(path string)) (mcpTaskView, error) {
 	kind := "session"
 	if mode == taskCodingDevTag {
 		kind = "coding"
 	}
-	row, err := a.mcpOpenCloudAgent(name, kind)
-	if err != nil {
-		return mcpTaskView{}, err
+	reused := strings.TrimSpace(args.CloudAgentID) != ""
+	instanceID := strings.TrimSpace(args.CloudAgentID)
+	agentName := ""
+	if reused {
+		row, err := a.mcpReuseCloudAgent(instanceID, kind)
+		if err != nil {
+			return mcpTaskView{}, err
+		}
+		agentName = strings.TrimSpace(row.Name)
+	} else {
+		row, err := a.mcpOpenCloudAgent(name, kind)
+		if err != nil {
+			return mcpTaskView{}, err
+		}
+		instanceID = strings.TrimSpace(row.ID)
+		agentName = strings.TrimSpace(row.Name)
 	}
-	instanceID := strings.TrimSpace(row.ID)
 	if instanceID == "" || strings.ContainsAny(instanceID, `/\`) {
 		return mcpTaskView{}, errors.New("没有创建云端 agent")
 	}
+	discardOnFailure := func() {
+		if !reused {
+			a.mcpDiscardCloudAgent(instanceID)
+		}
+	}
 	grantID, err := a.mcpCloudAgentGrant(instanceID)
 	if err != nil {
-		a.mcpDiscardCloudAgent(instanceID)
+		discardOnFailure()
 		return mcpTaskView{}, err
 	}
 	grantID = strings.TrimSpace(grantID)
 	if !mcpValidGrantID(grantID) {
-		a.mcpDiscardCloudAgent(instanceID)
+		discardOnFailure()
 		return mcpTaskView{}, errors.New("没有打开云端控制")
 	}
 	body, err := json.Marshal(map[string]string{"title": name})
 	if err != nil {
-		a.mcpDiscardCloudAgent(instanceID)
+		discardOnFailure()
 		return mcpTaskView{}, err
 	}
 	raw, err := a.mcpCloudAgentOp(grantID, "cloud_create_task", string(body))
 	if err != nil {
-		a.mcpDiscardCloudAgent(instanceID)
+		discardOnFailure()
 		return mcpTaskView{}, err
 	}
 	taskID, err := mcpCloudAgentCreated(raw)
 	if err != nil {
-		a.mcpDiscardCloudAgent(instanceID)
+		discardOnFailure()
 		return mcpTaskView{}, err
 	}
 	path := mcpCloudAgentKey(instanceID, taskID)
@@ -895,7 +926,7 @@ func (a *App) mcpCreateCloudAgentTask(ctx context.Context, args mcpCreateArgs, p
 	}
 	view := mcpTaskView{
 		ProjectPath: path,
-		Name:        firstNonEmpty(strings.TrimSpace(row.Name), name),
+		Name:        firstNonEmpty(name, agentName),
 		Mode:        mode,
 		Location:    mcpLocationCloud,
 		GrantID:     grantID,
@@ -939,6 +970,40 @@ func (a *App) mcpOpenCloudAgent(name, kind string) (CloudAgentRow, error) {
 		return CloudAgentRow{}, errors.New("云端 agent 还没有准备好")
 	}
 	return a.CreateCloudAgent(name, kind)
+}
+
+// mcpReuseCloudAgent finds an existing instance for a routed create. The
+// instance is woken when Hub says it is stopped; a kind mismatch is refused
+// rather than sending a coding task to a session instance.
+func (a *App) mcpReuseCloudAgent(instanceID, kind string) (CloudAgentRow, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	var list CloudAgentList
+	var err error
+	if mcpCloudAgentListFunc != nil {
+		list, err = mcpCloudAgentListFunc(a)
+	} else if a == nil {
+		return CloudAgentRow{}, errors.New("云端 agent 还没有准备好")
+	} else {
+		list, err = a.ListCloudAgents()
+	}
+	if err != nil {
+		return CloudAgentRow{}, err
+	}
+	for _, row := range list.Instances {
+		if strings.TrimSpace(row.ID) != instanceID {
+			continue
+		}
+		if strings.TrimSpace(row.Kind) != "" && !strings.EqualFold(strings.TrimSpace(row.Kind), kind) {
+			return CloudAgentRow{}, fmt.Errorf("云端 Agent「%s」是 %s 类型，不能执行 %s 任务", row.Name, row.Kind, kind)
+		}
+		if strings.EqualFold(strings.TrimSpace(row.Status), "stopped") && a != nil {
+			if _, resumeErr := a.ResumeCloudAgent(instanceID); resumeErr != nil {
+				log.Printf("[cloud-agent] resume for reuse failed id=%s err=%v", instanceID, resumeErr)
+			}
+		}
+		return row, nil
+	}
+	return CloudAgentRow{}, errors.New("没有找到这个云端 Agent")
 }
 
 func (a *App) mcpCloudAgentGrant(instanceID string) (string, error) {

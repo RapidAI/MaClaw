@@ -107,7 +107,14 @@ func ApplyReasoningControls(cfg MaclawLLMConfig, body map[string]interface{}, ap
 	}
 
 	if api == ReasoningAPIChat && usesQwenThinkingControl(cfg) {
-		body["enable_thinking"] = mode == "enabled"
+		on := mode == "enabled"
+		body["enable_thinking"] = on
+		// vLLM's Qwen3 template reads chat_template_kwargs.enable_thinking
+		// and ignores a top-level field it does not know. DashScope accepts
+		// the top-level field and must not be sent the kwargs map.
+		if !qwenOfficialThinkingHost(cfg) && !IsOpenCodeURL(cfg.URL) {
+			setChatTemplateEnableThinking(body, on)
+		}
 		return
 	}
 
@@ -1092,6 +1099,76 @@ func applyDoubaoReasoning(cfg MaclawLLMConfig, body map[string]interface{}, mode
 
 func usesQwenThinkingControl(cfg MaclawLLMConfig) bool {
 	return IsQwenOpenAICompat(cfg)
+}
+
+// QwenChatTemplatePrefillsThink reports that this chat completion starts
+// inside a thought the template already opened. vLLM writes <think> at the
+// end of the prompt when enable_thinking is omitted or true, so the model
+// emits only the closer. The stream must not publish those bytes as the
+// answer before that closer, an earlier open tag, or a reasoning channel
+// shows which lane they belong to. Official DashScope returns the thought
+// on reasoning_content unless thinking was explicitly turned on, and Qwen2
+// does not use this template.
+func QwenChatTemplatePrefillsThink(cfg MaclawLLMConfig) bool {
+	if IsOpenCodeURL(cfg.URL) || IsAMDRadeonPublicChatEndpoint(cfg) {
+		return false
+	}
+	if !qwenThinkPrefillFamily(cfg.Model) {
+		return false
+	}
+	mode := normalizeReasoningMode(cfg.ThinkingMode)
+	if mode == "disabled" {
+		return false
+	}
+	if qwenOfficialThinkingHost(cfg) {
+		return mode == "enabled"
+	}
+	return true
+}
+
+func qwenThinkPrefillFamily(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return false
+	}
+	// Qwen2 templates do not open <think>. "qwen2" is not a prefix of "qwen3".
+	if strings.Contains(model, "qwen2") || strings.Contains(model, "qwen-2") {
+		return false
+	}
+	for _, token := range []string{
+		"qwen3", "qwen-3", "qwen4", "qwen-4", "qwq",
+		"qwen-plus", "qwen-flash", "qwen-turbo", "qwen-max",
+	} {
+		if strings.Contains(model, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func qwenOfficialThinkingHost(cfg MaclawLLMConfig) bool {
+	text := strings.ToLower(cfg.URL + " " + cfg.ProviderName)
+	for _, token := range []string{"dashscope", "aliyuncs.com", "bailian", "百炼"} {
+		if strings.Contains(text, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func setChatTemplateEnableThinking(body map[string]interface{}, on bool) {
+	if body == nil {
+		return
+	}
+	switch current := body["chat_template_kwargs"].(type) {
+	case map[string]interface{}:
+		current["enable_thinking"] = on
+	case nil:
+		body["chat_template_kwargs"] = map[string]interface{}{"enable_thinking": on}
+	default:
+		// Leave an unexpected shape alone. The top-level field still
+		// carries the same switch for hosts that read it.
+	}
 }
 
 // ProbeNeedsReasoningRoom reports a connectivity check or short JSON answer

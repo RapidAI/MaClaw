@@ -51,6 +51,11 @@ export type AssistantQuickModelSwitcherProps = {
      */
     codingSection?: {
         follows: boolean;
+        /**
+         * The coding pair equals the review pair. The advisor runs on the
+         * review slot, so it cannot add a second view in this configuration.
+         */
+        sameAsReview?: boolean;
         providerId: string;
         providerName: string;
         model: string;
@@ -366,6 +371,14 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                         followLabel: tr("Same as review", "与审查相同", "與審查相同"),
                         followDetail: reviewModelText ? [providerName, reviewModelText].filter(Boolean).join(" · ") : "",
                         follows: codingSection.follows,
+                        sameAsReview: codingSection.sameAsReview === true,
+                        sameAsReviewHint: codingSection.sameAsReview === true
+                            ? tr(
+                                "Same model as review: the advisor cannot add an independent view",
+                                "与审查模型相同：顾问无法提供独立视角",
+                                "與審查模型相同：顧問無法提供獨立視角",
+                            )
+                            : "",
                         currentProvider: codingMenu.currentProvider,
                         switchableProviders: codingMenu.switchableProviders,
                         showProviders: codingMenu.showProviders,

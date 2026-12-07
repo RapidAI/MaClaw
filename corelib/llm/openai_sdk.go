@@ -183,7 +183,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	}
 	idleBody := newIdleTimeoutReader(resp.Body, SSEIdleTimeout)
 	defer idleBody.Close()
-	result, err := parseSSEStreamWithReasoning(idleBody, onToken, onReasoning)
+	result, err := parseSSEStreamWithReasoningHold(idleBody, onToken, onReasoning, corelib.QwenChatTemplatePrefillsThink(cfg))
 	if err != nil {
 		// parseSSEStreamWithReasoning retains a safe partial response when the
 		// transport breaks after SSE deltas. Propagate it so callers do not

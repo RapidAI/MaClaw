@@ -2490,6 +2490,7 @@ export namespace corelib {
 	    hardware_device_aliases?: {[key: string]: string};
 	    hardware_allow_custom_pets?: boolean;
 	    coding_quality_gate_enabled?: boolean;
+    coding_advisor_enabled?: boolean;
 	    acp_host_enabled?: boolean;
 	    acp_host_port?: number;
 	    acp_host_mirror_ui?: boolean;
@@ -2804,6 +2805,7 @@ export namespace corelib {
 	        this.hardware_device_aliases = source["hardware_device_aliases"];
 	        this.hardware_allow_custom_pets = source["hardware_allow_custom_pets"];
 	        this.coding_quality_gate_enabled = source["coding_quality_gate_enabled"];
+        this.coding_advisor_enabled = source["coding_advisor_enabled"];
 	        this.acp_host_enabled = source["acp_host_enabled"];
 	        this.acp_host_port = source["acp_host_port"];
 	        this.acp_host_mirror_ui = source["acp_host_mirror_ui"];

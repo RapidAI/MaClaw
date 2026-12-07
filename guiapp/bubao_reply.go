@@ -50,6 +50,10 @@ type BubaoComposeReplyRequest struct {
 	Schedule string `json:"schedule"`
 	// Resume lists the open tasks being continued.
 	Resume []string `json:"resume"`
+	// Place is where the task will run: local, cloud, remote, or mbot.
+	Place string `json:"place,omitempty"`
+	// Target names the chosen machine, cloud agent, or MBot.
+	Target string `json:"target,omitempty"`
 	// Required are the fact strings the composed reply must carry verbatim.
 	Required []string `json:"required"`
 	// Confirm marks a turn that waits for the operator's confirmation.
@@ -198,7 +202,29 @@ func bubaoReplyFactSheet(req BubaoComposeReplyRequest, goal string) string {
 		lines = append(lines, "继续推进的任务：")
 		lines = append(lines, req.Resume...)
 	}
+	if place := bubaoReplyPlaceLabel(req.Place); place != "" {
+		lines = append(lines, "执行位置："+place)
+	}
+	if target := strings.TrimSpace(req.Target); target != "" {
+		lines = append(lines, "交给："+target)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// bubaoReplyPlaceLabel names the execution place in the fact sheet.
+func bubaoReplyPlaceLabel(place string) string {
+	switch strings.TrimSpace(place) {
+	case "cloud":
+		return "云端 Agent"
+	case "remote":
+		return "远控电脑"
+	case "mbot":
+		return "MBot"
+	case "local":
+		return "本机"
+	default:
+		return ""
+	}
 }
 
 // bubaoReplyIntentLabel names the arrangement in words the model can use.

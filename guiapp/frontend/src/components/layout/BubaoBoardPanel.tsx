@@ -228,6 +228,7 @@ export function BubaoBoardPanel({
                     data-id={task.id}
                     data-goal={task.goal}
                     data-status={task.status}
+                    data-place={task.place || "local"}
                     data-recency={String(task.recency)}
                     data-files={task.referenceFiles.map((file) => file.name).join(",")}
                     data-project-path={task.projectPath}

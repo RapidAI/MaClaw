@@ -446,6 +446,10 @@ type AppConfig struct {
 	// exploration, verification-shell shape, diff self-check, or similar audits.
 	// Opt in to restore those checks.
 	CodingQualityGateEnabled *bool `json:"coding_quality_gate_enabled,omitempty"`
+	// CodingAdvisorEnabled turns on the review-slot advisor for coding turns.
+	// Nil or false means off: the advisor spends the review slot on a second
+	// model call, so it stays an explicit operator choice.
+	CodingAdvisorEnabled *bool `json:"coding_advisor_enabled,omitempty"`
 	// ACP Mode B: GUI hosts industry ACP so VS Code programming agents use the
 	// desktop AI assistant. Nil means default enabled. Port 0 = ephemeral bind.
 	AcpHostEnabled *bool `json:"acp_host_enabled,omitempty"`
@@ -2396,6 +2400,20 @@ func (c *AppConfig) IsCodingQualityGateEnabled() bool {
 // SetCodingQualityGateEnabled sets the CodingQualityGateEnabled pointer field.
 func (c *AppConfig) SetCodingQualityGateEnabled(v bool) {
 	c.CodingQualityGateEnabled = &v
+}
+
+// IsCodingAdvisorEnabled reports whether coding turns may consult the
+// review-slot advisor. The product default is off.
+func (c *AppConfig) IsCodingAdvisorEnabled() bool {
+	if c == nil || c.CodingAdvisorEnabled == nil {
+		return false
+	}
+	return *c.CodingAdvisorEnabled
+}
+
+// SetCodingAdvisorEnabled sets the CodingAdvisorEnabled pointer field.
+func (c *AppConfig) SetCodingAdvisorEnabled(v bool) {
+	c.CodingAdvisorEnabled = &v
 }
 
 // IsAcpHostEnabled returns whether Mode B ACP host should run.

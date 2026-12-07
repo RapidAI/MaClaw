@@ -35,11 +35,58 @@ export type StewardEffect =
 
 export type StewardFileKind = 'image' | 'document';
 
+/** Where 布宝 decided the work should run. */
+export type StewardPlace = 'local' | 'cloud' | 'remote' | 'mbot';
+
+/** What to do with an MBot for this turn. ask means the operator still has
+ * to name one (or choose 新建). */
+export type StewardMBotAction = 'none' | 'ask' | 'reuse' | 'create';
+
+export interface StewardMBotCandidate {
+    id: string;
+    name: string;
+    description?: string;
+}
+
+export interface StewardRemoteCandidate {
+    grantId: string;
+    name: string;
+    online?: boolean;
+}
+
+/** The backend's route reading. All fields are optional so an older binding
+ * or a failed analysis keeps the host plan unchanged. */
+export interface StewardRoute {
+    mode?: 'chat' | 'coding';
+    place?: StewardPlace;
+    cloud_agent_id?: string;
+    cloud_agent_name?: string;
+    remote_grant_id?: string;
+    remote_machine?: string;
+    remote_candidates?: StewardRemoteCandidate[];
+    mbot_action?: StewardMBotAction;
+    mbot_id?: string;
+    mbot_name?: string;
+    mbot_candidates?: StewardMBotCandidate[];
+    mbot_total?: number;
+    question?: string;
+    confidence?: number;
+    reason?: string;
+    source?: string;
+}
+
 export interface StewardFile {
     name: string;
     kind: StewardFileKind;
     /** Absolute path when the picker provided one. Empty means only the name is known. */
     path?: string;
+    /** Text recognized by the local OCR/document reader. It is a prompt
+     * excerpt, not the whole file, and never part of a reply's required facts. */
+    text?: string;
+    /** True when text was found. False/undefined is "not inspected yet". */
+    recognized?: boolean;
+    /** Per-file inspection failure, shown as a title/tooltip. */
+    recognizeError?: string;
 }
 
 export interface StewardPlan {
@@ -60,7 +107,23 @@ export interface StewardPlan {
     hour?: number;
     minute?: number;
     mode: 'coding_dev' | 'chat';
-    location: '';
+    /** The 5th argument of the legacy create binding. Local stays '' so the
+     * existing call shape is unchanged; cloud/remote reach the routed create. */
+    location: '' | 'local' | 'cloud' | 'remote_device';
+    place: StewardPlace;
+    cloudAgentId?: string;
+    cloudAgentName?: string;
+    remoteGrantId?: string;
+    remoteMachine?: string;
+    remoteCandidates?: StewardRemoteCandidate[];
+    mbotAction?: StewardMBotAction;
+    mbotId?: string;
+    mbotName?: string;
+    mbotCandidates?: StewardMBotCandidate[];
+    mbotTotal?: number;
+    /** A stable code (mbot_choose, remote_multiple, ...) that the workbench
+     * localizes and asks before creating anything. */
+    routeQuestion?: string;
     name: string;
     resumeTargets?: ResumeTarget[];
 }
@@ -75,6 +138,8 @@ export interface StewardReplyFacts {
     files: string[];
     schedule: string;
     resume: string[];
+    place?: string;
+    target?: string;
     required: string[];
     confirm: boolean;
 }
@@ -88,6 +153,10 @@ export interface StewardTask {
     hostAuthored: false;
     referenceFiles: StewardFile[];
     projectPath: string;
+    place?: StewardPlace;
+    mbotRequestId?: string;
+    mbotBotId?: string;
+    mbotBotName?: string;
     hour?: number;
     minute?: number;
     scheduleId?: string;
@@ -224,6 +293,8 @@ export interface StewardReport {
     text: string;
     /** 这一轮的执行 id。 */
     runId: string;
+    /** local / cloud / remote_device. Empty means an older backend. */
+    location?: string;
     /** 后端记录的结束时间（文本）。 */
     finishedAt?: string;
     /** 已经试过几轮改进。 */
@@ -338,6 +409,7 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
         text: stewardReportField(source.text),
         runId: stewardReportField(source.run_id),
         finishedAt: stewardReportField(source.finished_at),
+        location: stewardReportField((source as { location?: unknown }).location),
         attempts: stewardReportNumber(source.attempts),
         summary: stewardReportField(source.summary),
         history: stewardReportHistory(source.history),
@@ -659,7 +731,9 @@ export function stewardFileKind(name: string, mime?: string): StewardFileKind {
 }
 
 /** Prompt text for the task 布宝 creates. Reference files ride here because the
- * create call has no separate files field. */
+ * create call has no separate files field. Recognized excerpts travel too:
+ * a task somewhere else cannot open a local path, but it can read the words
+ * 布宝 already recognized. The full original stays on this computer. */
 export function stewardCreatePrompt(goal: string, files: StewardFile[], lang?: string): string {
     const body = goal.trim();
     const lines: string[] = [];
@@ -669,12 +743,45 @@ export function stewardCreatePrompt(goal: string, files: StewardFile[], lang?: s
         if (name) lines.push(name);
         if (path && path !== name) lines.push(path);
     }
-    if (lines.length === 0) return body;
-    const block = [
-        localizeText(lang, 'Reference files:', '参考文件：', '參考檔案：'),
-        ...lines.map((line) => `- ${line}`),
-    ].join('\n');
+    const parts: string[] = [];
+    if (lines.length > 0) {
+        parts.push([
+            localizeText(lang, 'Reference files:', '参考文件：', '參考檔案：'),
+            ...lines.map((line) => `- ${line}`),
+        ].join('\n'));
+    }
+    const excerpts: string[] = [];
+    let budget = 4000;
+    for (const file of files) {
+        const text = (file.text || '').trim();
+        if (!text || budget <= 0) continue;
+        const excerpt = clipRunes(text, Math.min(1200, budget));
+        if (!excerpt) continue;
+        budget -= Array.from(excerpt).length;
+        excerpts.push(`- ${file.name.trim() || fileNameFromPromptPath(file.path)}:\n${excerpt}`);
+        if (budget <= 0) break;
+    }
+    if (excerpts.length > 0) {
+        parts.push([
+            localizeText(
+                lang,
+                'Excerpts recognized by Bubao (for reference; the original files stay on the computer that picked them):',
+                '布宝识别出的附件内容摘录（供参考，原文件仍在选择它的那台电脑上）：',
+                '布寶識別出的附件內容摘錄（供參考，原檔案仍在選擇它的那台電腦上）：',
+            ),
+            ...excerpts,
+        ].join('\n'));
+    }
+    if (parts.length === 0) return body;
+    const block = parts.join('\n\n');
     return body ? `${body}\n\n${block}` : block;
+}
+
+function fileNameFromPromptPath(path?: string): string {
+    const trimmed = (path || '').trim().replace(/[\\/]+$/, '');
+    if (!trimmed) return '';
+    const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 }
 
 function stewardPathKey(value?: string): string {
@@ -1456,9 +1563,404 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         minute: clock.minute,
         mode: modeFor(kind, trimmed),
         location: '',
+        place: 'local',
         name,
         resumeTargets: continuing ? resumeTargets : undefined,
     };
+}
+
+/** The turn kinds where the backend may choose a target. Pause/command/
+ * resume/improve address work that already exists; delete/secret/deploy/
+ * spend keep their own confirmation gate and must not be re-routed. */
+export function stewardRouteIsEligible(plan: StewardPlan): boolean {
+    return plan.kind === 'create_task'
+        || plan.kind === 'manage_local'
+        || plan.kind === 'manage_cloud'
+        || plan.kind === 'manage_mbot';
+}
+
+function normalizeStewardPlace(raw?: string): StewardPlace | '' {
+    switch ((raw || '').trim().toLowerCase()) {
+        case 'cloud':
+            return 'cloud';
+        case 'remote':
+        case 'remote_device':
+            return 'remote';
+        case 'mbot':
+            return 'mbot';
+        case 'local':
+            return 'local';
+        default:
+            return '';
+    }
+}
+
+/** Merge the backend route into the host plan. It never invents a fact: when
+ * the route is missing or only carries a mode, the plan stays as it was. */
+export function applyStewardRoute(
+    plan: StewardPlan,
+    route: StewardRoute | null | undefined,
+    lang?: string,
+    hasFiles = false,
+): StewardPlan {
+    if (!route) return plan;
+    const next: StewardPlan = { ...plan };
+    if (route.mode === 'coding') next.mode = 'coding_dev';
+    else if (route.mode === 'chat') next.mode = 'chat';
+    const place = normalizeStewardPlace(route.place);
+    if (!place) return next;
+    next.place = place;
+    next.location = place === 'cloud' ? 'cloud' : place === 'remote' ? 'remote_device' : '';
+    next.routeQuestion = (route.question || '').trim();
+    next.remoteCandidates = route.remote_candidates || [];
+    next.mbotCandidates = route.mbot_candidates || [];
+    next.mbotTotal = route.mbot_total || 0;
+    if (place === 'mbot') {
+        const action: StewardMBotAction = route.mbot_action
+            || (route.mbot_id || route.mbot_name ? 'reuse' : 'none');
+        next.mbotAction = action;
+        next.mbotId = (route.mbot_id || '').trim();
+        next.mbotName = (route.mbot_name || '').trim();
+        if (action === 'create') {
+            next.needsConfirm = true;
+            next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
+            next.reply = stewardMBotCreateReply(next, lang);
+        } else if (action === 'reuse' && (next.mbotId || next.mbotName)) {
+            next.needsConfirm = plan.needsConfirm;
+            next.confirmQuestion = plan.confirmQuestion;
+            next.reply = stewardMBotReuseReply(next, lang);
+        } else if (action === 'ask') {
+            next.reply = stewardMBotAskReply(next, lang);
+            next.routeQuestion = next.routeQuestion || 'mbot_choose';
+        } else {
+            next.place = 'local';
+            next.location = '';
+            next.mbotAction = 'none';
+        }
+    } else if (place === 'cloud') {
+        next.cloudAgentId = (route.cloud_agent_id || '').trim();
+        next.cloudAgentName = (route.cloud_agent_name || '').trim();
+        if (next.routeQuestion) {
+            // cloud_unavailable / cloud_list_failed: there is no target to
+            // promise. Keep the host sentence and let the question stop the
+            // turn instead of painting a contradictory "I will create one".
+            next.needsConfirm = plan.needsConfirm;
+        } else {
+            next.needsConfirm = true;
+            next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
+            next.reply = stewardCloudTargetReply(next, lang);
+        }
+    } else if (place === 'remote') {
+        next.remoteGrantId = (route.remote_grant_id || '').trim();
+        next.remoteMachine = (route.remote_machine || '').trim();
+        if (!next.remoteGrantId) {
+            next.routeQuestion = next.routeQuestion || 'remote_none';
+            next.needsConfirm = plan.needsConfirm;
+        } else {
+            next.needsConfirm = true;
+            next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
+            next.reply = stewardRemoteTargetReply(next, lang);
+        }
+    } else {
+        next.needsConfirm = plan.needsConfirm;
+    }
+    if (next.facts) {
+        const target = stewardTargetName(next, lang);
+        const required = [...next.facts.required];
+        if (target && !required.includes(target)) required.push(target);
+        next.facts = {
+            ...next.facts,
+            intent: next.kind,
+            goal: next.needsConfirm ? '' : next.facts.goal,
+            place: stewardPlaceLabel(next.place, lang),
+            target,
+            required,
+            confirm: next.needsConfirm,
+        };
+    }
+    return next;
+}
+
+/** The target the operator must see in the confirmation or reply. */
+export function stewardTargetName(plan: StewardPlan, lang?: string): string {
+    switch (plan.place) {
+        case 'mbot':
+            return (plan.mbotName || '').trim()
+                || localizeText(lang, 'a new MBot', '新建的 MBot', '新建的 MBot');
+        case 'cloud':
+            return (plan.cloudAgentName || '').trim()
+                || localizeText(lang, 'a new cloud agent', '新建的云端 Agent', '新建的雲端 Agent');
+        case 'remote':
+            return (plan.remoteMachine || '').trim();
+        default:
+            return '';
+    }
+}
+
+function stewardPlaceLabel(place: StewardPlace, lang?: string): string {
+    switch (place) {
+        case 'cloud':
+            return localizeText(lang, 'Cloud agent', '云端 Agent', '雲端 Agent');
+        case 'remote':
+            return localizeText(lang, 'Remote computer', '远控电脑', '遠控電腦');
+        case 'mbot':
+            return 'MBot';
+        default:
+            return localizeText(lang, 'This computer', '本机', '本機');
+    }
+}
+
+/** The host sentence while the operator still has to choose a bot. */
+export function stewardMBotAskReply(_plan: StewardPlan, lang?: string): string {
+    return localizeText(
+        lang,
+        'This one goes to an MBot; tell me which one first.',
+        '这件事交给 MBot 做 —— 先告诉我要用哪一个。',
+        '這件事交給 MBot 做 —— 先告訴我要用哪一個。',
+    );
+}
+
+export function stewardMBotCreateReply(plan: StewardPlan, lang?: string): string {
+    const name = plan.mbotName || localizeText(lang, 'a new MBot', '新建的 MBot', '新建的 MBot');
+    return localizeText(
+        lang,
+        `I will create an MBot named "${name}" and hand this over; nothing starts until you confirm.`,
+        `我会新建一个 MBot「${name}」，把这件事交给它 —— 确认后开始。`,
+        `我會新建一個 MBot「${name}」，把這件事交給它 —— 確認後開始。`,
+    );
+}
+
+export function stewardMBotReuseReply(plan: StewardPlan, lang?: string): string {
+    const name = plan.mbotName || 'MBot';
+    return localizeText(
+        lang,
+        `I handed it to MBot "${name}"; it will report back when the round ends.`,
+        `我把它交给 MBot「${name}」了 —— 它这一轮做完会回来说。`,
+        `我把它交給 MBot「${name}」了 —— 它這一輪做完會回來。`,
+    );
+}
+
+function stewardCloudTargetReply(plan: StewardPlan, lang?: string): string {
+    if (plan.cloudAgentName) {
+        return localizeText(
+            lang,
+            `Cloud agent "${plan.cloudAgentName}" is already there; I will send the task to it after you confirm.`,
+            `云端已经有「${plan.cloudAgentName}」了，我把任务发过去 —— 确认后开始。`,
+            `雲端已經有「${plan.cloudAgentName}」了，我把任務發過去 —— 確認後開始。`,
+        );
+    }
+    return localizeText(
+        lang,
+        'There is no cloud agent yet; I will create one and run the task there after you confirm.',
+        '云端还没有现成的 Agent，我会新建一个来做这件事 —— 确认后开始。',
+        '雲端還沒有現成的 Agent，我會新建一個來做這件事 —— 確認後開始。',
+    );
+}
+
+export function stewardRemoteTargetReply(plan: StewardPlan, lang?: string): string {
+    const name = plan.remoteMachine || localizeText(lang, 'the remote computer', '远控电脑', '遠控電腦');
+    return localizeText(
+        lang,
+        `I will send the task to "${name}" after you confirm.`,
+        `我把任务发到「${name}」上 —— 确认后开始。`,
+        `我把任務發到「${name}」上 —— 確認後開始。`,
+    );
+}
+
+/** The confirmation question for a non-local target or a new MBot. */
+export function stewardTargetConfirmQuestion(plan: StewardPlan, lang?: string, hasFiles = false): string {
+    const note = hasFiles
+        ? localizeText(
+            lang,
+            ' Only the recognized text travels; the original files stay on this computer.',
+            '附件只带识别文本，原文件仍在这台电脑上。',
+            '附件只帶識別文字，原檔案仍在這台電腦上。',
+        )
+        : '';
+    if (plan.place === 'mbot') {
+        const name = plan.mbotName || localizeText(lang, 'a new MBot', '新建的 MBot', '新建的 MBot');
+        return localizeText(
+            lang,
+            `This will create a new MBot "${name}" and hand the task to it. Confirm?`,
+            `这会新建一个 MBot「${name}」并把任务交给它，确认吗？`,
+            `這會新建一個 MBot「${name}」並把任務交給它，確認嗎？`,
+        ) + note;
+    }
+    if (plan.place === 'cloud') {
+        if (plan.cloudAgentName) {
+            return localizeText(
+                lang,
+                `Send the task to cloud agent "${plan.cloudAgentName}"?`,
+                `把任务发到云端 Agent「${plan.cloudAgentName}」上执行？`,
+                `把任務發到雲端 Agent「${plan.cloudAgentName}」上執行？`,
+            ) + note;
+        }
+        return localizeText(
+            lang,
+            'No cloud agent is ready, so this creates a new one and runs the task there. Confirm?',
+            '云端没有现成的 Agent，要新建一个并在上面执行吗？',
+            '雲端沒有現成的 Agent，要新建一個並在上面執行嗎？',
+        ) + note;
+    }
+    if (plan.place === 'remote') {
+        const name = plan.remoteMachine || localizeText(lang, 'the remote computer', '远控电脑', '遠控電腦');
+        return localizeText(
+            lang,
+            `Send the task to "${name}"?`,
+            `把任务发到「${name}」上执行？`,
+            `把任務發到「${name}」上執行？`,
+        ) + note;
+    }
+    return '';
+}
+
+/** True when the turn is waiting for the operator to name a bot or machine. */
+export function stewardRouteNeedsAnswer(plan: StewardPlan): boolean {
+    if (!plan.routeQuestion) return false;
+    if (plan.place === "cloud") {
+        // cloud_unavailable / cloud_list_failed: there is no target to
+        // confirm, so the turn stops at the question.
+        return true;
+    }
+    if (plan.place === "mbot") {
+        return plan.mbotAction === 'ask' || (!plan.mbotId && !plan.mbotName);
+    }
+    if (plan.place === "remote") {
+        return !plan.remoteGrantId;
+    }
+    return false;
+}
+
+/** The localized question for a route that needs an answer. */
+export function stewardRouteQuestionText(plan: StewardPlan, lang?: string): string {
+    const code = (plan.routeQuestion || '').trim();
+    if (code === 'mbot_choose') {
+        const names = (plan.mbotCandidates || []).map((bot) => `「${bot.name}」`);
+        const more = (plan.mbotTotal || 0) > names.length
+            ? localizeText(lang, ` and ${(plan.mbotTotal || 0) - names.length} more`, ` 等 ${plan.mbotTotal} 个`, ` 等 ${plan.mbotTotal} 個`)
+            : '';
+        const list = names.length > 0
+            ? names.join(localizeText(lang, ', ', '、', '、')) + more
+            : localizeText(lang, 'none yet', '还没有', '還沒有');
+        return localizeText(
+            lang,
+            `Which MBot should take it? ${list}. Reply with its name, or say "new" to create one.`,
+            `要交给哪个 MBot？${list}。回复它的名字，或者回复「新建」创建一个。`,
+            `要交給哪個 MBot？${list}。回覆它的名字，或者回覆「新建」建立一個。`,
+        );
+    }
+    if (code === 'mbot_none') {
+        return localizeText(
+            lang,
+            'There is no MBot yet. Say "new" and I will create one for this task.',
+            '现在还没有 MBot —— 你说「新建」，我就为这件事创建一个。',
+            '現在還沒有 MBot —— 你說「新建」，我就為這件事建立一個。',
+        );
+    }
+    if (code === 'remote_multiple') {
+        const names = (plan.remoteCandidates || []).map((grant) => `「${grant.name}」`);
+        return localizeText(
+            lang,
+            `Which computer should run it? ${names.join(localizeText(lang, ', ', '、', '、'))}. Reply with the machine name.`,
+            `要用哪台电脑？${names.join('、')}。回复机器名字。`,
+            `要用哪台電腦？${names.join('、')}。回覆機器名字。`,
+        );
+    }
+    if (code === 'remote_none') {
+        return localizeText(
+            lang,
+            'There is no online remote-control grant. Make sure that computer is online and authorized in 远控, then tell me again.',
+            '现在没有在线的远控授权 —— 先在「远控」里确认那台电脑在线并已授权，再跟我说一次。',
+            '現在沒有在線的遠控授權 —— 先在「遠控」裡確認那台電腦在線並已授權，再跟我說一次。',
+        );
+    }
+    if (code === 'cloud_unavailable') {
+        return localizeText(
+            lang,
+            'Cloud agents are not enabled for this account. Tell me again after the cloud agent switch is on.',
+            '这个账号的云端 Agent 还没有开通 —— 开通之后再跟我说一次。',
+            '這個帳號的雲端 Agent 還沒有開通 —— 開通之後再跟我說一次。',
+        );
+    }
+    if (code === 'cloud_list_failed') {
+        return localizeText(
+            lang,
+            'I cannot read the cloud agent list right now, so nothing was created. Try again shortly.',
+            '暂时读不到云端 Agent 列表，我没有创建任何东西 —— 稍后再试一次。',
+            '暫時讀不到雲端 Agent 列表，我沒有建立任何東西 —— 稍後再試一次。',
+        );
+    }
+    return '';
+}
+
+/** Choose an MBot from the operator's reply to the ask question. */
+export function chooseStewardMBotReply(
+    text: string,
+    candidates: readonly StewardMBotCandidate[],
+): { bot?: StewardMBotCandidate; create: boolean; name: string } | null {
+    const lower = text.trim().toLowerCase();
+    if (!lower) return null;
+    for (const bot of candidates) {
+        const name = (bot.name || '').trim();
+        if (name && lower.includes(name.toLowerCase())) {
+            return { bot, create: false, name };
+        }
+    }
+    if (/新建|建立|create|new\b/.test(lower)) {
+        return { create: true, name: namedBotFromText(text) };
+    }
+    return null;
+}
+
+function namedBotFromText(text: string): string {
+    for (const marker of ['叫', '名字叫', '命名为', 'named ', 'called ']) {
+        const at = text.toLowerCase().indexOf(marker);
+        if (at < 0) continue;
+        let rest = text.slice(at + marker.length).trim().replace(/^[「『"'“”\s]+/, '');
+        if (!rest) continue;
+        for (const stop of ['，', ',', '。', '.', '！', '!', '？', '?', '\n', ' ']) {
+            const cut = rest.indexOf(stop);
+            if (cut > 0) {
+                rest = rest.slice(0, cut);
+                break;
+            }
+        }
+        if (rest.trim()) return clipRunes(rest.trim(), 40);
+    }
+    return '布宝助手';
+}
+
+/** Choose a remote machine from the operator's reply to the ask question. */
+export function chooseStewardRemoteReply(
+    text: string,
+    candidates: readonly StewardRemoteCandidate[],
+): StewardRemoteCandidate | null {
+    const lower = text.trim().toLowerCase();
+    if (!lower) return null;
+    for (const grant of candidates) {
+        const name = (grant.name || '').trim();
+        if (name && lower.includes(name.toLowerCase())) return grant;
+    }
+    return null;
+}
+
+/** Remember which bot run a board row is waiting on. */
+export function attachStewardMBotRun(id: string, botId: string, botName: string, requestId: string): void {
+    const taskId = (id || '').trim();
+    const request = (requestId || '').trim();
+    if (!taskId || !request) return;
+    replaceTasks(tasks.map((task) => (
+        task.id === taskId
+            ? { ...task, mbotBotId: botId, mbotBotName: botName, mbotRequestId: request }
+            : task
+    )));
+}
+
+/** The board row waiting on this bot run, if any. */
+export function stewardTaskByMBotRequest(requestId: string): StewardTask | null {
+    const request = (requestId || '').trim();
+    if (!request) return null;
+    return tasks.find((task) => (task.mbotRequestId || '') === request) || null;
 }
 
 function effectFor(kind: StewardKind): StewardEffect {
@@ -1554,6 +2056,7 @@ export function commitStewardPlan(
         hostAuthored: false,
         referenceFiles: opts.files ? opts.files.slice() : [],
         projectPath: '',
+        place: plan.place,
         hour: plan.hour,
         minute: plan.minute,
     };

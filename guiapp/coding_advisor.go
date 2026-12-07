@@ -1,0 +1,504 @@
+package guiapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
+)
+
+// coding_advisor.go — the review-slot advisor.
+//
+// The reference MiniMax Code advisor is MODEL-initiated: the main model asks
+// for advice at four moments (before acting, when stuck, before changing
+// direction, before declaring the work done), the advisor answers in text, and
+// the answer costs the main conversation nothing but one tool result.
+//
+// This file is the desktop half of that contract:
+//
+//   - the tool definition and its dispatch branch,
+//   - the review-slot resolution (the advisor runs on the REVIEW slot; there
+//     is no third slot and the review pin keeps the same protection the
+//     locked review child gets),
+//   - the bounded payload the advisor reads (requirement, goal, changes,
+//     verification, the main model's own question),
+//   - the per-turn call cap and the timeout, so one turn can neither run away
+//     with money nor hang on a slow endpoint.
+//
+// The advisor's answer is advice. It is not a verifier's evidence, it does not
+// unlock a write permission, and it never replaces the host's own gates. A
+// host that cannot reach the advisor degrades to "not reviewed" and the turn
+// keeps moving.
+
+const codingAdvisorToolName = codingagent.AdvisorToolName
+
+var (
+	// codingAdvisorMaxCallsPerTurn bounds the advisor cost of one coding turn.
+	// The reference advisor lets the main model ask whenever it wants; an
+	// unbounded budget would let one turn spend the user's money without a
+	// decision.
+	codingAdvisorMaxCallsPerTurn = 3
+	// codingAdvisorTimeout bounds one advisor call. The reference advisor is
+	// capped at five minutes; two minutes keeps a turn responsive.
+	codingAdvisorTimeout = 2 * time.Minute
+)
+
+// codingAdvisorModelForCall replaces the advisor model lookup. Tests install
+// it so an advisor call does not need a saved profile.
+var codingAdvisorModelForCall func(*IMMessageHandler, string) corelib.MaclawLLMConfig
+
+func init() {
+	codingStaticCompatibilityInventory = append(codingStaticCompatibilityInventory, codingStaticAdvisorItem())
+}
+
+// codingStaticAdvisorItem is the local inventory row for the advisor. The
+// advisor returns text, so it has no workspace effect; but it does spend the
+// review slot on an independent model call, so it is control-plane: the
+// uncorrelated compatibility surface must not offer it, exactly like the
+// read-only child delegation it resembles. There is no remote row: a remote
+// model must not make this host spend the local review slot.
+func codingStaticAdvisorItem() codingStaticCompatibilityInventoryItem {
+	return codingStaticCompatibilityInventoryItem{
+		HostKind:     codingStaticCompatibilityHostLocal,
+		Name:         codingAdvisorToolName,
+		Capability:   tool.CapabilityID("coding.advisor_consult"),
+		Effect:       tool.EffectReadOnly,
+		BindingScope: "host",
+		ControlPlane: true,
+	}
+}
+
+// codingAdvisorEnabled reports whether coding turns may consult the review-slot
+// advisor. The product default is off: the advisor spends the review slot, so
+// it stays an explicit operator choice (编程设置 → 审查模型顾问).
+//
+// Only the published config snap is read. A cold app has no snap, and a cold
+// read here would pull the config file into a path that runs on every model
+// request; failing closed keeps the default off and the path side-effect
+// free.
+func codingAdvisorEnabled(h *IMMessageHandler) bool {
+	if h == nil || h.app == nil {
+		return false
+	}
+	cfg := h.app.PeekConfig()
+	if cfg == nil {
+		return false
+	}
+	return cfg.IsCodingAdvisorEnabled()
+}
+
+// codingAdvisorOn is the per-turn decision. The tool and the prompt section
+// both read it, so the model never sees a tool the prompt does not describe.
+func (c *codingSubAgentCallbacks) codingAdvisorOn() bool {
+	if c == nil || c.subagent == nil {
+		return false
+	}
+	return codingAdvisorEnabled(c.subagent.handler)
+}
+
+// codingAdvisorToolAvailableForTask mirrors the BuildTools branch
+// conditions: the advisor belongs to the ordinary coding belt only. A
+// goal-plan turn has its own review channel, a read-only inquiry turn has
+// nothing to check, and a run/build turn has nothing to change direction
+// about. The prompt section and the rendered tool must agree.
+func codingAdvisorToolAvailableForTask(task *TaskItem, reqCtx string) bool {
+	if task == nil {
+		return false
+	}
+	if taskIsGoalPlanPhase(task, reqCtx) {
+		return false
+	}
+	if codingTaskLooksInquiry(task) {
+		return false
+	}
+	if codingTaskLooksOperational(task) {
+		return false
+	}
+	return true
+}
+
+// codingAdvisorPromptAllowed decides whether the prompt may mention the
+// advisor. Both conditions must hold: the operator turned it on, and this
+// turn's posture actually offers the tool.
+func codingAdvisorPromptAllowed(task *TaskItem, reqCtx string, opts []codingSystemPromptOptions) bool {
+	enabled := false
+	for _, opt := range opts {
+		if opt.advisorEnabled {
+			enabled = true
+			break
+		}
+	}
+	if !enabled {
+		return false
+	}
+	return codingAdvisorToolAvailableForTask(task, reqCtx)
+}
+
+// buildCodingAdvisorToolDefinition describes the advisor to the main model.
+func buildCodingAdvisorToolDefinition() map[string]interface{} {
+	return buildToolDef(
+		codingAdvisorToolName,
+		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本轮调用次数有上限，顾问不可用时它只会回一句「未复核」。",
+		map[string]interface{}{
+			"question": map[string]interface{}{
+				"type":        "string",
+				"description": "必填。你想让顾问核对什么。",
+			},
+			"context": map[string]interface{}{
+				"type":        "string",
+				"description": "可选。顾问需要的事实：目标、改动文件行数、已执行的验证与输出。",
+			},
+		},
+		nil,
+	)
+}
+
+// codingAdvisorArgs is the model-facing argument shape.
+type codingAdvisorArgs struct {
+	Question string `json:"question"`
+	Context  string `json:"context"`
+}
+
+func parseCodingAdvisorArgs(argsJSON string) (codingAdvisorArgs, error) {
+	raw := strings.TrimSpace(argsJSON)
+	if raw == "" {
+		return codingAdvisorArgs{}, errors.New("question is required")
+	}
+	var args codingAdvisorArgs
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return codingAdvisorArgs{}, fmt.Errorf("invalid arguments: %v", err)
+	}
+	args.Question = strings.TrimSpace(args.Question)
+	args.Context = strings.TrimSpace(args.Context)
+	if args.Question == "" {
+		return codingAdvisorArgs{}, errors.New("question is required")
+	}
+	return args, nil
+}
+
+// executeConsultAdvisor is the dispatch branch for the advisor tool. Every
+// failure path answers "not reviewed" instead of blocking the turn: a missing
+// review model, a timeout or a dead endpoint must not strand the main model.
+func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingToolExecutionResult {
+	if c == nil || c.subagent == nil {
+		return codingToolExecutionResult{Text: "顾问未复核：编程回合未初始化。", Outcome: codingToolOutcomeFailed}
+	}
+	if c.ShouldStop() {
+		return codingToolExecutionResult{Text: "顾问未复核：本回合已取消。", Outcome: codingToolOutcomeFailed}
+	}
+	// Defense in depth: the tool is not rendered while the feature is off, so
+	// a call that arrives anyway must not spend the review slot.
+	if !c.codingAdvisorOn() {
+		return codingToolExecutionResult{Text: "顾问未复核：审查模型顾问未启用。", Outcome: codingToolOutcomeBlocked}
+	}
+	// Every attempt counts, including a malformed one: the cap bounds the
+	// turn, not just the money.
+	if !c.codingAdvisorReserveCall() {
+		return codingToolExecutionResult{
+			Text:    fmt.Sprintf("顾问未复核：本轮顾问调用次数已达上限（%d）。请按自己的判断继续推进，不要再调用顾问。", codingAdvisorMaxCallsPerTurn),
+			Outcome: codingToolOutcomeBlocked,
+		}
+	}
+	args, err := parseCodingAdvisorArgs(argsJSON)
+	if err != nil {
+		return codingToolExecutionResult{
+			Text:    fmt.Sprintf("顾问未复核：参数不合法（%v）。请用 question 说明要核对什么后重试。", err),
+			Outcome: codingToolOutcomeFailed,
+		}
+	}
+	cfg := codingAdvisorLLMConfig(c.subagent.handler, c.codingAdvisorOwnerID())
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return codingToolExecutionResult{
+			Text:    "顾问未复核：审查模型未配置（没有可用的端点与模型名）。请按自己的判断继续推进。",
+			Outcome: codingToolOutcomeFailed,
+		}
+	}
+	// The review slot keeps its pair. The Hub workload hint must not replace
+	// the model the operator pinned; this is the same protection the locked
+	// review child gets through RouteTurn.
+	if cfg.RouteSource != mcpCallerModelRoute {
+		cfg.RouteSource = codingReviewModelRoute
+	}
+	sameModel := codingAdvisorSameModelAsTurn(cfg, c.subagent.cfg)
+	payload := codingagent.BuildAdvisorUserPrompt(codingagent.AdvisorRequest{
+		Requirement:    c.codingAdvisorRequirement(),
+		Plan:           c.codingAdvisorGoal(),
+		Changes:        c.codingAdvisorChanges(),
+		Verification:   c.codingAdvisorVerification(),
+		Question:       args.Question,
+		PreviousAdvice: c.codingAdvisorPreviousAdvice(),
+		SameModel:      sameModel,
+		AdvisorModel:   strings.TrimSpace(cfg.Model),
+	})
+	advice, err := c.callCodingAdvisor(cfg, payload)
+	if err != nil {
+		log.Printf("[coding-advisor] consult failed owner=%q: %v", c.codingAdvisorOwnerID(), err)
+		return codingToolExecutionResult{
+			Text:    fmt.Sprintf("顾问未复核：%v。这不是复核意见，也不能替代你自己的验证；请按自己的判断继续推进，不要反复重试顾问。", err),
+			Outcome: codingToolOutcomeFailed,
+		}
+	}
+	c.codingAdvisorRecordAdvice(advice)
+	text := codingagent.TruncateAdvisorAdvice(codingAdvisorAdviceText(advice))
+	if sameModel {
+		text += "\n\n（注意：顾问与本回合主模型是同一个模型，互补价值较弱。）"
+	}
+	return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeSuccess}
+}
+
+// codingAdvisorAdviceText strips the child-result review header from the
+// advice. The advisor is not a read-only child: its answer must never look
+// like a child handoff, even when the advisor model quotes that header back.
+func codingAdvisorAdviceText(advice string) string {
+	advice = strings.TrimSpace(advice)
+	if advice == "" {
+		return ""
+	}
+	lines := strings.Split(advice, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == codingagent.ChildResultHeader {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// codingAdvisorLLMConfig resolves the advisor pair. It reuses the review-slot
+// resolution the locked read-only child uses, so the advisor inherits the
+// review pin without inventing a third slot.
+func codingAdvisorLLMConfig(handler *IMMessageHandler, ownerID string) corelib.MaclawLLMConfig {
+	switch {
+	case codingAdvisorModelForCall != nil:
+		return codingAdvisorModelForCall(handler, ownerID)
+	case codingReviewModelForChild != nil:
+		return codingReviewModelForChild(handler, ownerID)
+	case handler != nil:
+		return handler.codingPlanLLMConfigForSession(ownerID)
+	}
+	return corelib.MaclawLLMConfig{}
+}
+
+// codingAdvisorSameModelAsTurn compares the MATERIALIZED advisor pair with the
+// pair this turn's main model actually runs on. The comparison is on endpoint
+// and model id, because that is what decides whether the advisor is a second
+// opinion or the same model talking to itself.
+func codingAdvisorSameModelAsTurn(advisor, turn corelib.MaclawLLMConfig) bool {
+	advisorURL := strings.TrimSpace(advisor.URL)
+	turnURL := strings.TrimSpace(turn.URL)
+	if advisorURL == "" || turnURL == "" {
+		return false
+	}
+	if !strings.EqualFold(advisorURL, turnURL) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(advisor.Model), strings.TrimSpace(turn.Model))
+}
+
+// callCodingAdvisor runs one bounded advisor call. The request context is the
+// turn context, so a user cancellation aborts the advisor instead of leaving
+// it running behind the user's back; AwaitResponse makes that cancellation
+// end the read rather than detach it.
+func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig, payload string) (string, error) {
+	parent, cancelParent := c.toolContext()
+	defer cancelParent()
+	ctx, cancel := context.WithTimeout(parent, codingAdvisorTimeout)
+	defer cancel()
+	ownerID := c.codingAdvisorOwnerID()
+	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "coding-advisor", OwnerID: ownerID})
+	messages := []interface{}{
+		map[string]string{"role": "system", "content": codingagent.AdvisorSystemPrompt()},
+		map[string]string{"role": "user", "content": payload},
+	}
+	resp, err := doSimpleLLMRequestWithOptions(ctx, cfg, messages, c.codingAdvisorHTTPClient(), codingAdvisorTimeout, simpleLLMRequestOptions{
+		AwaitResponse:      true,
+		YieldSlotOnPreempt: true,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("顾问模型在 %s 内没有返回", codingAdvisorTimeout)
+		}
+		return "", fmt.Errorf("顾问模型调用失败：%v", err)
+	}
+	if resp == nil {
+		return "", errors.New("顾问模型没有返回内容")
+	}
+	advice := strings.TrimSpace(resp.Content)
+	if advice == "" {
+		advice = strings.TrimSpace(resp.RawContent)
+	}
+	if advice == "" {
+		return "", errors.New("顾问模型返回了空内容")
+	}
+	return advice, nil
+}
+
+func (c *codingSubAgentCallbacks) codingAdvisorHTTPClient() *http.Client {
+	if c != nil && c.subagent != nil && c.subagent.httpClient != nil {
+		return c.subagent.httpClient
+	}
+	if c != nil && c.subagent != nil && c.subagent.handler != nil && c.subagent.handler.client != nil {
+		return c.subagent.handler.client
+	}
+	return &http.Client{}
+}
+
+// codingAdvisorOwnerID is the session owner the review slot is pinned for.
+func (c *codingSubAgentCallbacks) codingAdvisorOwnerID() string {
+	if c == nil || c.subagent == nil {
+		return ""
+	}
+	if c.subagent.permissionOwnerID != "" {
+		return strings.TrimSpace(c.subagent.permissionOwnerID)
+	}
+	if c.subagent.loopCtx != nil {
+		return strings.TrimSpace(c.subagent.loopCtx.UserID)
+	}
+	return ""
+}
+
+// codingAdvisorReserveCall claims one advisor slot for this turn.
+func (c *codingSubAgentCallbacks) codingAdvisorReserveCall() bool {
+	if c == nil {
+		return false
+	}
+	c.advisorMu.Lock()
+	defer c.advisorMu.Unlock()
+	if c.advisorCalls >= codingAdvisorMaxCallsPerTurn {
+		return false
+	}
+	c.advisorCalls++
+	return true
+}
+
+// codingAdvisorRecordAdvice keeps the latest advice so the next consultation
+// can ask the advisor to follow up on it.
+func (c *codingSubAgentCallbacks) codingAdvisorRecordAdvice(advice string) {
+	if c == nil {
+		return
+	}
+	advice = strings.TrimSpace(advice)
+	if advice == "" {
+		return
+	}
+	c.advisorMu.Lock()
+	defer c.advisorMu.Unlock()
+	c.advisorLastAdvice = advice
+}
+
+// codingAdvisorPreviousAdvice is the advice the main model already received.
+func (c *codingSubAgentCallbacks) codingAdvisorPreviousAdvice() string {
+	if c == nil {
+		return ""
+	}
+	c.advisorMu.Lock()
+	defer c.advisorMu.Unlock()
+	return c.advisorLastAdvice
+}
+
+// codingAdvisorRequirement quotes the confirmed task: what the user asked for.
+func (c *codingSubAgentCallbacks) codingAdvisorRequirement() string {
+	if c == nil || c.task == nil {
+		return ""
+	}
+	var b strings.Builder
+	if title := strings.TrimSpace(c.task.Title); title != "" {
+		b.WriteString(title)
+		b.WriteString("\n")
+	}
+	if desc := strings.TrimSpace(c.task.Description); desc != "" {
+		b.WriteString(desc)
+		b.WriteString("\n")
+	}
+	if summary := codingPromptChannelText(c.reqCtx, 1200); summary != "" {
+		b.WriteString("\n用户原话摘要：\n")
+		b.WriteString(summary)
+		b.WriteString("\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// codingAdvisorGoal is the plan side of the payload: what the task must
+// satisfy and which files it expects to touch.
+func (c *codingSubAgentCallbacks) codingAdvisorGoal() string {
+	if c == nil || c.task == nil {
+		return ""
+	}
+	var b strings.Builder
+	if len(c.task.AcceptanceCriteria) > 0 {
+		b.WriteString("验收标准：\n")
+		for _, item := range c.task.AcceptanceCriteria {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			b.WriteString("- " + item + "\n")
+		}
+	}
+	if len(c.task.Files) > 0 {
+		b.WriteString("预期涉及文件：" + strings.Join(c.task.Files, "、") + "\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// codingAdvisorChanges summarizes what the main model changed so far.
+func (c *codingSubAgentCallbacks) codingAdvisorChanges() string {
+	if c == nil {
+		return ""
+	}
+	var b strings.Builder
+	if stat := c.getDiffStat(); stat != nil && stat.FilesChanged > 0 {
+		b.WriteString(stat.Summary())
+		b.WriteString("\n")
+		for _, file := range stat.FileStats {
+			if !file.HasCounts {
+				b.WriteString("- " + file.Path + "（行数未知）\n")
+				continue
+			}
+			b.WriteString(fmt.Sprintf("- %s +%d -%d\n", file.Path, file.Insertions, file.Deletions))
+		}
+	}
+	if modified := c.getFilesModified(); len(modified) > 0 {
+		b.WriteString("已修改文件：" + strings.Join(modified, "、") + "\n")
+	}
+	if created := c.getFilesCreated(); len(created) > 0 {
+		b.WriteString("新建文件：" + strings.Join(created, "、") + "\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// codingAdvisorVerification reports what the main model actually ran and
+// observed. This is the fact base the advisor checks the plan against.
+func (c *codingSubAgentCallbacks) codingAdvisorVerification() string {
+	if c == nil {
+		return ""
+	}
+	var b strings.Builder
+	commands := c.getCommandsRun()
+	if len(commands) == 0 {
+		b.WriteString("本回合还没有执行命令。\n")
+	} else {
+		b.WriteString("已执行命令：\n")
+		for _, cmd := range commands {
+			status := "失败"
+			if cmd.Succeeded {
+				status = "成功"
+			}
+			b.WriteString(fmt.Sprintf("- %s → %s\n", compactSubAgentSearchText(cmd.Command), status))
+		}
+	}
+	if read := c.getFilesRead(); len(read) > 0 {
+		b.WriteString(fmt.Sprintf("已读取文件 %d 个。\n", len(read)))
+	}
+	return strings.TrimSpace(b.String())
+}

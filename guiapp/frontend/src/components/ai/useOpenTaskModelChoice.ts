@@ -588,6 +588,17 @@ export function useOpenTaskModelChoice(args: {
             : `${localizeText(lang, "This task", "本任务", "本任務")}${pair ? ` · ${pair}` : ""}`;
     const codingVisible = settled && (!!codingOverride || !!choice?.codingFollows || !!choice?.codingProviderId || !!choice?.codingModel);
     const codingDiffers = !!codingModel && !codingFollows && !taskModelPairEqual(codingProviderId, codingModel, providerId, model);
+    // The advisor runs on the review slot. A coding pair that equals the
+    // review pair means the advisor answers with the very model this turn
+    // already uses, so it cannot add an independent view.
+    // The identity is the exact provider + model id, because that is what the
+    // backend compares. A band-tolerant comparison would report two different
+    // models of one family as "the same model" and the backend would then
+    // contradict the menu.
+    const codingSameAsReview = codingFollows
+        || (!!codingModel
+            && String(codingProviderId || providerId).trim() === String(providerId).trim()
+            && String(codingModel).trim() === String(model).trim());
     const codingSuffix = codingChipSuffix(
         codingProviderId,
         codingProvider?.name || choice?.codingProviderName || "",
@@ -597,6 +608,7 @@ export function useOpenTaskModelChoice(args: {
     const label = codingVisible && codingDiffers ? [reviewLabel, codingSuffix].filter(Boolean).join(" · ") : reviewLabel;
     const coding = codingVisible ? {
         follows: codingFollows,
+        sameAsReview: codingSameAsReview,
         providerId: codingProviderId,
         providerName: codingProvider?.name || choice?.codingProviderName || "",
         model: codingModel,

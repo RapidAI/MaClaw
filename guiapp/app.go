@@ -9537,6 +9537,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.SetCodingQualityGateEnabled(v)
+		case "coding_advisor_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetCodingAdvisorEnabled(v)
 		case "acp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

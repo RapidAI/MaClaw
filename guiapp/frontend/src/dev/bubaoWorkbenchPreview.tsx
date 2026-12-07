@@ -50,7 +50,7 @@ function seedPreviewBoard() {
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '把知识库同步脚本跑一遍，确认新增的验证用例都通过',
-                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '知识库同步脚本',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '知识库同步脚本',
             },
             path: 'D:/work/tasks/kb', status: '进行中', ago: 8 * 60 * 60 * 1000,
             files: [
@@ -61,35 +61,35 @@ function seedPreviewBoard() {
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '补一条校验用例，覆盖重复导入的场景',
-                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '补充校验用例',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '补充校验用例',
             },
             path: 'D:/work/tasks/kb', status: '待处理', ago: 25 * 60 * 1000,
         },
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '把上一次的同步步骤跑完',
-                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: '同步步骤收尾',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '同步步骤收尾',
             },
             path: 'D:/work/tasks/kb', status: '已完成', ago: 2 * 24 * 60 * 60 * 1000,
         },
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '排查 bot 7 的网络连接问题',
-                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: 'bot 7 网络排查',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: 'bot 7 网络排查',
             },
             path: 'D:/work/tasks/bot7', status: '进行中', ago: 3 * 60 * 60 * 1000,
         },
         {
             plan: {
                 kind: 'schedule', needsConfirm: false, goal: '每天整理周报', hostAuthored: false,
-                reply: '', mode: 'chat', location: '', name: '每天整理周报', hour: 8, minute: 30,
+                reply: '', mode: 'chat', location: '', place: 'local', name: '每天整理周报', hour: 8, minute: 30,
             },
             status: '待处理', ago: 60 * 60 * 1000,
         },
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '把 GUI 样式整理一遍，收敛重复的规则',
-                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', name: 'GUI 样式整理',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: 'GUI 样式整理',
             },
             path: 'D:/work/tasks/gui', status: '已完成', ago: 26 * 60 * 60 * 1000,
         },
