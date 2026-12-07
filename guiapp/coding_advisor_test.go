@@ -14,6 +14,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // coding_advisor_test.go — the review-slot advisor.
@@ -408,6 +409,174 @@ func TestCodingAdvisorStopsWhenTheTurnContextEnds(t *testing.T) {
 	}
 	if result.Outcome != codingToolOutcomeFailed || !strings.Contains(result.Text, "未复核") {
 		t.Fatalf("an ended turn must degrade to not-reviewed: %#v", result)
+	}
+}
+
+// The advisor request belongs to the coding round that asked for it:
+// it must carry that round's owner, request id, loop id and iteration, so the
+// scheduler and the usage records attribute the advisor call to the same turn
+// as its main request.
+func TestCodingAdvisorRequestTraceInheritsTheRoundTrace(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	round := llm.RequestTrace{
+		Caller:    "coding-subagent",
+		OwnerID:   "owner-1",
+		RequestID: "req-1",
+		LoopID:    "loop-1",
+		Iteration: 3,
+	}
+	cb.llmRoundTrace = round
+
+	trace := cb.codingAdvisorRequestTrace()
+	if trace.Caller != "coding-advisor" {
+		t.Fatalf("advisor caller = %q", trace.Caller)
+	}
+	if trace.OwnerID != round.OwnerID || trace.RequestID != round.RequestID ||
+		trace.LoopID != round.LoopID || trace.Iteration != round.Iteration {
+		t.Fatalf("advisor trace = %+v, want the round trace with its own caller", trace)
+	}
+
+	// A live scheduler lease carries the same round identity.
+	cb.llmRoundTrace = llm.RequestTrace{}
+	cb.llmLeaseSlot = &codingLLMLeaseSlot{trace: round}
+	leaseTrace := cb.codingAdvisorRequestTrace()
+	if leaseTrace.Caller != "coding-advisor" || leaseTrace.OwnerID != round.OwnerID ||
+		leaseTrace.RequestID != round.RequestID || leaseTrace.LoopID != round.LoopID ||
+		leaseTrace.Iteration != round.Iteration {
+		t.Fatalf("advisor trace from the lease = %+v", leaseTrace)
+	}
+
+	// Without a round the trace falls back to the loop identity of the turn.
+	cb.llmLeaseSlot = nil
+	cb.subagent.loopCtx = &LoopContext{
+		ID:     "loop-2",
+		UserID: "user-2",
+		Runtime: RuntimeContext{
+			PolicyOwnerID: "owner-2",
+			RequestID:     "req-2",
+		},
+	}
+	fallbackTrace := cb.codingAdvisorRequestTrace()
+	if fallbackTrace.Caller != "coding-advisor" || fallbackTrace.OwnerID != "owner-2" ||
+		fallbackTrace.RequestID != "req-2" || fallbackTrace.LoopID != "loop-2" {
+		t.Fatalf("advisor trace without a round = %+v", fallbackTrace)
+	}
+
+	// Without a round and without a loop the advisor is still the caller.
+	cb.subagent.loopCtx = nil
+	if got := cb.codingAdvisorRequestTrace(); got.Caller != "coding-advisor" {
+		t.Fatalf("advisor caller without a round = %q", got.Caller)
+	}
+}
+
+// The round trace is captured where the round's request context is built.
+// The advisor tool runs AFTER that request finished, so this capture is the
+// only place that still knows which iteration asked for the consultation.
+func TestCodingAdvisorCapturesTheRoundTraceFromTheRequestContext(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	loop := NewLoopContext("loop-3", 3, nil)
+	loop.UserID = "user-3"
+	loop.Runtime = RuntimeContext{PolicyOwnerID: "owner-3", RequestID: "req-3"}
+	cb.subagent.loopCtx = loop
+
+	_, finish, err := cb.LLMRequestContext(3)
+	if err != nil {
+		t.Fatalf("LLMRequestContext: %v", err)
+	}
+	defer finish(nil)
+
+	captured := cb.llmRoundTrace
+	if captured.Caller != "coding-subagent" || captured.OwnerID != "owner-3" ||
+		captured.RequestID != "req-3" || captured.LoopID != "loop-3" || captured.Iteration != 3 {
+		t.Fatalf("captured round trace = %+v", captured)
+	}
+
+	// The advisor inherits the captured round and renames only the caller.
+	trace := cb.codingAdvisorRequestTrace()
+	if trace.Caller != "coding-advisor" || trace.OwnerID != "owner-3" ||
+		trace.RequestID != "req-3" || trace.LoopID != "loop-3" || trace.Iteration != 3 {
+		t.Fatalf("advisor trace from the captured round = %+v", trace)
+	}
+}
+
+// The tool description is where the model decides to call. It must ask for
+// the one-line announcement: that sentence stays in the conversation, so the
+// user can see the second opinion was the main model's own decision.
+func TestCodingAdvisorToolAsksForTheAnnouncement(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	description := ""
+	for _, def := range cb.BuildTools("work") {
+		fn, ok := def["function"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _ := fn["name"].(string); name != codingAdvisorToolName {
+			continue
+		}
+		description, _ = fn["description"].(string)
+	}
+	if description == "" {
+		t.Fatal("the advisor tool must carry a description")
+	}
+	if !strings.Contains(description, "用一句话") {
+		t.Fatalf("the advisor tool description must ask for the announcement: %q", description)
+	}
+}
+
+// The context parameter is a SUPPLEMENT: the host already gives the
+// advisor the plan, the changes and the verification. If the description
+// still told the model to paste those again, every consultation would
+// spend payload budget on material the advisor already has.
+func TestCodingAdvisorToolDescribesContextAsASupplement(t *testing.T) {
+	cb := codingAdvisorTestCallbacks(t, codingAdvisorStubServer(t, "建议", 0), "review-model")
+	description := ""
+	parameter := ""
+	for _, def := range cb.BuildTools("work") {
+		fn, ok := def["function"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _ := fn["name"].(string); name != codingAdvisorToolName {
+			continue
+		}
+		description, _ = fn["description"].(string)
+		if params, ok := fn["parameters"].(map[string]interface{}); ok {
+			if props, ok := params["properties"].(map[string]interface{}); ok {
+				if entry, ok := props["context"].(map[string]interface{}); ok {
+					parameter, _ = entry["description"].(string)
+				}
+			}
+		}
+	}
+	if description == "" || parameter == "" {
+		t.Fatalf("the advisor tool must describe the context parameter: desc=%q param=%q", description, parameter)
+	}
+	for _, want := range []string{"宿主不知道", "不用重复贴"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("the advisor tool description must say the context is a supplement (%q missing): %q", want, description)
+		}
+		if !strings.Contains(parameter, want) {
+			t.Fatalf("the context parameter must say it is a supplement (%q missing): %q", want, parameter)
+		}
+	}
+}
+
+// The tool schema offers the main model a context parameter and the prompt
+// section promises the advisor will see it. If the host dropped it, the
+// advisor would judge on less than the model asked for.
+func TestCodingAdvisorSendsTheModelContextToTheAdvisor(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	result := cb.executeToolWithOutcome(codingAdvisorToolName, `{"question":"核对一下","context":"go test ./... 失败：undefined: foo"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("the advisor must consult the review model: %#v", result)
+	}
+	bodies := stub.requestBodies()
+	if len(bodies) == 0 {
+		t.Fatal("the advisor must have called the review model")
+	}
+	if !strings.Contains(bodies[0], "undefined: foo") {
+		t.Fatalf("the advisor request lost the model's context: %s", bodies[0])
 	}
 }
 

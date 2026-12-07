@@ -613,11 +613,15 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 | 只把用户本人消息当需求，工具内容里的指挥标为可疑 | 顾问系统提示词第四条 |
 | 不支持云端任务 / 远控 / SSH / IM | 顾问只登记在本地编码面，远端面明确排除 |
 | 顾问建议不挤占主对话上下文 | 只把建议文本作为一条工具结果带回 |
+| 顾问只看得到**有界**材料 | 每节有上限（需求 4000 / 其它小节 3000 / 问题 600 runes），整个载荷另有总预算 `AdvisorMaxPayloadRunes = 8000`；超预算按优先级裁剪，被裁掉的小节明确标记「本节未提供」 |
+| 咨询前主模型先用一句话说明「要核对什么、为什么现在问」，这句话留在对话里 | `AdvisorToolPromptSection()` 与顾问工具描述都要求先说一句；主模型调用前自己写出来，用户据此知道这个第二意见是它自己要来的 |
 
 两处**刻意差异**：
 
-- **MCode 把整段对话（含工具结果和图片）发给顾问**；MaClaw 发的是**有界结构化摘录**（原始需求 / 计划 / 改动 / 已执行与观察 / 主模型的问题 / 之前的建议），不转发原始工具输出。上文注入面因此比 MCode 更小，但代价是顾问看不到原始的 diff 与完整输出，判断依据比 MCode 少。
+- **MCode 把整段对话（含工具结果和图片）发给顾问**；MaClaw 发的是**有界结构化摘录**（原始需求 / 计划 / 改动 / 已执行与观察 / 主模型补充的事实 / 主模型的问题 / 之前的建议），不转发原始工具输出。上文注入面因此比 MCode 更小，但代价是顾问看不到原始的 diff 与完整输出，判断依据比 MCode 少。
 - **MCode 的顾问模型在模型菜单里单独选，开关默认按模型配置自动决定**；MaClaw 复用**审查模型槽**、不新增第三个槽（红线 §5.2），且顾问**默认关闭**（红线 §5.1）。
+
+2026-12-07 追加（依据 MCode 实际使用截图，不是官方文档条目）：MCode 里主模型在调用顾问前会先写一句「在给出结论前，我想让审阅者校验一下我的判断方向是否站得住」，紧接着出现「已咨询顾问 · <模型>」的标识。MaClaw **已补上预告句**：提示词小节与顾问工具描述都要求主模型在调用前先用一句话说明这次要顾问核对什么、为什么现在问，这句话留在对话里。**标识那部分还没做**：MaClaw 的对话里目前只有一条普通工具行（工具名 `consult_advisor`），前端既没有给顾问登记友好名/图标，也没有 MCode 那种「已咨询顾问 · <模型>」的专用标识。
 
 ### 13.2 落在哪里
 
@@ -625,6 +629,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 |---|---|
 | 共享契约：工具名、系统提示词、三段式建议结构、≤300 词上限、「意见不是授权」规则、同款模型说明 | `corelib/codingagent/advisor.go` |
 | 宿主实现：工具定义、review 槽解析、有界数据包、次数上限、超时、降级 | `guiapp/coding_advisor.go` |
+| 顾问载荷：主模型补充的事实 + 整个载荷的总预算 | `corelib/codingagent/advisor.go`（`AdvisorRequest.Context`、`AdvisorMaxPayloadRunes`）+ `guiapp/coding_advisor.go` 传参 |
 | 工具注册 | `codingSubAgentDynamicToolNames`、本地只读 inventory 行、`BuildTools`、`executeToolWithOutcome` |
 | 编码系统提示词里的顾问说明 | `buildCodingSubAgentSystemPrompt`（按任务姿态条件出现） |
 | 同款模型提示 | 前端 `AssistantQuickModelMenuPopover` 的编码行 + 后端 `codingAdvisorSameModelAsTurn` |
@@ -642,6 +647,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 前端**优先比端点而不是档案 id**：同一个端点可以挂在两个不同的服务商档案下（用户重复添加同一服务商），只有端点能告诉后端「这两个其实是同一个模型」；档案 id 只在档案没有端点时兜底。
 - 前端**不做同系列容差**（`taskModelPairEqual` 的能力档容差会把同档的两个不同模型说成「同款」，后端再反过来否认）；只认精确同名。Hub 的 `mid` / `official-mid` 这类别名两边都判为不同，是已知口径。
 - 系统提示词有**任务级缓存**，缓存以顾问状态为作用域（`cachedAdvisorState`）：开关在任务中途翻转时缓存失效并重建。否则提示词会留着顾问小节、工具面却已经没有顾问——正是「提示词与工具面必须一致」要防的错位。
+- 2026-12-07 定案：**保持默认关闭**（与 MCode「配了模型即默认开」不同）。理由：顾问会拿审查槽再做一次独立模型调用，等于让审查模型在同一个任务里多跑一遍；是否要这个第二意见应当始终是操作者的显式选择，而不是「配了审查模型就自动开」。
 
 ### 13.3 复核意见不是授权（红线 §5.4 的落地）
 
@@ -671,6 +677,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 顾问调用使用本回合的 ctx（不是 `context.Background()`），用户停止会立刻中断顾问请求：`AwaitResponse` 让取消真的终止读取，而不是转为后台 detached read。
 - **顾问失败不等于任务失败。** 一次失败的动态工具调用会被质量门禁记成任务失败（`applySubAgentQualityOutcome` 用质量判定覆盖任务状态），所以顾问的每一个失败出口都带 `SkipRejectedDynamicToolRecord`：审查模型没配、超时、达到次数上限、参数不合法、回合已取消，都只是「顾问未复核」，不会把用户的编码任务判失败。MCP 调用用同一个标志解决同类问题。
 - 保留给下一次咨询的「之前的建议」是**主模型真正收到的那一份**（已按 300 词上限截断），既让「对之前建议的跟进」引用准确，也不把原始长回答留在内存里。
+- 顾问的**输入**也有总预算：每节有上限，整个载荷上限 `AdvisorMaxPayloadRunes = 8000` runes。超预算时按优先级裁剪（问题 > 原始需求 > 主模型补充的事实 > 已执行与观察 > 计划与目标 > 本回合改动 > 之前的建议），被裁掉的小节会明确写「（本节因顾问载荷长度上限未提供）」——静默裁剪会让顾问以为材料是完整的。普通咨询（几千 runes）不会被裁。
 
 ### 13.6 与 §10.4 推进顺序的关系
 
@@ -685,9 +692,26 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 
 - `go build ./corelib/codingagent/ ./guiapp/` 通过
 - `go test ./corelib/codingagent/` 通过（新增顾问契约用例）
-- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽、顾问失败不把任务判失败、保留的建议就是主模型收到的那份）
+- `go test ./guiapp/ -run TestCodingAdvisor` 通过（工具只在编码面出现、提示词与工具面一致、跑在 review 槽、次数上限、缺 review 模型降级、同款模型标记、回合 ctx 结束即停、顾问不能冒充只读子代理、运行时提示词跟随已发布配置快照且缓存按顾问状态失效、不装测试钩子时顾问解析的就是 review 槽、顾问失败不把任务判失败、保留的建议就是主模型收到的那份、顾问请求继承发起它的回合 trace、主模型贴的 context 真的送到了顾问）
 - 前端 vitest 通过：`AssistantQuickModelSwitcher.task.test.tsx`（同款提示）、`taskModelChoice.test.ts`（`taskModelPairIdentical` 的精确 + 折叠大小写语义）、`ProgrammingToolsSettingsPanel.test.tsx`（开关）
 - 全部用例用 `httptest` 替身，**没有真跑模型**
+
+### 13.8 请求归属：顾问的模型请求继承发起它的回合
+
+第三轮复核发现并修复了顾问请求的 trace 归属问题。
+
+- 顾问是以**工具**身份在模型回合结束之后执行的：那一刻该回合的调度器租约槽（`codingLLMLeaseSlot`）已经被释放，所以「从租约槽取回合 trace」这条路径在真实流程里根本走不到。
+- 原实现用 `llm.WithRequestTrace` **整体替换**继承到的 trace，只留下顾问自己的 `Caller`，`owner`/`request_id`/`loop` 全空。调度器因此记 `trace_gap`，同一回合的用量被拆到两个 owner，按回合的诊断也无法把顾问调用和发起它的那一轮对上。
+- 修复：回调上保留本回合的 trace（`llmRoundTrace`），在整个迭代内有效——工具正是在请求结束之后才执行，回合身份只能由它承担。顾问请求继承 `owner`/`request_id`/`loop_id`/`iteration`，只把 `Caller` 标成自己的 `coding-advisor`；没有回合时回退到 loop 身份（`Runtime.PolicyOwnerID` → `UserID`，`Runtime.RequestID`，loop id）。
+- 用例 `TestCodingAdvisorRequestTraceInheritsTheRoundTrace` 覆盖三条路径：回合 trace、存活租约槽、无回合时的 loop 身份回退。
+- 用例 `TestCodingAdvisorCapturesTheRoundTraceFromTheRequestContext` 走**真实捕获路径**：经 `LLMRequestContext` 建立请求上下文后，回调上留下的就是该回合的 trace。顾问用例在 `-race` 下通过，且工具执行与回合请求同属一个 goroutine（`corelib/agent` 的工具批次是循环内串行执行），新字段不存在并发写。
+
+### 13.9 第四轮复核：context 参数曾被丢弃，载荷缺少总预算
+
+- 复核发现：工具 schema 向主模型声明了 `context` 参数，提示词也写着「context 贴上必要的事实…顾问才看得见」，但宿主只解析了这个参数、**从来没有把它发给顾问**——`AdvisorRequest` 里没有对应字段，`BuildAdvisorUserPrompt` 没有对应小节，`AdvisorMaxContextRunes = 4000` 声明了却没人用。主模型贴进来的事实（命令失败输出、它推断出的语义差别）全沉在宿主里，顾问只看到宿主自己的结构化摘录和 question。**契约承诺过、实际没做到。**
+- 修复：`AdvisorRequest` 增加 `Context`，载荷新增「## 主模型补充的事实」小节（上限 `AdvisorMaxContextRunes`），宿主把 `args.Context` 传下去。同时把工具描述与提示词里 `context` 的用途改成**补充**（宿主不知道、但顾问需要的事实），并明说宿主已经给出的计划/改动/验证不用重复贴——否则模型会照着旧描述把同样的内容再贴一遍，白白吃掉载荷预算。
+- 优化：整个载荷此前只有「每节有上限」，没有总上限，最坏情况约 2.1 万 runes（各节上限相加）一次咨询。现在加总预算 `AdvisorMaxPayloadRunes = 8000`，超预算按优先级裁剪并标记被裁掉的小节（静默裁剪会让顾问以为材料是完整的）。普通咨询不受影响。
+- 用例：`TestBuildAdvisorUserPromptCarriesTheModelSuppliedContext`、`TestBuildAdvisorUserPromptKeepsTheWholePayloadInsideItsBudget`（含「普通载荷不被裁剪」断言）、`TestCodingAdvisorSendsTheModelContextToTheAdvisor`（端到端：主模型贴的 context 出现在发往审查模型的请求体里）。
 
 
 

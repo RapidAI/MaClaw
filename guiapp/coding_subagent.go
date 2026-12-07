@@ -1421,6 +1421,12 @@ type codingSubAgentCallbacks struct {
 	// round. RunLoop parks it during backoff so a sleeping retry does not
 	// keep background model work blocked, then resumes it before the next send.
 	llmLeaseSlot *codingLLMLeaseSlot
+	// llmRoundTrace is the trace of the model round that is running now. The
+	// tools of an iteration run AFTER that round's request finished, so the
+	// lease slot is released by then. The round identity is kept here for the
+	// whole iteration: a tool that spends a model slot (the review-slot
+	// advisor) can then report itself under the round that asked for it.
+	llmRoundTrace llm.RequestTrace
 	// llmReplanRevision is the host-owned revision of the newest steering that
 	// TransformConversation has already incorporated. RunLoop uses it to cancel
 	// a stale request and emit the unique steered disposition for its surface.
@@ -1623,6 +1629,13 @@ func (c *codingSubAgentCallbacks) LLMRequestContext(iteration int) (context.Cont
 	}
 	if c != nil {
 		c.llmLeaseSlot = codingLLMLeaseSlotFrom(ctx)
+		// The round identity outlives the request: the tools of this
+		// iteration run after the request finished and its lease slot is
+		// released. Keep the trace so a tool that spends a model slot can
+		// still report itself under the round that asked for it.
+		if trace, ok := llm.RequestTraceFromContext(ctx); ok {
+			c.llmRoundTrace = trace
+		}
 	}
 	return ctx, func(err error) {
 		if c != nil {

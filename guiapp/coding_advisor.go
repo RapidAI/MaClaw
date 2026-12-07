@@ -169,7 +169,7 @@ func codingAdvisorPromptAllowed(task *TaskItem, reqCtx string, opts []codingSyst
 func buildCodingAdvisorToolDefinition() map[string]interface{} {
 	return buildToolDef(
 		codingAdvisorToolName,
-		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。question 必填，写清楚要核对什么；context 可选，贴上必要的事实（目标、改动文件行数、已执行的验证与输出）。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
+		"请顾问模型复核当前回合。顾问跑在审查模型上，只读到你写在这里的内容：不读文件、不跑命令、不解锁任何写权限。它的意见是建议，不是授权，也不能替代你自己的验证证据。调用前先用一句话在对话里说明你要核对什么、为什么现在问。question 必填，写清楚要核对什么；context 可选，贴宿主不知道、但顾问需要的事实（例如命令失败输出、你推断出的语义差别）；宿主已经给出的计划、改动与已执行的验证不用重复贴。本任务的调用次数有上限，顾问不可用时它只会回一句「未复核」。",
 		map[string]interface{}{
 			"question": map[string]interface{}{
 				"type":        "string",
@@ -177,7 +177,7 @@ func buildCodingAdvisorToolDefinition() map[string]interface{} {
 			},
 			"context": map[string]interface{}{
 				"type":        "string",
-				"description": "可选。顾问需要的事实：目标、改动文件行数、已执行的验证与输出。",
+				"description": "可选。宿主不知道、但顾问需要的事实：命令失败输出、你推断出的语义差别等。宿主已提供的计划、改动与验证不用重复贴。",
 			},
 		},
 		nil,
@@ -271,6 +271,7 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 		Plan:           c.codingAdvisorGoal(),
 		Changes:        c.codingAdvisorChanges(),
 		Verification:   c.codingAdvisorVerification(),
+		Context:        args.Context,
 		Question:       args.Question,
 		PreviousAdvice: c.codingAdvisorPreviousAdvice(),
 		SameModel:      sameModel,
@@ -346,6 +347,54 @@ func codingAdvisorSameModelAsTurn(advisor, turn corelib.MaclawLLMConfig) bool {
 	return strings.EqualFold(strings.TrimSpace(advisor.Model), strings.TrimSpace(turn.Model))
 }
 
+// codingAdvisorRequestTrace mirrors the request trace of the coding round
+// that asked for the consultation.
+//
+// The advisor runs as a tool inside a coding round, so its model request must
+// carry that round's owner, request id, loop id and iteration. Without them
+// the scheduler splits one turn's usage across two owners, logs a trace gap,
+// and the per-turn diagnostics cannot correlate the advisor call with the
+// turn that made it. Only the caller name is the advisor's own.
+func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
+	trace := llm.RequestTrace{Caller: "coding-advisor"}
+	if c == nil || c.subagent == nil {
+		return trace
+	}
+	// The round trace is the identity of the model round that is running
+	// now. The advisor tool executes AFTER that round's request finished, so
+	// the scheduler lease slot is already released by then; the round trace is
+	// what still names the owner, the request, the loop and the iteration.
+	if inherited := c.llmRoundTrace; strings.TrimSpace(inherited.Caller) != "" {
+		trace = inherited
+		trace.Caller = "coding-advisor"
+		return trace
+	}
+	if slot := c.llmLeaseSlot; slot != nil {
+		slot.mu.Lock()
+		inherited := slot.trace
+		slot.mu.Unlock()
+		if strings.TrimSpace(inherited.Caller) != "" {
+			trace = inherited
+			trace.Caller = "coding-advisor"
+			return trace
+		}
+	}
+	// No round at all (the advisor ran outside a model round): fall back to
+	// the loop identity, which is the same source the round trace uses.
+	if loopCtx := c.subagent.loopCtx; loopCtx != nil {
+		trace.OwnerID = strings.TrimSpace(loopCtx.Runtime.PolicyOwnerID)
+		if trace.OwnerID == "" {
+			trace.OwnerID = strings.TrimSpace(loopCtx.UserID)
+		}
+		trace.RequestID = strings.TrimSpace(loopCtx.Runtime.RequestID)
+		trace.LoopID = strings.TrimSpace(loopCtx.ID)
+	}
+	if strings.TrimSpace(trace.OwnerID) == "" {
+		trace.OwnerID = c.codingAdvisorOwnerID()
+	}
+	return trace
+}
+
 // callCodingAdvisor runs one bounded advisor call. The request context is the
 // turn context, so a user cancellation aborts the advisor instead of leaving
 // it running behind the user's back; AwaitResponse makes that cancellation
@@ -355,8 +404,7 @@ func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig,
 	defer cancelParent()
 	ctx, cancel := context.WithTimeout(parent, codingAdvisorTimeout)
 	defer cancel()
-	ownerID := c.codingAdvisorOwnerID()
-	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "coding-advisor", OwnerID: ownerID})
+	ctx = llm.WithRequestTrace(ctx, c.codingAdvisorRequestTrace())
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": codingagent.AdvisorSystemPrompt()},
 		map[string]string{"role": "user", "content": payload},

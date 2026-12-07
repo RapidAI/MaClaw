@@ -2,6 +2,7 @@ package codingagent
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -37,6 +38,16 @@ const (
 	// AdvisorMaxSectionRunes bounds the plan/change/verification sections the
 	// host renders from its own bookkeeping.
 	AdvisorMaxSectionRunes = 3000
+	// AdvisorMaxPayloadRunes bounds the WHOLE payload the advisor reads. The
+	// per-section bounds keep one section from dominating; this one bounds
+	// the request itself, so a single consultation can never turn into a
+	// context dump. The main model's own context is the most likely source
+	// of bloat (it may quote a log), so the total has to be bounded too.
+	AdvisorMaxPayloadRunes = 8000
+	// advisorPayloadDroppedMarker tells the advisor that a section exists
+	// but did not fit the budget. A silent cut would let the advisor judge
+	// completeness on material it never saw.
+	advisorPayloadDroppedMarker = "（本节因顾问载荷长度上限未提供）"
 )
 
 // AdvisorRequest is the bounded payload a host hands to the advisor.
@@ -52,6 +63,13 @@ type AdvisorRequest struct {
 	Changes string
 	// Verification is what the main model actually ran and observed.
 	Verification string
+	// Context is the main model's own extra material for this consultation:
+	// the facts it believes the advisor must see (a failure output, a
+	// semantic difference it reasoned about). The tool schema offers it to
+	// the model, so the host must deliver it: a promised parameter that is
+	// silently dropped makes the advisor judge on less than the model asked
+	// for.
+	Context string
 	// Question is the main model's own question for the advisor.
 	Question string
 	// PreviousAdvice is the advice the main model already received this turn.
@@ -91,60 +109,176 @@ func AdvisorSystemPrompt() string {
 // AdvisorToolPromptSection is the block a host adds to the main model's
 // system prompt so the model knows the advisor exists and when to use it.
 // The four moments are the reference advisor's own triggers.
+//
+// The section also asks for the announcement the reference advisor makes
+// before it calls: the main model says in one line what it wants checked and
+// why it asks now, and that sentence stays in the conversation. The
+// announcement is not a ceremony and not an extra step. It is what makes the
+// second opinion visible as the main model's own decision instead of host
+// machinery the user cannot explain.
 func AdvisorToolPromptSection() string {
 	return `## 顾问（consult_advisor）
 - 在四个时机考虑调用顾问：动手前、卡住时、准备换方向时、认为完成时。是否调用由你自己判断，不必每次都调。
 - 顾问跑在「审查模型」槽上，只读到你交给它的对话摘录。它不读文件、不跑命令、不解锁任何写权限。
-- 调用时把问题写清楚：question 说明你想让它核对什么，context 贴上必要的事实（计划摘要、改动文件行数、已执行的验证与输出）。问题写在对话里，顾问才看得见。
+- 调用前先用一句话说明这次要顾问核对什么、为什么现在问，把这句话留在对话里。用户据此知道这个第二意见是你自己要来的，不是宿主加的流程。一句话即可，说完再调用。
+- 调用时把问题写清楚：question 说明你想让它核对什么，context 贴上宿主不知道、但顾问需要的事实（例如命令失败输出、你推断出的语义差别）。计划、改动和已执行的验证宿主已经给了，不用重复贴。问题写在对话里，顾问才看得见。
 - 顾问的意见只是建议，不是授权，也不能替代验证证据。是否采纳由你决定，实际动作仍由你完成。
 - 本任务的调用次数有上限。顾问不可用时它只会回一句「未复核」，此时按自己的判断继续推进，不要反复重试。
 `
 }
 
+// advisorPayloadSection is one block of the advisor payload.
+//
+// order is the reading order. priority is the allocation order when the
+// payload budget runs out: the question and the requirement survive the
+// longest, the previous advice is the first thing to go.
+type advisorPayloadSection struct {
+	header   string
+	body     string
+	order    int
+	priority int
+	required bool
+	empty    string
+	dropped  bool
+}
+
 // BuildAdvisorUserPrompt renders the bounded payload the advisor reads. The
 // order matters: requirement first, then what happened, then the question.
+//
+// The whole payload is bounded as well: the per-section bounds keep one
+// section from dominating, and the total bound keeps one consultation from
+// becoming a context dump. Sections that do not fit are marked, never cut
+// silently — the advisor must know it is judging on partial material.
 func BuildAdvisorUserPrompt(req AdvisorRequest) string {
-	var b strings.Builder
-	b.WriteString("## 原始需求\n")
-	if requirement := truncateAdvisorRunes(strings.TrimSpace(req.Requirement), AdvisorMaxRequirementRunes); requirement != "" {
-		b.WriteString(requirement)
-		b.WriteString("\n")
-	} else {
-		b.WriteString("（宿主未提供原始需求）\n")
-	}
-	if plan := truncateAdvisorRunes(strings.TrimSpace(req.Plan), AdvisorMaxSectionRunes); plan != "" {
-		b.WriteString("\n## 计划与目标\n")
-		b.WriteString(plan)
-		b.WriteString("\n")
-	}
-	if changes := truncateAdvisorRunes(strings.TrimSpace(req.Changes), AdvisorMaxSectionRunes); changes != "" {
-		b.WriteString("\n## 本回合改动\n")
-		b.WriteString(changes)
-		b.WriteString("\n")
-	}
-	if verification := truncateAdvisorRunes(strings.TrimSpace(req.Verification), AdvisorMaxSectionRunes); verification != "" {
-		b.WriteString("\n## 已执行与观察\n")
-		b.WriteString(verification)
-		b.WriteString("\n")
-	}
-	if previous := truncateAdvisorRunes(strings.TrimSpace(req.PreviousAdvice), AdvisorMaxSectionRunes); previous != "" {
-		b.WriteString("\n## 之前收到的建议\n")
-		b.WriteString(previous)
-		b.WriteString("\n")
-	}
-	b.WriteString("\n## 主模型的问题\n")
-	if question := truncateAdvisorRunes(strings.TrimSpace(req.Question), AdvisorMaxQuestionRunes); question != "" {
-		b.WriteString(question)
-		b.WriteString("\n")
-	} else {
-		b.WriteString("（主模型没有给出具体问题；请按三段结构给出通用核对）\n")
+	sections := []advisorPayloadSection{
+		{
+			header:   "## 原始需求",
+			body:     truncateAdvisorRunes(req.Requirement, AdvisorMaxRequirementRunes),
+			order:    0,
+			priority: 1,
+			empty:    "（宿主未提供原始需求）",
+		},
+		{
+			header:   "## 计划与目标",
+			body:     truncateAdvisorRunes(req.Plan, AdvisorMaxSectionRunes),
+			order:    1,
+			priority: 4,
+		},
+		{
+			header:   "## 本回合改动",
+			body:     truncateAdvisorRunes(req.Changes, AdvisorMaxSectionRunes),
+			order:    2,
+			priority: 5,
+		},
+		{
+			header:   "## 已执行与观察",
+			body:     truncateAdvisorRunes(req.Verification, AdvisorMaxSectionRunes),
+			order:    3,
+			priority: 3,
+		},
+		{
+			header:   "## 主模型补充的事实",
+			body:     truncateAdvisorRunes(req.Context, AdvisorMaxContextRunes),
+			order:    4,
+			priority: 2,
+		},
+		{
+			header:   "## 之前收到的建议",
+			body:     truncateAdvisorRunes(req.PreviousAdvice, AdvisorMaxSectionRunes),
+			order:    5,
+			priority: 6,
+		},
+		{
+			header:   "## 主模型的问题",
+			body:     truncateAdvisorRunes(req.Question, AdvisorMaxQuestionRunes),
+			order:    6,
+			priority: 0,
+			required: true,
+			empty:    "（主模型没有给出具体问题；请按三段结构给出通用核对）",
+		},
 	}
 	if req.SameModel {
-		b.WriteString("\n## 顾问模型说明\n")
-		b.WriteString("顾问与本回合主模型使用同一个模型（端点与模型名相同），互补价值较弱。请在回答里点明这一点，并尽量给出与主模型不同角度的检查项。\n")
+		sections = append(sections, advisorPayloadSection{
+			header:   "## 顾问模型说明",
+			body:     "顾问与本回合主模型使用同一个模型（端点与模型名相同），互补价值较弱。请在回答里点明这一点，并尽量给出与主模型不同角度的检查项。",
+			order:    7,
+			priority: 0,
+			required: true,
+		})
 	}
-	if req.AdvisorModel != "" {
-		b.WriteString(fmt.Sprintf("\n（顾问模型：%s）\n", req.AdvisorModel))
+	notes := []string{}
+	if model := strings.TrimSpace(req.AdvisorModel); model != "" {
+		notes = append(notes, fmt.Sprintf("（顾问模型：%s）", model))
+	}
+	return renderAdvisorPayload(fitAdvisorPayload(sections, notes, AdvisorMaxPayloadRunes), notes)
+}
+
+// fitAdvisorPayload keeps the payload inside its total budget. Sections are
+// cut by priority, and a section that does not fit is marked so the advisor
+// knows the material is partial.
+func fitAdvisorPayload(sections []advisorPayloadSection, notes []string, budget int) []advisorPayloadSection {
+	if budget <= 0 {
+		return sections
+	}
+	for len([]rune(renderAdvisorPayload(sections, notes))) > budget {
+		victim := -1
+		for i, s := range sections {
+			if s.required || s.dropped || strings.TrimSpace(s.body) == "" {
+				continue
+			}
+			if victim < 0 || s.priority > sections[victim].priority {
+				victim = i
+			}
+		}
+		if victim < 0 {
+			break
+		}
+		sections[victim].body, sections[victim].dropped = shrinkAdvisorSection(sections[victim].body)
+	}
+	return sections
+}
+
+// shrinkAdvisorSection halves a section that does not fit the budget. The
+// last step replaces it with the dropped marker: the advisor must see that
+// something is missing instead of reading a truncated list as complete.
+func shrinkAdvisorSection(body string) (string, bool) {
+	runes := []rune(body)
+	if len(runes) <= len([]rune(advisorPayloadDroppedMarker)) {
+		return advisorPayloadDroppedMarker, true
+	}
+	return string(runes[:len(runes)/2]) + "…", false
+}
+
+// renderAdvisorPayload writes the sections in reading order. It is the only
+// place that decides the payload's exact shape, so the budget check and the
+// rendered text can never disagree.
+func renderAdvisorPayload(sections []advisorPayloadSection, notes []string) string {
+	ordered := make([]advisorPayloadSection, len(sections))
+	copy(ordered, sections)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].order < ordered[j].order })
+	var b strings.Builder
+	for _, s := range ordered {
+		body := strings.TrimSpace(s.body)
+		if body == "" {
+			body = s.empty
+		}
+		if body == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(s.header)
+		b.WriteString("\n")
+		b.WriteString(body)
+		b.WriteString("\n")
+	}
+	for _, note := range notes {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(note)
+		b.WriteString("\n")
 	}
 	return b.String()
 }

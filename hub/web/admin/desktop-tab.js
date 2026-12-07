@@ -12,6 +12,9 @@
   // Probe answers, keyed by service id, so the result stays under the
   // service it belongs to.
   var probeResults = {};
+  // Capability answers, keyed by service id the same way: the report of
+  // one service stays under that service.
+  var capabilityResults = {};
   // Bumped when the noVNC frame is closed, so a request still in flight does
   // not reopen a frame the admin just dismissed.
   var vncRequestSeq = 0;
@@ -141,6 +144,32 @@
       bindNodeNone: '\u4e0d\u7ed1\u5b9a\u8282\u70b9',
       nodeAddressLocked: '\u5730\u5740\u7531\u8282\u70b9\u751f\u6210\uff0c\u4e0d\u80fd\u624b\u5de5\u4fee\u6539',
       unbindNeedsRealUrl: '\u89e3\u9664\u7ed1\u5b9a\u9700\u8981\u586b\u5199\u771f\u5b9e\u4e14\u53ef\u8fbe\u7684\u670d\u52a1\u5730\u5740',
+      capTitle: '\u673a\u5668\u80fd\u529b',
+      capCheck: '\u67e5\u770b\u80fd\u529b',
+      capRefresh: '\u5237\u65b0\u80fd\u529b',
+      capLive: '\u5b9e\u65f6',
+      capStale: '\u4e0a\u6b21\u4e0a\u62a5',
+      capReading: '\u8bfb\u53d6\u4e2d\u2026',
+      capFailed: '\u8bfb\u53d6\u5931\u8d25',
+      capLinux: 'Linux \u7535\u8111',
+      capAndroidTablet: 'Android \u5e73\u677f',
+      capAndroidPhone: 'Android \u624b\u673a',
+      capDocker: 'Docker',
+      capImages: '\u955c\u50cf',
+      capADB: 'adb',
+      capBinder: 'binderfs',
+      capIsolation: '\u7528\u6237\u9694\u79bb',
+      capOn: '\u5df2\u5f00\u542f',
+      capOff: '\u672a\u5f00\u542f',
+      capOk: '\u53ef\u7528',
+      capNo: '\u4e0d\u53ef\u7528',
+      capMissingImage: '\u7f3a\u955c\u50cf',
+      capRepairImage: '\u8865\u9f50\u955c\u50cf',
+      capRepairBinder: '\u6302\u8f7d binderfs',
+      capRepairing: '\u4fee\u590d\u4e2d\u2026',
+      capRepairSent: '\u5df2\u4ea4\u7ed9\u8be5\u670d\u52a1\u5904\u7406',
+      capDetail: '\u8be6\u60c5',
+      capAt: '\u91c7\u96c6\u65f6\u95f4',
       nodeIdLabel: '\u8282\u70b9 ID'
     },
     en: {
@@ -262,6 +291,32 @@
       bindNodeNone: 'Not bound',
       nodeAddressLocked: 'The address comes from the node and cannot be edited by hand',
       unbindNeedsRealUrl: 'Unbinding a node needs a real service address the hub can reach',
+      capTitle: 'Machine capability',
+      capCheck: 'Check capability',
+      capRefresh: 'Refresh capability',
+      capLive: 'Live',
+      capStale: 'Last report',
+      capReading: 'Reading...',
+      capFailed: 'Could not read it',
+      capLinux: 'Linux computer',
+      capAndroidTablet: 'Android tablet',
+      capAndroidPhone: 'Android phone',
+      capDocker: 'Docker',
+      capImages: 'Images',
+      capADB: 'adb',
+      capBinder: 'binderfs',
+      capIsolation: 'User isolation',
+      capOn: 'On',
+      capOff: 'Off',
+      capOk: 'Available',
+      capNo: 'Not available',
+      capMissingImage: 'image missing',
+      capRepairImage: 'Fetch the image',
+      capRepairBinder: 'Mount binderfs',
+      capRepairing: 'Repairing...',
+      capRepairSent: 'The service is on it',
+      capDetail: 'Detail',
+      capAt: 'Taken at',
       nodeIdLabel: 'Node ID'
     }
   };
@@ -696,8 +751,30 @@
     mount();
     var services = api('/api/admin/desktop-services').then(function (view) {
       render(view || { servers: [], assignments: [] });
+      // What every service can do is read right away: an admin should see
+      // which device kinds it serves without asking for it first.
+      ensureCapabilities(view || { servers: [] });
     }).catch(function (err) { showToast(messageOf(err), 'error'); });
     return Promise.all([services, loadNodes()]);
+  }
+
+  // ensureCapabilities asks every service what it can do, once. The reads
+  // run together, so the list is redrawn twice: once with the services
+  // marked as reading, once with the answers.
+  function ensureCapabilities(view) {
+    var servers = (view && view.servers) || [];
+    var pending = [];
+    servers.forEach(function (server) {
+      if (!server || !server.id) return;
+      if (capabilityResults[server.id]) return;
+      capabilityResults[server.id] = { state: 'working' };
+      pending.push(server.id);
+    });
+    if (!pending.length) return;
+    renderCapabilityView();
+    Promise.all(pending.map(fetchCapability)).then(function () {
+      renderCapabilityView();
+    });
   }
 
   function showNodeBox(on) {
@@ -1106,6 +1183,144 @@
       });
   }
 
+  // capabilityKindLabel names a device kind the way the admin reads it.
+  function capabilityKindLabel(kind) {
+    var t = text();
+    switch (String(kind || '')) {
+      case 'linux':
+        return t.capLinux;
+      case 'android_tablet':
+        return t.capAndroidTablet;
+      case 'android_phone':
+        return t.capAndroidPhone;
+      default:
+        return String(kind || '');
+    }
+  }
+
+  // capabilityResultHTML is the capability report of one service: the
+  // device kinds it can serve, the images it has, and the host
+  // prerequisites that are missing. A service that cannot answer still
+  // shows what it said the last time it could.
+  function capabilityResultHTML(entry, id) {
+    var t = text();
+    if (!entry) return '';
+    if (entry.state === 'working') {
+      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-dim">'
+        + escapeHtml(t.capReading) + '</span></div>';
+    }
+    if (entry.state === 'error') {
+      return '<div class="bot-desktop-probe"><span class="bot-node-tag bot-node-tag-own">'
+        + escapeHtml(t.capFailed) + '</span> ' + escapeHtml(entry.message || t.failed) + '</div>';
+    }
+    var data = entry.data || {};
+    var caps = data.capabilities || {};
+    var parts = [];
+    // Live means the service answered just now. A stored report is what
+    // it said the last time it could.
+    parts.push('<span class="bot-node-tag' + (data.live === false ? ' bot-node-tag-dim' : '') + '">'
+      + escapeHtml(data.live === false ? t.capStale : t.capLive) + '</span>');
+    (caps.desktop_types || []).forEach(function (item) {
+      var ok = item && item.supported === true;
+      parts.push('<span class="bot-node-tag' + (ok ? '' : ' bot-node-tag-own') + '">'
+        + escapeHtml(capabilityKindLabel(item && item.type)) + '</span>');
+      if (!ok && item && item.reason) parts.push('<span>' + escapeHtml(item.reason) + '</span>');
+    });
+    var docker = caps.docker || {};
+    parts.push('<span>' + escapeHtml(t.capDocker + ': ' + (docker.ok
+      ? (docker.version || t.capOk) + (docker.arch ? ' / ' + docker.arch : '')
+      : (docker.detail || t.capNo))) + '</span>');
+    (caps.images || []).forEach(function (image) {
+      var ok = image && image.present === true;
+      parts.push('<span class="bot-node-tag' + (ok ? '' : ' bot-node-tag-own') + '">'
+        + escapeHtml(String((image && image.name) || '') + (ok ? '' : ' \u00b7 ' + t.capMissingImage)) + '</span>');
+    });
+    var adb = caps.adb || {};
+    parts.push('<span class="bot-node-tag' + (adb.available ? '' : ' bot-node-tag-own') + '">'
+      + escapeHtml(t.capADB) + '</span>');
+    if (!adb.available && adb.detail) parts.push('<span>' + escapeHtml(adb.detail) + '</span>');
+    var binder = caps.binder || {};
+    parts.push('<span class="bot-node-tag' + (binder.available ? '' : ' bot-node-tag-own') + '">'
+      + escapeHtml(t.capBinder + (binder.available && binder.path ? ' ' + binder.path : '')) + '</span>');
+    if (!binder.available && binder.detail) parts.push('<span>' + escapeHtml(binder.detail) + '</span>');
+    var isolation = caps.isolation || {};
+    parts.push('<span>' + escapeHtml(t.capIsolation + ': ' + (isolation.enabled ? t.capOn : t.capOff)) + '</span>');
+    if (caps.at) parts.push('<span>' + escapeHtml(t.capAt + ' ' + caps.at) + '</span>');
+    if (data.detail) parts.push('<span>' + escapeHtml(t.capDetail + ': ' + data.detail) + '</span>');
+    // A repair is only offered for what is actually missing. While one
+    // runs, its button says so instead of offering itself again.
+    var panel = host();
+    var repairing = panel && panel._repairing ? String(panel._repairing) : '';
+    var repairButton = function (target, label, image) {
+      var busy = repairing === String(id) + ':' + target;
+      return '<button type="button" class="btn-secondary" data-desktop-repair="' + escapeHtml(id)
+        + '" data-desktop-repair-target="' + escapeHtml(target) + '"'
+        + (image ? ' data-desktop-repair-image="' + escapeHtml(image) + '"' : '')
+        + (busy ? ' disabled' : '') + '>' + escapeHtml(busy ? t.capRepairing : label) + '</button>';
+    };
+    var repairs = '';
+    // The repair names the image that is missing: the Linux desktop image
+    // and the Android one are different pulls.
+    var missing = (caps.images || []).filter(function (image) { return image && image.present !== true; });
+    if (missing.length) repairs += repairButton('image', t.capRepairImage, String(missing[0].name || ''));
+    if (binder.available !== true) repairs += repairButton('binder', t.capRepairBinder, '');
+    if (repairs) parts.push('<span>' + repairs + '</span>');
+    return '<div class="bot-desktop-probe">' + parts.join(' ') + '</div>';
+  }
+
+  // renderCapabilityView redraws the service list with the answers the
+  // services gave.
+  function renderCapabilityView() {
+    var panel = host();
+    render(panel && panel._view ? panel._view : { servers: [], assignments: [] });
+  }
+
+  // fetchCapability asks one service what it can do and keeps the answer
+  // under that service. It never rejects: a service that cannot answer
+  // gets an error entry the panel shows.
+  function fetchCapability(id) {
+    return api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/capabilities')
+      .then(function (out) {
+        capabilityResults[id] = { state: 'done', data: out || {} };
+      })
+      .catch(function (err) {
+        capabilityResults[id] = { state: 'error', message: messageOf(err) };
+      });
+  }
+
+  // loadCapability reads one service again, at the admin's request.
+  function loadCapability(id) {
+    if (!id) return;
+    capabilityResults[id] = { state: 'working' };
+    renderCapabilityView();
+    fetchCapability(id).then(function () {
+      renderCapabilityView();
+    });
+  }
+
+  // repairService asks one service to fix what it is missing: a desktop
+  // image, or the host binderfs the Android containers need. The service
+  // works in the background, so its report is read again afterwards.
+  function repairService(id, target, image) {
+    if (!id || !target) return;
+    var panel = host();
+    if (panel) panel._repairing = id + ':' + target;
+    renderCapabilityView();
+    var body = { target: target };
+    if (image) body.image = image;
+    api('/api/admin/desktop-services/' + encodeURIComponent(id) + '/repair', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }).then(function () {
+      showToast(text().capRepairSent, 'success');
+    }).catch(function (err) {
+      showToast(messageOf(err), 'error');
+    }).then(function () {
+      if (panel) panel._repairing = '';
+      loadCapability(id);
+    });
+  }
+
   // nodeVirtualBase is the address a node-backed service answers on. It
   // never resolves on its own: the node tunnel carries it.
   function nodeVirtualBase(nodeID) {
@@ -1250,6 +1465,7 @@
             + escapeHtml(pictureReasonText(server.picture_reason)) + '</span>';
         }
         var probe = probeResults[server.id] ? probeResultHTML(probeResults[server.id]) : '';
+        var capability = capabilityResultHTML(capabilityResults[server.id], server.id);
         return '<div class="bot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
           + ' <span class="bot-node-tag' + (server.owner_user_id ? ' bot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
           + nodeState
@@ -1258,8 +1474,11 @@
           + '<div>' + escapeHtml(server.base_url) + '</div>'
           + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small>'
           + probe
+          + capability
           + '</div>'
-          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-probe="' + escapeHtml(server.id) + '">' + escapeHtml(t.check) + '</button>'
+          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-capability="' + escapeHtml(server.id) + '">'
+          + escapeHtml(capabilityResults[server.id] ? t.capRefresh : t.capCheck) + '</button>'
+          + '<button type="button" class="btn-secondary" data-desktop-probe="' + escapeHtml(server.id) + '">' + escapeHtml(t.check) + '</button>'
           + '<button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(t.edit) + '</button>'
           + '<button type="button" class="btn-danger" data-desktop-delete="' + escapeHtml(server.id) + '"'
           + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button></div></div>';
@@ -1272,6 +1491,15 @@
       });
       list.querySelectorAll('[data-desktop-probe]').forEach(function (button) {
         button.addEventListener('click', function () { probeServer(button.getAttribute('data-desktop-probe')); });
+      });
+      list.querySelectorAll('[data-desktop-capability]').forEach(function (button) {
+        button.addEventListener('click', function () { loadCapability(button.getAttribute('data-desktop-capability')); });
+      });
+      list.querySelectorAll('[data-desktop-repair]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          repairService(button.getAttribute('data-desktop-repair'), button.getAttribute('data-desktop-repair-target'),
+            button.getAttribute('data-desktop-repair-image'));
+        });
       });
     }
     var select = byID('desktopServer');

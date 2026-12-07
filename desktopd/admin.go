@@ -833,31 +833,16 @@ func (a *adminServer) handleRepair(w http.ResponseWriter, r *http.Request) {
 	if !decodeMessage(w, r, "invalid repair request", &in) {
 		return
 	}
-	switch strings.TrimSpace(in.Target) {
-	case "image":
-		image := strings.TrimSpace(in.Image)
-		if image == "" {
-			image = desktop.RedroidImage
-		}
-		if image != DefaultImage && image != desktop.RedroidImage {
-			writeErr(w, http.StatusBadRequest, "only the desktop images can be repaired")
+	out, err := a.svc.Repair(r.Context(), in.Target, in.Image)
+	if err != nil {
+		if errors.Is(err, ErrInvalid) {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := a.svc.installImage(r.Context(), image); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": "image", "image": image})
-	case "binder":
-		path, err := a.svc.ensureBinderFS(r.Context())
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": "binder", "path": path})
-	default:
-		writeErr(w, http.StatusBadRequest, "target must be image or binder")
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
 	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *adminServer) handleOverview(w http.ResponseWriter, r *http.Request) {
