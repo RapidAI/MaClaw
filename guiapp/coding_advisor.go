@@ -126,6 +126,26 @@ func codingAdvisorToolAvailableForTask(task *TaskItem, reqCtx string) bool {
 	return true
 }
 
+// codingPromptAdvisorState reports whether the advisor section is part of
+// THIS surface's system prompt. It is the single answer used both when the
+// prompt is built and when the cached prompt is replayed, so the prompt and
+// the rendered tool list can never disagree.
+//
+// The uncorrelated compatibility surface and the horizon surface never carry
+// the section: their tool lists have no advisor either.
+func (c *codingSubAgentCallbacks) codingPromptAdvisorState() bool {
+	if c == nil || c.subagent == nil {
+		return false
+	}
+	if c.subagent.horizonPosture {
+		return false
+	}
+	if c.usesUncorrelatedStaticCompatibilityModelSurface() {
+		return false
+	}
+	return codingAdvisorPromptAllowed(c.task, c.reqCtx, []codingSystemPromptOptions{{advisorEnabled: c.codingAdvisorOn()}})
+}
+
 // codingAdvisorPromptAllowed decides whether the prompt may mention the
 // advisor. Both conditions must hold: the operator turned it on, and this
 // turn's posture actually offers the tool.

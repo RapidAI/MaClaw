@@ -65,6 +65,34 @@ export function taskModelPairEqual(
     return !!leftBand && leftBand === rightBand;
 }
 
+/**
+ * taskModelPairIdentical is the EXACT pair check the advisor needs: same
+ * provider profile and same model id, compared case-insensitively.
+ *
+ * The backend compares the MATERIALIZED pair (endpoint + model) with
+ * strings.EqualFold, so a pair that differs only in case is the same model
+ * to the backend. The menu has to fold case as well, or it hides the
+ * "the advisor cannot add a second view" warning exactly where the advisor
+ * is a model talking to itself.
+ *
+ * Unlike taskModelPairEqual this applies NO capability-band tolerance: two
+ * models of one band are two models, not one model.
+ */
+export function taskModelPairIdentical(
+    providerId: string | undefined,
+    model: string | undefined,
+    otherProviderId: string | undefined,
+    otherModel: string | undefined,
+): boolean {
+    const leftProvider = String(providerId || "").trim().toLowerCase();
+    const rightProvider = String(otherProviderId || "").trim().toLowerCase();
+    if (!leftProvider || leftProvider !== rightProvider) return false;
+    const left = String(model || "").trim().toLowerCase();
+    const right = String(otherModel || "").trim().toLowerCase();
+    if (!left || !right) return false;
+    return left === right;
+}
+
 export function providerNameFor(providers: TaskModelProvider[] | undefined, providerId: string | undefined): string {
     const id = String(providerId || "").trim();
     if (!id) return "";

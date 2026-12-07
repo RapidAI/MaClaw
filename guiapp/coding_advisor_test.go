@@ -137,6 +137,60 @@ func TestCodingAdvisorIsOffUntilTheOperatorTurnsItOn(t *testing.T) {
 	}
 }
 
+// The runtime prompt and the tool surface must follow the SAME published
+// config snapshot. If the prompt were built from a different decision than
+// the tool list, the model would either call a tool the prompt never
+// described, or never learn about a tool it can call.
+func TestCodingAdvisorRuntimePromptFollowsThePublishedConfig(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	projectPath := t.TempDir()
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			handler:                  &IMMessageHandler{app: app},
+			projectPath:              projectPath,
+			correlatedLocalExecution: true,
+		},
+		task: &TaskItem{Title: "实现登录", Description: "改代码", RequestKind: codingRequestImplementation},
+	}
+	// BuildSystemPrompt assembles the knowledge sections, which opens the
+	// enterprise knowledge client. That client keeps a sqlite handle on a file
+	// inside the test TempDir, and Windows refuses the removal while it is
+	// open. Registered last so it runs before the TempDir cleanup.
+	t.Cleanup(func() {
+		if app.enterpriseClient != nil {
+			_ = app.enterpriseClient.Close()
+		}
+	})
+
+	if prompt := cb.BuildSystemPrompt("开始", true); strings.Contains(prompt, codingAdvisorToolName) {
+		t.Fatal("a disabled advisor must not be advertised in the runtime prompt")
+	}
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_advisor_enabled": true}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
+	prompt := cb.BuildSystemPrompt("开始", true)
+	if !strings.Contains(prompt, codingAdvisorToolName) {
+		t.Fatal("the enabled advisor must be advertised in the runtime prompt")
+	}
+	if names := codingAdvisorSurfaceNames(t, cb); !containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("the runtime prompt and the tool surface must agree: %v", names)
+	}
+
+	// The prompt cache is scoped to the advisor state: switching the advisor
+	// off again must not replay a prompt that still names it while the tool
+	// list no longer offers it.
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_advisor_enabled": false}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
+	prompt = cb.BuildSystemPrompt("开始", true)
+	if strings.Contains(prompt, codingAdvisorToolName) {
+		t.Fatal("a disabled advisor must not survive in the cached prompt")
+	}
+	if names := codingAdvisorSurfaceNames(t, cb); containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("the runtime prompt and the tool surface must agree: %v", names)
+	}
+}
+
 func TestCodingAdvisorToolIsRenderedOnTheCodingBeltOnly(t *testing.T) {
 	app := codingAdvisorTestApp(t)
 	cb := &codingSubAgentCallbacks{

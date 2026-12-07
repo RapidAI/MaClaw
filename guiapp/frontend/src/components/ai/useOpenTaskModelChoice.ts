@@ -10,7 +10,7 @@ import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { localizeText } from "./aiAssistantI18n";
 import { normalizeProjectSessionPath } from "./assistantSessionPath";
 import { defaultModelForQuickProvider } from "./assistantQuickModelMenu";
-import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual } from "./task-config/taskModelChoice";
+import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual, taskModelPairIdentical } from "./task-config/taskModelChoice";
 
 export interface OpenTaskModelBinding {
     providers: SidebarLLMProviderSummary[];
@@ -592,13 +592,13 @@ export function useOpenTaskModelChoice(args: {
     // review pair means the advisor answers with the very model this turn
     // already uses, so it cannot add an independent view.
     // The identity is the exact provider + model id, because that is what the
-    // backend compares. A band-tolerant comparison would report two different
-    // models of one family as "the same model" and the backend would then
-    // contradict the menu.
+    // backend compares (materialized endpoint + model, case-folded). A
+    // band-tolerant comparison would report two different models of one
+    // family as "the same model" and the backend would then contradict the
+    // menu; taskModelPairIdentical folds case for the same reason the
+    // backend does.
     const codingSameAsReview = codingFollows
-        || (!!codingModel
-            && String(codingProviderId || providerId).trim() === String(providerId).trim()
-            && String(codingModel).trim() === String(model).trim());
+        || taskModelPairIdentical(codingProviderId || providerId, codingModel, providerId, model);
     const codingSuffix = codingChipSuffix(
         codingProviderId,
         codingProvider?.name || choice?.codingProviderName || "",

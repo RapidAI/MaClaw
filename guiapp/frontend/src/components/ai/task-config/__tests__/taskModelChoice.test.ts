@@ -10,6 +10,7 @@ import {
     taskModelCatalogFromPanel,
     listedModelsWithCurrent,
     taskModelPairEqual,
+    taskModelPairIdentical,
 } from '../taskModelChoice';
 
 describe('taskModelChoice', () => {
@@ -19,6 +20,21 @@ describe('taskModelChoice', () => {
         expect(taskModelPairEqual('local', 'coder', 'local', 'other')).toBe(false);
         expect(listedModelsWithCurrent(['auto', 'low', 'mid', 'high'], 'official-mid')).toEqual(['auto', 'low', 'mid', 'high']);
         expect(listedModelsWithCurrent(['auto', 'low', 'mid', 'high'], 'custom-x')[0]).toBe('custom-x');
+    });
+
+    it('treats only a case-folded exact pair as the identical pair the advisor needs', () => {
+        // The backend compares the materialized pair with strings.EqualFold,
+        // so a pair that differs only in case IS the same model to it.
+        expect(taskModelPairIdentical('local', 'GPT-4o', 'local', 'gpt-4o')).toBe(true);
+        expect(taskModelPairIdentical('local', 'gpt-4o', 'local', 'gpt-4o')).toBe(true);
+        // No band tolerance: two models of one family are two models.
+        expect(taskModelPairIdentical('hub', 'mid', 'hub', 'official-mid')).toBe(false);
+        expect(taskModelPairIdentical('hub', 'official-mid', 'hub', 'official-mid')).toBe(true);
+        // A different provider profile is a different pair, even on one brand.
+        expect(taskModelPairIdentical('other', 'gpt-4o', 'local', 'gpt-4o')).toBe(false);
+        // An empty side is never a match.
+        expect(taskModelPairIdentical('local', '', 'local', 'gpt-4o')).toBe(false);
+        expect(taskModelPairIdentical('', 'gpt-4o', 'local', 'gpt-4o')).toBe(false);
     });
 
     it('reads the panel snapshot and follows the row for the task type', () => {

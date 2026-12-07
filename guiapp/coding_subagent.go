@@ -1350,6 +1350,12 @@ type codingSubAgentCallbacks struct {
 	// dynamic-tool prompt assembly on every LLM turn.
 	cachedSystemPrompt string
 
+	// cachedAdvisorState records whether the cached prompt carries the
+	// advisor section. The prompt cache is scoped to it: a switch flipped
+	// mid-task must not replay a prompt that still names the advisor while
+	// the tool list no longer offers it, or the reverse.
+	cachedAdvisorState bool
+
 	// matchedSkills holds the exact dynamic Skill projection for this scope.
 	matchedSkills         []codingSubAgentSkillMatch
 	matchedSkillsSelected bool
@@ -1872,7 +1878,10 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 }
 
 func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
-	if c.cachedSystemPrompt != "" {
+	// The advisor section lives in the prompt, so the cache is scoped to the
+	// advisor state. Replaying a prompt whose advisor state no longer holds
+	// would leave the model reading about a tool the surface does not offer.
+	if c.cachedSystemPrompt != "" && c.cachedAdvisorState == c.codingPromptAdvisorState() {
 		prompt := c.sealCodingSystemPrompt(c.cachedSystemPrompt)
 		c.logCacheEvent("system_prompt", "hit", "prompt_chars", len(prompt))
 		return prompt

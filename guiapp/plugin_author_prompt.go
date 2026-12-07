@@ -24,6 +24,7 @@ func (c *codingSubAgentCallbacks) sealCodingSystemPrompt(prompt string) string {
 	prompt = appendPluginPromptGrantsForCoding(prompt, key)
 	if c != nil {
 		c.cachedSystemPrompt = prompt
+		c.cachedAdvisorState = c.codingPromptAdvisorState()
 	}
 	return prompt
 }
