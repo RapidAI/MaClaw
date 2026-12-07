@@ -315,14 +315,14 @@ func TestCodingAdvisorConsultsTheReviewModelAndReturnsTheAdvice(t *testing.T) {
 	}
 }
 
-func TestCodingAdvisorCapsConsultationsPerTurn(t *testing.T) {
-	previous := codingAdvisorMaxCallsPerTurn
-	codingAdvisorMaxCallsPerTurn = 2
-	t.Cleanup(func() { codingAdvisorMaxCallsPerTurn = previous })
+func TestCodingAdvisorCapsConsultationsPerTask(t *testing.T) {
+	previous := codingAdvisorMaxCallsPerTask
+	codingAdvisorMaxCallsPerTask = 2
+	t.Cleanup(func() { codingAdvisorMaxCallsPerTask = previous })
 
 	stub := codingAdvisorStubServer(t, "建议", 0)
 	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
-	for i := 0; i < codingAdvisorMaxCallsPerTurn; i++ {
+	for i := 0; i < codingAdvisorMaxCallsPerTask; i++ {
 		if result := cb.executeConsultAdvisor(fmt.Sprintf(`{"question":"第 %d 次咨询"}`, i+1)); result.Outcome != codingToolOutcomeSuccess {
 			t.Fatalf("consult %d = %#v", i, result)
 		}
@@ -331,7 +331,7 @@ func TestCodingAdvisorCapsConsultationsPerTurn(t *testing.T) {
 	if result.Outcome != codingToolOutcomeBlocked || !strings.Contains(result.Text, "上限") {
 		t.Fatalf("the per-turn cap must stop further consultations: %#v", result)
 	}
-	if len(stub.requestBodies()) != codingAdvisorMaxCallsPerTurn {
+	if len(stub.requestBodies()) != codingAdvisorMaxCallsPerTask {
 		t.Fatalf("a capped turn must not spend more: %d calls", len(stub.requestBodies()))
 	}
 }
@@ -398,6 +398,60 @@ func TestCodingAdvisorStopsWhenTheTurnContextEnds(t *testing.T) {
 	}
 	if result.Outcome != codingToolOutcomeFailed || !strings.Contains(result.Text, "未复核") {
 		t.Fatalf("an ended turn must degrade to not-reviewed: %#v", result)
+	}
+}
+
+// A consultation that cannot run must NOT fail the coding task. The advisor
+// is advisory: the quality gate counts a rejected dynamic tool as a task
+// failure, so recording the advisor's own failure would fail the task over an
+// optional second opinion.
+func TestCodingAdvisorFailureNeverFailsTheCodingTask(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	// No review model: the advisor cannot run.
+	codingAdvisorModelForCall = func(*IMMessageHandler, string) corelib.MaclawLLMConfig {
+		return corelib.MaclawLLMConfig{}
+	}
+
+	result := cb.executeToolWithOutcome(codingAdvisorToolName, `{"question":"核对一下"}`)
+	if result.Outcome == codingToolOutcomeSuccess {
+		t.Fatalf("the advisor must report that it did not review: %#v", result)
+	}
+	if !result.SkipRejectedDynamicToolRecord {
+		t.Fatal("an advisor failure must not be recorded as a rejected dynamic tool")
+	}
+	if recorded := cb.getDynamicToolsRun(); len(recorded) != 0 {
+		t.Fatalf("the advisor failure leaked into the dynamic tool record: %#v", recorded)
+	}
+	status, summary, _ := summarizeSubAgentQuality(
+		"explored", "passed", true,
+		[]string{"main.go"}, nil,
+		[]CodingSubAgentCommandResult{{Command: "go test ./...", Succeeded: true, Summary: "ok"}},
+		0, cb.getGuardrailViolations(), cb.getDynamicToolsRun(),
+	)
+	if status == codingSubAgentQualityFailed {
+		t.Fatalf("an advisor failure must not fail the coding task: %s", summary)
+	}
+}
+
+// The retained previous advice is exactly what the main model received, and
+// it stays inside the advice budget instead of keeping the raw answer for the
+// whole task.
+func TestCodingAdvisorRetainsOnlyTheAdviceTheModelSaw(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("word ", 400))
+	stub := codingAdvisorStubServer(t, long, 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+
+	result := cb.executeConsultAdvisor(`{"question":"核对一下"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("advisor result = %#v", result)
+	}
+	retained := cb.codingAdvisorPreviousAdvice()
+	if fields := len(strings.Fields(retained)); fields > codingagent.AdvisorMaxWords {
+		t.Fatalf("the retained advice kept %d words, want at most %d", fields, codingagent.AdvisorMaxWords)
+	}
+	if retained != result.Text {
+		t.Fatal("the retained advice must be exactly what the main model received")
 	}
 }
 
