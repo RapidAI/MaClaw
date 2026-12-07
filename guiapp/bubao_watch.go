@@ -88,6 +88,12 @@ type bubaoWatchEntry struct {
 	// judgedPrint 是上一次判断时看到的那份结果。任务重跑之后结果会变，
 	// 指纹变了才值得再判一次：否则同一个结果会被反复改进。
 	judgedPrint string
+	// improvePending 说有一轮改进在跑：任务会再跑一遍。下一轮不管结果
+	// 是不是一模一样，都要重新判一次，也要给用户一个说法。
+	//
+	// 这一条是单独的标志位，不靠指纹空着来表示：指纹本身可能恰好是空的，
+	// 两种意思混在一个字段里，迟早会撞车。
+	improvePending bool
 }
 
 // bubaoWatchState 是 watcher 的全部状态。
@@ -234,10 +240,10 @@ func bubaoWatchRecordAttempt(path string, verdict bubaoImproveVerdict) {
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
 	entry.attempts++
-	// 改进命令已经发出去了：任务真的会再跑一遍，上一轮的结果指纹就此作废。
-	// 下一轮哪怕给出一模一样的结果，也要重新判一次 —— 用户等的是「改好了」
-	// 或「还是没行」，等来一片安静最糟。
-	entry.judgedPrint = ""
+	// 改进命令已经发出去了：任务真的会再跑一遍。下一轮哪怕给出一模一样的
+	// 结果，也要重新判一次 —— 用户等的是「改好了」或「还是没行」，等来一片
+	// 安静最糟。
+	entry.improvePending = true
 	summary := strings.TrimSpace(verdict.Summary)
 	if summary == "" {
 		summary = strings.TrimSpace(verdict.Command)
@@ -443,13 +449,14 @@ func bubaoWatchJudgeRound(entry *bubaoWatchEntry, view mcpTaskView, reason, prin
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
 	claimed := bubaoWatchClaimLocked(entry, view, reason)
-	// 指纹空着表示「上一轮的结果作废了，等一个新的」：这一轮就是要重判。
-	// 没有改进在跑的时候，同一个结果不判第二遍 —— 同一件事说两遍只是噪声。
-	changed := entry.judgedPrint == "" || entry.judgedPrint != print
+	// 有改进在跑：这一轮一定要重判，哪怕结果一模一样。没有改进在跑的时候，
+	// 同一个结果不判第二遍 —— 同一件事说两遍只是噪声。
+	changed := entry.improvePending || entry.judgedPrint != print
 	if !claimed && !changed {
 		return false
 	}
 	entry.judgedPrint = print
+	entry.improvePending = false
 	return true
 }
 

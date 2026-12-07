@@ -625,6 +625,39 @@ func TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID(t *testing.
 	}
 }
 
+// TestBubaoWatchCheckDoesNotRepeatTheReportForAnEmptyResult 结果是空的
+// 也不能一轮报一次：同一个轮次、同一个结果，只说一次。
+func TestBubaoWatchCheckDoesNotRepeatTheReportForAnEmptyResult(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/empty-result"
+	registerBubaoTask(t, app, path, "空结果的活", "把周报整理出来", mcpStatusCompleted, "run-1", "", "")
+	judged := make(chan struct{}, 8)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			judged <- struct{}{}
+			return bubaoImproveVerdict{Satisfied: true, Summary: "这次到了"}, nil
+		},
+		func(p, command string) error { return nil })
+	app.bubaoWatchCheck(path)
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one report", len(reports))
+	}
+	select {
+	case <-judged:
+	default:
+	}
+	app.bubaoWatchCheck(path)
+	select {
+	case <-judged:
+		t.Fatal("an empty result must not be judged again")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if reports := collector.reports(); len(reports) != 1 {
+		t.Fatalf("reports = %d, want the same report once", len(reports))
+	}
+}
+
 // TestBubaoWatchCheckRejudgesAnUnchangedResultAfterAnImprovement 改进之后
 // 任务又跑了一遍，结果还是一模一样：这一轮也要判、也要说话。用户等的是
 // 「改好了」或「还是没行」，等来一片安静最糟。
