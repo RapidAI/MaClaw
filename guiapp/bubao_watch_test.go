@@ -19,8 +19,8 @@ func resetBubaoWatch(t *testing.T) {
 	t.Cleanup(clear)
 }
 
-// bubaoWatchEntryFor 取一项被观察的任务。
-func bubaoWatchEntryFor(t *testing.T, path string) *bubaoWatchEntry {
+// mustBubaoWatchEntry 取一项被观察的任务；没有登记就直接让用例失败。
+func mustBubaoWatchEntry(t *testing.T, path string) *bubaoWatchEntry {
 	t.Helper()
 	key := normalizeProjectSessionPath(path)
 	bubaoWatch.Lock()
@@ -104,7 +104,7 @@ func TestBubaoWatchVerdictKeepsANewTaskQuiet(t *testing.T) {
 	if reason, ok := app.bubaoWatchVerdict(path, view); ok {
 		t.Fatalf("a brand new task must stay quiet, got %q", reason)
 	}
-	entry := bubaoWatchEntryFor(t, path)
+	entry := mustBubaoWatchEntry(t, path)
 	bubaoWatch.Lock()
 	entry.startedAt = time.Now().Add(-2 * bubaoWatchQuietAfter)
 	bubaoWatch.Unlock()

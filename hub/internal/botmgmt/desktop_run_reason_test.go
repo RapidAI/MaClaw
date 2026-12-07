@@ -56,14 +56,14 @@ func TestCancelDesktopRunKeepsTheRunAlive(t *testing.T) {
 		instanceID: "inst_alice",
 	}
 
-	if err := svc.CancelDesktopRunWithReason(context.Background(), "tenant-a", "alice", "bot_alice", "run_x", desktopRunStopReason); err != nil {
+	if err := svc.CancelDesktopRunWithReason(context.Background(), "tenant-a", "alice", "bot_alice", "run_x", DesktopRunStopReason); err != nil {
 		t.Fatal(err)
 	}
 
 	mu.Lock()
 	body := cancelBody
 	mu.Unlock()
-	if !strings.Contains(body, desktopRunStopReason) {
+	if !strings.Contains(body, DesktopRunStopReason) {
 		t.Fatalf("the reason was not sent to MaClawSrv: %q", body)
 	}
 	state := svc.desktopAdmits[key]
@@ -79,7 +79,7 @@ func TestCancelDesktopRunKeepsTheRunAlive(t *testing.T) {
 	if delivered {
 		t.Fatal("the cancel request marked the run delivered")
 	}
-	if reason == nil || !strings.Contains(reason.Error(), desktopRunStopReason) {
+	if reason == nil || !strings.Contains(reason.Error(), DesktopRunStopReason) {
 		t.Fatalf("the reason was not kept on the ledger: %v", reason)
 	}
 }
@@ -94,10 +94,10 @@ func TestDesktopRunEffectiveReason(t *testing.T) {
 		want     string
 	}{
 		{recorded: "", own: "desktop screenshot timed out after 90s", want: "desktop screenshot timed out after 90s"},
-		{recorded: desktopRunStopReason, own: "run cancelled", want: desktopRunStopReason},
-		{recorded: desktopRunStopReason, own: "run cancelled: " + desktopRunStopReason, want: desktopRunStopReason},
+		{recorded: DesktopRunStopReason, own: "run cancelled", want: DesktopRunStopReason},
+		{recorded: DesktopRunStopReason, own: "run cancelled: " + DesktopRunStopReason, want: DesktopRunStopReason},
 		{recorded: "暂停超时：这轮任务暂停后没有恢复，已结束", own: "run cancelled: 暂停超时：这轮任务暂停后没有恢复，已结束", want: "暂停超时：这轮任务暂停后没有恢复，已结束"},
-		{recorded: desktopRunStopReason, own: "desktop screenshot timed out after 90s", want: "desktop screenshot timed out after 90s：" + desktopRunStopReason},
+		{recorded: DesktopRunStopReason, own: "desktop screenshot timed out after 90s", want: "desktop screenshot timed out after 90s：" + DesktopRunStopReason},
 	}
 	for _, tc := range cases {
 		if got := desktopRunEffectiveReason(tc.recorded, tc.own); got != tc.want {
@@ -154,7 +154,7 @@ func TestDesktopRunResultKeepsTheReasonOfAQuietStop(t *testing.T) {
 	state.mu.Lock()
 	reason := state.err
 	state.mu.Unlock()
-	if reason == nil || !strings.Contains(reason.Error(), desktopRunStopReason) {
+	if reason == nil || !strings.Contains(reason.Error(), DesktopRunStopReason) {
 		t.Fatalf("the reason was not kept: %v", reason)
 	}
 }
@@ -165,11 +165,122 @@ func TestDesktopRunRecordedReasonIsReadFromTheLedger(t *testing.T) {
 	svc := &Service{desktopAdmits: map[string]*desktopAdmitState{}}
 	key := desktopAdmitKey("t", "u", "bot_1", "run_1")
 	svc.desktopAdmits[key] = &desktopAdmitState{}
-	svc.noteDesktopRunReason("t", "u", "bot_1", "run_1", desktopRunStopReason)
-	if got := svc.desktopRunRecordedReason("t", "u", "bot_1", "run_1"); got != desktopRunStopReason {
-		t.Fatalf("recorded reason = %q, want %q", got, desktopRunStopReason)
+	svc.noteDesktopRunReason("t", "u", "bot_1", "run_1", DesktopRunStopReason)
+	if got := svc.desktopRunRecordedReason("t", "u", "bot_1", "run_1"); got != DesktopRunStopReason {
+		t.Fatalf("recorded reason = %q, want %q", got, DesktopRunStopReason)
 	}
 	if got := svc.desktopRunRecordedReason("t", "u", "bot_1", "run_2"); got != "" {
 		t.Fatalf("an unknown run has a reason: %q", got)
+	}
+}
+
+// The entry a failed settle leaves behind still carries the name of the run.
+// An entry without a name cannot be matched by a status question — the very
+// symptom the whole chain exists to remove (2026-12-07, Bot 9).
+func TestDesktopRunResultKeepsTheNameOfAFailedRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/run_named"):
+			_, _ = w.Write([]byte(`{"id":"run_named","status":"cancelled","desktop_ready":true,"error":"desktop screenshot timed out after 90s (hard step timeout)","metadata":{"bot_task":"测一下这个游戏"},"message":{"content":""}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	settings := &memSettings{}
+	seedRecord(t, settings, "tenant-a", record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots:   []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	svc.Desktop = &desktopCounter{url: "http://dockerd.example:6081/vnc.html?autoconnect=1"}
+
+	// The run ended without a result, but it says why: the reason is the
+	// answer the reader gets.
+	reply, _, err := svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_named")
+	if err != nil {
+		t.Fatalf("the reason was not the answer: %v", err)
+	}
+	if !strings.Contains(reply.Text, "hard step timeout") {
+		t.Fatalf("reply = %#v", reply)
+	}
+	svc.mu.Lock()
+	state := svc.desktopAdmits[desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_named")]
+	svc.mu.Unlock()
+	if state == nil {
+		t.Fatal("the ledger entry is gone")
+	}
+	state.mu.Lock()
+	task, instanceID := state.task, state.instanceID
+	state.mu.Unlock()
+	if !strings.Contains(task, "测一下这个游戏") {
+		t.Fatalf("the rebuilt entry has no name: %q", task)
+	}
+	if instanceID != "inst_alice" {
+		t.Fatalf("the rebuilt entry has no instance: %q", instanceID)
+	}
+}
+
+// A MaClawSrv that cannot be reached teaches this Hub nothing about the
+// run. Those reads must not count against the read-back cap: five flaky
+// reads would otherwise strand a run whose result was never looked at.
+func TestDesktopRunResultDoesNotCountUnreachableReads(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/run_flaky"):
+			mu.Lock()
+			reads++
+			count := reads
+			mu.Unlock()
+			if count <= 7 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"service unavailable"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"run_flaky","status":"succeeded","desktop_ready":true,"message":{"content":"做完了。","metadata":{"send_to_user":"做完了。"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	settings := &memSettings{}
+	seedRecord(t, settings, "tenant-a", record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots:   []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	svc.Desktop = &desktopCounter{url: "http://dockerd.example:6081/vnc.html?autoconnect=1"}
+
+	for i := 0; i < 7; i++ {
+		if _, _, err := svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_flaky"); err != nil {
+			t.Fatalf("read %d: %v", i+1, err)
+		}
+	}
+	reply, _, err := svc.DesktopRunResult(context.Background(), "tenant-a", "alice", "bot_alice", "run_flaky")
+	if err != nil {
+		t.Fatalf("the result never arrived: %v", err)
+	}
+	if !strings.Contains(reply.Text, "做完了") {
+		t.Fatalf("reply = %#v", reply)
 	}
 }
