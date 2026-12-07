@@ -901,10 +901,23 @@ async function testCapabilityOfAServiceThatDoesNotAnswerSaysSo() {
   assertIncludes(html, '\u8bfb\u53d6\u5931\u8d25', 'the failure is named');
   assertIncludes(html, 'service is unreachable', 'the failure carries the detail');
 }
+
+async function testCapabilityReportIsReadWhenTheTabOpens() {
+  console.log('  Test: the capability report is read without a click');
+  const harness = createHarness({});
+  harness.mount();
+  await harness.load();
+  await flush();
+  const call = harness.calls.filter(function (c) { return c.path === '/api/admin/desktop-services/s1/capabilities'; })[0];
+  assert(!!call, 'the report is read when the tab opens');
+  assertIncludes(harness.elements.desktopServerList.innerHTML, 'Android \u624b\u673a', 'the device kinds are shown right away');
+  assertIncludes(harness.elements.desktopServerList.innerHTML, 'data-desktop-repair-target="binder"', 'the missing repair is offered right away');
+}
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
   .then(testServiceCardShowsPictureOriginAndStatus)
+  .then(testCapabilityReportIsReadWhenTheTabOpens)
   .then(testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair)
   .then(testCapabilityOfAServiceThatDoesNotAnswerSaysSo)
   .then(testCheckButtonExplainsTheService)

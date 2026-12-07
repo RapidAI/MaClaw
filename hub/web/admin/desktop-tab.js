@@ -626,8 +626,22 @@
     mount();
     var services = api('/api/admin/desktop-services').then(function (view) {
       render(view || { servers: [], assignments: [] });
+      // What every service can do is read right away: an admin should see
+      // which device kinds it serves without asking for it first.
+      ensureCapabilities(view || { servers: [] });
     }).catch(function (err) { showToast(messageOf(err), 'error'); });
     return Promise.all([services, loadNodes()]);
+  }
+
+  // ensureCapabilities asks every service what it can do, once. The answer
+  // stays under its service until the admin refreshes it.
+  function ensureCapabilities(view) {
+    var servers = (view && view.servers) || [];
+    servers.forEach(function (server) {
+      if (!server || !server.id) return;
+      if (capabilityResults[server.id]) return;
+      loadCapability(server.id);
+    });
   }
 
   function showNodeBox(on) {
