@@ -44,6 +44,12 @@ describe('bubaoMbot reports', () => {
             text: '桌面连接断了',
         });
         expect(report && bubaoMbotReportStatus(report)).toBe('需要处理');
+        const statusOnly = parseBubaoMbotDelivery(JSON.stringify({
+            client_message_id: 'desktop-bot-bubao-2b',
+            bot_id: 'b1',
+            status: 'failed',
+        }));
+        expect(statusOnly?.reason).toBe('failed');
     });
 
     it('treats an attention result as needing a person', () => {
@@ -67,5 +73,38 @@ describe('bubaoMbot reports', () => {
         if (!report) return;
         expect(acceptBubaoMbotReport(report)).toBe(true);
         expect(acceptBubaoMbotReport(report)).toBe(false);
+    });
+
+    it('settles a terminal run even when it has no prose', () => {
+        const report = parseBubaoMbotResponse({
+            request_id: 'desktop-bot-bubao-6',
+            bot_id: 'b1',
+            run_id: 'run-6',
+        });
+        expect(report).toMatchObject({ reason: 'completed', text: '' });
+        expect(report && bubaoMbotReportStatus(report)).toBe('已完成');
+        expect(parseBubaoMbotResponse({
+            request_id: 'desktop-bot-bubao-6',
+            deferred: true,
+        })).toBeNull();
+    });
+
+    it('dedupes the in-process response and the later delivery by request id', () => {
+        const response = parseBubaoMbotResponse({
+            request_id: 'desktop-bot-bubao-5',
+            bot_id: 'b1',
+            send_to_user: '做完了',
+        });
+        const delivery = parseBubaoMbotDelivery(JSON.stringify({
+            client_message_id: 'desktop-bot-bubao-5',
+            bot_id: 'b1',
+            run_id: 'run-5',
+            send_to_user: '做完了',
+        }));
+        expect(response).toBeTruthy();
+        expect(delivery).toBeTruthy();
+        if (!response || !delivery) return;
+        expect(acceptBubaoMbotReport(response)).toBe(true);
+        expect(acceptBubaoMbotReport(delivery)).toBe(false);
     });
 });

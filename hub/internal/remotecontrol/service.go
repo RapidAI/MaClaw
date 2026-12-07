@@ -38,6 +38,10 @@ const (
 	// The bytes do not travel on this channel (1 MB JSON), only this resolve:
 	// the Hub writes the file itself into the returned directory.
 	OpAttachBegin = "attach_begin"
+	// OpWriteFile writes one chunk of a task attachment directly on the
+	// controlled desktop. It is the plain-task sibling of attach_begin, which
+	// only serves tasks owned by a bot.
+	OpWriteFile = "attach_write"
 
 	OpCloudListTasks   = "cloud_list_tasks"
 	OpCloudGetTask     = "cloud_get_task"
@@ -1321,6 +1325,7 @@ func permissionAllows(permission, op string) bool {
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview:
 		return permission == PermView || permission == PermOperate
 	case OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpListDirs, OpAttachBegin,
+		OpWriteFile,
 		OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudDeleteFile,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
 		return permission == PermOperate
@@ -1332,6 +1337,7 @@ func permissionAllows(permission, op string) bool {
 func allowedOp(op string) bool {
 	switch op {
 	case OpListTasks, OpGetTask, OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpListDirs, OpAttachBegin,
+		OpWriteFile,
 		OpCloudListTasks, OpCloudGetTask, OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
 		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudDeleteFile, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot, OpCloudVisualPreview,
 		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:

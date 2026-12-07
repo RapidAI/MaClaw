@@ -765,9 +765,9 @@ export function stewardCreatePrompt(goal: string, files: StewardFile[], lang?: s
         parts.push([
             localizeText(
                 lang,
-                'Excerpts recognized by Bubao (for reference; the original files stay on the computer that picked them):',
-                '布宝识别出的附件内容摘录（供参考，原文件仍在选择它的那台电脑上）：',
-                '布寶識別出的附件內容摘錄（供參考，原檔案仍在選擇它的那台電腦上）：',
+                'Excerpts recognized by Bubao (for reference):',
+                '布宝识别出的附件内容摘录（供参考）：',
+                '布寶識別出的附件內容摘錄（供參考）：',
             ),
             ...excerpts,
         ].join('\n'));
@@ -1621,15 +1621,26 @@ export function applyStewardRoute(
         next.mbotAction = action;
         next.mbotId = (route.mbot_id || '').trim();
         next.mbotName = (route.mbot_name || '').trim();
+        if (!next.mbotName && next.mbotId) {
+            const hit = (route.mbot_candidates || []).find((bot) => bot.id === next.mbotId);
+            if (hit) next.mbotName = (hit.name || '').trim();
+        }
+        if (action === 'create' && !next.mbotName) {
+            // The confirmation and the dispatch must name the same bot.
+            next.mbotName = plan.name
+                || localizeText(lang, 'Bubao assistant', '布宝助手', '布寶助手');
+        }
         if (action === 'create') {
             next.needsConfirm = true;
             next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
-            next.reply = stewardMBotCreateReply(next, lang);
+            next.reply = stewardMBotCreateReply(next, lang, hasFiles);
         } else if (action === 'reuse' && (next.mbotId || next.mbotName)) {
             next.needsConfirm = plan.needsConfirm;
             next.confirmQuestion = plan.confirmQuestion;
-            next.reply = stewardMBotReuseReply(next, lang);
-        } else if (action === 'ask') {
+            next.reply = stewardMBotReuseReply(next, lang, hasFiles);
+        } else if (action === 'ask' || action === 'reuse') {
+            // A reuse without a target is a question too; never let it fall
+            // through to a local task.
             next.reply = stewardMBotAskReply(next, lang);
             next.routeQuestion = next.routeQuestion || 'mbot_choose';
         } else {
@@ -1642,9 +1653,10 @@ export function applyStewardRoute(
         next.cloudAgentName = (route.cloud_agent_name || '').trim();
         if (next.routeQuestion) {
             // cloud_unavailable / cloud_list_failed: there is no target to
-            // promise. Keep the host sentence and let the question stop the
-            // turn instead of painting a contradictory "I will create one".
+            // promise. Replace the host sentence so it cannot read as "I
+            // already arranged it"; the question stops the turn.
             next.needsConfirm = plan.needsConfirm;
+            next.reply = stewardCloudPendingReply(lang);
         } else {
             next.needsConfirm = true;
             next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
@@ -1656,6 +1668,7 @@ export function applyStewardRoute(
         if (!next.remoteGrantId) {
             next.routeQuestion = next.routeQuestion || 'remote_none';
             next.needsConfirm = plan.needsConfirm;
+            next.reply = stewardRemotePendingReply(lang);
         } else {
             next.needsConfirm = true;
             next.confirmQuestion = stewardTargetConfirmQuestion(next, lang, hasFiles);
@@ -1668,6 +1681,10 @@ export function applyStewardRoute(
         const target = stewardTargetName(next, lang);
         const required = [...next.facts.required];
         if (target && !required.includes(target)) required.push(target);
+        const travelNote = next.place !== 'local'
+            ? stewardAttachmentTravelNote(lang, hasFiles).trim()
+            : '';
+        if (travelNote && !required.includes(travelNote)) required.push(travelNote);
         next.facts = {
             ...next.facts,
             intent: next.kind,
@@ -1710,6 +1727,37 @@ function stewardPlaceLabel(place: StewardPlace, lang?: string): string {
     }
 }
 
+/** The host sentence while the cloud target is still being resolved. */
+function stewardCloudPendingReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'This one goes to a cloud agent; let me confirm the target first.',
+        '这件事要交给云端 Agent —— 我先确认一下目标。',
+        '這件事要交給雲端 Agent —— 我先確認一下目標。',
+    );
+}
+
+/** The host sentence while the remote machine is still being chosen. */
+function stewardRemotePendingReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'This one goes to a remote computer; let me confirm which one first.',
+        '这件事要发到远控电脑上 —— 我先确认要发到哪一台。',
+        '這件事要發到遠控電腦上 —— 我先確認要發到哪一台。',
+    );
+}
+
+/** The note that the originals travel with the task too. */
+function stewardAttachmentTravelNote(lang?: string, hasFiles = false): string {
+    if (!hasFiles) return '';
+    return localizeText(
+        lang,
+        ' The original files are uploaded to the target too; if that fails, I will tell you.',
+        '原文件会一起上传到执行环境；上传失败我会告诉你。',
+        '原檔案會一起上傳到執行環境；上傳失敗我會告訴你。',
+    );
+}
+
 /** The host sentence while the operator still has to choose a bot. */
 export function stewardMBotAskReply(_plan: StewardPlan, lang?: string): string {
     return localizeText(
@@ -1720,24 +1768,24 @@ export function stewardMBotAskReply(_plan: StewardPlan, lang?: string): string {
     );
 }
 
-export function stewardMBotCreateReply(plan: StewardPlan, lang?: string): string {
+export function stewardMBotCreateReply(plan: StewardPlan, lang?: string, hasFiles = false): string {
     const name = plan.mbotName || localizeText(lang, 'a new MBot', '新建的 MBot', '新建的 MBot');
     return localizeText(
         lang,
         `I will create an MBot named "${name}" and hand this over; nothing starts until you confirm.`,
         `我会新建一个 MBot「${name}」，把这件事交给它 —— 确认后开始。`,
         `我會新建一個 MBot「${name}」，把這件事交給它 —— 確認後開始。`,
-    );
+    ) + stewardAttachmentTravelNote(lang, hasFiles);
 }
 
-export function stewardMBotReuseReply(plan: StewardPlan, lang?: string): string {
+export function stewardMBotReuseReply(plan: StewardPlan, lang?: string, hasFiles = false): string {
     const name = plan.mbotName || 'MBot';
     return localizeText(
         lang,
-        `I handed it to MBot "${name}"; it will report back when the round ends.`,
-        `我把它交给 MBot「${name}」了 —— 它这一轮做完会回来说。`,
-        `我把它交給 MBot「${name}」了 —— 它這一輪做完會回來。`,
-    );
+        `I am handing it to MBot "${name}"; it will report back when the round ends.`,
+        `我把这件事交给 MBot「${name}」去做 —— 它这一轮做完会回来说。`,
+        `我把這件事交給 MBot「${name}」去做 —— 它這一輪做完會回來。`,
+    ) + stewardAttachmentTravelNote(lang, hasFiles);
 }
 
 function stewardCloudTargetReply(plan: StewardPlan, lang?: string): string {
@@ -1769,14 +1817,7 @@ export function stewardRemoteTargetReply(plan: StewardPlan, lang?: string): stri
 
 /** The confirmation question for a non-local target or a new MBot. */
 export function stewardTargetConfirmQuestion(plan: StewardPlan, lang?: string, hasFiles = false): string {
-    const note = hasFiles
-        ? localizeText(
-            lang,
-            ' Only the recognized text travels; the original files stay on this computer.',
-            '附件只带识别文本，原文件仍在这台电脑上。',
-            '附件只帶識別文字，原檔案仍在這台電腦上。',
-        )
-        : '';
+    const note = stewardAttachmentTravelNote(lang, hasFiles);
     if (plan.place === 'mbot') {
         const name = plan.mbotName || localizeText(lang, 'a new MBot', '新建的 MBot', '新建的 MBot');
         return localizeText(
@@ -1864,6 +1905,14 @@ export function stewardRouteQuestionText(plan: StewardPlan, lang?: string): stri
             `Which computer should run it? ${names.join(localizeText(lang, ', ', '、', '、'))}. Reply with the machine name.`,
             `要用哪台电脑？${names.join('、')}。回复机器名字。`,
             `要用哪台電腦？${names.join('、')}。回覆機器名字。`,
+        );
+    }
+    if (code === 'remote_list_failed') {
+        return localizeText(
+            lang,
+            'I cannot read the remote-control list right now, so nothing was created. Try again shortly.',
+            '暂时读不到远控列表，我没有创建任何东西 —— 稍后再试一次。',
+            '暫時讀不到遠控列表，我沒有建立任何東西 —— 稍後再試一次。',
         );
     }
     if (code === 'remote_none') {

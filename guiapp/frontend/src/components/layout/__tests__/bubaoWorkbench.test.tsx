@@ -2492,6 +2492,11 @@ describe('布宝工作台', () => {
             expect(request.create).toBe(false);
             expect(String(request.text || '')).toContain('让 MBot 整理周报');
             expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            // The answer consumed the question. A later message that happens
+            // to name the bot must be a new request, not a second dispatch.
+            sendDraft('小助 帮我整理周报');
+            await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+            expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1);
         });
 
         it('confirms a new MBot before creating and dispatching it', async () => {
@@ -2546,6 +2551,62 @@ describe('布宝工作台', () => {
             const bubble = await screen.findByTestId('bubao-report');
             expect(bubble.textContent).toContain('周报整理好了');
             expect(bubble.textContent).toContain('MBot「小助」');
+        });
+        it('sends picked attachments with a cloud task and reports an upload warning', async () => {
+            const path = 'D:\\materials\\brief.pdf';
+            selectAIAssistantFilesMock.mockResolvedValueOnce([path]);
+            bubaoInspectFilesMock.mockResolvedValueOnce([{
+                name: 'brief.pdf', path, kind: 'document', text: '正文', recognized: true,
+            }]);
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'cloud', mode: 'chat', cloud_agent_id: 'cag_1', cloud_agent_name: '云A', confidence: 0.9,
+            });
+            bubaoCreateRoutedTaskMock.mockResolvedValueOnce({
+                project_path: 'cloud-agent/cag_1/task_1',
+                status: 'running',
+                name: '整理',
+                task_id: 'task_1',
+                warning: 'brief.pdf：上传失败',
+            });
+            renderDesk();
+            await openWorkbench();
+            fireEvent.click(screen.getByTestId('bubao-file'));
+            await waitFor(() => expect(screen.getByTestId('bubao-attachment')).toBeTruthy());
+            sendDraft('在云端整理这份材料');
+            await screen.findByRole('dialog');
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoCreateRoutedTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.attachments).toEqual([path]);
+            await waitFor(() => expect(replyText()).toContain('有附件没有送过去'));
+            expect(replyText()).toContain('brief.pdf');
+        });
+
+        it('sends picked attachments to the MBot and reports an upload warning', async () => {
+            const path = 'D:\\materials\\brief.pdf';
+            selectAIAssistantFilesMock.mockResolvedValueOnce([path]);
+            bubaoInspectFilesMock.mockResolvedValueOnce([{
+                name: 'brief.pdf', path, kind: 'document', text: '正文', recognized: true,
+            }]);
+            bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+                place: 'mbot', mbot_action: 'reuse', mbot_id: 'b1', mbot_name: '小助', confidence: 0.9,
+            });
+            bubaoRunMBotTaskMock.mockResolvedValueOnce({
+                bot_id: 'b1',
+                bot_name: '小助',
+                request_id: 'desktop-bot-bubao-test',
+                warning: 'brief.pdf：上传失败',
+            });
+            renderDesk();
+            await openWorkbench();
+            fireEvent.click(screen.getByTestId('bubao-file'));
+            await waitFor(() => expect(screen.getByTestId('bubao-attachment')).toBeTruthy());
+            sendDraft('让 MBot 整理这份材料');
+            await waitFor(() => expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1));
+            const request = bubaoRunMBotTaskMock.mock.calls[0][0] as Record<string, unknown>;
+            expect(request.attachments).toEqual([path]);
+            await waitFor(() => expect(replyText()).toContain('有附件没有送过去'));
+            expect(replyText()).toContain('brief.pdf');
         });
     });
 

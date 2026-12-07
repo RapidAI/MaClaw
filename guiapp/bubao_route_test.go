@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,21 @@ func TestParseBubaoRouteReplyNormalizesAliases(t *testing.T) {
 	}
 }
 
+func TestBubaoExplicitMBotCreateDoesNotMistakeANewTaskForANewBot(t *testing.T) {
+	if !bubaoExplicitMBotCreate("创建一个小助 mbot") {
+		t.Fatal("a named create must be a new bot")
+	}
+	if bubaoExplicitMBotCreate("新建一个任务让 mbot 去做") {
+		t.Fatal("a new task for an existing bot is not a new bot")
+	}
+	if !bubaoExplicitMBotCreate("create a new bot for the task") {
+		t.Fatal("an explicit English create must be a new bot")
+	}
+	if bubaoExplicitMBotCreate("create a new task for the bot") {
+		t.Fatal("a new task for an existing bot is not a new bot")
+	}
+}
+
 func TestBubaoHostRouteKeepsQueriesLocal(t *testing.T) {
 	inv := bubaoRouteInventory{
 		bots: []DesktopBotInfo{
@@ -104,6 +120,93 @@ func TestBubaoTextAllowsPlaceRequiresTheOperatorsCue(t *testing.T) {
 	}
 	if !bubaoTextAllowsPlace("让 MBot 去做", "mbot") {
 		t.Fatal("the operator's own MBot cue must be accepted")
+	}
+	if !bubaoTextAllowsPlace("run it in the cloud", "cloud") {
+		t.Fatal("the English cloud cue must be accepted")
+	}
+	if !bubaoTextAllowsPlace("run it on my other machine", "remote") {
+		t.Fatal("the English remote cue must be accepted")
+	}
+}
+
+func TestBubaoExtractRejectsUnsupportedImageFormat(t *testing.T) {
+	for _, ext := range []string{".bmp", ".webp", ".gif"} {
+		if _, _, _, err := bubaoExtractFileText(nil, "C:/tmp/shot"+ext, "image"); err == nil || !strings.Contains(err.Error(), "png/jpg") {
+			t.Fatalf("%s error = %v", ext, err)
+		}
+	}
+}
+
+func TestBubaoPickCloudAgentPrefersRunningAndKeepsStoppedReusable(t *testing.T) {
+	running := CloudAgentRow{ID: "a-running", Name: "运行中", Kind: "session", Status: "running"}
+	stopped := CloudAgentRow{ID: "a-stopped", Name: "已停止", Kind: "session", Status: "stopped"}
+	if got, ok := bubaoPickCloudAgent([]CloudAgentRow{stopped, running}, "chat"); !ok || got.ID != "a-running" {
+		t.Fatalf("running pick = %+v ok=%v", got, ok)
+	}
+	if got, ok := bubaoPickCloudAgent([]CloudAgentRow{stopped}, "chat"); !ok || got.ID != "a-stopped" {
+		t.Fatalf("stopped must stay reusable = %+v ok=%v", got, ok)
+	}
+}
+
+func TestBubaoFinalizeCloudDistinguishesListFailure(t *testing.T) {
+	got := bubaoFinalizeRoute(BubaoIntentResult{Place: "cloud"}, BubaoIntentRequest{}, bubaoRouteInventory{
+		cloudReady: false,
+		agentsErr:  errors.New("hub down"),
+	})
+	if got.Question != bubaoQuestionCloudListFailed {
+		t.Fatalf("list failure question = %q (%+v)", got.Question, got)
+	}
+	got = bubaoFinalizeRoute(BubaoIntentResult{Place: "cloud"}, BubaoIntentRequest{}, bubaoRouteInventory{})
+	if got.Question != bubaoQuestionCloudUnavailable {
+		t.Fatalf("unavailable question = %q (%+v)", got.Question, got)
+	}
+}
+
+func TestBubaoFinalizeRemoteDistinguishesListFailure(t *testing.T) {
+	got := bubaoFinalizeRoute(BubaoIntentResult{Place: "remote"}, BubaoIntentRequest{}, bubaoRouteInventory{
+		grantsErr: errors.New("hub down"),
+	})
+	if got.Question != bubaoQuestionRemoteListFailed {
+		t.Fatalf("list failure question = %q (%+v)", got.Question, got)
+	}
+}
+
+func TestBubaoFinalizeMBotDoesNotInventAName(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{{ID: "b1", Title: "小助"}}}
+	got := bubaoFinalizeRoute(
+		BubaoIntentResult{Place: "mbot", MBotAction: "create", MBotName: "模型编的"},
+		BubaoIntentRequest{Text: "创建一个 MBot"},
+		inv,
+	)
+	if got.MBotAction != "create" || got.MBotName != "布宝助手" {
+		t.Fatalf("invented name = %+v", got)
+	}
+}
+
+func TestBubaoFinalizeMBotKeepsTheNameTheOperatorSaid(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{{ID: "b1", Title: "小助"}}}
+	got := bubaoFinalizeRoute(
+		BubaoIntentResult{Place: "mbot", MBotAction: "create", MBotName: "模型编的"},
+		BubaoIntentRequest{Text: "创建一个 MBot 叫小助"},
+		inv,
+	)
+	if got.MBotAction != "create" || got.MBotName != "小助" {
+		t.Fatalf("operator's name = %+v", got)
+	}
+}
+
+func TestBubaoFinalizeMBotAsksOnAmbiguousDescription(t *testing.T) {
+	inv := bubaoRouteInventory{bots: []DesktopBotInfo{
+		{ID: "b1", Title: "小助", Description: "整理资料"},
+		{ID: "b2", Title: "阿福", Description: "整理资料和报表"},
+	}}
+	got := bubaoFinalizeRoute(
+		BubaoIntentResult{Place: "mbot", MBotAction: "reuse", MBotName: "整理资料"},
+		BubaoIntentRequest{Text: "交给整理资料"},
+		inv,
+	)
+	if got.MBotAction != "ask" || got.Question != bubaoQuestionMBotChoose || len(got.MBotCandidates) != 2 {
+		t.Fatalf("ambiguous description = %+v", got)
 	}
 }
 
@@ -180,7 +283,10 @@ func TestBubaoRouteUsesModelAndResolvesExistingCloudAgent(t *testing.T) {
 		cloudReady: true,
 	}
 	bubaoLoadInventoryFn = func(a *App, text, digest string) bubaoRouteInventory { return inv }
-	bubaoModeForFn = func(a *App, text, digest string) string { return "coding" }
+	bubaoModeForFn = func(a *App, text, digest string) string {
+		t.Fatal("the mode model must not run when the route model already returned a mode")
+		return ""
+	}
 	bubaoRouteAskLLM = func(ctx context.Context, a *App, req BubaoIntentRequest, digest string, got bubaoRouteInventory) (string, error) {
 		return `{"place":"cloud","mode":"coding","confidence":0.9,"reason":"cloud work"}`, nil
 	}

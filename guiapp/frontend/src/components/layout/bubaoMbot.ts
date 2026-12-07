@@ -60,15 +60,20 @@ function decodePayload(payload: unknown): Record<string, unknown> | null {
 export function parseBubaoMbotResponse(payload: unknown): BubaoMbotReport | null {
     const source = decodePayload(payload);
     if (!source) return null;
+    if (source.deferred === true || source.Deferred === true) return null;
     const requestId = pickString(source, "request_id", "RequestID");
     if (!requestId) return null;
     const botId = pickString(source, "bot_id", "BotID");
     const runId = pickString(source, "run_id", "RunID");
     const error = pickString(source, "error", "Error");
     const attention = pickString(source, "attention_reason", "desktop_attention_reason", "ask_user_question");
-    const text = pickString(source, "send_to_user", "text", "Text");
+    // send_to_user is the only sentence the desktop page shows. Text is
+    // assistant prose kept for the run; surfacing it here would leak tool
+    // chatter into the steward's report.
+    const text = pickString(source, "send_to_user");
     const reason = reportReason(error, attention, pickString(source, "task_outcome"));
-    if (!text && !error && !attention) return null;
+    // A terminal run may carry no prose at all (the bot just acted). The
+    // matching request id is enough: the board row must settle.
     const detail = reason === "failed" && error ? error : reason === "attention" ? (attention || text) : (text || error || attention);
     return {
         requestId,
@@ -91,8 +96,9 @@ export function parseBubaoMbotDelivery(payload: unknown): BubaoMbotReport | null
     const error = pickString(source, "error");
     const attention = pickString(source, "attention_reason", "ask_user_question");
     const text = pickString(source, "send_to_user", "text");
-    const reason = reportReason(error, attention, pickString(source, "task_outcome"));
-    if (!text && !error && !attention) return null;
+    const reason = reportReason(error, attention, pickString(source, "task_outcome", "status"));
+    // A terminal run may carry no prose at all (the bot just acted). The
+    // matching request id is enough: the board row must settle.
     const detail = reason === "failed" && error ? error : reason === "attention" ? (attention || text) : (text || error || attention);
     return {
         requestId,
@@ -105,9 +111,12 @@ export function parseBubaoMbotDelivery(payload: unknown): BubaoMbotReport | null
 }
 
 function reportKey(report: BubaoMbotReport): string {
+    // The request id is the stable turn key on both channels. A run id is
+    // only known after admission and may be missing on one of them, so using
+    // it first would let the same result count twice.
     return [
         report.botId || "",
-        report.runId || report.requestId,
+        report.requestId || report.runId,
         report.reason,
     ].join("|");
 }

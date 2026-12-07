@@ -350,6 +350,7 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 		"owner_id":        owner,
 		"run_id":          strings.TrimSpace(item.RunID),
 		"delivery_report": true,
+		"status":          strings.TrimSpace(item.Status),
 	}
 	if clientMessageID := strings.TrimSpace(item.ClientMessageID); clientMessageID != "" {
 		payload["client_message_id"] = clientMessageID
