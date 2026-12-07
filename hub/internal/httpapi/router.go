@@ -550,6 +550,8 @@ func NewRouter(
 	mux.HandleFunc("POST /api/admin/desktop-services", requireTenantAdmin(PostDesktopServiceAdminHandler(desktopPool)))
 	mux.HandleFunc("PATCH /api/admin/desktop-services/{id}", requireTenantAdmin(PatchDesktopServiceAdminHandler(desktopPool, edgeRegistry)))
 	mux.HandleFunc("POST /api/admin/desktop-services/{id}/probe", requireTenantAdmin(PostDesktopServiceProbeAdminHandler(desktopPool)))
+	mux.HandleFunc("GET /api/admin/desktop-services/{id}/capabilities", requireTenantAdmin(GetDesktopServiceCapabilitiesAdminHandler(desktopPool)))
+	mux.HandleFunc("POST /api/v1/desktop-services/{id}/capabilities", PostDesktopServiceCapabilitiesHandler(desktopPool))
 	mux.HandleFunc("DELETE /api/admin/desktop-services/{id}", requireTenantAdmin(DeleteDesktopServiceAdminHandler(desktopPool)))
 	mux.HandleFunc("POST /api/admin/desktop-services/assignments", requireTenantAdmin(PostDesktopAssignmentAdminHandler(desktopPool, botSvc)))
 	mux.HandleFunc("DELETE /api/admin/desktop-services/assignments/{id}", requireTenantAdmin(DeleteDesktopAssignmentAdminHandler(desktopPool)))
