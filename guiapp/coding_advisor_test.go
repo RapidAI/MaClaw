@@ -255,6 +255,16 @@ func TestCodingAdvisorPromptSectionMatchesTheRenderedTool(t *testing.T) {
 	if strings.Contains(inquiry, codingAdvisorToolName) {
 		t.Fatal("a prompt that names an uncallable tool creates a failed-call loop")
 	}
+	// The operational surface drops the advisor from its tool list too, so
+	// its prompt must not name it.
+	operational := buildCodingSubAgentSystemPrompt(
+		&TaskItem{Title: "运行并演示", Description: "跑起来看看", RequestKind: codingRequestOperational},
+		t.TempDir(), "", "", nil,
+		codingSystemPromptOptions{advisorEnabled: true},
+	)
+	if strings.Contains(operational, codingAdvisorToolName) {
+		t.Fatal("the operational prompt must not name an advisor the surface does not offer")
+	}
 }
 
 // The advisor must land on the review slot on the PRODUCTION path, not
