@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -305,6 +306,12 @@ type RedroidResolved struct {
 	// Empty means the host has no binderfs: an Android container cannot
 	// run without binder.
 	BinderFSPath string
+	// DNSServers are the resolvers the container is created with. A
+	// redroid container has no /etc/resolv.conf of its own, so without
+	// them nothing inside it can resolve a name. Empty keeps docker's
+	// default. Only IPv4 literals are accepted: docker takes one address
+	// per --dns, and an address with a port would change the argv.
+	DNSServers []string
 }
 
 // NormalizeRedroidSpec validates a redroid spec and derives every field the
@@ -419,6 +426,17 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 	}
 	if r.UsernsHost {
 		args = append(args, "--userns", "host")
+	}
+	for _, server := range r.DNSServers {
+		ip := strings.TrimSpace(server)
+		if ip == "" {
+			continue
+		}
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.To4() == nil {
+			return nil, fmt.Errorf("%w: dns server must be an ipv4 address", ErrInvalid)
+		}
+		args = append(args, "--dns", ip)
 	}
 	if path := strings.TrimSpace(r.BinderFSPath); path != "" {
 		// A mount option is one comma separated list: a path with a

@@ -116,6 +116,20 @@ type Service struct {
 	// A second open of the same port does not start another download.
 	fdroidMu         sync.Mutex
 	fdroidInstalling map[int]struct{}
+	// BrowserCacheDir holds the verified browser APK. Empty uses "data".
+	// The APK is never committed; a cache hit is hashed again.
+	BrowserCacheDir string
+	// BrowserHTTP replaces the pinned APK GET in tests. Nil uses the
+	// package client, which refuses redirects off f-droid.org.
+	BrowserHTTP func(ctx context.Context, url string) (*http.Response, error)
+	// browserHook replaces the background install in tests. Nil starts
+	// connectRedroidBrowser after OpenSession returns. Production must
+	// leave it nil: the SHA256 gate and official URL stay in that path.
+	browserHook func(adbPort int)
+	// browserInstalling is the set of adb ports with an install in flight.
+	// A second open of the same port does not start another download.
+	browserMu         sync.Mutex
+	browserInstalling map[int]struct{}
 	// ADBKeyboardCacheDir holds the verified ADBKeyBoard APK. Empty uses
 	// "data". The APK is never committed; a cache hit is hashed again.
 	ADBKeyboardCacheDir string

@@ -258,6 +258,8 @@ func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot)
 			return "Clipboard is empty."
 		}
 		return "Clipboard text:\n" + trimDesktopText(text)
+	case "android_input":
+		return desktopAndroidInputText(out)
 	case "screen_info":
 		w, _ := computeruse.Number(out["width"])
 		h, _ := computeruse.Number(out["height"])
@@ -279,10 +281,27 @@ func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot)
 	return string(raw)
 }
 
+// desktopAndroidInputText renders one touch answer for the model. The
+// device echoes the action it carried out, so the model can tell a tap from
+// a swipe without reading the raw JSON.
+func desktopAndroidInputText(out map[string]any) string {
+	action, _ := out["action"].(string)
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "touch"
+	}
+	kind, _ := out["desktop_type"].(string)
+	device := desktop.BotDesktopTypeName(kind)
+	if device == "" {
+		device = "The Android device"
+	}
+	return fmt.Sprintf("%s: %s done.", device, action)
+}
+
 // desktopCtlAction reports whether a tool action is a control request.
 func desktopCtlAction(action string) bool {
 	switch action {
-	case "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait":
+	case "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "android_input":
 		return true
 	}
 	return false

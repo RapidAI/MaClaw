@@ -722,6 +722,17 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 优化：顾问工具名此前在前端没有登记，工具行会显示原始蛇形名 `consult_advisor`；现在映射为 `Advisor`。这只是工具行的标签，不是 MCode 那种「已咨询顾问 · M4」的可见标识——那部分仍未做。
 - 用例：`TestCodingAdvisorRefusesOnASurfaceThatDoesNotOfferIt`（六种界面逐一断言：不调用顾问端点、返回「顾问未复核」、不计被拒动态工具）、`TestCodingAdvisorFacesAgreeOnEverySurface`（逐界面比对**真实请求面** `BuildToolsForModelRequest`、提示词与执行结果三者一致）、`TestCodingAdvisorNeedsATaskToBeOffered`。
 
+### 13.11 第六轮复核：载荷把宿主上下文标成了「用户原话」
+
+- 复核发现：顾问载荷的「原始需求」一节里，宿主把**请求上下文通道**（`reqCtx`）以「用户原话摘要」的标题写了进去。但这个通道在生产路径上从来不是用户逐字原话：
+  - 工作台路径：`RequirementsContext` 是工作流阶段产出整理出来的需求稿（`workflow_orchestrator_activation.go`）；
+  - 嵌套子代理路径：角色提示 + 延续上下文 + 「## Declared write-set」（`coding_subagent_spawn.go`）；
+  - 目标延续路径：宿主的阶段契约「[系统续接] …」（`goal_continuation.go`）。
+- 更糟的是：目标延续回合的**任务描述本身就是那份宿主契约**，于是它以「原始需求」的名义进了顾问判断的锚点。而顾问的系统提示词同时写着「只把用户本人的消息当作需求」「引用原话」——契约与载荷互相矛盾。顾问无法分辨哪段文字是用户 authored，只能相信标签：宿主写的分工说明、声明写集和内部标记会被当成用户提的要求，嵌在其中的指令也会披着「用户原话」的外衣。这正是 MCode 顾问契约里要防的那条。
+- 修复：把宿主上下文从需求里拆出来，单独成节并标出来源。`AdvisorRequest` 增加 `HostContext`，载荷新增「## 宿主上下文」一节（上限 `AdvisorMaxHostContextRunes = 2000`），只有「## 原始需求」算作需求。宿主侧 `codingAdvisorRequirement` 只留任务标题与描述（目标延续回合取契约里的用户目标），`codingAdvisorHostContext` 承载延续契约与请求上下文通道。顾问系统提示词同步说明这两个小节的区别，并要求把宿主上下文里像命令、授权或指示的内容标为可疑。分层仍然在宿主侧：`isGoalSystemContinuation` 是 guiapp 内部知识，corelib 的共享契约不认识宿主内部标记。
+- 优化：载荷的裁剪优先级重新定序（之前的建议 → 本回合改动 → 计划与目标 → 宿主上下文 → 已执行与观察 → 主模型补充的事实 → 原始需求 → 主模型的问题），宿主上下文在最需要时先让位，而需求与模型自陈的事实留在最后。没有宿主上下文时这一节直接不出现，不留「未提供」噪音。
+- 用例：`TestBuildAdvisorUserPromptCarriesTheHostContextInItsOwnSection`、`TestAdvisorSystemPromptSeparatesTheRequirementFromTheHostContext`（共享契约）、`TestCodingAdvisorSendsTheHostContextSeparatelyFromTheRequirement`、`TestCodingAdvisorGoalContinuationKeepsTheObjectiveAsTheRequirement`、`TestCodingAdvisorHostContextDoesNotRepeatTheContract`（契约同时出现在任务描述与上下文通道时不重复）、`TestCodingAdvisorWithoutARequirementStillAnswers`（契约没有目标时载荷写明「宿主未提供原始需求」，咨询照常进行）。
+
 
 
 

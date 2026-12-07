@@ -338,6 +338,8 @@ func ProbeText(out map[string]any, frame desktop.Shot) string {
 // app_probe. Window coordinates are screenshot pixels like clicks.
 func CtlRequest(action string, args map[string]any, frame desktop.Shot) (map[string]any, error) {
 	switch action {
+	case "android_input":
+		return androidInputRequest(args, frame)
 	case "request_authorization":
 		// The bot asks the person on the other side of the screen for an
 		// authorization it cannot give itself. The secret never travels

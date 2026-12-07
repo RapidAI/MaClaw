@@ -246,3 +246,120 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 - 未改动主人自己的 Linux 桌面路径的行为（由测试锁定）
 
 - `hub.log` 不记录路由，`desktop-services/session` 在 hub 日志里 0 命中，故「这一轮由哪个 HTTP 端点开的机」是**由代码路径 + desktopd 日志 + 分辨率三方交叉推定**，而非直接抓到那条 HTTP 请求。desktopd 侧证据（`:22` 是 1280×800 Xvfb、Linux 分支 proxy entry、窗口内零 redroid 日志）是硬证据。
+
+---
+
+## 七、第二轮：安卓输入动作、平板浏览器与 DNS（2026-12-07）
+
+第一轮把「安卓 bot 开自己的平板」修好之后，剩下三件事：bot 只能看不能点、平板上没有浏览器、生产没部署。本节是第二轮的结论与实施记录。
+
+### 7.1 安卓输入动作：action=android_input
+
+桌面工具的动作词表（`MaClawSrv/desktop_runtime.go` 的 `desktopExecuteActions`）里此前没有任何安卓输入动作，`android_input` 只是 `corelib/desktop/ctl.go` 里的一个 Hub 侧 ctl op，只有 Hub 与 GUI 观众能发。现在：
+
+| 层 | 改动 |
+|---|---|
+| 模型可见词表 | `desktopExecuteActions` 加入 `android_input`；action 参数描述与工具说明都写清四个内层动作与坐标口径 |
+| 参数 | 新增 `input`（tap/swipe/text/key）、`x1/y1/x2/y2`、`duration_ms`、`code`；`x`/`y`/`text`/`key` 的说明补上安卓口径 |
+| 构造请求 | `corelib/desktop/computeruse/androidinput.go`：`CtlRequest` 的 `android_input` 分支把截图坐标换算成屏幕坐标（`frame.ToScreen`），键名换 keyevent 码（`corelib/desktop/androidinput.go` 里的名字表：back/home/enter/…） |
+| 放行闸 | `desktopAndroidActionAllowed` 加入 `android_input`；**Linux 桌面明确拒绝**这个动作（`desktop android_input needs an Android device`），不去撞 supervisor |
+| 语义 | `desktopScreenAffectingActions` 加入 `android_input`：触摸改屏，之后的屏幕 OCR 不再算数 |
+| 分类 | 它是**变更类**动作，因此不进 plan 阶段的白名单（`desktop_vocabulary_test.go` 的 mutating 表） |
+| 既有链路 | Hub `/api/v1/desktop-services/ctl` 不拦这个 op（只有 desktop MCP 路径拦，而 MCP 路径驱动的是主人的共享 Linux 桌面，本来就没有设备可点）；desktopd 的 `redroidInputCtl` 早就实现了 tap/swipe/text/key，经 adb `input tap|swipe|text|keyevent` 注入 |
+
+链路：**MaClawSrv → Hub /ctl → desktopd → adb → 平板**。desktopd 侧补了一道 adb 就绪守卫：容器重建后 adb 未连上时先重连，而不是回一句 `device not found`。
+
+### 7.2 平板浏览器：为什么是 DuckDuckGo 而不是 Firefox
+
+平板是 **x86_64**（`ro.product.cpu.abi`），redroid 镜像 `maclaw-redroid:12` 也是 x86_64。而 F-Droid 上的 Firefox（`org.mozilla.fennec_fdroid`）**只带 `armeabi-v7a`**，装不上（`INSTALL_FAILED_NO_MATCHING_ABIS`）。逐个查过 F-Droid 索引里带 x86_64 的浏览器包后，选定 **DuckDuckGo Privacy Browser 5.304.0**：
+
+```
+包名    com.duckduckgo.mobile.android
+文件    com.duckduckgo.mobile.android_53040000.apk
+大小    103,726,268 bytes
+sha256  480d35685894f0df48e1881ad3cb87e0103273d7e4675e3a8213560b4a7f4b26
+架构    arm64-v8a, armeabi-v7a, x86, x86_64
+```
+
+摘要与 F-Droid 官方索引里的 `hash` **逐字节一致**（本地下载后按索引核对过）。
+
+安装沿用仓库里已有的「固定包 + 摘要闸」范式（F-Droid 客户端、ADBKeyBoard IME 都是这一套）：`desktopd/browser.go` + `desktopd/redroid_browser.go`，开机后异步装进 bot 自己的容器；摘要不符一律不装。生产上的缓存目录 `/data/soft/maclaw_desktopd/data/browser.apk` 放的是校验过的同一份文件（生产机出网只有约 13 KB/s，下载不是可行的生产路径，缓存才是）。
+
+**实测（2026-12-07 21:30，Bot 2 的平板 `127.0.0.1:44714`）**：装好后用 `am start -a android.intent.action.VIEW -d <url>` 启动，`screencap` 截图确认——`https://www.baidu.com` 与 `https://www.google.com` **都完整加载**（Google 首页的 logo 和搜索框都在）。
+
+### 7.3 DNS：实测结论（不要写成「修好了」）
+
+这一轮把 DNS 逐条试过，结论如下：
+
+| 事实 | 证据 |
+|---|---|
+| 容器里**根本没有** `/etc/resolv.conf` | `docker exec <c> cat /etc/resolv.conf` → `No such file or directory`；`docker inspect` 的 `HostConfig.Dns` 是 `[]` |
+| Android 系统解析器是镜像写死的 | `dumpsys ethernet`：`eth0: IP assignment: STATIC ... DNS servers: [ 8.8.8.8 ]` |
+| 运行时改不动 | `setprop net.dns1/net.dns2`（Android 12 已忽略）、`cmd netd resolver setnetdns`（该镜像无此命令）、Private DNS(DoT)（`private_dns_mode=hostname` 写进去了，netd 仍是 `servers: [8.8.8.8]`，`tlsServers: []`）——三种办法全部无效 |
+| 本地解析答案是**被污染的** | `ping www.google.com` → `31.13.92.37` / `104.244.42.197`（都是别人的 IP 段） |
+| 平板照样能上 google | 因为设备开着**系统代理**：`settings get global http_proxy` = `172.17.0.1:18083`，代理那边解析域名，所以浏览器不依赖本地 DNS |
+
+因此代码侧做的修复只针对**容器自己的解析器**（这才是真正的缺口）：
+
+- `DESKTOPD_DNS_SERVERS`（逗号分隔的 IPv4）→ `desktop.RedroidRunArgs` 带 `--dns`（**容器重建也不丢**）+ 运行期 `docker exec` 补写 `/etc/resolv.conf`（老容器不重建也能修好）。
+- 只接受 IPv4 字面量：docker 的 `--dns` 一次一个地址，带端口会改掉 argv。
+
+**安卓侧网页可达靠的是代理，不是 DNS**；这一点写在这里，免得后面有人以为改 DNS 能解决被墙站点。
+
+### 7.4 平板上的浏览器仍然不能被 CDP 驱动
+
+安卓容器里没有 Chromium、没有 CDP。bot 在平板上做网页任务的方式是**截图 + 坐标点击**（`screenshot` → `android_input` → 再 `screenshot`），拿不到 DOM，也拿不到元素树。这是既定取舍，不是缺陷；但它意味着 bot 在平板上只能做「看得见就能点」的事。
+
+### 7.5 本轮提交与发布
+
+- 提交：`feat(desktop): 安卓 bot 的桌面动作加入触摸、浏览器与容器 DNS`（本分支），随后合到 `main`。
+- 发布顺序：**先 maclawsrv，再 hub，最后 desktopd**。`deploy/linux/deploy_hub_maclawsrv.sh` 只覆盖 hub/maclawsrv 两个组件（各自备份、健康检查、失败自动回滚）；desktopd 没有同款脚本，按同样的「备份 → 替换 → 重启 → 健康检查 → 失败回滚」手工执行（`desktopd/remote_deploy.sh` 会连镜像一起构建，本次不需要）。
+- 本轮同时把 `build_number` 递到 12860（`guiapp/frontend/src/version.ts` 同步），版本三元组仍是 `serviceVersion=build_number`、`serviceCommit=HEAD 短 sha`、`serviceBuiltAt=UTC`，由 `corelib/versioncheck` 比较。
+
+### 7.6 生产部署与验收（2026-12-07 22:05，build 12860）
+
+生产已部署并验收，顺序按 7.5：**先 maclawsrv，再 hub，最后 desktopd**。
+
+| 组件 | 版本 | 落点 | 备份目录 |
+|---|---|---|---|
+| maclawsrv | 12860（commit 6897fa93） | `/data/soft/maclaw_srv/bin/maclawsrv` | `/data/soft/backup/maclawsrv-20261207220530` |
+| maclaw-hub | 12860（commit 6897fa93） | `/data/soft/hub/maclaw-hub` | `/data/soft/backup/hub-20261207220538` |
+| desktopd | 12860（commit 6897fa93） | `/data/soft/maclaw_desktopd/bin/desktopd` | `/data/soft/backup/desktopd-20261207220606` |
+
+desktopd 的 `.env` 追加了 `DESKTOPD_DNS_SERVERS=223.5.5.5,119.29.29.29`（旧 desktopd 忽略这个键）。
+
+验收（bot = `bot_7d3043e8ffd973a4`，平板 `127.0.0.1:44714`）：
+
+1. **会话开自己的平板**：`POST /api/v1/desktop-services/session` 返回 `{"cdp_url":"","desktop_type":"android_tablet","display":"127.0.0.1:44714"}`；desktopd 日志 `redroid ready tenant=tenant_default user=... bot=bot_7d3043e8ffd973a4 kind=tablet serial=127.0.0.1:44714`。安卓会话不再落回主人自己的 Linux 桌面。
+2. **bot 读屏**：`ctl` 的 `op=screen` 返回 `desktop_type=android_tablet`、`width=1920`、`height=1200`、`scale=1`、`orientation=landscape`。
+3. **四种触摸动作全部生效**（每步都返回 `{"action":"...","desktop_type":"android_tablet","ok":true}`，并逐张截图核对）：
+   - `tap`（1885,80）：DuckDuckGo 的菜单面板弹出；
+   - `key`（code 4）：面板关闭；
+   - `text`（maclaw）：地址栏出现 `maclaw`，底部显示 `ADB Keyboard {ON}`（走的是 ADBKeyBoard IME 通道）；
+   - `key`（code 66）：进入 `maclaw` 搜索并开始加载；
+   - `swipe`（960,1000 → 960,300）：页面从顶部滚到新闻流中部（前后两张截图 sha256 不同）。
+4. **容器 DNS 生效**：bot 2 的容器里 `cat /etc/resolv.conf` 现在是 `nameserver 223.5.5.5` + `nameserver 119.29.29.29`——这是**已有**的容器，新 desktopd 在连 adb 时补写的，不是重建出来的。
+5. **部署后的浏览器自动装机路径也验过**：把平板上的 DuckDuckGo 卸掉，再开一次会话，desktopd 自己把浏览器装回去了（`versionCode=53040000`，日志无错误）。走的是缓存文件 `/data/soft/maclaw_desktopd/data/browser.apk`（sha256 `480d35685894f0df48e1881ad3cb87e0103273d7e4675e3a8213560b4a7f4b26`，与钉住的摘要一致），不是在线下载——生产出网只有约 13 KB/s。
+
+生产上**只有** `bot_7d3043e8ffd973a4` 这一个 bot 在 Hub 记录里带 `desktop_type=android_tablet`。其余 13 个 redroid 容器属于已删除的 bot（Hub 的 `bot_management` 记录里没有它们），那些 bot 开会话时开的是主人的 Linux 桌面（`display=":20"`），这是记录本身的配置，不是回退。
+
+安卓侧解析器**仍然**是镜像写死的 8.8.8.8（`dumpsys connectivity` → `DnsAddresses: [ /8.8.8.8 ]`），网页可达靠的是系统代理 `172.17.0.1:18083`——与 7.3 的结论一致，本次部署没有改变这一点。
+
+发布说明：生产上跑的二进制 = `main@ce0d835f` + 本轮改动。部署之后 `main` 又前进了一个与本轮无关的提交（`fix(coding): 顾问载荷把宿主上下文标成了「用户原话」`），没有为此重新发版。
+
+### 7.7 本轮测试结论（含一条本机既有的挂死）
+
+| 包 | 结果 |
+|---|---|
+| `corelib/desktop`、`corelib/desktop/computeruse`、`corelib/desktop/desktopmcp` | ok |
+| `hub/internal/httpapi`、`hub/internal/desktoppool`、`hub/internal/botmgmt`（全量） | ok |
+| `MaClawSrv` 桌面切片 | 只剩 AGENTS.md 已记录的 Windows 已知失败 + 一个负载下的时间敏感 flake（单跑通过） |
+| `desktopd`（全量） | 3 处失败，**在 origin/main 基线上逐条复现**，与本轮无关 |
+
+`desktopd` 的 3 处失败（都在 Windows 本机出现，基线 `941554f8` 同样失败）：
+
+1. `TestDesktopBotWakeCases` —— 挂死在 `wake_case_test.go:281` 的 `<-started`（无超时的裸阻塞）。基线与本分支的 goroutine 栈完全一致，所以是本机既有问题，不是本轮引入。**副作用**：`go test ./desktopd/` 的包级结果永远拿不到绿（20m 预算被这条用例吃光）。想看其余用例，用 `go test ./desktopd/ -skip TestDesktopBotWakeCases`。
+2. `TestCachePathIsAbsoluteEvenWhenConfiguredRelative` —— `filepath.Rel` 跨盘失败（临时目录在 C:、包目录在 D:）。
+3. `TestSupervisorTakeoverEndsWhenSignedIn` —— 用例内嵌的 python 脚本在 Windows 上退出码 1。
+
+这三条都不在安卓输入、浏览器、DNS 的改动路径上（分别是 wake 飞行、fdroid 缓存路径、supervisor 接管）。
