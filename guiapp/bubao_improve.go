@@ -211,11 +211,12 @@ func (a *App) BubaoImproveTask(projectPath string) (map[string]any, error) {
 	if path == "" {
 		return nil, errors.New("没有找到这个任务")
 	}
-	entry := bubaoWatchEntryFor(path)
-	if entry == nil {
+	if bubaoWatchEntryFor(path) == nil {
 		return nil, errors.New("这个任务不在布宝的观察名单里")
 	}
-	goal := strings.TrimSpace(entry.goal)
+	// 要求是另一条线上写进来的（bubaoWatchGoal），读也得在锁内：
+	// bubaoWatchGoalFor 才是那个带锁的读法，锁外读会和那次写撞车。
+	goal := bubaoWatchGoalFor(path)
 	if goal == "" {
 		return nil, errors.New("这个任务没有记下用户的要求，没法判断要不要改进")
 	}

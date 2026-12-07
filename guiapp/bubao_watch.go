@@ -234,6 +234,10 @@ func bubaoWatchRecordAttempt(path string, verdict bubaoImproveVerdict) {
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
 	entry.attempts++
+	// 改进命令已经发出去了：任务真的会再跑一遍，上一轮的结果指纹就此作废。
+	// 下一轮哪怕给出一模一样的结果，也要重新判一次 —— 用户等的是「改好了」
+	// 或「还是没行」，等来一片安静最糟。
+	entry.judgedPrint = ""
 	summary := strings.TrimSpace(verdict.Summary)
 	if summary == "" {
 		summary = strings.TrimSpace(verdict.Command)
@@ -420,41 +424,38 @@ func (a *App) bubaoWatchJudge(path string, view mcpTaskView, reason string) bool
 		return false
 	}
 	print := bubaoWatchResultPrint(view)
-	if !bubaoWatchClaim(entry, view, reason) {
-		// 这一轮已经判过了。只有结果真的换了才重新判：任务重跑过了，
-		// 这是一份新结果。否则同一个结果会被反复改进。
-		if !bubaoWatchJudgedResultChanged(entry, print) {
-			return true
-		}
+	if !bubaoWatchJudgeRound(entry, view, reason, print) {
+		// 这一轮已经判过了，结果也没换：同一件事不判第二遍。
+		return true
 	}
-	bubaoWatchRecordJudgedResult(entry, print)
 	go a.bubaoJudgeAndImprove(path, view, reason)
+	return true
+}
+
+// bubaoWatchJudgeRound 认领这一轮并核对结果指纹，返回这一轮要不要重新判。
+//
+// 认领、比对、记录在同一次加锁里做完：分三次上锁，中间那一小段窗口里，
+// 判断 goroutine 可能正好记下一轮改进把指纹作废 —— 合成一个动作，窗口就没了。
+func bubaoWatchJudgeRound(entry *bubaoWatchEntry, view mcpTaskView, reason, print string) bool {
+	if entry == nil {
+		return false
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	claimed := bubaoWatchClaimLocked(entry, view, reason)
+	// 指纹空着表示「上一轮的结果作废了，等一个新的」：这一轮就是要重判。
+	// 没有改进在跑的时候，同一个结果不判第二遍 —— 同一件事说两遍只是噪声。
+	changed := entry.judgedPrint == "" || entry.judgedPrint != print
+	if !claimed && !changed {
+		return false
+	}
+	entry.judgedPrint = print
 	return true
 }
 
 // bubaoWatchResultPrint 是结果的指纹：用户最后看到的那份东西。
 func bubaoWatchResultPrint(view mcpTaskView) string {
 	return strings.TrimSpace(view.Text) + "|" + strings.TrimSpace(view.Error)
-}
-
-// bubaoWatchJudgedResultChanged 说这次的结果是不是新的。
-func bubaoWatchJudgedResultChanged(entry *bubaoWatchEntry, print string) bool {
-	if entry == nil {
-		return false
-	}
-	bubaoWatch.Lock()
-	defer bubaoWatch.Unlock()
-	return entry.judgedPrint != "" && entry.judgedPrint != print
-}
-
-// bubaoWatchRecordJudgedResult 记下这次判断看到的结果。
-func bubaoWatchRecordJudgedResult(entry *bubaoWatchEntry, print string) {
-	if entry == nil {
-		return
-	}
-	bubaoWatch.Lock()
-	defer bubaoWatch.Unlock()
-	entry.judgedPrint = print
 }
 
 // bubaoJudgeAndImprove judges one result and, when it falls short, sends a
@@ -566,6 +567,14 @@ func bubaoWatchClaim(entry *bubaoWatchEntry, view mcpTaskView, reason string) bo
 	}
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
+	return bubaoWatchClaimLocked(entry, view, reason)
+}
+
+// bubaoWatchClaimLocked 认领这次汇报。调用者要拿着 bubaoWatch 的锁。
+func bubaoWatchClaimLocked(entry *bubaoWatchEntry, view mcpTaskView, reason string) bool {
+	if entry == nil {
+		return false
+	}
 	if entry.reported == nil {
 		entry.reported = map[string]bool{}
 	}

@@ -625,6 +625,83 @@ func TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID(t *testing.
 	}
 }
 
+// TestBubaoWatchCheckRejudgesAnUnchangedResultAfterAnImprovement 改进之后
+// 任务又跑了一遍，结果还是一模一样：这一轮也要判、也要说话。用户等的是
+// 「改好了」或「还是没行」，等来一片安静最糟。
+func TestBubaoWatchCheckRejudgesAnUnchangedResultAfterAnImprovement(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/samerun-same-result"
+	registerBubaoTask(t, app, path, "改不动的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我把并发调大了",
+			}, nil
+		},
+		func(p, command string) error { return nil })
+	// 第一轮：判完就改进，这一轮是静默的。
+	app.bubaoWatchCheck(path)
+	if !waitForBubaoAttempts(t, path, 1, 5*time.Second) {
+		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
+	}
+	if reports := collector.reports(); len(reports) != 0 {
+		t.Fatalf("the first round must stay quiet, got %v", reports)
+	}
+	// 第二轮：轮次标识没换，结果也一模一样。任务真的又跑了一遍，这一轮
+	// 必须再判一次。
+	app.bubaoWatchCheck(path)
+	if !waitForBubaoAttempts(t, path, 2, 5*time.Second) {
+		t.Fatalf("attempts = %d, want the second round to be judged too", bubaoWatchAttempts(path))
+	}
+	// 第三轮：轮次用完了，要给用户一个说法。
+	app.bubaoWatchCheck(path)
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one honest report after the rounds ran out", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonUnimprovable {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonUnimprovable)
+	}
+}
+
+// TestBubaoWatchCheckStaysQuietWhenNothingChanged 没有改进在跑的时候，同一个
+// 结果不判第二遍、也不报第二次：同一件事说两遍只是噪声。
+func TestBubaoWatchCheckStaysQuietWhenNothingChanged(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/unchanged"
+	registerBubaoTask(t, app, path, "一次就行的活", "把周报整理出来", mcpStatusCompleted, "run-1", "周报写好了", "")
+	judged := make(chan struct{}, 8)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			judged <- struct{}{}
+			return bubaoImproveVerdict{Satisfied: true, Summary: "这次到了"}, nil
+		},
+		func(p, command string) error { return nil })
+	app.bubaoWatchCheck(path)
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonCompleted {
+		t.Fatalf("reports = %v, want one plain completion report", reports)
+	}
+	// 把第一轮那一次判读取走：下面要数的是「有没有再判一次」。
+	select {
+	case <-judged:
+	default:
+	}
+	// 同一个轮次、同一个结果：不判第二遍，也不报第二次。
+	app.bubaoWatchCheck(path)
+	select {
+	case <-judged:
+		t.Fatal("the same result must not be judged twice")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if reports := collector.reports(); len(reports) != 1 {
+		t.Fatalf("reports = %d, want the same report once", len(reports))
+	}
+}
+
 // TestBubaoJudgeAndImproveReportsUnimprovableForAStalledRound 停滞的轮次也
 // 走改进，但轮次用完了就诚实报告：不能悄悄再跑一遍。
 func TestBubaoJudgeAndImproveReportsUnimprovableForAStalledRound(t *testing.T) {
