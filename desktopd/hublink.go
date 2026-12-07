@@ -40,6 +40,10 @@ type HubLink struct {
 	Key    string
 	Keys   HubKeyStore
 	Client *http.Client
+	// CapabilitySnapshot reads what this machine can do right now. The
+	// link sends it to the Hub, so an operator sees the device kinds a
+	// bot can have here even while the service is not answering.
+	CapabilitySnapshot func(context.Context) Capabilities
 
 	mu      sync.Mutex
 	base    context.Context
@@ -729,6 +733,9 @@ func (h *HubLink) runLocked() {
 				h.lastErr = ""
 				log.Printf("[desktopd] hub link up node=%s", creds.NodeID)
 				go h.syncDirectBase(context.Background())
+				// The Hub keeps what this machine can do, so it can
+				// show it while the service is unreachable.
+				go h.reportCapabilities(context.Background())
 				return
 			}
 			if err != nil {

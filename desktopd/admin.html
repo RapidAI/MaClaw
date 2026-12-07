@@ -344,7 +344,8 @@ $('capFixImage').onclick = async () => {
   $('capErr').textContent = '';
   try {
     await api('repair', { method: 'POST', body: { target: 'image' } });
-    toast('镜像已补齐');
+    // The pull runs in the background: the report below shows it arriving.
+    toast('已开始补齐镜像，完成后刷新查看');
     await loadDash();
   } catch (err) { $('capErr').textContent = err.message; }
 };

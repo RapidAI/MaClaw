@@ -12,89 +12,35 @@ import (
 // Capabilities is what this desktop service can do right now, and what
 // stands in the way of the rest.
 //
-// The Hub reads it to show an operator which device kinds a service can
-// really serve, and this process's own admin panel shows the same document
-// next to the repairs. It is a snapshot, not a promise: every field is read
-// from the host at the moment it is taken.
+// The document itself lives in corelib/desktop, so the Hub decodes exactly
+// what this service sends: one schema, no second copy to drift. Publish is
+// this process's own addition - the addresses it hands out.
 type Capabilities struct {
-	// Docker is the daemon the containers run on.
-	Docker DockerCapability `json:"docker"`
-	// DesktopTypes are the device kinds a bot can have here, with the
-	// reason one of them is not available.
-	DesktopTypes []DesktopTypeCapability `json:"desktop_types"`
-	// Images are the desktop images this service needs.
-	Images []ImageCapability `json:"images"`
-	// ADB is the host adb that drives the Android containers.
-	ADB ADBCapability `json:"adb"`
-	// Binder is the host binderfs the Android containers need.
-	Binder BinderCapability `json:"binder"`
-	// Isolation is the per-user network isolation state.
-	Isolation IsolationCapability `json:"isolation"`
+	desktop.Capabilities
 	// Publish repeats the addresses this service hands out.
 	Publish PublishStatus `json:"publish"`
-	// At is when this snapshot was taken.
-	At string `json:"at"`
 }
 
-// DockerCapability is the Docker daemon this service runs its containers on.
-type DockerCapability struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-// DesktopTypeCapability is one device kind and whether it can run here.
-type DesktopTypeCapability struct {
-	// Type is the bot desktop type: linux, android_tablet or
-	// android_phone.
-	Type string `json:"type"`
-	// Supported reports whether a bot of this kind gets a picture now.
-	Supported bool `json:"supported"`
-	// Reason names what is missing when it cannot.
-	Reason string `json:"reason,omitempty"`
-}
-
-// ImageCapability is one desktop image this service needs.
-type ImageCapability struct {
-	Name    string `json:"name"`
-	Source  string `json:"source,omitempty"`
-	Present bool   `json:"present"`
-	// State is present, missing, pulling or failed.
-	State  string `json:"state"`
-	Detail string `json:"detail,omitempty"`
-}
-
-// ADBCapability is the host adb that drives the Android containers. Without
-// it a phone still boots but its screen cannot be read or touched.
-type ADBCapability struct {
-	Available bool   `json:"available"`
-	Version   string `json:"version,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-// BinderCapability is the host binderfs the Android containers need.
-type BinderCapability struct {
-	Available bool   `json:"available"`
-	Path      string `json:"path,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-// IsolationCapability is the per-user network isolation state.
-type IsolationCapability struct {
-	Enabled bool `json:"enabled"`
-}
+// The capability parts are the shared ones.
+type (
+	DockerCapability      = desktop.DockerCapability
+	DesktopTypeCapability = desktop.DesktopTypeCapability
+	ImageCapability       = desktop.ImageCapability
+	ADBCapability         = desktop.ADBCapability
+	BinderCapability      = desktop.BinderCapability
+	IsolationCapability   = desktop.IsolationCapability
+)
 
 // Capabilities reads this service's capabilities.
 func (s *Service) Capabilities(ctx context.Context) Capabilities {
-	out := Capabilities{At: time.Now().UTC().Format(time.RFC3339)}
+	out := Capabilities{Capabilities: desktop.Capabilities{At: time.Now().UTC().Format(time.RFC3339)}}
 	out.Docker = s.dockerCapability(ctx)
 	out.Images = s.imageCapabilities(ctx)
 	out.ADB = s.adbCapability(ctx)
 	out.Binder = s.binderCapability()
 	out.Isolation = IsolationCapability{Enabled: s.userIsolation()}
 	out.Publish = s.PublishStatus()
-	out.DesktopTypes = desktopTypeCapabilities(out)
+	out.DesktopTypes = desktopTypeCapabilities(out.Capabilities)
 	return out
 }
 
@@ -170,7 +116,7 @@ func (s *Service) binderCapability() BinderCapability {
 // desktopTypeCapabilities turns the facts above into the device kinds this
 // service can serve. A kind is supported only when everything it needs is
 // there: a phone without adb has no picture either.
-func desktopTypeCapabilities(c Capabilities) []DesktopTypeCapability {
+func desktopTypeCapabilities(c desktop.Capabilities) []DesktopTypeCapability {
 	linux := ImageCapability{Name: DefaultImage}
 	android := ImageCapability{Name: desktop.RedroidImage}
 	for _, item := range c.Images {

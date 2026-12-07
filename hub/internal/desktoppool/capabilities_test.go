@@ -3,8 +3,10 @@ package desktoppool
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +69,74 @@ func TestCapabilitiesReadTheServiceReport(t *testing.T) {
 	}
 	if _, ok := pool.StoredCapabilities(context.Background(), "tenant-a", "other-server"); ok {
 		t.Fatal("a report was found for a service that never pushed one")
+	}
+}
+
+// The capabilities of a node are kept for every desktop service that runs
+// on it: the Hub does not have to know which service belongs to which node.
+func TestCapabilitiesOfANodeAreStoredForItsServices(t *testing.T) {
+	pool := New(&memSettings{}, memDir{})
+	ctx := context.Background()
+	server, err := pool.CreateServer(ctx, "tenant-a", Server{
+		Name: "lab", BaseURL: NodeBaseURL("n1"), AccessToken: "desk-key", NodeID: "n1", Image: "maclaw-gui:2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := ServiceCapabilities{At: "2026-12-07T08:00:00Z", ADB: ServiceADBCapability{Available: true, Version: "1.0.41"}}
+	stored, err := pool.ReportCapabilitiesForNode(ctx, "tenant-a", "n1", report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != 1 {
+		t.Fatalf("the report reached %d services", stored)
+	}
+	got, ok := pool.StoredCapabilities(ctx, "tenant-a", server.ID)
+	if !ok || !got.ADB.Available || got.At != report.At {
+		t.Fatalf("stored = %+v ok = %v", got, ok)
+	}
+	if stored, err := pool.ReportCapabilitiesForNode(ctx, "tenant-a", "other-node", report); err != nil || stored != 0 {
+		t.Fatalf("a node without a service stored %d reports err=%v", stored, err)
+	}
+}
+
+// The repair runs on the service itself, through the way the picture
+// travels.
+func TestRepairAsksTheServiceToFixIt(t *testing.T) {
+	var gotPath, gotAuth, gotBody string
+	dockerd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "target": "binder", "path": "/dev/binderfs"})
+	}))
+	defer dockerd.Close()
+
+	pool := New(&memSettings{}, memDir{})
+	view, err := pool.CreateServer(context.Background(), "tenant-a", Server{
+		Name: "d1", BaseURL: dockerd.URL, AccessToken: "svc-token", Image: "maclaw-gui:2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pool.Repair(context.Background(), "tenant-a", view.ID, "binder", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/repair" {
+		t.Fatalf("the repair went to %q", gotPath)
+	}
+	if gotAuth != "Bearer svc-token" {
+		t.Fatalf("the repair carried %q", gotAuth)
+	}
+	if !strings.Contains(gotBody, "binder") {
+		t.Fatalf("the repair body = %q", gotBody)
+	}
+	if out["target"] != "binder" {
+		t.Fatalf("the answer = %+v", out)
+	}
+	if _, err := pool.Repair(context.Background(), "tenant-a", view.ID, "nuke", ""); err == nil {
+		t.Fatal("an unknown repair target was accepted")
 	}
 }

@@ -8,67 +8,32 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // ServiceCapabilities is what one desktop service reports about itself: the
 // device kinds a bot can have there, the images it needs, and the host
 // prerequisites - adb and binderfs - that are missing.
 //
-// The desktopd produces this document (GET /v1/capabilities). The Hub reads
-// it live for the admin panel and keeps the last report a service pushed, so
-// an operator still sees what a service said while it is unreachable.
-type ServiceCapabilities struct {
-	Docker       ServiceDockerCapability    `json:"docker"`
-	DesktopTypes []ServiceDesktopType       `json:"desktop_types"`
-	Images       []ServiceImageCapability   `json:"images"`
-	ADB          ServiceADBCapability       `json:"adb"`
-	Binder       ServiceBinderCapability    `json:"binder"`
-	Isolation    ServiceIsolationCapability `json:"isolation"`
-	At           string                     `json:"at"`
-}
+// The desktopd produces this document (GET /v1/capabilities) and pushes it
+// here. The Hub reads it live for the admin panel and keeps the last report
+// a service pushed, so an operator still sees what a service said while it
+// is unreachable.
+//
+// The document is the shared one from corelib/desktop: the Hub decodes
+// exactly what the service sends, and there is no second schema to drift.
+type ServiceCapabilities = desktop.Capabilities
 
-// ServiceDockerCapability is the Docker daemon of that service.
-type ServiceDockerCapability struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-// ServiceDesktopType is one device kind and whether it can run there.
-type ServiceDesktopType struct {
-	Type      string `json:"type"`
-	Supported bool   `json:"supported"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-// ServiceImageCapability is one desktop image that service needs.
-type ServiceImageCapability struct {
-	Name    string `json:"name"`
-	Source  string `json:"source,omitempty"`
-	Present bool   `json:"present"`
-	State   string `json:"state"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-// ServiceADBCapability is the host adb of that service.
-type ServiceADBCapability struct {
-	Available bool   `json:"available"`
-	Version   string `json:"version,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-// ServiceBinderCapability is the host binderfs of that service.
-type ServiceBinderCapability struct {
-	Available bool   `json:"available"`
-	Path      string `json:"path,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-// ServiceIsolationCapability is the per-user isolation state of that service.
-type ServiceIsolationCapability struct {
-	Enabled bool `json:"enabled"`
-}
+// The parts of the document, under the names the Hub uses.
+type (
+	ServiceDockerCapability    = desktop.DockerCapability
+	ServiceDesktopType         = desktop.DesktopTypeCapability
+	ServiceImageCapability     = desktop.ImageCapability
+	ServiceADBCapability       = desktop.ADBCapability
+	ServiceBinderCapability    = desktop.BinderCapability
+	ServiceIsolationCapability = desktop.IsolationCapability
+)
 
 // CapabilitiesSettingsKey is where the pushed reports are kept. It is a key
 // of its own: the desktop service list stays the list of services.
@@ -139,6 +104,36 @@ func (p *Pool) ReportCapabilities(ctx context.Context, tenantID, serverID string
 		return err
 	}
 	return p.System.Set(ctx, capabilitiesStorageKey(tenantID), string(raw))
+}
+
+// ReportCapabilitiesForNode stores one report for every desktop service
+// that runs on that node. A node pushes for its own services; the Hub does
+// not have to know which service id belongs to which node.
+func (p *Pool) ReportCapabilitiesForNode(ctx context.Context, tenantID, nodeID string, caps ServiceCapabilities) (int, error) {
+	if p == nil || p.System == nil {
+		return 0, ErrSettingsUnavailable
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return 0, ErrNotFound
+	}
+	p.mu.Lock()
+	rec, err := p.load(ctx, tenantID)
+	p.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	stored := 0
+	for _, server := range rec.Servers {
+		if strings.TrimSpace(server.NodeID) != nodeID {
+			continue
+		}
+		if err := p.ReportCapabilities(ctx, tenantID, server.ID, caps); err != nil {
+			return stored, err
+		}
+		stored++
+	}
+	return stored, nil
 }
 
 // StoredCapabilities is the last report a service pushed.

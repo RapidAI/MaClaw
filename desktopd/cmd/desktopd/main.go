@@ -276,6 +276,9 @@ func main() {
 	if svc.HubLink != nil {
 		svc.HubLink.EnrollFromEnv(ctx)
 		go svc.HubLink.SyncDesktopSize(context.Background())
+		// The Hub shows what this machine can do, so it is told now
+		// and every few minutes after that.
+		go svc.ReportCapabilitiesLoop(ctx)
 	}
 	if svc.Intranet {
 		if svc.HubLink != nil {
