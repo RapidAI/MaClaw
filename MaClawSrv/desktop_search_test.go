@@ -193,6 +193,31 @@ func TestDesktopSearchReportsAFailedSearch(t *testing.T) {
 	}
 }
 
+func TestDesktopSearchReportsAnEmptyPage(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = nil
+	desktopRemoteHTTP = func(context.Context, string, string, string) (string, int, string, error) {
+		return "", 200, "text/html", nil
+	}
+
+	_, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err == nil {
+		t.Fatal("an empty page must be an error, not an empty result set")
+	}
+	if !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "no results") {
+		t.Fatalf("an empty page must not read as an empty result set: %v", err)
+	}
+}
+
 func TestDesktopSearchSurfacesTheWakeFault(t *testing.T) {
 	previousStrategy := desktopUserSearchStrategy
 	previousHTTP := desktopRemoteHTTP

@@ -217,6 +217,11 @@ func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string
 	if err != nil {
 		return desktopSearchAttempt{status: status, err: err}
 	}
+	if strings.TrimSpace(body) == "" {
+		// The fetch answered, but no page came back. That is a failed
+		// fetch, not a web with nothing to say.
+		return desktopSearchAttempt{status: status, err: fmt.Errorf("the search page came back empty (HTTP %d)", status)}
+	}
 	if websearch.BodyContainsAntiBotMarker([]byte(body)) {
 		return desktopSearchAttempt{status: status, blocked: true, source: "this desktop's network"}
 	}
