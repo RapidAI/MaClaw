@@ -38,8 +38,9 @@ type PanelState = {
         version: number;
         assistant: Profile;
         coding: Profile;
-        // Empty means the coding model follows the review model live.
-        // A saved pair is a pin. Nothing copies review into this field.
+        // Empty means the coding model follows the chat agent live (primary
+        // 编码 pick). A saved pair is a pin. Review (coding) follows this row
+        // unless it is pinned separately.
         coding_implement?: Profile;
         caption?: Profile;
         // 云端 Agent default model. Absent (never configured) means the cloud
@@ -47,8 +48,8 @@ type PanelState = {
         // checked without materializing a row on save.
         cloud?: Profile | null;
         // Per-kind cloud rows after the 会话/编程 split. Absent means the row
-        // follows its parent chain (chat → assistant; review → chat;
-        // implement → review) without materializing on save.
+        // follows its parent chain (chat → assistant; implement → chat;
+        // review → implement) without materializing on save.
         cloud_chat?: Profile | null;
         cloud_coding_review?: Profile | null;
         cloud_coding_implement?: Profile | null;
@@ -382,12 +383,17 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const cloudChatFollows = cloudChat ? cloudChat.inherit_assistant === true : true;
     const cloudReviewFollows = cloudReview ? cloudReview.inherit_assistant === true : true;
     const cloudImplementFollows = cloudImplement ? cloudImplement.inherit_assistant === true : true;
+    // Coding-first chain (v2): 编码 is the primary programming pick and
+    // follows the chat agent when empty; 审查 follows 编码 unless the operator
+    // pinned a separate review model.
     const codingFollows = coding?.inherit_assistant === true;
     const storedImplement = normalizeCodingImplement(draft?.coding_implement);
     const implementSet = codingImplementIsSet(storedImplement);
     const implementFollows = !implementSet && !codingImplementOpen;
-    const reviewProviderId = codingFollows ? assistant?.provider_id : coding?.provider_id;
-    const reviewModel = codingFollows ? assistant?.model : coding?.model;
+    const codingProviderId = implementSet ? storedImplement?.provider_id : assistant?.provider_id;
+    const codingModelText = implementSet ? storedImplement?.model : assistant?.model;
+    const reviewProviderId = codingFollows ? codingProviderId : coding?.provider_id;
+    const reviewModel = codingFollows ? codingModelText : coding?.model;
     // Effective pair per cloud kind, resolved through the unsaved draft chain
     // the same way the runtime does: chat falls to the assistant, review to
     // chat, implement to review.
@@ -399,56 +405,46 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             : String(model || "").trim()) || t("No model", "未配置模型");
         return `${name} · ${modelLabel}`;
     };
-    const cloudChatEffectiveText = cloudChatFollows
-        ? cloudPairText(assistant?.provider_id, assistant?.model)
-        : cloudPairText(cloudChat?.provider_id, cloudChat?.model);
-    const cloudReviewEffectiveText = cloudReviewFollows
-        ? cloudChatEffectiveText
-        : cloudPairText(cloudReview?.provider_id, cloudReview?.model);
-    const cloudImplementEffectiveText = cloudImplementFollows
-        ? cloudReviewEffectiveText
-        : cloudPairText(cloudImplement?.provider_id, cloudImplement?.model);
+    const cloudChatEffectiveProviderId = cloudChatFollows ? assistant?.provider_id : cloudChat?.provider_id;
+    const cloudChatEffectiveModel = cloudChatFollows ? assistant?.model : cloudChat?.model;
+    const cloudChatEffectiveText = cloudPairText(cloudChatEffectiveProviderId, cloudChatEffectiveModel);
+    const cloudImplementEffectiveProviderId = cloudImplementFollows ? cloudChatEffectiveProviderId : cloudImplement?.provider_id;
+    const cloudImplementEffectiveModel = cloudImplementFollows ? cloudChatEffectiveModel : cloudImplement?.model;
+    const cloudImplementEffectiveText = cloudPairText(cloudImplementEffectiveProviderId, cloudImplementEffectiveModel);
+    const cloudReviewEffectiveProviderId = cloudReviewFollows ? cloudImplementEffectiveProviderId : cloudReview?.provider_id;
+    const cloudReviewEffectiveModel = cloudReviewFollows ? cloudImplementEffectiveModel : cloudReview?.model;
+    const cloudReviewEffectiveText = cloudPairText(cloudReviewEffectiveProviderId, cloudReviewEffectiveModel);
     // Pending compares the draft's effective pair with the saved snapshot's,
     // so a follow row shows 保存后生效 only when the chain's resolution would
     // actually change after save.
-    const savedPairText = (row?: Profile | null, fallbackProviderID?: string, fallbackModel?: string): string => {
-        const follows = row ? row.inherit_assistant === true : true;
-        return follows
-            ? cloudPairText(fallbackProviderID, fallbackModel)
-            : cloudPairText(row?.provider_id, row?.model);
-    };
     const saved = state?.profiles;
-    const savedChatEffectiveText = savedPairText(saved?.cloud_chat, saved?.assistant?.provider_id, saved?.assistant?.model);
-    const savedReviewEffectiveText = savedPairText(
-        saved?.cloud_coding_review,
-        saved?.cloud_chat?.inherit_assistant !== false ? saved?.assistant?.provider_id : saved?.cloud_chat?.provider_id,
-        saved?.cloud_chat?.inherit_assistant !== false ? saved?.assistant?.model : saved?.cloud_chat?.model,
-    );
-    const savedImplementEffectiveText = savedPairText(
-        saved?.cloud_coding_implement,
-        saved?.cloud_coding_review?.inherit_assistant !== false
-            ? (saved?.cloud_chat?.inherit_assistant !== false ? saved?.assistant?.provider_id : saved?.cloud_chat?.provider_id)
-            : saved?.cloud_coding_review?.provider_id,
-        saved?.cloud_coding_review?.inherit_assistant !== false
-            ? (saved?.cloud_chat?.inherit_assistant !== false ? saved?.assistant?.model : saved?.cloud_chat?.model)
-            : saved?.cloud_coding_review?.model,
-    );
+    const savedCloudFollows = (row?: Profile | null) => row ? row.inherit_assistant === true : true;
+    const savedCloudChatProviderId = savedCloudFollows(saved?.cloud_chat) ? saved?.assistant?.provider_id : saved?.cloud_chat?.provider_id;
+    const savedCloudChatModel = savedCloudFollows(saved?.cloud_chat) ? saved?.assistant?.model : saved?.cloud_chat?.model;
+    const savedCloudImplementProviderId = savedCloudFollows(saved?.cloud_coding_implement)
+        ? savedCloudChatProviderId
+        : saved?.cloud_coding_implement?.provider_id;
+    const savedCloudImplementModel = savedCloudFollows(saved?.cloud_coding_implement)
+        ? savedCloudChatModel
+        : saved?.cloud_coding_implement?.model;
+    const savedCloudReviewProviderId = savedCloudFollows(saved?.cloud_coding_review)
+        ? savedCloudImplementProviderId
+        : saved?.cloud_coding_review?.provider_id;
+    const savedCloudReviewModel = savedCloudFollows(saved?.cloud_coding_review)
+        ? savedCloudImplementModel
+        : saved?.cloud_coding_review?.model;
+    const savedChatEffectiveText = cloudPairText(savedCloudChatProviderId, savedCloudChatModel);
+    const savedImplementEffectiveText = cloudPairText(savedCloudImplementProviderId, savedCloudImplementModel);
+    const savedReviewEffectiveText = cloudPairText(savedCloudReviewProviderId, savedCloudReviewModel);
     const cloudChatPreviewPending = cloudChatEffectiveText !== savedChatEffectiveText;
     const cloudReviewPreviewPending = cloudReviewEffectiveText !== savedReviewEffectiveText;
     const cloudImplementPreviewPending = cloudImplementEffectiveText !== savedImplementEffectiveText;
-    // While editing, "follow assistant" must reflect the unsaved assistant
-    // draft, not the last persisted panel snapshot. Otherwise changing the
-    // assistant provider/model makes coding appear to keep the old choice
-    // until after Save + reload, which contradicts the follow relationship.
-    const followingAssistantProvider = providerByID.get(providerLookupKey(assistant?.provider_id));
-    const followingAssistantProviderName = followingAssistantProvider?.name
-        ? presetProviderDisplayName(lang, followingAssistantProvider.name)
-        : t("No provider", "未配置服务商");
-    const followingAssistantModel = (followingAssistantProvider?.is_hub_service
-        ? officialModelAlias(assistant?.model || "")
-        : String(assistant?.model || "").trim()) || t("No model", "未配置模型");
-    const implementShownProviderId = implementSet ? storedImplement?.provider_id : reviewProviderId;
-    const implementShownModel = implementSet ? storedImplement?.model : reviewModel;
+    // While editing, a follow row must reflect the unsaved parent draft, not
+    // the last persisted snapshot: 编码 follows the assistant draft and 审查
+    // follows the coding draft, so a parent edit shows up in the child row
+    // before Save.
+    const implementShownProviderId = codingProviderId;
+    const implementShownModel = codingModelText;
     const implementProvider = providerByID.get(providerLookupKey(implementShownProviderId));
     const implementProviderName = implementProvider?.name
         ? presetProviderDisplayName(lang, implementProvider.name)
@@ -456,15 +452,24 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const implementModelLabel = (implementProvider?.is_hub_service
         ? officialModelAlias(implementShownModel || "")
         : String(implementShownModel || "").trim()) || t("No model", "未配置模型");
+    const reviewShownProvider = providerByID.get(providerLookupKey(reviewProviderId));
+    const reviewShownProviderName = reviewShownProvider?.name
+        ? presetProviderDisplayName(lang, reviewShownProvider.name)
+        : t("No provider", "未配置服务商");
+    const reviewShownModelLabel = (reviewShownProvider?.is_hub_service
+        ? officialModelAlias(reviewModel || "")
+        : String(reviewModel || "").trim()) || t("No model", "未配置模型");
+    const savedLocalImplementProviderId = codingImplementIsSet(saved?.coding_implement) ? saved?.coding_implement?.provider_id : saved?.assistant?.provider_id;
+    const savedLocalImplementModel = codingImplementIsSet(saved?.coding_implement) ? saved?.coding_implement?.model : saved?.assistant?.model;
+    const savedLocalReviewProviderId = saved?.coding?.inherit_assistant === true ? savedLocalImplementProviderId : saved?.coding?.provider_id;
+    const savedLocalReviewModel = saved?.coding?.inherit_assistant === true ? savedLocalImplementModel : saved?.coding?.model;
     const followingPreviewPending = codingFollows && !!state && (
-        state.profiles.coding.inherit_assistant !== true ||
-        state.profiles.assistant.provider_id !== assistant?.provider_id ||
-        state.profiles.assistant.model !== assistant?.model
+        String(savedLocalReviewProviderId || "") !== String(reviewProviderId || "") ||
+        String(savedLocalReviewModel || "") !== String(reviewModel || "")
     );
-    const savedReview = state?.profiles.coding?.inherit_assistant === true ? state.profiles.assistant : state?.profiles.coding;
     const implementPreviewPending = implementFollows && !!state && (
-        String(savedReview?.provider_id || "") !== String(reviewProviderId || "") ||
-        String(savedReview?.model || "") !== String(reviewModel || "")
+        String(savedLocalImplementProviderId || "") !== String(implementShownProviderId || "") ||
+        String(savedLocalImplementModel || "") !== String(implementShownModel || "")
     );
     // The handoff hint describes the assistant draft only. Other unsaved rows
     // must not keep it on screen after the assistant matches the saved assignment.
@@ -678,8 +683,11 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             if (!prev) return prev;
             const current = { ...prev.coding, inherit_assistant: inherit };
             if (!inherit && (!current.provider_id || !current.model)) {
-                current.provider_id = prev.assistant.provider_id;
-                current.model = prev.assistant.model;
+                // 审查 follows 编码 by default; unchecking starts from the
+                // coding pair that was already in effect.
+                const impl = codingImplementIsSet(prev.coding_implement) ? prev.coding_implement : prev.assistant;
+                current.provider_id = impl?.provider_id;
+                current.model = impl?.model;
             }
             return { ...prev, coding: current };
         });
@@ -688,17 +696,17 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const writeCodingImplement = (providerID: string, model: string) => {
         const provider = String(providerID || "").trim();
         const nextModel = String(model || "").trim();
-        const reviewModelText = String(reviewModel || "").trim();
-        const reviewBand = capabilityBandName(reviewModelText);
+        const assistantModelText = String(assistant?.model || "").trim();
+        const assistantBand = capabilityBandName(assistantModelText);
         const nextBand = capabilityBandName(nextModel);
-        const sameModel = nextModel === reviewModelText || (!!reviewBand && reviewBand === nextBand);
-        const sameAsReview = !!provider && !!nextModel
-            && provider === String(reviewProviderId || "").trim()
+        const sameModel = nextModel === assistantModelText || (!!assistantBand && assistantBand === nextBand);
+        const sameAsAssistant = !!provider && !!nextModel
+            && provider === String(assistant?.provider_id || "").trim()
             && sameModel;
-        setCodingImplementOpen(!sameAsReview && !!provider);
+        setCodingImplementOpen(!sameAsAssistant && !!provider);
         setDraft(prev => {
             if (!prev) return prev;
-            if (!provider || sameAsReview) {
+            if (!provider || sameAsAssistant) {
                 const next = { ...prev };
                 delete next.coding_implement;
                 return next;
@@ -900,7 +908,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const visionSelection = (profile: "assistant" | "coding" | "caption") => {
         const value = profile === "assistant" ? assistant
             : profile === "caption" ? caption
-            : (codingFollows ? assistant : coding);
+            : (codingFollows ? { provider_id: codingProviderId, model: codingModelText } : coding);
         const provider = providerByID.get(providerLookupKey(value?.provider_id));
         return { provider, model: String(value?.model || "").trim(), status: modelVisionStatus(provider, value?.model) };
     };
@@ -1020,18 +1028,17 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     <p className="llm-profile-band__desc">{t("Coding workbench and coding tasks", "编程工作台与编程任务")}</p>
                 </div>
                 <div className="llm-profile-band__body">
-                    {/* Display order is coding-first by product decision (2026-12-07): the coding
-                        pick is the primary assignment. The follow chain itself is unchanged —
-                        review follows the chat agent, coding follows review — so the coding
-                        row's "Same as review" toggle still resolves through the review pair
-                        even though review renders below it. */}
+                    {/* Coding-first chain (2026-12-08): 编码 is the primary pick and
+                        follows the chat agent by default; 审查 follows 编码 unless a
+                        separate review model is pinned. Both rows render in that
+                        order, so each toggle names the row above it. */}
                     <div className="llm-profile-role">
                         <div className="llm-profile-role__head">
                             <span className="llm-profile-role__tag">{t("Coding", "编码")}</span>
                             <label className="llm-profile-follow">
                                 <input type="checkbox" checked={implementFollows} disabled={controlsLocked} onChange={e => setCodingImplementFollows(e.target.checked)} />
                                 <span className="llm-profile-follow-track" aria-hidden="true" />
-                                <span className="llm-profile-follow-text">{t("Same as review", "与审查相同")}</span>
+                                <span className="llm-profile-follow-text">{t("Follow Chat Agent", "跟随会话 Agent")}</span>
                             </label>
                         </div>
                         {implementFollows ? (
@@ -1072,12 +1079,12 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             <label className="llm-profile-follow">
                                 <input type="checkbox" checked={codingFollows} disabled={controlsLocked} onChange={e => setCodingFollows(e.target.checked)} />
                                 <span className="llm-profile-follow-track" aria-hidden="true" />
-                                <span className="llm-profile-follow-text">{t("Follow Chat Agent", "跟随会话 Agent")}</span>
+                                <span className="llm-profile-follow-text">{t("Same as coding", "与编码相同")}</span>
                             </label>
                         </div>
                         {codingFollows ? (
                             <div className="llm-profile-effective" aria-live="polite">
-                                <span className="llm-profile-effective__text">{followingPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{followingAssistantProviderName} · {followingAssistantModel}</span>
+                                <span className="llm-profile-effective__text">{followingPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{reviewShownProviderName} · {reviewShownModelLabel}</span>
                             </div>
                         ) : renderSelectors("coding", coding || {})}
                         {renderProbeAction("coding")}
@@ -1140,16 +1147,15 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                         <p className="llm-profile-band__desc">{t("Model for cloud coding tasks. Review plans the turn; coding edits the files.", "云端编程任务使用的模型。审查负责规划本轮，编码负责修改文件。")}</p>
                     </div>
                     <div className="llm-profile-band__body">
-                        {/* Same coding-first display order as the local coding band; the
-                            cloud chain is unchanged — review follows cloud chat, implement
-                            follows review. */}
+                        {/* Same coding-first chain as the local band: 编码 follows
+                            云端会话 by default, 审查 follows 编码. */}
                         <div className="llm-profile-role">
                             <div className="llm-profile-role__head">
                                 <span className="llm-profile-role__tag">{t("Coding", "编码")}</span>
                                 <label className="llm-profile-follow">
-                                    <input type="checkbox" checked={cloudImplementFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_implement", e.target.checked, { providerId: cloudReviewFollows ? (cloudChatFollows ? assistant?.provider_id : cloudChat?.provider_id) : cloudReview?.provider_id, model: cloudReviewFollows ? (cloudChatFollows ? assistant?.model : cloudChat?.model) : cloudReview?.model })} />
+                                    <input type="checkbox" checked={cloudImplementFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_implement", e.target.checked, { providerId: cloudChatEffectiveProviderId, model: cloudChatEffectiveModel })} />
                                     <span className="llm-profile-follow-track" aria-hidden="true" />
-                                    <span className="llm-profile-follow-text">{t("Same as cloud review", "与云端审查相同")}</span>
+                                    <span className="llm-profile-follow-text">{t("Same as cloud chat", "与云端会话相同")}</span>
                                 </label>
                             </div>
                             {cloudImplementFollows
@@ -1160,9 +1166,9 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             <div className="llm-profile-role__head">
                                 <span className="llm-profile-role__tag">{t("Review", "审查")}</span>
                                 <label className="llm-profile-follow">
-                                    <input type="checkbox" checked={cloudReviewFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_review", e.target.checked, { providerId: cloudChatFollows ? assistant?.provider_id : cloudChat?.provider_id, model: cloudChatFollows ? assistant?.model : cloudChat?.model })} />
+                                    <input type="checkbox" checked={cloudReviewFollows} disabled={controlsLocked} onChange={e => setCloudRowFollows("cloud_coding_review", e.target.checked, { providerId: cloudImplementEffectiveProviderId, model: cloudImplementEffectiveModel })} />
                                     <span className="llm-profile-follow-track" aria-hidden="true" />
-                                    <span className="llm-profile-follow-text">{t("Same as cloud chat", "与云端会话相同")}</span>
+                                    <span className="llm-profile-follow-text">{t("Same as coding", "与编码相同")}</span>
                                 </label>
                             </div>
                             {cloudReviewFollows

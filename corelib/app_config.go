@@ -1042,7 +1042,8 @@ type MaclawHubBotRoles struct {
 }
 
 // MaclawLLMProfiles is the persisted model assignment.
-// Coding defaults to following Assistant when this struct is first created.
+// Coding-first default chain: CodingImplement (编码) follows Assistant when
+// this struct is first created and Coding (审查) follows CodingImplement.
 // Caption is optional: empty provider/model means Computer Use stays on
 // heuristic/OCR/a11y labels when the chat model cannot see images.
 // Horizon is optional: empty fields keep every long-horizon role on the
@@ -1060,17 +1061,22 @@ type MaclawHubBotRoles struct {
 //
 // Cloud tasks split into 会话/编程 kinds, so the single row grew into three
 // per-kind rows with the same pointer tri-state each: CloudChat follows the
-// assistant, CloudCodingReview follows CloudChat, CloudCodingImplement
-// follows CloudCodingReview — mirroring the local 会话 → 审查 → 编码 chain.
-// A legacy Cloud row migrates into CloudChat on read; a never-configured row
-// stays nil and nothing materializes it on save.
+// assistant, CloudCodingImplement (编码) follows CloudChat, and
+// CloudCodingReview (审查) follows CloudCodingImplement — the coding-first
+// chain the local 会话 → 编码 → 审查 assignment uses. A legacy Cloud row
+// migrates into CloudChat on read; a never-configured row stays nil and
+// nothing materializes it on save.
 type MaclawLLMProfiles struct {
 	Version   int              `json:"version"`
 	Assistant MaclawLLMProfile `json:"assistant"`
 	// Coding is the programming agent's review model (plans and documents).
-	// A previously saved coding assignment loads here. CodingImplement is the
-	// model that edits files. Empty means follow Coding live at use time;
-	// nothing copies Coding into CodingImplement on load or save.
+	// It follows CodingImplement live and is pinned only when the operator
+	// wants a separate review model (inherit_assistant false). A previously
+	// saved review assignment loads here; a review-first config migrates that
+	// pin into CodingImplement on read so the effective pair is unchanged.
+	// CodingImplement is the primary coding model that edits files. Empty
+	// means follow Assistant live at use time; nothing copies a parent into it
+	// on load or save.
 	Coding          MaclawLLMProfile `json:"coding"`
 	CodingImplement MaclawLLMProfile `json:"coding_implement,omitempty"`
 	Caption         MaclawLLMProfile `json:"caption,omitempty"`

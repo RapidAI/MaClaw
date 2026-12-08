@@ -32,7 +32,7 @@ describe("isExternalBannerLink", () => {
 
 describe("guiNavAction", () => {
     it("maps every rail page onto the same navigation the rail uses", () => {
-        expect(GUI_NAV_IDS).toHaveLength(55);
+        expect(GUI_NAV_IDS).toHaveLength(56);
         expect(guiNavAction("plugins")).toEqual({ kind: "tool", tool: "plugins" });
         expect(GUI_NAV_CREATE_TASK_ID).toBe("create-task");
         expect(GUI_NAV_IDS).not.toContain("create-task");

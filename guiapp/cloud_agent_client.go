@@ -125,7 +125,7 @@ func cloudAgentLLMKindFromInstanceKind(kind string) cloudAgentLLMKind {
 }
 
 // cloudAgentLLMKindRow returns the explicit per-kind row; nil means the row
-// follows its parent chain (review follows chat, implement follows review).
+// follows its parent chain (implement follows chat, review follows implement).
 func cloudAgentLLMKindRow(profiles corelib.MaclawLLMProfiles, kind cloudAgentLLMKind) *corelib.MaclawLLMProfile {
 	switch kind {
 	case cloudAgentLLMKindCodingReview:
@@ -153,8 +153,8 @@ func (a *App) cloudAgentDefaultLLMForKind(kind cloudAgentLLMKind) (CloudLLMSet, 
 	}
 	set := a.cloudLLMSetFor(provider, model)
 	if kind == cloudAgentLLMKindCodingReview {
-		// A coding instance carries the implement model on the same push so
-		// the review/implement split reaches the srv in one write.
+		// A coding instance carries the coding (implement) model on the same
+		// push so the review/coding split reaches the srv in one write.
 		if implProvider, implModel, implOK := cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingImplement); implOK {
 			implement := a.cloudLLMSetFor(implProvider, implModel)
 			set.CodingImplement = &implement
@@ -238,10 +238,10 @@ func cloudAgentLLMDefaultSelection(cfg corelib.AppConfig, providers []corelib.Ma
 
 // cloudAgentLLMSelectionForKind resolves one cloud kind to a concrete usable
 // desktop provider and model. The follow chain mirrors the local assignment:
-// cloud chat follows the assistant, cloud coding review follows cloud chat,
-// and cloud coding implement follows cloud coding review. ok=false means the
-// Hub official model applies (never configured with an unusable parent, an
-// explicit official pin, or an unusable selection). The legacy
+// cloud chat follows the assistant, cloud coding implement (编码) follows cloud
+// chat, and cloud coding review (审查) follows cloud coding implement. ok=false
+// means the Hub official model applies (never configured with an unusable
+// parent, an explicit official pin, or an unusable selection). The legacy
 // cloud_agent_llm_provider pair never reaches this function directly:
 // effectiveMaclawLLMProfiles has already seeded it into the chat row.
 func cloudAgentLLMSelectionForKind(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string, kind cloudAgentLLMKind) (corelib.MaclawLLMProvider, string, bool) {
@@ -266,8 +266,9 @@ func cloudAgentLLMSelectionForKind(cfg corelib.AppConfig, providers []corelib.Ma
 	// pin (non-inherit with nothing assigned, which resolves to official, not
 	// to the parent). A nil or inherit row keeps the parent selection; chat
 	// with no explicit row falls to the assistant profile's live selection.
+	// Coding-first order (v2): chat → implement (编码) → review (审查).
 	selected := corelib.MaclawLLMProfile{}
-	for _, step := range []cloudAgentLLMKind{cloudAgentLLMKindChat, cloudAgentLLMKindCodingReview, cloudAgentLLMKindCodingImplement} {
+	for _, step := range []cloudAgentLLMKind{cloudAgentLLMKindChat, cloudAgentLLMKindCodingImplement, cloudAgentLLMKindCodingReview} {
 		row := cloudAgentLLMKindRow(*profiles, step)
 		explicit := row != nil && !row.InheritAssistant
 		if step == cloudAgentLLMKindChat && !explicit {

@@ -1055,6 +1055,13 @@ func (a *App) applyHubLLMServiceStatusToConfig(cfg *corelib.AppConfig, status Hu
 					profiles.Coding.Model = ""
 					changed = true
 				}
+				// The primary coding model is a hard reference too. Dropping it
+				// makes coding follow the assistant again instead of leaving a
+				// dangling provider ID that would fail validation later.
+				if maclawLLMProfileAssigned(profiles.CodingImplement) && profiles.CodingImplement.ProviderID == removedProviderID {
+					profiles.CodingImplement = corelib.MaclawLLMProfile{}
+					changed = true
+				}
 				cfg.MaclawLLMProfiles = &profiles
 			}
 		}

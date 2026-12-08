@@ -816,6 +816,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
             profiles?: {
                 assistant?: { provider_id?: string; model?: string };
                 coding?: { provider_id?: string; model?: string; inherit_assistant?: boolean };
+                coding_implement?: { provider_id?: string; model?: string; inherit_assistant?: boolean };
                 caption?: { provider_id?: string; model?: string };
                 horizon?: { manager?: { provider_id?: string; model?: string }; auditor?: { provider_id?: string; model?: string }; executor?: { provider_id?: string; model?: string } };
             };
@@ -833,6 +834,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         };
         assign(next.assistant);
         assign(next.coding, true);
+        assign(next.coding_implement, true);
         assign(next.caption);
         assign(next.horizon?.manager);
         assign(next.horizon?.auditor);

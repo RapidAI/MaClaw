@@ -751,6 +751,31 @@ func TestParseContentToolCallsDetailed_MultipleFunctionEqInsideToolCall(t *testi
 	}
 }
 
+func TestParseContentToolCallsDetailed_Qwen4VLLMHermesText(t *testing.T) {
+	// vLLM 0.34 Qwen4 without a tool-call parser writes this dialect into
+	// content. The spaces around the tags and the parameter value on its
+	// own line are the bytes the server returned.
+	content := " <tool_call> \n<function=get_weather>\n<parameter=city>\nBeijing\n</parameter>\n</function>\n </tool_call>"
+	calls, malformed := ParseContentToolCallsDetailed(content)
+	if malformed || len(calls) != 1 {
+		t.Fatalf("qwen4 text protocol = calls=%#v malformed=%v", calls, malformed)
+	}
+	if calls[0].Function.Name != "get_weather" {
+		t.Fatalf("name = %q", calls[0].Function.Name)
+	}
+	if calls[0].Function.Arguments != `{"city":"Beijing"}` {
+		t.Fatalf("arguments = %q", calls[0].Function.Arguments)
+	}
+	msg := &Message{Content: content}
+	reason, changed := adoptLeakedToolCalls(msg, content)
+	if !changed || reason != "tool_calls" || msg.Content != "" || len(msg.ToolCalls) != 1 {
+		t.Fatalf("adopt = reason %q changed %v content %q calls %#v", reason, changed, msg.Content, msg.ToolCalls)
+	}
+	if msg.ToolCalls[0].Function.Name != "get_weather" || msg.ToolCalls[0].Function.Arguments != `{"city":"Beijing"}` {
+		t.Fatalf("adopted call = %#v", msg.ToolCalls[0].Function)
+	}
+}
+
 func TestParseContentToolCallsDetailed_CodexWrappedXMLFunctionEqIsNotDuplicated(t *testing.T) {
 	content := `<turn: tool_call>
 <tool_call>

@@ -256,7 +256,7 @@ func (a *App) taskAssignmentProfile(projectPath, modeHint string) string {
 }
 
 func (a *App) taskLLMMatchesAssignment(projectPath, modeHint, providerID, model string) bool {
-	assignedID, assignedModel, ok := a.assignmentPair(a.taskAssignmentProfile(projectPath, modeHint))
+	assignedID, assignedModel, ok := a.taskAssignmentPair(projectPath, modeHint)
 	if !ok {
 		return false
 	}
@@ -264,6 +264,20 @@ func (a *App) taskLLMMatchesAssignment(projectPath, modeHint, providerID, model 
 		return false
 	}
 	return sameDesktopRoleModel(model, assignedModel)
+}
+
+// taskAssignmentPair is the pair a pin-free task uses. A coding task's main
+// turn is the review role: it follows the assignment's coding model unless the
+// operator pinned a separate review model. Chat tasks use the assistant.
+func (a *App) taskAssignmentPair(projectPath, modeHint string) (providerID, model string, ok bool) {
+	if a.taskAssignmentProfile(projectPath, modeHint) == maclawLLMProfileCoding {
+		layer, layerOK := a.codingAssignmentLayer()
+		if !layerOK || !layer.Review.Set {
+			return "", "", false
+		}
+		return layer.Review.Provider, layer.Review.Model, true
+	}
+	return a.assignmentPair(maclawLLMProfileAssistant)
 }
 
 func (a *App) assignmentPair(profile string) (providerID, model string, ok bool) {
@@ -280,7 +294,7 @@ func (a *App) assignmentPair(profile string) (providerID, model string, ok bool)
 }
 
 func (a *App) followingTaskLLMChoice(projectPath string) TaskLLMChoice {
-	id, model, ok := a.assignmentPair(a.taskAssignmentProfile(projectPath, ""))
+	id, model, ok := a.taskAssignmentPair(projectPath, "")
 	if !ok {
 		return TaskLLMChoice{FollowsAssignment: true}
 	}

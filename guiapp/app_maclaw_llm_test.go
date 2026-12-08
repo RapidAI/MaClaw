@@ -847,9 +847,10 @@ func TestSaveMaclawLLMProfilesPreservesIndependentCodingModel(t *testing.T) {
 		},
 		MaclawLLMCurrentProvider: "Assistant",
 		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:   maclawLLMProfilesVersion,
-			Assistant: corelib.MaclawLLMProfile{ProviderID: "assistant-provider", Model: "assistant-old"},
-			Coding:    corelib.MaclawLLMProfile{ProviderID: "coding-provider", Model: "coding-old"},
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "assistant-provider", Model: "assistant-old"},
+			Coding:          corelib.MaclawLLMProfile{InheritAssistant: true},
+			CodingImplement: corelib.MaclawLLMProfile{ProviderID: "coding-provider", Model: "coding-old"},
 		},
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -860,7 +861,7 @@ func TestSaveMaclawLLMProfilesPreservesIndependentCodingModel(t *testing.T) {
 		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
 	}
 	updated := state.Profiles
-	updated.Coding.Model = "coding-new"
+	updated.CodingImplement.Model = "coding-new"
 	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
 		t.Fatalf("SaveMaclawLLMProfiles: %v", err)
 	}
@@ -869,7 +870,7 @@ func TestSaveMaclawLLMProfilesPreservesIndependentCodingModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if saved.MaclawLLMProfiles == nil || saved.MaclawLLMProfiles.Coding.Model != "coding-new" {
+	if saved.MaclawLLMProfiles == nil || saved.MaclawLLMProfiles.CodingImplement.Model != "coding-new" {
 		t.Fatalf("saved coding profile = %#v", saved.MaclawLLMProfiles)
 	}
 	if saved.MaclawLLMProviders[0].Model != "assistant-old" {
@@ -1971,7 +1972,9 @@ func TestMaclawLLMProfileHealthSeparatesIndependentProfilesAndReusesFollow(t *te
 	}
 
 	profiles := state.Profiles
-	profiles.Coding.InheritAssistant = true
+	// Clearing the primary 编码 pick makes coding follow the assistant; the
+	// review row follows coding, so the assistant probe is the single source.
+	profiles.CodingImplement = corelib.MaclawLLMProfile{}
 	if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err != nil {
 		t.Fatalf("SaveMaclawLLMProfiles(follow): %v", err)
 	}

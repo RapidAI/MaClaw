@@ -39,10 +39,10 @@ type CloudLLMSummary = {
 type CloudLLMPanelState = {
     cloud?: CloudLLMSummary;
     // Per-kind rows after the 会话/编程 split: chat follows the chat agent,
-    // coding (review) follows chat. The implement split is internal to the
-    // coding instance and shows through cloud_coding's chain.
+    // 编码 (implement) follows chat, and 审查 (review) follows 编码.
     cloud_chat?: CloudLLMSummary;
     cloud_coding?: CloudLLMSummary;
+    cloud_coding_implement?: CloudLLMSummary;
 };
 
 type CloudSrvProbe = {
@@ -191,6 +191,7 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                 cloud: panel?.cloud || undefined,
                 cloud_chat: panel?.cloud_chat || undefined,
                 cloud_coding: panel?.cloud_coding || undefined,
+                cloud_coding_implement: panel?.cloud_coding_implement || undefined,
             });
         } else {
             setLlmState(null);
@@ -370,7 +371,10 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
     // (maclawLLMCloudKindSummary) applies the same rule the runtime does.
     // The single-row cloud summary stays the chat fallback for older panels.
     const cloudChatSummary = llmState?.cloud_chat || llmState?.cloud;
-    const cloudCodingSummary = llmState?.cloud_coding;
+    // The primary cloud coding pick is 编码 (implement); it follows cloud chat.
+    // The review row is derived and only shown when it is pinned separately.
+    const cloudCodingSummary = llmState?.cloud_coding_implement || llmState?.cloud_coding;
+    const cloudReviewSummary = llmState?.cloud_coding_implement ? llmState?.cloud_coding : undefined;
     const cloudModeLabel = (summary?: CloudLLMSummary, followLabel?: string) => (summary
         ? (summary.inherit_assistant
             ? (followLabel || t('Follow Chat Agent', '跟随会话 Agent'))
@@ -504,6 +508,13 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                         <span className="cloud-agent-chip">{t('Cloud coding', '云端编程')}</span>
                         <span className="cloud-agent-chip">{cloudModeLabel(cloudCodingSummary, t('Same as cloud chat', '与云端会话相同'))}</span>
                         {cloudDetailLabel(cloudCodingSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudCodingSummary)}</span>}
+                    </div>
+                )}
+                {cloudReviewSummary && (
+                    <div className="cloud-agent-actions cloud-agent-actions--start">
+                        <span className="cloud-agent-chip">{t('Review', '审查')}</span>
+                        <span className="cloud-agent-chip">{cloudModeLabel(cloudReviewSummary, t('Same as coding', '与编码相同'))}</span>
+                        {cloudDetailLabel(cloudReviewSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudReviewSummary)}</span>}
                     </div>
                 )}
                 {cloudChatSummary && (

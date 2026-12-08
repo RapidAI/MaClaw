@@ -76,7 +76,12 @@ const (
 	maclawLLMProfileCloudChat            = "cloud_chat"
 	maclawLLMProfileCloudCodingReview    = "cloud_coding_review"
 	maclawLLMProfileCloudCodingImplement = "cloud_coding_implement"
-	maclawLLMProfilesVersion             = 1
+	// Version 2 flipped the local and cloud coding chains to coding-first:
+	// 编码 (CodingImplement) follows 会话 Agent / 云端会话 by default and 审查
+	// (Coding) follows 编码. Version 1 configs were review-first (审查 was the
+	// primary pick and 编码 followed it); effectiveMaclawLLMProfiles migrates
+	// them on read, so the same pair keeps serving both roles.
+	maclawLLMProfilesVersion = 2
 )
 
 // MaclawLLMProfileProviderSummary is the non-sensitive provider directory
@@ -1856,6 +1861,11 @@ func legacyMaclawLLMCurrentProviderName(current string, providers []corelib.Macl
 func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) (*corelib.MaclawLLMProfiles, error) {
 	if cfg.MaclawLLMProfiles != nil {
 		profiles := *cfg.MaclawLLMProfiles
+		// Capture the stored chain generation before the default fills in:
+		// version 0/1 files were saved review-first and need the one-time
+		// coding-first migration. The migrated copy reports the current
+		// version, and a later save persists it.
+		legacyReviewFirstChain := profiles.Version < maclawLLMProfilesVersion
 		if profiles.Version <= 0 {
 			profiles.Version = maclawLLMProfilesVersion
 		}
@@ -1868,6 +1878,9 @@ func effectiveMaclawLLMProfiles(cfg corelib.AppConfig, providers []corelib.Macla
 		// has moved to grok-4.7, stays.
 		remapLegacyXAIProfileModels(&profiles, cfg.MaclawLLMProviders)
 		seedCloudAgentLegacyDefault(&profiles, cfg, providers)
+		if legacyReviewFirstChain {
+			migrateCodingFirstFollowChain(&profiles)
+		}
 		return &profiles, nil
 	}
 	// Legacy configs retain name-based selection only until a controlled write.
@@ -1956,6 +1969,47 @@ func migrateLegacyCloudProfileRow(profiles *corelib.MaclawLLMProfiles) {
 	chat := *profiles.Cloud
 	profiles.CloudChat = &chat
 	profiles.Cloud = nil
+}
+
+// migrateCodingFirstFollowChain rewrites a review-first assignment (the v0/v1
+// shape) into the coding-first chain. The old chain resolved 会话 Agent → 审查
+// (Coding) → 编码 (CodingImplement), so the primary programming pick was the
+// review row. The new chain resolves 会话 Agent → 编码 → 审查: CodingImplement
+// is the primary pick, Coding (review) follows it unless pinned.
+//
+// A pinned review with no independent coding model was the old "programming
+// model" pick. Moving that pin into CodingImplement and letting review follow
+// keeps the effective pair — both roles already used it. A config with both
+// rows pinned is already unambiguous and stays as-is; a review-follow row now
+// follows the coding model, which is the new default the operator asked for.
+// Cloud rows mirror the same shape (云端会话 → 编码 → 审查).
+func migrateCodingFirstFollowChain(profiles *corelib.MaclawLLMProfiles) {
+	if profiles == nil {
+		return
+	}
+	if !profiles.Coding.InheritAssistant {
+		if maclawLLMProfileAssigned(profiles.Coding) && !maclawLLMProfileAssigned(profiles.CodingImplement) {
+			profiles.CodingImplement = profiles.Coding
+			profiles.CodingImplement.InheritAssistant = false
+			profiles.Coding = corelib.MaclawLLMProfile{InheritAssistant: true}
+		} else if !maclawLLMProfileAssigned(profiles.Coding) {
+			// An invalid explicit row (neither pinned nor following) is repaired
+			// to the follow state; review then resolves through coding.
+			profiles.Coding = corelib.MaclawLLMProfile{InheritAssistant: true}
+		}
+	}
+	if impl := profiles.CloudCodingImplement; impl == nil || impl.InheritAssistant {
+		if review := profiles.CloudCodingReview; review != nil && !review.InheritAssistant {
+			// The old cloud chain resolved review as the primary coding row and
+			// implement followed it. Move that pick so the effective pair is
+			// unchanged; the review row follows coding again.
+			moved := *review
+			moved.InheritAssistant = false
+			profiles.CloudCodingImplement = &moved
+			profiles.CloudCodingReview = nil
+		}
+	}
+	profiles.Version = maclawLLMProfilesVersion
 }
 
 // remapLegacyXAIProfileModels moves a built-in xAI assignment off a former
@@ -2153,8 +2207,11 @@ func effectiveMaclawLLMProfileSelection(profile string, cfg corelib.AppConfig, p
 	selected := profiles.Assistant
 	switch profile {
 	case maclawLLMProfileCoding:
-		if !profiles.Coding.InheritAssistant {
-			selected = profiles.Coding
+		// The coding profile is the primary programming model: a pinned
+		// CodingImplement wins, an empty one follows the assistant. The review
+		// row (Coding) is a derived role that follows this pair.
+		if maclawLLMProfileAssigned(profiles.CodingImplement) {
+			selected = profiles.CodingImplement
 		}
 	case maclawLLMProfileCaption:
 		if !maclawLLMProfileAssigned(profiles.Caption) {
@@ -2859,9 +2916,13 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 		state.Assistant.ProviderID = profiles.Assistant.ProviderID
 	}
 	coding, codingErr := a.resolveMaclawLLMProfileFromConfig(maclawLLMProfileCoding, cfg, loaded.Providers, loaded.Current)
-	state.Coding = profileSummaryFromResolved(a, maclawLLMProfileCoding, profiles.Coding.InheritAssistant, coding, codingErr)
+	// The coding profile is the 编码 row: an empty CodingImplement follows the
+	// assistant, a pinned one is the primary pick. Review rides along and is
+	// surfaced inside the assignment panel, not as its own summary.
+	codingFollowsAssistant := !maclawLLMProfileAssigned(profiles.CodingImplement)
+	state.Coding = profileSummaryFromResolved(a, maclawLLMProfileCoding, codingFollowsAssistant, coding, codingErr)
 	state.Coding.SupportsVision = profileSupportsVisionForModel(providers, state.Coding.ProviderID, state.Coding.Model)
-	if profiles.Coding.InheritAssistant {
+	if codingFollowsAssistant {
 		state.Coding.ProviderID = profiles.Assistant.ProviderID
 		// Following is an alias of the assistant's effective selection, not a
 		// second health probe. Preserve coding identity while copying only the
@@ -2873,7 +2934,7 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 		state.Coding.ReasonCode = state.Assistant.ReasonCode
 	} else {
 		if state.Coding.ProviderID == "" {
-			state.Coding.ProviderID = profiles.Coding.ProviderID
+			state.Coding.ProviderID = profiles.CodingImplement.ProviderID
 		}
 	}
 	if !maclawLLMProfileAssigned(profiles.Caption) {
@@ -3426,11 +3487,12 @@ func (a *App) QuickSaveMaclawLLMProfile(profile, providerID, model, revision str
 		profiles.Assistant.ProviderID = providerID
 		profiles.Assistant.Model = model
 	case maclawLLMProfileCoding:
-		if profiles.Coding.InheritAssistant {
+		if !maclawLLMProfileAssigned(profiles.CodingImplement) {
 			return MaclawLLMProfilePanelState{}, fmt.Errorf("coding profile follows assistant; change it in LLM settings")
 		}
-		profiles.Coding.ProviderID = providerID
-		profiles.Coding.Model = model
+		profiles.CodingImplement.ProviderID = providerID
+		profiles.CodingImplement.Model = model
+		profiles.CodingImplement.InheritAssistant = false
 	case maclawLLMProfileCaption:
 		profiles.Caption.ProviderID = providerID
 		profiles.Caption.Model = model
@@ -5486,7 +5548,7 @@ func (a *App) RefreshMaclawLLMProfileHealth() (MaclawLLMProfilePanelState, error
 	if err != nil {
 		return MaclawLLMProfilePanelState{}, err
 	}
-	if !state.Profiles.Coding.InheritAssistant {
+	if maclawLLMProfileAssigned(state.Profiles.CodingImplement) {
 		coding, err := a.ResolveMaclawLLMProfile(maclawLLMProfileCoding)
 		if err == nil {
 			if err := a.ensureOAuthTokenForProvider(coding.ProviderID); err != nil {

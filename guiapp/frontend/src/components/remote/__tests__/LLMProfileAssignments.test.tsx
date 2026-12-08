@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const getState = vi.fn();
 const saveProfiles = vi.fn();
@@ -458,17 +458,24 @@ describe("LLMProfileAssignments", () => {
         }), "rev-1"));
     });
 
-    it("hides coding selectors while following the assistant without erasing its saved draft", async () => {
+    it("hides coding selectors while coding follows the chat agent and keeps the saved review pin", async () => {
         getState.mockResolvedValue(state);
         render(<LLMProfileAssignments lang="en" />);
         const follow = await screen.findByRole("checkbox", { name: "Follow Chat Agent" });
-        fireEvent.click(follow);
-        expect(screen.queryByLabelText("Review provider")).toBeNull();
-        expect(screen.getAllByRole("button", { name: "Test connection" })).toHaveLength(2);
-        expect(screen.getAllByText("Effective after save: OpenAI · gpt-5")[0]).toBeTruthy();
+        expect((follow as HTMLInputElement).checked).toBe(true);
+        // 编码 follows the chat agent; the saved 审查 pin stays independent.
+        expect(screen.queryByLabelText("Coding provider")).toBeNull();
+        expect((screen.getByLabelText("Review provider") as HTMLSelectElement).value).toBe("coding");
+        expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(1);
         fireEvent.change(screen.getByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
         expect(screen.getAllByText("Effective after save: OpenAI · gpt-5-mini")[0]).toBeTruthy();
         fireEvent.click(follow);
+        // Unchecking reveals selectors seeded from the pair that was effective.
+        expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("assistant");
+        expect((screen.getByLabelText("Coding model") as HTMLInputElement).value).toBe("gpt-5-mini");
+        fireEvent.click(follow);
+        // Re-checking follows again without erasing the review pin.
+        expect(screen.queryByLabelText("Coding provider")).toBeNull();
         expect((screen.getByLabelText("Review provider") as HTMLSelectElement).value).toBe("coding");
     });
 
@@ -922,6 +929,13 @@ describe("LLMProfileAssignments", () => {
     });
 
     describe("cloud rows", () => {
+        // The local 审查 row and the cloud 审查 row now share the visible
+        // "Same as coding" label, so band-scoped queries keep them apart.
+        const cloudBand = (title: string) => {
+            const section = screen.getByText(title, { selector: "strong" }).closest("section");
+            if (!section) throw new Error(`missing ${title} band`);
+            return within(section as HTMLElement);
+        };
         // A Hub-service row exists only in the cloud fixtures: adding it to the
         // shared base state would change the provider option lists every other
         // test asserts on.
@@ -961,17 +975,20 @@ describe("LLMProfileAssignments", () => {
             saveProfiles.mockResolvedValue(undefined);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
-            await screen.findByRole("heading", { name: "Model assignments" });
-            expect(screen.getByText("Cloud chat", { selector: "strong" })).toBeTruthy();
-            expect(screen.getByText("Cloud coding", { selector: "strong" })).toBeTruthy();
+            await screen.findByText("Cloud chat", { selector: "strong" });
+            await screen.findByText("Cloud coding", { selector: "strong" });
             // Absent from the snapshot = the follow state: every follow control
             // renders checked and the previews are already effective.
             const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
             expect((chatChecks[1] as HTMLInputElement).checked).toBe(true);
-            expect((screen.getByRole("checkbox", { name: "Same as cloud chat" }) as HTMLInputElement).checked).toBe(true);
-            expect((screen.getByRole("checkbox", { name: "Same as cloud review" }) as HTMLInputElement).checked).toBe(true);
-            expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(3);
+            const codingBand = cloudBand("Cloud coding");
+            expect((codingBand.getByRole("checkbox", { name: "Same as cloud chat" }) as HTMLInputElement).checked).toBe(true);
+            expect((codingBand.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement).checked).toBe(true);
+            // 编码 follows the chat agent, 审查 follows 编码: the local coding
+            // row and all three cloud rows show the assistant pair.
+            expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(4);
             expect(screen.queryByLabelText("Cloud chat provider")).toBeNull();
+            expect(screen.queryByLabelText("Cloud coding provider")).toBeNull();
             expect(screen.queryByLabelText("Cloud coding review provider")).toBeNull();
 
             // An unrelated save must not materialize any cloud row as an
@@ -1005,26 +1022,27 @@ describe("LLMProfileAssignments", () => {
             expect(screen.getAllByText("Effective now: OpenAI · gpt-5")[0]).toBeTruthy();
         });
 
-        it("unchecking the cloud review row seeds the chat chain pair", async () => {
+        it("unchecking the cloud review row seeds the coding chain pair", async () => {
+            getState.mockResolvedValue(cloudState);
+            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+            await screen.findByText("Cloud coding", { selector: "strong" });
+            fireEvent.click(cloudBand("Cloud coding").getByRole("checkbox", { name: "Same as coding" }));
+            const providerSelect = screen.getByLabelText("Cloud coding review provider") as HTMLSelectElement;
+            // 编码 follows the chat agent here, so the review seed is the coding
+            // row's own pair (the assistant pair).
+            expect(providerSelect.value).toBe("assistant");
+            expect((screen.getByLabelText("Cloud coding review model") as HTMLInputElement).value).toBe("gpt-5");
+
+            fireEvent.click(cloudBand("Cloud coding").getByRole("checkbox", { name: "Same as coding" }));
+            expect(screen.queryByLabelText("Cloud coding review provider")).toBeNull();
+        });
+
+        it("unchecking the cloud coding row seeds the chat chain pair", async () => {
             getState.mockResolvedValue(cloudState);
             render(<LLMProfileAssignments lang="en" showCloudAgent />);
 
             fireEvent.click(await screen.findByRole("checkbox", { name: "Same as cloud chat" }));
-            const providerSelect = screen.getByLabelText("Cloud coding review provider") as HTMLSelectElement;
-            // The chat row follows the assistant, so the review seed is the
-            // assistant's own pair.
-            expect(providerSelect.value).toBe("assistant");
-            expect((screen.getByLabelText("Cloud coding review model") as HTMLInputElement).value).toBe("gpt-5");
-
-            fireEvent.click(screen.getByRole("checkbox", { name: "Same as cloud chat" }));
-            expect(screen.queryByLabelText("Cloud coding review provider")).toBeNull();
-        });
-
-        it("unchecking the cloud coding row seeds the review chain pair", async () => {
-            getState.mockResolvedValue(cloudState);
-            render(<LLMProfileAssignments lang="en" showCloudAgent />);
-
-            fireEvent.click(await screen.findByRole("checkbox", { name: "Same as cloud review" }));
             expect((screen.getByLabelText("Cloud coding provider") as HTMLSelectElement).value).toBe("assistant");
             expect((screen.getByLabelText("Cloud coding model") as HTMLInputElement).value).toBe("gpt-5");
         });
@@ -1080,52 +1098,62 @@ describe("LLMProfileAssignments", () => {
 
             expect(await screen.findAllByText("Effective now: OpenAI · gpt-5")).toBeTruthy();
             fireEvent.change(screen.getByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
-            // The whole cloud chain follows the assistant: every row preview
-            // flips with it.
-            expect(screen.getAllByText("Effective after save: OpenAI · gpt-5-mini").length).toBe(3);
+            // The whole chain follows the assistant: the local coding row and
+            // every cloud row preview flip with it.
+            expect(screen.getAllByText("Effective after save: OpenAI · gpt-5-mini").length).toBe(4);
         });
     });
 
-    it("loads a legacy coding assignment as review and keeps coding on that review", async () => {
-        getState.mockResolvedValue(state);
+    it("renders a migrated legacy coding pick as the primary 编码 model with review following it", async () => {
+        // A review-first config reaches the panel already migrated: the old
+        // 审查 pick moved into coding_implement and review follows it again.
+        getState.mockResolvedValue({
+            ...state,
+            profiles: {
+                ...state.profiles,
+                version: 2,
+                coding: { inherit_assistant: true },
+                coding_implement: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
+            },
+        });
         render(<LLMProfileAssignments lang="en" />);
 
         const card = await screen.findByRole("region", { name: "Model assignments" });
-        expect(screen.getByRole("checkbox", { name: "Same as review" })).toBeTruthy();
-        expect((screen.getByRole("checkbox", { name: "Same as review" }) as HTMLInputElement).checked).toBe(true);
-        expect(screen.queryByLabelText("Coding provider")).toBeNull();
-        expect((screen.getByLabelText("Review provider") as HTMLSelectElement).value).toBe("coding");
-        expect((screen.getByLabelText("Review model") as HTMLInputElement).value).toBe("deepseek-coder");
-        expect(card.contains(screen.getByRole("checkbox", { name: "Follow Chat Agent" }))).toBe(true);
-        expect(card.contains(screen.getByRole("checkbox", { name: "Same as review" }))).toBe(true);
-        expect(card.querySelectorAll("input[type='checkbox']").length).toBe(2);
+        const codingFollow = screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement;
+        expect(codingFollow.checked).toBe(false);
+        expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("coding");
+        expect((screen.getByLabelText("Coding model") as HTMLInputElement).value).toBe("deepseek-coder");
+        const reviewFollow = screen.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement;
+        expect(reviewFollow.checked).toBe(true);
+        expect(screen.queryByLabelText("Review provider")).toBeNull();
+        expect(screen.getAllByText("Effective now: DeepSeek · deepseek-coder").length).toBe(1);
         expect(card.textContent).toContain("Review");
         expect(card.textContent).toContain("Coding");
         expect(document.querySelectorAll(".llm-config-card").length).toBe(1);
         expect(screen.getAllByText("Coding Agent").length).toBe(1);
     });
 
-    it("stores a coding model only when it differs from the effective review", async () => {
+    it("stores a coding model only when it differs from the effective chat agent", async () => {
         getState.mockResolvedValue(state);
         saveProfiles.mockResolvedValue(undefined);
         render(<LLMProfileAssignments lang="en" />);
 
-        fireEvent.click(await screen.findByRole("checkbox", { name: "Same as review" }));
-        expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("coding");
-        fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "assistant" } });
-        fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "coding" } });
-        expect((screen.getByRole("checkbox", { name: "Same as review" }) as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(await screen.findByRole("checkbox", { name: "Follow Chat Agent" }));
+        expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("assistant");
+        // Picking the pair the row already follows keeps it following.
+        fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5-mini" } });
+        fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5" } });
+        expect((screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement).checked).toBe(true);
         expect(screen.queryByText("Unsaved changes")).toBeNull();
 
-        fireEvent.click(screen.getByRole("checkbox", { name: "Same as review" }));
-        fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "assistant" } });
+        // A different pair is a real pin; review keeps its own pick.
+        fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
+        fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "coding" } });
         fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
         await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
             coding: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder", inherit_assistant: false }),
-            coding_implement: { provider_id: "assistant", model: "gpt-5", inherit_assistant: false },
+            coding_implement: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
         }), "rev-1"));
-        const saved = saveProfiles.mock.calls[0][0];
-        expect(saved.coding_implement).toEqual({ provider_id: "assistant", model: "gpt-5", inherit_assistant: false });
     });
 
     it("matches backend vision-model rules for caption warnings", () => {

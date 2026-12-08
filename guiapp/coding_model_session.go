@@ -164,23 +164,37 @@ func (a *App) codingTaskLayer(projectPath string, noInit, includeMemory bool) (C
 	return CodingModelLayer{Name: codingModelLayerTask, Review: review, Coding: coding}, true
 }
 
-// codingAssignmentLayer is the model-assignment row. Review is the effective
-// coding profile, including follow-assistant. Coding is set only when
-// CodingImplement names a complete pair. An empty implement slot follows
-// that review at use time.
+// codingAssignmentLayer is the model-assignment row. Coding is the primary
+// programming pick: a pinned CodingImplement wins, an empty one follows the
+// assistant. Review follows coding unless the operator pinned a separate
+// review model (Coding with inherit_assistant false). Both slots are filled
+// with their effective pair so the coding role never falls back to a pinned
+// review through ResolveCodingModel's within-layer rule.
 func (a *App) codingAssignmentLayer() (CodingModelLayer, bool) {
 	if a == nil {
 		return CodingModelLayer{}, false
 	}
-	review := CodingModelSlot{}
-	if resolved, err := a.ResolveMaclawLLMProfile(maclawLLMProfileCoding); err == nil {
-		review = codingModelSlot(resolved.ProviderID, resolved.Model, false)
-	}
-	coding := CodingModelSlot{}
 	cfg, err := a.LoadConfig()
-	if err == nil && cfg.MaclawLLMProfiles != nil {
-		impl := cfg.MaclawLLMProfiles.CodingImplement
-		coding = codingModelSlot(impl.ProviderID, impl.Model, false)
+	if err != nil {
+		return CodingModelLayer{}, false
+	}
+	loaded := a.maclawLLMProvidersFromConfig(&cfg)
+	profiles, err := effectiveMaclawLLMProfiles(cfg, loaded.Providers, loaded.Current)
+	if err != nil {
+		return CodingModelLayer{}, false
+	}
+	coding := codingModelSlot(profiles.CodingImplement.ProviderID, profiles.CodingImplement.Model, false)
+	review := CodingModelSlot{}
+	if !profiles.Coding.InheritAssistant {
+		review = codingModelSlot(profiles.Coding.ProviderID, profiles.Coding.Model, false)
+	}
+	if !coding.Set {
+		if resolved, _, resolveErr := a.materializeEffectiveMaclawLLMProfile(maclawLLMProfileAssistant, cfg, loaded.Providers, loaded.Current, profiles); resolveErr == nil {
+			coding = codingModelSlot(resolved.ProviderID, resolved.Model, false)
+		}
+	}
+	if !review.Set {
+		review = coding
 	}
 	if !review.Set && !coding.Set {
 		return CodingModelLayer{}, false

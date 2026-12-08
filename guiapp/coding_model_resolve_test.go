@@ -33,27 +33,28 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		}
 	})
 
-	t.Run("unset coding follows a later review", func(t *testing.T) {
+	t.Run("unset review follows a later coding pick", func(t *testing.T) {
 		app := newTaskLLMTestApp(t)
 		h := &IMMessageHandler{app: app}
 		if got := h.codingLLMConfigForSession(""); got.Model != "assistant-model" || got.Profile != maclawLLMProfileCoding || got.RouteSource != "base" {
 			t.Fatalf("inherit coding = %+v", got)
 		}
-		saveCodingProfiles(t, app, corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"}, corelib.MaclawLLMProfile{})
-		if got := h.codingLLMConfigForSession(""); got.Model != "review-model" || got.ProviderID != "local" || got.RouteSource != "base" {
-			t.Fatalf("review change = %+v", got)
+		// The coding pick is primary; an unset review follows it.
+		saveCodingProfiles(t, app, corelib.MaclawLLMProfile{}, corelib.MaclawLLMProfile{ProviderID: "local", Model: "coding-model"})
+		if got := h.codingLLMConfigForSession(""); got.Model != "coding-model" || got.ProviderID != "local" || got.RouteSource != "base" {
+			t.Fatalf("coding change = %+v", got)
 		}
-		if got := h.codingPlanLLMConfigForSession(""); got.Model != "review-model" {
-			t.Fatalf("plan after review change = %+v", got)
+		if got := h.codingPlanLLMConfigForSession(""); got.Model != "coding-model" {
+			t.Fatalf("plan after coding change = %+v", got)
 		}
 		cfg, err := app.LoadConfig()
 		if err != nil || cfg.MaclawLLMProfiles == nil {
 			t.Fatal(err)
 		}
-		if cfg.MaclawLLMProfiles.CodingImplement.ProviderID != "" || cfg.MaclawLLMProfiles.CodingImplement.Model != "" {
-			t.Fatalf("review change copied into coding slot: %+v", cfg.MaclawLLMProfiles.CodingImplement)
+		if !cfg.MaclawLLMProfiles.Coding.InheritAssistant {
+			t.Fatalf("review row was materialized: %+v", cfg.MaclawLLMProfiles.Coding)
 		}
-		if got := app.GetCodingLLMConfig(); got.Model != "review-model" {
+		if got := app.GetCodingLLMConfig(); got.Model != "coding-model" {
 			t.Fatalf("assignment chain = %+v", got)
 		}
 	})
@@ -209,7 +210,7 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		}
 	})
 
-	t.Run("effective coding pair stays a follow", func(t *testing.T) {
+	t.Run("effective coding pair stays unpinned", func(t *testing.T) {
 		app := newTaskLLMTestApp(t)
 		created, err := app.CreateTaskUnified(TaskCreateOptions{Name: "编程", Mode: "coding_dev", WorkingDir: t.TempDir()})
 		if err != nil {
@@ -222,8 +223,10 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "" || model != "" {
 			t.Fatalf("effective coding pair stored %q %q", id, model)
 		}
+		// The assignment coding model is now an explicit layer slot rather than
+		// a fallback to review, so the pair is reported as itself, not Follows.
 		choice, err := app.GetTaskLLMChoice(path)
-		if err != nil || !choice.CodingFollows || choice.CodingModel != "assistant-model" {
+		if err != nil || choice.CodingFollows || choice.CodingModel != "assistant-model" {
 			t.Fatalf("follow choice = %+v err %v", choice, err)
 		}
 		if err := app.SetTaskCodingLLMChoice(path, "local", "other-coder"); err != nil {
@@ -254,13 +257,33 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			t.Fatalf("legacy json filled coding implement %+v", profiles.CodingImplement)
 		}
 		app := newTaskLLMTestApp(t)
-		saveCodingProfiles(t, app, profiles.Coding, profiles.CodingImplement)
+		cfg, err := app.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.MaclawLLMProfiles = &profiles
+		if err := app.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		// The v1 review-first pick becomes the primary coding model; the review
+		// row follows it again, so both roles keep using saved-coding.
 		if got := app.GetCodingLLMConfig(); got.Model != "saved-coding" || got.ProviderID != "local" {
 			t.Fatalf("loaded legacy coding chain = %+v", got)
 		}
-		cfg, err := app.LoadConfig()
-		if err != nil || cfg.MaclawLLMProfiles == nil || cfg.MaclawLLMProfiles.CodingImplement.Model != "" {
-			t.Fatalf("save copied the review pair: %+v err %v", cfg.MaclawLLMProfiles, err)
+		state, err := app.GetMaclawLLMProfilePanelState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Profiles.CodingImplement.Model != "saved-coding" || !state.Profiles.Coding.InheritAssistant {
+			t.Fatalf("migrated panel state = %+v", state.Profiles)
+		}
+		// The migration is read-time: the stored config keeps the legacy rows
+		// until a save persists the migrated shape.
+		stored, err := app.LoadConfig()
+		if err != nil || stored.MaclawLLMProfiles == nil ||
+			stored.MaclawLLMProfiles.Coding.Model != "saved-coding" ||
+			stored.MaclawLLMProfiles.CodingImplement.Model != "" {
+			t.Fatalf("read mutated stored profiles: %+v err %v", stored.MaclawLLMProfiles, err)
 		}
 	})
 }

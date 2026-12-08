@@ -20,9 +20,14 @@ const (
 
 // ApplyReasoningControls translates an explicit global thinking setting into
 // the native request shape of the selected provider. Auto leaves ordinary
-// provider defaults intact, except always-on thinking models (GLM-5.3): those
-// reject disabled and only return thinking blocks when the request states
-// thinking.type=enabled.
+// provider defaults intact, except always-on thinking models (GLM-5.3) and
+// local Qwen4. GLM rejects disabled and only returns thinking blocks when
+// the request states thinking.type=enabled. Qwen4 reasons unless the request
+// says otherwise, and without a reasoning parser the trace is glued onto
+// the answer inside content. Auto therefore sends thinking off. An explicit
+// level still turns it on. A non-empty effort on auto is applied by the
+// caller after the empty-mode return, so that return must not stamp the
+// off switch while an effort is still waiting.
 //
 // An explicit user choice always wins over a caller-supplied reasoning field.
 // This is important for forwarded OpenAI-compatible requests: otherwise a
@@ -57,6 +62,28 @@ func ApplyReasoningControls(cfg MaclawLLMConfig, body map[string]interface{}, ap
 		}
 	}
 	if mode == "" {
+		// A caller that already named a switch (ExtraBody, a forwarded
+		// request) keeps it. Auto only fills the hole. vLLM's Qwen template
+		// ignores a top-level enable_thinking it does not know, so a lone
+		// false still needs the kwargs field. An explicit kwargs value, or
+		// a true, is left as the caller wrote it.
+		if api == ReasoningAPIChat && localQwen4AutoAnswersWithoutThink(cfg) && !chatTemplateThinkingAlreadySet(body) {
+			requested, _ := reasoningControlsRequestedInBody(body)
+			switch requested {
+			case "":
+				// Nobody asked: auto answers without thinking.
+				applyLocalQwen4AutoThinkingOff(body)
+			case "disabled":
+				// The caller asked for no thinking in a spelling the vLLM
+				// template does not read — thinking.type, reasoning.effort,
+				// reasoning_effort. The template only reads
+				// chat_template_kwargs.enable_thinking, so the request has
+				// to be translated; otherwise the trace comes back glued
+				// to the answer. A missing enable_thinking means "not
+				// expressed", not "not off".
+				applyLocalQwen4AutoThinkingOff(body)
+			}
+		}
 		return
 	}
 
@@ -1102,13 +1129,15 @@ func usesQwenThinkingControl(cfg MaclawLLMConfig) bool {
 }
 
 // QwenChatTemplatePrefillsThink reports that this chat completion starts
-// inside a thought the template already opened. vLLM writes <think> at the
-// end of the prompt when enable_thinking is omitted or true, so the model
-// emits only the closer. The stream must not publish those bytes as the
-// answer before that closer, an earlier open tag, or a reasoning channel
-// shows which lane they belong to. Official DashScope returns the thought
-// on reasoning_content unless thinking was explicitly turned on, and Qwen2
-// does not use this template.
+// inside a thought the template already opened. vLLM's Qwen3 template writes
+// <think> at the end of the prompt when enable_thinking is omitted or true,
+// so the model emits only the closer. The stream must not publish those
+// bytes as the answer before that closer, an earlier open tag, or a
+// reasoning channel shows which lane they belong to. Qwen4 does not open
+// that tag: holding its stream waits for a closer that never arrives and
+// then publishes the whole trace as the answer. Official DashScope returns
+// the thought on reasoning_content unless thinking was explicitly turned on,
+// and Qwen2 does not use this template.
 func QwenChatTemplatePrefillsThink(cfg MaclawLLMConfig) bool {
 	if IsOpenCodeURL(cfg.URL) || IsAMDRadeonPublicChatEndpoint(cfg) {
 		return false
@@ -1132,11 +1161,13 @@ func qwenThinkPrefillFamily(model string) bool {
 		return false
 	}
 	// Qwen2 templates do not open <think>. "qwen2" is not a prefix of "qwen3".
-	if strings.Contains(model, "qwen2") || strings.Contains(model, "qwen-2") {
+	// Qwen4 does not prefill either. Check it before "qwen-max": a
+	// qwen4-max id contains that token and would otherwise be held.
+	if strings.Contains(model, "qwen2") || strings.Contains(model, "qwen-2") || qwen4ChatModel(model) {
 		return false
 	}
 	for _, token := range []string{
-		"qwen3", "qwen-3", "qwen4", "qwen-4", "qwq",
+		"qwen3", "qwen-3", "qwq",
 		"qwen-plus", "qwen-flash", "qwen-turbo", "qwen-max",
 	} {
 		if strings.Contains(model, token) {
@@ -1154,6 +1185,148 @@ func qwenOfficialThinkingHost(cfg MaclawLLMConfig) bool {
 		}
 	}
 	return false
+}
+
+// localQwen4AutoAnswersWithoutThink reports a local Qwen4 chat whose auto
+// level must send thinking off. Official DashScope, OpenCode, AMD, and hosts
+// with their own reasoning wire are left on their existing auto contract.
+// A configured effort is also left alone so the caller can still turn
+// thinking on.
+func localQwen4AutoAnswersWithoutThink(cfg MaclawLLMConfig) bool {
+	if strings.TrimSpace(cfg.ReasoningEffort) != "" {
+		return false
+	}
+	if !qwen4AutoModel(cfg) {
+		return false
+	}
+	if qwenOfficialThinkingHost(cfg) || IsOpenCodeURL(cfg.URL) || IsAMDRadeonPublicChatEndpoint(cfg) {
+		return false
+	}
+	if usesOpenAIStyleReasoning(cfg) || nativeVendorReasoningKind(cfg, ReasoningAPIChat) != "" {
+		return false
+	}
+	return usesQwenThinkingControl(cfg)
+}
+
+// qwen4Kind says what a model id says about Qwen4.
+type qwen4Kind int
+
+const (
+	// qwen4Absent: the id names no Qwen4 token.
+	qwen4Absent qwen4Kind = iota
+	// qwen4Size: the id names a size ("qwen4b", "qwen-4b", "qwen40b").
+	qwen4Size
+	// qwen4Generation: the id names the Qwen4 generation.
+	qwen4Generation
+)
+
+// classifyQwen4 reports what a model id says about Qwen4.
+//
+// A parameter count is not a generation: "qwen4b", "qwen-4b" and "qwen40b"
+// name a size, and "qwen40…" is not qwen4. "qwen4", "qwen4-max", "qwen-4-max"
+// and "qwen4-4b" are generations.
+//
+// The token is matched after "qwen", so every separator a registry uses
+// between "qwen" and the generation lands on the same answer: "qwen4-35b",
+// "qwen-4-max", "qwen_4-35b" and "qwen.4" are all generations, while
+// "qwen4b" and "qwen-4b" are sizes.
+func classifyQwen4(model string) qwen4Kind {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if id == "" {
+		return qwen4Absent
+	}
+	normalized := strings.NewReplacer("_", "-", ".", "-").Replace(id)
+	for _, token := range []string{"qwen4", "qwen-4"} {
+		for i := 0; i+len(token) <= len(normalized); i++ {
+			if !strings.HasPrefix(normalized[i:], token) {
+				continue
+			}
+			rest := normalized[i+len(token):]
+			if rest == "" {
+				return qwen4Generation
+			}
+			// A digit or a "b" size suffix names a size, not a generation.
+			if (rest[0] >= '0' && rest[0] <= '9') || rest[0] == 'b' {
+				return qwen4Size
+			}
+			return qwen4Generation
+		}
+	}
+	return qwen4Absent
+}
+
+// qwen4ChatModel reports a Qwen4 chat id. A parameter count is not a
+// generation: qwen-4b and qwen-40b name a size, and qwen40… is not qwen4.
+// qwen4, qwen4-max, qwen-4-max, and qwen4-4b are.
+func qwen4ChatModel(model string) bool {
+	return classifyQwen4(model) == qwen4Generation
+}
+
+// qwen4AutoModel reports the model behind the auto level as a Qwen4.
+//
+// The model id decides. A provider registered as qwen4 stands in for the id
+// only when the id names neither another generation nor a size: a provider
+// named qwen4 must not change qwen2, and "qwen-4b" is the size spelling of
+// a model id, not a generation.
+func qwen4AutoModel(cfg MaclawLLMConfig) bool {
+	switch classifyQwen4(cfg.Model) {
+	case qwen4Generation:
+		return true
+	case qwen4Size:
+		return false
+	}
+	if !providerNamesQwen4(cfg.ProviderName) {
+		return false
+	}
+	return !qwenOtherGenerationName(cfg.Model)
+}
+
+// providerNamesQwen4 reports a provider registered under a Qwen4 name.
+func providerNamesQwen4(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(name, "qwen4") || strings.Contains(name, "qwen-4")
+}
+
+// qwenOtherGenerationName reports a model id that names a generation other
+// than Qwen4.
+func qwenOtherGenerationName(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	for _, token := range []string{"qwen2", "qwen-2", "qwen3", "qwen-3", "qwq"} {
+		if strings.Contains(model, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func chatTemplateThinkingAlreadySet(body map[string]interface{}) bool {
+	kwargs, ok := body["chat_template_kwargs"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	_, set := kwargs["enable_thinking"]
+	return set
+}
+
+// applyLocalQwen4AutoThinkingOff writes the thinking-off switch for a local
+// Qwen4 auto request.
+//
+// vLLM's Qwen template reads chat_template_kwargs.enable_thinking and
+// ignores a top-level enable_thinking it does not know, so the kwargs field
+// is the one that actually stops the trace. A kwargs value that is not a map
+// cannot carry the switch, and the template rejects it, so it is replaced
+// with a map that can: the request is broken either way, and this one at
+// least answers.
+func applyLocalQwen4AutoThinkingOff(body map[string]interface{}) {
+	if body == nil {
+		return
+	}
+	body["enable_thinking"] = false
+	if kwargs, ok := body["chat_template_kwargs"].(map[string]interface{}); ok {
+		kwargs["enable_thinking"] = false
+		return
+	}
+	body["chat_template_kwargs"] = map[string]interface{}{"enable_thinking": false}
 }
 
 func setChatTemplateEnableThinking(body map[string]interface{}, on bool) {
