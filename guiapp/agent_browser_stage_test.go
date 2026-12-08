@@ -3,7 +3,6 @@ package guiapp
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
@@ -93,28 +92,5 @@ func TestAgentBrowserStageSecretCardDoesNotKeepTheSecret(t *testing.T) {
 	view = liveAgentBrowser.snapshot(false)
 	if view.Open || view.SecretMethod != "" {
 		t.Fatalf("clear reopened %+v", view)
-	}
-}
-
-// TestAgentBrowserStagePacing pins the pacing contract of the stage pump.
-// The pump used to run on a fixed 200ms ticker while the emit gate allowed
-// one frame every 700ms (220ms while the person holds the browser), so most
-// wake-ups had nothing to do. It now arms its timer for the time the next
-// frame is due, bounded by the hold probe so a takeover still raises the
-// frame rate quickly.
-func TestAgentBrowserStagePacing(t *testing.T) {
-	// The idle tick must not spin: the stage stays installed for the life of
-	// the app.
-	if agentBrowserStageIdleTick <= 0 {
-		t.Fatalf("idle tick = %v, want positive", agentBrowserStageIdleTick)
-	}
-	if agentBrowserStageIdleTick > time.Second {
-		t.Fatalf("idle tick = %v, want <= 1s", agentBrowserStageIdleTick)
-	}
-
-	// The hold probe bounds how long a takeover waits before the frame rate
-	// rises. It must not exceed the old fixed tick.
-	if agentBrowserStageHoldProbe > 200*time.Millisecond {
-		t.Fatalf("hold probe = %v, want <= 200ms", agentBrowserStageHoldProbe)
 	}
 }

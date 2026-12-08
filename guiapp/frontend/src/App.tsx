@@ -172,6 +172,7 @@ import { reportBillingTimezoneOnAuthenticatedLaunch } from './utils/reportBillin
 import { restoreCloudWorkspaceTasksShared } from './utils/cloudWorkspaceTaskRestore';
 import { inferProviderModelFetchProtocol } from './utils/providerModelFetchProtocol';
 import { normalizeSidebarHubCredits } from './utils/sidebarHubCredits';
+import { sameSidebarPayload } from './utils/sameSidebarPayload';
 import { getSidebarUsageForProvider, selectSidebarCurrentProvider, sidebarEditorUsageProfile, sidebarTurnUsageProfile, sumSidebarProfileUsage, sumSidebarProviderProfiles, workbenchTurnUsageProfiles } from './utils/sidebarProviderSelection';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from './utils/sidebarModelOptions';
 import { isQoderProvider, providerNameForModelFetch } from './components/remote/providerLogos';
@@ -4523,17 +4524,27 @@ function App() {
             };
             const hubCredits = normalizeSidebarHubCredits(hubStatus);
             if (refreshSeq !== sidebarTokenUsageSeqRef.current) return;
-            setSidebarCurrentProviderTokenUsage({
+            // These three live in the App root, and only the sidebar reads
+            // them, but a fresh object identity re-renders every panel, list
+            // and sidebar underneath App. The poll runs every 60s while idle
+            // and every 10s while an agent is calling the model, so a poll
+            // that returns the same content keeps the previous reference
+            // and costs no render at all. The comparison is conservative:
+            // when it cannot prove the content is unchanged it updates, so
+            // no update is ever hidden.
+            const nextUsage = {
                 ...describeUsage(editor),
                 ...(contacted ? { contacted: describeUsage(contacted) } : {}),
-            });
-            setSidebarHubCredits(hubCredits);
-            setSidebarProviderSummaries(providerSummaries);
+            };
+            setSidebarCurrentProviderTokenUsage(previous => sameSidebarPayload(previous, nextUsage) ? previous : nextUsage);
+            setSidebarHubCredits(previous => sameSidebarPayload(previous, hubCredits) ? previous : hubCredits);
+            setSidebarProviderSummaries(previous => sameSidebarPayload(previous, providerSummaries) ? previous : providerSummaries);
         } catch {
             if (refreshSeq !== sidebarTokenUsageSeqRef.current) return;
-            setSidebarCurrentProviderTokenUsage({ provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 });
-            setSidebarHubCredits(null);
-            setSidebarProviderSummaries([]);
+            const emptyUsage = { provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 };
+            setSidebarCurrentProviderTokenUsage(previous => sameSidebarPayload(previous, emptyUsage) ? previous : emptyUsage);
+            setSidebarHubCredits(previous => sameSidebarPayload(previous, null) ? previous : null);
+            setSidebarProviderSummaries(previous => sameSidebarPayload(previous, []) ? previous : []);
         }
     }, [activeExecutionProfile, llmProfilePanelState, normalizeSidebarProviderState, providers, selectedProvider]);
 

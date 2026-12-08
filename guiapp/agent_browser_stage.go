@@ -14,17 +14,6 @@ import (
 
 const agentBrowserStageEvent = "agent-browser-stage"
 
-// agentBrowserStageIdleTick is how long the stage pump waits before it looks
-// again when no browser session is open. The stage stays installed for the
-// life of the app, so an idle pump must not spin.
-const agentBrowserStageIdleTick = 500 * time.Millisecond
-
-// agentBrowserStageHoldProbe is the shortest gap between two wake-ups while a
-// session is open. The hold state (is the person driving the browser right
-// now?) is read on every wake, so this bounds how long a takeover waits
-// before the frame rate rises. It matches the old fixed tick.
-const agentBrowserStageHoldProbe = 200 * time.Millisecond
-
 // AgentBrowserStageView is the live page painted in the assistant preview.
 type AgentBrowserStageView struct {
 	Open             bool   `json:"open"`
@@ -274,25 +263,17 @@ func (st *agentBrowserStage) ensurePump() {
 }
 
 func (st *agentBrowserStage) loop(stop <-chan struct{}) {
-	// The tick drives a JPEG grab, so it is the expensive part. A fixed
-	// 200ms ticker woke the loop several times per useful frame — the emit
-	// gate below allows one frame every 700ms (220ms while the user holds
-	// the browser) — and every extra wake took the lock only to discover it
-	// had nothing to do. The timer below is armed for the time the next
-	// frame is actually due, so a wake always has work behind it.
-	timer := time.NewTimer(0)
-	defer timer.Stop()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
 	var lastEmit time.Time
 	for {
 		select {
 		case <-stop:
 			return
-		case <-timer.C:
+		case <-ticker.C:
 			st.mu.Lock()
 			if st.dismissed || !st.open || st.sessionID == "" {
 				st.mu.Unlock()
-				// Nothing to watch. Re-check later rather than spinning.
-				timer.Reset(agentBrowserStageIdleTick)
 				continue
 			}
 			sessionID := st.sessionID
@@ -302,23 +283,11 @@ func (st *agentBrowserStage) loop(stop <-chan struct{}) {
 			if held {
 				interval = 220 * time.Millisecond
 			}
-			if !lastEmit.IsZero() {
-				// Arm for the next frame, but not past the point where a
-				// change in who holds the browser could raise the frame
-				// rate: the hold state is read on every wake, so a user
-				// taking over must not wait out the whole idle interval.
-				wait := interval - time.Since(lastEmit)
-				if wait > agentBrowserStageHoldProbe {
-					wait = agentBrowserStageHoldProbe
-				}
-				if wait > 0 {
-					timer.Reset(wait)
-					continue
-				}
+			if !lastEmit.IsZero() && time.Since(lastEmit) < interval {
+				continue
 			}
 			frame, w, h, url, title, err := grabAgentBrowserFrame(sessionID)
 			if err != nil {
-				timer.Reset(interval)
 				continue
 			}
 			sum := hashFrame(frame)
@@ -343,8 +312,6 @@ func (st *agentBrowserStage) loop(stop <-chan struct{}) {
 			st.mu.Unlock()
 			lastEmit = time.Now()
 			st.emit(changed)
-			// The next frame is due one interval from now.
-			timer.Reset(interval)
 		}
 	}
 }
