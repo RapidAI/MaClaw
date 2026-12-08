@@ -19,8 +19,8 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
-	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -864,7 +864,19 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 		case force:
 			log.Printf("[botmgmt] force delete instance bot=%s instance=%s: %v", bot.ID, bot.InstanceID, err)
 		default:
-			return ForceDeleteResult{}, err
+			// The delete may have reached MaClawSrv and finished there after
+			// the hub stopped waiting for the answer. A bot whose instance is
+			// gone but whose row stayed behind is a zombie: every command to
+			// it answers 404 and every roster refresh logs the same error, so
+			// the bot can never run again (2026-12-08, Bot 5). A MaClawSrv
+			// that answered with a decision (the bot still has a running
+			// task) decided against the delete, so that row stays.
+			gone, probeErr := s.instanceDeleted(ctx, callRec, token, bot.InstanceID, err)
+			if probeErr != nil || !gone {
+				return ForceDeleteResult{}, err
+			}
+			log.Printf("[botmgmt] delete bot=%s instance=%s: the instance is gone although the delete failed: %v", bot.ID, bot.InstanceID, err)
+			instanceRemoved = true
 		}
 	}
 	owner := bot.OwnerUserID
@@ -1139,6 +1151,86 @@ func (s *Service) deleteInstanceAfterStoppingRuns(ctx context.Context, rec recor
 	return err
 }
 
+// instanceDeleteProbeWindow is how long the hub keeps asking whether the
+// instance is gone after a delete that got no answer, and
+// instanceDeleteProbeWait is the gap between two questions. They are vars so
+// a test can shrink them.
+var (
+	instanceDeleteProbeWindow = 20 * time.Second
+	instanceDeleteProbeWait   = 2 * time.Second
+)
+
+// instanceDeleteProbeAttempt bounds one question.
+const instanceDeleteProbeAttempt = 10 * time.Second
+
+// instanceDeleted asks MaClawSrv whether the instance is still there. A 404
+// means it is gone: the delete reached the server and finished there after
+// the hub stopped waiting for the answer. The question is only asked when
+// the delete got no answer at all; a MaClawSrv that refused the delete
+// decided against it, and the instance is still there.
+//
+// The server removes the instance only after it stopped the running turns,
+// so the instance is often still there right after the hub gave up: the
+// delete is on its way out. One question right after the timeout therefore
+// proves nothing, and the question is asked again until the window is over.
+// The row is only kept when the instance is still there at the end of it.
+func (s *Service) instanceDeleted(ctx context.Context, rec record, token, instanceID string, deleteErr error) (bool, error) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return true, nil
+	}
+	if errors.Is(deleteErr, ErrSrvNotFound) {
+		return true, nil
+	}
+	if !deleteWithoutAnswer(deleteErr) {
+		return false, nil
+	}
+	path := "/api/v1/instances/" + url.PathEscape(instanceID)
+	// The delete failed without an answer, so the context of the person who
+	// asked for it may be spent already. The question is about the server.
+	deadline := time.Now().Add(instanceDeleteProbeWindow)
+	for {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), instanceDeleteProbeAttempt)
+		err := s.doAuth(probeCtx, rec, token, http.MethodGet, path, nil, nil)
+		cancel()
+		switch {
+		case err == nil:
+			// The instance is still there. The delete may still be running
+			// on the server, so ask again while the window lasts.
+		case errors.Is(err, ErrSrvNotFound):
+			return true, nil
+		default:
+			var statusErr *upstream.StatusError
+			if errors.As(err, &statusErr) && statusErr.Status == http.StatusNotFound {
+				return true, nil
+			}
+			return false, err
+		}
+		if !time.Now().Add(instanceDeleteProbeWait).Before(deadline) {
+			return false, nil
+		}
+		time.Sleep(instanceDeleteProbeWait)
+	}
+}
+
+// deleteWithoutAnswer reports that MaClawSrv never answered the delete: a
+// transport error, or a 5xx from a proxy in front of it. A 4xx is a decision
+// (the instance still has a running task, the request was refused), so the
+// delete did not happen and the instance is still there.
+func deleteWithoutAnswer(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrBotBusy) {
+		return false
+	}
+	var statusErr *upstream.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.Status >= 500
+	}
+	return true
+}
+
 func (s *Service) stopInstanceRuns(ctx context.Context, rec record, token, instanceID string) error {
 	var out struct {
 		Items []struct {
@@ -1338,7 +1430,7 @@ func (s *Service) callReader(ctx context.Context, rec record, bearer, adminSecre
 			}
 		}
 		var resp *http.Response
-		resp, err = s.httpClientFor(rec, path).Do(req)
+		resp, err = s.httpClientFor(rec, path, method).Do(req)
 		if err != nil {
 			err = fmt.Errorf("%w: %s", ErrSrv, err.Error())
 		} else {
@@ -1388,11 +1480,23 @@ func (s *Service) client() *http.Client {
 // demoSkillCallTimeout bounds one demo-skill distill or redistill call.
 const demoSkillCallTimeout = 5 * time.Minute
 
+// instanceDeleteTimeout bounds the wait for MaClawSrv to remove an
+// instance. The delete stops the running turns first, and that takes longer
+// than the default client waits: on 2026-12-08 (Bot 5) the hub gave up at
+// 15 s while the server was still stopping the turn, heard no answer at all
+// and kept a row that pointed at an instance which was already gone.
+var instanceDeleteTimeout = 2 * time.Minute
+
 func (s *Service) httpClient(path string) *http.Client {
-	return s.httpClientFor(record{}, path)
+	return s.httpClientFor(record{}, path, "")
 }
 
-func (s *Service) httpClientFor(rec record, path string) *http.Client {
+// httpClientFor picks the client for one call. The method matters for the
+// delete of an instance: MaClawSrv stops the running turns before it removes
+// the instance, and that takes longer than the default client waits. A hub
+// that gives up at 15 s hears no answer at all and keeps a row that points
+// at an instance which is already gone (2026-12-08, Bot 5).
+func (s *Service) httpClientFor(rec record, path, method string) *http.Client {
 	base := s.client()
 	if node := strings.TrimSpace(rec.DialNode); node != "" {
 		var nodeClient *http.Client
@@ -1410,6 +1514,9 @@ func (s *Service) httpClientFor(rec record, path string) *http.Client {
 		// the model: tens of seconds. The 15s client cut it off and the
 		// person saw "bot service is unavailable" (papers 2026-10-30).
 		return &http.Client{Timeout: demoSkillCallTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
+	}
+	if method == http.MethodDelete && strings.Contains(path, "/api/v1/instances/") {
+		return &http.Client{Timeout: instanceDeleteTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
 	if !strings.Contains(path, "/messages") {
 		return base

@@ -648,18 +648,18 @@
   走 `mcpRefreshCloudAgentTask` 回读云端 transcript），把「它刚说：…」写回
   同一个气泡（气泡在查回来之前不定稿，语音也等它）。查不到就留着宿主那句
   —— 没有事实就不装懂。
+- **要活的句子不是问进度**：「帮我把报告写完了吗」是要布宝去写，
+  「帮我看看报告写完了吗」才是问状态（`REQUEST_PREFIX_PATTERN` 分的就是
+  「把」字句和「看看」）。英文同理：`EN_PROGRESS_ASK` 只认问任务的那几种
+  句式，「is there a way to check the status of the game」不是。
+- **查回来的状态比板面新，板面跟着翻**（`stewardBoardStatusForState`）：
+  用户问的时候任务已经跑完，板面还写着「进行中」——回答对了，板面也得对。
 - 状态应答**不交给改写模型**（`stewardReplyIsComposable`）：它带的是事实，
   改写只会把它说丢。
 - 测试：`bubaoStatusQuery.test.ts`（「布宝认领「得怎么样了」这类问句」）、
   `bubaoWorkbench.test.tsx`（「状态问句查一次任务的真实状态」）、
   `guiapp/bubao_status_test.go`。
 
-## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
-
-布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要
-主动汇报，而不是建完就不管。对标 hub 侧的
-`hub/internal/botmgmt/desktop_task_patrol.go`（watcher 报给 router，
-router 才跟人说话）。
 ## 布宝的回话：不能是模板 (guiapp)
 
 2026-12-08 的截图事故：布宝把「北京天气，生成pdf」和「每10分钟汇报一下任务状态」
@@ -697,6 +697,12 @@ router 才跟人说话）。
   认得罐头话、同一句不许说两遍）、`guiapp/frontend/src/components/layout/__tests__/
   bubaoReplyVoice.test.ts`（宿主句点名、不同的活说不同的话、排期点名）。
 
+## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
+
+布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要
+主动汇报，而不是建完就不管。对标 hub 侧的
+`hub/internal/botmgmt/desktop_task_patrol.go`（watcher 报给 router，
+router 才跟人说话）。
 
 - **watcher 在后端**（`guiapp/bubao_watch.go`，10s 轮询），不在前端：工作台
   盖子关掉时 `BubaoWorkbench` 整个不挂载，前端轮询会跟着停——那正是
@@ -793,6 +799,37 @@ router 才跟人说话）。
   `bubao-close` 关盖子的老写法已迁到 Escape（确认框在顶上时用
   `EVENT_OPEN_NEW_TASK_WIZARD`，Escape 只会取消确认）。宿主没传回调
   （预览/测试）时两个按钮都不渲染，渲染条件与其它 agent 界面一致。
+
+## 布宝工作台的结果要看得见：别停在折叠线以下 (guiapp)
+
+2026-12-08 的截图事故：板面上一条任务写着「已完成」，用户说「任务已经完成了，
+也没有任务结果信息」。结果**其实已经到货了** —— 聊天存档里就有那条汇报气泡
+（结论 + 三个产出物：beijing_weather.pdf / beijing_weather.md / 任务草案.pdf），
+它只是停在聊天区的折叠线以下，屏幕上看不见。跑了半天的活，结论和文件就这么
+躺在下面等人去翻，等于没送到。
+
+- **「贴底」要在内容变高之前判断**。汇报气泡带卡片高度，渲染完再量
+  `scrollHeight`，底部那点容差（80px）就被新气泡自己吃掉了 —— 一直贴着底
+  读消息的读者会被误判成「自己上翻过」，新汇报就停在折叠线以下。贴底状态
+  改成**粘滞位**：由聊天区的 `scroll` 事件维持（`stickRef`），读者自己滚走了
+  才松手，**消息变高不算松手**。旧写法（渲染后重算 `atBottom`）就是这么把
+  汇报藏起来的；`pinnedRef` 那套也一并拆掉，它记的是「钉过一次」而不是
+  「读者还在底部」。
+- **读者确实滚上去看历史时，不抢他的视口，但要留口子**：聊天区右下角出现
+  「▼ 下面还有 N 条新消息」（`bubao-chat__jump`，sticky 停在可视区下沿），
+  点一下回到最下面那条；读者自己滚回底部时角标自动收掉。**结果藏在折叠线
+  以下 = 没送到**，这条比「不打断阅读」更要紧。
+- **数新消息要按 id，不能按条数**：活窗口只留 40 条（`BUBAO_CHAT_HOT_MESSAGES`），
+  满了以后旧的滚进归档，**条数不再涨** —— 按条数数的话，读者上翻着看历史时
+  底下的新汇报永远没有提示。id 是单调的，按 id 数才对。
+- **就地改写也算「下面有新东西」**：汇报补发结论、模型改写措辞都是改同一条
+  气泡，条数没变、内容却变高了。用内容指纹（`bubaoChatSignature`）判断，
+  别只看条数。
+- **汇报卡片本身要带结果**：结论、完整回答、产出物清单（`BubaoReportCard`），
+  外加一扇直接跳进那个任务接着操作的门 —— 状态是「做完了」，结果得看得见。
+- 测试：`bubaoWorkbench.test.tsx`（「布宝工作台：跑完的结果别停在折叠线以下」：
+  新汇报到了就把视口带到最下面那条 / 读者自己滚上去时留一个「下面还有 N 条」
+  的口子）。
 
 ## 布宝的自我改进：结果不达标就自己改 (guiapp)
 
@@ -5570,3 +5607,150 @@ A still title pet is easy to mistake for a stale build: the still branch
 renders `maclaw-ragdoll.png` (the full 256px illustration), the walking branch
 renders the 96px rig frames from `assets/images/bubao-title/`. When checking
 the mascot, compare the two renders, not just "is there a picture".
+
+## MBot 卡死的三段因果：风控墙误判 → 空白页接管 → 删除超时留僵尸名册 (desktopd supervisor + hub botmgmt, 2026-12-08)
+
+线上「Bot 5 又卡了」的实测因果链。本次线上标识：bot id `bot_d3130be30e9cbfac`、
+桌面显示 `:24`、bot 代理 `172.17.0.1:19308`、恢复后的 srv 实例
+`inst_cc4a1260-8447-43e5-9ca9-5cd1bcb41e2d`。三段叠在一起才致命，缺一段都不会冻 6 小时：
+
+1. **风控墙被当成登录墙**。京东搜索被跳到
+   `cfe.m.jd.com/privatedomain/risk_handler/...`，而
+   `corelib/browser/navigate_ready.go` 把风控墙和登录墙一起归成 `login_wall`
+   （`corelib/browser/observe.go` 的 `login_wall` flag）。桌面上的页面**从来不是登录页**，
+   srv 却据此认为「需要人工登录」，于是下发桌面接管。
+2. **接管在空白页上永远无法自愈**。浏览器重启风暴把标签打成 `about:blank` /
+   `chrome://newtab/`，而 `takeover_login_done` 的判定是「当前页是 http 且没有登录表单」
+   ——空白页两条都不满足，接管只能等 `LOGIN_TAKEOVER_IDLE_SECONDS`（6 小时）自然过期，
+   而且每次真人触碰都会刷新计时。桌面被冻住期间，每个 bot 动作都 yield「用户正在接管」。
+3. **僵尸名册条目**。用户点删除 bot → hub 调 srv `DELETE /api/v1/instances/{id}` 超时
+   （`context deadline exceeded`），但 srv 最终把实例删掉了；hub 名册还留着指向已删实例的条目，
+   于是之后每次 `refresh bot team` 都是 `maclawsrv instance not found: status 404`。
+
+### 修复一：空白页自动交还 (desktopd/image/desktop_supervisor.py)
+
+- 新增 `BLANK_PAGE_HANDBACK_SECONDS = 60` 与 `bot_screen_has_site_page(key)`：
+  **所有**标签页都没有 http(s) URL 才算空白；浏览器不可达或状态未知时**保持接管**
+  （宁可不交还，也不能在真人正在操作时抢回桌面）。
+- `takeover_login_done` 增加分支：未登录成功、不是 publish 原因、接管已开 ≥60s、
+  且屏幕上没有任何站点页 → 记 `takeover_auto_handback trigger=blank_page` → 结束接管 →
+  写 `handback_resume.json`。
+- 回归测试：`desktopd/supervisor_blank_handover_test.go`。
+
+### 修复二：删除超时不留僵尸名册 (hub/internal/botmgmt/service.go)
+
+- srv **明确拒绝**（例如 `ErrBotBusy`「有正在运行的任务」）时保持原行为，名册保留，不误删。
+- 只有 **srv 没给出答案**（传输错误 / 5xx，即 `deleteWithoutAnswer`）时才复查实例：
+  `instanceDeleted` 发现 srv 已 404 → 视为已删，继续清名册；实例还在 → 名册保留。
+- 关键语义：**「hub→srv 超时」不等于「srv 没删」**。srv 可能删成功但响应没回来。
+  以前这种超时直接留在名册里 → 一个指向死实例的条目会永远 404。
+- 回归测试：`hub/internal/botmgmt/delete_zombie_test.go`（502 后复查 404 → 删名册 /
+  实例仍在 → 保留 / 传输错误 + 404 → 删名册）。
+
+### 运维：热补丁 supervisor 必须同步三处（最容易漏的是第三处）
+
+supervisor 代码要同时落到**三个**地方，漏一个就会在下次重建时静默回退：
+
+1. **运行中的容器**：`docker cp <新文件> <容器>:/desktop_supervisor.py`。
+2. **基础镜像**：重建 `maclaw-gui:2`（FROM 旧镜像 + COPY 新文件）。只改容器不改镜像，
+   下次 desktopd 重建容器就回退。
+3. **per-user state 镜像** `maclaw-desktop-user-<key>:state`：这是 **desktopd 重建容器时真正使用的镜像**
+   （`desktopd/service.go` 的 `resolveImage` / `keepUserLayer`）。`stateImageUsable` 只比对
+   `maclaw.image` 标签，**不看文件内容**，标签对得上就会拿旧文件跑。刷新做法（原子、不动卷）：
+
+   ```sh
+   docker create --name $TMP $STATE \
+     && docker cp <新文件> $TMP:/desktop_supervisor.py \
+     && docker commit --change "LABEL maclaw.image=<请求的镜像名>" $TMP $STATE \
+     && docker rm $TMP
+   ```
+
+   刷完必须**进镜像里 md5 校验**：`docker run --rm --entrypoint sh $STATE -c 'md5sum /desktop_supervisor.py'`。
+   （`docker commit` 打印的 id 与 `docker image inspect` 的 `.Id` 不一定相同，以 `docker history`
+   的顶层时间和镜像内文件校验为准。）
+
+- watcher（`desktop_supervisor.py watch <key> <display>`）**按 supervisor 文件哈希自换新代码**：
+  `ensure_watch` 比较 `supervisor_code()` 与 `pids.json` 的 `watch_code`，不同就杀掉旧 watcher、
+  用当前文件重启。所以热补丁后对每个 key 跑一次 `ensure <key> [proxy]` 即生效，**不必重启浏览器**
+  （proxy 不变时浏览器根本不会被重启）。只有需要让浏览器吃到新的启动开关（如
+  `--hide-crash-restore-bubble`）时才单独重启那一个 Chromium。
+- 交接流（payment / publish）进行中时**不要重启 supervisor 进程和浏览器**：`ensure` 就够了。
+
+### 运维：恢复一个被误删的 bot（不用动桌面）
+
+bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的显示号、浏览器 profile、登录态、聊天记录
+（都在 `/desktops` 卷里）；后端侧是 srv 里的**实例**；名册里 `bot.InstanceID` 只是指针。
+所以「用户点了删除、hub 超时、srv 实际删了」的恢复姿势是：
+
+1. 用 hub `bot_management.principals` 里 owner 的 api_key/api_secret 换 srv token
+   （`POST /api/v1/auth/token`），密钥全程只在远端脚本里用，不回传、不入库。
+2. `GET /api/v1/instances/{任一同 owner 的实例}` 拿元数据当模板，`POST /api/v1/instances` 建新实例，
+   `PATCH /api/v1/instances/{id}` 补全 metadata（**PATCH 是全量替换语义，必须一次给齐**）。
+3. 在 **hub 停机窗口内**改名册指针（`system_settings` 的 `bot_management` → `bots[].instance_id`），
+   **先备份**。不要在 hub 运行时改：`save()` 会把整条记录回写，可能用旧内存记录覆盖改动。
+4. 端到端验：向新实例 POST 一个探针任务 → 轮询 run → `status=succeeded` → hub 日志出现
+   `stage=hub.delivery_ack bot=<id> run=<id> admit=live`。
+
+元数据字段的坑：
+
+- `hub_materials_folder` 是 Hub 自己算的值（`desktop.MaterialsFolder(botID, botName, peers)`，
+  见 `hub/internal/botmgmt/access.go`）：本例 7 个 bot 全是**名字**（`Bot 5`），照抄兄弟 bot 即可。
+  但**轨迹 run 目录不跟随这个字段**：`MaClawSrv/desktop_trajectory.go` 的 `desktopTrajectoryDir`
+  要求 `desktop.SafeMaterialName(folder) == folder`，带空格的 "Bot 5" 过不了 → 回退到桌面用户 id，
+  隔离 bot 就是 `素材/<bot_id>/runs/<run>`；素材**上传**才落在 `素材/<名字>/`。
+  两者不是一回事，别以为改名字就能挪走历史 run。
+- `hub_bot_team` 是**制表符分隔**的紧凑名册（`id\tname\tprimary\tlocation\tdesktop_mode\tdesktop_type`），
+  见 `hub/internal/botmgmt/bot_dispatch.go` 的 `botTeamMetadata`。
+- `hub_bot_id` / `hub_desktop_bot` 填 bot id；`llm_service_group_id`、`hub_tenant_id` 照抄同租户其它 bot。
+
+### 取证入口（下次同样症状按这个顺序查）
+
+- 桌面事件流：容器内 `/desktops/events.jsonl`；per-key 的 `takeover.json` / `activity` / `human_input`。
+- 接管用 `ctl` 通道：`python3 /desktop_supervisor.py ctl <base64>`，op 见文件里的 `CTL_OPS`
+  （`takeover_begin` / `takeover_end` / `bot_state` / `screen` / `status`）。
+- hub 侧日志：`/data/soft/hub/data/logs/hub.log`（`[bot-pipeline]` / `[botmgmt]` / `[hub-bot]` 前缀），
+  `grep bot_<id>` 能拿到整条链；`refresh bot team` 的 404 就打在这。
+- 抓屏要 `bash -lc`（容器内 `import` 靠 login shell 的 PATH）：
+  `docker exec $C bash -lc 'DISPLAY=:24 import -window root /tmp/s.png'`。
+- `refresh bot team` 只在**名册变更**时触发（建 bot / 改名 / 删 bot / 改主 bot / 改桌面模式），
+  没有定时刷新。所以「日志里没有新 404」**不能**单独当作已修复的证据，要额外确认名册指针已改对。
+
+### 复审补记：删除超时的复查会跟 srv 的删除抢跑 (hub botmgmt, 2026-12-08 复审)
+
+- **srv 的 DELETE 不是即时的**：`stopRunningRunsForDelete`（等运行中的 turn 停）→ 删实例行 →
+  `secureRemoveAllWithin` 清目录。2026-12-08 Bot 5 实测：hub 在 **15 s** 超时（默认 client），
+  srv 在 **~27 s** 才把实例行删掉 —— 行没了，hub 还在等。
+- 所以「超时后立刻 GET 一次」**什么也证明不了**：那一刻实例往往还在（正在收尾），
+  复查会说「还在」→ 保留名册 → 僵尸照旧。复查必须**反复问**，窗口内实例消失才算删掉
+  （`instanceDeleteProbeWindow` / `instanceDeleteProbeWait` 都是 `var`，测试可缩小）。
+- 更根本的修法：**删除要等 srv 的答案**。实例删除走**自己的 client**
+  （`instanceDeleteTimeout` = 2 min；`httpClientFor` 现在看 method），
+  默认 15 s 截断的不是 srv 的慢，是 hub 的耐心。
+- 复查的 ctx 用 `context.WithoutCancel(ctx)`：删除失败常常正是因为 ctx/客户端超时，
+  拿同一个已经死掉的 ctx 去复查，复查必挂，僵尸照旧。
+- **推论**：任何「问一次就下结论」的补救（删实例、删会话、删任务）都要先问「对方是不是还在做」。
+  srv 的写操作都要先把正在跑的活停掉，删除天然比普通调用慢。
+
+### 教训：本机 %TEMP% 是所有会话共用的
+
+多个会话同时在这台机器上工作，`$env:TEMP` 里的文件名会撞车。本轮想执行
+`%TEMP%\hub_deploy.sh`，写入被拒（文件已存在且本会话没读过它），
+结果执行的是**另一个会话的部署脚本**：它去装 `/tmp/maclaw-hub.a6ad6805`
+（对方还没上传，安装步骤失败），但它的 `systemctl restart maclaw-hub` **真的执行了**。
+
+- 远端脚本与远端暂存文件名一律带**本轮唯一标识**（如 `bot5rev_12565_*.sh`、
+  `/tmp/maclaw-hub-<build_number>-<commit>`），不要用 `hub_deploy.sh` 这种通用名。
+- 写之前先读一次目标文件；读不到就换名字，不要覆盖别人的文件。
+- 同一台服务器上可能有别的会话正在部署：**先提交再重建再部署**，
+  这样二进制里带着 main 上最新的东西，不会把别人的提交盖回去；
+  部署完再复查一次版本号，确认没被别人的部署覆盖。
+
+### 已知未修（本次范围外）
+
+- `takeover_expire_if_idle` 只在 `login and not payment` 时调用 `takeover_login_done`，
+  而 publish 原因被 `PUBLISH_TAKEOVER_RE` 排除 → **publish 接管永远无法自动交还**，
+  只能靠 300s 空闲计时。既有测试 `desktopd TestSupervisorTakeoverEndsWhenSignedIn`
+  在 publish 分支崩（`'NoneType' object is not subscriptable`）。
+  A/B 证明这与本轮改动无关（去掉本轮改动后失败完全一样，supervisor md5 与线上已部署版本一致）。
+- 账号自己的实例 `inst_aeb3d2f7` 也不在 srv 里，定时任务从 06:30 起一直 `instance not found`
+  （与 Bot 5 无关）。

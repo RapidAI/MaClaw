@@ -148,7 +148,7 @@ func (d DockerRuntime) Restore(ctx context.Context, spec Spec) (RestoreResult, e
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	out, err := d.s.docker(ctx, "exec", created.Container, "python3", "/desktop_supervisor.py", "ensure", key)
+	out, err := d.s.docker(ctx, d.s.botEnsureArgs(created.Container, key, spec)...)
 	if err != nil {
 		return RestoreResult{}, err
 	}

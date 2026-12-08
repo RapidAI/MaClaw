@@ -1390,6 +1390,16 @@ def browser_argv(profile, chrome_port, bot=False, proxy=""):
         "--disable-sync",
         "--no-first-run",
         "--no-default-browser-check",
+        # The bubble that offers to restore the pages of a session that did
+        # not end cleanly is hidden by --hide-crash-restore-bubble in
+        # Chromium 150 and newer (measured in the Chromium 156 binary on
+        # 2026-12-08). --disable-session-crashed-bubble is the old name of
+        # that switch and is not in the binary any more, so the bubble
+        # showed on every start of a browser that was killed and not closed.
+        # Both names are passed: the new one for the current Chromium, the
+        # old one for the builds that still know it, and an unknown switch
+        # is ignored.
+        "--hide-crash-restore-bubble",
         "--disable-session-crashed-bubble",
     ] + ([] if bot else ["--restore-last-session"]) + [
         "--disable-features=" + ",".join(["TrackingProtection3pcd", "ThirdPartyStoragePartitioning"] + (BOT_DISABLE_FEATURES if bot else [])),
@@ -6626,6 +6636,12 @@ def touch_viewer_takeover(key):
 # yet. Six hours still ends a handoff nobody comes back to.
 TAKEOVER_IDLE_SECONDS = 90
 LOGIN_TAKEOVER_IDLE_SECONDS = 6 * 60 * 60
+# A sign-in takeover whose page is gone can never finish: the tab the person
+# was asked to sign in on died with the browser (a restart or a crashed
+# renderer leaves about:blank / chrome://newtab). Handing the desktop back is
+# the only way out, and it waits long enough that a person who is about to
+# open the page is not pushed out.
+BLANK_PAGE_HANDBACK_SECONDS = 60
 # A payment or checkout takeover is the login class, not the 90 s class:
 # paying means reading the order, reaching for a phone, scanning a QR —
 # minutes without mouse or keyboard input while fully engaged. 90 idle
@@ -6842,12 +6858,17 @@ def browser_proxy_of(profile):
     if not pid:
         return ""
     try:
-        parts = (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+        raw = (PROC / str(pid) / "cmdline").read_bytes()
     except OSError:
         return ""
-    for part in parts:
-        if part.startswith(b"--proxy-server="):
-            return part.split(b"=", 1)[1].decode("utf-8", "replace")
+    # Chromium rewrites its own command line into one space-joined string
+    # (the process title), so the flag is looked for in the whole line and not
+    # only in NUL-separated arguments. Reading only the NUL-separated form
+    # finds nothing on a real Chromium, and the route then looks changed on
+    # every check, which restarts the browser over and over.
+    for token in raw.replace(b"\0", b" ").split():
+        if token.startswith(b"--proxy-server="):
+            return token.split(b"=", 1)[1].decode("utf-8", "replace")
     return ""
 
 
@@ -8129,6 +8150,27 @@ def login_page_state(key):
     return value if isinstance(value, dict) else None
 
 
+def bot_screen_has_site_page(key):
+    """True when the browser still shows a site page.
+
+    A takeover asked for a sign-in needs one. When every tab is about:blank
+    or chrome://newtab the page the person was asked to sign in on is gone
+    (the browser restarted, or the renderer crashed), so the handoff can
+    never finish. Unknown (the browser cannot be reached) keeps the
+    takeover: only a screen that is really blank may end it."""
+    try:
+        pages = browser_pages(http_json_any("127.0.0.1", chrome_debug_port(key), "/json/list"))
+    except Exception:
+        return True
+    if not pages:
+        return True
+    for page in pages:
+        url = str(page.get("url") or "")
+        if url.startswith("http://") or url.startswith("https://"):
+            return True
+    return False
+
+
 PUBLISHED_URL_RE = re.compile(r"[?&](published|publish_success|success)=(true|1)\b", re.I)
 PUBLISH_YIELD_SECONDS = 3
 
@@ -8174,6 +8216,24 @@ def takeover_login_done(key, data, now):
     state = login_page_state(key)
     trigger = "published" if publish else "signed_in"
     if not (page_shows_published(state) if publish else page_shows_signed_in(state)):
+        # A sign-in takeover whose page is gone can never finish: the tab the
+        # person was asked to sign in on died with the browser (a restart or a
+        # crashed renderer leaves about:blank / chrome://newtab). Holding the
+        # desktop for the six hour login ceiling would freeze the bot over a
+        # page that no longer exists, so hand it back and let the bot
+        # navigate again.
+        if not publish and now - since >= BLANK_PAGE_HANDBACK_SECONDS and not bot_screen_has_site_page(key):
+            log_event("takeover_auto_handback", key=key, trigger="blank_page",
+                      reason=str(data.get("reason") or "")[:120])
+            ctl_takeover_end({"key": key, "source": "auto_handback"})
+            note_handback_resume(key, data, "blank_page", now)
+            try:
+                (ROOT / key / "auto_handback.json").write_text(json.dumps(
+                    {"at": int(now), "trigger": "blank_page",
+                     "reason": str(data.get("reason") or "")[:120]}), encoding="utf-8")
+            except OSError:
+                pass
+            return True
         return False
     url = str(state.get("url") or "")[:200]
     log_event("takeover_auto_handback", key=key, trigger=trigger, url=url,

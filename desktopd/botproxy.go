@@ -105,6 +105,23 @@ func (s *Service) botProxyURL(botUser string) string {
 	return entry.URL
 }
 
+// botEnsureArgs builds the supervisor command that opens a bot's screen.
+//
+// The proxy URL of the bot's own entry travels with it. The supervisor drops
+// the bot's stored route when the command carries no URL, and the browser
+// then leaves the machine by the owner's route: the bot's traffic must not be
+// told apart from the owner's by the exit proxy.
+func (s *Service) botEnsureArgs(container, key string, spec Spec) []string {
+	args := []string{"exec", container, "python3", "/desktop_supervisor.py", "ensure", key}
+	if spec.BotID == "" {
+		return args
+	}
+	if proxyURL := s.botProxyURL(desktop.BotDesktopUser(spec.UserID, spec.BotID)); proxyURL != "" {
+		args = append(args, proxyURL)
+	}
+	return args
+}
+
 // ensureBotProxy gives one bot a proxy entry of its own: a host port whose
 // listener routes by that bot instead of by the address the connection
 // comes from.

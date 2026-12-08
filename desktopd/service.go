@@ -817,7 +817,7 @@ func (s *Service) openBotSessionShared(ctx context.Context, spec Spec) (Session,
 			if err != nil {
 				return RestoreResult{}, err
 			}
-			ensured, err := s.docker(ctx, "exec", name, "python3", "/desktop_supervisor.py", "ensure", botKey)
+			ensured, err := s.docker(ctx, s.botEnsureArgs(name, botKey, spec)...)
 			if err != nil {
 				return RestoreResult{}, err
 			}
