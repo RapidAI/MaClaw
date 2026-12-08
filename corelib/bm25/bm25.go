@@ -136,8 +136,16 @@ func (idx *Index) RebuildAsync(docs []Doc) <-chan struct{} {
 				log.Printf("[bm25] background rebuild panic (recovered): %v\n%s", r, debug.Stack())
 			}
 		}()
+		t0 := time.Now()
 		idx.rebuildLocked(docs)
 		idx.docsHash = hashDocs(docs)
+		// Only report rebuilds that actually cost something. Empty stores are
+		// rebuilt for every project scope (and for every store in the test
+		// suite), and one log line per rebuild drowns the signal we want:
+		// how long the startup rebuild of the real memory library took.
+		if took := time.Since(t0); took >= 50*time.Millisecond {
+			log.Printf("[bm25] background rebuild done err=none docs=%d took=%v", len(docs), took.Round(time.Millisecond))
+		}
 	}()
 	<-claimed
 	return done
