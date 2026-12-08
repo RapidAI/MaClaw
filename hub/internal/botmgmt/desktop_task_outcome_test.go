@@ -186,6 +186,23 @@ func TestDesktopOutcomeSentenceSkipsTheLeadForAFailureReceipt(t *testing.T) {
 	}
 }
 
+// The generic blocker lead opens with 「卡在」, so a sentence that starts
+// that way already carries the news and gets no second status line. That is
+// the trade the shared contract makes: the opening has to be a fixed word,
+// because the blocker kind behind it is not fixed.
+func TestDesktopOutcomeSentenceReadsTheOpeningNotTheWords(t *testing.T) {
+	receipt := "卡在登录。你在这个桌面完成登录或验证，我就从这一页接着做。"
+	if got := desktopOutcomeSentence("unverified", receipt, nil); got != receipt {
+		t.Fatalf("receipt gained a lead: %q", got)
+	}
+	// The same word in the middle of a model sentence says nothing about the
+	// opening, so the status line still belongs in front.
+	prose := "首页没打开，卡在验证码。"
+	if got := desktopOutcomeSentence("unverified", prose, nil); got == prose {
+		t.Fatal("the status lead was dropped from a plain model sentence")
+	}
+}
+
 func TestSettleFinishedRunAgreesWithUndeliveredReceipt(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
