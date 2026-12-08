@@ -13,7 +13,7 @@ import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFil
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
-import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
+import { appendBubaoChatMessage, getBubaoChatMessages, resetBubaoChatForTests, BUBAO_CHAT_HOT_MESSAGES } from '../bubaoChat';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
@@ -2830,6 +2830,164 @@ describe('布宝工作台', () => {
         expect(request.confirm).toBe(false);
         // 模型的话也是任务口径，不说「事项」。
         expect(screen.getByTestId('bubao-reply').textContent).not.toContain('事项');
+    });
+
+    // 跑完的结果必须看得见：汇报气泡停在折叠线以下，等于没送到。
+    // 「贴底」要在内容变高之前判断 —— 汇报气泡有卡片高度，渲染完再量，
+    // 一直贴着底的读者会被误判成「自己上翻过」。
+    describe('布宝工作台：跑完的结果别停在折叠线以下', () => {
+        const reportFor = (over: Partial<StewardReport> = {}): StewardReport => ({
+            projectPath: 'D:/work/tasks/made',
+            name: '安排周报',
+            reason: 'completed',
+            mcpStatus: 'completed',
+            text: '全部做完了',
+            runId: 'run-scroll',
+            at: Date.now(),
+            key: '',
+            ...over,
+        });
+
+        /** 给日志容器一套可量的几何：视口 300 高，内容 scrollHeight 高。 */
+        function fakeLogGeometry(log: HTMLElement) {
+            let scrollHeight = 900;
+            Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+            Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => 300 });
+            return { grow: (next: number) => { scrollHeight = next; } };
+        }
+
+        it('新汇报到了就把视口带到最下面那条', async () => {
+            renderDesk();
+            await openWorkbench();
+            const log = document.querySelector('.bubao-chat__log') as HTMLElement;
+            const geometry = fakeLogGeometry(log);
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            await settleTurn();
+            expect(log.scrollTop).toBe(900);
+            // 汇报气泡有卡片高度：内容长高，视口还停在原来那条上。
+            geometry.grow(1400);
+            act(() => {
+                applyStewardReport(reportFor({
+                    conclusion: '周报已经写好',
+                    attachments: [{ name: 'report.docx', path: 'D:/out/report.docx' }],
+                }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            // 一直贴着底的读者必须被带到最下面，否则结果停在折叠线以下。
+            expect(log.scrollTop).toBe(1400);
+        });
+
+        it('汇报分两次到（先状态，后结论和产出物），视口两次都跟到底', async () => {
+            renderDesk();
+            await openWorkbench();
+            const log = document.querySelector('.bubao-chat__log') as HTMLElement;
+            const geometry = fakeLogGeometry(log);
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            await settleTurn();
+            // 先到的是状态那一句。
+            act(() => {
+                applyStewardReport(reportFor({ text: '已完成' }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            expect(log.scrollTop).toBe(900);
+            // 后到的是富汇报：结论、完整回答、产出物都补进同一个气泡，卡片更高。
+            geometry.grow(1400);
+            act(() => {
+                applyStewardReport(reportFor({
+                    text: '已完成 **北京天气 PDF**，附件已发送。',
+                    conclusion: '北京天气报告已经整理成 PDF 并发给你。',
+                    attachments: [{ name: 'beijing_weather.pdf', path: 'D:/out/beijing_weather.pdf' }],
+                }));
+            });
+            await waitFor(() => expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('北京天气报告'));
+            // 卡片长高了，视口还得跟到底 —— 结果不许停在折叠线以下。
+            expect(log.scrollTop).toBe(1400);
+        });
+
+        it('活窗口塞满以后，新来的汇报照样要提示（不能按条数数）', async () => {
+            renderDesk();
+            await openWorkbench();
+            const log = document.querySelector('.bubao-chat__log') as HTMLElement;
+            const geometry = fakeLogGeometry(log);
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            await settleTurn();
+            // 活窗口只留 40 条：塞满以后条数不再涨（旧的滚进归档）。
+            act(() => {
+                for (let index = 0; index < 45; index += 1) appendBubaoChatMessage('assistant', `填充 ${index}`);
+            });
+            await waitFor(() => expect(getBubaoChatMessages().length).toBe(BUBAO_CHAT_HOT_MESSAGES));
+            geometry.grow(1400);
+            log.scrollTop = 0;
+            fireEvent.scroll(log);
+            act(() => {
+                applyStewardReport(reportFor({ conclusion: '周报已经写好' }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            expect(log.scrollTop).toBe(0);
+            // 条数没涨（旧的滚进归档），按 id 数才数得到这条新汇报。
+            expect(screen.getByTestId('bubao-chat-jump-latest').textContent).toContain('1');
+        });
+
+        it('下面那条变长了（富汇报补了结论），角标说「有更新的内容」，不谎称新消息', async () => {
+            renderDesk();
+            await openWorkbench();
+            const log = document.querySelector('.bubao-chat__log') as HTMLElement;
+            const geometry = fakeLogGeometry(log);
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            await settleTurn();
+            // 先到的是状态那一句，读者在底部，跟着走。
+            act(() => {
+                applyStewardReport(reportFor({ text: '已完成' }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            // 读者往上翻看历史。
+            geometry.grow(1400);
+            log.scrollTop = 0;
+            fireEvent.scroll(log);
+            // 富汇报补上结论和产出物：气泡数没变，那条内容变长了。
+            act(() => {
+                applyStewardReport(reportFor({
+                    text: '已完成 **北京天气 PDF**，附件已发送。',
+                    conclusion: '北京天气报告已经整理成 PDF 并发给你。',
+                    attachments: [{ name: 'beijing_weather.pdf', path: 'D:/out/beijing_weather.pdf' }],
+                }));
+            });
+            await waitFor(() => expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('北京天气报告'));
+            expect(log.scrollTop).toBe(0);
+            const jump = screen.getByTestId('bubao-chat-jump-latest');
+            expect(jump.textContent).toContain('更新的内容');
+            // 不是新气泡，就别谎称新消息。
+            expect(jump.textContent).not.toContain('条新消息');
+        });
+
+        it('读者自己滚上去看历史时，留一个「下面还有 N 条」的口子', async () => {
+            renderDesk();
+            await openWorkbench();
+            const log = document.querySelector('.bubao-chat__log') as HTMLElement;
+            const geometry = fakeLogGeometry(log);
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            await settleTurn();
+            geometry.grow(1400);
+            // 读者往上翻：滚到顶。
+            log.scrollTop = 0;
+            fireEvent.scroll(log);
+            act(() => {
+                applyStewardReport(reportFor({ conclusion: '周报已经写好' }));
+            });
+            await waitFor(() => expect(screen.getAllByTestId('bubao-report').length).toBe(1));
+            // 不抢他的视口，但下面有东西这件事得看得见。
+            expect(log.scrollTop).toBe(0);
+            const jump = screen.getByTestId('bubao-chat-jump-latest');
+            expect(jump.textContent).toContain('1');
+            fireEvent.click(jump);
+            expect(log.scrollTop).toBe(1400);
+            await waitFor(() => expect(screen.queryByTestId('bubao-chat-jump-latest')).toBeNull());
+        });
     });
 
     describe('routes by attachment and target', () => {

@@ -313,6 +313,35 @@ export function subscribeBubaoChat(listener: Listener): () => void {
     };
 }
 
+/** 活窗口的指纹：内容变了，指纹就变了。
+ *
+ * 只看气泡条数不够 —— 汇报补发结论、模型改写措辞，都是就地改写同一条
+ * 气泡：条数没变，内容却变高了。读者在下面看不到，得有人告诉他一声。 */
+export function bubaoChatSignature(rows: BubaoChatMessage[]): string {
+    let hash = 0;
+    for (const row of rows) {
+        const report = row.report;
+        const parts = [
+            String(row.id),
+            String(row.text.length),
+            String(report?.conclusion?.length ?? 0),
+            String(report?.body?.length ?? 0),
+            String(report?.attachments?.length ?? 0),
+            String(report?.attachmentsTotal ?? 0),
+        ];
+        for (const part of parts) {
+            for (let index = 0; index < part.length; index += 1) {
+                hash = (hash * 31 + part.charCodeAt(index)) | 0;
+            }
+            hash = (hash * 31 + 58) | 0;
+        }
+        for (let index = 0; index < row.text.length; index += 1) {
+            hash = (hash * 31 + row.text.charCodeAt(index)) | 0;
+        }
+    }
+    return rows.length + ":" + hash;
+}
+
 /** 活窗口的第一条下标：从 HOT 条上限往前对齐到最近的用户气泡。0 表示
  * 没有要滚出去的；对齐到 0 也退回硬切，归档至少要滚出去一整批。 */
 export function bubaoChatHotCut(rows: BubaoChatMessage[], hot = BUBAO_CHAT_HOT_MESSAGES): number {

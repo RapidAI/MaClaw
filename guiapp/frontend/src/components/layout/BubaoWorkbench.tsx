@@ -102,6 +102,7 @@ import {
     subscribeBubaoChat,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
+    bubaoChatSignature,
 } from "./bubaoChat";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
@@ -181,6 +182,16 @@ interface Props {
 
 /** A stable empty catalog: a fresh [] on every render would break the board's memo. */
 const NO_TASKS: BubaoCatalogTask[] = [];
+
+/** 聊天区下面还有什么：几条新消息，或者一条变长了的老消息。
+ *
+ * 两者不能混成一句话：「下面还有 3 条新消息」和「下面有更新的内容」说的是
+ * 不同的东西 —— 前者是新到的气泡，后者是已经存在的那条被补齐了（富汇报
+ * 补结论和产出物、模型换了措辞）。谎称新消息，用户点进去看不到新气泡。 */
+interface BubaoUnreadBelow {
+    count: number;
+    updated: boolean;
+}
 
 export function BubaoWorkbench({
     lang,
@@ -397,18 +408,69 @@ export function BubaoWorkbench({
         noteStewardCatalog(catalog, livePaths ?? LIVE_PATHS_EMPTY);
     }, [catalog, livePaths]);
 
-    // 自动滚动：贴底跟随。消息活得比 cover 久、还有归档横条之后，
-    // 用户会往上翻着看 —— 这时候新到的汇报不能把他拽回底部；
-    // 只有本来就贴在底部（或刚挂载还没钉过、用户刚发了消息）才钉到底。
-    const pinnedRef = useRef(false);
+    // 自动滚动：贴底跟随。
+    //
+    // 「贴底」必须在内容变高之前判断。汇报气泡带卡片高度，渲染完再量
+    // scrollHeight，底部那点容差就被新气泡自己吃掉了 —— 一直贴着底读
+    // 消息的读者会被误判成「上翻过」，新汇报就停在折叠线以下，跑完的
+    // 结果没人看见。所以贴底状态由 scroll 事件维持成粘滞位：读者自己
+    // 滚走了才松手，消息变高不算松手。
+    //
+    // 读者确实滚上去看历史时，不抢他的视口，但要留一个「下面有 N 条」
+    // 的口子 —— 结果藏起来和没送到是一回事。
+    const stickRef = useRef(true);
     const forceFollowRef = useRef(false);
+    const seenIdsRef = useRef(0);
+    const sigRef = useRef("");
+    const unreadRef = useRef<BubaoUnreadBelow>({ count: 0, updated: false });
+    const [unreadBelow, setUnreadBelow] = useState<BubaoUnreadBelow>({ count: 0, updated: false });
+    useEffect(() => {
+        const log = logRef.current;
+        if (!log) return;
+        const onScroll = () => {
+            const following = log.scrollHeight - (log.scrollTop + log.clientHeight) <= 80;
+            stickRef.current = following;
+            // 读者自己滚回底部：下面的新东西已经看见了，角标收掉。
+            if (following && unreadRef.current.count > 0) {
+                unreadRef.current = { count: 0, updated: false };
+                setUnreadBelow({ count: 0, updated: false });
+            }
+        };
+        log.addEventListener("scroll", onScroll, { passive: true });
+        return () => log.removeEventListener("scroll", onScroll);
+    }, []);
     useEffect(() => {
         const log = logRef.current;
         if (!log || chatMessages.length === 0) return;
-        const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 80;
-        if (forceFollowRef.current || !pinnedRef.current || atBottom) {
+        // 新消息**按 id 数**，不按条数：活窗口有上限（40 条），满了以后条数
+        // 不再涨（旧的滚进归档），按条数数就永远数不到新来的 —— 读者上翻
+        // 着看历史，底下的新汇报就永远没有提示。
+        const fresh = chatMessages.filter((bubble) => bubble.id > seenIdsRef.current).length;
+        // 气泡数没变、内容却变了（汇报补了结论、模型换了措辞）：下面还是有
+        // 新东西，只是长在已经存在的那条上。
+        const sig = bubaoChatSignature(chatMessages);
+        const changed = sig !== sigRef.current;
+        sigRef.current = sig;
+        for (const bubble of chatMessages) {
+            if (bubble.id > seenIdsRef.current) seenIdsRef.current = bubble.id;
+        }
+        if (forceFollowRef.current || stickRef.current) {
             log.scrollTop = log.scrollHeight;
-            pinnedRef.current = true;
+            stickRef.current = true;
+            if (unreadRef.current.count > 0) {
+                unreadRef.current = { count: 0, updated: false };
+                setUnreadBelow({ count: 0, updated: false });
+            }
+        } else if (fresh > 0) {
+            const next = { count: unreadRef.current.count + fresh, updated: unreadRef.current.updated };
+            unreadRef.current = next;
+            setUnreadBelow(next);
+        } else if (changed) {
+            // 下面那条变长了（富汇报补了结论和产出物）：它不是新消息，但读者
+            // 看不到的是结果 —— 角标要说「下面有更新的内容」，别谎称新消息。
+            const next = { count: 0, updated: true };
+            unreadRef.current = next;
+            setUnreadBelow(next);
         }
         forceFollowRef.current = false;
     }, [chatMessages]);
@@ -1845,6 +1907,38 @@ export function BubaoWorkbench({
                                 </p>
                             )
                         ))}
+                        {unreadBelow.count > 0 || unreadBelow.updated ? (
+                            // 读者滚上去看历史时，新到的汇报停在下面看不见 ——
+                            // 给他一个口子：点一下回到最下面那条，结果就不会
+                            // 一直躺在折叠线以下。
+                            <button
+                                type="button"
+                                className="bubao-chat__jump"
+                                data-testid="bubao-chat-jump-latest"
+                                onClick={() => {
+                                    const log = logRef.current;
+                                    if (!log) return;
+                                    log.scrollTop = log.scrollHeight;
+                                    stickRef.current = true;
+                                    unreadRef.current = { count: 0, updated: false };
+                                    setUnreadBelow({ count: 0, updated: false });
+                                }}
+                            >
+                                {unreadBelow.count > 0
+                                    ? localizeText(
+                                        lang,
+                                        `▼ ${unreadBelow.count} new message(s) below`,
+                                        `▼ 下面还有 ${unreadBelow.count} 条新消息`,
+                                        `▼ 下面還有 ${unreadBelow.count} 條新訊息`,
+                                    )
+                                    : localizeText(
+                                        lang,
+                                        "▼ updated content below",
+                                        "▼ 下面有更新的内容",
+                                        "▼ 下面有更新的內容",
+                                    )}
+                            </button>
+                        ) : null}
                     </div>
                     <div className="bubao-composer">
                         {attached.length > 0 && (
