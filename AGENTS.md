@@ -5759,12 +5759,29 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   这样二进制里带着 main 上最新的东西，不会把别人的提交盖回去；
   部署完再复查一次版本号，确认没被别人的部署覆盖。
 
+### 补修：publish 接管的「发布成功」探测曾经是死代码 (desktopd supervisor, 2026-12-08)
+
+- `login_takeover(reason)` 明确排除 publish 理由（命中 `LOGIN_TAKEOVER_RE` **且** 没有
+  `PUBLISH_TAKEOVER_RE`），而 `takeover_expire_if_idle` 只在 `login and not payment` 时
+  才问 `takeover_login_done` —— 于是 `takeover_login_done` 里那段 publish 分支
+  （`page_shows_published` → `ctl_takeover_end` → `note_handback_resume(trigger="published")`）
+  **永远走不到**：publish 接管只能等空闲计时，页面早就显示「发布成功」也不交还。
+- 既有测试 `desktopd TestSupervisorTakeoverEndsWhenSignedIn` 一直在这个分支崩
+  （`'NoneType' object is not subscriptable`：接管没结束 → 没有 handback_resume.json →
+  `ctl_bot_state(...)["resume"]` 是 None）。它红了很久，被当成「与本次无关的既有失败」；
+  这次复审把它对上，才看见这段死代码。
+- 现在 `takeover_expire_if_idle` 单独算 `publish`，按 `(login or publish) and not payment`
+  去问探测。**payment 仍然排在最前**：人在付款时页面可能「看着已经过去了」（验证码一填就过），
+  付款接管不许被任何探测结束。
+- **教训**：探测函数自己认的那一类，调用方必须真的问到它。
+  「函数里有这个分支」不等于「这个分支会跑」——调用方的过滤条件能把整段变成死代码，
+  而测试就是红的。红着的测试要先对上，再去问「它为什么红」。
+
 ### 已知未修（本次范围外）
 
-- `takeover_expire_if_idle` 只在 `login and not payment` 时调用 `takeover_login_done`，
-  而 publish 原因被 `PUBLISH_TAKEOVER_RE` 排除 → **publish 接管永远无法自动交还**，
-  只能靠 300s 空闲计时。既有测试 `desktopd TestSupervisorTakeoverEndsWhenSignedIn`
-  在 publish 分支崩（`'NoneType' object is not subscriptable`）。
-  A/B 证明这与本轮改动无关（去掉本轮改动后失败完全一样，supervisor md5 与线上已部署版本一致）。
 - 账号自己的实例 `inst_aeb3d2f7` 也不在 srv 里，定时任务从 06:30 起一直 `instance not found`
   （与 Bot 5 无关）。
+- 更根本的一层没动：京东风控墙仍被 `corelib/browser` 归成 `login_wall`
+  （`navigate_ready.go` 的注释就写着「or risk-control wall. MaClawSrv maps it to failure
+  class login_wall」）。空白页自动交还只是让这种误判不再把桌面冻住，误判本身还在：
+  bot 仍会为一个「其实只要换条路」的风控页去请人登录。

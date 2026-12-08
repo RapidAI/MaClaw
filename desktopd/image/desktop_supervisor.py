@@ -8058,7 +8058,15 @@ def takeover_expire_if_idle(key, now=None):
     reason = str(data.get("reason") or "")
     payment = payment_takeover(reason)
     login = login_takeover(reason)
-    if login and not payment and takeover_login_done(key, data, now):
+    # A publish handoff ends on its own once the page says the post went
+    # through: the person was asked to click the button, the page reports
+    # it, and the bot takes its screen back. login_takeover() leaves the
+    # publish reasons out (they are not sign-ins), so the probe has to be
+    # asked for them on their own - otherwise the published check inside
+    # takeover_login_done is dead code and a publish takeover can only end
+    # by the idle timer (2026-12-08).
+    publish = bool(PUBLISH_TAKEOVER_RE.search(reason))
+    if (login or publish) and not payment and takeover_login_done(key, data, now):
         return True
     try:
         limit = int(data.get("idle_seconds") if data.get("idle_seconds") is not None else takeover_idle_limit())
@@ -8081,7 +8089,7 @@ def takeover_expire_if_idle(key, now=None):
         pass
     expires = int(last + limit)
     if now < expires:
-        if login and not payment and takeover_login_done(key, data, now):
+        if (login or publish) and not payment and takeover_login_done(key, data, now):
             return True
         if data.get("expires_at") != expires:
             data["expires_at"] = expires
