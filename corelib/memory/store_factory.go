@@ -282,7 +282,7 @@ func newStoreFromEntries(dir string, entries []Entry) (*Store, error) {
 	}
 
 	// Build indices from loaded entries.
-	s.rebuildDerivedIndexesLocked(false)
+	s.rebuildDerivedIndexesAtStartupLocked(false)
 
 	// Initialize archive store.
 	archivePath := filepath.Join(dir, "archive.json")

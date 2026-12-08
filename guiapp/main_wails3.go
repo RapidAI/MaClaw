@@ -149,11 +149,22 @@ func Main(v string) {
 
 	if isTUI {
 		// TUI has no splash. The segmenter dictionary starts before the prompt.
-		// A GUI click starts the same load from App.startup after the splash
-		// frame. LoadDict takes seconds.
+		// LoadDict takes seconds.
 		bm25.PrewarmDict()
 		runTUIMode(nil)
 		return
+	}
+	// The gse dictionary takes 2-3s to load and stays resident at ~192MiB.
+	// The BM25 index needs it while the memory store is built, and that build
+	// sits on the startup critical path: prepareHubClientSync -> IM handler ->
+	// memory store -> index rebuild. Starting the load here — before the
+	// window and the WebView2 pipeline come up — overlaps it with the boot
+	// instead of paying for it after the splash frame. The dictionary, the
+	// tokens and the index are unchanged; only the start time moves.
+	//
+	// A quit-only launch has nothing to index, so it must not pay for it.
+	if len(args) > 1 && !secondInstanceRequestsQuit(args[1:]) {
+		bm25.PrewarmDict()
 	}
 	app := NewApp()
 	if len(args) > 1 {

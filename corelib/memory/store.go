@@ -330,7 +330,7 @@ func NewStore(path string) (*Store, error) {
 	}
 
 	// Build indices from loaded entries.
-	s.rebuildDerivedIndexesLocked(false)
+	s.rebuildDerivedIndexesAtStartupLocked(false)
 
 	// Initialize archive store in the same directory.
 	archivePath := filepath.Join(filepath.Dir(absPath), "archive.json")
@@ -2155,6 +2155,31 @@ func stripDeletedRelations(entry Entry, deleteSet map[string]struct{}) (Entry, b
 func (s *Store) rebuildDerivedIndexesLocked(syncGraphLinks bool) bool {
 	s.rebuildContentHashIdx()
 	s.bm25.rebuild(s.entries)
+	return s.rebuildRemainingDerivedIndexesLocked(syncGraphLinks)
+}
+
+// rebuildDerivedIndexesAtStartupLocked builds every derived index of a store
+// that has not been published yet, with the BM25 index built in the
+// background.
+//
+// Re-tokenizing every entry is by far the most expensive part of opening a
+// store (1.5 s for 231 entries against a cold dictionary) and nothing can
+// query the index before the store is handed out. The background rebuild
+// claims the BM25 index lock before this function returns, so a reader still
+// waits for the complete index and a writer still lands on top of the
+// rebuild — the same guarantees the synchronous build gave.
+//
+// Caller MUST hold s.mu write lock, or be in Store construction before sharing.
+func (s *Store) rebuildDerivedIndexesAtStartupLocked(syncGraphLinks bool) {
+	s.rebuildContentHashIdx()
+	_ = s.bm25.rebuildAsync(s.entries)
+	s.rebuildRemainingDerivedIndexesLocked(syncGraphLinks)
+}
+
+// rebuildRemainingDerivedIndexesLocked rebuilds every derived index except
+// BM25. Caller MUST hold s.mu write lock, or be in Store construction before
+// sharing.
+func (s *Store) rebuildRemainingDerivedIndexesLocked(syncGraphLinks bool) bool {
 	s.vecIndex.rebuild(s.entries)
 	s.graph.rebuild(s.entries)
 	graphLinksChanged := false

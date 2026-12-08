@@ -3165,8 +3165,10 @@ func (a *App) startup(ctx context.Context) {
 	// registers a binding-specific receipt source.
 	a.startSemanticEffectReceiptWorker(ctx)
 	log.Printf("[startup] platform+config_watcher done in %v", time.Since(startupBegin))
-	// Click launch reaches this only after the splash frame. Main starts the
-	// same load for the TUI only; LoadDict takes seconds.
+	// Click launch reaches this only after the splash frame. Main prewarms the
+	// same dictionary for the GUI path before the window comes up, so this call
+	// is a no-op there; it still matters for the paths that reach startup
+	// without Main (tests, a promoted companion). LoadDict takes seconds.
 	bm25.PrewarmDict()
 	// Initialize CodeBuddy config in project directory
 	if config, err := a.LoadConfig(); err == nil {

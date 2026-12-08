@@ -814,11 +814,26 @@ func NewIMMessageHandler(app *App, manager *RemoteSessionManager) *IMMessageHand
 func NewIMMessageHandlerWithRuntime(app *App, manager *RemoteSessionManager, runtime agentruntime.Runtime) *IMMessageHandler {
 	var conversationMemory *agent.ConversationMemory
 	var confirmationStore *aiConfirmationStore
+	// The handler construction sits on the startup critical path and its
+	// halves cost very different amounts. Marking them (like the memory
+	// store steps) makes the next launch say where the remaining time goes
+	// instead of guessing.
+	stepAt := time.Now()
+	markStep := func(name string) {
+		took := time.Since(stepAt)
+		if took >= 20*time.Millisecond {
+			bootLog("[perf] im-handler step=%s took=%s", name, took.Round(time.Millisecond))
+		}
+		stepAt = time.Now()
+	}
 	if app != nil {
 		conversationMemory = app.ensureConversationMemory()
+		markStep("conversation-memory")
 		confirmationStore = app.ensureAIConfirmationStore()
+		markStep("confirmation-store")
 	}
 	h := newIMMessageHandler(app, manager, conversationMemory, confirmationStore)
+	markStep("construct")
 	h.SetSharedAgentRuntime(runtime)
 	return h
 }

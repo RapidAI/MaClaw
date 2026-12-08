@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"log"
 	"math"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -105,6 +106,43 @@ func (idx *Index) Rebuild(docs []Doc) {
 	idx.docsHash = hashDocs(docs)
 }
 
+// RebuildAsync reconstructs the entire index from a slice of documents in the
+// background and returns a channel that is closed when the rebuild finished.
+//
+// The rebuild claims the index lock before RebuildAsync returns, so a reader
+// or a writer that arrives later waits for the complete index exactly like it
+// would during a synchronous Rebuild. The index is never observed half-built,
+// and a write can never be overwritten by the rebuild: the write can only take
+// the lock after the rebuild released it.
+//
+// The caller owns the docs slice until the returned channel is closed.
+func (idx *Index) RebuildAsync(docs []Doc) <-chan struct{} {
+	claimed := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		idx.mu.Lock()
+		defer idx.mu.Unlock()
+		// The lock is held from here on, so no reader or writer can slip in
+		// between the snapshot the caller took and this rebuild.
+		close(claimed)
+		// A panic in a background goroutine takes the whole process down,
+		// while the same panic in the synchronous Rebuild reaches the caller
+		// (the store constructor, which reports it and falls back). Recover
+		// here and keep the previous index generation: rebuildLocked swaps
+		// the new generation in only after every document is tokenized.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bm25] background rebuild panic (recovered): %v\n%s", r, debug.Stack())
+			}
+		}()
+		idx.rebuildLocked(docs)
+		idx.docsHash = hashDocs(docs)
+	}()
+	<-claimed
+	return done
+}
+
 // RebuildIfChanged rebuilds the index only if the docs have changed since the
 // last Rebuild/RebuildIfChanged call. Returns true if a rebuild occurred.
 func (idx *Index) RebuildIfChanged(docs []Doc) bool {
@@ -120,20 +158,26 @@ func (idx *Index) RebuildIfChanged(docs []Doc) bool {
 }
 
 func (idx *Index) rebuildLocked(docs []Doc) {
-	idx.docs = make([]indexedDoc, len(docs))
-	idx.docIndex = make(map[string]int, len(docs))
+	// Build the new generation in locals and swap it in at the end. A panic
+	// while tokenizing (gse on malformed input) must leave the previous
+	// generation intact instead of a half-built index with empty documents
+	// and a stale document-frequency map.
+	built := make([]indexedDoc, len(docs))
+	docIndex := make(map[string]int, len(docs))
 	totalLen := 0
 	for i, d := range docs {
 		doc := tokenizeDoc(d)
-		idx.docs[i] = doc
-		idx.docIndex[doc.id] = i
+		built[i] = doc
+		docIndex[doc.id] = i
 		totalLen += doc.length
 	}
+	avgDL := 1.0
 	if len(docs) > 0 {
-		idx.avgDL = float64(totalLen) / float64(len(docs))
-	} else {
-		idx.avgDL = 1
+		avgDL = float64(totalLen) / float64(len(docs))
 	}
+	idx.docs = built
+	idx.docIndex = docIndex
+	idx.avgDL = avgDL
 	idx.recalcDocFreqLocked()
 }
 

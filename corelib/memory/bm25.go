@@ -16,6 +16,11 @@ func newBM25Index() *bm25Index {
 }
 
 func (b *bm25Index) rebuild(entries []Entry) {
+	b.idx.Rebuild(b.docsFor(entries))
+}
+
+// docsFor converts store entries into BM25 documents.
+func (b *bm25Index) docsFor(entries []Entry) []bm25.Doc {
 	docs := make([]bm25.Doc, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsActive() {
@@ -23,7 +28,18 @@ func (b *bm25Index) rebuild(entries []Entry) {
 		}
 		docs = append(docs, entryToDoc(e))
 	}
-	b.idx.Rebuild(docs)
+	return docs
+}
+
+// rebuildAsync builds the index in the background and returns a channel that
+// is closed when the rebuild finished.
+//
+// The index lock is claimed before this returns, so a read that arrives while
+// the rebuild runs waits for the complete index and a write that arrives in
+// the meantime lands on top of it. That is the same guarantee the synchronous
+// rebuild gives — only the blocking moved off the caller's goroutine.
+func (b *bm25Index) rebuildAsync(entries []Entry) <-chan struct{} {
+	return b.idx.RebuildAsync(b.docsFor(entries))
 }
 
 func (b *bm25Index) addEntry(e Entry) {
