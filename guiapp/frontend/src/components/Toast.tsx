@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { EventsOn } from '../../wailsjs/runtime';
 
 // ── Types ──
@@ -138,8 +138,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         };
     }, []);
 
+    // The context value is consumed by every toast caller in the app. A new
+    // object literal on each render made every consumer re-render whenever
+    // the provider did, even when neither callback had changed.
+    const contextValue = useMemo(() => ({ showToast, dismissToast: dismiss }), [showToast, dismiss]);
+
     return (
-        <ToastContext.Provider value={{ showToast, dismissToast: dismiss }}>
+        <ToastContext.Provider value={contextValue}>
             {children}
             {/* Toast container — fixed bottom-center */}
             {toasts.length > 0 && (

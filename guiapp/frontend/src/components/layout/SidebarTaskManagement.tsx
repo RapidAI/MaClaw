@@ -8,6 +8,7 @@ import { getPetSkinOption } from '../petSkins';
 import { localizeText } from '../../i18n';
 import { relativeTimeLabel } from './taskRelativeTime';
 import { getBubaoUnreadCount, subscribeBubaoUnread } from './bubaoUnread';
+import { dismissBubaoCover } from './bubaoCover';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore } from '../../utils/cloudWorkspaceTaskRestore';
 import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
@@ -3442,6 +3443,11 @@ export const SidebarTaskManagement = ({
         // row gesture: startCloudAgentFromNewTask also opens an instance, and
         // a scheduled launch must not drop the wizard the user is filling in.
         dismissNewTaskCover();
+        // 布宝工作台盖子也只认页签身份变化；云端会话不激活页签，不在这里
+        // 收起来，会话就开在盖子底下 —— 用户看到的是「点了没反应」。
+        // 和新建任务盖子同一个位置：只跟行手势走，计划启动不会把用户从
+        // 工作台里拽走。
+        dismissBubaoCover();
         void openCloudAgent(item, lang);
     };
     const [cloudContextMenu, setCloudContextMenu] = useState<{ x: number; y: number; item: CloudAgentListItem } | null>(null);
@@ -5727,6 +5733,9 @@ export const SidebarTaskManagement = ({
                     `已将「${taskName}」转移到云端 Agent（${fileCount} 个文件）。`,
                     `已將「${taskName}」轉移到雲端 Agent（${fileCount} 個檔案）。`,
                 ));
+                // 转移完成就打开新实例：也是用户手势、也不激活页签，盖子
+                // 同样得让位（与云端行点击同一条规则）。
+                dismissBubaoCover();
                 try {
                     await openCloudAgent(opened, lang);
                 } catch (openError) {

@@ -262,8 +262,29 @@ import { botsMn } from '../../i18n/mnBots';
 
 
 
-// 150 ms per check: two minutes covers a slow admit before the watch gives up.
+// Upper bound on the number of checks: two minutes covers a slow admit
+// before the watch gives up. The cadence between checks is not fixed — see
+// desktopStopWatchDelay.
 const DESKTOP_STOP_WATCH_TRIES = 800;
+// The same two-minute window, kept as wall clock so the tail can back off
+// without stretching the watch.
+const DESKTOP_STOP_WATCH_WINDOW_MS = 120_000;
+// The first checks keep the old 150 ms cadence: a run that stops right away
+// is confirmed exactly as fast as before. Past that the tail backs off,
+// because the Wails round trip — not the timer — is what this watch costs.
+const DESKTOP_STOP_WATCH_FAST_TRIES = 20;
+const DESKTOP_STOP_WATCH_FAST_MS = 150;
+const DESKTOP_STOP_WATCH_BACKOFF_MS = [300, 600, 1200];
+
+// desktopStopWatchDelay returns the delay before the next check. The fast
+// phase is the old flat interval; the tail grows to one second, which is
+// still far finer than the watch needs once the stop has been asked for.
+function desktopStopWatchDelay(checksSoFar: number): number {
+    if (checksSoFar < DESKTOP_STOP_WATCH_FAST_TRIES) return DESKTOP_STOP_WATCH_FAST_MS;
+    const step = checksSoFar - DESKTOP_STOP_WATCH_FAST_TRIES;
+    const idx = Math.min(Math.floor(step / 4), DESKTOP_STOP_WATCH_BACKOFF_MS.length - 1);
+    return DESKTOP_STOP_WATCH_BACKOFF_MS[idx];
+}
 
 // noVNC copies the query value straight onto viewOnly. The string "0" is
 // truthy there, so an empty value is what forces the keyboard and pointer on.
@@ -4995,6 +5016,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         let resizeOpenInFlight = false;
         const timer = window.setInterval(() => {
             if (probing) return;
+            // The pop-out is a separate native window: it stays visible when
+            // this window is not, so a hidden page must keep probing it.
             probing = true;
             void (async () => {
                 try {
@@ -5007,9 +5030,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         setStagePoppedOut(false);
                         return;
                     }
+                    // Without a frame source there is nothing to size the
+                    // pop-out to, so the width round trip is skipped. The
+                    // guard order is unchanged: all three conditions mean
+                    // the same early return as before.
+                    if (cancelled || !desktopFrameSource) return;
                     const reportedWidth = await binding?.DesktopStageWindowWidth?.();
                     const surfaceWidth = desktopStreamWidthForSurface(typeof reportedWidth === 'number' ? reportedWidth : 0);
-                    if (cancelled || !surfaceWidth || !desktopFrameSource) return;
+                    if (cancelled || !surfaceWidth) return;
                     if (stagePopOutPendingWidthRef.current !== surfaceWidth) {
                         stagePopOutPendingWidthRef.current = surfaceWidth;
                         return;
@@ -8047,7 +8075,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const stopClassRef = useRef<Map<string, string>>(new Map());
     const stopForTakeoverRef = useRef<(botId: string) => void>(() => {});
     useEffect(() => () => {
-        for (const timer of stopWatchRef.current.values()) window.clearInterval(timer);
+        for (const timer of stopWatchRef.current.values()) window.clearTimeout(timer);
     }, []);
     // drainIfIdle and releaseReadAhead are defined further down. Stop fills
     // these in before any click, so a held queue can be put back without a
@@ -8274,11 +8302,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     );
     const watchUntilIdle = (ownerId: string, botId: string, titles: string[], hadNext: boolean, kind: 'stop' | 'pause') => {
         const previous = stopWatchRef.current.get(botId);
-        if (previous) window.clearInterval(previous);
+        if (previous) window.clearTimeout(previous);
         let tries = 0;
         let settled = false;
-        const timer = window.setInterval(() => {
-            if (settled) return;
+        const startedAt = Date.now();
+        // The timer handle lives in stopWatchRef so a newer watch for the same
+        // bot can replace this one, and so the cleanup paths can cancel it.
+        let timer = 0;
+        const clear = () => {
+            window.clearTimeout(timer);
+            if (stopWatchRef.current.get(botId) === timer) stopWatchRef.current.delete(botId);
+        };
+        const schedule = (delay: number) => {
+            timer = window.setTimeout(() => {
+                if (settled) return;
+                void check();
+            }, delay);
+            stopWatchRef.current.set(botId, timer);
+        };
+        const check = async () => {
             tries += 1;
             const attempt = tries;
             void (async () => {
@@ -8286,14 +8328,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 if (settled || stopWatchRef.current.get(botId) !== timer) return;
                 if (userIdRef.current !== ownerId) {
                     settled = true;
-                    window.clearInterval(timer);
-                    stopWatchRef.current.delete(botId);
+                    clear();
                     return;
                 }
-                if (desktopOperating(botId, rows) && attempt < DESKTOP_STOP_WATCH_TRIES) return;
+                const withinWindow = Date.now() - startedAt < DESKTOP_STOP_WATCH_WINDOW_MS;
+                if (desktopOperating(botId, rows) && attempt < DESKTOP_STOP_WATCH_TRIES && withinWindow) {
+                    schedule(desktopStopWatchDelay(attempt));
+                    return;
+                }
                 settled = true;
-                window.clearInterval(timer);
-                if (stopWatchRef.current.get(botId) === timer) stopWatchRef.current.delete(botId);
+                clear();
                 if (userIdRef.current !== ownerId) return;
                 if (desktopOperating(botId, rows)) {
                     // The admit can outlast the watch. The stop was still
@@ -8307,8 +8351,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 if (userIdRef.current !== ownerId) return;
                 commit(botId, [...transcriptForBot(ownerId, botId), { id: messageID(), role: 'assistant', content: line, chat: true }]);
             })();
-        }, 150);
-        stopWatchRef.current.set(botId, timer);
+        };
+        // The first check keeps the old 150 ms cadence, so a stop that lands
+        // immediately is still confirmed on the same beat as before.
+        schedule(DESKTOP_STOP_WATCH_FAST_MS);
     };
     // The spoken stop is the verified state. A cancel that has not cleared
     // the run list or the driving flag is still stopping, and the confirmation
@@ -8408,7 +8454,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         // must not release or answer for the job starting now.
         const leftover = stopWatchRef.current.get(botId);
         if (leftover && !desktopBotLocalControl(content)) {
-            window.clearInterval(leftover);
+            window.clearTimeout(leftover);
             stopWatchRef.current.delete(botId);
         }
         // A choice is the words on the button. 停下 is one of those words,
@@ -9304,6 +9350,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     }, [userId, primaryBotId]);
     useEffect(() => {
         const timer = window.setInterval(() => {
+            // No visibility guard here: draining the queue starts real bot
+            // turns, so a minimized window must still run it. The cost of
+            // this poll is the round trip per bot, and the concurrent read
+            // below is what keeps it cheap.
             const queuedIds = [...queueRef.current.entries()].filter(([, items]) => items.length > 0).map(([id]) => id);
             if (queuedIds.length === 0) return;
             const known = new Set<string>(queuedIds);
@@ -9311,20 +9361,24 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 if (bot.id) known.add(bot.id);
             }
             void (async () => {
-                let blocked = false;
-                for (const id of known) {
+                // The bots are independent, so the checks run together. The
+                // serial version spent one round trip per bot in series, so
+                // the last bot waited for all the others.
+                const results = await Promise.all([...known].map(async (id) => {
                     try {
                         const items = await ListDesktopBotTasks(id);
                         const live = (items || []).some(item => {
                             const status = String(item?.status || '').trim().toLowerCase();
                             return status !== 'succeeded' && status !== 'failed' && status !== 'cancelled';
                         });
-                        if (live) blocked = true;
+                        return live;
                     } catch {
-                        blocked = true;
+                        // A failed read is treated as busy, exactly as the
+                        // serial loop treated it.
+                        return true;
                     }
-                }
-                if (blocked) return;
+                }));
+                if (results.some(Boolean)) return;
                 for (const id of queuedIds) drainDeskRef.current(id, true);
             })();
         }, 400);

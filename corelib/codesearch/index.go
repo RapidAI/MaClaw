@@ -142,6 +142,15 @@ var (
 
 func init() {
 	maxFiles.Store(100000)
+}
+
+// startReconciler starts the periodic corpus reconcile loop. It used to run
+// from package init, so every process that merely linked this package woke
+// up every 30 seconds to walk an empty corpus map — the search feature was
+// never used, but the timer was always there. The loop now starts with the
+// first real use of the package, which is the same moment the loop has
+// something to reconcile.
+func startReconciler() {
 	reconcileOn.Do(func() {
 		go reconcileLoop()
 	})
@@ -246,6 +255,9 @@ func Warm(root string) {
 	if err != nil || !info.IsDir() {
 		return
 	}
+	// First real use of the package: the reconcile loop starts here rather
+	// than at package init.
+	startReconciler()
 	key := rootKey(root)
 	storeMu.Lock()
 	if c := corpora[key]; c != nil {
@@ -367,6 +379,10 @@ func Search(req Request) Result {
 	if top > maxTopK {
 		top = maxTopK
 	}
+	// Search can create the corpus itself, so this is the first use of the
+	// package on this path too. The reconcile loop starts here for the same
+	// reason it starts in Warm.
+	startReconciler()
 	key := rootKey(root)
 	c, warming := ensure(key, root, "", false, wait)
 	if warming || c == nil {

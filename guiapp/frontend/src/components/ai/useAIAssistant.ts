@@ -1814,6 +1814,39 @@ function createAssistantMessagesStore(initial: ChatMessage[]): AssistantMessages
     };
 }
 
+/**
+ * Progress store, same shape as the transcript store. The progress list used
+ * to live in useState inside App, so every 250ms progress flush re-rendered
+ * the entire application root — App carries 119 typed useState and renders
+ * the panel, the sidebar and the task list under it. Progress arrives in
+ * bursts during a coding turn, so that was four full root renders a second
+ * while the agent was working. The store keeps the value outside React
+ * state; only the panel subscribed to it re-renders.
+ */
+export interface AssistantProgressStore {
+    get: () => ChatMessage[];
+    set: (next: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => void;
+    subscribe: (listener: () => void) => () => void;
+}
+
+function createAssistantProgressStore(initial: ChatMessage[]): AssistantProgressStore {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    return {
+        get: () => value,
+        set(next) {
+            const resolved = typeof next === 'function' ? (next as (prev: ChatMessage[]) => ChatMessage[])(value) : next;
+            if (resolved === value) return;
+            value = resolved;
+            for (const listener of [...listeners]) listener();
+        },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+    };
+}
+
 interface StreamAppendState {
     content: string;
     reasoning: string;
@@ -4794,12 +4827,17 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     useEffect(() => {
         try { localStorage.setItem("ai_assistant_local_draft", draftInputValue); } catch { }
     }, [draftInputValue]);
-    const [progressMessages, setProgressMessagesState] = useState<ChatMessage[]>([]);
     // Progress events arrive in bursts during a coding turn (tool calls,
-    // thoughts, phase changes). This state still lives in App, so every
-    // event used to re-render the whole tree. Leading+trailing coalescing
-    // caps it at one render per PROGRESS_MESSAGE_FLUSH_MS while keeping the
+    // thoughts, phase changes). The value lives in an external store, so a
+    // progress flush re-renders only the panel subscribed to it instead of
+    // the whole application root. Leading+trailing coalescing still caps the
+    // publish rate at one per PROGRESS_MESSAGE_FLUSH_MS while keeping the
     // latest value visible.
+    const progressStoreRef = useRef<AssistantProgressStore | null>(null);
+    if (!progressStoreRef.current) {
+        progressStoreRef.current = createAssistantProgressStore([]);
+    }
+    const progressStore = progressStoreRef.current;
     const latestProgressMessagesRef = useRef<ChatMessage[]>([]);
     const pendingProgressMessagesRef = useRef<ChatMessage[] | null>(null);
     const progressFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -4808,15 +4846,15 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         latestProgressMessagesRef.current = resolved;
         pendingProgressMessagesRef.current = resolved;
         if (progressFlushTimerRef.current !== null) return;
-        setProgressMessagesState(resolved);
+        progressStore.set(resolved);
         pendingProgressMessagesRef.current = null;
         progressFlushTimerRef.current = setTimeout(() => {
             progressFlushTimerRef.current = null;
             const pending = pendingProgressMessagesRef.current;
             pendingProgressMessagesRef.current = null;
-            if (pending !== null) setProgressMessagesState(pending);
+            if (pending !== null) progressStore.set(pending);
         }, PROGRESS_MESSAGE_FLUSH_MS);
-    }, []);
+    }, [progressStore]);
     useEffect(() => () => {
         if (progressFlushTimerRef.current !== null) clearTimeout(progressFlushTimerRef.current);
     }, []);
@@ -8855,6 +8893,9 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
 
     const panelState: AIAssistantPanelHookState = useMemo(() => ({
         messagesStore,
+        // The progress list lives in its own store for the same reason the
+        // transcript does: a progress flush must not re-render App.
+        progressStore,
         // Getter, not the coalesced state value: consumers/tests always read
         // the latest progress even between the 250ms render flushes.
         get progressMessages() { return latestProgressMessagesRef.current; },
@@ -8876,7 +8917,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         scrollToTopSeq,
         agentView,
         chatTasks,
-    }), [messagesStore, progressMessages, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, trialReflectEnabled, scrollToTopSeq, agentView, chatTasks]);
+    }), [messagesStore, progressStore, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, trialReflectEnabled, scrollToTopSeq, agentView, chatTasks]);
 
     const deactivateRecordingSession = useCallback((messageId: string) => {
         const id = String(messageId || "").trim();
@@ -8920,7 +8961,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         waitForExpertSessionIdle,
     }), [browseFile, clearSelectedFile, setSelectedFiles, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, doFetchNews, cancelSession, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle]);
 
-    return { get messages() { return messagesStore.get(); }, messagesStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
+    return { get messages() { return messagesStore.get(); }, messagesStore, progressStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
 }
 
 // Polyfill for Array.findLastIndex (not available in all environments)

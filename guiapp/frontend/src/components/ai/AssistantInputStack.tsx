@@ -55,6 +55,10 @@ interface AssistantInputStackProps {
     inputRef: React.Ref<HTMLTextAreaElement>;
     inputRowTestId?: string;
     inputValue: string;
+    /** See AssistantInputComposerProps.ownDraft */
+    ownDraft?: boolean;
+    /** See AssistantInputComposerProps.draftEpoch */
+    draftEpoch?: number;
     inline: boolean;
     /** See AssistantInputComposerProps.flushBottom */
     flushBottom?: boolean;
@@ -110,7 +114,7 @@ export function AssistantInputStack(props: AssistantInputStackProps) {
         handleSaveEdit, handleFireEntry, handleSend, handleTextareaClick, handleTextareaKeyDownBefore, handleTextareaKeyUp,
         handleVoiceClick, handleVoicePointerDown, handleVoicePointerLeave, inputAreaHeight, inputBarTestId,
         isEntryInFlight,
-        inputLocked, hardLockInput = false, inputOverlay, allowInputOverflow = true, inputRef, inputRowTestId, inputValue, inline, flushBottom = false, isBusy, isSelectionCollapsedAtBoundary, lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, pendingAttachments,
+        inputLocked, hardLockInput = false, inputOverlay, allowInputOverflow = true, inputRef, inputRowTestId, inputValue, ownDraft, draftEpoch, inline, flushBottom = false, isBusy, isSelectionCollapsedAtBoundary, lang, onComposeActionChange, onFireSlashCommand, onInsertTemplate, onPlusMenuAction, pendingAttachments,
         pendingAttachmentsTestId, permissionMode, taskCommandAllowed, showPermissionMode, showWorkspacePermissionOption, onPermissionModeChange, placeholderText, queue, queuePanelTestId, ready, recallHistory, rememberHistoryEdit, removeEntry, removeSelectedFile, reorderEntry,
         resizeInput, selectedFilePaths, setPendingAttachments, showBusySpinner, showMemoryUsage, showResizeHandle = true,
         showVoiceInput, submittedPrompts, submittedPromptAttachments, onHistoryTextAccepted, sendButtonStyle, sendButtonTestId, startInputResize, textareaAriaLabel, textareaTestId, theme: t,
@@ -209,6 +213,8 @@ export function AssistantInputStack(props: AssistantInputStackProps) {
                     inputRef={inputRef}
                     inputRowTestId={inputRowTestId}
                     inputValue={inputValue}
+                    ownDraft={ownDraft}
+                    draftEpoch={draftEpoch}
                     inline={inline}
                     flushBottom={flushBottom}
                     isBusy={isBusy}

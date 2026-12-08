@@ -20,14 +20,28 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
         const add = (p: Prompt) => {
             if (!p?.id) return;
             if (!seen.has(p.id)) seen.set(p.id, Date.now());
+            // The countdown reads `now`, and this component stays mounted at
+            // the app root, so `now` can be hours old by the time a prompt
+            // arrives. Refresh it with the prompt so the first render of the
+            // new prompt already shows the right remaining time.
+            setNow(Date.now());
             setQueue(q => (q.some(x => x.id === p.id) ? q : [...q, p]));
         };
         GetPendingBotLocalAccessPrompts().then((list: Prompt[]) => (list || []).forEach(add)).catch(() => {});
         const offAsk = EventsOn('bot-local-access-prompt', add);
         const offDone = EventsOn('bot-local-access-prompt-done', (id: string) => setQueue(q => q.filter(x => x.id !== id)));
-        const tick = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => { offAsk(); offDone(); window.clearInterval(tick); };
+        return () => { offAsk(); offDone(); };
     }, [seen]);
+
+    // The countdown only needs a tick while a prompt is on screen. The timer
+    // used to run for the whole mount even with an empty queue, so it
+    // re-rendered this component once a second for nothing.
+    const hasPending = queue.length > 0;
+    useEffect(() => {
+        if (!hasPending) return;
+        const tick = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(tick);
+    }, [hasPending]);
 
     const currentID = queue[0]?.id;
     useEffect(() => { setFullError(''); }, [currentID]);

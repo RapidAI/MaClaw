@@ -217,7 +217,15 @@ func Main(v string) {
 	// so a remembered --disable-gpu / RDP launch never records another GPU
 	// failure for an unrelated slow start.
 	noteWebviewGPUActive(!gpuDisabled)
+	// The opening title on the environment-check screen plays once with sound
+	// before any click. WebView2's default autoplay policy drops that audio.
+	// The Go loader clears WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS immediately
+	// before it creates the environment, so the flag has to ride the COM
+	// AdditionalBrowserArgs channel, which applies to every window in this
+	// process. The file companion does not load this video.
+	browserArgs := []string{"--autoplay-policy=no-user-gesture-required"}
 	if gpuDisabled {
+		browserArgs = append(browserArgs, "--disable-gpu")
 		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu")
 	}
 	visualHosting := useVisualHostingWails3()
@@ -263,7 +271,8 @@ func Main(v string) {
 			// Brand-scoped WebView2 profile — identical to the v2 layout
 			// (%APPDATA%/<BinaryName.exe>), so a promoted install inherits
 			// the user's existing profile instead of a fresh default.
-			WebviewUserDataPath: webviewUserDataPath,
+			WebviewUserDataPath:  webviewUserDataPath,
+			AdditionalBrowserArgs: browserArgs,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: singleInstanceUniqueID(),

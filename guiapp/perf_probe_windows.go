@@ -32,7 +32,13 @@ import (
 // a process may exit between the snapshot and OpenProcess, and losing one
 // sample must never disturb the app.
 
-const perfSampleInterval = 30 * time.Second
+// Sampling walks the whole process table (one Toolhelp snapshot plus a
+// name copy per process), so the cadence costs real CPU on a busy machine.
+// 90s keeps the diagnostic — the WebView2 growth figure and the OOM hunt
+// that produced it — while sampling a third as often. The growth threshold
+// below is a per-window delta, so a slower window does not change which
+// growths are reported, only how often.
+const perfSampleInterval = 90 * time.Second
 
 // perfWebviewProcessNames are the child process images that belong to the
 // WebView2 runtime. Anything else parented to us (helper binaries, sidecars)

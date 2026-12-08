@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { isPlainEnter } from "./assistantInputShortcuts";
-import { matchHistoryPrefix } from "./inputHistoryAutocompleteUtils";
+import { buildInputHistoryIndex, matchHistoryPrefixInIndex } from "./inputHistoryAutocompleteUtils";
 
 const EMPTY_MATCHES: string[] = [];
 
@@ -20,23 +20,32 @@ export function useInputHistoryAutocomplete({
     inputRef,
     disabled = false,
 }: UseInputHistoryAutocompleteOptions) {
+    // The history is indexed once per version instead of being walked on every
+    // keystroke: the prefix lookup only visits the rows that share the draft's
+    // first character.
+    const historyIndex = useMemo(() => buildInputHistoryIndex(submittedPrompts), [submittedPrompts]);
+
     // Always compute raw matches so disable (IME / busy) only hides the popup
     // and does not wipe sticky Esc-dismiss or match identity.
-    const rawMatches = useMemo(
-        () => matchHistoryPrefix(inputValue, submittedPrompts),
-        [inputValue, submittedPrompts],
-    );
+    //
+    // The array keeps its identity while the suggestions are unchanged, so the
+    // memoized suggestion list is not re-rendered for every keystroke that
+    // does not change what is suggested.
+    const prevMatchesRef = useRef<string[]>(EMPTY_MATCHES);
+    const rawMatches = useMemo(() => {
+        const next = matchHistoryPrefixInIndex(inputValue, historyIndex);
+        const prev = prevMatchesRef.current;
+        if (prev.length === next.length && next.every((text, i) => text === prev[i])) return prev;
+        prevMatchesRef.current = next;
+        return next;
+    }, [inputValue, historyIndex]);
     const matches = disabled ? EMPTY_MATCHES : rawMatches;
 
     const [open, setOpen] = useState(false);
     const [selectedIndex, setSelectedIndexState] = useState(0);
     // After Esc/accept, stay closed until the draft text changes.
     const dismissedForInputRef = useRef<string | null>(null);
-    const prevMatchKeyRef = useRef("");
-
-    // Track match identity so we only reset selection when the suggestion set changes,
-    // not on every parent re-render with an equivalent array.
-    const matchKey = rawMatches.join("\u0001");
+    const prevMatchSetRef = useRef<string[]>(EMPTY_MATCHES);
 
     useEffect(() => {
         if (disabled) {
@@ -49,7 +58,7 @@ export function useInputHistoryAutocomplete({
             setSelectedIndexState(0);
             // Clear sticky dismiss so retyping the same prefix after clearing can reopen.
             dismissedForInputRef.current = null;
-            prevMatchKeyRef.current = "";
+            prevMatchSetRef.current = rawMatches;
             return;
         }
         if (dismissedForInputRef.current === inputValue) {
@@ -60,12 +69,12 @@ export function useInputHistoryAutocomplete({
         setOpen(true);
         // Reset highlight only when the suggestion set identity changes (not when the
         // draft grows but still yields the same completions).
-        if (prevMatchKeyRef.current !== matchKey) {
-            prevMatchKeyRef.current = matchKey;
+        if (prevMatchSetRef.current !== rawMatches) {
+            prevMatchSetRef.current = rawMatches;
             setSelectedIndexState(0);
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- matchKey captures rawMatches content
-    }, [disabled, matchKey, rawMatches.length, inputValue]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- rawMatches identity captures the suggestion set
+    }, [disabled, rawMatches, rawMatches.length, inputValue]);
 
     const safeSelectedIndex = rawMatches.length === 0
         ? 0

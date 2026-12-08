@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendPromptHistory, findNewestHistoryAttachments, promptHistoryFromPersisted } from "../promptHistory";
+import { appendPromptHistory, buildHistoryImageCountIndex, findNewestHistoryAttachments, imageCountsForMatches, promptHistoryFromPersisted } from "../promptHistory";
 
 const shot = { filePath: "D:/shots/see.png", fileName: "see.png", extension: ".png", isImage: true };
 
@@ -25,6 +25,19 @@ describe("prompt history attachments", () => {
     it("does not record the same text and images twice in a row", () => {
         const once = appendPromptHistory([], "see this", [shot]);
         expect(appendPromptHistory(once, "see this", [shot])).toBe(once);
+    });
+
+    it("counts the images of the newest row per text", () => {
+        const other = { filePath: "D:/shots/other.png", fileName: "other.png", extension: ".png", isImage: true };
+        const doc = { filePath: "D:/shots/note.pdf", fileName: "note.pdf", extension: ".pdf", isImage: false };
+        const prompts = ["see this", "see this", "read this"];
+        const attachments = [[shot], [other], [doc]];
+        const counts = buildHistoryImageCountIndex(prompts, attachments);
+
+        // The newest row wins: "see this" was last sent with one image.
+        expect(counts.get("see this")).toBe(1);
+        expect(counts.get("read this")).toBe(0);
+        expect(imageCountsForMatches(["see this", "read this", "never sent"], counts)).toEqual([1, 0, 0]);
     });
 
     it("restores attachment rows saved beside prompt text", () => {

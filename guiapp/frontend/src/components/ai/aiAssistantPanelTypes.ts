@@ -30,6 +30,13 @@ export interface AIAssistantPanelHookState {
      */
     messagesStore: import("./useAIAssistant").AssistantMessagesStore;
     messages?: ChatMessage[];
+    /**
+     * Live progress list, in its own external store for the same reason the
+     * transcript is: a progress flush must re-render the subscribing panel
+     * only, not the App root. `progressMessages` stays for direct `state`
+     * props (tests); production panels should read through the store.
+     */
+    progressStore?: import("./useAIAssistant").AssistantProgressStore;
     progressMessages: ChatMessage[];
     sending: boolean;
     sendingSessionKey?: string;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -23,6 +23,7 @@ import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { noteBubaoReturnCloudTask, noteBubaoReturnTask } from "./bubaoReturn";
+import { bindBubaoCoverDismiss } from "./bubaoCover";
 import { refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
@@ -149,6 +150,51 @@ const LIVE_PATHS_EMPTY: readonly string[] = [];
 /** 语音等模型回话的时限：超时先说宿主那句，嘴不能一直闲着。 */
 const BUBBAO_VOICE_DEADLINE_MS = 2000;
 
+/** 聊天列与任务栏之间那条竖线的可调宽度（拖过才写存档；没拖过时由
+ *  CSS 断点的 --bubao-board-width 决定）。上下限保护两侧：任务栏太窄放
+ *  不下一行任务，聊天列太窄气泡读不下去。 */
+export const BUBAO_BOARD_WIDTH_STORAGE_KEY = "maclaw:bubao-board-width";
+export const BUBAO_BOARD_MIN_WIDTH = 200;
+export const BUBAO_BOARD_MAX_WIDTH = 560;
+const BUBAO_BOARD_DEFAULT_WIDTH = 340;
+const BUBAO_CHAT_MIN_WIDTH = 360;
+
+/** 拖动/键盘改宽的上限：常量上限，同时给聊天列留出最小宽度。
+ *  （工作台量不到宽度时按 0 处理，只留常量上限。） */
+export function bubaoBoardWidthLimit(workbenchWidth: number): number {
+    return workbenchWidth > 0
+        ? Math.max(BUBAO_BOARD_MIN_WIDTH, Math.min(BUBAO_BOARD_MAX_WIDTH, workbenchWidth - BUBAO_CHAT_MIN_WIDTH))
+        : BUBAO_BOARD_MAX_WIDTH;
+}
+
+/** 显示/拖动宽度的唯一收口：下限是常量，上限见 bubaoBoardWidthLimit。 */
+export function clampBubaoBoardWidth(width: number, workbenchWidth: number): number {
+    return Math.min(bubaoBoardWidthLimit(workbenchWidth), Math.max(BUBAO_BOARD_MIN_WIDTH, Math.round(width)));
+}
+
+/** 存档里只收一个像样的数字；其余情况（没存过、被清掉、写坏了）返回 null，
+ *  让 CSS 断点继续当默认值。 */
+function readSavedBubaoBoardWidth(): number | null {
+    try {
+        const raw = window.localStorage.getItem(BUBAO_BOARD_WIDTH_STORAGE_KEY);
+        if (!raw) return null;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value <= 0) return null;
+        return clampBubaoBoardWidth(value, 0);
+    } catch {
+        return null;
+    }
+}
+
+/** CSS 断点的默认值（110-mc-app-shell.css 的 340/264/220），用于 aria 读数
+ *  和第一次拖动前的起点 —— 那时还没有内联变量可量。 */
+function defaultBubaoBoardWidth(): number {
+    if (typeof window === "undefined") return BUBAO_BOARD_DEFAULT_WIDTH;
+    if (window.innerWidth <= 820) return 220;
+    if (window.innerWidth <= 1024) return 264;
+    return BUBAO_BOARD_DEFAULT_WIDTH;
+}
+
 interface Props {
     lang?: string;
     underlyingTabId?: string | null;
@@ -250,6 +296,123 @@ export function BubaoWorkbench({
     const turnSeqRef = useRef(0);
     const workingRef = useRef(false);
     const busyRef = useRef(false);
+
+    // —— 聊天 | 任务栏分隔线：拖动调宽（双击恢复默认） ——
+    // 宽度只在用户拖过之后才内联成 --bubao-board-width；没拖过时把手（以及
+    // aria 读数）跟着 CSS 断点的默认值走，小窗口仍然是 CSS 说了算。
+    const workbenchRef = useRef<HTMLElement>(null);
+    const boardResizeStartRef = useRef({ x: 0, width: 0 });
+    const boardResizePointerIdRef = useRef<number | null>(null);
+    /** 用户拖出来的宽度（存档值）。窗口变窄只收显示宽度，不改这个偏好 ——
+     *  否则在大窗口拖到 560、缩一下窗口再放大，用户的宽度就被永久改掉了。 */
+    const [boardWidth, setBoardWidth] = useState<number | null>(readSavedBubaoBoardWidth);
+    const [workbenchWidth, setWorkbenchWidth] = useState(0);
+    const [isBoardResizing, setIsBoardResizing] = useState(false);
+    const boardWidthNow = boardWidth == null
+        ? defaultBubaoBoardWidth()
+        : clampBubaoBoardWidth(boardWidth, workbenchWidth);
+
+    const beginBoardResize = (event: ReactPointerEvent<HTMLElement> | ReactMouseEvent<HTMLElement>) => {
+        // 只认主键：右键/中键按下不该把分隔线拽走，也不该吞掉右键菜单。
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // 起点取任务栏此刻的真实宽度：内联变量可能还没写过（CSS 断点的
+        // 默认值），第一次按下也不能跳。
+        const board = workbenchRef.current?.querySelector<HTMLElement>(".bubao-board");
+        boardResizeStartRef.current = {
+            x: event.clientX,
+            width: Math.round(board?.getBoundingClientRect().width || boardWidthNow),
+        };
+        const nativeEvent = event.nativeEvent as MouseEvent & { pointerId?: number };
+        boardResizePointerIdRef.current = typeof nativeEvent.pointerId === "number" ? nativeEvent.pointerId : null;
+        document.body.style.cursor = "col-resize";
+        document.body.style.userSelect = "none";
+        setIsBoardResizing(true);
+    };
+
+    useEffect(() => {
+        if (!isBoardResizing) return;
+        const applyWidth = (clientX: number) => {
+            const workbenchWidth = workbenchRef.current?.clientWidth ?? 0;
+            // 分隔线在任务栏左缘：往左拖 = 任务栏变宽。亚像素移动会被
+            // 四舍五入到同一个值，返回原值让 React 跳过这帧。
+            const raw = boardResizeStartRef.current.width + (boardResizeStartRef.current.x - clientX);
+            setBoardWidth((prev) => {
+                const next = clampBubaoBoardWidth(raw, workbenchWidth);
+                return next === prev ? prev : next;
+            });
+        };
+        const handlePointerMove = (event: PointerEvent) => {
+            if (boardResizePointerIdRef.current !== null && event.pointerId !== boardResizePointerIdRef.current) return;
+            event.preventDefault();
+            applyWidth(event.clientX);
+        };
+        const handleMouseMove = (event: MouseEvent) => applyWidth(event.clientX);
+        const finish = (event?: PointerEvent) => {
+            if (event && boardResizePointerIdRef.current !== null && event.pointerId !== boardResizePointerIdRef.current) return;
+            boardResizePointerIdRef.current = null;
+            setIsBoardResizing(false);
+        };
+        const handleMouseUp = () => finish();
+        // 指针移出窗口/失焦时收不到 pointerup：留着 col-resize 光标不放、
+        // 下一次移动还会继续改宽，所以失焦一律算松手。
+        const handleBlur = () => finish();
+        window.addEventListener("pointermove", handlePointerMove, { passive: false });
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+        window.addEventListener("blur", handleBlur);
+        // 鼠标事件只给没有 PointerEvent 的环境兜底；Chromium 里 pointermove
+        // 已经覆盖，重复监听只会把同一帧处理两遍。
+        const mouseOnly = typeof window.PointerEvent === "undefined";
+        if (mouseOnly) {
+            window.addEventListener("mousemove", handleMouseMove);
+            window.addEventListener("mouseup", handleMouseUp);
+        }
+        return () => {
+            window.removeEventListener("pointermove", handlePointerMove);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+            window.removeEventListener("blur", handleBlur);
+            if (mouseOnly) {
+                window.removeEventListener("mousemove", handleMouseMove);
+                window.removeEventListener("mouseup", handleMouseUp);
+            }
+            document.body.style.cursor = "";
+            document.body.style.userSelect = "";
+        };
+    }, [isBoardResizing]);
+
+    // 记住用户拖出来的宽度；双击恢复默认（清存档）后重新交回 CSS 断点。
+    useEffect(() => {
+        if (isBoardResizing) return;
+        try {
+            if (boardWidth == null) window.localStorage.removeItem(BUBAO_BOARD_WIDTH_STORAGE_KEY);
+            else window.localStorage.setItem(BUBAO_BOARD_WIDTH_STORAGE_KEY, String(boardWidth));
+        } catch {
+            // 存储不可用（隐私模式/嵌入式）时只在本次会话里生效。
+        }
+    }, [boardWidth, isBoardResizing]);
+
+    // 只记录工作台当前宽度：显示宽度在渲染时按它收口（见 boardWidthNow）。
+    // 没拖过（boardWidth == null）时完全不介入，CSS 断点自己的默认值更合适。
+    useLayoutEffect(() => {
+        const workbench = workbenchRef.current;
+        if (!workbench) return;
+        const apply = () => {
+            const next = workbench.clientWidth;
+            setWorkbenchWidth((prev) => (prev === next ? prev : next));
+        };
+        apply();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(apply);
+        observer.observe(workbench);
+        return () => observer.disconnect();
+    }, []);
+
+    const stepBoardWidth = (next: number) => {
+        setBoardWidth(clampBubaoBoardWidth(next, workbenchRef.current?.clientWidth ?? workbenchWidth));
+    };
 
     const voice = useVoiceInput((spoken) => {
         setDraft((prev) => clipStewardDraft(`${prev}${spoken}`));
@@ -639,6 +802,18 @@ export function BubaoWorkbench({
         const onWizard = () => requestClose();
         window.addEventListener(EVENT_OPEN_NEW_TASK_WIZARD, onWizard);
         return () => window.removeEventListener(EVENT_OPEN_NEW_TASK_WIZARD, onWizard);
+        // requestClose reads refs only.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // 云端实例（以及远端机器任务）开在共享的远端面上，不会激活助手页签：
+    // 上面的 activeTabKey 让位规则对它们不触发，从任务列表点一条云端行，
+    // 会话就开在盖子底下 —— 用户看到的是「点了没反应」。打开这类会话的手势
+    // 会先调 dismissBubaoCover；这里绑定退场，走 requestClose，宠物工作中
+    // 状态与关闭按钮/页签切换完全同一条路。
+    useEffect(() => {
+        bindBubaoCoverDismiss(() => requestClose());
+        return () => bindBubaoCoverDismiss(null);
         // requestClose reads refs only.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -1763,7 +1938,14 @@ export function BubaoWorkbench({
                 ["--bubao-chat-font" as string]: chatFace.contentFamily,
             } as React.CSSProperties}
         >
-            <section className="bubao-workbench" aria-label={title}>
+            <section
+                className="bubao-workbench"
+                aria-label={title}
+                ref={workbenchRef}
+                style={boardWidth == null
+                    ? undefined
+                    : ({ ["--bubao-board-width" as string]: `${boardWidthNow}px` } as React.CSSProperties)}
+            >
                 {/* 标题条拉通整个工作台（跨两列）：左边是布宝的身份，右边是
                     窗口控制；下一行才是「聊天 | 任务栏」两栏，任务栏只是标题
                     条下面的分栏，不再有自己的标题条。 */}
@@ -2073,6 +2255,47 @@ export function BubaoWorkbench({
                         </div>
                     </div>
                 </div>
+                {/* 聊天列与任务栏之间的分隔线：拖动调宽，双击恢复默认。网格
+                    位置把它钉在任务栏那一列的左缘、只覆盖标题条下面一行。 */}
+                <div
+                    className="bubao-board-resize"
+                    data-testid="bubao-board-resize"
+                    data-resizing={isBoardResizing ? "true" : "false"}
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-valuemin={BUBAO_BOARD_MIN_WIDTH}
+                    aria-valuemax={BUBAO_BOARD_MAX_WIDTH}
+                    aria-valuenow={boardWidthNow}
+                    aria-label={localizeText(lang, "Resize task board", "调整任务栏宽度", "調整任務欄寬度")}
+                    title={localizeText(
+                        lang,
+                        "Drag to resize · double-click to reset",
+                        "拖动调整宽度 · 双击恢复默认",
+                        "拖動調整寬度 · 雙擊恢復預設",
+                    )}
+                    tabIndex={0}
+                    onPointerDown={(event) => {
+                        beginBoardResize(event);
+                        event.currentTarget.setPointerCapture?.(event.pointerId);
+                    }}
+                    onMouseDown={(event) => {
+                        // PointerEvent 不可用的环境（旧内核/jsdom）退回鼠标事件。
+                        if (typeof window.PointerEvent === "undefined") beginBoardResize(event);
+                    }}
+                    onDoubleClick={(event) => {
+                        event.preventDefault();
+                        setBoardWidth(null);
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                            event.preventDefault();
+                            stepBoardWidth(boardWidthNow + (event.key === "ArrowLeft" ? 16 : -16));
+                        } else if (event.key === "Home" || event.key === "End") {
+                            event.preventDefault();
+                            stepBoardWidth(event.key === "Home" ? BUBAO_BOARD_MIN_WIDTH : BUBAO_BOARD_MAX_WIDTH);
+                        }
+                    }}
+                />
                 <BubaoBoardPanel
                     lang={lang}
                     rows={board}

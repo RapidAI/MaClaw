@@ -50,6 +50,20 @@ export interface AssistantInputComposerProps {
     inputOverlay?: ReactNode;
     inputRowTestId?: string;
     inputValue: string;
+    /**
+     * The owner publishes the draft on a trailing tick, so the composer keeps
+     * the text the user typed and renders it itself. Owners that publish
+     * synchronously leave this off and keep driving the value through
+     * `inputValue`.
+     */
+    ownDraft?: boolean;
+    /**
+     * Bumped when the owner replaced the draft from the outside (template
+     * insert, history recall, tab switch). Only meaningful with `ownDraft`:
+     * the composer owns the draft while the user types and only drops it when
+     * this changes.
+     */
+    draftEpoch?: number;
     inline: boolean;
     /**
      * Drop floating-card bottom margin when a footer (quick-settings bar)

@@ -1047,6 +1047,43 @@ async function testRunningRepairSaysSoOnTheButton() {
   assertIncludes(during, '\u4fee\u590d\u4e2d', 'the running repair says so');
   await flush();
 }
+async function testNodeSettingsReportsNodeIsolationState() {
+  console.log('  Test: the node dialog reports the node user-isolation state read-only');
+  const harness = createHarness({
+    servers: [
+      { id: 's1', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }
+    ],
+    nodes: [
+      { id: 'n1', name: 'lab', online: true, has_desktopd: true },
+      { id: 'n2', name: 'bare', online: true, has_srv: true }
+    ],
+    capability: { server_id: 's1', live: true, capabilities: { isolation: { enabled: false } } }
+  });
+  harness.mount();
+  await harness.load();
+  const openNode = function (nodeId) {
+    const btns = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]');
+    const btn = btns.filter(function (b) { return b.getAttribute('data-node-settings') === nodeId; })[0];
+    harness.fire(harness.elements.desktopNodeList, 'click', { target: btn });
+    return harness.elements.desktopNodeSettingsOverlay;
+  };
+  // A node with a bound desktop service reads that service's own report:
+  // isolation off renders as 未开启, using the same words as the capability view.
+  const overlay = openNode('n1');
+  assertIncludes(overlay.innerHTML, 'desktopNodeEditIsolation', 'the dialog carries an isolation row');
+  assertEqual(harness.elements.desktopNodeEditIsolation.textContent, '\u672a\u5f00\u542f', 'a bound node reports isolation off');
+  harness.fire(overlay, 'click', { target: overlay });
+  assertEqual(harness.elements.desktopNodeSettingsOverlay.classList.contains('show'), false, 'the dialog closed');
+  // A node with no bound desktop service has nothing to report: the row says so
+  // instead of guessing, and the save payload is unchanged (no isolation field).
+  openNode('n2');
+  assertEqual(harness.elements.desktopNodeEditIsolation.textContent, '\u672a\u62a5\u544a', 'a bare node shows not-reported');
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const save = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n2/settings'; })[0];
+  assertEqual(save && JSON.stringify(JSON.parse(save.body)), JSON.stringify({ name: 'bare', owner_user_id: '', direct_base: '' }), 'the save does not invent an isolation field');
+}
+
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
@@ -1062,6 +1099,7 @@ Promise.resolve()
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
   .then(testIntranetNodeNamesTheRegistrant)
   .then(testNodeSettingsEditsNameAndOwnership)
+  .then(testNodeSettingsReportsNodeIsolationState)
   .then(testNodeSettingsWarnsAboutANodeWithoutDesktop)
   .then(testNodeSettingsDialogClosesWithoutSaving)
   .then(testNodeBackedServiceAndUserShowHostOnlineState)

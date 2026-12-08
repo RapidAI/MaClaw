@@ -117,13 +117,37 @@ export function findNewestHistoryAttachments(
     return null;
 }
 
-export function imageCountsForHistoryMatches(
+/**
+ * Exact text -> number of image attachments in the newest row with that text.
+ *
+ * The autocomplete shows an image badge per suggestion. Resolving the badge by
+ * scanning the history backwards for every suggestion is quadratic in the
+ * history size, so the counts are resolved once per history version and the
+ * per-keystroke lookup becomes a map hit.
+ */
+export function buildHistoryImageCountIndex(
     prompts: readonly string[],
     attachments: ReadonlyArray<PromptHistoryAttachment[] | undefined> | undefined,
+): Map<string, number> {
+    const counts = new Map<string, number>();
+    const rows = attachments || [];
+    for (let index = prompts.length - 1; index >= 0; index -= 1) {
+        const text = prompts[index];
+        if (typeof text !== "string" || counts.has(text)) continue;
+        const row = rows[index] || [];
+        let images = 0;
+        for (const item of row) {
+            if (item && item.isImage) images += 1;
+        }
+        counts.set(text, images);
+    }
+    return counts;
+}
+
+/** Image badge counts for the given suggestions, resolved through the index. */
+export function imageCountsForMatches(
     matches: readonly string[],
+    imageCountByText: ReadonlyMap<string, number>,
 ): number[] {
-    return matches.map(text => {
-        const row = findNewestHistoryAttachments(prompts, attachments, text);
-        return row ? row.filter(item => item.isImage).length : 0;
-    });
+    return matches.map(text => imageCountByText.get(text) ?? 0);
 }

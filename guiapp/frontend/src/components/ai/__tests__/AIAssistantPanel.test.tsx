@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { useState } from 'react';
+import { Profiler, useState } from 'react';
 import { render, cleanup, fireEvent, waitFor, act, within, screen } from '@testing-library/react';
 import * as fc from 'fast-check';
 import { AIAssistantPanel, canShowAssistantCodingPreviewForTab, codePreviewEventsEnabled, codePreviewModeFromState, shouldApplyRestoredAssistantPreview, shouldShowSourcePreviewForAgentMode, shouldShowSourcePreviewForWorkflow, withCodePreviewVisibleIfContent } from '../AIAssistantPanel';
@@ -12951,4 +12951,59 @@ describe('plan gate auto-approve countdown', () => {
             vi.useRealTimers();
         }
     }, 20000);
+});
+
+describe('composer typing cost', () => {
+    it('does not re-render the whole panel per keystroke', async () => {
+        const durations: number[] = [];
+        const onRender = (_id: string, _phase: string, actualDuration: number) => {
+            durations.push(actualDuration);
+        };
+        const props = defaultPanelProps();
+        props.state = {
+            ...props.state,
+            messages: [makeMsg({ role: 'user', content: 'hi' })],
+            submittedPrompts: ['hello world', 'hello there'],
+        };
+        props.activeAssistantTask = { projectPath: 'D:/tasks/chat-canvas' };
+        const { rerender } = render(
+            <Profiler id="panel" onRender={onRender}>
+                <AIAssistantPanel {...props} />
+            </Profiler>,
+            { wrapper: DialogProvider },
+        );
+        const textarea = screen.getByTestId('ai-input') as HTMLTextAreaElement;
+        await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 60)); });
+
+        // Calibrate against N forced panel renders.
+        const keystrokes = 20;
+        durations.length = 0;
+        for (let i = 0; i < keystrokes; i += 1) {
+            rerender(
+                <Profiler id="panel" onRender={onRender}>
+                    <AIAssistantPanel {...props} />
+                </Profiler>,
+            );
+        }
+        const panelRenderCost = durations.reduce((sum, item) => sum + item, 0);
+        expect(panelRenderCost).toBeGreaterThan(0);
+
+        // Type the same number of characters.
+        durations.length = 0;
+        let value = '';
+        for (const ch of 'abcdefghijklmnopqrst') {
+            value += ch;
+            fireEvent.change(textarea, { target: { value } });
+        }
+        const typingCost = durations.reduce((sum, item) => sum + item, 0);
+
+        // Every character survives.
+        expect(textarea.value).toBe('abcdefghijklmnopqrst');
+        // The draft used to live in the panel, so every keystroke re-rendered
+        // the whole panel (measured: 8 commits and ~56 ms of React work for
+        // five keystrokes). Now the composer owns the draft and the panel
+        // publishes it on a trailing tick, so typing costs the composer only
+        // plus one panel render when the draft turns from empty to non-empty.
+        expect(typingCost).toBeLessThan(panelRenderCost * 0.55);
+    });
 });

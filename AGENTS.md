@@ -863,6 +863,20 @@ router 才跟人说话）。
   `bubao-close` 关盖子的老写法已迁到 Escape（确认框在顶上时用
   `EVENT_OPEN_NEW_TASK_WIZARD`，Escape 只会取消确认）。宿主没传回调
   （预览/测试）时两个按钮都不渲染，渲染条件与其它 agent 界面一致。
+- **盖子只认页签身份变化，云端会话要自己让位（2026-12-08）**：工作台盖子
+  （`BubaoWorkbench`，`position:absolute; inset:0`，只盖面板、不盖任务栏）
+  的退场触发是 `activeTabKey` 变化，因为本地任务行点击会激活助手页签。
+  云端实例开在共享的远端面上、**不激活页签**，所以工作台开着时从任务列表
+  点云端行，会话开在盖子底下 —— 用户看到的是「点了没反应」；先点一条本地
+  任务（页签一变、盖子退场）再点云端行才正常。修法是照
+  `newTaskCoverHold.dismissNewTaskCover` 的先例：`bubaoCover.ts` 提供
+  `bindBubaoCoverDismiss` / `dismissBubaoCover`，工作台挂载时把
+  `requestClose` 绑进去，`SidebarTaskManagement.openCloudRow`（以及任务转移
+  完成后的打开）在 `openCloudAgent` 前调用。**只挂在用户手势上**：
+  `startCloudAgentFromNewTask`（计划启动也走它）不能把用户从工作台拽走。
+  回归测试：`bubaoWorkbench.test.tsx` 的「retires the cover when a sidebar
+  cloud row opens underneath」（任务栏的云端列表读 `window.go` 绑定，不走
+  模块 mock 的 `ListCloudAgents`）。
 
 ## 布宝工作台的结果要看得见：别停在折叠线以下 (guiapp)
 
@@ -977,6 +991,29 @@ profile 可能被清掉，存那儿等于没存。
   钩子点 close（app.go），WAL，`testing.Testing()` 下 MaxIdleConns(0)。
 - 测试：`TestBubaoChatState*`（guiapp）、`bubaoChat.test.ts` 的
   「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`）。
+
+## 布宝工作台：聊天 | 任务栏分隔线可拖动 (guiapp/frontend)
+
+聊天列与任务栏之间那条竖线可以拖动调宽（`BubaoWorkbench.tsx` 的
+`bubao-board-resize`，CSS 在 `110-mc-app-shell.css`），不必再去改 CSS 才能
+看清长任务名或宽气泡。
+
+- **分隔线是网格里的一个覆盖件**，不是真正的第三列：它落在任务栏那一列
+  （`grid-column: 2`）的左缘、只覆盖标题条下面那一行（`grid-row: 2`），
+  两侧各伸出约 4px 做命中区。标题条整条仍然是窗口拖动区。
+- **宽度只有一个变量**：`--bubao-board-width`。没拖过时由 CSS 断点
+  （340/264/220）决定，工作台不写内联值；拖过之后才内联同一个变量（内联
+  优先于断点），存档在 localStorage 的 `maclaw:bubao-board-width`。
+- **上下限由组件收口**（`clampBubaoBoardWidth`）：任务栏 200–560px，上限还要
+  保证聊天列至少 360px。**收口只作用于显示宽度**（`boardWidthNow` 每次渲染
+  按 `ResizeObserver` 量到的工作台宽度算），存档里的偏好值不被窗口变窄改写
+  —— 否则大窗口拖到 560、缩一下窗口再放大，用户的选择就被永久改小。双击
+  分隔线恢复默认（清存档、撤内联，交回 CSS 断点）；Home/End/左右方向键也能
+  调，分隔线带 `role="separator"` 与 aria 读数。只认主键按下（右键不拖），
+  窗口失焦算松手（否则光标和拖动状态会卡在 `col-resize`）。
+- 测试：`bubaoWorkbench.test.tsx` 的「resizes the task board by dragging the
+  divider between chat and board」「keeps the chat column readable…」
+  「restores a saved board width…」「ignores non-primary buttons…」。
 
 ## 思考过程样式：MiniMax Code 风格 (guiapp/frontend)
 
@@ -5907,6 +5944,32 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   2026-12-08 复审按线上轨迹取证后改正：闸页**根本没有**被归成 `login_wall`，
   它是被归成「什么都没有」，模型因此反复导航，最后自己编出「请你登录」才变成登录墙。
   已修：`risk_gate` wall（见上一节）。
+
+## 输入框草稿归属：打字不该重渲染整个面板 (guiapp/frontend, 2026-12-08)
+
+- **先归因再优化**。实测（100 条历史、8 条候选）：`matchHistoryPrefix` 0.0006 ms、
+  `imageCountsForHistoryMatches` 0.0018 ms、matchKey 拼接 0.0002 ms ——
+  **历史检索每键击合计 0.0026 ms，占 16.6 ms 键击预算的 0.016%**，它不是掉字的原因。
+  真正的原因是**面板重渲染**：Profiler 实测 5 次键击 = 8 次面板提交、~56 ms React 工作。
+  面板每次键击都把**陈旧值**回写进受控 textarea，低端机上这次回写落在下一个键击之后 → 掉字。
+  仓库自己的 `docs/PERF-INVESTIGATION-2026-12-08.md` 也写着「没归因前不要优化长任务」。
+- **草稿归属改成三段式**（`useComposerDraft`，属主是 `AIAssistantPanel`）：
+  - **打字**：输入框自己持有 `liveDraft` 并渲染它；面板只**尾随发布**（`schedule`，
+    150 ms 合并一次）→ 一串键击只重渲染输入框，不再重渲染面板。
+  - **外部写入**（模板插入 / 历史召回 / 切标签 / 清空）：`replace` 立刻发布并 **bump epoch**，
+    输入框据此丢掉自己那份、改回跟随属主。
+  - **属主的 `inputValue` 会滞后一 tick**。凡是「用户刚打的那句话」的读取点必须读
+    `liveDraftRef.current`（切标签存草稿、空闲标签是否关闭的判定、项目关闭快照），
+    **不能**读发布值 —— 否则会把用户的输入判成「无草稿」而把标签关掉。
+- **契约**：`ownDraft` 只给**尾随发布**的属主开（面板的主/远端/欢迎页草稿）。
+  同步发布的属主（VE 会话、new-task guide）保持旧路径：**不要**给它们开 ——
+  给同步属主开 `ownDraft` 会让「清空输入」失效（输入框不再跟随属主的空串）。
+- **检索侧也做了索引化**（首字符分桶 + 精确文本 Map，图片计数 O(M) 而非 O(N×M)），
+  但要清楚它的量级：它省的是常数，不是掉字的原因。
+- **回归测试**：`AIAssistantPanel.test.tsx` 的「does not re-render the whole panel per keystroke」
+  用「N 次强制面板渲染」自校准（修复前 96 ms 挂、修复后 ~29 ms 过）；
+  `useComposerDraft.test.ts` 钉住尾随发布 / epoch / adopt 语义；
+  `AssistantInputComposer.shortcuts.test.tsx` 钉住「属主落后时不能掉字」。
 
 ## 编码轨迹按模型轮次分组 (guiapp, 2026-12-08)
 

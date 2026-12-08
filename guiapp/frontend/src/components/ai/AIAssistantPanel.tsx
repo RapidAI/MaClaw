@@ -47,6 +47,7 @@ import { useNewTaskGuideDraft } from "./useNewTaskGuideDraft";
 import { useResizableAssistantInput } from "./useResizableAssistantInput";
 import { useAssistantInputHistory, type ComposerAttachmentSnapshot } from "./useAssistantInputHistory";
 import { useAssistantLocalDraftSync } from "./useAssistantLocalDraftSync";
+import { useComposerDraft, useDraftTextGate } from "./useComposerDraft";
 import { historyAttachmentsFromSources } from "./promptHistory";
 import { usePastedImageAttachments } from "./usePastedImageAttachments";
 import { useCiteMermaidDiagramDraft } from "./useCiteMermaidDiagramDraft";
@@ -234,6 +235,9 @@ function replyCardFingerprint(msg: ChatMessage): string {
 const emptyAssistantMessages: ChatMessage[] = [];
 const noopAssistantMessagesSubscribe = () => () => {};
 const getEmptyAssistantMessages = () => emptyAssistantMessages;
+const emptyAssistantProgressMessages: ChatMessage[] = [];
+const noopAssistantProgressSubscribe = () => () => {};
+const getEmptyAssistantProgressMessages = () => emptyAssistantProgressMessages;
 
 /** Seconds the local plan-approval gate waits for an explicit decision before
  *  it counts as approved and implementation starts (local workbench only —
@@ -252,7 +256,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const panelWindow = props.window || props;
     // Nav rail + task pane collapse toggles (from App); optional so embeds/tests render without them.
     const sidebarToggles = (props.sidebarToggles || undefined) as SidebarTogglesState | undefined;
-    const { messages: propMessages, messagesStore, progressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [] } = state;
+    const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [] } = state;
     // The hook's transcript lives in an external store so a stream flush
     // re-renders this panel without waking the App root. Panels fed a plain
     // `messages` prop (tests, embeds) read that instead.
@@ -261,11 +265,30 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         messagesStore ? messagesStore.get : getEmptyAssistantMessages,
     );
     const messages = messagesStore ? storeMessages : (propMessages ?? emptyAssistantMessages);
+    // The progress list follows the transcript: it lives in its own external
+    // store, so a progress flush re-renders this panel without waking the
+    // App root. Panels fed a plain `progressMessages` prop (tests, embeds)
+    // read that instead.
+    const storeProgressMessages = useSyncExternalStore(
+        progressStore ? progressStore.subscribe : noopAssistantProgressSubscribe,
+        progressStore ? progressStore.get : getEmptyAssistantProgressMessages,
+    );
+    const progressMessages = progressStore ? storeProgressMessages : propProgressMessages;
     const { browseFile, clearSelectedFile, setSelectedFilePaths, removeSelectedFile, sendMessage, sendBtwMessage, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews, onOpenOnboarding, cancelSession, onOpenTutorial, onTaskPrefsChanged, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle } = actions;
     const selectedFilePaths = Array.isArray(state.selectedFilePaths) ? state.selectedFilePaths : (selectedFilePathFromState ? [selectedFilePathFromState] : []);
     const selectedFilePath = selectedFilePaths[0] || "";
     const { inline, maximized = false, onToggleMaximize, onHideWindow } = panelWindow || {};
-    const [localDraftInputValue, setLocalDraftInputValue] = useState(draftInputValue);
+    // The composer owns the draft while the user types; the panel learns
+    // about it on a trailing tick (see useComposerDraft). A keystroke must not
+    // re-render this panel — one keystroke measured 8 panel commits and ~56 ms
+    // of React work, which is what made typing drop characters on slow
+    // machines.
+    const draft = useComposerDraft(draftInputValue);
+    const draftTextGate = useDraftTextGate(draftInputValue);
+    // Mirrors the text the composer owns right now. The published draft lags
+    // behind by a tick, but the tab switch has to save (and keep open) the
+    // text the user actually typed.
+    const liveDraftRef = useRef(draftInputValue);
     const [composeAction, setComposeAction] = useState<ComposeAction | null>(null);
     const [cancelPending, setCancelPending] = useState(false);
     const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
@@ -3210,7 +3233,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             saveTabState(prevTabId, {
                 history: historyToSave,
                 scrollTop,
-                inputText: localDraftInputValue,
+                inputText: liveDraftRef.current,
             });
         }
         if (activeTab.type === "project" || activeTab.type === "expert") {
@@ -3228,13 +3251,19 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             if (restored) {
                 if (projectStreamHistoryRef.current?.tabId !== currentTabId) projectStreamHistoryRef.current = null;
                 setProjectTabMessages((restored.history || []) as ChatMessage[]);
-                setLocalDraftInputValue(restored.inputText || "");
+                liveDraftRef.current = restored.inputText || "";
+                draftTextGate.note(restored.inputText || "");
+                draft.replace(restored.inputText || "");
             } else {
                 projectStreamHistoryRef.current = null; setProjectTabMessages([]);
-                setLocalDraftInputValue("");
+                liveDraftRef.current = "";
+                draftTextGate.note("");
+                draft.replace("");
             }
         } else if (activeTab.id === "local") {
-            setLocalDraftInputValue(draftInputValue);
+            liveDraftRef.current = draftInputValue;
+            draftTextGate.note(draftInputValue);
+            draft.replace(draftInputValue);
         }
         // Switching tabs always re-anchors the transcript on the newest tail.
         // A saved scrollTop clamps against re-laid-out content and can strand
@@ -5326,7 +5355,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         activeTabId: activeTab.id,
         tasks: taskListProp || [],
         maxTabs: tabState.maxVETabs,
-        draftText: localDraftInputValue,
+        get draftText() { return liveDraftRef.current; },
         unsentAttachmentCount: pendingAttachments.length + selectedFilePaths.length,
         preparingTabIds: preparingProjectTabIdsRef.current,
         recordingTabId: skillRecordingTabId,
@@ -5847,26 +5876,35 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             : isPureCodingEnvironment
             ? (codingAgentComposerStatusText(codingAgentProgress, lang) || idlePlaceholderText)
             : idlePlaceholderText;
-    const inputValue = localDraftInputValue;
-    const [remoteDraft, setRemoteDraft] = useState('');
+    const inputValue = draft.value;
+    const remoteDraft = useComposerDraft('');
+    const remoteDraftTextGate = useDraftTextGate("");
     const remoteDraftKey = remoteChat ? `${remoteChat.grantId}:${remoteChat.projectPath}` : '';
-    useEffect(() => { setRemoteDraft(''); }, [remoteDraftKey]);
-    const composerValue = remoteChat ? remoteDraft : inputValue;
+    useEffect(() => { remoteDraft.replace(''); }, [remoteDraftKey, remoteDraft.replace]);
+    const composerValue = remoteChat ? remoteDraft.value : inputValue;
     const updateInputValue = useCallback((nextValue: string, options?: { deferParent?: boolean }) => {
+        const deferred = options?.deferParent === true;
         if (remoteChatRef.current && !wizardCoverActiveRef.current) {
-            setRemoteDraft(nextValue);
+            remoteDraftTextGate.note(nextValue);
+            // Typing defers the publish to a trailing tick; an external write
+            // replaces the draft right away so the composer follows it.
+            if (deferred) remoteDraft.schedule(nextValue);
+            else remoteDraft.replace(nextValue);
             return;
         }
-        setLocalDraftInputValue(nextValue);
+        liveDraftRef.current = nextValue;
+        draftTextGate.note(nextValue);
+        if (deferred) draft.schedule(nextValue);
+        else draft.replace(nextValue);
         if (activeTab.type === "project" || activeTab.type === "expert") {
             saveTabState(activeTab.id, { inputText: nextValue });
             return;
         }
-        syncLocalDraft(nextValue, options?.deferParent === true);
-    }, [activeTab.id, activeTab.type, saveTabState, syncLocalDraft]);
+        syncLocalDraft(nextValue, deferred);
+    }, [activeTab.id, activeTab.type, draft.replace, draft.schedule, draftTextGate.note, remoteDraft.replace, remoteDraft.schedule, remoteDraftTextGate.note, saveTabState, syncLocalDraft]);
     const canSend = remoteChat
-        ? remoteChat.canSend && !!composerValue.trim()
-        : ready && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (!!inputValue.trim() || pendingAttachments.length > 0 || selectedFilePaths.length > 0);
+        ? remoteChat.canSend && remoteDraftTextGate.hasText
+        : ready && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (draftTextGate.hasText || pendingAttachments.length > 0 || selectedFilePaths.length > 0);
     const [welcomeTemplateOffer, setWelcomeTemplateOffer] = useState<WelcomeTemplateSaveOffer | null>(null);
     // Drop the save-offer when switching tabs.
     useEffect(() => {
@@ -6146,10 +6184,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             tabId: activeTab.id,
             projectPath: activeTab.projectPath,
             messages: displayMessages,
-            inputText: localDraftInputValue,
+            inputText: liveDraftRef.current,
             scrollTop: keepScroll ? (previous?.scrollTop || 0) : (outputContainerRef.current?.scrollTop || 0),
         };
-    }, [activeTab.id, activeTab.projectPath, activeTab.type, displayMessages, localDraftInputValue, outputContainerRef, remoteChat]);
+    }, [activeTab.id, activeTab.projectPath, activeTab.type, displayMessages, outputContainerRef, remoteChat]);
     const handleInputResizeEnd = useCallback(() => {
         scrollToBottom("auto", true, 2);
     }, [scrollToBottom]);
@@ -6158,8 +6196,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     useCiteMermaidDiagramDraft({ lang, inputRef, updateInputValue, resizeInput });
     useEffect(() => {
         if (activeTab.type === "project" || activeTab.type === "expert") return;
-        setLocalDraftInputValue(draftInputValue);
-    }, [activeTab.type, draftInputValue]);
+        // The persisted draft echoes what the panel just stored; adopting it
+        // would drop the text the composer owns.
+        draft.adopt(draftInputValue);
+    }, [activeTab.type, draft.adopt, draftInputValue]);
     useEffect(() => {
         const timer = setTimeout(() => inputRef.current?.focus(), 100);
         return () => clearTimeout(timer);
@@ -6306,9 +6346,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         if (wizardCoverActiveRef.current) return;
         if (remoteAssistantActive()) {
             if (!remoteAssistantCanSend() || remoteAssistantSending()) return;
-            setRemoteDraft("");
+            remoteDraftTextGate.note("");
+            remoteDraft.replace("");
             const sent = await remoteAssistantSend(command);
-            if (!sent) setRemoteDraft(current => current.trim() ? current : command);
+            if (!sent) {
+                const current = inputRef.current?.value ?? remoteDraft.value;
+                remoteDraft.replace(current.trim() ? current : command);
+            }
             return;
         }
         if (!ready || fireSlashInFlightRef.current) return;
@@ -6334,7 +6378,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     }, [activeSessionKey, addEntry, clearScrolledUp, codingTaskReadyForIntents, ready, recordPrompt, sendMessageForTab]);
     const handleClearInput = useCallback(() => {
         if (remoteChatRef.current && !wizardCoverActiveRef.current) {
-            setRemoteDraft("");
+            remoteDraftTextGate.note("");
+            remoteDraft.replace("");
             return;
         }
         clearComposerDraft({ clearAttachments: false });
@@ -6480,12 +6525,17 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             // is untouched.
             if (remoteComposerBusy || editing) {
                 addEntry(text, [], { autoDrain: remoteComposerBusy ? true : undefined, steerWhenBusy: false });
-                setRemoteDraft("");
+                remoteDraftTextGate.note("");
+                remoteDraft.replace("");
                 return;
             }
-            setRemoteDraft("");
+            remoteDraftTextGate.note("");
+            remoteDraft.replace("");
             const sent = await remoteAssistantSend(text);
-            if (!sent) setRemoteDraft(current => current.trim() ? current : text);
+            if (!sent) {
+                const current = inputRef.current?.value ?? remoteDraft.value;
+                remoteDraft.replace(current.trim() ? current : text);
+            }
             return;
         }
         if (cloudShareReadOnlyRef.current) return;
@@ -7500,12 +7550,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const handleWelcomePlusMenuAction = useCallback((actionId: PlusMenuActionId) => { if (wizardComposerUnlocked && actionId === "newConversation") return; handlePlusMenuAction(actionId); }, [handlePlusMenuAction, wizardComposerUnlocked]);
     // The wizard composer sends the LOCAL draft; panel `canSend` may key off
     // the covered remote session's draft, so enable by the welcome-page rule.
-    const wizardComposerCanSend = ready && !recordingActive && (!!inputValue.trim() || pendingAttachments.length > 0 || selectedFilePaths.length > 0);
+    const wizardComposerCanSend = ready && !recordingActive && (draftTextGate.hasText || pendingAttachments.length > 0 || selectedFilePaths.length > 0);
     const newTaskWelcomeComposer: WelcomeComposerProps = {
         browseFile, canSend: creatingTask ? false : (wizardComposerUnlocked ? wizardComposerCanSend : canSend), cancelPending: wizardComposerUnlocked ? false : cancelPending, cancelSession: creatingTask ? undefined : cancelSession, clearSelectedFile, composeAction,
         exitHistoryBrowsing, finishVoicePointer, handleCancel, handleClearInput, handleDragOver, handleDrop, handlePaste,
         handleSend: taskConfigWiring.handleSendWithTaskConfig, handleVoiceClick, handleVoicePointerDown, handleVoicePointerLeave,
-        hardLockInput: creatingTask, inputLocked: creatingTask || (wizardComposerUnlocked ? false : inputLocked), inputRef, inputValue, isBusy: creatingTask || (wizardComposerUnlocked ? false : inputVisualBusy),
+        hardLockInput: creatingTask, inputLocked: creatingTask || (wizardComposerUnlocked ? false : inputLocked), inputRef, inputValue, ownDraft: true, draftEpoch: draft.epoch, isBusy: creatingTask || (wizardComposerUnlocked ? false : inputVisualBusy),
         isSelectionCollapsedAtBoundary, onComposeActionChange: handleComposeActionChange, onFireSlashCommand: handleFireSlashCommand, onInsertTemplate: handleInsertTemplate,
         onPlusMenuAction: handleWelcomePlusMenuAction,
         onPermissionModeChange: handlePermissionModeChange, pendingAttachments, permissionMode, taskCommandAllowed: taskCommandHint,
@@ -7521,6 +7571,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             handlePaste: guideDraft.handleGuidePaste,
             inputRef: guideDraft.guideInputRef,
             inputValue: guideDraft.guideInputValue,
+            ownDraft: false,
             pendingAttachments: guideDraft.guideAttachments,
             removeSelectedFile: guideDraft.removeGuideFile,
             selectedFilePaths: guideDraft.guidePaths,
@@ -8430,7 +8481,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 )}
                 {!showWelcomeView && !remoteChat && <ComputerUseReadinessBanner lang={lang} theme={t} />}
                 {!showWelcomeView && !remoteChat && <ComputerUseQuickBar lang={lang} theme={t} themeMode={themeMode} />}
-                {!showWelcomeView && !remoteChat && !isPureCodingEnvironment && !isACPMirrorTabActive && !isExpertTabActive && <ChatTaskTray tasks={chatTasks.filter((task: { sessionKey?: string }) => chatTaskInSession(task.sessionKey, activeSessionKey))} canDispatch={!!inputValue.trim() && !!dispatchChatTask} lang={lang} theme={t} onRunInBackground={handleRunChatTaskInBackground} onCancel={taskID => { void cancelChatTask?.(taskID); }} />}
+                {!showWelcomeView && !remoteChat && !isPureCodingEnvironment && !isACPMirrorTabActive && !isExpertTabActive && <ChatTaskTray tasks={chatTasks.filter((task: { sessionKey?: string }) => chatTaskInSession(task.sessionKey, activeSessionKey))} canDispatch={draftTextGate.hasText && !!dispatchChatTask} lang={lang} theme={t} onRunInBackground={handleRunChatTaskInBackground} onCancel={taskID => { void cancelChatTask?.(taskID); }} />}
                 {!showWelcomeView && !remoteChat && !wizardScreen && <GoalQuickBar lang={lang} theme={t} sessionKey={activeSessionKey} fileChanges={isPureCodingEnvironment ? codingTurnFiles.files : undefined} fileChangesChrome={codingBannerChrome} onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined} onVisibilityChange={setGoalQuickBarVisible} />}
                 {!showWelcomeView && !remoteChat && !wizardScreen && (
                     <ContextWindowMeter
@@ -8453,7 +8504,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     />
                 ) : null}
                 {!showWelcomeView && !wizardScreen && remoteChat && (!remoteChat.canSend || !!remoteChat.error) ? <div data-testid={remoteChat.canSend ? "ai-remote-error" : "ai-remote-readonly"} role="alert" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: remoteChat.error ? "var(--theme-danger, #b42318)" : "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}>{remoteChat.canSend ? null : <span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀")}</span>}<span style={{ fontWeight: 500 }}>{remoteChat.error || (remoteChat.offline ? localizeText(lang, "This computer is offline. You cannot operate it from here.", "对方离线，暂时不能操作。", "對方離線，暫時不能操作。") : (remoteChat.cloud ? localizeText(lang, "This cloud task is read-only", "此云端任务为只读", "此雲端任務為唯讀") : localizeText(lang, "This remote task is read-only", "此远控任务为只读", "此遠控任務為唯讀")))}</span></div> : !showWelcomeView && !wizardScreen && cloudShareReadOnly ? <div data-testid="ai-cloud-share-readonly" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}><span style={{ display: "inline-flex", padding: "1px 6px", borderRadius: 999, border: "1px solid color-mix(in srgb, currentColor 35%, transparent)", lineHeight: 1.4 }}>{localizeText(lang, "Read-only", "只读", "唯讀")}</span><span style={{ fontWeight: 500 }}>{localizeText(lang, "This shared task is read-only", "此共享任务为只读", "此共享任務為唯讀")}</span><button type="button" data-testid="ai-cloud-share-copy-local" onClick={() => { const source = String(activeTab?.projectPath || "").trim(); if (source) window.dispatchEvent(new CustomEvent("maclaw:copy-read-share-as-local", { detail: { projectPath: source } })); }} style={{ marginLeft: "auto", border: 0, background: "transparent", color: "inherit", font: "inherit", fontWeight: 600, cursor: "pointer", padding: 0 }}>{localizeText(lang, "Copy as local task", "复制为本地任务", "複製為本機任務")}</button></div> : null}
-                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? () => undefined : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? () => undefined : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? () => undefined : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? [] : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? [] : selectedFilePaths} setPendingAttachments={remoteChat ? () => undefined : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode} toolbarEndContent={remoteChat ? null : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} codingSection={taskModelCoding} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
+                {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? () => undefined : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? () => undefined : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? () => undefined : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} ownDraft draftEpoch={remoteChat ? remoteDraft.epoch : draft.epoch} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? [] : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? [] : selectedFilePaths} setPendingAttachments={remoteChat ? () => undefined : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode} toolbarEndContent={remoteChat ? null : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} codingSection={taskModelCoding} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
                     // Working-directory chip inside the composer toolbar, after the
                     // permission-mode button: the primary entry for viewing/changing
                     // where this session operates.
@@ -8628,3 +8679,5 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         </MarkdownImagePreviewProvider>
     );
 }
+
+

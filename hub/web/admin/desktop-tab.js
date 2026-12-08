@@ -170,7 +170,8 @@
       capRepairSent: '\u5df2\u4ea4\u7ed9\u8be5\u670d\u52a1\u5904\u7406',
       capDetail: '\u8be6\u60c5',
       capAt: '\u91c7\u96c6\u65f6\u95f4',
-      nodeIdLabel: '\u8282\u70b9 ID'
+      nodeIdLabel: '\u8282\u70b9 ID',
+      nodeIsolationUnknown: '\u672a\u62a5\u544a'
     },
     en: {
       servers: 'Docker services',
@@ -317,7 +318,8 @@
       capRepairSent: 'The service is on it',
       capDetail: 'Detail',
       capAt: 'Taken at',
-      nodeIdLabel: 'Node ID'
+      nodeIdLabel: 'Node ID',
+      nodeIsolationUnknown: 'Not reported'
     }
   };
 
@@ -892,6 +894,10 @@
       + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
       + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
       + '<div class="bot-field"><label id="desktopNodeEditDirectLabel" for="desktopNodeEditDirect"></label><input id="desktopNodeEditDirect" maxlength="300" autocomplete="off" placeholder="http://192.168.1.20:18081"></div>'
+      // Read-only: the hub reports the node's own per-user isolation state but
+      // cannot switch it (a fixed flag on the desktopd host), so the row shows
+      // the state words (on / off / not reported) instead of a control.
+      + '<div class="bot-field"><label id="desktopNodeEditIsolationLabel"></label><span id="desktopNodeEditIsolation" class="bot-node-iso" style="display:block;padding-top:4px;font-size:13px;line-height:1.5"></span></div>'
       + '</div>'
       + '<div class="bot-actions" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'
       + '<button type="button" class="btn-primary" id="desktopNodeEditSave"></button>'
@@ -927,8 +933,10 @@
     setLabel('desktopNodeEditNameLabel', t.nodeName);
     setLabel('desktopNodeEditOwnerLabel', t.nodeOwnerScope);
     setLabel('desktopNodeEditDirectLabel', t.nodeDirectBase);
+    setLabel('desktopNodeEditIsolationLabel', t.capIsolation);
     setLabel('desktopNodeEditSave', t.saveEdit);
     setLabel('desktopNodeEditCancel', t.cancel);
+    renderNodeIsolationRow();
   }
 
   function nodeSettingsImeComposing(event) {
@@ -972,6 +980,37 @@
     }
   }
 
+  // nodeIsolationState reports the per-user network isolation state of the
+  // node's own desktop service, as the node said it last. 'on'/'off' when
+  // that capability is on file; 'unknown' when the node has no bound service
+  // or its report has not arrived. The dialog shows it read-only: the hub
+  // cannot switch it (a fixed flag on the desktopd host), it can only read
+  // back what the node reports.
+  function nodeIsolationState(nodeId) {
+    var servers = ((host() && host()._view) || {}).servers || [];
+    var svc = null;
+    for (var i = 0; i < servers.length; i += 1) {
+      if (servers[i] && String(servers[i].node_id || '') === String(nodeId)) svc = servers[i];
+    }
+    if (!svc) return 'unknown';
+    var cap = capabilityResults[svc.id];
+    if (!cap || cap.state !== 'done') return 'unknown';
+    var isolation = (cap.data && cap.data.capabilities && cap.data.capabilities.isolation) || {};
+    return isolation.enabled ? 'on' : 'off';
+  }
+
+  // renderNodeIsolationRow refreshes the read-only isolation line inside the
+  // node-settings dialog from the node's own report.
+  function renderNodeIsolationRow() {
+    var overlay = byID('desktopNodeSettingsOverlay');
+    var el = byID('desktopNodeEditIsolation');
+    if (!overlay || !el || !overlay.dataset.isoNodeId) return;
+    var t = text();
+    var state = nodeIsolationState(overlay.dataset.isoNodeId);
+    el.textContent = state === 'on' ? t.capOn : state === 'off' ? t.capOff : t.nodeIsolationUnknown;
+    el.className = 'bot-node-iso';
+  }
+
   function openNodeSettings(id) {
     var nodes = (host() && host()._nodes && host()._nodes.nodes) || [];
     var node = null;
@@ -1000,6 +1039,16 @@
     name.value = node.name || '';
     var direct = byID('desktopNodeEditDirect');
     if (direct) direct.value = node.direct_base || '';
+    // The isolation row reads the node's own capability. Remember which node
+    // this dialog is for, and fetch that capability if it is not on file yet
+    // so the row can report the real state instead of "not reported".
+    overlay.dataset.isoNodeId = id;
+    var isoServers = ((host() && host()._view) || {}).servers || [];
+    var isoSvc = null;
+    isoServers.forEach(function (s) { if (s && String(s.node_id || '') === String(id)) isoSvc = s; });
+    if (isoSvc && !capabilityResults[isoSvc.id]) {
+      loadCapability(isoSvc.id).then(function () { renderNodeIsolationRow(); });
+    }
     applyNodeSettingsI18n();
     overlay.classList.add('show');
     if (document.body && document.body.style && nodeSettingsScrollPrev === null) {
@@ -1022,7 +1071,10 @@
       nodeSettingsScrollPrev = null;
     }
     var overlay = byID('desktopNodeSettingsOverlay');
-    if (overlay) overlay.classList.remove('show');
+    if (overlay) {
+      overlay.classList.remove('show');
+      delete overlay.dataset.isoNodeId;
+    }
     // Hand focus back to the trigger so keyboard admins keep their place. The
     // save path re-renders the list afterwards, which may detach the trigger;
     // a browser then moves focus to body on its own.

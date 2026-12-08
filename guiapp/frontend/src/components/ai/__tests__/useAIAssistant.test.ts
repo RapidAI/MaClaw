@@ -10228,3 +10228,45 @@ describe('mergeReasoningText', () => {
         expect(mergeReasoningText(streamed, final)).toBe(streamed);
     });
 });
+
+// The progress list lives in an external store so a progress flush no longer
+// re-renders the hook's owner. In production that owner is the App root: it
+// carries 119 typed useState and renders the panel, the sidebar and the task
+// list under it, so one progress flush used to re-render all of it four times
+// a second while an agent was working.
+describe('useAIAssistant progress store', () => {
+    it('publishes progress to subscribers without re-rendering the owner', async () => {
+        const seen: string[] = [];
+        let renders = 0;
+
+        const { result } = renderHook(() => {
+            renders += 1;
+            return useAIAssistant();
+        });
+
+        const store = result.current.progressStore;
+        expect(store).toBeTruthy();
+
+        const unsubscribe = store!.subscribe(() => {
+            seen.push(store!.get().map(message => message.content).join('|'));
+        });
+
+        // Let the hook settle first: its init effects publish their own
+        // state, and those renders are not what this test is about.
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 20)); });
+        const rendersBefore = renders;
+        await act(async () => {
+            store!.set([{ id: 'p1', role: 'assistant', content: 'step one' } as any]);
+        });
+
+        // The subscriber saw the new value.
+        expect(seen.length).toBeGreaterThan(0);
+        expect(store!.get().map(message => message.content)).toEqual(['step one']);
+        // The owner did not re-render for it: that is the whole point of the
+        // store.
+        expect(renders).toBe(rendersBefore);
+
+        unsubscribe();
+    });
+});

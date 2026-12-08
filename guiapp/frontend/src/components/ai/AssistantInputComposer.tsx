@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef } from "react";
-import { imageCountsForHistoryMatches } from "./promptHistory";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type CompositionEvent } from "react";
+import { buildHistoryImageCountIndex, imageCountsForMatches } from "./promptHistory";
 import { AssistantAttachmentsStrip } from "./AssistantAttachmentsStrip";
 import { AssistantInputActionsLeft, AssistantInputActionsRight } from "./AssistantInputActions";
 import { getAssistantInputComposerStyles } from "./AssistantInputComposerStyles";
@@ -27,6 +27,7 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
         pendingAttachmentsTestId, permissionMode, taskCommandAllowed, showPermissionMode, showWorkspacePermissionOption, onPermissionModeChange, placeholderText, ready, recallHistory, rememberHistoryEdit, removeSelectedFile,
         resizeInput, selectedFilePaths, sendButtonStyle, sendButtonTestId, setPendingAttachments, showBusySpinner,
         showMemoryUsage = true, showVoiceInput = true, submittedPrompts: submittedPromptsProp, submittedPromptAttachments, onHistoryTextAccepted, textareaAriaLabel, textareaTestId = "ai-input",
+        ownDraft = false, draftEpoch = 0,
         theme: t, themeMode, toolbarAddon, toolbarEndContent, toolbarTestId = "ai-input-toolbar", trailingToolbarContent, updateInputValue, voiceInput,
     } = props;
 
@@ -40,7 +41,48 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
     }, [rememberHistoryEdit, updateInputValue]));
     // State (not ref) so IME start/end re-renders and keeps matches closed during composition.
     const isComposing = buffered.isComposing;
-    const displayedInputValue = buffered.value;
+
+    // The composer owns the draft while the user types: the owner publishes it
+    // on a trailing tick, so rendering the published value would write a stale
+    // value back into the textarea. On a slow machine that write-back lands
+    // after the next keystroke and eats characters.
+    //
+    // `draftEpoch` marks the writes that came from the outside (template
+    // insert, history recall, tab switch) — only then does the composer drop
+    // the text it owns and follow the owner again.
+    const [liveDraft, setLiveDraft] = useState<string | null>(null);
+    const liveDraftEpochRef = useRef(draftEpoch);
+    const draftEpochChanged = ownDraft && draftEpoch !== liveDraftEpochRef.current;
+
+    useEffect(() => {
+        if (!ownDraft) return;
+        if (draftEpoch === liveDraftEpochRef.current) return;
+        // An IME composition owns the field until it commits.
+        if (isComposing) return;
+        liveDraftEpochRef.current = draftEpoch;
+        setLiveDraft(null);
+    }, [draftEpoch, isComposing, ownDraft]);
+
+    const displayedInputValue = !ownDraft
+        ? buffered.value
+        : (isComposing
+            ? buffered.value
+            : (draftEpochChanged ? inputValue : (liveDraft ?? inputValue)));
+
+    const handleComposerChange = useCallback((event: ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+        if (ownDraft) setLiveDraft(event.target.value);
+        buffered.onChange(event);
+    }, [buffered.onChange, ownDraft]);
+
+    const handleComposerCompositionStart = useCallback((event: CompositionEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+        if (ownDraft) setLiveDraft(event.currentTarget.value);
+        buffered.onCompositionStart(event);
+    }, [buffered.onCompositionStart, ownDraft]);
+
+    const handleComposerCompositionEnd = useCallback((event: CompositionEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+        if (ownDraft) setLiveDraft(event.currentTarget.value);
+        buffered.onCompositionEnd(event);
+    }, [buffered.onCompositionEnd, ownDraft]);
     const listboxDomId = useId();
     const historyListboxId = `ai-input-history-listbox-${listboxDomId}`;
     const isExpandedInput = inputAreaHeight !== null;
@@ -74,9 +116,15 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
     const toolbarRef = useRef<HTMLDivElement>(null);
     const shortcutHint = composerShortcutHint(lang);
     const shortcutHintFits = useComposerShortcutHintVisible(toolbarRef, shortcutHint);
+    // Resolved once per history version instead of scanning the history for
+    // every suggestion on every keystroke.
+    const imageCountByText = useMemo(
+        () => buildHistoryImageCountIndex(submittedPrompts, submittedPromptAttachments),
+        [submittedPromptAttachments, submittedPrompts],
+    );
     const historyImageCounts = useMemo(
-        () => imageCountsForHistoryMatches(submittedPrompts, submittedPromptAttachments, autocomplete.matches),
-        [autocomplete.matches, submittedPromptAttachments, submittedPrompts],
+        () => imageCountsForMatches(autocomplete.matches, imageCountByText),
+        [autocomplete.matches, imageCountByText],
     );
 
     const { inputBarStyle, inputRowStyle, textareaStyle, toolbarStyle, toolbarLeftStyle, toolbarRightStyle } = useMemo(
@@ -137,17 +185,17 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
                     style={{ ...textareaStyle, boxSizing: "border-box" }}
                     rows={1}
                     value={displayedInputValue}
-                    onChange={buffered.onChange}
+                    onChange={handleComposerChange}
                     onPaste={handlePaste}
                     onClick={handleTextareaClick}
                     onKeyUp={handleTextareaKeyUp}
                     onCompositionStart={(e) => {
                         // Hide suggestions while composing; sticky Esc-dismiss is preserved.
-                        buffered.onCompositionStart(e);
+                        handleComposerCompositionStart(e);
                         textComposition.onCompositionStart();
                     }}
                     onCompositionEnd={(e) => {
-                        buffered.onCompositionEnd(e);
+                        handleComposerCompositionEnd(e);
                         textComposition.onCompositionEnd();
                     }}
                     onKeyDown={(e) => {
@@ -246,7 +294,7 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
                         handleCancel={handleCancel}
                         handleClearInput={handleClearInput}
                         handleSend={handleSend}
-                        inputValue={inputValue}
+                        inputValue={displayedInputValue}
                         isBusy={isBusy}
                         lang={lang}
                         ready={ready}

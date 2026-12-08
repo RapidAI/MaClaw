@@ -948,7 +948,9 @@
    「聊天 | 任务栏」两栏。任务栏只是标题条下面的分栏，不再有自己的
    独立标题行（它的 任务/搜索/新建 行落在分栏里）。 */
 .bubao-workbench {
-    /* 任务栏宽度只有一个来源：断点改它，列定义和将来任何取用都跟着走。 */
+    /* 任务栏宽度的默认值只有一个来源：断点改它，列定义和将来任何取用都跟着走。
+       用户拖过分隔线之后，BubaoWorkbench 把宽度内联成同一个变量（内联优先于
+       断点），但上下限由组件按工作台宽度收口。 */
     --bubao-board-width: 340px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--bubao-board-width);
@@ -979,6 +981,42 @@
     overflow: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
+}
+/* 聊天列与任务栏之间的分隔线：占任务栏那一列的左缘，两侧各伸出约 4px
+   做命中区（比 1px 的边框好抓），只覆盖标题条下面那一行 —— 标题条整条
+   仍然是窗口拖动区。悬停/拖动/聚焦时那条细线变成主色。 */
+.bubao-board-resize {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+    align-self: stretch;
+    position: relative;
+    z-index: 5;
+    width: 9px;
+    margin-left: -5px;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+}
+.bubao-board-resize::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background 120ms ease;
+}
+.bubao-board-resize:hover::after,
+.bubao-board-resize:focus-visible::after,
+.bubao-board-resize[data-resizing='true']::after {
+    background: var(--theme-primary, #2e75cb);
+}
+.bubao-board-resize:focus-visible {
+    outline: none;
 }
 .bubao-confirm {
     position: absolute;

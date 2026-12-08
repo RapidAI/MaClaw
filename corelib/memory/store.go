@@ -3754,16 +3754,28 @@ func (s *Store) TryRLockWithTimeout(timeout time.Duration) bool {
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
+	// The retry cadence backs off. A flat 50ms poll made a wait that ended
+	// right after a tick wait up to 50ms for nothing, and a foreground
+	// recall that lost the lock to a background writer paid that delay on
+	// top of the writer's own hold time. The first retries are quick (the
+	// writer usually releases in well under 50ms), then the interval grows so
+	// a long writer does not keep the poller hot for the whole timeout.
+	wait := 2 * time.Millisecond
 	for {
+		timer := time.NewTimer(wait)
 		select {
 		case <-deadline.C:
+			timer.Stop()
 			return false
-		case <-ticker.C:
+		case <-timer.C:
 			if s.mu.TryRLock() {
 				return true
 			}
+		}
+		timer.Stop()
+		wait *= 2
+		if wait > 50*time.Millisecond {
+			wait = 50 * time.Millisecond
 		}
 	}
 }
@@ -5406,9 +5418,31 @@ func (s *Store) flush() error {
 		copy(entries, s.entries)
 		s.mu.RUnlock()
 
-		for i := range entries {
-			if err := s.backend.UpdateEntry(&entries[i]); err != nil {
-				return fmt.Errorf("memory_store: backend flush entry %s: %w", entries[i].ID, err)
+		// One transaction for the whole flush when the backend supports it.
+		// The per-entry path opened and committed a transaction per row, so a
+		// flush of N entries cost N transactions.
+		//
+		// The failure semantics differ from the per-entry loop, and that
+		// difference is safe here: the per-entry loop could leave earlier
+		// rows committed when a later row failed, while the batch call
+		// rolls the whole set back. In both cases flush returns the error
+		// and the store stays dirty, so the next flush rewrites the entire
+		// set — the batch path never leaves the store believing a partial
+		// write is complete. The per-entry loop remains the fallback for a
+		// backend without the batch interface.
+		if batchBackend, ok := s.backend.(BatchStorageBackend); ok {
+			ptrs := make([]*Entry, len(entries))
+			for i := range entries {
+				ptrs[i] = &entries[i]
+			}
+			if err := batchBackend.UpdateEntries(ptrs); err != nil {
+				return fmt.Errorf("memory_store: backend flush batch: %w", err)
+			}
+		} else {
+			for i := range entries {
+				if err := s.backend.UpdateEntry(&entries[i]); err != nil {
+					return fmt.Errorf("memory_store: backend flush entry %s: %w", entries[i].ID, err)
+				}
 			}
 		}
 		s.mu.Lock()

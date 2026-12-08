@@ -419,6 +419,10 @@ export interface WelcomeComposerProps {
     inputLocked: boolean;
     inputRef: React.Ref<HTMLTextAreaElement>;
     inputValue: string;
+    /** See AssistantInputComposerProps.ownDraft */
+    ownDraft?: boolean;
+    /** See AssistantInputComposerProps.draftEpoch */
+    draftEpoch?: number;
     isBusy: boolean;
     isSelectionCollapsedAtBoundary: (direction: "up" | "down") => boolean;
     onComposeActionChange?: (action: ComposeAction | null) => void;
@@ -1628,6 +1632,8 @@ export function AssistantWelcomeView({
                     hardLockInput={cp.hardLockInput}
                     inputRef={cp.inputRef}
                     inputValue={cp.inputValue}
+                    ownDraft={cp.ownDraft}
+                    draftEpoch={cp.draftEpoch}
                     inline={true}
                     isBusy={cp.isBusy}
                     isSelectionCollapsedAtBoundary={cp.isSelectionCollapsedAtBoundary}

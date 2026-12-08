@@ -20,6 +20,7 @@ import { resetBubaoUnreadForTests } from '../bubaoUnread';
 import { getBubaoReturnCloudTask, getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
 import { getBubaoCoverOpen, resetBubaoCoverForTests } from '../bubaoCover';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
+import { BUBAO_BOARD_MAX_WIDTH, BUBAO_BOARD_MIN_WIDTH, BUBAO_BOARD_WIDTH_STORAGE_KEY, bubaoBoardWidthLimit, clampBubaoBoardWidth } from '../BubaoWorkbench';
 import { resetBubaoDefaultImageIconForTests } from '../bubaoFileIcon';
 import { isWindowDragArmTarget } from '../../../utils/windowDrag';
 
@@ -451,6 +452,7 @@ describe('布宝工作台', () => {
     bubaoComposeReplyMock.mockResolvedValue({ reply: '', source: 'template' });
     speakBubaoMessageMock.mockReset();
         window.localStorage.removeItem(BUBAO_VOICE_STORAGE_KEY);
+        window.localStorage.removeItem(BUBAO_BOARD_WIDTH_STORAGE_KEY);
         setBubaoPetWorkingMock.mockReset();
         setBubaoPetWorkingMock.mockResolvedValue(undefined);
         resolveBubaoModelMock.mockReset();
@@ -578,6 +580,82 @@ describe('布宝工作台', () => {
         expect(css).toMatch(/\.bubao-chat__bar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
         expect(css).toMatch(/\.bubao-chat\s*\{[^}]*grid-column:\s*1/);
         expect(css).toMatch(/\.bubao-board\s*\{[^}]*grid-column:\s*2/);
+    });
+
+    it('resizes the task board by dragging the divider between chat and board', async () => {
+        renderDesk();
+        const cover = await openWorkbench();
+        const workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
+        const divider = screen.getByTestId('bubao-board-resize');
+        expect(divider.getAttribute('role')).toBe('separator');
+        expect(divider.getAttribute('aria-orientation')).toBe('vertical');
+        // jsdom 的 innerWidth=1024 → CSS 断点的默认宽度是 264。没拖过时工作台
+        // 上不写内联变量：宽度仍然归 CSS 断点管。
+        expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('');
+        expect(divider.getAttribute('aria-valuenow')).toBe('264');
+        // 往左拖 100px：分隔线跟着手走，任务栏变宽 100px。
+        fireEvent.pointerDown(divider, { clientX: 900, pointerId: 7 });
+        fireEvent.pointerMove(window, { clientX: 800, pointerId: 7 });
+        fireEvent.pointerUp(window, { pointerId: 7 });
+        await waitFor(() => expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('364px'));
+        // 往右拖 50px：收窄 50px。起点取任务栏真实宽度（拖出来的 364），不跳。
+        fireEvent.pointerDown(divider, { clientX: 800, pointerId: 8 });
+        fireEvent.pointerMove(window, { clientX: 850, pointerId: 8 });
+        fireEvent.pointerUp(window, { pointerId: 8 });
+        await waitFor(() => expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('314px'));
+        expect(window.localStorage.getItem(BUBAO_BOARD_WIDTH_STORAGE_KEY)).toBe('314');
+        // 键盘也能调：Home 落到下限，End 落到上限。
+        fireEvent.keyDown(divider, { key: 'Home' });
+        await waitFor(() => expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe(`${BUBAO_BOARD_MIN_WIDTH}px`));
+        fireEvent.keyDown(divider, { key: 'End' });
+        await waitFor(() => expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe(`${BUBAO_BOARD_MAX_WIDTH}px`));
+        // 双击恢复默认：内联变量撤掉，存档一起清掉，CSS 断点重新接管。
+        fireEvent.doubleClick(divider);
+        await waitFor(() => expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe(''));
+        await waitFor(() => expect(window.localStorage.getItem(BUBAO_BOARD_WIDTH_STORAGE_KEY)).toBeNull());
+    });
+
+    it('keeps the chat column readable when the board would be dragged past its limit', () => {
+        // 工作台量不到宽度（jsdom / 旧内核）时只剩常量上下限。
+        expect(bubaoBoardWidthLimit(0)).toBe(BUBAO_BOARD_MAX_WIDTH);
+        // 726px 的工作台给聊天列留 360：任务栏最多 366，不是 560。
+        expect(bubaoBoardWidthLimit(726)).toBe(366);
+        // 工作台比两侧下限之和还窄时，下限优先。
+        expect(bubaoBoardWidthLimit(400)).toBe(BUBAO_BOARD_MIN_WIDTH);
+        expect(clampBubaoBoardWidth(120, 0)).toBe(BUBAO_BOARD_MIN_WIDTH);
+        expect(clampBubaoBoardWidth(900, 0)).toBe(BUBAO_BOARD_MAX_WIDTH);
+        expect(clampBubaoBoardWidth(900, 726)).toBe(366);
+        expect(clampBubaoBoardWidth(333.6, 0)).toBe(334);
+    });
+
+    it('restores a saved board width and ignores a corrupt one', async () => {
+        window.localStorage.setItem(BUBAO_BOARD_WIDTH_STORAGE_KEY, '420');
+        renderDesk();
+        let cover = await openWorkbench();
+        let workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
+        // 存档在挂载时读一次：工作台一开就是用户上次拖出来的宽度。
+        expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('420px');
+        cleanup();
+        // 写坏的值不猜：退回 CSS 断点的默认宽度（jsdom innerWidth=1024 → 264）。
+        window.localStorage.setItem(BUBAO_BOARD_WIDTH_STORAGE_KEY, 'not-a-width');
+        renderDesk();
+        cover = await openWorkbench();
+        workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
+        expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('');
+        expect(screen.getByTestId('bubao-board-resize').getAttribute('aria-valuenow')).toBe('264');
+    });
+
+    it('ignores non-primary buttons on the divider', async () => {
+        renderDesk();
+        const cover = await openWorkbench();
+        const workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
+        const divider = screen.getByTestId('bubao-board-resize');
+        // 右键按下不该开始拖动（也就不会吞掉右键菜单、不会锁住光标）。
+        fireEvent.pointerDown(divider, { clientX: 900, pointerId: 9, button: 2 });
+        fireEvent.pointerMove(window, { clientX: 800, pointerId: 9 });
+        fireEvent.pointerUp(window, { pointerId: 9 });
+        expect(workbench?.style.getPropertyValue('--bubao-board-width')).toBe('');
+        expect(document.body.style.cursor).toBe('');
     });
 
     it('opens the same capture flow as the agent when the bug-report button is clicked', async () => {
@@ -1409,6 +1487,37 @@ describe('布宝工作台', () => {
         // The wizard is a screen inside the panel; under this cover it would
         // be invisible, so the cover steps aside instead.
         act(() => { window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD)); });
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+    });
+
+    it('retires the cover when a sidebar cloud row opens underneath', async () => {
+        // 云端会话开在共享的远端面上，不激活助手页签 —— activeTabKey 不变，
+        // 上面那条页签让位规则收不到。任务列表的云端行手势得自己让盖子
+        // 退场，否则会话开在盖子底下，用户看到的是「点了没反应」。
+        const grant = vi.fn(async () => 'grant-1');
+        const op = vi.fn(async (_grant: string, name: string) => (
+            name === 'cloud_list_tasks' ? '{"tasks":[]}' : '{}'
+        ));
+        // 任务栏的云端页签读的是 window.go 上的列表绑定（它自己轮询），
+        // 与模块 mock 的 ListCloudAgents 不是一条路。
+        (window as unknown as { go?: unknown }).go = {
+            main: {
+                App: {
+                    ListCloudAgents: async () => ({
+                        instances: [{ id: 'cag_1', name: '云端演示', kind: 'session', status: 'idle', updated_at: '2026-11-23T12:00:00Z' }],
+                        enabled: true,
+                    }),
+                    OpenCloudAgentGrant: grant,
+                    RemoteControlOp: op,
+                },
+            },
+        };
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
+        const folder = await screen.findByTestId('task-folder-cloud');
+        fireEvent.click(within(folder).getByText('云端演示'));
+        await waitFor(() => expect(grant).toHaveBeenCalledWith('cag_1'));
         expect(screen.queryByTestId('bubao-cover')).toBeNull();
     });
 

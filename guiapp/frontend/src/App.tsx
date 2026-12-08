@@ -6305,6 +6305,22 @@ ${instruction}`;
     const virtualEmployeeLayoutClassName = veSettingsAuthorized
         ? 'settings-ve-layout'
         : 'settings-ve-layout settings-ve-layout--favorites-only';
+    // The panel's state and actions were fresh object literals on every App
+    // render, so the panel could never be memoized: any unrelated App state
+    // change handed it new props and re-rendered the whole assistant surface.
+    // Both are now built once per real change.
+    const aiPanelState = useMemo(() => ({
+        ...aiAssistant.panelState,
+        selectedFilePath: aiAssistant.selectedFilePaths?.[0] ?? "",
+        onboardingIncomplete: !config?.onboarding_done && !showMaclawLLMPopup,
+        showTraceEntry: !!config?.show_ai_trace_entry,
+        active: navTab === 'ai',
+    }), [aiAssistant.panelState, aiAssistant.selectedFilePaths, config?.onboarding_done, config?.show_ai_trace_entry, showMaclawLLMPopup, navTab]);
+    const aiPanelActions = useMemo(() => ({
+        ...aiAssistant.panelActions,
+        onOpenOnboarding: requestOnboarding,
+        onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
+    }), [aiAssistant.panelActions, requestOnboarding, refreshSessionsOnly]);
     return (
         <div
             className="app-viewport"
@@ -6534,18 +6550,8 @@ ${instruction}`;
                                     {...appStatusMessageBarProps}
                                 />
                             )}
-                            state={{
-                                ...aiAssistant.panelState,
-                                selectedFilePath: aiAssistant.selectedFilePaths?.[0] ?? "",
-                                onboardingIncomplete: !config?.onboarding_done && !showMaclawLLMPopup,
-                                showTraceEntry: !!config?.show_ai_trace_entry,
-                                active: navTab === 'ai',
-                            }}
-                            actions={{
-                                ...aiAssistant.panelActions,
-                                onOpenOnboarding: requestOnboarding,
-                                onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
-                            }}
+                            state={aiPanelState}
+                            actions={aiPanelActions}
                             window={{
                                 inline: true,
                                 maximized: aiPanelMaximized,

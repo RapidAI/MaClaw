@@ -153,7 +153,10 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         setEditing(false);
         setNotice("");
         void refresh();
-        const id = window.setInterval(() => void refresh(), 4000);
+        // A pure read of the goal snapshot, so it can pause while the
+        // window is hidden: the bar is not on screen and the next visible
+        // tick refreshes it immediately.
+        const stopPolling = startVisibleInterval(() => void refresh(), 4000);
         const onGoal = (payload: GoalBarSnapshot) => {
             if (!sameGoalSession(payload?.user_id, sessionKeyRef.current)) return;
             const status = String(payload?.status || "").toLowerCase();
@@ -173,7 +176,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         };
         const off = EventsOn(GOAL_BAR_EVENT, onGoal);
         return () => {
-            window.clearInterval(id);
+            stopPolling();
             if (typeof off === "function") off();
         };
     }, [refresh, sessionKey]);

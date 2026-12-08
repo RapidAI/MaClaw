@@ -1046,10 +1046,31 @@ func (a *App) initCoreInfra() {
 		stepStart = now
 	}
 
+	// One config read for the whole init. LoadConfig copies the whole
+	// AppConfig by value and stats the file on disk, so the three separate
+	// reads below paid that twice more for nothing: nothing here writes the
+	// config, so the snapshot cannot go stale between them. The read stays
+	// lazy (a failure is retried, and a test run that skips it still never
+	// touches the disk), and only a successful read is remembered.
+	var initCfg corelib.AppConfig
+	var initCfgLoaded bool
+	loadInitCfg := func() (corelib.AppConfig, error) {
+		if initCfgLoaded {
+			return initCfg, nil
+		}
+		cfg, err := a.LoadConfig()
+		if err != nil {
+			return corelib.AppConfig{}, err
+		}
+		initCfg = cfg
+		initCfgLoaded = true
+		return initCfg, nil
+	}
+
 	// Deploy bundled skills (pdf-word, doc-redact, etc.) to the active data directory.
 	// on first run. Idempotent — skips if already deployed.
 	if strings.TrimSpace(a.testHomeDir) == "" {
-		_, _ = a.LoadConfig()
+		_, _ = loadInitCfg()
 		mark("load-config")
 		if primaryDir, err := a.primarySkillsDir(); err == nil {
 			deployBuiltinSkillsToDir(primaryDir)
@@ -1078,7 +1099,7 @@ func (a *App) initCoreInfra() {
 	}
 	if a.cachedSkillScanner == nil {
 		a.cachedSkillScanner = &CachedSkillScanner{}
-		cfg, err := a.LoadConfig()
+		cfg, err := loadInitCfg()
 		if err == nil {
 			roots := a.skillScanRootsWithExternal(cfg.ExternalSkillDirs)
 			a.cachedSkillScanner.Init(roots)
@@ -1096,7 +1117,7 @@ func (a *App) initCoreInfra() {
 	}
 	if a.policyEngine == nil {
 		mode := ""
-		if cfg, err := a.LoadConfig(); err == nil {
+		if cfg, err := loadInitCfg(); err == nil {
 			mode = cfg.SecurityPolicyMode
 		}
 		a.policyEngine = NewPolicyEngineWithMode(mode)
@@ -1139,15 +1160,24 @@ func (a *App) initCoreInfra() {
 				mark("set-usage-tracker")
 
 				// Register fingerprint providers for invalidation detection.
+				//
+				// The providers read the published config snapshot (PeekConfig), not
+				// LoadConfig. A fingerprint is computed on every tool call while the
+				// usage tracker holds its write lock, and LoadConfig stats the file on
+				// disk and copies the whole 340-field AppConfig by value — disk IO
+				// under that lock. The published snapshot is the same configuration
+				// without either cost. A config change still reaches the tracker: every
+				// write path publishes a new snapshot, and the explicit invalidation
+				// call on PatchConfig is unchanged.
 				tracker.FingerprintProviders = []tool.FingerprintProvider{
 					tool.NewConfigFingerprintProviderFromFields(func(toolName string) map[string]interface{} {
 						// Fingerprint LLM config fields that affect tool reliability.
-						cfg, err := a.LoadConfig()
-						if err != nil {
-							return nil
-						}
 						switch toolName {
 						case "craft_tool", "delegate_task", "ask_user":
+							cfg := a.PeekConfig()
+							if cfg == nil {
+								return nil
+							}
 							return map[string]interface{}{
 								"provider": cfg.MaclawLLMCurrentProvider,
 							}
@@ -1158,8 +1188,8 @@ func (a *App) initCoreInfra() {
 						if toolName != "ssh" {
 							return nil
 						}
-						cfg, err := a.LoadConfig()
-						if err != nil || len(cfg.SSHHosts) == 0 {
+						cfg := a.PeekConfig()
+						if cfg == nil || len(cfg.SSHHosts) == 0 {
 							return nil
 						}
 						// Use the first (default) SSH host for fingerprint.
