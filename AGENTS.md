@@ -5617,11 +5617,20 @@ the mascot, compare the two renders, not just "is there a picture".
 桌面显示 `:24`、bot 代理 `172.17.0.1:19308`、恢复后的 srv 实例
 `inst_cc4a1260-8447-43e5-9ca9-5cd1bcb41e2d`。三段叠在一起才致命，缺一段都不会冻 6 小时：
 
-1. **风控墙被当成登录墙**。京东搜索被跳到
-   `cfe.m.jd.com/privatedomain/risk_handler/...`，而
-   `corelib/browser/navigate_ready.go` 把风控墙和登录墙一起归成 `login_wall`
-   （`corelib/browser/observe.go` 的 `login_wall` flag）。桌面上的页面**从来不是登录页**，
-   srv 却据此认为「需要人工登录」，于是下发桌面接管。
+1. **风控闸页没有被归成任何 wall**。京东搜索被跳到
+   `cfe.m.jd.com/privatedomain/risk_handler/...`。这一页 `readyState=complete`、
+   **0 个可交互元素**、没有登录表单、URL 里也没有任何 sign-in 词
+   （`loginWallURL` 认的是 signin/signup/login/passport/unhuman/captcha/verify/security），
+   所以 `corelib/browser/navigate_ready.go` 的探针**什么都没判出来**：模型只收到
+   「page not fully ready yet; probe once more before acting」，于是又导航一次。
+   实测 step 002/005/006 三次 navigate 全部被重定向到同一个闸页（每步 ~34s），
+   31 个 step 文件里 grep `login_wall` **零命中** —— 闸页从头到尾没有 wall 标记。
+   真正的「登录墙」是**模型自己说的**：它被反复拒绝后编出
+   「麻烦你在浏览器里登录京东、把验证过一下」，`MaClawSrv/desktop_runtime.go` 的
+   `desktopReplyNeedsComputer` 读到「登录 + 浏览器 + 请你」→ 归成 `login_wall`
+   → ask_user(takeover=true) → human lease → 冻结。
+   证据在 `/data/soft/maclaw_srv/.maclaw/data/run-outcomes/run_b1974ca2-*.json`：
+   `blocker:"login"`、`next_action:"ask_user"`，以及 model_text 原文。
 2. **接管在空白页上永远无法自愈**。浏览器重启风暴把标签打成 `about:blank` /
    `chrome://newtab/`，而 `takeover_login_done` 的判定是「当前页是 http 且没有登录表单」
    ——空白页两条都不满足，接管只能等 `LOGIN_TAKEOVER_IDLE_SECONDS`（6 小时）自然过期，
@@ -5777,11 +5786,41 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   「函数里有这个分支」不等于「这个分支会跑」——调用方的过滤条件能把整段变成死代码，
   而测试就是红的。红着的测试要先对上，再去问「它为什么红」。
 
+### 修复三：站点的风控闸页要判成 wall，不能让模型反复导航 (corelib/browser, 2026-12-08 复审)
+
+- `corelib/browser/navigate_ready.go` 新增 `riskGateURL()`：按 URL 词元认闸页
+  （`risk_handler` / `riskcontrol` / `risk_control` / `/risk/` / `/x5sec/` / `/punish/`）。
+  词元刻意收窄：既是 sign-in 的 URL 仍归 `loginWallURL`；页面上**有**可交互元素时
+  也不判闸（那种页面模型自己能点）。
+- 判成新的 wall `risk_gate`（标记 `[risk_gate]`），**不是** `login_wall`：
+  - `MaClawSrv/desktop_failguard.go` 的 `desktopErrorClass` 只认 `[login_wall]`
+    → 不会被归成 login_wall 失败类；
+  - `MaClawSrv/desktop_runtime.go` 的 `desktopAttentionReason` 只认 marker 和
+    page flags → **不会**产生 attention → **不会**下发桌面接管 → 不会再冻桌面；
+  - `wallHandsPageOver("risk_gate")` 明确不交还桌面（闸页上没有真人能过的东西）。
+- 文案里**不出现**「登录 / 验证码」：模型照抄成「麻烦你登录一下」就会被
+  `desktopReplyNeedsComputer` 又归成登录墙。闸页文案是
+  「不要刷新这一页，也不要反复导航这个站点…把这一步停下来告诉用户：站点在风控」。
+- **闸页不 hold 整个站点**（新增 `wallStampsTheSite`）：闸是**一次请求**的属性，
+  不是站点的属性。实测当时 `m.jd.com/` 能打开（26 个可交互元素）而
+  `search.jd.com` 被挡；按站点 hold 会把能用的那条路一起锁死。
+  只有 `rate_limit`（访问频繁）才 hold 站点。
+- 回归测试：`corelib/browser/navigate_ready_gate_test.go`
+  （`TestRiskGateURL` / `TestWaitPageReadyClassifiesRiskGate` /
+  `TestRiskGateNoteStopsTheStepWithoutAskingToSignIn` / `TestRiskGateDoesNotHoldTheSite`）。
+  A/B：摘掉闸页判定，用例必须红（实测红：wall 为空）。
+- **教训**：拿到「风控墙被当成登录墙」这种结论，要先在轨迹里找到**那一行**。
+  本次 31 个 step 文件 grep `login_wall` 零命中，真正把登录墙造出来的是模型自己的
+  收尾话术（`run-outcomes/*.json` 的 model_text）。
+  判别式在 `desktopReplyNeedsComputer`：「需要你/请你/请在/缺少」+「桌面/浏览器/页面」
+  +「登录/验证码/人机验证」→ login_wall。模型一旦这么写，srv 就接管桌面，
+  而接管在空白页上不会结束（见「修复一」）。
+
 ### 已知未修（本次范围外）
 
 - 账号自己的实例 `inst_aeb3d2f7` 也不在 srv 里，定时任务从 06:30 起一直 `instance not found`
   （与 Bot 5 无关）。
-- 更根本的一层没动：京东风控墙仍被 `corelib/browser` 归成 `login_wall`
-  （`navigate_ready.go` 的注释就写着「or risk-control wall. MaClawSrv maps it to failure
-  class login_wall」）。空白页自动交还只是让这种误判不再把桌面冻住，误判本身还在：
-  bot 仍会为一个「其实只要换条路」的风控页去请人登录。
+- ~~更根本的一层没动：京东风控墙仍被 `corelib/browser` 归成 `login_wall`~~ ——
+  2026-12-08 复审按线上轨迹取证后改正：闸页**根本没有**被归成 `login_wall`，
+  它是被归成「什么都没有」，模型因此反复导航，最后自己编出「请你登录」才变成登录墙。
+  已修：`risk_gate` wall（见上一节）。

@@ -165,7 +165,7 @@ func (s *BrowserAgentSession) navigate(url string) (*BrowserActionResult, error)
 	if rep, ok := s.session.waitPageReady(); ok {
 		s.session.noteChallengeRequest(url)
 		readyNote = rep.Note()
-		if rep.Wall == "rate_limit" {
+		if wallStampsTheSite(rep.Wall) {
 			s.rememberFrequencyDocument(url, rep.State.URL)
 		}
 		if reason, take := wallHandsPageOver(rep.Wall); take {

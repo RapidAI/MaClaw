@@ -31,6 +31,14 @@ import (
 // login or risk-control wall. MaClawSrv maps it to failure class login_wall.
 const LoginWallMarker = "[login_wall]"
 
+// RiskGateWall names a site gate the agent cannot pass: the site answered
+// with a risk-control or verification page instead of the content. It is
+// neither a sign-in form (there is nothing to type a password into) nor a
+// captcha the person can solve (the page offers nothing to click), so the
+// step stops and reports it. The desktop is NOT handed over: a takeover
+// that cannot be finished is what froze a bot desktop for hours.
+const RiskGateWall = "risk_gate"
+
 const (
 	navReadyTimeoutEnv = "MACLAW_BROWSER_NAV_READY_TIMEOUT"
 	navBlankWallEnv    = "MACLAW_BROWSER_BLANK_WALL"
@@ -260,6 +268,35 @@ func loginWallURL(raw string) string {
 	return ""
 }
 
+// riskGateURL reports a site gate that is not a sign-in: a risk-control
+// handler, a punishment page, a verification interstitial. The site put
+// this page up instead of the content the agent asked for.
+//
+// JD answers a datacenter IP with
+// cfe.m.jd.com/privatedomain/risk_handler/... — the page reads as ready
+// (readyState=complete), holds no interactive element and shows no sign-in
+// form, so nothing in the page says what it is; only the URL does. Before
+// this was a wall the agent got "probe once more before acting" and
+// navigated again and again until the site refused harder (bot
+// bot_d3130be30e9cbfac, run_b1974ca2, 2026-12-08: 31 steps and 42 minutes
+// on one refused search, then the agent asked the person to sign in).
+//
+// The tokens are deliberately narrow: a gate that is also a sign-in page
+// stays with loginWallURL, and a page that offers something to click is
+// left to the agent.
+func riskGateURL(raw string) string {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[i+3:]
+	}
+	for _, k := range []string{"risk_handler", "riskcontrol", "risk_control", "/risk/", "/x5sec/", "/punish/"} {
+		if strings.Contains(u, k) {
+			return k
+		}
+	}
+	return ""
+}
+
 // waitPageReadyOnce polls until complete+interactive, a wall, or timeout.
 func (s *Session) waitPageReadyOnce(timeout time.Duration) (PageReadyState, bool) {
 	deadline := time.Now().Add(timeout)
@@ -307,6 +344,14 @@ func (r NavReadyReport) Note() string {
 		fmt.Fprintf(&b, "\n%s %s: this is a sign-in page. Type the account name yourself. Call browser(action=\"submit_secret\", method, ref) for the password, email/SMS code, or authenticator code. method is password, otp, or authenticator. Do not pass the secret and do not ask for it in chat. A captcha, QR code, or passkey uses browser(action=\"request_takeover\").", LoginWallMarker, r.Wall)
 	} else if r.Wall == "rate_limit" {
 		b.WriteString("\n" + frequencyRefusalStopText(false))
+	} else if r.Wall == RiskGateWall {
+		// The site refused this browser. Every further request makes the
+		// refusal stricter, so the step stops here and reports. The words
+		// a sign-in would need (登录 / 验证码) stay out of this sentence on
+		// purpose: the agent must not come back with "please sign in",
+		// which MaClawSrv reads as a login wall and turns into a desktop
+		// takeover.
+		b.WriteString("\n[risk_gate] 站点没有给你要的内容，而是换成了风控/拦截页：这一页没有可交互的东西，也不是一个由人过一道就能继续的表单。不要刷新这一页，也不要反复导航这个站点（每个请求都会让风控更严）。把这一步停下来告诉用户：站点在风控，等限流过去再继续。")
 	} else if r.Wall != "" {
 		fmt.Fprintf(&b, "\n%s %s: this page needs the person (captcha/安全验证, or it stays blank). The person should take over the MaClaw preview. Do not reload or retry the check. Do not ask for a password or code in chat. After they finish, probe before the next click or type.", LoginWallMarker, r.Wall)
 	} else if !r.Ready {
@@ -385,6 +430,8 @@ func (s *Session) waitPageReady() (NavReadyReport, bool) {
 			rep.Wall = rep.State.Wall
 		case loginWallURL(rep.State.URL) != "":
 			rep.Wall = "login_url"
+		case riskGateURL(rep.State.URL) != "" && rep.State.Interactive == 0:
+			rep.Wall = RiskGateWall
 		case rep.State.Interactive == 0 && rep.State.TextLen < 20 && rep.Waited >= min(timeout, blankWall) && !localPageURL(rep.State.URL) && !rep.State.rawResource():
 			rep.Wall = "blank"
 		}
@@ -430,11 +477,26 @@ func wallHandsPageOver(wall string) (string, bool) {
 		return "captcha", true
 	case "blank":
 		return "attention", true
+	case RiskGateWall:
+		// A site gate has nothing for the person to solve: the page is not
+		// a form and the site does not let the person pass its risk check
+		// for the agent. Handing the preview over would hold the desktop
+		// with a step that can never finish.
+		return "", false
 	default:
 		// rate_limit has nothing for the person to solve. Handing the preview
 		// over would wait out the hold while the refusal stays on the page.
 		return "", false
 	}
+}
+
+// wallStampsTheSite says the refusal is a property of the whole site, so
+// the site is held for a while. A site gate is a property of one request:
+// m.jd.com served the mobile home page while search.jd.com was gated, and
+// holding the site would take the working path away with it (2026-12-08,
+// bot_d3130be30e9cbfac).
+func wallStampsTheSite(wall string) bool {
+	return wall == "rate_limit"
 }
 
 // frequencyRefusalTTL is how long a refused site stays refused. Another
