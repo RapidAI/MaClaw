@@ -235,4 +235,7 @@ func TestInstanceDeleteWaitsForTheServer(t *testing.T) {
 	if other := svc.httpClientFor(record{}, "/api/v1/instances/inst_alice", http.MethodPatch).Timeout; other == instanceDeleteTimeout {
 		t.Fatal("a patch of an instance must not wait for the delete timeout")
 	}
+	if other := svc.httpClientFor(record{}, "/api/v1/instances/inst_alice/bot-schedules", http.MethodDelete).Timeout; other == instanceDeleteTimeout {
+		t.Fatal("a schedule delete must not wait for the instance delete timeout")
+	}
 }

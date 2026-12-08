@@ -1491,6 +1491,14 @@ func (s *Service) httpClient(path string) *http.Client {
 	return s.httpClientFor(record{}, path, "")
 }
 
+// instancePathOnly reports whether the path addresses one instance and
+// nothing below it. The long delete timeout belongs to that one call: the
+// schedules under an instance are removed with a plain call.
+func instancePathOnly(path string) bool {
+	rest := strings.TrimPrefix(path, "/api/v1/instances/")
+	return rest != path && rest != "" && !strings.Contains(rest, "/")
+}
+
 // httpClientFor picks the client for one call. The method matters for the
 // delete of an instance: MaClawSrv stops the running turns before it removes
 // the instance, and that takes longer than the default client waits. A hub
@@ -1515,7 +1523,7 @@ func (s *Service) httpClientFor(rec record, path, method string) *http.Client {
 		// person saw "bot service is unavailable" (papers 2026-10-30).
 		return &http.Client{Timeout: demoSkillCallTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
-	if method == http.MethodDelete && strings.Contains(path, "/api/v1/instances/") {
+	if method == http.MethodDelete && instancePathOnly(path) {
 		return &http.Client{Timeout: instanceDeleteTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
 	if !strings.Contains(path, "/messages") {
