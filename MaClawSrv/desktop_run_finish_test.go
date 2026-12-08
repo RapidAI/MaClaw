@@ -13,6 +13,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 func finishRunSteps(t *testing.T, run string) {
@@ -450,7 +451,12 @@ func TestRunFinishFailureNamesTheUnblockCondition(t *testing.T) {
 		t.Fatalf("outcome %v", md)
 	}
 	got := md["send_to_user"]
-	if !strings.HasPrefix(got, "这一步没能做成") || !strings.Contains(got, "登录") || !strings.Contains(got, "你在这个桌面完成登录或验证") || !strings.Contains(got, "接着做") {
+	// 2026-12-08: the lead no longer opens with the stock 「这一步没能做成。」
+	// for every failure; a login blocker says so in its own words.
+	if strings.HasPrefix(got, "这一步没能做成") {
+		t.Fatalf("the stock lead is back: %q", got)
+	}
+	if !strings.Contains(got, "登录") || !strings.Contains(got, "你在这个桌面完成登录或验证") || !strings.Contains(got, "接着做") {
 		t.Fatalf("sentence %q", got)
 	}
 	if strings.Contains(got, "cdp") || strings.Contains(got, "{") {
@@ -477,7 +483,10 @@ func TestRunFinishFailureCarriesTheModelsDiagnosis(t *testing.T) {
 	}
 	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: diagnosis})
 	got := md["send_to_user"]
-	if !strings.HasPrefix(got, "这一步没能做成") {
+	if strings.HasPrefix(got, "这一步没能做成") {
+		t.Fatalf("the stock lead is back: %q", got)
+	}
+	if !strings.Contains(got, "没做成") && !strings.Contains(got, "卡在") && !strings.Contains(got, "没能") {
 		t.Fatalf("missing status lead: %q", got)
 	}
 	if !strings.Contains(got, "Windows 机器") || !strings.Contains(got, "22 端口") || !strings.Contains(got, "局域网 IP") {
@@ -595,11 +604,68 @@ func TestRunFinishContinuesWhenTheBotCanFixIt(t *testing.T) {
 	if again["outcome_next"] != "ask_user" || again["outcome_remediated"] != "true" {
 		t.Fatalf("second try %v", again)
 	}
-	if !strings.HasPrefix(got, "这一步没能做成") || !strings.Contains(got, "我自己试过处理") || !strings.Contains(got, "接手") {
+	if strings.HasPrefix(got, "这一步没能做成") {
+		t.Fatalf("the stock lead is back: %q", got)
+	}
+	if !strings.Contains(got, "我自己试过处理") || !strings.Contains(got, "接手") {
 		t.Fatalf("sentence %q", got)
 	}
 	if strings.Contains(got, "still") || strings.Contains(got, "{") {
 		t.Fatalf("raw leaked %q", got)
+	}
+}
+
+
+// 2026-12-08: every failure used to open with the same 「这一步没能做成。」,
+// so a thread of failures read like a form letter in front of the model's
+// own explanation. Each blocker now says so in its own words.
+func TestRunFinishFailureLeadWordingDiffersPerBlocker(t *testing.T) {
+	leads := map[string]string{}
+	for _, blocker := range []string{"login", "permission", "missing_info", "account", "computer", "resource", "payment_failed", "payment_unverified", "payment_canceled"} {
+		lead := desktopRunFailureLead(desktopRunFinish{Blocker: blocker})
+		if strings.Contains(lead, "这一步没能做成") {
+			t.Fatalf("%s still opens with the stock lead: %q", blocker, lead)
+		}
+		if lead == "" {
+			t.Fatalf("%s has no lead", blocker)
+		}
+		if prev, ok := leads[lead]; ok {
+			t.Fatalf("%s and %s share a lead: %q", blocker, prev, lead)
+		}
+		leads[lead] = blocker
+	}
+}
+
+// The Hub reads a finished run's sentence back to see whether it already
+// carries a receipt (it must not put a second "not done" line in front of
+// one). That check and this lead must not drift apart, so every lead this
+// package can write has to open with a word the Hub knows
+// (corelib/desktopbot).
+func TestRunFinishFailureLeadIsRecognizedByTheSharedContract(t *testing.T) {
+	for _, f := range []desktopRunFinish{
+		{Blocker: "login"},
+		{Blocker: "login", Handoff: true, Detail: "同一个卡点反复出现"},
+		{Blocker: "permission"},
+		{Blocker: "missing_info"},
+		{Blocker: "missing_info", Unblock: []string{"收货地址"}},
+		{Blocker: "account"},
+		{Blocker: "computer"},
+		{Blocker: "computer", Detail: "连接被拒绝"},
+		{Blocker: "computer", Handoff: true, Detail: "同一个卡点反复出现"},
+		{Blocker: "resource"},
+		{Blocker: "resource", Remediated: true},
+		{Blocker: "payment"},
+		{Blocker: "payment_failed"},
+		{Blocker: "payment_unverified"},
+		{Blocker: "payment_canceled"},
+		{},
+		{Unblock: []string{"收货地址"}},
+		{Remediated: true},
+	} {
+		lead := desktopRunFailureLead(f)
+		if !desktopbot.IsFailureLeadSentence(lead) {
+			t.Fatalf("lead the Hub cannot recognize: %q", lead)
+		}
 	}
 }
 

@@ -817,8 +817,20 @@ func sortDesktopDeliveries(items []DesktopTaskDelivery) {
 // from the middle would leave "分配", which then matches a different task.
 var desktopTaskQuestionPhrases = []string{
 	"查一下", "看一下", "怎么样", "怎样了", "如何了", "什么情况", "什么进度",
-	"完成了吗", "好了吗", "好了没", "做完了吗", "状态如何", "进度如何",
+	// The longer question comes first: the list is applied in order, and
+	// 「买好了吗」 holds 「好了吗」, so the shorter one would take half of it
+	// and leave 「买」 behind as the name of a task.
+	//
+	// 「可以了吗？」 is the question a person asks about a job that is
+	// already running (2026-12-08). It was not on this list, so the hint
+	// kept 「可以」 as the name of a task and the question answered a task
+	// that does not exist. These words are the question, not a name.
+	"完成了吗", "做完了吗", "可以了吗", "可以了没", "搞定了吗", "办好了吗",
+	"买好了吗", "买好了没", "买到了吗", "买到了没", "买到了吧", "下单了吗",
+	"下单了没", "货到了吗", "到了吗", "到了没", "还在吗", "还在跑", "怎么样了",
+	"好了吗", "好了没", "状态如何", "进度如何",
 	"what about", "how's", "how is", "status of", "progress of", "it going",
+	"is it done", "did it work", "any update",
 }
 
 var desktopTaskEdgePrefixes = []string{"那个", "这个"}
@@ -828,6 +840,10 @@ var desktopTaskEdgeSuffixes = []string{"状态", "进度", "status", "progress"}
 var desktopTaskGenericWords = map[string]struct{}{
 	"任务": {}, "结果": {}, "情况": {}, "状态": {}, "进度": {}, "那个": {}, "这个": {},
 	"现在": {}, "查询": {}, "看看": {}, "一下": {},
+	// 「可以了吗？」 leaves 「可以」 behind once the question word is gone.
+	// It is the question, not the name of a job (2026-12-08).
+	"可以": {}, "能": {}, "好了": {}, "做完": {}, "搞定": {}, "办好了": {},
+	"买到": {}, "买好": {}, "下单": {}, "到货": {},
 	"后台": {}, "在运行": {}, "在跑": {}, "跑着": {}, "运行": {},
 	"後台": {}, "在運行": {}, "跑著": {}, "運行": {},
 	"task": {}, "about": {}, "status": {}, "progress": {}, "the": {}, "a": {}, "an": {},

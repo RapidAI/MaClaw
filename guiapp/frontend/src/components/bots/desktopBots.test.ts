@@ -733,6 +733,23 @@ describe('desktop bots', () => {
         })?.notice).toBe('low');
     });
 
+
+    it('treats 可以了吗 as a status question, not a new job', () => {
+        // 2026-12-08: 「可以了吗？」 was handed to the worker as an order, and
+        // the bot answered about the pipeline instead of about the job it was
+        // running. A question about a running job stays a question.
+        expect(desktopBotLocalControl('可以了吗？')).toBe('status');
+        expect(desktopBotLocalControl('可以了吗')).toBe('status');
+        expect(desktopBotLocalControl('买好了吗？')).toBe('status');
+        expect(desktopBotLocalControl('下单了吗？')).toBe('status');
+        // The hint is what the server is asked about a job by name. A
+        // question that names none leaves it empty, so the server answers
+        // about the running jobs instead of about a task called 「可以」.
+        expect(desktopBotTaskHint('可以了吗？')).toBe('');
+        expect(desktopBotTaskHint('买好了吗？')).toBe('');
+        expect(desktopBotTaskHint('那个下载报表怎么样了')).toBe('下载报表');
+    });
+
     it('treats a generic how-is-it-going question as status and an exact stop as stop', () => {
         expect(desktopBotLocalControl('后台在运行吗？')).toBe('status');
         expect(desktopBotLocalControl('任务现在怎么样了')).toBe('status');

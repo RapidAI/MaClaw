@@ -186,9 +186,16 @@ func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) st
 	if meta != nil && strings.TrimSpace(meta["outcome_next"]) == "improve" {
 		return sentence
 	}
-	// A run-finish sentence already opens with what happened ("这一步没能
-	// 做成…"), so the one-line not-done prepend only repeats it.
-	if strings.Contains(sentence, "没能做成") {
+	// A run-finish sentence already opens with what happened ("登录这关
+	// 卡住了…", "这台电脑没能打开…"), so the one-line not-done prepend only
+	// repeats it. The old check was the literal 「没能做成」, which every
+	// failure used to open with; the wording now differs per blocker
+	// (2026-12-08), so the sentence is judged by the receipt's own opening
+	// words instead. Those words live in corelib/desktopbot
+	// (desktopbot.IsFailureLeadSentence) and MaClawSrv writes its lead from
+	// the same list: the Hub used to keep its own phrase list here, and
+	// every new blocker wording had to be copied into it by hand.
+	if desktopbot.IsFailureLeadSentence(sentence) {
 		return sentence
 	}
 	return line + "\n" + sentence

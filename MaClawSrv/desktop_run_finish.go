@@ -13,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // A finished run's user-visible message is this structure, not the model's
@@ -823,54 +824,63 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 	// and ask for nothing; kinds that need the person name the one action.
 	switch f.Blocker {
 	case "payment_failed":
-		return "购物失败：页面证据显示支付失败或订单已取消。你可以更换支付方式后让我重新下单。"
+		return desktopbot.FailureLeadPaymentFailed + "页面证据显示支付失败或订单已取消。你可以更换支付方式后让我重新下单。"
 	case "payment_unverified":
-		return "你确认过支付后，我没能从页面机械核验这次支付结果。请先在购物网站的「我的订单」里核对订单号、商品、地址与金额；如果要我在这个桌面继续打开订单页核对，请回复「核验支付结果」。"
+		return desktopbot.FailureLeadPaymentUnproven + "，我没能从页面机械核验这次支付结果。请先在购物网站的「我的订单」里核对订单号、商品、地址与金额；如果要我在这个桌面继续打开订单页核对，请回复「核验支付结果」。"
 	case "payment_canceled":
-		return "这笔支付已按你的取消停止，没有继续提交订单或付款。"
+		return desktopbot.FailureLeadPaymentCanceled + "停止，没有继续提交订单或付款。"
 	case "login":
 		if f.Handoff {
-			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我自己试过也过不去，需要你接手。请点「人类接管」，在这个桌面的浏览器里完成登录或验证；做完点「交还给 MBot」，我从这一页接着做。"
+			return desktopbot.FailureLeadLogin + "我过不去：" + desktopHandoffDetail(f) + "，需要你接手。请点「人类接管」，在这个桌面的浏览器里完成登录或验证；做完点「交还给 MBot」，我从这一页接着做。"
 		}
-		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
+		return desktopbot.FailureLeadLogin + "卡住了。你在这个桌面完成登录或验证，我就从这一页接着做。"
 	case "payment":
-		return "支付这一步还没有完成。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」。我会核对订单和支付结果，再继续后面的步骤。"
+		return desktopbot.FailureLeadPayment + "。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」。我会核对订单和支付结果，再继续后面的步骤。"
 	case "permission":
-		return "这一步没能做成，就差你确认一下。你确认之后我马上继续。"
+		return desktopbot.FailureLeadPermission + "。你确认之后我马上继续。"
 	case "missing_info":
 		if len(f.Unblock) > 0 && f.Unblock[0] != "你补充这一步缺少的信息" {
-			return "这一步没能做成，还差个信息：" + strings.Join(f.Unblock, "；") + "。你告诉我，我马上继续。"
+			return desktopbot.FailureLeadMissingInfo + "：" + strings.Join(f.Unblock, "；") + "。你告诉我，我马上继续。"
 		}
-		return "这一步没能做成，还差些信息。你补给我，我马上继续。"
+		return desktopbot.FailureLeadMissingMore + "。你补给我，我马上继续。"
 	case "account":
-		return "这一步没能做成，是账号的问题。你告诉我用哪个账号，我再继续。"
+		return desktopbot.FailureLeadAccount + "。你告诉我用哪个账号，我再继续。"
 	case "computer":
 		if f.Handoff {
-			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我换过做法还是不行，需要你接手。请点「人类接管」自己在这台电脑上把这一步做完；这台电脑实在起不来，就把它换到有桌面服务的节点，或改用云端电脑。"
+			return desktopbot.FailureLeadComputerHandoff + "：" + desktopHandoffDetail(f) + "，我换过做法还是不行，需要你接手。请点「人类接管」自己在这台电脑上把这一步做完；这台电脑实在起不来，就把它换到有桌面服务的节点，或改用云端电脑。"
 		}
 		if f.Detail != "" {
-			return "这一步没能做成，这台 Bot 的电脑没能打开：" + f.Detail + "。如果它刚才在重启，等一两分钟发「继续」我就接着做；一直这样就重启这台电脑，或把它换到有桌面服务的节点、改用云端电脑。"
+			return desktopbot.FailureLeadComputer + "没能打开：" + f.Detail + "。如果它刚才在重启，等一两分钟发「继续」我就接着做；一直这样就重启这台电脑，或把它换到有桌面服务的节点、改用云端电脑。"
 		}
-		return "这一步没能做成，这台 Bot 的电脑现在不可用。把它换到有桌面服务的节点，或改用云端电脑后再试。"
+		return desktopbot.FailureLeadComputer + "现在不可用。把它换到有桌面服务的节点，或改用云端电脑后再试。"
 	case "resource":
 		if desktopImprovementReady(f.Blocker, true, f.Remediated) {
-			return "这一步没能做成，条件还不具备。我自己换个做法再试，你不用管。"
+			return desktopbot.FailureLeadResource + "。我自己换个做法再试，你不用管。"
 		}
 		if f.Remediated {
-			return "这一步没能做成，我自己试过处理还是没成。要么换个做法，要么你接手这一步。"
+			return desktopbot.FailureLeadSelfRemediated + "还是没成。要么换个做法，要么你接手这一步。"
 		}
-		return "这一步没能做成，条件还不具备。要么换个做法，要么你接手这一步。"
+		return desktopbot.FailureLeadResource + "。要么换个做法，要么你接手这一步。"
 	}
+	// No known blocker: the sentence says what happened without a stock
+	// lead, so a failure never starts with the same words as the last one.
+	// (2026-12-08: every failure used to open with 「这一步没能做成。」, which
+	// read like a form letter in front of the model's own explanation.)
+	//
+	// The lead still opens with a known word (desktopbot.FailureLeadOpeners):
+	// the Hub reads a sentence back to see whether it already carries a
+	// receipt, and it cannot do that when the opening depends on the run.
 	var b strings.Builder
-	b.WriteString("这一步没能做成。")
 	if f.Blocker != "" {
-		b.WriteString("卡在" + desktopBlockerWords(f.Blocker) + "。")
+		b.WriteString(desktopbot.FailureLeadBlocker + desktopBlockerWords(f.Blocker) + "。")
+	} else {
+		b.WriteString(desktopbot.FailureLeadGeneric + "。")
 	}
 	if len(f.Unblock) > 0 {
 		b.WriteString(strings.Join(f.Unblock, "；") + "，之后我继续。")
 	}
 	if f.Remediated {
-		b.WriteString("我自己试过处理，没能解决。")
+		b.WriteString(desktopbot.FailureLeadSelfRemediated + "，没能解决。")
 	}
 	if suggestion := desktopFinishSuggestion(f); suggestion != "" && f.Blocker == "" && strings.TrimSpace(f.Report) == "" {
 		b.WriteString(suggestion + "。")

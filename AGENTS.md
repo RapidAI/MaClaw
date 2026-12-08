@@ -697,6 +697,70 @@
   认得罐头话、同一句不许说两遍）、`guiapp/frontend/src/components/layout/__tests__/
   bubaoReplyVoice.test.ts`（宿主句点名、不同的活说不同的话、排期点名）。
 
+## MBot 的回话：短问句是问，不是活 (guiapp + hub + corelib)
+
+2026-12-08 的截图事故：用户问「可以了吗？」（问的是 Bot 6 正在跑的京东买牛奶），
+MBot 回的是「开始按你原话做，先把这条"可以了吗？"作为提示词跑一遍看看效果。」——
+**用户问的是牛奶买到没有，bot 答的是自己怎么读这句话**。这句在 hub 的
+`bot_management:conv:...` 里带 `ack:true, understood:true, ackFor`，是宿主写的
+第一条回话（`guiapp/desktop_bot_ack.go` 的 accept/fallback 提示词生成），不是模型正文。
+
+- **根因是分类，不是措辞**：「可以了吗」被读成了**新任务**。它短、只问结果、不点
+  名任何活，而 `desktopBotUnderstandSystem` 的 status 定义只说「问某个任务怎么样」，
+  没说不点名的短问句。于是它成了 direct，用户的话被当成工单派给了桌面上真的去
+  跑了一遍。**改措辞治不了这个**——先把话读对，句自然就对了。
+- **status 的定义要包含不点名的短问句**（`guiapp/desktop_bot_understand.go` 的
+  `desktopBotUnderstandSystem`、`corelib/agentservice/bot_intake.go` 的
+  `botIntakeSystem`）：「可以了吗?」「好了吗?」「买好了吗?」「下单了吗?」问的都是
+  **正在跑的那件事**，把它们当活跑就是把一句问变成了第二件活。同一句里还交待了新活
+  的是新活，问句搭车。
+- **问句词表要按长度从长到短**（`guiapp/frontend/src/components/bots/desktopBots.ts`
+  的 `DESKTOP_BOT_QUESTION_PHRASES`、hub 侧 `desktopTaskQuestionPhrases`）：表是按
+  顺序替换的，「买好了吗」**含有**「好了吗」，短的先命中就只吃掉一半，剩下「买」
+  被当成任务名。长的必须在前。
+- **词表替换后剩下的也要是泛词**：「可以了吗」去掉问句词剩「可以」，它必须进
+  `DESKTOP_BOT_GENERIC` / `desktopTaskGenericWords`，否则「可以」被当成一件活的名字。
+- **提示词里不能留下可以照抄的句式**（AGENTS.md 上面的「布宝的回话」一节同一原则）：
+  旧的 fallback 规则是「say you are going with their exact words」，模型把它原样
+  写了出来。现在改成**点名禁止**这种说法（`no "as a prompt", "as a test", "run it
+  once"`），并且 Go 侧加了两道守门：`desktopBotMachinery` 拒掉讲机制的话
+  （「提示词」「按你原话」「作为测试」这类），`desktopBotEchoesQuestion` 拒掉
+  **把用户的问题加引号引回来**的句子（截图那句正是
+  `把这条"可以了吗？"作为提示词…`）。守门词表要**窄**：只列讲机制的字。
+  「我先跑一遍看看效果」是在说活，不是在讲机制，误杀等于丢掉一句人话。
+- **状态问句走服务器，不在前端截**（`DesktopBotWorkspace.test.tsx` 钉住）：前端
+  只把话原样发过去，服务器比前端更懂这个 bot 手上有哪些活。曾经在
+  `startTask` 里用 `desktopBotLocalControl(content) === 'status'` 拦下来自己查状态，
+  结果把「任务现在怎么样了」也从服务器路径上拿走了——那是对既有契约的破坏，已撤回。
+- **失败回执的开头也不能是同一句**（`MaClawSrv/desktop_run_finish.go` 的
+  `desktopRunFailureLead`）：原来每种卡点都以「这一步没能做成。」开头，线上有 39 处
+  这样的开头，它在模型写的真实原因前面，像一张表头。现在按卡点各说各话：登录 →
+  「登录这关卡住了」、电脑 → 「这台 Bot 的电脑现在不可用」、条件不足 → 「条件还不具备」、
+  缺信息 → 「还差个信息」、账号 → 「卡在账号上」。
+- **「这句已经自带未完成说明」不能靠一个字面量判断**（hub `desktop_task_outcome.go` 的
+  `desktopOutcomeSentence`）：它原来查 `strings.Contains(sentence, "没能做成")`，前缀一改
+  这个判断就失效了。因为模型在回执里写的那句可能只有「首页没打开。」那么短——那是模型的
+  话，不是回执，状态行还是要加在前面。**判据要是结构，不是某个词**。
+- **回执的开头词是两边共用的契约**（`corelib/desktopbot/fail_lead.go`）：
+  `FailureLeadOpeners` 是所有失败回执可能的开头（`登录这关`、`条件还不具备`、
+  `卡在`、`这一步没能推进`…），MaClawSrv 用这些常量**拼自己的回执**，
+  hub 用 `desktopbot.IsFailureLeadSentence` 读回一句是不是回执。**两边不能各写一份
+  词表**——hub 原来自己维护一份短语表，改一次措辞就得手动同步一次，漏一次就在回执
+  前面多一行状态行。判定按**每一行的开头**，不是全文包含：模型自己的解释接在回执
+  下面（`desktopAppendFailureReport`），而且支付成功时回执不在第一行
+  （「购物成功。」在前），全文包含会把模型的话也当成回执。
+  `MaClawSrv/desktop_run_finish_test.go` 的
+  `TestRunFinishFailureLeadIsRecognizedByTheSharedContract` 钉住这份契约：
+  MaClawSrv 能写出的每种回执都必须以共享词表里的词开头。
+- 测试：`guiapp/desktop_bot_status_question_test.go`（提示词把短问句算作 status）、
+  `guiapp/desktop_bot_ack_meta_test.go`（机械话不上屏、把问题引回来不上屏、
+  守门词表要窄、提示词不再教原话）、
+  `guiapp/frontend/src/components/bots/desktopBots.test.ts`（「可以了吗」是 status、
+  问句词表长词在前）、hub `desktop_task_outcome_test.go`（回执不加状态行、
+  模型短句仍加）、`MaClawSrv/desktop_run_finish_test.go`（各卡点措辞不重样、
+  每种回执都被共享契约认得）、`corelib/desktopbot/fail_lead_test.go`
+  （回执认得出、模型的话认不出）。
+
 ## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
 
 布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要

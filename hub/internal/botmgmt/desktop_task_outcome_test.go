@@ -150,6 +150,42 @@ func TestDesktopOutcomeSentenceShowsTheAskedQuestion(t *testing.T) {
 	}
 }
 
+
+// 2026-12-08: the not-done check used to look for the literal 「没能做成」,
+// which every failure used to open with. The wording now differs per
+// blocker, so the sentence is judged by the receipt's own phrases.
+func TestDesktopOutcomeSentenceSkipsTheLeadForAFailureReceipt(t *testing.T) {
+	receipts := []string{
+		"登录这关卡住了。你在这个桌面完成登录或验证，我就从这一页接着做。",
+		"登录这关我过不去：同一个卡点反复出现，需要你接手。请点「人类接管」，在这个桌面的浏览器里完成登录或验证；做完点「交还给 MBot」，我从这一页接着做。",
+		"条件还不具备。我自己换个做法再试，你不用管。",
+		"我自己试过处理还是没成。要么换个做法，要么你接手这一步。",
+		"这台 Bot 的电脑现在不可用。把它换到有桌面服务的节点，或改用云端电脑后再试。",
+		"这台 Bot 的电脑没能打开：连接被拒绝。",
+		"这台电脑我打不开：同一个卡点反复出现，我换过做法还是不行，需要你接手。",
+		"购物失败：页面证据显示支付失败或订单已取消。你可以更换支付方式后让我重新下单。",
+		"你确认过支付后，我没能从页面机械核验这次支付结果。",
+		"这笔支付已按你的取消停止，没有继续提交订单或付款。",
+		"支付这一步还没有完成。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付。",
+		"就差你确认一下。你确认之后我马上继续。",
+		"还差个信息：收货地址。你告诉我，我马上继续。",
+		"还差些信息。你补给我，我马上继续。",
+		"卡在账号上。你告诉我用哪个账号，我再继续。",
+		"卡在登录。",
+		"这一步没能推进。",
+	}
+	for _, receipt := range receipts {
+		if got := desktopOutcomeSentence("unverified", receipt, nil); got != receipt {
+			t.Fatalf("receipt %q gained a lead: %q", receipt, got)
+		}
+	}
+	// The model's own prose inside a receipt is short and does not carry the
+	// blocker and the next step, so the status lead still belongs in front.
+	if got := desktopOutcomeSentence("unverified", "首页没打开。", nil); got == "首页没打开。" {
+		t.Fatal("the status lead was dropped from a plain model sentence")
+	}
+}
+
 func TestSettleFinishedRunAgreesWithUndeliveredReceipt(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},

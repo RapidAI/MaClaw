@@ -151,7 +151,7 @@ kind:
 - reply: small talk, thanks, or an identity, with no desktop work.
 - ask: a fact only this person knows is missing, so the work cannot start; or which of several running jobs they mean to keep going on, when the earlier messages do not say which.
 - schedule: they want work at a later time or on a repeat, the work should keep happening, or they want that timer stopped. When it should keep happening and names no period, still use schedule and set interval_minutes to a period that fits that work. A job that is finished in one run is not schedule.
-- status: they ask how work is going or what it already produced. Do not invent the answer.
+- status: they ask how work is going or what it already produced. Do not invent the answer. A short question that only asks whether something is done is status, even when it names nothing at all ("可以了吗?", "好了吗?", "买好了吗?", "下单了吗?"): it asks about the work that is already running, and running those words as an order would start a second job out of a question. A message that also asks for new work is that new work.
 - new: an independent job, or anything you are not sure about.
 
 A complete new work order is new even when it resembles a running task. A different city, recipient, file, product, topic, or other target makes it another order unless the person explicitly corrects or redirects the earlier task (for example 改成/改为/换成/不是/不要, or clear words such as "instead"). Example: while "查询北京天气并生成 PDF" is running, "重庆天气，生成pdf" is kind new with run 0; "改成重庆" or "不要北京，查重庆" is change. When in doubt, choose new. The ack must not say 改成 or 改为 when kind is new.

@@ -162,14 +162,24 @@ const DESKTOP_BOT_STOP_PARTS = [
 // name, so the question is not answered from the generic live-run sentence.
 const DESKTOP_BOT_QUESTION_PHRASES = [
     '查一下', '看一下', '怎么样', '怎样了', '如何了', '什么情况', '什么进度',
-    '完成了吗', '好了吗', '好了没', '做完了吗', '状态如何', '进度如何',
+    // The longer question comes first: the list is applied in order, and
+    // 「买好了吗」 holds 「好了吗」, so the shorter one would take half of it
+    // and leave 「买」 behind as the name of a task.
+    '完成了吗', '做完了吗', '可以了吗', '可以了没', '搞定了吗', '办好了吗',
+    '买好了吗', '买好了没', '买到了吗', '买到了没', '买到了吧', '下单了吗',
+    '下单了没', '货到了吗', '到了吗', '到了没', '还在吗', '还在跑', '怎么样了',
+    '好了吗', '好了没', '状态如何', '进度如何',
     'what about', "how's", 'how is', 'status of', 'progress of', 'it going',
+    'is it done', 'did it work', 'any update',
 ];
 const DESKTOP_BOT_EDGE_PREFIXES = ['那个', '这个'];
 const DESKTOP_BOT_EDGE_SUFFIXES = ['状态', '进度', 'status', 'progress'];
 const DESKTOP_BOT_PARTICLES = new Set(['了', '的', '吗', '嗎', '呢', '啊', '呀', '吧']);
 const DESKTOP_BOT_GENERIC = [
     '任务', '结果', '情况', '状态', '进度', '那个', '这个', '现在', '查询', '看看', '一下',
+    // 「可以了吗？」 leaves 「可以」 behind once the question word is gone.
+    // It is the question, not the name of a job (2026-12-08).
+    '可以', '能', '好了', '做完', '搞定', '办好了', '买到', '买好', '下单', '到货',
     '后台', '在运行', '在跑', '跑着', '运行',
     '後台', '在運行', '跑著', '運行',
     'task', 'about', 'status', 'progress', 'the', 'a', 'an', 'it', 'is', 'my', 'this', 'that', 'going',

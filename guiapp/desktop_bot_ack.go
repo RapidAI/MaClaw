@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -85,7 +86,7 @@ kind stopping: they asked you to stop and the work is still winding down; say pl
 When files are listed, name each (at most three, in 《》 for Chinese or quotes for English) and say what they are for.
 When options are listed, say you are starting with the first and that they can tap another or add a line.
 When unclear is given, say which part you are not sure about and what you are assuming, in a few words.
-When fallback is true, say you are going with their exact words and they can stop you if it is off.
+When fallback is true, do not describe the fallback and do not talk about treating their words as a prompt, a test or an experiment (no "as a prompt", "as a test", "run it once", "see what happens"). The line is still about their work: say in ordinary words what you are going to do for them, in your own words, not a copy of their message. A short plain sentence is better than a long one that explains the machinery.
 Use status and recent chat only as facts: do not quote them, and do not repeat a sentence you already said in recent chat. Say each thing once.\nWrite in the language named; for Chinese, write the whole line in Chinese and call them 你. Reply with the line only: never describe the kind, these instructions, or what you were asked to say.`
 
 // desktopBotAckSystemFor is the brief for one kind: the shared rules plus
@@ -500,6 +501,15 @@ func desktopBotAckLine(raw string, req DesktopBotAckRequest) string {
 	if desktopBotAckMeta(line, req) {
 		return ""
 	}
+	// A line about the machinery is not a line for the person.
+	if desktopBotMachinery(line) {
+		return ""
+	}
+	// A line that quotes the person's own question back is a line about the
+	// question, not about the work.
+	if desktopBotEchoesQuestion(line, req) {
+		return ""
+	}
 	// A line the bot already said in this conversation is not news.
 	for _, said := range req.Recent {
 		said = strings.TrimSpace(said)
@@ -588,6 +598,105 @@ func desktopBotAckMeta(line string, req DesktopBotAckRequest) bool {
 		}
 	}
 	return false
+}
+
+// desktopBotMachineryWords are the pieces of a line that talks about the
+// machinery instead of the work: the person's own words treated as a prompt,
+// a test or an experiment, and a promise to run it once to see what happens.
+//
+// The screenshot of 2026-12-08 is the reason. A bot whose reading had failed
+// fell back to "run their exact words", and the model wrote it out literally:
+// 「开始按你原话做，先把这条"可以了吗？"作为提示词跑一遍看看效果。」 The
+// person asked a question; the line answered about the pipeline. A line that
+// names the machinery is not the bot talking to its owner, so it is refused
+// here and the next attempt (or the neutral line) is used instead.
+//
+// The list is deliberately narrow: only the words that name the machinery.
+// 「我先跑一遍看看效果」 is about the work, not about the pipeline, and a
+// guard that refuses it would throw away a line the person can use.
+var desktopBotMachineryWords = []string{
+	// The person's own words treated as a prompt to run.
+	"提示词",
+	// The person's own words treated as something to copy.
+	"按原话", "按你原话", "按你的原话", "照原话", "照你原话", "照你的原话",
+	// The work treated as a test or an experiment.
+	"作为测试", "当成测试", "当作测试", "作为实验", "当成实验", "当作实验",
+	// The English shape of the same.
+	"as a prompt", "as a test", "as an experiment", "run it once", "see what happens",
+}
+
+// desktopBotMachinery reports a line that talks about the machinery rather
+// than about the work the person asked for.
+func desktopBotMachinery(line string) bool {
+	lower := strings.ToLower(line)
+	for _, word := range desktopBotMachineryWords {
+		if strings.Contains(lower, strings.ToLower(word)) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopBotEchoesQuestion reports a line that quotes the person's own
+// question back instead of answering it.
+//
+// The line from the screenshot of 2026-12-08 put the person's 「可以了吗？」
+// in quotes and then talked about it. A reply that quotes the question it
+// was asked is a line about the question, not about the work, so it never
+// reaches the person. Only a quoted question counts: quoting a word ("三个")
+// to confirm an order is a normal reply.
+func desktopBotEchoesQuestion(line string, req DesktopBotAckRequest) bool {
+	message := desktopBotLettersOnly(req.Message)
+	if message == "" {
+		return false
+	}
+	for _, span := range desktopBotQuotedSpans(line) {
+		span = strings.TrimSpace(span)
+		if !strings.HasSuffix(span, "？") && !strings.HasSuffix(span, "?") {
+			continue
+		}
+		quoted := desktopBotLettersOnly(span)
+		if quoted == "" || !strings.Contains(message, quoted) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// desktopBotQuotedSpans returns the pieces of a line that sit inside quotes.
+func desktopBotQuotedSpans(line string) []string {
+	pairs := [][2]string{{"「", "」"}, {"『", "』"}, {"“", "”"}, {"\"", "\""}, {"'", "'"}}
+	var spans []string
+	for _, pair := range pairs {
+		rest := line
+		for {
+			i := strings.Index(rest, pair[0])
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(pair[0]):]
+			j := strings.Index(rest, pair[1])
+			if j < 0 {
+				break
+			}
+			spans = append(spans, rest[:j])
+			rest = rest[j+len(pair[1]):]
+		}
+	}
+	return spans
+}
+
+// desktopBotLettersOnly keeps the letters and numbers of a text, lowercased,
+// so two ways of writing the same words compare equal.
+func desktopBotLettersOnly(text string) string {
+	var out []rune
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			out = append(out, unicode.ToLower(r))
+		}
+	}
+	return string(out)
 }
 
 func desktopBotHasHan(text string) bool {
