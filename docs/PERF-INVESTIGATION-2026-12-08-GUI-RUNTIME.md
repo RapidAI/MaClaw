@@ -5,7 +5,7 @@
 **不在范围**：`MaClawSrv`、`hub`、`hubcenter`、`desktopd`、`datasrv` —— 这些是独立部署的二进制，与 GUI 进程生命周期不同；本次只做关联巡检，未做改动
 **基线**：
 - 调查起始基线 `git HEAD = ea55489e`
-- 撰写本文时 `HEAD = bc31d4cb`（用户在调查期间并行提交：`513f02eb` → `bc31d4cb` "chore(deploy): sync working tree before full deploy batch"）。**第一、二轮的 11 项优化已被该提交一并带入**，本文行号以撰写时的树为准。
+- 调查期间的提交推进：`ea55489e`（起始基线）→ `513f02eb` → `bc31d4cb`（deploy sync，**把第一、二轮的 11 项优化一并带入**）→ `533c79e3`（第四轮：Qwen4 推理控制修复）→ `5dcae8f5`（第四轮：性能项 + 本报告）。本文行号以 `5dcae8f5` 为准。
 - 工作树另有用户在 `corelib/llm/*`、`corelib/reasoning_controls.go` 的并行改动，本次未触碰。
 
 ---
@@ -203,7 +203,7 @@
 
 **这条是本轮最有价值的产出：一个看似成立、但复审后不成立的优化。** 在"不能影响功能"的硬约束下，收益为负的改动应当回退，而不是保留。
 
-**提交状态提示（重要）**：`bc31d4cb` 是在回退**之前**的工作树上打包的，因此它包含的是回退前的自适应定时器版本。本文撰写时已在工作树中重新回退（`git restore --source=513f02eb --worktree -- guiapp/agent_browser_stage.go guiapp/agent_browser_stage_test.go`），**该回退尚未提交**——需要纳入下一次提交才会真正生效。
+**提交状态**：`bc31d4cb`（deploy sync）是在回退**之前**的工作树上打包的，因此那个提交里仍是自适应定时器版本。回退已在 `5dcae8f5` 中落地（`guiapp/agent_browser_stage.go` 恢复为 `time.NewTicker(200 * time.Millisecond)`，`TestAgentBrowserStagePacing` 一并移除），**已随本次推送生效**。
 
 ### 5.4 前端剩余轮询全量盘点（结论：均非热点）
 
