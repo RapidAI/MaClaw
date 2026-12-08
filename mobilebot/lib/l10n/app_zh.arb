@@ -1137,15 +1137,6 @@
 },
   "asstEngineLocal": "本地识别",
 
-  "asstToolCalled": "调用 {name}",
-  "@asstToolCalled": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "asstThinkingTitle": "思考过程",
   "asstSpeakSources": "根据 {sources} 的报道，",
   "@asstSpeakSources": {
     "placeholders": {

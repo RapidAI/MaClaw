@@ -194,12 +194,16 @@ class _FakeTurnSource implements AssistantTurnSource {
       );
     }
     // The fake job keeps running until it is stopped.
-    return AgentJob(
-      jobId: jobId,
-      status: 'running',
-      message: 'running',
-      progress: jobProgress,
-    );
+    //
+    // It is built through the real parser, so a Hub that reports a trace
+    // really travels the wire path the phone uses — and the phone can be
+    // seen to ignore it.
+    return AgentJob.fromJson({
+      'job_id': jobId,
+      'status': 'running',
+      'message': 'running',
+      'thinking': jobProgress,
+    });
   }
 
   @override
@@ -503,8 +507,10 @@ void main() {
     await tester.tap(find.textContaining('来源'));
     await tester.pump();
     expect(find.text('天气实况'), findsOneWidget);
-    // The tool process stays behind the answer, folded away.
-    expect(find.text('思考过程'), findsOneWidget);
+    // The tool process is not on the page at all: the person asked for
+    // the answer, not for a log of how it was produced.
+    expect(find.text('思考过程'), findsNothing);
+    expect(find.text('调用 web_search'), findsNothing);
   });
 
   testWidgets('an answer without sources says it did not go online', (
@@ -549,7 +555,8 @@ void main() {
     // The Hub already started the turn, so the job fallback must not ask
     // the same question a second time.
     expect(source.jobCalls, 0);
-    expect(find.text('思考过程'), findsOneWidget);
+    // The step the Hub reported is not on the page.
+    expect(find.text('调用 web_search'), findsNothing);
   });
 
   testWidgets('a stream that breaks before any text falls back to the job', (
@@ -1476,6 +1483,10 @@ void main() {
 
     // The first line is on screen while the rest is still being written.
     expect(find.textContaining('已经在写了'), findsOneWidget);
+    // The wait says it is waiting, in one line. The spinner beside it is
+    // the whole affordance: no step list, no expander.
+    expect(find.text('思考中'), findsOneWidget);
+    expect(find.text('思考过程'), findsNothing);
 
     hold.complete();
     await tester.pump(const Duration(milliseconds: 20));
@@ -1778,7 +1789,7 @@ void main() {
     await drainTimers(tester);
   });
 
-  testWidgets('the background card shows what the task is doing', (
+  testWidgets('the background card names the question, not the steps', (
     tester,
   ) async {
     AssistantScreen.debugBackgroundAfter = const Duration(milliseconds: 100);
@@ -1796,9 +1807,10 @@ void main() {
     await ask(tester, '一个长问题');
     await tester.pump(const Duration(milliseconds: 200));
 
-    // The trace the turn produced is on the card: what it is doing is
-    // visible, not just that it runs.
-    expect(find.text('调用 web_search'), findsOneWidget);
+    // The card says which question is running and that it runs. The steps
+    // it took are not on the page: the answer is what was asked for.
+    expect(find.text('一个长问题'), findsWidgets);
+    expect(find.text('调用 web_search'), findsNothing);
 
     hold.complete();
     await tester.pump(const Duration(milliseconds: 20));
@@ -1806,7 +1818,7 @@ void main() {
     await drainTimers(tester);
   });
 
-  testWidgets('a background job shows the trace the Hub sends', (
+  testWidgets('a background job does not show the trace the Hub sends', (
     tester,
   ) async {
     final gate = Completer<void>();
@@ -1825,7 +1837,10 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pump();
 
-    expect(find.text('调用 web_search'), findsOneWidget);
+    // The Hub still sends its trace; the phone does not put it on the page.
+    expect(find.text('调用 web_search'), findsNothing);
+    // The status of the job is what the card shows.
+    expect(find.text('进行中'), findsOneWidget);
 
     await tester.tap(find.text('取消').first);
     await tester.pump();
@@ -1914,7 +1929,7 @@ void main() {
     await drainTimers(tester);
   });
 
-  testWidgets('the pushed job event shows the trace of the job', (
+  testWidgets('the pushed job event does not show the trace of the job', (
     tester,
   ) async {
     final gate = Completer<void>();
@@ -1948,8 +1963,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    // The card shows what the Hub is doing, without waiting for a poll.
-    expect(find.text('推送过来的轨迹'), findsOneWidget);
+    // The push still lands the status without waiting for a poll, but the
+    // trace it carries stays off the page.
+    expect(find.text('推送过来的轨迹'), findsNothing);
+    expect(find.text('进行中'), findsOneWidget);
 
     await tester.tap(find.text('取消').first);
     await tester.pump();

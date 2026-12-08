@@ -720,15 +720,6 @@
 },
   "asstEngineLocal": "本地識別",
 
-  "asstToolCalled": "呼叫 {name}",
-  "@asstToolCalled": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "asstThinkingTitle": "思考過程",
   "asstSpeakSources": "根據 {sources} 的報道，",
   "@asstSpeakSources": {
     "placeholders": {

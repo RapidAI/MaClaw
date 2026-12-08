@@ -1116,15 +1116,6 @@
 },
   "asstEngineLocal": "Орон локал танилгаа",
 
-  "asstToolCalled": "{name} дуудлага",
-  "@asstToolCalled": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "asstThinkingTitle": "Бодолт",
   "asstSpeakSources": "{sources}-оос медүӔлсӔн.",
   "@asstSpeakSources": {
     "placeholders": {

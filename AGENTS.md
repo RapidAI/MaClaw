@@ -3127,6 +3127,26 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   the attention reason is an `IgnorePointer` pill on top, and the page runs
   `SystemUiMode.immersiveSticky` (restore `edgeToEdge` + portrait on
   dispose). Keep the `_noComputer` AppBar scaffold.
+- The assistant tab shows the RESULT, not the agent's work process
+  (2026-12-08). The phone asked for the same shape as the desktop Bot
+  workspace: the person's command, one answer, done — no tool log, no
+  "思考过程" expander, no live step lines. The Hub still SENDS the trace
+  (`/api/mobile/search` streams `tool_call`/`tool_result`, a job status
+  carries `thinking`), and the SSE layer still parses it — that is the wire
+  contract and `assistant_sse_test.dart` pins it. The SCREEN is what
+  ignores it: `_ToolSteps`/`_ThinkingTrace` are gone from
+  `assistant_screen.dart`, and so are `AgentJob.progress`,
+  `_Msg.thinking`, `_AssistantTask.thinking` and the l10n keys
+  `asstToolCalled`/`asstThinkingTitle`. A running turn shows a spinner
+  and 「思考中」 only; the answer arrives under it. The sources block
+  (「已联网检索 · N 个来源」) and the 「未联网，仅基于模型知识」 note STAY:
+  they say where the ANSWER came from, which is the result, not the
+  process. Do not reintroduce the trace on the phone — if a future surface
+  wants it, the Hub frames are still there. Tests pin the contract by
+  asserting the ABSENCE of the trace while the fake still delivers one
+  (`_FakeTurnSource.getJob` builds the running job through
+  `AgentJob.fromJson` with a `thinking` list, so the real wire path is
+  exercised).
 - CI: `.github/workflows/mobilebot.yml` (PR/push checks + debug APK artifact);
   `.github/workflows/main.yml` `build-android` job ships signed
   `MaclawGo.apk` into tagged Releases — needs secrets

@@ -1116,15 +1116,6 @@
 },
   "asstEngineLocal": "On-device recognition",
 
-  "asstToolCalled": "Called {name}",
-  "@asstToolCalled": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "asstThinkingTitle": "Thinking",
   "asstSpeakSources": "According to {sources}, ",
   "@asstSpeakSources": {
     "placeholders": {

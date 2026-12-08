@@ -317,8 +317,10 @@ func TestMobileAgentJobProgressStaysNumeric(t *testing.T) {
 	}
 }
 
-// The push has to carry the trace: the phone shows it on the task card,
-// and a push without it would leave the card waiting for the next poll.
+// The push has to carry the trace, and the status endpoint carries the
+// same thing: a client that reads the trace learns about it from either
+// one, so the two must agree. The phone's assistant tab reads neither —
+// it shows the result only — but the wire contract stays.
 func TestMobileAgentJobRealtimePayloadCarriesTheTrace(t *testing.T) {
 	running := mobileAgentJobRealtimePayload(mobileAgentJobRecord{
 		JobID:    "job-realtime-running",
@@ -339,8 +341,8 @@ func TestMobileAgentJobRealtimePayloadCarriesTheTrace(t *testing.T) {
 		t.Fatalf("the status payload leaked thinking")
 	}
 
-	// The push still carries it when the job is done: the card shows how
-	// the answer came about, and the phone reads it before the answer.
+	// The push still carries it when the job is done: the trace says how
+	// the answer came about, and it reaches the client before the answer.
 	done := mobileAgentJobRealtimePayload(mobileAgentJobRecord{
 		JobID:    "job-realtime-ready",
 		Status:   mobileAgentJobStatusReady,

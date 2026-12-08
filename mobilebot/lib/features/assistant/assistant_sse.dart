@@ -151,8 +151,11 @@ final class AssistantDone extends AssistantEvent {
   final String answer;
   final List<SearchSource> citations;
 
-  /// Every tool step of the turn, in order. The screen prefers the live
-  /// events and only falls back to this list.
+  /// Every tool step of the turn, in order.
+  ///
+  /// The wire carries it, the phone does not show it: the assistant tab
+  /// shows the result only. It stays parsed so the contract does not move
+  /// when a client wants the process back.
   final List<AssistantToolStep> steps;
 }
 

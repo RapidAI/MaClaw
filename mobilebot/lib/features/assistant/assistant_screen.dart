@@ -53,12 +53,6 @@ class _Msg {
   /// nothing to retry: the bubble says the turn was stopped.
   bool cancelled = false;
 
-  /// Live thinking trace while the job runs (`progress` from the job status):
-  /// one short line per tool step. The answer replaces it, so it is cleared —
-  /// not kept — once the reply lands: the person asked for the result, not a
-  /// log of how it was produced.
-  List<String> thinking = const [];
-
   /// The sources the answer came from. Empty means the turn did not reach
   /// the web, and the UI says so instead of leaving the person to guess.
   List<SearchSource> sources;
@@ -670,16 +664,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       unawaited(_landJobTask(task));
       return;
     }
-    final trace = event.task['thinking'];
     setState(() {
       if (status.isNotEmpty) task.status = status;
-      if (trace is List) {
-        final lines = [
-          for (final line in trace)
-            if (line is String && line.trim().isNotEmpty) line,
-        ];
-        if (lines.isNotEmpty) task.thinking = lines;
-      }
     });
   }
 
@@ -777,7 +763,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       }
       setState(() {
         task.status = job.status;
-        task.thinking = job.progress;
       });
     }
   }
@@ -895,9 +880,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       ..status = 'running'
       ..handle = handle;
     handle.task = task;
-    // The steps the turn already took are on the card: what it is doing
-    // is visible, not just that it runs.
-    task.thinking = handle.msg.thinking;
     setState(() {
       // The answer has a place of its own in the conversation: the card
       // carries it until it is done.
@@ -1060,7 +1042,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   ///
   /// The Hub pushes the answer while it is written, so the first word lands
   /// on screen right away instead of after the whole answer is done. The
-  /// tool steps and the sources arrive on the same stream.
+  /// sources arrive on the same stream; the tool frames arrive too and are
+  /// deliberately ignored — see [_applyEvent].
   Future<void> _runTurn(
     AssistantTurnSource api,
     _TurnHandle handle,
@@ -1150,8 +1133,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     handle.sawAnything = true;
     if (event is AssistantMeta) {
       setState(() => pending.sources = event.citations);
-    } else if (event is AssistantToolCall) {
-      _appendStep(handle, event.name);
     } else if (event is AssistantDelta) {
       if (handle.task != null) {
         // The turn moved to the background: its answer is not on the
@@ -1169,12 +1150,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         pending.pending = false;
         if (event.answer.trim().isNotEmpty) pending.text = event.answer;
         if (event.citations.isNotEmpty) pending.sources = event.citations;
-        if (pending.thinking.isEmpty) {
-          pending.thinking = [
-            for (final step in event.steps)
-              context.S.asstToolCalled(step.name),
-          ];
-        }
       });
     } else if (event is AssistantError) {
       setState(() {
@@ -1229,14 +1204,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       if (handle.stopped) return;
       job = await api.getJob(job.jobId);
       if (!mounted || !pending.pending) break;
-      if (job.progress.isNotEmpty &&
-          !_sameLines(pending.thinking, job.progress)) {
-        setState(() {
-          pending.thinking = job.progress;
-          final task = handle.task;
-          if (task != null) task.thinking = job.progress;
-        });
-      }
     }
     if (!mounted) return;
     if (handle.stopped) return;
@@ -1254,28 +1221,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       }
     });
     if (!pending.failed) _speakOnce(pending);
-  }
-
-  /// One tool step, appended to the trace. The raw tool output is noise on
-  /// a phone: the step line already says which tool ran.
-  void _appendStep(_TurnHandle handle, String name) {
-    if (name.isEmpty) return;
-    setState(() {
-      final line = context.S.asstToolCalled(name);
-      handle.msg.thinking = [...handle.msg.thinking, line];
-      // A turn that moved to the background shows its trace on the card.
-      final task = handle.task;
-      if (task != null) task.thinking = handle.msg.thinking;
-    });
-  }
-
-  /// 轮询回来的进度只在变化时 setState，避免每 1.6 秒重建整页。
-  static bool _sameLines(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
   }
 
   void _retry(_Msg failed) {
@@ -2185,6 +2130,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
+                // The turn runs, but how it runs is not what was asked for:
+                // the spinner says it is working, the answer below is the
+                // result. No tool log sits between the two.
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -2196,10 +2144,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     ),
-                    if (m.thinking.isNotEmpty) ...[
-                      const SizedBox(width: AppSpacing.sm),
-                      Flexible(child: _ThinkingTrace(lines: m.thinking)),
-                    ],
+                    const SizedBox(width: AppSpacing.sm),
+                    Flexible(
+                      child: Text(
+                        context.S.rtThinkingStreaming,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
                 // The answer while it is written: the person reads the
@@ -2229,10 +2182,6 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           else ...[
             if (m.text.isNotEmpty)
               MermaidMarkdown(data: m.text, selectable: true),
-            if (m.thinking.isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.sm),
-              _ToolSteps(lines: m.thinking),
-            ],
             if (m.sources.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.sm),
               CitationBlock(
@@ -2327,9 +2276,6 @@ class _AssistantTask {
   /// The live status of the job.
   String status = 'queued';
 
-  /// The live thinking trace of the job.
-  List<String> thinking = const [];
-
   /// Whether the task is still waiting for its turn on the Hub.
   bool get isQueued => status.toLowerCase() == 'queued';
 
@@ -2373,9 +2319,8 @@ class _TaskStrip extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
                 child: Row(
-                  // The card grew a trace under the status: the action
-                  // belongs to the top of the card, not to the middle
-                  // of everything it says.
+                  // The action belongs to the top of the card: the card
+                  // names the question and its state, and nothing else.
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Padding(
@@ -2411,12 +2356,6 @@ class _TaskStrip extends StatelessWidget {
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
-                          // What the task is doing: the trace the Hub
-                          // sends while it runs.
-                          if (task.thinking.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            _ThinkingTrace(lines: task.thinking),
-                          ],
                         ],
                       ),
                     ),
@@ -2426,110 +2365,6 @@ class _TaskStrip extends StatelessWidget {
                     ),
                   ],
                 ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// 回答落地后的工具过程：折叠起来的一行，展开看每一步。
-/// 等待期间用的是 _ThinkingTrace（滚动的实时列表）。
-class _ToolSteps extends StatelessWidget {
-  const _ToolSteps({required this.lines});
-
-  final List<String> lines;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Theme(
-      data: theme.copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        dense: true,
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: EdgeInsets.zero,
-        shape: const Border(),
-        collapsedShape: const Border(),
-        leading: Icon(
-          Icons.psychology_outlined,
-          size: 14,
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-        title: Text(
-          context.S.asstThinkingTitle,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        children: [
-          for (final line in lines)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                line,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 等待期间的思考过程：一条浅色竖线上滚动的步骤行，最后一行高亮。
-/// 结果一落地这一块整个撤掉（调用方把 thinking 清空），不留日志。
-class _ThinkingTrace extends StatelessWidget {
-  const _ThinkingTrace({required this.lines});
-
-  final List<String> lines;
-
-  /// 同时显示的行数：再多就只保留末尾，避免气泡撑满整屏。
-  static const _visible = 3;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final shown = lines.length > _visible
-        ? lines.sublist(lines.length - _visible)
-        : lines;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.psychology_outlined,
-              size: 13,
-              color: scheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              context.S.rtThinkingStreaming,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.primary,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        for (var i = 0; i < shown.length; i++)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              shown[i],
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: i == shown.length - 1
-                    ? scheme.onSurface
-                    : scheme.onSurfaceVariant,
               ),
             ),
           ),

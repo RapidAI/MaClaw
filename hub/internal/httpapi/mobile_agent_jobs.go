@@ -76,9 +76,11 @@ type mobileAgentJobRecord struct {
 	Message         string
 	RequestID       string
 	// Progress is the live thinking trace while the job runs: one short line
-	// per tool call and per reasoning fragment. The phone polls the status
-	// endpoint and shows these under "thinking"; the finished answer replaces
-	// them in the UI.
+	// per tool call and per reasoning fragment. It travels to the client under
+	// "thinking" while the job runs. The phone's assistant tab shows the
+	// result only and ignores it, but the field stays on the wire: it is the
+	// contract, and a client that wants the process back must not have to
+	// ask the Hub for it.
 	Progress  []string
 	Reasoning strings.Builder
 	// Auth material to re-issue Hub LLM calls as the viewer (not returned to clients).
@@ -340,9 +342,10 @@ func mobileAgentJobList(w http.ResponseWriter, ownerID, tenantID string) {
 
 // mobileAgentJobRealtimePayload is the job payload with the live trace.
 //
-// The status endpoint carries the same thing while the job runs: the
-// phone shows the trace on the task card, so the push has to carry it
-// too — otherwise the card only learns about it when it polls.
+// The status endpoint carries the same thing while the job runs, so the
+// push and the poll agree: a client that reads the trace learns about it
+// from either one. The phone's assistant tab reads neither — it shows the
+// result only — but the payload stays the same for every client.
 func mobileAgentJobRealtimePayload(job mobileAgentJobRecord) map[string]any {
 	payload := mobileAgentJobPayload(job)
 	if len(job.Progress) > 0 {
@@ -578,8 +581,8 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 		return
 	}
 
-	// Progress writer: the phone shows this as the thinking process while the
-	// job runs. Lines stay short — this is a live trace, not a log file.
+	// Progress writer: the trace the client sees while the job runs. Lines
+	// stay short — this is a live trace, not a log file.
 	emit := func(event string, data map[string]any) {
 		if jobID == "" {
 			return
@@ -661,7 +664,7 @@ func mobileRunAgentBotJob(ctx context.Context, jobID string, principal *auth.Vie
 		return
 	}
 	name := mobileBotName(bot)
-	// The phone shows this line while the bot works. It says who is
+	// The client sees this line while the bot works. It says who is
 	// working, which is the only thing the person can wait for.
 	mobileAgentJobAppendProgress(jobID, "→ "+name)
 	answer, runErr := mobileBotRun(ctx, runner, principal, bot.ID, job.Query, job.ClientMessageID)
@@ -895,7 +898,7 @@ func mobileAgentProgressLine(event string, data map[string]any) string {
 	return ""
 }
 
-// mobileAgentProgressLimit caps the trace a job keeps. The phone shows the
+// mobileAgentProgressLimit caps the trace a job keeps. A client sees the
 // tail; the point is what the agent is doing now, not a transcript.
 const mobileAgentProgressLimit = 40
 
