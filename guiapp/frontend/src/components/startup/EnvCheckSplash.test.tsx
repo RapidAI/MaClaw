@@ -3,11 +3,13 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EnvCheckSplash } from './EnvCheckSplash';
+import { resetBootIntroClockForTests } from './hideBootSplash';
 import { translations } from '../../i18n/appTranslations';
 
 afterEach(() => {
     cleanup();
     document.getElementById('maclaw-boot-splash')?.remove();
+    resetBootIntroClockForTests();
 });
 
 function renderSplash(overrides: Partial<ComponentProps<typeof EnvCheckSplash>> = {}) {
@@ -31,19 +33,64 @@ function renderSplash(overrides: Partial<ComponentProps<typeof EnvCheckSplash>> 
 }
 
 describe('EnvCheckSplash', () => {
-    it('renders the MaClaw mark, preparing copy, and green progress track', () => {
+    it('plays the brand title above the preparing copy and progress track', () => {
         renderSplash();
 
-        expect(screen.getByRole('img', { name: /MaClaw/i })).toBeTruthy();
+        const intro = screen.getByLabelText('MaClaw');
+        expect(intro.tagName).toBe('VIDEO');
+        expect(intro.getAttribute('src')).toMatch(/maclaw-open/);
+        // The clip loops through the 'ended' event, not the native loop
+        // attribute: the end of the first pass is what the startup waits on.
+        expect(intro.hasAttribute('loop')).toBe(false);
         expect(screen.getByRole('heading', { name: '环境准备中' })).toBeTruthy();
         expect(screen.getByText('正在准备运行环境，请稍候，完成后自动进入主界面。')).toBeTruthy();
         expect(screen.getByRole('status').textContent).toBe('Preparing runtime...');
         expect(document.querySelector('.app-loading-progress__bar')).toBeTruthy();
         expect(document.querySelector('.app-loading-card')).toBeTruthy();
         expect(document.querySelector('.app-loading-backdrop')).toBeTruthy();
-        const mark = screen.getByRole('img', { name: /MaClaw/i }) as HTMLImageElement;
-        expect(mark.getAttribute('width')).toBe('192');
-        expect(mark.getAttribute('height')).toBe('220');
+        expect(document.querySelector('.app-loading-mascot video')).toBe(intro);
+    });
+
+    it('does not restart the title when a click lands on the held last frame', () => {
+        renderSplash();
+        const intro = screen.getByLabelText('MaClaw') as HTMLVideoElement;
+        Object.defineProperty(intro, 'duration', { configurable: true, get: () => 7 });
+        Object.defineProperty(intro, 'ended', { configurable: true, get: () => true });
+        intro.muted = true;
+        intro.currentTime = 7;
+        const play = vi.fn(() => Promise.resolve());
+        intro.play = play;
+        fireEvent.click(intro);
+        expect(intro.muted).toBe(false);
+        expect(play).not.toHaveBeenCalled();
+    });
+
+    it('loops the brand title when a pass ends', () => {
+        renderSplash();
+        const intro = screen.getByLabelText('MaClaw') as HTMLVideoElement;
+        Object.defineProperty(intro, 'duration', { configurable: true, get: () => 7 });
+        intro.currentTime = 7;
+        const play = vi.fn(() => Promise.resolve());
+        intro.play = play;
+
+        fireEvent.ended(intro);
+
+        expect(intro.currentTime).toBe(0);
+        expect(play).toHaveBeenCalledOnce();
+        // The sting plays once; the rest of the loop is quiet.
+        expect(intro.muted).toBe(true);
+    });
+
+    it('falls back to the mark when the clip cannot be decoded', () => {
+        renderSplash();
+        const intro = screen.getByLabelText('MaClaw');
+        expect(intro.tagName).toBe('VIDEO');
+
+        fireEvent.error(intro);
+
+        expect(document.querySelector('.app-loading-mascot video')).toBeNull();
+        expect(document.querySelector('.app-loading-mascot img')).toBeTruthy();
+        expect(document.querySelector('.app-loading-mascot')?.getAttribute('data-intro-failed')).toBe('true');
     });
 
     it('fills the compact window with large Node, Git, and Python runtime tiles', () => {

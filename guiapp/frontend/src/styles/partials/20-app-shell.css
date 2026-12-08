@@ -1347,15 +1347,18 @@
 
 .app-loading-mascot {
     flex: 0 0 auto;
-    width: 148px;
+    width: min(100%, 640px, calc(42vh * 16 / 9));
     height: auto;
-    aspect-ratio: 192 / 220;
+    aspect-ratio: 16 / 9;
     margin: 0 0 2px;
+    overflow: hidden;
+    border-radius: 14px;
+    background: #070b14;
     pointer-events: none;
 }
 
 .app-loading-card--logs .app-loading-mascot {
-    width: 88px;
+    width: min(100%, 240px);
 }
 
 .app-loading-mascot__mark {
@@ -1363,6 +1366,19 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #070b14;
+    /* The clip takes clicks so the viewer can turn the sound back on after
+       the first pass muted the loop. The container stays click-through, so
+       the card behind it is never blocked. */
+    pointer-events: auto;
+}
+
+/* The clip cannot be decoded: the mark takes its place, so the box keeps
+   the mark's proportions instead of an empty 16:9 frame. */
+.app-loading-mascot[data-intro-failed='true'] {
+    width: min(100%, 240px);
+    aspect-ratio: 192 / 220;
+    background: transparent;
 }
 
 .app-loading-title {

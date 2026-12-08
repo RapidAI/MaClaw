@@ -3164,15 +3164,18 @@ body {
 
 .app-loading-mascot {
     flex: 0 0 auto;
-    width: 148px;
+    width: min(100%, 640px, calc(42vh * 16 / 9));
     height: auto;
-    aspect-ratio: 192 / 220;
+    aspect-ratio: 16 / 9;
     margin: 0 0 2px;
+    overflow: hidden;
+    border-radius: 14px;
+    background: #070b14;
     pointer-events: none;
 }
 
 .app-loading-card--logs .app-loading-mascot {
-    width: 88px;
+    width: min(100%, 240px);
 }
 
 .app-loading-mascot__mark {
@@ -3180,6 +3183,19 @@ body {
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #070b14;
+    /* The clip takes clicks so the viewer can turn the sound back on after
+       the first pass muted the loop. The container stays click-through, so
+       the card behind it is never blocked. */
+    pointer-events: auto;
+}
+
+/* The clip cannot be decoded: the mark takes its place, so the box keeps
+   the mark's proportions instead of an empty 16:9 frame. */
+.app-loading-mascot[data-intro-failed='true'] {
+    width: min(100%, 240px);
+    aspect-ratio: 192 / 220;
+    background: transparent;
 }
 
 .app-loading-title {
@@ -28201,6 +28217,26 @@ button.tbk-pill {
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
+/* One model round of a coding trail: the purpose line the model wrote, one
+   aggregate line with the round's counts, and the rows behind it. The round
+   replaces the flat list of tool calls: the reader sees what the round did
+   first and opens the rows only when they need them. */
+.caps-process-round { margin: 0 0 2px; }
+.caps-process-narration { margin: 0; padding: 6px 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
+.caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+.caps-process-round-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caps-process-round-summary .caps-process-summary-chevron { transform: none; }
+.caps-process-round-summary[aria-expanded="true"] .caps-process-summary-chevron { transform: rotate(90deg); }
+.caps-process-round-details { margin: 0; padding: 0; }
+.caps-process-detail { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 26px; color: var(--theme-text-primary, #24364e); }
+.caps-process-detail:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); }
+.caps-process-detail[data-failed="true"] .caps-process-icon { color: #a16207; }
+[data-ai-theme='dark'] .caps-process-detail[data-failed="true"] .caps-process-icon { color: #e0b253; }
+.caps-process-detail-label { flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); font-weight: 400; }
+.caps-process-detail-subject { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.caps-process-detail-object { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--theme-text-muted, #5b6b80); font-weight: 400; }
+.caps-process-detail-file { display: inline-flex; align-items: center; flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); }
+.caps-process-detail-range { flex: 0 0 auto; color: var(--theme-text-muted, #5b6b80); font-variant-numeric: tabular-nums; }
 /* Goal of the round: it names what the trail works on and stays put
    while the rows fold. */
 .caps-process-goal { display: flex; align-items: baseline; gap: 8px; min-height: 26px; padding: 0 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; line-height: 1.5; }
@@ -45345,16 +45381,19 @@ body.companion-pdf-translation-dragging * {
 
 .app-loading-mascot {
     flex: 0 0 auto;
-    width: clamp(164px, 20vh, 252px);
+    width: min(100%, 640px, calc(42vh * 16 / 9));
     height: auto;
-    aspect-ratio: 192 / 220;
+    aspect-ratio: 16 / 9;
     margin: 0 0 clamp(12px, 2vh, 24px);
+    overflow: hidden;
+    border-radius: 14px;
+    background: #070b14;
     pointer-events: none;
-    filter: drop-shadow(0 12px 18px color-mix(in srgb, var(--theme-primary-strong, #1e6bc5) 12%, transparent));
+    box-shadow: 0 16px 36px rgba(7, 11, 20, 0.28);
 }
 
 .app-loading-card--logs .app-loading-mascot {
-    width: 112px;
+    width: min(100%, 240px);
     margin-bottom: 12px;
 }
 
@@ -45363,6 +45402,18 @@ body.companion-pdf-translation-dragging * {
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #070b14;
+    /* See 20-app-shell.css: the clip takes clicks so the viewer can turn
+       the sound back on after the first pass muted the loop. */
+    pointer-events: auto;
+}
+
+/* See 20-app-shell.css: the mark takes the place of a clip that cannot be
+   decoded, so the box keeps the mark's proportions. */
+.app-loading-mascot[data-intro-failed='true'] {
+    width: min(100%, 240px);
+    aspect-ratio: 192 / 220;
+    background: transparent;
 }
 
 .app-loading-title {
@@ -45521,7 +45572,7 @@ body.companion-pdf-translation-dragging * {
 @media (max-width: 720px) {
     .app-loading-shell { padding: calc(8px + var(--dwm-top-offset, 0px)) 8px 8px; }
     .app-loading-card { height: min(720px, 100%); padding: 28px 20px; border-radius: var(--radius-xl); }
-    .app-loading-mascot { width: clamp(132px, 22vh, 190px); }
+    .app-loading-mascot { width: min(100%, calc(32vh * 16 / 9)); }
     .app-loading-title { font-size: clamp(1.7rem, 8vw, 2.25rem); }
     .app-loading-subtitle { font-size: 0.96rem; }
     .app-loading-progress { height: 8px; }

@@ -37,6 +37,9 @@
       }
       #maclaw-boot-splash .boot-mascot svg,
       #maclaw-boot-splash .boot-mascot img { width: 100%; height: 100%; display: block; object-fit: contain; }
+      #maclaw-boot-splash .boot-mascot video {
+        width: 100%; height: 100%; object-fit: contain; border-radius: 14px; background: #070b14;
+      }
       #maclaw-boot-splash .boot-copy { flex: 1 1 0; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
       #maclaw-boot-splash h1 { margin: 0 0 8px; font-size: 1.42rem; letter-spacing: -0.03em; line-height: 1.2; }
       html[data-boot-theme="dark"] #maclaw-boot-splash h1 { color: #e6e6e6; }
@@ -133,6 +136,25 @@
         max-height: none;
         margin: 0 0 clamp(12px, 2vh, 24px);
       }
+      #maclaw-boot-splash .boot-mascot--intro {
+        width: min(100%, 640px, calc(42vh * 16 / 9));
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        border-radius: 14px;
+        background: #070b14;
+        box-shadow: 0 16px 36px rgba(7, 11, 20, 0.28);
+      }
+      /* Author display beats the hidden attribute. Keep the video out of the
+         box until the intro class is added, or the cat fills the 16:9 frame
+         and the companion would show an empty video. */
+      #maclaw-boot-splash .boot-mascot video { display: none; }
+      #maclaw-boot-splash .boot-mascot--intro .boot-mark { display: none !important; }
+      #maclaw-boot-splash .boot-mascot--intro video {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
       #maclaw-boot-splash .boot-copy {
         width: 100%;
         flex: 0 0 auto;
@@ -177,6 +199,7 @@
         #maclaw-boot-splash { padding: 8px; }
         #maclaw-boot-splash .boot-card { height: min(720px, 100%); padding: 28px 20px; border-radius: 15px; }
         #maclaw-boot-splash .boot-mascot { width: clamp(132px, 22vh, 190px); }
+        #maclaw-boot-splash .boot-mascot--intro { width: min(100%, calc(32vh * 16 / 9)); }
         #maclaw-boot-splash h1 { font-size: clamp(1.7rem, 8vw, 2.25rem); }
         #maclaw-boot-splash .boot-sub { font-size: .96rem; }
         #maclaw-boot-splash .boot-progress { height: 8px; }
@@ -196,8 +219,98 @@
     <div class="boot-card">
         <div class="boot-hero">
             <div class="boot-mascot" aria-hidden="true">
-                <img src="./src/assets/images/maclaw-gui-mark.svg" alt="" width="192" height="220" draggable="false" decoding="sync" />
+                <img class="boot-mark" src="./src/assets/images/maclaw-gui-mark.svg" alt="" width="192" height="220" draggable="false" decoding="sync" />
+                <video id="boot-intro" class="boot-intro" hidden playsinline preload="none" aria-label="MaClaw">
+                    <source src="./src/assets/intro/maclaw-open.mp4" type="video/mp4" />
+                </video>
             </div>
+            <script>
+              (function () {
+                var v = document.getElementById('boot-intro');
+                if (!v) return;
+                if (window.__MACLAW_FILE_COMPANION__) {
+                  var source = v.querySelector('source');
+                  if (source) source.remove();
+                  v.removeAttribute('src');
+                  try { v.load(); } catch (e) {}
+                  return;
+                }
+                // Shared with the React splash (hideBootSplash.ts): this
+                // splash starts the clip before any bundle exists.
+                var session = window.__maclawBootIntro;
+                if (!session) {
+                  session = window.__maclawBootIntro = {
+                    firstPass: false,
+                    soundRequested: false,
+                    unavailable: false,
+                    handoff: false,
+                    startedAt: 0,
+                    duration: 0
+                  };
+                }
+                var mascot = v.parentNode;
+                var img = mascot && mascot.querySelector('.boot-mark');
+                if (img) {
+                  img.hidden = true;
+                  img.style.display = 'none';
+                }
+                if (mascot && mascot.classList) mascot.classList.add('boot-mascot--intro');
+                v.hidden = false;
+                v.preload = 'auto';
+                v.addEventListener('loadedmetadata', function () {
+                  if (isFinite(v.duration) && v.duration > 0) session.duration = v.duration;
+                });
+                v.addEventListener('ended', function () {
+                  // The React splash owns the clip after the handoff; a
+                  // second element playing it would show the title twice.
+                  if (session.handoff) return;
+                  // The brand intro loops until the environment screen is
+                  // done. The wrap is driven by 'ended' rather than the
+                  // native loop attribute, because the end of the first
+                  // pass is the signal the startup waits for.
+                  session.firstPass = true;
+                  try { window.dispatchEvent(new CustomEvent('maclaw-intro-pass-complete')); } catch (e) {}
+                  // The sting plays once. Repeating it every seven seconds
+                  // for the whole install is noise, so the loop stays
+                  // quiet unless the viewer asked for sound.
+                  if (!session.soundRequested) { try { v.muted = true; } catch (e) {} }
+                  try { v.currentTime = 0; } catch (e) {}
+                  var again = v.play();
+                  if (again && again.catch) again.catch(function () {});
+                });
+                v.addEventListener('click', function () {
+                  if (session.handoff) return;
+                  // The request counts even when the clip already has
+                  // sound: the wrap must not silence it later.
+                  session.soundRequested = true;
+                  if (!v.muted) return;
+                  v.muted = false;
+                  var duration = v.duration;
+                  if (v.ended || (isFinite(duration) && duration > 0 && v.currentTime >= duration - 0.08)) return;
+                  var again;
+                  try { again = v.play(); } catch (e) { v.muted = true; return; }
+                  if (again && again.catch) again.catch(function () { v.muted = true; });
+                });
+                if (!session.startedAt) session.startedAt = Date.now();
+                var started = v.play();
+                if (started && started.catch) started.catch(function (err) {
+                  // The handoff aborted the pending play; the React splash
+                  // takes over from here.
+                  if (session.handoff) return;
+                  // A newer play() (the viewer unmuted) supersedes this one:
+                  // that is not a failure, so do not fall back to muted.
+                  if (err && err.name === 'AbortError') return;
+                  v.muted = true;
+                  var quiet = v.play();
+                  if (quiet && quiet.catch) quiet.catch(function (err2) {
+                    if (session.handoff) return;
+                    if (err2 && err2.name === 'AbortError') return;
+                    session.unavailable = true;
+                    try { window.dispatchEvent(new CustomEvent('maclaw-intro-unavailable')); } catch (e) {}
+                  });
+                });
+              })();
+            </script>
             <div class="boot-copy">
                 <h1 id="boot-title">Preparing Environment</h1>
                 <p class="boot-sub" id="boot-sub">Preparing the runtime environment. Please wait — the app will open automatically when ready.</p>

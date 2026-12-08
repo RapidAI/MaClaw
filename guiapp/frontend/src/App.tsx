@@ -224,6 +224,7 @@ import { ProviderSelectorDialog } from './components/modals/ProviderSelectorDial
 import { ConfirmDialog } from './components/modals/ConfirmDialog';
 import { DataMigrationOverlay } from './components/DataMigrationOverlay';
 import { EnvCheckSplash } from './components/startup/EnvCheckSplash';
+import { resetIntroState, waitForIntroFirstPass } from './components/startup/hideBootSplash';
 import type { RemoteCenterHubOption, SidebarCurrentProviderTokenUsage, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
 import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
@@ -2350,6 +2351,17 @@ function App() {
             clearLoadingSafetyTimer();
             logStartupTrace('complete-window-transition', { reason, seq });
 
+            // The brand clip loops until the environment screen is done, but
+            // a fast environment check must not cut the title short: hold the
+            // splash until one complete pass was on screen. The wait gives
+            // up on its own when the clip cannot play.
+            if (reason !== 'user-dismiss') {
+                const played = await waitForIntroFirstPass();
+                logStartupTrace('intro-first-pass', { reason, seq, played });
+                // A newer loading session took over while the title played.
+                if (seq !== loadingShellSeq) return;
+            }
+
             // Never leave the app in the compact environment-check geometry.
             // Keep the resize promise alive after the loading-shell timeout:
             // Wails can acknowledge a native resize later than a busy startup
@@ -2386,6 +2398,9 @@ function App() {
             // arrives before React's next render still cannot cover this shell.
             mainWindowReadyForOverlaysRef.current = false;
             setMainWindowReadyForOverlays(false);
+            // A new environment check plays the brand title from its first
+            // frame again and holds for a complete pass, like the first run.
+            resetIntroState();
             setIsLoading(true);
             armLoadingSafetyTimer(seq);
             return seq;

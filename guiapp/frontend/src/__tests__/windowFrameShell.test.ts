@@ -60,7 +60,7 @@ describe('frameless window shell regression guards', () => {
 
     it('keeps the env-check mascot proportional instead of stretching it', () => {
         const css = readSource('App.css');
-        expect(css).toMatch(/\.app-loading-mascot\s*\{[^}]*aspect-ratio:\s*192\s*\/\s*220;/s);
+        expect(css).toMatch(/\.app-loading-mascot\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9;/s);
         expect(css).toMatch(/\.app-loading-mascot__mark\s*\{[^}]*object-fit:\s*contain;/s);
     });
 
@@ -116,6 +116,25 @@ describe('frameless window shell regression guards', () => {
         expect(bootScript).toContain('document.documentElement.style.backgroundColor = c');
         expect(bootScript).toContain('localStorage.getItem("ai_assistant_theme_mode")');
         expect(indexHtml).toContain('环境准备中');
+        expect(indexHtml).toContain('id="boot-intro"');
+        expect(indexHtml).toContain('maclaw-open.mp4');
+        expect(indexHtml).toContain('__MACLAW_FILE_COMPANION__');
+        // The brand clip loops through the 'ended' event rather than the
+        // native loop attribute: the end of the first pass is the signal
+        // the startup holds the environment screen for.
+        expect(indexHtml).not.toMatch(/id="boot-intro"[^>]*\bloop\b/);
+        expect(indexHtml).toContain("addEventListener('ended'");
+        expect(indexHtml).toContain('maclaw-intro-pass-complete');
+        expect(indexHtml).toContain('session.handoff');
+        expect(indexHtml).toContain('session.soundRequested = true;');
+        const hideBoot = readSource('components/startup/hideBootSplash.ts');
+        // The clip takes clicks so the viewer can turn the sound back on
+        // after the first pass muted the loop.
+        const appCss = readSource('App.css');
+        expect(appCss).toMatch(/\.app-loading-mascot__mark\s*\{[^}]*pointer-events:\s*auto;/s);
+        expect(hideBoot).toContain('export function loopIntroVideo');
+        expect(hideBoot).toContain('export function waitForIntroFirstPass');
+        expect(readSource('App.tsx')).toContain('await waitForIntroFirstPass()');
         expect(indexHtml).toContain('window.go.main = window.go.guiapp');
         expect(indexHtml).toContain('Preparing Environment');
         expect(indexHtml).toContain('boot-runtimes');

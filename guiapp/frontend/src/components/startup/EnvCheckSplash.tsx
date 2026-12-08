@@ -1,5 +1,15 @@
-import { useEffect, useId, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import introUrl from '../../assets/intro/maclaw-open.mp4';
 import { MaClawGuiMark } from './MaClawGuiMark';
+import {
+    BOOT_INTRO_ELEMENT_ID,
+    BOOT_SPLASH_ID,
+    loopIntroVideo,
+    playIntroVideo,
+    rememberedBootIntro,
+    stopIntroVideo,
+    unmuteIntroVideo,
+} from './hideBootSplash';
 import {
     ENV_RUNTIME_ORDER,
     EnvCheckBackdrop,
@@ -49,6 +59,8 @@ export function EnvCheckSplash({
     onQuit,
 }: EnvCheckSplashProps) {
     const [confirmQuit, setConfirmQuit] = useState(false);
+    const [introFailed, setIntroFailed] = useState(false);
+    const introRef = useRef<HTMLVideoElement>(null);
     const cancelQuitRef = useRef<HTMLButtonElement>(null);
     const quitDialogRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -57,6 +69,21 @@ export function EnvCheckSplash({
     const quitMessageId = useId();
     const status = envLogs.length > 0 ? envLogs[envLogs.length - 1] : t('envCheckPreparingStatus');
     const { active: activeRuntime, done: doneRuntimes, skipped: skippedRuntimes, percent } = resolveRuntimeProgress(envLogs);
+
+    useLayoutEffect(() => {
+        const video = introRef.current;
+        if (!video) return;
+        const boot = document.getElementById(BOOT_INTRO_ELEMENT_ID);
+        const splash = document.getElementById(BOOT_SPLASH_ID);
+        // The static splash owns the picture until it hands the clock over;
+        // starting here as well would show the same frame twice.
+        if (!(boot instanceof HTMLVideoElement && splash?.contains(boot))) {
+            playIntroVideo(video, rememberedBootIntro());
+        }
+        // The brand video loops until this screen goes away. Leaving the
+        // element behind would keep the clip playing behind the workbench.
+        return () => stopIntroVideo(video);
+    }, []);
 
     useEffect(() => {
         contentRef.current?.toggleAttribute('inert', confirmQuit);
@@ -118,8 +145,30 @@ export function EnvCheckSplash({
                     aria-hidden={confirmQuit || undefined}
                 >
                     <div className="app-loading-hero">
-                        <div className="app-loading-mascot">
-                            <MaClawGuiMark className="app-loading-mascot__mark" title="MaClaw" />
+                        <div
+                            className="app-loading-mascot"
+                            data-intro-failed={introFailed ? 'true' : undefined}
+                        >
+                            {introFailed ? (
+                                // The clip cannot be decoded here: fall back
+                                // to the mark so the screen is never empty.
+                                <MaClawGuiMark className="app-loading-mascot__mark" title="MaClaw" />
+                            ) : (
+                                <video
+                                    ref={introRef}
+                                    className="app-loading-mascot__mark"
+                                    src={introUrl}
+                                    playsInline
+                                    preload="auto"
+                                    aria-label="MaClaw"
+                                    onError={(event) => {
+                                        stopIntroVideo(event.currentTarget);
+                                        setIntroFailed(true);
+                                    }}
+                                    onEnded={(event) => { loopIntroVideo(event.currentTarget); }}
+                                    onClick={(event) => { unmuteIntroVideo(event.currentTarget); }}
+                                />
+                            )}
                         </div>
                         <div className="app-loading-copy">
                             <h1 id={titleId} className="app-loading-title">{t('envCheckTitle')}</h1>
