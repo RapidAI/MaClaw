@@ -395,8 +395,8 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const reviewProviderId = codingFollows ? codingProviderId : coding?.provider_id;
     const reviewModel = codingFollows ? codingModelText : coding?.model;
     // Effective pair per cloud kind, resolved through the unsaved draft chain
-    // the same way the runtime does: chat falls to the assistant, review to
-    // chat, implement to review.
+    // the same way the runtime does: chat falls to the assistant, implement
+    // (编码) to chat, review (审查) to implement.
     const cloudPairText = (providerID?: string, model?: string): string => {
         const provider = providerByID.get(providerLookupKey(providerID));
         const name = provider?.name ? presetProviderDisplayName(lang, provider.name) : t("No provider", "未配置服务商");

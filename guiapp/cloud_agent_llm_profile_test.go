@@ -44,12 +44,66 @@ func TestCloudAgentDefaultLLMFollowsAssistantByDefault(t *testing.T) {
 	}
 }
 
+// The cloud coding chain is coding-first: 编码 follows 云端会话, and 审查
+// follows 编码. A v1 file saved review-first migrates its 审查 pick into 编码
+// on read, so both roles keep the pair that already served them.
+func TestCloudAgentCodingChainIsCodingFirst(t *testing.T) {
+	providers := cloudLLMTestProviders()
+	base := func(profiles *corelib.MaclawLLMProfiles) corelib.AppConfig {
+		return corelib.AppConfig{
+			MaclawLLMProviders:       providers,
+			MaclawLLMCurrentProvider: "Provider A",
+			MaclawLLMProfiles:        profiles,
+		}
+	}
+
+	v1 := base(&corelib.MaclawLLMProfiles{
+		Version:           1,
+		Assistant:         corelib.MaclawLLMProfile{ProviderID: "provider-a", Model: "model-a"},
+		Coding:            corelib.MaclawLLMProfile{InheritAssistant: true},
+		CloudCodingReview: &corelib.MaclawLLMProfile{ProviderID: "provider-b", Model: "model-b"},
+	})
+	migrated, err := effectiveMaclawLLMProfiles(v1, providers, "Provider A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.CloudCodingImplement == nil || migrated.CloudCodingImplement.Model != "model-b" || migrated.CloudCodingReview != nil {
+		t.Fatalf("migrated cloud rows = implement %+v review %+v", migrated.CloudCodingImplement, migrated.CloudCodingReview)
+	}
+
+	defaults := base(&corelib.MaclawLLMProfiles{
+		Version:   maclawLLMProfilesVersion,
+		Assistant: corelib.MaclawLLMProfile{ProviderID: "provider-a", Model: "model-a"},
+		Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		CloudChat: &corelib.MaclawLLMProfile{ProviderID: "provider-b", Model: "model-b"},
+	})
+	if provider, model, ok := cloudAgentLLMSelectionForKind(defaults, providers, "Provider A", cloudAgentLLMKindCodingImplement); !ok || model != "model-b" || provider.ID != "provider-b" {
+		t.Fatalf("cloud coding = %+v %q ok=%v", provider, model, ok)
+	}
+	if provider, model, ok := cloudAgentLLMSelectionForKind(defaults, providers, "Provider A", cloudAgentLLMKindCodingReview); !ok || model != "model-b" || provider.ID != "provider-b" {
+		t.Fatalf("cloud review = %+v %q ok=%v", provider, model, ok)
+	}
+
+	pinned := base(&corelib.MaclawLLMProfiles{
+		Version:              maclawLLMProfilesVersion,
+		Assistant:            corelib.MaclawLLMProfile{ProviderID: "provider-a", Model: "model-a"},
+		Coding:               corelib.MaclawLLMProfile{InheritAssistant: true},
+		CloudChat:            &corelib.MaclawLLMProfile{ProviderID: "provider-b", Model: "model-b"},
+		CloudCodingImplement: &corelib.MaclawLLMProfile{ProviderID: "provider-a", Model: "model-a"},
+	})
+	if _, model, ok := cloudAgentLLMSelectionForKind(pinned, providers, "Provider A", cloudAgentLLMKindCodingImplement); !ok || model != "model-a" {
+		t.Fatalf("pinned cloud coding model = %q ok=%v", model, ok)
+	}
+	if _, model, ok := cloudAgentLLMSelectionForKind(pinned, providers, "Provider A", cloudAgentLLMKindCodingReview); !ok || model != "model-a" {
+		t.Fatalf("cloud review after coding pin = %q ok=%v", model, ok)
+	}
+}
+
 // A managed-login provider (Kimi Code) must reach the srv with its auth kind
 // and refresh pair: the pushed access token lapses in ~15 minutes, and the
 // srv refreshes it with these fields instead of treating the token as a
 // static API key.
-func TestCloudAgentDefaultLLMPushesManagedLoginMetadata(t *testing.T) {
-	app := &App{testHomeDir: t.TempDir()}
+func TestCloudAgentDefaultLLMPushesManagedLoginMetadata(t *testing.T) {	app := &App{testHomeDir: t.TempDir()}
 	expires := time.Now().Add(10 * time.Minute).Unix()
 	if err := app.SaveConfig(corelib.AppConfig{
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{{

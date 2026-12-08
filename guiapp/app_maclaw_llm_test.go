@@ -994,9 +994,10 @@ func TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding(t *testi
 		},
 		MaclawLLMCurrentProvider: "Assistant",
 		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:   maclawLLMProfilesVersion,
-			Assistant: corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "assistant-a"},
-			Coding:    corelib.MaclawLLMProfile{ProviderID: "coding", Model: "coding-a"},
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "assistant-a"},
+			Coding:          corelib.MaclawLLMProfile{InheritAssistant: true},
+			CodingImplement: corelib.MaclawLLMProfile{ProviderID: "coding", Model: "coding-a"},
 		},
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -1010,7 +1011,7 @@ func TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding(t *testi
 	if err != nil {
 		t.Fatalf("QuickSaveMaclawLLMProfile(coding): %v", err)
 	}
-	if next.Coding.Model != "coding-b" || next.Assistant.Model != "assistant-a" {
+	if next.Profiles.CodingImplement.Model != "coding-b" || next.Assistant.Model != "assistant-a" {
 		t.Fatalf("quick save state = %#v", next)
 	}
 	if got := app.GetMaclawLLMConfig().Model; got != "assistant-a" {
@@ -1018,7 +1019,7 @@ func TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding(t *testi
 	}
 
 	profiles := next.Profiles
-	profiles.Coding.InheritAssistant = true
+	profiles.CodingImplement = corelib.MaclawLLMProfile{}
 	if err := app.SaveMaclawLLMProfiles(profiles, next.Revision); err != nil {
 		t.Fatalf("SaveMaclawLLMProfiles(follow): %v", err)
 	}
@@ -1087,9 +1088,10 @@ func TestProfilePanelStateUsesVisionCapabilityForEachConfirmedProviderModel(t *t
 		}},
 		MaclawLLMCurrentProvider: "Vision Provider",
 		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:   maclawLLMProfilesVersion,
-			Assistant: corelib.MaclawLLMProfile{ProviderID: "vision-provider", Model: "alternate-vision"},
-			Coding:    corelib.MaclawLLMProfile{ProviderID: "vision-provider", Model: "text-only"},
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "vision-provider", Model: "alternate-vision"},
+			Coding:          corelib.MaclawLLMProfile{InheritAssistant: true},
+			CodingImplement: corelib.MaclawLLMProfile{ProviderID: "vision-provider", Model: "text-only"},
 		},
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -3741,7 +3743,8 @@ func TestRefreshMaclawLLMProfileHealthProbesAssistantAndIndependentCodingSeparat
 	}
 
 	profiles := state.Profiles
-	profiles.Coding.InheritAssistant = true
+	// Clearing the primary 编码 pick makes coding follow the assistant.
+	profiles.CodingImplement = corelib.MaclawLLMProfile{}
 	if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err != nil {
 		t.Fatalf("SaveMaclawLLMProfiles(follow): %v", err)
 	}

@@ -262,7 +262,16 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg.MaclawLLMProfiles = &profiles
-		if err := app.SaveConfig(cfg); err != nil {
+		// Write the legacy shape straight to disk: the whole-config save path
+		// deliberately keeps the backend-owned on-disk profiles.
+		path, err := app.getConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.configMu.Lock()
+		app.invalidateConfigCacheLocked()
+		app.configMu.Unlock()
+		if err := app.commitConfigToDisk(path, cfg); err != nil {
 			t.Fatal(err)
 		}
 		// The v1 review-first pick becomes the primary coding model; the review
@@ -281,6 +290,7 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		// until a save persists the migrated shape.
 		stored, err := app.LoadConfig()
 		if err != nil || stored.MaclawLLMProfiles == nil ||
+			stored.MaclawLLMProfiles.Version != 1 ||
 			stored.MaclawLLMProfiles.Coding.Model != "saved-coding" ||
 			stored.MaclawLLMProfiles.CodingImplement.Model != "" {
 			t.Fatalf("read mutated stored profiles: %+v err %v", stored.MaclawLLMProfiles, err)
