@@ -3,12 +3,49 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// ctxSettings is a settings store that honors a spent context, the way the
+// real one does. The roster write has to survive a context that died while
+// the delete waited for MaClawSrv, and that only shows up against a store
+// that refuses a dead context.
+type ctxSettings struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (m *ctxSettings) Get(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	value, ok := m.m[key]
+	if !ok {
+		return "", errors.New("not found")
+	}
+	return value, nil
+}
+
+func (m *ctxSettings) Set(ctx context.Context, key, valueJSON string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.m == nil {
+		m.m = map[string]string{}
+	}
+	m.m[key] = valueJSON
+	return nil
+}
 
 // shrinkInstanceDeleteProbe makes the patient probe quick for a test.
 func shrinkInstanceDeleteProbe(t *testing.T) {
@@ -218,6 +255,60 @@ func TestDeleteBotDropsTheRowWhenTheInstanceGoesWhileTheHubAsks(t *testing.T) {
 	}
 	if atomic.LoadInt32(&asks) < 2 {
 		t.Fatalf("the hub asked once and gave up: %d asks", asks)
+	}
+}
+
+// The request context can be spent while the delete waits for MaClawSrv: the
+// roster write still has to land, or the row stays behind and points at an
+// instance that is already gone (2026-12-08, Bot 5).
+func TestDeleteBotDropsTheRowWhenTheRequestContextIsSpent(t *testing.T) {
+	shrinkInstanceDeleteProbe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/instances/inst_alice":
+			// The person closed the window while MaClawSrv was still
+			// working on the delete.
+			cancel()
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream timeout"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instances/inst_alice":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"instance not found"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	settings := &ctxSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots: []Bot{
+			{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	if err := svc.DeleteBot(ctx, "tenant-a", "bot_alice"); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	after, err := svc.View(context.Background(), "tenant-a")
+	if err != nil || len(after.Bots) != 0 {
+		t.Fatalf("the zombie row stayed behind: %#v err=%v", after, err)
 	}
 }
 

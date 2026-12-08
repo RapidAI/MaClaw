@@ -929,7 +929,15 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 			break
 		}
 	}
-	if err := s.save(ctx, tenantID, rec); err != nil {
+	// The roster write has to land even when the person who asked for the
+	// delete is gone: the instance is already gone on the server, and a row
+	// that stays behind is the zombie this whole path exists to prevent
+	// (2026-12-08, Bot 5). The delete waits for MaClawSrv for up to
+	// instanceDeleteTimeout, so the request context can be spent by then.
+	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	err = s.save(saveCtx, tenantID, rec)
+	cancelSave()
+	if err != nil {
 		return ForceDeleteResult{}, err
 	}
 	teamOwner = owner
