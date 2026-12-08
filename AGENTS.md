@@ -5625,12 +5625,21 @@ the mascot, compare the two renders, not just "is there a picture".
    「page not fully ready yet; probe once more before acting」，于是又导航一次。
    实测 step 002/005/006 三次 navigate 全部被重定向到同一个闸页（每步 ~34s），
    31 个 step 文件里 grep `login_wall` **零命中** —— 闸页从头到尾没有 wall 标记。
-   真正的「登录墙」是**模型自己说的**：它被反复拒绝后编出
-   「麻烦你在浏览器里登录京东、把验证过一下」，`MaClawSrv/desktop_runtime.go` 的
-   `desktopReplyNeedsComputer` 读到「登录 + 浏览器 + 请你」→ 归成 `login_wall`
-   → ask_user(takeover=true) → human lease → 冻结。
+   后来接管桌面的那个 `login_wall` 是**另一条路**：`beginDesktopHandoffTakeover`
+   传给 supervisor 的 reason **就是 attention class**（代码原话：「the attention class is
+   what must be passed, not a paraphrase」），attention 由工具输出里的
+   `page flags: login_wall` 或 `[login_wall] login_url|login_form` 决定
+   （`MaClawSrv/desktop_runtime.go` 的 `desktopAttentionReason`）。
+   租约事件（10:24:51）落在 step 012 的**工具执行中**（该步 10:24:35 开始、
+   10:25:14 才返回），所以**不是**模型收尾话术那条路（那条路要等工具返回）。
+   到底是哪一个工具输出，**没有钉死**：轨迹里的 step 结果是截断的
+   （`…`、`\u003c374 chars\u003e`），页面 flag 与 marker 都落在截断段里。
+   模型收尾话术确实是「麻烦你在浏览器里登录京东、把验证过一下」，
    证据在 `/data/soft/maclaw_srv/.maclaw/data/run-outcomes/run_b1974ca2-*.json`：
    `blocker:"login"`、`next_action:"ask_user"`，以及 model_text 原文。
+   **冻结的根因是接管永不结束（下面第 2 段），不是这条分类本身**：
+   京东要账号才能下单，判成登录墙并请人登录本身没错；
+   错的是这个接管在空白页上永远等不到「登录完成」。
 2. **接管在空白页上永远无法自愈**。浏览器重启风暴把标签打成 `about:blank` /
    `chrome://newtab/`，而 `takeover_login_done` 的判定是「当前页是 http 且没有登录表单」
    ——空白页两条都不满足，接管只能等 `LOGIN_TAKEOVER_IDLE_SECONDS`（6 小时）自然过期，
@@ -5817,6 +5826,15 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   而接管在空白页上不会结束（见「修复一」）。
 
 ### 已知未修（本次范围外）
+
+- `corelib/browser/navigate_ready.go` 的 `loginWallURL` 仍然把
+  `captcha` / `/unhuman` / `/verify?` / `/security` 归成 `login_url`，
+  而 `login_url` 的文案是「this is a sign-in page … submit_secret」——
+  对一个验证码页说「去输入密码」是错的。**本轮故意没改**：
+  改成 `captcha` 会让 `wallHandsPageOver` 把桌面交还真人，
+  于是 `/account/security-settings` 这种正常 URL 也会去叫人来过验证码（更糟）；
+  改成闸页（停步报告）又会让真正的验证码页卡死。正确做法是给「验证页」单开一类：
+  既不交还桌面，也不教模型去登录。范围比本轮大，留给下一轮。
 
 - 账号自己的实例 `inst_aeb3d2f7` 也不在 srv 里，定时任务从 06:30 起一直 `instance not found`
   （与 Bot 5 无关）。
