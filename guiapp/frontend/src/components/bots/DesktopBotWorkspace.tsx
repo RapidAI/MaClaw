@@ -10099,6 +10099,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             data-user-id={userId}
             style={{ '--desktop-bot-list-width': `${listWidth}px` } as CSSProperties}
         >
+            {/* 忙碌描边：一次膨胀，贴着身体。必须和头像在同一份文档里。
+                display:none / hidden 会让 Chromium 丢掉这张滤镜，圈就没了。
+                颜色写死在这里：滤镜不在头像节点上，读不到头像上的 CSS 变量。 */}
+            <svg width="0" height="0" aria-hidden="true" focusable="false" style={{ position: 'absolute' }}>
+                <filter id="bot-avatar-busy-ring" x="-40%" y="-40%" width="180%" height="180%" colorInterpolationFilters="sRGB">
+                    <feMorphology in="SourceAlpha" operator="dilate" radius="1.5" result="dil" />
+                    <feFlood floodColor="#b45309" result="flood" />
+                    <feComposite in="flood" in2="dil" operator="in" result="stroke" />
+                    <feGaussianBlur in="stroke" stdDeviation="0.8" result="blur" />
+                    <feComponentTransfer in="blur" result="glow">
+                        <feFuncA type="linear" slope="0.7" />
+                    </feComponentTransfer>
+                    <feMerge>
+                        <feMergeNode in="glow" />
+                        <feMergeNode in="stroke" />
+                        <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                </filter>
+            </svg>
             {handoffNotice ? (
                 <div
                     className="desktop-bot-handoff-notice"

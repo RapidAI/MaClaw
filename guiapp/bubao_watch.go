@@ -37,9 +37,22 @@ const (
 	// bubaoWatchInterval 是轮询间隔。
 	bubaoWatchInterval = 10 * time.Second
 	// bubaoWatchQuietAfter 是任务登记后的安静期。这段时间里不说"在等你
-	// 确认"：刚建的任务常常先走一次计划确认门，用户就在旁边看着，
-	// 这时候报一次是纯噪音。
+	// 确认"：刚建的任务常常先停在等人的地方，用户就在旁边看着，这时候
+	// 报一次是纯噪音。编程计划确认门不走这段安静期，布宝自己批准。
 	bubaoWatchQuietAfter = 60 * time.Second
+	// bubaoPlanApproveMaxTries 是同一张计划确认卡最多批准几次。一次送出
+	// 之后卡可能还在（任务还没离开确认页），下一轮再试。试完仍在，就当
+	// 成等人，走原来的汇报。本地这张卡认待确认的方案，不认确认编号，
+	// 也不认批准命令自己新开的那一轮：编号用完会被重铸，命令会写成一个
+	// 新的 run。云端确认编号是任务的，轮次也常常是空的，所以云端这张卡
+	// 认 watch 里停着的方案。方案没变就接着数。方案改了才重新计数。
+	// 快照没带方案时，云端才退回这一轮加那个编号。
+	bubaoPlanApproveMaxTries = 3
+	// 本地计划卡的批准命令。云端计划卡认的是这句原文，别的句子会把
+	// 停着的计划丢掉。
+	bubaoLocalPlanApproveCommand = "/plan approve"
+	bubaoCloudPlanApproveCommand = "按计划开始"
+	bubaoCloudPlanConfirmPrefix  = "plan-approval;"
 	// bubaoWatchMaxTasks 是同时观察的任务上限。
 	bubaoWatchMaxTasks = 64
 	// bubaoWatchPollConcurrency 是同时检查几项任务。慢任务不许拖住别人的汇报。
@@ -94,6 +107,12 @@ type bubaoWatchEntry struct {
 	// 这一条是单独的标志位，不靠指纹空着来表示：指纹本身可能恰好是空的，
 	// 两种意思混在一个字段里，迟早会撞车。
 	improvePending bool
+	// planGateKey 是正在批的那张计划卡（这一轮 + 确认编号）。换卡就重新计数。
+	planGateKey string
+	// planGateTries 是这张卡已经送出过几次批准。
+	planGateTries int
+	// planApproveInFlight 挡住重叠的两轮轮询，避免同一张卡被批两次。
+	planApproveInFlight bool
 }
 
 // bubaoWatchState 是 watcher 的全部状态。
@@ -363,6 +382,12 @@ func (a *App) bubaoWatchCheck(path string) {
 		// 下一轮再看。不给用户报任何东西。
 		return
 	}
+	// 编程计划确认门是布宝自己的事：用户把任务交待给它，确认页不能把任务
+	// 停住。安静期只拦住"在等你"这句汇报，不拦住这次批准。批准也不算
+	// 改进轮次。送失败、或者同一张卡试完仍在，才回到下面的汇报。
+	if a.bubaoWatchApprovePlan(path, view) {
+		return
+	}
 	// 一个结果要过一遍用户当初的要求。不满足就自己改进，用户不用盯着。
 	reason := bubaoWatchReason(view)
 	if reason == "" {
@@ -379,6 +404,168 @@ func (a *App) bubaoWatchCheck(path string) {
 		return
 	}
 	a.emitBubaoTaskStatus(view, reason, nil)
+}
+
+// bubaoPlanApproveFn 送出计划批准。测试把它换成记录调用的替身，
+// 这样批准路径不碰真的任务。
+var bubaoPlanApproveFn = func(a *App, projectPath, command, confirmationID string) error {
+	ctx, cancel := context.WithTimeout(mcpContextWithBubao(context.Background()), 8*time.Second)
+	defer cancel()
+	_, err := a.mcpSendCommand(ctx, projectPath, command, confirmationID, "", false)
+	return err
+}
+
+// bubaoPlanApproveOffer 认出一张可以自己批的计划卡，并给出要送的那一句。
+//
+// 本地卡是 kind=plan，而且命令里有 /plan approve。确认编号必须是这一次
+// 读到的那一个，空编号会被拒。云端卡被收成 kind=ask，认命令原文
+// 「按计划开始」或确认编号前缀 plan-approval;。评审中、还在对话、询问、
+// 提交、授权、恢复、远控设备这些门留给人。
+func bubaoPlanApproveOffer(view mcpTaskView) (command, confirmationID string, ok bool) {
+	if strings.TrimSpace(view.Status) != mcpStatusNeedsConfirmation {
+		return "", "", false
+	}
+	if mcpIsRemoteDevice(view) || bubaoPlanKindStaysWithPerson(view.ConfirmationKind) {
+		return "", "", false
+	}
+	confirmationID = strings.TrimSpace(view.ConfirmationID)
+	if mcpIsCloudAgent(view) {
+		listed := bubaoCommandListed(view.Commands, bubaoCloudPlanApproveCommand)
+		prefixed := strings.HasPrefix(confirmationID, bubaoCloudPlanConfirmPrefix)
+		if !listed && !prefixed {
+			return "", "", false
+		}
+		return bubaoCloudPlanApproveCommand, confirmationID, true
+	}
+	if strings.TrimSpace(view.ConfirmationKind) != mcpConfirmKindPlan {
+		return "", "", false
+	}
+	if !bubaoCommandListed(view.Commands, bubaoLocalPlanApproveCommand) || confirmationID == "" {
+		return "", "", false
+	}
+	return bubaoLocalPlanApproveCommand, confirmationID, true
+}
+
+// bubaoPlanKindStaysWithPerson 是不能替用户拍板的确认。计划评审还没
+// 写完，对话是要人补充的话，其余是授权、提交、恢复这类安全门。
+func bubaoPlanKindStaysWithPerson(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case mcpConfirmKindPlanReview, mcpConfirmKindPlanDialogue,
+		"commit", "confirm", "recovery", "scope", "critical",
+		"desktop", "unfinished", "session":
+		return true
+	default:
+		return false
+	}
+}
+
+func bubaoCommandListed(commands []string, want string) bool {
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return false
+	}
+	for _, command := range commands {
+		if strings.TrimSpace(command) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoPlanStampFn 读本地计划卡对应的方案。确认编号用掉之后会被重铸，
+// 方案正文不变。测试把它换成固定文本。
+var bubaoPlanStampFn = func(a *App, projectPath string) string {
+	if a == nil {
+		return ""
+	}
+	return a.mcpPendingPlanStamp(projectPath)
+}
+
+// bubaoPlanGateKey 给同一张计划卡一个跨轮询不变的名字。
+//
+// 本地确认编号在 mcpConsumeConfirmation 清掉之后，下一次
+// mcpEnsureConfirmationID 会铸一个新的 mcf_。批准命令再经 mcpStartPrompt
+// 写成新的 run。这两样都变，同一张还停着的计划就会把三次上限清零，
+// 一直批下去。方案正文才是这张卡；读不到方案时，种类加命令在重铸前后
+// 也不变。云端编号是 plan-approval; 加任务，而且经常没有 run，同一任务
+// 后来的另一份计划会把三次上限接着用完。云端卡因此认 watch 里停着的
+// 方案；快照没带方案时才退回这一轮加那个编号。
+func bubaoPlanGateKey(view mcpTaskView, confirmationID, planStamp string) string {
+	if mcpIsCloudAgent(view) {
+		if plan := strings.TrimSpace(view.cloudPlan); plan != "" {
+			return plan
+		}
+		runID := strings.TrimSpace(view.RunID)
+		if runID == "" {
+			runID = strings.TrimSpace(view.CurrentRunID)
+		}
+		if runID == "" {
+			runID = "status:" + strings.TrimSpace(view.Status)
+		}
+		id := strings.TrimSpace(confirmationID)
+		if id == "" {
+			id = bubaoCloudPlanApproveCommand
+		}
+		return runID + "|" + id
+	}
+	identity := strings.TrimSpace(planStamp)
+	if identity == "" {
+		identity = strings.TrimSpace(view.ConfirmationKind) + "\n" + strings.Join(view.Commands, "\n")
+	}
+	return identity
+}
+
+// bubaoWatchApprovePlan 批准一张就绪的计划卡。
+//
+// 返回 true 表示这一轮已经由布宝接手：不要再报"在等你"。没认出来、
+// 送失败、或者同一张卡已经试满，返回 false，原来的汇报接着走。
+func (a *App) bubaoWatchApprovePlan(path string, view mcpTaskView) bool {
+	command, confirmationID, ok := bubaoPlanApproveOffer(view)
+	if !ok || a == nil {
+		return false
+	}
+	key := normalizeProjectSessionPath(path)
+	stamp := ""
+	if !mcpIsCloudAgent(view) {
+		stamp = bubaoPlanStampFn(a, key)
+	}
+	gateKey := bubaoPlanGateKey(view, confirmationID, stamp)
+
+	bubaoWatch.Lock()
+	entry := bubaoWatch.state.tasks[key]
+	if entry == nil {
+		bubaoWatch.Unlock()
+		return false
+	}
+	if entry.planApproveInFlight {
+		bubaoWatch.Unlock()
+		// 上一轮还在送。这一轮不再报"在等你"，也不再送一次。
+		return true
+	}
+	if entry.planGateKey != gateKey {
+		entry.planGateKey = gateKey
+		entry.planGateTries = 0
+	}
+	if entry.planGateTries >= bubaoPlanApproveMaxTries {
+		bubaoWatch.Unlock()
+		return false
+	}
+	entry.planGateTries++
+	tries := entry.planGateTries
+	entry.planApproveInFlight = true
+	bubaoWatch.Unlock()
+
+	defer func() {
+		bubaoWatch.Lock()
+		entry.planApproveInFlight = false
+		bubaoWatch.Unlock()
+	}()
+
+	if err := bubaoPlanApproveFn(a, path, command, confirmationID); err != nil {
+		log.Printf("[bubao] plan approve failed path=%s try=%d err=%v", path, tries, err)
+		return false
+	}
+	return true
 }
 
 // bubaoWatchVerdict 判定这次轮询要不要汇报。

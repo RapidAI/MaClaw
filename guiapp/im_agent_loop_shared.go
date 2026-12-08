@@ -853,7 +853,6 @@ func (h *IMMessageHandler) executeSharedTurn(
 	// deferred backup.
 	stopBeforeSettlement := loopResult.Error
 	noteHostSettledRequiredEffect(outHistory, len(history), &loopResult, resp, startState.Recorder)
-	noteHostSettledContentRetrieval(&loopResult, resp, startState.Recorder)
 	if recordRequiredEffectAfterSettlement && shouldSaveSharedLoopTerminalHistory(loopResult, cb) {
 		requiredEffectHistorySaved = true
 		h.saveConversationHistoryTimed(userID, outHistory, &IMAgentResponse{})
@@ -1590,6 +1589,11 @@ func (c *sharedAgentLoopCallbacks) flushHostOwnedDocumentGenerate(resp *IMAgentR
 	if strings.TrimSpace(c.semanticDeliveryFileData) != "" {
 		return
 	}
+	assistant := ""
+	if resp != nil {
+		assistant = resp.Text
+	}
+	c.placeDiscoveryDocumentGenerate(assistant)
 	if err := c.issueHostOwnedGenerateFromAvailableEvidence(resp); err != nil {
 		log.Printf("[semantic] host generate issue from available evidence failed: %v", err)
 	}
@@ -1601,12 +1605,8 @@ func (c *sharedAgentLoopCallbacks) flushHostOwnedDocumentGenerate(resp *IMAgentR
 	if !ok || selection.FitProof.MatchedCapability != "document.generate.file" {
 		return
 	}
-	assistant := ""
-	if resp != nil {
-		assistant = resp.Text
-	}
 	title := hostOwnedPDFReportTitle(c.userText)
-	content := hostOwnedPDFReportContent(assistant, c.semanticLookupEvidence, title)
+	content := hostOwnedPDFReportContent(assistant, c.contentRetrievalReportEvidence(), title)
 	if strings.TrimSpace(content) == "" {
 		return
 	}
@@ -1722,16 +1722,6 @@ func finalizeHostOwnedFileResponse(resp *IMAgentResponse, cb *sharedAgentLoopCal
 	if strings.TrimSpace(resp.Error) == "required_effect_unsettled" {
 		return
 	}
-	// The retrieval sentence names a call that never ran. An unrelated
-	// file must not turn that into success. The PDF this turn published
-	// is the discharge: the receipt rewrite above already ran only when
-	// that publish is set.
-	if contentRetrievalHardExitSentence(resp.Error) {
-		if !(hostResponseHasPDF(resp) && hostTurnPublishedPDF(cb)) {
-			return
-		}
-		resp.HardExit = false
-	}
 	log.Printf("[semantic] host artifact attach recovered turn; clearing stale error %q", resp.Error)
 	resp.Error = ""
 }
@@ -1783,28 +1773,6 @@ func noteHostSettledRequiredEffect(history []agent.ConversationEntry, turnStart 
 		}
 	}
 	return false
-}
-
-// noteHostSettledContentRetrieval clears the loop result after a published
-// PDF has already discharged the retrieval sentence on the response. The
-// trajectory was stamped hard_exit before the file attached. Trace status
-// is computed from the response error later, so clearing the response is
-// not enough: the hop and the trajectory still say the turn failed.
-// stopBeforeSettlement stays the loop's own stop, so this does not schedule
-// a degraded recovery of work the file already finished.
-func noteHostSettledContentRetrieval(loopResult *agent.LoopResult, resp *IMAgentResponse, recorder *TrajectoryRecorder) {
-	if loopResult == nil || resp == nil || !contentRetrievalHardExitSentence(loopResult.Error) {
-		return
-	}
-	if strings.TrimSpace(resp.Error) != "" {
-		return
-	}
-	loopResult.Error = ""
-	loopResult.HardExit = false
-	resp.HardExit = false
-	if recorder != nil {
-		recorder.SetOutcome("success", "", -1, -1, -1, -1)
-	}
 }
 
 // sharedLoopSchedulesDegradedRecovery reports a turn that stopped with nothing
@@ -1885,7 +1853,7 @@ func (c *sharedAgentLoopCallbacks) issueHostOwnedGenerateFromAvailableEvidence(r
 		assistant = resp.Text
 	}
 	title := hostOwnedPDFReportTitle(c.userText)
-	if strings.TrimSpace(hostOwnedPDFReportContent(assistant, c.semanticLookupEvidence, title)) == "" {
+	if strings.TrimSpace(hostOwnedPDFReportContent(assistant, c.contentRetrievalReportEvidence(), title)) == "" {
 		return nil
 	}
 	if err := completeHostSatisfiedLookupForGenerate(c.semanticSurface); err != nil {
@@ -2209,22 +2177,21 @@ type sharedAgentLoopCallbacks struct {
 	// latch the next iteration would run that failed read again.
 	contentRetrievalHostMemoryRan    bool
 	contentRetrievalHostKnowledgeRan bool
+	contentRetrievalHostWebRan       bool
 	// contentRetrievalKnowledgeEmpty is an empty library, not a store error
 	// and not "done with no evidence". contentRetrievalKnowledgeFacts is a
 	// real knowledge body on this live turn. Checkpoint history is not
 	// updated until a tool batch commits, and the host ladder does not
 	// commit one, so the live turn cannot tell those apart from the done
 	// flag alone. A rebuilt callback derives the same pair from the row.
-	contentRetrievalMemoryEmpty    bool
-	contentRetrievalKnowledgeEmpty bool
-	contentRetrievalKnowledgeFacts bool
+	contentRetrievalMemoryEmpty     bool
+	contentRetrievalKnowledgeEmpty  bool
+	contentRetrievalKnowledgeFacts  bool
+	contentRetrievalKnowledgeBody   string
 	// contentRetrievalWebSearchTried and contentRetrievalPDFTried record a
-	// call that reached the engine, success or failure. The nudge counts
-	// are per owed tool, same shape as the library reminders.
+	// call that reached the engine, success or failure.
 	contentRetrievalWebSearchTried bool
 	contentRetrievalPDFTried       bool
-	contentRetrievalWebNudges      int
-	contentRetrievalPDFNudges      int
 	// visualPreview holds the page or deck written by the current tool call.
 	// The next tool return reads it; the loop closes the browser when the turn ends.
 	visualPreview *visualPreviewState
@@ -12199,9 +12166,9 @@ func (c *sharedAgentLoopCallbacks) OnToolExecuted(name, argsJSON, result string,
 		return
 	}
 	c.toolCalls++
-	// A call that reached the engine, including a failed one, discharges
-	// that discovery debt. memory_recall and knowledge_search are the
-	// library ladder and do not count as the network or the PDF.
+	// A call that reached the engine, including a failed one, is not run
+	// again by the host ladder. memory_recall and knowledge_search are the
+	// library reads and do not count as the network or the PDF.
 	switch strings.TrimSpace(name) {
 	case "web_search":
 		c.contentRetrievalWebSearchTried = true
@@ -12724,9 +12691,7 @@ func (c *sharedAgentLoopCallbacks) codingWorkflowImplementationConstraintActive(
 // RoutedWorkStopNudge implements agent.RoutedWorkStopGuard. The coding
 // workflow implementation phase still has to delegate: the main workflow
 // agent is not a coding executor, so a tool-less close-out is redirected
-// to the internal CodingSubAgent handoff. When that constraint is inactive,
-// a discovery content turn that finished the library ladder still owes the
-// network or the PDF it has not produced. Any other turn stays quiet.
+// to the internal CodingSubAgent handoff. Any other turn stays quiet.
 func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
 	if c.codingWorkflowImplementationConstraintActive() {
 		if c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
@@ -12741,14 +12706,13 @@ func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
 		}
 		return buildCodingWorkflowImplementationNoToolStallRecoverPrompt(c.codingWorkflowNoToolNudges)
 	}
-	return c.contentRetrievalRoutedNudge()
+	return ""
 }
 
 // UnresolvedRoutedWork implements agent.RoutedWorkStopOutcome. After the
 // legacy-equivalent reminder budget is spent, a coding-workflow phase must
 // end as a workflow tooling error rather than as direct main-agent
-// implementation prose. A discovery content turn ends with the sentence for
-// the call it still owes, and only after that call's own reminders are spent.
+// implementation prose. Any other turn stays quiet.
 func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
 	if c.codingWorkflowImplementationConstraintActive() {
 		if c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
@@ -12766,7 +12730,7 @@ func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
 		}
 		return buildCodingWorkflowImplementationToolingFailureText("the model repeatedly responded without calling delegate_task(agent=\"coding_workflow\")", taskHint)
 	}
-	return c.contentRetrievalRoutedUnresolved()
+	return ""
 }
 
 // UnassignedDeliverables reports required outputs this turn has not finished.

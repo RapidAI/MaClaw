@@ -1113,6 +1113,30 @@
     transform-origin: center center;
     will-change: transform;
 }
+/* The picture fills the walker. A pack portrait has no walk reel, so the
+   bob is its own transform and can run while the travel clock sleeps.
+   The walker stays overflow visible: the bob sticks out of the 40px box. */
+.bubao-chat__avatar--frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .bubao-chat__avatar--frame[data-reel='portrait'] {
+        --bubao-bob: 2px;
+        animation: bubao-title-bob 880ms ease-in-out infinite;
+    }
+    .bubao-chat__avatar--walker.is-moving .bubao-chat__avatar--frame[data-reel='portrait'] {
+        --bubao-bob: 3px;
+        animation-duration: 440ms;
+    }
+}
+@keyframes bubao-title-bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(calc(var(--bubao-bob, 2px) * -1)); }
+}
 /* 窗口控制对（最大化/隐藏）与清屏同一条安静 chip 配方：28px、透明底、
    悬停淡洗。最大化 pressed 态给一层内描边，与主标题条的 active 样式同义。 */
 .bubao-chat__maximize,

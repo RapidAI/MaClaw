@@ -3,7 +3,37 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
-import { BubaoTitlePet } from '../BubaoTitlePet';
+import { BubaoTitlePet, clearBubaoTitlePortraitsForTests } from '../BubaoTitlePet';
+
+const portraitGate = vi.hoisted(() => {
+    let next: string | null = null;
+    const waiters: Array<(url: string) => void> = [];
+    return {
+        take(): Promise<string> {
+            if (next !== null) return Promise.resolve(next);
+            return new Promise((resolve) => { waiters.push(resolve); });
+        },
+        release(url: string) {
+            next = url;
+            const batch = waiters.splice(0);
+            for (const resolve of batch) resolve(url);
+        },
+        /** Drop the last release so the next read waits. Do not settle a read already waiting. */
+        arm() {
+            next = null;
+        },
+        reset() {
+            next = null;
+            const batch = waiters.splice(0);
+            for (const resolve of batch) resolve('');
+        },
+    };
+});
+
+vi.mock('../../../../wailsjs/go/main/App', () => ({
+    GetPetPackStateFrameDataURL: () => portraitGate.take(),
+    GetPetPackPreviewDataURL: () => Promise.resolve(''),
+}));
 
 function stubMotion(reduce: boolean) {
     const fn = (query: string) => ({
@@ -21,9 +51,17 @@ function stubMotion(reduce: boolean) {
 
 afterEach(() => {
     cleanup();
+    portraitGate.reset();
+    clearBubaoTitlePortraitsForTests();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(window, 'matchMedia');
 });
+
+function strollBox(pet: Element | null): HTMLElement {
+    const box = pet?.parentElement;
+    if (!(box instanceof HTMLElement)) throw new Error('title pet is not hung on the walker');
+    return box;
+}
 
 function renderOnBar(skin: string) {
     return render(
@@ -41,7 +79,7 @@ describe('BubaoTitlePet', () => {
         expect(pet).toBeTruthy();
         expect(pet?.getAttribute('data-animated')).toBe('true');
         expect(pet?.getAttribute('aria-hidden')).toBe('true');
-        expect(pet?.className).toContain('bubao-chat__avatar--walker');
+        expect(strollBox(pet).className).toContain('bubao-chat__avatar--walker');
         expect(document.querySelector('.bubao-chat__avatar--slot')).toBeTruthy();
         expect(document.querySelectorAll('img')).toHaveLength(1);
         const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
@@ -50,13 +88,85 @@ describe('BubaoTitlePet', () => {
         expect(css).toMatch(/\.bubao-chat__bar\s*\{[^}]*position:\s*relative/);
     });
 
-    it('keeps another skin as a still portrait', () => {
+    it('hangs another skin on the bar and walks her portrait', () => {
         renderOnBar('penguin');
-        expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeNull();
-        const img = document.querySelector('img');
-        expect(img?.getAttribute('data-animated')).toBe('false');
-        expect(img?.className).toBe('bubao-chat__avatar');
-        expect(img?.getAttribute('src')).toBeTruthy();
+        const pet = document.querySelector('[data-testid="bubao-title-pet"]');
+        expect(pet).toBeTruthy();
+        expect(pet?.getAttribute('data-animated')).toBe('true');
+        expect(pet?.getAttribute('data-reel')).toBe('portrait');
+        expect(pet?.getAttribute('data-skin')).toBe('penguin');
+        expect(strollBox(pet).className).toContain('bubao-chat__avatar--walker');
+        expect(document.querySelector('.bubao-chat__avatar--slot')).toBeTruthy();
+        expect(document.querySelectorAll('img')).toHaveLength(1);
+        const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+        expect(css).toMatch(/@keyframes bubao-title-bob/);
+        expect(css).toMatch(/\.bubao-chat__avatar--frame\[data-reel='portrait'\]/);
+    });
+
+    it('keeps walking when the document is reported hidden and the bar has a box', () => {
+        const prior = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+        const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+        const left = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetLeft');
+        const top = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop');
+        const waits: number[] = [];
+        const realSetTimeout = window.setTimeout.bind(window);
+        const realClearTimeout = window.clearTimeout.bind(window);
+        try {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+            Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+                configurable: true,
+                get() {
+                    if (this.classList.contains('bubao-chat__bar')) return 900;
+                    if (this.classList.contains('bubao-chat__avatar--slot')) return 40;
+                    return 0;
+                },
+            });
+            Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
+                configurable: true,
+                get() {
+                    if (this.classList.contains('bubao-chat__avatar--slot')) return 24;
+                    if (this.classList.contains('bubao-chat__bug')) return 700;
+                    return 0;
+                },
+            });
+            Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+                configurable: true,
+                get() {
+                    return this.classList.contains('bubao-chat__avatar--slot') ? 12 : 0;
+                },
+            });
+            vi.stubGlobal('IntersectionObserver', class {
+                constructor(cb: IntersectionObserverCallback) {
+                    cb([{ isIntersecting: false, intersectionRatio: 0 } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+                }
+                observe() {}
+                unobserve() {}
+                disconnect() {}
+            });
+            vi.stubGlobal('setTimeout', (fn: TimerHandler, ms?: number) => {
+                const delay = ms ?? 0;
+                if (typeof fn === 'function' && delay >= 40) {
+                    waits.push(delay);
+                    return waits.length;
+                }
+                return realSetTimeout(fn, ms);
+            });
+            vi.stubGlobal('clearTimeout', (id?: number) => {
+                if (typeof id === 'number' && id > 0 && id <= waits.length) return;
+                realClearTimeout(id);
+            });
+            renderOnBar('ragdoll');
+            const pet = document.querySelector('[data-testid="bubao-title-pet"]') as HTMLImageElement;
+            expect(pet.getAttribute('data-phase')).toBe('pause');
+            expect(strollBox(pet).style.transform).toBe('translate3d(24px, 12px, 0)');
+            expect(waits.some((delay) => delay >= 600)).toBe(true);
+        } finally {
+            if (prior) Object.defineProperty(document, 'visibilityState', prior);
+            else Reflect.deleteProperty(document, 'visibilityState');
+            if (width) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', width);
+            if (left) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', left);
+            if (top) Object.defineProperty(HTMLElement.prototype, 'offsetTop', top);
+        }
     });
 
     it('holds a still when motion is reduced', () => {
@@ -134,7 +244,7 @@ describe('BubaoTitlePet', () => {
             renderOnBar('ragdoll');
             const pet = document.querySelector('[data-testid="bubao-title-pet"]') as HTMLImageElement;
             expect(pet.getAttribute('data-phase')).toBe('pause');
-            expect(pet.style.transform).toBe('translate3d(24px, 12px, 0)');
+            expect(strollBox(pet).style.transform).toBe('translate3d(24px, 12px, 0)');
             const homeSrc = pet.getAttribute('src');
 
             const fireResize = () => {
@@ -151,7 +261,7 @@ describe('BubaoTitlePet', () => {
             fireResize();
             expect(pet.getAttribute('data-phase')).toBe('pause');
             expect(pet.getAttribute('src')).toBe(homeSrc);
-            expect(pet.style.transform).toBe('translate3d(24px, 12px, 0)');
+            expect(strollBox(pet).style.transform).toBe('translate3d(24px, 12px, 0)');
 
             box.bar = 900;
             box.slotW = 40;
@@ -161,7 +271,7 @@ describe('BubaoTitlePet', () => {
             fireResize();
             expect(pet.getAttribute('data-phase')).toBe('pause');
             expect(pet.getAttribute('src')).toBe(homeSrc);
-            expect(pet.style.transform).toBe('translate3d(24px, 12px, 0)');
+            expect(strollBox(pet).style.transform).toBe('translate3d(24px, 12px, 0)');
 
             // A visible bar that cannot fit the trip still marches. Width stays non-zero.
             box.bar = 200;
@@ -284,14 +394,14 @@ describe('BubaoTitlePet', () => {
             flushOne(5000);
             expect(pet.getAttribute('data-phase')).toBe('pause');
             expect(pet.getAttribute('src')).toBe(homeSrc);
-            expect(pet.style.transform).toBe('translate3d(112px, 12px, 0)');
+            expect(strollBox(pet).style.transform).toBe('translate3d(112px, 12px, 0)');
 
-            const held = pet.style.transform;
+            const held = strollBox(pet).style.transform;
             now += 200;
             fireTimer();
             expect(pet.getAttribute('data-phase')).toBe('pause');
             expect(pet.getAttribute('src')).toBe(homeSrc);
-            expect(pet.style.transform).toBe(held);
+            expect(strollBox(pet).style.transform).toBe(held);
         } finally {
             random.mockRestore();
             clock.mockRestore();
@@ -317,5 +427,209 @@ describe('BubaoTitlePet', () => {
         act(() => { listener?.(); });
         expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeNull();
         expect(document.querySelector('img')?.getAttribute('data-animated')).toBe('false');
+    });
+
+    it('shows the pack portrait when motion is reduced', async () => {
+        stubMotion(true);
+        renderOnBar('still-fox');
+        const img = document.querySelector('img') as HTMLImageElement;
+        expect(img.getAttribute('data-animated')).toBe('false');
+        const before = img.getAttribute('src');
+        await act(async () => {
+            portraitGate.release('data:image/png;base64,stillfox');
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(img.getAttribute('src')).toBe('data:image/png;base64,stillfox');
+        expect(img.getAttribute('src')).not.toBe(before);
+        expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeNull();
+    });
+
+    it('keeps her place when the portrait arrives, and sleeps the opening stand', async () => {
+        const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+        const left = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetLeft');
+        const top = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop');
+        const restore = () => {
+            if (width) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', width);
+            if (left) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', left);
+            if (top) Object.defineProperty(HTMLElement.prototype, 'offsetTop', top);
+        };
+        let now = 10000;
+        const queued: { id: number; cb: FrameRequestCallback }[] = [];
+        let rafId = 0;
+        let timer: { fn: () => void; at: number; id: number } | null = null;
+        let timerId = 0;
+        const waits: number[] = [];
+        const realSetTimeout = window.setTimeout.bind(window);
+        const realClearTimeout = window.clearTimeout.bind(window);
+        const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+        const flushOne = (step = 80) => {
+            const item = queued.shift();
+            if (!item) throw new Error('no frame queued');
+            now += step;
+            act(() => item.cb(now));
+        };
+        const fireTimer = () => {
+            if (!timer || now < timer.at) return;
+            const fn = timer.fn;
+            timer = null;
+            act(() => fn());
+        };
+        try {
+            Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+                configurable: true,
+                get() {
+                    if (this.classList.contains('bubao-chat__bar')) return 900;
+                    if (this.classList.contains('bubao-chat__avatar--slot')) return 40;
+                    return 0;
+                },
+            });
+            Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
+                configurable: true,
+                get() {
+                    if (this.classList.contains('bubao-chat__avatar--slot')) return 24;
+                    if (this.classList.contains('bubao-chat__bug')) return 700;
+                    return 0;
+                },
+            });
+            Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+                configurable: true,
+                get() {
+                    return this.classList.contains('bubao-chat__avatar--slot') ? 12 : 0;
+                },
+            });
+            vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+                rafId += 1;
+                queued.push({ id: rafId, cb });
+                return rafId;
+            });
+            vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+                const index = queued.findIndex((item) => item.id === id);
+                if (index >= 0) queued.splice(index, 1);
+            });
+            vi.stubGlobal('setTimeout', (fn: TimerHandler, ms?: number) => {
+                const delay = ms ?? 0;
+                if (typeof fn === 'function' && delay >= 40) {
+                    waits.push(delay);
+                    timerId += 1;
+                    const id = timerId;
+                    timer = { fn: () => fn(), at: now + delay, id };
+                    return id;
+                }
+                return realSetTimeout(fn, ms);
+            });
+            vi.stubGlobal('clearTimeout', (id?: number) => {
+                if (timer && timer.id === id) {
+                    timer = null;
+                    return;
+                }
+                realClearTimeout(id);
+            });
+            const view = renderOnBar('stroll-fox');
+            const pet = document.querySelector('[data-testid="bubao-title-pet"]') as HTMLImageElement;
+            expect(pet.getAttribute('data-reel')).toBe('portrait');
+            expect(pet.getAttribute('data-phase')).toBe('pause');
+            expect(strollBox(pet).style.transform).toBe('translate3d(24px, 12px, 0)');
+            expect(strollBox(pet).classList.contains('is-moving')).toBe(false);
+            expect(waits.some((delay) => delay >= 600)).toBe(true);
+
+            now = 10700;
+            fireTimer();
+            for (let i = 0; i < 24; i += 1) flushOne();
+            expect(pet.getAttribute('data-phase')).toBe('walk');
+            expect(strollBox(pet).classList.contains('is-moving')).toBe(true);
+            const traveled = strollBox(pet).style.transform;
+            expect(traveled).not.toBe('translate3d(24px, 12px, 0)');
+            expect(random).not.toHaveBeenCalled();
+
+            await act(async () => {
+                portraitGate.release('data:image/png;base64,strollfox');
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(pet.getAttribute('src')).toBe('data:image/png;base64,strollfox');
+            expect(pet.getAttribute('data-phase')).toBe('walk');
+            expect(strollBox(pet).style.transform).toBe(traveled);
+
+            const shown = () => document.querySelector('[data-testid="bubao-title-pet"]') as HTMLImageElement;
+            act(() => {
+                view.rerender(
+                    <header className="bubao-chat__bar">
+                        <BubaoTitlePet skin="stroll-fox" />
+                        <span className="bubao-chat__bug" />
+                    </header>,
+                );
+            });
+            expect(shown().isConnected).toBe(true);
+            expect(shown().getAttribute('src')).toBe('data:image/png;base64,strollfox');
+            expect(strollBox(shown()).style.transform).toBe(traveled);
+
+            portraitGate.arm();
+            act(() => {
+                view.rerender(
+                    <header className="bubao-chat__bar">
+                        <BubaoTitlePet skin="stroll-owl" />
+                        <span className="bubao-chat__bug" />
+                    </header>,
+                );
+            });
+            expect(shown().getAttribute('data-skin')).toBe('stroll-owl');
+            expect(shown().getAttribute('src')).toBe('data:image/png;base64,strollfox');
+            expect(shown().getAttribute('src')).not.toContain('maclaw-ragdoll');
+            expect(shown().getAttribute('data-phase')).toBe('walk');
+            expect(strollBox(shown()).style.transform).toBe(traveled);
+
+            await act(async () => {
+                portraitGate.release('data:image/png;base64,strollowl');
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(shown().getAttribute('src')).toBe('data:image/png;base64,strollowl');
+            expect(shown().getAttribute('data-phase')).toBe('walk');
+            expect(strollBox(shown()).style.transform).toBe(traveled);
+            expect(random).not.toHaveBeenCalled();
+        } finally {
+            random.mockRestore();
+            clock.mockRestore();
+            restore();
+        }
+    });
+
+    it('holds the portrait until its bitmap has decoded', async () => {
+        stubMotion(false);
+        const releases: Array<() => void> = [];
+        const proto = HTMLImageElement.prototype as HTMLImageElement & { decode?: () => Promise<void> };
+        const previousDecode = proto.decode;
+        const previousComplete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete');
+        proto.decode = () => new Promise((resolve) => { releases.push(resolve); });
+        // Bytes can be "complete" before the bitmap exists. That must not swap.
+        Object.defineProperty(HTMLImageElement.prototype, 'complete', {
+            configurable: true,
+            get() { return true; },
+        });
+        try {
+            renderOnBar('decode-fox');
+            const shown = () => document.querySelector('[data-testid="bubao-title-pet"]') as HTMLImageElement;
+            const fallback = shown().getAttribute('src');
+            expect(fallback).toContain('maclaw-ragdoll');
+            await act(async () => {
+                portraitGate.release('data:image/png;base64,decodefox');
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(shown().getAttribute('src')).toBe(fallback);
+            expect(releases.length).toBeGreaterThan(0);
+            await act(async () => {
+                releases.splice(0).forEach((resolve) => resolve());
+                await Promise.resolve();
+            });
+            expect(shown().getAttribute('src')).toBe('data:image/png;base64,decodefox');
+            expect(document.querySelectorAll('img')).toHaveLength(1);
+        } finally {
+            if (previousDecode) proto.decode = previousDecode;
+            else delete proto.decode;
+            if (previousComplete) Object.defineProperty(HTMLImageElement.prototype, 'complete', previousComplete);
+        }
     });
 });

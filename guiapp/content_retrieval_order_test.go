@@ -999,6 +999,10 @@ func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
 func TestContentRetrievalHostRunsTheReadsBeforeTheModel(t *testing.T) {
 	var memoryQueries, knowledgeQueries []string
 	h := &IMMessageHandler{}
+	h.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		t.Fatalf("web search ran for %q", query)
+		return "", errors.New("web search must not run")
+	}
 	h.semanticTrustedMemoryRecall = func(_, query string) (string, error) {
 		memoryQueries = append(memoryQueries, query)
 		return "memory says old host", nil
@@ -1056,6 +1060,10 @@ func TestContentRetrievalHostRunsTheReadsBeforeTheModel(t *testing.T) {
 			knowledgeCalls++
 			return "", errors.New("database is locked")
 		},
+		semanticTrustedWebSearch: func(_, query string) (string, error) {
+			t.Fatalf("web search ran for %q", query)
+			return "", errors.New("web search must not run")
+		},
 	}
 	if _, _, _, ok = failed.RunContentRetrievalStep(); !ok || !failed.contentRetrievalMemoryDone {
 		t.Fatal("memory did not complete before the knowledge error")
@@ -1104,165 +1112,208 @@ func contentRetrievalFinishedHistory(user, knowledgeBody string) []agent.Convers
 	}
 }
 
-func TestContentRetrievalRoutedWorkOwesWebThenPDF(t *testing.T) {
-	cb := emptyWeatherPDFCallbacks()
-	if cb.ContentRetrievalStopNudge() != "" {
-		t.Fatal("a finished ladder still nudged")
+func TestContentRetrievalHostRunsWebAfterEmptyLibrary(t *testing.T) {
+	cb := discoveryContentCallbacks("北京天气，生成pdf")
+	var queries []string
+	cb.handler.semanticTrustedMemoryRecall = func(string, string) (string, error) {
+		return "No relevant memories found.", nil
 	}
-	cb.OnToolExecuted("memory_recall", `{}`, "No relevant memories found.", true)
-	cb.OnToolExecuted("knowledge_search", `{}`, "No matching knowledge found.", true)
-	if cb.contentRetrievalWebSearchTried || cb.contentRetrievalPDFTried {
-		t.Fatal("library calls counted as the network or the PDF")
+	cb.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "No matching knowledge found.", nil
 	}
-	for i := 0; i < 2; i++ {
-		nudge := cb.RoutedWorkStopNudge()
-		if !strings.Contains(nudge, "tools_search") || !strings.Contains(nudge, `["web_search"]`) || strings.Contains(nudge, "请直接调用 web_search") {
-			t.Fatalf("web nudge %d=%q", i, nudge)
+	cb.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		queries = append(queries, query)
+		return "北京今天晴，18度。", nil
+	}
+	name, _, _, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "memory_recall" {
+		t.Fatalf("memory name=%s ok=%v", name, ok)
+	}
+	name, _, _, ok = cb.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" || cb.ContentRetrievalStopNudge() != "" || !cb.contentRetrievalOwesWeb() {
+		t.Fatalf("knowledge name=%s ok=%v nudge=%q owesWeb=%v", name, ok, cb.ContentRetrievalStopNudge(), cb.contentRetrievalOwesWeb())
+	}
+	name, _, result, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "web_search" || result != "北京今天晴，18度。" || cb.semanticLookupEvidence != "北京今天晴，18度。" {
+		t.Fatalf("web name=%s ok=%v result=%q evidence=%q", name, ok, result, cb.semanticLookupEvidence)
+	}
+	if strings.Join(queries, ",") != "北京" {
+		t.Fatalf("web searched %v", queries)
+	}
+	if !cb.contentRetrievalOwesPDF() || cb.contentRetrievalOwesWeb() {
+		t.Fatalf("owesPDF=%v owesWeb=%v", cb.contentRetrievalOwesPDF(), cb.contentRetrievalOwesWeb())
+	}
+	if _, _, _, ok = cb.RunContentRetrievalStep(); ok || cb.ContentRetrievalStopNudge() != "" {
+		t.Fatal("the web rung ran again")
+	}
+
+	const missText = "Public web results for \"北京\" (0):\n\nNo public web results."
+	missed := emptyWeatherPDFCallbacks()
+	missed.handler.semanticTrustedWebSearch = func(string, string) (string, error) {
+		return missText, nil
+	}
+	_, _, result, ok = missed.RunContentRetrievalStep()
+	if !ok || result != missText || missed.semanticLookupEvidence != "" || missed.contentRetrievalReportEvidence() != "" {
+		t.Fatalf("miss ok=%v result=%q evidence=%q report=%q", ok, result, missed.semanticLookupEvidence, missed.contentRetrievalReportEvidence())
+	}
+	const promise = "我先查一下北京今天的天气，然后生成 PDF 给你。"
+	if hostOwnedPDFReportContent(promise, missed.contentRetrievalReportEvidence(), hostOwnedPDFReportTitle(missed.userText)) != "" {
+		t.Fatal("a public miss became a PDF body")
+	}
+	if _, _, _, ok = missed.RunContentRetrievalStep(); ok {
+		t.Fatal("a public miss was searched again")
+	}
+
+	failed := emptyWeatherPDFCallbacks()
+	failed.handler.semanticTrustedWebSearch = func(string, string) (string, error) {
+		return "", errors.New("search down")
+	}
+	_, _, result, ok = failed.RunContentRetrievalStep()
+	if !ok || !strings.HasPrefix(result, "[system rejected]") || failed.semanticLookupEvidence != "" || !failed.contentRetrievalWebSearchTried {
+		t.Fatalf("search error ok=%v result=%q evidence=%q tried=%v", ok, result, failed.semanticLookupEvidence, failed.contentRetrievalWebSearchTried)
+	}
+	if _, _, _, ok = failed.RunContentRetrievalStep(); ok {
+		t.Fatal("a search error was retried")
+	}
+
+	unavailable := emptyWeatherPDFCallbacks()
+	unavailable.handler = nil
+	_, _, result, ok = unavailable.RunContentRetrievalStep()
+	if !ok || result != "[system rejected] trusted_web_search_unavailable" {
+		t.Fatalf("nil handler ok=%v result=%q", ok, result)
+	}
+	if _, _, _, ok = unavailable.RunContentRetrievalStep(); ok {
+		t.Fatal("an unavailable search was retried")
+	}
+
+	direct := emptyWeatherPDFCallbacks()
+	calls := 0
+	direct.handler.semanticTrustedWebSearch = func(string, string) (string, error) {
+		calls++
+		return "should not run", nil
+	}
+	for _, args := range []string{`{"query":""}`, `{}`} {
+		if got := direct.runContentWebSearch(args); got != "[system rejected] query required" {
+			t.Fatalf("args %s result=%q", args, got)
 		}
 	}
-	if cb.RoutedWorkStopNudge() != "" {
-		t.Fatal("web was nudged a third time")
-	}
-	unresolved := cb.UnresolvedRoutedWork()
-	if !strings.Contains(unresolved, "还没有调用 web_search") || !strings.Contains(unresolved, "PDF 也还没有生成。") {
-		t.Fatalf("unresolved=%q", unresolved)
-	}
-
-	early := emptyWeatherPDFCallbacks()
-	if early.UnresolvedRoutedWork() != "" {
-		t.Fatalf("unresolved before reminders: %q", early.UnresolvedRoutedWork())
-	}
-
-	listed := emptyWeatherPDFCallbacks()
-	listed.tools = []map[string]interface{}{
-		{"type": "function", "function": map[string]interface{}{"name": "web_search"}},
-	}
-	if got := listed.RoutedWorkStopNudge(); got != "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。" {
-		t.Fatalf("listed web nudge=%q", got)
-	}
-	granted := emptyWeatherPDFCallbacks()
-	granted.semanticSurface.grants = map[string]tool.InvocationGrant{"web_search": {}}
-	if got := granted.RoutedWorkStopNudge(); got != "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。" {
-		t.Fatalf("granted web nudge=%q", got)
-	}
-
-	afterWeb := emptyWeatherPDFCallbacks()
-	afterWeb.OnToolExecuted("web_search", `{"query":"北京天气"}`, "search failed", false)
-	for i := 0; i < 2; i++ {
-		nudge := afterWeb.RoutedWorkStopNudge()
-		if !strings.Contains(nudge, "tools_search") || !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "请直接调用 generate_pdf") {
-			t.Fatalf("pdf nudge %d=%q", i, nudge)
-		}
-	}
-	if afterWeb.RoutedWorkStopNudge() != "" {
-		t.Fatal("generate_pdf was nudged a third time")
-	}
-	if got := afterWeb.UnresolvedRoutedWork(); got != "这一步没有调用 generate_pdf，文件还没有生成。" {
-		t.Fatalf("pdf unresolved=%q", got)
-	}
-
-	listedPDF := emptyWeatherPDFCallbacks()
-	listedPDF.OnToolExecuted("web_search", `{}`, "北京今天晴", true)
-	listedPDF.tools = []map[string]interface{}{
-		{"type": "function", "function": map[string]interface{}{"name": "generate_pdf"}},
-	}
-	if got := listedPDF.RoutedWorkStopNudge(); got != "[系统] 请直接调用 generate_pdf，传入完整 Markdown。不要只说明将要生成 PDF。" {
-		t.Fatalf("listed pdf nudge=%q", got)
-	}
-
-	noPDF := discoveryContentCallbacks("北京天气")
-	noPDF.contentRetrievalMemoryDone = true
-	noPDF.contentRetrievalKnowledgeDone = true
-	noPDF.contentRetrievalKnowledgeEmpty = true
-	noPDF.OnToolExecuted("web_search", `{}`, "search failed", false)
-	if noPDF.RoutedWorkStopNudge() != "" || noPDF.UnresolvedRoutedWork() != "" {
-		t.Fatal("a failed search with no PDF debt still stopped the turn")
+	if calls != 0 {
+		t.Fatalf("empty query dialed the web %d times", calls)
 	}
 }
 
-func TestContentRetrievalRoutedWorkSkipsStoredCueAndBareDone(t *testing.T) {
-	stored := discoveryContentCallbacks("查询 api2服务器状态")
+func TestContentRetrievalHostSkipsStoredCueGroupPictureAndBareDone(t *testing.T) {
+	refuseWeb := func(h *IMMessageHandler) {
+		h.semanticTrustedWebSearch = func(_, query string) (string, error) {
+			t.Fatalf("web search ran for %q", query)
+			return "", errors.New("web search must not run")
+		}
+	}
+
+	stored := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
 	stored.contentRetrievalMemoryDone = true
 	stored.contentRetrievalKnowledgeDone = true
 	stored.contentRetrievalKnowledgeEmpty = true
-	if stored.RoutedWorkStopNudge() != "" || stored.UnresolvedRoutedWork() != "" {
-		t.Fatal("a stored-cue empty lookup was forced onto the web")
+	refuseWeb(stored.handler)
+	if _, _, _, ok := stored.RunContentRetrievalStep(); ok || stored.contentRetrievalOwesWeb() || stored.contentRetrievalOwesPDF() {
+		t.Fatal("a stored-cue empty lookup owed the web or a PDF")
 	}
-	storedPDF := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
-	storedPDF.contentRetrievalMemoryDone = true
-	storedPDF.contentRetrievalKnowledgeDone = true
-	storedPDF.contentRetrievalKnowledgeEmpty = true
-	if storedPDF.RoutedWorkStopNudge() != "" || storedPDF.UnresolvedRoutedWork() != "" {
-		t.Fatal("a stored-cue empty lookup owed a PDF")
+	if handled, _, _ := stored.contentRetrievalGate("ssh"); handled {
+		t.Fatal("ssh stayed behind the ladder after both stores")
+	}
+
+	facts := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
+	facts.contentRetrievalMemoryDone = true
+	refuseWeb(facts.handler)
+	facts.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "api2.example.test 在线。", nil
+	}
+	name, _, result, ok := facts.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" || facts.contentRetrievalKnowledgeBody != "api2.example.test 在线。" {
+		t.Fatalf("knowledge name=%s ok=%v body=%q result=%q", name, ok, facts.contentRetrievalKnowledgeBody, result)
+	}
+	if _, _, _, ok = facts.RunContentRetrievalStep(); ok || facts.contentRetrievalOwesWeb() || !facts.contentRetrievalOwesPDF() || facts.semanticLookupEvidence != "" {
+		t.Fatalf("stored facts ok=%v owesWeb=%v owesPDF=%v evidence=%q", ok, facts.contentRetrievalOwesWeb(), facts.contentRetrievalOwesPDF(), facts.semanticLookupEvidence)
 	}
 
 	bare := discoveryContentCallbacks("北京天气，生成pdf")
 	bare.contentRetrievalMemoryDone = true
 	bare.contentRetrievalKnowledgeDone = true
-	if bare.ContentRetrievalStopNudge() != "" {
-		t.Fatal("a finished ladder still nudged")
-	}
-	if bare.RoutedWorkStopNudge() != "" || bare.UnresolvedRoutedWork() != "" {
+	refuseWeb(bare.handler)
+	if _, _, _, ok = bare.RunContentRetrievalStep(); ok || bare.contentRetrievalOwesWeb() {
 		t.Fatal("a done flag with no empty marker and no facts owed the network")
 	}
 
 	open := discoveryContentCallbacks("北京天气，生成pdf")
 	open.contentRetrievalMemoryDone = true
-	if open.RoutedWorkStopNudge() != "" || open.UnresolvedRoutedWork() != "" {
-		t.Fatal("knowledge that has not finished owed the network")
+	refuseWeb(open.handler)
+	open.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "No matching knowledge found.", nil
+	}
+	name, _, _, ok = open.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" {
+		t.Fatalf("open knowledge name=%s ok=%v", name, ok)
 	}
 
-	plain := &sharedAgentLoopCallbacks{}
-	if plain.RoutedWorkStopNudge() != "" || plain.UnresolvedRoutedWork() != "" {
-		t.Fatal("a turn that is not discovery owed a retrieval")
+	picture := discoveryContentCallbacks("生成一张图片")
+	refuseWeb(picture.handler)
+	if _, _, _, ok = picture.RunContentRetrievalStep(); ok {
+		t.Fatal("picture creation ran a host read")
 	}
 	group := discoveryContentCallbacks("北京天气，生成pdf")
 	group.loopCtx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{}
-	group.contentRetrievalMemoryDone = true
-	group.contentRetrievalKnowledgeDone = true
-	group.contentRetrievalKnowledgeEmpty = true
-	if group.RoutedWorkStopNudge() != "" || group.UnresolvedRoutedWork() != "" {
-		t.Fatal("a group turn owed the desktop retrieval")
+	refuseWeb(group.handler)
+	if _, _, _, ok = group.RunContentRetrievalStep(); ok {
+		t.Fatal("a group turn ran a host read")
+	}
+	saveTurn := discoveryContentCallbacks("把 api2服务器信息保存到知识库")
+	refuseWeb(saveTurn.handler)
+	if _, _, _, ok = saveTurn.RunContentRetrievalStep(); ok {
+		t.Fatal("a save request ran a host read")
 	}
 }
 
-func TestContentRetrievalRoutedWorkHistoryAndFacts(t *testing.T) {
+func TestContentRetrievalHostHistoryAndKnowledgeBody(t *testing.T) {
 	rebuilt := discoveryContentCallbacks("北京天气，生成pdf")
 	rebuilt.checkpointHistory = contentRetrievalFinishedHistory("北京天气，生成pdf", "No matching knowledge found.")
-	nudge := rebuilt.RoutedWorkStopNudge()
-	if !strings.Contains(nudge, `["web_search"]`) {
-		t.Fatalf("rebuilt empty knowledge nudge=%q", nudge)
+	var queries []string
+	rebuilt.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		queries = append(queries, query)
+		return "北京今天晴，18度。", nil
+	}
+	name, _, result, ok := rebuilt.RunContentRetrievalStep()
+	if !ok || name != "web_search" || result != "北京今天晴，18度。" || strings.Join(queries, ",") != "北京" {
+		t.Fatalf("rebuilt web name=%s ok=%v result=%q queries=%v", name, ok, result, queries)
 	}
 
 	real := discoveryContentCallbacks("北京天气，生成pdf")
 	real.contentRetrievalKnowledgeEmpty = true
 	real.checkpointHistory = contentRetrievalFinishedHistory("北京天气，生成pdf", "北京今天晴，18度。")
-	nudge = real.RoutedWorkStopNudge()
-	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "还没有检索到") {
-		t.Fatalf("real knowledge was sent to the web: %q", nudge)
+	real.handler.semanticTrustedWebSearch = func(string, string) (string, error) {
+		t.Fatal("real knowledge was sent to the web")
+		return "", nil
+	}
+	if _, _, _, ok = real.RunContentRetrievalStep(); ok {
+		t.Fatal("history facts ran the web")
+	}
+	if got := real.contentRetrievalReportEvidence(); got != "北京今天晴，18度。" {
+		t.Fatalf("report evidence=%q", got)
 	}
 
-	live := discoveryContentCallbacks("北京天气，生成pdf")
+	live := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
 	live.contentRetrievalMemoryDone = true
-	live.handler = &IMMessageHandler{
-		semanticTrustedKnowledgeRead: func(string, string) (string, error) {
-			return "北京今天晴，18度。", nil
-		},
+	live.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "api2.example.test 在线。", nil
 	}
-	if _, handled := live.executeContentRetrievalCall("knowledge_search", `{"query":"北京天气"}`); !handled || !live.contentRetrievalKnowledgeFacts || live.contentRetrievalKnowledgeEmpty {
-		t.Fatalf("facts=%v empty=%v", live.contentRetrievalKnowledgeFacts, live.contentRetrievalKnowledgeEmpty)
+	live.handler.semanticTrustedWebSearch = func(string, string) (string, error) {
+		t.Fatal("stored-cue knowledge was sent to the web")
+		return "", nil
 	}
-	nudge = live.RoutedWorkStopNudge()
-	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "还没有检索到") {
-		t.Fatalf("live facts nudge=%q", nudge)
+	text, handled := live.executeContentRetrievalCall("knowledge_search", `{"query":"查询 api2服务器状态，生成pdf"}`)
+	if !handled || live.contentRetrievalKnowledgeBody != "api2.example.test 在线。" || strings.Contains(live.contentRetrievalKnowledgeBody, "若与记忆不一致") {
+		t.Fatalf("handled=%v body=%q text=%q", handled, live.contentRetrievalKnowledgeBody, text)
 	}
-
-	storedFacts := discoveryContentCallbacks("查询 api2服务器状态，生成pdf")
-	storedFacts.contentRetrievalMemoryDone = true
-	storedFacts.contentRetrievalKnowledgeDone = true
-	storedFacts.contentRetrievalKnowledgeFacts = true
-	nudge = storedFacts.RoutedWorkStopNudge()
-	if !strings.Contains(nudge, `["generate_pdf"]`) || strings.Contains(nudge, "web_search") {
-		t.Fatalf("stored cue with facts nudge=%q", nudge)
+	if live.semanticLookupEvidence != "" || live.contentRetrievalOwesWeb() || !live.contentRetrievalOwesPDF() {
+		t.Fatalf("evidence=%q owesWeb=%v owesPDF=%v", live.semanticLookupEvidence, live.contentRetrievalOwesWeb(), live.contentRetrievalOwesPDF())
 	}
 }

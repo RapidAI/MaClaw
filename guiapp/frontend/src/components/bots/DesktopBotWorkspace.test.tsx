@@ -1198,7 +1198,28 @@ describe('DesktopBotWorkspace', () => {
         const panelRule = /(\.desktop-bot-panel__avatar[^{]*\.is-busy)\s*\{([^}]*)\}/.exec(css);
         expect(panelRule, '右栏大头像要有 is-busy 规则').not.toBe(null);
         expect(panelRule![2]).toMatch(/animation-duration:\s*var\(--bot-avatar-fast\)/);
-        expect(panelRule![2]).toMatch(/filter:\s*drop-shadow/);
+        expect(panelRule![2]).toMatch(/filter:\s*url\(#bot-avatar-busy-ring\)/);
+        // 7px、0.42 的雾在 36px 绿头上测过，减动时等于没有。一串 CSS
+        // drop-shadow 会一层描上一层，九层叠成浊晕。描边改成工作区里那张
+        // 滤镜（一次膨胀）。颜色在 feFlood 上，不在这条规则里。
+        expect(panelRule![2]).not.toMatch(/drop-shadow/);
+        expect(panelRule![2]).not.toMatch(/0\.42\)/);
+        const ring = view.container.querySelector('#bot-avatar-busy-ring');
+        expect(ring, '忙碌描边滤镜要和头像在同一份文档里').not.toBeNull();
+        expect(ring?.querySelector('feFlood')?.getAttribute('flood-color')).toBe('#b45309');
+        expect(ring?.querySelector('feMorphology')?.getAttribute('radius')).toBe('1.5');
+        const ringSvg = ring?.closest('svg');
+        expect(ringSvg?.hasAttribute('hidden'), 'hidden 会让 Chromium 丢掉滤镜').toBe(false);
+        expect(ringSvg?.getAttribute('style') || '').not.toMatch(/display:\s*none/i);
+        const rowGlow = /\.desktop-bot-workspace__row\.is-busy \.desktop-bot-workspace__avatar\s*,[\s\S]*?\{([^}]*)\}/.exec(css);
+        expect(rowGlow, '列表头像要有忙碌描边').not.toBe(null);
+        expect(rowGlow![1]).toBe(panelRule![2]);
+        // BotAvatar 把宿主圆角清成 0。右栏原来那圈 4px 板会变成方框，
+        // 忙碌描边再沿着方框描出去。身体自己有投影，这块板要拿掉。
+        expect(css).toMatch(/\.desktop-bot-panel__avatar\.bot-avatar\s*\{[^}]*box-shadow:\s*none/);
+        // 宿主上的描边会把 SVG 的地面投影再描一圈，36px 上脸被雾吃掉。
+        // 忙的时候拿掉这层投影，描边只贴身体。
+        expect(css).toMatch(/\.desktop-bot-workspace__row\.is-busy \.desktop-bot-workspace__avatar svg\s*,[\s\S]*?\.desktop-bot-panel__avatar\.is-busy svg\s*\{[^}]*filter:\s*none/);
         // 选择器必须带 .bot-avatar：形状规则 .bot-avatar[data-shape] 与它同为
         // (0,2,0)，只靠书写顺序取胜——形状规则哪天挪到后面，右栏的加速就
         // 静悄悄地没了，不报任何错。带上就是 (0,3,0)，跟顺序无关。
@@ -1226,7 +1247,7 @@ describe('DesktopBotWorkspace', () => {
         expect(css.replace(motionBlock, '').split('bot-avatar-eye-work').length - 1).toBe(1);
         // 右栏那颗大头像的光晕必须在 no-preference 块**之外**——塞进去，减动时
         // 这盏灯就灭了，「它在忙」这条信息就彻底丢了。
-        expect(css.replace(motionBlock, '')).toMatch(/\.desktop-bot-panel__avatar[^{]*\.is-busy\s*\{[^}]*drop-shadow/);
+        expect(css.replace(motionBlock, '')).toMatch(/\.desktop-bot-panel__avatar[^{]*\.is-busy\s*\{[^}]*url\(#bot-avatar-busy-ring\)/);
         // 同一列几个 bot 同时忙时，眼睛要错峰，不能齐刷刷地眨。
         expect(motionBlock).toMatch(/animation-delay:\s*var\(--bot-avatar-eye-delay,\s*0s\)/);
         expect(css).toMatch(/\.desktop-bot-workspace__row:nth-child\(4n\+1\)\s+\.bot-avatar\s*\{[^}]*--bot-avatar-eye-delay:/);

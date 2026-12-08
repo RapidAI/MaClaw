@@ -354,6 +354,9 @@ export function BubaoWorkbench({
     // every card on every keystroke in the composer.
     const board = useMemo(() => [...stewardTasks].sort((a, b) => b.recency - a.recency), [stewardTasks]);
     const pet = displayPet(savedPet, working || pending != null);
+    // The title mascot follows 设置 → 宠物. The working swap above is only
+    // the floating desktop pet (and the cover attribute tests read).
+    const titleSkin = (savedPet?.skin || "").trim() || "ragdoll";
     const model = resolveBubaoModel(profile, providers, availability);
     const title = localizeText(lang, "Bubao workbench", "布宝工作台", "布寶工作台");
     // 聊天正文的字形取设置里选的会话字体（agent 轨迹同一份选择）。
@@ -1626,7 +1629,7 @@ export function BubaoWorkbench({
                     {...windowDragHandleProps(true, { userSelect: "none" })}
                     onDoubleClick={() => { onToggleMaximize?.(); }}
                 >
-                    <BubaoTitlePet skin={pet.skin} />
+                    <BubaoTitlePet skin={titleSkin} />
                     <div className="bubao-chat__titles">
                         <h1>{title}</h1>
                         {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}

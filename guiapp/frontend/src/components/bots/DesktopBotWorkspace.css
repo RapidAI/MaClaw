@@ -3343,6 +3343,12 @@
     box-shadow: 0 0 0 4px var(--theme-surface-muted, #f0f4f9);
 }
 
+/* BotAvatar 把宿主的圆角清成 0，这圈 4px 阴影就会变成方框，忙碌描边再沿着
+   方框描一圈。身体自己带着投影，这里不再另加一块板。 */
+.desktop-bot-panel__avatar.bot-avatar {
+    box-shadow: none;
+}
+
 .desktop-bot-panel__who h2 {
     margin: 2px 0 0;
     max-width: 100%;
@@ -4730,13 +4736,17 @@
     animation: none;
 }
 
-/* 正在做事：同一种动作快一倍，再加一圈琥珀光晕——行尾那颗点已经改说
-   「有新消息」了，工作状态就由头像自己讲。列表行直接带 is-busy（在行
-   身上，不在点上），聊天标题栏用 :has() 看身份按钮里的状态。 */
+/* 正在做事：同一种动作快一倍，再加一圈贴着轮廓的琥珀描边——行尾那颗点
+   已经改说「有新消息」了，工作状态就由头像自己讲。列表行直接带 is-busy
+   （在行身上，不在点上），聊天标题栏用 :has() 看身份按钮里的状态。
+   0 偏移、7px、0.42 的那层雾在 36px 上测过，减动时（远程桌面常把窗口动画
+   关掉）等于没有。描边是工作区里那张滤镜：一次膨胀贴着身体。一串 CSS
+   drop-shadow 会一层描上一层，九层在 36px 上叠成一圈浊晕。滤镜不是动画，
+   减动时留着。两处 filter 要写成同一串。 */
 .desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar,
 .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar {
     animation-duration: var(--bot-avatar-fast);
-    filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
+    filter: url(#bot-avatar-busy-ring);
 }
 
 /* 右栏那颗大头像不在列表行里，上面的忙碌钩子够不到它：光晕得自己挂一份，
@@ -4747,7 +4757,15 @@
    地没了，不报任何错。带上就是 (0,3,0)，跟顺序无关。 */
 .desktop-bot-panel__avatar.bot-avatar.is-busy {
     animation-duration: var(--bot-avatar-fast);
-    filter: drop-shadow(0 0 7px rgba(180, 83, 9, 0.42));
+    filter: url(#bot-avatar-busy-ring);
+}
+
+/* 描边画在宿主上，会把 SVG 自己那层地面投影也描进去。36px 上那圈雾比脸还宽。
+   忙的时候这层投影让开，描边只贴着身体。闲着的脸仍留着投影。 */
+.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar svg,
+.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar svg,
+.desktop-bot-panel__avatar.is-busy svg {
+    filter: none;
 }
 
 /* 身体动作在小图标上还是太轻，眼睛这一下才看得见：忙的时候两只白点
@@ -4761,7 +4779,16 @@
    （忙碌钩子 0,4,0 / 0,5,0 / 0,3,0 更具体），结果是身体停了、眼睛还在动。
    写成 no-preference 块就不用在减动块里再抄一遍钩子，加新钩子也只改这一处。
 
-   行相位让同一列几个 bot 的眼睛不齐刷刷地眨（--bot-avatar-eye-delay）。 */
+   行相位让同一列几个 bot 的眼睛不齐刷刷地眨（--bot-avatar-eye-delay）。
+
+   减动把眼睛动画关掉之后，脸仍要比闲着时大一圈：36px 上两点不放大，
+   只靠描边还是容易看成同一张脸。动画在跑时会盖掉这个 transform。 */
+.desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
+.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
+.desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
+    transform: scale(1.35);
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
     .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,

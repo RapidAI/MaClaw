@@ -1,8 +1,10 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"unicode"
@@ -12,26 +14,25 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/mailbox"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 // Content retrieval on a desktop model-discovery turn is a fixed ladder:
 // memory, then the knowledge base, then the network. A contradiction
 // between the first two uses the knowledge base. The host runs those two
-// reads before it asks the model, and refuses the network, local scripts,
-// and remote commands until both have a real result. A prose copy of the
-// call is not how the step runs. A Lansenger group is outside this ladder:
-// its allow list rejects memory_recall, so the turn lists the recall-only
-// memory tool instead.
+// reads, and when both missed and the lookup is not a stored cue it runs
+// the public web search the same way. A prose copy of the call is not how
+// the step runs. A Lansenger group is outside this ladder.
 
 const contentRetrievalOrderMark = "【内容检索】"
 
-const contentRetrievalOrderPrompt = "\n【内容检索】查找已有事实时，宿主已经先查记忆，再查知识库，结果在前面的工具返回里。用这些结果作答。不要把检索写成正文。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。两边都没有所需事实时才用网络。不要用 craft_tool、本机文件或 ssh 代替这两次检索。若某次返回写明这一步没有完成，再用 memory_recall 或 knowledge_search 重试那一步。如果目标是保存新内容，不要先做这两次检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
+const contentRetrievalOrderPrompt = "\n【内容检索】查找已有事实时，宿主已经先查记忆，再查知识库，结果在前面的工具返回里。用这些结果作答。不要把检索写成正文。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。不要自己调用网络，用前面的工具返回作答。不要用 craft_tool、本机文件或 ssh 代替这两次检索。若某次返回写明这一步没有完成，再用 memory_recall 或 knowledge_search 重试那一步。如果目标是保存新内容，不要先做这两次检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
 
 const contentRetrievalSavePrompt = "\n【内容检索】目标是保存新内容，不要先做记忆和知识库检索。调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
 
 const contentRetrievalNeedMemory = "内容检索先调用 memory_recall，query 用用户的原话。顺序是先记忆，再知识库，后网络。记忆与知识库不一致时，以知识库为准。不要用 craft_tool、本机文件、ssh 或网络代替。"
 
-const contentRetrievalNeedKnowledge = "记忆已经查过。先调用 knowledge_search，query 用用户的原话。与记忆不一致时以知识库为准，不要问用户选哪一份。两边都没有所需事实时再用网络。"
+const contentRetrievalNeedKnowledge = "记忆已经查过。先调用 knowledge_search，query 用用户的原话。与记忆不一致时以知识库为准，不要问用户选哪一份。"
 
 // contentRetrievalMemoryFooter marks a finished memory read. The host runs
 // the knowledge read in the same request, so this result does not order
@@ -395,7 +396,7 @@ func contentRetrievalToolDefs() []map[string]interface{} {
 			"type": "function",
 			"function": map[string]interface{}{
 				"name":        "knowledge_search",
-				"description": "只读。在记忆之后查询知识库。与记忆不一致时以这里为准。本轮已经有这条工具返回时直接使用；没有返回，或返回写明没有完成时再调用。两边都没有所需事实时再用网络。",
+				"description": "只读。在记忆之后查询知识库。与记忆不一致时以这里为准。本轮已经有这条工具返回时直接使用；没有返回，或返回写明没有完成时再调用。",
 				"parameters":  schema(),
 			},
 		},
@@ -427,19 +428,16 @@ func contentRetrievalHostArgs(userText string) string {
 }
 
 // RunContentRetrievalStep implements agent.ContentRetrievalHostRunner.
-// One call is one read. Memory is attempted once, then knowledge once.
-// A knowledge store error does not finish that step, and the latch stops
-// the next iteration from running the same failed read again. A save
-// request, a group turn, and any turn this ladder does not own return ok
-// false so the model can write or follow the ordinary grant rules.
+// One call is one read. Memory is attempted once, then knowledge once,
+// then the public web search once when both stores missed and the lookup
+// is not a stored cue. A knowledge store error does not finish that step,
+// and the latch stops the next iteration from retrying it. A save request,
+// a group turn, and any turn this ladder does not own return ok false.
 func (c *sharedAgentLoopCallbacks) RunContentRetrievalStep() (name, argsJSON, result string, ok bool) {
 	if c == nil || !c.contentRetrievalOwned() || intent.ExplicitCapabilityRequestTrigger(c.userText) {
 		return "", "", "", false
 	}
 	memory, knowledge := c.contentRetrievalProgress()
-	if memory && knowledge {
-		return "", "", "", false
-	}
 	argsJSON = contentRetrievalHostArgs(c.userText)
 	if !memory {
 		if c.contentRetrievalHostMemoryRan {
@@ -448,11 +446,19 @@ func (c *sharedAgentLoopCallbacks) RunContentRetrievalStep() (name, argsJSON, re
 		c.contentRetrievalHostMemoryRan = true
 		return "memory_recall", argsJSON, c.runContentMemoryRecall(argsJSON), true
 	}
-	if c.contentRetrievalHostKnowledgeRan {
+	if !knowledge {
+		if c.contentRetrievalHostKnowledgeRan {
+			return "", "", "", false
+		}
+		c.contentRetrievalHostKnowledgeRan = true
+		return "knowledge_search", argsJSON, c.runContentKnowledgeSearch(argsJSON), true
+	}
+	if !c.contentRetrievalOwesWeb() || c.contentRetrievalHostWebRan {
 		return "", "", "", false
 	}
-	c.contentRetrievalHostKnowledgeRan = true
-	return "knowledge_search", argsJSON, c.runContentKnowledgeSearch(argsJSON), true
+	c.contentRetrievalHostWebRan = true
+	c.contentRetrievalWebSearchTried = true
+	return "web_search", argsJSON, c.runContentWebSearch(argsJSON), true
 }
 
 func (c *sharedAgentLoopCallbacks) executeContentRetrievalCall(name, argsJSON string) (string, bool) {
@@ -542,6 +548,7 @@ func (c *sharedAgentLoopCallbacks) runContentKnowledgeSearch(argsJSON string) st
 	} else {
 		c.contentRetrievalKnowledgeEmpty = false
 		c.contentRetrievalKnowledgeFacts = true
+		c.contentRetrievalKnowledgeBody = strings.TrimSpace(text)
 	}
 	return text + contentRetrievalKnowledgeFooter
 }
@@ -596,63 +603,6 @@ func (c *sharedAgentLoopCallbacks) ContentRetrievalStopNudge() string {
 		}
 		c.contentRetrievalKnowledgeNudges++
 		return "[系统] " + contentRetrievalNeedKnowledge
-	}
-	return ""
-}
-
-// contentRetrievalRoutedNudgeCap is the reminder budget for one owed call
-// after the library ladder. Two reminders, then the unresolved sentence.
-// The loop's own routed-work cap is six, so this stays inside it.
-const contentRetrievalRoutedNudgeCap = 2
-
-// contentRetrievalRoutedNudge is the discovery debt after both library reads
-// have finished. An empty knowledge result still owes web_search. A PDF the
-// person asked for is owed only once that network debt is gone or the
-// library already has facts. A stored-cue lookup is not forced onto the web.
-func (c *sharedAgentLoopCallbacks) contentRetrievalRoutedNudge() string {
-	if c == nil || !c.contentRetrievalOwned() {
-		return ""
-	}
-	if c.contentRetrievalOwesWeb() {
-		if c.contentRetrievalWebNudges >= contentRetrievalRoutedNudgeCap {
-			return ""
-		}
-		c.contentRetrievalWebNudges++
-		return contentRetrievalWebNudge(c.contentRetrievalToolListed("web_search"))
-	}
-	if c.contentRetrievalOwesPDF() {
-		if c.contentRetrievalPDFNudges >= contentRetrievalRoutedNudgeCap {
-			return ""
-		}
-		c.contentRetrievalPDFNudges++
-		return contentRetrievalPDFNudge(c.contentRetrievalToolListed("generate_pdf"))
-	}
-	return ""
-}
-
-// contentRetrievalRoutedUnresolved is the hard exit after that tool's
-// reminders are spent. Before they are spent it stays empty, so an
-// iteration-budget death does not announce a call the turn was not yet
-// asked to make.
-func (c *sharedAgentLoopCallbacks) contentRetrievalRoutedUnresolved() string {
-	if c == nil || !c.contentRetrievalOwned() {
-		return ""
-	}
-	if c.contentRetrievalOwesWeb() {
-		if c.contentRetrievalWebNudges < contentRetrievalRoutedNudgeCap {
-			return ""
-		}
-		text := "这一步没有完成检索，还没有调用 web_search。"
-		if mailbox.QueryWantsNewPDF(c.userText) && !c.contentRetrievalToolAttempted("generate_pdf") {
-			text += "PDF 也还没有生成。"
-		}
-		return text
-	}
-	if c.contentRetrievalOwesPDF() {
-		if c.contentRetrievalPDFNudges < contentRetrievalRoutedNudgeCap {
-			return ""
-		}
-		return "这一步没有调用 generate_pdf，文件还没有生成。"
 	}
 	return ""
 }
@@ -759,38 +709,6 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalToolAttempted(name string) bo
 	return false
 }
 
-// contentRetrievalToolListed is a name the model can call on this turn:
-// a visible definition, or a semantic grant. Permission filtering is a
-// different question and must not hide a tool the prompt already listed.
-func (c *sharedAgentLoopCallbacks) contentRetrievalToolListed(name string) bool {
-	if c == nil {
-		return false
-	}
-	if semanticVisibleToolNames(c.tools)[name] {
-		return true
-	}
-	if c.semanticSurface != nil {
-		if _, ok := c.semanticSurface.grants[name]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func contentRetrievalWebNudge(listed bool) string {
-	if listed {
-		return "[系统] 当前事实还没有检索到。请直接调用 web_search，不要只说明将要查询。"
-	}
-	return `[系统] 当前事实还没有检索到。请调用 tools_search，needs 写 ["web_search"]，加载后调用 web_search。不要只说明将要查询。`
-}
-
-func contentRetrievalPDFNudge(listed bool) string {
-	if listed {
-		return "[系统] 请直接调用 generate_pdf，传入完整 Markdown。不要只说明将要生成 PDF。"
-	}
-	return `[系统] 请调用 tools_search，needs 写 ["generate_pdf"]，加载后调用 generate_pdf。不要只说明将要生成 PDF。`
-}
-
 // contentRetrievalEmptyLibraryBody is an empty lookup before the footer is
 // appended. An empty string counts. A second line of real text does not:
 // calling this on a result that already includes the footer would hide the
@@ -810,12 +728,182 @@ func contentRetrievalEmptyLibraryBody(raw string) bool {
 	}
 }
 
-// contentRetrievalHardExitSentence is the unresolved retrieval or PDF
-// sentence, including when tool facts were prepended to it. An unrelated
-// file attach must not wipe that sentence into success.
-func contentRetrievalHardExitSentence(err string) bool {
-	return strings.Contains(err, "这一步没有完成检索，还没有调用 web_search。") ||
-		strings.Contains(err, "这一步没有调用 generate_pdf，文件还没有生成。")
+// contentRetrievalPublicWebMiss is a completed public search that found
+// nothing. The projection is trusted text, and it is not a document body.
+func contentRetrievalPublicWebMiss(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.Contains(text, "(0):") && strings.Contains(text, "No public web results.")
+}
+
+// runContentWebSearch is the host's public-web rung. The hook returns the
+// raw projection. A miss is remembered and not stored as evidence. A hit is
+// the body the PDF is written from. An error is the tool result; the rung
+// is not run again.
+func (c *sharedAgentLoopCallbacks) runContentWebSearch(argsJSON string) string {
+	query, err := contentRetrievalQuery(argsJSON)
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	if c.handler == nil {
+		return "[system rejected] trusted_web_search_unavailable"
+	}
+	principal := c.semanticPrincipalID()
+	if strings.TrimSpace(principal) == "" {
+		principal = desktopUserID
+	}
+	publicOnly := c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil
+	queries := contentRetrievalConsultQueries(c.userText, query)
+	var miss string
+	text, err := c.contentRetrievalReadEach(queries, func(q string) (string, error) {
+		got, err := c.handler.searchTrustedWeb(principal, q, publicOnly)
+		if err != nil {
+			return "", err
+		}
+		got = strings.TrimSpace(got)
+		if contentRetrievalPublicWebMiss(got) {
+			if miss == "" {
+				miss = got
+			}
+			return "", nil
+		}
+		return got, nil
+	})
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return miss
+	}
+	if !hostLookupEvidenceUntrusted(text) {
+		c.semanticLookupEvidence = text
+	}
+	return text
+}
+
+// contentRetrievalReportEvidence is the body a discovery PDF is written
+// from. A trusted public-web hit wins. Knowledge facts are a separate
+// retained body, so a stored-cue PDF does not require a web search and does
+// not enter the web-evidence field.
+func (c *sharedAgentLoopCallbacks) contentRetrievalReportEvidence() string {
+	if c == nil {
+		return ""
+	}
+	web := strings.TrimSpace(c.semanticLookupEvidence)
+	if web != "" && !contentRetrievalPublicWebMiss(web) {
+		if trusted := trustedHostLookupEvidence(web); trusted != "" {
+			return trusted
+		}
+	}
+	_, facts := c.contentRetrievalKnowledgeAccount()
+	if !facts {
+		return ""
+	}
+	body := strings.TrimSpace(c.contentRetrievalKnowledgeBody)
+	if body == "" {
+		body = c.contentRetrievalHistoryKnowledgeBody()
+	}
+	body = strings.TrimSpace(body)
+	if body == "" || contentRetrievalEmptyLibraryBody(body) || hostLookupEvidenceUntrusted(body) {
+		return ""
+	}
+	return body
+}
+
+func (c *sharedAgentLoopCallbacks) contentRetrievalHistoryKnowledgeBody() string {
+	body := ""
+	for _, entry := range c.contentRetrievalTurnTools() {
+		if strings.TrimSpace(entry.ToolName) != "knowledge_search" {
+			continue
+		}
+		text := conversationEntryText(entry.Content)
+		idx := strings.Index(text, contentRetrievalKnowledgeFooter)
+		if idx < 0 {
+			continue
+		}
+		body = strings.TrimSpace(text[:idx])
+	}
+	return body
+}
+
+// placeDiscoveryDocumentGenerate adds document.generate.file to a discovery
+// plan once the host already holds a report body. The petition is the same
+// expander a classified document turn uses. A child that still requires an
+// unfinished lookup the host did not satisfy is left unadopted; the search
+// result stays in the transcript.
+func (c *sharedAgentLoopCallbacks) placeDiscoveryDocumentGenerate(assistant string) {
+	if c == nil || !c.contentRetrievalOwned() || c.semanticSurface == nil {
+		return
+	}
+	if !mailbox.QueryWantsNewPDF(c.userText) || semanticRetiredGeneratePDF(c.semanticSurface) {
+		return
+	}
+	if name, grant := soleLiveSemanticGrantByAdapter(c.semanticSurface, "generate_pdf"); name != "" && grant.Token != "" {
+		return
+	}
+	if planHasDocumentGenerate(c.semanticSurface.plan) {
+		return
+	}
+	evidence := c.contentRetrievalReportEvidence()
+	title := hostOwnedPDFReportTitle(c.userText)
+	if hostOwnedPDFReportContent(assistant, evidence, title) == "" {
+		return
+	}
+	if c.handler == nil {
+		return
+	}
+	child, defs, err := c.handler.petitionExpandSemanticCallSurface(context.Background(), c.semanticSurface, intent.LabelDocumentGenerate)
+	if err != nil || child == nil {
+		log.Printf("discovery document generate was not placed: %v", err)
+		return
+	}
+	web := strings.TrimSpace(c.semanticLookupEvidence)
+	webEvidence := ""
+	if web != "" && !contentRetrievalPublicWebMiss(web) {
+		webEvidence = trustedHostLookupEvidence(web)
+	}
+	if !discoveryGenerateChildAdoptable(child, webEvidence) {
+		log.Printf("discovery document generate child was not adopted")
+		return
+	}
+	c.semanticSurface = child
+	c.setVisibleToolDefinitions(defs)
+}
+
+func planHasDocumentGenerate(plan tool.ToolPlan) bool {
+	for _, selection := range plan.Selections {
+		if tool.DocumentGenerateSelection(selection) {
+			return true
+		}
+	}
+	return false
+}
+
+func discoveryGenerateChildAdoptable(child *semanticCallSurface, webEvidence string) bool {
+	if child == nil {
+		return false
+	}
+	found := false
+	for _, selection := range child.plan.Selections {
+		if child.completed[selection.ID] || !tool.DocumentGenerateSelection(selection) {
+			continue
+		}
+		found = true
+		for _, required := range selection.Requires {
+			lookup, ok := tool.PlanSelectionByID(child.plan, required)
+			if !ok {
+				return false
+			}
+			if child.completed[required] {
+				continue
+			}
+			if lookup.FitProof.MatchedCapability == semanticTrustedWebSearchCapability && strings.TrimSpace(webEvidence) != "" {
+				continue
+			}
+			return false
+		}
+	}
+	return found
 }
 
 // contentRetrievalConsultQuery is the text actually searched. The model query

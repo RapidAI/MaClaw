@@ -1004,16 +1004,18 @@ type ContentRetrievalStopGuard interface {
 }
 
 // ContentRetrievalHostRunner is an optional host callback. A content lookup
-// reads memory and then the knowledge store before the model is asked. The
-// model sees those tool results. ok false means this turn is not that ladder,
-// the step was already attempted, or both reads are done.
+// reads memory, then the knowledge store, then the public web when both
+// stores missed. The model sees those tool results. ok false means this
+// turn is not that ladder, the step was already attempted, or the ladder
+// has no further host step.
 type ContentRetrievalHostRunner interface {
 	RunContentRetrievalStep() (name, argsJSON, result string, ok bool)
 }
 
-// contentRetrievalHostStepCap is one memory read and one knowledge read.
-// A host that keeps returning a step cannot postpone the model request.
-const contentRetrievalHostStepCap = 2
+// contentRetrievalHostStepCap is one memory read, one knowledge read, and
+// one web search. A host that keeps returning a step cannot postpone the
+// model request.
+const contentRetrievalHostStepCap = 3
 
 // runContentRetrievalHostSteps records the lookup reads as ordinary tool
 // messages. It does not call ExecuteTool: the host runner already performed

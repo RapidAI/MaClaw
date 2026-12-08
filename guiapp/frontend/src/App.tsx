@@ -6542,6 +6542,10 @@ ${instruction}`;
                     <BubaoWorkbenchHost
                         lang={lang}
                         defaultOpen
+                        savedPet={{
+                            skin: (config?.pet_skin || '').trim() || 'ragdoll',
+                            enabled: !!config?.pet_enabled,
+                        }}
                         underlyingTabId={activeAssistantTask?.projectPath || null}
                         activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}
                         tasks={taskItems}

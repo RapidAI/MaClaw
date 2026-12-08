@@ -1160,67 +1160,158 @@ func TestHostOwnedFileAttachDoesNotRelabelNonPDFAsPDF(t *testing.T) {
 	}
 }
 
-func TestHostOwnedFileAttachKeepsContentRetrievalHardExit(t *testing.T) {
-	const sentence = "这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。"
-	resp := &IMAgentResponse{
-		Text:          sentence,
-		Error:         "上海今日多云，18度。\n" + sentence,
-		HardExit:      true,
-		FileMimeType:  "text/plain",
-		FileName:      "notes.txt",
-		LocalFilePath: `C:\tmp\notes.txt`,
+func overwriteGeneratePDFHandler(t *testing.T, h *IMMessageHandler) *string {
+	t.Helper()
+	got, ok := h.registry.Get("generate_pdf")
+	if !ok || got == nil {
+		t.Fatal("generate_pdf is not registered")
 	}
-	finalizeHostOwnedFileResponse(resp, &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf"})
-	if resp.Error != "上海今日多云，18度。\n"+sentence || !resp.HardExit {
-		t.Fatalf("unrelated file cleared the retrieval sentence: error=%q hard=%v", resp.Error, resp.HardExit)
+	pdfB64 := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n%fake"))
+	var content string
+	got.Handler = func(args map[string]interface{}) string {
+		if raw, ok := args["content"].(string); ok {
+			content = raw
+		}
+		return "[file_base64|report.pdf|application/pdf]" + pdfB64
 	}
+	if err := h.registry.Register(*got); err != nil {
+		t.Fatal(err)
+	}
+	return &content
+}
 
-	pdf := &IMAgentResponse{
-		Text:          sentence,
-		Error:         sentence,
-		HardExit:      true,
-		FileMimeType:  "application/pdf",
-		FileName:      "weather.pdf",
-		LocalFilePath: `C:\tmp\weather.pdf`,
+func discoveryPDFTurn(t *testing.T, text string) *sharedAgentLoopCallbacks {
+	t.Helper()
+	_, _, cb := turnDirectoryPlannedSurface(t, text, intent.ModelDiscoveryClassification())
+	app := &App{testHomeDir: t.TempDir()}
+	t.Cleanup(app.closeSemanticInvocationStore)
+	cb.handler.app = app
+	cb.userText = text
+	cb.userID = "user-1"
+	target := hostOwnedCurrentChannelDeliveryTarget("desktop", "user-1")
+	if target == nil || cb.loopCtx == nil {
+		t.Fatal("desktop delivery target")
 	}
-	finalizeHostOwnedFileResponse(pdf, &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf"})
-	if pdf.Error != sentence || !pdf.HardExit {
-		t.Fatalf("a PDF path without this turn's publish cleared the sentence: error=%q hard=%v", pdf.Error, pdf.HardExit)
+	cb.loopCtx.DeliveryTarget = target
+	if !cb.contentRetrievalOwned() {
+		t.Fatal("discovery content turn is not owned by the host ladder")
+	}
+	return cb
+}
+
+func discoveryPlanBrief(cb *sharedAgentLoopCallbacks) string {
+	if cb == nil || cb.semanticSurface == nil {
+		return "no surface"
+	}
+	var b strings.Builder
+	for _, sel := range cb.semanticSurface.plan.Selections {
+		b.WriteString(sel.ID)
+		b.WriteByte(' ')
+		b.WriteString(sel.AdapterName)
+		b.WriteByte(' ')
+		b.WriteString(string(sel.FitProof.MatchedCapability))
+		b.WriteString(" requires=")
+		b.WriteString(strings.Join(sel.Requires, ","))
+		if cb.semanticSurface.completed[sel.ID] {
+			b.WriteString(" done")
+		}
+		b.WriteString("; ")
+	}
+	return b.String()
+}
+
+func TestContentRetrievalHostWritesWeatherPDF(t *testing.T) {
+	const text = "北京天气，生成pdf"
+	const promise = "我先查一下北京今天的天气，然后生成 PDF 给你。"
+	const weather = "北京今天晴，18度。"
+	cb := discoveryPDFTurn(t, text)
+	var queries []string
+	cb.handler.semanticTrustedMemoryRecall = func(string, string) (string, error) {
+		return "No relevant memories found.", nil
+	}
+	cb.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "No matching knowledge found.", nil
+	}
+	cb.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		queries = append(queries, query)
+		return weather, nil
+	}
+	content := overwriteGeneratePDFHandler(t, cb.handler)
+	for i, want := range []string{"memory_recall", "knowledge_search", "web_search"} {
+		name, _, result, ok := cb.RunContentRetrievalStep()
+		if !ok || name != want {
+			t.Fatalf("step %d want %s got %s ok=%v result=%q", i, want, name, ok, result)
+		}
+	}
+	if _, _, _, ok := cb.RunContentRetrievalStep(); ok {
+		t.Fatal("the web rung ran again")
+	}
+	if strings.Join(queries, ",") != "北京" || cb.semanticLookupEvidence != weather {
+		t.Fatalf("queries=%v evidence=%q", queries, cb.semanticLookupEvidence)
+	}
+	resp := &IMAgentResponse{Text: promise, Error: "LLM call failed: timeout"}
+	attachSharedLoopArtifacts(resp, cb)
+	if resp.FileMimeType != "application/pdf" || resp.LocalFilePath == "" || !cb.turnPublishedPDF {
+		t.Fatalf("host must write the PDF: mime=%q path=%q text=%q err=%q published=%v plan=%s content=%q",
+			resp.FileMimeType, resp.LocalFilePath, resp.Text, resp.Error, cb.turnPublishedPDF, discoveryPlanBrief(cb), *content)
+	}
+	if resp.Text != promise {
+		t.Fatalf("promise rewritten: %q", resp.Text)
+	}
+	if resp.Error != "" {
+		t.Fatalf("timeout stayed: %q", resp.Error)
+	}
+	if cb.semanticLookupEvidence != weather {
+		t.Fatalf("web evidence changed: %q", cb.semanticLookupEvidence)
+	}
+	if !strings.Contains(*content, "# 北京天气") || !strings.Contains(*content, weather) {
+		t.Fatalf("pdf content=%q", *content)
 	}
 }
 
-func TestHostOwnedFileAttachClearsContentRetrievalHardExitForPublishedPDF(t *testing.T) {
-	const sentence = "这一步没有调用 generate_pdf，文件还没有生成。"
-	resp := &IMAgentResponse{
-		Text:          sentence,
-		Error:         sentence,
-		HardExit:      true,
-		FileMimeType:  "application/pdf",
-		FileName:      "weather.pdf",
-		LocalFilePath: `C:\tmp\weather.pdf`,
+func TestContentRetrievalHostWritesStoredKnowledgePDF(t *testing.T) {
+	const text = "查询 api2服务器状态，生成pdf"
+	const fact = "api2.example.test 在线。"
+	cb := discoveryPDFTurn(t, text)
+	cb.handler.semanticTrustedMemoryRecall = func(string, string) (string, error) {
+		return "No matching memory found.", nil
 	}
-	cb := &sharedAgentLoopCallbacks{userText: "北京天气，生成pdf", turnPublishedPDF: true}
-	finalizeHostOwnedFileResponse(resp, cb)
-	if resp.Error != "" || resp.HardExit {
-		t.Fatalf("published PDF left the sentence: error=%q hard=%v text=%q", resp.Error, resp.HardExit, resp.Text)
+	cb.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return fact, nil
 	}
-
-	loopResult := &agent.LoopResult{Error: sentence, HardExit: true}
-	settled := &IMAgentResponse{Error: ""}
-	recorder := &TrajectoryRecorder{session: &TrajectorySession{Status: "hard_exit", Error: sentence, Iterations: 3}}
-	noteHostSettledContentRetrieval(loopResult, settled, recorder)
-	if loopResult.Error != "" || loopResult.HardExit || settled.HardExit {
-		t.Fatalf("settled loop=%#v resp hard=%v", loopResult, settled.HardExit)
+	cb.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		t.Fatalf("stored-cue knowledge was sent to the web: %s", query)
+		return "", nil
 	}
-	if recorder.session.Status != "success" || recorder.session.Error != "" || recorder.session.Iterations != 3 {
-		t.Fatalf("trajectory=%#v", recorder.session)
+	content := overwriteGeneratePDFHandler(t, cb.handler)
+	name, _, _, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "memory_recall" {
+		t.Fatalf("memory name=%s ok=%v", name, ok)
 	}
-
-	kept := &agent.LoopResult{Error: sentence, HardExit: true}
-	still := &IMAgentResponse{Error: sentence, HardExit: true}
-	noteHostSettledContentRetrieval(kept, still, recorder)
-	if kept.Error != sentence || !kept.HardExit {
-		t.Fatalf("uncleared response rewrote the loop result: %#v", kept)
+	name, _, _, ok = cb.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" || cb.contentRetrievalKnowledgeBody != fact {
+		t.Fatalf("knowledge name=%s ok=%v body=%q", name, ok, cb.contentRetrievalKnowledgeBody)
+	}
+	if _, _, _, ok = cb.RunContentRetrievalStep(); ok || cb.contentRetrievalOwesWeb() || !cb.contentRetrievalOwesPDF() || cb.semanticLookupEvidence != "" {
+		t.Fatalf("third ok=%v owesWeb=%v owesPDF=%v evidence=%q", ok, cb.contentRetrievalOwesWeb(), cb.contentRetrievalOwesPDF(), cb.semanticLookupEvidence)
+	}
+	resp := &IMAgentResponse{Error: "LLM call failed: timeout"}
+	attachSharedLoopArtifacts(resp, cb)
+	if resp.FileMimeType != "application/pdf" || resp.LocalFilePath == "" || !cb.turnPublishedPDF {
+		t.Fatalf("host must write the PDF from knowledge: mime=%q path=%q text=%q err=%q published=%v plan=%s content=%q",
+			resp.FileMimeType, resp.LocalFilePath, resp.Text, resp.Error, cb.turnPublishedPDF, discoveryPlanBrief(cb), *content)
+	}
+	if resp.Error != "" {
+		t.Fatalf("timeout stayed: %q", resp.Error)
+	}
+	if cb.semanticLookupEvidence != "" {
+		t.Fatalf("knowledge body entered web evidence: %q", cb.semanticLookupEvidence)
+	}
+	if resp.Text != "已生成「查询 api2服务器状态」PDF。" {
+		t.Fatalf("receipt=%q", resp.Text)
+	}
+	if !strings.Contains(*content, "# 查询 api2服务器状态") || !strings.Contains(*content, fact) {
+		t.Fatalf("pdf content=%q", *content)
 	}
 }
 

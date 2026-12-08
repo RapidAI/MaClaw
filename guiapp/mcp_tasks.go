@@ -149,6 +149,12 @@ type mcpTaskView struct {
 	// directory, which is not always the task record path. Publish copies it
 	// to WorkingDir. The unexported field stays the scope-match key.
 	workspace string `json:"-"`
+	// cloudPlan is the parked cloud plan from the watch workbench
+	// (execution_plan plus the requirement restatement). The confirmation
+	// id plan-approval;<task> names the task, and a cloud read often has
+	// no run id, so a later plan on the same task is invisible to a key
+	// built from those two. Empty means this snapshot did not name a plan.
+	cloudPlan string `json:"-"`
 	// historyCount and historySeal identify the conversation when this run's
 	// outcome was sealed. A later assistant reply has a higher count, or the
 	// same count with different text. Registry text is formatted separately
@@ -1169,6 +1175,9 @@ func mcpApplyCloudAgentAsk(view *mcpTaskView, raw string) {
 	}
 	view.ConfirmationID = confirmationID
 	view.Commands = commands
+	// The terminal id is the task. The workbench names which plan is
+	// parked. A snapshot without that text leaves the field empty.
+	view.cloudPlan = mcpCloudParkedPlan(raw)
 	hint := "需要你的回答。用 send_command 把回答原文发回这个任务。"
 	if view.ConfirmationKind == "commit" {
 		hint = "云端编程要确认这次提交。用 send_command 原样发送 commands 中的一条。"
@@ -1229,6 +1238,34 @@ func mcpCloudAgentAsk(raw string) (question, confirmationID string, commands []s
 	return question, confirmationID, commands, true
 }
 
+// mcpCloudParkedPlan is the plan the cloud gate is waiting on.
+// Step status and steps_revision stay out: a new plan starts again at
+// revision 1, and a step update changes the revision without changing
+// the parked text. The same text is the same card.
+func mcpCloudParkedPlan(raw string) string {
+	var snap struct {
+		Workbench struct {
+			ExecutionPlan string `json:"execution_plan"`
+			Restatement   string `json:"requirement_restatement"`
+		} `json:"workbench"`
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return ""
+	}
+	plan := strings.TrimSpace(snap.Workbench.ExecutionPlan)
+	rest := strings.TrimSpace(snap.Workbench.Restatement)
+	switch {
+	case plan == "" && rest == "":
+		return ""
+	case rest == "":
+		return plan
+	case plan == "":
+		return rest
+	default:
+		return plan + "\n" + rest
+	}
+}
+
 // mcpStripDelegatedBookkeeping drops the previous local stop or failure
 // before a live read is applied. The caller puts back a stop that the
 // transcript still cannot show.
@@ -1244,6 +1281,7 @@ func mcpStripDelegatedBookkeeping(view *mcpTaskView) {
 	view.ConfirmationKind = ""
 	view.ConfirmationID = ""
 	view.Commands = nil
+	view.cloudPlan = ""
 }
 
 // mcpKeepDelegatedBookkeeping keeps a local stop or a failed first send when

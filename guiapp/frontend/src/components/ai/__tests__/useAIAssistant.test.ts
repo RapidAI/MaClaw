@@ -4998,7 +4998,7 @@ describe('useAIAssistant property tests', () => {
         expect(result.current.messages.some((message) => message.role === 'error')).toBe(false);
     });
 
-    it('keeps a retrieval hard-exit sentence and marks the turn incomplete', async () => {
+    it('keeps a failed terminal sentence and marks the turn incomplete', async () => {
         const pending = deferred<{ text: string; error: string; trace_status: string; fields: null; actions: null; request_id: string }>();
         (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
 
@@ -5010,7 +5010,7 @@ describe('useAIAssistant property tests', () => {
 
         const req = requestEvent();
         const announcement = '我先查一下北京今天的天气，然后生成 PDF 给你。';
-        const sentence = '这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。';
+        const sentence = 'required work is still open.';
         await act(async () => {
             emitRuntimeEvent('ai-assistant-new-round', req);
             emitRuntimeEvent('ai-assistant-token', { request_id: req.request_id, text: announcement });

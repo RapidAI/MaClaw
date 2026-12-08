@@ -146,10 +146,16 @@
     0%,100%{transform:translateY(0) scale(1)}
     50%{transform:translateY(-3px) scale(1.16)}
   }
-  /* 忙起来：同一种动作，快一点，再加一圈琥珀光晕 */
+  /* 忙起来：同一种动作，快一点，再加一圈贴轮廓的琥珀描边。
+     与产品 CSS 同款：工作区里那张滤镜一次膨胀贴着身体。九层 CSS drop-shadow
+     会一层描一层，36px 上叠成浊晕。7px / .42 的雾在 36px 上看不见。 */
   .is-busy .m-blob,.is-busy .m-cloud,.is-busy .m-leaf,
   .is-busy .m-square,.is-busy .m-pill,.is-busy .m-circle{animation-duration:var(--fast)}
-  .is-busy .av{filter:drop-shadow(0 0 7px rgba(180,83,9,.42))}
+  .is-busy .av{filter:url(#bot-avatar-busy-ring)}
+  /* 宿主描边会把 SVG 的地面投影再描一圈。忙的时候投影让开，描边只贴身体。 */
+  .is-busy .av svg{filter:none}
+  /* 减动把眼睛动画关掉之后，仍比闲着大一圈。动画在跑时盖掉这个值。 */
+  .is-busy .eye{transform:scale(1.35)}
 
   /* 眼睛：所有形状共用，都是两只白点 */
   .eye{transform-box:fill-box; transform-origin:center}
@@ -202,7 +208,7 @@
     .m-blob,.m-cloud,.m-leaf,.m-square,.m-pill,.m-circle,
     .face-wave .e1,.face-wave .e2,.face-wave .e3,
     .is-busy .ml__lamp,.is-busy .eye{animation:none !important}
-    .is-busy .av{filter:drop-shadow(0 0 6px rgba(180,83,9,.42))}
+    .is-busy .av{filter:url(#bot-avatar-busy-ring)}
     .is-busy .ml__lamp{box-shadow:0 0 0 3px rgba(180,83,9,.34)}
   }
 </style>
@@ -216,6 +222,20 @@
     <stop offset=".55" stop-color="#fff" stop-opacity=".07"/>
     <stop offset="1" stop-color="#fff" stop-opacity="0"/>
   </radialGradient>
+  <filter id="bot-avatar-busy-ring" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+    <feMorphology in="SourceAlpha" operator="dilate" radius="1.5" result="dil"/>
+    <feFlood flood-color="#b45309" result="flood"/>
+    <feComposite in="flood" in2="dil" operator="in" result="stroke"/>
+    <feGaussianBlur in="stroke" stdDeviation="0.8" result="blur"/>
+    <feComponentTransfer in="blur" result="glow">
+      <feFuncA type="linear" slope="0.7"/>
+    </feComponentTransfer>
+    <feMerge>
+      <feMergeNode in="glow"/>
+      <feMergeNode in="stroke"/>
+      <feMergeNode in="SourceGraphic"/>
+    </feMerge>
+  </filter>
 </defs></svg>
 
 <div class="wrap">

@@ -11419,7 +11419,7 @@ func TestRunLoop_RoutedWorkStopNudgeCallsTheNamedTool(t *testing.T) {
 		case 1:
 			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"我将先查询北京天气，然后生成PDF。"},"finish_reason":"stop"}]}`)
 		case 2:
-			if !strings.Contains(string(body), "请直接调用 web_search") {
+			if !strings.Contains(string(body), "call the tool that is still open") {
 				t.Errorf("second request missed the retrieval nudge: %s", body)
 			}
 			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"北京天气\"}"}}]},"finish_reason":"tool_calls"}]}`)
@@ -11431,7 +11431,7 @@ func TestRunLoop_RoutedWorkStopNudgeCallsTheNamedTool(t *testing.T) {
 
 	cb := &routedWorkStopCallbacks{
 		left:   1,
-		prompt: "[系统] 请直接调用 web_search，不要只说明将要查询。",
+		prompt: "[系统] call the tool that is still open.",
 		mockCallbacks: mockCallbacks{
 			config:     corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 			maxIter:    6,
@@ -11464,7 +11464,7 @@ type alwaysRoutedWorkStopCallbacks struct {
 
 func (m *alwaysRoutedWorkStopCallbacks) RoutedWorkStopNudge() string {
 	m.calls++
-	return "[系统] 请直接调用 web_search。"
+	return "[系统] call the tool that is still open."
 }
 
 func TestRunLoop_RoutedWorkStopNudgeStopsAfterTheCap(t *testing.T) {
@@ -11517,12 +11517,12 @@ func TestRunLoop_RoutedWorkStopUnresolvedReplacesTheAnnouncement(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const unresolved = "这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。"
+	const unresolved = "required work is still open."
 	cb := &routedWorkOutcomeCallbacks{
 		unresolved: unresolved,
 		routedWorkStopCallbacks: routedWorkStopCallbacks{
 			left:   1,
-			prompt: "[系统] 请直接调用 web_search，不要只说明将要查询。",
+			prompt: "[系统] call the tool that is still open.",
 			mockCallbacks: mockCallbacks{
 				config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 				maxIter:   4,
@@ -11558,12 +11558,12 @@ func TestRunLoop_RoutedWorkStopUnresolvedKeepsTheToolReport(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const unresolved = "这一步没有调用 generate_pdf，文件还没有生成。"
+	const unresolved = "required work is still open."
 	cb := &routedWorkOutcomeCallbacks{
 		unresolved: unresolved,
 		routedWorkStopCallbacks: routedWorkStopCallbacks{
 			left:   1,
-			prompt: "[系统] 请直接调用 generate_pdf，把检索到的事实写成完整 Markdown。",
+			prompt: "[系统] call the tool that is still open.",
 			mockCallbacks: mockCallbacks{
 				config:     corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 				maxIter:    6,
@@ -11595,7 +11595,7 @@ func TestRunLoop_RoutedWorkStopUnresolvedKeepsTheToolReport(t *testing.T) {
 
 func TestRoutedWorkVisibleKeepsTheReportWhenTheAckIsLonger(t *testing.T) {
 	const (
-		sentence = "这一步没有调用 generate_pdf，文件还没有生成。"
+		sentence = "required work is still open."
 		report   = "北京今天晴，3°C。"
 	)
 	ack := "我将根据检索到的天气撰写一份完整的 PDF 报告，请稍候，马上就好。"
@@ -11682,7 +11682,7 @@ func TestLatestUserFacingToolAnswerUsesFetchedPageContent(t *testing.T) {
 }
 
 func TestRunLoop_RoutedWorkStopEmptyKeepsTheToolFacts(t *testing.T) {
-	const unresolved = "这一步没有调用 generate_pdf，文件还没有生成。"
+	const unresolved = "required work is still open."
 	listing := "Public web results for \"北京天气\" (1):\n\n1. 北京今天晴\n   https://example.com/bj\n   晴，3°C。\n"
 	run := func(t *testing.T, toolResult string, outcome ToolExecutionOutcome, announce bool) (LoopResult, int32) {
 		t.Helper()
@@ -11712,7 +11712,7 @@ func TestRunLoop_RoutedWorkStopEmptyKeepsTheToolFacts(t *testing.T) {
 			unresolved: unresolved,
 			routedWorkStopCallbacks: routedWorkStopCallbacks{
 				left:   left,
-				prompt: "[系统] 请直接调用 web_search，不要只说明将要查询。",
+				prompt: "[系统] call the tool that is still open.",
 				mockCallbacks: mockCallbacks{
 					config:      corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 					maxIter:     6,
@@ -11771,7 +11771,7 @@ func TestRunLoop_RoutedWorkStopEmptyKeepsTheToolFacts(t *testing.T) {
 
 func TestRunLoop_RoutedWorkStopKeepsTheLaterFactReport(t *testing.T) {
 	const (
-		unresolved = "这一步没有调用 generate_pdf，文件还没有生成。"
+		unresolved = "required work is still open."
 		report     = "北京今天晴，西北风。"
 		listing    = "Public web results for \"北京天气\" (1):\n\n1. 北京今天晴\n   https://example.com/bj\n   晴，3°C。\n"
 	)
@@ -11797,7 +11797,7 @@ func TestRunLoop_RoutedWorkStopKeepsTheLaterFactReport(t *testing.T) {
 			unresolved: unresolved,
 			routedWorkStopCallbacks: routedWorkStopCallbacks{
 				left:   2,
-				prompt: "[系统] 请直接调用 generate_pdf，把检索到的事实写成完整 Markdown。",
+				prompt: "[系统] call the tool that is still open.",
 				mockCallbacks: mockCallbacks{
 					config:      corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 					maxIter:     6,
@@ -11840,12 +11840,12 @@ func TestRunLoop_RoutedWorkStopEmptyDoesNotAcceptTheAnnouncement(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const unresolved = "这一步没有完成检索，还没有调用 web_search。"
+	const unresolved = "required work is still open."
 	cb := &routedWorkOutcomeCallbacks{
 		unresolved: unresolved,
 		routedWorkStopCallbacks: routedWorkStopCallbacks{
 			left:   1,
-			prompt: "[系统] 请直接调用 web_search，不要只说明将要查询。",
+			prompt: "[系统] call the tool that is still open.",
 			mockCallbacks: mockCallbacks{
 				config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
 				maxIter:   6,
@@ -11875,7 +11875,7 @@ func TestRunLoop_RoutedWorkStopDropsEmptyLibraryAnnouncement(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const unresolved = "这一步没有完成检索，还没有调用 web_search。PDF 也还没有生成。"
+	const unresolved = "required work is still open."
 	cb := &routedWorkOutcomeCallbacks{
 		unresolved: unresolved,
 		routedWorkStopCallbacks: routedWorkStopCallbacks{
@@ -11918,7 +11918,7 @@ func TestRunLoop_RoutedWorkStopPrependsTheUnquotedFact(t *testing.T) {
 
 	const (
 		fact       = "上海今日多云，18度。"
-		unresolved = "这一步没有完成检索，还没有调用 web_search。"
+		unresolved = "required work is still open."
 	)
 	cb := &routedWorkOutcomeCallbacks{
 		unresolved: unresolved,
