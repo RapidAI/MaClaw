@@ -22,6 +22,7 @@ function renderPanel(configPatch: Record<string, unknown> = {}) {
 }
 
 const limitInput = () => screen.getByTestId('bubao-retry-limit') as HTMLInputElement;
+const animatedSwitch = () => screen.getByTestId('bubao-title-pet-animated') as HTMLInputElement;
 
 describe('BubaoSettingsPanel', () => {
     it('falls back to two retries when the limit was never set', () => {
@@ -48,5 +49,33 @@ describe('BubaoSettingsPanel', () => {
         fireEvent.change(input, { target: { value: '99' } });
         fireEvent.blur(input, { target: { value: '99' } });
         expect(saveRemoteConfigField).toHaveBeenCalledWith({ bubao_retry_limit: 10 });
+    });
+
+    it('shows the title pet animated when the key was never set', () => {
+        renderPanel();
+        expect(animatedSwitch().checked).toBe(true);
+    });
+
+    it('keeps the pet animated for null and true, still for an explicit false', () => {
+        renderPanel({ bubao_title_pet_animated: null });
+        expect(animatedSwitch().checked).toBe(true);
+        cleanup();
+        renderPanel({ bubao_title_pet_animated: true });
+        expect(animatedSwitch().checked).toBe(true);
+        cleanup();
+        renderPanel({ bubao_title_pet_animated: false });
+        expect(animatedSwitch().checked).toBe(false);
+    });
+
+    it('turns the title pet still and saves the explicit off', () => {
+        const { saveRemoteConfigField } = renderPanel();
+        fireEvent.click(animatedSwitch());
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({ bubao_title_pet_animated: false });
+    });
+
+    it('saves the explicit on when the pet was parked still', () => {
+        const { saveRemoteConfigField } = renderPanel({ bubao_title_pet_animated: false });
+        fireEvent.click(animatedSwitch());
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({ bubao_title_pet_animated: true });
     });
 });

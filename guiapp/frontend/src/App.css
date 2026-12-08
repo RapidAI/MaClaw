@@ -20725,6 +20725,100 @@ button.tbk-pill {
     opacity: 0.6;
 }
 
+/* 布宝设置：分节卡片 + 左文案右控件的设置行。开关复用 .proxy-settings-switch
+   的轨道/滑块样式，本块只负责卡片与行布局（全部走主题 token）。 */
+.bubao-settings-panel {
+    display: grid;
+    gap: 14px;
+}
+
+.bubao-settings-card {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.bubao-settings-card-head {
+    display: grid;
+    gap: 3px;
+}
+
+.bubao-settings-card-head h4 {
+    margin: 0;
+    color: var(--theme-primary-strong);
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.bubao-settings-card-head p {
+    margin: 0;
+    color: var(--theme-text-secondary);
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+.bubao-setting-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
+}
+
+.bubao-setting-copy {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.bubao-setting-copy h5 {
+    margin: 0;
+    color: var(--theme-text-primary);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+/* 行标题就是控件的可点击名：开关行点标题切换，数字行点标题聚焦。 */
+.bubao-setting-copy h5 label {
+    cursor: pointer;
+}
+
+.bubao-setting-copy p {
+    margin: 0;
+    color: var(--theme-text-secondary);
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+.bubao-settings-number {
+    flex-shrink: 0;
+    width: 110px;
+    font-variant-numeric: tabular-nums;
+}
+
+.bubao-settings-help-row {
+    color: var(--theme-text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+    .bubao-setting-row {
+        flex-wrap: wrap;
+    }
+    .bubao-settings-number {
+        width: 100%;
+    }
+}
+
 .migration-settings-panel {
     display: grid;
     gap: 14px;
@@ -32231,6 +32325,29 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     gap: 10px;
     padding-inline: clamp(0px, calc((100% - 48rem) / 2), 72px);
     scrollbar-gutter: stable;
+}
+/* 「下面还有 N 条新消息」：读者滚上去翻历史时，新到的汇报停在下面看不见
+   —— 给一个口子。sticky 让它跟着滚动内容走，一直停在日志可视区下沿；
+   点一下回到最下面那条。 */
+.bubao-chat__jump {
+    position: sticky;
+    bottom: 12px;
+    flex: 0 0 auto;
+    align-self: center;
+    z-index: 2;
+    margin: 4px auto 0;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+    font-size: 12px;
+    line-height: 1.4;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18);
+}
+.bubao-chat__jump:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
 }
 .bubao-bubble {
     /* 没有全局 box-sizing 重置：content-box 下 100% 上限再加左右 padding

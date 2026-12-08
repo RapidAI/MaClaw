@@ -1246,7 +1246,7 @@ func TestContentRetrievalHostWritesWeatherPDF(t *testing.T) {
 	if _, _, _, ok := cb.RunContentRetrievalStep(); ok {
 		t.Fatal("the web rung ran again")
 	}
-	if strings.Join(queries, ",") != "北京" || cb.semanticLookupEvidence != weather {
+	if strings.Join(queries, ",") != "北京天气" || cb.semanticLookupEvidence != weather {
 		t.Fatalf("queries=%v evidence=%q", queries, cb.semanticLookupEvidence)
 	}
 	resp := &IMAgentResponse{Text: promise, Error: "LLM call failed: timeout"}

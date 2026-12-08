@@ -4801,6 +4801,24 @@
     }
 }
 
+/* 应用内开关：让忙碌的眼睛在「减少动画」下也照常眨。
+   忙碌钩子只写在上面的 no-preference 块里：系统要求减动效时那一整块不生效，
+   眼睛天然静止——这正是设计意图（减动的机器上只剩那圈琥珀描边）。
+   用户在 MBot管理 → 设置 → 动效 里勾上「始终播放 bot 忙碌动画」时，根节点上
+   会带上 data-bot-busy-motion="always"，这条规则把忙碌的眼睛叫回来。
+   必须带 !important：减动块里那条 .bot-avatar__eye { animation: none !important }
+   是 (0,1,0)，同为 important 时比特异性，这里 (0,5,1) 高得多，压得住。
+   只恢复眼睛：它是「它在忙」的主指示器；身体那套晃动是装饰，跟着系统走。 */
+html[data-bot-busy-motion='always'] .desktop-bot-workspace__row.is-busy .desktop-bot-workspace__avatar .bot-avatar__eye,
+html[data-bot-busy-motion='always'] .desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye,
+html[data-bot-busy-motion='always'] .desktop-bot-panel__avatar.is-busy .bot-avatar__eye {
+    animation-name: bot-avatar-eye-work !important;
+    animation-duration: 2s !important;
+    animation-timing-function: ease-in-out !important;
+    animation-iteration-count: infinite !important;
+    animation-delay: var(--bot-avatar-eye-delay, 0s) !important;
+}
+
 /* 减动效果：动作全停，但忙着的那个留一圈静止的琥珀光晕，
    "它在忙"这条信息一点不丢（光晕本身不是动画，不受这条限制）。 */
 @media (prefers-reduced-motion: reduce) {

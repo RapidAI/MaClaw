@@ -429,9 +429,10 @@ func contentRetrievalHostArgs(userText string) string {
 
 // RunContentRetrievalStep implements agent.ContentRetrievalHostRunner.
 // One call is one read. Memory is attempted once, then knowledge once,
-// then the public web search once when both stores missed and the lookup
-// is not a stored cue. A knowledge store error does not finish that step,
-// and the latch stops the next iteration from retrying it. A save request,
+// then the public web search once when a subject still has no knowledge
+// card and the lookup is not a stored cue. A knowledge store error does
+// not finish that step, and the latch stops the next iteration from
+// retrying it. A save request,
 // a group turn, and any turn this ladder does not own return ok false.
 func (c *sharedAgentLoopCallbacks) RunContentRetrievalStep() (name, argsJSON, result string, ok bool) {
 	if c == nil || !c.contentRetrievalOwned() || intent.ExplicitCapabilityRequestTrigger(c.userText) {
@@ -527,7 +528,7 @@ func (c *sharedAgentLoopCallbacks) runContentKnowledgeSearch(argsJSON string) st
 		principal = desktopUserID
 	}
 	queries := contentRetrievalConsultQueries(c.userText, query)
-	text, err := c.contentRetrievalReadEach(queries, func(q string) (string, error) {
+	hits, missText, gaps, err := c.contentRetrievalReadSubjects(queries, func(q string) (string, error) {
 		return c.handler.readTrustedKnowledge(principal, q)
 	})
 	if err != nil {
@@ -535,40 +536,69 @@ func (c *sharedAgentLoopCallbacks) runContentKnowledgeSearch(argsJSON string) st
 		// open ssh and the network, which is the skip this ladder exists to stop.
 		// The no-progress stop ends a store that keeps failing. Neither the
 		// empty flag nor the facts flag is set: a bare done bit is not a miss,
-		// and a failure is not a fact.
+		// and a failure is not a fact. Gaps stay unset: a failed read did not
+		// name a subject the network should answer.
 		return "[system rejected] " + err.Error() + "\n知识库这一步没有完成。请重试 knowledge_search。完成前不要用网络、craft_tool、本机文件或 ssh。"
 	}
 	c.contentRetrievalKnowledgeDone = true
-	if contentRetrievalEmptyLibraryBody(text) {
+	c.contentRetrievalKnowledgeGaps = gaps
+	if strings.TrimSpace(hits) == "" {
 		c.contentRetrievalKnowledgeEmpty = true
 		c.contentRetrievalKnowledgeFacts = false
-		if strings.TrimSpace(text) == "" {
+		c.contentRetrievalKnowledgeBody = ""
+		text := strings.TrimSpace(missText)
+		if text == "" {
 			text = "No matching knowledge found."
 		}
-	} else {
-		c.contentRetrievalKnowledgeEmpty = false
-		c.contentRetrievalKnowledgeFacts = true
-		c.contentRetrievalKnowledgeBody = strings.TrimSpace(text)
+		return text + contentRetrievalKnowledgeFooter
 	}
-	return text + contentRetrievalKnowledgeFooter
+	c.contentRetrievalKnowledgeEmpty = false
+	c.contentRetrievalKnowledgeFacts = true
+	c.contentRetrievalKnowledgeBody = strings.TrimSpace(hits)
+	return hits + contentRetrievalKnowledgeFooter
 }
 
 // contentRetrievalReadEach searches every peer subject. One FTS query cannot
 // OR two short Han names: they become an AND, a card that has only one of
-// them is reported missing, and ssh opens. An empty hit is skipped. The
-// first store error stops the rest and stays incomplete for knowledge.
+// them is reported missing, and ssh opens. An empty-library body is not a
+// fact. The caller already decides that with contentRetrievalEmptyLibraryBody,
+// and the join uses the same predicate: a production memory miss is not glued
+// onto the next city, and two misses stay one sentence. The first store
+// error stops the rest and stays incomplete for knowledge. Memory uses this
+// join. Knowledge uses contentRetrievalReadSubjects so it can name the
+// subjects that came back empty.
 func (c *sharedAgentLoopCallbacks) contentRetrievalReadEach(queries []string, read func(string) (string, error)) (string, error) {
+	hits, miss, _, err := c.contentRetrievalReadSubjects(queries, read)
+	if err != nil {
+		return "", err
+	}
+	if hits == "" {
+		return miss, nil
+	}
+	return hits, nil
+}
+
+// contentRetrievalReadSubjects is the same join as contentRetrievalReadEach,
+// plus the consult queries whose body was an empty library. A hit is not a
+// gap. The first store error returns immediately and discards the rest.
+func (c *sharedAgentLoopCallbacks) contentRetrievalReadSubjects(queries []string, read func(string) (string, error)) (hits, missText string, gaps []string, err error) {
 	if len(queries) == 0 {
-		return "", fmt.Errorf("query required")
+		return "", "", nil, fmt.Errorf("query required")
 	}
 	var b strings.Builder
 	for _, query := range queries {
-		text, err := read(query)
-		if err != nil {
-			return "", err
+		text, readErr := read(query)
+		if readErr != nil {
+			return "", "", nil, readErr
 		}
 		text = strings.TrimSpace(text)
-		if text == "" || text == "No matching memory found." || text == "No matching knowledge found." {
+		if contentRetrievalEmptyLibraryBody(text) {
+			if missText == "" && text != "" {
+				missText = text
+			}
+			if subject := strings.TrimSpace(query); subject != "" {
+				gaps = append(gaps, subject)
+			}
 			continue
 		}
 		if b.Len() > 0 {
@@ -576,7 +606,7 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalReadEach(queries []string, re
 		}
 		b.WriteString(text)
 	}
-	return b.String(), nil
+	return b.String(), missText, gaps, nil
 }
 
 // ContentRetrievalStopNudge implements agent.ContentRetrievalStopGuard.
@@ -612,10 +642,12 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalStoresDone() bool {
 	return memory && knowledge
 }
 
-// contentRetrievalOwesWeb is an empty knowledge lookup on a discovery turn
-// that is not a stored-server cue. A real knowledge body does not force the
-// network. A web_search that already ran, successfully or not, is not asked
-// for again.
+// contentRetrievalOwesWeb is a discovery lookup that still has a subject the
+// knowledge library did not answer, and that is not a stored-server cue. A
+// subject that already has a card does not go to the network. A subject
+// with no card does, including when another subject's card makes the joined
+// body a fact. A web_search that already ran, successfully or not, is not
+// asked for again.
 func (c *sharedAgentLoopCallbacks) contentRetrievalOwesWeb() bool {
 	if c == nil || !c.contentRetrievalOwned() || !c.contentRetrievalStoresDone() {
 		return false
@@ -624,7 +656,7 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalOwesWeb() bool {
 		return false
 	}
 	miss, _ := c.contentRetrievalKnowledgeAccount()
-	if !miss {
+	if !miss && len(c.contentRetrievalKnowledgeGaps) == 0 {
 		return false
 	}
 	return !c.contentRetrievalToolAttempted("web_search")
@@ -752,9 +784,14 @@ func (c *sharedAgentLoopCallbacks) runContentWebSearch(argsJSON string) string {
 		principal = desktopUserID
 	}
 	publicOnly := c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil
-	queries := contentRetrievalConsultQueries(c.userText, query)
+	// Memory and knowledge search the FTS subject. That reducer drops
+	// the fact-kind, because the local index ANDs every token. The public
+	// web is asked each unanswered subject with that kind put back. A
+	// subject that already has a knowledge card is not asked again. A
+	// file request after the kind is not the question. When no kind was
+	// cut, the recorded sentence is the question.
 	var miss string
-	text, err := c.contentRetrievalReadEach(queries, func(q string) (string, error) {
+	text, err := c.contentRetrievalReadEach(c.contentRetrievalWebQueryList(query), func(q string) (string, error) {
 		got, err := c.handler.searchTrustedWeb(principal, q, publicOnly)
 		if err != nil {
 			return "", err
@@ -782,30 +819,36 @@ func (c *sharedAgentLoopCallbacks) runContentWebSearch(argsJSON string) string {
 }
 
 // contentRetrievalReportEvidence is the body a discovery PDF is written
-// from. A trusted public-web hit wins. Knowledge facts are a separate
-// retained body, so a stored-cue PDF does not require a web search and does
-// not enter the web-evidence field.
+// from. A trusted public-web hit is the whole report when knowledge has
+// nothing. Knowledge facts are a separate retained body, so a stored-cue
+// PDF does not require a web search and does not enter the web-evidence
+// field. When both are present they are different subjects: the card stays
+// and the gap city's web hit follows it.
 func (c *sharedAgentLoopCallbacks) contentRetrievalReportEvidence() string {
 	if c == nil {
 		return ""
 	}
-	web := strings.TrimSpace(c.semanticLookupEvidence)
-	if web != "" && !contentRetrievalPublicWebMiss(web) {
-		if trusted := trustedHostLookupEvidence(web); trusted != "" {
-			return trusted
+	web := ""
+	raw := strings.TrimSpace(c.semanticLookupEvidence)
+	if raw != "" && !contentRetrievalPublicWebMiss(raw) {
+		web = trustedHostLookupEvidence(raw)
+	}
+	body := ""
+	if _, facts := c.contentRetrievalKnowledgeAccount(); facts {
+		body = strings.TrimSpace(c.contentRetrievalKnowledgeBody)
+		if body == "" {
+			body = c.contentRetrievalHistoryKnowledgeBody()
+		}
+		body = strings.TrimSpace(body)
+		if body == "" || contentRetrievalEmptyLibraryBody(body) || hostLookupEvidenceUntrusted(body) {
+			body = ""
 		}
 	}
-	_, facts := c.contentRetrievalKnowledgeAccount()
-	if !facts {
-		return ""
+	if body != "" && web != "" {
+		return body + "\n" + web
 	}
-	body := strings.TrimSpace(c.contentRetrievalKnowledgeBody)
-	if body == "" {
-		body = c.contentRetrievalHistoryKnowledgeBody()
-	}
-	body = strings.TrimSpace(body)
-	if body == "" || contentRetrievalEmptyLibraryBody(body) || hostLookupEvidenceUntrusted(body) {
-		return ""
+	if web != "" {
+		return web
 	}
 	return body
 }
@@ -1003,12 +1046,22 @@ func contentRetrievalNamesSubject(userText, modelQuery string) bool {
 // are searched one by one. One hostname's labels stay a single subject.
 func contentRetrievalConsultQueries(userText, modelQuery string) []string {
 	if tok := contentRetrievalNamedHanToken(userText, modelQuery); tok != "" {
+		// The sentence's one leftover Han word is not a narrowing the model
+		// made. ssh到那台主机 leaves 那台. FTS requires that short span whole
+		// and drops ssh, while the sentence is ORed and still contains the
+		// identifier. look up 北京天气 keeps 北京: look up is only the verb.
+		if contentRetrievalSentenceKeepsASCIIIdent(userText, modelQuery) {
+			return []string{strings.TrimSpace(userText)}
+		}
 		return []string{tok}
 	}
 	if tok := contentRetrievalNamedDigitIdent(userText, modelQuery); tok != "" {
 		return []string{tok}
 	}
-	if !contentRetrievalKeepsSentence(userText) {
+	// A lookup verb such as "look up" also makes KeepsSentence true, and it
+	// is not an identifier. Two Han subjects are still searched one by one.
+	// ssh remains after those verbs are removed, so that sentence stays whole.
+	if !contentRetrievalKeepsSentence(userText) || !contentRetrievalSentenceKeepsASCIIIdent(userText, userText) {
 		digits, ascii, _ := contentRetrievalClassifySpans(contentRetrievalSubjectSpans(userText))
 		if len(digits) == 0 && len(ascii) == 0 {
 			if peers := contentRetrievalHanPeers(userText); len(peers) > 1 {
@@ -1094,6 +1147,27 @@ func contentRetrievalNamedDigitIdent(userText, modelQuery string) string {
 	return hit
 }
 
+// contentRetrievalSentenceKeepsASCIIIdent reports that this consultation is
+// the recorded sentence, and an ASCII identifier is still there after lookup
+// verbs are removed. ssh is that identifier. look up is not.
+func contentRetrievalSentenceKeepsASCIIIdent(userText, modelQuery string) bool {
+	userText = strings.TrimSpace(userText)
+	if userText == "" || strings.TrimSpace(modelQuery) != userText {
+		return false
+	}
+	if contentRetrievalConsultQuery(userText, modelQuery) != userText {
+		return false
+	}
+	head := contentRetrievalBeforeTopicCue(userText)
+	for _, phrase := range contentRetrievalLookupPhrases {
+		if !contentRetrievalASCIIPhrase(phrase) {
+			continue
+		}
+		head = contentRetrievalReplaceFold(head, phrase, true)
+	}
+	return contentRetrievalHasASCIIIdent(head)
+}
+
 func contentRetrievalNamedHanToken(userText, modelQuery string) string {
 	peers := contentRetrievalHanPeers(userText)
 	modelQuery = strings.TrimSpace(modelQuery)
@@ -1116,30 +1190,121 @@ func contentRetrievalNamedHanToken(userText, modelQuery string) string {
 
 func contentRetrievalKeepsSentence(userText string) bool {
 	userText = strings.TrimSpace(userText)
+	// Subject spans already stop at the rightmost fact-kind, so a file act
+	// after that kind is not a span. The ASCII scan must stop there too:
+	// pdf is not an identifier the way ssh is, and treating it as one glues
+	// two Han subjects into a single AND query.
+	head := contentRetrievalBeforeTopicCue(userText)
 	digits, ascii, _ := contentRetrievalClassifySpans(contentRetrievalSubjectSpans(userText))
-	return len(digits) == 0 && len(ascii) == 0 && contentRetrievalHasASCIIIdent(userText)
+	return len(digits) == 0 && len(ascii) == 0 && contentRetrievalHasASCIIIdent(head)
 }
 
-// contentRetrievalBeforeTopicCue is the text in front of the fact being asked
-// for. 天气, 状态, 服务器, and 主机 name the kind of fact. They are also
-// removed before spans are cut, so a following word such as 怎么样 becomes
-// its own span and, being longer than the city, wins the longest-span rule.
-// The subject is the text in front of the rightmost cue.
-func contentRetrievalBeforeTopicCue(text string) string {
+// contentRetrievalTopicCues name the kind of fact. The same list cuts the
+// FTS prefix and is put back onto each subject for the public web.
+func contentRetrievalTopicCues() []string {
+	return []string{"天气", "状态", "服务器", "主机"}
+}
+
+// contentRetrievalTopicCueAt is the rightmost fact-kind. The index is its
+// rune offset. A later cue wins; a file request after it is not the lookup.
+func contentRetrievalTopicCueAt(text string) (int, string, bool) {
 	src := []rune(text)
 	best := -1
-	for _, cue := range []string{"天气", "状态", "服务器", "主机"} {
+	found := ""
+	for _, cue := range contentRetrievalTopicCues() {
 		want := []rune(cue)
 		for i := 0; i+len(want) <= len(src); i++ {
 			if contentRetrievalRunesFoldEqual(src[i:i+len(want)], want) && i > best {
 				best = i
+				found = cue
 			}
 		}
 	}
 	if best < 0 {
+		return 0, "", false
+	}
+	return best, found, true
+}
+
+func contentRetrievalTopicCue(text string) string {
+	_, cue, ok := contentRetrievalTopicCueAt(text)
+	if !ok {
+		return ""
+	}
+	return cue
+}
+
+// contentRetrievalBeforeTopicCue is the text in front of the fact being asked
+// for. The fact-kind words are also removed before spans are cut, so a
+// following word such as 怎么样 becomes its own span and, being longer than
+// the city, wins the longest-span rule. The subject is the text in front of
+// the rightmost cue.
+func contentRetrievalBeforeTopicCue(text string) string {
+	index, _, ok := contentRetrievalTopicCueAt(text)
+	if !ok {
 		return text
 	}
-	return string(src[:best])
+	return string([]rune(text)[:index])
+}
+
+// contentRetrievalWebQueries is what the public web is asked. Each FTS
+// subject is searched again with the fact-kind, which the local index had
+// to drop. A file request after that kind is not part of the question.
+// When no kind was cut, or the reducer kept the recorded sentence, that
+// sentence is the one search: an English "status" is not in the kind list,
+// and cutting it would drop the question. ssh到那台主机 is that kept
+// sentence. look up is only the verb, so the subjects below are used.
+func contentRetrievalWebQueries(userText string) []string {
+	userText = strings.TrimSpace(userText)
+	if userText == "" {
+		return nil
+	}
+	return contentRetrievalWebQueriesForSubjects(userText, contentRetrievalConsultQueries(userText, userText))
+}
+
+// contentRetrievalWebQueryList asks the gap subjects when this turn already
+// knows which knowledge reads came back empty. With no gaps the recorded
+// sentence is reduced the same way as contentRetrievalWebQueries.
+func (c *sharedAgentLoopCallbacks) contentRetrievalWebQueryList(recorded string) []string {
+	if c != nil && len(c.contentRetrievalKnowledgeGaps) > 0 {
+		return contentRetrievalWebQueriesForSubjects(c.userText, c.contentRetrievalKnowledgeGaps)
+	}
+	return contentRetrievalWebQueries(recorded)
+}
+
+// contentRetrievalWebQueriesForSubjects puts the utterance's fact-kind back
+// onto the subjects it is given. The kept-sentence rule is unchanged: no
+// kind, or one subject that is the recorded sentence, searches that sentence.
+func contentRetrievalWebQueriesForSubjects(userText string, subjects []string) []string {
+	userText = strings.TrimSpace(userText)
+	if userText == "" {
+		return nil
+	}
+	cue := contentRetrievalTopicCue(userText)
+	if cue == "" || len(subjects) == 0 || (len(subjects) == 1 && strings.TrimSpace(subjects[0]) == userText) {
+		return []string{userText}
+	}
+	var queries []string
+	seen := map[string]struct{}{}
+	for _, subject := range subjects {
+		subject = strings.TrimSpace(subject)
+		if subject == "" {
+			continue
+		}
+		query := subject
+		if !contentRetrievalContainsFold(subject, cue) {
+			query = subject + cue
+		}
+		if _, ok := seen[query]; ok {
+			continue
+		}
+		seen[query] = struct{}{}
+		queries = append(queries, query)
+	}
+	if len(queries) == 0 {
+		return []string{userText}
+	}
+	return queries
 }
 
 func contentRetrievalHanPeers(text string) []string {
@@ -1194,10 +1359,12 @@ func contentRetrievalHanToken(span, modelQuery string) bool {
 // opens. A mixed sentence takes the OR path, so the user text is searched.
 // A single-script list uses its longest span. When the only ASCII token was
 // itself a gate phrase (ssh) and the leftover is not an identifier, the user
-// text is searched so that phrase stays in the query.
+// text is searched so that phrase stays in the query. ASCII that exists only
+// after the fact-kind is a file act, not that identifier.
 func contentRetrievalFallbackQuery(userText string) string {
+	head := contentRetrievalBeforeTopicCue(userText)
 	digits, ascii, _ := contentRetrievalClassifySpans(contentRetrievalSubjectSpans(userText))
-	if len(digits) == 0 && len(ascii) == 0 && contentRetrievalHasASCIIIdent(userText) {
+	if len(digits) == 0 && len(ascii) == 0 && contentRetrievalHasASCIIIdent(head) {
 		return userText
 	}
 	if subject := contentRetrievalSubjectQuery(userText); subject != "" {

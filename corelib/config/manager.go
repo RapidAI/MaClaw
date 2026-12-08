@@ -309,6 +309,7 @@ func (m *Manager) formatGeneralConfig(cfg corelib.AppConfig) string {
 	b.WriteString(fmt.Sprintf("power_optimization: %v\n", cfg.PowerOptimization))
 	b.WriteString(fmt.Sprintf("screen_dim_timeout_min: %d\n", cfg.ScreenDimTimeoutMin))
 	b.WriteString(fmt.Sprintf("bubao_retry_limit: %d\n", corelib.BubaoRetryLimitValue(cfg)))
+	b.WriteString(fmt.Sprintf("bubao_title_pet_animated: %v\n", corelib.BubaoTitlePetAnimatedValue(cfg)))
 	b.WriteString(fmt.Sprintf("check_update_on_startup: %v\n", cfg.CheckUpdateOnStartup))
 	b.WriteString(fmt.Sprintf("silent_update_enabled: %v\n", cfg.SilentUpdateEnabled))
 	b.WriteString(fmt.Sprintf("hide_startup_popup: %v\n", cfg.HideStartupPopup))
@@ -844,6 +845,11 @@ func (m *Manager) applyGeneralChange(cfg *corelib.AppConfig, key, value string) 
 		}
 		cfg.BubaoRetryLimit = &n
 		return old, nil
+	case "bubao_title_pet_animated":
+		old := fmt.Sprintf("%v", corelib.BubaoTitlePetAnimatedValue(*cfg))
+		animated := strings.EqualFold(value, "true")
+		cfg.BubaoTitlePetAnimated = &animated
+		return old, nil
 	case "check_update_on_startup":
 		old := fmt.Sprintf("%v", cfg.CheckUpdateOnStartup)
 		cfg.CheckUpdateOnStartup = strings.EqualFold(value, "true")
@@ -1050,6 +1056,7 @@ func (m *Manager) initSchema() {
 				{Key: "power_optimization", Description: "是否启用省电优化", Type: "bool", Default: "false"},
 				{Key: "screen_dim_timeout_min", Description: "无操作多少分钟后熄屏（0=禁用）", Type: "int", Default: "3"},
 				{Key: "bubao_retry_limit", Description: "布宝任务异常失败后的自动重试次数（0=关闭）", Type: "int", Default: "2"},
+				{Key: "bubao_title_pet_animated", Description: "布宝工作台标题栏宠物是否显示动画（关闭=静止形象）", Type: "bool", Default: "true"},
 				{Key: "check_update_on_startup", Description: "启动时检查更新", Type: "bool", Default: "true"},
 				{Key: "silent_update_enabled", Description: "静默下载更新（安装前需确认）", Type: "bool", Default: "true"},
 				{Key: "hide_startup_popup", Description: "隐藏启动弹窗", Type: "bool", Default: "false"},

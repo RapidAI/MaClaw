@@ -9733,6 +9733,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				v = corelib.MaxBubaoRetryLimit
 			}
 			cfg.BubaoRetryLimit = &v
+		case "bubao_title_pet_animated":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BubaoTitlePetAnimated = &v
 		case "show_coding_tool_entry":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -10311,6 +10317,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BotVoiceReadback = v
+		case "bot_busy_motion_always":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BotBusyMotionAlways = v
 		case "agent_voice_readback_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

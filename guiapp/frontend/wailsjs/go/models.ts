@@ -2395,7 +2395,8 @@ export namespace corelib {
 	    show_utilities_entry?: boolean;
 	    survey_enabled?: boolean;
 	    recent_task_count?: number;
-    bubao_retry_limit?: number;
+	    bubao_retry_limit?: number;
+    bubao_title_pet_animated?: boolean;
 	    show_assistant_entry: boolean;
 	    show_hub_ranking?: boolean;
 	    tray_task_completion_notify?: boolean;
@@ -2527,6 +2528,7 @@ export namespace corelib {
 	    tts_voice_id?: string;
 	    tts_auto_voice_summary?: boolean;
 	    bot_voice_readback_enabled?: boolean;
+	    bot_busy_motion_always?: boolean;
 	    agent_voice_readback_enabled?: boolean;
 	    audio_input_device_id?: string;
 	    audio_output_device_id?: string;
@@ -2711,7 +2713,8 @@ export namespace corelib {
 	        this.show_utilities_entry = source["show_utilities_entry"];
 	        this.survey_enabled = source["survey_enabled"];
 	        this.recent_task_count = source["recent_task_count"];
-        this.bubao_retry_limit = source["bubao_retry_limit"];
+	        this.bubao_retry_limit = source["bubao_retry_limit"];
+        this.bubao_title_pet_animated = source["bubao_title_pet_animated"];
 	        this.show_assistant_entry = source["show_assistant_entry"];
 	        this.show_hub_ranking = source["show_hub_ranking"];
 	        this.tray_task_completion_notify = source["tray_task_completion_notify"];
@@ -2843,6 +2846,7 @@ export namespace corelib {
 	        this.tts_voice_id = source["tts_voice_id"];
 	        this.tts_auto_voice_summary = source["tts_auto_voice_summary"];
 	        this.bot_voice_readback_enabled = source["bot_voice_readback_enabled"];
+	        this.bot_busy_motion_always = source["bot_busy_motion_always"];
 	        this.agent_voice_readback_enabled = source["agent_voice_readback_enabled"];
 	        this.audio_input_device_id = source["audio_input_device_id"];
 	        this.audio_output_device_id = source["audio_output_device_id"];

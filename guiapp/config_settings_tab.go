@@ -252,6 +252,9 @@ var settingsTabFieldKeys = map[string][]string{
 	// failed abnormally before it asks the user to take over.
 	"bubao": {
 		"bubao_retry_limit",
+		// Title-bar mascot motion: the workbench shows a still portrait
+		// when the user turns this off.
+		"bubao_title_pet_animated",
 	},
 }
 

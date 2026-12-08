@@ -151,9 +151,9 @@ export function validateProxyUrl(raw: string): ProxyUrlError {
     return '';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'permission' | 'im' | 'search';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'permission' | 'im' | 'search';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; permission?: string; im?: string; search?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; permission?: string; im?: string; search?: string };
 
 function ModelTabIcon() {
     return (
@@ -241,6 +241,16 @@ function IMTabIcon() {
     );
 }
 
+function MotionTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="8" cy="8" r="2.1" />
+            <path d="M1.8 8c1.7-2.6 3.9-3.9 6.2-3.9S12.5 5.4 14.2 8" />
+            <path d="M1.8 8c1.7 2.6 3.9 3.9 6.2 3.9s4.5-1.3 6.2-3.9" />
+        </svg>
+    );
+}
+
 function SearchTabIcon() {
     return (
         <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -266,6 +276,7 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
         ...(labels.local ? [{ id: 'local' as BotSettingsTab, icon: <LocalTabIcon /> }] : []),
         ...(labels.tools ? [{ id: 'tools' as BotSettingsTab, icon: <ToolsTabIcon /> }] : []),
         ...(labels.voice ? [{ id: 'voice' as BotSettingsTab, icon: <VoiceTabIcon /> }] : []),
+        ...(labels.motion ? [{ id: 'motion' as BotSettingsTab, icon: <MotionTabIcon /> }] : []),
         ...(labels.permission ? [{ id: 'permission' as BotSettingsTab, icon: <PermissionTabIcon /> }] : []),
         ...(labels.im ? [{ id: 'im' as BotSettingsTab, icon: <IMTabIcon /> }] : []),
     ];

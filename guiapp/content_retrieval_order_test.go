@@ -509,6 +509,15 @@ func TestContentRetrievalConsultQueryUsesTheSubject(t *testing.T) {
 	if got := strings.Join(contentRetrievalConsultQueries("ssh到那台主机", "主机"), ","); got != "ssh到那台主机" {
 		t.Fatalf("host sentence=%q", got)
 	}
+	if got := strings.Join(contentRetrievalConsultQueries("ssh到那台主机", "ssh到那台主机"), ","); got != "ssh到那台主机" {
+		t.Fatalf("host sentence consulted as its particle=%q", got)
+	}
+	if got := strings.Join(contentRetrievalConsultQueries("ssh那台主机", "ssh那台主机"), ","); got != "ssh那台主机" {
+		t.Fatalf("host sentence without a particle=%q", got)
+	}
+	if got := strings.Join(contentRetrievalConsultQueries("look up 北京天气", "look up 北京天气"), ","); got != "北京" {
+		t.Fatalf("lookup verb kept the sentence=%q", got)
+	}
 	if got := contentRetrievalConsultQuery("look up api2.maclaw.top status", "status"); got != "api2" {
 		t.Fatalf("domain label searched instead of the host id: %q", got)
 	}
@@ -1096,6 +1105,48 @@ func TestContentRetrievalMemoryEmptyMarker(t *testing.T) {
 	}
 }
 
+func TestContentRetrievalTwoCitiesDropTheMemoryMiss(t *testing.T) {
+	sentence := "查一下北京，上海的天气"
+	args := contentRetrievalHostArgs(sentence)
+	both := discoveryContentCallbacks(sentence)
+	var bothQueries []string
+	both.handler = &IMMessageHandler{
+		semanticTrustedMemoryRecall: func(_, query string) (string, error) {
+			bothQueries = append(bothQueries, query)
+			return "No relevant memories found.", nil
+		},
+		semanticTrustedWebSearch: func(_, query string) (string, error) {
+			t.Fatalf("web search ran for %q", query)
+			return "", errors.New("web search must not run")
+		},
+	}
+	text, handled := both.executeContentRetrievalCall("memory_recall", args)
+	if !handled || !both.contentRetrievalMemoryEmpty || strings.Join(bothQueries, ",") != "北京,上海" {
+		t.Fatalf("handled=%v empty=%v queries=%v text=%q", handled, both.contentRetrievalMemoryEmpty, bothQueries, text)
+	}
+	if strings.Count(text, "No relevant memories found.") != 1 || !strings.Contains(text, "记忆这一步已经完成") {
+		t.Fatalf("text=%q", text)
+	}
+
+	mixed := discoveryContentCallbacks(sentence)
+	mixed.handler = &IMMessageHandler{
+		semanticTrustedMemoryRecall: func(_, query string) (string, error) {
+			if query == "上海" {
+				return "上海今日多云", nil
+			}
+			return "No relevant memories found.", nil
+		},
+		semanticTrustedWebSearch: func(_, query string) (string, error) {
+			t.Fatalf("web search ran for %q", query)
+			return "", errors.New("web search must not run")
+		},
+	}
+	text, handled = mixed.executeContentRetrievalCall("memory_recall", args)
+	if !handled || mixed.contentRetrievalMemoryEmpty || !strings.Contains(text, "上海今日多云") || strings.Contains(text, "No relevant memories found.") {
+		t.Fatalf("handled=%v empty=%v text=%q", handled, mixed.contentRetrievalMemoryEmpty, text)
+	}
+}
+
 func emptyWeatherPDFCallbacks() *sharedAgentLoopCallbacks {
 	cb := discoveryContentCallbacks("北京天气，生成pdf")
 	cb.contentRetrievalMemoryDone = true
@@ -1109,6 +1160,78 @@ func contentRetrievalFinishedHistory(user, knowledgeBody string) []agent.Convers
 		{Role: "user", Content: user},
 		{Role: "tool", ToolName: "memory_recall", Content: "No relevant memories found." + contentRetrievalMemoryFooter},
 		{Role: "tool", ToolName: "knowledge_search", Content: knowledgeBody + contentRetrievalKnowledgeFooter},
+	}
+}
+
+func TestContentRetrievalHostWebQueries(t *testing.T) {
+	weather := "北京天气，生成pdf"
+	if got := strings.Join(contentRetrievalWebQueries(weather), ","); got != "北京天气" {
+		t.Fatalf("weather web=%q", got)
+	}
+	if got := strings.Join(contentRetrievalConsultQueries(weather, weather), ","); got != "北京" {
+		t.Fatalf("weather consult=%q", got)
+	}
+	two := "查一下北京，上海的天气，生成pdf"
+	if got := strings.Join(contentRetrievalConsultQueries(two, two), ","); got != "北京,上海" {
+		t.Fatalf("two-city consult=%q", got)
+	}
+	if got := strings.Join(contentRetrievalConsultQueries(two, "天气"), ","); got != "北京,上海" {
+		t.Fatalf("two-city model consult=%q", got)
+	}
+	if got := strings.Join(contentRetrievalWebQueries(two), ","); got != "北京天气,上海天气" {
+		t.Fatalf("two-city web=%q", got)
+	}
+	plain := "查一下北京，上海的天气"
+	if got := strings.Join(contentRetrievalWebQueries(plain), ","); got != "北京天气,上海天气" {
+		t.Fatalf("plain two-city web=%q", got)
+	}
+	both := "北京天气，上海天气"
+	if got := strings.Join(contentRetrievalConsultQueries(both, both), ","); got != "北京,上海" {
+		t.Fatalf("both cities consult=%q", got)
+	}
+	if got := strings.Join(contentRetrievalWebQueries(both), ","); got != "北京天气,上海天气" {
+		t.Fatalf("both cities web=%q", got)
+	}
+	english := "check the status of the backup"
+	if got := strings.Join(contentRetrievalWebQueries(english), ","); got != english {
+		t.Fatalf("english web=%q", got)
+	}
+	ssh := "ssh到那台主机"
+	if got := strings.Join(contentRetrievalWebQueries(ssh), ","); got != ssh {
+		t.Fatalf("ssh web=%q", got)
+	}
+	lookUpFile := "look up 北京天气，生成pdf"
+	if got := strings.Join(contentRetrievalWebQueries(lookUpFile), ","); got != "北京天气" {
+		t.Fatalf("lookup file web=%q", got)
+	}
+	lookUpCities := "look up 北京，上海的天气，生成pdf"
+	if got := strings.Join(contentRetrievalConsultQueries(lookUpCities, lookUpCities), ","); got != "北京,上海" {
+		t.Fatalf("lookup cities consult=%q", got)
+	}
+	if got := strings.Join(contentRetrievalWebQueries(lookUpCities), ","); got != "北京天气,上海天气" {
+		t.Fatalf("lookup cities web=%q", got)
+	}
+	question := "查一下北京天气怎么样"
+	if got := strings.Join(contentRetrievalWebQueries(question), ","); got != "北京天气" {
+		t.Fatalf("question web=%q", got)
+	}
+	stored := "查询 api2服务器状态，生成pdf"
+	if got := strings.Join(contentRetrievalConsultQueries(stored, stored), ","); got != "api2" {
+		t.Fatalf("stored consult=%q", got)
+	}
+
+	cb := discoveryContentCallbacks(two)
+	cb.contentRetrievalMemoryDone = true
+	cb.contentRetrievalKnowledgeDone = true
+	cb.contentRetrievalKnowledgeEmpty = true
+	var queries []string
+	cb.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		queries = append(queries, query)
+		return query, nil
+	}
+	name, _, result, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "web_search" || strings.Join(queries, ",") != "北京天气,上海天气" || result != "北京天气\n上海天气" || cb.semanticLookupEvidence != result {
+		t.Fatalf("rung name=%s ok=%v queries=%v result=%q evidence=%q", name, ok, queries, result, cb.semanticLookupEvidence)
 	}
 }
 
@@ -1137,7 +1260,7 @@ func TestContentRetrievalHostRunsWebAfterEmptyLibrary(t *testing.T) {
 	if !ok || name != "web_search" || result != "北京今天晴，18度。" || cb.semanticLookupEvidence != "北京今天晴，18度。" {
 		t.Fatalf("web name=%s ok=%v result=%q evidence=%q", name, ok, result, cb.semanticLookupEvidence)
 	}
-	if strings.Join(queries, ",") != "北京" {
+	if strings.Join(queries, ",") != "北京天气" {
 		t.Fatalf("web searched %v", queries)
 	}
 	if !cb.contentRetrievalOwesPDF() || cb.contentRetrievalOwesWeb() {
@@ -1282,7 +1405,7 @@ func TestContentRetrievalHostHistoryAndKnowledgeBody(t *testing.T) {
 		return "北京今天晴，18度。", nil
 	}
 	name, _, result, ok := rebuilt.RunContentRetrievalStep()
-	if !ok || name != "web_search" || result != "北京今天晴，18度。" || strings.Join(queries, ",") != "北京" {
+	if !ok || name != "web_search" || result != "北京今天晴，18度。" || strings.Join(queries, ",") != "北京天气" {
 		t.Fatalf("rebuilt web name=%s ok=%v result=%q queries=%v", name, ok, result, queries)
 	}
 
@@ -1315,5 +1438,81 @@ func TestContentRetrievalHostHistoryAndKnowledgeBody(t *testing.T) {
 	}
 	if live.semanticLookupEvidence != "" || live.contentRetrievalOwesWeb() || !live.contentRetrievalOwesPDF() {
 		t.Fatalf("evidence=%q owesWeb=%v owesPDF=%v", live.semanticLookupEvidence, live.contentRetrievalOwesWeb(), live.contentRetrievalOwesPDF())
+	}
+}
+
+func TestContentRetrievalPartialKnowledgeStillSearchesTheOtherCity(t *testing.T) {
+	sentence := "查一下北京，上海的天气，生成pdf"
+	cb := discoveryContentCallbacks(sentence)
+	var knowledgeQueries []string
+	var webQueries []string
+	cb.handler.semanticTrustedMemoryRecall = func(string, string) (string, error) {
+		return "No relevant memories found.", nil
+	}
+	cb.handler.semanticTrustedKnowledgeRead = func(_, query string) (string, error) {
+		knowledgeQueries = append(knowledgeQueries, query)
+		if query == "上海" {
+			return "上海今日多云", nil
+		}
+		return "No matching knowledge found.", nil
+	}
+	cb.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		webQueries = append(webQueries, query)
+		return "北京今天晴，18度。", nil
+	}
+	name, _, _, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "memory_recall" {
+		t.Fatalf("memory name=%s ok=%v", name, ok)
+	}
+	name, _, knowledgeText, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" || strings.Join(knowledgeQueries, ",") != "北京,上海" {
+		t.Fatalf("knowledge name=%s ok=%v queries=%v", name, ok, knowledgeQueries)
+	}
+	if !cb.contentRetrievalOwesWeb() || cb.contentRetrievalKnowledgeBody != "上海今日多云" || strings.Join(cb.contentRetrievalKnowledgeGaps, ",") != "北京" {
+		t.Fatalf("owesWeb=%v body=%q gaps=%v", cb.contentRetrievalOwesWeb(), cb.contentRetrievalKnowledgeBody, cb.contentRetrievalKnowledgeGaps)
+	}
+	if strings.Contains(knowledgeText, "No matching knowledge found.") || strings.Contains(cb.contentRetrievalKnowledgeBody, "No matching knowledge found.") {
+		t.Fatalf("knowledge text=%q body=%q", knowledgeText, cb.contentRetrievalKnowledgeBody)
+	}
+	name, _, result, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "web_search" || strings.Join(webQueries, ",") != "北京天气" || result != "北京今天晴，18度。" || cb.semanticLookupEvidence != result {
+		t.Fatalf("web name=%s ok=%v queries=%v result=%q evidence=%q", name, ok, webQueries, result, cb.semanticLookupEvidence)
+	}
+	report := cb.contentRetrievalReportEvidence()
+	if report != "上海今日多云\n北京今天晴，18度。" {
+		t.Fatalf("report=%q", report)
+	}
+	pdf := hostOwnedPDFReportContent("我先查一下北京今天的天气，然后生成 PDF 给你。", report, hostOwnedPDFReportTitle(sentence))
+	if !strings.Contains(pdf, "上海今日多云") || !strings.Contains(pdf, "北京今天晴，18度。") {
+		t.Fatalf("pdf=%q", pdf)
+	}
+	if cb.contentRetrievalOwesWeb() || !cb.contentRetrievalOwesPDF() {
+		t.Fatalf("owesWeb=%v owesPDF=%v", cb.contentRetrievalOwesWeb(), cb.contentRetrievalOwesPDF())
+	}
+	if _, _, _, ok = cb.RunContentRetrievalStep(); ok {
+		t.Fatal("fourth step ran")
+	}
+
+	all := discoveryContentCallbacks(sentence)
+	var allWeb []string
+	all.handler.semanticTrustedMemoryRecall = func(string, string) (string, error) {
+		return "No relevant memories found.", nil
+	}
+	all.handler.semanticTrustedKnowledgeRead = func(string, string) (string, error) {
+		return "No matching knowledge found.", nil
+	}
+	all.handler.semanticTrustedWebSearch = func(_, query string) (string, error) {
+		allWeb = append(allWeb, query)
+		return query, nil
+	}
+	if _, _, _, ok = all.RunContentRetrievalStep(); !ok {
+		t.Fatal("all-miss memory did not run")
+	}
+	if _, _, _, ok = all.RunContentRetrievalStep(); !ok || !all.contentRetrievalOwesWeb() || strings.Join(all.contentRetrievalKnowledgeGaps, ",") != "北京,上海" {
+		t.Fatalf("all-miss knowledge ok=%v owesWeb=%v gaps=%v", ok, all.contentRetrievalOwesWeb(), all.contentRetrievalKnowledgeGaps)
+	}
+	name, _, _, ok = all.RunContentRetrievalStep()
+	if !ok || name != "web_search" || strings.Join(allWeb, ",") != "北京天气,上海天气" {
+		t.Fatalf("all-miss web name=%s ok=%v queries=%v", name, ok, allWeb)
 	}
 }

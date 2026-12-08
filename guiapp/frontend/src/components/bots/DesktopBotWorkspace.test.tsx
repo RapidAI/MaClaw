@@ -1226,7 +1226,10 @@ describe('DesktopBotWorkspace', () => {
         expect(panelRule![1]).toMatch(/\.bot-avatar(?!__)/);
         // 闲的时候眼睛不动：这个动画名只该出现在忙碌规则和关键帧定义里。
         // 多出现一次，就是有人把眼睛改成一直动了。
-        expect(css.split('bot-avatar-eye-work').length - 1).toBe(2);
+        // 现在是三处：no-preference 块里的忙碌规则、关键帧定义，加上应用内开关
+        // 那条覆盖规则（它带 !important，只在根节点有 data-bot-busy-motion 时命中，
+        // 而且选择器仍然要求 bot 在忙）。闲着的 bot 依旧不会眨眼。
+        expect(css.split('bot-avatar-eye-work').length - 1).toBe(3);
         // 减动效果下眼睛也停；忙着的那个留一圈静止琥珀光晕，信息不丢。
         //
         // 这条不能靠「减动块里再抄一遍忙碌钩子」来保证：2026-12-06 实测踩过坑——
@@ -1242,9 +1245,21 @@ describe('DesktopBotWorkspace', () => {
         expect(motionBlock).toContain('.desktop-bot-chat__identity-btn:has(.desktop-bot-chat__status.is-working) .desktop-bot-workspace__avatar .bot-avatar__eye');
         expect(motionBlock).toContain('.desktop-bot-panel__avatar.is-busy .bot-avatar__eye');
         expect(motionBlock).toContain('animation-name: bot-avatar-eye-work');
-        // 块外只该剩下 @keyframes 的那一次定义：块外再出现一次，就是有人把眼睛
-        // 动画写到了减动时也会生效的地方（闲的时候更不能动）。
-        expect(css.replace(motionBlock, '').split('bot-avatar-eye-work').length - 1).toBe(1);
+        // 块外只剩 @keyframes 的定义，加上应用内开关那条覆盖规则。
+        // 覆盖规则必须挂在 data-bot-busy-motion 上，而且选择器仍要求 bot 在忙——
+        // 否则闲着的 bot 会在减动时一直眨眼。
+        const outsideBlock = css.replace(motionBlock, '');
+        expect(outsideBlock.split('bot-avatar-eye-work').length - 1).toBe(2);
+        const overrideRule = /html\[data-bot-busy-motion='always'\][^{]*\{([^}]*)\}/.exec(outsideBlock);
+        expect(overrideRule, '应用内开关要有一条覆盖规则').not.toBe(null);
+        expect(overrideRule![0]).toContain('.desktop-bot-workspace__row.is-busy');
+        expect(overrideRule![0]).toContain(':has(.desktop-bot-chat__status.is-working)');
+        expect(overrideRule![0]).toContain('.desktop-bot-panel__avatar.is-busy');
+        // 减动块里那条 animation:none 是 !important 的，覆盖规则也必须带
+        // !important，且是更高的特异性，否则压不住它。
+        expect(overrideRule![1]).toMatch(/animation-name:\s*bot-avatar-eye-work\s*!important/);
+        expect(overrideRule![1]).toMatch(/animation-duration:\s*2s\s*!important/);
+        expect(overrideRule![1]).toMatch(/animation-iteration-count:\s*infinite\s*!important/);
         // 右栏那颗大头像的光晕必须在 no-preference 块**之外**——塞进去，减动时
         // 这盏灯就灭了，「它在忙」这条信息就彻底丢了。
         expect(css.replace(motionBlock, '')).toMatch(/\.desktop-bot-panel__avatar[^{]*\.is-busy\s*\{[^}]*url\(#bot-avatar-busy-ring\)/);

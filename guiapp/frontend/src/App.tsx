@@ -2,6 +2,7 @@ import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMServi
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
+import { applyBotBusyMotion } from './components/bots/botBusyMotion';
 import { reportFrontendIssue } from './frontendIssueReport';
 import { appVersion, buildNumber } from './version';
 // Keep the in-app navigation and About artwork aligned with the packaged
@@ -14,6 +15,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { a2a, corelib } from '../wailsjs/go/models';
 import { EVENT_CLOUD_WORKSPACE_SHARE_PASSWORD, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_PROBLEM_REPORT, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_INDEX_CHANGED, EVENT_PROJECT_TASK_ACTIVATE, EVENT_TASKS_CHANGED, EVENT_TOKEN_BANK_CREDIT, type OpenTaskLaunchDetail } from './constants/events';
 import { BubaoWorkbenchHost } from './components/layout/BubaoWorkbenchHost';
+import { petMotionAllowed } from './components/petMotion';
 import { bubaoLiveProjectPaths } from './components/layout/bubaoLivePaths';
 import { CloudWorkspaceShareJoinDialog } from './components/layout/CloudWorkspaceShareDialog';
 import { hasLoadedOnboardingFlag, shouldReopenOnboardingForInactiveHub, shouldReopenOnboardingForOfflineLLM } from './components/remote/onboardingFlow';
@@ -2571,6 +2573,9 @@ function App() {
                 cfg.remote_enabled = false;
             }
             setConfig(cfg);
+            // The busy bot animation follows the system reduced-motion
+            // preference unless the user turned it on in the bot settings.
+            applyBotBusyMotion(!!cfg?.bot_busy_motion_always);
 
             // Apply saved UI zoom factor (0 = Auto / DPI-adaptive)
             callBackend(() => GetUIZoomFactor()).then((z) => {
@@ -6545,6 +6550,9 @@ ${instruction}`;
                         savedPet={{
                             skin: (config?.pet_skin || '').trim() || 'ragdoll',
                             enabled: !!config?.pet_enabled,
+                            // 设置→布宝 的宠物动画开关叠加在全局宠物动作开关之上：
+                            // 任一关闭，标题栏都只留一个静止形象。
+                            motionEnabled: petMotionAllowed(config) && config?.bubao_title_pet_animated !== false,
                         }}
                         underlyingTabId={activeAssistantTask?.projectPath || null}
                         activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}

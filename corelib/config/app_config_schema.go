@@ -312,6 +312,8 @@ var maclawSrvHiddenConfigKeys = map[string]struct{}{
 	"desktop_bot_llm_accounts": {},
 	// 布宝 is a desktop companion: MaClawSrv has no watcher to configure.
 	"bubao_retry_limit": {},
+	// 布宝 title-bar mascot motion is a desktop-window appearance switch.
+	"bubao_title_pet_animated": {},
 }
 
 var userWebComplexConfigKeys = map[string]struct{}{
@@ -340,4 +342,6 @@ var userWebHiddenConfigKeys = map[string]struct{}{
 	"floating_btn_position_set": {}, "noise_floor_calibrated": {}, "speech_level_calibrated": {},
 	// 布宝 is a desktop companion: the web console has no watcher to configure.
 	"bubao_retry_limit": {},
+	// 布宝 title-bar mascot motion is a desktop-window appearance switch.
+	"bubao_title_pet_animated": {},
 }

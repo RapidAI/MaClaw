@@ -38,6 +38,16 @@ func BubaoRetryLimitValue(cfg AppConfig) int {
 	return *cfg.BubaoRetryLimit
 }
 
+// BubaoTitlePetAnimated reports whether the 布宝 workbench title-bar mascot
+// may move. Nil and true both mean animated, so legacy configs keep today's
+// behavior; an explicit false is the user's "keep her still" answer.
+func BubaoTitlePetAnimatedValue(cfg AppConfig) bool {
+	if cfg.BubaoTitlePetAnimated == nil {
+		return true
+	}
+	return *cfg.BubaoTitlePetAnimated
+}
+
 type AppConfig struct {
 	// DatabaseProfiles contains non-secret data-source profiles. Credentials
 	// are referenced through secret_ref and resolved by the host at runtime.
@@ -299,29 +309,33 @@ type AppConfig struct {
 	SurveyEnabled      *bool `json:"survey_enabled,omitempty"`
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend
 	// default (5); an explicit 0 hides the band.
-	RecentTaskCount      *int   `json:"recent_task_count,omitempty"`
+	RecentTaskCount *int `json:"recent_task_count,omitempty"`
 	// BubaoRetryLimit caps how many times 布宝 retries a task that failed
 	// abnormally. Nil uses the default (2); an explicit 0 turns the automatic
 	// retry off and leaves the failure to the user.
-	BubaoRetryLimit      *int   `json:"bubao_retry_limit,omitempty"`
-	ShowAssistantEntry   bool   `json:"show_assistant_entry"`
-	ShowHubRanking       *bool  `json:"show_hub_ranking,omitempty"`
-	PetEnabled           bool   `json:"pet_enabled,omitempty"`
-	PetSkin              string `json:"pet_skin,omitempty"`
-	PetSize              int    `json:"pet_size,omitempty"`
-	PetMotionEnabled     *bool  `json:"pet_motion_enabled,omitempty"`
-	PetMotionSound       *bool  `json:"pet_motion_sound_enabled,omitempty"`
-	PetMotionSoundPreset string `json:"pet_motion_sound_preset,omitempty"`
-	PetTextInteraction   *bool  `json:"pet_text_interaction_enabled,omitempty"`
-	PetVoiceInput        bool   `json:"pet_voice_input_enabled,omitempty"`
-	PetVoiceReadback     bool   `json:"pet_voice_readback_enabled,omitempty"`
-	PetFileDropEnabled   *bool  `json:"pet_file_drop_enabled,omitempty"`
-	PetInteractionMode   string `json:"pet_interaction_mode,omitempty"`
-	PetConversationMode  string `json:"pet_conversation_mode,omitempty"`
-	PetReadbackMode      string `json:"pet_readback_mode,omitempty"`
-	PetAutoRetryOnNoHear bool   `json:"pet_auto_retry_on_no_hear,omitempty"`
-	PetContinuousTimeout int    `json:"pet_continuous_timeout_sec,omitempty"`
-	PetQuietMode         bool   `json:"pet_quiet_mode,omitempty"`
+	BubaoRetryLimit *int `json:"bubao_retry_limit,omitempty"`
+	// BubaoTitlePetAnimated gates the walking mascot on the 布宝 workbench
+	// title bar. Nil means animated (backward compatible); an explicit false
+	// keeps a single still portrait there.
+	BubaoTitlePetAnimated *bool  `json:"bubao_title_pet_animated,omitempty"`
+	ShowAssistantEntry    bool   `json:"show_assistant_entry"`
+	ShowHubRanking        *bool  `json:"show_hub_ranking,omitempty"`
+	PetEnabled            bool   `json:"pet_enabled,omitempty"`
+	PetSkin               string `json:"pet_skin,omitempty"`
+	PetSize               int    `json:"pet_size,omitempty"`
+	PetMotionEnabled      *bool  `json:"pet_motion_enabled,omitempty"`
+	PetMotionSound        *bool  `json:"pet_motion_sound_enabled,omitempty"`
+	PetMotionSoundPreset  string `json:"pet_motion_sound_preset,omitempty"`
+	PetTextInteraction    *bool  `json:"pet_text_interaction_enabled,omitempty"`
+	PetVoiceInput         bool   `json:"pet_voice_input_enabled,omitempty"`
+	PetVoiceReadback      bool   `json:"pet_voice_readback_enabled,omitempty"`
+	PetFileDropEnabled    *bool  `json:"pet_file_drop_enabled,omitempty"`
+	PetInteractionMode    string `json:"pet_interaction_mode,omitempty"`
+	PetConversationMode   string `json:"pet_conversation_mode,omitempty"`
+	PetReadbackMode       string `json:"pet_readback_mode,omitempty"`
+	PetAutoRetryOnNoHear  bool   `json:"pet_auto_retry_on_no_hear,omitempty"`
+	PetContinuousTimeout  int    `json:"pet_continuous_timeout_sec,omitempty"`
+	PetQuietMode          bool   `json:"pet_quiet_mode,omitempty"`
 	// PetVariant is retained for backward-compatible config decoding. Runtime always
 	// uses the selected pack's default presentation.
 	PetVariant string `json:"pet_variant,omitempty"`
@@ -623,6 +637,10 @@ type AppConfig struct {
 	// BotVoiceReadback reads a settled desktop-bot reply aloud on this
 	// computer when TTS is enabled. Toggled in the bot settings voice tab.
 	BotVoiceReadback bool `json:"bot_voice_readback_enabled,omitempty"`
+	// BotBusyMotionAlways keeps the busy bot avatars blinking even when the OS
+	// asks for reduced motion. Absent means follow the system preference.
+	// Toggled in the bot settings motion tab.
+	BotBusyMotionAlways bool `json:"bot_busy_motion_always,omitempty"`
 	// AgentVoiceReadback speaks a short summary of each settled Agent reply
 	// on this computer through the local Kokoro model. One switch for every
 	// Agent surface. Absent means off.
@@ -1053,9 +1071,9 @@ type MaclawLLMProfiles struct {
 	// A previously saved coding assignment loads here. CodingImplement is the
 	// model that edits files. Empty means follow Coding live at use time;
 	// nothing copies Coding into CodingImplement on load or save.
-	Coding          MaclawLLMProfile         `json:"coding"`
-	CodingImplement MaclawLLMProfile         `json:"coding_implement,omitempty"`
-	Caption         MaclawLLMProfile         `json:"caption,omitempty"`
+	Coding          MaclawLLMProfile `json:"coding"`
+	CodingImplement MaclawLLMProfile `json:"coding_implement,omitempty"`
+	Caption         MaclawLLMProfile `json:"caption,omitempty"`
 	// Bubao is the steward's model. Nil means the MaClaw official auto band.
 	// A custom pin is used only while that model is ready; rate-limit or
 	// unavailability falls back to official auto without rewriting this row.

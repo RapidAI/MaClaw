@@ -2024,6 +2024,30 @@ func TestPatchConfigFieldsSilentUpdateEnabled(t *testing.T) {
 	}
 }
 
+// The bot busy animation override has to survive a round trip: the frontend
+// reads it back on startup to decide whether busy bots keep blinking when the
+// OS asks for reduced motion.
+func TestPatchConfigFieldsBotBusyMotionAlways(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	patched, err := app.PatchConfigFields(map[string]interface{}{"bot_busy_motion_always": true})
+	if err != nil {
+		t.Fatalf("PatchConfigFields() error = %v", err)
+	}
+	if !patched.BotBusyMotionAlways {
+		t.Fatal("BotBusyMotionAlways = false, want true")
+	}
+	reloaded, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if !reloaded.BotBusyMotionAlways {
+		t.Fatal("BotBusyMotionAlways did not persist as true")
+	}
+}
+
 func TestPatchConfigFieldsRejectsGlobalAnswerCache(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("USERPROFILE", tmpHome)

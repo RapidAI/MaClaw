@@ -19,6 +19,7 @@ import {
 	WithdrawPetStorePack,
 } from '../../wailsjs/go/main/App';
 import { buildHubPetPackHelpURL } from '../utils/hubCredits';
+import { petMotionAllowed } from './petMotion';
 import {
     defaultPetSize,
     defaultPetSkinId,
@@ -368,7 +369,6 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
 	const [installNotice, setInstallNotice] = useState('');
     const [stageImage, setStageImage] = useState('');
     const [packRuntimeInfo, setPackRuntimeInfo] = useState<main.PetPackRuntimeInfo | null>(null);
-    const [systemReducedMotion, setSystemReducedMotion] = useState(false);
     const [packsDirLabel, setPacksDirLabel] = useState('');
     const [petStoreOpen, setPetStoreOpen] = useState(false);
     const [petStoreListings, setPetStoreListings] = useState<Record<string, PetStoreListing>>({});
@@ -413,7 +413,6 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
     const storeListing = (pack: PetSkinOption) => petStoreListings[pack.id];
     const activeStoreListing = (pack: PetSkinOption) => storeListing(pack)?.status === 'active' ? storeListing(pack) : undefined;
     const pausedStoreListing = (pack: PetSkinOption) => storeListing(pack)?.status === 'paused' ? storeListing(pack) : undefined;
-    const motionEnabled = config.pet_motion_enabled !== false;
     const motionSoundPreviewEnabled = config.pet_motion_sound_enabled !== false && !config.pet_quiet_mode;
     const allToggleOptions: ReadonlyArray<readonly [PetToggleKey, string]> = [
         ['pet_motion_enabled', text(lang, '\u52a8\u4f5c\u52a8\u753b', '\u52d5\u4f5c\u52d5\u756b', 'Motion')],
@@ -447,15 +446,6 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
 
     useEffect(() => () => {
         stopActiveMotionSoundPresetPreview();
-    }, []);
-
-    useEffect(() => {
-        if (typeof window.matchMedia !== 'function') return;
-        const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-        const sync = () => setSystemReducedMotion(query.matches);
-        sync();
-        query.addEventListener?.('change', sync);
-        return () => query.removeEventListener?.('change', sync);
     }, []);
 
     const enrichPreviews = useCallback(async (options: PetSkinOption[]): Promise<PetSkinOption[]> => {
@@ -1227,7 +1217,7 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
                         data-pet-skin={selectedSkinOption.id}
                         data-pet-state={previewState}
                         data-interaction-mode={interactionMode}
-                        data-motion={motionEnabled && !systemReducedMotion ? 'on' : 'off'}
+                        data-motion={petMotionAllowed(config) ? 'on' : 'off'}
                     >
                         <div
                             className="pet-preview-avatar"

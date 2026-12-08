@@ -2184,10 +2184,16 @@ type sharedAgentLoopCallbacks struct {
 	// updated until a tool batch commits, and the host ladder does not
 	// commit one, so the live turn cannot tell those apart from the done
 	// flag alone. A rebuilt callback derives the same pair from the row.
-	contentRetrievalMemoryEmpty     bool
-	contentRetrievalKnowledgeEmpty  bool
-	contentRetrievalKnowledgeFacts  bool
-	contentRetrievalKnowledgeBody   string
+	contentRetrievalMemoryEmpty    bool
+	contentRetrievalKnowledgeEmpty bool
+	contentRetrievalKnowledgeFacts bool
+	contentRetrievalKnowledgeBody  string
+	// contentRetrievalKnowledgeGaps are the consult subjects this live turn
+	// searched and did not find. One city's card makes the joined body a
+	// fact, so the other city would never reach the network. The three host
+	// steps share this callback. A rebuilt callback has no gaps: the stored
+	// row cannot name the subject that was dropped.
+	contentRetrievalKnowledgeGaps []string
 	// contentRetrievalWebSearchTried and contentRetrievalPDFTried record a
 	// call that reached the engine, success or failure.
 	contentRetrievalWebSearchTried bool
