@@ -10,7 +10,7 @@ describe('getSettingsTabOptions', () => {
     it('places the system group last in the rail order', () => {
         const ids = getSettingsTabOptions('en').map((tab) => tab.id);
 
-        expect(ids.slice(-5)).toEqual(['redeem', 'tokenBank', 'security', 'system', 'assetManagement']);
+        expect(ids.slice(-6)).toEqual(['redeem', 'tokenBank', 'security', 'system', 'bubao', 'assetManagement']);
     });
 
     it('uses the Chinese migration label', () => {
@@ -71,7 +71,13 @@ describe('getSettingsTabOptions', () => {
         expect(zh.find((tab) => tab.id === 'assetManagement')?.group).toBe('system');
 
         const system = zh.filter((tab) => tab.group === 'system').map((tab) => tab.id);
-        expect(system).toEqual(['redeem', 'tokenBank', 'security', 'system', 'assetManagement']);
+        expect(system).toEqual(['redeem', 'tokenBank', 'security', 'system', 'bubao', 'assetManagement']);
+
+        const bubao = zh.find((tab) => tab.id === 'bubao');
+        expect(bubao?.group).toBe('system');
+        expect(bubao?.label).toBe('布宝');
+        expect(getSettingsTabOptions('zh-Hant').find((tab) => tab.id === 'bubao')?.label).toBe('布寶');
+        expect(getSettingsTabOptions('en').find((tab) => tab.id === 'bubao')?.label).toBe('Bubao');
 
         expect(getSettingsTabOptions('zh-Hant').find((tab) => tab.id === 'tokenBank')?.label).toBe('Token 銀行');
         expect(getSettingsTabOptions('en').find((tab) => tab.id === 'tokenBank')?.label).toBe('Token Bank');

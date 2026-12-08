@@ -1,6 +1,6 @@
 import { localizeText } from '../i18n';
 
-export type SettingsTabId = 'general' | 'proxy' | 'ui' | 'pet' | 'programmingTools' | 'latex' | 'searchEngine' | 'redeem' | 'skills' | 'mcp' | 'llm' | 'llmCache' | 'pptStyles' | 'pdfStyles' | 'embedding' | 'memory' | 'botCatalog' | 'agentGroup' | 'sharedPages' | 'knowledge' | 'misData' | 'virtualEmployee' | 'im' | 'email' | 'github' | 'cloudAgent' | 'tokenBank' | 'security' | 'migration' | 'system' | 'hardware' | 'assetManagement';
+export type SettingsTabId = 'general' | 'proxy' | 'ui' | 'pet' | 'programmingTools' | 'latex' | 'searchEngine' | 'redeem' | 'skills' | 'mcp' | 'llm' | 'llmCache' | 'pptStyles' | 'pdfStyles' | 'embedding' | 'memory' | 'botCatalog' | 'agentGroup' | 'sharedPages' | 'knowledge' | 'misData' | 'virtualEmployee' | 'im' | 'email' | 'github' | 'cloudAgent' | 'tokenBank' | 'security' | 'migration' | 'system' | 'bubao' | 'hardware' | 'assetManagement';
 
 /**
  * Tabs that actually render a settings body panel (rail + SettingsActiveContent).
@@ -36,6 +36,7 @@ export const SETTINGS_CONTENT_TAB_IDS = [
     'tokenBank',
     'security',
     'system',
+    'bubao',
     'assetManagement',
 ] as const satisfies readonly SettingsTabId[];
 
@@ -118,6 +119,7 @@ const settingsTabGroupById: Partial<Record<SettingsTabId, SettingsTabGroupId>> =
     tokenBank: 'system',
     security: 'system',
     system: 'system',
+    bubao: 'system',
     assetManagement: 'system',
     virtualEmployee: 'integration',
     im: 'integration',
@@ -169,6 +171,7 @@ const settingsTabIcons: Record<SettingsTabId, string> = {
     migration: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l-2.5 2 2.5 2"/><path d="M12 6l2.5 2-2.5 2"/><path d="M1.5 8h5M9.5 8h5"/></svg>',
     system: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.8 1.5h2.4l.3 1.8.9.4 1.5-1 1.7 1.7-1 1.5.4.9 1.8.3v2.4l-1.8.3-.4.9 1 1.5-1.7 1.7-1.5-1-.9.4-.3 1.8H6.8l-.3-1.8-.9-.4-1.5 1-1.7-1.7 1-1.5-.4-.9-1.8-.3V6.8l1.8-.3.4-.9-1-1.5 1.7-1.7 1.5 1 .9-.4z"/><circle cx="8" cy="8" r="2"/></svg>',
     hardware: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/><circle cx="8" cy="8" r="1.5"/></svg>',
+    bubao: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.2"/><path d="M8 5.4v2.9l2 1.3"/><path d="M3.2 5.4A5.2 5.2 0 0 1 12 4.6"/></svg>',
     assetManagement: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2 6.5h12M5 10h3"/></svg>',
     cloudAgent: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.5a2.8 2.8 0 0 1-.4-5.57A3.6 3.6 0 0 1 11.5 5a2.9 2.9 0 0 1-.3 6.5z"/><path d="M6 13.8h4"/></svg>',
 };
@@ -351,6 +354,12 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
             label: textForLang(lang, 'System', '系统', '系統'),
             desc: textForLang(lang, 'Heartbeat, screen dimming and other system settings', '心跳、熄屏等系统级设置', '心跳、熄屏等系統級設定'),
             icon: settingsTabIcons.system,
+        },
+        {
+            id: 'bubao' as const,
+            label: textForLang(lang, 'Bubao', '布宝', '布寶'),
+            desc: textForLang(lang, 'Task monitoring, automatic retries, and takeover', '任务监控、自动重试与接管', '任務監控、自動重試與接管'),
+            icon: settingsTabIcons.bubao,
         },
         {
             id: 'assetManagement' as const,

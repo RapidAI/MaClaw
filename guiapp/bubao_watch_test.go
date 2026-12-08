@@ -162,10 +162,13 @@ func TestBubaoWatchCheckReportsATaskOnce(t *testing.T) {
 	}
 }
 
-// TestBubaoWatchCheckReportsAFailureWithItsReason 失败要带上原因，
-// 不能只说一句"失败了"。
-func TestBubaoWatchCheckReportsAFailureWithItsReason(t *testing.T) {
+// TestBubaoWatchCheckReportsAFailureWithItsReasonWhenAutoRetryIsOff 失败要
+// 带上原因，不能只说一句"失败了"。
+//
+// 自动重试关掉时这一档才成立：开着的时候失败先走重试，中间轮次不汇报。
+func TestBubaoWatchCheckReportsAFailureWithItsReasonWhenAutoRetryIsOff(t *testing.T) {
 	app, collector := newBubaoTestApp(t)
+	stubBubaoRetryLimit(t, 0)
 	path := "D:/tasks/broken"
 	app.mcpStoreRun(&mcpRunRecord{
 		ProjectPath: path,

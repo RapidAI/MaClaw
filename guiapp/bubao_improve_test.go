@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
 )
 
 // 布宝的任务自我改进。
@@ -78,6 +80,11 @@ func newBubaoTestApp(t *testing.T) (*App, *bubaoEventCollector) {
 	originalHistory := bubaoReportHistoryFunc
 	bubaoReportHistoryFunc = func(a *App, path string) []ProjectConversationHistoryItem { return nil }
 	t.Cleanup(func() { bubaoReportHistoryFunc = originalHistory })
+	// 重试上限钉成默认值：单元测试不读用户真实的配置文件。要试别的上限，
+	// 用 stubBubaoRetryLimit 自己换。
+	originalLimit := bubaoRetryLimitFn
+	bubaoRetryLimitFn = func(a *App) int { return corelib.DefaultBubaoRetryLimit }
+	t.Cleanup(func() { bubaoRetryLimitFn = originalLimit })
 	return app, collector
 }
 

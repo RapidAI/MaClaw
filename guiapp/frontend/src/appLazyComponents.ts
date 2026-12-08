@@ -22,6 +22,7 @@ export const UISettingsPanel = lazy(() => import('./components/settings/UISettin
 // GeneralSettingsPanel is eager in SettingsActiveContent
 // so the default settings tab never suspends (OEM intermittent blank fix).
 export const SystemSettingsPanel = lazy(() => import('./components/settings/SystemSettingsPanel').then((module) => ({ default: module.SystemSettingsPanel })));
+export const BubaoSettingsPanel = lazy(() => import('./components/settings/BubaoSettingsPanel').then((module) => ({ default: module.BubaoSettingsPanel })));
 export const AssetManagementPanel = lazy(() => import('./components/settings/AssetManagementPanel').then((module) => ({ default: module.AssetManagementPanel })));
 export const MigrationSettingsPanel = lazy(() => import('./components/settings/MigrationSettingsPanel').then((module) => ({ default: module.MigrationSettingsPanel })));
 export const ProxySettingsPanel = lazy(() => import('./components/settings/ProxySettingsPanel').then((module) => ({ default: module.ProxySettingsPanel })));

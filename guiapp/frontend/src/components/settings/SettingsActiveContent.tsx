@@ -33,6 +33,7 @@ import {
     LatexSettingsPanel,
     SecurityPolicyPanel,
     SystemSettingsPanel,
+    BubaoSettingsPanel,
     TTSConfigPanel,
     UISettingsPanel,
     VirtualEmployeeSettingsPanel,
@@ -629,6 +630,15 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     audioDevices={audioDevices}
                     saveRemoteConfigField={saveRemoteConfigField}
                     showToastMessage={showToastMessage}
+                />
+            ));
+            break;
+        case 'bubao':
+            body = wrapPanel('settings-content', (
+                <BubaoSettingsPanel
+                    config={config}
+                    lang={lang}
+                    saveRemoteConfigField={saveRemoteConfigField}
                 />
             ));
             break;

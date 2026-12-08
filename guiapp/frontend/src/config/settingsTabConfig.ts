@@ -19,6 +19,7 @@ export const SETTINGS_TABS_NEEDING_CONFIG = [
     'github',
     'security',
     'system',
+    'bubao',
     'hardware',
 ] as const satisfies readonly SettingsTabId[];
 

@@ -155,6 +155,24 @@ function Preview() {
                     key: '',
                 })
             }
+            // ?takeover=1：放一条重试用完的接管汇报，视觉验证接管卡片（提示条、
+            // 语气、以及那扇「亲自操作任务」的门）。
+            if (new URLSearchParams(window.location.search).get('takeover') === '1') {
+                applyStewardReport({
+                    projectPath: 'D:/work/tasks/kb',
+                    name: '知识库同步脚本',
+                    reason: 'takeover',
+                    mcpStatus: 'failed',
+                    text: '编译失败：sync.go:118 undefined: buildTarget',
+                    runId: 'run-preview-3',
+                    attempts: 3,
+                    conclusion: '我重试了 3 次，仍然卡在同一个编译错误上：sync.go:118 找不到 buildTarget。自动重试已经用完，这一步得你来看一眼。',
+                    body: '## 最后一次失败\n\n同步脚本第三次跑完，还是停在同一处：\n\n- **位置**：sync.go:118\n- **错误**：undefined: buildTarget\n- **已试**：3 次自动重试\n\n三次都落在同一个错误上，继续自动跑只会重复它：这个得你来定。',
+                    history: ['第 1 次：先照原样再跑一遍', '第 2 次：补上缺失的构建步骤', '第 3 次：改走旧版接口'],
+                    at: Date.now(),
+                    key: '',
+                })
+            }
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH))
             // ?unread=N：给侧边栏布宝按钮放一个未读角标，视觉验证角标的
             // 位置、配色和 9+ 封顶。种子要放在打开事件之后 —— 打开工作台

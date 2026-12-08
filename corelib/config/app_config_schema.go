@@ -310,6 +310,8 @@ var maclawSrvHiddenConfigKeys = map[string]struct{}{
 	"default_proxy_scope_coding_tools": {},
 	// Desktop-only migration marker. The bot model itself lives on Hub.
 	"desktop_bot_llm_accounts": {},
+	// 布宝 is a desktop companion: MaClawSrv has no watcher to configure.
+	"bubao_retry_limit": {},
 }
 
 var userWebComplexConfigKeys = map[string]struct{}{
@@ -336,4 +338,6 @@ var userWebHiddenConfigKeys = map[string]struct{}{
 	"skill_market_session_token": {}, "skill_market_session_base_url": {}, "remote_client_id": {}, "remote_sn": {}, "env_check_done": {},
 	"last_env_check_time": {}, "onboarding_done": {}, "floating_btn_x": {}, "floating_btn_y": {},
 	"floating_btn_position_set": {}, "noise_floor_calibrated": {}, "speech_level_calibrated": {},
+	// 布宝 is a desktop companion: the web console has no watcher to configure.
+	"bubao_retry_limit": {},
 }

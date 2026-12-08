@@ -231,6 +231,7 @@ func (m *ConfigManager) formatGeneralConfig(cfg corelib.AppConfig) string {
 	b.WriteString(fmt.Sprintf("language: %s\n", cfg.Language))
 	b.WriteString(fmt.Sprintf("power_optimization: %v\n", cfg.PowerOptimization))
 	b.WriteString(fmt.Sprintf("screen_dim_timeout_min: %d\n", cfg.ScreenDimTimeoutMin))
+	b.WriteString(fmt.Sprintf("bubao_retry_limit: %d\n", corelib.BubaoRetryLimitValue(cfg)))
 	b.WriteString(fmt.Sprintf("workstation_mode: %v\n", cfg.WorkstationMode))
 	b.WriteString(fmt.Sprintf("check_update_on_startup: %v\n", cfg.CheckUpdateOnStartup))
 	b.WriteString(fmt.Sprintf("silent_update_enabled: %v\n", cfg.SilentUpdateEnabled))
@@ -745,6 +746,20 @@ func (m *ConfigManager) applyGeneralChange(cfg *corelib.AppConfig, key, value st
 		}
 		cfg.ScreenDimTimeoutMin = n
 		return old, nil
+	case "bubao_retry_limit":
+		old := fmt.Sprintf("%d", corelib.BubaoRetryLimitValue(*cfg))
+		var n int
+		if _, err := fmt.Sscanf(value, "%d", &n); err != nil {
+			return "", fmt.Errorf("invalid integer value %q for bubao_retry_limit", value)
+		}
+		if n < 0 {
+			n = 0
+		}
+		if n > corelib.MaxBubaoRetryLimit {
+			n = corelib.MaxBubaoRetryLimit
+		}
+		cfg.BubaoRetryLimit = &n
+		return old, nil
 	case "check_update_on_startup":
 		old := fmt.Sprintf("%v", cfg.CheckUpdateOnStartup)
 		cfg.CheckUpdateOnStartup = strings.EqualFold(value, "true")
@@ -876,6 +891,7 @@ func (m *ConfigManager) initSchema() {
 				{Key: "language", Description: "界面语言", Type: "enum", Default: "zh", ValidValues: []string{"zh", "en"}},
 				{Key: "power_optimization", Description: "是否启用省电优化", Type: "bool", Default: "false"},
 				{Key: "screen_dim_timeout_min", Description: "无操作多少分钟后熄屏（0=禁用）", Type: "int", Default: "3"},
+				{Key: "bubao_retry_limit", Description: "布宝任务异常失败后的自动重试次数（0=关闭）", Type: "int", Default: "2"},
 				{Key: "check_update_on_startup", Description: "启动时检查更新", Type: "bool", Default: "true"},
 				{Key: "silent_update_enabled", Description: "静默下载更新（安装前需确认）", Type: "bool", Default: "true"},
 				{Key: "hide_startup_popup", Description: "隐藏启动弹窗", Type: "bool", Default: "false"},

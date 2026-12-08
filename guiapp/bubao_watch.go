@@ -77,6 +77,8 @@ const (
 	bubaoReasonImproved = "improved"
 	// bubaoReasonUnimprovable 试了几次都没能改进。
 	bubaoReasonUnimprovable = "unimprovable"
+	// bubaoReasonTakeover 重试用完了仍然不成：请用户亲自接管。
+	bubaoReasonTakeover = "takeover"
 )
 
 // bubaoWatchEntry 是一项被布宝盯着的任务。
@@ -113,6 +115,18 @@ type bubaoWatchEntry struct {
 	planGateTries int
 	// planApproveInFlight 挡住重叠的两轮轮询，避免同一张卡被批两次。
 	planApproveInFlight bool
+	// retries 是这一串失败里已经发出去的重试轮数。命令没送出去的不算。
+	retries int
+	// retryOccurrence 记着上一次重试的是哪一处失败：同一处失败不重复发命令。
+	retryOccurrence string
+	// retrySeen 是这一处失败被看见了几次。命令送出去之后任务没挪动，
+	// 宽限期过了就再花一次预算——沉默必须有尽头。
+	retrySeen int
+	// retryInFlight 挡住重叠的两轮轮询，避免同一条重试命令发两遍。
+	retryInFlight bool
+	// retryEpoch 是这一串失败的编号。任务中途跑成了，这一串就作废：在途的
+	// 那条重试落地时不能再算进新的账里。
+	retryEpoch int
 }
 
 // bubaoWatchState 是 watcher 的全部状态。
@@ -393,8 +407,24 @@ func (a *App) bubaoWatchCheck(path string) {
 	if reason == "" {
 		return
 	}
-	// 停滞也是没达标：它没有结果，一条更好的命令比干看着强。
-	if reason == bubaoReasonCompleted || reason == bubaoReasonFailed || reason == bubaoReasonStalled {
+	if reason == bubaoReasonFailed || reason == bubaoReasonStalled {
+		// 异常失败：布宝自己先重试。重试次数用完才向用户报告，并且请用户
+		// 亲自接管。中间的几轮不汇报——用户不该为一件还没放弃的任务盯着。
+		if a.bubaoWatchRetry(path, view, reason) {
+			return
+		}
+		// 重试关掉了，或者命令送不出去：这一轮照实汇报。
+		verdictReason, ok := a.bubaoWatchVerdict(path, view)
+		if !ok {
+			return
+		}
+		a.emitBubaoTaskStatus(view, verdictReason, nil)
+		return
+	}
+	if reason == bubaoReasonCompleted {
+		// 跑成了：这一串失败就过去了，重试的账重新算。
+		bubaoWatchResetRetries(path)
+		// 结果达不达标还要看用户当初的要求。
 		if a.bubaoWatchJudge(path, view, reason) {
 			return
 		}
@@ -764,6 +794,20 @@ func bubaoWatchClaim(entry *bubaoWatchEntry, view mcpTaskView, reason string) bo
 	return bubaoWatchClaimLocked(entry, view, reason)
 }
 
+// bubaoWatchRunID 认出当前这一轮。
+//
+// 没有 run 标识时用状态兜底：同一个状态只算一件事。
+func bubaoWatchRunID(view mcpTaskView) string {
+	runID := strings.TrimSpace(view.RunID)
+	if runID == "" {
+		runID = strings.TrimSpace(view.CurrentRunID)
+	}
+	if runID == "" {
+		return "status:" + strings.TrimSpace(view.Status)
+	}
+	return runID
+}
+
 // bubaoWatchClaimLocked 认领这次汇报。调用者要拿着 bubaoWatch 的锁。
 func bubaoWatchClaimLocked(entry *bubaoWatchEntry, view mcpTaskView, reason string) bool {
 	if entry == nil {
@@ -772,14 +816,7 @@ func bubaoWatchClaimLocked(entry *bubaoWatchEntry, view mcpTaskView, reason stri
 	if entry.reported == nil {
 		entry.reported = map[string]bool{}
 	}
-	runID := strings.TrimSpace(view.RunID)
-	if runID == "" {
-		runID = strings.TrimSpace(view.CurrentRunID)
-	}
-	if runID == "" {
-		// 没有 run 标识时用状态兜底：同一个状态只报一次。
-		runID = "status:" + strings.TrimSpace(view.Status)
-	}
+	runID := bubaoWatchRunID(view)
 	// 换了一轮就是一件新的事，新的一套去重键。
 	if runID != entry.reportedRun {
 		entry.reportedRun = runID
@@ -871,6 +908,15 @@ func bubaoWatchReportText(view mcpTaskView, reason string) string {
 		}
 		if detail := strings.TrimSpace(view.Error); detail != "" {
 			return bubaoWatchClip(detail)
+		}
+		return ""
+	case bubaoReasonTakeover:
+		// 重试到头了还没成：用户要接手，先把失败的原因给他看。
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoWatchClip(detail)
+		}
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
 		}
 		return ""
 	}

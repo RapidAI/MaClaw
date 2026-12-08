@@ -248,6 +248,11 @@ var settingsTabFieldKeys = map[string][]string{
 		"computer_use_log_max_age_days",
 		"computer_use_log_auto_prune",
 	},
+	// 布宝 task management: how many times the watcher retries a task that
+	// failed abnormally before it asks the user to take over.
+	"bubao": {
+		"bubao_retry_limit",
+	},
 }
 
 // Heavy / never-ship keys even if a tab list accidentally includes them.

@@ -16,6 +16,28 @@ import (
 // description has been configured.
 const DefaultMaclawRoleDescription = "你的全能数智伴侣MaClaw"
 
+const (
+	// DefaultBubaoRetryLimit is how many times 布宝 retries a task that
+	// failed abnormally when the user has not set a limit of their own.
+	DefaultBubaoRetryLimit = 2
+	// MaxBubaoRetryLimit caps the configurable limit. Every retry is a real
+	// run of the task, so the number has to stay small.
+	MaxBubaoRetryLimit = 10
+)
+
+// BubaoRetryLimitValue returns the effective retry limit for 布宝: the
+// configured number when it is set (an explicit 0 included), the default
+// otherwise.
+//
+// An explicit 0 is a real answer, not a missing value: it means "do not retry
+// on my behalf".
+func BubaoRetryLimitValue(cfg AppConfig) int {
+	if cfg.BubaoRetryLimit == nil {
+		return DefaultBubaoRetryLimit
+	}
+	return *cfg.BubaoRetryLimit
+}
+
 type AppConfig struct {
 	// DatabaseProfiles contains non-secret data-source profiles. Credentials
 	// are referenced through secret_ref and resolved by the host at runtime.
@@ -278,6 +300,10 @@ type AppConfig struct {
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend
 	// default (5); an explicit 0 hides the band.
 	RecentTaskCount      *int   `json:"recent_task_count,omitempty"`
+	// BubaoRetryLimit caps how many times 布宝 retries a task that failed
+	// abnormally. Nil uses the default (2); an explicit 0 turns the automatic
+	// retry off and leaves the failure to the user.
+	BubaoRetryLimit      *int   `json:"bubao_retry_limit,omitempty"`
 	ShowAssistantEntry   bool   `json:"show_assistant_entry"`
 	ShowHubRanking       *bool  `json:"show_hub_ranking,omitempty"`
 	PetEnabled           bool   `json:"pet_enabled,omitempty"`

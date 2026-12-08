@@ -178,7 +178,7 @@ describe('SettingsTabsRail', () => {
         }));
 
         expect(labeled.find((group) => group.label === '系统')?.items).toEqual([
-            '服务兑换', 'Token 银行', '安全策略', '系统', '资产管理',
+            '服务兑换', 'Token 银行', '安全策略', '系统', '布宝', '资产管理',
         ]);
         expect(labeled.find((group) => group.label === '集成与接入')?.items).toEqual([
             '数字员工', 'IM', '邮箱', 'GitHub & GitLab', '云端 Agent', '硬件接入',

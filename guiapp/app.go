@@ -9721,6 +9721,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				v = 50
 			}
 			cfg.RecentTaskCount = &v
+		case "bubao_retry_limit":
+			v, err := intField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if v < 0 {
+				v = 0
+			}
+			if v > corelib.MaxBubaoRetryLimit {
+				v = corelib.MaxBubaoRetryLimit
+			}
+			cfg.BubaoRetryLimit = &v
 		case "show_coding_tool_entry":
 			v, err := boolField(key, value)
 			if err != nil {

@@ -45,6 +45,7 @@ const atomicPatchFields = new Set([
     'default_launch_mode',
     'remote_heartbeat_sec',
     'screen_dim_timeout_min',
+    'bubao_retry_limit',
     'agent_response_timeout_sec',
     'skill_runner_timeout_sec',
     'maclaw_llm_timeout_sec',
