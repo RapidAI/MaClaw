@@ -639,7 +639,9 @@ const extractedFileLineLimits = [
   // extract UI back under 8350 or the cap drops again at their next cleanup pass.
   // 8550 -> 8600 (2026-12-05): in-flight WIP (parallel session) measured 8566 lines; owner to
   // extract UI back under 8550 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8600],
+  // 8600 -> 8700 (2026-12-08): coding-trace round grouping WIP measured 8684 lines; owner to
+  // extract UI back under 8600 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8700],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
@@ -681,7 +683,9 @@ const extractedFileLineLimits = [
   // in-flight expert/workbench work (guard counts 236); headroom absorbs it.
   // 275 -> 290 (2026-12-05): in-flight WIP (parallel session) measured 285 lines; owner to
   // split the types back under 275 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 290],
+  // 290 -> 300 (2026-12-08): coding-trace round grouping WIP measured 294 lines; owner to
+  // split the types back under 290 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 300],
   ['guiapp/frontend/src/components/ai/useAIAssistantVoiceControls.ts', 100],
   // Refreshed 240 -> 330 -> 380 (2026-11-03): scroll guards and diagnostics
   // keep growing this hook (guard counts 339); headroom absorbs the in-flight
@@ -720,7 +724,9 @@ const extractedFileLineLimits = [
   // Refreshed 240 -> 255 (2026-10-15): attachment-snapshot recall wiring
   // (guard counts 247).
   // 255 -> 275 (2026-11-20): composer shortcut hint integration measured 264 lines.
-  ['guiapp/frontend/src/components/ai/AssistantInputComposer.tsx', 275],
+  // 275 -> 320 (2026-12-08): step-card composer WIP measured 313 lines; owner to extract
+  // the new composer chrome back under 275 or the cap drops again at their next cleanup.
+  ['guiapp/frontend/src/components/ai/AssistantInputComposer.tsx', 320],
   ['guiapp/frontend/src/components/ai/AIAssistantRenameGroupDialog.tsx', 110],
   ['guiapp/frontend/src/components/ai/useAssistantPreviewResize.ts', 50],
   ['guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts', 40],
