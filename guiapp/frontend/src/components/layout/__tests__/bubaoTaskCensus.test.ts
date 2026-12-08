@@ -1,0 +1,223 @@
+// 管理类问句：布宝自己数板面回答，不建任务。
+//
+// 用户在布宝工作台问「现在有几个运行中的任务?」，板面上不该多出一条名字
+// 就是这句问话的任务；答复里的数字得来自任务清单本身，而不是布宝猜的。
+
+import { describe, expect, it, vi } from 'vitest';
+
+const { listTasksMock } = vi.hoisted(() => ({
+    listTasksMock: vi.fn(),
+}));
+
+// 后端的任务清单绑定：普查现读这一份。
+vi.mock('../../../../wailsjs/go/main/App', () => ({
+    ListTasks: (...args: unknown[]) => listTasksMock(...args),
+}));
+import {
+    commitStewardPlan,
+    isStewardCensusUtterance,
+    planStewardTurn,
+    stewardCensusQuestion,
+    stewardCensusReply,
+    stewardReplyIsComposable,
+    type StewardTask,
+} from '../bubaoSteward';
+import { bubaoTaskCensus, bubaoTaskCensusFromBackend } from '../bubaoTaskCensus';
+import { countRunningTaskRows, type TaskManagementItem } from '../SidebarTaskManagement';
+
+const runningTask: TaskManagementItem = {
+    id: 'r1',
+    name: '写周报',
+    project_path: 'D:/tasks/r1',
+    active_workflow: { status: 'running' },
+};
+const waitingTask: TaskManagementItem = {
+    id: 'w1',
+    name: '北京天气',
+    project_path: 'D:/tasks/w1',
+    active_workflow: { status: 'pending_review' },
+};
+const doneTask: TaskManagementItem = {
+    id: 'c1',
+    name: '游戏开发',
+    project_path: 'D:/tasks/c1',
+    active_workflow: { status: 'completed' },
+};
+
+describe('管理类问句（板面普查）', () => {
+    it('件数问句是 status_census，不是新活', () => {
+        expect(planStewardTurn('现在有几个运行中的任务?').kind).toBe('status_census');
+        expect(planStewardTurn('现在有几个任务在运行？').kind).toBe('status_census');
+        expect(planStewardTurn('有几个任务在跑').kind).toBe('status_census');
+        expect(planStewardTurn('运行中的任务有几个？').kind).toBe('status_census');
+        expect(planStewardTurn('how many tasks are running').kind).toBe('status_census');
+    });
+
+    it('真正的新活不被件数问句吃掉', () => {
+        expect(planStewardTurn('帮我建3个任务').kind).toBe('create_task');
+        expect(planStewardTurn('帮我建几个任务').kind).toBe('create_task');
+        expect(planStewardTurn('这几个任务先跑一下').kind).toBe('create_task');
+        expect(planStewardTurn('这几个任务先做一下').kind).toBe('create_task');
+        expect(planStewardTurn('这几个任务写一下').kind).toBe('create_task');
+        expect(planStewardTurn('先跑一下这几个任务').kind).toBe('create_task');
+        expect(planStewardTurn('跑几个任务').kind).toBe('create_task');
+        expect(planStewardTurn('整理几个任务的材料').kind).toBe('create_task');
+        expect(planStewardTurn('现在有几个运行中的任务，顺便把北京天气查一下').kind).toBe('create_task');
+    });
+
+    it('一句话只问一件事：状态问句仍然是 status_query', () => {
+        expect(planStewardTurn('刚才的北京天气任务怎么样了').kind).toBe('status_query');
+        expect(planStewardTurn('任务进展如何').kind).toBe('status_query');
+    });
+
+    it('普查不建任务、不落板面行', () => {
+        const plan = planStewardTurn('现在有几个运行中的任务?');
+        const committed = commitStewardPlan(plan, { confirmed: false });
+        expect(committed.effects).toEqual([]);
+        expect(committed.task).toBeNull();
+    });
+
+    it('数字不进改写模型：改写只会把件数说丢', () => {
+        const plan = planStewardTurn('现在有几个运行中的任务?');
+        expect(stewardReplyIsComposable(plan)).toBe(false);
+    });
+
+    it('普查的口径和侧边栏一致', () => {
+        const tasks = [runningTask, waitingTask, doneTask];
+        const census = bubaoTaskCensus(tasks, [], []);
+        expect(census.running).toBe(countRunningTaskRows(tasks));
+        expect(census.running).toBe(1);
+        expect(census.waiting).toBe(1);
+        expect(census.done).toBe(1);
+        expect(census.total).toBe(3);
+    });
+
+    it('刚派出去、状态还没落下的那一件也算在跑', () => {
+        // 持久状态还写着上一轮，活的路径才是现在的事实。
+        const stale: TaskManagementItem = {
+            id: 's1',
+            name: '刚派的活',
+            project_path: 'D:/tasks/s1',
+            active_workflow: { status: 'pending' },
+        };
+        expect(bubaoTaskCensus([stale], [], []).running).toBe(0);
+        expect(bubaoTaskCensus([stale], ['D:/tasks/s1'], []).running).toBe(1);
+    });
+
+    it('刚派出去的那一件：任务清单还没落下状态，板面知道它在跑', () => {
+        // 任务清单里这一行还没有输出，也没有状态快照 —— 清单自己没有
+        // 意见。板面知道自己交待出去的活还在跑。
+        const fresh: TaskManagementItem = {
+            id: 'n1',
+            name: '刚派的活',
+            project_path: 'D:/tasks/n1',
+        };
+        const boardRow: StewardTask = {
+            id: 'bubao-1',
+            name: '刚派的活',
+            goal: '刚派的活',
+            status: '进行中',
+            recency: 0,
+            hostAuthored: false,
+            referenceFiles: [],
+            projectPath: 'D:/tasks/n1',
+        };
+        const census = bubaoTaskCensus([fresh], [], [boardRow]);
+        expect(census.running).toBe(1);
+        expect(census.names.running).toEqual(['刚派的活']);
+        // 同一件事只数一次。
+        expect(census.total).toBe(1);
+    });
+
+    it('任务清单自己有话时，以它为准', () => {
+        const done: TaskManagementItem = {
+            id: 'd1',
+            name: '跑完的活',
+            project_path: 'D:/tasks/d1',
+            active_workflow: { status: 'completed' },
+        };
+        const boardRow: StewardTask = {
+            id: 'bubao-2',
+            name: '跑完的活',
+            goal: '跑完的活',
+            status: '进行中',
+            recency: 0,
+            hostAuthored: false,
+            referenceFiles: [],
+            projectPath: 'D:/tasks/d1',
+        };
+        const census = bubaoTaskCensus([done], [], [boardRow]);
+        expect(census.running).toBe(0);
+        expect(census.done).toBe(1);
+    });
+
+    it('答复说出件数，也点名在跑的那件事', () => {
+        const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], []);
+        const reply = stewardCensusReply(census, stewardCensusQuestion('现在有几个运行中的任务?'), 'zh');
+        expect(reply).toContain('1 个任务在跑');
+        expect(reply).toContain('写周报');
+        // 别的几面也说清楚，用户知道自己看的是整个板面。
+        expect(reply).toContain('在等确认');
+    });
+
+    it('一个都没有的时候说实话', () => {
+        const census = bubaoTaskCensus([doneTask], [], []);
+        const reply = stewardCensusReply(census, 'running', 'zh');
+        expect(reply).toContain('现在没有任务在跑');
+        expect(reply).not.toContain('0 个任务在跑');
+    });
+
+    it('问的是哪一面，就答哪一面', () => {
+        expect(stewardCensusQuestion('现在有几个运行中的任务?')).toBe('running');
+        expect(stewardCensusQuestion('有几个任务在等确认')).toBe('waiting');
+        expect(stewardCensusQuestion('有几个任务已经结束')).toBe('done');
+        expect(stewardCensusQuestion('现在有几个任务')).toBe('total');
+    });
+
+    it('刚建的任务行（还没输出）也在板面里', () => {
+        const fresh: TaskManagementItem = {
+            id: 't1',
+            name: '新建的任务',
+            project_path: 'D:/tasks/t1',
+            has_output: false,
+            tags: ['task_management'],
+        };
+        expect(bubaoTaskCensus([fresh], [], []).total).toBe(1);
+    });
+
+    it('还没开始的那几件落在「异常」格里，不算需要处理', () => {
+        // 侧边栏的兜底格（设备那边叫「异常」）：失败、取消、阻塞，还有
+        // 从没开始过的那几件。布宝不能把它们说成要人管。
+        const idle: TaskManagementItem = {
+            id: 'i1',
+            name: '还没开始的活',
+            project_path: 'D:/tasks/i1',
+        };
+        const census = bubaoTaskCensus([idle], [], []);
+        expect(census.flagged).toBe(1);
+        expect(census.running).toBe(0);
+        const reply = stewardCensusReply(census, 'total', 'zh');
+        expect(reply).toContain('1 个异常');
+        expect(reply).not.toContain('需要处理');
+    });
+
+    it('后端这一份读空了而快照还有任务时，不报 0', async () => {
+        listTasksMock.mockResolvedValue([]);
+        // 快照里明明有任务，后端这一份却是空的：这一次读没有读全。
+        await expect(
+            bubaoTaskCensusFromBackend([], [{ project_path: 'D:/tasks/r1' }]),
+        ).rejects.toThrow();
+    });
+
+    it('两处都空：板面真的没有任务', async () => {
+        listTasksMock.mockResolvedValue([]);
+        const census = await bubaoTaskCensusFromBackend([], []);
+        expect(census.total).toBe(0);
+    });
+
+    it('判定器只认问件数的句子', () => {
+        expect(isStewardCensusUtterance('现在有几个运行中的任务?')).toBe(true);
+        expect(isStewardCensusUtterance('今天天气怎么样')).toBe(false);
+        expect(isStewardCensusUtterance('写一份周报')).toBe(false);
+    });
+});

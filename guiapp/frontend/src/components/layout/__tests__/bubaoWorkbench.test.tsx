@@ -45,6 +45,7 @@ const {
     bubaoSendCommandMock,
     bubaoImproveTaskMock,
     bubaoTaskStatusMock,
+    listTasksMock,
     bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
     resolveBubaoModelMock,
@@ -83,6 +84,7 @@ const {
     bubaoSendCommandMock: vi.fn(),
     bubaoImproveTaskMock: vi.fn(),
     bubaoTaskStatusMock: vi.fn(),
+    listTasksMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
     resolveBubaoModelMock: vi.fn(),
@@ -186,6 +188,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
     BubaoTaskStatus: (...args: unknown[]) => bubaoTaskStatusMock(...args),
+    ListTasks: (...args: unknown[]) => listTasksMock(...args),
     BubaoComposeReply: (...args: unknown[]) => bubaoComposeReplyMock(...args),
     SpeakBubaoMessage: (...args: unknown[]) => speakBubaoMessageMock(...args),
     SetBubaoPetWorking: (...args: unknown[]) => setBubaoPetWorkingMock(...args),
@@ -424,6 +427,9 @@ describe('布宝工作台', () => {
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         bubaoTaskStatusMock.mockReset();
         bubaoTaskStatusMock.mockRejectedValue(new Error('no task'));
+        // 任务清单：布宝数板面时现读这一份。
+        listTasksMock.mockReset();
+        listTasksMock.mockResolvedValue([]);
         // Default route: no opinion. The host plan stays local, which is what
         // every pre-routing case in this suite expects.
         bubaoAnalyzeIntentMock.mockReset();
@@ -2767,6 +2773,34 @@ describe('布宝工作台', () => {
         expect(reply.textContent).toContain('•');
         // 人敲的话不该被当成 Markdown 解析：星号原样留着。
         expect(screen.getByTestId('bubao-user').textContent).toBe('**这不是 Markdown**');
+    });
+
+    // 管理类问句：布宝自己数板面回答，不建任务。
+    it('answers a management question from the task list instead of opening a task', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '写周报', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+            { id: 'w1', name: '北京天气', project_path: 'D:/tasks/w1', active_workflow: { status: 'pending_review' } },
+        ]);
+        renderDesk();
+        await openWorkbench();
+        sendDraft('现在有几个运行中的任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('1 个任务在跑'));
+        // 答复要点名在跑的那一件事，不能只报一个数。
+        expect(screen.getByTestId('bubao-reply').textContent).toContain('写周报');
+        // 问件数不建任务，也不把问句交给改写模型。
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(bubaoComposeReplyMock).not.toHaveBeenCalled();
+        // 板面上也不留一条名字是问句的垃圾行。
+        expect(screen.queryAllByTestId('bubao-task')).toHaveLength(0);
+    });
+
+    it('任务清单读不到时说实话，不报一个假数', async () => {
+        listTasksMock.mockRejectedValue(new Error('store not ready'));
+        renderDesk();
+        await openWorkbench();
+        sendDraft('现在有几个运行中的任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('读不到任务列表'));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
     it('超过活窗口的历史自动归档，横条打开分页的历史对话框', async () => {

@@ -69,6 +69,9 @@ import {
     stewardReplyIsComposable,
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
+    stewardCensusQuestion,
+    stewardCensusReply,
+    stewardCensusUnavailableReply,
     type StewardStatusResolution,
     stewardRouteIsEligible,
     stewardRouteNeedsAnswer,
@@ -86,6 +89,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
+import { bubaoTaskCensusFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1270,6 +1274,28 @@ export function BubaoWorkbench({
         }
     }
 
+    /** 管理类问句：布宝自己数板面。
+     *
+     * 数字是事实，不进改写模型。清单是现读的 —— 布宝刚派出去的那一件也
+     * 算数，不会因为前端那份快照还没刷新就答 0。读不到就说实话，不报
+     * 一个假数。 */
+    async function refreshCensusReply(replyId: number, text: string) {
+        const asked = stewardCensusQuestion(text);
+        try {
+            const census = await bubaoTaskCensusFromBackend(livePaths, catalog);
+            const reply = stewardCensusReply(census, asked, lang);
+            logBubaoWorkbench("census", {
+                asked,
+                running: census.running,
+                total: census.total,
+            });
+            updateBubaoChatMessage(replyId, reply, { composing: false });
+        } catch {
+            logBubaoWorkbench("census", { asked, error: true }, "warn");
+            updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false });
+        }
+    }
+
     /** 模型的话迟到时，语音先说宿主那句：嘴不能一直等着。 */
     function armVoiceDeadline(replyId: number, hostText: string) {
         const timer = setTimeout(() => {
@@ -1399,13 +1425,18 @@ export function BubaoWorkbench({
         // 状态问句先不定稿：它要去查一次任务的真实状态再回答，
         // 查回来的那一句才是给用户看的那一句。
         const statusTurn = plan.kind === "status_query";
-        const initialComposing = routeEligible || composableNow || statusTurn;
+        // 管理类问句也先不定稿：它要去数一次板面，数回来的那一句才是给
+        // 用户看的那一句。
+        const censusTurn = plan.kind === "status_census";
+        const initialComposing = routeEligible || composableNow || statusTurn || censusTurn;
         const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
         } else if (statusTurn) {
             void refreshStatusReply(replyId, text);
+        } else if (censusTurn) {
+            void refreshCensusReply(replyId, text);
         }
         setDraft("");
         setAttached([]);

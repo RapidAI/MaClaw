@@ -450,3 +450,20 @@ func TestBubaoRouteFallsBackWhenModelIsUnsure(t *testing.T) {
 		t.Fatalf("low-confidence model must fall back to the host: %+v", got)
 	}
 }
+
+// 管理类问句不进路由：布宝自己数板面回答，不建任务。
+//
+// 后端只对「真的要开一件事」的 kind 调路由模型；件数问句（status_census）
+// 和状态问句（status_query）都由工作台自己回答。
+func TestBubaoKindOpensTaskKeepsCensusAndStatusTurnsOut(t *testing.T) {
+	for _, kind := range []string{"status_census", "status_query", "delete", "secret", "pause", "command", "resume", "improve", "config", "schedule", "spend"} {
+		if bubaoKindOpensTask(kind) {
+			t.Fatalf("kind %q must not open a task", kind)
+		}
+	}
+	for _, kind := range []string{"", "create_task", "manage_local", "manage_cloud", "manage_mbot", "deploy"} {
+		if !bubaoKindOpensTask(kind) {
+			t.Fatalf("kind %q must open a task", kind)
+		}
+	}
+}

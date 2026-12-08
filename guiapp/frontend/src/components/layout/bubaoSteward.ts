@@ -19,6 +19,7 @@ export type StewardKind =
     | 'resume'
     | 'improve'
     | 'status_query'
+    | 'status_census'
     | 'create_task';
 
 export type StewardEffect =
@@ -1692,6 +1693,192 @@ export function stewardStatusReply(text: string, lang?: string): string {
     );
 }
 
+/** 板面每一面的名字：答复要点名它们，不能只报一个数。 */
+export interface StewardCensusNames {
+    running: string[];
+    waiting: string[];
+    paused: string[];
+    done: string[];
+    /** 设备那边的「异常」格：失败、取消、阻塞，还有还没开始的那几件。 */
+    flagged: string[];
+}
+
+/** 布宝数出来的板面。 */
+export interface StewardTaskCensus {
+    running: number;
+    waiting: number;
+    paused: number;
+    done: number;
+    /** 异常格：失败、取消、阻塞，以及还没开始的那几件。 */
+    flagged: number;
+    total: number;
+    /** 每一面的名字。 */
+    names: StewardCensusNames;
+}
+
+/** 问句问的是板面的哪一面。 */
+export type StewardCensusQuestion = 'running' | 'waiting' | 'paused' | 'done' | 'flagged' | 'total';
+
+export function stewardCensusQuestion(text: string): StewardCensusQuestion {
+    const trimmed = text || '';
+    if (/(运行中|在运行|运行着|在跑|正在跑|跑着|进行中|执行中|活跃|running|active|in progress|ongoing)/i.test(trimmed)) return 'running';
+    if (/(待处理|在等|等着|排队|等待|pending|queued|waiting)/i.test(trimmed)) return 'waiting';
+    if (/(暂停|停了|停着|paused|on hold)/i.test(trimmed)) return 'paused';
+    if (/(完成|结束|跑完|做完|done|finished|completed)/i.test(trimmed)) return 'done';
+    if (/(失败|出错|报错|需要处理|异常|failed|error)/i.test(trimmed)) return 'flagged';
+    return 'total';
+}
+
+/** 名字列表：「A」和「B」。 */
+function censusNameList(names: readonly string[] | undefined, lang?: string): string {
+    const quoted = (names || [])
+        .map((name) => String(name || '').trim())
+        .filter(Boolean)
+        .map((name) => localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`));
+    if (!quoted.length) return '';
+    if ((lang || '').toLowerCase().startsWith('en')) {
+        if (quoted.length === 1) return quoted[0];
+        return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+    }
+    return quoted.join('、');
+}
+
+/** 板面其它几面的交代：还有多少在等、停着、结束了。 */
+function censusRestSentence(census: StewardTaskCensus, lang: string | undefined, skip?: StewardCensusQuestion): string {
+    const parts: string[] = [];
+    if (skip !== 'waiting' && census.waiting > 0) {
+        parts.push(localizeText(lang, `${census.waiting} waiting for you`, `${census.waiting} 个在等确认`, `${census.waiting} 個在等確認`));
+    }
+    if (skip !== 'paused' && census.paused > 0) {
+        parts.push(localizeText(lang, `${census.paused} paused`, `${census.paused} 个停着`, `${census.paused} 個停著`));
+    }
+    if (skip !== 'flagged' && census.flagged > 0) {
+        parts.push(localizeText(lang, `${census.flagged} flagged`, `${census.flagged} 个异常`, `${census.flagged} 個異常`));
+    }
+    if (skip !== 'done' && census.done > 0) {
+        parts.push(localizeText(lang, `${census.done} finished`, `${census.done} 个已经结束`, `${census.done} 個已經結束`));
+    }
+    if (!parts.length) return '';
+    const joined = parts.join(localizeText(lang, ', ', '，', '，'));
+    return localizeText(lang, `Also on the board: ${joined}.`, `板上还有：${joined}。`, `板上還有：${joined}。`);
+}
+
+/** 布宝数出来的答案。
+ *
+ * 数字是事实，不交给改写模型 —— 「现在有 2 个任务在跑」被改写成「有几个
+ * 在跑」，用户就再也数不清了。 */
+export function stewardCensusReply(census: StewardTaskCensus, question: StewardCensusQuestion, lang?: string): string {
+    const rest = censusRestSentence(census, lang, question);
+    const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameList(census.names?.[bucket], lang);
+    switch (question) {
+        case 'running': {
+            const list = names('running');
+            const head = census.running > 0
+                ? localizeText(
+                    lang,
+                    `${census.running} ${census.running === 1 ? 'task is' : 'tasks are'} running right now${list ? `: ${list}` : ''}.`,
+                    `现在有 ${census.running} 个任务在跑${list ? `：${list}` : ''}。`,
+                    `現在有 ${census.running} 個任務在跑${list ? `：${list}` : ''}。`,
+                )
+                : localizeText(lang, 'No task is running right now.', '现在没有任务在跑。', '現在沒有任務在跑。');
+            return rest ? `${head} ${rest}` : head;
+        }
+        case 'waiting': {
+            const list = names('waiting');
+            const head = census.waiting > 0
+                ? localizeText(
+                    lang,
+                    `${census.waiting} ${census.waiting === 1 ? 'task is' : 'tasks are'} waiting for you${list ? `: ${list}` : ''}.`,
+                    `现在有 ${census.waiting} 个任务在等你点头${list ? `：${list}` : ''}。`,
+                    `現在有 ${census.waiting} 個任務在等你點頭${list ? `：${list}` : ''}。`,
+                )
+                : localizeText(lang, 'No task is waiting for you right now.', '现在没有任务在等你点头。', '現在沒有任務在等你點頭。');
+            return rest ? `${head} ${rest}` : head;
+        }
+        case 'paused': {
+            const list = names('paused');
+            const head = census.paused > 0
+                ? localizeText(
+                    lang,
+                    `${census.paused} ${census.paused === 1 ? 'task is' : 'tasks are'} paused${list ? `: ${list}` : ''}.`,
+                    `现在有 ${census.paused} 个任务停着${list ? `：${list}` : ''}。`,
+                    `現在有 ${census.paused} 個任務停著${list ? `：${list}` : ''}。`,
+                )
+                : localizeText(lang, 'No task is paused right now.', '现在没有停着的任务。', '現在沒有停著的任務。');
+            return rest ? `${head} ${rest}` : head;
+        }
+        case 'done': {
+            const list = names('done');
+            const head = census.done > 0
+                ? localizeText(
+                    lang,
+                    `${census.done} ${census.done === 1 ? 'task has' : 'tasks have'} finished${list ? `: ${list}` : ''}.`,
+                    `现在有 ${census.done} 个任务已经结束${list ? `：${list}` : ''}。`,
+                    `現在有 ${census.done} 個任務已經結束${list ? `：${list}` : ''}。`,
+                )
+                : localizeText(lang, 'No task has finished yet.', '现在还没有结束的任务。', '現在還沒有結束的任務。');
+            return rest ? `${head} ${rest}` : head;
+        }
+        case 'flagged': {
+            const list = names('flagged');
+            const head = census.flagged > 0
+                ? localizeText(
+                    lang,
+                    `${census.flagged} ${census.flagged === 1 ? 'task is' : 'tasks are'} flagged${list ? `: ${list}` : ''}.`,
+                    `现在有 ${census.flagged} 个任务状态不对${list ? `：${list}` : ''}。`,
+                    `現在有 ${census.flagged} 個任務狀態不對${list ? `：${list}` : ''}。`,
+                )
+                : localizeText(lang, 'No task is in an odd state right now.', '现在没有状态不对的任务。', '現在沒有狀態不對的任務。');
+            return rest ? `${head} ${rest}` : head;
+        }
+        default: {
+            if (census.total <= 0) {
+                return localizeText(lang, 'There is no task on the board right now.', '板面上现在一个任务都没有。', '板面上現在一個任務都沒有。');
+            }
+            const parts: string[] = [];
+            parts.push(localizeText(lang, `${census.running} running`, `${census.running} 个在跑`, `${census.running} 個在跑`));
+            if (census.waiting > 0) {
+                parts.push(localizeText(lang, `${census.waiting} waiting for you`, `${census.waiting} 个在等确认`, `${census.waiting} 個在等確認`));
+            }
+            if (census.paused > 0) {
+                parts.push(localizeText(lang, `${census.paused} paused`, `${census.paused} 个停着`, `${census.paused} 個停著`));
+            }
+            if (census.flagged > 0) {
+                parts.push(localizeText(lang, `${census.flagged} flagged`, `${census.flagged} 个异常`, `${census.flagged} 個異常`));
+            }
+            if (census.done > 0) {
+                parts.push(localizeText(lang, `${census.done} finished`, `${census.done} 个已经结束`, `${census.done} 個已經結束`));
+            }
+            return localizeText(
+                lang,
+                `The board holds ${census.total} ${census.total === 1 ? 'task' : 'tasks'} in total: ${parts.join(', ')}.`,
+                `板面上现在一共有 ${census.total} 个任务：${parts.join('，')}。`,
+                `板面上現在一共有 ${census.total} 個任務：${parts.join('，')}。`,
+            );
+        }
+    }
+}
+
+/** 普查还没数完时，屏幕上先落这一句。 */
+export function stewardCensusPendingReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'Let me count what is on the board.',
+        '我数一下板面上有几件在跑。',
+        '我數一下板面上有幾件在跑。',
+    );
+}
+
+/** 读不到任务列表时的实话：宁可说读不到，也不报一个假数。 */
+export function stewardCensusUnavailableReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'I could not read the task list, so I cannot give you a number. The task list in the sidebar still shows what is running.',
+        '我这边读不到任务列表，给不了准数 —— 侧边栏的任务列表里「进行中」的几行就是在跑的。',
+        '我這邊讀不到任務列表，給不了準數 —— 側邊欄的任務列表裡「進行中」的幾行就是在跑的。',
+    );
+}
+
 /** 后端查回来的任务状态。
  *
  * 板面（进程内）和任务列表（持久）只告诉布宝「这件事在不在」；真正回答
@@ -1973,6 +2160,46 @@ function stewardCatalogTopicTarget(text: string): StewardTask | null {
     return best;
 }
 
+/** 板面普查的问法：「现在有几个运行中的任务?」
+ *
+ * 这是管理类问句：问的是板面上有几件事在跑，不是要布宝再开一件活。旧版
+ * 把它当成新活，板面上就多了一条名字是问句本身的垃圾任务 —— 用户问的
+ * 明明是件数，板面却把它当成要交待的事。 */
+const CENSUS_COUNT_PATTERN = /(几|多少|how\s+many|number\s+of|count\s+of)/i;
+/** 问的是任务，不是别的活。 */
+const CENSUS_TASK_PATTERN = /(任务|工作项|活儿|tasks?|jobs?)/i;
+/** 动词后面跟着一个数（「建三个任务」「先跑一下这几个任务」）是交待活儿，
+ * 不是问件数。 */
+const CENSUS_HANDOUT_ADJACENT_PATTERN =
+    /(建|创建|新建|新增|做|写|跑|安排|布置|派|派发|加|增|弄|搞|执行|启动|改|修改|停止|停|来|先)\s*(?:出|下|一|个|些|点|一下)?\s*(?:现在|目前|一共|总共|还|同时)?\s*(?:[0-9０-９]+|[一二三四五六七八九十两]|几|多少)/;
+/** 件数后面跟着一句动作（「这几个任务跑一下」）也是要活。
+ *
+ * 问句里的动词是状态（「有几个任务在跑」），要活里的动词是命令
+ * （「跑一下」「写一遍」）—— 带上「一下/一遍/掉」才认得住。 */
+const CENSUS_HANDOUT_IMPERATIVE_PATTERN =
+    /(?:几|多少)\s*(?:个|条|项|件)?[^，。？！!?\n]{0,12}?(?:跑一下|跑一遍|跑掉|写一下|写一遍|写掉|做一下|做一遍|做掉|处理一下|处理掉|整理一下|整理掉|执行一下|执行掉|启动一下|跑跑|做做)/;
+/** 这些词只出现在交待活儿的话里；状态词（「执行中」）不算。 */
+const CENSUS_HANDOUT_ANYWHERE_PATTERN =
+    /(创建|新建|新增|安排|布置|派发|整理|归档|分类|归拢|翻译|分析|总结|编译|测试|修复|调试|修改|发送|导出|分享|部署|重启|重跑|重来|再来|重新|清空|清理|重置)/;
+
+/** 这句话问的是板面的件数吗？
+ *
+ * 三件事同时成立才算：句子里有数量词、有「任务」、没有一个动词在交待
+ * 活儿。后半句在交待新活的整句（「有几个在跑，顺便把北京天气查了」）也
+ * 是要活，不是问数。 */
+export function isStewardCensusUtterance(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (!CENSUS_COUNT_PATTERN.test(trimmed)) return false;
+    if (!CENSUS_TASK_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(trimmed)) return false;
+    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
+    if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    return true;
+}
+
 function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (/删除|刪除|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
@@ -1989,6 +2216,8 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (isCommandUtterance(text)) return 'command';
     if (resumeUtterance(text)) return 'resume';
     if (isStatusQueryUtterance(text, rows)) return 'status_query';
+    // 管理类问句：布宝自己数板面回答，不建任务。
+    if (isStewardCensusUtterance(text)) return 'status_census';
     return 'create_task';
 }
 
@@ -2200,7 +2429,9 @@ export function stewardConfirmQuestion(kind: StewardKind, lang?: string): string
  * status answer keeps it too: the sentence names a row and its real state,
  * and a rewording can only lose the status. */
 export function stewardReplyIsComposable(plan: StewardPlan): boolean {
-    return !plan.needsConfirm && plan.kind !== 'status_query';
+    // A status answer keeps the host's wording. A census keeps it too: the
+    // numbers are facts, and a rewording can only lose them.
+    return !plan.needsConfirm && plan.kind !== 'status_query' && plan.kind !== 'status_census';
 }
 
 export function stewardFirstReply(
@@ -2407,6 +2638,8 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     const needsConfirm = kind === 'delete' || kind === 'secret' || kind === 'deploy' || kind === 'spend';
     let goal = trimmed;
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
+    // A census is a question, not a handout: it has no goal to work towards.
+    else if (kind === 'status_census') goal = '';
     else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
     const clock = kind === 'schedule' ? parseClock(trimmed) : {};
@@ -2428,10 +2661,14 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         : kind === 'command'
             ? (commandVictim?.name || commandVictim?.goal || '')
             : '';
-    const name = taskNameFromGoal(goal, lang);
+    const name = kind === 'status_census' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
-    let reply = kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
+    // A census turn counts the board: the workbench reads the task list and
+    // writes that sentence in, so the host only holds the placeholder.
+    let reply = kind === 'status_census'
+        ? stewardCensusPendingReply(lang)
+        : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,
@@ -2481,7 +2718,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         facts: {
             intent: kind,
             task_name: name,
-            goal: needsConfirm ? '' : trimmed,
+            goal: needsConfirm || kind === 'status_census' ? '' : trimmed,
             files: files.map((file) => file.name),
             schedule,
             resume: resumeLines,
@@ -2999,7 +3236,10 @@ export function commitStewardPlan(
     }
     // A status question hands out nothing: the answer is the whole turn, and
     // no row is appended for it.
-    if (plan.kind === 'status_query') {
+    // A census question is the same kind of turn: 布宝 counts the board and
+    // answers. It never opens a task to ask — that is how a question about
+    // the board used to leave a row named after the question on it.
+    if (plan.kind === 'status_query' || plan.kind === 'status_census') {
         return { effects: [], task: null };
     }
     const effect = effectFor(plan.kind);
