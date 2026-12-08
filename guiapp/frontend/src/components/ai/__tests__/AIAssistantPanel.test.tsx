@@ -3526,6 +3526,10 @@ describe('AIAssistantPanel property tests', () => {
         ]));
         const sendMessage = vi.fn().mockResolvedValue(true);
         const props = defaultPanelProps();
+        // The idle local tab is the new-task guide; the unfinished card lives on
+        // an execution page, so this needs a task identity (renderPanel does the
+        // same for message fixtures).
+        props.activeAssistantTask = { projectPath: 'D:/tasks/chat-canvas' };
         props.actions = { ...props.actions, sendMessage };
         props.state = {
             ...props.state,
@@ -3559,6 +3563,8 @@ describe('AIAssistantPanel property tests', () => {
         ]));
         const sendMessage = vi.fn().mockResolvedValue(true);
         const props = defaultPanelProps();
+        // Same reason as the sibling case: the local idle tab is the guide.
+        props.activeAssistantTask = { projectPath: 'D:/tasks/chat-canvas' };
         props.actions = { ...props.actions, sendMessage };
         props.state = {
             ...props.state,
@@ -8432,7 +8438,9 @@ describe('AIAssistantPanel property tests', () => {
     it('creates a task when the local page still shows a confirmation card', async () => {
         const sendMessage = vi.fn().mockResolvedValue(true);
         const { getByTestId } = renderPanel({
-            activeAssistantTask: null,
+            // The confirmation card renders on the execution page; the idle local
+            // tab is the new-task guide (activeAssistantTask: null shows the guide).
+            activeAssistantTask: { projectPath: 'D:/tasks/chat-canvas' },
             state: {
                 messages: [makeMsg({
                     role: 'assistant',

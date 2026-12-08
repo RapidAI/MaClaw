@@ -1675,8 +1675,6 @@
 
 #App .mc-input-stack,
 #App .mc-welcome .welcome-composer,
-#App .mc-execution-timeline,
-#App [data-testid='coding-step-statuses'],
 #App .mc-task-execution [data-testid='confirmation-card'],
 #App .mc-task-execution [data-testid='recoverable-session-card'],
 #App .mc-task-execution [data-testid='unfinished-slot-card'] {
@@ -1684,6 +1682,15 @@
   border-color: var(--mc-line) !important;
   box-shadow: var(--shadow-md) !important;
   color: var(--mc-ink) !important;
+}
+/* The step card is a nested inset inside the floating workbench panel, not a
+   raised card of its own. Light colors live on the base `.mc-execution-timeline`
+   rule (110); the dark theme rules there repaint it as a flat panel, so the
+   inset + removed shadow are restored here. */
+#App[data-ai-theme='dark'] .mc-execution-timeline,
+#App[data-ai-theme='dark'] [data-testid='coding-step-statuses'] {
+  background: color-mix(in srgb, var(--theme-surface-muted) 70%, var(--theme-surface)) !important;
+  box-shadow: none !important;
 }
 #App .mc-input-stack textarea,
 #App .mc-input-stack input,
@@ -1927,11 +1934,16 @@
 #App .mc-task-execution [data-testid^='assistant-chat-progress-'] {
   color: var(--mc-muted) !important;
 }
-#App .mc-execution-step[data-status='passed'] { background: color-mix(in srgb, var(--mc-done) 8%, var(--mc-surface)) !important; }
+#App .mc-execution-step[data-status='passed'] {
+  background: color-mix(in srgb, var(--mc-done) 8%, var(--mc-surface)) !important;
+  border-color: color-mix(in srgb, var(--mc-done) 26%, var(--mc-line)) !important;
+}
 #App .mc-execution-step[data-status='running'] { background: color-mix(in srgb, var(--mc-accent) 9%, var(--mc-surface)) !important; }
 #App .mc-execution-step[data-status='failed'],
 #App .mc-execution-step[data-status='verify_failed'] { background: color-mix(in srgb, var(--theme-danger) 8%, var(--mc-surface)) !important; }
-#App .mc-execution-step + .mc-execution-step { border-color: var(--mc-line-subtle) !important; }
+/* Rows are separate chips now; the old sibling divider outlined every row
+   after the first even when its state wash wanted no border. */
+#App .mc-execution-step + .mc-execution-step { border-color: transparent !important; }
 #App .mc-task-execution [data-testid='coding-agent-file-changes']:not(.caps-process-files),
 #App .mc-task-execution .coding-agent-file-changes:not(.caps-process-files) {
   background: color-mix(in srgb, var(--mc-muted-surface, #f5f8fc) 88%, transparent) !important;

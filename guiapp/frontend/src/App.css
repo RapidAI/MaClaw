@@ -31102,10 +31102,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Dark themes flip --mc-done to a light slate; white on it is ~2:1, so invert to dark text. */
 #App[data-ai-theme='dark'] .mc-task-execution [data-status='completed']::before { color: #1c2536; }
 /* Execution timeline from the task reference */
-.mc-execution-timeline { border-radius: var(--radius-lg) !important; padding: 16px 18px !important; background: var(--mc-panel, #fff) !important; box-shadow: 0 4px 18px rgba(24, 63, 112, .06); }
-.mc-execution-timeline > div:first-child { font-size: 14px; margin-bottom: 12px !important; }
-.mc-execution-step { min-height: 30px; padding: 4px 6px; border-radius: var(--radius-md); align-items: center !important; }
-.mc-execution-step + .mc-execution-step { border-top: 1px solid rgba(148, 163, 184, .12); }
+.mc-execution-timeline { border-radius: var(--radius-lg) !important; padding: 12px !important; background: color-mix(in srgb, var(--theme-surface-muted, #f1f6fc) 82%, var(--theme-surface)) !important; box-shadow: none; }
+.mc-execution-timeline > div:first-child { font-size: 14px; margin-bottom: 4px !important; }
+.mc-execution-step { min-height: 30px; padding: 4px 6px; border-radius: var(--radius-md); align-items: center; }
+.mc-execution-step + .mc-execution-step { border-top: none; }
 .mc-execution-step[data-status='passed'] { background: color-mix(in srgb, var(--mc-done, #64748b) 7%, transparent); }
 .mc-execution-step[data-status='running'] { background: rgba(47, 128, 237, .07); }
 .mc-execution-step[data-status='failed'], .mc-execution-step[data-status='verify_failed'] { background: rgba(220, 38, 38, .06); }
@@ -36491,59 +36491,109 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   color: var(--theme-text-muted);
 }
 
-/* Turn the existing step list into a connected execution timeline. */
-.mc-execution-timeline {
-  max-height: none !important;
-  padding: 14px 16px !important;
-  border-radius: var(--radius-lg) !important;
-  background: var(--theme-surface) !important;
+/* Workbench popover step card: a quiet inset panel with a progress header and
+   compact status rows. Two things are load-bearing:
+   - width:auto: the execution-page rule sets min(100%, 980px), and with
+     content-box padding (16px 18px) that painted ~38px past the popover's
+     padding box; the popover's overflow-x:hidden then cut the status pills in
+     half. Auto width + border-box keeps every row inside the card.
+   - the connector line and row dividers are gone: rows are separate rounded
+     chips, so a rail crossing their state washes read as a broken border. */
+#App [data-testid="coding-control-popover"] .mc-execution-timeline {
+  width: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.mc-execution-timeline > div:first-child {
-  margin-bottom: 12px !important;
-  font-size: 13px !important;
+.mc-execution-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 4px;
+  padding: 0 2px;
+}
+.mc-execution-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.mc-execution-head-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+}
+.mc-execution-head-count {
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.mc-execution-track {
+  width: 64px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  overflow: hidden;
+}
+.mc-execution-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 240ms ease;
 }
 .mc-execution-step {
   position: relative;
-  display: grid !important;
-  grid-template-columns: 22px minmax(0, 1fr) auto !important;
-  align-items: center !important;
-  min-height: 42px;
-  gap: 8px !important;
-  margin: 0 !important;
-  padding: 5px 0 5px 2px !important;
-  color: var(--theme-text-primary) !important;
+  display: grid;
+  grid-template-columns: 18px 22px minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 36px;
+  gap: 7px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--theme-text-primary);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
-.mc-execution-step:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  left: 11px;
-  top: 30px;
-  bottom: -6px;
-  width: 1px;
-  background: var(--theme-surface-muted);
-}
+.mc-execution-step:not(:last-child)::after { content: none; }
 .mc-execution-step > span:first-child {
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 22px !important;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--theme-primary-soft);
+  background: transparent;
   color: var(--mc-accent, #2e75cb);
   font-size: 12px;
   font-weight: 800;
 }
-.mc-execution-step[data-status='passed'] > span:first-child { background: var(--mc-done-bg, color-mix(in srgb, #64748b 10%, transparent)); color: var(--mc-done, #64748b); }
+.mc-execution-step[data-status='passed'] > span:first-child { background: transparent; color: var(--mc-done, #64748b); }
 .mc-execution-step[data-status='failed'] > span:first-child,
-.mc-execution-step[data-status='verify_failed'] > span:first-child { background: var(--theme-danger-bg); color: var(--theme-danger); }
-.mc-execution-step > span:nth-child(2) { display: none; }
-.mc-execution-step > span:nth-child(3) {
-  overflow: hidden;
-  color: var(--theme-text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
+.mc-execution-step[data-status='verify_failed'] > span:first-child { background: transparent; color: var(--theme-danger); }
+.mc-execution-step > span:nth-child(2) {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 .mc-execution-step > span:nth-child(3) {
@@ -36558,13 +36608,17 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   display: block;
   max-width: 100%;
   overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#App .mc-execution-step[data-status='running'] .mc-execution-step-title { font-weight: 600; }
 .mc-execution-step-summary {
   display: block;
   max-width: 100%;
-  margin-top: 2px;
+  margin-top: 1px;
   overflow: hidden;
   color: var(--theme-text-muted);
   font-size: 11px;
@@ -36577,9 +36631,92 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
    row's data-status tint (120 rules) so its currentColor wash follows the
    state; the pill keeps its own muted default for unlisted statuses. */
 .mc-execution-step > span:last-child {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
   white-space: nowrap;
 }
+.mc-execution-step > span:last-child::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+#App .mc-execution-step[data-status='running'] > span:last-child::before {
+  animation: capc-pulse 1.2s ease-in-out infinite;
+}
+.mc-execution-step[data-status='held'] > span:last-child::before { opacity: 0.55; }
+@media (prefers-reduced-motion: reduce) {
+  #App .mc-execution-step[data-status='running'] > span:last-child::before { animation: none; }
+  .mc-execution-step, .mc-execution-fill { transition: none; }
+}
+
+/* Workbench settings rows: one labeled group per line. The old single
+   wrapped chip line orphaned Worktree's chips beneath the task-handling
+   group, so "总是 / 关闭" read as if they belonged to the wrong setting. */
+[data-testid="coding-control-popover"] .aap-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+[data-testid="coding-control-popover"] .aap-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+[data-testid="coding-control-popover"] .aap-setting-label {
+  flex: 0 0 56px;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+[data-testid="coding-control-popover"] .aap-seg-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+[data-testid="coding-control-popover"] .aap-setting-note {
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* The plan gate is its own full-width callout, not another chip that wraps
+   mid-row. */
+[data-testid="coding-control-popover"] .aap-pending-approval {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+}
+
+/* Session goal: three-line clamp with the full text on the title tooltip. */
+[data-testid="coding-control-popover"] .aap-plan-goal {
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-testid="coding-control-popover"] .aap-plan-goal.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 /* Corner tails: ChatBubbleFrame owns the geometry (outlined up-triangle on the
    name-side top corner). These locks only align the two layers with the
    effective bubble chrome (accent-tinted user bubble, plain AI bubble). */
@@ -36613,9 +36750,12 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 @media (max-width: 720px) {
   .mc-execution-step {
-    grid-template-columns: 22px minmax(0, 1fr) !important;
-    align-items: start !important;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    align-items: center;
   }
+  /* The index is a quiet orientation aid; the narrow popover spends that
+     column on the title instead. */
+  .mc-execution-step > span:nth-child(2) { display: none; }
   .mc-execution-step > span:nth-child(3) {
     overflow-wrap: anywhere;
     white-space: normal;
@@ -36623,12 +36763,6 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   .mc-execution-step-summary {
     overflow-wrap: anywhere;
     white-space: normal;
-  }
-  .mc-execution-step > span:last-child {
-    grid-column: 2;
-    grid-row: 2;
-    justify-self: start;
-    margin-top: 2px;
   }
 }
 .mc-task-result-card {
@@ -36818,7 +36952,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App[data-ai-theme='dark'] .mc-task-artifacts__export { border-color: var(--theme-border); color: var(--theme-text-secondary); }
 #App[data-ai-theme='dark'] .mc-task-artifacts__export:hover:not(:disabled) { color: var(--theme-primary-strong); border-color: color-mix(in srgb, var(--theme-primary) 42%, var(--theme-border)); }
 #App[data-ai-theme='dark'] .mc-execution-step:not(:last-child)::after { background: var(--theme-border) !important; }
-#App[data-ai-theme='dark'] .mc-execution-step > span:first-child { background: var(--theme-primary-soft) !important; color: var(--theme-primary-strong) !important; }
+#App[data-ai-theme='dark'] .mc-execution-step > span:first-child { color: var(--theme-primary-strong) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='passed'] > span:first-child { background: color-mix(in srgb, var(--mc-done) 16%, var(--theme-surface)) !important; color: var(--mc-done) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='failed'] > span:first-child,
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='verify_failed'] > span:first-child { background: color-mix(in srgb, var(--theme-danger) 16%, var(--theme-surface)) !important; color: var(--theme-danger) !important; }
@@ -36877,8 +37011,11 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='pending'],
 #App[data-ai-theme='dark'] .mc-task-execution [data-testid^='coding-step-'][data-status='pending'] {
-  background: color-mix(in srgb, var(--theme-warning) 16%, var(--theme-surface)) !important;
-  color: var(--theme-warning) !important;
+  /* Pending is the calm default, light and dark: the old amber wash painted
+     a fresh plan tan here while the light theme used the quiet wait trio. */
+  background: var(--mc-wait-bg) !important;
+  border-color: var(--mc-wait-border) !important;
+  color: var(--mc-muted) !important;
 }
 
 /* Secondary workbench starters from the reference home. */
@@ -45793,8 +45930,6 @@ body.companion-pdf-translation-dragging * {
 
 #App .mc-input-stack,
 #App .mc-welcome .welcome-composer,
-#App .mc-execution-timeline,
-#App [data-testid='coding-step-statuses'],
 #App .mc-task-execution [data-testid='confirmation-card'],
 #App .mc-task-execution [data-testid='recoverable-session-card'],
 #App .mc-task-execution [data-testid='unfinished-slot-card'] {
@@ -45802,6 +45937,15 @@ body.companion-pdf-translation-dragging * {
   border-color: var(--mc-line) !important;
   box-shadow: var(--shadow-md) !important;
   color: var(--mc-ink) !important;
+}
+/* The step card is a nested inset inside the floating workbench panel, not a
+   raised card of its own. Light colors live on the base `.mc-execution-timeline`
+   rule (110); the dark theme rules there repaint it as a flat panel, so the
+   inset + removed shadow are restored here. */
+#App[data-ai-theme='dark'] .mc-execution-timeline,
+#App[data-ai-theme='dark'] [data-testid='coding-step-statuses'] {
+  background: color-mix(in srgb, var(--theme-surface-muted) 70%, var(--theme-surface)) !important;
+  box-shadow: none !important;
 }
 #App .mc-input-stack textarea,
 #App .mc-input-stack input,
@@ -46045,11 +46189,16 @@ body.companion-pdf-translation-dragging * {
 #App .mc-task-execution [data-testid^='assistant-chat-progress-'] {
   color: var(--mc-muted) !important;
 }
-#App .mc-execution-step[data-status='passed'] { background: color-mix(in srgb, var(--mc-done) 8%, var(--mc-surface)) !important; }
+#App .mc-execution-step[data-status='passed'] {
+  background: color-mix(in srgb, var(--mc-done) 8%, var(--mc-surface)) !important;
+  border-color: color-mix(in srgb, var(--mc-done) 26%, var(--mc-line)) !important;
+}
 #App .mc-execution-step[data-status='running'] { background: color-mix(in srgb, var(--mc-accent) 9%, var(--mc-surface)) !important; }
 #App .mc-execution-step[data-status='failed'],
 #App .mc-execution-step[data-status='verify_failed'] { background: color-mix(in srgb, var(--theme-danger) 8%, var(--mc-surface)) !important; }
-#App .mc-execution-step + .mc-execution-step { border-color: var(--mc-line-subtle) !important; }
+/* Rows are separate chips now; the old sibling divider outlined every row
+   after the first even when its state wash wanted no border. */
+#App .mc-execution-step + .mc-execution-step { border-color: transparent !important; }
 #App .mc-task-execution [data-testid='coding-agent-file-changes']:not(.caps-process-files),
 #App .mc-task-execution .coding-agent-file-changes:not(.caps-process-files) {
   background: color-mix(in srgb, var(--mc-muted-surface, #f5f8fc) 88%, transparent) !important;

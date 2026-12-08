@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client'
 import '../style.css'
 import '../App.css'
 import { darkTheme, lightTheme, type Theme } from '../components/ai/aiAssistantPanelTheme'
-import { buildCodingBannerChrome, CodingWorkbenchControlPanel, type CodingStepStatus } from '../components/ai/CodingWorkbenchControlPanel'
+import { buildCodingBannerChrome, CodingStepMark, CodingWorkbenchControlPanel, type CodingStepStatus } from '../components/ai/CodingWorkbenchControlPanel'
 import { CodingAgentPlanChecklist } from '../components/ai/CodingAgentPlanChecklist'
 import { renderMessage } from '../components/ai/aiAssistantMarkdown'
 
@@ -62,7 +62,7 @@ rootEl.setAttribute('data-ai-theme', isDark ? 'dark' : 'light')
 createRoot(rootEl).render(
     // #App 只承载主题属性（令牌重绑），布局走 .pcp-page —— 产品级 #App 规则
     // 是行向 flex + overflow hidden，不适用于预览排版。
-    <div id="App" data-ai-theme={isDark ? 'dark' : 'light'}>
+    <div id="App" data-ai-theme={isDark ? 'dark' : 'light'} data-testid="ai-panel-root" data-ai-view="execution">
         <div className="pcp-page">
         <div className="pcp-section">
             <p className="pcp-label">聊天审批块（renderMessage：标题强调 + 动作按钮）</p>
@@ -125,43 +125,67 @@ createRoot(rootEl).render(
                     expanded={true}
                     onExpandedChange={() => {}}
                 >
-                    <div className="aap-chip-row" data-testid="preview-plan-mode">
-                        <span style={{ fontWeight: 600, color: chrome.muted }}>任务处理</span>
-                        {(['auto', 'approve', 'off'] as const).map((mode, i) => (
-                            <button
-                                key={mode}
-                                type="button"
-                                className={`aap-seg-btn${i === 1 ? ' is-active' : ''}`}
-                                aria-pressed={i === 1}
-                            >
-                                {mode === 'auto' ? '自动决策' : mode === 'approve' ? '先给计划' : '快速执行'}
-                            </button>
-                        ))}
-                        <span style={{ fontWeight: 600, color: chrome.muted, marginLeft: 4 }}>Worktree</span>
-                        {(['auto', 'always', 'off'] as const).map((mode, i) => (
-                            <button
-                                key={`wt-${mode}`}
-                                type="button"
-                                className={`aap-seg-btn${i === 0 ? ' is-active' : ''}`}
-                                aria-pressed={i === 0}
-                            >
-                                {mode === 'auto' ? '自动' : mode === 'always' ? '总是' : '关闭'}
-                            </button>
-                        ))}
+                    <div className="aap-settings" data-testid="preview-plan-mode">
+                        <div className="aap-setting-row">
+                            <span className="aap-setting-label">任务处理</span>
+                            <div className="aap-seg-group">
+                                {(['auto', 'approve', 'off'] as const).map((mode, i) => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        className={`aap-seg-btn${i === 1 ? ' is-active' : ''}`}
+                                        aria-pressed={i === 1}
+                                    >
+                                        {mode === 'auto' ? '自动决策' : mode === 'approve' ? '先给计划' : '快速执行'}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="aap-setting-row">
+                            <span className="aap-setting-label">Worktree</span>
+                            <div className="aap-seg-group">
+                                {(['auto', 'always', 'off'] as const).map((mode, i) => (
+                                    <button
+                                        key={`wt-${mode}`}
+                                        type="button"
+                                        className={`aap-seg-btn${i === 0 ? ' is-active' : ''}`}
+                                        aria-pressed={i === 0}
+                                    >
+                                        {mode === 'auto' ? '自动' : mode === 'always' ? '总是' : '关闭'}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="aap-pending-approval" data-testid="preview-pending-approval">
+                            <span style={{ color: chrome.accentStrong, fontWeight: 600 }}>计划待批准</span>
+                            <button type="button" className="aap-seg-btn">编辑计划</button>
+                            <button type="button" className="aap-seg-btn aap-seg-btn--primary">开始实施</button>
+                            <button type="button" className="aap-seg-btn">跳过规划</button>
+                            <button type="button" className="aap-seg-btn aap-seg-btn--danger">拒绝</button>
+                        </div>
                     </div>
-                    <span className="aap-pending-approval" data-testid="preview-pending-approval">
-                        <span style={{ color: chrome.accentStrong, fontWeight: 600 }}>计划待批准</span>
-                        <button type="button" className="aap-seg-btn">编辑计划</button>
-                        <button type="button" className="aap-seg-btn aap-seg-btn--primary">开始实施</button>
-                        <button type="button" className="aap-seg-btn">跳过规划</button>
-                        <button type="button" className="aap-seg-btn aap-seg-btn--danger">拒绝</button>
-                    </span>
-                    <div data-testid="preview-step-statuses" className="mc-execution-timeline" style={{ marginTop: 4, border: `1px solid ${chrome.border}`, fontSize: 11, color: chrome.muted }}>
-                        <div style={{ fontWeight: 600, marginBottom: 4, color: chrome.accentStrong }}>执行步骤</div>
+                    <div data-testid="preview-step-statuses" className="mc-execution-timeline" style={{ marginTop: 8, border: `1px solid ${chrome.border}`, fontSize: 11, color: chrome.muted }}>
+                        <div className="mc-execution-head">
+                            <span className="mc-execution-head-title">执行步骤</span>
+                            <span className="mc-execution-head-progress">
+                                <span className="mc-execution-head-count">
+                                    {`${mixedSteps.filter((s) => s.status === 'completed' || s.status === 'skipped').length}/${mixedSteps.length}`}
+                                </span>
+                                <span className="mc-execution-track" aria-hidden="true">
+                                    <span
+                                        className="mc-execution-fill"
+                                        style={{
+                                            width: `${(mixedSteps.filter((s) => s.status === 'completed' || s.status === 'skipped').length / mixedSteps.length) * 100}%`,
+                                            background: chrome.accent,
+                                        }}
+                                    />
+                                </span>
+                            </span>
+                        </div>
                         {mixedSteps.map((st) => (
                             <div key={st.index} data-testid={`preview-step-${st.index}`} data-status={st.status} className="mc-execution-step">
-                                <span className="aap-step-icon">{st.status === 'completed' ? '☑' : st.status === 'running' ? '…' : st.status === 'failed' ? '✗' : '☐'}</span>
-                                <span className="aap-strong">T{st.index}</span>
+                                <span className="aap-step-icon" aria-hidden="true"><CodingStepMark status={st.status} live={true} /></span>
+                                <span className="aap-step-index" aria-hidden="true">{`T${st.index}`}</span>
                                 <span className="aap-step-summary">
                                     <span className="mc-execution-step-title">{st.title}</span>
                                     {st.summary ? <small className="mc-execution-step-summary">{st.summary}</small> : null}

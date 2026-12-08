@@ -11,6 +11,7 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentFileChanges, useCapcFloatingRoom } from "./CodingAgentFileChanges";
 import type { CodingAgentFileChange } from "./CodingAgentProgressStatus";
 import {
+    CodingStepMark,
     codingPlanAwaitingStart,
     codingStepAwaitsReview,
     codingStepDisplayStatus,
@@ -105,60 +106,6 @@ export function codingPlanDoneCount(steps: CodingStepStatus[]): number {
 
 export function codingPlanProgressLabel(steps: CodingStepStatus[]): string {
     return `${codingPlanDoneCount(steps)}/${steps.length}`;
-}
-
-/** Codex checklist marks as compact stroke icons; currentColor carries the row status color. */
-function PlanStepIcon({ status, live = true }: { status: string; live?: boolean }) {
-    if (codingStepIsDone(status)) {
-        return (
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.15" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
-                <path d="M5 8.35l2 2 4-4.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-        );
-    }
-    if (codingStepIsFailed(status)) {
-        return (
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.15" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
-                <path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-        );
-    }
-    if (codingStepIsSkipped(status)) {
-        return (
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.15" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
-                <path d="M5.2 8h5.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-        );
-    }
-    if (codingStepIsActive(status)) {
-        // The cursor stays on this row after the task stops. A pause mark does
-        // not use capc-spin, so an interrupted run cannot look still in progress.
-        if (!live) {
-            return (
-                <svg data-icon="hold" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                    <circle cx="8" cy="8" r="6.15" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
-                    <path d="M6.35 5.35v5.3M9.65 5.35v5.3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-            );
-        }
-        return (
-            <svg data-icon="spin" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <g className="capc-spin">
-                    <path d="M8 1.85A6.15 6.15 0 1 1 3.65 3.65" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                    <circle cx="8" cy="8" r="2.1" fill="currentColor" opacity="0.55" />
-                </g>
-            </svg>
-        );
-    }
-    return (
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <circle cx="8" cy="8" r="6.15" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.5" />
-            <circle cx="8" cy="8" r="1.9" fill="currentColor" opacity="0.35" />
-        </svg>
-    );
 }
 
 export function CodingAgentPlanChecklist({
@@ -445,7 +392,7 @@ export function CodingAgentPlanChecklist({
                                                 ...(moving ? { background: chrome.chipActiveBg } : null),
                                             }}
                                         >
-                                            <span aria-hidden className="capc-glyph"><PlanStepIcon status={shown} live={executionLive} /></span>
+                                            <span aria-hidden className="capc-glyph"><CodingStepMark status={shown} live={executionLive} /></span>
                                             <span className="capc-step-idx">T{st.index}</span>
                                             <span className="capc-step-main">
                                                 <span className="capc-step-title">{st.title || statusText}</span>

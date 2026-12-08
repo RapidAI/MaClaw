@@ -133,14 +133,14 @@ import { ExpertOptimizeEditorDialog } from "./ExpertOptimizeEditorDialog";
 import { useExpertOptimize } from "./useExpertOptimize";
 import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, LoadProjectTabConversation, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
-import { CodingAgentPlanChecklist } from "./CodingAgentPlanChecklist";
+import { CodingAgentPlanChecklist, codingPlanDoneCount } from "./CodingAgentPlanChecklist";
 import { CodingSubAgentsChip } from "./CodingSubAgentsChip";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
 import { SubagentPreviewNavBridge } from "./SubagentPreviewNavBridge";
 import { notifyCodingWorkbenchSteps } from "./codingWorkbenchStepsBus";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { useContextWindowUsage } from "./useContextWindowUsage";
-import { buildCodingBannerChrome, codingStepDisplayStatus, codingStepGlyph, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
+import { buildCodingBannerChrome, CodingStepMark, codingStepDisplayStatus, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
 import { CodingConflictSidePanel } from "./CodingConflictSidePanel";
 import { AssistantPureCodingEmptyState } from "./AssistantPureCodingEmptyState";
 import { NewTaskWizardWelcomePane } from "./NewTaskWizardWelcomePane";
@@ -5233,6 +5233,14 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const cloudShareReadOnlyRef = useRef(cloudShareReadOnly);
     cloudShareReadOnlyRef.current = cloudShareReadOnly;
     const codingChecklistSteps = useMemo(() => presentCodingAgentChecklist(codingExecutionPlan, codingStepStatuses), [codingExecutionPlan, codingStepStatuses]);
+    // Same count the composer checklist shows (done or skipped; a failed row
+    // deliberately does not advance it), so the popover header cannot disagree
+    // with the bar over the composer.
+    const codingStepsProgress = useMemo(() => {
+        const total = codingChecklistSteps.length;
+        const done = total > 0 ? codingPlanDoneCount(codingChecklistSteps) : 0;
+        return { done, total, pct: total > 0 ? Math.round((done / total) * 100) : 0 };
+    }, [codingChecklistSteps]);
     // Start / Skip / Reject stay up only while every step is still unstarted.
     // The checklist applies the same rule to its own buttons.
     const codingPlanGateOpen = codingPendingApproval && codingPlanAwaitingStart(codingChecklistSteps);
@@ -7738,62 +7746,83 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                     </div>
                                 ) : (
                                     <>
-                                        <div data-testid="coding-session-plan-text" style={{ fontSize: 11, opacity: 0.95, color: codingBannerChrome.muted, whiteSpace: "pre-wrap" }}>
+                                        <div
+                                            data-testid="coding-session-plan-text"
+                                            className={"aap-plan-goal" + (codingSessionPlan ? " is-clamped" : "")}
+                                            title={codingSessionPlan || undefined}
+                                            style={{ color: codingBannerChrome.muted }}
+                                        >
                                             {codingSessionPlan
-                                                ? (codingSessionPlan.length > 160 ? `${codingSessionPlan.slice(0, 160)}…` : codingSessionPlan)
+                                                ? (codingSessionPlan.length > 240 ? `${codingSessionPlan.slice(0, 240)}…` : codingSessionPlan)
                                                 : localizeText(lang, "No session plan yet — set one to keep multi-turn focus.", "尚未设置会话目标 — 设置后多轮续写会始终对齐目标。", "尚未設定工作階段目標 — 設定後多輪續寫會始終對齊目標。")}
                                         </div>
-                                        <div data-testid="coding-plan-mode" className="aap-chip-row">
-                                            <span style={{ fontWeight: 600, color: codingBannerChrome.muted }}>
-                                                {localizeText(lang, "Task handling", "任务处理", "任務處理")}
-                                            </span>
-                                            {(["auto", "approve", "off"] as const).map((mode) => (
-                                                <button
-                                                    key={mode}
-                                                    type="button"
-                                                    data-testid={`coding-plan-mode-${mode}`}
-                                                    className={`aap-seg-btn${codingPlanMode === mode ? " is-active" : ""}`}
-                                                    aria-pressed={codingPlanMode === mode}
-                                                    onClick={() => { void handleCodingPlanModeChange(mode); }}
-                                                >
-                                                    {mode === "auto"
-                                                        ? localizeText(lang, "Adaptive", "自动决策", "自動決策")
-                                                        : mode === "approve"
-                                                            ? localizeText(lang, "Plan first", "先给计划", "先給計畫")
-                                                            : localizeText(lang, "Fast execute", "快速执行", "快速執行")}
-                                                </button>
-                                            ))}
-                                            {codingPlanDialogue && (
-                                                <span data-testid="coding-plan-dialogue" style={{ fontWeight: 600, color: codingBannerChrome.accentStrong }}>
-                                                    {localizeText(lang, "Planning", "规划中", "規劃中")}
+                                        <div data-testid="coding-plan-mode" className="aap-settings">
+                                            <div className="aap-setting-row">
+                                                <span className="aap-setting-label">
+                                                    {localizeText(lang, "Task handling", "任务处理", "任務處理")}
                                                 </span>
-                                            )}
-                                            <span style={{ fontWeight: 600, color: codingBannerChrome.muted, marginLeft: 4 }}>
-                                                {localizeText(lang, "Worktree", "Worktree", "Worktree")}
-                                            </span>
-                                            {(["auto", "always", "off"] as const).map((mode) => (
-                                                <button
-                                                    key={`wt-${mode}`}
-                                                    type="button"
-                                                    data-testid={`coding-worktree-mode-${mode}`}
-                                                    className={`aap-seg-btn${codingWorktreeMode === mode ? " is-active" : ""}`}
-                                                    aria-pressed={codingWorktreeMode === mode}
-                                                    onClick={() => { void handleCodingWorktreeModeChange(mode); }}
-                                                    title={mode === "auto"
-                                                        ? localizeText(lang, "Isolate write steps only when parallel", "仅在并行写改时隔离", "僅在並行寫改時隔離")
-                                                        : mode === "always"
-                                                            ? localizeText(lang, "Every write step in a git worktree", "每个写步骤使用 worktree", "每個寫步驟使用 worktree")
-                                                            : localizeText(lang, "Never use worktrees", "不使用 worktree", "不使用 worktree")}
+                                                <div
+                                                    className="aap-seg-group"
+                                                    role="group"
+                                                    aria-label={localizeText(lang, "Task handling", "任务处理", "任務處理")}
                                                 >
-                                                    {mode === "auto"
-                                                        ? localizeText(lang, "Auto", "自动", "自動")
-                                                        : mode === "always"
-                                                            ? localizeText(lang, "Always", "总是", "總是")
-                                                            : localizeText(lang, "Off", "关闭", "關閉")}
-                                                </button>
-                                            ))}
+                                                    {(["auto", "approve", "off"] as const).map((mode) => (
+                                                        <button
+                                                            key={mode}
+                                                            type="button"
+                                                            data-testid={`coding-plan-mode-${mode}`}
+                                                            className={`aap-seg-btn${codingPlanMode === mode ? " is-active" : ""}`}
+                                                            aria-pressed={codingPlanMode === mode}
+                                                            onClick={() => { void handleCodingPlanModeChange(mode); }}
+                                                        >
+                                                            {mode === "auto"
+                                                                ? localizeText(lang, "Adaptive", "自动决策", "自動決策")
+                                                                : mode === "approve"
+                                                                    ? localizeText(lang, "Plan first", "先给计划", "先給計畫")
+                                                                    : localizeText(lang, "Fast execute", "快速执行", "快速執行")}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                {codingPlanDialogue && (
+                                                    <span data-testid="coding-plan-dialogue" className="aap-setting-note">
+                                                        {localizeText(lang, "Planning", "规划中", "規劃中")}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="aap-setting-row">
+                                                <span className="aap-setting-label">
+                                                    {localizeText(lang, "Worktree", "Worktree", "Worktree")}
+                                                </span>
+                                                <div
+                                                    className="aap-seg-group"
+                                                    role="group"
+                                                    aria-label={localizeText(lang, "Worktree", "Worktree", "Worktree")}
+                                                >
+                                                    {(["auto", "always", "off"] as const).map((mode) => (
+                                                        <button
+                                                            key={`wt-${mode}`}
+                                                            type="button"
+                                                            data-testid={`coding-worktree-mode-${mode}`}
+                                                            className={`aap-seg-btn${codingWorktreeMode === mode ? " is-active" : ""}`}
+                                                            aria-pressed={codingWorktreeMode === mode}
+                                                            onClick={() => { void handleCodingWorktreeModeChange(mode); }}
+                                                            title={mode === "auto"
+                                                                ? localizeText(lang, "Isolate write steps only when parallel", "仅在并行写改时隔离", "僅在並行寫改時隔離")
+                                                                : mode === "always"
+                                                                    ? localizeText(lang, "Every write step in a git worktree", "每个写步骤使用 worktree", "每個寫步驟使用 worktree")
+                                                                    : localizeText(lang, "Never use worktrees", "不使用 worktree", "不使用 worktree")}
+                                                        >
+                                                            {mode === "auto"
+                                                                ? localizeText(lang, "Auto", "自动", "自動")
+                                                                : mode === "always"
+                                                                    ? localizeText(lang, "Always", "总是", "總是")
+                                                                    : localizeText(lang, "Off", "关闭", "關閉")}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
                                             {codingPlanGateOpen && (
-                                                <span className="aap-pending-approval" data-testid="coding-pending-approval">
+                                                <div className="aap-pending-approval" data-testid="coding-pending-approval">
                                                     <span style={{ color: codingBannerChrome.accentStrong, fontWeight: 600 }}>
                                                         {localizeText(lang, "Plan awaiting approval", "计划待批准", "計畫待批准")}
                                                     </span>
@@ -7851,19 +7880,39 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     >
                                                         {localizeText(lang, "Reject", "拒绝", "拒絕")}
                                                     </button>
-                                                </span>
+                                                </div>
                                             )}
                                         </div>
                                         {codingChecklistSteps.length > 0 && (
-                                            // padding/borderRadius/background/maxHeight are owned by the
-                                            // 110/120 shell rules (!important); keep only what survives.
-                                            <div data-testid="coding-step-statuses" className="mc-execution-timeline" style={{ marginTop: 4, border: `1px solid ${codingBannerChrome.border}`, fontSize: 11, color: codingBannerChrome.muted }}>
-                                                <div style={{ fontWeight: 600, marginBottom: 4, color: codingBannerChrome.accentStrong }}>
-                                                    {localizeText(lang, "Steps", "执行步骤", "執行步驟")}
+                                            // Width/background/padding are owned by the popover
+                                            // shell rules; the card only accumulates step rows.
+                                            <div data-testid="coding-step-statuses" className="mc-execution-timeline" style={{ marginTop: 8, border: `1px solid ${codingBannerChrome.border}`, fontSize: 11, color: codingBannerChrome.muted }}>
+                                                <div className="mc-execution-head">
+                                                    <span className="mc-execution-head-title">
+                                                        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                                                            <path d="M2.6 3.6h10.8M2.6 8h10.8M2.6 12.4h6.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                                                        </svg>
+                                                        {localizeText(lang, "Steps", "执行步骤", "執行步驟")}
+                                                    </span>
+                                                    <span className="mc-execution-head-progress">
+                                                        <span data-testid="coding-step-progress" className="mc-execution-head-count">
+                                                            {`${codingStepsProgress.done}/${codingStepsProgress.total}`}
+                                                        </span>
+                                                        <span className="mc-execution-track" aria-hidden="true">
+                                                            <span
+                                                                className="mc-execution-fill"
+                                                                style={{
+                                                                    width: `${codingStepsProgress.pct}%`,
+                                                                    background: codingStepsProgress.done === codingStepsProgress.total
+                                                                        ? "var(--mc-done, #64748b)"
+                                                                        : codingBannerChrome.accent,
+                                                                }}
+                                                            />
+                                                        </span>
+                                                    </span>
                                                 </div>
                                                 {codingChecklistSteps.map((st) => {
                                                     const shown = codingStepDisplayStatus(st);
-                                                    const icon = codingStepGlyph(shown, taskExecutionLive);
                                                     const statusLabel = codingStepPresentedLabel(lang, shown, taskExecutionLive, taskExecutionStatus.label);
                                                     const timelineActive = codingStepIsActive(st.status) && taskExecutionLive;
                                                     // data-status=running is what the shell paints as a live row.
@@ -7874,10 +7923,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                         // display/gap/align/margin/color on the row are
                                                         // forced by the .mc-execution-step shell rules; the
                                                         // live emphasis (fontWeight) stays inline.
-                                                        <div key={st.index} data-testid={`coding-step-${st.index}`} data-status={shownStatus} data-step-status={st.status} className="mc-execution-step" style={{ fontWeight: timelineActive ? 600 : 400 }}>
-                                                            <span className="aap-step-icon">{icon}</span>
-                                                            <span className="aap-strong">T{st.index}</span>
-                                                            <span className="aap-step-summary" title={st.summary || undefined}>
+                                                        <div key={st.index} data-testid={`coding-step-${st.index}`} data-status={shownStatus} data-step-status={st.status} className="mc-execution-step" aria-current={timelineActive ? "step" : undefined} style={{ fontWeight: timelineActive ? 600 : 400 }}>
+                                                            <span className="aap-step-icon" aria-hidden="true">
+                                                                <CodingStepMark status={shown} live={taskExecutionLive} />
+                                                            </span>
+                                                            <span className="aap-step-index" aria-hidden="true">{`T${st.index}`}</span>
+                                                            <span className="aap-step-summary" title={[st.title, st.summary].filter(Boolean).join("\n") || undefined}>
                                                                 <span className="mc-execution-step-title">{st.title || statusLabel}</span>
                                                                 {st.summary ? <small className="mc-execution-step-summary">{st.summary}</small> : null}
                                                             </span>
