@@ -1,8 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { getPetSkinOption } from "../petSkins";
 import {
+    cloudAgentInstanceFromSessionPath,
     clearBubaoReturnTask,
+    getBubaoReturnCloudTask,
     getBubaoReturnTask,
+    normalizeBubaoReturnCloudInstance,
     normalizeBubaoReturnPath,
     subscribeBubaoReturnTask,
 } from "../layout/bubaoReturn";
@@ -22,17 +25,29 @@ const BUBAO_ICON = getPetSkinOption("ragdoll").image;
  *
  * activeProjectPath 传当前任务的项目路径；与 store 里记的那条不一致时
  * 不渲染 —— 用户切去看别的任务，这个按钮不该跟着走。
+ *
+ * activeCloudInstancePath 传云端会话发布的 `cloud-agent:<实例id>`
+ * （非云端会话传空）：从布宝那边点开的是云端 Agent 时，按钮认的是实例段。
+ * 两条来路互斥，同一时刻至多一个匹配。
  */
 export function AssistantBubaoReturn({
     lang,
     activeProjectPath,
+    activeCloudInstancePath,
 }: {
     lang?: string;
     activeProjectPath?: string;
+    activeCloudInstancePath?: string;
 }) {
     const returnPath = useSyncExternalStore(subscribeBubaoReturnTask, getBubaoReturnTask, getBubaoReturnTask);
+    const returnCloudInstance = useSyncExternalStore(subscribeBubaoReturnTask, getBubaoReturnCloudTask, getBubaoReturnCloudTask);
     const activePath = normalizeBubaoReturnPath(activeProjectPath);
-    if (!returnPath || !activePath || activePath !== returnPath) return null;
+    const activeCloudInstance = normalizeBubaoReturnCloudInstance(
+        cloudAgentInstanceFromSessionPath(activeCloudInstancePath),
+    );
+    const isLocal = !!returnPath && !!activePath && activePath === returnPath;
+    const isCloud = !!returnCloudInstance && !!activeCloudInstance && activeCloudInstance === returnCloudInstance;
+    if (!isLocal && !isCloud) return null;
     const label = localizeText(
         lang,
         "Bubao goes home · Back to the Bubao workbench",

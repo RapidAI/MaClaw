@@ -158,6 +158,8 @@ export interface StewardTask {
     referenceFiles: StewardFile[];
     projectPath: string;
     place?: StewardPlace;
+    /** 人话的一句话阶段（「实现」「编译」）：任务停在哪一步。 */
+    standing?: string;
     mbotRequestId?: string;
     mbotBotId?: string;
     mbotBotName?: string;
@@ -442,6 +444,8 @@ export function stewardReportBoardStatus(reason: string): string {
     case "attention": return "需要处理";
     // 试过了还是不行：要人去看。
     case "unimprovable": return "需要处理";
+    // 重试用完了还是不成：请用户亲自接管。
+    case "takeover": return "需要处理";
     case "cancelled": return "已取消";
     default: return "";
     }
@@ -456,6 +460,8 @@ export function stewardReportTone(reason: string): "done" | "attention" | "cance
     case "stalled": return "attention";
     case "attention": return "attention";
     case "unimprovable": return "attention";
+    // 重试用完了还是不成：要用户亲自接管。
+    case "takeover": return "attention";
     case "cancelled": return "cancelled";
     default: return "running";
     }
@@ -632,6 +638,27 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
         sentence = head + " " + detail;
         break;
     }
+    case "takeover": {
+        const attempts = Math.max(0, Number(report.attempts || 0));
+        const detail = attempts > 0
+            ? localizeText(
+                lang,
+                `I retried ${attempts} times and it still did not succeed.`,
+                `我重试了 ${attempts} 次，仍然没有成功。`,
+                `我重試了 ${attempts} 次，仍然沒有成功。`,
+            )
+            : localizeText(
+                lang,
+                "It still did not succeed.",
+                "仍然没有成功。",
+                "仍然沒有成功。",
+            );
+        const head = quoted
+            ? localizeText(lang, `${quoted} needs you to take over.`, `${quoted}需要你亲自接管。`, `${quoted}需要你親自接管。`)
+            : localizeText(lang, "This task needs you to take over.", "这项任务需要你亲自接管。", "這項任務需要你親自接管。");
+        sentence = head + " " + detail;
+        break;
+    }
     default:
         return "";
     }
@@ -657,11 +684,13 @@ export function stewardReportSentence(report: StewardReport, lang?: string): str
  * 再来一条应用内提示就是同一件事说两遍。失败、停滞和"在等你"才是
  * 真正会安静下来的那种——不吭声就等于布宝交待完就不管了。 */
 export function stewardReportNeedsToast(reason: string): boolean {
-    return reason === "failed" || reason === "stalled" || reason === "attention" || reason === "unimprovable";
+    return reason === "failed" || reason === "stalled" || reason === "attention" || reason === "unimprovable" || reason === "takeover";
 }
 
 /** 应用内提示的语气。 */
 export function stewardReportToastType(reason: string): "error" | "warning" {
+    // takeover is an error the user has to act on, not a soft nudge.
+    if (reason === "takeover") return "error";
     return reason === "attention" ? "warning" : "error";
 }
 
@@ -688,6 +717,17 @@ export function stewardReportToastText(report: StewardReport, lang?: string): st
         return quoted
             ? localizeText(lang, `${quoted} did not get there and I could not improve it. Open it to see why.`, `${quoted}还是没达标，我也没能改进它，去看看原因。`, `${quoted}還是沒達標，我也沒能改進它，去看看原因。`)
             : localizeText(lang, "A task did not get there and I could not improve it. Open it to see why.", "有任务还是没达标，我也没能改进它，去看看原因。", "有任務還是沒達標，我也沒能改進它，去看看原因。");
+    case "takeover": {
+        const attempts = Math.max(0, Number(report.attempts || 0));
+        if (attempts > 0) {
+            return quoted
+                ? localizeText(lang, `${quoted} still failed after ${attempts} retries. Please take over.`, `${quoted}重试了 ${attempts} 次仍然失败，请你亲自接管。`, `${quoted}重試了 ${attempts} 次仍然失敗，請你親自接管。`)
+                : localizeText(lang, `A task still failed after ${attempts} retries. Please take over.`, `有任务重试了 ${attempts} 次仍然失败，请你亲自接管。`, `有任務重試了 ${attempts} 次仍然失敗，請你親自接管。`);
+        }
+        return quoted
+            ? localizeText(lang, `${quoted} still failed. Please take over.`, `${quoted}仍然失败，请你亲自接管。`, `${quoted}仍然失敗，請你親自接管。`)
+            : localizeText(lang, "A task still failed. Please take over.", "有任务仍然失败，请你亲自接管。", "有任務仍然失敗，請你親自接管。");
+    }
     default:
         return "";
     }
@@ -1208,9 +1248,34 @@ function domainVerb(text: string): boolean {
     return /写代码|改文件|\bshell\b|\bssh\b|\bshop\b/i.test(text);
 }
 
-/** What a status question sounds like. 「怎么样/进展/状态/结果/做完了吗」
- * — the sentence asks ABOUT work, it does not ask FOR work. */
-const STATUS_ASK_PATTERN = /怎么样|怎样|咋样|情况|进展|状态|进度|好了[吗嘛没]|完[了吗嘛没]|完成[了吗嘛没]|做完[了吗嘛没]|跑完[了吗嘛没]|写完[了吗嘛没]|结束[了吗嘛没]|出来[了吗嘛没]|结果|在干[什什]么|在做什么|还在[跑做干写]|还没[完好]|how\s+(is|are|did)|what('s|\s+is)\s+the\s+(status|progress)|\bstatus\b|\bprogress\b|done\s+yet|still\s+running/i;
+/** 问质量：「怎么样」「怎样」「如何」。
+ *
+ * 这句话可能是在问天气（「上海天气怎么样」），也可能在问一件已经在跑的
+ * 活。只有布宝手上真有这件事，它才算状态问句；没有的话，它就是一句要
+ * 新活的话（查天气）。 */
+const GENERIC_ASK_PATTERN = /怎么样|怎样|咋样|结果如何|how\s+(is|are|did)|what('s|\s+is)\s+the\s+(status|progress)|\bstatus\b|\bprogress\b/i;
+
+/** 问进度：中文把问进度放在句尾（「游戏开发得怎么样了」「做完了吗」）。
+ * 英文问句语序自由，整句一起看。 */
+const PROGRESS_ASK_TAILS: readonly RegExp[] = [
+    /怎么样了$/, /怎样了$/, /咋样了$/,
+    /好了[吗嘛没]*$/, /完[了吗嘛没]*$/, /完成[了吗嘛没]*$/, /做完[了吗嘛没]*$/,
+    /跑完[了吗嘛没]*$/, /写完[了吗嘛没]*$/, /结束[了吗嘛没]*$/,
+    /搞定[吗嘛没]*$/, /弄好[吗嘛没]*$/,
+    /(进展|进度|情况|状态|结果)(如何|怎样|怎么样)$/,
+    /在干[什什]么$/, /在做什么$/,
+    /还在[跑做干写]$/,
+    /(还没|尚未)(做?完|好|成?功)$/,
+];
+
+const EN_PROGRESS_ASK = /^how\s+(is|are|was|were|did)\b.*\b(going|done|finished)\b|^how'?s\s+(it|the\s+\w+)\s+(going|done|finished)\b|^(what'?s|what\s+is)\s+the\s+(status|progress)\s+of\b|^is\s+it\s+(done|finished|still\s+running)\b|^has\s+(it|the\s+\w+)\s+(finished|been\s+done)\b|^any\s+update\s+(on|about)\b|^how\s+did\s+it\s+go\b/i;
+
+/** 「帮我把报告写完了吗」是要活，不是问状态。句尾那个「吗」不算数 ——
+ * 前面那句才是它真正的身份。
+ *
+ * 「帮我把…写完」是要布宝去写；「帮我看看…写完了吗」是要布宝去看状态 ——
+ * 一个是「把」字句，一个是「看看」，这里分的就是这个。 */
+const REQUEST_PREFIX_PATTERN = /(帮我|替我|给我|麻烦|请)\s*(?:把|将)\s*[^，。？！]{0,12}?(写|做|跑|改|整理|生成|编译|测试|部署|搞定|完成|做完|建|创建|画|处理)|(帮我|替我|给我|麻烦|请)\s*(写完|做完|搞完|弄好|整理完|生成完|改完|写好|处理好)/;
 
 /** Cues that make the sentence a handout even though a status word rode
  * along. 「做个任务查天气」 is new work; 「取消那个任务」 acts on it. */
@@ -1220,29 +1285,117 @@ const NOT_STATUS_PATTERN = /建[个一]|创建|新建|开[个一]|来[个一]|�
  * 「刚才/上次」 referent, or an existing board row's name in the sentence. */
 const STATUS_REFERENT_PATTERN = /任务|task\b|刚才|刚刚|上次|上一次|之前|那个/i;
 
+/** 这句话在问进度吗？
+ *
+ * 「游戏开发得怎么样了」问的是那件游戏的进度，不是又一件叫「游戏开发」
+ * 的新活 —— 问进度不需要「任务/刚才」这类指代词。 */
+function isProgressAsk(clause: string): boolean {
+    const trimmed = clause.trim().replace(/[\s?？!！。.、,，;；:：]+$/, '');
+    if (!trimmed) return false;
+    // 「帮我把报告写完了吗」是要活：先看它要干什么，再看句尾那个「吗」。
+    if (REQUEST_PREFIX_PATTERN.test(trimmed)) return false;
+    if (EN_PROGRESS_ASK.test(trimmed)) return true;
+    return PROGRESS_ASK_TAILS.some((pattern) => pattern.test(trimmed));
+}
+
+/** 话题词里没有信息量的两字组：它们命中谁都算，不该拿来认领一件事。 */
+const TOPIC_STOPWORDS = new Set([
+    '这个', '那个', '一下', '一个', '一些', '什么', '怎么', '可以', '需要', '现在',
+    '已经', '还是', '或者', '我们', '你们', '他们', '它们', '事情', '东西', '任务',
+    '工作', '进度', '状态', '情况', '结果', '计划', '自己', '正在', '有没有', '是不是',
+    '多少', '哪个', '这些', '那些', '之后', '以前', '现在', '开始', '结束',
+]);
+
+/** 问句在问什么：把「怎么样了」「任务」「刚才」这些壳剥掉，剩下的就是
+ * 这件事本身（「游戏开发」）。剥不出东西，说明问句没有指名一件事。 */
+export function statusQueryTopic(text: string): string {
+    let body = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
+    // 指代壳
+    body = body.replace(/^(请问|帮我|麻烦|替我|那个|这个|刚才那个|刚才|刚刚|之前|上次|上一次|我们的|我的|你的)/i, '');
+    body = body.replace(/^(的|了)/, '');
+    // 问句尾巴
+    body = body.replace(/(怎么样了|怎样了|咋样了|好了[吗嘛没]?|完[了吗嘛没]?|完成[了吗嘛没]?|做完[了吗嘛没]?|跑完[了吗嘛没]?|写完[了吗嘛没]?|结束[了吗嘛没]?|搞定[吗嘛没]?|弄好[吗嘛没]?|进展如何|进度如何|情况如何|状态如何|结果如何|怎么样|怎样|咋样|如何)$/u, '');
+    body = body.replace(/[吗呢吧啊呀嘛么]$/u, '');
+    // 「北京天气任务」→ 北京天气
+    body = body.replace(/(的|任务|tasks?)$/i, '');
+    // 句子语法不是名字：「我交代的任务」剥完是空的
+    body = body
+        .replace(/^(我|我们|你|您|咱们|大家|他|她|它)/i, '')
+        .replace(/^的/, '')
+        .replace(/的$/, '')
+        .replace(/(交代|交待|布置|说|让)$/i, '')
+        .replace(/的$/, '')
+        .replace(/得$/, '')
+        .trim();
+    if (!body) return '';
+    // An English peel that starts with the sentence's own grammar is not a
+    // name (「what's the status of the weather task」 peels a clause).
+    if (/^(what|how|is|are|was|were|the|does|do|did|why|when|where|can|could|would|should|please|any)\b/i.test(body)) return '';
+    return body;
+}
+
+/** 话题切成可以拿去认领一件事的片段：中文两字一组，拉丁词整词保留。 */
+function statusTopicFragments(topic: string): string[] {
+    const out: string[] = [];
+    const runs = topic.match(/[\u4e00-\u9fff]+|[a-z0-9]+/gi) || [];
+    for (const run of runs) {
+        if (/^[a-z0-9]+$/i.test(run)) {
+            if (run.length >= 3) out.push(run.toLowerCase());
+            continue;
+        }
+        const runes = Array.from(run);
+        if (runes.length < 2) continue;
+        for (let i = 0; i + 2 <= runes.length; i++) {
+            const gram = runes.slice(i, i + 2).join('');
+            if (TOPIC_STOPWORDS.has(gram)) continue;
+            out.push(gram);
+        }
+    }
+    return out;
+}
+
+/** 问句的话题跟这一行对不对得上：最长命中片段的长度，0 = 对不上。 */
+function statusTopicHit(topic: string, name: string, goal: string): number {
+    const fragments = statusTopicFragments(topic);
+    if (fragments.length === 0) return 0;
+    const haystack = `${name}\n${goal}`.toLowerCase();
+    if (!haystack.trim()) return 0;
+    let best = 0;
+    for (const fragment of fragments) {
+        if (fragment.length < 2) continue;
+        if (haystack.includes(fragment) && fragment.length > best) best = fragment.length;
+    }
+    return best;
+}
+
 /** The operator asks about a task that is already on the board (「刚才的
  * 北京天气任务怎么样了」). That is a question, not a new handout: 布宝
  * answers from the board instead of putting the sentence on another task.
  * It only takes the create_task fallback slot — every specific intent
- * (delete/secret/schedule/pause/…) wins before this runs. */
+ * (delete/secret/schedule/pause/…) wins before this runs.
+ *
+ * 三种问法都算状态问句：
+ *   - 指名道姓：「刚才的北京天气任务怎么样了」（有指代词）；
+ *   - 问进度：「游戏开发得怎么样了」（问的是那件游戏的进度）；
+ *   - 问质量 + 布宝手上有这件事：「北京天气怎么样」（有一行北京天气）。 */
 export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[] = tasks): boolean {
     const trimmed = text.trim();
     if (!trimmed) return false;
-    if (!STATUS_ASK_PATTERN.test(trimmed)) return false;
     if (NOT_STATUS_PATTERN.test(trimmed)) return false;
     // A compound sentence whose later clause asks for new work (「北京天气
     // 任务怎么样了，顺便把上海也查了」) stays a handout: the status question
     // is riding along with a request.
     const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
     if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    const head = clauses[0] || trimmed;
+    const progress = isProgressAsk(head);
+    if (!progress && !GENERIC_ASK_PATTERN.test(head)) return false;
+    // 指名道姓地问：那就是在问一件活。
     if (STATUS_REFERENT_PATTERN.test(trimmed)) return true;
-    // No 任务 word and no 刚才-class referent: only a board row's own name
-    // makes it a status question (「北京天气怎么样」 with a 北京天气 row).
-    const lower = trimmed.toLowerCase();
-    return rows.some((row) => {
-        const name = (row.name || '').trim().toLowerCase();
-        return name.length >= 2 && lower.includes(name);
-    });
+    // 问进度：问的就是已经在跑的活，哪怕布宝一时还没对上名字。
+    if (progress) return true;
+    // 问质量：只有布宝手上真有这件事，它才是问这件事。
+    return stewardStatusTopicTarget(text, rows) !== null || stewardCatalogTopicTarget(text) !== null;
 }
 
 /** The task name the question asks about, peeled out of 「刚才的北京天气
@@ -1274,28 +1427,52 @@ function statusQueryTaskName(text: string): string {
     return clipRunes(name, 24);
 }
 
-/** A row whose own name reads as a status question (「刚才的北京天气任务
- * 怎样了？」) is an old turn that was itself routed as a task. It sits in
- * every later status question about the same topic, but it is not the task
- * the sentence names — it drops out of the direct match and can only win
- * through the ask-based fuzzy match (closest name). */
-function rowNameReadsAsStatusQuestion(name: string): boolean {
-    const trimmed = name.trim();
+/** 一行的名字本身就是一句进度问句（「游戏开发得怎么样了？」）：那是
+ *  老版本把问句当新活开出来的一条。它不是被问的那件事 —— 它退出所有
+ *  匹配，免得布宝去回答自己开出来的垃圾任务。
+ *
+ *  只认进度问句，不认「北京天气怎么样」这种质量问句：后者可能真的是
+ *  用户交待的一句新活（「查一下北京天气」），那一行是有来历的。 */
+function rowNameIsProgressQuestion(name: string): boolean {
+    const trimmed = (name || '').trim();
     if (!trimmed) return false;
-    return STATUS_ASK_PATTERN.test(trimmed) && STATUS_REFERENT_PATTERN.test(trimmed);
+    if (isProgressAsk(trimmed)) return true;
+    // 老的一条带指代词的（「刚才的北京天气任务怎样了？」）。
+    return GENERIC_ASK_PATTERN.test(trimmed) && STATUS_REFERENT_PATTERN.test(trimmed);
+}
+
+/** 问句的话题认领哪一行：话题词命中行名或目标，最近的那行说了算。 */
+function stewardStatusTopicTarget(text: string, rows: readonly StewardTask[]): StewardTask | null {
+    const topic = statusQueryTopic(text);
+    if (!topic || rows.length === 0) return null;
+    let best: StewardTask | null = null;
+    let bestLen = 0;
+    for (const row of rows) {
+        const name = (row.name || '').trim();
+        if (rowNameIsProgressQuestion(name)) continue;
+        const hit = statusTopicHit(topic, name, row.goal || '');
+        if (hit === 0) continue;
+        // 命中最实在的优先；一样实在就取最近的那行。
+        if (!best || hit > bestLen || (hit === bestLen && row.recency >= best.recency)) {
+            best = row;
+            bestLen = hit;
+        }
+    }
+    return best;
 }
 
 /** Which board row the status question is about. A row whose name or goal
  * sits in the sentence wins (longest name first); then a peeled name that
- * a row's own name contains (closest name first); 「刚才的任务」 falls back
- * to the newest row. */
+ * a row's own name contains (closest name first); then the topic itself
+ * (「游戏开发得怎么样了」认领那件游戏); 「刚才的任务」 falls back to the
+ * newest row. */
 function stewardStatusTarget(text: string, rows: readonly StewardTask[]): StewardTask | null {
     if (rows.length === 0) return null;
     const lower = text.trim().toLowerCase();
     let best: StewardTask | null = null;
     let bestLen = 0;
     for (const row of rows) {
-        if (rowNameReadsAsStatusQuestion(row.name || '')) continue;
+        if (rowNameIsProgressQuestion(row.name || '')) continue;
         const name = (row.name || '').trim().toLowerCase();
         const goal = (row.goal || '').trim().toLowerCase();
         const hit = Math.max(
@@ -1324,42 +1501,123 @@ function stewardStatusTarget(text: string, rows: readonly StewardTask[]): Stewar
                 hitLen = name.length;
             }
         }
+        if (hit) return hit;
+        // 剥出来的名字对不上，就拿话题去认领：「游戏开发任务」对得上那行
+        // 「在云端开发一个 c++的偷金子游戏」。
+        const topic = stewardStatusTopicTarget(text, rows);
+        if (topic) return topic;
         // null when the board does not have it.
-        return hit;
+        return null;
     }
-    let newest = rows[0];
-    for (const row of rows) if (row.recency >= newest.recency) newest = row;
+    const topic = stewardStatusTopicTarget(text, rows);
+    if (topic) return topic;
+    let newest: StewardTask | null = null;
+    for (const row of rows) {
+        if (rowNameIsProgressQuestion(row.name || '')) continue;
+        if (!newest || row.recency >= newest.recency) newest = row;
+    }
     return newest;
+}
+
+/** 板面上一行的短名字：一句交待往往带尾巴（「…，成功后发我。」），
+ *  报状态时用前面那段更像人话。 */
+function stewardTaskLabel(row: StewardTask): string {
+    const raw = (row.name || row.goal || '').trim();
+    if (!raw) return '';
+    const first = (raw.split(/[，。;；！!？?\n]/)[0] || raw).trim();
+    return clipRunes(first, 24);
+}
+
+/** 这件事在哪儿跑：云端 agent、远控电脑。 */
+function stewardPlaceSuffix(place: StewardPlace | undefined, lang?: string): string {
+    if (place === 'cloud') return localizeText(lang, ' (on the cloud agent)', '（在云端 agent 上）', '（在雲端 agent 上）');
+    if (place === 'remote') return localizeText(lang, ' (on the remote machine)', '（在远控电脑上）', '（在遠控電腦上）');
+    return '';
+}
+
+/** 这件事最近的一条汇报：布宝说过的话、任务自己的结果、交付的文件。 */
+function latestStewardReportFor(projectPath: string): StewardReport | null {
+    const path = (projectPath || '').trim();
+    if (!path) return null;
+    let best: StewardReport | null = null;
+    for (const report of reports) {
+        if (!sameStewardPath(report.projectPath, path)) continue;
+        if (!best || report.at >= best.at) best = report;
+    }
+    return best;
+}
+
+/** 这一轮交付了哪些文件。 */
+function stewardAttachmentLine(report: StewardReport | null, lang?: string): string {
+    if (!report) return '';
+    const names = (report.attachments || []).map((file) => (file.name || '').trim()).filter(Boolean);
+    const total = report.attachmentsTotal ?? names.length;
+    if (total <= 0) return '';
+    const head = localizeText(
+        lang,
+        `delivered ${total} file(s)`,
+        `这一轮交付了 ${total} 个文件`,
+        `這一輪交付了 ${total} 個檔案`,
+    );
+    const listed = names.slice(0, 3).join('、');
+    if (!listed) return head;
+    // 没列全就说清楚还差几个：用户才知道要找谁。
+    const more = names.length < total
+        ? localizeText(lang, ` (listing ${names.length})`, `（先列 ${names.length} 个）`, `（先列 ${names.length} 個）`)
+        : '';
+    return `${head}${more}：${listed}`;
+}
+
+/** 这一轮的结果：布宝自己写的结论，或者任务自己那一句。 */
+function stewardOutcomeLine(report: StewardReport | null, lang?: string): string {
+    if (!report) return '';
+    const body = clipRunes((report.conclusion || report.summary || report.text || '').trim(), 220);
+    const files = stewardAttachmentLine(report, lang);
+    if (!body) return files;
+    return files ? `${body}${files}` : body;
 }
 
 /** The status line for one board row. It names the row and its real state —
  * that is the whole answer, so the wording stays the host's own and no
- * rewording can drop the status. */
+ * rewording can drop the status. What the task actually produced rides
+ * along: the user asked for the state of the work, not for the word
+ * 「进行中」. */
 function stewardStatusSentence(row: StewardTask, lang?: string): string {
-    const label = (row.name || row.goal || '').trim()
+    const label = stewardTaskLabel(row)
         || localizeText(lang, 'the task', '这个任务', '這個任務');
+    const where = stewardPlaceSuffix(row.place, lang);
+    const standing = (row.standing || '').trim();
+    const report = latestStewardReportFor(row.projectPath);
+    const outcome = stewardOutcomeLine(report, lang);
     switch (row.status) {
-        case '进行中':
+        case '进行中': {
+            const at = standing
+                ? localizeText(lang, `, stopped at "${standing}"`, `，停在「${standing}」`, `，停在「${standing}」`)
+                : '';
             return localizeText(
                 lang,
-                `"${label}" is still running; I will report here the moment it lands.`,
-                `「${label}」还在做，一有结果我就在这块面板上汇报。`,
-                `「${label}」還在做，一有結果我就在這塊面板上匯報。`,
+                `"${label}" is still running${where}${at}; I will report here the moment it lands.`,
+                `「${label}」还在做${where}${at}，一有结果我就在这块面板上汇报。`,
+                `「${label}」還在做${where}${at}，一有結果我就在這塊面板上匯報。`,
             );
+        }
         case '待处理':
             return localizeText(
                 lang,
-                `"${label}" is queued; it starts when its turn comes.`,
-                `「${label}」还在排队，轮到它就开跑。`,
-                `「${label}」還在排隊，輪到它就開跑。`,
+                `"${label}" is queued${where}; it starts when its turn comes.`,
+                `「${label}」还在排队${where}，轮到它就开跑。`,
+                `「${label}」還在排隊${where}，輪到它就開跑。`,
             );
-        case '需要处理':
+        case '需要处理': {
+            const gap = report ? clipRunes((report.gap || report.summary || '').trim(), 160) : '';
+            const why = gap ? ` —— ${gap}` : '';
             return localizeText(
                 lang,
-                `"${label}" did not finish its last round; say the word and I will have it try again.`,
-                `「${label}」上一轮没有跑完，需要处理 —— 你说一声我就让它重试。`,
-                `「${label}」上一輪沒有跑完，需要處理 —— 你說一聲我就讓它重試。`,
+                `"${label}" did not finish its last round${why}; say the word and I will have it try again.`,
+                `「${label}」上一轮没有跑完，需要处理${why} —— 你说一声我就让它重试。`,
+                `「${label}」上一輪沒有跑完，需要處理${why} —— 你說一聲我就讓它重試。`,
             );
+        }
         case '已暂停':
             return localizeText(
                 lang,
@@ -1367,13 +1625,22 @@ function stewardStatusSentence(row: StewardTask, lang?: string): string {
                 `「${label}」先停着，你说继续它就接上。`,
                 `「${label}」先停著，你說繼續它就接上。`,
             );
-        case '已完成':
+        case '已完成': {
+            if (!outcome) {
+                return localizeText(
+                    lang,
+                    `"${label}" is done; the report is on this panel.`,
+                    `「${label}」已经完成，汇报就在这块面板上。`,
+                    `「${label}」已經完成，匯報就在這塊面板上。`,
+                );
+            }
             return localizeText(
                 lang,
-                `"${label}" is done; the report is on this panel.`,
-                `「${label}」已经完成，汇报就在这块面板上。`,
-                `「${label}」已經完成，匯報就在這塊面板上。`,
+                `"${label}" is done${where} — ${outcome}`,
+                `「${label}」已经完成${where} —— ${outcome}`,
+                `「${label}」已經完成${where} —— ${outcome}`,
             );
+        }
         case '已取消':
             return localizeText(
                 lang,
@@ -1406,12 +1673,151 @@ export function stewardStatusReply(text: string, lang?: string): string {
             `我這邊沒有「${asked}」這條任務的記錄 —— 可能不是從這裡交待的。`,
         );
     }
+    // 问的是一件事（「游戏开发得怎么样了」），布宝手上没有：说实话，
+    // 并把没认领到的那件事说出来，用户知道布宝在找什么。
+    const topic = statusQueryTopic(text);
+    if (topic) {
+        return localizeText(
+            lang,
+            `I have nothing that matches "${topic}" — it was probably handed out somewhere else.`,
+            `我这边没有跟「${topic}」对得上的任务 —— 可能不是从这里交待的。`,
+            `我這邊沒有跟「${topic}」對得上的任務 —— 可能不是從這裡交待的。`,
+        );
+    }
     return localizeText(
         lang,
         'Nothing is running or waiting on the board right now.',
         '板面上现在没有在跟的任务 —— 没有在跑的，也没有在等的。',
         '板面上現在沒有在跟的任務 —— 沒有在跑的，也沒有在等的。',
     );
+}
+
+/** 后端查回来的任务状态。
+ *
+ * 板面（进程内）和任务列表（持久）只告诉布宝「这件事在不在」；真正回答
+ * 「做到哪一步了」的是 MCP 任务视图：跑着的任务带着它最后一段输出，跑完
+ * 的任务带着它的结果。云端任务也一样 —— 云端 agent 的 transcript 就是
+ * 任务自己的话。 */
+export interface StewardTaskStatusView {
+    status?: string;
+    name?: string;
+    text?: string;
+    error?: string;
+    end_reason?: string;
+    end_detail?: string;
+    round?: number;
+    location?: string;
+    mode?: string;
+    finished_at?: string;
+}
+
+/** 任务自己那一段话后面接布宝的话：没有句号就补一个。 */
+function stewardSpokenLine(text: string, lang?: string): string {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return '';
+    if (/[。！？.!?]$/.test(trimmed)) return trimmed;
+    return lang && lang.startsWith('en') ? `${trimmed}.` : `${trimmed}。`;
+}
+
+/** 后端查回来的状态对应的板面词。
+ *
+ * 板面（进程内 + catalog）可能比任务本身旧：用户问的时候任务已经跑完了，
+ * 板面还写着「进行中」。查回来就跟着翻。 */
+export function stewardBoardStatusForState(state: string): string {
+    switch ((state || '').toLowerCase()) {
+        case 'completed': return '已完成';
+        case 'failed': return '需要处理';
+        case 'cancelled': return '已取消';
+        default: return '';
+    }
+}
+
+/** 查过之后的答复：真实状态 + 任务自己那一段话。
+ *
+ * 用户问的是「怎么样了」，他要的是这件事的答案，不是「进行中」这三个字。
+ * 查不到就返回空串：宿主那句已经在屏幕上了，不用它来补。 */
+export function stewardStatusReplyFromView(view: StewardTaskStatusView, label: string, lang?: string): string {
+    const name = (label || view.name || '').trim();
+    const quoted = name
+        ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`)
+        : localizeText(lang, 'The task', '这项任务', '這項任務');
+    const where = stewardPlaceSuffix(
+        view.location === 'cloud' ? 'cloud' : view.location === 'remote_device' ? 'remote' : undefined,
+        lang,
+    );
+    const round = Number(view.round || 0);
+    const roundText = round > 0
+        ? localizeText(lang, `, round ${round}`, `，第 ${round} 轮`, `，第 ${round} 輪`)
+        : '';
+    const detail = stewardSpokenLine(clipRunes((view.text || '').trim(), 300), lang);
+    const failure = stewardSpokenLine(clipRunes((view.error || view.end_detail || '').trim(), 220), lang);
+    switch ((view.status || '').toLowerCase()) {
+        case 'running':
+            return detail
+                ? localizeText(
+                    lang,
+                    `${quoted} is still running${where}${roundText}. It just said: ${detail} I am watching it and will report the moment it lands.`,
+                    `${quoted}还在跑${where}${roundText}。它刚说：${detail}我盯着它，一有结果马上告诉你。`,
+                    `${quoted}還在跑${where}${roundText}。它剛說：${detail}我盯著它，一有結果馬上告訴你。`,
+                )
+                : localizeText(
+                    lang,
+                    `${quoted} is still running${where}${roundText}. I am watching it and will report the moment it lands.`,
+                    `${quoted}还在跑${where}${roundText}。我盯着它，一有结果马上告诉你。`,
+                    `${quoted}還在跑${where}${roundText}。我盯著它，一有結果馬上告訴你。`,
+                );
+        case 'completed':
+            return detail
+                ? localizeText(
+                    lang,
+                    `${quoted} is done${where}${roundText}. Result: ${detail}`,
+                    `${quoted}跑完了${where}${roundText}。结果：${detail}`,
+                    `${quoted}跑完了${where}${roundText}。結果：${detail}`,
+                )
+                : localizeText(
+                    lang,
+                    `${quoted} is done${where}${roundText}.`,
+                    `${quoted}跑完了${where}${roundText}。`,
+                    `${quoted}跑完了${where}${roundText}。`,
+                );
+        case 'failed':
+            return failure
+                ? localizeText(
+                    lang,
+                    `${quoted} did not make it${where}${roundText}: ${failure} Say the word and I will have it try again.`,
+                    `${quoted}这一轮没跑成${where}${roundText}：${failure} 你说一声我就让它再试一次。`,
+                    `${quoted}這一輪沒跑成${where}${roundText}：${failure} 你說一聲我就讓它再試一次。`,
+                )
+                : localizeText(
+                    lang,
+                    `${quoted} did not make it${where}${roundText}. Say the word and I will have it try again.`,
+                    `${quoted}这一轮没跑成${where}${roundText}。你说一声我就让它再试一次。`,
+                    `${quoted}這一輪沒跑成${where}${roundText}。你說一聲我就讓它再試一次。`,
+                );
+        case 'cancelled':
+            return localizeText(
+                lang,
+                `${quoted} was cancelled.`,
+                `${quoted}已经取消了。`,
+                `${quoted}已經取消了。`,
+            );
+        case 'waiting':
+            return localizeText(
+                lang,
+                `${quoted} is stopped at a confirmation gate${where} — it needs your nod.`,
+                `${quoted}停在一个确认门上${where}，等你点个头。`,
+                `${quoted}停在一個確認門上${where}，等你點個頭。`,
+            );
+        case 'idle':
+            return localizeText(
+                lang,
+                `${quoted} is not running right now${where}.`,
+                `${quoted}现在没有在跑${where}。`,
+                `${quoted}現在沒有在跑${where}。`,
+            );
+        default:
+            return '';
+    }
 }
 
 /** Where the status answer comes from, for diagnostics: the live board, the
@@ -1421,18 +1827,33 @@ export interface StewardStatusResolution {
     tier: 'board' | 'catalog' | 'none';
     name: string;
     status: string;
+    /** The task directory. The workbench hands it to the backend to read the
+     *  task's real state — the board only knows 「在不在」. */
+    projectPath?: string;
+    /** The short name 布宝 says out loud. */
+    label?: string;
+    /** Where it runs: local, cloud, or remote. */
+    place?: StewardPlace;
 }
 
-export function resolveStewardStatus(text: string): StewardStatusResolution {
+/** 状态问句指的是哪一件事：名字、状态、目录、跑在哪儿。 */
+export function resolveStewardStatusTarget(text: string): StewardStatusResolution {
     const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
     if (target) {
         return {
             tier: target.id.startsWith('catalog:') ? 'catalog' : 'board',
             name: (target.name || target.goal || '').trim(),
+            label: stewardTaskLabel(target),
             status: target.status,
+            projectPath: (target.projectPath || '').trim(),
+            place: target.place,
         };
     }
     return { tier: 'none', name: statusQueryTaskName(text), status: '' };
+}
+
+export function resolveStewardStatus(text: string): StewardStatusResolution {
+    return resolveStewardStatusTarget(text);
 }
 
 /** The persisted task list, noted by the workbench whenever its catalog
@@ -1477,6 +1898,7 @@ function catalogRowTask(row: ResumeCatalogRow, livePaths: readonly string[]): St
         hostAuthored: false,
         referenceFiles: [],
         projectPath: path,
+        standing: stewardStanding(row.active_workflow?.phase),
     };
 }
 
@@ -1496,7 +1918,7 @@ function stewardCatalogTarget(text: string): StewardTask | null {
         const task = catalogRowTask(row, catalogLivePaths);
         const recency = Date.parse(row.last_activity || '') || 0;
         if (!newest || recency >= newest.recency) newest = { task, recency };
-        if (name.length >= 2 && !rowNameReadsAsStatusQuestion(name) && lower.includes(name.toLowerCase())) {
+        if (name.length >= 2 && !rowNameIsProgressQuestion(name) && lower.includes(name.toLowerCase())) {
             if (name.length > bestLen) {
                 best = task;
                 bestLen = name.length;
@@ -1520,10 +1942,35 @@ function stewardCatalogTarget(text: string): StewardTask | null {
                 hitLen = name.length;
             }
         }
+        if (hit) return hit;
+        // 剥出来的名字对不上，就拿话题去认领。
+        const topic = stewardCatalogTopicTarget(text);
+        if (topic) return topic;
         // null when neither the board nor the list has it.
-        return hit;
+        return null;
     }
+    const topic = stewardCatalogTopicTarget(text);
+    if (topic) return topic;
     return newest?.task || null;
+}
+
+/** 问句的话题认领持久任务列表里的哪一行。 */
+function stewardCatalogTopicTarget(text: string): StewardTask | null {
+    const topic = statusQueryTopic(text);
+    if (!topic || catalogRows.length === 0) return null;
+    let best: StewardTask | null = null;
+    let bestLen = 0;
+    for (const row of catalogRows) {
+        const name = (row.name || '').trim();
+        if (!name || rowNameIsProgressQuestion(name)) continue;
+        const hit = statusTopicHit(topic, name, '');
+        if (hit === 0) continue;
+        if (!best || hit > bestLen) {
+            best = catalogRowTask(row, catalogLivePaths);
+            bestLen = hit;
+        }
+    }
+    return best;
 }
 
 function classify(text: string, rows: readonly StewardTask[]): StewardKind {

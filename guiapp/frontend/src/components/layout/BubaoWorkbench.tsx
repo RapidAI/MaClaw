@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from "react";
-import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -22,7 +22,7 @@ import { AssistantInputIcon, type Theme } from "../ai/aiAssistantPanelTheme";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
-import { noteBubaoReturnTask } from "./bubaoReturn";
+import { noteBubaoReturnCloudTask, noteBubaoReturnTask } from "./bubaoReturn";
 import { refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
@@ -48,6 +48,7 @@ import {
     noteResumedTasks,
     noteStewardCatalog,
     resolveStewardStatus,
+    resolveStewardStatusTarget,
     planStewardTurn,
     removeStewardTask,
     resolveBubaoModel,
@@ -66,6 +67,9 @@ import {
     stewardReportSentence,
     stewardReportBoardStatus,
     stewardReplyIsComposable,
+    stewardBoardStatusForState,
+    stewardStatusReplyFromView,
+    type StewardStatusResolution,
     stewardRouteIsEligible,
     stewardRouteNeedsAnswer,
     stewardRouteQuestionText,
@@ -1166,6 +1170,44 @@ export function BubaoWorkbench({
         removeStewardTask(task.id);
     }
 
+    /** 状态问句：去查一次任务的真实状态，按查回来的结果回答。
+     *
+     * 板面只说得出「在不在」，视图才说得出「做到哪一步了」。回答里带的是
+     * 任务自己那一段话（跑着的任务带它最后一段输出，跑完的带结果），不是
+     * 一句模板。查不到就留着宿主那句：没有事实就不装懂。 */
+    async function refreshStatusReply(replyId: number, text: string) {
+        let target: StewardStatusResolution | null = null;
+        try {
+            target = resolveStewardStatusTarget(text);
+            if (!target.projectPath) {
+                updateBubaoChatMessage(replyId, "", { composing: false });
+                return;
+            }
+            const view = await BubaoTaskStatus(target.projectPath);
+            const reply = stewardStatusReplyFromView(view, target.label || target.name, lang);
+            logBubaoWorkbench("status-view", {
+                tier: target.tier,
+                state: String(view?.status || ""),
+                has_text: !!String(view?.text || "").trim(),
+                answered: !!reply,
+            });
+            // 查回来的状态比板面新：板面跟着翻，用户在右侧看到的也是真的。
+            const boardStatus = stewardBoardStatusForState(String(view?.status || ""));
+            if (boardStatus) {
+                for (const row of getStewardTasks()) {
+                    if (!sameStewardPath(row.projectPath, target.projectPath)) continue;
+                    applyStewardTaskStatus(row.id, boardStatus);
+                }
+            }
+            updateBubaoChatMessage(replyId, reply || "", { composing: false });
+        } catch {
+            // target 声明在 try 外面：catch 里读它不会抛 ReferenceError
+            // （那会把整段 async 变成一个 unhandled rejection）。
+            logBubaoWorkbench("status-view", { tier: target?.tier ?? "", error: true }, "warn");
+            updateBubaoChatMessage(replyId, "", { composing: false });
+        }
+    }
+
     /** 模型的话迟到时，语音先说宿主那句：嘴不能一直等着。 */
     function armVoiceDeadline(replyId: number, hostText: string) {
         const timer = setTimeout(() => {
@@ -1292,11 +1334,16 @@ export function BubaoWorkbench({
         // A route turn's first sentence has no target yet. Keep it composing
         // so voice readback cannot speak "this computer" before the route
         // model answers; the turn clears it with the final sentence.
-        const initialComposing = routeEligible || composableNow;
+        // 状态问句先不定稿：它要去查一次任务的真实状态再回答，
+        // 查回来的那一句才是给用户看的那一句。
+        const statusTurn = plan.kind === "status_query";
+        const initialComposing = routeEligible || composableNow || statusTurn;
         const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
+        } else if (statusTurn) {
+            void refreshStatusReply(replyId, text);
         }
         setDraft("");
         setAttached([]);
@@ -1562,11 +1609,14 @@ export function BubaoWorkbench({
     /** 打开一张云端卡片背后的实例。行（或目录）的 project_path 是宿主的
      * cloud-agent 键，实例 id 就在第二段；实例行从 Hub 的列表里对出来，拿
      * 不到（没登录、列表失败）就退回最小行 —— openCloudAgent 真正需要的是
-     * id，name/kind 只喂显示。归家小条只挂在本地任务的顶栏上，云端会话不
-     * 渲染它，所以这一跳不 noteBubaoReturnTask。 */
+     * id，name/kind 只喂显示。云端会话的面板按 `cloud-agent:<实例id>`
+     * 发布自己，归家登记的就是这个实例 id：面板的远端顶栏认它渲染归家
+     * 按钮，所以这一跳要 noteBubaoReturnCloudTask。 */
     async function activateCloudTask(task: StewardTask) {
         const instanceId = cloudInstanceIdForTask(task);
         if (!instanceId) return;
+        // 这一跳是从布宝这边过去的：云端会话顶栏上留一条回来找布宝的路。
+        noteBubaoReturnCloudTask(instanceId);
         let item: CloudAgentListItem | null = null;
         try {
             const rows = cloudAgentCatalog(await ListCloudAgents());
@@ -1629,7 +1679,7 @@ export function BubaoWorkbench({
                     {...windowDragHandleProps(true, { userSelect: "none" })}
                     onDoubleClick={() => { onToggleMaximize?.(); }}
                 >
-                    <BubaoTitlePet skin={titleSkin} />
+                    <BubaoTitlePet skin={titleSkin} animate={savedPet?.motionEnabled} />
                     <div className="bubao-chat__titles">
                         <h1>{title}</h1>
                         {/* 标题后的身份说明：管家，介绍布宝在这台机器上的角色。 */}

@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+    acceptStewardReport,
     applyStewardTaskStatus,
+    attachStewardProjectPath,
     commitStewardPlan,
     getStewardTasks,
+    noteResumedTasks,
     noteStewardCatalog,
     planStewardTurn,
     resetStewardForTests,
     stewardReplyIsComposable,
+    stewardStatusReplyFromView,
 } from '../bubaoSteward';
 
 // 布宝的状态问句。
@@ -148,5 +152,115 @@ describe('布宝的状态问句', () => {
         commitStewardPlan(planStewardTurn('查北京天气'), { confirmed: false });
         const turn = planStewardTurn('北京天气任务怎么样了，顺便把上海也查了');
         expect(turn.kind).toBe('create_task');
+    });
+});
+
+// 「游戏开发得怎么样了？」—— 截图里那句。
+//
+// 它没有「任务」「刚才」这类指代词，问的却是已经在跑的那件游戏。老逻辑
+// 认不出来，把它当新活开出去，于是布宝套用「好，这个交给任务去做了」
+// 的模板，板面上还多出一条同名的进行中任务。问进度不用指代词：它在问
+// 那件游戏的进度。
+describe('布宝认领「得怎么样了」这类问句', () => {
+    beforeEach(() => {
+        resetStewardForTests();
+    });
+
+    it('问进度、只说事情本身：也是状态问句', () => {
+        commitStewardPlan(planStewardTurn('在云端开发一个 c++的偷金子游戏，成功后发我。'), { confirmed: false });
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('偷金子游戏');
+    });
+
+    it('问进度也不会另开一个任务', () => {
+        const before = getStewardTasks().length;
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        const committed = commitStewardPlan(turn, { confirmed: true });
+        expect(committed.effects).toEqual([]);
+        expect(committed.task).toBeNull();
+        expect(getStewardTasks().length).toBe(before);
+    });
+
+    it('布宝手上没有这件事：说实话，不把问句变成新活', () => {
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('游戏开发');
+        expect(turn.reply).toContain('我这边没有');
+    });
+
+    it('问句自己开出来的那一行不算被问的那件事', () => {
+        noteStewardCatalog([
+            { name: '游戏开发得怎么样了？', project_path: 'D:/tasks/junk', status: 'running', last_activity: '2026-12-08T06:00:00+08:00' },
+            { name: '在云端开发一个 c++的偷金子游戏，成功后发我。', project_path: 'D:/tasks/game', status: 'running', last_activity: '2026-12-08T05:00:00+08:00' },
+        ]);
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('偷金子游戏');
+        expect(turn.reply).not.toContain('怎么样了？');
+    });
+
+    it('真活不会被问句吃掉', () => {
+        commitStewardPlan(planStewardTurn('在云端开发一个 c++的偷金子游戏，成功后发我。'), { confirmed: false });
+        expect(planStewardTurn('帮我开发一个游戏，做好了告诉我').kind).toBe('create_task');
+        expect(planStewardTurn('再写一个贪吃蛇').kind).toBe('create_task');
+    });
+
+    it('要活的句子不是问进度', () => {
+        // 句尾那个「吗」不算数：前面这句才是它真正的身份。
+        expect(planStewardTurn('帮我把报告写完了吗').kind).toBe('create_task');
+        expect(planStewardTurn('帮我看看报告写完了吗').kind).toBe('status_query');
+        expect(planStewardTurn('这个 bug 改完了吗').kind).toBe('status_query');
+    });
+
+    it('英文句子不是随口一问：问进度才是状态问句', () => {
+        expect(planStewardTurn('is there a way to check the status of the game').kind).toBe('create_task');
+        expect(planStewardTurn('how is the weather task going').kind).toBe('status_query');
+        expect(planStewardTurn('is it done yet').kind).toBe('status_query');
+    });
+
+    it('板面上那行问句也不算数', () => {
+        // 老版本把问句当新活开出来的一条，就躺在板面上。
+        noteResumedTasks([{ name: '游戏开发得怎么样了？', projectPath: 'D:/tasks/junk', status: '进行中' }]);
+        commitStewardPlan(planStewardTurn('在云端开发一个 c++的偷金子游戏，成功后发我。'), { confirmed: false });
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('偷金子游戏');
+        expect(turn.reply).not.toContain('怎么样了？');
+    });
+
+    it('答得带结果：结论和交付的文件', () => {
+        const created = commitStewardPlan(planStewardTurn('在云端开发一个 c++的偷金子游戏，成功后发我。'), { confirmed: false });
+        attachStewardProjectPath(created.task!.id, 'D:/tasks/game');
+        acceptStewardReport({
+            projectPath: 'D:/tasks/game',
+            name: '在云端开发一个 c++的偷金子游戏，成功后发我。',
+            reason: 'completed',
+            mcpStatus: 'completed',
+            text: '游戏跑通了',
+            conclusion: '贪吃蛇能跑了，编译也过了。',
+            attachments: [{ name: 'main.cpp', path: 'D:/tasks/game/main.cpp' }],
+            attachmentsTotal: 2,
+            runId: 'run-1',
+            at: Date.now(),
+            key: '',
+        });
+        const turn = planStewardTurn('游戏开发得怎么样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('已经完成');
+        expect(turn.reply).toContain('贪吃蛇能跑了');
+        expect(turn.reply).toContain('main.cpp');
+    });
+
+    it('查过任务之后的答复：真实状态 + 任务自己那一段话', () => {
+        const reply = stewardStatusReplyFromView(
+            { status: 'running', round: 2, location: 'cloud', text: '正在改编译错误' },
+            '在云端开发一个 c++的偷金子游戏',
+            'zh',
+        );
+        expect(reply).toContain('还在跑');
+        expect(reply).toContain('正在改编译错误');
+        expect(reply).toContain('云端');
     });
 });

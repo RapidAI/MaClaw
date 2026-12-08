@@ -13,7 +13,7 @@ import { DialogProvider } from '../../CustomDialog';
 import { SidebarSystemStatus } from '../../layout/SidebarSystemStatus';
 import { publishSharedUnreadCount } from '../useNotifications';
 import { bindRemoteAssistantActions, publishRemoteAssistantSession } from '../../layout/remoteAssistantSession';
-import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
+import { EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { __resetCloudWorkspaceLeaseEnsureForTests } from '../codingTaskMode';
 import { ExportTaskResultFile, GetCodingWorkbenchDirectory, PreviewTaskResultFile, SetAgentVoiceReadback } from '../../../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../../../wailsjs/runtime';
@@ -21,7 +21,7 @@ import { PREVIEW_TASK_RESULT_EVENT } from '../taskResultPreview';
 import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
 import { expertTaskPreviewKey } from '../assistantPreviewState';
 import { noteNonAppendStreamText } from '../streamTextRevision';
-import { noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../../layout/bubaoReturn';
+import { noteBubaoReturnCloudTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../../layout/bubaoReturn';
 
 const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMock, loadProjectContextMock, loadProjectConversationHistoryMock, loadProjectTabConversationMock, loadProjectTabIndexMock, createProjectTabSessionMock, cancelSessionForSessionMock, clearAIAssistantHistoryForSessionMock, saveCurrentChatAsTaskMock, suggestCurrentTaskNameMock, renameTaskMock, exportChatPDFMock, listVirtualEmployeesMock, initiateVEConversationMock, addVEToGroupMock, renameGroupDiscussionMock, getConversationBranchPointsMock, patchConfigFieldsMock, getCodingWorkbenchStatusMock, prepareRemoteCodingEnvironmentMock, prepareRemoteOpsDiagnosisEnvironmentMock, setCodingWorkbenchSessionPlanMock, getTabWorkingDirMock, setTabWorkingDirMock, selectWorkingDirMock, startWorkflowTemplateInTabMock, resumeCloudWorkspaceTaskMock, createTaskUnifiedMock, listManagedIndustryExpertsMock, listPendingScopeApprovalsMock, runtimeEventsOnMock, runtimeEventsOffMock } = vi.hoisted(() => ({
     openFileOrShowInFolderMock: vi.fn().mockResolvedValue(undefined),
@@ -12216,6 +12216,8 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         // every later panel test into the covered-remote view.
         publishRemoteAssistantSession(null);
         bindRemoteAssistantActions(null);
+        // 布宝归家来路也是模块级 store（本地与云端各一条），别漏给后面的用例。
+        resetBubaoReturnTaskForTests();
         window.localStorage.clear();
     });
 
@@ -12275,6 +12277,45 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.queryByTestId('task-export-btn')).toBeNull();
         expect(screen.queryByTestId('task-execution-git-connect')).toBeNull();
         expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
+        // 没有从布宝那边跳过来时，云端顶栏也不挂归家按钮。
+        expect(screen.queryByTestId('bubao-return-btn')).toBeNull();
+    });
+
+    it('offers the 布宝 way home on a cloud session the workbench opened', () => {
+        noteBubaoReturnCloudTask('inst-1');
+        const { getByTestId, queryByTestId } = renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+        openCloudView();
+        // openCloudView 发布的会话 projectPath 是 cloud-agent:inst-1。
+        const home = getByTestId('bubao-return-btn');
+        expect(home.getAttribute('aria-label')).toBe('布宝归家 · 返回布宝工作台');
+
+        // 点它：来路收起，布宝工作台弹开。
+        const opened: Event[] = [];
+        const listener = (event: Event) => opened.push(event);
+        window.addEventListener(EVENT_OPEN_BUBAO_WORKBENCH, listener);
+        try {
+            fireEvent.click(home);
+            expect(opened).toHaveLength(1);
+            expect(queryByTestId('bubao-return-btn')).toBeNull();
+        } finally {
+            window.removeEventListener(EVENT_OPEN_BUBAO_WORKBENCH, listener);
+        }
+
+        // 远端桌面会话不认云端的来路（面板只把云端会话的 projectPath 递进来）。
+        noteBubaoReturnCloudTask('inst-1');
+        act(() => {
+            publishRemoteAssistantSession({
+                grantId: 'grant-desk',
+                machineName: '对方电脑',
+                projectPath: 'D:/work',
+                taskName: 'desk',
+                canSend: true,
+                offline: false,
+                error: '',
+                messages: [],
+            });
+        });
+        expect(queryByTestId('bubao-return-btn')).toBeNull();
     });
 
     it('puts an unbound cloud repository connect in the header', () => {

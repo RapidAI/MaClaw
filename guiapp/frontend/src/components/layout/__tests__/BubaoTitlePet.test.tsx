@@ -63,10 +63,10 @@ function strollBox(pet: Element | null): HTMLElement {
     return box;
 }
 
-function renderOnBar(skin: string) {
+function renderOnBar(skin: string, animate?: boolean) {
     return render(
         <header className="bubao-chat__bar">
-            <BubaoTitlePet skin={skin} />
+            <BubaoTitlePet skin={skin} animate={animate} />
             <span className="bubao-chat__bug" />
         </header>,
     );
@@ -170,8 +170,28 @@ describe('BubaoTitlePet', () => {
     });
 
     it('holds a still when motion is reduced', () => {
+        // No app switch: the system query is the only answer available.
         stubMotion(true);
         renderOnBar('ragdoll');
+        expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeNull();
+        expect(document.querySelector('.bubao-chat__avatar--slot')).toBeNull();
+        expect(document.querySelector('img')?.getAttribute('data-animated')).toBe('false');
+    });
+
+    it('walks when the app allows motion, even if the system reports reduced motion', () => {
+        // 设置 → 宠物 decides. The system query tracks the *display's* animation
+        // capability in this WebView, so it used to freeze her whenever the
+        // window landed on the other monitor.
+        stubMotion(true);
+        renderOnBar('ragdoll', true);
+        expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeTruthy();
+        expect(document.querySelector('.bubao-chat__avatar--walker')).toBeTruthy();
+        expect(document.querySelector('.bubao-chat__avatar--slot')).toBeTruthy();
+    });
+
+    it('holds a still when the app asks for reduced motion', () => {
+        stubMotion(false);
+        renderOnBar('ragdoll', false);
         expect(document.querySelector('[data-testid="bubao-title-pet"]')).toBeNull();
         expect(document.querySelector('.bubao-chat__avatar--slot')).toBeNull();
         expect(document.querySelector('img')?.getAttribute('data-animated')).toBe('false');
@@ -628,7 +648,9 @@ describe('BubaoTitlePet', () => {
             expect(document.querySelectorAll('img')).toHaveLength(1);
         } finally {
             if (previousDecode) proto.decode = previousDecode;
-            else delete proto.decode;
+            // decode 在 HTMLImageElement 上是非可选方法，直接 delete 会 TS2790；
+            // 转成 Record 再删，仅用于清掉上面 605 行装的 stub（2026-12-08 构建解锁）。
+            else delete (proto as unknown as Record<string, unknown>).decode;
             if (previousComplete) Object.defineProperty(HTMLImageElement.prototype, 'complete', previousComplete);
         }
     });

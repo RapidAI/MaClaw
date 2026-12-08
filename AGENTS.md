@@ -617,6 +617,43 @@
   `bubaoWorkbench.test.tsx` 的「creates a new cloud agent when the operator
   did not name one」。
 
+## 布宝的状态问句：问进度就是问那件活 (guiapp)
+
+用户问「游戏开发得怎么样了？」，布宝要回答**那件游戏的进度**，不是把这句话
+当成新活开出去、再拿一句「好，这个交给任务去做了」顶回去。2026-12-08 的
+截图事故就是这么来的：问句被当新活开成任务（板面多出一条同名任务），那件
+游戏还在跑，没人回答。
+
+- **问进度不需要指代词**。`isStatusQueryUtterance` 把问句拆成两类：
+  - 问进度（`PROGRESS_ASK_TAILS`：「怎么样了」「做完了吗」「进展如何」，
+    落在句尾；英文整句看）：问的是已经在跑的活，**没有对应任务也照样是
+    状态问句** —— 回答是「我这边没有跟「游戏开发」对得上的任务」，不是给
+    用户开一个游戏开发任务；
+  - 问质量（`GENERIC_ASK_PATTERN`：「怎么样」「如何」）：可能是在问天气
+    （「上海天气怎么样」），**只有布宝手上有那件事时**才算状态问句。
+- **认领用话题，不只用整名**。`statusQueryTopic` 把「怎么样了」「任务」
+  「刚才」这些壳剥掉，剩下「游戏开发」；`statusTopicFragments` 切两字组
+  （拉丁词整词），命中板面/任务列表的行名或目标即算认领，命中最实在的、
+  一样实在取最近的那行。
+- **问句自己开出来的那一行不算被问的那件事**。`rowNameIsProgressQuestion`
+  认出名字本身就是进度问句的行（老版本把问句当新活开出来的那条），它在
+  所有匹配里退出 —— 布宝不能去回答自己开出来的垃圾任务。只认**进度**问句：
+  「北京天气怎么样」可能是用户真交待的一句活，那一行有来历，不能误杀。
+- **应答要有结果，不是模板**。`stewardStatusReply` 从板面/任务列表拿真实
+  状态，并带上阶段（`standing`）、跑的地点（云端/远控）、最近一条汇报的
+  结论和这一轮交付的文件。
+- **状态问句要去查一次任务的真实状态**。板面只说得出「在不在」，MCP 任务
+  视图才说得出「做到哪一步了」：工作台 `refreshStatusReply` 调
+  `BubaoTaskStatus`（`guiapp/bubao_status.go`，走 `mcpGetTask`；云端任务
+  走 `mcpRefreshCloudAgentTask` 回读云端 transcript），把「它刚说：…」写回
+  同一个气泡（气泡在查回来之前不定稿，语音也等它）。查不到就留着宿主那句
+  —— 没有事实就不装懂。
+- 状态应答**不交给改写模型**（`stewardReplyIsComposable`）：它带的是事实，
+  改写只会把它说丢。
+- 测试：`bubaoStatusQuery.test.ts`（「布宝认领「得怎么样了」这类问句」）、
+  `bubaoWorkbench.test.tsx`（「状态问句查一次任务的真实状态」）、
+  `guiapp/bubao_status_test.go`。
+
 ## 布宝任务 watcher：交待出去的任务要回报 (guiapp)
 
 布宝把任务交待出去之后必须自己盯着：跑完、失败、卡住、停下来等人，都要
@@ -694,14 +731,18 @@ router 才跟人说话）。
   （`AssistantBubaoReturn`：布宝头像 + 小屋图标，`task-bubao-return-btn`，
   tooltip「布宝归家 · 返回布宝工作台」）。来路放在模块级 store
   `layout/bubaoReturn.ts`：工作台是盖子、点开任务就卸载，面板是另一个组件，
-  两边没有一个共同父组件能存它。两个跳转口子（看板行的 `activate` 与汇报卡片的
-  `openReportTask`）都要 `noteBubaoReturnTask(path)`；路径先过标签页同一套
+  两边没有一个共同父组件能存它。本地：看板行的 `activate` 与汇报卡片的
+  `openReportTask` 都要 `noteBubaoReturnTask(path)`；路径先过标签页同一套
   `normalizeProjectSessionPath`（折叠分隔符、去掉 `.`/`..`、规范盘符）再折
   大小写，匹配当前 `activeTab.projectPath`，否则带 `..` 或重复分隔符的任务会
-  对不上。只有本地任务分支渲染，
-  `remoteChat` 与 warmup 分支没有。点按钮 = `clearBubaoReturnTask()` +
-  `EVENT_OPEN_BUBAO_WORKBENCH`；工作台从任何路径重新打开（宿主 `onOpen`）
-  也会清掉 —— 已经在布宝这边了，就不存在「归家」这条路。
+  对不上。云端（2026-12-08 补上）：看板云端行 `activateCloudTask` 登记
+  `noteBubaoReturnCloudTask(实例id)`；面板的云端会话发布的 `projectPath` 是
+  `cloud-agent:<实例id>`，远端分支把 `remoteChat.projectPath` 递进
+  `activeCloudInstancePath`，按钮按实例段折大小写匹配（远端桌面会话的 `cloud`
+  为假、递空，天然对不上）。两条来路互斥：后跳过的把先跳过的换掉，同一
+  时刻至多一条。warmup 分支没有。点按钮 = `clearBubaoReturnTask()`（两条
+  一起清）+ `EVENT_OPEN_BUBAO_WORKBENCH`；工作台从任何路径重新打开（宿主
+  `onOpen`）也会清掉 —— 已经在布宝这边了，就不存在「归家」这条路。
 - **工作台右上角的窗口控制对（2026-12-07）**：×＝隐藏窗口（实为
   `WindowHide`，与主标题条/其它 agent 界面同款；盖子**不**跟着关 ——
   窗口再显示时工作台还在原地，进行中状态不清），□＝最大化/还原
@@ -4431,6 +4472,27 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   owner + class + caption + geometry and closes it with WM_CLOSE, without
   stealing the focus. Do NOT port the Linux allow-pairs semantics to Windows:
   allowing hands the URL to the OS, which pops "how do you want to open this?".
+- Bot browser restart loop and the "Restore pages?" bubble (2026-12-08, measured
+  on the hub): Chromium rewrites its OWN /proc/<pid>/cmdline into ONE
+  space-joined string (its process title), so a parser that splits on NUL gets
+  a single part and never sees a flag. `browser_proxy_of`
+  (desktopd/image/desktop_supervisor.py) must read the whole line, and it did
+  not: `bot_proxy_changed` always read "no route" off a running browser, so
+  every `ensure` of a bot killed and restarted Chromium (219 `browser_restart`
+  events since 2026-12-06, on displays 21/22/23/24/27) and each restart left
+  the profile `exit_type:"Crashed"`. The next start then showed Chromium's
+  "Restore pages? — Chromium didn't shut down correctly." bubble over the
+  top-right of the window, which ate the bot's clicks; the blank new-tab it
+  left behind is why the bot looked stuck. A person never sees it: a clean
+  close writes exit_type "SessionEnded" and there is nothing to restore.
+  `--disable-session-crashed-bubble` (the old switch) is NOT in the Chromium
+  150+ binary — 0 hits, like `excluded_schemes`; the live switch is
+  `--hide-crash-restore-bubble`, which the supervisor passes as well.
+- A bot's `ensure` must carry the bot's own proxy URL: the supervisor reads an
+  empty argument as "this bot has no route of its own" and drops the stored
+  one, so the bot leaves the machine by the owner's route and every route
+  check sees a change and restarts the browser. desktopd builds that command
+  in one place now (`Service.botEnsureArgs`).
 - Window-close guard: `action=window do=close` resolving (via window_list ctl
   lookup) to a browser-class window (chromium/chrome/firefox/edge/brave class
   or "- Chromium" style title suffix) is REFUSED with teaching text — closing
@@ -5446,3 +5508,28 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 租户默认改动后，Hub 会把新链推给**能点名的账号**（`rec.ProxyModes` 的键、user 级 assignment、
   server 的 owner），并发推送（上限 `tenantRouteRepushLimit` = 32），管理端响应返回 `reapplied`；
   点不到名的账号（部门/全局 assignment 覆盖）保留旧链，下一次 desktop session 重建时生效。
+
+## Title-bar mascot motion gate (guiapp/frontend)
+
+The 布宝 workbench title bar walks her across the bar (`BubaoTitlePet`).
+Whether she moves is decided by the app's OWN pet switches — 设置 → 宠物:
+`pet_motion_enabled` (动效动画, default on) and `pet_reduced_motion`
+(减少动效, "forces static frames"). The frontend rule lives in one place,
+`petMotionAllowed()` in `guiapp/frontend/src/components/petMotion.ts`, and it
+mirrors the Go one the desktop pet already uses (`isPetMotionEnabled` +
+`!PetReducedMotion` in `guiapp/floating_assistant.go`). Keep the two in sync.
+
+Do NOT gate her on the browser's `prefers-reduced-motion` media query. In this
+WebView2 that query reports the *display's* animation capability (Windows
+exposes `SPI_GETCLIENTAREAANIMATION` with `SPIF_CLIENTAREAANIMATION`, FALSE
+on one of the two displays here, while a headed Edge in the same session
+answered `prefers-reduced-motion: no-preference`). The same binary therefore
+reported reduce=false on one monitor and reduce=true on the other, and the
+title-bar mascot silently became a still picture with nothing on screen to
+explain it. The media query stays only as the fallback for callers that pass
+no app setting (the browser preview); the app always passes one.
+
+A still title pet is easy to mistake for a stale build: the still branch
+renders `maclaw-ragdoll.png` (the full 256px illustration), the walking branch
+renders the 96px rig frames from `assets/images/bubao-title/`. When checking
+the mascot, compare the two renders, not just "is there a picture".

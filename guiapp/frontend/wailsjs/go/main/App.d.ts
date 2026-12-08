@@ -3007,6 +3007,9 @@ export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; inte
 // MANUAL SYNC: mirrors guiapp/bubao_improve.go BubaoImproveTask.
 export function BubaoImproveTask(arg1:string):Promise<Record<string, any>>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_status.go BubaoTaskStatus.
+export function BubaoTaskStatus(arg1:string):Promise<{ project_path?: string; name?: string; status?: string; text?: string; error?: string; end_reason?: string; end_detail?: string; round?: number; location?: string; mode?: string; started_at?: string; finished_at?: string }>;
+
 export function BubaoStopTask(arg1:string):Promise<Record<string, any>>;
 
 export function BubaoSendTaskCommand(arg1:string,arg2:string):Promise<Record<string, any>>;

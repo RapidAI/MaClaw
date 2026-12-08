@@ -71,6 +71,27 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                 </span>
                 <span data-testid="bubao-report-status">{status}</span>
             </div>
+            {report.reason === "takeover" ? (
+                <div
+                    data-testid="bubao-report-takeover"
+                    style={{
+                        fontSize: 12,
+                        lineHeight: 1.7,
+                        color: "var(--theme-warning, #b26a00)",
+                        background: "color-mix(in srgb, var(--theme-warning, #b26a00) 10%, transparent)",
+                        border: "1px solid color-mix(in srgb, var(--theme-warning, #b26a00) 32%, transparent)",
+                        borderRadius: 8,
+                        padding: "8px 10px",
+                    }}
+                >
+                    {localizeText(
+                        lang,
+                        "Bubao retried this task and it still did not succeed. Please take over the task yourself.",
+                        "布宝已经重试过这项任务，仍然没有成功。请你亲自接管这个任务。",
+                        "布寶已經重試過這項任務，仍然沒有成功。請你親自接管這個任務。",
+                    )}
+                </div>
+            ) : null}
             {conclusion ? (
                 <div
                     data-testid="bubao-report-conclusion"

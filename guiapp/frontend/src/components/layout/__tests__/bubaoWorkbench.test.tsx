@@ -17,7 +17,7 @@ import { appendBubaoChatMessage, resetBubaoChatForTests } from '../bubaoChat';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
-import { getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
+import { getBubaoReturnCloudTask, getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
 import { getBubaoCoverOpen, resetBubaoCoverForTests } from '../bubaoCover';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
 import { resetBubaoDefaultImageIconForTests } from '../bubaoFileIcon';
@@ -44,6 +44,7 @@ const {
     bubaoStopTaskMock,
     bubaoSendCommandMock,
     bubaoImproveTaskMock,
+    bubaoTaskStatusMock,
     bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
     resolveBubaoModelMock,
@@ -81,6 +82,7 @@ const {
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
     bubaoImproveTaskMock: vi.fn(),
+    bubaoTaskStatusMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
     resolveBubaoModelMock: vi.fn(),
@@ -183,6 +185,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
+    BubaoTaskStatus: (...args: unknown[]) => bubaoTaskStatusMock(...args),
     BubaoComposeReply: (...args: unknown[]) => bubaoComposeReplyMock(...args),
     SpeakBubaoMessage: (...args: unknown[]) => speakBubaoMessageMock(...args),
     SetBubaoPetWorking: (...args: unknown[]) => setBubaoPetWorkingMock(...args),
@@ -419,6 +422,8 @@ describe('布宝工作台', () => {
         voiceToggle.mockReset();
         bubaoCreateTaskMock.mockReset();
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        bubaoTaskStatusMock.mockReset();
+        bubaoTaskStatusMock.mockRejectedValue(new Error('no task'));
         // Default route: no opinion. The host plan stays local, which is what
         // every pre-routing case in this suite expects.
         bubaoAnalyzeIntentMock.mockReset();
@@ -953,6 +958,49 @@ describe('布宝工作台', () => {
         expect(replyText()).toContain('排好了');
     });
 
+    // 「游戏开发得怎么样了」—— 问的是已经在跑的那件事。布宝得去查它的
+    // 真实状态再回答，而不是拿一句模板把问句顶回去。
+    it('状态问句查一次任务的真实状态，按查回来的结果回答', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        bubaoTaskStatusMock.mockResolvedValue({
+            status: 'running',
+            text: '正在改编译错误',
+            round: 2,
+            location: 'cloud',
+        });
+        sendDraft('游戏开发得怎么样了？');
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
+        expect(replyText()).toContain('还在跑');
+        // 状态问句不另开一个任务。
+        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('查回来的状态比板面新：板面跟着翻', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中');
+        bubaoTaskStatusMock.mockResolvedValue({ status: 'completed', text: '编译通过，游戏能跑了', round: 1 });
+        sendDraft('游戏开发得怎么样了？');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已完成'));
+        expect(replyText()).toContain('跑完了');
+    });
+
+    it('查不到任务状态时，宿主那句留在屏幕上', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        sendDraft('游戏开发得怎么样了？');
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalled());
+        await waitFor(() => expect(replyText()).toContain('还在做'));
+    });
+
     it('shows 已完成 when the catalog task finishes', async () => {
         const { showCatalog } = renderDesk();
         await openWorkbench();
@@ -1214,7 +1262,9 @@ describe('布宝工作台', () => {
             fireEvent.click(row);
             await waitFor(() => expect(grant).toHaveBeenCalledWith('cag_1'));
             expect(screen.queryByTestId('bubao-cover')).toBeNull();
-            // 云端会话不挂归家小条，这一跳也就不记来路。
+            // 云端会话顶栏同样挂归家小条：这一跳记下的是实例来路，
+            // 本地来路保持空 —— 两条来路互斥。
+            expect(getBubaoReturnCloudTask()).toBe('cag_1');
             expect(getBubaoReturnTask()).toBe('');
         });
 
@@ -2249,6 +2299,29 @@ describe('布宝工作台', () => {
             expect(screen.getByTestId('bubao-report-body').textContent).toContain('report.docx');
             expect(screen.getAllByTestId('bubao-report-artifact').length).toBe(1);
             // 「亲自操作任务」把用户送进那个任务的 agent 会话。
+            fireEvent.click(screen.getByTestId('bubao-report-open-task'));
+            expect(onOpenTask).toHaveBeenCalledWith('D:/work/tasks/made');
+        });
+
+        // 重试用完了：卡片要明确请用户亲自接管，并且给一扇跳进任务的门。
+        it('重试用完了：卡片请用户亲自接管', async () => {
+            const { onOpenTask } = renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    reason: 'takeover',
+                    mcpStatus: 'failed',
+                    text: '编译失败',
+                    attempts: 3,
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            expect(card.getAttribute('data-reason')).toBe('takeover');
+            expect(card.getAttribute('data-tone')).toBe('attention');
+            expect(screen.getByTestId('bubao-report-takeover').textContent).toContain('亲自接管');
+            // 「亲自操作任务」把用户送进那个任务去接着做。
             fireEvent.click(screen.getByTestId('bubao-report-open-task'));
             expect(onOpenTask).toHaveBeenCalledWith('D:/work/tasks/made');
         });

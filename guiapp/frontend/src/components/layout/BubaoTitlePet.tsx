@@ -300,9 +300,10 @@ function paintPet(
  * Title mascot. She is taken out of the name slot and hung on the bar, then
  * walks to just before the first window button. The official ragdoll uses her
  * baked reels. Any other skin from 设置 → 宠物 walks the same path on its
- * portrait. Reduced motion stays a still picture in the slot.
+ * portrait. `animate` carries the app's own motion switch; without it the
+ * browser's reduced-motion query decides.
  */
-export const BubaoTitlePet = memo(function BubaoTitlePet({ skin }: { skin: string }) {
+export const BubaoTitlePet = memo(function BubaoTitlePet({ skin, animate }: { skin: string; animate?: boolean }) {
     const slotRef = useRef<HTMLSpanElement>(null);
     const walkerRef = useRef<HTMLSpanElement>(null);
     const imgRef = useRef<HTMLImageElement>(null);
@@ -316,7 +317,12 @@ export const BubaoTitlePet = memo(function BubaoTitlePet({ skin }: { skin: strin
     const paintedRef = useRef<Painted>({ src: '', want: '', waiting: '', transform: '', phase: '', facing: '', moving: false });
     const framesRef = useRef(new Map<string, HTMLImageElement>());
     const stoppedRef = useRef(false);
-    const stroll = skinStrolls(reduce);
+    // 设置 → 宠物 decides whether the pet moves. The browser's
+    // prefers-reduced-motion query is only a fallback for callers that do not
+    // pass the app's own switch: in this WebView it reports the *display's*
+    // animation capability, so the mascot froze as soon as the window landed
+    // on the other monitor.
+    const stroll = animate === undefined ? skinStrolls(reduce) : animate;
 
     useLayoutEffect(() => {
         if (!stroll) return undefined;

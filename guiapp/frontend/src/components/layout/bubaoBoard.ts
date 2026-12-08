@@ -21,6 +21,8 @@ export interface BubaoCatalogTask {
 export interface BubaoSavedPet {
     skin?: string;
     enabled?: boolean;
+    /** 设置 → 宠物 的动效开关。The title-bar mascot walks under the same rule. */
+    motionEnabled?: boolean;
 }
 
 /** The three sections the panel groups cards into. */

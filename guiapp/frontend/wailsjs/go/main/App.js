@@ -6000,6 +6000,11 @@ export function BubaoImproveTask(arg1) {
   return window['go']['main']['App']['BubaoImproveTask'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_status.go BubaoTaskStatus.
+export function BubaoTaskStatus(arg1) {
+  return window['go']['main']['App']['BubaoTaskStatus'](arg1);
+}
+
 export function BubaoStopTask(arg1) {
   return window['go']['main']['App']['BubaoStopTask'](arg1);
 }

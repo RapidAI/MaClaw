@@ -8172,6 +8172,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         <AgentVoiceToggle lang={lang} enabled={agentVoiceReadback} playing={ttsPlaying && agentVoiceReadback} onToggle={handleAgentVoiceToggle} />
                         {repoWiki.available ? <RepoWikiButton lang={lang} generating={repoWiki.status.generating || repoWiki.loading} onClick={repoWiki.open} /> : null}
                         {remoteChat ? <>
+                        {/* 布宝归家：云端会话也是从布宝那边跳过来的，顶栏同样留一条回去的路。 */}
+                        <AssistantBubaoReturn lang={lang} activeCloudInstancePath={remoteChat.cloud ? remoteChat.projectPath : ""} />
                         {cloudAgentCover ? <CloudAgentFilesButton lang={lang} onOpen={() => { setPreviewPaneEverOpened(true); cloudAgentPreview.openFiles(); window.dispatchEvent(new CustomEvent(FOCUS_CLOUD_WORKSPACE_TREE_EVENT)); }} /> : null}
                         <button className="task-pause-btn task-icon-btn" data-action="cancel" type="button" onClick={() => { void handleCancel(); }} disabled={!remoteChat.canSend || !!remoteChat.activity?.stopping} aria-busy={!!remoteChat.activity?.stopping} aria-label={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")} title={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")}>{remoteChat.activity?.stopping ? <IconHourglass size={16} /> : <IconPause size={16} />}</button>
                         {/* Leaving the covered view lives in the switcher (tab activation retires it). */}
