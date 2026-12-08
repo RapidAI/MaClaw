@@ -1187,6 +1187,8 @@
     if (maclawsrvConnectionCard) maclawsrvConnectionCard.classList.toggle('hidden', !tenantAdmin);
     var maclawsrvLinksCard = byID('maclawsrvLinksCard');
     if (maclawsrvLinksCard) maclawsrvLinksCard.classList.toggle('hidden', !tenantAdmin);
+    var maclawsrvIdentityCard = byID('maclawsrvIdentityCard');
+    if (maclawsrvIdentityCard) maclawsrvIdentityCard.classList.toggle('hidden', !tenantAdmin);
     var userReferralSystemCard = byID('userReferralSystemCard');
     if (userReferralSystemCard) userReferralSystemCard.classList.toggle('hidden', !tenantAdmin);
     ['systemRoutingCard','mailConfigCard','tlsConfigCard'].forEach(function(id) {

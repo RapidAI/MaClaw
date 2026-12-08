@@ -271,6 +271,12 @@ type record struct {
 	// tunnel, so they share the pin id space with NodeLinks but are not
 	// node links.
 	SrvLinks []srvLink `json:"srv_links,omitempty"`
+	// HubIdentities is the Hub address and desktop token each maclawsrv was
+	// given, keyed by the srv target: "public", "node:<id>" or
+	// "link:<id>". A node that enrolls with this Hub leaves its identity
+	// here and the Hub hands it to the srv. The desktop token is a secret:
+	// no view returns it, the admin sees only whether one is set.
+	HubIdentities map[string]srvHubIdentity `json:"hub_identities,omitempty"`
 	// DialNode is set on a record copied for one call into a node srv.
 	// It is not stored. save folds such a copy back onto NodeLinks.
 	DialNode string `json:"-"`

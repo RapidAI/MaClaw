@@ -740,6 +740,21 @@
           <div class="item-meta" id="maclawsrvLinkSecretHint" style="margin-top:8px"></div>
           <div class="actions" style="margin-top:10px"><button class="btn-primary" type="button" onclick="saveMaclawsrvLink()" id="maclawsrvLinkSaveBtn"></button><button class="btn-secondary hidden" type="button" onclick="cancelMaclawsrvLinkEdit()" id="maclawsrvLinkCancelBtn"></button></div>
         </div>
+        <div class="item" id="maclawsrvIdentityCard" style="margin-top:10px">
+          <div class="head" style="margin-bottom:10px">
+            <div><div class="item-title" data-icon="cloud" id="maclawsrvIdentityTitle"></div><div class="item-meta" id="maclawsrvIdentityHint"></div></div>
+            <button class="btn-ghost" type="button" onclick="loadMaclawsrvIdentities()" id="maclawsrvIdentityReloadBtn"></button>
+          </div>
+          <div id="maclawsrvIdentityList" style="display:grid;gap:8px"></div>
+          <div class="grid2" style="margin-top:10px">
+            <div><label for="maclawsrvIdentityHubUrl" id="maclawsrvIdentityHubUrlLabel"></label><input id="maclawsrvIdentityHubUrl" autocomplete="off" spellcheck="false"></div>
+            <div><label for="maclawsrvIdentityNodeToken" id="maclawsrvIdentityNodeTokenLabel"></label><select id="maclawsrvIdentityNodeToken"></select><div class="item-meta" id="maclawsrvIdentityNodeTokenHint" style="margin-top:6px"></div></div>
+            <div style="grid-column:span 2"><label for="maclawsrvIdentityToken" id="maclawsrvIdentityTokenLabel"></label><input id="maclawsrvIdentityToken" type="password" autocomplete="new-password" aria-describedby="maclawsrvIdentityTokenHint"><div class="item-meta" id="maclawsrvIdentityTokenHint" style="margin-top:6px"></div></div>
+          </div>
+          <label class="user-referral-toggle" style="margin-top:10px"><input id="maclawsrvIdentityRestart" type="checkbox"><span id="maclawsrvIdentityRestartLabel"></span></label>
+          <div class="item-meta" id="maclawsrvIdentityStatus" style="margin-top:8px"></div>
+          <div class="actions" style="margin-top:10px"><button class="btn-primary" type="button" onclick="saveMaclawsrvIdentity()" id="maclawsrvIdentitySaveBtn"></button><button class="btn-secondary hidden" type="button" onclick="cancelMaclawsrvIdentityEdit()" id="maclawsrvIdentityCancelBtn"></button></div>
+        </div>
         <div class="item registration-auth-card" id="registrationAuthCard" style="margin-top:10px">
           <div class="head" style="margin-bottom:10px">
             <div><div class="item-title" data-icon="key" id="registrationAuthTitle"></div><div class="item-meta" id="registrationAuthDesc"></div></div>

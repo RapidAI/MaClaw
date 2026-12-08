@@ -105,7 +105,7 @@ go build -ldflags "-s -w" -o /opt/maclaw-node/botnode ./cmd/botnode || exit 1
 
 ## 5. MaClawSrv 的环境
 
-先写出环境。Hub 令牌要等注册成功后再由第 7 节写入。先不要启动 maclawsrv。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。同一项有多行时用最后一行，systemd 也认最后一行。
+先写出环境。Hub 地址和桌面令牌注册成功后由 Hub 自己写进来（第 7 节），这里先把其余项写好；令牌已有就沿用，没有就先空着，Hub 会补上。srv 可以先启动，Hub 的下发是主动打过来的。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。同一项有多行时用最后一行，systemd 也认最后一行。
 
 ```sh
 umask 077
@@ -131,18 +131,24 @@ if [ -z "$MACLAW_ADMIN_SECRET" ] || [ -z "$MACLAW_TOKEN_SECRET" ]; then
   exit 1
 fi
 mkdir -p /var/lib/maclaw/srv
-cat > /etc/maclaw/maclawsrv.env <<EOF
-MACLAW_HTTP_ADDR=127.0.0.1:18080
-MACLAW_HUB_URL=${HUB_URL}
-MACLAW_ADMIN_SECRET=${MACLAW_ADMIN_SECRET}
-MACLAW_TOKEN_SECRET=${MACLAW_TOKEN_SECRET}
-MACLAW_DATA_ROOT=/var/lib/maclaw/srv
-MACLAW_DESKTOP_API_TOKEN=${MACLAW_DESKTOP_API_TOKEN}
-EOF
+{
+  printf 'MACLAW_HTTP_ADDR=127.0.0.1:18080\n'
+  printf 'MACLAW_HUB_URL=%s\n' "$HUB_URL"
+  printf 'MACLAW_ENV_FILE=/etc/maclaw/maclawsrv.env\n'
+  printf 'MACLAW_ADMIN_SECRET=%s\n' "$MACLAW_ADMIN_SECRET"
+  printf 'MACLAW_TOKEN_SECRET=%s\n' "$MACLAW_TOKEN_SECRET"
+  printf 'MACLAW_DATA_ROOT=/var/lib/maclaw/srv\n'
+  # 没有令牌时就不写这一行：空令牌会让桌面工具报「连接未配置」。
+  if [ -n "$MACLAW_DESKTOP_API_TOKEN" ]; then
+    printf 'MACLAW_DESKTOP_API_TOKEN=%s\n' "$MACLAW_DESKTOP_API_TOKEN"
+  fi
+} > /etc/maclaw/maclawsrv.env
 chmod 600 /etc/maclaw/maclawsrv.env
 ```
 
 `MACLAW_ADMIN_SECRET` 至少 24 个字符，`MACLAW_TOKEN_SECRET` 至少 32 个字符。上面缺哪把才生成，各 64 个十六进制字符。缺 `MACLAW_TOKEN_SECRET` 时 MaClawSrv 拒绝启动。监听地址是本机回环，不必再设 `MACLAW_ALLOW_INSECURE_HTTP`。
+
+`MACLAW_ENV_FILE` 告诉这台 srv 自己的环境文件在哪里。注册成功后 Hub 会把这台 srv 的 Hub 地址和桌面令牌写进这个文件，Hub 管理台的「系统设置 → maclawsrv 接入」里能看到下发状态。少了这一行，Hub 找不到文件，下发会失败并把原因留在管理台上。
 
 ## 6. 注册并保持隧道
 
@@ -222,9 +228,11 @@ done
 
 成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`、`hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须指向状态文件里的那台 Hub。默认端口写不写、主机名大小写，都还是这一台。主机、协议、非默认端口或路径不同就不要改这份状态文件，也不要为此重新注册。
 
-## 7. 把 Hub 令牌交给 MaClawSrv 并启动
+## 7. 启动 MaClawSrv，让 Hub 把地址和令牌写进来
 
-把 `hub_token` 写入 srv 的环境。先收紧新建文件的权限。这个脚本不把令牌打到终端：
+注册成功后 Hub 已经拿到了这台 srv 的 Hub 地址和桌面令牌。srv 起来之后，隧道建立时 Hub 会主动把这两项写进 `/etc/maclaw/maclawsrv.env`；srv 收到后立刻生效，不必再重启。管理台的「系统设置 → maclawsrv 接入」里能看到这台 srv 的下发状态和失败原因。
+
+下面的手工写入是兜底：Hub 版本较旧、或自动下发失败时才需要做，做完效果一样。先收紧新建文件的权限。这个脚本不把令牌打到终端：
 
 ```sh
 umask 077
@@ -244,7 +252,7 @@ chmod 600 "$tmp" || exit 1
 mv "$tmp" "$p"
 ```
 
-`MACLAW_DESKTOP_API_TOKEN` 必须是状态文件里的 `hub_token`，不要填 Hub 的全局桌面 API 令牌。这把 `hub_token` 只能访问发码的那个用户。上面的写入完成之前不要启动 maclaw-srv。
+`MACLAW_DESKTOP_API_TOKEN` 必须是状态文件里的 `hub_token`，不要填 Hub 的全局桌面 API 令牌。这把 `hub_token` 只能访问发码的那个用户。做手工写入时要在启动 maclaw-srv 之前完成；走自动下发时这一步可以跳过，srv 先起来，Hub 会自己写进来。
 
 写入 `/etc/systemd/system/maclaw-srv.service`：
 
@@ -284,7 +292,7 @@ grep -Eq '"node_id"[[:space:]]*:[[:space:]]*"[^"]+"' /var/lib/maclaw/botnode.jso
 grep -Eq '^MACLAW_DESKTOP_API_TOKEN=.+' /etc/maclaw/maclawsrv.env || exit 1
 ```
 
-两个服务都是 active，状态文件里有节点 id，令牌已写入且不打印它。通过后删掉环境文件里的一次性注册码，再重启 botnode。状态文件还在时，重启不会再读注册码：
+两个服务都是 active，状态文件里有节点 id，令牌已写入且不打印它。走自动下发时，Hub 是 srv 起来之后才把令牌写进去的，刚启动的几秒内可能还查不到，这时等一会儿再查，不要重新注册。通过后删掉环境文件里的一次性注册码，再重启 botnode。状态文件还在时，重启不会再读注册码：
 
 ```sh
 sed -i '/^BOTNODE_ENROLL_CODE=/d' /etc/maclaw/botnode.env || exit 1
@@ -339,6 +347,6 @@ systemctl start maclaw-botnode || exit 1
 
 轮换成功后节点 id 不变，旧密钥作废。上面先删掉状态文件，botnode 才会读这次的轮换码。
 
-轮换会换掉 `hub_token`，旧令牌马上失效。再执行第 7 节的写入，然后 `systemctl restart maclaw-srv`。
+轮换会换掉 `hub_token`，旧令牌马上失效。Hub 会把新令牌自动写回 srv 的环境；没写进去时再执行第 7 节的写入，然后 `systemctl restart maclaw-srv`。
 
 轮换失败并出现 `issue a new code` 时，再点一次这台节点的「轮换密钥」。不要改去点「生成内网注册码」。

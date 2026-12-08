@@ -60,6 +60,7 @@ async function main() {
   const calls = [];
   const toasts = [];
   const state = { testError: '' };
+  let identityItems = [];
   const context = {
     document: { getElementById: function (id) { return elements[id] || null; } },
     api: async function (url, opts) {
@@ -68,6 +69,8 @@ async function main() {
         if (state.testError) throw new Error(state.testError);
         return { ok: true, instance_count: 3 };
       }
+      if (!opts && url === '/api/admin/bots/srv-identity') return { items: identityItems };
+      if (opts && opts.method === 'PUT' && url === '/api/admin/bots/srv-identity') return state.identityResult || { state: 'delivered' };
       if (!opts) return { base_url: 'http://127.0.0.1:18080', admin_secret_set: true, token_set: false };
       return { ok: true };
     },
@@ -225,6 +228,84 @@ async function main() {
   await context.saveMaclawsrvLink();
   await context.deleteMaclawsrvLink('srv_a');
   assert(calls.length === linkCallsBefore, 'a global admin does not call the tenant srv-links route');
+
+  // ---- maclawsrv Hub identity ---------------------------------------------
+  context.adminProfile = function () { return { scope: 'tenant' }; };
+  identityItems = [
+    { key: 'public', kind: 'public', id: '', name: '', base_url: 'https://maclawsrv.example', admin_secret_set: true, hub_url: 'https://hub3.maclaw.top', desktop_api_token_set: true, state: 'delivered', reported_hub_url: 'https://hub3.maclaw.top' },
+    { key: 'node-node-a', kind: 'node', id: 'node-a', name: 'node-a', base_url: 'http://srv.node-a.node.invalid', admin_secret_set: true, hub_url: '', desktop_api_token_set: false, state: 'pending', last_error: 'connection refused' }
+  ];
+  ['maclawsrvIdentityCard', 'maclawsrvIdentityList', 'maclawsrvIdentityHubUrl', 'maclawsrvIdentityToken',
+    'maclawsrvIdentityNodeToken', 'maclawsrvIdentityRestart', 'maclawsrvIdentitySaveBtn',
+    'maclawsrvIdentityCancelBtn', 'maclawsrvIdentityStatus', 'maclawsrvIdentityTitle',
+    'maclawsrvIdentityHint', 'maclawsrvIdentityHubUrlLabel', 'maclawsrvIdentityTokenLabel',
+    'maclawsrvIdentityTokenHint', 'maclawsrvIdentityNodeTokenLabel', 'maclawsrvIdentityNodeTokenHint',
+    'maclawsrvIdentityRestartLabel', 'maclawsrvIdentityReloadBtn'
+  ].forEach(function (id) {
+    elements[id] = element(id);
+    elements[id].classList = { toggle: function () {} };
+    elements[id].focus = function () {};
+    elements[id].innerHTML = '';
+  });
+  elements.maclawsrvIdentityRestart.checked = false;
+
+  const identityLoadBefore = calls.length;
+  await context.loadMaclawsrvIdentities();
+  assert(calls.length === identityLoadBefore + 1, 'the identity list is loaded');
+  const identityHTML = String(elements.maclawsrvIdentityList.innerHTML);
+  assert(identityHTML.indexOf('https://hub3.maclaw.top') !== -1, 'a row shows the Hub address');
+  assert(identityHTML.indexOf('connection refused') !== -1, 'a row shows why the push failed');
+  assert(identityHTML.indexOf('node-a') !== -1, 'the node row shows its name');
+  assert(identityHTML.indexOf('srv \u56de\u62a5') !== -1, 'the row shows what the srv reported');
+  assert(identityHTML.indexOf('token-abc') === -1, 'the desktop token is never rendered');
+
+  context.editMaclawsrvIdentity('public');
+  assert(elements.maclawsrvIdentityHubUrl.value === 'https://hub3.maclaw.top', 'edit fills the Hub address');
+  await context.saveMaclawsrvIdentity();
+  const identityPuts = calls.filter(function (c) { return c.opts && c.opts.method === 'PUT' && c.url === '/api/admin/bots/srv-identity'; });
+  assert(identityPuts.length === 1, 'saving sends the identity');
+  assert(identityPuts[0].url === '/api/admin/bots/srv-identity', 'the save names the route');
+  const identityBody = JSON.parse(identityPuts[0].opts.body);
+  assert(identityBody.key === 'public', 'the body names the srv');
+  assert(identityBody.hub_url === 'https://hub3.maclaw.top', 'the body carries the Hub address');
+  assert(!Object.prototype.hasOwnProperty.call(identityBody, 'desktop_api_token'), 'a blank token is not sent');
+  assert(identityBody.restart === false, 'the restart is opt-in');
+
+  context.editMaclawsrvIdentity('public');
+  elements.maclawsrvIdentityToken.value = 'typed-token';
+  await context.saveMaclawsrvIdentity();
+  const typedBody = JSON.parse(calls.filter(function (c) { return c.opts && c.opts.method === 'PUT' && c.url === '/api/admin/bots/srv-identity'; })[1].opts.body);
+  assert(typedBody.desktop_api_token === 'typed-token', 'a typed token is sent');
+
+  context.editMaclawsrvIdentity('node-node-a');
+  elements.maclawsrvIdentityHubUrl.value = 'https://hub3.maclaw.top';
+  elements.maclawsrvIdentityNodeToken.value = 'node-a';
+  await context.saveMaclawsrvIdentity();
+  const copiedBody = JSON.parse(calls.filter(function (c) { return c.opts && c.opts.method === 'PUT' && c.url === '/api/admin/bots/srv-identity'; })[2].opts.body);
+  assert(copiedBody.copy_token_from_node === 'node-a', 'a node token is copied on the Hub');
+  assert(!Object.prototype.hasOwnProperty.call(copiedBody, 'desktop_api_token'), 'copying a token sends no token');
+
+  context.editMaclawsrvIdentity('public');
+  state.identityResult = { state: 'delivered' };
+  await context.saveMaclawsrvIdentity();
+  assert(toasts[toasts.length - 1] === '\u5df2\u4fdd\u5b58\u5e76\u4e0b\u53d1', 'a delivered save says it was delivered');
+  // A save ends the edit, so the next one picks the srv again.
+  context.editMaclawsrvIdentity('public');
+  state.identityResult = { state: 'pending', last_error: 'connection refused' };
+  await context.saveMaclawsrvIdentity();
+  assert(toasts[toasts.length - 1].indexOf('\u8fd8\u6ca1\u63a5\u6536') !== -1, 'a pending save says the srv has not taken it');
+  context.editMaclawsrvIdentity('public');
+  state.identityResult = { state: 'failed', last_error: 'HTTP 409: env file is not set' };
+  await context.saveMaclawsrvIdentity();
+  assert(toasts[toasts.length - 1].indexOf('HTTP 409') !== -1, 'a refused save shows the reason the srv gave');
+  assert(toasts[toasts.length - 1].indexOf('\u5df2\u4fdd\u5b58') !== -1, 'a refused save says the change was saved');
+
+  const identityCallsBefore = calls.length;
+  context.adminProfile = function () { return { scope: 'global' }; };
+  await context.loadMaclawsrvIdentities();
+  await context.saveMaclawsrvIdentity();
+  await context.pushMaclawsrvIdentity('public');
+  assert(calls.length === identityCallsBefore, 'a global admin does not call the tenant identity route');
 
   console.log(passed + ' passed, ' + failed + ' failed');
   if (failed) process.exit(1);

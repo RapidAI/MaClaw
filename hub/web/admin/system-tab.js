@@ -1389,7 +1389,41 @@ const MACLAWSRV_I18N = {
     linksDeleted: 'Deleted',
     linksConfirmDelete: 'Delete {name}? Running cloud agents on it lose their connection immediately, and assignments that still point at it fail on the next creation.',
     linksDeleteFailed: 'Delete maclawsrv failed: {error}',
-    saveFailed: 'Save maclawsrv connection failed: {error}'
+    saveFailed: 'Save maclawsrv connection failed: {error}',
+    identityTitle: 'maclawsrv Hub identity',
+    identityHint: 'A maclawsrv that registers with this Hub is told the Hub address and the desktop token automatically. The list below shows what each one has; the address and the token can also be changed here.',
+    identityEmpty: 'No maclawsrv registered yet.',
+    identityHubUrlLabel: 'Hub address',
+    identityTokenLabel: 'Desktop token',
+    identityTokenHint: 'Leave blank to keep the saved token. The token is written to the srv and is never shown again.',
+    identityNodeTokenLabel: 'Take the token of a node',
+    identityNodeTokenNone: 'Do not copy a token',
+    identityNodeTokenHint: 'The Hub copies the token of a node that already registered. The token does not travel through the browser.',
+    identityRestartLabel: 'Restart the service after saving',
+    identitySave: 'Save and send',
+    identityCancel: 'Cancel',
+    identityEdit: 'Edit',
+    identityPush: 'Send',
+    identityReload: 'Reload',
+    identityStatePending: 'Waiting to be sent',
+    identityStateDelivered: 'Sent',
+    identityStateFailed: 'Refused',
+    identityTokenSet: 'Token saved',
+    identityTokenMissing: 'No token',
+    identityHubMissing: 'No Hub address',
+    identityReported: 'The srv reports',
+    identityKindPublic: 'Public connection',
+    identityKindNode: 'Node srv',
+    identityKindLink: 'srv link',
+    identitySaved: 'Saved and sent',
+    identitySavePending: 'Saved. This srv has not taken it yet; it is sent again while the srv stays unreachable.',
+    identitySaveFailed: 'Saved, but this srv did not take it: {error}',
+    identityPickFirst: 'Pick a maclawsrv first',
+    identityNeedUrl: 'Enter the Hub address',
+    identityBadUrl: 'The Hub address must start with http:// or https://',
+    identityConfirmPush: 'Send the Hub address and the token to {name} now?',
+    identityPushFailed: 'Sending the Hub identity failed: {error}',
+    identityLoadFailed: 'Reading the maclawsrv Hub identity failed: {error}'
   },
   zh: {
     title: 'maclawsrv \u63a5\u5165',
@@ -1433,7 +1467,41 @@ const MACLAWSRV_I18N = {
     linksDeleted: '\u5df2\u5220\u9664',
     linksConfirmDelete: '\u786e\u5b9a\u5220\u9664 {name}\uff1f\u5176\u4e0a\u6b63\u5728\u8fd0\u884c\u7684\u4e91\u7aef\u5b9e\u4f8b\u4f1a\u7acb\u5373\u5931\u8054\uff0c\u4ecd\u6307\u5411\u5b83\u7684\u5f00\u901a\u6307\u5b9a\u4e5f\u4f1a\u5728\u4e0b\u6b21\u521b\u5efa\u65f6\u62a5\u9519\u3002',
     linksDeleteFailed: '\u5220\u9664 maclawsrv \u5931\u8d25\uff1a{error}',
-    saveFailed: '\u4fdd\u5b58 maclawsrv \u63a5\u5165\u5931\u8d25\uff1a{error}'
+    saveFailed: '\u4fdd\u5b58 maclawsrv \u63a5\u5165\u5931\u8d25\uff1a{error}',
+    identityTitle: 'maclawsrv \u7684 Hub \u8eab\u4efd',
+    identityHint: '\u6ce8\u518c\u8fdb\u672c Hub \u7684 maclawsrv \u4f1a\u81ea\u52a8\u62ff\u5230 Hub \u5730\u5740\u548c\u684c\u9762\u4ee4\u724c\u3002\u4e0b\u9762\u5217\u51fa\u6bcf\u53f0 srv \u5f53\u524d\u7684\u72b6\u6001\uff0c\u5730\u5740\u548c\u4ee4\u724c\u4e5f\u53ef\u4ee5\u5728\u8fd9\u91cc\u4fee\u6539\u3002',
+    identityEmpty: '\u8fd8\u6ca1\u6709\u767b\u8bb0\u7684 maclawsrv\u3002',
+    identityHubUrlLabel: 'Hub \u5730\u5740',
+    identityTokenLabel: '\u684c\u9762\u4ee4\u724c',
+    identityTokenHint: '\u7559\u7a7a\u8868\u793a\u4fdd\u6301\u5df2\u4fdd\u5b58\u7684\u4ee4\u724c\u3002\u4ee4\u724c\u53ea\u5199\u5165 srv\uff0c\u4e0d\u4f1a\u518d\u663e\u793a\u51fa\u6765\u3002',
+    identityNodeTokenLabel: '\u53d6\u7528\u8282\u70b9\u7684\u4ee4\u724c',
+    identityNodeTokenNone: '\u4e0d\u590d\u5236\u4ee4\u724c',
+    identityNodeTokenHint: 'Hub \u76f4\u63a5\u590d\u5236\u5df2\u6ce8\u518c\u8282\u70b9\u7684\u4ee4\u724c\uff0c\u4ee4\u724c\u4e0d\u7ecf\u8fc7\u6d4f\u89c8\u5668\u3002',
+    identityRestartLabel: '\u4fdd\u5b58\u540e\u91cd\u542f\u670d\u52a1',
+    identitySave: '\u4fdd\u5b58\u5e76\u4e0b\u53d1',
+    identityCancel: '\u53d6\u6d88',
+    identityEdit: '\u7f16\u8f91',
+    identityPush: '\u4e0b\u53d1',
+    identityReload: '\u91cd\u65b0\u52a0\u8f7d',
+    identityStatePending: '\u5f85\u4e0b\u53d1',
+    identityStateDelivered: '\u5df2\u4e0b\u53d1',
+    identityStateFailed: '\u4e0b\u53d1\u5931\u8d25',
+    identityTokenSet: '\u4ee4\u724c\u5df2\u8bbe\u7f6e',
+    identityTokenMissing: '\u672a\u8bbe\u7f6e\u4ee4\u724c',
+    identityHubMissing: '\u672a\u8bbe\u7f6e Hub \u5730\u5740',
+    identityReported: '\u8fd9\u53f0 srv \u56de\u62a5',
+    identityKindPublic: '\u516c\u5171\u8fde\u63a5',
+    identityKindNode: '\u8282\u70b9 srv',
+    identityKindLink: 'srv \u94fe\u63a5',
+    identitySaved: '\u5df2\u4fdd\u5b58\u5e76\u4e0b\u53d1',
+    identitySavePending: '\u5df2\u4fdd\u5b58\uff0c\u8fd9\u53f0 srv \u8fd8\u6ca1\u63a5\u6536\uff0c\u8fde\u4e0d\u4e0a\u65f6\u4f1a\u7ee7\u7eed\u91cd\u8bd5\u3002',
+    identitySaveFailed: '\u5df2\u4fdd\u5b58\uff0c\u4f46\u8fd9\u53f0 srv \u6ca1\u63a5\u6536\uff1a{error}',
+    identityPickFirst: '\u8bf7\u5148\u9009\u62e9\u4e00\u53f0 maclawsrv',
+    identityNeedUrl: '\u8bf7\u586b\u5199 Hub \u5730\u5740',
+    identityBadUrl: 'Hub \u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934',
+    identityConfirmPush: '\u73b0\u5728\u628a Hub \u5730\u5740\u548c\u4ee4\u724c\u4e0b\u53d1\u7ed9 {name} \u5417\uff1f',
+    identityPushFailed: '\u4e0b\u53d1 Hub \u8eab\u4efd\u5931\u8d25\uff1a{error}',
+    identityLoadFailed: '\u8bfb\u53d6 maclawsrv Hub \u8eab\u4efd\u5931\u8d25\uff1a{error}'
   }
 };
 
@@ -1465,6 +1533,7 @@ function applyMaclawsrvI18n() {
   set('maclawsrvConnectionTestBtn', t.test);
   set('maclawsrvConnectionReloadBtn', t.reload);
   applyMaclawsrvLinksI18n();
+  applyMaclawsrvIdentityI18n();
 }
 
 function maclawsrvUrlOk(value) {
@@ -1490,6 +1559,7 @@ async function loadMaclawsrvConnection() {
     const t = maclawsrvText();
     if (status) status.textContent = data && data.admin_secret_set ? t.adminSet : t.adminMissing;
     renderMaclawsrvLinks(data && data.srv_links);
+    await loadMaclawsrvIdentities();
     return data;
   } catch (err) {
     const msg = maclawsrvText().loadFailed.replace('{error}', err.message);
@@ -1642,7 +1712,7 @@ function renderMaclawsrvLinks(links) {
     const id = String(link && link.id || '');
     const secret = link && link.admin_secret_set ? t.linksSecretSet : t.linksSecretMissing;
     const secretCls = link && link.admin_secret_set ? 'ok' : 'warn';
-    return '<div class="item" style="display:flex;align-items:center;gap:10px;padding:10px 12px">'
+    return '<div class="item" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px">'
       + '<div style="min-width:0;flex:1">'
       + '<div style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(maclawsrvLinkNameOf(link)) + '</div>'
       + '<div class="item-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(String(link && link.base_url || '')) + '</div>'
@@ -1727,5 +1797,246 @@ async function deleteMaclawsrvLink(id) {
   } catch (err) {
     const msg = t.linksDeleteFailed.replace('{error}', err.message);
     if (typeof showToast === 'function') showToast(msg, 'error');
+  }
+}
+
+// ---- maclawsrv Hub identity -------------------------------------------------
+// A maclawsrv that registers with this Hub is told the Hub address and the
+// desktop token automatically. The list shows what each one has, and the
+// address and the token can be changed here.
+//
+// The desktop token is write-only: it is written to the srv and never shown
+// again. A token of a node that already registered is copied by the Hub, so
+// it does not travel through the browser.
+
+let maclawsrvIdentityEditKey = '';
+let maclawsrvIdentityItems = [];
+
+function applyMaclawsrvIdentityI18n() {
+  if (!document.getElementById('maclawsrvIdentityCard')) return;
+  const t = maclawsrvText();
+  const set = function(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  set('maclawsrvIdentityTitle', t.identityTitle);
+  set('maclawsrvIdentityHint', t.identityHint);
+  set('maclawsrvIdentityHubUrlLabel', t.identityHubUrlLabel);
+  set('maclawsrvIdentityTokenLabel', t.identityTokenLabel);
+  set('maclawsrvIdentityTokenHint', t.identityTokenHint);
+  set('maclawsrvIdentityNodeTokenLabel', t.identityNodeTokenLabel);
+  set('maclawsrvIdentityNodeTokenHint', t.identityNodeTokenHint);
+  set('maclawsrvIdentityRestartLabel', t.identityRestartLabel);
+  set('maclawsrvIdentitySaveBtn', t.identitySave);
+  set('maclawsrvIdentityCancelBtn', t.identityCancel);
+  set('maclawsrvIdentityReloadBtn', t.identityReload);
+  const cancel = document.getElementById('maclawsrvIdentityCancelBtn');
+  if (cancel) cancel.classList.toggle('hidden', !maclawsrvIdentityEditKey);
+}
+
+// maclawsrvIdentityToast tells the operator what the save really did.
+// The Hub answers with the delivery state: the change is stored even when
+// the srv could not be reached, so a blanket "saved" would hide a delivery
+// that did not happen.
+function maclawsrvIdentityToast(data, t) {
+  if (typeof showToast !== 'function') return;
+  const state = String(data && data.state || '');
+  if (state === 'delivered') {
+    showToast(t.identitySaved, 'success');
+    return;
+  }
+  if (state === 'pending') {
+    showToast(t.identitySavePending, 'warn');
+    return;
+  }
+  if (state === 'failed') {
+    const reason = String(data && data.last_error || '') || t.identityStateFailed;
+    showToast(t.identitySaveFailed.replace('{error}', reason), 'error');
+    return;
+  }
+  // An older Hub answers without a state: the save itself is what matters.
+  showToast(t.identitySaved, 'success');
+}
+
+function maclawsrvIdentityName(item) {
+  const name = String(item && item.name || '').trim();
+  if (name) return name;
+  const kind = String(item && item.kind || '').trim();
+  const t = maclawsrvText();
+  if (kind === 'public') return t.identityKindPublic;
+  if (kind === 'node') return t.identityKindNode;
+  if (kind === 'link') return t.identityKindLink;
+  const base = String(item && item.base_url || '').trim();
+  const id = String(item && item.id || '').trim();
+  const key = String(item && item.key || '').trim();
+  return name || base || id || key;
+}
+
+function maclawsrvIdentityStateText(item) {
+  const t = maclawsrvText();
+  const state = String(item && item.state || '');
+  if (state === 'delivered') return t.identityStateDelivered;
+  if (state === 'failed') return t.identityStateFailed;
+  if (state === 'pending') return t.identityStatePending;
+  return t.identityHubMissing;
+}
+
+function maclawsrvIdentityStateClass(item) {
+  const state = String(item && item.state || '');
+  if (state === 'delivered') return 'ok';
+  if (state === 'failed') return 'danger';
+  return 'warn';
+}
+
+function renderMaclawsrvIdentities(items) {
+  const list = document.getElementById('maclawsrvIdentityList');
+  if (!list) return;
+  const t = maclawsrvText();
+  const rows = Array.isArray(items) ? items : [];
+  maclawsrvIdentityItems = rows;
+  if (maclawsrvIdentityEditKey && !rows.some(function (row) { return row && row.key === maclawsrvIdentityEditKey; })) {
+    cancelMaclawsrvIdentityEdit();
+  }
+  if (!rows.length) {
+    list.innerHTML = '<div class="item-meta">' + escapeHtml(t.identityEmpty) + '</div>';
+    return;
+  }
+  list.innerHTML = rows.map(function (row) {
+    const key = String(row && row.key || '');
+    const hub = String(row && row.hub_url || '');
+    const token = row && row.desktop_api_token_set ? t.identityTokenSet : t.identityTokenMissing;
+    const error = String(row && row.last_error || '');
+    const reported = String(row && row.reported_hub_url || '');
+    return '<div class="item" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px">'
+      + '<div style="min-width:0;flex:1">'
+      + '<div style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(maclawsrvIdentityName(row)) + '</div>'
+      + '<div class="item-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(String(row && row.base_url || '')) + '</div>'
+      + (error ? '<div class="item-meta" style="color:#b42318">' + escapeHtml(error) + '</div>' : '')
+      + (reported ? '<div class="item-meta">' + escapeHtml(t.identityReported + ': ' + reported) + '</div>' : '')
+      + '</div>'
+      + '<span class="badge ' + (hub ? 'ok' : 'warn') + '" style="text-transform:none;letter-spacing:0">' + escapeHtml(hub || t.identityHubMissing) + '</span>'
+      + '<span class="badge ' + (row && row.desktop_api_token_set ? 'ok' : 'warn') + '">' + escapeHtml(token) + '</span>'
+      + '<span class="badge ' + maclawsrvIdentityStateClass(row) + '" style="text-transform:none;letter-spacing:0">' + escapeHtml(maclawsrvIdentityStateText(row)) + '</span>'
+      + '<button type="button" class="btn-ghost" style="min-height:30px;height:30px;padding:0 10px;font-size:11px" onclick="pushMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityPush) + '</button>'
+      + '<button type="button" class="btn-ghost" style="min-height:30px;height:30px;padding:0 10px;font-size:11px" onclick="editMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityEdit) + '</button>'
+      + '</div>';
+  }).join('');
+}
+
+function fillMaclawsrvIdentityNodeOptions() {
+  const select = document.getElementById('maclawsrvIdentityNodeToken');
+  if (!select) return;
+  const t = maclawsrvText();
+  const rows = (maclawsrvIdentityItems || []).filter(function (item) {
+    return item && item.kind === 'node' && item.desktop_api_token_set;
+  });
+  let html = '<option value="">' + escapeHtml(t.identityNodeTokenNone) + '</option>';
+  rows.forEach(function (row) {
+    html += '<option value="' + escapeHtml(String(row.id || '')) + '">' + escapeHtml(maclawsrvIdentityName(row)) + '</option>';
+  });
+  select.innerHTML = html;
+}
+
+async function loadMaclawsrvIdentities() {
+  if (!canManageMaclawsrv()) return null;
+  applyMaclawsrvIdentityI18n();
+  const status = document.getElementById('maclawsrvIdentityStatus');
+  try {
+    const data = await api('/api/admin/bots/srv-identity');
+    const items = data && data.items ? data.items : [];
+    renderMaclawsrvIdentities(items);
+    if (status) status.textContent = '';
+    return items;
+  } catch (err) {
+    const msg = maclawsrvText().identityLoadFailed.replace('{error}', err.message);
+    if (status) status.textContent = msg;
+    if (typeof showToast === 'function') showToast(msg, 'error');
+    return null;
+  }
+}
+
+function editMaclawsrvIdentity(key) {
+  const row = (maclawsrvIdentityItems || []).filter(function (item) { return item && item.key === key; })[0];
+  if (!row) return;
+  maclawsrvIdentityEditKey = key;
+  const hub = document.getElementById('maclawsrvIdentityHubUrl');
+  const token = document.getElementById('maclawsrvIdentityToken');
+  const restart = document.getElementById('maclawsrvIdentityRestart');
+  if (hub) hub.value = row.hub_url || '';
+  if (token) token.value = '';
+  if (restart) restart.checked = false;
+  applyMaclawsrvIdentityI18n();
+  fillMaclawsrvIdentityNodeOptions();
+  if (hub) hub.focus();
+}
+
+function cancelMaclawsrvIdentityEdit() {
+  maclawsrvIdentityEditKey = '';
+  ['maclawsrvIdentityHubUrl', 'maclawsrvIdentityToken', 'maclawsrvIdentityNodeToken'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const restart = document.getElementById('maclawsrvIdentityRestart');
+  if (restart) restart.checked = false;
+  applyMaclawsrvIdentityI18n();
+}
+
+async function saveMaclawsrvIdentity() {
+  if (!canManageMaclawsrv()) return;
+  const t = maclawsrvText();
+  const key = maclawsrvIdentityEditKey;
+  if (!key) {
+    if (typeof showToast === 'function') showToast(t.identityPickFirst, 'error');
+    return;
+  }
+  const hubEl = document.getElementById('maclawsrvIdentityHubUrl');
+  const hub = String(hubEl && hubEl.value || '').trim().replace(/\/+$/, '');
+  if (!hub) {
+    if (typeof showToast === 'function') showToast(t.identityNeedUrl, 'error');
+    return;
+  }
+  if (!maclawsrvUrlOk(hub)) {
+    if (typeof showToast === 'function') showToast(t.identityBadUrl, 'error');
+    return;
+  }
+  const body = { key: key, hub_url: hub };
+  const tokenEl = document.getElementById('maclawsrvIdentityToken');
+  const token = String(tokenEl && tokenEl.value || '').trim();
+  if (token !== '') body.desktop_api_token = token;
+  const nodeEl = document.getElementById('maclawsrvIdentityNodeToken');
+  const node = String(nodeEl && nodeEl.value || '').trim();
+  if (node !== '') body.copy_token_from_node = node;
+  const restartEl = document.getElementById('maclawsrvIdentityRestart');
+  body.restart = !!(restartEl && restartEl.checked);
+  const button = document.getElementById('maclawsrvIdentitySaveBtn');
+  if (button) button.disabled = true;
+  try {
+    const data = await api('/api/admin/bots/srv-identity', { method: 'PUT', body: JSON.stringify(body) });
+    cancelMaclawsrvIdentityEdit();
+    await loadMaclawsrvIdentities();
+    maclawsrvIdentityToast(data, t);
+  } catch (err) {
+    const msg = t.identityPushFailed.replace('{error}', err.message);
+    if (typeof showToast === 'function') showToast(msg, 'error');
+    await loadMaclawsrvIdentities();
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function pushMaclawsrvIdentity(key) {
+  if (!canManageMaclawsrv()) return;
+  const t = maclawsrvText();
+  const row = (maclawsrvIdentityItems || []).filter(function (item) { return item && item.key === key; })[0];
+  if (!row) return;
+  if (!confirm(t.identityConfirmPush.replace('{name}', maclawsrvIdentityName(row)))) return;
+  try {
+    const data = await api('/api/admin/bots/srv-identity', { method: 'PUT', body: JSON.stringify({ key: key }) });
+    await loadMaclawsrvIdentities();
+    maclawsrvIdentityToast(data, t);
+  } catch (err) {
+    const msg = t.identityPushFailed.replace('{error}', err.message);
+    if (typeof showToast === 'function') showToast(msg, 'error');
+    await loadMaclawsrvIdentities();
   }
 }

@@ -3083,7 +3083,7 @@ token_secret=$(printf '%%s\n' "$decoded" | sed -n '2p')
 hub=$(printf '%%s\n' "$decoded" | sed -n '3p')
 envf="$d/.env"
 tmp=$(mktemp "$d/.env.XXXXXX") || exit 1
-seen_admin=0; seen_token=0; seen_http=0; seen_root=0; seen_hub=0; seen_insecure=0
+seen_admin=0; seen_token=0; seen_http=0; seen_root=0; seen_hub=0; seen_insecure=0; seen_env=0
 if [ -f "$envf" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -3093,6 +3093,7 @@ if [ -f "$envf" ]; then
       MACLAW_DATA_ROOT=*) printf 'MACLAW_DATA_ROOT=%%s\n' "$d/data"; seen_root=1 ;;
       MACLAW_HUB_URL=*) printf 'MACLAW_HUB_URL=%%s\n' "$hub"; seen_hub=1 ;;
       MACLAW_ALLOW_INSECURE_HTTP=*) printf 'MACLAW_ALLOW_INSECURE_HTTP=true\n'; seen_insecure=1 ;;
+      MACLAW_ENV_FILE=*) printf 'MACLAW_ENV_FILE=%%s\n' "$envf"; seen_env=1 ;;
       *) printf '%%s\n' "$line" ;;
     esac
   done < "$envf" > "$tmp"
@@ -3105,6 +3106,7 @@ fi
 [ "$seen_root" -eq 1 ] || printf 'MACLAW_DATA_ROOT=%%s\n' "$d/data" >> "$tmp"
 [ "$seen_hub" -eq 1 ] || printf 'MACLAW_HUB_URL=%%s\n' "$hub" >> "$tmp"
 [ "$seen_insecure" -eq 1 ] || printf 'MACLAW_ALLOW_INSECURE_HTTP=true\n' >> "$tmp"
+[ "$seen_env" -eq 1 ] || printf 'MACLAW_ENV_FILE=%%s\n' "$envf" >> "$tmp"
 chmod 600 "$tmp" || exit 1
 mv "$tmp" "$envf"
 `, shellQuote(dir), shellQuote(payload))
@@ -3120,11 +3122,12 @@ if ! tok=$(printf '%%s' "$b64" | base64 -d 2>/dev/null); then
 fi
 envf="$d/.env"
 tmp=$(mktemp "$d/.env.XXXXXX") || exit 1
-seen=0
+seen=0; seen_env=0
 if [ -f "$envf" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       MACLAW_DESKTOP_API_TOKEN=*) printf 'MACLAW_DESKTOP_API_TOKEN=%%s\n' "$tok"; seen=1 ;;
+      MACLAW_ENV_FILE=*) printf 'MACLAW_ENV_FILE=%%s\n' "$envf"; seen_env=1 ;;
       *) printf '%%s\n' "$line" ;;
     esac
   done < "$envf" > "$tmp"
@@ -3132,6 +3135,7 @@ else
   : > "$tmp"
 fi
 [ "$seen" -eq 1 ] || printf 'MACLAW_DESKTOP_API_TOKEN=%%s\n' "$tok" >> "$tmp"
+[ "$seen_env" -eq 1 ] || printf 'MACLAW_ENV_FILE=%%s\n' "$envf" >> "$tmp"
 chmod 600 "$tmp" || exit 1
 mv "$tmp" "$envf"
 cat > /etc/systemd/system/maclawsrv.service <<EOF

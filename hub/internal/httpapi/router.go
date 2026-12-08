@@ -432,6 +432,11 @@ func NewRouter(
 	mux.HandleFunc("POST /api/admin/bots/llm/vision", requireTenantAdmin(PostBotLLMVisionAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/srv-links", requireTenantAdmin(PutBotSrvLinkAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/bots/srv-links/{id}", requireTenantAdmin(DeleteBotSrvLinkAdminHandler(botSvc, adminAudit)))
+	// The Hub identity of every maclawsrv: the address it must call and
+	// the desktop token this Hub issued for it. The srv is named in the
+	// body or in the query, so this path stays clear of the {id} routes.
+	mux.HandleFunc("GET /api/admin/bots/srv-identity", requireTenantAdmin(GetBotSrvHubIdentityAdminHandler(botSvc)))
+	mux.HandleFunc("PUT /api/admin/bots/srv-identity", requireTenantAdmin(PutBotSrvHubIdentityAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("POST /api/admin/bots/connection/test", requireTenantAdmin(TestBotConnectionAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/grants", requireTenantAdmin(PostBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit)))
@@ -499,6 +504,14 @@ func NewRouter(
 	if edgenode.Enabled() {
 		edgeRegistry = edgenode.NewRegistry(system)
 		edgeBroker = edgenode.NewBroker(edgeRegistry)
+		// A node that enrolls with this Hub needs this Hub's own address:
+		// that is where its srv has to reach the desktop services.
+		edgeHubPublicBaseURL = func(ctx context.Context) string {
+			if centerSvc == nil {
+				return ""
+			}
+			return centerSvc.GetPublicBaseURL(ctx)
+		}
 		desktopPool.Nodes = func(ctx context.Context, tenantID, nodeID, target string) *http.Client {
 			if edgeBroker == nil {
 				return nil
@@ -551,6 +564,10 @@ func NewRouter(
 		}
 		edgeBroker.OnAttach = func(tenantID, nodeID string) {
 			botSvc.ReleaseNodeQueue(tenantID, nodeID)
+			// The node's srv may still be waiting for the Hub address and
+			// the desktop token this Hub issued at registration. The tunnel
+			// is up now, so the push can go through.
+			botSvc.PushPendingHubIdentity(context.Background(), tenantID, nodeID)
 		}
 		mux.HandleFunc("GET /api/v1/edge/link", GetEdgeLinkHandler(edgeRegistry, edgeBroker, botSvc, desktopPool))
 		mux.HandleFunc(edgeDesktopRelayPrefix+"{node}/{rest...}", EdgeDesktopRelayHandler(edgeRegistry, edgeBroker))

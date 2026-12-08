@@ -67,6 +67,8 @@ func (s *HTTPServer) registerAdminRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/admin/service-config/draft", s.withAdmin(s.handleClearAdminServiceConfigDraft))
 	s.mux.HandleFunc("POST /api/v1/admin/service-config/validate", s.withAdmin(s.handleValidateAdminServiceConfig))
 	s.mux.HandleFunc("POST /api/v1/admin/service-config/export-plan", s.withAdmin(s.handleExportAdminServiceConfigPlan))
+	s.mux.HandleFunc("GET /api/v1/admin/service-config/hub-identity", s.withAdmin(s.handleGetDesktopHubIdentity))
+	s.mux.HandleFunc("PUT /api/v1/admin/service-config/hub-identity", s.withAdmin(s.handlePutDesktopHubIdentity))
 	s.mux.HandleFunc("GET /api/v1/admin/client-config/schema", s.withAdmin(s.handleAdminGetClientConfigSchema))
 	s.mux.HandleFunc("GET /api/v1/admin/client-config/default", s.withAdmin(s.handleAdminGetDefaultClientConfig))
 	s.mux.HandleFunc("PUT /api/v1/admin/client-config/default", s.withAdmin(s.handleAdminUpdateDefaultClientConfig))

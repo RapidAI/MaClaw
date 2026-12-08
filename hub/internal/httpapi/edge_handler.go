@@ -25,7 +25,20 @@ import (
 var (
 	edgeRegistry *edgenode.Registry
 	edgeBroker   *edgenode.Broker
+	// edgeHubPublicBaseURL names this Hub to the nodes that enroll with
+	// it. The router sets it once the center service is up. It is the
+	// address a node's own srv has to call back on.
+	edgeHubPublicBaseURL func(ctx context.Context) string
 )
+
+// edgeHubIdentityURL is the address this Hub is reached on, or an empty
+// string when the Hub does not know its own public address yet.
+func edgeHubIdentityURL(ctx context.Context) string {
+	if edgeHubPublicBaseURL == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(edgeHubPublicBaseURL(ctx)), "/")
+}
 
 var edgeUpgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
@@ -540,6 +553,18 @@ func PostEdgeEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots 
 			// computerless one while still advertising a computer.
 			if attachErr == nil && bots != nil && in.HasDesktopd && strings.TrimSpace(node.OwnerUserID) != "" {
 				attachErr = bots.PinOwnerNode(r.Context(), node.TenantID, node.OwnerUserID, out.NodeID)
+			}
+			if attachErr == nil && bots != nil {
+				// The srv that just enrolled belongs to this Hub. Give it the
+				// address and the desktop token this Hub issued, so its
+				// desktop tools find their way back here. The push waits for
+				// the tunnel: the srv is reached through the node link, and
+				// that link only exists once the node connects.
+				if publicURL := edgeHubIdentityURL(r.Context()); publicURL != "" {
+					if identityErr := bots.SetNodeHubIdentity(r.Context(), node.TenantID, out.NodeID, publicURL, out.HubToken); identityErr != nil {
+						log.Printf("[edge] hub identity node=%s: %v", out.NodeID, identityErr)
+					}
+				}
 			}
 			if attachErr != nil {
 				abortEdgeEnroll(r.Context(), reg, pool, bots, out, in.HasDesktopd)
