@@ -2808,7 +2808,7 @@ function App() {
                 applyPreviewAutoOpenEnabled(previewAutoOpen.enabled);
             }
             const bootSoundEpoch = bootSoundEpochAtRead ?? bootIntroSoundEpochRef.current;
-            if (bootSoundEpoch === bootIntroSoundEpochRef.current && adoptBootIntroSoundValue((cfg as any).boot_intro_sound_enabled, bootIntroSoundDraftRef, serialNewestHasStarted(bootIntroSoundSaveQueue), setBootIntroSoundEnabled)) {
+            if (bootSoundEpoch === bootIntroSoundEpochRef.current && adoptBootIntroSoundValue(cfg.boot_intro_sound_enabled, bootIntroSoundDraftRef, serialNewestHasStarted(bootIntroSoundSaveQueue), setBootIntroSoundEnabled)) {
                 bootIntroSoundEpochRef.current += 1;
             }
             const tool = normalizeToolTab(cfg.active_tool);
