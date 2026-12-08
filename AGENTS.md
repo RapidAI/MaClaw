@@ -998,16 +998,17 @@ CodingAgentProcessTimeline）：
   `cappedThoughtAbsorbsGrowth` 恒为 false，外层 transcript 自己长高并跟随；
   `shouldIgnoreUserScrollIntent` 对正文上滑的滚轮判为「离开尾部」的真实
   意图（测试在 `assistantOutputScrollLogic.test.ts`）。
-- **工具行保持逐条**：不要把工具调用折叠成汇总计数行（这是刻意的 flat-list
-  设计）。编码轨迹的汇总行（`codingAgentProcessSummaryText`）**移到列表
-  末尾**作收尾信息，灰色 + 脑图标 + 紧跟文字的 `⌄`；点它仍然可以折叠/展开
-  整列（`data-process-open`）。
+- ~~**工具行保持逐条**~~：**已被 2026-12-08 推翻**，见文末「编码轨迹按模型轮次
+  分组」一节。现在编码轨迹是**按轮次分组 + 折叠聚合 + 展开明细**，不是
+  flat-list；普通聊天 / 群聊 / 文件助手里的思考正文样式不受影响，仍然是
+  上面的「标题静态 + 正文内联展开」。
 - **思考进行中展开、结束后自动折叠**：`useAssistantReasoningFold(live)` 的初值
   与阶段默认值都跟着 `live` 走 —— 思考/流式中展开，落定（思考结束、答案开始、
   下一轮开始）后自动折叠；手动点击在该阶段内保持，阶段再变化时回到阶段默认
   值。落定的思考正文**仍留在 DOM**（折叠分支在 `rendered.current` 为空时解析
   一次），所以标题可以随时点开。
-- **过程区是三层结构：目标行 → 过程（思考块 + 工具操作行）→ 统计汇总行**：
+- **过程区是两层结构：目标行 → 轮次组（目的句 + 聚合行 + 明细）**
+  （2026-12-08 改，旧的「目标行 → 过程 → 统计汇总行」三层写法作废）：
   - 目标行 `coding-agent-process-goal`：显示**用户自己那句原话**（2026-12-06
     用户定案），它在折叠区之外，折叠后仍然说明这轮在做什么。取值走
     `codingRoundGoalTexts`（`src/components/ai/codingRoundGoal.ts`）：一遍扫
@@ -5906,3 +5907,97 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   2026-12-08 复审按线上轨迹取证后改正：闸页**根本没有**被归成 `login_wall`，
   它是被归成「什么都没有」，模型因此反复导航，最后自己编出「请你登录」才变成登录墙。
   已修：`risk_gate` wall（见上一节）。
+
+## 编码轨迹按模型轮次分组 (guiapp, 2026-12-08)
+
+用户按 MiniMax Code 截图重新定案了编码轨迹的形状（**只改编码轨迹两个调用点**：
+`AIAssistantPanel.tsx` 与 `remoteAssistantChatNodes.tsx`，两者共用
+`CodingAgentProcessTimeline`；群聊 / 文件助手 / 普通聊天的思考过程样式不动）。
+**这一节推翻了 2026-12-05 的 flat-list 定案**（工具行逐条 + 汇总行收尾）——
+那一节里的「工具行保持逐条」与「三层结构」两条已标注作废。
+
+- **一轮 = 模型的一轮**：一次 assistant 回复 + 它调用的工具。后端给每条 coding
+  event 打三个新字段（`guiapp/coding_agent_event.go`，加法式，老客户端忽略即可）：
+  - `round`：模型轮次号（`codingSubAgentCallbacks.currentRound`，由
+    `OnAssistantResponse` 用**单调计数器** `codingSetCurrentRound(codingCurrentRound() + 1)`
+    自增 —— **不要**用 loop 的 iteration：loop 会回退 iteration，同号会把两轮并成一轮
+    （2026-12-08 复审修）；
+  - `start_line` / `end_line`：读工具看的行窗口（`codingToolEventLineRange`：
+    参数里的 `start_line`/`lines`/`end_line`，以及结果里的
+    `(lines 100-219 of 500)` / `showing 100-219` 标记，**结果里的窗口优先**）；
+  - `model`：顾问模型名（只有顾问有）。
+- **目的句（每轮上方那句白色加粗）**：模型在调工具前说的那句话。后端在
+  **有工具调用**时用 `compactCodingAssistantNote` 裁成一句（160 字上限，丢掉
+  `## 报告`、思考哨兵、工具 JSON），发 `assistant_note` 事件
+  （`emitAssistantNoteEvent`）。**最终答案不发**（没有工具调用，它属于答案气泡）。
+  模型不吐这句时前端就没有这一行 —— 优雅降级，不要为了凑格式编一句。
+- **只有带 `round` 的 `assistant_note` 才是目的句**（2026-12-08 复审修）：
+  宿主也用 `assistant_note` 发阶段提示（写入等待、并行 worktree、验收检查），
+  这些**没有 round**。若把它们当目的句：一句话会被拆成三段、凭空开出三个轮、
+  还穿上白色加粗样式。现在无 round 的进 `pendingNotes`，作为灰色注记行
+  （`kind:"phase"`，样式 `caps-process-note-line--phase`）随下一轮（或最后一轮）
+  落地，空文本直接丢弃。
+- **聚合行**（每轮一行，灰色，可点开）：`思考 3 次, 查看 6 个文件, 修改 1 个文件,
+  执行 6 条命令, 搜索 2 次, 使用 1 个工具`（逗号 + 空格）。文件**按去重计数**
+  （同一个文件读三次算 1 个文件）。折叠时**不画 chevron**，展开时才画 `⌄`。
+- **明细行**（展开后）：`已读取文件 📄 perfReporting.ts (100~219)`、
+  `已在 📄 AGENTS.md 中搜索"^#+ .*性能"`、`已查找文件 "guiapp/…/visibleInterval.ts"`、
+  `已执行 go test ./...`。文件仍可点开预览，失败行下面仍显示诊断。
+- **顾问标识**：`📡 已咨询顾问 · MiniMax-M4`。顾问事件复用 `tool_finished`、
+  不新增事件 kind —— **判定依据是工具名 `Advisor`**（**不是** `model` 字段非空：
+  那样任何带 model 的行都会被吞成标识、整行内容消失；2026-12-08 复审修），
+  `model` 只提供显示名；`codingAgentProcessKind` 里 `case "Advisor": return "advisor"`；
+  图标是新增的 `CodingAgentProcessIcon kind="advisor"`（广播形）。
+  顾问调用**失败**时后端撤回 model（`codingAdvisorForgetModel`），该行退回普通
+  工具行（显示「顾问未复核：…」），不留「已咨询顾问」标识。
+  **失败的顾问咨询在明细里也是普通工具行**（标签「已调用工具」，不是「已咨询顾问」）：
+  一行字同时说「已咨询顾问」和「顾问未复核」是自相矛盾的。
+  （`codingProcessAdvisorCallFailed`：工具名是 Advisor 但**没有 model** → 失败。）
+- **行窗口标记的解析**（2026-12-08 复审修）：结果里的标记头部是 `N-M`
+  （`(lines 100-219 of 500)`），**不是**纯数字 —— 只按纯数字解析会让这段标记永远
+  解析不出来，trail 显示的是请求窗口而不是工具真看过的窗口。现在头部非数字时按
+  `-` 切成两段分别解析（并按 `cut` 截断），**结果窗口优先于请求窗口**。
+- **行窗口标记要认中文**（2026-12-08 第二轮复审修）：读工具按用户语言回答
+  （`corelib/agent/filetool/read.go` 的 `deps.isZh()`），中文标记是
+  `显示第 100-219 行` / `(第 100-219 行，共 219 行)`，**只认英文标记等于没修**
+  —— 本产品默认中文，轨迹会一直显示请求窗口而不是工具真看过的窗口。
+  现在 `codingToolResultLineWindowMarkers` 同时收录中英两套标记
+  （顺序有讲究：更具体的先试），另外还认两种**尾部读取**
+  （`offset`：`跳过前 7 行，显示最后 3 行，共 10 行` → 窗口 `8~10`）和
+  **编号页头**（`Read file x, lines 100-219`）。结束行号用「前导数字」解析
+  （`codingToolResultLeadingNumber`），不再要求整段都是数字 —— 否则
+  `Read file x, lines 100-219\n100: body` 的结束行会解析不出来。
+- **git_diff 不计入「修改 N 个文件」**（2026-12-08 复审修，沿用旧 flat-list 的
+  排除口径）：它只是查看差异。计数时跳过工具名为 `Diff` 的行，明细标签改成
+  「已查看差异」。
+- **分组边界是模型轮次号**，不是任务 id：`buildCodingProcessRounds` 里
+  `roundContinues` 判「事件是否属于当前轮」时，先比轮次号，再比任务 id（两个
+  任务同号才分开）。**没有轮次号的行归入当前轮**（session 轮的工具行），
+  **缺 task_id 的事件也要归当前轮** —— 用任务 id 当边界会把一轮拆成两轮。
+- **顾问事件的坑**：顾问事件也是那一轮的工具，它必须**取走待归的思考行**
+  （`takePending`）；否则下一轮会继承这一轮的思考、把它算成自己的
+  （2026-12-08 实测：轮次顺序错位，聚合行串轮）。
+- **思考行仍按 2026-12-05 的定案**：正文内联展开、进行中展开、落定自动折叠，
+  留在轮次组内（折叠的轮次也保留思考行）。**目的句与思考行是两回事**：前者是
+  模型说给读者听的目的，后者是模型的思考过程。
+- **开合状态每轮独立**：读者手动开合优先（`userOpen`）；自动展开只保留**当前轮**
+  （`autoOpenKey`）—— 新轮接管时旧轮自动折叠，否则长回合结束会变成一堵明细墙，
+  与期望图「只有当前轮展开」相反（2026-12-08 复审修）。落定后最后一轮**保持**展开
+  （同一个挂载实例内，`autoOpenKey` 留着上一轮的值）；**重新打开历史记录时全部折叠**
+  （新挂载、`autoOpenKey` 为空），读者点开即可。其它轮默认折叠。`data-process-open` 的含义从「整列是否展开」变成「**是否有轮展开**」。
+- **性能**（2026-12-08 复审优化）：每轮的聚合文案与计数用 `React.useMemo` 缓存，
+  折叠的轮次**不构建明细行**（`codingAgentRoundDetailRows` 只在展开时算）。
+- **实时前缀**（2026-12-08 第二轮复审优化）：聚合行开头那句「正在…」按种类说话
+  （`codingAgentProcessLivePrefix`），顾问调用单独一条
+  （`正在咨询顾问`）—— 顾问是第二个模型，等它的时候不该只写「正在调用工具」。
+- **React key 取该轮首行的 item id**（目的行用它自己的 id）：否则 trail 增长时
+  轮次被重建，思考行会重挂载、折叠状态丢失。
+- **预览页**：`guiapp/frontend/thinking-process-preview.html` +
+  `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色）。
+  数据用真实形态：每条事件带 `round`、读行带 `start_line`/`end_line`、
+  顾问事件带 `model`。
+- **测试**：`guiapp/coding_process_round_test.go`（目的句 / 轮次号 / 行窗口 /
+  顾问模型）、`src/components/ai/__tests__/codingProcessRounds.test.ts`
+  （分组与文案的纯函数）。复审期补的回归用例：阶段注记不当目的句、同一句话的两轮
+  不被合并（`repeated` 短路已删）、顾问按工具名判定、结果行窗口优先于请求窗口、
+  下一轮开始时上一轮自动折叠、git_diff 不计入修改文件数。

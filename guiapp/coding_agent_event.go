@@ -34,6 +34,15 @@ type CodingAgentEvent struct {
 	Added       int                     `json:"added,omitempty"`
 	Removed     int                     `json:"removed,omitempty"`
 	FileChanges []CodingAgentFileChange `json:"file_changes,omitempty"`
+	// Round is the model round that produced this event. The frontend groups
+	// the trail by round so one aggregate line can name one round's work.
+	Round int `json:"round,omitempty"`
+	// StartLine and EndLine are the 1-based line window a read tool looked
+	// at. Zero means the tool did not name a window.
+	StartLine int `json:"start_line,omitempty"`
+	EndLine   int `json:"end_line,omitempty"`
+	// Model names the model a call ran on. The advisor marker shows it.
+	Model string `json:"model,omitempty"`
 }
 
 // CodingAgentFileChange is one row in the OpenCode-style changed-file table.
@@ -121,6 +130,10 @@ type codingAgentEventPayload struct {
 	Added       *int                    `json:"added,omitempty"`
 	Removed     *int                    `json:"removed,omitempty"`
 	FileChanges []CodingAgentFileChange `json:"file_changes,omitempty"`
+	Round       int                     `json:"round,omitempty"`
+	StartLine   int                     `json:"start_line,omitempty"`
+	EndLine     int                     `json:"end_line,omitempty"`
+	Model       string                  `json:"model,omitempty"`
 }
 
 func codingAgentEventWire(event CodingAgentEvent) codingAgentEventPayload {
@@ -142,6 +155,10 @@ func codingAgentEventWire(event CodingAgentEvent) codingAgentEventPayload {
 		Summary:     event.Summary,
 		Files:       event.Files,
 		FileChanges: event.FileChanges,
+		Round:       event.Round,
+		StartLine:   event.StartLine,
+		EndLine:     event.EndLine,
+		Model:       event.Model,
 	}
 	if event.Added > 0 || event.Removed > 0 || len(event.FileChanges) > 0 {
 		added := event.Added

@@ -2546,12 +2546,15 @@ describe('CodingAgentProgressStatus', () => {
                 lastThinkingIndex={-1}
             />,
         );
-        // The rows are listed by default; the summary line closes the trail.
+        // The round folds into one aggregate line; its rows stay closed
+        // until the reader opens them.
+        const summary = screen.getByTestId('coding-agent-round-summary');
+        expect(summary.textContent).toContain('修改');
+        expect(screen.queryByTestId('coding-agent-process-detail')).toBeNull();
+        fireEvent.click(summary);
 
-        const lines = screen.getAllByTestId('coding-agent-tool-line');
+        const lines = screen.getAllByTestId('coding-agent-process-detail');
         const text = lines.map((line) => line.textContent || '').join('\n');
-        expect(lines).toHaveLength(5);
-        expect(text.split('src/a.go').length - 1).toBe(2);
         expect(text).toContain('src/b.go');
         expect(text).toContain('src/c.go');
         expect(text).toContain('src/d.go');
@@ -2561,8 +2564,8 @@ describe('CodingAgentProgressStatus', () => {
         expect(running).toHaveLength(1);
         expect(running[0].querySelector('[data-testid="coding-agent-process-live-dot"]')).toBeTruthy();
         expect(screen.getByTestId('coding-agent-file-changes').getAttribute('aria-label')).toBe('1 个文件已更改');
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('已编辑了 5 个文件');
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).not.toContain('已编辑了 9');
+        expect(summary.textContent).toContain('修改 4 个文件');
+        expect(summary.textContent).not.toContain('9');
     });
 
     it('shows a failed diff check as a note and omits a passed one', () => {
@@ -2622,7 +2625,9 @@ describe('CodingAgentProgressStatus', () => {
             />,
         );
 
-        const lines = screen.getAllByTestId('coding-agent-tool-line');
+        fireEvent.click(screen.getByTestId('coding-agent-round-summary'));
+
+        const lines = screen.getAllByTestId('coding-agent-process-detail');
         expect(lines).toHaveLength(1);
         expect(lines[0].textContent).toContain('src/a.go');
         expect(screen.queryByText('git diff checked')).toBeNull();
@@ -2633,8 +2638,8 @@ describe('CodingAgentProgressStatus', () => {
         expect(codingProcessDiffCheckDisplay('git diff self-check did not complete', 'en')).toBe('Diff self-check did not complete');
         expect(codingProcessDiffCheckDisplay('git diff self-check did not complete', 'zh-Hant')).toBe('差異自檢未完成');
         expect(screen.getByTestId('coding-agent-file-changes').getAttribute('aria-label')).toBe('1 个文件已更改');
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('已编辑了 1 个文件');
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).not.toContain('已编辑了 2');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('修改 1 个文件');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).not.toContain('修改 2');
         expect(screen.getByTestId('coding-agent-thought').textContent).toContain('· 5.0s');
     });
 
@@ -2677,7 +2682,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(answerThoughtOnly).not.toContain('正在思考');
     });
 
-    it('collapses the process list from the summary line', () => {
+    it('collapses the round rows from the aggregate line', () => {
         const { getByTestId, queryByTestId } = render(
             <CodingAgentProcessTimeline
                 items={[{
@@ -2693,20 +2698,17 @@ describe('CodingAgentProgressStatus', () => {
                 live
             />,
         );
-        const summary = getByTestId('coding-agent-process-summary');
-        const feed = getByTestId('coding-agent-progress');
-        expect(feed.className).toContain('caps-process-feed');
-        expect(feed.style.margin).toBe('0px');
+        const summary = getByTestId('coding-agent-round-summary');
         expect(summary.textContent).toContain('正在运行命令');
-        expect(summary.textContent).toContain('已运行了 1 条命令');
+        expect(summary.textContent).toContain('执行 1 条命令');
         expect(summary.getAttribute('aria-expanded')).toBe('true');
-        expect(getByTestId('coding-agent-tool-line').textContent).toContain('go test');
+        expect(getByTestId('coding-agent-process-detail').textContent).toContain('go test');
         fireEvent.click(summary);
         expect(summary.getAttribute('aria-expanded')).toBe('false');
-        expect(queryByTestId('coding-agent-tool-line')).toBeNull();
+        expect(queryByTestId('coding-agent-process-detail')).toBeNull();
     });
 
-    it('keeps the process list open while the turn is in flight and after it settles', () => {
+    it('keeps the round rows open while the turn is in flight and after it settles', () => {
         const items = [{
             id: 'run-1',
             sequence: 1,
@@ -2723,17 +2725,48 @@ describe('CodingAgentProgressStatus', () => {
         const { rerender } = render(<CodingAgentProcessTimeline {...props} live />);
         const timeline = screen.getByTestId('coding-agent-interleaved-timeline');
         expect(timeline.getAttribute('data-process-open')).toBe('true');
-        expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
+        expect(screen.getByTestId('coding-agent-process-detail').textContent).toContain('go test');
 
-        // A settled turn keeps its rows. The summary line is the closing
-        // information, not a switch that hides the process.
+        // A settled turn keeps its rows. The aggregate line is the round's
+        // header, not a switch that hides the process.
         rerender(<CodingAgentProcessTimeline {...props} live={false} />);
         expect(timeline.getAttribute('data-process-open')).toBe('true');
-        expect(screen.getByTestId('coding-agent-process-summary').getAttribute('aria-expanded')).toBe('true');
-        expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
+        expect(screen.getByTestId('coding-agent-round-summary').getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByTestId('coding-agent-process-detail').textContent).toContain('go test');
     });
 
-    it('starts a finished turn with the process list open', () => {
+    it('folds the previous round when the next one starts', () => {
+        // The trail reads as a sequence of rounds: only the round in flight
+        // is open. A long turn must not end as a wall of detail rows.
+        const round1 = {
+            id: 'r1',
+            sequence: 1,
+            kind: 'progress' as const,
+            content: 'Coding Agent Event: {"agent":"coding","event":"tool_finished","phase":"running","round":1,"detail":"bash","outcome":"success","command":"go test"}',
+            timestamp: 1_000,
+        };
+        const round2 = {
+            id: 'r2',
+            sequence: 2,
+            kind: 'progress' as const,
+            content: 'Coding Agent Event: {"agent":"coding","event":"tool_finished","phase":"running","round":2,"detail":"bash","outcome":"success","command":"go build"}',
+            timestamp: 2_000,
+        };
+        const props = {
+            theme: { text: '#111827', fieldLabel: '#6b7280' } as never,
+            lang: 'zh-Hans',
+            lastThinkingIndex: -1,
+        };
+        const { rerender } = render(<CodingAgentProcessTimeline {...props} items={[round1]} live />);
+        expect(screen.getAllByTestId('coding-agent-process-detail')).toHaveLength(1);
+
+        rerender(<CodingAgentProcessTimeline {...props} items={[round1, round2]} live />);
+        const details = screen.getAllByTestId('coding-agent-process-detail');
+        expect(details).toHaveLength(1);
+        expect(details[0].textContent).toContain('go build');
+    });
+
+    it('starts a finished turn with the round rows folded', () => {
         render(
             <CodingAgentProcessTimeline
                 items={[{
@@ -2748,9 +2781,9 @@ describe('CodingAgentProgressStatus', () => {
                 lastThinkingIndex={-1}
             />,
         );
-        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('已运行了 1 条命令');
-        expect(screen.getByTestId('coding-agent-tool-line').textContent).toContain('go test');
+        expect(screen.getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('false');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('执行 1 条命令');
+        expect(screen.queryByTestId('coding-agent-process-detail')).toBeNull();
     });
 
     it('counts the tool rows no named bucket covers', () => {
@@ -2770,9 +2803,9 @@ describe('CodingAgentProgressStatus', () => {
                 lastThinkingIndex={-1}
             />,
         );
-        const summary = screen.getByTestId('coding-agent-process-summary').textContent || '';
-        expect(summary).toContain('已运行了 1 条命令');
-        expect(summary).toContain('已执行了 3 个操作');
+        const summary = screen.getByTestId('coding-agent-round-summary').textContent || '';
+        expect(summary).toContain('执行 1 条命令');
+        expect(summary).toContain('使用 3 个工具');
     });
 
     it('names the goal of the round above the process rows', () => {
@@ -2874,7 +2907,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(screen.getByTestId('coding-agent-process-goal').textContent).toContain('Fix the scanner CLI');
     });
 
-    it('lists a session tool row in the trail and counts it in the closing summary', () => {
+    it('lists a session tool row behind the aggregate line and counts it there', () => {
         render(
             <CodingAgentProcessTimeline
                 items={[
@@ -2905,17 +2938,19 @@ describe('CodingAgentProgressStatus', () => {
                 lastThinkingIndex={-1}
             />,
         );
-        const rows = screen.getAllByTestId('coding-agent-tool-row');
+        const summary = screen.getByTestId('coding-agent-round-summary');
+        expect(summary.textContent).toContain('执行 1 条命令');
+        expect(summary.textContent).toContain('查看 1 个文件');
+        expect(summary.textContent).toContain('修改 1 个文件');
+
+        fireEvent.click(summary);
+        const rows = screen.getAllByTestId('coding-agent-process-detail');
         expect(rows).toHaveLength(3);
         expect(rows[0].getAttribute('data-process-kind')).toBe('run');
         expect(rows[0].textContent).toContain('go test ./...');
         expect(rows[1].getAttribute('data-process-kind')).toBe('read');
         expect(rows[1].textContent).toContain('src/main.go');
         expect(rows[2].getAttribute('data-process-kind')).toBe('edit');
-        const summary = screen.getByTestId('coding-agent-process-summary');
-        expect(summary.textContent).toContain('已运行了 1 条命令');
-        expect(summary.textContent).toContain('已读取了 1 个文件');
-        expect(summary.textContent).toContain('已编辑了 1 个文件');
     });
 
     it('marks the newest session tool row as running while the round is in flight', () => {
@@ -2947,7 +2982,7 @@ describe('CodingAgentProgressStatus', () => {
         );
         // The trail owns the tool rows, so the running mark belongs on the
         // newest one instead of on a second copy in the bubble.
-        const rows = screen.getAllByTestId('coding-agent-tool-row');
+        const rows = screen.getAllByTestId('coding-agent-process-detail');
         expect(rows[0].getAttribute('data-running')).toBe(null);
         expect(rows[1].getAttribute('data-running')).toBe('true');
         expect(screen.getAllByTestId('coding-agent-process-live-dot')).toHaveLength(1);
@@ -2971,7 +3006,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(summary).toContain('已运行了 1 条命令');
     });
 
-    it('names the summary thinking only while that thought is the live step', () => {
+    it('names the live step on the aggregate line only while that thought is live', () => {
         const now = Date.now();
         const thought = {
             id: 'think-1',
@@ -2990,15 +3025,15 @@ describe('CodingAgentProgressStatus', () => {
         const { rerender } = render(
             <CodingAgentProcessTimeline {...props} lastThinkingIndex={-1} />,
         );
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).not.toContain('正在思考');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).not.toContain('正在思考');
         rerender(
             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在思考" />,
         );
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).toContain('正在思考');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在思考');
         rerender(
             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在调用工具" />,
         );
-        expect(screen.getByTestId('coding-agent-process-summary').textContent).not.toContain('正在思考');
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).not.toContain('正在思考');
     });
 
     it('does not let a blank thought rename the live summary', () => {
@@ -3020,7 +3055,7 @@ describe('CodingAgentProgressStatus', () => {
                 live
             />,
         );
-        const summary = screen.getByTestId('coding-agent-process-summary');
+        const summary = screen.getByTestId('coding-agent-round-summary');
         expect(summary.textContent).toContain('正在运行命令');
         expect(summary.textContent).not.toContain('正在思考');
         expect(screen.queryByTestId('coding-agent-thought')).toBeNull();
@@ -3059,11 +3094,9 @@ describe('CodingAgentProgressStatus', () => {
         expect(thoughtSummary?.querySelector('[data-process-icon="brain"]')).toBeTruthy();
         expect(thought.textContent).toContain('· 12s');
         expect(thought.textContent).not.toContain('39s');
-        const summary = screen.getByTestId('coding-agent-process-summary');
-        expect(summary.textContent).toContain('已运行了 1 条命令');
-        expect(summary.textContent).toContain('39s');
-        expect(summary.querySelector('.caps-process-summary-time')?.textContent).toContain('39s');
-        expect(summary.querySelector('.caps-process-summary-text')?.textContent).not.toContain('39s');
+        const summary = screen.getByTestId('coding-agent-round-summary');
+        expect(summary.textContent).toContain('执行 1 条命令');
+        expect(summary.textContent).not.toContain('39s');
     });
 
     it('keeps a critical completed tool failure expanded', () => {

@@ -4151,6 +4151,9 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 .caps-process-item { min-width: 0; max-width: 100%; }
 .caps-process-note-line { margin: 0; padding: 0 2px 0 26px; font-size: 13px; line-height: 28px; }
 .caps-process-note-line--failed { color: #a16207; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A phase note (a writer wait, an acceptance check): the host said it, not
+   the model. It stays muted so it does not read as the round's purpose. */
+.caps-process-note-line--phase { color: var(--theme-text-muted, #5b6b80); white-space: pre-wrap; overflow-wrap: anywhere; }
 [data-ai-theme='dark'] .caps-process-note-line--failed { color: #e0b253; }
 .caps-file-head-row { margin-bottom: 4px; }
 .caps-process-files { margin: 0; padding: 0; border: none; border-radius: 0; background: transparent; box-shadow: none; }

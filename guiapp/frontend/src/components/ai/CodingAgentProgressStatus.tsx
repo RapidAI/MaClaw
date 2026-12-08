@@ -108,6 +108,17 @@ export interface CodingAgentProgress {
      */
     visualPreview?: { id: string; page: string };
     fileChanges?: CodingAgentFileChange[];
+    /**
+     * The model round that produced this event. The trail groups the rows by
+     * round so one aggregate line can name one round's work.
+     */
+    round?: number;
+    /** 1-based first line a read looked at. */
+    startLine?: number;
+    /** 1-based last line a read looked at. */
+    endLine?: number;
+    /** The model a call ran on. The advisor marker shows it. */
+    model?: string;
 }
 
 export interface CodingAgentFileChange {
@@ -239,6 +250,10 @@ export function normalizeCodingAgentProgress(progress: CodingAgentProgress): Cod
         revision: normalizeCodingAgentOptionalText(progress.revision),
         ...(codingAgentVisualPreview(progress.visualPreview) ? { visualPreview: codingAgentVisualPreview(progress.visualPreview) } : {}),
         fileChanges: normalizeCodingAgentFileChanges(progress.fileChanges),
+        round: Number.isFinite(progress.round) && progress.round !== undefined && progress.round > 0 ? Math.trunc(progress.round) : undefined,
+        startLine: Number.isFinite(progress.startLine) && progress.startLine !== undefined && progress.startLine > 0 ? Math.trunc(progress.startLine) : undefined,
+        endLine: Number.isFinite(progress.endLine) && progress.endLine !== undefined && progress.endLine > 0 ? Math.trunc(progress.endLine) : undefined,
+        model: normalizeCodingAgentOptionalText(progress.model),
     };
 }
 
@@ -783,6 +798,10 @@ export function parseCodingAgentEventProgress(content: string): CodingAgentProgr
             timestamp: typeof raw.ts === "string" ? raw.ts : typeof raw.timestamp === "string" ? raw.timestamp : "",
             durationMs: typeof raw.duration_ms === "number" ? raw.duration_ms : typeof raw.durationMs === "number" ? raw.durationMs : undefined,
             count: typeof raw.count === "number" ? raw.count : undefined,
+            round: typeof raw.round === "number" ? raw.round : undefined,
+            startLine: typeof raw.start_line === "number" ? raw.start_line : typeof raw.startLine === "number" ? raw.startLine : undefined,
+            endLine: typeof raw.end_line === "number" ? raw.end_line : typeof raw.endLine === "number" ? raw.endLine : undefined,
+            model: typeof raw.model === "string" ? raw.model : undefined,
             files,
             added: typeof raw.added === "number" ? raw.added : undefined,
             removed: typeof raw.removed === "number" ? raw.removed : undefined,
@@ -1549,7 +1568,7 @@ export function codingAgentUiIsDark(isDark?: boolean): boolean {
 }
 
 /** True while a tool (or pure task status) is still in-flight — not finished outcomes. */
-function codingAgentLineIsRunning(progress: CodingAgentProgress): boolean {
+export function codingAgentLineIsRunning(progress: CodingAgentProgress): boolean {
     const event = (progress.event || "").trim().toLowerCase();
     if (event === "tool_started") return true;
     if (event === "tool_finished" || event === "assistant_note" || event.endsWith("_summary") || event === "diff_check" || event === "diff_summary" || event === "diff_updated") {
@@ -1765,7 +1784,7 @@ function CodingAgentFileChangeStat({
     );
 }
 
-function CodingAgentFileChangeTable({
+export function CodingAgentFileChangeTable({
     progress,
     rows,
     t,
@@ -2003,6 +2022,9 @@ export function codingAgentProcessKind(progress: CodingAgentProgress): CodingAge
         case "Explore": return "explore";
         case "Todo": return "todo";
         case "Agent": return "agent";
+        // The advisor is the review-slot model: it is a consultation, not a
+        // workspace tool.
+        case "Advisor": return "advisor";
         default: return "other";
     }
 }
@@ -2024,7 +2046,7 @@ export function codingAgentProcessVerb(kind: CodingAgentProcessKind, lang: strin
     }
 }
 
-function codingAgentProcessLivePrefix(kind: CodingAgentProcessKind, lang: string): string {
+export function codingAgentProcessLivePrefix(kind: CodingAgentProcessKind, lang: string): string {
     switch (kind) {
         case "think": return localizeText(lang, "Thinking", "正在思考", "正在思考");
         case "search": return localizeText(lang, "Searching", "正在搜索", "正在搜尋");
@@ -2036,6 +2058,9 @@ function codingAgentProcessLivePrefix(kind: CodingAgentProcessKind, lang: string
         case "explore": return localizeText(lang, "Exploring", "正在探索", "正在探索");
         case "todo": return localizeText(lang, "Updating todos", "正在更新待办", "正在更新待辦");
         case "agent": return localizeText(lang, "Delegating", "正在委派任务", "正在委派任務");
+        // The advisor call is a second model, and it is slow: the reader
+        // should see the turn waiting on the advisor, not on "a tool".
+        case "advisor": return localizeText(lang, "Consulting advisor", "正在咨询顾问", "正在諮詢顧問");
         default: return localizeText(lang, "Calling tool", "正在调用工具", "正在呼叫工具");
     }
 }

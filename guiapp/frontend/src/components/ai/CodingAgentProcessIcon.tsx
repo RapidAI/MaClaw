@@ -5,7 +5,7 @@ import React from "react";
  * `find` is a file lookup (glob / list), distinct from content `search`.
  * `todo` is a checklist write. `agent` is a delegated child agent.
  */
-export type CodingAgentProcessKind = "think" | "brain" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "other";
+export type CodingAgentProcessKind = "think" | "brain" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "advisor" | "other";
 
 const svgProps = {
     width: 16,
@@ -127,6 +127,18 @@ function iconPaths(kind: CodingAgentProcessKind): React.ReactNode {
                     <path d="M4.35 4.45 L6.7 6.75" />
                     <path d="M11.65 4.45 L9.3 6.75" />
                     <path d="M8 9.55 V11.7" />
+                </>
+            );
+        case "advisor":
+            // A radio tower with two arcs per side: the mark the reference
+            // style puts in front of "已咨询顾问 · M4".
+            return (
+                <>
+                    <circle cx="8" cy="8" r="1.35" />
+                    <path d="M6.25 9.75 A2.4 2.4 0 0 1 6.25 6.25" />
+                    <path d="M9.75 6.25 A2.4 2.4 0 0 1 9.75 9.75" />
+                    <path d="M4.7 11.3 A4.7 4.7 0 0 1 4.7 4.7" />
+                    <path d="M11.3 4.7 A4.7 4.7 0 0 1 11.3 11.3" />
                 </>
             );
         default:

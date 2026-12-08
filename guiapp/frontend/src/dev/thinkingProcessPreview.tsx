@@ -128,6 +128,266 @@ const trail: CodingAgentTimelineItem[] = [
     },
 ]
 
+
+// A coding turn as the backend reports it now: every event carries the
+// model round that produced it, a read carries the line window it looked
+// at, and the advisor call carries the model it consulted. The rounds are
+// what the trail groups by, so one aggregate line names one round's work.
+const roundTrail: CodingAgentTimelineItem[] = [
+    {
+        id: 'rt-1-note',
+        sequence: 1,
+        kind: 'progress',
+        content: event({
+            event: 'assistant_note',
+            phase: 'running',
+            round: 1,
+            task_id: 'T1',
+            title: '性能优化调查',
+            detail: '我先摸清仓库结构和技术栈，再定位性能热点。',
+        }),
+        timestamp: 500,
+        startedAt: 500,
+    },
+    {
+        id: 'rt-1-think',
+        sequence: 2,
+        kind: 'thinking',
+        content: '先确认入口文件的位置，再决定改动范围。测试命令也要先跑一遍基线。',
+        timestamp: 1_000,
+        startedAt: 1_000,
+    },
+    {
+        id: 'rt-1-read-1',
+        sequence: 3,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 1,
+            detail: 'read_file',
+            outcome: 'success',
+            files: ['guiapp/main_wails3.go'],
+        }),
+        timestamp: 3_000,
+        startedAt: 2_000,
+    },
+    {
+        id: 'rt-1-read-2',
+        sequence: 4,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 1,
+            detail: 'read_file',
+            outcome: 'success',
+            files: ['corelib/agentservice/agent.go'],
+        }),
+        timestamp: 5_000,
+        startedAt: 4_000,
+    },
+    {
+        id: 'rt-1-read-3',
+        sequence: 5,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 1,
+            detail: 'read_file',
+            outcome: 'success',
+            files: ['guiapp/frontend/src/App.tsx'],
+        }),
+        timestamp: 7_000,
+        startedAt: 6_000,
+    },
+    {
+        id: 'rt-1-run-1',
+        sequence: 6,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 1,
+            detail: 'bash',
+            outcome: 'success',
+            command: 'go list ./... | wc -l',
+        }),
+        timestamp: 9_000,
+        startedAt: 8_000,
+    },
+    {
+        id: 'rt-1-run-2',
+        sequence: 7,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 1,
+            detail: 'bash',
+            outcome: 'success',
+            command: 'go build ./guiapp/',
+        }),
+        timestamp: 12_000,
+        startedAt: 10_000,
+    },
+    {
+        id: 'rt-2-note',
+        sequence: 8,
+        kind: 'progress',
+        content: event({
+            event: 'assistant_note',
+            phase: 'running',
+            round: 2,
+            task_id: 'T1',
+            title: '性能优化调查',
+            detail: '仓库规模很大，我先看已有的性能基建和项目约定，避免重复造轮子。',
+        }),
+        timestamp: 14_000,
+        startedAt: 14_000,
+    },
+    {
+        id: 'rt-2-think',
+        sequence: 9,
+        kind: 'thinking',
+        content: '基线通过了。接着读一下渲染入口，确认缓存失效的路径。',
+        timestamp: 15_000,
+        startedAt: 15_000,
+    },
+    {
+        id: 'rt-2-read-1',
+        sequence: 10,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 2,
+            detail: 'read_file',
+            outcome: 'success',
+            files: ['guiapp/frontend/src/components/ai/perfReporting.ts'],
+            start_line: 100,
+            end_line: 219,
+        }),
+        timestamp: 17_000,
+        startedAt: 16_000,
+    },
+    {
+        id: 'rt-2-search-1',
+        sequence: 11,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 2,
+            detail: 'grep_search',
+            outcome: 'success',
+            files: ['AGENTS.md'],
+            target: '^#+ .*([Pp]erl|性能|启动|startup|内存|memory)',
+        }),
+        timestamp: 19_000,
+        startedAt: 18_000,
+    },
+    {
+        id: 'rt-2-find-1',
+        sequence: 12,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 2,
+            detail: 'glob',
+            outcome: 'success',
+            target: 'guiapp/frontend/src/utils/visibleInterval.ts',
+        }),
+        timestamp: 21_000,
+        startedAt: 20_000,
+    },
+    {
+        id: 'rt-2-run-1',
+        sequence: 13,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 2,
+            detail: 'bash',
+            outcome: 'success',
+            command: 'go test ./guiapp/ -run TestPaintWatch',
+        }),
+        timestamp: 24_000,
+        startedAt: 22_000,
+    },
+    {
+        id: 'rt-3-note',
+        sequence: 14,
+        kind: 'progress',
+        content: event({
+            event: 'assistant_note',
+            phase: 'running',
+            round: 3,
+            task_id: 'T1',
+            title: '性能优化调查',
+            detail: '已有性能采集基建（perfReporting.ts + startup-trace）。我先跟 advisor 对齐调查方法与验收口径。',
+        }),
+        timestamp: 26_000,
+        startedAt: 26_000,
+    },
+    {
+        id: 'rt-3-think',
+        sequence: 15,
+        kind: 'thinking',
+        content: "Good — there's already a perf reporting infrastructure. Let me call the advisor now before doing substantive work, since I have enough orientation.",
+        timestamp: 27_000,
+        startedAt: 27_000,
+    },
+    {
+        id: 'rt-3-advisor',
+        sequence: 16,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 3,
+            detail: 'consult_advisor',
+            outcome: 'success',
+            model: 'MiniMax-M4',
+        }),
+        timestamp: 30_000,
+        startedAt: 28_000,
+    },
+    {
+        id: 'rt-4-note',
+        sequence: 17,
+        kind: 'progress',
+        content: event({
+            event: 'assistant_note',
+            phase: 'running',
+            round: 4,
+            task_id: 'T1',
+            title: '性能优化调查',
+            detail: 'Advisor 给了关键校准：先划边界、先立基线、别碰用户在改的文件。我按这个顺序推进。',
+        }),
+        timestamp: 32_000,
+        startedAt: 32_000,
+    },
+    {
+        id: 'rt-4-run-1',
+        sequence: 18,
+        kind: 'progress',
+        content: event({
+            event: 'tool_finished',
+            phase: 'running',
+            round: 4,
+            detail: 'bash',
+            outcome: 'success',
+            command: 'go test ./corelib/... ',
+        }),
+        timestamp: 35_000,
+        startedAt: 33_000,
+    },
+]
+
 // A session round reports its tools as styled rows ("工具 · action (name)")
 // instead of coding events. The newest row is the call that runs now, so it
 // carries the running mark while the round is in flight.
@@ -328,6 +588,33 @@ createRoot(rootEl).render(
                         lang="zh-Hans"
                         lastThinkingIndex={-1}
                         goalText="帮我把渲染入口的缓存失效路径改成按版本号比较后生效"
+                    />
+                </div>
+            </div>
+
+            <div className="tcp-section">
+                <p className="tcp-label">编码轨迹（按轮分组，已落定）：白色目的 → 聚合行 → 展开明细 → 顾问标识 → 思考过程</p>
+                <div className="tcp-trail">
+                    <CodingAgentProcessTimeline
+                        items={roundTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        goalText="对 MaClaw GUI 做全面性能优化调查"
+                    />
+                </div>
+            </div>
+
+            <div className="tcp-section">
+                <p className="tcp-label">编码轨迹（进行中）：当前轮自动展开，文件标记与行范围可见</p>
+                <div className="tcp-trail">
+                    <CodingAgentProcessTimeline
+                        items={roundTrail}
+                        theme={theme}
+                        lang="zh-Hans"
+                        lastThinkingIndex={-1}
+                        live={true}
+                        goalText="对 MaClaw GUI 做全面性能优化调查"
                     />
                 </div>
             </div>

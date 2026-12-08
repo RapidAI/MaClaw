@@ -1319,6 +1319,13 @@ type codingSubAgentCallbacks struct {
 	advisorMu         sync.Mutex
 	advisorCalls      int
 	advisorLastAdvice string
+	// advisorModel names the model the last resolved advisor call ran on. The
+	// trail shows it beside the advisor marker ("已咨询顾问 · M4").
+	advisorModel string
+	// currentRound is the model round the loop is in. Every event of that
+	// round carries it, so the trail can group the round's rows into one
+	// aggregate line instead of listing every tool call flat.
+	currentRound atomic.Int64
 	// visualPreview holds the page or deck written by the current tool call.
 	visualPreview *visualPreviewState
 
@@ -16564,6 +16571,112 @@ func (c *codingSubAgentCallbacks) OnToolCall(name string) {
 	// executeToolWithOutcome, which the UI can compact into one live status row.
 }
 
+// OnAssistantResponse implements agent.AssistantResponseObserver.
+//
+// The model states its purpose for the round before it calls a tool. That line
+// is the round's white narration in the trail; without it the reader sees the
+// tools of a round without knowing what that round was for.
+//
+// The final answer is not a narration: it arrives without tool calls and
+// belongs to the answer bubble, so it is not emitted here.
+func (c *codingSubAgentCallbacks) OnAssistantResponse(content string, hasToolCalls bool, iteration int) {
+	if c == nil {
+		return
+	}
+	// The round number is a COUNTER of the model's answers, not the loop's
+	// iteration: the loop rewinds its iteration when it replans or a guard
+	// refuses an answer, and two different rounds must never carry the same
+	// number (the trail groups by it and would merge them).
+	c.codingSetCurrentRound(c.codingCurrentRound() + 1)
+	if !hasToolCalls {
+		return
+	}
+	note := compactCodingAssistantNote(content)
+	if note == "" {
+		return
+	}
+	c.emitAssistantNoteEvent(note)
+}
+
+// codingSetCurrentRound records the model round the loop entered.
+func (c *codingSubAgentCallbacks) codingSetCurrentRound(round int) {
+	if c == nil || round <= 0 {
+		return
+	}
+	c.currentRound.Store(int64(round))
+}
+
+// codingCurrentRound is the model round the trail is in. Zero means the event
+// was emitted outside a round.
+func (c *codingSubAgentCallbacks) codingCurrentRound() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.currentRound.Load())
+}
+
+// codingToolEventModel is the model a tool ran on, when the trail names
+// it. Only the advisor names one: the marker reads "已咨询顾问 · M4".
+func (c *codingSubAgentCallbacks) codingToolEventModel(name string) string {
+	if canonicalCodingSubAgentToolName(name) != codingAdvisorToolName {
+		return ""
+	}
+	return c.codingAdvisorEventModel()
+}
+
+// codingAdvisorEventModel is the advisor model the trail names beside the
+// advisor marker. It is empty until a consultation resolved its pair.
+func (c *codingSubAgentCallbacks) codingAdvisorEventModel() string {
+	if c == nil {
+		return ""
+	}
+	c.advisorMu.Lock()
+	defer c.advisorMu.Unlock()
+	return strings.TrimSpace(c.advisorModel)
+}
+
+// codingAdvisorRecordModel remembers the advisor model of a resolved
+// consultation so the trail can name it.
+func (c *codingSubAgentCallbacks) codingAdvisorRecordModel(model string) {
+	if c == nil {
+		return
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	c.advisorMu.Lock()
+	c.advisorModel = model
+	c.advisorMu.Unlock()
+}
+
+// codingAdvisorForgetModel drops the advisor model again: the consultation
+// failed, so no advice came back and the trail must not name a model.
+func (c *codingSubAgentCallbacks) codingAdvisorForgetModel() {
+	if c == nil {
+		return
+	}
+	c.advisorMu.Lock()
+	c.advisorModel = ""
+	c.advisorMu.Unlock()
+}
+
+// emitAssistantNoteEvent publishes the round's purpose line.
+func (c *codingSubAgentCallbacks) emitAssistantNoteEvent(note string) {
+	if c == nil || c.subagent == nil || c.subagent.onProgress == nil {
+		return
+	}
+	title := ""
+	if c.task != nil {
+		title = compactSubAgentTaskTitle(c.task.Title)
+	}
+	event := newCodingAgentTaskEvent(codingAgentEventPhaseRunning, c.task, title, "")
+	event.Event = codingAgentEventKindAssistantNote.String()
+	event.Detail = note
+	event.Round = c.codingCurrentRound()
+	emitCodingAgentEvent(c.subagent.onProgress, event)
+}
+
 func compactCodingAssistantNote(text string) string {
 	if codingAssistantNoteLooksInternal(text) {
 		return ""
@@ -16740,6 +16853,12 @@ func (c *codingSubAgentCallbacks) emitToolFinishedEventWithExecutionResult(name,
 	event.Command = codingToolEventCommand(name, argsJSON)
 	event.Target = codingToolEventTarget(name, argsJSON, c.projectPath())
 	event.Files = codingToolEventFiles(name, argsJSON, c.projectPath())
+	event.Round = c.codingCurrentRound()
+	if start, end := codingToolEventLineRange(name, argsJSON, result); start > 0 {
+		event.StartLine = start
+		event.EndLine = end
+	}
+	event.Model = c.codingToolEventModel(name)
 	attachCodingToolFileChanges(&event, name, argsJSON, c.getDiffStat())
 	if toolResult.HasFileLineDelta && len(event.Files) > 0 {
 		change := CodingAgentFileChange{
@@ -16816,6 +16935,187 @@ func codingToolEventFiles(name, argsJSON, projectRoot string) []string {
 		return nil
 	}
 	return []string{codingAgentDisplayPath(path, projectRoot)}
+}
+
+// codingToolEventLineRange is the 1-based line window a read tool looked at.
+// The trail shows it beside the file ("node.go (100~219)"), so the reader can
+// see which part of a file the turn touched.
+//
+// The arguments name the window; the result text confirms it. A read without
+// a window names none: the row then shows the file alone rather than a range
+// the tool never used.
+func codingToolEventLineRange(name, argsJSON, result string) (int, int) {
+	canonical := canonicalCodingSubAgentToolName(name)
+	switch canonical {
+	case "read_file", "ssh_read_file":
+	default:
+		return 0, 0
+	}
+	var args map[string]interface{}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return 0, 0
+	}
+	start := 0
+	if n, ok := codingSubAgentArgumentIntegerValue(args["start_line"]); ok && n >= 1 {
+		start = int(n)
+	}
+	lines := 0
+	if n, ok := codingSubAgentArgumentIntegerValue(args["lines"]); ok && n > 0 {
+		lines = int(n)
+	}
+	end := 0
+	if n, ok := codingSubAgentArgumentIntegerValue(args["end_line"]); ok && n >= 1 {
+		end = int(n)
+	}
+	if end == 0 && lines > 0 {
+		if start == 0 {
+			start = 1
+		}
+		end = start + lines - 1
+	}
+	// The tool knows the window it really showed. Its marker wins over the
+	// requested one: a file shorter than the request ends earlier.
+	if shownStart, shownEnd, ok := codingToolResultLineWindow(result); ok {
+		return shownStart, shownEnd
+	}
+	if start == 0 && end == 0 {
+		return 0, 0
+	}
+	return start, end
+}
+
+// codingToolResultLineWindowMarkers are the shapes the read tools write the
+// window in. The tools answer in the user's language, so BOTH twins are
+// read: "(lines 100-219 of 219)" and "(total 500 lines, showing 100-219.
+// Next: start_line=220)" in English, "(第 100-219 行，共 219 行)" and
+// "(共 500 行，显示第 100-219 行。下一段: start_line=220)" in Chinese.
+//
+// The order matters: the more specific marker wins, so a result that
+// carries both a file name and a window still resolves to the window.
+var codingToolResultLineWindowMarkers = []struct {
+	prefix    string
+	separator string
+}{
+	{"showing ", "-"},
+	{"显示第 ", " 行"},
+	{"(第 ", " 行"},
+	{"(lines ", " of "},
+	{"lines ", "-"},
+}
+
+// codingToolResultLineWindow reads the window the read tools really showed.
+// Without it the trail would name the REQUESTED window, which is wrong
+// whenever the file was shorter than the request.
+func codingToolResultLineWindow(result string) (int, int, bool) {
+	for _, marker := range codingToolResultLineWindowMarkers {
+		if start, end, ok := codingToolResultLineWindowMarker(result, marker.prefix, marker.separator); ok {
+			return start, end, true
+		}
+	}
+	return codingToolResultTailWindow(result)
+}
+
+// codingToolResultTailWindow reads the window of a tail read: the tool was
+// asked for the last N lines ("offset"), so the window is the end of the
+// file. Chinese: "(跳过前 7 行，显示最后 3 行，共 10 行)"; English:
+// "(skipped first 7 lines, showing last 3 of 10 total)".
+func codingToolResultTailWindow(result string) (int, int, bool) {
+	if count, ok := codingToolResultNumberAfter(result, "显示最后 "); ok {
+		total, ok := codingToolResultNumberAfter(result, "共 ")
+		if !ok || total < count {
+			return 0, 0, false
+		}
+		return total - count + 1, total, true
+	}
+	if count, ok := codingToolResultNumberAfter(result, "showing last "); ok {
+		total, ok := codingToolResultNumberAfter(result, " of ")
+		if !ok || total < count {
+			return 0, 0, false
+		}
+		return total - count + 1, total, true
+	}
+	return 0, 0, false
+}
+
+// codingToolResultNumberAfter reads the number that follows a marker.
+func codingToolResultNumberAfter(text, marker string) (int, bool) {
+	at := strings.Index(text, marker)
+	if at < 0 {
+		return 0, false
+	}
+	return codingToolResultLeadingNumber(text[at+len(marker):])
+}
+
+// codingToolResultLeadingNumber reads the number a text starts with.
+func codingToolResultLeadingNumber(text string) (int, bool) {
+	text = strings.TrimLeft(text, " \t")
+	end := 0
+	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	return codingToolEventLineNumber(text[:end])
+}
+
+func codingToolResultLineWindowMarker(result, prefix, separator string) (int, int, bool) {
+	if result == "" {
+		return 0, 0, false
+	}
+	at := strings.Index(result, prefix)
+	if at < 0 {
+		return 0, 0, false
+	}
+	tail := result[at+len(prefix):]
+	cut := strings.Index(tail, separator)
+	if cut < 0 {
+		return 0, 0, false
+	}
+	start, ok := codingToolEventLineNumber(tail[:cut])
+	if !ok {
+		// The read tools also write "(lines 100-300 of 300)": the head carries
+		// the whole window, not just its start. A head that is not a number
+		// is a range, and the range IS the window the tool really showed.
+		if dash := strings.Index(tail[:cut], "-"); dash > 0 {
+			headStart, headStartOK := codingToolEventLineNumber(tail[:dash])
+			headEnd, headEndOK := codingToolEventLineNumber(tail[dash+1:cut])
+			if headStartOK && headEndOK && headEnd >= headStart {
+				return headStart, headEnd, true
+			}
+		}
+		return 0, 0, false
+	}
+	// The end is the number the text starts with: the marker continues
+	// after it ("219. Next: start_line=220", "219\n100: body").
+	endTail := tail[cut+len(separator):]
+	end, ok := codingToolResultLeadingNumber(endTail)
+	if !ok || end < start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// codingToolEventLineNumber parses a positive decimal line number.
+func codingToolEventLineNumber(text string) (int, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, false
+	}
+	value := 0
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		value = value*10 + int(r-'0')
+		if value > 1_000_000_000 {
+			return 0, false
+		}
+	}
+	if value < 1 {
+		return 0, false
+	}
+	return value, true
 }
 
 // codingToolEventTarget is the file, glob, or symbol shown beside Search/Explore.

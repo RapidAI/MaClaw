@@ -3886,7 +3886,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(loadProjectTabConversationMock).not.toHaveBeenCalled();
         await act(async () => { releaseSession(); });
 
-        await waitFor(() => expect(document.body.textContent || '').toContain('已搜索了 1 个模式'));
+        await waitFor(() => expect(document.body.textContent || '').toContain('搜索 1 次'));
         expect(document.body.textContent || '').toContain('结论：支持 AVX512');
         expect(document.body.textContent || '').not.toContain(joinedReasoning);
         expect(loadProjectConversationHistoryMock).not.toHaveBeenCalled();
@@ -5128,10 +5128,11 @@ describe('AIAssistantPanel property tests', () => {
         expect(folded.getAttribute('data-process-open')).toBe('true');
         expect(container.textContent || '').toContain(thought);
         expect(container.querySelector('[data-process-kind="todo"]')).toBeTruthy();
-        // The closing summary line can still fold the rows away.
-        fireEvent.click(getByTestId('coding-agent-process-summary'));
+        // The aggregate line folds the rows of the round away. The thinking
+        // row stays: it is the round's own account of what it thought.
+        fireEvent.click(getByTestId('coding-agent-round-summary'));
         expect(folded.getAttribute('data-process-open')).toBe('false');
-        expect(container.textContent || '').not.toContain(thought);
+        expect(container.querySelector('[data-process-kind="todo"]')).toBeNull();
     });
 
     it('shows a goal stage thought before the first tool event', async () => {
@@ -5315,7 +5316,8 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(container.textContent || '').toContain(report));
         expect(container.textContent || '').toContain(command);
         expect(getByTestId('goal-stage-command').textContent).toBe(command);
-        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('true');
+        // A settled stage folds into its aggregate line.
+        expect(getByTestId('coding-agent-interleaved-timeline').getAttribute('data-process-open')).toBe('false');
         expect(container.textContent || '').toContain(thought);
 
         rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
@@ -5329,15 +5331,16 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(container.textContent || '').toContain(runningThought));
         const timelines = getAllByTestId('coding-agent-interleaved-timeline');
         expect(timelines).toHaveLength(2);
-        expect(timelines[0].getAttribute('data-process-open')).toBe('true');
+        expect(timelines[0].getAttribute('data-process-open')).toBe('false');
         expect(timelines[1].getAttribute('data-process-open')).toBe('true');
         expect(container.textContent || '').toContain(command);
         expect(container.textContent || '').toContain('本轮只能提交步骤 3：渲染');
         expect(container.textContent || '').toContain(report);
         expect(container.textContent || '').toContain(thought);
-        fireEvent.click(getAllByTestId('coding-agent-process-summary')[0]);
-        expect(timelines[0].getAttribute('data-process-open')).toBe('false');
-        expect(container.textContent || '').not.toContain(thought);
+        // The reader opens the settled stage from its aggregate line.
+        fireEvent.click(getAllByTestId('coding-agent-round-summary')[0]);
+        expect(timelines[0].getAttribute('data-process-open')).toBe('true');
+        expect(container.textContent || '').toContain(thought);
     });
 
     it('auto-opens the cloud file preview when a restored cloud workspace tab resolves its cache path', async () => {

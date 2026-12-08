@@ -320,8 +320,14 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 		SameModel:      sameModel,
 		AdvisorModel:   strings.TrimSpace(cfg.Model),
 	})
+	// The trail names the model the advice came from, so the reader knows
+	// which second opinion the turn bought. The name is taken back when the
+	// call fails: a consultation that answered nothing bought no advice, and
+	// the marker must not claim otherwise.
+	c.codingAdvisorRecordModel(cfg.Model)
 	advice, err := c.callCodingAdvisor(cfg, payload)
 	if err != nil {
+		c.codingAdvisorForgetModel()
 		log.Printf("[coding-advisor] consult failed owner=%q: %v", c.codingAdvisorOwnerID(), err)
 		return codingAdvisorNotReviewedResult(
 			fmt.Sprintf("顾问未复核：%v。这不是复核意见，也不能替代你自己的验证；请按自己的判断继续推进，不要反复重试顾问。", err),

@@ -1,21 +1,33 @@
 import React, { Fragment } from "react";
 import { localizeText } from "../../i18n";
 import { cutAtRune } from "../../utils/textClip";
-import { startVisibleInterval } from "../../utils/visibleInterval";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
 import { CodingAgentProcessChevron, CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
-import { isTranscriptToolCallText, parseAssistantToolStatus, sessionToolIconKind } from "./assistantToolCall";
+import { isTranscriptToolCallText } from "./assistantToolCall";
 import {
-    CodingAgentTimelineProgressItem,
-    codingAgentProcessSummaryText,
+    CodingAgentFileChangeTable,
+    CodingAgentPreviewFocusContext,
+    codingAgentFileChangeRows,
+    codingAgentLineIsRunning,
+    codingAgentProcessKind,
+    codingAgentProcessLivePrefix,
+    codingAgentPreviewTargetPaths,
     codingProcessDiffCheckDisplay,
     codingProcessTimelineVisibility,
+    codingTrailPathLooksLikeFile,
     parseCodingAgentProgress,
-    type CodingAgentProcessSummaryItem,
     type CodingProcessTimelineVisibility,
 } from "./CodingAgentProgressStatus";
+import {
+    buildCodingProcessRounds,
+    codingAgentRoundCounts,
+    codingAgentRoundDetailRows,
+    codingAgentRoundSummaryText,
+    type CodingProcessDetailRow,
+    type CodingProcessRound,
+} from "./codingProcessRounds";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 
 function rowStartMs(item: CodingAgentTimelineItem | undefined): number {
@@ -45,9 +57,6 @@ const EMPTY_TIMELINE_VISIBILITY: CodingProcessTimelineVisibility = {
     hidden: new Set<number>(),
     notes: new Map<number, string>(),
 };
-
-/** Longest tool operand a row shows before it ellipsises. */
-const TOOL_ROW_OBJECT_MAX = 88;
 
 /**
  * The goal of the round. A coding turn states it in its task status, so the
@@ -99,23 +108,6 @@ function codingProcessGoalTooltip(text: string): string {
 }
 
 /**
- * The operand of a styled tool row: the command or the file the tool
- * touched. The tool name keeps its own column, so an empty detail leaves
- * the name alone.
- */
-function codingProcessToolObjectText(detail: string): string {
-    const line = (detail || "")
-        .split(/\r?\n/)
-        .map((part) => part.trim())
-        .find(Boolean);
-    if (!line) return "";
-    // Cut without turning the whole line into an array of runes: the tool
-    // rows re-render on every token flush.
-    if (line.length <= TOOL_ROW_OBJECT_MAX) return line;
-    return cutAtRune(line, TOOL_ROW_OBJECT_MAX - 1) + "\u2026";
-}
-
-/**
  * A styled tool row starts with the marker; a coding event never does. The
  * cheap head check keeps a long trail from parsing every row on every
  * render — the exact predicate still decides what the row paints.
@@ -128,9 +120,7 @@ function isStyledToolRowText(content: string): boolean {
 /**
  * The newest styled tool row of a session turn. A session turn publishes the
  * line when the tool starts, so while the round is still in flight that row
- * is the call that runs now. The trail owns the tool rows, so the running
- * mark belongs here — the bubble's live ticker stays suppressed for a call
- * the trail already lists.
+ * is the call that runs now.
  */
 function codingProcessRunningToolIndex(items: CodingAgentTimelineItem[], hidden: ReadonlySet<number>): number {
     for (let index = items.length - 1; index >= 0; index--) {
@@ -145,42 +135,6 @@ function codingProcessRunningToolIndex(items: CodingAgentTimelineItem[], hidden:
 }
 
 /**
- * One styled tool row of a session turn ("工具 · action (name)"). A coding
- * turn reports its tools as coding events, but a session turn sends only
- * these rows — without them the trail would lose every tool it ran.
- */
-function CodingAgentTimelineToolRow({ content, running = false }: { content: string; running?: boolean }): React.ReactElement | null {
-    const call = parseAssistantToolStatus(content);
-    if (!call) return null;
-    const iconKind = sessionToolIconKind(call) || "other";
-    const verb = (call.action || call.name || "").trim();
-    const object = codingProcessToolObjectText(call.detail);
-    return (
-        <div
-            className="caps-process-row"
-            data-testid="coding-agent-tool-row"
-            data-tool-name={call.name}
-            data-process-kind={iconKind}
-            data-running={running ? "true" : undefined}
-        >
-            <span className="caps-process-icon" aria-hidden="true">
-                <CodingAgentProcessIcon kind={iconKind} />
-            </span>
-            <span className="caps-process-body">
-                <span className="caps-process-verb">{verb}</span>
-                <span className="caps-process-tool-name">{call.name}</span>
-                {object ? <span className="caps-process-object" title={object}>{object}</span> : null}
-            </span>
-            {running ? (
-                <span className="caps-process-trail">
-                    <span className="caps-process-live-dot" data-testid="coding-agent-process-live-dot" />
-                </span>
-            ) : null}
-        </div>
-    );
-}
-
-/**
  * A thought token must not reparse tool payloads. Visibility only changes
  * when a progress row's identity or content changes.
  */
@@ -192,19 +146,6 @@ function useCodingProcessTimelineVisibility(items: CodingAgentTimelineItem[]): C
     const visibility = codingProcessTimelineVisibility(items);
     cache.current = { items, visibility };
     return visibility;
-}
-
-const SUMMARY_DURATION = /^(?:\d+(?:\.\d+)?ms|\d+(?:\.\d+)?s|\d+m(?: \d+s)?)$/;
-
-/** Keep the elapsed time outside the ellipsis. The joined string stays the same. */
-function splitProcessSummaryDuration(summary: string): { label: string; duration?: string } {
-    if (SUMMARY_DURATION.test(summary)) return { label: "", duration: summary };
-    const mark = " · ";
-    const at = summary.lastIndexOf(mark);
-    if (at < 0) return { label: summary };
-    const tail = summary.slice(at + mark.length);
-    if (!SUMMARY_DURATION.test(tail)) return { label: summary };
-    return { label: summary.slice(0, at), duration: tail };
 }
 
 /**
@@ -228,89 +169,179 @@ function sameSummaryInputs(prev: CodingAgentTimelineItem[], next: CodingAgentTim
 }
 
 /**
- * The clock lives here so a one-second tick does not re-render the rows.
- * The list above owns whether the rows are open.
+ * The aggregate line of one model round.
+ *
+ * The round's work is one line — "思考 1 次, 查看 3 个文件" — and the rows
+ * behind it stay folded until the reader opens them.
  */
-function CodingAgentProcessSummaryBar({
-    items,
-    hiddenDiffUpdates,
-    lang,
-    live,
-    thoughtLive,
+function CodingAgentProcessRoundSummary({
+    summary,
     open,
     onToggle,
 }: {
-    items: CodingAgentTimelineItem[];
-    hiddenDiffUpdates: ReadonlySet<number>;
-    lang: string;
-    live: boolean;
-    /** False once the latest thought is no longer the live activity. */
-    thoughtLive: boolean;
+    /** The aggregate line of the round, already counted. */
+    summary: string;
     open: boolean;
     onToggle: () => void;
 }): React.ReactElement | null {
-    const [nowMs, setNowMs] = React.useState(() => (live ? Date.now() : 0));
-    React.useEffect(() => {
-        if (!live) return undefined;
-        // Relative-time tick: no point repainting while the window is hidden.
-        return startVisibleInterval(() => setNowMs(Date.now()), 1000);
-    }, [live]);
-    const summaryCache = React.useRef<{ items: CodingAgentTimelineItem[]; lang: string; live: boolean; thoughtLive: boolean; second: number; summary: string } | null>(null);
-    const second = live ? Math.floor(nowMs / 1000) : 0;
-    const cached = summaryCache.current;
-    let summary: string;
-    if (cached && cached.lang === lang && cached.live === live && cached.thoughtLive === thoughtLive && cached.second === second && sameSummaryInputs(cached.items, items)) {
-        summary = cached.summary;
-    } else {
-        const visible: CodingAgentProcessSummaryItem[] = [];
-        for (let index = 0; index < items.length; index++) {
-            if (hiddenDiffUpdates.has(index)) continue;
-            const item = items[index];
-            if (item.kind === "thinking" && codingThoughtTextIsBlank(item.content)) continue;
-            visible.push({
-                kind: item.kind,
-                content: item.kind === "progress" ? item.content : "",
-                timestamp: item.timestamp,
-                startedAt: item.startedAt,
-            });
-        }
-        summary = codingAgentProcessSummaryText(visible, lang, {
-            live,
-            thoughtLive,
-            nowMs: live ? nowMs || Date.now() : undefined,
-        });
-        summaryCache.current = { items, lang, live, thoughtLive, second, summary };
-    }
     if (!summary) return null;
-    const summaryParts = splitProcessSummaryDuration(summary);
     return (
         <button
             type="button"
-            className="caps-process-summary"
-            data-testid="coding-agent-process-summary"
+            className="caps-process-round-summary"
+            data-testid="coding-agent-round-summary"
             aria-expanded={open}
             onClick={onToggle}
         >
             <span aria-hidden="true" className="assistant-reasoning-mark">
                 <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
             </span>
-            <span className="caps-process-summary-main">
-                {summaryParts.label ? <span className="caps-process-summary-text">{summaryParts.label}</span> : null}
-                {summaryParts.duration ? <span className="caps-process-summary-time">{`${summaryParts.label ? " · " : ""}${summaryParts.duration}`}</span> : null}
+            <span className="caps-process-round-summary-text">{summary}</span>
+            {open ? (
                 <span className="caps-process-summary-chevron" aria-hidden="true">
                     <CodingAgentProcessChevron />
                 </span>
-            </span>
+            ) : null}
         </button>
     );
 }
 
 /**
- * Flat coding-process list: a collapsible count line, then thought and tool rows.
- * Rows stay open while `live` is true (this turn is still streaming or busy).
- * An idle turn folds, including one whose answer body is still empty. The
- * count line stays, and a click opens the rows again. A later live edge
- * follows the turn; a click holds until that edge.
+ * One row of the expanded detail list.
+ *
+ * The row names what the round did and, for a read, the window it looked at:
+ * "已读取文件 node.go (100~219)". A file stays clickable, so the reader can
+ * open the preview without leaving the trail.
+ */
+function CodingAgentProcessDetailRow({
+    row,
+    lang,
+}: {
+    row: CodingProcessDetailRow;
+    lang: string;
+}): React.ReactElement {
+    const onOpenPreviewFile = React.useContext(CodingAgentPreviewFocusContext);
+    const progress = parseCodingAgentProgress(row.item.content || "");
+    const previewPath = progress ? codingAgentPreviewTargetPaths(progress)[0] : undefined;
+    const openPreview = onOpenPreviewFile && previewPath && codingTrailPathLooksLikeFile(previewPath)
+        ? () => onOpenPreviewFile(previewPath)
+        : undefined;
+    const failureNote = row.failed && progress
+        ? (progress.summary || "").replace(/\s+/g, " ").trim()
+        : "";
+    return (
+        <div className="caps-process-item">
+            <div
+                className="caps-process-detail"
+                data-testid="coding-agent-process-detail"
+                data-process-kind={row.kind}
+                data-running={row.running ? "true" : undefined}
+                data-failed={row.failed ? "true" : undefined}
+            >
+                <span className="caps-process-icon" aria-hidden="true">
+                    <CodingAgentProcessIcon kind={row.kind} />
+                </span>
+                <span className="caps-process-detail-label">{row.label}</span>
+                {row.subject ? (
+                    <span className="caps-process-detail-subject">
+                        {row.subjectIsFile ? (
+                            <span className="caps-process-detail-file" aria-hidden="true">
+                                <CodingAgentProcessIcon kind="read" />
+                            </span>
+                        ) : null}
+                        {row.subject}
+                    </span>
+                ) : null}
+                {row.suffix ? <span className="caps-process-detail-label">{row.suffix}</span> : null}
+                {row.object ? (
+                    <span
+                        className="caps-process-detail-object"
+                        data-testid={openPreview ? "coding-agent-preview-link" : undefined}
+                        role={openPreview ? "button" : undefined}
+                        tabIndex={openPreview ? 0 : undefined}
+                        data-preview-path={openPreview ? previewPath : undefined}
+                        title={row.object}
+                        onClick={openPreview}
+                        onKeyDown={openPreview ? (event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                openPreview();
+                            }
+                        } : undefined}
+                    >
+                        {row.isFile ? (
+                            <span className="caps-process-detail-file" aria-hidden="true">
+                                <CodingAgentProcessIcon kind="read" />
+                            </span>
+                        ) : null}
+                        {row.object}
+                    </span>
+                ) : null}
+                {row.range ? <span className="caps-process-detail-range">{"(" + row.range + ")"}</span> : null}
+                {row.running ? (
+                    <span className="caps-process-trail">
+                        <span className="caps-process-live-dot" data-testid="coding-agent-process-live-dot" />
+                    </span>
+                ) : null}
+            </div>
+            {failureNote ? (
+                <div className="caps-process-note-line caps-process-note-line--failed" data-testid="coding-agent-tool-error" data-tool-note="">
+                    {failureNote}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+/**
+ * The live step of a round: what the model is doing right now.
+ *
+ * The round in flight names its running call; a round that is only thinking
+ * names the thought. The aggregate line leads with it so the reader sees the
+ * current step first.
+ */
+function codingProcessRoundLivePrefix(
+    round: CodingProcessRound,
+    lang: string,
+    thoughtLive: boolean,
+): string {
+    if (thoughtLive) {
+        return localizeText(lang, "Thinking", "正在思考", "正在思考");
+    }
+    for (let index = round.tools.length - 1; index >= 0; index--) {
+        const progress = parseCodingAgentProgress(round.tools[index].item.content || "");
+        if (!progress || !codingAgentLineIsRunning(progress)) continue;
+        return codingAgentProcessLivePrefix(codingAgentProcessKind(progress), lang);
+    }
+    return "";
+}
+
+/**
+ * The advisor marker of a round: "已咨询顾问 · M4".
+ *
+ * The advisor is not a tool row: the reader wants to know which second
+ * opinion the turn bought, not the call that bought it.
+ */
+function CodingAgentProcessAdvisorMarker({ model, lang }: { model: string; lang: string }): React.ReactElement {
+    return (
+        <div className="caps-process-detail" data-testid="coding-agent-advisor-marker">
+            <span className="caps-process-icon" aria-hidden="true">
+                <CodingAgentProcessIcon kind="advisor" />
+            </span>
+            <span className="caps-process-detail-label">
+                {localizeText(lang, "Consulted advisor · " + model, "已咨询顾问 · " + model, "已諮詢顧問 · " + model)}
+            </span>
+        </div>
+    );
+}
+
+/**
+ * The trail of one coding turn, grouped by model round.
+ *
+ * Each round paints its own purpose line (what the model said it was doing),
+ * one aggregate line ("思考 1 次, 查看 3 个文件") and the rows behind it.
+ * The rows stay folded until the reader opens them; while the turn runs, the
+ * round in flight is open so the running call is visible.
  */
 export function CodingAgentProcessTimeline({
     items,
@@ -338,26 +369,45 @@ export function CodingAgentProcessTimeline({
      */
     goalText?: string;
 }): React.ReactElement {
-    // The tool rows stay listed. The summary line at the end is closing
-    // information, not a switch that hides the process; the user can still
-    // fold the rows away with it.
-    const [folded, setFolded] = React.useState(false);
-    const [seenLive, setSeenLive] = React.useState(live);
-    // Follow the turn in this render. Waiting for the restart would build
-    // every row once on the way down, then throw that tree away.
-    let shown = !folded;
-    if (live !== seenLive) {
-        setSeenLive(live);
-        // A live edge opens the rows again; the end of a turn keeps them.
-        if (live) {
-            setFolded(false);
-            shown = true;
-        }
-    }
     const visibility = useCodingProcessTimelineVisibility(items);
+    const rounds = React.useMemo(
+        () => buildCodingProcessRounds(items, visibility.hidden, visibility.notes),
+        [items, visibility],
+    );
+    // The reader's own choices: a round they opened stays open, a round
+    // they closed stays closed. Their choice outranks the auto-open.
+    const [userOpen, setUserOpen] = React.useState<Record<string, boolean>>({});
+    const lastRoundKey = rounds.length > 0 ? rounds[rounds.length - 1].key : "";
+    // The round in flight opens itself, so the running call is visible. Only
+    // ONE round is auto-opened: the next round takes over and the old one
+    // folds again (unless the reader opened it themselves). A long turn must
+    // not end as a wall of detail rows.
+    const [autoOpenKey, setAutoOpenKey] = React.useState("");
+    // The auto-opened round stays open when the turn settles: the reader
+    // already saw that round's work.
+    React.useEffect(() => {
+        if (!live || !lastRoundKey) return;
+        if (autoOpenKey === lastRoundKey) return;
+        setAutoOpenKey(lastRoundKey);
+    }, [live, lastRoundKey, autoOpenKey]);
+    // Which rounds are open, in one map: the reader's choice wins, the
+    // auto-opened round is the fallback.
+    const openByKey = React.useMemo(() => {
+        const map = new Map<string, boolean>();
+        for (const round of rounds) {
+            const explicit = userOpen[round.key];
+            map.set(round.key, explicit !== undefined ? explicit : round.key === autoOpenKey);
+        }
+        return map;
+    }, [rounds, userOpen, autoOpenKey]);
+    const toggleRound = React.useCallback((key: string) => {
+        setUserOpen((prev) => {
+            const wasOpen = prev[key] ?? (key === autoOpenKey);
+            return { ...prev, [key]: !wasOpen };
+        });
+    }, [autoOpenKey]);
     // While the round is in flight, the newest styled tool row is the call
-    // that runs now. The trail owns the tool rows, so the running mark
-    // belongs on the row instead of on a second copy in the bubble.
+    // that runs now.
     const runningToolIndex = live ? codingProcessRunningToolIndex(items, visibility.hidden) : -1;
     // The sheen string is the thinking label only while this thought is the
     // current activity. "正在调用工具" and a dropped label are not thinking.
@@ -374,69 +424,111 @@ export function CodingAgentProcessTimeline({
         const cut = cutAtRune(goal, GOAL_TEXT_MAX);
         return cut.length < goal.length ? cut + "\u2026" : cut;
     }, [goal]);
+    // The aggregate line of every round, counted once per change of the
+    // trail instead of once per render: a live turn re-renders on every
+    // token flush, and counting the rounds again each time walks the whole
+    // trail.
+    const summaryTexts = React.useMemo(() => {
+        const texts = new Map<string, string>();
+        for (const round of rounds) {
+            const isOpen = openByKey.get(round.key) === true;
+            const livePrefix = live && isOpen ? codingProcessRoundLivePrefix(round, lang, thoughtLive) : undefined;
+            texts.set(round.key, codingAgentRoundSummaryText(codingAgentRoundCounts(round), lang, { livePrefix }));
+        }
+        return texts;
+    }, [rounds, openByKey, lang, live, thoughtLive]);
+    const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
     return (
-        <div data-testid="coding-agent-interleaved-timeline" data-process-open={shown ? "true" : "false"}>
+        <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
             {goal ? (
                 <div className="caps-process-goal" data-testid="coding-agent-process-goal">
                     <span className="caps-process-goal-label">{localizeText(lang, "Goal", "目标", "目標")}</span>
                     <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goalLine}</span>
                 </div>
             ) : null}
-            {shown ? items.map((item, index) => {
-                if (visibility.hidden.has(index)) return null;
-                const checkNote = visibility.notes.get(index);
-                if (checkNote) {
-                    return (
-                        <div key={item.id} className="caps-process-note-line caps-process-note-line--failed" data-testid="coding-agent-diff-check">
-                            {codingProcessDiffCheckDisplay(checkNote, lang)}
-                        </div>
-                    );
-                }
-                if (item.kind === "thinking" && codingThoughtTextIsBlank(item.content)) return null;
-                const thoughtOwnsLive = index === lastThinkingIndex;
+            {rounds.map((round) => {
+                const open = openByKey.get(round.key) === true;
+                const summaryText = summaryTexts.get(round.key) || "";
+                // A folded round paints no rows: the detail list is built
+                // only for the round that is open.
+                const details = open
+                    ? codingAgentRoundDetailRows(round, lang).map((row) => (
+                        row.index === runningToolIndex ? { ...row, running: true } : row
+                    ))
+                    : [];
                 return (
-                    <Fragment key={item.id}>
-                        {item.kind === "thinking"
-                            ? (
+                    <div
+                        className="caps-process-round"
+                        key={round.key}
+                        data-testid="coding-agent-process-round"
+                        data-round-open={open ? "true" : "false"}
+                    >
+                        {round.narration ? (
+                            <div className="caps-process-narration" data-testid="coding-agent-process-narration">
+                                {round.narration}
+                            </div>
+                        ) : null}
+                        <CodingAgentProcessRoundSummary
+                            summary={summaryText}
+                            open={open}
+                            onToggle={() => toggleRound(round.key)}
+                        />
+                        {open && details.length > 0 ? (
+                            <div className="caps-process-round-details" data-testid="coding-agent-round-details">
+                                {details.map((row) => {
+                                    const progress = parseCodingAgentProgress(row.item.content || "");
+                                    const changes = progress && (progress.event || "").trim().toLowerCase() === "diff_summary"
+                                        ? codingAgentFileChangeRows(progress)
+                                        : [];
+                                    if (progress && changes.length > 0) {
+                                        return (
+                                            <CodingAgentFileChangeTable
+                                                key={row.item.id}
+                                                progress={progress}
+                                                rows={changes}
+                                                t={theme}
+                                                lang={lang}
+                                                flat
+                                            />
+                                        );
+                                    }
+                                    return (
+                                        <CodingAgentProcessDetailRow
+                                            key={row.item.id}
+                                            row={row}
+                                            lang={lang}
+                                        />
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+                        {round.advisor ? <CodingAgentProcessAdvisorMarker model={round.advisor} lang={lang} /> : null}
+                        {round.notes.map((note) => (
+                            <div
+                                key={"note-" + note.index}
+                                className={note.kind === "diff_check"
+                                    ? "caps-process-note-line caps-process-note-line--failed"
+                                    : "caps-process-note-line caps-process-note-line--phase"}
+                                data-testid={note.kind === "diff_check" ? "coding-agent-diff-check" : "coding-agent-phase-note"}
+                            >
+                                {note.kind === "diff_check" ? codingProcessDiffCheckDisplay(note.text, lang) : note.text}
+                            </div>
+                        ))}
+                        {round.thinking.map((row) => (
+                            <Fragment key={row.item.id}>
                                 <CodingAgentThinkingTimelineItem
-                                    item={item}
+                                    item={row.item}
                                     theme={theme}
                                     lang={lang}
-                                    liveLabel={thoughtOwnsLive ? liveLabel : undefined}
-                                    liveObject={thoughtOwnsLive ? liveObject : undefined}
-                                    durationMs={thoughtDurationMs(items, index, visibility.hidden)}
+                                    liveLabel={row.index === lastThinkingIndex ? liveLabel : undefined}
+                                    liveObject={row.index === lastThinkingIndex ? liveObject : undefined}
+                                    durationMs={thoughtDurationMs(items, row.index, visibility.hidden)}
                                 />
-                            )
-                            // The cheap head check first: a coding event row
-                            // is the common case and must not pay a parse.
-                            : isStyledToolRowText(item.content) && isTranscriptToolCallText(item.content)
-                                ? (
-                                    // A session turn reports its tools as styled
-                                    // rows. They carry no coding event, so the
-                                    // progress feed would drop them.
-                                    <CodingAgentTimelineToolRow content={item.content} running={index === runningToolIndex} />
-                                )
-                                : (
-                                    <CodingAgentTimelineProgressItem
-                                        id={item.id}
-                                        content={item.content}
-                                        timestamp={item.timestamp}
-                                        theme={theme}
-                                        lang={lang}
-                                    />
-                                )}
-                    </Fragment>
+                            </Fragment>
+                        ))}
+                    </div>
                 );
-            }) : null}
-            <CodingAgentProcessSummaryBar
-                items={items}
-                hiddenDiffUpdates={visibility.hidden}
-                lang={lang}
-                live={live}
-                thoughtLive={thoughtLive}
-                open={shown}
-                onToggle={() => setFolded((value) => !value)}
-            />
+            })}
         </div>
     );
 }
