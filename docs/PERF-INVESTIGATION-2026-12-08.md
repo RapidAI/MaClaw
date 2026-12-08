@@ -557,7 +557,8 @@ gzip level=-1（默认）        =  296 ms   (4.18 MB, 28.0%)
 通过项：`go build ./corelib/... ./guiapp/... ./MaClawSrv/... ./hub/... ./cmd/...`；
 `go vet ./corelib/bm25 ./corelib/memory`；`go test -race` 下 `corelib/bm25`、`corelib/memory` 干净；
 新增 4 个回归测试全绿；`corelib/bm25` 全量套件 `ok`。
-完整 `go test ./guiapp`（`-timeout 40m`，约 14,000 个用例）结果 `ok`。
+完整 `go test ./guiapp`（`-timeout 40m`，约 14,000 个用例）在**实现阶段**跑过一次，结果 `ok`；
+本轮只新增了一行日志打点（`corelib/bm25`，≥50 ms 才打），未改动任何行为，未重跑该包。
 
 ---
 
@@ -592,7 +593,8 @@ gzip level=-1（默认）        =  296 ms   (4.18 MB, 28.0%)
 - A/B **交替**进行（BEFORE、AFTER、BEFORE、AFTER……），共 **17 份可分析的启动日志**
   （BEFORE 9 份 + AFTER 8 份）。
 - 两侧的**第一跑**（换了 dist 之后）都会因为 **WebView2 资产缓存指纹变化、缓存全失效**而偏慢：
-  AFTER 侧那一跑**未计入统计**，BEFORE 侧的 run1 **计入**它的中位数 —— 这个不对称让 AFTER 的数字更保守。
+  AFTER 侧的 run1 **没有留下日志切片**（那一跑的切片未保留），因此 AFTER 的统计只含 run2–run9 共 8 份；
+  BEFORE 侧的 run1 留有切片并**计入**它的中位数 —— 这个不对称让 AFTER 的数字更保守。
 - **反向顺序对照**：第 8/9 轮故意**先跑 BEFORE 再跑 AFTER**，用来排除「后跑者吃亏」的顺序效应。
 - 逐轮原始打点已落盘为 `docs/perf-startup-ab-2026-12-08.csv`（每行一次启动），便于复核与再统计。
 
@@ -620,8 +622,9 @@ gzip level=-1（默认）        =  296 ms   (4.18 MB, 28.0%)
 
 - `startup-done`：**8/8 全部为正** —— AFTER 每一对都更快。
 - `open-store`：8/8 全部为正（+2.64 … +5.15 s）。
-- `first-paint`：中位数 **+48 ms**（AFTER 略慢）；8 对里有 6 对的差值在 **±180 ms** 以内，
-  两对大幅为正的是 BEFORE 自己的离群轮（run7 的 `first-paint` 3.163 s）。
+- `first-paint`：中位数 **+48 ms**（AFTER 略慢）；8 对里有 6 对的差值在 **±180 ms** 以内。
+  唯一明显为正的是 run7（+2445 ms）—— 那一轮 BEFORE 自己的 `first-paint` 是 3.163 s 的离群值；
+  唯一明显为负的是 run8（−227 ms，AFTER 0.981 s vs BEFORE 0.754 s）。
 - `interactive`：配对中位数 **+10 ms**，两侧基本重合。
 - **反向顺序对照**（run8/run9 先 BEFORE 后 AFTER）：BEFORE 8.046 s / 6.695 s，AFTER 4.19 s / 4.108 s。
 
@@ -642,7 +645,11 @@ gzip level=-1（默认）        =  296 ms   (4.18 MB, 28.0%)
 ### 10.5 首屏「没有变差」的判定口径（保守表述）
 
 - `first-paint` 两侧中位数 754 ms（BEFORE）vs 747 ms（AFTER），配对差值中位数 **+48 ms**；
-  `interactive` 配对中位数 **+10 ms**；两者除 BEFORE 自己的离群轮外，单轮差值都在 ±180 ms 内。
+  `interactive` 配对中位数 **+10 ms**。
+- 单轮差值里有三条离群值，方向相反：**run7 的 `first-paint` +2445 ms 与 `interactive` +2976 ms**
+  （那一轮 BEFORE 自己慢：3.163 s / 4.458 s），**run2 的 `interactive` −623 ms**
+  （那一轮 AFTER 自己慢：1.924 s，是 AFTER 侧 `interactive` 的最大值）。
+  去掉这几条离群值，其余单轮差值都在 **±180 ms** 内。
 - 结论：**没有可辨识的系统性变差**；但**也不能声称首屏更快** ——
   在 ~200 ms 以内，本实验**排除不了**轻微变慢。
 
