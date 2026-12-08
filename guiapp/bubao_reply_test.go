@@ -6,17 +6,22 @@ import (
 )
 
 // A reply that drops a fact is worse than the host's own wording, so the
-// guard has to reject it.
+// fact has to survive. A sentence that dropped one is asked for again —
+// with the missing fact named — not thrown away whole.
 func TestBubaoReplyGuardKeepsTheFacts(t *testing.T) {
 	required := []string{"8:30", "brief.pdf"}
 	good := "这项任务我排到 8:30 了，brief.pdf 也一起交给它当参考。"
-	if got := sanitizeBubaoReply(good, "zh-Hans", required); got != good {
-		t.Fatalf("a reply that keeps every fact must survive: got %q", got)
+	if got, missing := bubaoReplyClean(good, required); got != good || missing != "" {
+		t.Fatalf("a reply that keeps every fact must survive: got %q, missing %q", got, missing)
 	}
-	for _, missing := range required {
-		dropped := strings.Replace(good, missing, "", 1)
-		if got := sanitizeBubaoReply(dropped, "zh-Hans", required); got != "" {
-			t.Fatalf("a reply that drops %q must be rejected: got %q", missing, got)
+	for _, fact := range required {
+		dropped := strings.Replace(good, fact, "", 1)
+		got, problem := bubaoReplyClean(dropped, required)
+		if got == "" || problem == "" {
+			t.Fatalf("a reply that drops %q must be reported: got %q, problem %q", fact, got, problem)
+		}
+		if !strings.Contains(problem, fact) {
+			t.Fatalf("the problem must name the missing fact: %q", problem)
 		}
 	}
 }
@@ -25,17 +30,14 @@ func TestBubaoReplyGuardRejectsTheWrongVoice(t *testing.T) {
 	cases := []struct {
 		name string
 		raw  string
-		lang string
 	}{
-		{"retired term", "好，这个事项我安排好了。", "zh-Hans"},
-		{"markdown fence", "```\n好，这个任务我安排好了。\n```", "zh-Hans"},
-		{"markdown heading", "## 安排\n好，这个任务我安排好了。", "zh-Hans"},
-		{"no task term", "好，我记下了，等会儿就办。", "zh-Hans"},
-		{"traditional without the term", "好，我記下了，等會兒就辦。", "zh-Hant"},
-		{"too long", "好，" + strings.Repeat("任务", 200), "zh-Hans"},
+		{"retired term", "好，这个事项我安排好了。"},
+		{"markdown fence", "```\n好，这个任务我安排好了。\n```"},
+		{"markdown heading", "## 安排\n好，这个任务我安排好了。"},
+		{"too long", "好，" + strings.Repeat("任务", 200)},
 	}
 	for _, tc := range cases {
-		if got := sanitizeBubaoReply(tc.raw, tc.lang, nil); got != "" {
+		if got := sanitizeBubaoReply(tc.raw); got != "" {
 			t.Fatalf("%s: the reply must be rejected: got %q", tc.name, got)
 		}
 	}
@@ -43,7 +45,7 @@ func TestBubaoReplyGuardRejectsTheWrongVoice(t *testing.T) {
 
 func TestBubaoReplyGuardKeepsTheTraditionalTerm(t *testing.T) {
 	good := "好，這件事我交給一個任務去做。"
-	if got := sanitizeBubaoReply(good, "zh-Hant", nil); got != good {
+	if got := sanitizeBubaoReply(good); got != good {
 		t.Fatalf("a traditional reply that keeps the term must survive: got %q", got)
 	}
 }

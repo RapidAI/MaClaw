@@ -6,7 +6,9 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -30,7 +32,165 @@ const (
 	bubaoReplyMaxRunes = 240
 	// bubaoReplyGoalMaxRunes bounds the request text sent to the model.
 	bubaoReplyGoalMaxRunes = 800
+	// bubaoReplyTotalTimeout bounds the whole compose: one model call, plus
+	// one more when the first sentence came back as a template.
+	bubaoReplyTotalTimeout = 25 * time.Second
+	// bubaoReplyRemembered is how many sentences 布宝 said lately stay in
+	// memory. The model has no memory of its own: without this list it says
+	// the same sentence twice in a row (2026-12-08: 两句一模一样的
+	// 「任务已经在您本机建好……」).
+	bubaoReplyRemembered = 6
 )
+
+// bubaoReplyStockPhrases are the sentences that make 布宝 sound like a form
+// instead of a person. They are the exact sentences the operator complained
+// about: 「已经安排好了，任务会每10分钟向你汇报一次状态，我这边会盯着它的
+// 执行情况。」 The prompt bans them; this list is what makes the ban stick.
+var bubaoReplyStockPhrases = []string{
+	"已经安排好了",
+	"安排好了",
+	"我这边盯着",
+	"我这边会盯着",
+	"我会盯着",
+	"这块面板",
+	"这块板面",
+	"已安排",
+	"all set",
+	"keep an eye on it",
+	"i'll keep an eye",
+	"i will keep an eye",
+	"i'll let you know",
+	"i will let you know",
+	"i've put it on",
+	"i have put it on",
+}
+
+// bubaoReplyMemory holds the sentences 布宝 said lately.
+var bubaoReplyMemory = struct {
+	mu    sync.Mutex
+	lines []string
+}{}
+
+// bubaoReplyRemember files one sentence.
+func bubaoReplyRemember(line string) {
+	text := strings.TrimSpace(line)
+	if text == "" {
+		return
+	}
+	bubaoReplyMemory.mu.Lock()
+	defer bubaoReplyMemory.mu.Unlock()
+	bubaoReplyMemory.lines = append(bubaoReplyMemory.lines, text)
+	if len(bubaoReplyMemory.lines) > bubaoReplyRemembered {
+		bubaoReplyMemory.lines = bubaoReplyMemory.lines[len(bubaoReplyMemory.lines)-bubaoReplyRemembered:]
+	}
+}
+
+// bubaoReplyRecent is the sentences said lately, oldest first.
+func bubaoReplyRecent() []string {
+	bubaoReplyMemory.mu.Lock()
+	defer bubaoReplyMemory.mu.Unlock()
+	return append([]string(nil), bubaoReplyMemory.lines...)
+}
+
+// bubaoReplyNormalize drops spacing and punctuation: two sentences that only
+// differ in a comma are the same sentence.
+func bubaoReplyNormalize(text string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// bubaoReplyIsStock reports whether the sentence is one of the canned ones.
+//
+// A fact the operator wrote wins: if the name of the task carries the phrase
+// itself (「已安排的周报」), the reply has to keep it, and the phrase is no
+// longer a canned tail. Without this the model can never satisfy the guard
+// and the turn falls back to the host wording forever.
+func bubaoReplyIsStock(text string, required []string) bool {
+	lower := strings.ToLower(text)
+	for _, phrase := range bubaoReplyStockPhrases {
+		if bubaoReplyRequiredHas(required, phrase) {
+			continue
+		}
+		if strings.Contains(lower, strings.ToLower(phrase)) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoReplyRepeatsRecent reports whether the sentence is the one 布宝 just
+// said: the same words again are a template, however well written.
+func bubaoReplyRepeatsRecent(text string) bool {
+	target := bubaoReplyNormalize(text)
+	if target == "" {
+		return false
+	}
+	for _, line := range bubaoReplyRecent() {
+		if bubaoReplyNormalize(line) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoReplyProblem judges one composed sentence. An empty result means the
+// sentence may go on screen; otherwise the result says what is wrong with it.
+//
+// Three things are judged here, and each of them is something the model can
+// be asked to fix: a canned sentence, a sentence that repeats what 布宝 just
+// said, and a sentence that never mentions 任务 (the UI speaks in tasks).
+//
+// 「您」 is judged too: 布宝 talks to the operator as 「你」, and a sentence
+// that switches to 「您」 is the same cold form the operator complained about.
+// A required fact may carry 「您」 (the operator wrote it that way), and then
+// the reply has to keep it — the fact wins.
+func bubaoReplyProblem(text string, lang string, required []string) string {
+	if bubaoReplyIsStock(text, required) {
+		return "像模板，换一种完全不同的说法"
+	}
+	if bubaoReplyRepeatsRecent(text) {
+		return "和刚说过的话一模一样，换一种完全不同的说法"
+	}
+	if bubaoReplyIsChinese(lang) {
+		term := bubaoReplyTaskWord(bubaoReplyLanguage(lang))
+		if !strings.Contains(text, term) {
+			// The UI speaks in tasks. A sentence that never says 任务 hides
+			// the fact that a task is doing the work.
+			return "没提到「" + term + "」，把「" + term + "」写进去"
+		}
+	}
+	if !bubaoReplyRequiredHas(required, "您") && strings.Contains(text, "您") {
+		return "称呼用了「您」，用「你」"
+	}
+	return ""
+}
+
+// bubaoReplyRequiredHas reports whether any required fact carries the word.
+// The word is matched case-insensitively: the stock list is written in
+// lower case and the facts are the operator's own words.
+func bubaoReplyRequiredHas(required []string, word string) bool {
+	lower := strings.ToLower(word)
+	for _, fact := range bubaoRequiredLines(required) {
+		if strings.Contains(strings.ToLower(fact), lower) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoReplyNudge tells the model why its first sentence did not count, so
+// the second one is a different sentence and not the same one again. The
+// problem carries the fix with it (「把「任务」写进去」), because a model
+// asked to "改一遍" without being told how answers with the same sentence.
+func bubaoReplyNudge(problem string) string {
+	return "\n\n上一版不合格：" + problem + "。说这件具体的事，别用套话开头，也别用套话结尾。"
+}
 
 // BubaoComposeReplyRequest is the host's fact sheet for one reply.
 type BubaoComposeReplyRequest struct {
@@ -92,34 +252,81 @@ func (a *App) BubaoComposeReply(req BubaoComposeReplyRequest) BubaoComposeReplyR
 	if !ok {
 		return BubaoComposeReplyResult{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bubaoReplyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoReplyTotalTimeout)
 	defer cancel()
-	reply, err := a.bubaoReplyAsk(ctx, primary, req, goal)
-	if err != nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
-		// The pinned model is throttled or down. The settings promise a fall
-		// back to MaClaw official auto, so try that once before giving up.
-		if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(primary, fallback) {
-			log.Printf("[bubao] reply compose falls back to official auto: %v", err)
-			reply, err = a.bubaoReplyAsk(ctx, fallback, req, goal)
+	ask := func(nudge string) (string, error) {
+		reply, err := a.bubaoReplyAsk(ctx, primary, req, goal, nudge)
+		if err != nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
+			// The pinned model is throttled or down. The settings promise a fall
+			// back to MaClaw official auto, so try that once before giving up.
+			if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(primary, fallback) {
+				log.Printf("[bubao] reply compose falls back to official auto: %v", err)
+				reply, err = a.bubaoReplyAsk(ctx, fallback, req, goal, nudge)
+			}
 		}
+		return reply, err
 	}
-	if err != nil {
-		log.Printf("[bubao] reply compose failed intent=%s err=%v", req.Intent, err)
-		return BubaoComposeReplyResult{}
-	}
-	clean := sanitizeBubaoReply(reply, req.Lang, req.Required)
-	if clean == "" {
-		log.Printf("[bubao] reply compose rejected intent=%s", req.Intent)
+	clean, ok := bubaoReplyCompose(ask, req)
+	if !ok {
 		return BubaoComposeReplyResult{}
 	}
 	log.Printf("[bubao] reply composed intent=%s runes=%d", req.Intent, utf8.RuneCountInString(clean))
+	bubaoReplyRemember(clean)
 	return BubaoComposeReplyResult{Reply: clean, Source: "model"}
 }
 
+// bubaoReplyCompose keeps the first sentence that is not a template.
+//
+// The model is asked at most twice: the second time it is told what was
+// wrong with the first answer. When it cannot say it any better, this turn
+// keeps the host's own wording — the host sentence at least names the work
+// the operator asked for.
+func bubaoReplyCompose(ask func(nudge string) (string, error), req BubaoComposeReplyRequest) (string, bool) {
+	raw, err := ask("")
+	if err != nil {
+		log.Printf("[bubao] reply compose failed intent=%s err=%v", req.Intent, err)
+		return "", false
+	}
+	clean, missing := bubaoReplyClean(raw, req.Required)
+	if clean == "" {
+		log.Printf("[bubao] reply compose rejected intent=%s", req.Intent)
+		return "", false
+	}
+	problem := missing
+	if problem == "" {
+		problem = bubaoReplyProblem(clean, req.Lang, req.Required)
+	}
+	if problem == "" {
+		return clean, true
+	}
+	// A template is not a reply. Ask for another sentence once: the model can
+	// say the same thing in another way.
+	log.Printf("[bubao] reply compose is %s: %q", problem, clean)
+	raw, err = ask(bubaoReplyNudge(problem))
+	if err != nil {
+		log.Printf("[bubao] reply compose retry failed intent=%s err=%v", req.Intent, err)
+		return "", false
+	}
+	second, stillMissing := bubaoReplyClean(raw, req.Required)
+	if second == "" {
+		log.Printf("[bubao] reply compose retry rejected intent=%s", req.Intent)
+		return "", false
+	}
+	again := stillMissing
+	if again == "" {
+		again = bubaoReplyProblem(second, req.Lang, req.Required)
+	}
+	if again != "" {
+		log.Printf("[bubao] reply compose gave up intent=%s (%s)", req.Intent, again)
+		return "", false
+	}
+	return second, true
+}
+
 // bubaoReplyAsk sends one reply request and returns the raw model text.
-func (a *App) bubaoReplyAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, req BubaoComposeReplyRequest, goal string) (string, error) {
+func (a *App) bubaoReplyAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, req BubaoComposeReplyRequest, goal string, nudge string) (string, error) {
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": bubaoReplySystemPrompt(req)},
+		map[string]string{"role": "system", "content": bubaoReplySystemPrompt(req) + nudge},
 		map[string]string{"role": "user", "content": bubaoReplyFactSheet(req, goal)},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-reply"})
@@ -166,44 +373,71 @@ func (a *App) bubaoReplyLLMConfig(availability string) (corelib.MaclawLLMConfig,
 }
 
 // bubaoReplySystemPrompt tells the model who it is and what it may not do.
+//
+// The rules are written so that the sentence lands on the operator's own
+// work. A sentence about "this thing" is a form, and the operator said so
+// (2026-12-08: 「这件事我交给一个任务去做」and「已经安排好了，任务会每10分钟
+// 向你汇报一次状态，我这边会盯着它的执行情况」). The canned sentences are
+// named on purpose: a model that is only told what to say reaches for the
+// first thing it was given.
 func bubaoReplySystemPrompt(req BubaoComposeReplyRequest) string {
 	language := bubaoReplyLanguage(req.Lang)
 	required := "（无）"
 	if lines := bubaoRequiredLines(req.Required); len(lines) > 0 {
 		required = strings.Join(lines, "\n")
 	}
-	return "你是布宝，MaClaw 的管家助手。用户把一件事交给你，你负责把它安排成一个任务，具体的事由那个任务去做。\n\n" +
+	return "你是布宝，MaClaw 的管家助手。用户把一件事交给你，你把它变成一个任务去做；你要做的是让用户知道自己托付的事接下来会怎么走。\n\n" +
 		"你写给用户看的是一句话回复，规则如下：\n" +
-		"- 用" + language + "回答，语气像一个真的管家在回话，亲近但不谄媚。\n" +
+		"- 用" + language + "回答，语气像一个真的管家在回话：具体、亲近、不打官腔。\n" +
 		"- 一到两句，越短越好。不要小标题、列表、Markdown、代码块、表情。\n" +
-		"- 不要复述用户的原话，不要用「我收到了」这类客套开头，也不要加「具体的事交给任务去做」这种模板尾巴。\n" +
-		"- 说清楚接下来会发生什么：任务会做什么，你这边会盯着。不要保证结果一定如何。\n" +
+		"- 说这件事本身：把用户交待的那件事讲出来（下面「用户交待的事」那行就是），别拿「这件事」「这活儿」代替内容。\n" +
+		"- 不要把用户的话原样抄一遍，用自己的话说这件事是什么。\n" +
+		"- 不要用「已经安排好了」「我这边盯着它跑完」这种话，也不要用「我收到了」这种客套开头。\n" +
+		"- 说清楚接下来会发生什么：具体会做什么，做完用户会在哪儿看到结果。不要保证结果一定如何。\n" +
+		"- 换个说法：不要每次都用同一个开头或同一个结尾。\n" +
+		"- " + bubaoReplyWarmthRule(language) + "\n" +
 		"- " + bubaoReplyTermRule(language) + "\n" +
 		"- 下面必须原样保留的句子要一字不改地出现在回复里；别的信息可以换说法。\n" +
 		"- 只输出这一句回复本身，不要解释，不要在前后加引号。\n\n" +
 		"必须原样保留：\n" + required
 }
 
+// bubaoReplyWarmthRule keeps 布宝 on the operator's side of the table: 「您」
+// is the form letter of the sentence the operator did not want.
+func bubaoReplyWarmthRule(language string) string {
+	switch language {
+	case "繁體中文":
+		return "稱呼用「你」，不要用「您」—— 管家跟主人說話，不是衙門回話。"
+	case "English":
+		return "Talk to the operator as \"you\", never as a form letter."
+	default:
+		return "称呼用「你」，不要用「您」—— 管家跟主人说话，不是衙门回话。"
+	}
+}
+
 // bubaoReplyFactSheet is what the host knows about this turn.
+//
+// It reads like a note, not like a form: the model turns facts into a
+// sentence, and a form invites a sentence that reads like a filled-in field.
 func bubaoReplyFactSheet(req BubaoComposeReplyRequest, goal string) string {
 	var lines []string
-	lines = append(lines, "用户要做的事："+clipBubaoRunes(goal, bubaoReplyGoalMaxRunes))
+	lines = append(lines, "用户交待的事："+clipBubaoRunes(goal, bubaoReplyGoalMaxRunes))
 	if name := strings.TrimSpace(req.TaskName); name != "" {
-		lines = append(lines, "任务名："+name)
+		lines = append(lines, "这件事的名字："+name)
 	}
 	lines = append(lines, "安排类型："+bubaoReplyIntentLabel(req.Intent))
 	if at := strings.TrimSpace(req.Schedule); at != "" {
-		lines = append(lines, "定时："+at)
+		lines = append(lines, "什么时候："+at)
 	}
 	if len(req.Files) > 0 {
 		lines = append(lines, "附件："+strings.Join(req.Files, "、"))
 	}
 	if len(req.Resume) > 0 {
-		lines = append(lines, "继续推进的任务：")
+		lines = append(lines, "接着推进的：")
 		lines = append(lines, req.Resume...)
 	}
 	if place := bubaoReplyPlaceLabel(req.Place); place != "" {
-		lines = append(lines, "执行位置："+place)
+		lines = append(lines, "在哪儿做："+place)
 	}
 	if target := strings.TrimSpace(req.Target); target != "" {
 		lines = append(lines, "交给："+target)
@@ -215,41 +449,42 @@ func bubaoReplyFactSheet(req BubaoComposeReplyRequest, goal string) string {
 func bubaoReplyPlaceLabel(place string) string {
 	switch strings.TrimSpace(place) {
 	case "cloud":
-		return "云端 Agent"
+		return "云端 Agent 上"
 	case "remote":
-		return "远控电脑"
+		return "远控电脑上"
 	case "mbot":
-		return "MBot"
+		return "MBot 上"
 	case "local":
-		return "本机"
+		return "这台电脑上"
 	default:
 		return ""
 	}
 }
 
-// bubaoReplyIntentLabel names the arrangement in words the model can use.
+// bubaoReplyIntentLabel names the arrangement in a phrase the model can put
+// in its own words. A sentence here is a sentence the model will repeat.
 func bubaoReplyIntentLabel(intent string) string {
 	switch strings.TrimSpace(intent) {
 	case "create_task":
-		return "新建一个任务去做这件事"
+		return "一个新任务"
 	case "schedule":
-		return "把这件事排到固定时间"
+		return "一个定时任务"
 	case "pause":
-		return "把已经在做的任务停下来"
+		return "让一个任务停下来"
 	case "command":
-		return "给已经在做的任务发一条命令"
+		return "给一个任务补一条命令"
 	case "config":
-		return "调整任务的配置"
+		return "把任务设置调一下"
 	case "manage_mbot":
-		return "安排一个任务去看 MBot"
+		return "让一个任务照看 MBot"
 	case "manage_cloud":
-		return "安排一个任务去管云端 Agent"
+		return "让一个任务照看云端 Agent"
 	case "manage_local":
-		return "安排一个任务去管本机助手"
+		return "让一个任务照看本机助手"
 	case "resume":
-		return "接着推进还没做完的任务"
+		return "接着做没做完的任务"
 	default:
-		return "安排一个任务"
+		return "一件事"
 	}
 }
 
@@ -257,11 +492,11 @@ func bubaoReplyIntentLabel(intent string) string {
 func bubaoReplyTermRule(language string) string {
 	switch language {
 	case "繁體中文":
-		return "界面里统一说「任務」，不要说「事項」。"
+		return "提到那件事的时候要說「任務」這兩個字，不要說「事項」。"
 	case "English":
-		return "称呼那件事的时候用 task 这个词。"
+		return "Call the work a task: the word task has to be in the reply."
 	default:
-		return "界面里统一说「任务」，不要说「事项」。"
+		return "提到那件事的时候要说「任务」这两个字，不要说「事项」。"
 	}
 }
 
@@ -278,9 +513,14 @@ func bubaoRequiredLines(required []string) []string {
 	return out
 }
 
-// sanitizeBubaoReply is the fact guard. A reply that loses a fact, turns into
-// markdown, or drops the product term is not worth showing.
-func sanitizeBubaoReply(raw string, lang string, required []string) string {
+// sanitizeBubaoReply is the format guard: markdown, the retired term and a
+// sentence that is too long never go on screen.
+//
+// The facts and the product term are judged by bubaoReplyClean and
+// bubaoReplyProblem instead: a sentence that forgot one of them can be asked
+// for again, and a whole sentence must not be thrown away for a missing
+// word.
+func sanitizeBubaoReply(raw string) string {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return ""
@@ -300,18 +540,30 @@ func sanitizeBubaoReply(raw string, lang string, required []string) string {
 	if strings.Contains(text, "事项") {
 		return ""
 	}
-	if bubaoReplyIsChinese(lang) && !strings.Contains(text, bubaoReplyTaskWord(bubaoReplyLanguage(lang))) {
-		return ""
-	}
-	for _, fact := range bubaoRequiredLines(required) {
-		if !strings.Contains(text, fact) {
-			return ""
-		}
-	}
 	if utf8.RuneCountInString(text) > bubaoReplyMaxRunes {
 		return ""
 	}
 	return text
+}
+
+// bubaoReplyClean runs the format guard and reports the fact that did not
+// survive.
+//
+// A missing fact is not fatal: the model is asked again, and told exactly
+// which fact to carry ("每10分钟" came back as "每隔10分钟" — the sentence was
+// fine, the fact was paraphrased). Markdown, the retired term and a
+// too-long sentence stay fatal.
+func bubaoReplyClean(raw string, required []string) (string, string) {
+	text := sanitizeBubaoReply(raw)
+	if text == "" {
+		return "", ""
+	}
+	for _, fact := range bubaoRequiredLines(required) {
+		if !strings.Contains(text, fact) {
+			return text, "没原样带上「" + fact + "」，把「" + fact + "」原样写进去"
+		}
+	}
+	return text, ""
 }
 
 // bubaoReplyLanguage names the language the reply is written in.

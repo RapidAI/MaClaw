@@ -2007,6 +2007,9 @@ export interface StewardReplyOptions {
     intervalMinutes?: number;
     /** The board row a pause or a command addresses. */
     victimName?: string;
+    /** The board row name of the work being arranged. The reply names it so
+     * the sentence lands on that work instead of on "this thing". */
+    subject?: string;
 }
 
 /** What kind of work the operator asked for. The reply names the kind so
@@ -2024,64 +2027,77 @@ function stewardTopic(text: string): StewardTopic {
     return 'plain';
 }
 
+/** 布宝怎么称呼那件事：板面上那一行的名字。
+ *
+ * 引用它，这句回复才落在具体的事上。「这件事」「这个任务」是空壳 ——
+ * 空壳读起来就是模板，用户一眼就认得出来。 */
+function stewardSubjectQuote(subject: string): string {
+    const text = (subject || '').trim().replace(/[。.!！?？；;，,、\s]+$/u, '');
+    if (!text) return '';
+    const clipped = clipRunes(text, 20);
+    // 切断了就点明：半个名字读起来像打字错误，不像一句话。
+    return Array.from(text).length > 20 ? `${clipped}…` : clipped;
+}
+
 /** The clause that says what the task will do. It is the difference between
- * a receipt and a reply: the operator reads what happens next. */
-function stewardTopicClause(topic: StewardTopic, lang?: string): string {
+ * a receipt and a reply: the operator reads what happens next. It names the
+ * work the operator asked for: a clause about "this" says nothing. */
+function stewardTopicClause(topic: StewardTopic, subject: string, lang?: string): string {
     switch (topic) {
         case 'game':
             return localizeText(
                 lang,
-                'the task builds it and runs it; you only find out whether it is any fun once it runs',
-                '这个交给任务去做了 —— 游戏得自己写、自己跑起来才知道好不好玩',
-                '這個交給任務去做了 —— 遊戲得自己寫、自己跑起來才知道好不好玩',
+                `"${subject}" is on a task — a game only shows whether it is any fun once it runs`,
+                `「${subject}」交给任务去做了 —— 游戏得自己写、自己跑起来才知道好不好玩`,
+                `「${subject}」交給任務去做了 —— 遊戲得自己寫、自己跑起來才知道好不好玩`,
             );
         case 'code':
             return localizeText(
                 lang,
-                'the task writes the code, compiles it and runs it, and fixes what breaks on its own',
-                '交给任务去写了 —— 代码、编译、跑一遍它自己走，中间有问题它自己修',
-                '交給任務去寫了 —— 程式、編譯、跑一遍它自己走，中間有問題它自己修',
+                `"${subject}" is on a task — it writes the code, compiles it and runs it, and fixes what breaks on its own`,
+                `「${subject}」交给任务去写了 —— 代码、编译、跑一遍它自己走，中间有问题它自己修`,
+                `「${subject}」交給任務去寫了 —— 程式、編譯、跑一遍它自己走，中間有問題它自己修`,
             );
         case 'write':
             return localizeText(
                 lang,
-                'the task drafts it, and you take a look before it counts',
-                '交给任务去写了 —— 初稿它出，你看过再定',
-                '交給任務去寫了 —— 初稿它出，你看過再定',
+                `"${subject}" is on a task — the first draft is yours to look at before it counts`,
+                `「${subject}」交给任务去写了 —— 初稿它出，你看过再定`,
+                `「${subject}」交給任務去寫了 —— 初稿它出，你看過再定`,
             );
         case 'sort':
             return localizeText(
                 lang,
-                'the task sorts these out and hands them back in a usable shape',
-                '这堆材料交给任务去理了 —— 它会照你的要求理成能用的东西',
-                '這堆材料交給任務去理了 —— 它會照你的要求理成能用的東西',
+                `"${subject}" is on a task — it sorts these out and hands them back in a usable shape`,
+                `「${subject}」交给任务去理了 —— 它会照你的要求理成能用的东西`,
+                `「${subject}」交給任務去理了 —— 它會照你的要求理成能用的東西`,
             );
         case 'read':
             return localizeText(
                 lang,
-                'the task looks it up and brings it back sorted',
-                '任务去查了 —— 查完整理好摆给你看',
-                '任務去查了 —— 查完整理好擺給你看',
+                `"${subject}" is on a task — it looks it up and brings it back sorted`,
+                `「${subject}」交给任务去查了 —— 查完整理好摆给你看`,
+                `「${subject}」交給任務去查了 —— 查完整理好擺給你看`,
             );
         case 'data':
             return localizeText(
                 lang,
-                'the task runs it and hands back the numbers with the conclusion',
-                '交给任务去跑了 —— 数据和结论它一块给你',
-                '交給任務去跑了 —— 資料和結論它一塊給你',
+                `"${subject}" is on a task — it runs it and hands back the numbers with the conclusion`,
+                `「${subject}」交给任务去跑了 —— 数据和结论它一块给你`,
+                `「${subject}」交給任務去跑了 —— 資料和結論它一塊給你`,
             );
         default:
             return localizeText(
                 lang,
-                'I put this on a task, and the result comes back to this panel',
-                '这件事我交给一个任务去做，做完会回到这块面板上',
-                '這件事我交給一個任務去做，做完會回到這塊面板上',
+                `"${subject}" is on a task — it comes back here when it lands`,
+                `「${subject}」我交给任务了 —— 跑完贴在这儿给你看`,
+                `「${subject}」我交給任務了 —— 跑完貼在這兒給你看`,
             );
     }
 }
 
-function stewardCreateReply(topic: StewardTopic, names: string, lang?: string): string {
-    const clause = stewardTopicClause(topic, lang);
+function stewardCreateReply(topic: StewardTopic, subject: string, names: string, lang?: string): string {
+    const clause = stewardTopicClause(topic, subject, lang);
     const lead = localizeText(lang, `Sure, ${clause}.`, `好，${clause}。`, `好，${clause}。`);
     if (!names) return lead;
     const attachment = localizeText(
@@ -2267,19 +2283,51 @@ export function stewardFirstReply(
                     '排期得有個具體時間 —— 你給我一個點子，比如每天 8:30，或者每 30 分鐘一次。',
                 );
             }
+            // 点名那件事：同一句排期，说的是不同的活。间隔已经写在引用里
+            // 就不再重复一遍（「每10分钟……」后面不必再来一句「每10分钟」）。
+            const subject = stewardSubjectQuote(opts.subject || '');
+            const named = subject.includes(at);
             if (opts.intervalMinutes && opts.intervalMinutes > 0) {
+                if (subject) {
+                    return localizeText(
+                        lang,
+                        named
+                            ? `"${subject}" is on the schedule — it wakes up on its own and does it again.`
+                            : `"${subject}" is on the schedule — it wakes up ${at} and does it again.`,
+                        named
+                            ? `「${subject}」排好了 —— 它自己起来做一遍。`
+                            : `「${subject}」排好了 —— ${at}它自己起来做一遍。`,
+                        named
+                            ? `「${subject}」排好了 —— 它自己起來做一遍。`
+                            : `「${subject}」排好了 —— ${at}它自己起來做一遍。`,
+                    );
+                }
                 return localizeText(
                     lang,
                     `I scheduled the task to run ${at}; it wakes up on its own when the time comes.`,
-                    `这项任务我排好了 —— ${at}它自己起来做一遍。`,
-                    `這項任務我排好了 —— ${at}它自己起來做一遍。`,
+                    `排好了 —— ${at}它自己起来做一遍。`,
+                    `排好了 —— ${at}它自己起來做一遍。`,
+                );
+            }
+            if (subject) {
+                return localizeText(
+                    lang,
+                    named
+                        ? `"${subject}" is scheduled — it wakes up on its own when the time comes.`
+                        : `"${subject}" is scheduled for ${at} — it wakes up on its own when the time comes.`,
+                    named
+                        ? `「${subject}」排好了 —— 到点它自己起来做。`
+                        : `「${subject}」排到 ${at} 了 —— 到点它自己起来做。`,
+                    named
+                        ? `「${subject}」排好了 —— 到點它自己起來做。`
+                        : `「${subject}」排到 ${at} 了 —— 到點它自己起來做。`,
                 );
             }
             return localizeText(
                 lang,
                 `I scheduled the task for ${at}; it wakes up on its own when the time comes.`,
-                `这项任务我排到 ${at} 了 —— 到点它自己起来做。`,
-                `這項任務我排到 ${at} 了 —— 到點它自己起來做。`,
+                `排到 ${at} 了 —— 到点它自己起来做。`,
+                `排到 ${at} 了 —— 到點它自己起來做。`,
             );
         }
         case 'manage_mbot':
@@ -2342,7 +2390,13 @@ export function stewardFirstReply(
                 '我去把還沒做完的任務挑出來，接著推。',
             );
         default:
-            return stewardCreateReply(stewardTopic(text), names, lang);
+            // 点名那件事：板面上那一行的名字。空壳（「这件事」）就是模板。
+            return stewardCreateReply(
+                stewardTopic(text),
+                stewardSubjectQuote(opts.subject || taskNameFromGoal(text, lang)),
+                names,
+                lang,
+            );
     }
 }
 
@@ -2382,6 +2436,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         minute: clock.minute,
         intervalMinutes,
         victimName,
+        subject: name,
     });
     if (continuing) reply = resumeReply(resumeTargets, lang);
     else if (kind === 'status_query') reply = stewardStatusReply(trimmed, lang);
