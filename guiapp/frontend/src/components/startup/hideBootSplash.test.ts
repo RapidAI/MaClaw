@@ -105,6 +105,23 @@ describe('hideBootSplash', () => {
         vi.useRealTimers();
     });
 
+    it('starts every pass muted when the boot sound setting is off', () => {
+        const video = document.createElement('video');
+        Object.defineProperty(video, 'readyState', { configurable: true, get: () => 1 });
+        video.play = vi.fn(() => Promise.resolve());
+        document.body.appendChild(video);
+        // 设置 → UI 设置 →「开机视频声音」off: the mirror wins over the clock,
+        // which only carries what the previous element was doing.
+        window.localStorage.setItem('maclaw:boot-intro-sound', 'off');
+        try {
+            playIntroVideo(video, { time: 0, ended: false, muted: false });
+            expect(video.muted).toBe(true);
+        } finally {
+            window.localStorage.removeItem('maclaw:boot-intro-sound');
+        }
+        video.remove();
+    });
+
     it('unmutes a finished title without replaying it', () => {
         const video = document.createElement('video');
         Object.defineProperty(video, 'duration', { get: () => 7 });

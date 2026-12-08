@@ -443,15 +443,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     // the last persisted snapshot: 编码 follows the assistant draft and 审查
     // follows the coding draft, so a parent edit shows up in the child row
     // before Save.
-    const implementShownProviderId = codingProviderId;
-    const implementShownModel = codingModelText;
-    const implementProvider = providerByID.get(providerLookupKey(implementShownProviderId));
-    const implementProviderName = implementProvider?.name
-        ? presetProviderDisplayName(lang, implementProvider.name)
+    const codingShownProvider = providerByID.get(providerLookupKey(codingProviderId));
+    const codingShownProviderName = codingShownProvider?.name
+        ? presetProviderDisplayName(lang, codingShownProvider.name)
         : t("No provider", "未配置服务商");
-    const implementModelLabel = (implementProvider?.is_hub_service
-        ? officialModelAlias(implementShownModel || "")
-        : String(implementShownModel || "").trim()) || t("No model", "未配置模型");
+    const codingShownModelLabel = (codingShownProvider?.is_hub_service
+        ? officialModelAlias(codingModelText || "")
+        : String(codingModelText || "").trim()) || t("No model", "未配置模型");
     const reviewShownProvider = providerByID.get(providerLookupKey(reviewProviderId));
     const reviewShownProviderName = reviewShownProvider?.name
         ? presetProviderDisplayName(lang, reviewShownProvider.name)
@@ -468,8 +466,8 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         String(savedLocalReviewModel || "") !== String(reviewModel || "")
     );
     const implementPreviewPending = implementFollows && !!state && (
-        String(savedLocalImplementProviderId || "") !== String(implementShownProviderId || "") ||
-        String(savedLocalImplementModel || "") !== String(implementShownModel || "")
+        String(savedLocalImplementProviderId || "") !== String(codingProviderId || "") ||
+        String(savedLocalImplementModel || "") !== String(codingModelText || "")
     );
     // The handoff hint describes the assistant draft only. Other unsaved rows
     // must not keep it on screen after the assistant matches the saved assignment.
@@ -1043,14 +1041,14 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                         </div>
                         {implementFollows ? (
                             <div className="llm-profile-effective" aria-live="polite">
-                                <span className="llm-profile-effective__text">{implementPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{implementProviderName} · {implementModelLabel}</span>
+                                <span className="llm-profile-effective__text">{implementPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{codingShownProviderName} · {codingShownModelLabel}</span>
                             </div>
                         ) : (
                             <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 10, alignItems: "end" }}>
                                 <div>
                                     <label style={labelStyle}>{t("Provider", "服务商")}</label>
                                     <select aria-label={t("Coding provider", "编码服务商")}
-                                        value={implementShownProviderId || ""} onChange={e => setCodingImplementProvider(e.target.value)} style={{ ...inputStyle, cursor: "pointer" }}>
+                                        value={codingProviderId || ""} onChange={e => setCodingImplementProvider(e.target.value)} style={{ ...inputStyle, cursor: "pointer" }}>
                                         <option value="">{t("Select provider", "选择服务商")}</option>
                                         {providers.map(provider => <option key={provider.id} value={provider.id}>{presetProviderDisplayName(lang, provider.name)}</option>)}
                                     </select>
@@ -1060,9 +1058,9 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                     <SuggestCombobox
                                         listboxId="coding-implement-profile-models"
                                         ariaLabel={t("Coding model", "编码模型")}
-                                        value={modelFieldValue(implementShownProviderId, implementShownModel)}
-                                        options={modelOptionsFor("coding", implementShownProviderId)}
-                                        onChange={model => writeCodingImplement(String(implementShownProviderId || ""), model)}
+                                        value={modelFieldValue(codingProviderId, codingModelText)}
+                                        options={modelOptionsFor("coding", codingProviderId)}
+                                        onChange={model => writeCodingImplement(String(codingProviderId || ""), model)}
                                         placeholder={t("Select or enter model ID", "选择或输入模型 ID")}
                                         openOnEnter
                                         toggleLabel={t("Show model list", "显示模型列表", "顯示模型列表")}

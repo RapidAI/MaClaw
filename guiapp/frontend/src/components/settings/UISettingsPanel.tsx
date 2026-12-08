@@ -1,6 +1,7 @@
 import { GetChatBubblesEnabled, GetChatFontFamily, GetCodingFontFamily, GetPreviewAutoOpen, SetChatBubblesEnabled, SetChatFontFamily, SetCodingFontFamily, SetPreviewAutoOpen, SetUIZoomFactor } from '../../../wailsjs/go/main/App';
 import { publishChatBubbles } from '../ai/chatBubblesSetting';
 import { publishPreviewAutoOpen } from '../ai/previewAutoOpenSetting';
+import { BootIntroSoundSettingsCard } from './BootIntroSoundSettingsCard';
 import { PreviewAutoOpenSettingsCard } from './PreviewAutoOpenSettingsCard';
 import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
 import { corelib, main } from '../../../wailsjs/go/models';
@@ -69,6 +70,11 @@ type UISettingsPanelProps = {
     setPreviewAutoOpenEnabled?: (enabled: boolean) => void;
     /** Unsaved auto-open choice. A config echo must not flip the switch back. */
     previewAutoOpenDraftRef?: { current: boolean | null };
+    /** 开机品牌视频带声音播放。Omitted stays on. */
+    bootIntroSoundEnabled?: boolean;
+    setBootIntroSoundEnabled?: (enabled: boolean) => void;
+    /** Unsaved sound choice. A config echo must not flip the switch back. */
+    bootIntroSoundDraftRef?: { current: boolean | null };
 };
 
 const textForLang = localizeText;
@@ -195,6 +201,9 @@ export const UISettingsPanel = ({
     previewAutoOpenEnabled = true,
     setPreviewAutoOpenEnabled,
     previewAutoOpenDraftRef,
+    bootIntroSoundEnabled = true,
+    setBootIntroSoundEnabled,
+    bootIntroSoundDraftRef,
 }: UISettingsPanelProps) => {
     const zoomPercent = uiScaleToPercent(uiZoom);
     const zoomLabel = uiZoomAuto
@@ -514,6 +523,15 @@ export const UISettingsPanel = ({
                 lang={lang}
                 enabled={previewAutoOpenEnabled}
                 onToggle={setPreviewAutoOpen}
+            />
+        </div>
+
+        <div className="ui-settings-pair">
+            <BootIntroSoundSettingsCard
+                lang={lang}
+                enabled={bootIntroSoundEnabled}
+                draftRef={bootIntroSoundDraftRef}
+                onChanged={setBootIntroSoundEnabled}
             />
         </div>
 

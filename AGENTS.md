@@ -117,6 +117,63 @@
 - Tests: `TestFrontendStuckStartupAction`, `TestWebviewStartupRestartMarkerCooldown`,
   `TestStuckFrontendWatch*` in `guiapp/frontend_startup_restart_test.go`.
 
+## Startup brand-stage splash (env check) (guiapp)
+
+- The startup window is ONE full-bleed dark stage (2026-12-09 redesign): the
+  brand clip (`maclaw-open.mp4`, whose own "MaClaw" wordmark is center-framed)
+  covers the whole window with `object-fit: cover`, and the localized
+  preparation status sits in a bottom console over a scrim. There is no white
+  card and no big 环境准备中 headline — the film is the hero, the console is
+  quiet chrome. Do not reintroduce a contained 16:9 video box: the dark box
+  on a white card was exactly the "black hole" this replaced.
+- Cover-cropping is safe because the wordmark is center-framed in the source.
+  If the clip is ever re-authored with edge content, revisit
+  `.app-loading-mascot__mark { object-fit: cover }`.
+- `index.html`'s static splash duplicates the React splash's stage values
+  (both must stay in step; the static one references
+  `120-app-responsive.css` in a comment). `main_wails3.go`'s window
+  `BackgroundColour` is the same navy (#070b14) so the first native frame,
+  the static splash, and the clip read as one continuous picture.
+- `hideBootSplash()` hands the static clip's clock to the React video through
+  the `.app-loading-mascot video` selector — keep that class chain when
+  restructuring the splash, or the handoff silently degrades to the
+  "restart the sting" path.
+- `.app-loading-runtimes` needs an explicit `[hidden] { display: none }`:
+  the class sets `display: grid`, and author styles beat the UA `[hidden]`
+  rule, so pills would stay visible in the logs view.
+- Status line localization (`localizedEnvStatus` in EnvCheckSplash.tsx)
+  maps the known Go env-log lines to UI-language phrases; unknown lines pass
+  through untranslated (they are diagnostics, and install failures auto-open
+  the detail log). `envCheckPreparingStatus` must stay localized in every
+  catalog — it shipped as English in zh-Hans by accident.
+- The splash window is compact (`envCheckWindowSize` 520x460) and user-
+  resizable; the stage design is verified against both that geometry and a
+  resized frame via `env-splash-preview.html?view=card|&phase=…|&logs=1`
+  (vite dev; same shim-and-real-components pattern as the other previews).
+
+## 开机品牌视频声音开关 (设置 → UI 设置)
+
+- Config field `boot_intro_sound_enabled` (nil = on); PatchConfigFields has
+  the `case`, and check-main-ui-guards derives its whitelist from those
+  cases — a new key without a `case` fails prebuild.
+- The static pre-React splash starts the clip before any bundle exists, so it
+  cannot await a binding call: the choice is mirrored to localStorage
+  `maclaw:boot-intro-sound` ('off' = muted), written OPTIMISTICALLY by
+  `publishBootIntroSound` at click time and re-mirrored on every resolved
+  read (startup hydration + GetBootIntroSoundEnabled fallback + config
+  echoes). The static script reads the mirror synchronously before its first
+  `play()`.
+- `playIntroVideo` applies `bootIntroSoundOff()` on top of the handoff clock,
+  so every React-side start is muted too. Clicking the clip still unmutes
+  for that session (`unmuteIntroVideo` is a user gesture, not the setting).
+  The loop stays muted after the first pass regardless (sting once), as
+  before — the switch governs the autoplay default, not loop noise.
+- Tests: `bootIntroSoundSetting.test.ts` (mirror read + publish-then-revert),
+  `hideBootSplash.test.ts` "starts every pass muted when the boot sound
+  setting is off", `UISettingsPanel.fonts.test.tsx` pairs row (3 pairs),
+  `BootIntroSoundSettingsCard.tsx` carries the publish wiring because
+  UISettingsPanel sits at its size guard.
+
 ## File-companion window
 
 - The companion is a singleton secondary Wails 3 window inside the main MaClaw

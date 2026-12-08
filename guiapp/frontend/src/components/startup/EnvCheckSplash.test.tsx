@@ -43,12 +43,31 @@ describe('EnvCheckSplash', () => {
         // attribute: the end of the first pass is what the startup waits on.
         expect(intro.hasAttribute('loop')).toBe(false);
         expect(screen.getByRole('heading', { name: '环境准备中' })).toBeTruthy();
-        expect(screen.getByText('正在准备运行环境，请稍候，完成后自动进入主界面。')).toBeTruthy();
-        expect(screen.getByRole('status').textContent).toBe('Preparing runtime...');
+        expect(screen.getByRole('status').textContent).toBe('正在准备运行环境，完成后自动进入主界面…');
         expect(document.querySelector('.app-loading-progress__bar')).toBeTruthy();
         expect(document.querySelector('.app-loading-card')).toBeTruthy();
         expect(document.querySelector('.app-loading-backdrop')).toBeTruthy();
         expect(document.querySelector('.app-loading-mascot video')).toBe(intro);
+    });
+
+    it('shows the progress percentage beside the preparation title', () => {
+        renderSplash();
+        expect(screen.getByText('8%')).toBeTruthy();
+    });
+
+    it('localizes the headline status for the known environment phases', () => {
+        const { rerender, props } = renderSplash({ envLogs: ['[2/4] Checking Node.js...'] });
+        expect(screen.getByRole('status').textContent).toBe('正在检查 Node.js…');
+
+        rerender(
+            <EnvCheckSplash {...props} envLogs={['[2/4] Checking Node.js...', 'Background tool check/update complete.']} />,
+        );
+        expect(screen.getByRole('status').textContent).toBe('后台工具检查与更新完成。');
+    });
+
+    it('keeps unknown environment logs untranslated for the detail log to explain', () => {
+        renderSplash({ envLogs: ['WARNING: Node.js installation failed. Some features may not work.'] });
+        expect(screen.getByRole('status').textContent).toBe('WARNING: Node.js installation failed. Some features may not work.');
     });
 
     it('does not restart the title when a click lands on the held last frame', () => {
@@ -93,15 +112,12 @@ describe('EnvCheckSplash', () => {
         expect(document.querySelector('.app-loading-mascot')?.getAttribute('data-intro-failed')).toBe('true');
     });
 
-    it('fills the compact window with large Node, Git, and Python runtime tiles', () => {
+    it('shows Node, Git, and Python runtime pills with their pending states', () => {
         renderSplash();
 
         expect(screen.getByText('Node.js')).toBeTruthy();
         expect(screen.getByText('Git')).toBeTruthy();
         expect(screen.getByText('Python')).toBeTruthy();
-        expect(screen.getByText('JavaScript 运行时')).toBeTruthy();
-        expect(screen.getByText('代码版本管理')).toBeTruthy();
-        expect(screen.getByText('Python 运行时')).toBeTruthy();
         expect(document.querySelectorAll('.app-loading-runtime')).toHaveLength(3);
         expect(document.querySelectorAll('.app-loading-runtime__icon')).toHaveLength(3);
         expect(document.querySelectorAll('.app-loading-runtime__state--pending')).toHaveLength(3);
@@ -124,7 +140,7 @@ describe('EnvCheckSplash', () => {
 
     it('shows the latest environment log as the status line', () => {
         renderSplash({ envLogs: ['Checking Node.js...', 'Installing Git...'] });
-        expect(screen.getByRole('status').textContent).toBe('Installing Git...');
+        expect(screen.getByRole('status').textContent).toBe('正在下载安装组件…');
     });
 
     it('toggles the detail log and confirms before quitting startup setup', () => {
@@ -226,8 +242,7 @@ describe('EnvCheckSplash', () => {
             t: (key) => translations.en[key] || key,
         });
         expect(screen.getByRole('heading', { name: 'Preparing Environment' })).toBeTruthy();
-        expect(screen.getByText(/the app will open automatically when ready/i)).toBeTruthy();
-        expect(screen.getByRole('status').textContent).toBe('Preparing runtime...');
+        expect(screen.getByRole('status').textContent).toBe('Preparing the runtime environment…');
     });
 
     it('does not own HTML boot-splash removal (main.tsx hands it off after React renders)', () => {

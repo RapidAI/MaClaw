@@ -666,6 +666,11 @@ type AppConfig struct {
 	// conversation. Nil means on. An explicit false hides that frame and
 	// leaves the message text.
 	ChatBubblesEnabled *bool `json:"chat_bubbles_enabled,omitempty"`
+	// BootIntroSoundEnabled plays the startup brand clip with its sound.
+	// Nil means on. An explicit false starts every pass muted; the viewer can
+	// still unmute by clicking the clip. The static pre-React splash reads the
+	// localStorage mirror (bootIntroSoundSetting.ts), not this field.
+	BootIntroSoundEnabled *bool `json:"boot_intro_sound_enabled,omitempty"`
 	// PreviewAutoOpen pops the assistant preview pane when a task creates or
 	// modifies a file. Nil means on. An explicit false keeps automatic diff
 	// preview closed; the user can still open it manually and those files

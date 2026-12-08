@@ -122,8 +122,8 @@ type TaskPref struct {
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
 	// LLMCodingProviderID and LLMCodingModel pin the coding model. An empty
-	// pair follows the review model live. It is not filled from the review
-	// pair on load or save.
+	// pair follows the task's review pin, or the assignment coding model when
+	// the task has none. It is not filled from the review pair on load or save.
 	LLMCodingProviderID string `json:"llmCodingProviderId,omitempty"`
 	LLMCodingModel      string `json:"llmCodingModel,omitempty"`
 }
@@ -903,8 +903,9 @@ func (pi *ProjectIndex) TaskLLM(projectPath string) (providerID, model string) {
 }
 
 // SetTaskCodingLLM pins the coding model of a task. An empty provider or an
-// empty model clears that pin, so coding follows the review model again.
-// The review pin is left as it is.
+// empty model clears that pin, so coding follows the task's review pin again
+// (or the assignment coding model when the task has none). The review pin is
+// left as it is.
 func (pi *ProjectIndex) SetTaskCodingLLM(projectPath, providerID, model string) {
 	if pi == nil {
 		return

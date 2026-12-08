@@ -1607,13 +1607,17 @@
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
     box-shadow: 0 1px 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
-/* voice / neutral 色调：field 底 + 细边 + 次级图标。 */
+/* voice / neutral 色调：field 底 + 细边 + 次级图标。touch-action 按住说话
+   不能触发触摸滚动/长按菜单（agent composer 同款）。 */
 .bubao-composer__tool--voice,
 .bubao-composer__clear {
     color: var(--theme-text-secondary, #5b6b80);
     border-color: var(--theme-border-subtle, #e2e9f3);
     background: var(--theme-surface, #fff);
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+.bubao-composer__tool--voice {
+    touch-action: none;
 }
 /* 悬停要跟 agent composer 同一词汇（蓝色 accent 洗色）。宠物商店皮肤的
    :where(...composer...) button:hover 用 !important 刷 --office-accent
@@ -1687,12 +1691,37 @@
     border-top-color: transparent;
     animation: bubao-send-spin 0.8s linear infinite;
 }
+/* 语音识别中的转圈（desktop-bot-chat__voice-spinner 同款词汇），复用
+   bubao-send-spin 的关键帧。 */
+.bubao-composer__voice-spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid var(--theme-text-secondary, #5b6b80);
+    border-top-color: transparent;
+    animation: bubao-send-spin 0.8s linear infinite;
+}
+/* 语音失败提示：actions 行下方独立一行 —— 行内的 hint 测量逐个数
+   children，插进行里会搅动那套测量。 */
+.bubao-composer__voice-error {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    align-self: flex-start;
+    margin-top: 2px;
+    padding-left: 2px;
+    color: var(--theme-danger, #d92d20);
+    font-size: 11px;
+    line-height: 1.2;
+}
 @keyframes bubao-send-spin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
 }
 @media (prefers-reduced-motion: reduce) {
     .bubao-send-spinner { animation: none; }
+    .bubao-composer__voice-spinner { animation: none; }
 }
 /* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深的 accent 实心。 */
 .bubao-composer__send:hover:not(:disabled) {

@@ -145,7 +145,10 @@ describe('dark-mode button/card text contrast', () => {
         for (const sel of [
             // Shared shell rule (App + viewport); :where keeps specificity low so schemes win.
             ':where(#App, .app-viewport)[data-ai-theme=\'dark\']',
-            '.app-loading-shell[data-ai-theme=\'dark\']',
+            // The boot shell is deliberately theme-independent — it is always a
+            // dark navy stage — so it declares color-scheme on the base rule
+            // instead of a per-theme variant.
+            '.app-loading-shell',
             '.sidebar[data-ai-theme=\'dark\']',
             '.modal-backdrop[data-ai-theme=\'dark\']',
         ]) {

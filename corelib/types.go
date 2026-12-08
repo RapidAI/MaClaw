@@ -1744,6 +1744,7 @@ func migrateZhipuCodingProfiles(cfg *AppConfig) {
 	}
 	migrate(&cfg.MaclawLLMProfiles.Assistant)
 	migrate(&cfg.MaclawLLMProfiles.Coding)
+	migrate(&cfg.MaclawLLMProfiles.CodingImplement)
 	if strings.TrimSpace(cfg.MaclawLLMProfiles.Caption.ProviderID) != "" || strings.TrimSpace(cfg.MaclawLLMProfiles.Caption.Model) != "" {
 		migrate(&cfg.MaclawLLMProfiles.Caption)
 	}

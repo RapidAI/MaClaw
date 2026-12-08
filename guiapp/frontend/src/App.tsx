@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -164,6 +164,7 @@ import { getAssistantLightScheme, readStoredAssistantLightSchemeId, writeStoredA
 import { chatFontFamilySaveQueue, chatFontSizeSaveQueue, clampChatFontSize, codingFontFamilySaveQueue, decideConfigChatFontSize, decideConfigFontFamily, normalizeAssistantFontId, serialNewestHasStarted, snapshotConfirmsDraft } from './components/ai/assistantFonts';
 import { chatBubblesEchoClearsDraft, chatBubblesFromRead, chatBubblesSaveQueue } from './components/ai/chatBubblesSetting';
 import { notePreviewAutoOpenGate, previewAutoOpenEchoClearsDraft, previewAutoOpenFromRead, previewAutoOpenSaveQueue } from './components/ai/previewAutoOpenSetting';
+import { adoptBootIntroSoundValue, bootIntroSoundSaveQueue, mirrorBootIntroSoundToStorage } from './components/startup/bootIntroSoundSetting';
 import { useAIAssistant, emitDesktopPetState } from './components/ai/useAIAssistant';
 import { START_VOICE_INPUT_EVENT } from './components/ai/useVoiceInput';
 import { useDialog } from './components/CustomDialog';
@@ -762,6 +763,8 @@ function App() {
     const [chatFontFamily, setChatFontFamily] = useState<string>("system");
     const [codingFontFamily, setCodingFontFamily] = useState<string>("system");
     const [chatBubblesEnabled, setChatBubblesEnabled] = useState(true);
+    // 开机品牌视频声音。The static pre-React splash reads the localStorage mirror.
+    const [bootIntroSoundEnabled, setBootIntroSoundEnabled] = useState(true);
     const [previewAutoOpenEnabled, setPreviewAutoOpenEnabled] = useState(true);
     // Startup hydration reads are tagged with these counters. A user choice or a
     // config-changed payload bumps the matching counter so an earlier read cannot
@@ -781,6 +784,8 @@ function App() {
     const chatBubblesDraftRef = useRef<boolean | null>(null);
     const previewAutoOpenEpochRef = useRef(0);
     const previewAutoOpenDraftRef = useRef<boolean | null>(null);
+    const bootIntroSoundEpochRef = useRef(0);
+    const bootIntroSoundDraftRef = useRef<boolean | null>(null);
     const selectChatFontSize = useCallback((value: number | ((current: number) => number)) => {
         assistantFontEpochRef.current.size += 1;
         setChatFontSize(value);
@@ -798,6 +803,10 @@ function App() {
     const selectChatBubblesEnabled = useCallback((enabled: boolean) => {
         chatBubblesEpochRef.current += 1;
         setChatBubblesEnabled(enabled);
+    }, []);
+    const selectBootIntroSoundEnabled = useCallback((enabled: boolean) => {
+        bootIntroSoundEpochRef.current += 1;
+        setBootIntroSoundEnabled(enabled);
     }, []);
     // Every write of the preview-auto-open switch also moves the module gate
     // the code-preview event handler reads, so a flip takes effect without a
@@ -2514,7 +2523,8 @@ function App() {
         // recovered snapshot must not turn the switch back.
         const bubbleHydrationEpoch = chatBubblesEpochRef.current;
         const previewAutoOpenHydrationEpoch = previewAutoOpenEpochRef.current;
-        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean; preview_auto_open?: boolean } | null | undefined) => {
+        const bootIntroSoundHydrationEpoch = bootIntroSoundEpochRef.current;
+        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean; preview_auto_open?: boolean; boot_intro_sound_enabled?: boolean } | null | undefined) => {
             // The retry closes the shell without waiting for GetChatFontSize.
             // Apply the size already on this config, clamped the same way as
             // GetChatFontSize, so the transcript does not stay at 14 until that read returns.
@@ -2575,6 +2585,17 @@ function App() {
                     if (previewAutoOpenEpochRef.current !== previewAutoOpenHydrationEpoch) return;
                     if (previewAutoOpenDraftRef.current != null) return;
                     applyPreviewAutoOpenEnabled(on !== false);
+                }).catch(() => {});
+            }
+            if (bootIntroSoundEpochRef.current === bootIntroSoundHydrationEpoch) {
+                // The mirror feeds the static pre-React splash on the next
+                // launch; adoptBootIntroSoundValue keeps it in step.
+                adoptBootIntroSoundValue(loaded?.boot_intro_sound_enabled, bootIntroSoundDraftRef, serialNewestHasStarted(bootIntroSoundSaveQueue), setBootIntroSoundEnabled);
+                callBackend(() => GetBootIntroSoundEnabled()).then((on) => {
+                    if (bootIntroSoundEpochRef.current !== bootIntroSoundHydrationEpoch) return;
+                    if (bootIntroSoundDraftRef.current != null) return;
+                    mirrorBootIntroSoundToStorage(on !== false);
+                    setBootIntroSoundEnabled(on !== false);
                 }).catch(() => {});
             }
         };
@@ -2689,7 +2710,7 @@ function App() {
         });
 
         // Listen for external config changes (e.g. from Tray)
-        const applyConfigChange = (cfg: corelib.AppConfig, bubbleEpochAtRead?: number, previewEpochAtRead?: number) => {
+        const applyConfigChange = (cfg: corelib.AppConfig, bubbleEpochAtRead?: number, previewEpochAtRead?: number, bootSoundEpochAtRead?: number) => {
             setConfig(cfg);
             // Prefer the payload's zoom field to avoid an extra backend round-trip.
             if (typeof cfg.ui_zoom_factor === 'number') {
@@ -2786,6 +2807,10 @@ function App() {
                 previewAutoOpenEpochRef.current += 1;
                 applyPreviewAutoOpenEnabled(previewAutoOpen.enabled);
             }
+            const bootSoundEpoch = bootSoundEpochAtRead ?? bootIntroSoundEpochRef.current;
+            if (bootSoundEpoch === bootIntroSoundEpochRef.current && adoptBootIntroSoundValue((cfg as any).boot_intro_sound_enabled, bootIntroSoundDraftRef, serialNewestHasStarted(bootIntroSoundSaveQueue), setBootIntroSoundEnabled)) {
+                bootIntroSoundEpochRef.current += 1;
+            }
             const tool = normalizeToolTab(cfg.active_tool);
             setActiveTool(tool);
             const toolCfg = (cfg as any)[tool];
@@ -2803,8 +2828,9 @@ function App() {
             }
             const bubbleEpoch = chatBubblesEpochRef.current;
             const previewEpoch = previewAutoOpenEpochRef.current;
+            const bootSoundEpoch = bootIntroSoundEpochRef.current;
             void callBackend(() => LoadConfigForUI()).then((loaded) => {
-                applyConfigChange(loaded, bubbleEpoch, previewEpoch);
+                applyConfigChange(loaded, bubbleEpoch, previewEpoch, bootSoundEpoch);
             }).catch((err) => {
                 console.warn('Failed to reload config after config event:', err);
             });
@@ -6208,6 +6234,29 @@ ${instruction}`;
         () => resolveSettingsTabId(settingsTab, settingsTabVisibility),
         [settingsTab, settingsTabVisibility],
     );
+    // The panel's state and actions were fresh object literals on every App
+    // render, so the panel could never be memoized: any unrelated App state
+    // change handed it new props and re-rendered the whole assistant surface.
+    // Both are now built once per real change.
+    //
+    // They must live ABOVE the loading gate, together with the two memos
+    // above. A hook that only runs on the main-UI path makes the
+    // env-check → main transition call MORE hooks than the previous render,
+    // and React rejects that with "Rendered more hooks than during the
+    // previous render" (#310) — which unmounts the whole root and leaves a
+    // white screen right after the environment check finishes.
+    const aiPanelState = useMemo(() => ({
+        ...aiAssistant.panelState,
+        selectedFilePath: aiAssistant.selectedFilePaths?.[0] ?? "",
+        onboardingIncomplete: !config?.onboarding_done && !showMaclawLLMPopup,
+        showTraceEntry: !!config?.show_ai_trace_entry,
+        active: navTab === 'ai',
+    }), [aiAssistant.panelState, aiAssistant.selectedFilePaths, config?.onboarding_done, config?.show_ai_trace_entry, showMaclawLLMPopup, navTab]);
+    const aiPanelActions = useMemo(() => ({
+        ...aiAssistant.panelActions,
+        onOpenOnboarding: requestOnboarding,
+        onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
+    }), [aiAssistant.panelActions, requestOnboarding, refreshSessionsOnly]);
 
     if (isLoading) {
         logStartupTrace('render-gate-isLoading', { envLogsCount: envLogs.length, isManualCheck });
@@ -6316,22 +6365,6 @@ ${instruction}`;
     const virtualEmployeeLayoutClassName = veSettingsAuthorized
         ? 'settings-ve-layout'
         : 'settings-ve-layout settings-ve-layout--favorites-only';
-    // The panel's state and actions were fresh object literals on every App
-    // render, so the panel could never be memoized: any unrelated App state
-    // change handed it new props and re-rendered the whole assistant surface.
-    // Both are now built once per real change.
-    const aiPanelState = useMemo(() => ({
-        ...aiAssistant.panelState,
-        selectedFilePath: aiAssistant.selectedFilePaths?.[0] ?? "",
-        onboardingIncomplete: !config?.onboarding_done && !showMaclawLLMPopup,
-        showTraceEntry: !!config?.show_ai_trace_entry,
-        active: navTab === 'ai',
-    }), [aiAssistant.panelState, aiAssistant.selectedFilePaths, config?.onboarding_done, config?.show_ai_trace_entry, showMaclawLLMPopup, navTab]);
-    const aiPanelActions = useMemo(() => ({
-        ...aiAssistant.panelActions,
-        onOpenOnboarding: requestOnboarding,
-        onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
-    }), [aiAssistant.panelActions, requestOnboarding, refreshSessionsOnly]);
     return (
         <div
             className="app-viewport"
@@ -6726,6 +6759,9 @@ ${instruction}`;
                             setChatBubblesEnabled={selectChatBubblesEnabled}
                             chatBubblesDraftRef={chatBubblesDraftRef}
                             previewAutoOpenEnabled={previewAutoOpenEnabled}
+                            bootIntroSoundEnabled={bootIntroSoundEnabled}
+                            setBootIntroSoundEnabled={selectBootIntroSoundEnabled}
+                            bootIntroSoundDraftRef={bootIntroSoundDraftRef}
                             setPreviewAutoOpenEnabled={selectPreviewAutoOpenEnabled}
                             previewAutoOpenDraftRef={previewAutoOpenDraftRef}
                         />

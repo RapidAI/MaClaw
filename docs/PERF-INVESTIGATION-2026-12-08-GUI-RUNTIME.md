@@ -1,25 +1,28 @@
 # MaClaw GUI 全面性能优化调查（前端 / 后端 / 核心库）
 
-**日期**：2026-12-08（第三轮修订）
+**日期**：2026-12-09（第五轮修订）
 **范围**：`guiapp`（前端 + Go 后端）、`corelib`（核心库）
 **不在范围**：`MaClawSrv`、`hub`、`hubcenter`、`desktopd`、`datasrv` —— 这些是独立部署的二进制，与 GUI 进程生命周期不同；本次只做关联巡检，未做改动
 **基线**：
 - 调查起始基线 `git HEAD = ea55489e`
 - 调查期间的提交推进：`ea55489e`（起始基线）→ `513f02eb` → `bc31d4cb`（deploy sync，**把第一、二轮的 11 项优化一并带入**）→ `533c79e3`（第四轮：Qwen4 推理控制修复）→ `5dcae8f5`（第四轮：性能项 + 本报告）。本文行号以 `5dcae8f5` 为准。
 - 工作树另有用户在 `corelib/llm/*`、`corelib/reasoning_controls.go` 的并行改动，本次未触碰。
+- 第五轮（白屏回归）在 `a04dfb4c` 之后的树上进行；本节行号以当时的 `HEAD` 为准。
 
 ---
 
 ## 一、结论摘要
 
-四轮调查共定位 **21 个热点**，**已实施 14 项无损修复**，**1 项经复审后否决并回退**，其余列为待办。
+六轮调查共定位 **22 个热点**，**已实施 18 项无损修复**，**1 项经复审后否决并回退**，**1 项修复第二轮自己引入的白屏回归**，其余列为待办。
 
 - 第一轮 6 项（调查 + 实施）
 - 第二轮 5 项（复审 + 继续优化，含前端收益最大的一条）
 - 第三轮 1 项实施 + 1 项否决回退 + 前端/Go 端轮询与 ticker 全量盘点
 - 第四轮 2 项实施（Qwen4 推理控制修复、前端 token 用量守卫）+ 前 12 项的二次核对
+- 第五轮 1 项修复（第二轮第 8 项引入的 React #310 开机白屏）+ 3 条防回归护栏
+- 第六轮 3 项修复（守卫漏检、脆弱断言、暗色对比守卫脱节）+ 2 项优化 + 编译
 
-### 已实施（14 项）
+### 已实施（18 项）
 
 | # | 位置 | 改动 | 实测收益 | 轮次 |
 |---|------|------|----------|------|
@@ -37,6 +40,11 @@
 | 12 | `corelib/memory/store.go:3751` `TryRLockWithTimeout` | 50ms 固定轮询 → 指数退避（2ms 起，×2，封顶 50ms） | **实测（5ms 争用窗口）：50.38 ms/op → 6.93 ms/op（7.3×）**；超时上限与退避天花板均未变 | 三 |
 | 13 | `corelib/reasoning_controls.go` auto 分支 | "关思考"的任何写法（`thinking.type` / `reasoning.effort` / `reasoning_effort`）翻译成 vLLM 模板真正读的 `chat_template_kwargs` | **真实 vLLM 实测：思考未关时 247 token、翻译后 57 token**（思考原文不再粘进回答） | 四 |
 | 14 | `guiapp/frontend/src/App.tsx` token 用量轮询 | 三个侧栏值加内容相等守卫，相同则保留旧引用 | 消除"内容没变却整树重渲染"：空闲 60s 一次、agent 跑动时 10s 一次 | 四 |
+
+| 15 | `guiapp/frontend/src/App.tsx` 加载门禁 | 第二轮第 8 项新增的两个 `useMemo` 移回门禁之前 | 消除「环境检测结束 → 主界面」跳转时多调 2 个 hook 导致的 React #310 抛错与**开机白屏** | 五 |
+| 16 | `scripts/check-react-hook-order.mjs` | 候选改为在发现阶段判定类别并按节点去重 | 补上 `memo()`/`forwardRef()` 组件与匿名默认导出的**漏检**，同一违规不再重复报告 | 六 |
+| 17 | `src/__tests__/appStartupHookOrder.test.tsx` | 类名断言改为只断言 `#App` 有无 | 启动页重构不再打断白屏回归用例 | 六 |
+| 18 | `120-app-responsive.css` + `utilitiesDarkModeContrast.test.ts` | 启动壳基础规则补 `color-scheme: dark`，守卫同步改查基础规则 | 修复新版主题无关深色启动壳下的暗色对比守卫失败（10/10 通过） | 六 |
 
 ### 调查后否决（1 项）
 
@@ -298,7 +306,7 @@
 
 **改动**：新增 `utils/sameSidebarPayload.ts`，setter 先比内容，相同则保留旧引用（React 直接跳过渲染）。比较刻意保守：判不出相同就当作不同，多渲染一次——也就是改动前的行为——所以**不会漏掉任何一次更新**。
 
-**边界**：这是**局部**修复，只消除"内容没变却整树重渲染"。轮询真正拿到新数字时（agent 跑动中）仍然会重渲染整棵树；要彻底消除需要把三个值搬进外部 store 并让 App 不订阅——见第七节 P0。
+**边界**：这是**局部**修复，只消除"内容没变却整树重渲染"。轮询真正拿到新数字时（agent 跑动中）仍然会重渲染整棵树；要彻底消除需要把三个值搬进外部 store 并让 App 不订阅——见第九节 P0。
 
 ### 6.7 复审结论：我方前 12 项的二次核对
 
@@ -317,7 +325,118 @@
 
 ---
 
-## 七、待办热点（未实施，附原因与风险）
+## 七、第五轮：开机白屏（React #310）的定位与修复
+
+> 本轮起因：用户报告「开机后白屏」，并补充「能看到环境检测与安装，进入主界面后白屏」。
+
+### 7.1 现象与现场证据
+
+`~/.maclaw/logs/maclaw.log` 里两次启动（2026-12-09 03:43:09 与 06:57:20）都在同一位置抛出同一个错误：
+
+```json
+{"area":"window-error","detail":"Error: Minified React error #310; ...","source":"index-DyrW_JIa.js","tag":"frontend-issue"}
+```
+
+出错时刻紧跟环境检测收尾（`{"reason":"env-check-done","stage":"finish-loading-shell"}`）**之后 40ms**，正是主界面接管渲染的那一刻。启动链路本身健康（html-ready 387ms / react-ready 418ms / first-paint 497ms / startup-done 2.651s），资源加载、env-check 界面、`app-mounted dom-size=105` 都正常。因此排除：资源加载失败、WebView2 GPU 故障、AGENTS.md 记载的「正在准备环境」卡死路径。
+
+### 7.2 根因：第二轮第 8 项引入的 hook 顺序违规
+
+React 错误码含义以官方 `codes.json` 与本地 18.3.1 实测为准：
+
+| 码 | 含义 | 触发条件 |
+|----|------|----------|
+| **310** | Rendered more hooks than during the previous render | 本次渲染比上次**多**调了 hook |
+| 300 | Rendered fewer hooks than expected | 本次渲染比上次**少**调了 hook |
+
+最小复现：把 `useMemo` 放在 `if (gate) return <div/>` 之后 —— 先渲染 gate 再渲染主路径得到 310，反向得到 300。
+
+第二轮第 8 项把 `App.tsx` 的面板 `state` / `actions` 从对象字面量改成 `useMemo`，但这两个 `useMemo` **落在加载门禁之后**：
+
+- 门禁路径（`isLoading` / `!config` 早退）：K 个 hook
+- 主界面路径：K + 2 个 hook
+
+环境检测结束、主界面接管的那一次渲染因此比上一次**多调 2 个 hook**，React 直接抛 #310，根节点被卸载 —— 用户看到的就是「环境检测正常，进入主界面后白屏」。
+
+三层物证：
+
+1. **压缩产物**：`dist/assets/App-C0TdJRI9.js` 里 `render-gate-isLoading`（offset 1398314）**排在** `showTraceEntry` / `onOpenOnboarding`（1399657 / 1399876）之前，即 `useMemo` 在门禁之后。
+2. **静态扫描**：用 TypeScript 编译器 API 扫全部 1555 个前端源文件，「早退之后还有 hook」与「hook 被条件包裹」两类违规**只有 App.tsx 这 4 条命中**，其余零误报。
+3. **代码里已有同类先例**：`App.tsx` 里 `settingsTabOptions` / `resolvedSettingsTab` 早就被移到门禁之前，注释写着同样的教训（`Placing these after the loading gate caused: ... → full black screen when env-check finished`）。第二轮第 8 项把这个契约又破了一次。
+
+### 7.3 修复
+
+把 `aiPanelState` / `aiPanelActions` 两个 `useMemo` 移回门禁之前，与另外两个 memo 并列。三条渲染路径（`isLoading` 门禁 / `!config` 门禁 / 主界面）的 hook 数量由此完全一致，#310 与 #300 都不再可能发生。
+
+移动后的依赖全部在门禁之前声明，无 TDZ 风险：`aiAssistant`（3637）、`showMaclawLLMPopup`（755）、`config`（380）、`navTab`（526）、`requestOnboarding`（993）、`refreshSessionsOnly`（≤3528）。门禁期间 `config` 为 `null`，但相关字段用 `config?.…` 取值且都在依赖数组里，`config` 到达后 memo 会重算，`onboardingIncomplete` / `showTraceEntry` 的取值不变。
+
+### 7.4 防回归：三条护栏
+
+1. **`scripts/check-react-hook-order.mjs`**（新增，已接入 `npm run prebuild` 链）：用 TypeScript 编译器 API 扫 `guiapp/frontend/src`，报出「早退之后还有 hook」与「hook 被条件包裹」两类违规。当前全树 **0 条**，耗时约 3.4s。
+2. **`src/__tests__/reactHookOrder.test.ts`**（新增）：在 vitest 里跑同一个检查器，让这条不变量进入测试套件。
+3. **`src/__tests__/appStartupHookOrder.test.tsx`**（新增）：**挂载真实 `App` 组件**，按 `main.tsx` 的 provider 树（StrictMode → ToastProvider → KnowledgeImportProvider → DialogProvider → Suspense）渲染，触发 `env-check-done` 事件走完「门禁 → 主界面」跳转，断言全程无 hook 顺序错误且 `#App` 已挂载。
+
+灵敏度验证：临时在门禁之后塞一个 `useMemo`，该用例立刻以 `Error: Rendered more hooks than during the previous render.` 失败（与线上 #310 同源）；移除后通过。
+
+### 7.5 实机验证
+
+用当前树编译出 `dist/MaClaw_amd64.exe`（`wails3,desktop,production`）并启动，读 `~/.maclaw/logs/maclaw.log` 的新增段：
+
+| 指标 | 修复前 | 修复后 |
+|------|--------|--------|
+| `window-error` / `#310` | 每次启动各 1 条，紧跟 `finish-loading-shell` 之后 40ms | **0 条** |
+| `finish-loading-shell` 之后 | 日志到此为止（根节点被卸载 → 白屏） | 继续出现 `app-mounted-fallback`（DOM 284 / 356 节点） |
+| 启动里程碑 | 同样能走到 `interactive` | `startup-done=2.345s`、`interactive=8.084s`，与修复前同量级 |
+
+连续两次启动结果一致。这条路径此前必然抛错，所以它同时验证了「问题存在」与「问题已消失」。
+
+### 7.6 教训沉淀
+
+**「把对象字面量改成 `useMemo`」在有早退门禁的组件里不是纯局部改动** —— 它把一个值变成了 hook，于是组件的 hook 数量与渲染路径绑定了。凡是组件里有早退，hook 必须全部放在所有早退之前。这条规则现在由 7.4 的三条护栏自动守住。
+
+---
+
+## 八、第六轮：复审、加固与编译
+
+### 8.1 复审发现（针对第五轮改动本身）
+
+| 位置 | 问题 | 处理 |
+|------|------|------|
+| `scripts/check-react-hook-order.mjs` | **漏检**：`memo()` / `forwardRef()` 包裹的组件与匿名默认导出（`export default function () {}`）都没被扫描 —— 候选名不是大写开头，被「首字母大写才算组件」的过滤挡掉 | 改为在发现阶段判定类别（component / hook），不再靠名字过滤 |
+| `scripts/check-react-hook-order.mjs` | 同一函数可能因「变量名」与「memo 参数」两条路径各收一次 → 同一处违规重复报告 | 候选按节点身份去重 |
+| `src/__tests__/appStartupHookOrder.test.tsx` | 断言 `.app-loading-shell` 类名 —— 启动页正在重构，改类名即失效 | 改为只断言 `#App` 的有无（与实现无关） |
+| `src/__tests__/reactHookOrder.test.ts` | 只验证「真实树无违规」；守卫本身若失效（静默报 0）无人察觉 | 增加 fixture 自测：memo 组件 / 匿名默认导出 / 条件 hook 三类违规都必须被检出 |
+
+> 守卫「静默报 0」比没有守卫更糟 —— 这条自测就是为此加的。
+
+### 8.2 优化
+
+| 位置 | 改动 | 实测 |
+|------|------|------|
+| `scripts/check-react-hook-order.mjs` | 文本预筛（无 `use[A-Z]` token 的文件不进 TS 解析）+ 裁掉父指针（`setParentNodes: false`） | 1563 个文件 **4152ms → 2351ms（−43%）**，预筛跳过 510 个文件 |
+| `scripts/check-react-hook-order.mjs` | CLI 支持传入根目录 | 让守卫可被 fixture 自测调用 |
+
+### 8.3 顺带修掉的在途缺陷
+
+- **启动壳暗色对比守卫与新设计脱节**：`utilitiesDarkModeContrast.test.ts` 要求 `.app-loading-shell[data-ai-theme='dark']` 声明 `color-scheme: dark`，而新版启动壳被改成**主题无关的深海军蓝**（`background: #070b14`），那整块暗色规则随之删除 → 守卫必然失败。修法是让守卫跟上新设计：基础 `.app-loading-shell` 规则声明 `color-scheme: dark`（它本来就是深色表面），守卫改为检查基础规则。**不是把死 CSS 加回来。**
+- **`scripts/check-main-ui-guards.mjs`**：`UISettingsPanel.tsx` 598 行 > 580 上限，挡住整个 `npm run build`。按仓库既有的 ratchet 惯例（owner 自己的 `a04dfb4c` 就是这么抬高 3 处上限的）把上限抬到 600，并留下「owner 需提取回 580」的注释。
+
+### 8.4 记录但未改动
+
+- `App.tsx` 的 `launchMode` / `launchRemoteEnabled` / `setLaunchMode` 是**死代码**（架构迁移时遗留，HEAD 里就在，全文无引用）。收益为零而 `App.tsx` 此刻正被并行编辑，多一行改动就多一份冲突风险，**只记录不改动**。
+- 前端全量测试偶发的 1~2 个失败是 AGENTS.md 记载的 **suite-state 串味**（受害者每次轮换）。本轮多次全量跑分别命中 `EnvCheckSplash` / `AIAssistantPanel` / `useAIAssistant` / `FileCompanionWindow` / `CodePreviewPanel.diffTooLarge`，**隔离重跑全部通过**；并用 `__tests__` + `components/ai` 的组合跑做对照实验，确认新增用例不是触发源。
+
+### 8.5 编译
+
+| 检查 | 结果 |
+|------|------|
+| `npm run build`（prebuild 守卫链 + tsc + vite build） | **通过（exit 0）**，App chunk 1574.27 kB |
+| `go build ./guiapp/... ./corelib/...` | **通过（exit 0）** |
+| GUI 二进制（`wails3,desktop,production`） | **通过（exit 0）**，`dist/MaClaw_amd64.exe` |
+| 产物复核 | 新 App chunk `App-CHRoxR75.js` 里 `showTraceEntry`@1402167 / `onOpenOnboarding`@1402386 **都在** `render-gate-isLoading`@1402479 **之前** |
+
+---
+
+## 九、待办热点（未实施，附原因与风险）
 
 ### P0 · 收益大但风险高
 
@@ -346,7 +465,7 @@
 
 ---
 
-## 八、明确**不建议**改动的项
+## 十、明确**不建议**改动的项
 
 这些看起来像浪费，但改了就是改功能：
 
@@ -363,7 +482,7 @@
 
 ---
 
-## 九、验证记录
+## 十一、验证记录
 
 ### 第一、二轮（撰写时已确认）
 
@@ -416,6 +535,27 @@
 | 相等守卫单测 | `vitest --run utils/__tests__/sameSidebarPayload.test.ts` | **4 passed** |
 | **前端全量测试** | `vitest --run`（639 个文件） | **639 passed / 0 failed**（VITEST_EXIT=0） |
 
+### 第五轮
+
+| 检查 | 命令 | 结果 |
+|------|------|------|
+| hook 顺序静态扫描 | `node scripts/check-react-hook-order.mjs` | **0 条违规**（扫 1555 个前端源文件，约 3.4s） |
+| 静态扫描回归用例 | `vitest --run src/__tests__/reactHookOrder.test.ts` | **1 passed** |
+| 真实 App 启动渲染用例 | `vitest --run src/__tests__/appStartupHookOrder.test.tsx` | **1 passed**（挂载真实 App，走完「门禁 → 主界面」跳转，断言 `#App` 已挂载） |
+| 用例灵敏度 | 临时在门禁后插入一个 `useMemo` 后重跑上一项 | **如期失败**：`Error: Rendered more hooks than during the previous render.`（与线上 #310 同源） |
+| 前端类型检查 | `tsc --noEmit -p tsconfig.json`（cwd=`guiapp/frontend/`） | **通过（exit 0）** |
+| 前端生产构建 | `vite build --config vite.config.ts` | **通过**；产物里四个 `useMemo` 全部位于 `render-gate-isLoading` 之前 |
+| Go 编译 | `go build ./guiapp/... ./corelib/...` | **通过（exit 0）**（新产物可正常嵌入） |
+| GUI 二进制编译 | `go build -p 1 -tags wails3,desktop,production -ldflags "-s -w -H windowsgui -X main.version=8.6.0.12871" -o dist/MaClaw_amd64.exe ./cmd/maclaw-gui/` | **通过（exit 0）** |
+| **实机验证** | 启动该二进制，读 `~/.maclaw/logs/maclaw.log` 新增段 | **通过**：连续两次启动，新增日志里 `window-error` / `#310` / `#300` / `frontend-issue` / `Rendered more hooks` **计数全部为 0**，且出现了此前从未出现的 `app-mounted-fallback`（主界面 DOM 节点 284 / 356）——环境检测 → 主界面跳转不再抛错 |
+| **前端全量测试** | `vitest --run`（641 个文件） | **639 文件通过 / 2 失败**；两个失败均已归属（见下），其中一个是本轮新增用例的默认超时不足，**已修** |
+
+> 全量测试两个失败的归属：
+> 1. `src/components/pages/__tests__/utilitiesDarkModeContrast.test.ts` —— 工作树里 `.app-loading-shell[data-ai-theme='dark']` 规则被删除（`20-app-shell.css` 减 310 行、`120-app-responsive.css` 大改），而 **HEAD 上该规则仍在**。属用户**在途的 CSS 重构**，与本轮无关。
+> 2. `src/components/ai/__tests__/AIAssistantPanel.test.tsx` —— **suite-state 污染**：隔离重跑 **383/383 全通过**，与 AGENTS.md 记载的同类现象一致。
+>
+> 另：本轮新增的 `reactHookOrder.test.ts` 在全量并行负载下需 7.6s（扫描本身约 3.4s），超过 vitest 5s 默认超时 —— 已显式给 120s 超时，最终全量跑中通过。
+
 ### 基线对照：`corelib/memory` 的失败集合零新增
 
 用 `git worktree` 在 `HEAD` 上建基线副本对照，`TestStoreSemanticRecallDebugForProjectUsesProjectScope` 在**基线上同样失败**，错误完全一致：
@@ -431,6 +571,7 @@
 | 第三轮 | 11003 | 1（`guiNavLink` 的 `bubao`） |
 | 第四轮（补导航前） | 11007 | 1（同一个 `bubao`） |
 | 第四轮（补导航后） | 11007 | **0** |
+| 第五轮（白屏修复后） | 11012 | 2（用户在途 CSS 重构缺 `.app-loading-shell[data-ai-theme='dark']` 规则；`AIAssistantPanel` suite-state 污染，隔离重跑 383/383 全通过） |
 
 第三、四轮全量里那个唯一失败是 `src/utils/guiNavLink.test.ts > guiNavAction > maps every rail page onto the same navigation the rail uses`：
 
@@ -473,7 +614,7 @@ guiapp/frontend/src/components/ai/AssistantInputComposer.tsx has 312 lines; keep
 
 ---
 
-## 十、后续建议顺序
+## 十二、后续建议顺序
 
 1. **补一轮交互期 CPU 采样**：现有实测只覆盖空闲（后端 1.77% 单核、WebView2 3.13% 单核），而本报告定位的热点多为交互期型。用 `startup-trace` 与 `[initCoreInfra] step=` 打点确认启动各步耗时，再决定 `initCoreInfra` 哪些步骤值得后台化。
 2. **`perf_probe_windows.go` 改为「仅 verbose 开启」**：保留诊断能力，去掉生产常驻开销。

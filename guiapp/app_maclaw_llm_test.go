@@ -1815,7 +1815,7 @@ func TestSaveMaclawLLMProvidersRejectsRemovingIndependentCodingProvider(t *testi
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	if err := app.SaveMaclawLLMProviders([]corelib.MaclawLLMProvider{providers[0]}, "Assistant"); err == nil || !strings.Contains(err.Error(), "independent coding profile") {
+	if err := app.SaveMaclawLLMProviders([]corelib.MaclawLLMProvider{providers[0]}, "Assistant"); err == nil || !strings.Contains(err.Error(), "independent review profile") {
 		t.Fatalf("SaveMaclawLLMProviders removal error = %v, want coding-profile reference rejection", err)
 	}
 	saved, err := app.LoadConfig()

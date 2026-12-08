@@ -140,8 +140,8 @@ type MaclawLLMProfilePanelState struct {
 	// assistant's live selection; an unusable row degrades to the official
 	// display). Read-only informational line for the 云端 Agent settings card.
 	// CloudChat/CloudCoding/CloudCodingImplement are the per-kind rows after
-	// the 会话/编程 split: chat follows the assistant, coding review follows
-	// chat, and coding implement follows review.
+	// the 会话/编程 split: chat follows the assistant, coding implement (编码)
+	// follows chat, and coding review (审查) follows implement.
 	Cloud                MaclawLLMProfileEffectiveSummary `json:"cloud"`
 	CloudChat            MaclawLLMProfileEffectiveSummary `json:"cloud_chat"`
 	CloudCoding          MaclawLLMProfileEffectiveSummary `json:"cloud_coding"`
@@ -1534,7 +1534,7 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 			}
 			if !profiles.Coding.InheritAssistant {
 				if _, exists := resolveMaclawLLMProviderByID(providers, profiles.Coding.ProviderID); !exists {
-					return fmt.Errorf("cannot remove provider used by the independent coding profile; select another coding provider or enable follow assistant first")
+					return fmt.Errorf("cannot remove provider used by the independent review profile; select another review provider or enable follow coding first")
 				}
 			}
 			if maclawLLMProfileAssigned(profiles.CodingImplement) {
@@ -2335,9 +2335,10 @@ func skillProxyUpstreamRoundTripper(cfg corelib.MaclawLLMConfig) http.RoundTripp
 }
 
 // GetCodingLLMConfig returns the assignment coding chain before the existing
-// reasoning/vision router applies a final request-level override. A saved
-// coding model wins. An empty coding slot follows the review model live,
-// which is what an older config stored in the coding profile.
+// reasoning/vision router applies a final request-level override. The primary
+// coding (implement) model wins; an empty slot follows the assistant. The
+// review row follows that pair, so a review-first config migrated on read
+// keeps serving the same model.
 func (a *App) GetCodingLLMConfig() corelib.MaclawLLMConfig {
 	if a == nil {
 		return corelib.MaclawLLMConfig{}
@@ -2375,7 +2376,7 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 	}
 	if !profiles.Coding.InheritAssistant {
 		if strings.TrimSpace(profiles.Coding.ProviderID) == "" || strings.TrimSpace(profiles.Coding.Model) == "" {
-			return fmt.Errorf("coding provider and model are required when it does not follow assistant")
+			return fmt.Errorf("review provider and model are required when it does not follow the coding model")
 		}
 		if _, ok := resolveMaclawLLMProviderByID(providers, profiles.Coding.ProviderID); !ok {
 			return fmt.Errorf("coding references an unavailable provider")
@@ -3230,6 +3231,11 @@ func uniqueAssignedProfileModels(profiles corelib.MaclawLLMProfiles) []assignedP
 	add(maclawLLMProfileAssistant, profiles.Assistant.ProviderID, profiles.Assistant.Model)
 	if !profiles.Coding.InheritAssistant {
 		add(maclawLLMProfileCoding, profiles.Coding.ProviderID, profiles.Coding.Model)
+	}
+	// The coding (implement) model is the primary programming pick, so its
+	// untested vision capability must be resolved on save like any pin.
+	if maclawLLMProfileAssigned(profiles.CodingImplement) {
+		add(maclawLLMProfileCoding, profiles.CodingImplement.ProviderID, profiles.CodingImplement.Model)
 	}
 	if maclawLLMProfileAssigned(profiles.Caption) {
 		add(maclawLLMProfileCaption, profiles.Caption.ProviderID, profiles.Caption.Model)

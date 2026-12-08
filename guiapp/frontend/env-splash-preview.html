@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Environment splash (环境准备中) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; height: 100%; background-color: #070b14; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/envSplashPreview.tsx" type="module"></script>
+</body>
+</html>

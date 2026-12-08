@@ -172,6 +172,10 @@ export type SettingsActiveContentProps = {
     previewAutoOpenEnabled?: boolean;
     setPreviewAutoOpenEnabled?: (enabled: boolean) => void;
     previewAutoOpenDraftRef?: { current: boolean | null };
+    /** 开机品牌视频带声音播放。Omitted stays on. */
+    bootIntroSoundEnabled?: boolean;
+    setBootIntroSoundEnabled?: (enabled: boolean) => void;
+    bootIntroSoundDraftRef?: { current: boolean | null };
 };
 
 function wrapPanel(className: string, children: ReactNode) {
@@ -288,6 +292,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         previewAutoOpenEnabled,
         setPreviewAutoOpenEnabled,
         previewAutoOpenDraftRef,
+        bootIntroSoundEnabled,
+        setBootIntroSoundEnabled,
+        bootIntroSoundDraftRef,
     } = props;
 
     // Resolve before switch so invalid / currently-hidden tabs never paint an empty body.
@@ -695,6 +702,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     previewAutoOpenEnabled={previewAutoOpenEnabled}
                     setPreviewAutoOpenEnabled={setPreviewAutoOpenEnabled}
                     previewAutoOpenDraftRef={previewAutoOpenDraftRef}
+                    bootIntroSoundEnabled={bootIntroSoundEnabled}
+                    setBootIntroSoundEnabled={setBootIntroSoundEnabled}
+                    bootIntroSoundDraftRef={bootIntroSoundDraftRef}
                 />
             ));
             break;

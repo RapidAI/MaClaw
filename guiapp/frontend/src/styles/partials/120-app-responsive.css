@@ -963,95 +963,100 @@
 }
 
 /*
- * Startup environment preparation
+ * Startup environment preparation — brand stage
  *
- * The first-run check is deliberately presented as one calm, centered
- * surface.  The runtime tiles remain mounted for assistive technology and
- * the detail log, but the default state keeps the user's attention on the
- * preparation message shown in the product design.
+ * The startup window is one full-bleed dark stage in both themes: the brand
+ * clip covers the whole window (its own wordmark is the hero) and the
+ * localized preparation status sits in a bottom console over a scrim. The
+ * stage stays composed between the compact 520x460 startup geometry and a
+ * resized/maximized frame; the fallback mark replaces a clip that cannot
+ * decode, centered on the same navy surface. Boot-screen chrome is
+ * deliberately theme-independent — literal navy values, no glass blur
+ * (weak-GPU and RDP sessions must stay cheap).
  */
 .app-loading-shell {
     position: fixed;
     inset: 0;
     z-index: 2147483000;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: center;
     box-sizing: border-box;
     min-height: 100%;
     overflow: hidden;
-    padding: calc(12px + var(--dwm-top-offset, 0px)) clamp(12px, 3vw, 48px) 12px;
+    /* Only the DWM top-safe inset is reserved; the stage fills everything
+       else edge-to-edge so the brand clip reads as the window itself. */
+    padding: var(--dwm-top-offset, 0px) 0 0;
     border: 0;
     border-radius: 0;
-    background: var(--theme-page-bg, #ffffff);
-    color: var(--theme-text-primary, #24364e);
+    /* The stage is a dark navy surface in every theme, so the UA must render
+       its controls and scrollbars against a dark scheme too. */
+    color-scheme: dark;
+    background: #070b14;
+    color: #e8eef7;
+    text-align: left;
 }
 
-.app-loading-shell[data-ai-theme='dark'] {
-    background: var(--theme-page-bg, #ffffff);
+.app-loading-shell[data-native-rounded="true"] {
+    border: 0;
+    border-radius: 0;
 }
 
-.app-loading-shell[data-native-rounded="true"],
 .app-loading-shell[data-css-window-corners="false"] {
-    border: 0;
     border-radius: 0;
+    border: none;
 }
 
 .app-loading-shell[data-windows-legacy-frameless="true"] {
-    padding-right: calc(clamp(12px, 3vw, 48px) + 1px);
-    padding-bottom: 13px;
-    padding-left: calc(clamp(12px, 3vw, 48px) + 1px);
+    /* The legacy one-pixel edge-safety inset keeps content off the physical
+       frame edge; the navy stage makes that frame invisible. */
+    padding-right: 1px;
+    padding-bottom: 1px;
+    padding-left: 1px;
 }
 
 .app-loading-drag-zone {
     position: absolute;
     inset: 0 0 auto;
-    z-index: 3;
-    height: 32px;
+    z-index: 6;
+    height: calc(32px + var(--dwm-top-offset, 0px));
     user-select: none;
     --wails-draggable: drag;
 }
 
+/* Ambient glow + bottom scrim under the console text. Opaque layers only. */
 .app-loading-backdrop {
     position: absolute;
     inset: 0;
-    z-index: 0;
+    z-index: 1;
     width: 100%;
     height: 100%;
     pointer-events: none;
-    opacity: 0.20;
+    background:
+        radial-gradient(120% 90% at 50% 0%, rgba(64, 110, 189, 0.32), transparent 52%),
+        linear-gradient(180deg, rgba(4, 9, 18, 0) 42%, rgba(4, 9, 18, 0.58) 66%, rgba(4, 9, 18, 0.88) 100%);
 }
 
 .app-loading-card {
     position: relative;
-    z-index: 1;
-    width: min(1200px, 100%);
-    height: min(750px, 100%);
+    z-index: 2;
+    width: 100%;
+    height: 100%;
     max-height: 100%;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
     box-sizing: border-box;
     min-width: 0;
-    padding: clamp(28px, 6vh, 78px) clamp(24px, 7vw, 108px);
+    padding: 0;
     overflow: hidden;
-    border: 1px solid var(--theme-border, rgba(177, 190, 207, 0.72));
-    border-radius: var(--radius-xl, 16px);
-    background: var(--theme-surface, #ffffff);
-    box-shadow: var(--shadow-xl, 0 20px 54px rgba(35, 55, 79, 0.16), 0 2px 8px rgba(35, 55, 79, 0.08));
-}
-
-.app-loading-shell[data-ai-theme='dark'] .app-loading-card {
-    border-color: var(--theme-border, rgba(93, 116, 142, 0.62));
-    background: var(--theme-surface, #ffffff);
-    box-shadow: var(--shadow-xl, 0 24px 68px rgba(0, 0, 0, 0.46));
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
 }
 
 .app-loading-card--logs {
-    width: min(1200px, 100%);
-    justify-content: flex-start;
-    overflow: auto;
+    width: 100%;
 }
 
 .app-loading-card--quit {
@@ -1059,236 +1064,337 @@
 }
 
 .app-loading-content {
-    width: min(100%, 920px);
+    position: relative;
+    width: 100%;
     min-width: 0;
     min-height: 0;
     height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
 }
 
+/* Brand stage: the clip covers the window. The wordmark is center-framed in
+   the source, so cover-cropping at any window aspect keeps it intact. */
 .app-loading-hero {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
     width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0;
-    flex: 0 0 auto;
+    height: 100%;
 }
 
 .app-loading-copy {
-    width: 100%;
+    position: relative;
+    z-index: 3;
+    width: min(100%, 480px);
     min-width: 0;
+    margin-top: auto;
+    margin-bottom: clamp(28px, 7vh, 56px);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    text-align: center;
+    text-align: left;
 }
 
 .app-loading-mascot {
-    flex: 0 0 auto;
-    width: min(100%, 640px, calc(42vh * 16 / 9));
-    height: auto;
-    aspect-ratio: 16 / 9;
-    margin: 0 0 clamp(12px, 2vh, 24px);
+    position: absolute;
+    inset: 0;
     overflow: hidden;
-    border-radius: 14px;
-    background: #070b14;
     pointer-events: none;
-    box-shadow: 0 16px 36px rgba(7, 11, 20, 0.28);
+    background: transparent;
 }
 
 .app-loading-card--logs .app-loading-mascot {
-    width: min(100%, 240px);
-    margin-bottom: 12px;
+    position: absolute;
+    inset: 0;
 }
 
 .app-loading-mascot__mark {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: contain;
-    background: #070b14;
-    /* See 20-app-shell.css: the clip takes clicks so the viewer can turn
-       the sound back on after the first pass muted the loop. */
+    object-fit: cover;
+    background: transparent;
+    /* The clip takes clicks so the viewer can turn the sound back on after
+       the first pass muted the loop. The container stays click-through, so
+       the console above is never blocked. */
     pointer-events: auto;
 }
 
-/* See 20-app-shell.css: the mark takes the place of a clip that cannot be
-   decoded, so the box keeps the mark's proportions. */
+/* The clip cannot be decoded: the mark takes the stage, centered instead of
+   stretched, so the surface keeps the mark's proportions. */
 .app-loading-mascot[data-intro-failed='true'] {
-    width: min(100%, 240px);
-    aspect-ratio: 192 / 220;
-    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.app-loading-mascot[data-intro-failed='true'] .app-loading-mascot__mark {
+    width: clamp(120px, 22vh, 180px);
+    height: auto;
+    object-fit: contain;
+    filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.45));
+}
+
+.app-loading-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 10px;
 }
 
 .app-loading-title {
+    margin: 0;
+    color: rgba(238, 244, 252, 0.95);
+    font-weight: 600;
+    font-size: 0.98rem;
+    letter-spacing: 0.01em;
+    line-height: 1.3;
+    text-shadow: 0 1px 12px rgba(2, 6, 14, 0.55);
+}
+
+.app-loading-percent {
+    color: rgba(214, 226, 240, 0.78);
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+}
+
+.app-loading-prepare {
     width: 100%;
-    margin: 0 0 14px;
-    color: var(--theme-text-primary, #24364e);
-    font-weight: 700;
-    font-size: clamp(2rem, 4vw, 3rem);
-    letter-spacing: -0.045em;
-    line-height: 1.15;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 }
 
-.app-loading-shell[data-ai-theme='dark'] .app-loading-title {
-    color: var(--theme-text-primary, #24364e);
-}
-
-.app-loading-subtitle {
-    max-width: 44em;
-    margin: 0 0 clamp(24px, 4vh, 40px);
-    color: var(--theme-text-secondary, #46586f);
-    font-size: clamp(1rem, 1.65vw, 1.34rem);
-    font-weight: 400;
-    line-height: 1.5;
-}
-
-.app-loading-shell[data-ai-theme='dark'] .app-loading-subtitle {
-    color: var(--theme-text-secondary, #46586f);
+.app-loading-prepare[hidden] {
+    display: none !important;
 }
 
 .app-loading-progress {
-    width: min(900px, 100%);
-    height: 10px;
+    width: 100%;
+    height: 5px;
     overflow: hidden;
-    margin: 0 0 16px;
+    margin: 0 0 10px;
     border: 0;
     border-radius: var(--radius-pill);
-    background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface)));
-}
-
-.app-loading-shell[data-ai-theme='dark'] .app-loading-progress {
-    background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface)));
+    background: rgba(255, 255, 255, 0.16);
 }
 
 .app-loading-progress__bar {
     position: relative;
-    width: 42%;
+    width: 8%;
     height: 100%;
     overflow: hidden;
     border-radius: inherit;
-    background: var(--theme-success, #4f7f6f);
+    background: linear-gradient(90deg, #3d7bf0, #6aa5ff);
     transition: width 320ms ease;
+}
+
+.app-loading-progress__bar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+    animation: app-loading-progress-shimmer 1.6s ease-in-out infinite;
 }
 
 .app-loading-status {
     width: 100%;
-    min-height: 24px;
+    min-height: 20px;
     margin: 0 0 14px;
     overflow: hidden;
-    color: var(--theme-text-muted, #5b6b80);
-    font-size: clamp(0.9rem, 1.2vw, 1.08rem);
-    line-height: 1.4;
+    color: rgba(203, 217, 233, 0.82);
+    font-size: 0.8rem;
+    line-height: 1.45;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.app-loading-shell[data-ai-theme='dark'] .app-loading-status {
-    color: var(--theme-text-muted, #5b6b80);
+.app-loading-runtimes[hidden] {
+    display: none;
 }
+
+.app-loading-runtimes {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    width: 100%;
+    margin: 0 0 12px;
+    padding: 0;
+    list-style: none;
+}
+
+.app-loading-runtime {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: var(--radius-pill);
+    background: rgba(13, 22, 36, 0.55);
+}
+
+.app-loading-runtime.is-active {
+    border-color: rgba(122, 168, 255, 0.35);
+}
+
+.app-loading-runtime.is-done {
+    border-color: rgba(110, 220, 165, 0.28);
+}
+
+.app-loading-runtime__icon {
+    flex: 0 0 auto;
+    width: 14px;
+    aspect-ratio: 1;
+    object-fit: contain;
+    opacity: 0.9;
+}
+
+.app-loading-runtime__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: rgba(232, 238, 247, 0.92);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.app-loading-runtime__state {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: rgba(167, 180, 198, 0.75);
+    font-size: 0.66rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.app-loading-runtime.is-active .app-loading-runtime__state { color: #9cc5ff; }
+.app-loading-runtime.is-done .app-loading-runtime__state { color: #86e0ae; }
+.app-loading-runtime.is-skipped .app-loading-runtime__state { color: rgba(167, 180, 198, 0.68); }
 
 .app-loading-actions {
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
+    justify-content: space-between;
     align-items: center;
     gap: 12px;
 }
 
 .app-loading-link {
     border: 0;
+    padding: 2px 0;
     background: transparent;
-    color: var(--theme-text-muted, #5b6b80);
+    color: rgba(203, 217, 233, 0.72);
     cursor: pointer;
-    font-size: 0.8rem;
+    font-size: 0.74rem;
 }
 
 .app-loading-link:hover,
 .app-loading-link:focus-visible {
-    color: var(--theme-primary, #2e75cb);
+    color: #ffffff;
     text-decoration: underline;
 }
 
-.app-loading-runtimes {
-    /* Runtime states remain in the DOM for the detail view and screen readers;
-       the reference startup surface intentionally keeps them out of the hero. */
-    display: none;
-    width: 100%;
-    grid-template-columns: 1fr 1fr 1fr;
-    gap: 8px;
-    margin: 18px 0 0;
-    padding: 0;
-    list-style: none;
-}
-
-.app-loading-runtime__icon {
-    width: 100%;
-    aspect-ratio: 1;
-    object-fit: contain;
+.app-loading-link:focus-visible,
+.app-loading-action:focus-visible {
+    outline: 2px solid rgba(140, 180, 255, 0.8);
+    outline-offset: 2px;
 }
 
 .app-loading-log {
-    width: 100%;
+    position: relative;
+    z-index: 3;
+    width: min(calc(100% - 32px), 640px);
     max-height: none;
-    min-height: 180px;
+    min-height: 140px;
     flex: 1 1 auto;
-    margin: 22px 0 12px;
-    padding: 14px;
-    border: 1px solid var(--theme-border, #d5e0ef);
+    margin: 44px auto 18px;
+    padding: 14px 16px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: var(--radius-lg);
     outline: none;
-    background: var(--theme-surface-muted, #f1f6fc);
-    color: var(--theme-text-primary, #24364e);
+    background: rgba(8, 14, 24, 0.72);
+    color: #cfe0f4;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.86rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
     resize: none;
 }
 
 .app-loading-quit {
     position: absolute;
     inset: 50% auto auto 50%;
-    z-index: 2;
-    width: min(480px, calc(100% - 48px));
+    z-index: 4;
+    width: min(420px, calc(100% - 48px));
     transform: translate(-50%, -50%);
-    padding: 26px;
-    border: 1px solid var(--theme-border, #d5e0ef);
+    padding: 24px 26px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: var(--radius-xl);
-    background: var(--theme-surface, #ffffff);
-    box-shadow: var(--shadow-xl, 0 20px 52px rgba(15, 23, 42, 0.22));
+    background: #0d1522;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
     text-align: center;
 }
 
 .app-loading-quit__title {
     margin: 0 0 8px;
-    color: inherit;
-    font-size: 1.05rem;
-    font-weight: 700;
+    color: #eef4fc;
+    font-size: 0.95rem;
+    font-weight: 600;
 }
 
 .app-loading-quit__message {
-    margin: 0 0 18px;
-    color: var(--theme-text-secondary, #46586f);
-    font-size: 0.88rem;
-    line-height: 1.5;
+    margin: 0 0 16px;
+    color: rgba(203, 217, 233, 0.85);
+    font-size: 0.82rem;
+    line-height: 1.55;
     white-space: pre-line;
 }
 
-@media (max-width: 720px) {
-    .app-loading-shell { padding: calc(8px + var(--dwm-top-offset, 0px)) 8px 8px; }
-    .app-loading-card { height: min(720px, 100%); padding: 28px 20px; border-radius: var(--radius-xl); }
-    .app-loading-mascot { width: min(100%, calc(32vh * 16 / 9)); }
-    .app-loading-title { font-size: clamp(1.7rem, 8vw, 2.25rem); }
-    .app-loading-subtitle { font-size: 0.96rem; }
-    .app-loading-progress { height: 8px; }
+.app-loading-action {
+    padding: 6px 14px;
+}
+
+.app-loading-action--primary {
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #eef4fc;
+}
+
+.app-loading-action--primary:hover {
+    border-color: rgba(255, 255, 255, 0.6);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.app-loading-action--danger {
+    border-color: rgba(255, 122, 122, 0.55);
+    color: #ff9d9d;
+}
+
+.app-loading-action--danger:hover {
+    border-color: rgba(255, 122, 122, 0.8);
+    background: rgba(255, 80, 80, 0.12);
+}
+
+/* Compact startup geometry (520x460 default): keep the console one calm
+   block instead of letting it crowd the stage. */
+@media (max-height: 540px), (max-width: 560px) {
+    .app-loading-copy { margin-bottom: 22px; }
+    .app-loading-runtimes { gap: 6px; }
+    .app-loading-runtime { padding: 5px 8px; }
+}
+
+@keyframes app-loading-progress-shimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .app-loading-progress__bar { transition: none; }
+    .app-loading-progress__bar::after { animation: none; }
 }
 
 /* Mobile 文稿库 follows the workbench surface system.  The panel is opened

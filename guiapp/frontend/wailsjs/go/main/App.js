@@ -5898,6 +5898,14 @@ export function SetPreviewAutoOpen(arg1) {
   return window['go']['main']['App']['SetPreviewAutoOpen'](arg1);
 }
 
+export function GetBootIntroSoundEnabled() {
+  return window['go']['main']['App']['GetBootIntroSoundEnabled']();
+}
+
+export function SetBootIntroSoundEnabled(arg1) {
+  return window['go']['main']['App']['SetBootIntroSoundEnabled'](arg1);
+}
+
 export function SetChatFontFamily(arg1) {
   return window['go']['main']['App']['SetChatFontFamily'](arg1);
 }

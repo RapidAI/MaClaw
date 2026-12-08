@@ -90,7 +90,7 @@ describe("UISettingsPanel conversation bubbles", () => {
         render(<UISettingsPanel {...props} />);
 
         const pairs = document.querySelectorAll(".ui-settings-pair");
-        expect(pairs.length).toBe(2);
+        expect(pairs.length).toBe(3);
 
         const zoomSlider = screen.getByLabelText("界面缩放");
         const fontSlider = screen.getByLabelText("AI 助手面板字号");
@@ -105,6 +105,12 @@ describe("UISettingsPanel conversation bubbles", () => {
         expect(togglePair).toBeTruthy();
         expect(togglePair).toBe(previewToggle.closest(".ui-settings-pair"));
         expect(pairs[1]).toBe(togglePair);
+
+        // The boot brand clip sound switch keeps its own row below the two
+        // toggle pairs; it defaults on.
+        const bootSoundToggle = screen.getByTestId("boot-intro-sound-toggle") as HTMLInputElement;
+        expect(bootSoundToggle.checked).toBe(true);
+        expect(bootSoundToggle.closest(".ui-settings-pair")).toBe(pairs[2]);
     });
 });
 

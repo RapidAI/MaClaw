@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -16,6 +16,9 @@ import { composerShortcutHint } from "../ai/composerShortcutHint";
 import { findNewestHistoryAttachments, historyAttachmentsFromSources } from "../ai/promptHistory";
 import { useAssistantInputHistory, type ComposerAttachmentSnapshot } from "../ai/useAssistantInputHistory";
 import { useTextCompositionGuard } from "../ai/useTextCompositionGuard";
+import { useAIAssistantVoiceControls } from "../ai/useAIAssistantVoiceControls";
+import { VoiceLevelVisualizer } from "../ai/aiAssistantControls";
+import { shouldDispatchASRText } from "../ai/asrTextUtils";
 import { useVoiceInput } from "../ai/useVoiceInput";
 import { resolveAssistantFont } from "../ai/assistantFonts";
 import { AssistantInputIcon, type Theme } from "../ai/aiAssistantPanelTheme";
@@ -144,6 +147,13 @@ function clipUiText(text: string, max: number): string {
     const runes = Array.from((text || "").trim());
     if (runes.length <= max) return runes.join("");
     return `${runes.slice(0, max).join("")}…`;
+}
+
+/** 布宝忙/待确认时识别的话落回草稿框：接在已有内容后面。上一句已经有
+ *  收尾标点（或换行）就不再补逗号，读起来不是「…。，…」。 */
+function joinSpokenDraft(prev: string, spoken: string): string {
+    if (!prev) return spoken;
+    return /[，。！？；、…\n]$/.test(prev) ? prev + spoken : `${prev}，${spoken}`;
 }
 
 const LIVE_PATHS_EMPTY: readonly string[] = [];
@@ -414,9 +424,45 @@ export function BubaoWorkbench({
         setBoardWidth(clampBubaoBoardWidth(next, workbenchRef.current?.clientWidth ?? workbenchWidth));
     };
 
+    // 语音输入与 agent 输入区同一套（DesktopBotComposer 同款接线）：录音设备
+    // 用设置里选的 audio_input_device_id（跟 config-changed 实时换），识别出
+    // 的每句话直接走 sendText 发送，而且只带那句话 —— 输入框里的草稿和附件
+    // 属于下一次打字发送，语音轮一个都不动（voice never edits the draft）。
+    // 布宝正在跑或等确认时发不出去，话不能丢 —— 落回草稿框等下一次发送。
+    const [voiceDeviceId, setVoiceDeviceId] = useState("");
+    useEffect(() => {
+        let live = true;
+        const load = () => {
+            LoadConfig().then((cfg) => {
+                const id = (cfg as { audio_input_device_id?: unknown })?.audio_input_device_id;
+                if (live && typeof id === "string") setVoiceDeviceId(id);
+            }).catch(() => {});
+        };
+        load();
+        const offChanged = EventsOn("config-changed", load);
+        const offUpdated = EventsOn("config-updated", load);
+        return () => {
+            live = false;
+            if (typeof offChanged === "function") offChanged();
+            if (typeof offUpdated === "function") offUpdated();
+        };
+    }, []);
     const voice = useVoiceInput((spoken) => {
-        setDraft((prev) => clipStewardDraft(`${prev}${spoken}`));
-    }, undefined, { petIntegration: false, externalStartEvent: false, commandFilter: false });
+        if (!shouldDispatchASRText(spoken)) return;
+        if (busyRef.current || pendingRef.current) {
+            setDraft((prev) => clipStewardDraft(joinSpokenDraft(prev, spoken)));
+            return;
+        }
+        void sendText(spoken, true);
+    }, voiceDeviceId, { petIntegration: false, externalStartEvent: false });
+    const voiceControls = useAIAssistantVoiceControls({
+        inputRef: draftRef,
+        petFocusInputSeq: 0,
+        petVoiceStartSeq: 0,
+        ready: true,
+        voiceInput: voice,
+    });
+    const voiceDisabled = voice.state === "transcribing" || !voice.asrReady;
     const textComposition = useTextCompositionGuard();
 
     // —— 输入区历史召回（↑/↓，agent composer 同一套 hook）——
@@ -1536,7 +1582,11 @@ export function BubaoWorkbench({
 
     async function send() {
         if (pendingRef.current || busyRef.current) return;
-        const text = draft;
+        await sendText(draft);
+    }
+
+    async function sendText(text: string, voice = false) {
+        if (pendingRef.current || busyRef.current) return;
         if (pendingRouteRef.current) {
             const pending = pendingRouteRef.current;
             try {
@@ -1556,7 +1606,9 @@ export function BubaoWorkbench({
             }
             pendingRouteRef.current = null;
         }
-        const files = attached.slice();
+        // 语音轮只带它自己那句话：输入框里的草稿和附件属于下一次打字发送
+        // （DesktopBotWorkspace.send(preset) 同款契约 —— preset 不清字段）。
+        const files = voice ? [] : attached.slice();
         if (!text.trim() && files.length === 0) return;
         busyRef.current = true;
         const turn = ++turnSeqRef.current;
@@ -1613,8 +1665,10 @@ export function BubaoWorkbench({
         } else if (censusTurn) {
             void refreshCensusReply(replyId, text);
         }
-        setDraft("");
-        setAttached([]);
+        if (!voice) {
+            setDraft("");
+            setAttached([]);
+        }
         // 发送结束本次行走：下一条 ↑ 从最新记录重新走。
         resetHistoryBrowsing();
         void SetBubaoPetWorking(true);
@@ -2206,11 +2260,34 @@ export function BubaoWorkbench({
                                 className="bubao-composer__tool bubao-composer__tool--icon bubao-composer__tool--voice"
                                 data-testid="bubao-voice"
                                 aria-pressed={voice.state !== "idle"}
-                                aria-label={localizeText(lang, "Voice", "语音", "語音")}
-                                title={localizeText(lang, "Voice", "语音", "語音")}
-                                onClick={() => { void voice.toggle(); }}
+                                disabled={voiceDisabled}
+                                aria-label={localizeText(lang, "Voice input", "语音输入", "語音輸入")}
+                                title={!voice.asrReady
+                                    ? localizeText(lang, "Voice input unavailable - enable the ASR model in settings first", "语音输入不可用，请先在设置中启用 ASR 模型", "語音輸入不可用，請先在設定中啟用 ASR 模型")
+                                    : voice.state === "listening"
+                                        ? localizeText(lang, "Listening - click to stop", "监听中，点击停止", "監聽中，點擊停止")
+                                        : voice.state === "transcribing"
+                                            ? localizeText(lang, "Transcribing...", "识别中…", "識別中…")
+                                            : localizeText(lang, "Voice input (hold to talk)", "语音输入（按住说话）", "語音輸入（按住說話）")}
+                                onClick={voiceControls.handleVoiceClick}
+                                onPointerDown={voiceControls.handleVoicePointerDown}
+                                onPointerUp={voiceControls.finishVoicePointer}
+                                onPointerCancel={voiceControls.finishVoicePointer}
+                                onPointerLeave={voiceControls.handleVoicePointerLeave}
+                                onContextMenu={(event) => event.preventDefault()}
                             >
-                                <AssistantInputIcon name="mic" size={13} />
+                                {voice.state === "transcribing" ? (
+                                    <span aria-hidden="true" className="bubao-composer__voice-spinner" />
+                                ) : voice.state === "listening" ? (
+                                    <VoiceLevelVisualizer
+                                        onAudioLevelRef={voice.onAudioLevelRef}
+                                        isSpeaking={voice.isSpeaking}
+                                        themeColor="var(--theme-text-secondary, #5b6b80)"
+                                        speakingColor="var(--theme-primary, #2e75cb)"
+                                    />
+                                ) : (
+                                    <AssistantInputIcon name="mic" size={13} />
+                                )}
                             </button>
                             <span
                                 className="bubao-composer__hint"
@@ -2253,6 +2330,11 @@ export function BubaoWorkbench({
                                     : <AssistantInputIcon name="cornerDownLeft" size={13} />}
                             </button>
                         </div>
+                        {voice.error && (
+                            <span className="bubao-composer__voice-error" role="status" title={voice.error}>
+                                {voice.error}
+                            </span>
+                        )}
                     </div>
                 </div>
                 {/* 聊天列与任务栏之间的分隔线：拖动调宽，双击恢复默认。网格

@@ -58,15 +58,22 @@ describe('frameless window shell regression guards', () => {
         expect(readSource('App.tsx')).toContain('data-windows-legacy-frameless={isLegacyWindowsFrameless ? "true" : undefined}');
     });
 
-    it('keeps the env-check mascot proportional instead of stretching it', () => {
+    it('keeps the env-check brand stage proportional: the clip covers, the fallback mark contains', () => {
         const css = readSource('App.css');
-        expect(css).toMatch(/\.app-loading-mascot\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9;/s);
-        expect(css).toMatch(/\.app-loading-mascot__mark\s*\{[^}]*object-fit:\s*contain;/s);
+        // The brand stage covers the whole window; the clip's own wordmark is
+        // center-framed, so object-fit: cover never distorts or crops it away.
+        expect(css).toMatch(/\.app-loading-mascot\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;/s);
+        expect(css).toMatch(/\.app-loading-mascot__mark\s*\{[^}]*object-fit:\s*cover;/s);
+        // A clip that cannot decode falls back to the mark, centered without
+        // stretching.
+        expect(css).toMatch(
+            /\.app-loading-mascot\[data-intro-failed='true'\]\s+\.app-loading-mascot__mark\s*\{[^}]*object-fit:\s*contain;/s,
+        );
     });
 
-    it('fills the environment-check shell instead of floating a small card', () => {
+    it('fills the environment-check shell with one full-bleed brand stage', () => {
         const css = readSource('App.css');
-        expect(css).toMatch(/\.app-loading-card\s*\{[^}]*width:\s*min\(1200px,\s*100%\);[^}]*height:\s*min\(750px,\s*100%\);/s);
+        expect(css).toMatch(/\.app-loading-card\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*background:\s*transparent;/s);
         expect(css).toMatch(/\.app-loading-card--quit\s*\{[^}]*z-index:\s*1000;/s);
         expect(css).toMatch(/\.app-loading-runtimes\s*\{[^}]*grid-template-columns:\s*1fr 1fr 1fr;/s);
         expect(css).toMatch(/\.app-loading-runtime__icon\s*\{[^}]*aspect-ratio:\s*1;/s);
@@ -76,7 +83,7 @@ describe('frameless window shell regression guards', () => {
         const css = readSource('App.css');
 
         expect(css).toMatch(
-            /\.app-loading-shell\s*\{[^}]*padding:\s*calc\(16px \+ var\(--dwm-top-offset, 0px\)\) 20px 16px;/s,
+            /\.app-loading-shell\s*\{[^}]*padding:\s*var\(--dwm-top-offset, 0px\) 0 0;/s,
         );
     });
 

@@ -36,6 +36,8 @@ declare module 'vitest' {
 const {
     voiceHandlers,
     voiceOptions,
+    voiceDevices,
+    voiceMockState,
     voiceToggle,
     bubaoCreateTaskMock,
     bubaoAnalyzeIntentMock,
@@ -75,6 +77,10 @@ const {
 } = vi.hoisted(() => ({
     voiceHandlers: [] as Array<(text: string) => void>,
     voiceOptions: [] as unknown[],
+    voiceDevices: [] as string[],
+    // useVoiceInput 的替身状态：用例在 render 前改这里来摆「ASR 未就绪 /
+    // 出错」等布宝工作台要照实显示的语音状态。
+    voiceMockState: { state: 'idle', asrReady: true, error: '' as string | null },
     voiceToggle: vi.fn(),
     bubaoCreateTaskMock: vi.fn(),
     bubaoAnalyzeIntentMock: vi.fn(),
@@ -212,12 +218,13 @@ vi.mock('../../../../wailsjs/runtime', () => ({
 }));
 
 vi.mock('../../ai/useVoiceInput', () => ({
-    useVoiceInput: (onTranscribed: (text: string) => void, _device?: string, options?: unknown) => {
+    useVoiceInput: (onTranscribed: (text: string) => void, device?: string, options?: unknown) => {
         voiceHandlers.push(onTranscribed);
         voiceOptions.push(options);
+        voiceDevices.push(device ?? '');
         return {
-            state: 'idle',
-            asrReady: false,
+            state: voiceMockState.state,
+            asrReady: voiceMockState.asrReady,
             toggle: voiceToggle,
             startHold: vi.fn(),
             stopHold: vi.fn(),
@@ -225,7 +232,7 @@ vi.mock('../../ai/useVoiceInput', () => ({
             duration: 0,
             isSpeaking: false,
             segmentCount: 0,
-            error: '',
+            error: voiceMockState.error,
             onAudioLevelRef: { current: null },
         };
     },
@@ -423,6 +430,10 @@ describe('布宝工作台', () => {
         bubaoMaximizeToggleMock.mockReset();
         resetBubaoMbotReportsForTests();
         voiceOptions.length = 0;
+        voiceDevices.length = 0;
+        voiceMockState.state = 'idle';
+        voiceMockState.asrReady = true;
+        voiceMockState.error = '';
         voiceToggle.mockReset();
         bubaoCreateTaskMock.mockReset();
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
@@ -810,18 +821,106 @@ describe('布宝工作台', () => {
         expect(fileTypeIconMock).not.toHaveBeenCalled();
     });
 
-    it('lands recognized speech in the draft and does not send it', async () => {
+    it('sends recognized speech straight through, like the agent input area', async () => {
         renderDesk();
         await openWorkbench();
-        expect(voiceOptions.at(-1)).toEqual({ petIntegration: false, externalStartEvent: false, commandFilter: false });
+        // 与 agent 输入区同一套接线：不接宠物、不接全局启动事件；连续模式
+        // 的命令过滤走默认开启（背景闲聊不进布宝）。
+        expect(voiceOptions.at(-1)).toEqual({ petIntegration: false, externalStartEvent: false });
         const spoken = voiceHandlers.at(-1);
         expect(spoken).toBeTypeOf('function');
         await act(async () => {
-            spoken?.('语音安排周报');
+            spoken?.('安排周报');
         });
-        expect(screen.getByTestId('bubao-draft')).toHaveValue('语音安排周报');
+        // 话直接走发送路径开了任务，草稿框不落字（voice never edits the draft）。
+        expect(screen.getByTestId('bubao-draft')).toHaveValue('');
+        const row = await taskByGoal('安排周报');
+        expect(row.getAttribute('data-status')).toBe('进行中');
+        expect(bubaoCreateTaskMock).toHaveBeenCalled();
+    });
+
+    it('keeps the typed draft while a voice turn sends its own words', async () => {
+        renderDesk();
+        await openWorkbench();
+        typeDraft('帮我把这份文件整理成一页纪要');
+        const spoken = voiceHandlers.at(-1);
+        await act(async () => {
+            spoken?.('安排周报');
+        });
+        const row = await taskByGoal('安排周报');
+        expect(row.getAttribute('data-status')).toBe('进行中');
+        // 语音轮只带那句话：打字打到一半的草稿属于下一次发送，一个字都不动
+        // （DesktopBotWorkspace.send(preset) 的契约）。
+        expect(screen.getByTestId('bubao-draft')).toHaveValue('帮我把这份文件整理成一页纪要');
+    });
+
+    it('keeps attached files while a voice turn sends its own words', async () => {
+        selectAIAssistantFilesMock.mockResolvedValueOnce(['D:\\materials\\brief.pdf']);
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(screen.getByTestId('bubao-file'));
+        await waitFor(() => expect(screen.getAllByTestId('bubao-attachment')).toHaveLength(1));
+        const spoken = voiceHandlers.at(-1);
+        await act(async () => {
+            spoken?.('安排周报');
+        });
+        await waitFor(() => expect(screen.getAllByTestId('bubao-user').some((node) => (node.textContent || '').includes('安排周报'))).toBe(true));
+        expect(screen.getAllByTestId('bubao-attachment')).toHaveLength(1);
+    });
+
+    it('ignores punctuation-only speech', async () => {
+        renderDesk();
+        await openWorkbench();
+        const spoken = voiceHandlers.at(-1);
+        await act(async () => {
+            spoken?.('。。。');
+        });
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
-        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+    });
+
+    it('records the configured microphone device for the voice input', async () => {
+        loadConfigMock.mockResolvedValue({ audio_input_device_id: 'dev-42' });
+        renderDesk();
+        await openWorkbench();
+        await waitFor(() => expect(voiceDevices.at(-1)).toBe('dev-42'));
+    });
+
+    it('shows the voice button as unavailable while ASR is not ready', async () => {
+        voiceMockState.asrReady = false;
+        renderDesk();
+        await openWorkbench();
+        const mic = screen.getByTestId('bubao-voice');
+        expect(mic.getAttribute('disabled')).not.toBeNull();
+        expect(mic.getAttribute('title')).toContain('语音输入不可用');
+    });
+
+    it('shows the voice error below the composer when recording fails', async () => {
+        voiceMockState.error = 'Microphone access denied';
+        renderDesk();
+        const cover = await openWorkbench();
+        const errorNode = cover.querySelector('.bubao-composer__voice-error');
+        expect(errorNode?.textContent).toBe('Microphone access denied');
+    });
+
+    it('parks recognized speech in the draft while a confirmation card is open', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        sendDraft('删除这项任务');
+        // 确认卡开着：识别的话发不出去，落回草稿框等下一次发送，不丢。
+        const spoken = voiceHandlers.at(-1);
+        await act(async () => {
+            spoken?.('顺便把周报归档');
+        });
+        expect(screen.getByTestId('bubao-draft')).toHaveValue('顺便把周报归档');
+        await act(async () => {
+            spoken?.('再检查一遍结果');
+        });
+        expect(screen.getByTestId('bubao-draft')).toHaveValue('顺便把周报归档，再检查一遍结果');
+        expect(bubaoStopTaskMock).not.toHaveBeenCalled();
+        expect(screen.getByTestId('bubao-confirm')).toBeTruthy();
     });
 
     it('keeps an IME Enter in the draft and sends on the following Enter', async () => {

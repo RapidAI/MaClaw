@@ -1,3 +1,5 @@
+import { bootIntroSoundOff } from './bootIntroSoundSetting';
+
 export const BOOT_SPLASH_ID = 'maclaw-boot-splash';
 export const BOOT_INTRO_ELEMENT_ID = 'boot-intro';
 
@@ -415,7 +417,10 @@ export function playIntroVideo(
     };
     const begin = () => {
         if (!live()) return;
-        playIntroElement(video, Boolean(clock?.muted), live);
+        // 设置 → UI 设置 →「开机视频声音」off starts every pass muted; the
+        // clock only carries what the previous element was doing, so the
+        // stored preference applies on top of it.
+        playIntroElement(video, Boolean(clock?.muted) || bootIntroSoundOff(), live);
         // The static splash stays until the clip has a decoded frame.
         whenFrameReady(video, live, ready);
     };

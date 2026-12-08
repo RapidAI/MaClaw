@@ -24,9 +24,10 @@ export interface TaskModelAssignment {
 export interface TaskModelCatalog {
     providers: TaskModelProvider[];
     chat: TaskModelAssignment | null;
-    /** Effective review model for a coding task. */
+    /** Effective review pair for a coding task: 编码 unless 审查 is pinned. */
     coding: TaskModelAssignment | null;
-    /** Explicit coding-model assignment. Empty means coding follows review. */
+    /** Effective 编码 pair: a pinned coding model, otherwise the chat agent.
+        A task with a review pin runs that pin instead. */
     codingImplement?: TaskModelAssignment | null;
 }
 
@@ -289,10 +290,23 @@ export function taskModelCatalogFromPanel(state: any): TaskModelCatalog {
         isHubService: !!(provider?.is_hub_service ?? provider?.isHubService ?? provider?.IsHubService),
     })).filter((provider: TaskModelProvider) => !!provider.id && !!provider.name);
     const profiles = state?.profiles ?? state?.Profiles;
+    const assistant = assignmentFromSummary(state?.assistant ?? state?.Assistant);
+    // 编码 is the primary programming model: a pinned coding_implement wins,
+    // an empty one follows the chat agent. 审查 follows 编码 unless the review
+    // row is pinned separately (inherit_assistant absent/false).
+    const codingImplement =
+        completeAssignment(profiles?.coding_implement ?? profiles?.CodingImplement, providers)
+        ?? completeAssignment(state?.coding ?? state?.Coding, providers)
+        ?? assistant;
+    const reviewRow = profiles?.coding ?? profiles?.Coding;
+    const reviewPinned = !!reviewRow && (reviewRow.inherit_assistant ?? reviewRow.InheritAssistant) !== true;
+    const coding = reviewPinned
+        ? (completeAssignment(reviewRow, providers) ?? codingImplement)
+        : codingImplement;
     return {
         providers,
-        chat: assignmentFromSummary(state?.assistant ?? state?.Assistant),
-        coding: assignmentFromSummary(state?.coding ?? state?.Coding),
-        codingImplement: completeAssignment(profiles?.coding_implement ?? profiles?.CodingImplement, providers),
+        chat: assistant,
+        coding,
+        codingImplement,
     };
 }

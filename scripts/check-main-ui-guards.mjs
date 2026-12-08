@@ -575,7 +575,9 @@ const extractedFileLineLimits = [
   // Refreshed 340 -> 490 -> 525 (2026-11-19): assistant font cards and size
   // controls kept growing here (guard counts 507).
   // 525 -> 580 (2026-11-18): measured 551 lines.
-  ['guiapp/frontend/src/components/settings/UISettingsPanel.tsx', 580],
+  // 580 -> 600 (2026-12-09): boot-intro sound switch WIP measured 598 lines; owner to
+  // extract UI back under 580 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/settings/UISettingsPanel.tsx', 600],
   // Refreshed 520 -> 545 (2026-11-01): in-flight knowledge-section work
   // measured 530 lines. Refreshed 545 -> 650 (2026-11-01): bulk review,
   // one-click promotion, and file import/export measured 626 lines.

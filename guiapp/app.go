@@ -3850,6 +3850,30 @@ func (a *App) SetPreviewAutoOpen(enabled bool) error {
 	return err
 }
 
+func bootIntroSoundEnabled(cfg corelib.AppConfig) bool {
+	if cfg.BootIntroSoundEnabled == nil {
+		return true
+	}
+	return *cfg.BootIntroSoundEnabled
+}
+
+// GetBootIntroSoundEnabled reports whether the startup brand clip plays with
+// its sound. A missing value stays on. A failed load is an error: callers must
+// not treat that failure as the stored default, or a switch already taken
+// from a config payload flips back on.
+func (a *App) GetBootIntroSoundEnabled() (bool, error) {
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return false, err
+	}
+	return bootIntroSoundEnabled(cfg), nil
+}
+
+// SetBootIntroSoundEnabled persists the startup brand clip sound switch.
+func (a *App) SetBootIntroSoundEnabled(enabled bool) error {
+	_, err := a.PatchConfigFields(map[string]interface{}{"boot_intro_sound_enabled": enabled})
+	return err
+}
 // prepareProcessExit runs before the quit deadline.
 func (a *App) prepareProcessExit() {
 	// Before the flush budget. Tray, --quit, and restart never call the pet
@@ -10166,6 +10190,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.PreviewAutoOpen = &v
+		case "boot_intro_sound_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BootIntroSoundEnabled = &v
 		case "env_check_interval":
 			v, err := intField(key, value)
 			if err != nil {

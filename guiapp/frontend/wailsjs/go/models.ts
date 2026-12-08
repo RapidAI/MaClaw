@@ -2539,6 +2539,7 @@ export namespace corelib {
 	    coding_font_family?: string;
 	    chat_bubbles_enabled?: boolean;
 	    preview_auto_open?: boolean;
+	    boot_intro_sound_enabled?: boolean;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
 	    knowledge_vision_llm?: KnowledgeVisionLLMConfig;
@@ -2857,6 +2858,7 @@ export namespace corelib {
 	        this.coding_font_family = source["coding_font_family"];
 	        this.chat_bubbles_enabled = source["chat_bubbles_enabled"];
 	        this.preview_auto_open = source["preview_auto_open"];
+	        this.boot_intro_sound_enabled = source["boot_intro_sound_enabled"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];
 	        this.knowledge_vision_llm = this.convertValues(source["knowledge_vision_llm"], KnowledgeVisionLLMConfig);

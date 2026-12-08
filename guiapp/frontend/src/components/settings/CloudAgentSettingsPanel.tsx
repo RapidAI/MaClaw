@@ -372,7 +372,8 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
     // The single-row cloud summary stays the chat fallback for older panels.
     const cloudChatSummary = llmState?.cloud_chat || llmState?.cloud;
     // The primary cloud coding pick is 编码 (implement); it follows cloud chat.
-    // The review row is derived and only shown when it is pinned separately.
+    // 审查 follows 编码 by default, so its chip only appears when it is pinned
+    // separately.
     const cloudCodingSummary = llmState?.cloud_coding_implement || llmState?.cloud_coding;
     const cloudReviewSummary = llmState?.cloud_coding_implement ? llmState?.cloud_coding : undefined;
     const cloudModeLabel = (summary?: CloudLLMSummary, followLabel?: string) => (summary
@@ -510,7 +511,7 @@ export const CloudAgentSettingsPanel = ({ lang, showToastMessage }: CloudAgentSe
                         {cloudDetailLabel(cloudCodingSummary) && <span className="cloud-agent-chip cloud-agent-chip--current">{cloudDetailLabel(cloudCodingSummary)}</span>}
                     </div>
                 )}
-                {cloudReviewSummary && (
+                {cloudReviewSummary && cloudReviewSummary.inherit_assistant === false && (
                     <div className="cloud-agent-actions cloud-agent-actions--start">
                         <span className="cloud-agent-chip">{t('Review', '审查')}</span>
                         <span className="cloud-agent-chip">{cloudModeLabel(cloudReviewSummary, t('Same as coding', '与编码相同'))}</span>

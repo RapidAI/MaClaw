@@ -86,8 +86,10 @@ describe('taskModelChoice', () => {
                 { id: 'devin', name: 'Devin' },
             ],
             assistant: { provider_id: 'devin', provider_name: 'Devin', model: 'swe-2-max' },
-            coding: { provider_id: 'local', provider_name: 'Local', model: 'review-model' },
+            // 编码 is the implement summary; 审查 is the pinned coding row.
+            coding: { provider_id: 'devin', provider_name: 'Devin', model: 'coder-model' },
             profiles: {
+                coding: { provider_id: 'local', model: 'review-model' },
                 coding_implement: { provider_id: 'devin', model: 'coder-model' },
             },
         });

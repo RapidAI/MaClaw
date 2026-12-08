@@ -300,7 +300,11 @@ func Main(v string) {
 		Frameless:        true,
 		Hidden:           mainPending,
 		EnableFileDrop:   true,
-		BackgroundColour: application.RGBA{Red: 243, Green: 245, Blue: 247, Alpha: 255}, // #f3f5f7
+		// Match the brand-stage boot splash (#070b14): the first native
+		// frame, the static index.html splash, and the intro clip all read
+		// as one continuous dark surface. The workbench paints its own
+		// background once React mounts.
+		BackgroundColour: application.RGBA{Red: 7, Green: 11, Blue: 20, Alpha: 255},
 		Windows: application.WindowsWindow{
 			// Windows 11 keeps native DWM rounding (see main.go v2 comment);
 			// Windows 10 disables the decorations it cannot render.
