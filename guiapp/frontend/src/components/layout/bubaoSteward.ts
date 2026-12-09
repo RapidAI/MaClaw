@@ -2073,7 +2073,8 @@ export function stewardCensusReply(
         : '';
     const say = (body: string) => (scope ? `${scope}${body}` : body);
     // 否定的那一面（「还没做完」）：数的是这一面之外的件数 —— 答成「已经结束
-    // 的有几个」就是把话说反了。
+    // 的有几个」就是把话说反了。census 已经是按话题过滤过的那一份：补集在
+    // 那一类里数，不在板面整体上数。
     if (negated && question !== 'total') {
         const others = Math.max(0, census.total - census[question]);
         const label = CENSUS_NEGATED_LABELS[question];
@@ -2280,13 +2281,18 @@ const CENSUS_NEGATED_LABELS: Record<Exclude<StewardCensusQuestion, 'total'>, rea
     flagged: ['not in an odd state', '没有异常', '沒有異常'],
 };
 
-/** 否定那一面、补集是 0 时的说法：全都在那一边。 */
+/**
+ * 否定那一面、补集是 0 时的说法：全都在**那一面**。
+ *
+ * 补集是 0 = 每一件都落在那一面 —— 说的是那一面的话（「板面上的任务都有
+ * 异常。」），不是它对面的（「都没有异常」正好说反）。
+ */
 const CENSUS_NEGATED_ALL_LABELS: Record<Exclude<StewardCensusQuestion, 'total'>, readonly [string, string, string]> = {
     running: ['running', '都在跑', '都在跑'],
     waiting: ['waiting for you', '都在等确认', '都在等確認'],
     paused: ['paused', '都暂停着', '都暫停著'],
     done: ['finished', '都已经做完了', '都已經做完了'],
-    flagged: ['in a normal state', '都没有异常', '都沒有異常'],
+    flagged: ['in an odd state', '都有异常', '都有異常'],
 };
 
 /**

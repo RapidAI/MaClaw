@@ -63,6 +63,8 @@ describe('管理类问句（板面普查）', () => {
         expect(planStewardTurn('几个任务还没结束?').kind).toBe('status_census');
         expect(planStewardTurn('有几个任务完成了?').kind).toBe('status_census');
         expect(planStewardTurn('还有几个任务没做完').kind).toBe('status_census');
+        // 问的是几件，不是那一件活干到哪了。
+        expect(planStewardTurn('几个任务怎么样了').kind).toBe('status_census');
         // 指名道姓指的那几件，问的还是某几件活。
         expect(planStewardTurn('刚才那几个任务怎么样了').kind).toBe('status_query');
         expect(planStewardTurn('那几个任务完成了没').kind).toBe('status_query');
@@ -283,6 +285,22 @@ describe('管理类问句（板面普查）', () => {
     it('补集是 0 时说「都在那一边」', () => {
         const census = bubaoTaskCensus([doneTask], [], []);
         expect(stewardCensusReply(census, 'done', 'zh', '', true)).toBe('板面上的任务都已经做完了。');
+    });
+
+    it('否定问句的补集按桶算：异常格里连没开始的活也在', () => {
+        // 「异常」格里除了失败、取消，还有从没开始过的那几件（既有口径）。
+        const idle: TaskManagementItem = {
+            id: 'i2',
+            name: '还没开始的活',
+            project_path: 'D:/tasks/i2',
+        };
+        const census = bubaoTaskCensus([doneTask, idle], [], []);
+        // 两件：1 已经结束、1 在异常格。「没异常」= 2 − 1 = 1。
+        expect(stewardCensusReply(census, 'flagged', 'zh', '', true)).toBe('板面上有 1 个任务没有异常。');
+        // 补集是 0 = 每一件都落在异常格里 —— 说的是「都有异常」，不是「都没
+        // 有异常」（那正好说反）。
+        const allBad = bubaoTaskCensus([idle], [], []);
+        expect(stewardCensusReply(allBad, 'flagged', 'zh', '', true)).toBe('板面上的任务都有异常。');
     });
 
     it('带话题的否定问句数的是那一类里的补集', () => {
