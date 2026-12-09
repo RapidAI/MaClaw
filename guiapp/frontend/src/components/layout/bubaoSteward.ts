@@ -1947,6 +1947,8 @@ export interface StewardTaskCensus {
     total: number;
     /** 每一面的名字。 */
     names: StewardCensusNames;
+    /** 这次数到的那几件事的名字（带话题时是「这一类」的那些）。 */
+    titles?: string[];
 }
 
 /** 问句问的是板面的哪一面。 */
@@ -2059,13 +2061,24 @@ const CENSUS_ASK_COUNT_CORE = /(有)?\s*(多少|几个|几件|几项|几条|几�
 function censusStripCountWords(body: string): string {
     const text = (body || '').trim();
     const head = new RegExp(`^${CENSUS_ASK_COUNT_CORE.source}`, 'i');
-    const tail = new RegExp(`${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
+    const tail = new RegExp(`(?:还|都)?${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
     const nearTask = new RegExp(`${CENSUS_ASK_COUNT_CORE.source}\\s*(?=(任务|工作项|活儿|tasks?|jobs?))`, 'i');
     // 句尾先剥：那句问的是「前面那一类有几个」（「任务有几个」「几行代码的
     // 审查有几个」）—— 按句首剥会把话题自己的数量咬掉。
     if (tail.test(text)) return text.replace(tail, ' ').trim();
     if (head.test(text)) return text.replace(head, ' ').trim();
     return text.replace(nearTask, ' ').trim();
+}
+
+/** 只剥句尾那个数量词。
+ *
+ * 状态限定词剥掉之后，数量词可能又露在尾巴上（「跟天气有关的任务有几件
+ * 在跑?」→ 剥掉「在跑」→ 「…任务有几件」）。只剥句尾：句首那个数量词
+ * 可能是话题自己的（「几行代码的审查」），剥了问的就成了另一类。 */
+function censusStripTrailingCount(body: string): string {
+    const text = (body || '').trim();
+    const tail = new RegExp(`(?:还|都)?${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
+    return tail.test(text) ? text.replace(tail, ' ').trim() : text;
 }
 
 /** 剥掉状态限定词之后剩下的零碎字：这些不是话题。 */
@@ -2138,6 +2151,9 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
         facet = edge.facet;
         negated = edge.negated;
         body = edge.rest;
+        // 面在句尾时，数量词被留在中间（「…任务有几件在跑」→ 剥掉「在跑」）
+        // —— 再剥一次句尾那个数量词。
+        body = censusStripTrailingCount(body);
     }
     // 「任务」和它的「的」。
     body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').trim();
@@ -2160,7 +2176,11 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = body.replace(/^(所有|全部|一切|all|everything)/i, '').trim();
     body = body.replace(/(相关|有关|关于)(的)?$/u, '').trim();
     body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '').trim();
-    body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在|了)/u, '').trim();
+    // 开头那个「跟」「和」「有关」可能是词的一部分：「跟踪」「和谐」「有关天气」
+    // —— 剥完只剩一个字就不是话题了，那就留着原来那个。
+    const beforeShell = body;
+    body = body.replace(/^(关于|有关|相关|跟|和|与|的|都|还有|还|有(?!关|系)|在|了)/u, '').trim();
+    if (Array.from(body).length < 2 && Array.from(beforeShell).length >= 2) body = beforeShell;
     // 「要测试的任务」：要字是修饰（要测的那些），不是任务名字的一部分 ——
     // 留着它，这一类永远对不上任何一行（「没有跟「要测试」对得上的任务」）。
     body = body.replace(/^(?:需要|打算|准备|要)\s*(?=\S{2,})/u, '').trim();
@@ -2172,6 +2192,67 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
         return { question: facet, topic: '', negated };
     }
     return { question: facet, topic: body, negated };
+}
+
+/**
+ * 模型对板面问句的判读。
+ *
+ * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。
+ */
+export interface StewardBoardIntent {
+    /** 问的是板面的哪一面（total = 问总数）。 */
+    facet?: StewardCensusQuestion;
+    /** 问的是哪一类事（「跟天气有关的事」→ 天气）。空 = 板面整体。 */
+    topic?: string;
+    /** 问的是这一面之外的那一面（「还没做完」）。 */
+    negated?: boolean;
+    /** 模型的话听懂了没有。false = 宿主自己的判断照用。 */
+    used?: boolean;
+}
+
+/** 板面有几面。模型说的面必须落在这些里面。 */
+const CENSUS_FACET_NAMES: ReadonlySet<StewardCensusQuestion> = new Set<StewardCensusQuestion>([
+    'total', 'running', 'waiting', 'paused', 'done', 'flagged',
+]);
+
+/**
+ * 宿主自己的判断 + 模型的判读 = 真正拿去数的那一句。
+ *
+ * 模型只许收窄，不许放宽：
+ *   - 面：宿主认出了具体的一面就不动它（那句话里就写着「在跑」）。模型
+ *     只在宿主什么也没认出来时把「总数」收窄成某一面。
+ *   - 话题：模型读到的那一类更准（它读的是整句话，不是词表）；模型没读
+ *     到时留宿主的话题 —— 话题是收窄的方向，丢了就退回板面总数。这里只定
+ *     偏好，认不认得出活由 `bubaoCensusTopic` 定。
+ *   - 否定：宿主贴着状态词认出来的否定最实在（「还没」紧挨着「做完」
+ *     才算数），模型只许在宿主什么也没认出来时补一个。
+ *
+ * 模型没回、回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远
+ * 答得出来。
+ */
+export function stewardCensusAskWithIntent(
+    host: StewardCensusAsk,
+    intent?: StewardBoardIntent | null,
+): StewardCensusAsk {
+    if (!intent || !intent.used) return host;
+    const facet = intent.facet && CENSUS_FACET_NAMES.has(intent.facet) ? intent.facet : 'total';
+    const question = host.question !== 'total' ? host.question : facet;
+    const topic = (intent.topic || '').trim() || host.topic;
+    const negated = host.negated
+        || (host.question === 'total' && facet !== 'total' && !!intent.negated);
+    return { question, topic, negated };
+}
+
+/**
+ * 话题里还带着问句的壳（「任务」「还有」「吗」）：那是剥剩的碎片，不是用户
+ * 指的那一类事。碎片认不出活 —— 这时候模型读出的那一类才作数。
+ */
+export function stewardTopicIsFragment(topic: string): boolean {
+    const text = (topic || '').trim();
+    if (!text) return false;
+    // 壳留在尾巴上（「…的任务」「…的任务还」「…吗」），或者中间留着「还有」。
+    // 「任务管理」是一类活 —— 壳不在尾巴上，不算碎片。
+    return /(任务|工作项|活儿|还|吗|呢|吧)$/u.test(text) || /还有/u.test(text);
 }
 
 /**
@@ -2204,6 +2285,23 @@ function censusNameList(names: readonly string[] | undefined, lang?: string): st
         return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
     }
     return quoted.join('、');
+}
+
+/** 名字列表：念不完就说「等 N 个」。
+ *
+ * 名字有上限（`BUBBAO_CENSUS_MAX_NAMES`）：只念前几个而不说还有几件，用户
+ * 会以为那就是全部 —— 「现在有 9 个任务在跑：「a」、「b」」是骗人的。 */
+function censusNameListWithRest(
+    names: readonly string[] | undefined,
+    count: number,
+    lang?: string,
+): string {
+    const listed = censusNameList(names, lang);
+    if (!listed) return '';
+    const shown = (names || []).filter((name) => String(name || '').trim()).length;
+    const rest = count - shown;
+    if (rest <= 0) return listed;
+    return `${listed}${localizeText(lang, ` and ${rest} more`, `等 ${rest} 个`, `等 ${rest} 個`)}`;
 }
 
 /** 板面其它几面的交代：还有多少在等、停着、结束了。 */
@@ -2240,7 +2338,7 @@ export function stewardCensusReply(
     negated?: boolean,
 ): string {
     const rest = censusRestSentence(census, lang, question);
-    const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameList(census.names?.[bucket], lang);
+    const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameListWithRest(census.names?.[bucket], census[bucket], lang);
     // 带话题的问句问的是那一类：话里得点名那一类，否则用户听见的是一句
     // 跟他问的对不上的总数。
     const scope = topic
@@ -2385,11 +2483,15 @@ export function stewardCensusReply(
                 parts.push(localizeText(lang, `${census.done} finished`, `${census.done} 个已经结束`, `${census.done} 個已經結束`));
             }
             if (topic) {
+                // 用户问的是「哪几件」，不是「几个」—— 只报个数，用户还得自己翻
+                // 板面去数。名字要跟着一起说。
+                const matched = censusNameListWithRest(census.titles, census.total, lang);
+                const detail = matched ? `${matched}；${parts.join('，')}` : parts.join('，');
                 return localizeText(
                     lang,
-                    `Tasks matching "${topic}" number ${census.total} in total: ${parts.join(', ')}.`,
-                    `跟「${topic}」对得上的任务现在一共有 ${census.total} 个：${parts.join('，')}。`,
-                    `跟「${topic}」對得上的任務現在一共有 ${census.total} 個：${parts.join('，')}。`,
+                    `Tasks matching "${topic}" number ${census.total} in total: ${detail}.`,
+                    `跟「${topic}」对得上的任务现在一共有 ${census.total} 个：${detail}。`,
+                    `跟「${topic}」對得上的任務現在一共有 ${census.total} 個：${detail}。`,
                 );
             }
             return localizeText(

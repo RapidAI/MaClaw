@@ -361,6 +361,21 @@ describe('管理类问句（板面普查）', () => {
         expect(stewardCensusAsk('有几个异常排查的任务?')).toEqual({ question: 'total', topic: '异常排查', negated: false });
     });
 
+    it('话题剥得干净：数量词、壳、连词都不留在话题里', () => {
+        // 「跟天气有关的任务还有几件」剥出来的是「天气有关的任务还」—— 那一
+        // 类认不出任何一件事，答复会变成「一件都没有」。
+        expect(stewardCensusAsk('跟天气有关的任务还有几件?')).toEqual({ question: 'total', topic: '天气', negated: false });
+        expect(stewardCensusAsk('有关天气的任务有几件?')).toEqual({ question: 'total', topic: '天气', negated: false });
+        expect(stewardCensusAsk('天气的任务还有几件?')).toEqual({ question: 'total', topic: '天气', negated: false });
+        // 数量词在面后面（「任务有几件在跑」）：剥掉面之后还要再剥一次。
+        expect(stewardCensusAsk('跟天气有关的任务有几件在跑?')).toEqual({ question: 'running', topic: '天气', negated: false });
+    });
+
+    it('剥完只剩一个字就不剥：那个字是词的一部分', () => {
+        // 「跟踪」剥掉「跟」就只剩「踪」—— 那一类永远对不上任何一行。
+        expect(stewardCensusAsk('有几个跟踪的任务?').topic).toBe('跟踪');
+        expect(stewardCensusAsk('有几个和谐的任务?').topic).toBe('和谐');
+    });
     it('带话题的件数问句仍然是件数问句，不开新活', () => {
         expect(planStewardTurn('有几个开发任务?').kind).toBe('status_census');
     });
@@ -378,6 +393,19 @@ describe('管理类问句（板面普查）', () => {
         expect(reply).not.toContain('3 个');
     });
 
+    it('带话题的件数：名字有上限，念不完要说「等 N 个」', () => {
+        const many = Array.from({ length: 9 }, (_, i) => ({
+            id: `m${i}`,
+            name: `天气任务${i}`,
+            project_path: `D:/tasks/m${i}`,
+            active_workflow: { status: 'completed' },
+        }));
+        const census = bubaoTaskCensus(many, [], [], '天气');
+        expect(census.total).toBe(9);
+        const reply = stewardCensusReply(census, 'total', 'zh', '天气');
+        expect(reply).toContain('9 个');
+        expect(reply).toContain('等 4 个');
+    });
     it('带话题的件数：一件都对不上时说实话', () => {
         const census = bubaoTaskCensus([runningTask], [], [], '龙芯');
         expect(census.total).toBe(0);

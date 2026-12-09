@@ -43,6 +43,7 @@ const {
     voiceToggle,
     bubaoCreateTaskMock,
     bubaoAnalyzeIntentMock,
+    bubaoAnalyzeBoardIntentMock,
     bubaoInspectFilesMock,
     bubaoCreateRoutedTaskMock,
     bubaoBreakdownMock,
@@ -129,6 +130,7 @@ const {
     bubaoHideWindowMock: vi.fn(),
     bubaoMaximizeToggleMock: vi.fn(),
     getMaclawLLMProvidersMock: vi.fn(),
+    bubaoAnalyzeBoardIntentMock: vi.fn().mockResolvedValue({ used: false, facet: 'total', topic: '', negated: false }),
 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -200,6 +202,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     localRelayMCP: (...args: unknown[]) => localRelayMCPMock(...args),
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
     BubaoAnalyzeIntent: (...args: unknown[]) => bubaoAnalyzeIntentMock(...args),
+    BubaoAnalyzeBoardIntent: (...args: unknown[]) => bubaoAnalyzeBoardIntentMock(...args),
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
     BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),
@@ -459,6 +462,9 @@ describe('布宝工作台', () => {
         // 任务清单：布宝数板面时现读这一份。
         listTasksMock.mockReset();
         listTasksMock.mockResolvedValue([]);
+        // 板面问句的意图判读：默认模型不说话，宿主自己的判断作数。
+        bubaoAnalyzeBoardIntentMock.mockReset();
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({ used: false, facet: 'total', topic: '', negated: false });
         // Default route: no opinion. The host plan stays local, which is what
         // every pre-routing case in this suite expects.
         bubaoAnalyzeIntentMock.mockReset();
@@ -3314,6 +3320,23 @@ describe('布宝工作台', () => {
         expect(screen.queryAllByTestId('bubao-task')).toHaveLength(0);
     });
 
+    it('模型先判一次意图：它读出的那一类说了算', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '写周报', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+            { id: 'w1', name: '北京天气', project_path: 'D:/tasks/w1', active_workflow: { status: 'pending_review' } },
+        ]);
+        // 模型读出「天气」这一类 —— 答复就该是这一类，不是板面总数。
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({ used: true, facet: 'total', topic: '天气', negated: false });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('现在有几个任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('北京天气'));
+        expect(screen.getByTestId('bubao-reply').textContent).toContain('跟「天气」对得上的任务');
+        // 模型是被问过的，问题是用户那一句。
+        expect(bubaoAnalyzeBoardIntentMock).toHaveBeenCalled();
+        const asked = bubaoAnalyzeBoardIntentMock.mock.calls[0][0] as { text?: string };
+        expect(asked.text).toContain('现在有几个任务');
+    });
     it('任务清单读不到时说实话，不报一个假数', async () => {
         listTasksMock.mockRejectedValue(new Error('store not ready'));
         renderDesk();
