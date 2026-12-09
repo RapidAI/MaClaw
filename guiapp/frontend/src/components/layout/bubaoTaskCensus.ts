@@ -94,6 +94,8 @@ export function bubaoTaskCensus(
     tasks: readonly BubaoCensusRow[] | null | undefined,
     livePaths?: readonly string[] | null,
     boardRows: readonly StewardTask[] | null = getStewardTasks(),
+    /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
+    topic?: string,
 ): StewardTaskCensus {
     const rows = visibleTaskRows([...(tasks || [])] as BubaoCensusRow[]);
     const live = new Set(
@@ -132,13 +134,22 @@ export function bubaoTaskCensus(
         counted.set(key, { bucket, title });
         order.push(key);
     }
+    // 带话题的数法：只数跟那一类对得上的（「有几个开发任务？」问的是
+    // 开发那一类，不是板面整体）。认领的口径跟清单问句同一套
+    // （stewardListHit：话题的头一个两字组）。
+    const scoped = topic
+        ? order.filter((key) => {
+            const entry = counted.get(key);
+            return entry ? stewardListHit(topic, entry.title) : false;
+        })
+        : order;
     const names = emptyNames();
     let running = 0;
     let waiting = 0;
     let paused = 0;
     let done = 0;
     let flagged = 0;
-    for (const key of order) {
+    for (const key of scoped) {
         const entry = counted.get(key);
         if (!entry) continue;
         switch (entry.bucket) {
@@ -164,7 +175,7 @@ export function bubaoTaskCensus(
                 break;
         }
     }
-    return { running, waiting, paused, done, flagged, total: order.length, names };
+    return { running, waiting, paused, done, flagged, total: scoped.length, names };
 }
 
 /** 现读一次任务清单，数出板面。
@@ -173,6 +184,8 @@ export function bubaoTaskCensus(
 export async function bubaoTaskCensusFromBackend(
     livePaths?: readonly string[] | null,
     snapshot?: readonly BubaoCensusRow[] | null,
+    /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
+    topic?: string,
 ): Promise<StewardTaskCensus> {
     const listed = await ListTasks(BUBBAO_CENSUS_TASK_LIMIT);
     const census = bubaoTaskCensus((listed || []) as unknown as BubaoCensusRow[], livePaths);
@@ -186,7 +199,10 @@ export async function bubaoTaskCensusFromBackend(
             throw new Error('task list read came back empty while the snapshot still holds tasks');
         }
     }
-    return census;
+    if (!topic) return census;
+    // 带话题的数法：「没有跟「开发」对得上的任务」是答案，不是「读不到
+    // 任务列表」—— 读没读全看的是全部，不是那一类。
+    return bubaoTaskCensus((listed || []) as unknown as BubaoCensusRow[], livePaths, getStewardTasks(), topic);
 }
 
 /** 任务记录里的一件事：名字、状态、目录、最后一次动静。

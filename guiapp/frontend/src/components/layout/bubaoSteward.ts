@@ -1769,14 +1769,124 @@ export interface StewardTaskCensus {
 /** 问句问的是板面的哪一面。 */
 export type StewardCensusQuestion = 'running' | 'waiting' | 'paused' | 'done' | 'flagged' | 'total';
 
+/**
+ * 板面的几面，每面的说法。
+ *
+ * 「哪一面」和剥话题用的是同一份词表：话题里也可能带着这些词
+ * （「异常排查」），两边认的不是同一批词，就会把话题当成一面去数。
+ */
+const CENSUS_FACETS: ReadonlyArray<readonly [StewardCensusQuestion, readonly string[]]> = [
+    ['running', ['运行中', '在运行', '运行着', '正在跑', '还在跑', '在跑', '跑着', '进行中', '执行中', '活跃', 'running', 'active', 'in progress', 'ongoing']],
+    ['waiting', ['待处理', '在等', '等着', '排队', '等待', 'pending', 'queued', 'waiting']],
+    ['paused', ['暂停', '停了', '停着', 'paused', 'on hold']],
+    ['done', ['已完成', '已经结束', '已结束', '已经完成', '完成了', '做完了', '跑完了', '完成', '结束', '跑完', '做完', 'done', 'finished', 'completed']],
+    ['flagged', ['需要处理', '状态不对', '失败', '出错', '报错', '异常', 'failed', 'error']],
+];
+
 export function stewardCensusQuestion(text: string): StewardCensusQuestion {
-    const trimmed = text || '';
-    if (/(运行中|在运行|运行着|在跑|正在跑|跑着|进行中|执行中|活跃|running|active|in progress|ongoing)/i.test(trimmed)) return 'running';
-    if (/(待处理|在等|等着|排队|等待|pending|queued|waiting)/i.test(trimmed)) return 'waiting';
-    if (/(暂停|停了|停着|paused|on hold)/i.test(trimmed)) return 'paused';
-    if (/(完成|结束|跑完|做完|done|finished|completed)/i.test(trimmed)) return 'done';
-    if (/(失败|出错|报错|需要处理|异常|failed|error)/i.test(trimmed)) return 'flagged';
+    const haystack = (text || '').toLowerCase();
+    for (const [facet, words] of CENSUS_FACETS) {
+        if (words.some((word) => haystack.includes(word.toLowerCase()))) return facet;
+    }
     return 'total';
+}
+
+/**
+ * 件数问句剥出来的东西：问的是哪一面、哪一类事。
+ */
+export interface StewardCensusAsk {
+    /** 问的是板面的哪一面（total = 问总数）。 */
+    question: StewardCensusQuestion;
+    /** 问的是哪一类事（「有几个开发任务？」→ 开发）。空 = 板面整体。 */
+    topic: string;
+}
+
+/** 剥掉状态限定词之后剩下的零碎字：这些不是话题。 */
+const CENSUS_TOPIC_FILLER = /^(已经|已|确认|状态|不对|了|着|呢|吗|吧|的|在|正|还|都|一共|总共|而已|情况|进度|事情)$/;
+
+/**
+ * 剥掉一头上的状态限定词（「在跑的」「开发在跑」）。
+ *
+ * 词后面还粘着别的话，它就不是限定词，而是话题的一部分 ——「异常排查」
+ * 不是「异常」+「排查」，把「异常」当限定词就把话题咬掉了一半。
+ */
+function censusFacetEdge(
+    body: string,
+    atTail: boolean,
+): { word: string; facet: StewardCensusQuestion; rest: string } | null {
+    const lower = (body || '').toLowerCase();
+    for (const [facet, words] of CENSUS_FACETS) {
+        for (const word of words) {
+            const w = word.toLowerCase();
+            if (atTail ? !lower.endsWith(w) : !lower.startsWith(w)) continue;
+            const rest = (atTail ? body.slice(0, body.length - word.length) : body.slice(word.length)).trim();
+            if (!atTail) {
+                const core = rest
+                    .replace(/^的/u, '')
+                    .replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '')
+                    .trim();
+                if (rest && !rest.startsWith('的') && core && !CENSUS_TOPIC_FILLER.test(core)) continue;
+            }
+            return { word, facet, rest };
+        }
+    }
+    return null;
+}
+
+/**
+ * 件数问句问的是哪一面、哪一类事。
+ *
+ * 数量词是问法（「几个」），状态限定词问的是哪一面（「在跑的」），剩下
+ * 的才是哪一类事（「开发」）。剥不出哪一类事（「几个任务？」）就是问板面
+ * 整体 —— 那种问句答总数。
+ *
+ * 限定词与话题分开是关键：话题自己带着一个状态词（「异常排查」）时，
+ * 问的是那一类，不是那一面。
+ */
+export function stewardCensusAsk(text: string): StewardCensusAsk {
+    let body = ((text || '').trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
+    // 数量词是问法，不是话题。
+    body = body.replace(/^(现在|目前|今天|一共|总共|还|再|到底|究竟)\s*/u, '').trim();
+    body = body.replace(/^(有)?\s*(多少|几个|几件|几项|几条|几行|how\s+many|how\s+much|number\s+of|count\s+of)\s*[个件条项行]?/i, '').trim();
+    let facet: StewardCensusQuestion = 'total';
+    // 状态限定词在两头：先看尾巴（「开发在跑」），再看脑袋（「在跑的开发」）。
+    const edge = censusFacetEdge(body, true) || censusFacetEdge(body, false);
+    if (edge) {
+        facet = edge.facet;
+        body = edge.rest;
+    }
+    // 「任务」和它的「的」。
+    body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').trim();
+    body = body.replace(/^(任务|工作项|活儿|tasks?|jobs?)(的)?/i, '').trim();
+    body = body.replace(/的$/u, '').trim();
+    // 剥掉「任务」之后剩下的还是一面的话（「已经结束」「在等确认」）：那是
+    // 哪一面，不是哪一类事。
+    if (facet === 'total') {
+        const core = censusFacetEdge(body, false);
+        if (core && (!core.rest || CENSUS_TOPIC_FILLER.test(core.rest))) {
+            facet = core.facet;
+            body = '';
+        }
+    }
+    // 壳：客气话、集合词、「相关」。
+    body = body.replace(/^(请问|帮我|麻烦|替我|给我看看|看看|我想知道|我想看|想看|告诉我)/u, '').trim();
+    body = body.replace(/^(所有|全部|一切|all|everything)/i, '').trim();
+    body = body.replace(/(相关|有关|关于)(的)?$/u, '').trim();
+    body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '').trim();
+    body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在|了)/u, '').trim();
+    body = body.replace(/的$/u, '').trim();
+    if (!body || CENSUS_TOPIC_FILLER.test(body) || Array.from(body).length < 2) {
+        return { question: facet, topic: '' };
+    }
+    if (/^(what|which|how|is|are|the|list|show|task|tasks|jobs?)$/i.test(body)) {
+        return { question: facet, topic: '' };
+    }
+    return { question: facet, topic: body };
+}
+
+/** 件数问句问的是哪一类事（「有几个开发任务？」→ 开发）。 */
+export function stewardCensusTopic(text: string): string {
+    return stewardCensusAsk(text).topic;
 }
 
 /** 名字列表：「A」和「B」。 */
@@ -1817,72 +1927,92 @@ function censusRestSentence(census: StewardTaskCensus, lang: string | undefined,
  *
  * 数字是事实，不交给改写模型 —— 「现在有 2 个任务在跑」被改写成「有几个
  * 在跑」，用户就再也数不清了。 */
-export function stewardCensusReply(census: StewardTaskCensus, question: StewardCensusQuestion, lang?: string): string {
+export function stewardCensusReply(
+    census: StewardTaskCensus,
+    question: StewardCensusQuestion,
+    lang?: string,
+    /** 问的是哪一类事（「有几个开发任务？」→ 开发）。空 = 板面整体。 */
+    topic?: string,
+): string {
     const rest = censusRestSentence(census, lang, question);
     const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameList(census.names?.[bucket], lang);
+    // 带话题的问句问的是那一类：话里得点名那一类，否则用户听见的是一句
+    // 跟他问的对不上的总数。
+    const scope = topic
+        ? localizeText(lang, `Tasks matching "${topic}": `, `「${topic}」这一类`, `「${topic}」這一類`)
+        : '';
+    const say = (body: string) => (scope ? `${scope}${body}` : body);
     switch (question) {
         case 'running': {
             const list = names('running');
             const head = census.running > 0
-                ? localizeText(
+                ? say(localizeText(
                     lang,
                     `${census.running} ${census.running === 1 ? 'task is' : 'tasks are'} running right now${list ? `: ${list}` : ''}.`,
                     `现在有 ${census.running} 个任务在跑${list ? `：${list}` : ''}。`,
                     `現在有 ${census.running} 個任務在跑${list ? `：${list}` : ''}。`,
-                )
-                : localizeText(lang, 'No task is running right now.', '现在没有任务在跑。', '現在沒有任務在跑。');
+                ))
+                : say(localizeText(lang, 'No task is running right now.', '现在没有任务在跑。', '現在沒有任務在跑。'));
             return rest ? `${head} ${rest}` : head;
         }
         case 'waiting': {
             const list = names('waiting');
             const head = census.waiting > 0
-                ? localizeText(
+                ? say(localizeText(
                     lang,
                     `${census.waiting} ${census.waiting === 1 ? 'task is' : 'tasks are'} waiting for you${list ? `: ${list}` : ''}.`,
                     `现在有 ${census.waiting} 个任务在等你点头${list ? `：${list}` : ''}。`,
                     `現在有 ${census.waiting} 個任務在等你點頭${list ? `：${list}` : ''}。`,
-                )
-                : localizeText(lang, 'No task is waiting for you right now.', '现在没有任务在等你点头。', '現在沒有任務在等你點頭。');
+                ))
+                : say(localizeText(lang, 'No task is waiting for you right now.', '现在没有任务在等你点头。', '現在沒有任務在等你點頭。'));
             return rest ? `${head} ${rest}` : head;
         }
         case 'paused': {
             const list = names('paused');
             const head = census.paused > 0
-                ? localizeText(
+                ? say(localizeText(
                     lang,
                     `${census.paused} ${census.paused === 1 ? 'task is' : 'tasks are'} paused${list ? `: ${list}` : ''}.`,
                     `现在有 ${census.paused} 个任务停着${list ? `：${list}` : ''}。`,
                     `現在有 ${census.paused} 個任務停著${list ? `：${list}` : ''}。`,
-                )
-                : localizeText(lang, 'No task is paused right now.', '现在没有停着的任务。', '現在沒有停著的任務。');
+                ))
+                : say(localizeText(lang, 'No task is paused right now.', '现在没有停着的任务。', '現在沒有停著的任務。'));
             return rest ? `${head} ${rest}` : head;
         }
         case 'done': {
             const list = names('done');
             const head = census.done > 0
-                ? localizeText(
+                ? say(localizeText(
                     lang,
                     `${census.done} ${census.done === 1 ? 'task has' : 'tasks have'} finished${list ? `: ${list}` : ''}.`,
                     `现在有 ${census.done} 个任务已经结束${list ? `：${list}` : ''}。`,
                     `現在有 ${census.done} 個任務已經結束${list ? `：${list}` : ''}。`,
-                )
-                : localizeText(lang, 'No task has finished yet.', '现在还没有结束的任务。', '現在還沒有結束的任務。');
+                ))
+                : say(localizeText(lang, 'No task has finished yet.', '现在还没有结束的任务。', '現在還沒有結束的任務。'));
             return rest ? `${head} ${rest}` : head;
         }
         case 'flagged': {
             const list = names('flagged');
             const head = census.flagged > 0
-                ? localizeText(
+                ? say(localizeText(
                     lang,
                     `${census.flagged} ${census.flagged === 1 ? 'task is' : 'tasks are'} flagged${list ? `: ${list}` : ''}.`,
                     `现在有 ${census.flagged} 个任务状态不对${list ? `：${list}` : ''}。`,
                     `現在有 ${census.flagged} 個任務狀態不對${list ? `：${list}` : ''}。`,
-                )
-                : localizeText(lang, 'No task is in an odd state right now.', '现在没有状态不对的任务。', '現在沒有狀態不對的任務。');
+                ))
+                : say(localizeText(lang, 'No task is in an odd state right now.', '现在没有状态不对的任务。', '現在沒有狀態不對的任務。'));
             return rest ? `${head} ${rest}` : head;
         }
         default: {
             if (census.total <= 0) {
+                if (topic) {
+                    return localizeText(
+                        lang,
+                        `Nothing in my task list matches "${topic}".`,
+                        `我这边没有跟「${topic}」对得上的任务。`,
+                        `我這邊沒有跟「${topic}」對得上的任務。`,
+                    );
+                }
                 return localizeText(lang, 'There is no task on the board right now.', '板面上现在一个任务都没有。', '板面上現在一個任務都沒有。');
             }
             const parts: string[] = [];
@@ -1898,6 +2028,14 @@ export function stewardCensusReply(census: StewardTaskCensus, question: StewardC
             }
             if (census.done > 0) {
                 parts.push(localizeText(lang, `${census.done} finished`, `${census.done} 个已经结束`, `${census.done} 個已經結束`));
+            }
+            if (topic) {
+                return localizeText(
+                    lang,
+                    `Tasks matching "${topic}" number ${census.total} in total: ${parts.join(', ')}.`,
+                    `跟「${topic}」对得上的任务现在一共有 ${census.total} 个：${parts.join('，')}。`,
+                    `跟「${topic}」對得上的任務現在一共有 ${census.total} 個：${parts.join('，')}。`,
+                );
             }
             return localizeText(
                 lang,
