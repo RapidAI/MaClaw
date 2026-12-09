@@ -887,6 +887,11 @@ router 才跟人说话）。
   权威结论说「没有进展」（reason=stalled），不自己再跑一个计时器跟它
   对着干。
 - **running 不报**：还在跑不是结局，板面本来就写着「进行中」。
+- **改进中要报**（reason=`improving`）：结果跑完了但没达标，布宝自己下了一条
+  改进命令、任务正在重跑 —— 这一轮立刻报一次（带 gap/summary/attempts/
+  history），并把这一版的结果作为富汇报补上（结论 + 完整回答 + 产出物）。板面
+  回到「进行中」，语气是过程不是结局；它不弹应用内提示（不是要人管的事），
+  终局汇报（改好了 / 改不动）自己会来。
 - **去重**：同一 run + 同一 reason 只报一次；换一轮（RunID 变了）是一件
   新的事。后端按 `runID|reason` 去重，前端再按 `path|runId|reason`
   二次去重（`applyStewardReport`），双保险防刷屏。
@@ -1035,9 +1040,16 @@ router 才跟人说话）。
   退回 MaClaw 官方 auto，和 `bubao_reply.go` 同一套退路。
 - **裁判说失败就是失败**：`parseBubaoImproveVerdict` 里 `failed` 强制
   `satisfied=false`，模型嘴硬不算数；裁判读不出 JSON 就报错，不猜结论。
-- **改进循环静默进行**：中间轮次不汇报（用户不用盯着），只在有结论时说话 ——
-  达标（reason=`improved`，带 summary/history/attempts）、改不动
-  （reason=`unimprovable`，带 gap）。
+- **每一轮都说话**：裁判判不达标、布宝决定自己再改一遍时，立刻报一次
+  （reason=`improving`，带 gap/summary/attempts/history），并把这一版的结果
+  作为富汇报补上（结论 + 完整回答 + 产出物）—— 用户不用一直盯着，但要知道
+  任务没被丢掉、改到哪一步了。同一轮只说一次（`bubaoWatchClaimImproving`：
+  键是轮次 + 结果指纹；结果一模一样就不再说第二句，轮次用完时的终局汇报会
+  说明试了几次）。终局照旧：达标（reason=`improved`，带 summary/history/
+  attempts）、改不动（reason=`unimprovable`，带 gap）。
+- **失败自动重试仍然静默**（`bubao_retry.go`）：那是另一条路 —— 失败或停滞的
+  任务先由布宝自己重试，中间轮次不汇报，次数用完才请用户接管
+  （reason=`takeover`）。「我在改」只属于改进循环：结果跑完了但不达标。
 - **改进上限 2 轮**（`bubaoImproveMaxRounds`）：每一轮都是一次真实的任务运行，
   试完就诚实报告结果与改不动的原因。停滞（stalled）也算没达标，一样进改进；
   轮次用完就诚实汇报，不会悄悄再跑一遍。**上限只管自动**：用户自己再说一次

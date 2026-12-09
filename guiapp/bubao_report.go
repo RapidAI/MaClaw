@@ -339,6 +339,8 @@ func bubaoReportConclusionBrief(reason string) string {
 		return "说清楚试过之后仍然差在哪里、为什么改不动、用户接下来该做什么。"
 	case bubaoReasonImproved:
 		return "说清楚改了什么、这一遍做成了什么、结果是什么。"
+	case bubaoReasonImproving:
+		return "说清楚这一版的结果差在哪、缺什么、布宝打算怎么改，以及任务正在重跑。"
 	case bubaoReasonTakeover:
 		return "说清楚重试了几次仍然卡在哪里、为什么布宝改不动、用户接下来该亲自做什么来接管这件事。"
 	default:
@@ -375,6 +377,8 @@ func bubaoReportBodyLabel(reason string) string {
 		return "试过之后的结果"
 	case bubaoReasonImproved:
 		return "这一遍的结果"
+	case bubaoReasonImproving:
+		return "这一版的结果"
 	case bubaoReasonTakeover:
 		return "重试之后仍然失败的原因"
 	default:

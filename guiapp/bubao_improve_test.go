@@ -178,9 +178,10 @@ func TestParseBubaoImproveVerdictRejectsAnAnswerWithoutJSON(t *testing.T) {
 	}
 }
 
-// TestBubaoJudgeAndImproveSendsABetterCommandAndStaysQuiet 结果不达标时布宝
-// 自己下一条更好的命令，并让任务再跑一遍——这一轮不汇报：用户不用盯着。
-func TestBubaoJudgeAndImproveSendsABetterCommandAndStaysQuiet(t *testing.T) {
+// TestBubaoJudgeAndImproveSendsABetterCommandAndSaysItIsTryingAgain 结果不
+// 达标时布宝自己下一条更好的命令，并让任务再跑一遍——这一轮要说一声：用户
+// 不用一直盯着，但要知道布宝在改。
+func TestBubaoJudgeAndImproveSendsABetterCommandAndSaysItIsTryingAgain(t *testing.T) {
 	app, collector := newBubaoTestApp(t)
 	path := "D:/tasks/perf"
 	registerBubaoTask(t, app, path, "性能任务", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
@@ -217,8 +218,51 @@ func TestBubaoJudgeAndImproveSendsABetterCommandAndStaysQuiet(t *testing.T) {
 	if attempts := bubaoWatchAttempts(path); attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", attempts)
 	}
-	if reports := collector.reports(); len(reports) != 0 {
-		t.Fatalf("an intermediate round must stay quiet, got %v", reports)
+	// 这一轮要说一声：布宝在让它重跑，用户得知道。
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one improving report", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonImproving {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproving)
+	}
+	if gap, _ := reports[0]["gap"].(string); gap != "吞吐只到 85%" {
+		t.Fatalf("gap = %v, want what is missing", reports[0]["gap"])
+	}
+	if summary, _ := reports[0]["summary"].(string); summary != "我把并发调大了" {
+		t.Fatalf("summary = %v, want what is changing", reports[0]["summary"])
+	}
+	if attempts, _ := reports[0]["attempts"].(int); attempts != 1 {
+		t.Fatalf("attempts = %v, want 1", reports[0]["attempts"])
+	}
+}
+
+// TestBubaoJudgeAndImproveDoesNotSayItIsTryingAgainTwiceForTheSameRound 同一轮
+// 只说一次：轮询可能落在改进命令发出后、任务状态翻成 running 之前的那一小
+// 会儿，那一眼不该变成第二句「我在改」。
+func TestBubaoJudgeAndImproveDoesNotSayItIsTryingAgainTwiceForTheSameRound(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/said-twice"
+	registerBubaoTask(t, app, path, "说两遍的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   "把并发调到 16 再跑一遍",
+				Summary:   "我把并发调大了",
+			}, nil
+		},
+		func(p, command string) error { return nil })
+	view := mcpTaskView{ProjectPath: path, Name: "说两遍的活", Status: mcpStatusCompleted, RunID: "run-1", Text: "吞吐 85%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one improving report for the same round", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonImproving {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproving)
 	}
 }
 
@@ -380,8 +424,13 @@ func TestBubaoWatchCheckJudgesATaskThatFallsShort(t *testing.T) {
 	if !waitForBubaoAttempts(t, path, 1, 3*time.Second) {
 		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
 	}
-	if reports := collector.reports(); len(reports) != 0 {
-		t.Fatalf("the watcher must stay quiet this round, got %v", reports)
+	// 这一轮要说一声：布宝在让它重跑，用户得知道。
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one improving report", len(reports))
+	}
+	if reports[0]["reason"] != bubaoReasonImproving {
+		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproving)
 	}
 }
 
@@ -449,8 +498,10 @@ func TestBubaoWatchCheckJudgesAStalledRound(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the watcher never sent an improvement command for the stalled round")
 	}
+	// 停滞走的是失败自动重试那条路：重试的中间轮次照旧不汇报（重试次数
+	// 用完才请用户接管），改进循环的「我在改」不在这儿。
 	if reports := collector.reports(); len(reports) != 0 {
-		t.Fatalf("the watcher must stay quiet this round, got %v", reports)
+		t.Fatalf("a retried failure must stay quiet this round, got %v", reports)
 	}
 }
 
@@ -610,9 +661,10 @@ func TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID(t *testing.
 	if !waitForBubaoAttempts(t, path, 1, 3*time.Second) {
 		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
 	}
-	// 第一轮是静默的：改进在跑，用户不用盯着。
-	if reports := collector.reports(); len(reports) != 0 {
-		t.Fatalf("the first round must stay quiet, got %v", reports)
+	// 第一轮也要说话：布宝在让它重跑，用户得知道。
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonImproving {
+		t.Fatalf("reports = %v, want one improving report", reports)
 	}
 	// 任务重跑了，轮次标识没换，但结果换了。
 	app.mcpStoreRun(&mcpRunRecord{
@@ -623,12 +675,12 @@ func TestBubaoWatchCheckReportsTheImprovedResultWhenTheRunKeepsItsID(t *testing.
 		Text:        "吞吐 93%",
 	})
 	app.bubaoWatchCheck(path)
-	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
-	if len(reports) != 1 {
-		t.Fatalf("reports = %d, want one report", len(reports))
+	reports = waitForBubaoReports(t, collector, 2, 5*time.Second)
+	if len(reports) != 2 {
+		t.Fatalf("reports = %d, want the improving report and the final one", len(reports))
 	}
-	if reports[0]["reason"] != bubaoReasonImproved {
-		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonImproved)
+	if reports[1]["reason"] != bubaoReasonImproved {
+		t.Fatalf("reason = %v, want %q", reports[1]["reason"], bubaoReasonImproved)
 	}
 }
 
@@ -682,28 +734,30 @@ func TestBubaoWatchCheckRejudgesAnUnchangedResultAfterAnImprovement(t *testing.T
 			}, nil
 		},
 		func(p, command string) error { return nil })
-	// 第一轮：判完就改进，这一轮是静默的。
+	// 第一轮：判完就改进，这一轮要说一声。
 	app.bubaoWatchCheck(path)
 	if !waitForBubaoAttempts(t, path, 1, 5*time.Second) {
 		t.Fatalf("attempts = %d, want 1", bubaoWatchAttempts(path))
 	}
-	if reports := collector.reports(); len(reports) != 0 {
-		t.Fatalf("the first round must stay quiet, got %v", reports)
+	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
+	if len(reports) != 1 || reports[0]["reason"] != bubaoReasonImproving {
+		t.Fatalf("reports = %v, want one improving report", reports)
 	}
 	// 第二轮：轮次标识没换，结果也一模一样。任务真的又跑了一遍，这一轮
-	// 必须再判一次。
+	// 必须再判一次。结果一模一样就不用再说第二句「我在改」——轮次用完
+	// 时的终局汇报会说明试了几次。
 	app.bubaoWatchCheck(path)
 	if !waitForBubaoAttempts(t, path, 2, 5*time.Second) {
 		t.Fatalf("attempts = %d, want the second round to be judged too", bubaoWatchAttempts(path))
 	}
 	// 第三轮：轮次用完了，要给用户一个说法。
 	app.bubaoWatchCheck(path)
-	reports := waitForBubaoReports(t, collector, 1, 5*time.Second)
-	if len(reports) != 1 {
-		t.Fatalf("reports = %d, want one honest report after the rounds ran out", len(reports))
+	reports = waitForBubaoReports(t, collector, 2, 5*time.Second)
+	if len(reports) != 2 {
+		t.Fatalf("reports = %d, want the improving report and the honest one after the rounds ran out", len(reports))
 	}
-	if reports[0]["reason"] != bubaoReasonUnimprovable {
-		t.Fatalf("reason = %v, want %q", reports[0]["reason"], bubaoReasonUnimprovable)
+	if reports[1]["reason"] != bubaoReasonUnimprovable {
+		t.Fatalf("reason = %v, want %q", reports[1]["reason"], bubaoReasonUnimprovable)
 	}
 }
 

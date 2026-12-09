@@ -295,7 +295,7 @@ export interface StewardReport {
     /** 任务名。 */
     name: string;
     /** 汇报原因：running / completed / failed / stalled / attention / cancelled /
-     * improved / unimprovable。 */
+     * improving / improved / unimprovable。 */
     reason: string;
     /** 后端 MCP 的原始状态词。 */
     mcpStatus: string;
@@ -441,6 +441,8 @@ export function stewardReportBoardStatus(reason: string): string {
     case "completed": return "已完成";
     // 改进之后达标了：这轮的结果就是完成。
     case "improved": return "已完成";
+    // 改进中：任务真的在重跑，板面回到「进行中」。
+    case "improving": return "进行中";
     case "failed": return "需要处理";
     case "stalled": return "需要处理";
     case "attention": return "需要处理";
@@ -458,6 +460,8 @@ export function stewardReportTone(reason: string): "done" | "attention" | "cance
     switch (reason) {
     case "completed": return "done";
     case "improved": return "done";
+    // 改进中：任务还在跑，这一档是过程，不是结局。
+    case "improving": return "running";
     case "failed": return "attention";
     case "stalled": return "attention";
     case "attention": return "attention";
@@ -624,6 +628,27 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
         sentence = head + " " + detail;
         break;
     }
+    case "improving": {
+        const gap = (report.gap || "").trim();
+        const summary = (report.summary || "").trim();
+        const head = quoted
+            ? localizeText(lang, `${quoted} is not there yet.`, `${quoted}这一版还没达标。`, `${quoted}這一版還沒達標。`)
+            : localizeText(lang, "This task is not there yet.", "这项任务这一版还没达标。", "這項任務這一版還沒達標。");
+        const detail = gap
+            ? localizeText(lang, `It falls short: ${gap}.`, `还差点意思：${gap}。`, `還差點意思：${gap}。`)
+            : localizeText(lang, "It falls short of the requirement.", "这一版还没达到要求。", "這一版還沒達到要求。");
+        const retry = localizeText(
+            lang,
+            "I am having it try again on its own.",
+            "我让它自己再改一遍。",
+            "我讓它自己再改一遍。",
+        );
+        const change = summary
+            ? localizeText(lang, `Here is what I am changing: ${summary}`, `接下来改的是：${summary}`, `接下來改的是：${summary}`)
+            : "";
+        sentence = change ? `${head} ${detail} ${retry} ${change}` : `${head} ${detail} ${retry}`;
+        break;
+    }
     case "unimprovable": {
         const attempts = Math.max(0, Number(report.attempts || 0));
         const gap = (report.gap || report.summary || "").trim();
@@ -686,6 +711,8 @@ export function stewardReportSentence(report: StewardReport, lang?: string): str
  * 再来一条应用内提示就是同一件事说两遍。失败、停滞和"在等你"才是
  * 真正会安静下来的那种——不吭声就等于布宝交待完就不管了。 */
 export function stewardReportNeedsToast(reason: string): boolean {
+    // 改进中（improving）不在这儿：布宝自己在改，不是要人管的事。终局
+    // （改好了 / 改不动）自己会来一个要人看的汇报。
     return reason === "failed" || reason === "stalled" || reason === "attention" || reason === "unimprovable" || reason === "takeover";
 }
 

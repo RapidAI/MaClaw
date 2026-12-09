@@ -173,6 +173,26 @@ function Preview() {
                     key: '',
                 })
             }
+            // ?improving=1：放一条「这一版没达标、布宝在让它重跑」的汇报，视觉
+            // 验证改进中的卡片：过程语气、差在哪、要改什么，以及这一版的结果。
+            if (new URLSearchParams(window.location.search).get('improving') === '1') {
+                applyStewardReport({
+                    projectPath: 'D:/work/tasks/kb',
+                    name: '知识库同步脚本',
+                    reason: 'improving',
+                    mcpStatus: 'completed',
+                    text: '同步脚本跑完了，但生成的报告只有 8 条用例，缺的 4 条没有补上。',
+                    runId: 'run-preview-2',
+                    attempts: 1,
+                    gap: '12 条用例只落了 8 条，剩下 4 条没写进报告',
+                    summary: '我把漏掉的 4 条用例补上再跑一遍',
+                    conclusion: '这一版的结果差在用例不全：12 条里只落了 8 条。我已经把生成报告的那一步改成按用例逐条写，补完那 4 条就重跑。',
+                    body: '## 这一版的结果\n\n同步脚本跑完了，报告也生成了，但**用例清单不完整**：\n\n- **应有**：12 条\n- **实落**：8 条\n- **缺**：4 条（sync_test_09 ~ sync_test_12）\n\n我改了写报告的那一步：按用例逐条写，不再依赖一次性的追加。',
+                    history: ['我把漏掉的 4 条用例补上再跑一遍'],
+                    at: Date.now(),
+                    key: '',
+                })
+            }
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH))
             // ?unread=N：给侧边栏布宝按钮放一个未读角标，视觉验证角标的
             // 位置、配色和 9+ 封顶。种子要放在打开事件之后 —— 打开工作台

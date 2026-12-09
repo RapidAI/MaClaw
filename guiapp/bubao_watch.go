@@ -79,6 +79,9 @@ const (
 	bubaoReasonUnimprovable = "unimprovable"
 	// bubaoReasonTakeover 重试用完了仍然不成：请用户亲自接管。
 	bubaoReasonTakeover = "takeover"
+	// bubaoReasonImproving 这一版的结果不达标，布宝已经自己下了改进命令，
+	// 任务正在重跑。这一轮要说一声：用户不用一直盯着，但要知道它没被丢掉。
+	bubaoReasonImproving = "improving"
 )
 
 // bubaoWatchEntry 是一项被布宝盯着的任务。
@@ -103,6 +106,10 @@ type bubaoWatchEntry struct {
 	// judgedPrint 是上一次判断时看到的那份结果。任务重跑之后结果会变，
 	// 指纹变了才值得再判一次：否则同一个结果会被反复改进。
 	judgedPrint string
+	// improvingKey 是已经报过「正在改进」的那一轮：轮次 + 结果指纹。
+	// 同一轮只说一次 —— 轮询可能在改进命令发出后、任务状态翻成 running
+	// 之前又看一眼，那一眼不该变成第二句「我在改」。
+	improvingKey string
 	// improvePending 说有一轮改进在跑：任务会再跑一遍。下一轮不管结果
 	// 是不是一模一样，都要重新判一次，也要给用户一个说法。
 	//
@@ -732,7 +739,34 @@ func (a *App) bubaoJudgeAndImprove(path string, view mcpTaskView, reason string)
 		return
 	}
 	bubaoWatchRecordAttempt(path, verdict)
-	// 用户不用盯着：这一轮不汇报，等改完的结果。
+	// 这一轮不达标已经定了：说一声。任务没有被丢掉，布宝在让它自己再跑一遍
+	// —— 用户不用一直盯着，但要知道它没停。
+	//
+	// 认领过就不说第二遍：同一轮可能被看两次（改进命令发出后、任务状态
+	// 翻成 running 之前的那一小会儿），重复的「我在改」比沉默更吵。
+	if a.bubaoWatchClaimImproving(path, view) {
+		a.emitBubaoTaskStatus(view, bubaoReasonImproving, bubaoImproveDetail(path, bubaoWatchAttempts(path), bubaoReasonImproving, verdict))
+	}
+}
+
+// bubaoWatchClaimImproving 认领这一轮「正在改进」的汇报。
+//
+// 键是轮次 + 结果指纹：结果换了就是另一轮，值得再说一次；同一轮只看
+// 一次。轮询可能落在改进命令发出后、任务状态翻成 running 之前的那一小会儿，
+// 那一眼不该变成第二句「我在改」。
+func (a *App) bubaoWatchClaimImproving(path string, view mcpTaskView) bool {
+	entry := bubaoWatchEntryFor(path)
+	if entry == nil {
+		return false
+	}
+	key := bubaoWatchRunID(view) + "|" + bubaoWatchResultPrint(view)
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	if entry.improvingKey == key {
+		return false
+	}
+	entry.improvingKey = key
+	return true
 }
 
 // bubaoImproveDetail is what an improvement report carries: what changed,
@@ -903,6 +937,15 @@ func bubaoWatchReportText(view mcpTaskView, reason string) string {
 		}
 		return ""
 	case bubaoReasonUnimprovable:
+		if text := strings.TrimSpace(view.Text); text != "" {
+			return bubaoWatchClip(text)
+		}
+		if detail := strings.TrimSpace(view.Error); detail != "" {
+			return bubaoWatchClip(detail)
+		}
+		return ""
+	case bubaoReasonImproving:
+		// 这一版的结果：用户要看见的就是它。布宝打算改什么在 gap 里。
 		if text := strings.TrimSpace(view.Text); text != "" {
 			return bubaoWatchClip(text)
 		}
