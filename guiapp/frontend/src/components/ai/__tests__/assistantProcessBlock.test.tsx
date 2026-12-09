@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderMessage } from "../aiAssistantMarkdown";
 import { lightTheme } from "../aiAssistantPanelTheme";
 import {
+    sessionProcessAnswerText,
     sessionProcessCallRows,
     sessionProcessCounts,
     sessionProcessGoalText,
@@ -77,6 +78,19 @@ describe("session process block", () => {
             .toEqual(["先想第一件事。", "再想第二件事。"]);
     });
 
+    it("reads the answer from the text after the last call", () => {
+        // The transcript holds what the model said while it worked and, after
+        // the last call, what it answered.
+        expect(sessionProcessAnswerText(`先做一次实测。\n\n${marker("bash-1")}\n\n排查完成。`))
+            .toBe("排查完成。");
+        expect(sessionProcessAnswerText(`先做一次实测。\n\n${marker("bash-1")}\n\n${marker("read-1")}\n\n排查完成。`))
+            .toBe("排查完成。");
+        // A transcript that ends on a call has no answer of its own.
+        expect(sessionProcessAnswerText(`先做一次实测。\n\n${marker("bash-1")}`)).toBe("");
+        // A transcript without a call marker cannot say where the work ends.
+        expect(sessionProcessAnswerText("排查完成。")).toBe("");
+    });
+
     it("counts what the turn did, with files counted once", () => {
         const counts = sessionProcessCounts([
             call("read-1", "read_file", "读取文件", "src/a.ts"),
@@ -103,6 +117,11 @@ describe("session process block", () => {
         expect(rows[1].object).toBe("go test ./...");
         // An unknown tool has no mark of its own, so the row names it.
         expect(rows[2].subject).toBe("web_fetch");
+        // An operand that repeats the tool's own name says nothing: the row
+        // already names the tool.
+        const named = sessionProcessCallRows([call("search-1", "tools_search", "检索工具", "tools_search")], "zh-Hans");
+        expect(named[0].subject).toBe("tools_search");
+        expect(named[0].object).toBeUndefined();
         // The call that runs now belongs to the live strip, so it is never
         // a row as well.
         expect(sessionProcessCallRows([call("bash-1", "bash", "执行命令", "ls")], "zh-Hans", "bash-1"))
@@ -195,7 +214,7 @@ describe("session process block", () => {
         expect(goal.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it("puts the settled answer on top and folds the calls behind the closing line", () => {
+    it("keeps only the answer once the turn settles", () => {
         const msg: ChatMessage = {
             id: "session-2",
             role: "assistant",
@@ -225,24 +244,49 @@ describe("session process block", () => {
             false,
         )}</div>);
 
-        // The settled answer leads the block, the same place the goal led it
-        // while the turn ran, so the block does not jump when the turn ends.
+        // The turn is over: the answer stays and the process goes away. The
+        // goal, the thoughts, the calls and the counts described work that
+        // is done, so the bubble keeps only what the reader needs.
         const body = screen.getByTestId("assistant-process-body");
-        const summary = screen.getByTestId("assistant-process-summary");
         expect(body.textContent || "").toContain("排查完成");
-        // A settled turn is an answer, not a goal: the whole text is body
-        // text and no goal line is drawn.
         expect(screen.queryByTestId("assistant-process-goal")).toBeNull();
-        // The closing line says what the turn did.
-        expect(summary.textContent || "").toContain("思考 1 次");
-        expect(summary.textContent || "").toContain("查看 1 个文件");
-        expect(summary.textContent || "").toContain("执行 1 条命令");
-        // The calls stay folded: the reader opens them from the closing line.
+        expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
         expect(screen.queryByTestId("assistant-process-calls")).toBeNull();
-        fireEvent.click(summary);
-        const calls = screen.getByTestId("assistant-process-calls");
-        expect(calls.textContent || "").toContain("netns dns show encryption");
-        expect(calls.textContent || "").toContain("src/net/resolver.ts");
+        expect(screen.queryByTestId("coding-agent-thought")).toBeNull();
+    });
+
+    it("draws nothing for a settled turn that ended on a call", () => {
+        const msg: ChatMessage = {
+            id: "session-ended-on-call",
+            role: "assistant",
+            // The model narrated, called its last tool and stopped there.
+            content: `先做一次实测。\n\n${marker("bash-1")}`,
+            reasoning: "DNS 可能是元凶。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            false,
+        )}</div>);
+
+        // Nothing was said after the last call, so there is no answer to keep
+        // and the trail is gone: the task status and the artifacts are left.
+        expect(screen.queryByTestId("assistant-process")).toBeNull();
+        expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
+        expect(screen.queryByTestId("coding-agent-thought")).toBeNull();
     });
 
     it("leaves a /btw side query out of the process block", () => {
