@@ -255,6 +255,42 @@ describe("session process block", () => {
         expect(screen.queryByTestId("coding-agent-thought")).toBeNull();
     });
 
+    it("keeps the answer the model wrote after its last call", () => {
+        const msg: ChatMessage = {
+            id: "session-answer-after-call",
+            role: "assistant",
+            // The transcript ends on prose: that prose is the answer, the
+            // words before the call are what the model said while it worked.
+            content: `先做一次实测。\n\n${marker("bash-1")}\n\n排查完成：DNS 污染。`,
+            reasoning: "DNS 可能是元凶。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            false,
+        )}</div>);
+
+        // The answer survives the process: the narration before the call
+        // does not.
+        const body = screen.getByTestId("assistant-process-body");
+        expect(body.textContent || "").toContain("排查完成");
+        expect(body.textContent || "").not.toContain("先做一次实测");
+        expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
+    });
+
     it("draws nothing for a settled turn that ended on a call", () => {
         const msg: ChatMessage = {
             id: "session-ended-on-call",
