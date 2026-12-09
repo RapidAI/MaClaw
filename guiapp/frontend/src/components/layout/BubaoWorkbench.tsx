@@ -27,7 +27,7 @@ import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { noteBubaoReturnCloudTask, noteBubaoReturnTask } from "./bubaoReturn";
 import { bindBubaoCoverDismiss } from "./bubaoCover";
-import { refreshBubaoSchedules } from "./bubaoSchedules";
+import { bubaoScheduleWhen, getBubaoSchedules, refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
@@ -87,7 +87,9 @@ import {
     stewardBreakdownStartedReply,
     stewardPiecePrompt,
     statusListTopic,
+    stewardListAsk,
     stewardTaskListReply,
+    stewardPendingListReply,
     stewardListUnavailableReply,
     type StewardBoardIntent,
     type StewardStatusResolution,
@@ -107,6 +109,7 @@ import {
     type BubaoTaskModelOption,
     type StewardFile,
     type StewardKind,
+    type StewardPendingItem,
     type StewardPlan,
     type StewardRoute,
     type StewardTask,
@@ -1586,7 +1589,9 @@ export function BubaoWorkbench({
             return;
         }
         if (result.effects.includes("delete")) {
-            const victim = latestStewardTaskWithPath(result.task?.id);
+            // 删除目标在计划里就定好了：答复、确认框和真删的是同一件 ——
+            // 不在这里「找最新的一件」（那会删掉另一件）。
+            const victim = result.task;
             if (victim?.projectPath) {
                 try {
                     await BubaoStopTask(victim.projectPath);
@@ -1922,7 +1927,46 @@ export function BubaoWorkbench({
      * 记录是现读的 —— 布宝刚派出去的那一件已经在清单里了。清单是事实，
      * 不进改写模型：模型只会把这些名字说丢。读不到就说实话，不编一份
      * 假清单出来。 */
+    /** 板面上还没了结的那几件：待办（待处理/需要处理）+ 排期。
+     *
+     * 口径就是用户挑的那一条：念板面上已有的待办/排期那几件。 */
+    function stewardPendingItems(): StewardPendingItem[] {
+        const schedules = getBubaoSchedules();
+        const scheduleNames = new Set(
+            schedules.map((row) => (row.name || '').trim().toLowerCase()).filter((name) => !!name),
+        );
+        const items: StewardPendingItem[] = [];
+        const seen = new Set<string>();
+        for (const row of getStewardTasks()) {
+            const status = (row.status || '').trim();
+            if (status !== '待处理' && status !== '需要处理') continue;
+            const name = (row.name || row.goal || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            // 排期那几件由排期清单说 —— 同一件事不说两遍。
+            if (seen.has(key) || scheduleNames.has(key)) continue;
+            seen.add(key);
+            items.push({ name, status });
+        }
+        for (const row of schedules) {
+            const name = (row.name || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push({ name, status: '排期', when: bubaoScheduleWhen(row, lang) });
+        }
+        return items;
+    }
     async function refreshListReply(replyId: number, text: string) {
+        // 「跟我说要安排的事」：板面上已有的待办/排期那几件。这一族不问模型
+        // —— 模型只判意图（「要安排的事」是问板面），判不出板面上有哪几件。
+        if (stewardListAsk(text).pending) {
+            const items = stewardPendingItems();
+            logBubaoWorkbench("task-list", { pending: true, total: items.length });
+            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false });
+            return;
+        }
         const hostTopic = statusListTopic(text);
         try {
             // 模型先判一次意图，任务清单同时读：两个都不慢，等完就有答案。

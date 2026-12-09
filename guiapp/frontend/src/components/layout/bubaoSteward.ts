@@ -125,6 +125,9 @@ export interface StewardPlan {
     facts?: StewardReplyFacts;
     hour?: number;
     minute?: number;
+    /** The row a delete turn targets. It is picked when the plan is made,
+     * so the reply, the confirmation and the deletion all name the same row. */
+    deleteTargetId?: string;
     /** Repeat gap in minutes for an interval schedule (每10分钟 → 10).
      * Undefined keeps the clock-only schedule. */
     intervalMinutes?: number;
@@ -1604,6 +1607,9 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     const trimmed = text.trim();
     if (!trimmed) return false;
     if (NOT_STATUS_PATTERN.test(trimmed)) return false;
+    // 清单问句（「还有跟天气有关的事吗」）问的是板上的一类，不是那一件的
+    // 进度 —— 它归布宝自己翻清单，不归状态问句。
+    if (isStewardListUtterance(text) || isStewardPendingAsk(text)) return false;
     // A compound sentence whose later clause asks for new work (「北京天气
     // 任务怎么样了，顺便把上海也查了」) stays a handout: the status question
     // is riding along with a request.
@@ -2048,6 +2054,29 @@ function censusNegationSuffix(text: string): { text: string; negated: boolean } 
 }
 
 /**
+ * 话题尾巴上的壳：「…的事吗」「…的任务还」「…有关」。
+ *
+ * 剥剩的碎片认不出一件事 —— 答复会变成「没有跟「天气有关的事吗」对得上的任
+ * 务」。壳剥了，话题才是用户指的那一类。 */
+export function stripTopicShell(text: string): string {
+    let body = (text || '').trim();
+    for (let round = 0; round < 2; round += 1) {
+        body = body.replace(/(吗|呢|吧)\s*$/u, '').trim();
+        body = body.replace(/(还|都|了)\s*$/u, '').trim();
+        body = body.replace(/(的)?(任务|工作项|活儿|事|事情|tasks?|jobs?)\s*$/i, '').trim();
+        // 壳在尾巴上：「天气有关」「天气相关」—— 没有哪一类事叫「…有关」。
+        body = body.replace(/(有关|相关|关于)(的)?\s*$/u, '').trim();
+        body = body.replace(/的\s*$/u, '').trim();
+        // 开头那个「跟/和」可能是词的一部分（「跟踪」「和谐」「有关天气」）：
+        // 剥完只剩一个字就不是话题了 —— 那就留着原来那个。
+        const before = body;
+        body = body.replace(/^(关于|有关|相关|跟|和|与|的|都|还有|还|有(?!关|系)|在|了)/u, '').trim();
+        if (Array.from(body).length < 2 && Array.from(before).length >= 2) body = before;
+    }
+    return body;
+}
+
+/**
  * 数量词：问法，不是话题。它在句子的哪一头都得剥（「几个任务」「任务有
  * 几个」）。只剥开头会漏掉「任务有几个」—— 那一句会被剥成话题「几个」，
  * 答复变成「一件都没有」。
@@ -2185,6 +2214,8 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     // 留着它，这一类永远对不上任何一行（「没有跟「要测试」对得上的任务」）。
     body = body.replace(/^(?:需要|打算|准备|要)\s*(?=\S{2,})/u, '').trim();
     body = body.replace(/的$/u, '').trim();
+    // 壳（问句的零碎字）不是话题。
+    body = stripTopicShell(body);
     if (!body || CENSUS_TOPIC_FILLER.test(body) || Array.from(body).length < 2) {
         return { question: facet, topic: '', negated };
     }
@@ -2558,6 +2589,52 @@ export function stewardListUnavailableReply(lang?: string): string {
         'I could not read the task list, so I cannot list it for you. Every task is still in the task list in the sidebar.',
         '我这边读不到任务列表，给不了清单 —— 侧边栏的任务列表里每一件都在。',
         '我這邊讀不到任務列表，給不了清單 —— 側邊欄的任務列表裡每一件都在。',
+    );
+}
+
+/** 板面上还没了结的那一件：待办（待处理/需要处理）或排期。 */
+export interface StewardPendingItem {
+    name: string;
+    /** 板面词：待处理 / 需要处理 / 排期。 */
+    status: string;
+    /** 排期什么时候触发。 */
+    when?: string;
+}
+
+/**
+ * 「跟我说要安排的事」：念板面上已有的待办/排期那几件。
+ *
+ * 口径是板面自己的清单 —— 不是用户那句话的字面意思，也不是模型现编的。
+ * 模型只判意图（「要安排的事」是问板面），判不出板面上有哪几件。
+ */
+export function stewardPendingListReply(items: readonly StewardPendingItem[], lang?: string): string {
+    const rows = (items || [])
+        .map((item) => ({
+            name: (item.name || '').trim(),
+            status: (item.status || '').trim(),
+            when: (item.when || '').trim(),
+        }))
+        .filter((item) => item.name);
+    if (rows.length === 0) {
+        return localizeText(
+            lang,
+            'Nothing is waiting to be arranged right now — no open items and no schedules on the board.',
+            '现在没有要安排的事 —— 板面上没有待办，也没有排期。',
+            '現在沒有要安排的事 —— 板面上沒有待辦，也沒有排期。',
+        );
+    }
+    const shown = rows.slice(0, 5)
+        .map((item) => (item.when ? '「' + item.name + '」（' + item.when + '）' : '「' + item.name + '」'))
+        .join('、');
+    const rest = rows.length - 5;
+    const more = rest > 0
+        ? localizeText(lang, ' and ' + rest + ' more', '，还有 ' + rest + ' 件', '，還有 ' + rest + ' 件')
+        : '';
+    return localizeText(
+        lang,
+        'Still to arrange: ' + shown + more + '.',
+        '要安排的是这几件：' + shown + more + '。',
+        '要安排的是這幾件：' + shown + more + '。',
     );
 }
 
@@ -2967,8 +3044,26 @@ export function isStewardCensusUtterance(text: string): boolean {
  */
 const LIST_ENUM_PATTERN = /(哪些|哪几个|哪几件|啥|什么|都是什么|列出|列一下|罗列|列举)/;
 const LIST_ENUM_EN_PATTERN = /\b(which|what)\s+tasks?\b|\blist\s+(all\s+|the\s+)?tasks?\b/i;
-/** 问的是任务，不是别的活。 */
-const LIST_TASK_PATTERN = /(任务|工作项|活儿|tasks?|jobs?)/i;
+/** 疑问语气：句尾的「吗」「？」，或者「跟我说…」这种问法。
+ *
+ * 「还有跟天气有关的事吗」没有枚举词 —— 问的是「有没有」，靠这句尾巴认。 */
+const LIST_ASK_PATTERN = /(跟我说|告诉我|说说|有没有|还有吗|还有没有)/u;
+const LIST_ASK_TAIL = /(吗|\?|？)\s*$/u;
+/** 句尾疑问要成一句「还有…吗」才算清单问句：裸问号问的是那一件，不是
+ * 板上的一类（「这个事呢？」问的是那件活）。 */
+const LIST_CLASS_HINT = /(还有|有关|相关|关于)/u;
+/** 「还有跟天气有关的事」：没有问号也没有枚举词 —— 「还有…的事/任务」这
+ * 个形状本身就是问板面（还有别的吗）。 */
+const LIST_REMAINING_PATTERN = /^(?:还|另外|此外)(?:有|剩)?[^，。？！]{0,24}?(?:事|事情|任务|工作项)(?:吗|呢)?$/u;
+/** 问的是「还有什么要我做的」：板面上还没了结的那几件（待办 + 排期）。
+ *
+ * 「跟我说要安排的事」是这一族 —— 它问的是板面，不是交待活儿。 */
+const LIST_PENDING_PATTERN = /(要安排|要做|待办|没做完|还没做完|没做)/u;
+/** 问的是任务，不是别的活。
+ *
+ * 「事」也算：板面上就是那些活，用户说「还有跟天气有关的事吗」问的是同一件事
+ * —— 认不出来就会把它当成新活，在板面上开出一条垃圾任务。 */
+const LIST_TASK_PATTERN = /(任务|工作项|活儿|事|tasks?|jobs?)/i;
 
 /**
  * 这句话问的是任务清单吗？「龙芯开发相关的任务有哪些？」
@@ -2981,9 +3076,19 @@ export function isStewardListUtterance(text: string): boolean {
     const trimmed = (text || '').trim();
     if (!trimmed) return false;
     if (!LIST_TASK_PATTERN.test(trimmed)) return false;
-    if (!LIST_ENUM_PATTERN.test(trimmed) && !LIST_ENUM_EN_PATTERN.test(trimmed)) return false;
+    // 枚举词（「有哪些」）或者疑问语气（「还有…吗」「跟我说…」）。
+    const asks = LIST_ENUM_PATTERN.test(trimmed)
+        || LIST_ENUM_EN_PATTERN.test(trimmed)
+        || LIST_ASK_PATTERN.test(trimmed)
+        // 句尾疑问语气得成一句「还有…吗」才算清单问句：裸问号（「这个事
+        // 呢？」）问的是那一件，不是板上的一类。
+        || (LIST_ASK_TAIL.test(trimmed) && LIST_CLASS_HINT.test(trimmed))
+        || LIST_REMAINING_PATTERN.test(trimmed);
+    if (!asks) return false;
     // 「任务什么进度」「任务啥情况」是问进度，不是问清单。
     if (/(什么|啥)(进展|进度|情况|状态|结果)/.test(trimmed)) return false;
+    // 「北京天气任务怎么样了？」问的是那一件，不是清单。
+    if (/(怎么样|怎樣|如何|进展|进度|情况|狀況|状态|狀態|结果|結果)/u.test(trimmed)) return false;
     // 「为什么这个任务失败了」问的是原因，不是清单。
     if (/为什么/.test(trimmed)) return false;
     const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
@@ -2995,6 +3100,46 @@ export function isStewardListUtterance(text: string): boolean {
 }
 
 /**
+ * 「跟我说要安排的事」「还有什么任务要我做的吗」：问的是板面上还没了结的那
+ * 几件（待办 + 排期）。
+ *
+ * 这一族今天会被当成新活 —— 板面上多出一条名字就是问句本身的垃圾任务。
+ * 问句的壳（「安排」）跟交待活儿的「安排」是同一个词，靠问句语气分开：
+ * 问的是「还有没有」，要的是「去做」。 */
+export function isStewardPendingAsk(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (!LIST_PENDING_PATTERN.test(trimmed)) return false;
+    if (!LIST_TASK_PATTERN.test(trimmed)) return false;
+    const asks = LIST_ENUM_PATTERN.test(trimmed)
+        || LIST_ENUM_EN_PATTERN.test(trimmed)
+        || LIST_ASK_PATTERN.test(trimmed)
+        || (LIST_ASK_TAIL.test(trimmed) && LIST_CLASS_HINT.test(trimmed));
+    if (!asks) return false;
+    // 「任务什么进度」「任务啥情况」是问进度，不是问要安排的事。
+    if (/(什么|啥)(进展|进度|情况|状态|结果)/.test(trimmed)) return false;
+    if (/为什么/.test(trimmed)) return false;
+    // 动词在交待活儿：那是命令，不是问板面。
+    if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
+    return true;
+}
+
+/** 清单问句在问什么：哪一类事，还是「要安排的那几件」。 */
+export interface StewardListAsk {
+    /** 问的是哪一类事（「龙芯开发相关的任务有哪些」→ 龙芯开发）。空 = 全部。 */
+    topic: string;
+    /** 问的是「还有什么要我做的」：板面上还没了结的那几件 + 排期。 */
+    pending: boolean;
+}
+
+/** 清单问句在问什么。 */
+export function stewardListAsk(text: string): StewardListAsk {
+    if (isStewardPendingAsk(text)) return { topic: '', pending: true };
+    return { topic: statusListTopic(text), pending: false };
+}
+
+/**
  * 清单问句在问哪一类事：「龙芯开发相关的任务有哪些？」→ 龙芯开发。
  *
  * 问句的壳（枚举词、任务、相关、的）剥掉，剩下的就是这件事本身。剥不出
@@ -3003,9 +3148,15 @@ export function isStewardListUtterance(text: string): boolean {
 export function statusListTopic(text: string): string {
     let body = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
     body = body.replace(/^(请问|帮我|麻烦|替我|给我看看|看看|我想知道|我想看|想看|列出|列一下|罗列)/i, '');
-    // 枚举词之前的部分才是这件事：「龙芯开发相关的任务有哪些」→「龙芯开发相关的任务」
+    // 枚举词之前的那部分才是这件事：「龙芯开发相关的任务有哪些」→
+    // 「龙芯开发相关的任务」。枚举词开头时，事在它后面：
+    // 「有哪些天气相关的事」→ 「天气相关的事」。
     const enumAt = body.search(/(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:which|what)/i);
-    if (enumAt >= 0) body = body.slice(0, enumAt);
+    if (enumAt >= 0) {
+        const before = body.slice(0, enumAt).trim();
+        const after = body.slice(enumAt).replace(/^(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:which|what)/i, '').trim();
+        body = before.length >= 2 ? before : after;
+    }
     body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '');
     // 「所有任务」「全部任务」不是一类事，是一个集合：剥掉就没有话题了。
     body = body.replace(/^(所有|全部|一切|all|everything)/i, '');
@@ -3015,6 +3166,8 @@ export function statusListTopic(text: string): string {
     body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '');
     body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在)/u, '');
     body = body.replace(/的$/u, '').trim();
+    // 壳（问句的零碎字）不是话题：「还有跟天气有关的事吗」→「天气」。
+    body = stripTopicShell(body);
     if (!body) return '';
     if (Array.from(body).length < 2) return '';
     if (/^(what|which|how|is|are|the|list|show|task|tasks|jobs?)$/i.test(body)) return '';
@@ -3026,13 +3179,35 @@ export function statusListTopic(text: string): string {
  * 不认只沾了「开发」两个字的那些）。
  */
 export function stewardListHit(topic: string, name: string): boolean {
-    const fragments = statusTopicFragments(topic);
-    if (fragments.length === 0) return false;
     const haystack = (name || '').toLowerCase();
     if (!haystack) return false;
-    if (haystack.includes(fragments[0])) return true;
-    const whole = topic.trim().toLowerCase();
-    return whole.length >= 2 && haystack.includes(whole);
+    for (const part of statusTopicParts(topic)) {
+        const fragments = statusTopicFragments(part);
+        if (fragments.length === 0) continue;
+        if (haystack.includes(fragments[0])) return true;
+        const whole = part.trim().toLowerCase();
+        if (whole.length >= 2 && haystack.includes(whole)) return true;
+    }
+    return false;
+}
+
+/**
+ * 话题里的并列：「北京和上海的天气」是两类事（北京的、上海的），不是一件。
+ *
+ * 各认各的 —— 只认头一半，上海那半就漏了（「北京和上海的天气任务有几个」数
+ * 出来只有北京那一半）。
+ *
+ * 连接词前后都得有两字以上：「跟踪」「和谐」不是并列，拆开就认不出了。
+ */
+export function statusTopicParts(topic: string): string[] {
+    const text = (topic || '').trim();
+    if (!text) return [];
+    const parts = text
+        .split(/(?:以及|和|跟|与|、)/u)
+        .map((part) => part.trim())
+        .filter((part) => Array.from(part).length >= 2);
+    if (parts.length <= 1) return [text];
+    return parts;
 }
 
 /**
@@ -3071,7 +3246,7 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     // 问件数的句子就是问件数的：句首就是「有几个任务」时，后面的动作词
     // （「没暂停」「要删除」「定时」）不能把问句抢成命令。
     if (isCensusCountQuestion(text)) return 'status_census';
-    if (/删除|刪除|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
+    if (/删除|刪除|删掉|删了|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
     if (/部署|\bdeploy\b/i.test(text)) return 'deploy';
     if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(text)) return 'spend';
@@ -3088,6 +3263,9 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (isStatusQueryUtterance(text, rows)) return 'status_query';
     // 管理类问句：布宝自己数板面回答，不建任务。
     if (isStewardCensusUtterance(text)) return 'status_census';
+    // 「跟我说要安排的事」：问的是板面上还没了结的那几件（待办 + 排期），
+    // 不是要新活 —— 它得先于「安排」这个动词被认出来。
+    if (isStewardPendingAsk(text)) return 'status_list';
     // 清单问句（「龙芯开发相关的任务有哪些？」）：布宝自己翻任务清单，
     // 把对得上的名字念出来，不建任务。
     if (isStewardListUtterance(text)) return 'status_list';
@@ -3262,15 +3440,26 @@ export function scheduleCadenceText(hour: number | undefined, minute: number | u
 
 /** The question the confirm gate asks. It is the operator's to read, so it
  * stays exact and separate from the chat reply. */
-export function stewardConfirmQuestion(kind: StewardKind, lang?: string): string {
+export function stewardConfirmQuestion(kind: StewardKind, lang?: string, subject?: string): string {
     switch (kind) {
-        case 'delete':
+        case 'delete': {
+            // 点名要删的那一件：用户得看得见自己点头删的是哪一件。
+            const name = (subject || '').trim();
+            if (name) {
+                return localizeText(
+                    lang,
+                    `Delete the task "${name}"? I will cancel it once you confirm; it does not come back.`,
+                    `删除「${name}」这项任务？确认后我会取消它 —— 撤不回来了。`,
+                    `刪除「${name}」這項任務？確認後我會取消它 —— 撤不回來了。`,
+                );
+            }
             return localizeText(
                 lang,
                 'Delete this task? I will cancel it once you confirm; it does not come back.',
                 '删除这项任务？确认后我会取消它 —— 撤不回来了。',
                 '刪除這項任務？確認後我會取消它 —— 撤不回來了。',
             );
+        }
         case 'secret':
             return localizeText(
                 lang,
@@ -3336,13 +3525,24 @@ export function stewardFirstReply(
         );
     }
     switch (kind) {
-        case 'delete':
+        case 'delete': {
+            // 点名要删的那一件：用户得看得见自己点头删的是哪一件。
+            const victim = (opts.victimName || '').trim();
+            if (victim) {
+                return localizeText(
+                    lang,
+                    `Deleting is not my call; say the word and I will delete "${victim}".`,
+                    `删任务这种事我不自己拿主意 —— 你点一下确认，我就删「${victim}」。`,
+                    `刪任務這種事我不自己拿主意 —— 你點一下確認，我就刪「${victim}」。`,
+                );
+            }
             return localizeText(
                 lang,
                 'Deleting a task is not my call; say the word and I will do it.',
                 '删任务这种事我不自己拿主意 —— 你点一下确认，我就动手。',
                 '刪任務這種事我不自己拿主意 —— 你點一下確認，我就動手。',
             );
+        }
         case 'secret':
             return localizeText(
                 lang,
@@ -3552,12 +3752,16 @@ export function planStewardTurn(
     // before any board row could be invented.
     const commandVictim = latestStewardTaskWithPath();
     const commandWithoutTarget = kind === 'command' && !commandVictim;
+    // 删除也有一件要对上：计划里挑好，答复、确认框和真删的是同一件。
+    const deleteVictim = kind === 'delete' ? latestStewardTaskWithPath() : null;
     // The reply names the row it acts on instead of repeating the request.
     const victimName = kind === 'pause'
         ? (pauseVictim?.name || pauseVictim?.goal || '')
         : kind === 'command'
             ? (commandVictim?.name || commandVictim?.goal || '')
-            : '';
+            : kind === 'delete'
+                ? (deleteVictim?.name || deleteVictim?.goal || '')
+                : '';
     const name = kind === 'status_census' || kind === 'status_list' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
@@ -3613,7 +3817,7 @@ export function planStewardTurn(
         goal,
         hostAuthored: false,
         reply,
-        confirmQuestion: needsConfirm ? stewardConfirmQuestion(kind, lang) : '',
+        confirmQuestion: needsConfirm ? stewardConfirmQuestion(kind, lang, kind === 'delete' ? victimName : '') : '',
         facts: {
             intent: kind,
             task_name: name,
@@ -3624,6 +3828,8 @@ export function planStewardTurn(
             required,
             confirm: needsConfirm,
         },
+        // 删除目标在计划里就定下来：答复、确认框和真删的是同一件。
+        deleteTargetId: deleteVictim?.id,
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,
@@ -4177,6 +4383,14 @@ export function commitStewardPlan(
     // and nothing for the caller to stop. With nobody at all, the receipt row
     // below is the whole record.
     if (plan.kind === 'delete') {
+        // 删除目标在计划里就定好了（plan.deleteTargetId）：答复、确认框和
+        // 真删必须是同一件。目标自己没了（用户点头之前就收工了）就不删别的
+        // —— 删另一件就是没经过用户点头。
+        if (plan.deleteTargetId) {
+            const target = tasks.find((task) => task.id === plan.deleteTargetId) || null;
+            if (!target) return { effects: [], task: null };
+            return { effects: [effect], task: target };
+        }
         if (latestStewardTaskWithPath()) return { effects: [effect], task: null };
         const pendingVictim = newestWithStatus('待处理') || newestWithStatus('需要处理');
         if (pendingVictim) {
