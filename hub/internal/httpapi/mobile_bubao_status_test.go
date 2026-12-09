@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
@@ -166,6 +167,42 @@ func TestMobileBubaoStatusBroadcastsToTheOwnerOnly(t *testing.T) {
 	}
 	if mobileBubaoCountOf(task["running"]) != 2 || mobileBubaoCountOf(task["waiting"]) != 1 {
 		t.Fatalf("frame task = %#v, want the board counts", task)
+	}
+}
+
+// 键和云端会话键也要收口：它们是存下来的东西，手机上不显示也该有上限。
+func TestMobileBubaoStatusClipsTheKeyAndTheCloudRefs(t *testing.T) {
+	resetMobileBubaoStatuses(t)
+	publisher := NewMobileBubaoStatusPublisher()
+
+	longKey := strings.Repeat("k", mobileBubaoStatusMaxKeyRunes+50)
+	longRef := strings.Repeat("i", mobileBubaoStatusMaxRefRunes+50)
+	raw, err := json.Marshal(map[string]any{
+		"running": 1, "waiting": 0, "settled": 0,
+		"tasks": []map[string]any{
+			{
+				"key": longKey, "name": "一件", "bucket": "running", "status": "running",
+				"cloud_instance": longRef, "cloud_task": longRef,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := publisher.PublishBubaoStatus(context.Background(), "tenant-1", "owner-1", "machine-1", raw); err != nil {
+		t.Fatalf("PublishBubaoStatus: %v", err)
+	}
+	snapshot, ok := mobileBubaoStatusFor("tenant-1", "owner-1")
+	if !ok || len(snapshot.Tasks) != 1 {
+		t.Fatalf("snapshot = %#v, want one row", snapshot)
+	}
+	row := snapshot.Tasks[0]
+	if len([]rune(row.Key)) != mobileBubaoStatusMaxKeyRunes {
+		t.Fatalf("key runes = %d, want %d", len([]rune(row.Key)), mobileBubaoStatusMaxKeyRunes)
+	}
+	if len([]rune(row.CloudInstance)) != mobileBubaoStatusMaxRefRunes ||
+		len([]rune(row.CloudTask)) != mobileBubaoStatusMaxRefRunes {
+		t.Fatalf("cloud refs = %d/%d, want %d", len([]rune(row.CloudInstance)), len([]rune(row.CloudTask)), mobileBubaoStatusMaxRefRunes)
 	}
 }
 

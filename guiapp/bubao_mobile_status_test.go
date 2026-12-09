@@ -208,3 +208,35 @@ func TestBubaoPublishMobileStatusWithoutHubIsQuiet(t *testing.T) {
 		t.Fatalf("pushes = %d, want none without a Hub connection", calls)
 	}
 }
+// 没连着 Hub 时，那份板面**不能**被记成「推过了」：记了，下一轮就以为没变、
+// 不再推，那份板面就再也出不去（重连时的强制补推只是兜底，不是主路）。
+func TestBubaoPublishMobileStatusKeepsAnUnsentBoardForTheNextRound(t *testing.T) {
+	resetBubaoWatch(t)
+	resetBubaoMobileFingerprint(t)
+
+	calls := 0
+	original := bubaoSendMobileStatusFn
+	bubaoSendMobileStatusFn = func(client *RemoteHubClient, payload map[string]any) error {
+		calls++
+		if calls == 1 {
+			// 没连着 Hub：什么都没发出去。
+			return errHubNotConnected
+		}
+		return nil
+	}
+	t.Cleanup(func() { bubaoSendMobileStatusFn = original })
+
+	app := &App{remoteSessions: &RemoteSessionManager{hubClient: &RemoteHubClient{}}}
+	bubaoWatchTask("D:/tasks/one", "一件活")
+	bubaoWatchNoteView("D:/tasks/one", mcpTaskView{Status: mcpStatusRunning})
+
+	app.bubaoPublishMobileStatus()
+	if calls != 1 {
+		t.Fatalf("pushes = %d, want the first attempt", calls)
+	}
+	// 连接回来了：这份板面还没推出去过，必须再推一次。
+	app.bubaoPublishMobileStatus()
+	if calls != 2 {
+		t.Fatalf("pushes = %d, want the unsent board pushed again", calls)
+	}
+}

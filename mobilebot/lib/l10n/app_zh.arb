@@ -1356,5 +1356,14 @@
       }
     }
   },
+  "bubaoMore": "还有 {count} 件没列出来",
+  "@bubaoMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoBoardStale": "电脑已经有一会儿没报进度了",
   "bubaoLocalOnlyNote": "这件活在电脑上跑，手机上看不到细节"
 }

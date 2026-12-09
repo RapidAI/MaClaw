@@ -1335,5 +1335,14 @@
       }
     }
   },
+  "bubaoMore": "{count} more not listed",
+  "@bubaoMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoBoardStale": "The desktop has not reported progress for a while",
   "bubaoLocalOnlyNote": "This one runs on the desktop \u2014 the phone cannot show the details"
 }

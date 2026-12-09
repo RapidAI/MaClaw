@@ -31,6 +31,15 @@ const (
 	mobileBubaoStatusMaxNameRunes = 120
 	// mobileBubaoStatusMaxStageRunes 阶段的长度上限。
 	mobileBubaoStatusMaxStageRunes = 64
+	// mobileBubaoStatusMaxKeyRunes 键的长度上限。
+	//
+	// 键是这台机器给的活的身份，手机上不显示它，但它是存下来的东西：
+	// 一台机器发来一把很长的键，不该原样进库。
+	mobileBubaoStatusMaxKeyRunes = 512
+	// mobileBubaoStatusMaxRefRunes 云端会话键（实例 / 任务）的长度上限。
+	//
+	// 这两个值会进手机的深链（/cloud/task?i=…&t=…），越长越不靠谱。
+	mobileBubaoStatusMaxRefRunes = 128
 	// mobileBubaoStatusMaxCount 件数的上限。
 	mobileBubaoStatusMaxCount = 100000
 )
@@ -171,14 +180,14 @@ func parseMobileBubaoStatus(payload json.RawMessage) (mobileBubaoStatus, error) 
 			continue
 		}
 		snapshot.Tasks = append(snapshot.Tasks, mobileBubaoTask{
-			Key:           strings.TrimSpace(task.Key),
+			Key:           clipMobileBubaoRunes(strings.TrimSpace(task.Key), mobileBubaoStatusMaxKeyRunes),
 			Name:          clipMobileBubaoRunes(strings.TrimSpace(task.Name), mobileBubaoStatusMaxNameRunes),
 			Bucket:        bucket,
 			Status:        strings.ToLower(strings.TrimSpace(task.Status)),
 			Stage:         clipMobileBubaoRunes(strings.TrimSpace(task.Stage), mobileBubaoStatusMaxStageRunes),
 			Location:      strings.TrimSpace(task.Location),
-			CloudInstance: strings.TrimSpace(task.CloudInstance),
-			CloudTask:     strings.TrimSpace(task.CloudTask),
+			CloudInstance: clipMobileBubaoRunes(strings.TrimSpace(task.CloudInstance), mobileBubaoStatusMaxRefRunes),
+			CloudTask:     clipMobileBubaoRunes(strings.TrimSpace(task.CloudTask), mobileBubaoStatusMaxRefRunes),
 			UpdatedAt:     strings.TrimSpace(task.UpdatedAt),
 		})
 	}

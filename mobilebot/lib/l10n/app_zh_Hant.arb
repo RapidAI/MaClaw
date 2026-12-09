@@ -871,5 +871,14 @@
       }
     }
   },
+  "bubaoMore": "還有 {count} 件沒列出來",
+  "@bubaoMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoBoardStale": "電腦已經有一會兒沒報進度了",
   "bubaoLocalOnlyNote": "這件活在電腦上跑，手機上看不到細節"
 }

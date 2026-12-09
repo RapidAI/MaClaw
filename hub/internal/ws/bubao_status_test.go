@@ -115,6 +115,53 @@ func TestMachineBubaoStatusReachesThePublisher(t *testing.T) {
 	}
 }
 
+// 观众的那把凭据是只读的：它不能改写手机上读到的那份板面。
+//
+// WebSocket 的读循环机器与观众共用一条，所以这条分支自己得查角色。
+func TestViewerSocketCannotWriteTheBubaoBoard(t *testing.T) {
+	gateway := NewGateway(&testIdentityService{}, &testDeviceBinder{}, &testSessionService{})
+	publisher := &fakeBubaoStatusPublisher{}
+	gateway.SetBubaoStatusPublisher(publisher)
+
+	server := httptest.NewServer(http.HandlerFunc(gateway.HandleWS))
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial viewer: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteJSON(map[string]any{
+		"type": "auth.viewer", "payload": map[string]any{"access_token": "token"},
+	}); err != nil {
+		t.Fatalf("write auth.viewer: %v", err)
+	}
+	var auth map[string]any
+	if err := conn.ReadJSON(&auth); err != nil {
+		t.Fatalf("read auth response: %v", err)
+	}
+	if auth["type"] == "error" {
+		t.Fatalf("viewer auth rejected: %#v", auth)
+	}
+
+	if err := conn.WriteJSON(map[string]any{
+		"type": "machine.bubao_status", "request_id": "bubao-viewer-1",
+		"payload": map[string]any{"running": 9, "tasks": []map[string]any{}},
+	}); err != nil {
+		t.Fatalf("write machine.bubao_status: %v", err)
+	}
+	var response map[string]any
+	if err := conn.ReadJSON(&response); err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if response["type"] != "error" {
+		t.Fatalf("response = %#v, want the write refused", response)
+	}
+	if publisher.calls != 0 {
+		t.Fatalf("publisher calls = %d, want a viewer write refused", publisher.calls)
+	}
+}
+
 func TestMachineBubaoStatusWithoutPublisherStillAnswers(t *testing.T) {
 	gateway := NewGateway(&testIdentityService{}, &testDeviceBinder{}, &testSessionService{})
 	conn := bubaoStatusMachineConn(t, gateway)

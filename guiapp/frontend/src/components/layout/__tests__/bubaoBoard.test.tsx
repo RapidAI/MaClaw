@@ -59,7 +59,11 @@ describe('布宝工作台 board', () => {
     });
 
     it('reads the relative time off the row recency', () => {
-        const now = Date.now();
+        // The clock is pinned: "昨天" means the previous **calendar** day, so
+        // 26 hours ago reads as "2 天前" once the clock passes midnight. With
+        // Date.now() this case only passed during the first 22 hours of the
+        // day — it went red every night.
+        const now = Date.parse('2026-12-07T12:00:00');
         expect(stewardBoardTimeLabel(now, 'zh', now)).toBe('刚刚');
         expect(stewardBoardTimeLabel(now - 5 * MINUTE, 'zh', now)).toBe('5 分钟前');
         expect(stewardBoardTimeLabel(now - 8 * HOUR, 'zh', now)).toBe('8 小时前');

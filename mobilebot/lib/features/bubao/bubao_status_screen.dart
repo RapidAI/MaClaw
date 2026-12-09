@@ -90,6 +90,10 @@ class _BubaoBody extends StatelessWidget {
       );
     }
     final tasks = status.tasks;
+    // 件数说的是**全部**在盯的活，列出来的最多 20 件 —— 两者对不上时
+    // 得说清楚还有几件没列，不能让人以为板上就是全部。
+    final hidden =
+        status.running + status.waiting + status.settled - tasks.length;
     return _BubaoList(
       children: [
         _BubaoCounts(status: status),
@@ -100,6 +104,8 @@ class _BubaoBody extends StatelessWidget {
           )
         else
           ...tasks.map((task) => _BubaoTaskRow(task: task)),
+        if (hidden > 0) _BubaoMore(count: hidden),
+        _BubaoFreshness(status: status),
       ],
     );
   }
@@ -135,6 +141,66 @@ class _BubaoCounts extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 件数比列出来的多：说清楚还有几件没列。
+class _BubaoMore extends StatelessWidget {
+  const _BubaoMore({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Text(
+        context.S.bubaoMore(count),
+        style: theme.textTheme.bodySmall,
+      ),
+    );
+  }
+}
+
+/// 这份板面有多新。
+///
+/// 桌面端每 10 秒推一次；几分钟没动，说明那台电脑已经不报了 —— 手机上
+/// 得说清楚，不能让人以为那些数字是此刻的。
+class _BubaoFreshness extends StatelessWidget {
+  const _BubaoFreshness({required this.status});
+
+  final BubaoStatus status;
+
+  /// 超过这个时长没更新，就当桌面端已经不报了。
+  static const staleAfter = Duration(minutes: 5);
+
+  @override
+  Widget build(BuildContext context) {
+    final stamp = status.updatedAt;
+    if (stamp == null) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final stale = DateTime.now().difference(stamp) > staleAfter;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Text(
+        stale
+            ? context.S.bubaoBoardStale
+            : context.S.bubaoUpdatedAt(_bubaoStamp(stamp)),
+        style: theme.textTheme.bodySmall,
+      ),
+    );
+  }
+}
+
+/// 一句话的时间：几月几号几点。
+String _bubaoStamp(DateTime time) {
+  final month = time.month.toString().padLeft(2, '0');
+  final day = time.day.toString().padLeft(2, '0');
+  final hour = time.hour.toString().padLeft(2, '0');
+  final minute = time.minute.toString().padLeft(2, '0');
+  return '$month-$day $hour:$minute';
 }
 
 /// 一件活：一行字 + 一枚状态角标。
@@ -231,13 +297,7 @@ class _BubaoTaskRow extends StatelessWidget {
   }
 
   /// 一句话的时间：几月几号几点。
-  String _stamp(DateTime time) {
-    final month = time.month.toString().padLeft(2, '0');
-    final day = time.day.toString().padLeft(2, '0');
-    final hour = time.hour.toString().padLeft(2, '0');
-    final minute = time.minute.toString().padLeft(2, '0');
-    return '$month-$day $hour:$minute';
-  }
+  String _stamp(DateTime time) => _bubaoStamp(time);
 }
 
 /// 本地活的说明：手机上看得到它在跑，看不到细节。

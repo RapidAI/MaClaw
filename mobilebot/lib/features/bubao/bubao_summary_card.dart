@@ -17,9 +17,17 @@ class BubaoSummaryCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final status = ref.watch(bubaoStatusProvider).asData?.value;
+    final state = ref.watch(bubaoStatusProvider);
+    final status = state.asData?.value;
     final available = status != null && status.available;
     final running = available ? status.running : 0;
+    // 「读不到」和「还没报过」是两回事：读不到是手机连不上 Hub，还没报过是
+    // 电脑上那台还没报。混成一句会让人以为活已经跑完了。
+    final subtitle = state.hasError
+        ? context.S.bubaoUnavailable
+        : (available
+              ? context.S.bubaoRunning(running)
+              : context.S.bubaoNotReported);
     return Card(
       margin: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
@@ -30,11 +38,7 @@ class BubaoSummaryCard extends ConsumerWidget {
       child: ListTile(
         leading: const Icon(Icons.pets_outlined),
         title: Text(context.S.bubaoEntryLabel),
-        subtitle: Text(
-          available
-              ? context.S.bubaoRunning(running)
-              : context.S.bubaoNotReported,
-        ),
+        subtitle: Text(subtitle),
         trailing: running > 0
             ? AppBadge(
                 label: '$running',

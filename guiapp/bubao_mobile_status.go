@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"sort"
 	"strings"
@@ -336,6 +337,9 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 	snapshot := a.bubaoMobileStatusSnapshot()
 	fingerprint := bubaoMobileStatusFingerprint(snapshot)
 
+	// 这把锁要圈住写：两次推送不能交叉，否则后到的那份可能反而是旧的
+	// （旧内容后落地，Hub 里存的就是旧的那份）。写卡住时所有推送都等着，
+	// 这是拿「不交叉」换「不堵」—— 前者会让手机上出现倒着的进度。
 	bubaoMobilePublish.Lock()
 	defer bubaoMobilePublish.Unlock()
 	if !force && bubaoMobilePublish.fingerprint == fingerprint {
@@ -349,7 +353,18 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 		"tasks":      snapshot.Tasks,
 		"updated_at": snapshot.UpdatedAt,
 	}
+	// 这条推送是「发了就算」：Hub 收下了没有、桌面端不知道（帧没有回执，
+	// 桌面端不等）。Hub 那边解析失败会回一帧错给桌面端，但桌面端不看。
+	// 桌面端推出去的形状由 Hub 的 wire 用例钉着（hub/internal/httpapi/
+	// mobile_bubao_status_wire_test.go），所以解析失败只可能是 Hub 自己坏了。
 	if err := bubaoSendMobileStatusFn(client, payload); err != nil {
+		if errors.Is(err, errHubNotConnected) {
+			// 没连着 Hub：手机端下次拉的时候会拿到更新的那份。
+			// 但**不能**把指纹记成「推过了」—— 记了，下一轮就以为没变、
+			// 不再推，那份板面就再也出不去（重连时的强制补推只是兜底，
+			// 不是主路）。安静地留着，下一轮再推。
+			return
+		}
 		log.Printf("[bubao] push mobile status failed: %v", err)
 		return
 	}

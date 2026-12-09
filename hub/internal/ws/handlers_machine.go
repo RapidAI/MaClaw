@@ -1239,6 +1239,12 @@ func (g *Gateway) injectSecurityPolicy(ackPayload map[string]any, userID, tenant
 // The summary is only a status view: the machine decides what is in it, the Hub
 // stores it and hands it to the phone. Nothing here can start or stop work.
 func (g *Gateway) handleMachineBubaoStatus(ctx *ConnContext, msg Envelope) error {
+	if ctx.Role != "machine" {
+		// 板面是桌面端报上来的。WebSocket 的读循环机器与观众共用一条，
+		// 不查角色的话，手机那把**只读**的凭据也能改写手机读到的那份。
+		// 读的那一侧是只读的，写的那一侧就得也是。
+		return writeWSError(ctx.Conn, "FORBIDDEN", "Machine role required")
+	}
 	if g.BubaoStatus == nil {
 		// A Hub without the publisher still answers: the machine must not see
 		// an error for a frame nobody reads yet.

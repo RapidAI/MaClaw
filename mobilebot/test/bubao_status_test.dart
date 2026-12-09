@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobilebot/core/account_store.dart';
 import 'package:mobilebot/core/api_client.dart';
 import 'package:mobilebot/core/mobile_realtime.dart';
 import 'package:mobilebot/features/bubao/bubao_api.dart';
 import 'package:mobilebot/features/bubao/bubao_models.dart';
 import 'package:mobilebot/features/bubao/bubao_status_screen.dart';
+import 'package:mobilebot/features/bubao/bubao_summary_card.dart';
 import 'package:mobilebot/l10n/gen/app_localizations.dart';
 
 import 'l10n_test_helper.dart';
@@ -82,7 +84,10 @@ class _FakeBubao extends BubaoStatusNotifier {
 /// The page of a phone that cannot reach the Hub.
 Widget _failingHost() {
   return ProviderScope(
-    overrides: [bubaoStatusProvider.overrideWith(() => _FailingBubao())],
+    overrides: [
+      bubaoStatusProvider.overrideWith(() => _FailingBubao()),
+      mobileRealtimeProvider.overrideWith((ref) => null),
+    ],
     child: l10nApp(child: const BubaoStatusScreen()),
   );
 }
@@ -90,7 +95,12 @@ Widget _failingHost() {
 Widget _host(BubaoStatus status, {GoRouter? router}) {
   if (router == null) {
     return ProviderScope(
-      overrides: [bubaoStatusProvider.overrideWith(() => _FakeBubao(status))],
+      overrides: [
+        bubaoStatusProvider.overrideWith(() => _FakeBubao(status)),
+        // The real push channel would read the account store; the page
+        // under test does not need it.
+        mobileRealtimeProvider.overrideWith((ref) => null),
+      ],
       child: l10nApp(child: const BubaoStatusScreen()),
     );
   }
@@ -184,6 +194,12 @@ const _hubBoardBody = <String, dynamic>{
 };
 
 void main() {
+  // The account store reads shared preferences; without a mock the plugin
+  // channel has no implementation here and the async error lands in
+  // whichever test happens to be running.
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
+
   test('the board is read as it comes', () {
     final status = BubaoStatus.fromJson({
       'available': true,
@@ -406,7 +422,12 @@ void main() {
   test('a failed read keeps the board that is on screen', () async {
     final api = _FlakyBubaoApi(_board);
     final container = ProviderContainer(
-      overrides: [bubaoApiProvider.overrideWithValue(api)],
+      overrides: [
+        bubaoApiProvider.overrideWithValue(api),
+        // 不接真的推送通道：它会顺着 apiClientProvider 去读安全存储，
+        // 那是真机上的东西，测试里没有。
+        mobileRealtimeProvider.overrideWith((ref) => null),
+      ],
     );
     addTearDown(container.dispose);
 
@@ -419,5 +440,119 @@ void main() {
     expect(after.running, 3, reason: 'a failed read must not clear the board');
     expect(after.tasks.length, 3);
     expect(api.calls, 2);
+  });
+
+  // 状态页顶上那张卡：角标上的数字就是板面上的数字。
+  testWidgets('the card shows how many are running', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [bubaoStatusProvider.overrideWith(() => _FakeBubao(_board))],
+        child: l10nApp(child: const BubaoSummaryCard()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('3 件在跑'), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
+  });
+
+  // 「读不到」和「还没报过」是两回事：卡上不能混成一句。
+  testWidgets('the card says it cannot read the Hub', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [bubaoStatusProvider.overrideWith(() => _FailingBubao())],
+        child: l10nApp(child: const BubaoSummaryCard()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('读不到布宝的进度'), findsOneWidget);
+    expect(find.text('电脑还没报过进度'), findsNothing);
+  });
+
+  testWidgets('the card says the desktop never reported', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          bubaoStatusProvider.overrideWith(() => _FakeBubao(BubaoStatus.empty)),
+        ],
+        child: l10nApp(child: const BubaoSummaryCard()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('电脑还没报过进度'), findsOneWidget);
+    expect(find.text('读不到布宝的进度'), findsNothing);
+  });
+
+  // 件数说的是全部在盯的活，列出来的最多 20 件：对不上时说清楚还有几件没列。
+  testWidgets('the board says how many are not listed', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        const BubaoStatus(
+          available: true,
+          running: 3,
+          tasks: [
+            BubaoTask(
+              key: 'D:/tasks/a',
+              name: '写周报',
+              bucket: 'running',
+              status: 'running',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('还有 2 件没列出来'), findsOneWidget);
+  });
+
+  // 几分钟没更新，说明那台电脑已经不报了 —— 不能让人以为数字是此刻的。
+  testWidgets('a board that stopped reporting says so', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        BubaoStatus(
+          available: true,
+          running: 1,
+          updatedAt: DateTime.now().subtract(const Duration(minutes: 10)),
+          tasks: const [
+            BubaoTask(
+              key: 'D:/tasks/a',
+              name: '写周报',
+              bucket: 'running',
+              status: 'running',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('电脑已经有一会儿没报进度了'), findsOneWidget);
+  });
+
+  testWidgets('a fresh board says when it was updated', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        BubaoStatus(
+          available: true,
+          running: 1,
+          updatedAt: DateTime.now(),
+          tasks: const [
+            BubaoTask(
+              key: 'D:/tasks/a',
+              name: '写周报',
+              bucket: 'running',
+              status: 'running',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('更新'), findsOneWidget);
+    expect(find.text('电脑已经有一会儿没报进度了'), findsNothing);
   });
 }

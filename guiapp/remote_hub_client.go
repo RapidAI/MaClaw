@@ -1228,6 +1228,13 @@ func (c *RemoteHubClient) SendSessionSummary(summary SessionSummary) error {
 	return err
 }
 
+// errHubNotConnected says the machine has no Hub connection right now.
+//
+// It is a sentinel so the caller can tell 「没连着，什么都没发出去」 from
+// 「发出去了但写失败」：布宝那份板面摘要靠指纹决定要不要再推一次，
+// 没发出去的板面不能被记成「推过了」。
+var errHubNotConnected = errors.New("hub not connected")
+
 // SendBubaoStatus 把布宝的板面摘要推给 Hub。
 //
 // 手机端在 Hub 那边读这份摘要：不在电脑前也能看见布宝在跑什么。这条消息
@@ -1236,7 +1243,8 @@ func (c *RemoteHubClient) SendBubaoStatus(payload map[string]any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.connected || c.conn == nil {
-		return nil
+		// 什么都没发出去：明说，别装成推成功了。
+		return errHubNotConnected
 	}
 	msg := HubEnvelope{
 		Type:      "machine.bubao_status",
