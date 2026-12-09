@@ -1991,7 +1991,7 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在|了)/u, '').trim();
     // 「要测试的任务」：要字是修饰（要测的那些），不是任务名字的一部分 ——
     // 留着它，这一类永远对不上任何一行（「没有跟「要测试」对得上的任务」）。
-    body = body.replace(/^(?:需要|打算|准备|想要|要|该|想)\s*(?=\S{2,})/u, '').trim();
+    body = body.replace(/^(?:需要|打算|准备|要)\s*(?=\S{2,})/u, '').trim();
     body = body.replace(/的$/u, '').trim();
     if (!body || CENSUS_TOPIC_FILLER.test(body) || Array.from(body).length < 2) {
         return { question: facet, topic: '', negated };
