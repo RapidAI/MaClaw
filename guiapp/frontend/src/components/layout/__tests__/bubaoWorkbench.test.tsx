@@ -3361,6 +3361,29 @@ describe('布宝工作台', () => {
         const asked = bubaoAnalyzeBoardIntentMock.mock.calls[0][0] as { rows?: string[] };
         expect(asked.rows).toContain('开发一个贪吃蛇游戏，c++');
     });
+    it('模型漏看的那几件照旧算数：数字不许比模型不参与时更小', async () => {
+        // 模型只挑了贪吃蛇那一件 ——「编程规范检查」按字面就属于「编程」，
+        // 它漏看了不能因此少报（板上明摆着的活）。
+        listTasksMock.mockResolvedValue([
+            { id: 's1', name: '开发一个贪吃蛇游戏，c++', project_path: 'D:/tasks/s1', active_workflow: { status: 'completed' } },
+            { id: 's2', name: '编程规范检查', project_path: 'D:/tasks/s2', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'total',
+            topic: '编程',
+            negated: false,
+            matched: ['开发一个贪吃蛇游戏，c++'],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有几个编程任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发一个贪吃蛇游戏'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        // 两件都在：模型挑的那一件 + 宿主按字面认到的那一件。
+        expect(reply).toContain('编程规范检查');
+        expect(reply).toContain('跟「编程」对得上的任务现在一共有 2 个');
+    });
     it('任务清单读不到时说实话，不报一个假数', async () => {
         listTasksMock.mockRejectedValue(new Error('store not ready'));
         renderDesk();

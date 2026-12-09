@@ -2,7 +2,9 @@ package guiapp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -108,6 +110,44 @@ func TestBubaoParseBoardIntentMatchesRowsLooselyButCountsThemExactly(t *testing.
 	}
 	if len(parsed.Matched) != 1 || parsed.Matched[0] != "北京天气，生成pdf" {
 		t.Fatalf("matched = %#v, want the board's own spelling", parsed.Matched)
+	}
+}
+
+// The prompt shortens a very long row name, so the model hands that shortened
+// name back. It is the same row: it has to count, and it counts in the
+// board's own spelling.
+func TestBubaoParseBoardIntentAcceptsAShortenedRowName(t *testing.T) {
+	long := strings.Repeat("贪吃蛇", 40)
+	short := truncateRunes(long, bubaoBoardIntentMaxRowRunes)
+	if short == long {
+		t.Fatal("the test row name must be longer than the prompt's row limit")
+	}
+	parsed, ok := bubaoParseBoardIntent(
+		`{"facet":"total","topic":"编程","negated":false,"matched":["`+short+`"]}`,
+		[]string{long})
+	if !ok {
+		t.Fatal("a reply with a row list must still parse")
+	}
+	if len(parsed.Matched) != 1 || parsed.Matched[0] != long {
+		t.Fatalf("matched = %#v, want the board's own spelling", parsed.Matched)
+	}
+}
+
+// The prompt cannot grow without bound: the model judges row by row, so only
+// the first MaxRows rows travel with the question.
+func TestBubaoBoardIntentFactSheetCapsTheRows(t *testing.T) {
+	rows := make([]string, 0, bubaoBoardIntentMaxRows+10)
+	for i := 0; i < bubaoBoardIntentMaxRows+10; i++ {
+		rows = append(rows, fmt.Sprintf("任务%d", i))
+	}
+	sheet := bubaoBoardIntentFactSheet(BubaoBoardIntentRequest{Text: "有几个任务?", Rows: rows})
+	if !strings.Contains(sheet, fmt.Sprintf("任务%d", bubaoBoardIntentMaxRows-1)) {
+		t.Fatal("the first rows must reach the prompt")
+	}
+	for i := bubaoBoardIntentMaxRows; i < bubaoBoardIntentMaxRows+10; i++ {
+		if strings.Contains(sheet, fmt.Sprintf("任务%d", i)) {
+			t.Fatalf("row %d should not have reached the prompt", i)
+		}
 	}
 }
 

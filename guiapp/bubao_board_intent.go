@@ -27,14 +27,18 @@ import (
 
 const (
 	// bubaoBoardIntentTimeout bounds the intent model. The host already has
-	// a reading, so a slow model only costs the answer some seconds.
-	bubaoBoardIntentTimeout = 4 * time.Second
+	// a reading, so a slow model only costs the answer some seconds — but
+	// the model now looks at the whole board row by row, which a local
+	// model needs more than a couple of seconds for. Six seconds is the
+	// line: past it the host's own reading answers instead.
+	bubaoBoardIntentTimeout = 6 * time.Second
 	// bubaoBoardIntentMaxTopicRunes bounds the topic the model may return.
 	bubaoBoardIntentMaxTopicRunes = 24
 	// bubaoBoardIntentMaxRows bounds how many board rows the model looks at.
 	// The board can hold hundreds of tasks; a class the operator asks about
-	// lives in the recent ones, and the prompt has to stay readable.
-	bubaoBoardIntentMaxRows = 200
+	// lives in the recent ones, and the prompt has to stay readable — the
+	// model judges row by row, so a huge list is a slow answer.
+	bubaoBoardIntentMaxRows = 120
 	// bubaoBoardIntentMaxRowRunes bounds one row name in the prompt.
 	bubaoBoardIntentMaxRowRunes = 80
 )
@@ -200,6 +204,11 @@ func bubaoParseBoardIntent(raw string, allowed []string) (BubaoBoardIntentResult
 // The model picks rows, but it does not get to invent them: a name that is
 // not on the list is dropped, and the surviving names come back in the
 // board's own spelling so the host can count them exactly.
+//
+// A very long row name is shortened in the prompt (the model sees a
+// truncated name), so the model hands that truncated name back. It is the
+// same row: the shortened spelling counts as that row too, and still comes
+// back in the board's own spelling.
 func bubaoMatchBoardRows(picked []string, allowed []string) []string {
 	if len(picked) == 0 || len(allowed) == 0 {
 		return nil
@@ -213,6 +222,14 @@ func bubaoMatchBoardRows(picked []string, allowed []string) []string {
 		key := strings.ToLower(trimmed)
 		if _, seen := canonical[key]; !seen {
 			canonical[key] = trimmed
+		}
+		// 提示词里这一行名被截短了（truncateRunes 不加省略号）：模型回抄
+		// 的就是截短后的那个名字 —— 它认得出那行，只是抄不全。
+		if short := truncateRunes(trimmed, bubaoBoardIntentMaxRowRunes); short != trimmed {
+			shortKey := strings.ToLower(short)
+			if _, seen := canonical[shortKey]; !seen {
+				canonical[shortKey] = trimmed
+			}
 		}
 	}
 	out := make([]string, 0, len(picked))

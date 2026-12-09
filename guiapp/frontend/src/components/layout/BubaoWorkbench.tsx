@@ -114,7 +114,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1908,10 +1908,10 @@ export function BubaoWorkbench({
             const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出活（bubaoCensusTopic）。
             const topic = bubaoCensusTopic(entries, modelTopic, ask.topic, modelRows);
-            // 认领到哪几件：模型读出的那一类就是模型挑的那几件（「编程」认
-            // 「开发一个贪吃蛇游戏，c++」）；话题是宿主的那一类，就按字面认。
+            // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
+            // 模型只许加，不许减（它漏看的那几件不能因此少算）。
             const literal = bubaoCensusMatches(entries, topic);
-            const rows = (modelRows.length && topic === modelTopic) ? modelRows : literal;
+            const rows = bubaoPickRows(literal, modelRows, !!modelTopic && topic === modelTopic);
             const census = bubaoCensusCount(entries, topic, rows);
             const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
             logBubaoWorkbench("census", {
@@ -1985,11 +1985,10 @@ export function BubaoWorkbench({
             const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出清单里的哪几行。
             const topic = bubaoListTopic(records, modelTopic, hostTopic, modelRows);
-            // 认领到哪几件：模型读出的那一类就是模型挑的那几件。
-            const literal = bubaoListMatches(records, topic);
-            const rows = (modelRows.length && topic === modelTopic)
-                ? modelRows.map((name) => (name || '').trim())
-                : literal.map((record) => record.name);
+            // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
+            // 模型只许加，不许减（它漏看的那几件不能因此少算）。
+            const literal = bubaoListMatches(records, topic).map((record) => record.name);
+            const rows = bubaoPickRows(literal, modelRows, !!modelTopic && topic === modelTopic);
             const matches = bubaoListMatches(records, topic, rows);
             const reply = stewardTaskListReply(matches, topic, lang);
             logBubaoWorkbench("task-list", {

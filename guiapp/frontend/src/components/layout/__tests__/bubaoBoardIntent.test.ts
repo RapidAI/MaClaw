@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { stewardCensusAsk, stewardCensusAskWithIntent, stewardTopicIsFragment } from '../bubaoSteward';
-import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
 
 const rows: CensusEntry[] = [
     { bucket: 'running', title: '写周报' },
@@ -142,9 +142,54 @@ describe('板面问句的模型判读', () => {
             { bucket: 'done', title: '北京天气' },
         ];
         expect(bubaoCensusTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
-        const census = bubaoCensusCount(snake, '编程', ['开发一个贪吃蛇游戏，c++']);
+        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), ['开发一个贪吃蛇游戏，c++'], true);
+        const census = bubaoCensusCount(snake, '编程', rows);
         expect(census.total).toBe(1);
         expect(census.titles).toEqual(['开发一个贪吃蛇游戏，c++']);
+    });
+
+    it('模型认不出字面命中、但它看着板面挑出了活：以模型为准', () => {
+        // 宿主剥出来的是「开发」，模型读的是「编程」。「编程」按字面一件都
+        // 对不上（名字里没有这两个字），但模型确实从板面上挑出了那几件 ——
+        // 那就以模型为准，否则用户问的那一类永远认不出来。
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '开发', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), ['开发一个贪吃蛇游戏，c++'], true);
+        expect(bubaoCensusCount(snake, '编程', rows).total).toBe(1);
+    });
+
+    it('模型读成了另一件事（跟宿主那一类没有交集）：留宿主那一类', () => {
+        // 用户问的是「写周报」，模型却读成了「编程」：两类不是一回事，
+        // 留用户自己那句话里的那一类。
+        expect(bubaoCensusTopic(rows, '编程', '写周报', ['北京天气'])).toBe('写周报');
+    });
+
+    it('模型只许加不许减：它漏看的那几件照旧算数', () => {
+        // 模型少挑了两件 —— 板上明摆着的活不能因为模型漏看就少报。
+        const many: CensusEntry[] = [
+            { bucket: 'done', title: '编程一' },
+            { bucket: 'done', title: '编程二' },
+            { bucket: 'done', title: '写周报' },
+        ];
+        const rows = bubaoPickRows(bubaoCensusMatches(many, '编程'), ['编程一'], true);
+        expect(rows).toEqual(['编程一', '编程二']);
+        expect(bubaoCensusCount(many, '编程', rows).total).toBe(2);
+    });
+
+    it('模型把范围放宽的时候，它挑的那几件不算数', () => {
+        expect(bubaoPickRows(['北京天气'], ['成都天气', '北京天气'], false)).toEqual(['北京天气']);
+    });
+
+    it('模型没挑出几件：还是按话题的字面认', () => {
+        expect(bubaoPickRows(bubaoCensusMatches(weatherRows, '天气'), [], true)).toEqual(['成都天气', '北京天气']);
+    });
+
+    it('模型没读出话题时，它挑的那几件不算数', () => {
+        // 模型没读出话题 = 那一类没赢：它挑的行不进答案（空话题不赢）。
+        expect(bubaoPickRows(['写周报'], ['北京天气'], false)).toEqual(['写周报']);
     });
 
     it('模型读的话题跟宿主的不一样，但认到的是同一类：还是模型的判读作数', () => {
