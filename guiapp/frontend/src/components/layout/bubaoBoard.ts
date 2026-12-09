@@ -14,6 +14,8 @@ export interface BubaoCatalogTask {
     has_output?: boolean;
     active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;
     last_activity?: string;
+    /** 清单这一行的标签：远端任务靠它认（删法不一样）。 */
+    tags?: string[];
 }
 
 /** The saved desktop pet, shown by the board's empty state. */

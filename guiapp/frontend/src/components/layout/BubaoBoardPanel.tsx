@@ -34,7 +34,7 @@ import {
 } from "./bubaoSchedules";
 import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
-import { deleteBubaoTask, pauseBubaoTask, renameBubaoTask } from "./bubaoTaskActions";
+import { bubaoDeleteScope, deleteBubaoTask, pauseBubaoTask, renameBubaoTask, type BubaoDeleteScope } from "./bubaoTaskActions";
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
  * A project path groups its rows (arrange, resume, cancel...); a path-less
@@ -334,18 +334,39 @@ export function BubaoBoardPanel({
      * 没有落点的记录（只有名字，没有目录）动不了：三个动作都要一个目录。 */
     async function runRecordAction(record: BubaoTaskRecord, action: "pause" | "delete") {
         const path = record.projectPath;
+        if (!path) return;
+        try {
+            if (action === "pause") {
+                const outcome = await pauseBubaoTask(path);
+                if (!outcome.stopped) {
+                    // 停不掉就不写「已暂停」：行上的状态词得是真的。
+                    await dialog.showAlert(
+                        localizeText(
+                            lang,
+                            `Could not pause "${record.name}": ${outcome.reason}`,
+                            `没能暂停「${record.name}」：${outcome.reason}`,
+                            `沒能暫停「${record.name}」：${outcome.reason}`,
+                        ),
+                        localizeText(lang, "Could not pause", "没能暂停", "沒能暫停"),
+                    );
+                    return;
+                }
+                syncStewardRows(path, "已暂停", "running");
+                return;
+            }
+            await deleteBubaoTask(path);
+            syncStewardRows(path, "已取消", "open");
+        } catch {
+            // 后端是权威：没做成时，行上的状态词还是它说的那句。
+        }
+    }
+
+    /** 拿住一行的锁，跑完再放：确认框开着的时候这一行不许再点。 */
+    async function withRecordLock(path: string, run: () => Promise<void>) {
         if (!path || recordBusyRef.current.has(path)) return;
         markRecordBusy(path);
         try {
-            if (action === "pause") {
-                await pauseBubaoTask(path);
-                syncStewardRows(path, "已暂停");
-            } else {
-                await deleteBubaoTask(path);
-                syncStewardRows(path, "已取消");
-            }
-        } catch {
-            // 后端是权威：没做成时，行上的状态词还是它说的那句。
+            await run();
         } finally {
             clearRecordBusy(path);
         }
@@ -362,30 +383,65 @@ export function BubaoBoardPanel({
     }
 
     /** 板面自己的那一行也得跟着翻：用户自己停掉或删掉的那件事，watcher 已经
-     * 不再盯着它，不会替布宝汇报 —— 板面不能还写着「进行中」。 */
-    function syncStewardRows(path: string, status: string) {
+     * 不再盯着它，不会替布宝汇报 —— 板面不能还写着「进行中」。
+     *
+     * 只翻「这一件」：暂停只动正在跑的那一行；删除把这一路上还没落地的行
+     * 一起作废（那一件事的目录都没了）。已经落地的行是历史 —— 翻它等于
+     * 改写过去发生的事。 */
+    function syncStewardRows(path: string, status: string, scope: "running" | "open") {
         for (const row of getStewardTasks()) {
             if (!sameStewardPath(row.projectPath, path)) continue;
+            if (stewardRowIsSettled(row.status)) continue;
+            if (scope === "running" && row.status !== "进行中") continue;
             applyStewardTaskStatus(row.id, status);
         }
     }
 
-    /** 删除任务：先问一句。托管任务目录是整目录删的，里面的产出物一起没。 */
+    /** 删除确认框的文案：按这一行真的会删到什么说话。
+     *
+     * 托管任务目录是整目录删的，里面的产出物一起没；别的目录只摘清单上的
+     * 这一条记录和本地会话 —— 说成「产出物一起没」就是把没发生的事说给
+     * 用户听。 */
+    function deleteConfirmText(record: BubaoTaskRecord, scope: BubaoDeleteScope): string {
+        if (scope === "remote") {
+            return localizeText(
+                lang,
+                `Delete the task "${record.name}"? The local task folder and everything in it go; what is on the remote machine stays.`,
+                `删除任务「${record.name}」？本地这一份任务目录和里面的东西一起删掉；远端机器上的产出物不动。`,
+                `刪除任務「${record.name}」？本地這一份任務目錄和裡面的東西一起刪掉；遠端機器上的產出物不動。`,
+            );
+        }
+        if (scope === "external") {
+            return localizeText(
+                lang,
+                `Delete the task "${record.name}"? It leaves the task list, and the local chat history for it goes with it. The task folder itself stays.`,
+                `删除任务「${record.name}」？这一条从任务清单里去掉，本地会话记录也一起清掉；任务目录不动。`,
+                `刪除任務「${record.name}」？這一條從任務清單裡去掉，本地會話記錄也一起清掉；任務目錄不動。`,
+            );
+        }
+        return localizeText(
+            lang,
+            `Delete the task "${record.name}"? Its task folder and everything in it are deleted for good — the output files go with it.`,
+            `删除任务「${record.name}」？任务目录和里面的产出物一起没了，撤不回来。`,
+            `刪除任務「${record.name}」？任務目錄和裡面的產出物一起沒了，撤不回來。`,
+        );
+    }
+
+    /** 删除任务：先问一句。问之前先把这一行锁上 —— 确认框开着的时候再点
+     * 别的删除按钮，后一个框会把前一个顶掉，用户点确认删掉的却是另一件。 */
     async function removeRecord(record: BubaoTaskRecord) {
         const path = record.projectPath;
-        if (!path || recordBusyRef.current.has(path)) return;
-        const confirmed = await dialog.showConfirm(
-            localizeText(
-                lang,
-                `Delete the task "${record.name}"? Its task folder and everything in it are deleted for good — the output files go with it.`,
-                `删除任务「${record.name}」？任务目录和里面的产出物一起没了，撤不回来。`,
-                `刪除任務「${record.name}」？任務目錄和裡面的產出物一起沒了，撤不回來。`,
-            ),
-            localizeText(lang, "Delete task", "删除任务", "刪除任務"),
-            { confirmVariant: "danger" },
-        );
-        if (!confirmed) return;
-        await runRecordAction(record, "delete");
+        if (!path) return;
+        await withRecordLock(path, async () => {
+            const scope = await bubaoDeleteScope(path, record.tags);
+            const confirmed = await dialog.showConfirm(
+                deleteConfirmText(record, scope),
+                localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+                { confirmVariant: "danger" },
+            );
+            if (!confirmed) return;
+            await runRecordAction(record, "delete");
+        });
     }
 
     /** 行内改名：Enter / 失焦保存，Esc 取消。空名＝恢复自动名。
@@ -497,7 +553,7 @@ export function BubaoBoardPanel({
                                     "暫停這一輪：任務和產出物都留著",
                                 )}
                                 disabled={busy}
-                                onClick={() => { void runRecordAction(record, "pause"); }}
+                                onClick={() => { void withRecordLock(record.projectPath, () => runRecordAction(record, "pause")); }}
                             >
                                 <AssistantInputIcon name="pause" size={12} />
                             </button>
