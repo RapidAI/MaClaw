@@ -2372,20 +2372,19 @@ function App() {
                 if (seq !== loadingShellSeq) return;
             }
 
-            // Never leave the app in the compact environment-check geometry.
-            // Keep the resize promise alive after the loading-shell timeout:
-            // Wails can acknowledge a native resize later than a busy startup
-            // WebView. Closing the shell is safe then, but showing a portaled
-            // onboarding dialog is not safe until the resize itself completed.
+            // The environment-check window must stay at its compact startup size
+            // until this very moment: the native resize and the splash swap land in
+            // the same tick, so the operator never watches the small splash window
+            // balloon into the main geometry. Awaiting the native resize ack here
+            // kept the splash on screen at full main size for up to 2.5s.
+            // Closing the shell before the ack is safe, but showing a portaled
+            // onboarding dialog is not safe until the resize itself completed:
+            // the overlay gate below still opens only off the resize ack.
             const resizePromise = resizeMainWindow();
             void resizePromise.then((resized) => {
                 if (resized) scheduleMainWindowOverlayReadiness(seq);
             });
-            try {
-                await Promise.race([resizePromise, new Promise<void>((resolve) => setTimeout(resolve, 2500))]);
-            } finally {
-                finishLoadingShell(reason, seq);
-            }
+            finishLoadingShell(reason, seq);
         };
         const armLoadingSafetyTimer = (seq: number) => {
             clearLoadingSafetyTimer();

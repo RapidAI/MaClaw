@@ -150,6 +150,20 @@
   resizable; the stage design is verified against both that geometry and a
   resized frame via `env-splash-preview.html?view=card|&phase=…|&logs=1`
   (vite dev; same shim-and-real-components pattern as the other previews).
+- **The window must not grow while the splash is on screen** (2026-12-09,
+  operator-visible regression): it stays 520x460 through the whole env check,
+  and the native resize to `GetAdaptiveWindowSize` lands in the SAME tick as
+  `finishLoadingShell` — one cut from the small brand stage into the
+  full-size workbench. Two paths used to grow it early, both removed:
+  `promotePastEnvCheckSplash`'s delayed goroutine resized 800ms after the
+  promote (its 8s watchdog fires during long installs while the check is
+  still mid-flight) — that resize is now gated behind `uiScreenshotsEnabled()`
+  (the diagnostics captures are the only consumer that needs the real
+  geometry); and `completeWindowTransition` awaited the native resize ack
+  (≤2.5s) before closing the shell, which kept the splash on screen at full
+  main size. Closing the shell before the ack is safe — only the portaled
+  onboarding dialog must wait, and `scheduleMainWindowOverlayReadiness` still
+  opens that gate off the resize ack alone.
 
 ## 开机品牌视频声音开关 (设置 → UI 设置)
 

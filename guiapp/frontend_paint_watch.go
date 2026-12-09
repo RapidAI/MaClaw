@@ -79,17 +79,20 @@ func (a *App) promotePastEnvCheckSplash(reason string) {
 	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
+		// The environment-check window must stay at its compact startup size
+		// until React swaps the splash for the workbench: completeWindowTransition
+		// owns that resize and lands it in the same tick as the swap. Growing the
+		// window here made the operator watch the small splash balloon into the
+		// main geometry while the check was still running (the promote watchdog
+		// also fires on its 8s timeout during long installs).
+		// The diagnostics captures below still need the real main geometry.
+		if !uiScreenshotsEnabled() {
+			return
+		}
 		size := a.GetAdaptiveWindowSize()
 		a.ResizeWindow(size["width"], size["height"])
 		syncWebViewClientSize()
 		bootLog("delayed ResizeWindow after wails bind %dx%d", size["width"], size["height"])
-		// The remaining work is diagnostics only. Skip it on every normal
-		// launch: the DOM dump walks every stylesheet rule and the captures are
-		// full-window PrintWindow calls, which are pure startup cost on a slow
-		// machine.
-		if !uiScreenshotsEnabled() {
-			return
-		}
 		time.Sleep(700 * time.Millisecond)
 		runtime.WindowExecJS(a.ctx, dumpFrontendDOMJS)
 		captureMainWindowPNG("t1.5s")
