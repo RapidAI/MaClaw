@@ -100,6 +100,17 @@ func (s userReferralMetricSystemSettings) LLMServiceRegistryRepository() store.L
 	return provider.LLMServiceRegistryRepository()
 }
 
+// LLMEndpointAccessLogRepository forwards the access-log repository of the
+// wrapped scope, so a tenant-scoped request reaches the same tables as the
+// default tenant.
+func (s userReferralMetricSystemSettings) LLMEndpointAccessLogRepository() store.LLMEndpointAccessLogRepository {
+	provider, ok := s.SystemSettingsRepository.(llmEndpointAccessLogRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMEndpointAccessLogRepository()
+}
+
 func (s userReferralMetricSystemSettings) TenantID() string {
 	if scoped, ok := s.SystemSettingsRepository.(interface{ TenantID() string }); ok {
 		return scoped.TenantID()
@@ -197,6 +208,17 @@ func (s tenantScopedSystemSettings) LLMServiceRegistryRepository() store.LLMServ
 		return nil
 	}
 	return provider.LLMServiceRegistryRepository()
+}
+
+// LLMEndpointAccessLogRepository forwards the access-log repository of the
+// base scope. The tenant id itself selects the rows, so the same repository
+// serves every tenant.
+func (s tenantScopedSystemSettings) LLMEndpointAccessLogRepository() store.LLMEndpointAccessLogRepository {
+	provider, ok := s.base.(llmEndpointAccessLogRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMEndpointAccessLogRepository()
 }
 
 func (s tenantScopedSystemSettings) key(key string) string {

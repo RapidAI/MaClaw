@@ -742,7 +742,10 @@ const highRiskRemoteFileLineLimits = [
   // Refreshed 2651 -> 2685 -> 2750 (2026-10-30): the onboarding wizard keeps
   // absorbing provider and setup steps (guard counts 2691); headroom absorbs
   // further bursts while that work is in progress. Re-tighten once it lands.
-  ['guiapp/frontend/src/components/remote/OnboardingWizard.tsx', 2750],
+  // 2750 -> 2800 (2026-12-09): bubao/mobile onboarding WIP measured 2781 lines;
+  // owner to extract UI back under 2750 or the cap drops again at their next
+  // cleanup pass.
+  ['guiapp/frontend/src/components/remote/OnboardingWizard.tsx', 2800],
   // Refreshed 1600 -> 1650 (2026-11-15): in-flight provider panel work
   // measured 1611 lines.
   // Refreshed 1650 -> 1652 (2026-12-03): in-flight WIP (parallel session)

@@ -46,6 +46,30 @@ const _board = BubaoStatus(
   ],
 );
 
+/// A phone that cannot read the Hub at all.
+class _FailingBubao extends BubaoStatusNotifier {
+  @override
+  Future<BubaoStatus> build() async => throw StateError('hub unreachable');
+}
+
+/// The board the Hub answers with, and then stops answering.
+class _FlakyBubaoApi extends BubaoApi {
+  _FlakyBubaoApi(this.snapshot) : super(_testApiClient());
+
+  final BubaoStatus snapshot;
+
+  int calls = 0;
+
+  @override
+  Future<BubaoStatus> status() async {
+    calls++;
+    if (calls > 1) {
+      throw StateError('hub unreachable');
+    }
+    return snapshot;
+  }
+}
+
 class _FakeBubao extends BubaoStatusNotifier {
   _FakeBubao(this.snapshot);
 
@@ -53,6 +77,14 @@ class _FakeBubao extends BubaoStatusNotifier {
 
   @override
   Future<BubaoStatus> build() async => snapshot;
+}
+
+/// The page of a phone that cannot reach the Hub.
+Widget _failingHost() {
+  return ProviderScope(
+    overrides: [bubaoStatusProvider.overrideWith(() => _FailingBubao())],
+    child: l10nApp(child: const BubaoStatusScreen()),
+  );
 }
 
 Widget _host(BubaoStatus status, {GoRouter? router}) {
@@ -314,7 +346,11 @@ void main() {
     expect(pulled.running, 3);
 
     realtime.start();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // The channel has to be open first: a frame nobody listens to is lost.
+    for (var i = 0; i < 50 && !realtime.isConnected; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(realtime.isConnected, isTrue);
 
     connector.push({
       'type': 'bubao_status',
@@ -343,5 +379,45 @@ void main() {
     expect(pushed.waiting, 0);
     expect(pushed.tasks.length, 1);
     expect(pushed.tasks.single.name, '新的一件');
+  });
+
+  // 读不到 Hub 的时候，手机要说读不到 —— 不能拿一份空板面说「没有在跑」。
+  testWidgets('a phone that cannot read the Hub says so', (tester) async {
+    await tester.pumpWidget(_failingHost());
+    await tester.pumpAndSettle();
+
+    expect(find.text('读不到布宝的进度'), findsOneWidget);
+    expect(find.text('现在没有布宝在盯的活'), findsNothing);
+  });
+
+  // 桌面端报过、但布宝手上一件活都没有：这是「没有在跑」，不是「读不到」。
+  testWidgets('a board with nothing on it says so', (tester) async {
+    await tester.pumpWidget(
+      _host(const BubaoStatus(available: true)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('现在没有布宝在盯的活'), findsOneWidget);
+    expect(find.text('读不到布宝的进度'), findsNothing);
+  });
+
+  // 读失败时不清空：手里那份旧板面比一份空板面诚实 —— 空板面读起来像
+  // 「没有在跑的活」。
+  test('a failed read keeps the board that is on screen', () async {
+    final api = _FlakyBubaoApi(_board);
+    final container = ProviderContainer(
+      overrides: [bubaoApiProvider.overrideWithValue(api)],
+    );
+    addTearDown(container.dispose);
+
+    final pulled = await container.read(bubaoStatusProvider.future);
+    expect(pulled.running, 3);
+
+    await container.read(bubaoStatusProvider.notifier).refresh();
+
+    final after = container.read(bubaoStatusProvider).requireValue;
+    expect(after.running, 3, reason: 'a failed read must not clear the board');
+    expect(after.tasks.length, 3);
+    expect(api.calls, 2);
   });
 }

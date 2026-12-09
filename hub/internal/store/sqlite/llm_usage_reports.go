@@ -67,6 +67,23 @@ func NewLLMUsageReportRepository(db, readDB *sql.DB) store.LLMUsageReportReposit
 	return &llmUsageReportRepo{db: db, readDB: readDB}
 }
 
+// llmUsageReportEntryInsertIgnoreSQL builds the insert statement for one
+// entry row that must not overwrite a stored row.
+func llmUsageReportEntryInsertIgnoreSQL() string {
+	columns := make([]string, 0, len(llmUsageReportEntryColumns)+5)
+	columns = append(columns, "tenant_id", "day", "scope", "entity_key", "hour")
+	columns = append(columns, llmUsageReportEntryColumns...)
+	placeholders := make([]string, len(columns))
+	for i := range placeholders {
+		placeholders[i] = "?"
+	}
+	return fmt.Sprintf(
+		"INSERT OR IGNORE INTO llm_usage_report_entries (%s) VALUES (%s)",
+		strings.Join(columns, ", "),
+		strings.Join(placeholders, ", "),
+	)
+}
+
 // llmUsageReportEntryInsertSQL builds the insert statement for one entry row.
 func llmUsageReportEntryInsertSQL() string {
 	columns := make([]string, 0, len(llmUsageReportEntryColumns)+5)
@@ -225,6 +242,10 @@ func llmUsageReportFilterClause(tenantID string, filter llmUsageReportFilter) (s
 //
 // The whole import runs in one transaction: a tenant is never observed with
 // half of its rows imported.
+//
+// This clears the tenant. It has no production caller: a path that wires it
+// to an administrative action would wipe everything the incremental flush
+// wrote. Use ImportLLMUsageReport to bring rows in instead.
 func (r *llmUsageReportRepo) ReplaceLLMUsageReportRows(ctx context.Context, tenantID string, rows []store.LLMUsageReportRow) error {
 	if r == nil || r.db == nil {
 		return errors.New("usage report repository is not available")
@@ -257,11 +278,13 @@ func (r *llmUsageReportRepo) ReplaceLLMUsageReportRows(ctx context.Context, tena
 	return nil
 }
 
-// ImportLLMUsageReport replaces the rows of one tenant, records the import
-// marker, and removes the legacy settings row in one transaction.
+// ImportLLMUsageReport fills the rows of one tenant that the legacy
+// document carries, records the import marker, and removes the legacy
+// settings row in one transaction.
 //
-// The marker makes the import idempotent: a second call finds the tenant
-// already imported and only removes a leftover legacy row.
+// The import never clears the tenant: a stored row keeps its value, so a
+// tenant whose rows were written by the incremental flush keeps them and a
+// second import neither duplicates nor destroys anything.
 func (r *llmUsageReportRepo) ImportLLMUsageReport(ctx context.Context, tenantID, sourceKey string, sourceBytes int, rows []store.LLMUsageReportRow) error {
 	if r == nil || r.db == nil {
 		return errors.New("usage report repository is not available")
@@ -281,10 +304,10 @@ func (r *llmUsageReportRepo) ImportLLMUsageReport(ctx context.Context, tenantID,
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	if _, err := deleteLLMUsageReportRows(ctx, conn, tenantID, llmUsageReportFilter{}); err != nil {
-		return err
-	}
-	if err := insertLLMUsageReportRows(ctx, conn, tenantID, rows); err != nil {
+	// The import fills the gaps; it never clears the tenant. A tenant whose
+	// legacy document is gone but whose rows are not (a restored backup, an
+	// older process that writes the document again) must keep its history.
+	if err := insertLLMUsageReportRowsIgnore(ctx, conn, tenantID, rows); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx,
@@ -791,16 +814,36 @@ func deleteLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tena
 // writes hundreds of thousands of rows, and an unprepared ExecContext would
 // re-prepare every single one of them.
 func insertLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow) error {
+	return insertLLMUsageReportRowsWith(ctx, q, tenantID, rows, false)
+}
+
+// insertLLMUsageReportRowsIgnore fills the gaps of the stored rows instead
+// of replacing them.
+//
+// The import of a legacy document must never clear the tenant: a tenant
+// that has rows but no legacy document (a restored backup, an older process
+// that writes the document again) would lose its whole history. A stored
+// row keeps its value, so the import can neither double count nor destroy.
+func insertLLMUsageReportRowsIgnore(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow) error {
+	return insertLLMUsageReportRowsWith(ctx, q, tenantID, rows, true)
+}
+
+func insertLLMUsageReportRowsWith(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow, ignoreExisting bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	entryStmt, err := q.PrepareContext(ctx, llmUsageReportEntryInsertSQL())
+	entrySQL := llmUsageReportEntryInsertSQL()
+	sourceSQL := "INSERT INTO llm_usage_report_sources (tenant_id, day, scope, entity_key, hour, kind, source_key, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+	if ignoreExisting {
+		entrySQL = llmUsageReportEntryInsertIgnoreSQL()
+		sourceSQL = "INSERT OR IGNORE INTO llm_usage_report_sources (tenant_id, day, scope, entity_key, hour, kind, source_key, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+	}
+	entryStmt, err := q.PrepareContext(ctx, entrySQL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = entryStmt.Close() }()
-	sourceStmt, err := q.PrepareContext(ctx,
-		"INSERT INTO llm_usage_report_sources (tenant_id, day, scope, entity_key, hour, kind, source_key, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+	sourceStmt, err := q.PrepareContext(ctx, sourceSQL)
 	if err != nil {
 		return err
 	}

@@ -18,44 +18,21 @@ import (
 )
 
 const (
-	llmEndpointAccessLogsKey          = "llm_endpoint_access_logs_v1"
-	llmEndpointAccessLogsVersion      = 1
-	llmEndpointAccessLogsKeepEntries  = 200
-	llmEndpointAccessLogsBodyLimit    = 65535
-	llmEndpointAccessLogMaxIPCounts   = 1000
-	llmEndpointAccessLogOtherIPBucket = "_other"
+	llmEndpointAccessLogsKey     = "llm_endpoint_access_logs_v1"
+	llmEndpointAccessLogsVersion = 1
+	llmEndpointAccessLogsBodyLimit = 65535
+	// The window and the address limit live in the store package, so the
+	// SQLite repository and the HTTP layer always agree on them.
+	llmEndpointAccessLogsKeepEntries  = store.LLMEndpointAccessLogsKeepEntries
+	llmEndpointAccessLogMaxIPCounts   = store.LLMEndpointAccessLogMaxIPCounts
+	llmEndpointAccessLogOtherIPBucket = store.LLMEndpointAccessLogOtherIPBucket
 )
 
-type llmEndpointAccessLogEntry struct {
-	ID                string         `json:"id"`
-	Email             string         `json:"email,omitempty"`
-	ClientIP          string         `json:"client_ip,omitempty"`
-	RequestedModel    string         `json:"requested_model,omitempty"`
-	AuthorizedModel   string         `json:"authorized_model,omitempty"`
-	ProviderID        string         `json:"provider_id,omitempty"`
-	StatusCode        int            `json:"status_code"`
-	ErrorCode         string         `json:"error_code,omitempty"`
-	InputTokens       int64          `json:"input_tokens,omitempty"`
-	OutputTokens      int64          `json:"output_tokens,omitempty"`
-	TotalTokens       int64          `json:"total_tokens,omitempty"`
-	CachedInputTokens int64          `json:"cached_input_tokens,omitempty"`
-	CacheWriteTokens  int64          `json:"cache_write_tokens,omitempty"`
-	CacheUsageSource  string         `json:"cache_usage_source,omitempty"`
-	UsageAnomaly      string         `json:"usage_anomaly,omitempty"`
-	PricingSource     string         `json:"pricing_source,omitempty"`
-	InputCostRMB      float64        `json:"input_cost_rmb,omitempty"`
-	OutputCostRMB     float64        `json:"output_cost_rmb,omitempty"`
-	CacheReadCostRMB  float64        `json:"cache_read_cost_rmb,omitempty"`
-	CacheWriteCostRMB float64        `json:"cache_write_cost_rmb,omitempty"`
-	TotalCostRMB      float64        `json:"total_cost_rmb,omitempty"`
-	CreditMultiplier  float64        `json:"credit_multiplier,omitempty"`
-	Credits           float64        `json:"credits,omitempty"`
-	BillingRecorded   bool           `json:"billing_recorded,omitempty"`
-	RequestBytes      int            `json:"request_bytes,omitempty"`
-	RequestBody       string         `json:"request_body,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	Metadata          map[string]any `json:"metadata,omitempty"`
-}
+// llmEndpointAccessLogEntry is one access log entry.
+//
+// The type lives in the store package, so the SQLite repository and the HTTP
+// layer share one shape and one set of field names.
+type llmEndpointAccessLogEntry = store.LLMEndpointAccessLogEntry
 
 type llmEndpointAccessLogStore struct {
 	Version       int                         `json:"version"`
@@ -239,44 +216,22 @@ func (s *llmEndpointAccessLogStore) add(entry llmEndpointAccessLogEntry) {
 	pruneLLMEndpointAccessLogs(s)
 }
 
-func pruneLLMEndpointAccessLogs(store *llmEndpointAccessLogStore) {
-	if store == nil {
+func pruneLLMEndpointAccessLogs(logs *llmEndpointAccessLogStore) {
+	if logs == nil {
 		return
 	}
-	if len(store.Entries) > llmEndpointAccessLogsKeepEntries {
-		overflow := len(store.Entries) - llmEndpointAccessLogsKeepEntries
-		copy(store.Entries, store.Entries[overflow:])
-		for i := llmEndpointAccessLogsKeepEntries; i < len(store.Entries); i++ {
-			store.Entries[i] = llmEndpointAccessLogEntry{}
+	if len(logs.Entries) > llmEndpointAccessLogsKeepEntries {
+		overflow := len(logs.Entries) - llmEndpointAccessLogsKeepEntries
+		copy(logs.Entries, logs.Entries[overflow:])
+		for i := llmEndpointAccessLogsKeepEntries; i < len(logs.Entries); i++ {
+			logs.Entries[i] = llmEndpointAccessLogEntry{}
 		}
-		store.Entries = store.Entries[:llmEndpointAccessLogsKeepEntries]
+		logs.Entries = logs.Entries[:llmEndpointAccessLogsKeepEntries]
 	}
-	realIPs := len(store.IPCounts)
-	if _, ok := store.IPCounts[llmEndpointAccessLogOtherIPBucket]; ok {
-		realIPs--
-	}
-	if realIPs <= llmEndpointAccessLogMaxIPCounts {
-		return
-	}
-	ips := make([]string, 0, realIPs)
-	for ip := range store.IPCounts {
-		if ip == llmEndpointAccessLogOtherIPBucket {
-			continue
-		}
-		ips = append(ips, ip)
-	}
-	sort.Slice(ips, func(i, j int) bool {
-		if store.IPCounts[ips[i]] != store.IPCounts[ips[j]] {
-			return store.IPCounts[ips[i]] > store.IPCounts[ips[j]]
-		}
-		return ips[i] < ips[j]
-	})
-	var other int64
-	for _, ip := range ips[llmEndpointAccessLogMaxIPCounts:] {
-		other += store.IPCounts[ip]
-		delete(store.IPCounts, ip)
-	}
-	store.IPCounts[llmEndpointAccessLogOtherIPBucket] += other
+	// The busiest addresses stay, the rest is summed into the synthetic
+	// bucket. The rule lives in the store package, so the stored counters
+	// and the counters of a merged document always agree.
+	store.FoldLLMEndpointAccessLogIPCounts(logs.IPCounts)
 }
 
 func mergeLLMEndpointAccessLogs(dst, src *llmEndpointAccessLogStore) {
@@ -297,7 +252,9 @@ func mergeLLMEndpointAccessLogs(dst, src *llmEndpointAccessLogStore) {
 	pruneLLMEndpointAccessLogs(dst)
 }
 
-func loadLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsRepository) (*llmEndpointAccessLogStore, error) {
+// loadLLMEndpointAccessLogDocument reads the legacy JSON document of the
+// access log of one tenant.
+func loadLLMEndpointAccessLogDocument(ctx context.Context, system store.SystemSettingsRepository) (*llmEndpointAccessLogStore, error) {
 	if system == nil {
 		return newLLMEndpointAccessLogStore(), nil
 	}
@@ -322,6 +279,10 @@ func loadLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsR
 	return &out, nil
 }
 
+// saveLLMEndpointAccessLogs replaces the stored access log of one tenant.
+//
+// The table path writes the rows in one transaction; the document path is the
+// fallback for a scope that has no repository.
 func saveLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsRepository, logs *llmEndpointAccessLogStore) error {
 	if system == nil {
 		return nil
@@ -337,35 +298,95 @@ func saveLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsR
 		logs.Entries = []llmEndpointAccessLogEntry{}
 	}
 	pruneLLMEndpointAccessLogs(logs)
-	data, err := json.Marshal(logs)
-	if err != nil {
-		return err
+	repo := llmEndpointAccessLogRepository(system)
+	if repo == nil {
+		data, err := json.Marshal(logs)
+		if err != nil {
+			return err
+		}
+		return system.Set(ctx, llmEndpointAccessLogsKey, string(data))
 	}
-	return system.Set(ctx, llmEndpointAccessLogsKey, string(data))
+	tenantID, _ := llmEndpointAccessLogScope(system)
+	return repo.ReplaceLLMEndpointAccessLogs(ctx, tenantID, llmEndpointAccessLogBatch(logs))
 }
 
+// loadLLMEndpointAccessLogs reads the stored access log of one tenant.
+//
+// The table path reads the request bodies as well: the caller asked for the
+// whole log. The admin view uses the snapshot instead, which reads only the
+// rows it shows.
+func loadLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsRepository) (*llmEndpointAccessLogStore, error) {
+	repo := llmEndpointAccessLogRepository(system)
+	if repo == nil {
+		return loadLLMEndpointAccessLogDocument(ctx, system)
+	}
+	tenantID, _ := llmEndpointAccessLogScope(system)
+	if err := ensureLLMEndpointAccessLogsImported(ctx, system, repo, tenantID); err != nil {
+		return nil, err
+	}
+	state, err := repo.LoadLLMEndpointAccessLogState(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	logs := newLLMEndpointAccessLogStore()
+	logs.TotalRequests = state.TotalRequests
+	logs.IPCounts = state.IPCounts
+	logs.Entries = state.Entries
+	ids := make([]string, 0, len(logs.Entries))
+	for _, entry := range logs.Entries {
+		ids = append(ids, entry.ID)
+	}
+	bodies, err := repo.LoadLLMEndpointAccessLogBodies(ctx, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range logs.Entries {
+		if body, ok := bodies[logs.Entries[i].ID]; ok {
+			logs.Entries[i].RequestBody = body
+		}
+	}
+	return logs, nil
+}
+
+// flushLLMEndpointAccessLogs stores one batch of pending entries.
+//
+// The table path writes the pending entries, the per-address counters and the
+// lifetime counter; it never reads or rewrites the whole log.
 func flushLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsRepository, pending *llmEndpointAccessLogStore) error {
 	if pending == nil || pending.TotalRequests == 0 {
 		return nil
 	}
-	stored, err := loadLLMEndpointAccessLogs(ctx, system)
-	if err != nil {
+	repo := llmEndpointAccessLogRepository(system)
+	if repo == nil {
+		stored, err := loadLLMEndpointAccessLogDocument(ctx, system)
+		if err != nil {
+			return err
+		}
+		mergeLLMEndpointAccessLogs(stored, pending)
+		return saveLLMEndpointAccessLogs(ctx, system, stored)
+	}
+	tenantID, _ := llmEndpointAccessLogScope(system)
+	if err := ensureLLMEndpointAccessLogsImported(ctx, system, repo, tenantID); err != nil {
 		return err
 	}
-	mergeLLMEndpointAccessLogs(stored, pending)
-	return saveLLMEndpointAccessLogs(ctx, system, stored)
+	return repo.AppendLLMEndpointAccessLogs(ctx, tenantID, llmEndpointAccessLogBatch(pending))
 }
 
+// currentLLMEndpointAccessLogs returns the access log of one tenant, with the
+// entries that are not written yet merged in.
 func currentLLMEndpointAccessLogs(ctx context.Context, system store.SystemSettingsRepository) (*llmEndpointAccessLogStore, error) {
-	stored, err := loadLLMEndpointAccessLogs(ctx, system)
+	snapshot, err := currentLLMEndpointAccessLogSnapshot(ctx, system)
 	if err != nil {
 		return nil, err
 	}
-	pending := globalLLMEndpointAccessLogAccumulator.snapshot(system)
-	if pending != nil {
-		mergeLLMEndpointAccessLogs(stored, pending)
+	if err := snapshot.fillBodies(ctx, snapshot.Entries); err != nil {
+		return nil, err
 	}
-	return stored, nil
+	logs := newLLMEndpointAccessLogStore()
+	logs.TotalRequests = snapshot.TotalRequests
+	logs.IPCounts = snapshot.IPCounts
+	logs.Entries = snapshot.Entries
+	return logs, nil
 }
 
 func buildLLMEndpointAccessLogSummary(logs *llmEndpointAccessLogStore) llmEndpointAccessLogSummary {
@@ -571,7 +592,9 @@ func buildLLMEndpointAccessLogSummaryFromEntries(totalRequests int64, entries []
 func GetLLMEndpointAccessLogsHandler(system store.SystemSettingsRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		logs, err := currentLLMEndpointAccessLogs(r.Context(), system)
+		// The snapshot reads every column except the request body: the view
+		// shows one page, and a body is tens of kilobytes.
+		snapshot, err := currentLLMEndpointAccessLogSnapshot(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_ENDPOINT_ACCESS_LOG_LOAD_FAILED", err.Error())
 			return
@@ -587,7 +610,7 @@ func GetLLMEndpointAccessLogsHandler(system store.SystemSettingsRepository) http
 		if offset < 0 {
 			offset = 0
 		}
-		entries := filterLLMEndpointAccessLogs(logs.Entries, llmEndpointAccessLogFilter{
+		entries := filterLLMEndpointAccessLogs(snapshot.Entries, llmEndpointAccessLogFilter{
 			ProviderID:   r.URL.Query().Get("provider"),
 			UpstreamHost: r.URL.Query().Get("upstream_host"),
 			ClientIP:     r.URL.Query().Get("client_ip"),
@@ -608,8 +631,14 @@ func GetLLMEndpointAccessLogsHandler(system store.SystemSettingsRepository) http
 		if end > total {
 			end = total
 		}
-		views := make([]llmEndpointAccessLogView, 0, end-offset)
-		for _, item := range entries[offset:end] {
+		page := entries[offset:end]
+		// Only the rows of the page need their request body.
+		if err := snapshot.fillBodies(r.Context(), page); err != nil {
+			writeError(w, http.StatusInternalServerError, "LLM_ENDPOINT_ACCESS_LOG_LOAD_FAILED", err.Error())
+			return
+		}
+		views := make([]llmEndpointAccessLogView, 0, len(page))
+		for _, item := range page {
 			totalCost := item.TotalCostRMB
 			if item.InputCostRMB != 0 || item.OutputCostRMB != 0 || item.CacheReadCostRMB != 0 || item.CacheWriteCostRMB != 0 {
 				totalCost = item.InputCostRMB + item.CacheReadCostRMB + item.CacheWriteCostRMB + item.OutputCostRMB

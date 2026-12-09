@@ -40,8 +40,9 @@
 
 **不对时先看哪里**：
 
-- 桌面端日志有没有 `bubao` 相关的推送（连上 Hub 时会强制补推一次）；
-- Hub 日志：`[ws] handleMachineBubaoStatus`；
+- 桌面端日志有没有 `[bubao] push mobile status failed: …` —— **推失败才会打这行**；
+  推成功时桌面端与 Hub 都不打日志（Hub 那行 `handleMachineBubaoStatus` 只在
+  出错时才有），所以成功与否直接问端点最准：
 - 直接问 Hub（拿 viewer token）：
   ```bash
   curl -H "Authorization: Bearer <viewer_token>" \
@@ -110,7 +111,8 @@ Hub 会话可跳，手机不能假装能跳。
 
 **该看到什么**：
 
-- 那件活**没有被重开**：没有新的任务行、原任务行还在；
+- 那件活**没有被重开**：板面上还是同一行，没有多出一件同名的新活；
+  （界面不显示 run id —— 「run id 不变」是自动化钉住的那条，见 §3）；
 - 模型的下一轮**照着这句补充做**（这是假模型验不出来的部分：假模型只会把
   收到的字抄回来，真模型会改做法）；
 - 补充落在**当前轮**里，不是排到下一轮任务。
@@ -119,7 +121,7 @@ Hub 会话可跳，手机不能假装能跳。
 
 - 桌面端日志 `[injection] user=... guide reference as user-role` — 有这行说明
   补充进了对话；没有这行说明补充没排上；
-- 若任务被重开了：看 run id 是不是变了（板面那行 / Hub 的任务记录）。
+- 若任务被重开了：板面上会**多出一件同名的新活**（原活那一行另起了一行）。
 
 ### 2.2 这一轮没吃到补充时，用户看到的是「还没生效」
 
@@ -135,13 +137,14 @@ Hub 会话可跳，手机不能假装能跳。
 
 | 钉住的 | 锚点 |
 | --- | --- |
-| 补充排进在跑的那一轮、run id 不变、模型以用户角色收到（真循环 + 假模型） | `guiapp/bubao_steer_e2e_test.go` |
+| 补充排进在跑的那一轮、模型以用户角色收到（真循环 + 假模型） | `guiapp/bubao_steer_e2e_test.go` |
 | 这一轮没吃到补充时，补充留在队列里并被报出来 | 同上 |
-| 队列这一层（排进去、落地、没在跑就不收） | `guiapp/bubao_steer_test.go` |
+| run id 不变、落进下一次迭代、没在跑就不收（队列这一层） | `guiapp/bubao_steer_test.go` |
 | 板面「补充需求」按钮把话递给在跑的那一件 | `guiapp/frontend/src/components/layout/__tests__/bubaoWorkbench.test.tsx` |
 | 桌面推的一帧 → Hub 存 → 手机端点读出来是同一份（含云端会话键） | `hub/internal/httpapi/mobile_bubao_status_wire_test.go` |
 | 桌面端摘要的形状、桶映射、阶段过滤、指纹不看时钟 | `guiapp/bubao_mobile_status_test.go` |
-| 手机读得懂 Hub 的写法；Hub 推来的帧能替换手机上的板面 | `mobilebot/test/bubao_status_test.dart` |
+| watcher 走一轮 → 手机端那份摘要更新（没变的一轮不重复推；活都没了推「没有在跑」） | `guiapp/bubao_mobile_watch_push_test.go` |
+| 手机读得懂 Hub 的写法；推来的帧能替换板面；读不到 / 没有在跑 / 读失败不清空 | `mobilebot/test/bubao_status_test.dart` |
 
 **自动化钉不住、只有真机能验的**：1.1–1.6 的整条链路、1.4/1.5 的界面表现、
 2.1 里「模型照着补充改了做法」那一下、手机页面的视觉。

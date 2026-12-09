@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"log"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -86,6 +87,13 @@ func llmUsageReportScope(system store.SystemSettingsRepository) (string, string)
 		return store.DefaultTenantID, llmUsageReportsKey
 	}
 	return tenantID, "tenant:" + tenantID + ":" + llmUsageReportsKey
+}
+
+// llmUsageCountersIsZero reports whether one aggregate carries no fact at
+// all. The comparison goes through the zero value of the whole struct, so a
+// counter field that is added later is never mistaken for an empty bucket.
+func llmUsageCountersIsZero(counters llmUsageCounters) bool {
+	return reflect.DeepEqual(counters, llmUsageCounters{})
 }
 
 // llmUsageReportEntryFor returns the entry of one scope inside a day,
@@ -175,6 +183,14 @@ func llmUsageReportDocumentToRows(doc *llmUsageReportsStore) []store.LLMUsageRep
 				})
 				for hour := range entry.Hours {
 					if hour < 0 || hour > 23 {
+						continue
+					}
+					// The hourly counters are padded to a full day, so most
+					// of them are zero. Storing them would multiply the
+					// rows of every entity by the number of hours, and the
+					// flush rewrites every row of a touched day. A missing
+					// hour reads back as zero.
+					if llmUsageCountersIsZero(entry.Hours[hour]) {
 						continue
 					}
 					rows = append(rows, store.LLMUsageReportRow{
@@ -277,15 +293,15 @@ func mergeLLMUsageReportDays(dst *llmUsageReportsStore, src *llmUsageReportsStor
 }
 
 // globalLLMUsageReportImportMu serializes the import of the legacy
-// documents. One import replaces every row of a tenant, so it must not
+// documents. One import writes the rows of a tenant, so it must not
 // overlap with another import or with a flush of the same tenant.
 var globalLLMUsageReportImportMu sync.Mutex
 
 // MigrateLLMUsageReportsToTables imports the legacy usage-reports documents
 // of every tenant into the usage-report tables.
 //
-// The import must happen before the first flush: it replaces every row of a
-// tenant, so a flush that merged new usage first would lose that usage.
+// The import must happen before the first flush, so the legacy history and
+// the flushed rows land in the same tables.
 func MigrateLLMUsageReportsToTables(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository, reports store.LLMUsageReportRepository) {
 	if system == nil || reports == nil {
 		return
@@ -368,28 +384,27 @@ func llmUsageCanonicalUserTotals(totals map[string]llmUsageCounters) map[string]
 // ensureLLMUsageReportsImported imports the legacy JSON document of one
 // tenant into the usage-report tables.
 //
-// The import is idempotent: the marker table records the tenant, so a second
-// call neither re-imports nor duplicates the rows. The legacy settings row is
-// removed in the same transaction as the import, so a failed import leaves
-// the document untouched.
+// The legacy document decides whether an import is needed, not the import
+// marker. A tenant without a legacy document has nothing to import: its rows
+// must stay untouched and no marker may be written, because a marker would
+// make a legacy document that lands later (an older process writing the
+// document again, a restore from backup) look like it was already imported.
+//
+// The import fills the gaps of the stored rows and never clears them, so it
+// can neither double count nor destroy. The legacy settings row is removed
+// in the same transaction as the import, so a failed import leaves the
+// document untouched.
 func ensureLLMUsageReportsImported(ctx context.Context, system store.SystemSettingsRepository, repo store.LLMUsageReportRepository, tenantID string) error {
-	// The import replaces every row of the tenant, so it must never run
-	// while a flush merges new usage into the same tenant.
+	// The import writes the rows of a tenant, so it must never run while a
+	// flush merges new usage into the same tenant.
 	globalLLMUsageReportImportMu.Lock()
 	defer globalLLMUsageReportImportMu.Unlock()
-	imported, err := repo.LLMUsageReportImported(ctx, tenantID)
-	if err != nil {
-		return err
-	}
-	if imported {
-		return nil
-	}
 	raw, err := system.Get(ctx, llmUsageReportsKey)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return repo.ImportLLMUsageReport(ctx, tenantID, "", 0, nil)
+		return nil
 	}
 	doc, err := parseLLMUsageReportsRaw(raw)
 	if err != nil {

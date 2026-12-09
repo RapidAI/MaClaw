@@ -448,7 +448,12 @@ func RunMigrations(db *sql.DB) error {
 	pricing_json TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL DEFAULT ''
 );`, 
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request ON llm_service_billing_ledger(tenant_id, request_id);`, 
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request ON llm_service_billing_ledger(tenant_id, request_id);`,
+		// The settlement-entry lookup compares the request id case-insensitively,
+		// so the unique index above (BINARY collation) cannot serve it. Without
+		// this expression index every point lookup scans the tenant's whole
+		// ledger window, and the token-bank path does one lookup per request.
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request_lower ON llm_service_billing_ledger(tenant_id, lower(request_id));`, 
 		`CREATE TABLE IF NOT EXISTS llm_service_registry_imports (
 	tenant_id TEXT NOT NULL,
 	settings_key TEXT NOT NULL,
@@ -1272,6 +1277,69 @@ func RunMigrations(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_confirm_recipient ON confirmations(recipient_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_confirm_status ON confirmations(status);`,
 		`CREATE INDEX IF NOT EXISTS idx_confirm_pending ON confirmations(status, recipient_id) WHERE status = 'pending';`,
+		// The LLM endpoint access log used to live as one multi-megabyte JSON
+		// document in system_settings, which forced every flush to parse the
+		// whole document and write it back. The rows below replace that
+		// document: every entry becomes a row, the per-address counters
+		// become rows, and a flush only writes the entries it carries.
+		`CREATE TABLE IF NOT EXISTS llm_endpoint_access_log_entries (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id TEXT NOT NULL DEFAULT 'tenant_default',
+			id TEXT NOT NULL,
+			email TEXT NOT NULL DEFAULT '',
+			client_ip TEXT NOT NULL DEFAULT '',
+			requested_model TEXT NOT NULL DEFAULT '',
+			authorized_model TEXT NOT NULL DEFAULT '',
+			provider_id TEXT NOT NULL DEFAULT '',
+			status_code INTEGER NOT NULL DEFAULT 0,
+			error_code TEXT NOT NULL DEFAULT '',
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0,
+			total_tokens INTEGER NOT NULL DEFAULT 0,
+			cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+			cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+			cache_usage_source TEXT NOT NULL DEFAULT '',
+			usage_anomaly TEXT NOT NULL DEFAULT '',
+			pricing_source TEXT NOT NULL DEFAULT '',
+			input_cost_rmb REAL NOT NULL DEFAULT 0,
+			output_cost_rmb REAL NOT NULL DEFAULT 0,
+			cache_read_cost_rmb REAL NOT NULL DEFAULT 0,
+			cache_write_cost_rmb REAL NOT NULL DEFAULT 0,
+			total_cost_rmb REAL NOT NULL DEFAULT 0,
+			credit_multiplier REAL NOT NULL DEFAULT 0,
+			credits REAL NOT NULL DEFAULT 0,
+			billing_recorded INTEGER NOT NULL DEFAULT 0,
+			request_bytes INTEGER NOT NULL DEFAULT 0,
+			request_body TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			metadata TEXT NOT NULL DEFAULT '{}'
+		);`,
+		// The id of an entry is unique per tenant, so a replayed batch cannot
+		// duplicate a row.
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_endpoint_access_log_entries_tenant_id ON llm_endpoint_access_log_entries(tenant_id, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_endpoint_access_log_entries_tenant_created_at ON llm_endpoint_access_log_entries(tenant_id, created_at, seq);`,
+		// The requests every client address made.
+		`CREATE TABLE IF NOT EXISTS llm_endpoint_access_log_ip_counts (
+			tenant_id TEXT NOT NULL DEFAULT 'tenant_default',
+			client_ip TEXT NOT NULL,
+			count INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant_id, client_ip)
+		);`,
+		// The lifetime request counter. It is monotonic: pruning the entries
+		// never resets it.
+		`CREATE TABLE IF NOT EXISTS llm_endpoint_access_log_counters (
+			tenant_id TEXT PRIMARY KEY,
+			total_requests INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		// The import marker records which tenant moved its legacy JSON
+		// document into the tables.
+		`CREATE TABLE IF NOT EXISTS llm_endpoint_access_log_imports (
+			tenant_id TEXT PRIMARY KEY,
+			source_key TEXT NOT NULL DEFAULT '',
+			source_bytes INTEGER NOT NULL DEFAULT 0,
+			imported_at TEXT NOT NULL DEFAULT ''
+		);`,
 	}
 
 	for _, stmt := range stmts {

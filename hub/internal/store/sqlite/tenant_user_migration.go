@@ -420,7 +420,6 @@ func mergeTenantTable(ctx context.Context, tx *sql.Tx, table, fromTenant, toTena
 
 func mergeTenantSystemSettings(ctx context.Context, tx *sql.Tx, fromTenant, toTenant string, groupIDMap map[string]string, deleteSource bool) (TenantMergeSystemSettings, error) {
 	fromPrefix := "tenant:" + fromTenant + ":"
-	toPrefix := "tenant:" + toTenant + ":"
 	type settingRow struct{ key, value string }
 	var settings []settingRow
 	if fromTenant == store.DefaultTenantID {
@@ -453,7 +452,9 @@ func mergeTenantSystemSettings(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 	result := TenantMergeSystemSettings{SourceKeys: int64(len(settings))}
 	for _, item := range settings {
 		settingName := strings.TrimPrefix(item.key, fromPrefix)
-		targetKey := toPrefix + settingName
+		// The default tenant reads and writes the unscoped settings key, so
+		// the prefix arithmetic would address a key nobody reads.
+		targetKey := tenantScopedSettingsKey(toTenant, settingName)
 		if settingName == llmservice.RegistryKey {
 			merged, err := mergeTenantLLMRegistrySetting(ctx, tx, item.key, targetKey, item.value, groupIDMap, deleteSource)
 			if err != nil {
@@ -912,10 +913,92 @@ func moveLLMServiceAssignments(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 	if err := writeLLMServiceGrants(ctx, tx, toTenant, mergeGrants(targetGrants, movedGrants)); err != nil {
 		return nil, err
 	}
+	// The holds and the settlement facts move with the grants: the request
+	// id is the idempotency key, so a replay that arrives after the move
+	// must still find its settlement row in the tenant the user is in now.
+	movedHolds, err := moveLLMServiceUserHolds(ctx, tx, fromTenant, toTenant, email)
+	if err != nil {
+		return nil, err
+	}
 	updates["llm_service_user_bindings"] = int64(len(movedBindings))
 	updates["llm_service_grants"] = int64(len(movedGrants))
 	updates["llm_service_redeemed_cards"] = int64(len(movedCards))
+	updates["llm_service_billing_rows"] = movedHolds
 	return updates, nil
+}
+
+// moveLLMServiceUserHolds moves the billing reservations and the settlement
+// facts of one user from the source tenant to the target tenant.
+//
+// A settlement row that the target tenant already knows stays as it is: the
+// stored facts are immutable, and a replayed request must not be settled
+// twice.
+func moveLLMServiceUserHolds(ctx context.Context, tx *sql.Tx, fromTenant, toTenant, email string) (int64, error) {
+	fromTenant = store.NormalizeTenantID(fromTenant)
+	toTenant = store.NormalizeTenantID(toTenant)
+	email = strings.ToLower(strings.TrimSpace(email))
+	if fromTenant == toTenant || email == "" {
+		return 0, nil
+	}
+	repo := &llmServiceRegistryRepo{}
+	reservations, err := repo.loadReservations(ctx, tx, fromTenant)
+	if err != nil {
+		return 0, err
+	}
+	movedReservations := make([]store.BillingReservation, 0, len(reservations))
+	for _, item := range reservations {
+		if strings.ToLower(strings.TrimSpace(item.Email)) != email {
+			continue
+		}
+		movedReservations = append(movedReservations, item)
+	}
+	if len(movedReservations) > 0 {
+		target, err := repo.loadReservations(ctx, tx, toTenant)
+		if err != nil {
+			return 0, err
+		}
+		seen := make(map[string]struct{}, len(target))
+		for _, item := range target {
+			seen[strings.ToLower(strings.TrimSpace(item.RequestID))] = struct{}{}
+		}
+		for _, item := range movedReservations {
+			key := strings.ToLower(strings.TrimSpace(item.RequestID))
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			target = append(target, item)
+		}
+		if err := repo.replaceReservations(ctx, tx, toTenant, target); err != nil {
+			return 0, err
+		}
+	}
+	ledger, err := repo.loadLedger(ctx, tx, fromTenant)
+	if err != nil {
+		return 0, err
+	}
+	movedLedger := make([]store.BillingLedgerEntry, 0, len(ledger))
+	for _, item := range ledger {
+		if strings.ToLower(strings.TrimSpace(item.Email)) != email {
+			continue
+		}
+		movedLedger = append(movedLedger, item)
+	}
+	if len(movedLedger) > 0 {
+		if err := repo.appendLedger(ctx, tx, toTenant, movedLedger); err != nil {
+			return 0, err
+		}
+	}
+	moved := int64(len(movedReservations) + len(movedLedger))
+	if moved == 0 {
+		return 0, nil
+	}
+	for _, table := range []string{"llm_service_billing_reservations", "llm_service_billing_ledger"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE tenant_id = ? AND lower(email) = ?", fromTenant, email); err != nil {
+			return 0, err
+		}
+	}
+	return moved, nil
 }
 
 func copyLLMServiceGroupBinding(ctx context.Context, tx *sql.Tx, fromTenant, toTenant, sourceGroupID, targetGroupID string) (int64, error) {
@@ -1478,6 +1561,18 @@ func tenantRegistryKey(tenantID string) string {
 		return llmservice.RegistryKey
 	}
 	return "tenant:" + tenantID + ":" + llmservice.RegistryKey
+}
+
+// tenantScopedSettingsKey returns the settings key a tenant uses for a
+// namespaced setting. The default tenant reads and writes the unscoped key,
+// exactly like the tenant settings wrapper does: prefixing the default
+// tenant addresses a key that no reader ever looks at.
+func tenantScopedSettingsKey(tenantID, name string) string {
+	tenantID = store.NormalizeTenantID(tenantID)
+	if tenantID == store.DefaultTenantID {
+		return name
+	}
+	return "tenant:" + tenantID + ":" + name
 }
 
 func mergeGroupBindings(existing, incoming []llmservice.GroupBinding) []llmservice.GroupBinding {

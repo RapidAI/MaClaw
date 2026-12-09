@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 )
@@ -1128,4 +1129,162 @@ type Store struct {
 	LLMBillingLedger LLMBillingLedgerRepository
 	KnowledgeShares  KnowledgeShareRepository
 	DigitalAssets    DigitalAssetRepository
+}
+
+// ---------------------------------------------------------------------------
+// LLM endpoint access log
+// ---------------------------------------------------------------------------
+
+// The access log keeps a bounded window of the most recent requests, the
+// number of requests every client address made and a lifetime counter of all
+// requests the log ever saw.
+const (
+	// LLMEndpointAccessLogsKeepEntries is the number of access log entries
+	// one tenant keeps. The oldest entries fall out of the window.
+	LLMEndpointAccessLogsKeepEntries = 200
+	// LLMEndpointAccessLogMaxIPCounts is the number of real client addresses
+	// one tenant keeps. The requests of the addresses that do not fit are
+	// summed into the synthetic bucket.
+	LLMEndpointAccessLogMaxIPCounts = 1000
+	// LLMEndpointAccessLogOtherIPBucket is the synthetic bucket that holds
+	// the requests of the addresses that did not fit into the window. It is
+	// not a unique address and must not inflate the unique address count.
+	LLMEndpointAccessLogOtherIPBucket = "_other"
+)
+
+// LLMEndpointAccessLogEntry is one stored access log entry.
+//
+// The request body is by far the largest part of an entry (tens of kilobytes),
+// so it lives in its own column and is read back only for the rows a caller
+// actually displays.
+type LLMEndpointAccessLogEntry struct {
+	ID                string         `json:"id"`
+	Email             string         `json:"email,omitempty"`
+	ClientIP          string         `json:"client_ip,omitempty"`
+	RequestedModel    string         `json:"requested_model,omitempty"`
+	AuthorizedModel   string         `json:"authorized_model,omitempty"`
+	ProviderID        string         `json:"provider_id,omitempty"`
+	StatusCode        int            `json:"status_code"`
+	ErrorCode         string         `json:"error_code,omitempty"`
+	InputTokens       int64          `json:"input_tokens,omitempty"`
+	OutputTokens      int64          `json:"output_tokens,omitempty"`
+	TotalTokens       int64          `json:"total_tokens,omitempty"`
+	CachedInputTokens int64          `json:"cached_input_tokens,omitempty"`
+	CacheWriteTokens  int64          `json:"cache_write_tokens,omitempty"`
+	CacheUsageSource  string         `json:"cache_usage_source,omitempty"`
+	UsageAnomaly      string         `json:"usage_anomaly,omitempty"`
+	PricingSource     string         `json:"pricing_source,omitempty"`
+	InputCostRMB      float64        `json:"input_cost_rmb,omitempty"`
+	OutputCostRMB     float64        `json:"output_cost_rmb,omitempty"`
+	CacheReadCostRMB  float64        `json:"cache_read_cost_rmb,omitempty"`
+	CacheWriteCostRMB float64        `json:"cache_write_cost_rmb,omitempty"`
+	TotalCostRMB      float64        `json:"total_cost_rmb,omitempty"`
+	CreditMultiplier  float64        `json:"credit_multiplier,omitempty"`
+	Credits           float64        `json:"credits,omitempty"`
+	BillingRecorded   bool           `json:"billing_recorded,omitempty"`
+	RequestBytes      int            `json:"request_bytes,omitempty"`
+	RequestBody       string         `json:"request_body,omitempty"`
+	CreatedAt         time.Time      `json:"created_at"`
+	Metadata          map[string]any `json:"metadata,omitempty"`
+}
+
+// LLMEndpointAccessLogBatch is one batch of access log facts.
+//
+// It carries three things that must move together: the entries, the number of
+// requests per client address and the number of requests in total.
+type LLMEndpointAccessLogBatch struct {
+	// Entries are the log entries of the batch.
+	Entries []LLMEndpointAccessLogEntry
+	// IPCounts counts the requests per client address.
+	IPCounts map[string]int64
+	// TotalRequests is the number of requests the batch carries.
+	TotalRequests int64
+}
+
+// LLMEndpointAccessLogState is the stored state of one tenant's access log.
+type LLMEndpointAccessLogState struct {
+	// TotalRequests is the lifetime request counter of the log. Pruning the
+	// entries never resets it.
+	TotalRequests int64
+	// IPCounts counts the requests per client address.
+	IPCounts map[string]int64
+	// Entries are the entries of the keep window, oldest first. The request
+	// body is not part of a state read: it is read back per displayed row.
+	Entries []LLMEndpointAccessLogEntry
+}
+
+// FoldLLMEndpointAccessLogIPCounts sums the requests of the addresses that
+// do not fit into the window into the synthetic bucket.
+//
+// The busiest addresses stay, the rest is summed up. The synthetic bucket is
+// not a unique address: it must never inflate the unique address count.
+func FoldLLMEndpointAccessLogIPCounts(counts map[string]int64) {
+	if counts == nil {
+		return
+	}
+	realIPs := len(counts)
+	if _, ok := counts[LLMEndpointAccessLogOtherIPBucket]; ok {
+		realIPs--
+	}
+	if realIPs <= LLMEndpointAccessLogMaxIPCounts {
+		return
+	}
+	ips := make([]string, 0, realIPs)
+	for ip := range counts {
+		if ip == LLMEndpointAccessLogOtherIPBucket {
+			continue
+		}
+		ips = append(ips, ip)
+	}
+	sort.Slice(ips, func(i, j int) bool {
+		if counts[ips[i]] != counts[ips[j]] {
+			return counts[ips[i]] > counts[ips[j]]
+		}
+		return ips[i] < ips[j]
+	})
+	var other int64
+	for _, ip := range ips[LLMEndpointAccessLogMaxIPCounts:] {
+		other += counts[ip]
+		delete(counts, ip)
+	}
+	counts[LLMEndpointAccessLogOtherIPBucket] += other
+}
+
+// LLMEndpointAccessLogRepository stores the LLM endpoint access log as
+// relational rows.
+//
+// The log used to live as one multi-megabyte JSON document inside
+// system_settings, which forced every flush to parse the whole document and
+// write it back. Rows make the flush incremental: only the new entries are
+// written, and only the rows that fell out of the keep window are deleted.
+type LLMEndpointAccessLogRepository interface {
+	// AppendLLMEndpointAccessLogs stores one batch of access log facts of
+	// one tenant.
+	//
+	// The entries, the per-address counters and the lifetime counter are
+	// written in one transaction, and the keep window is applied inside it,
+	// so a flush never rewrites the whole retained history.
+	AppendLLMEndpointAccessLogs(ctx context.Context, tenantID string, batch LLMEndpointAccessLogBatch) error
+	// ReplaceLLMEndpointAccessLogs replaces the whole stored state of one
+	// tenant with the given batch.
+	//
+	// It runs in one transaction, so a half-written tenant is never visible.
+	ReplaceLLMEndpointAccessLogs(ctx context.Context, tenantID string, batch LLMEndpointAccessLogBatch) error
+	// LoadLLMEndpointAccessLogState reads the stored state of one tenant.
+	//
+	// The request bodies are not read: they are large, and a caller usually
+	// shows one page of the log.
+	LoadLLMEndpointAccessLogState(ctx context.Context, tenantID string) (*LLMEndpointAccessLogState, error)
+	// LoadLLMEndpointAccessLogBodies reads the request bodies of the listed
+	// entries of one tenant. An entry that does not exist has no body.
+	LoadLLMEndpointAccessLogBodies(ctx context.Context, tenantID string, ids []string) (map[string]string, error)
+	// ImportLLMEndpointAccessLogs imports the legacy JSON document of one
+	// tenant into the tables and removes the legacy settings row, in one
+	// transaction.
+	//
+	// The import never clears the tenant: an entry that is already stored
+	// keeps its facts, and the counters keep the larger of the two values, so
+	// a document that shows up after the first import is neither dropped nor
+	// counted twice. A failed import leaves the legacy row untouched.
+	ImportLLMEndpointAccessLogs(ctx context.Context, tenantID, sourceKey string, sourceBytes int, batch LLMEndpointAccessLogBatch) error
 }

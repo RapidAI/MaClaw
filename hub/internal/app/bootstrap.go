@@ -670,13 +670,22 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	}
 	ensureLLMRegistryBuiltinsForAllTenants(context.Background(), st.System, st.Tenants)
 	// The usage reports move from one JSON document per tenant into
-	// relational rows. The import must run before the first flush, because it
-	// replaces every row of the tenant it imports.
+	// relational rows. The import must run before the first flush, so the
+	// legacy history and the flushed rows land in the same tables.
 	httpapi.MigrateLLMUsageReportsToTables(context.Background(), st.System, st.Tenants, st.LLMUsageReports)
 	// The service registries move from one JSON document per tenant into
 	// relational rows. The import must run before the first request, because
 	// it rewrites the document without the rows.
 	httpapi.MigrateLLMServiceRegistriesToTables(context.Background(), st.System, st.Tenants)
+	// The LLM endpoint access log moves from one JSON document per tenant
+	// into relational rows. The repository is registered once: the settings
+	// scope carries it into every tenant scope, so a flush only writes the
+	// entries it carries instead of rewriting the whole document.
+	accessLogs := sqlite.NewLLMEndpointAccessLogRepository(provider.Write, provider.Read)
+	httpapi.RegisterLLMEndpointAccessLogRepository(accessLogs)
+	// The import must run before the first flush, because the legacy
+	// document holds the history the tables do not know yet.
+	httpapi.MigrateLLMEndpointAccessLogsToTables(context.Background(), st.System, st.Tenants, accessLogs)
 	if cleaned, err := httpapi.CleanupExpiredUserReferrals(context.Background(), st.UserReferrals, st.Tenants, time.Now().UTC()); err != nil {
 		// Expiry cleanup is maintenance only. A failure must not prevent Hub
 		// startup; the next periodic pass will retry it.

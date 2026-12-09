@@ -1482,10 +1482,13 @@ Hub 侧的会话，**不能**在手机端插需求、不能停任务。
   （`mobilebot/test/bubao_status_test.dart`：按 Hub 的字段名解析 + Hub 推来的
   帧能替换手机上的板面）。
 - 测试：`guiapp/bubao_mobile_status_test.go`、
+  `guiapp/bubao_mobile_watch_push_test.go`（**接线**：watcher 走一轮 → 手机端
+  那份摘要要更新；没变的一轮不重复吵 Hub；活都没了要推「没有在跑」）、
   `hub/internal/httpapi/mobile_bubao_status_test.go`、
   `hub/internal/httpapi/mobile_bubao_status_wire_test.go`、
   `hub/internal/ws/bubao_status_test.go`、
-  `mobilebot/test/bubao_status_test.dart`。
+  `mobilebot/test/bubao_status_test.dart`（读得懂 Hub 的写法 / 推来的帧替换
+  板面 / 读不到 / 没有在跑 / 读失败不清空）。
 - **真机那一步没验**：桌面端 → 真的 Hub → 真机手机这条链路、还有手机页面的
   样子，都没验过（本机没有模拟器，也没人对着真 Hub 推过）。照着
   `docs/bubao-device-verification-checklist-zh.md` 跑一遍。

@@ -43,6 +43,11 @@ type llmServiceRegistryDB interface {
 // NewLLMServiceRegistryRepository returns the repository that stores the
 // service registry as rows.
 func NewLLMServiceRegistryRepository(db, readDB *sql.DB) store.LLMServiceRegistryRepository {
+	if readDB == nil {
+		// A caller that only holds one handle must not fail closed on a whole
+		// tenant: the write handle reads the same rows.
+		readDB = db
+	}
 	return &llmServiceRegistryRepo{db: db, readDB: readDB}
 }
 
@@ -72,15 +77,25 @@ func (r *llmServiceRegistryRepo) loadRegistryState(ctx context.Context, tenantID
 	if err := r.ensureImported(ctx, tenantID, settingsKey); err != nil {
 		return nil, err
 	}
-	document, err := r.readSetting(ctx, r.readDB, settingsKey)
+	// The document, the grants and the reservations are read in one
+	// snapshot. Three separate queries could otherwise pair a document from
+	// before a concurrent write with grants from after it, and a registry
+	// that shows the balances of one moment and the configuration of
+	// another decides credits on a state that never existed.
+	readTx, err := r.readDB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	grants, err := r.loadGrants(ctx, r.readDB, tenantID)
+	defer func() { _ = readTx.Rollback() }()
+	document, err := r.readSetting(ctx, readTx, settingsKey)
 	if err != nil {
 		return nil, err
 	}
-	reservations, err := r.loadReservations(ctx, r.readDB, tenantID)
+	grants, err := r.loadGrants(ctx, readTx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	reservations, err := r.loadReservations(ctx, readTx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +107,7 @@ func (r *llmServiceRegistryRepo) loadRegistryState(ctx context.Context, tenantID
 	if !withLedger {
 		return state, nil
 	}
-	ledger, err := r.loadLedger(ctx, r.readDB, tenantID)
+	ledger, err := r.loadLedger(ctx, readTx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -201,12 +216,22 @@ func (r *llmServiceRegistryRepo) MutateLLMServiceRegistry(ctx context.Context, t
 // The import runs in its own transaction: the rows and the rewritten document
 // land together, so a failed import leaves the legacy document untouched and
 // the next load retries it.
+//
+// The document decides whether an import is needed, not the import marker.
+// A legacy document that lands after the marker was written (an older
+// process still running against the same file, a restore from backup) must
+// still be imported: the next save rewrites the document without its rows,
+// so a document that is skipped here is destroyed.
 func (r *llmServiceRegistryRepo) ensureImported(ctx context.Context, tenantID, settingsKey string) error {
-	imported, err := r.registryImported(ctx, r.readDB, tenantID, settingsKey)
+	document, err := r.readSetting(ctx, r.readDB, settingsKey)
 	if err != nil {
 		return err
 	}
-	if imported {
+	rows, err := store.ParseLLMServiceRegistryDocumentRows(document)
+	if err != nil {
+		return fmt.Errorf("decode service registry document %s: %w", settingsKey, err)
+	}
+	if len(rows.Grants) == 0 && len(rows.Reservations) == 0 && len(rows.Ledger) == 0 {
 		return nil
 	}
 	conn, err := r.db.Conn(ctx)
@@ -236,13 +261,6 @@ func (r *llmServiceRegistryRepo) ensureImported(ctx context.Context, tenantID, s
 // ensureImportedTx imports the legacy document of one tenant when it still
 // carries the rows. It runs inside the caller's transaction.
 func (r *llmServiceRegistryRepo) ensureImportedTx(ctx context.Context, conn llmServiceRegistryDB, tenantID, settingsKey string) error {
-	imported, err := r.registryImported(ctx, conn, tenantID, settingsKey)
-	if err != nil {
-		return err
-	}
-	if imported {
-		return nil
-	}
 	document, err := r.readSetting(ctx, conn, settingsKey)
 	if err != nil {
 		return err
@@ -251,26 +269,31 @@ func (r *llmServiceRegistryRepo) ensureImportedTx(ctx context.Context, conn llmS
 	if err != nil {
 		return fmt.Errorf("decode service registry document %s: %w", settingsKey, err)
 	}
-	if len(rows.Grants) > 0 || len(rows.Reservations) > 0 || len(rows.Ledger) > 0 {
-		if err := r.insertGrants(ctx, conn, tenantID, rows.Grants); err != nil {
-			return err
-		}
-		if err := r.insertReservations(ctx, conn, tenantID, rows.Reservations); err != nil {
-			return err
-		}
-		if err := r.appendLedger(ctx, conn, tenantID, rows.Ledger); err != nil {
-			return err
-		}
-		stripped, err := store.StripLLMServiceRegistryRows(document)
-		if err != nil {
-			return err
-		}
-		if err := r.writeSetting(ctx, conn, settingsKey, stripped); err != nil {
-			return err
-		}
+	// The marker alone must not decide. A legacy document that lands after
+	// the marker was written still carries its rows, and the next save
+	// rewrites the document without them, so skipping the import here
+	// destroys the balances, the holds and the settlement facts.
+	if len(rows.Grants) == 0 && len(rows.Reservations) == 0 && len(rows.Ledger) == 0 {
+		return nil
+	}
+	if err := r.insertGrants(ctx, conn, tenantID, rows.Grants); err != nil {
+		return err
+	}
+	if err := r.insertReservations(ctx, conn, tenantID, rows.Reservations); err != nil {
+		return err
+	}
+	if err := r.appendLedger(ctx, conn, tenantID, rows.Ledger); err != nil {
+		return err
+	}
+	stripped, err := store.StripLLMServiceRegistryRows(document)
+	if err != nil {
+		return err
+	}
+	if err := r.writeSetting(ctx, conn, settingsKey, stripped); err != nil {
+		return err
 	}
 	_, err = conn.ExecContext(ctx,
-		"INSERT INTO llm_service_registry_imports (tenant_id, settings_key, imported_at, grants, reservations, ledger) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, settings_key) DO NOTHING",
+		"INSERT INTO llm_service_registry_imports (tenant_id, settings_key, imported_at, grants, reservations, ledger) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, settings_key) DO UPDATE SET imported_at = excluded.imported_at, grants = excluded.grants, reservations = excluded.reservations, ledger = excluded.ledger",
 		tenantID,
 		settingsKey,
 		time.Now().UTC().Format(time.RFC3339),
