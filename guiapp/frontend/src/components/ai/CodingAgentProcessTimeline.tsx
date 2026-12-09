@@ -468,11 +468,18 @@ export function CodingAgentProcessTimeline({
                                 {round.narration}
                             </div>
                         ) : null}
-                        <CodingAgentProcessRoundSummary
-                            summary={summaryText}
-                            open={open}
-                            onToggle={() => toggleRound(round.key)}
-                        />
+                        {round.thinking.map((row) => (
+                            <Fragment key={row.item.id}>
+                                <CodingAgentThinkingTimelineItem
+                                    item={row.item}
+                                    theme={theme}
+                                    lang={lang}
+                                    liveLabel={row.index === lastThinkingIndex ? liveLabel : undefined}
+                                    liveObject={row.index === lastThinkingIndex ? liveObject : undefined}
+                                    durationMs={thoughtDurationMs(items, row.index, visibility.hidden)}
+                                />
+                            </Fragment>
+                        ))}
                         {open && details.length > 0 ? (
                             <div className="caps-process-round-details" data-testid="coding-agent-round-details">
                                 {details.map((row) => {
@@ -514,18 +521,13 @@ export function CodingAgentProcessTimeline({
                                 {note.kind === "diff_check" ? codingProcessDiffCheckDisplay(note.text, lang) : note.text}
                             </div>
                         ))}
-                        {round.thinking.map((row) => (
-                            <Fragment key={row.item.id}>
-                                <CodingAgentThinkingTimelineItem
-                                    item={row.item}
-                                    theme={theme}
-                                    lang={lang}
-                                    liveLabel={row.index === lastThinkingIndex ? liveLabel : undefined}
-                                    liveObject={row.index === lastThinkingIndex ? liveObject : undefined}
-                                    durationMs={thoughtDurationMs(items, row.index, visibility.hidden)}
-                                />
-                            </Fragment>
-                        ))}
+                        {/* The round closes with what it did. The line is also
+                            the switch that folds the rows above it. */}
+                        <CodingAgentProcessRoundSummary
+                            summary={summaryText}
+                            open={open}
+                            onToggle={() => toggleRound(round.key)}
+                        />
                     </div>
                 );
             })}

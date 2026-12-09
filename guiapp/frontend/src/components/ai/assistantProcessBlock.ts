@@ -28,20 +28,21 @@ export interface SessionProcessCounts {
 }
 
 /**
- * The purpose of the turn: the first thing the model said.
+ * The model's own words: the goal and the action direction it states.
  *
- * The session agent states what it is about to do before it acts, so that
- * sentence leads the block. The rest of the reply keeps its place under the
- * thinking, so a long answer is not promoted to a headline.
+ * The session agent says what it is about to do before it acts, and keeps
+ * saying where it is while it works. That text leads the block; the tool
+ * markers inside it are taken out, because the calls have their own rows.
  */
-export function sessionProcessPurpose(content: string, calls: AssistantToolCall[] | undefined): string {
+export function sessionProcessText(content: string, calls: AssistantToolCall[] | undefined): string {
     const segments = splitAssistantToolCallContent(content, calls);
+    const parts: string[] = [];
     for (const segment of segments) {
         if (segment.kind !== "text") continue;
         const text = (segment.text || "").trim();
-        if (text) return text;
+        if (text) parts.push(text);
     }
-    return "";
+    return parts.join("\n\n");
 }
 
 /**

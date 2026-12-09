@@ -27912,11 +27912,18 @@ button.tbk-pill {
    replaces the flat list of tool calls: the reader sees what the round did
    first and opens the rows only when they need them. */
 .caps-process-round { margin: 0 0 2px; }
+/* The session agent's block: the model's own words (the goal and the
+   action direction it states) lead, the thinking and the tool calls
+   follow, and a closing line names what the turn did. */
+.mc-session-process-text { margin: 0 0 6px; }
+.mc-session-process-summary { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; color: var(--theme-text-muted, #5b6b80); font-size: 12px; line-height: 1.6; }
+.mc-session-process-summary-icon { display: inline-flex; flex: 0 0 auto; }
 .caps-process-narration { margin: 0; padding: 6px 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
-.caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+.caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 2px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
 .caps-process-round-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .caps-process-round-summary .caps-process-summary-chevron { transform: none; }
-.caps-process-round-summary[aria-expanded="true"] .caps-process-summary-chevron { transform: rotate(90deg); }
+/* The rows sit above the closing line, so an open round folds upward. */
+.caps-process-round-summary[aria-expanded="true"] .caps-process-summary-chevron { transform: rotate(-90deg); }
 .caps-process-round-details { margin: 0; padding: 0; }
 .caps-process-detail { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 26px; color: var(--theme-text-primary, #24364e); }
 .caps-process-detail:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); }

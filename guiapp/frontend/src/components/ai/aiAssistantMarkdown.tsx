@@ -37,7 +37,7 @@ import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
-import { sessionProcessCounts, sessionProcessPurpose, sessionProcessSummaryText } from "./assistantProcessBlock";
+import { sessionProcessCounts, sessionProcessSummaryText, sessionProcessText } from "./assistantProcessBlock";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
 import { ChatTaskCard } from "./ChatTaskCard";
@@ -2008,25 +2008,30 @@ export function renderMessage(
             if (!bodyToolCalls?.length && formattedContent.includes("maclaw-tool:")) {
                 bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();
             }
-            // The session agent's block: the purpose leads, the thinking and
-            // the tool calls follow it, and the turn closes with what it did.
-            // A coding turn has its own trail (rounds, each with an aggregate
-            // line), so this is the ordinary chat's shape only.
+            // The session agent's block: the model's own words lead (the
+            // goal and the action direction it states), the thinking follows,
+            // then the tool calls, and the turn closes with what it did. A
+            // coding turn has its own trail (rounds, each with an aggregate
+            // line), so this is the ordinary chat's shape only. A /btw side
+            // query is a result, not a process.
             const sessionProcess = !collapseReasoningByDefault
                 && !msg.codingTimeline?.length
-                && !!msg.toolCalls?.length;
-            // While the turn runs, the reply is what the model is about to do,
-            // so it leads the block. Once the turn settles the reply is the
-            // answer, and the answer keeps its place under the thinking.
-            const sessionPurpose = sessionProcess && !taskSettled && !isBtwResult
-                ? sessionProcessPurpose(bodyContent, bodyToolCalls)
+                && !!msg.toolCalls?.length
+                && !isBtwResult;
+            // The text the model wrote. While the turn runs it is what the
+            // model is about to do; once the turn settles it is the answer.
+            // It leads the block either way, so the block does not jump when
+            // the turn ends.
+            const sessionText = sessionProcess
+                ? sessionProcessText(bodyContent, bubbleToolCalls)
                 : "";
+            // The calls keep their own place: the newest one is the live
+            // ticker while the turn runs, and a turn that has finished shows
+            // the result summary instead of the rows. The closing line says
+            // how many calls the turn made.
             const sessionSummary = sessionProcess
                 ? sessionProcessSummaryText(sessionProcessCounts(msg.toolCalls), lang)
                 : "";
-            // The purpose line shows that sentence; the body must not show it
-            // a second time.
-            let purposeShown = false;
             return (
                 <div key={msg.id} role="group" data-testid={`assistant-chat-ai-${msg.id}`} aria-label={localizeText(lang, "AI assistant message", "AI 助手消息")} className="aamd-msg-ai">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: `0 4px ${CHAT_SPEAKER_LABEL_GAP}px`, color: t.textMuted, fontSize: 11, lineHeight: 1.2 }}><span className="mc-message-avatar mc-message-avatar--assistant" aria-hidden="true">M</span><span>{assistantSpeakerLabel(lang)}</span></span>
@@ -2086,23 +2091,14 @@ export function renderMessage(
                             </span>
                         )}
                         {screenshotBase64 && renderScreenshotPreview(screenshotBase64, msg.localFilePath, t, lang)}
-                        {/* The purpose of the turn leads the block: the model
-                            says what it is about to do, and the thinking and the
-                            tool calls are the work behind that sentence. */}
-                        {sessionPurpose ? (
-                            <div
-                                data-testid="assistant-process-purpose"
-                                style={{
-                                    margin: "0 0 6px",
-                                    color: t.text,
-                                    fontSize: 13,
-                                    fontWeight: 600,
-                                    lineHeight: 1.6,
-                                    whiteSpace: "pre-wrap",
-                                    overflowWrap: "break-word",
-                                }}
-                            >
-                                {renderContentWithCodeBlocks(sessionPurpose, t)}
+                        {/* The model's own words lead the block: the goal and
+                            the action direction it states. The thinking and the
+                            tool calls are the work behind those sentences. */}
+                        {sessionText ? (
+                            <div className="mc-session-process-text" data-testid="assistant-process-text">
+                                {incrementalContentRenderer
+                                    ? incrementalContentRenderer(sessionText)
+                                    : renderContentWithCodeBlocks(sessionText, t)}
                             </div>
                         ) : null}
                         {/* The thinking panel follows the token stream — open while a
@@ -2170,13 +2166,9 @@ export function renderMessage(
                                         : localizeText(lang, "Completed", "已完成", "已完成")}
                                 </div>
                             )}
-                            {renderAssistantBodyWithToolCalls(bodyContent, bodyToolCalls, t, (segment, isTail) => {
-                                // The purpose line above the thinking already shows
-                                // this sentence; the body shows the rest.
-                                if (!purposeShown && sessionPurpose && segment.trim() === sessionPurpose) {
-                                    purposeShown = true;
-                                    return null;
-                                }
+                            {/* The session block already showed the text and the
+                                calls; the body is for the other shapes. */}
+                            {!sessionProcess && renderAssistantBodyWithToolCalls(bodyContent, bodyToolCalls, t, (segment, isTail) => {
                                 // The incremental cache is keyed to one growing string. A tool
                                 // row splits that string, so a slice would reuse frozen paragraphs
                                 // from the wrong half of the reply.
@@ -2191,19 +2183,8 @@ export function renderMessage(
                         {/* What the turn did. It closes the block, the way the
                             coding trail's aggregate line closes a round. */}
                         {sessionSummary ? (
-                            <div
-                                data-testid="assistant-process-summary"
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 6,
-                                    margin: "6px 0 2px",
-                                    color: t.textMuted,
-                                    fontSize: 12,
-                                    lineHeight: 1.6,
-                                }}
-                            >
-                                <span aria-hidden="true" style={{ display: "inline-flex", flex: "0 0 auto" }}>
+                            <div className="mc-session-process-summary" data-testid="assistant-process-summary">
+                                <span aria-hidden="true" className="mc-session-process-summary-icon">
                                     <CodingAgentProcessIcon kind="brain" />
                                 </span>
                                 <span>{sessionSummary}</span>

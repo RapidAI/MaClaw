@@ -6183,43 +6183,43 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   不被合并（`repeated` 短路已删）、顾问按工具名判定、结果行窗口优先于请求窗口、
   下一轮开始时上一轮自动折叠、git_diff 不计入修改文件数。
 
-## 会话过程块：目标 → 思考 → 工具调用 → 做了啥 (guiapp/frontend)
+## 会话过程块与编码轨迹：目标 → 思考 → 工具 → 汇总 (guiapp/frontend)
 
-普通聊天（会话 agent）的助手气泡，2026-12-09 改成 MCode 的形状：模型先说
-目的（正文里的第一段话），下面挂思考过程和工具调用，回合收尾一行灰字说「做了
-啥」。编码轨迹那套（按模型轮次分组的轨迹）是另一条线，不套这一层。
+会话 agent 与编程 agent 的过程显示统一成同一形状（2026-12-09 定案）：**目标/
+行动方向 → 思考过程 → 工具调用 → 汇总信息**。原来会话气泡把模型自己说的那段话
+压在最下面、思考摆在最上面，编码轨迹则把思考排在工具之后 —— 两者都反了。
 
-- **谁适用**（`aiAssistantMarkdown.tsx` 的 `sessionProcess`）：普通聊天（`
-  collapseReasoningByDefault` 为假，也就是 `isPureCodingEnvironment` 为假的普
-  通会话）、没有编码轨迹、这一回合带工具调用。**没有工具调用的普通聊天回复保
-  持原样** —— 否则每条回答都变成加粗标题。
+- **会话 agent 的块**（`aiAssistantMarkdown.tsx` 的 `sessionProcess`）：普通聊天
+  （`collapseReasoningByDefault` 为假）、没有编码轨迹、这一回合带工具调用，
+  且不是 `/btw` 旁问结果。没有工具调用的普通聊天回复保持原样。
+- **模型自己说的整段话提到顶部**（`sessionProcessText`）：进行中是目标与行动
+  方向，落定后是最终答案 —— **两者都在顶部**，回合结束时不跳动。工具标记
+  `<!--maclaw-tool:ID-->` 从文字里摘掉，调用另有自己的位置。
 - **正文只算一次**：正文计算（`preparedReplyBody` / `displayedReply` /
-  `bubbleToolCalls` / `bodyContent` / `isBtwResult`）从正文 IIFE **提升到 JSX
-  之前**，目标行、思考面板、正文、汇总行读同一份分段结果；两处各自分段会把目
-  的句切两次。
-- **目的句只取第一段文字**（`sessionProcessPurpose`）：
-  `splitAssistantToolCallContent` 之后的第一个非空文本段；工具标记
-  `<!--maclaw-tool:ID-->` 不算文字。
-- **目的行只在进行中的回合出现**（`!taskSettled`）：那时正文是模型接下来要
-  做的事；落定后正文是**答案**，答案留在思考下面，不当标题。`/btw` 旁问结果
-  不参与。
-- **目的句只出现一次**：正文渲染回调比对同一句，命中就跳过（`purposeShown`，
-  比对用 `segment.trim() === sessionPurpose`）。
-- **汇总行取 `msg.toolCalls`**（不是展示用的那批）：文件按路径去重（同一文件
-  读三次算一个「查看的文件」），桶与编码轨迹一致（查看 / 修改 / 执行 / 搜索 /
-  其他）。文案走 `localizeText`，中文形如「工具调用 3 次, 查看 2 个文件, 修改 1
-  个文件, 执行 1 条命令」。
-- **汇总行不做成可折叠**：`renderMessage` 是渲染函数不是组件，用不了 hooks。
-  只做一行灰字（脑图标 + 文案），跟编码轨迹的聚合行同一套视觉。
-- **落定后工具行仍然丢弃**（旧口径：只留结果摘要）：汇总行补上了「做了多少」
-  的缺口，所以落定回合也带汇总行。
+  `bubbleToolCalls` / `bodyContent` / `isBtwResult`）提到 JSX 之前，顶部文本块、
+  思考面板、实时条、汇总行读同一份结果。测试锚点：顶部文本块
+  `assistant-process-text`、汇总行 `assistant-process-summary`。
+- **工具调用的位置不动**（既有规则）：进行中只有当前这一次调用是实时条
+  （`assistant-tool-flip`），回合结束后由结果摘要与产出物取代调用行 ——
+  **汇总行补上「做了多少」的缺口**，不改这两条。
+- **汇总行**：取 `msg.toolCalls`，文件按路径去重，桶与编码轨迹一致；中文形如
+  「工具调用 3 次, 查看 2 个文件, 修改 1 个文件, 执行 1 条命令」。
+- **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
+  **汇总行收尾**。汇总行从轮次顶部移到了轮次末尾，它同时是展开/收起的开关，
+  展开时箭头朝上（`rotate(-90deg)`）。
+- **样式走 CSS 类，不走内联 style**：`check-css-discipline.mjs` 的 TSX 内联
+  style 预算已到上限，新增样式一律进
+  `src/styles/partials/90-im-channels-markdown.css`，并用
+  `node scripts/assemble-app-css.mjs` 装配回 `src/App.css`（有 vitest 守卫
+  校验两者同步）。
 - **主面板与远端面共用 `renderMessage`**（`remoteAssistantChatNodes.tsx`），改
   一处两处都生效。
 - **预览页**：`guiapp/frontend/thinking-process-preview.html` +
-  `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色），新增
-  「会话 agent：目标 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合）。
+  `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色），含
+  「会话 agent：文本 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合）。
   JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
   `Unterminated string constant`。
-- **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（目的句
-  取法、计数去重、汇总文案、进行中回合的 DOM 顺序、落定回合只留回答 + 汇总、
-  普通聊天不受影响）。
+- **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（文本
+  提取、计数去重、汇总文案、进行中与落定的 DOM 顺序、普通聊天不受影响）、
+  `src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx`（轮内
+  目的 → 思考 → 工具 → 汇总）。
