@@ -203,8 +203,30 @@ type entryResolveRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
 }
 
+type entryResolveHub struct {
+	HubID     string `json:"hub_id"`
+	RouteKind string `json:"route_kind,omitempty"`
+}
+
 type entryResolveResponse struct {
-	DefaultHubID string `json:"default_hub_id"`
+	DefaultHubID string            `json:"default_hub_id"`
+	Hubs         []entryResolveHub `json:"hubs,omitempty"`
+}
+
+// routeKindForHub returns the route kind HubCenter reported for the resolved
+// Hub. "public_fallback" means the identity has no explicit route and the Hub
+// is only the registration fallback; it is not an ownership claim.
+func (r entryResolveResponse) routeKindForHub(hubID string) string {
+	hubID = strings.TrimSpace(hubID)
+	if hubID == "" {
+		return ""
+	}
+	for _, hub := range r.Hubs {
+		if strings.TrimSpace(hub.HubID) == hubID {
+			return strings.TrimSpace(hub.RouteKind)
+		}
+	}
+	return ""
 }
 
 // EntryHubView is one hub center says an account can sign in to.
@@ -2319,6 +2341,15 @@ func (s *Service) AllowsUserRoute(ctx context.Context, email string, tenantIDOpt
 		}
 		targetHubID := strings.TrimSpace(resolved.DefaultHubID)
 		if targetHubID == "" || targetHubID == strings.TrimSpace(record.HubID) {
+			return true, targetHubID, nil
+		}
+		// A public fallback is hub discovery, not ownership: a phone identity
+		// with no explicit route is only being pointed at the official signup
+		// Hub. The Hub the client actually contacted may enroll it — its own
+		// self-enroll policy still applies — and the verified phone rewrites
+		// the route to that Hub. An explicit route to another Hub stays
+		// rejected; an invitation code bypasses this check in the SMS handler.
+		if isPhoneRouteIdentity(email) && strings.EqualFold(resolved.routeKindForHub(targetHubID), "public_fallback") {
 			return true, targetHubID, nil
 		}
 		return false, targetHubID, nil

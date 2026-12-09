@@ -968,6 +968,12 @@ func ListUsersHandler(identity *auth.IdentityService, system store.SystemSetting
 		out := make([]BoundUserView, 0, len(items))
 		seenUsers := make(map[string]struct{}, len(items))
 		virtualEmailCache := map[string]map[string]struct{}{}
+		// The LLM service registry is one multi-MB JSON row. Resolving a
+		// user's service status used to reload and re-parse that row once per
+		// user, so a list of a few hundred bound users read and parsed
+		// hundreds of megabytes on every page load. Load it once per tenant
+		// and resolve every user of that tenant against the same snapshot.
+		registryByTenant := map[string]*llmservice.Registry{}
 		for _, user := range items {
 			if user == nil {
 				continue
@@ -1010,8 +1016,29 @@ func ListUsersHandler(identity *auth.IdentityService, system store.SystemSetting
 			}
 			var serviceStatus *llmservice.ServiceStatus
 			if system != nil {
-				tenantSystem := ScopedSystemSettingsForTenant(tenantID, system)
-				serviceStatus, _ = llmservice.ResolveServiceStatusForUserID(r.Context(), tenantSystem, securitySvc, user.ID, user.Email, externalLLMBaseURL(r))
+				reg, ok := registryByTenant[tenantID]
+				if !ok {
+					tenantSystem := ScopedSystemSettingsForTenant(tenantID, system)
+					loaded, loadErr := loadCachedLLMServiceRegistry(r.Context(), tenantSystem)
+					if loadErr != nil {
+						// A failed load must not be memoized for the tenant:
+						// caching it would strip the service status from every
+						// user of this tenant for the rest of the request. The
+						// next user retries the load, the way the per-user
+						// load this replaced did.
+						log.Printf("[admin/users] load service registry failed (tenant=%s): %v", tenantID, loadErr)
+					} else {
+						reg = loaded
+						registryByTenant[tenantID] = reg
+					}
+				}
+				if reg != nil {
+					status, _, statusErr := llmservice.ResolveStatusFromRegistryForUser(r.Context(), reg, securitySvc, user.ID, user.Email, externalLLMBaseURL(r))
+					if statusErr != nil {
+						log.Printf("[admin/users] resolve service status failed (tenant=%s user=%s): %v", tenantID, user.ID, statusErr)
+					}
+					serviceStatus = status
+				}
 			}
 			var referral *BoundUserReferralView
 			if item := referralItem; hasVisibleReferral {

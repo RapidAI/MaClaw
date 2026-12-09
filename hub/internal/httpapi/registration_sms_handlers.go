@@ -139,7 +139,7 @@ func registrationSMSSendCodeHandler(identity *auth.IdentityService, system store
 		business := registrationSMSBusinessRegister
 		if existingUser != nil {
 			business = registrationSMSBusinessVerifyBoundPhone
-		} else if err := ensurePhoneIdentityCanRegister(r.Context(), identity, tenantID, phoneIdentity, currentUser); err != nil {
+		} else if err := ensurePhoneIdentityCanRegister(r.Context(), identity, tenantID, phoneIdentity, req.InvitationCode, currentUser); err != nil {
 			code := registrationPhoneRejectCode(err)
 			log.Printf("[onboarding-sms] send_code_rejected phone=%s account=%s tenant_id=%s code=%s stored_method=%s err=%v elapsed=%s", phoneLog, registrationAccountLogIdentity(phoneIdentity), tenantID, code, storedMethod, err, time.Since(startedAt))
 			writePhoneRegistrationLookupError(w, err)
@@ -268,7 +268,7 @@ func registrationSMSVerifyAndStartHandler(identity *auth.IdentityService, system
 			return
 		}
 		if existingUser == nil {
-			if err := ensurePhoneIdentityCanRegister(r.Context(), identity, tenantID, phoneIdentity, currentUser); err != nil {
+			if err := ensurePhoneIdentityCanRegister(r.Context(), identity, tenantID, phoneIdentity, req.InvitationCode, currentUser); err != nil {
 				code := registrationPhoneRejectCode(err)
 				log.Printf("[onboarding-sms] verify_rejected phone=%s account=%s tenant_id=%s code=%s stored_method=%s err=%v elapsed=%s", phoneLog, registrationAccountLogIdentity(phoneIdentity), tenantID, code, storedMethod, err, time.Since(startedAt))
 				writePhoneRegistrationLookupError(w, err)
@@ -654,7 +654,7 @@ func canClaimPhoneIdentityForCurrentUser(existing, currentUser *store.User, phon
 	return isClaimablePhoneIdentityUser(existing, phoneIdentity)
 }
 
-func ensurePhoneIdentityCanRegister(ctx context.Context, identity *auth.IdentityService, tenantID, phoneIdentity string, currentUser *store.User) error {
+func ensurePhoneIdentityCanRegister(ctx context.Context, identity *auth.IdentityService, tenantID, phoneIdentity, invitationCode string, currentUser *store.User) error {
 	if identity == nil {
 		return nil
 	}
@@ -670,6 +670,17 @@ func ensurePhoneIdentityCanRegister(ctx context.Context, identity *auth.Identity
 			return nil
 		}
 	}
+	// A code this Hub can honor is an explicit placement and overrides the
+	// HubCenter route check, exactly like email enrollment. The lookup does
+	// not consume the code: StartEnrollment validates and consumes it, then
+	// rewrites the route to this Hub.
+	admitted, err := phoneInvitationAdmitted(ctx, identity, tenantID, phoneIdentity, invitationCode)
+	if err != nil {
+		return errPhoneRegistrationLookup{err: err}
+	}
+	if admitted {
+		return nil
+	}
 	if err := identity.CanRegisterUserRoute(auth.WithTenant(ctx, tenantID), phoneIdentity); err != nil {
 		if errors.Is(err, auth.ErrRoutedToAnotherHub) {
 			return errPhoneAlreadyRegistered{}
@@ -677,6 +688,21 @@ func ensurePhoneIdentityCanRegister(ctx context.Context, identity *auth.Identity
 		return errPhoneRegistrationRouteCheck{err: err}
 	}
 	return nil
+}
+
+// phoneInvitationAdmitted reports whether the invitation code is usable on
+// this Hub for the phone identity. It mirrors the email enrollment rule: an
+// admitted code is the placement, so a stale or missing center route must not
+// reject it.
+func phoneInvitationAdmitted(ctx context.Context, identity *auth.IdentityService, tenantID, phoneIdentity, code string) (bool, error) {
+	if identity == nil || strings.TrimSpace(code) == "" {
+		return false, nil
+	}
+	_, admitted, err := identity.ResolveInvitationPlacement(auth.WithTenant(ctx, tenantID), tenantID, code, phoneIdentity)
+	if err != nil {
+		return false, err
+	}
+	return admitted, nil
 }
 
 type errPhoneAlreadyRegistered struct{}
