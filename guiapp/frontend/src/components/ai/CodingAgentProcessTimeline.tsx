@@ -197,11 +197,11 @@ function CodingAgentProcessRoundSummary({
                 <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
             </span>
             <span className="caps-process-round-summary-text">{summary}</span>
-            {open ? (
-                <span className="caps-process-summary-chevron" aria-hidden="true">
-                    <CodingAgentProcessChevron />
-                </span>
-            ) : null}
+            {/* The chevron is the affordance: the closing line is also the
+                switch that opens the rows, so it shows one either way. */}
+            <span className="caps-process-summary-chevron" aria-hidden="true">
+                <CodingAgentProcessChevron />
+            </span>
         </button>
     );
 }

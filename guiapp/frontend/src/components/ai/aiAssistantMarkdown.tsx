@@ -37,7 +37,7 @@ import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
-import { sessionProcessCounts, sessionProcessSummaryText, sessionProcessText } from "./assistantProcessBlock";
+import { sessionProcessCounts, sessionProcessSummaryText, sessionProcessText, sessionProcessTextParts } from "./assistantProcessBlock";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
 import { ChatTaskCard } from "./ChatTaskCard";
@@ -2025,6 +2025,16 @@ export function renderMessage(
             const sessionText = sessionProcess
                 ? sessionProcessText(bodyContent, bubbleToolCalls)
                 : "";
+            // The words, split by the job they do. While the turn runs the
+            // first paragraph is the goal and the action direction the
+            // model states; the paragraphs after it are the progress it
+            // reports. A settled turn has no goal line: its text is the
+            // answer, so the whole block stays body text.
+            const sessionParts = sessionProcess
+                ? sessionProcessTextParts(sessionText)
+                : { goal: "", rest: "" };
+            const sessionGoalText = taskSettled ? "" : sessionParts.goal;
+            const sessionBodyText = taskSettled ? sessionText : sessionParts.rest;
             // The calls keep their own place: the newest one is the live
             // ticker while the turn runs, and a turn that has finished shows
             // the result summary instead of the rows. The closing line says
@@ -2096,9 +2106,24 @@ export function renderMessage(
                             tool calls are the work behind those sentences. */}
                         {sessionText ? (
                             <div className="mc-session-process-text" data-testid="assistant-process-text">
-                                {incrementalContentRenderer
-                                    ? incrementalContentRenderer(sessionText)
-                                    : renderContentWithCodeBlocks(sessionText, t)}
+                                {/* The goal line leads: the same weight the
+                                    coding trail gives its purpose line. */}
+                                {sessionGoalText ? (
+                                    <div className="mc-session-process-goal" data-testid="assistant-process-goal">
+                                        {renderContentWithCodeBlocks(sessionGoalText, t)}
+                                    </div>
+                                ) : null}
+                                {/* The rest is what follows the goal. It keeps
+                                    the streaming renderer, which only ever sees
+                                    a growing tail — the goal line is parsed on
+                                    its own, so the cache stays one string. */}
+                                {sessionBodyText ? (
+                                    <div className="mc-session-process-body" data-testid="assistant-process-body">
+                                        {incrementalContentRenderer && !taskSettled
+                                            ? incrementalContentRenderer(sessionBodyText)
+                                            : renderContentWithCodeBlocks(sessionBodyText, t)}
+                                    </div>
+                                ) : null}
                             </div>
                         ) : null}
                         {/* The thinking panel follows the token stream — open while a

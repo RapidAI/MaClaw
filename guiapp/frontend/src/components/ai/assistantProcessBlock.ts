@@ -47,6 +47,50 @@ export function sessionProcessText(content: string, calls: AssistantToolCall[] |
 }
 
 /**
+ * The model's words, split by the job they do.
+ *
+ * While the turn runs the first paragraph is the goal and the action
+ * direction the model states; the paragraphs after it are the progress it
+ * reports while it works. A settled turn has no goal line: its text is the
+ * answer.
+ *
+ * A fenced code block is never split. A blank line inside one is source,
+ * not a paragraph break, so the cut waits for the fence to close.
+ */
+export interface SessionProcessTextParts {
+    /** The first paragraph: the goal the model states. */
+    goal: string;
+    /** Everything after the goal, in order. */
+    rest: string;
+}
+
+export function sessionProcessTextParts(text: string): SessionProcessTextParts {
+    const trimmed = (text || "").trim();
+    if (!trimmed) return { goal: "", rest: "" };
+    const lines = trimmed.split("\n");
+    let fence = "";
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index].trim();
+        if (fence) {
+            if (line.startsWith(fence)) fence = "";
+            continue;
+        }
+        if (line.startsWith("```") || line.startsWith("~~~")) {
+            fence = line.slice(0, 3);
+            continue;
+        }
+        if (!line) {
+            return {
+                goal: lines.slice(0, index).join("\n").trim(),
+                rest: lines.slice(index + 1).join("\n").trim(),
+            };
+        }
+    }
+    // One paragraph: the whole text is the goal.
+    return { goal: trimmed, rest: "" };
+}
+
+/**
  * The file a call touched, when the call names one.
  *
  * A call carries its arguments as text: a JSON blob with the path under one

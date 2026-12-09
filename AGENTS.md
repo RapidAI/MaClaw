@@ -6263,8 +6263,17 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **样式走 CSS 类，不走内联 style**：`check-css-discipline.mjs` 的 TSX 内联
   style 预算已到上限，新增样式一律进
   `src/styles/partials/90-im-channels-markdown.css`，并用
-  `node scripts/assemble-app-css.mjs` 装配回 `src/App.css`（有 vitest 守卫
-  校验两者同步）。
+  `node scripts/assemble-app-css.mjs` 装配回 `src/App.css`。**prebuild 会
+  重新装配**（它会静默改写 `App.css`）；`scripts/verify-app-css-baseline.mjs`
+  能自查漂移，但它**不在 prebuild 里、也不是 vitest 守卫** —— 别把它当守卫用。
+- **目标行与正文分层**（`sessionProcessTextParts`）：进行中的回合，模型说的
+  第一段是目标/行动方向，单独一行（`.mc-session-process-goal`，加粗、**跟随
+  气泡自己的字号**，别定死 px —— 定死会比正文小，看着像脚注）；后面的段落是
+  进展，走正文样式。回合落定后整段是答案，只走正文样式、没有目标行。代码围栏
+  里的空行不算分段。目标行走普通渲染，**正文（增长的尾巴）才交给增量渲染
+  器** —— 一个冻结缓存只认一条增长的字符串，拆成两段喂会把缓存打散。
+- **折叠态也有箭头**：编码轨迹每轮的汇总行同时是展开开关，折叠时也画箭头
+  （朝下；展开时朝上），否则读者不知道那一行可以点。
 - **主面板与远端面共用 `renderMessage`**（`remoteAssistantChatNodes.tsx`），改
   一处两处都生效。
 - **预览页**：`guiapp/frontend/thinking-process-preview.html` +
@@ -6273,6 +6282,7 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
   `Unterminated string constant`。
 - **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（文本
-  提取、计数去重、汇总文案、进行中与落定的 DOM 顺序、普通聊天不受影响）、
+  提取、目标行/正文分段、计数去重、汇总文案、进行中与落定的 DOM 顺序、流式
+  增长不出现陈旧文本、普通聊天不受影响）、
   `src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx`（轮内
-  目的 → 思考 → 工具 → 汇总）。
+  目的 → 思考 → 工具 → 汇总，折叠态的箭头）。

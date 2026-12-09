@@ -7,7 +7,9 @@ import {
     sessionProcessCounts,
     sessionProcessSummaryText,
     sessionProcessText,
+    sessionProcessTextParts,
 } from "../assistantProcessBlock";
+import { bindStreamingMarkdown, createIncrementalRenderState } from "../IncrementalMarkdownRenderer";
 import type { AssistantToolCall } from "../assistantToolCall";
 import type { ChatMessage } from "../useAIAssistant";
 
@@ -29,6 +31,21 @@ describe("session process block", () => {
         // the progress it reports while it works.
         expect(sessionProcessText(`先做一次实测。\n\n${marker("bash-1")}\n\n再解释原因。`, calls))
             .toBe("先做一次实测。\n\n再解释原因。");
+    });
+
+    it("splits the words into the goal line and the progress after it", () => {
+        expect(sessionProcessTextParts("先做一次实测。\n\n再解释原因。"))
+            .toEqual({ goal: "先做一次实测。", rest: "再解释原因。" });
+        expect(sessionProcessTextParts("只有一段。"))
+            .toEqual({ goal: "只有一段。", rest: "" });
+        expect(sessionProcessTextParts(""))
+            .toEqual({ goal: "", rest: "" });
+        // A blank line inside a code fence is source, not a paragraph break:
+        // the cut waits for the fence to close.
+        expect(sessionProcessTextParts("```bash\n\necho hi\n```"))
+            .toEqual({ goal: "```bash\n\necho hi\n```", rest: "" });
+        expect(sessionProcessTextParts("```bash\n\necho hi\n```\n\n收尾。"))
+            .toEqual({ goal: "```bash\n\necho hi\n```", rest: "收尾。" });
     });
 
     it("counts what the turn did, with files counted once", () => {
@@ -92,6 +109,12 @@ describe("session process block", () => {
         const summary = screen.getByTestId("assistant-process-summary");
 
         expect(text.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
+        // While the turn runs the first paragraph is the goal line: the
+        // purpose the model states, carried like the coding trail's.
+        const goal = screen.getByTestId("assistant-process-goal");
+        expect(goal.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
+        // One paragraph is all goal, so there is no progress block under it.
+        expect(screen.queryByTestId("assistant-process-body")).toBeNull();
         // The model's words lead, the thinking and the tool call follow them,
         // and the turn closes with what it did.
         expect(text.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -102,6 +125,42 @@ describe("session process block", () => {
         // The words are shown once: the block's text owns that sentence.
         const all = container.textContent || "";
         expect(all.split("先在本机做一次连通性和 DNS 实测").length - 1).toBe(1);
+    });
+
+    it("leads with the goal line and keeps the progress below it", () => {
+        const msg: ChatMessage = {
+            id: "session-live-2",
+            role: "assistant",
+            content: `${marker("bash-1")}\n\n先做一次连通性实测。\n\n实测结果指向 DNS 污染。`,
+            reasoning: "先看解析。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        // The first paragraph is the goal, the rest is the progress it
+        // reports while it works.
+        const goal = screen.getByTestId("assistant-process-goal");
+        const body = screen.getByTestId("assistant-process-body");
+        expect(goal.textContent || "").toContain("先做一次连通性实测");
+        expect(goal.textContent || "").not.toContain("DNS 污染");
+        expect(body.textContent || "").toContain("实测结果指向 DNS 污染");
+        expect(goal.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("puts the settled answer on top and closes the turn with the summary", () => {
@@ -140,6 +199,10 @@ describe("session process block", () => {
         const reasoning = screen.getByTestId("assistant-reasoning-panel");
         const summary = screen.getByTestId("assistant-process-summary");
         expect(text.textContent || "").toContain("排查完成");
+        // A settled turn is an answer, not a goal: the whole text is body
+        // text and no goal line is drawn.
+        expect(screen.queryByTestId("assistant-process-goal")).toBeNull();
+        expect(screen.getByTestId("assistant-process-body").textContent || "").toContain("排查完成");
         expect(text.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(reasoning.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         // The closing line says how many calls the turn made.
@@ -180,6 +243,56 @@ describe("session process block", () => {
         expect(screen.queryByTestId("assistant-process-text")).toBeNull();
         expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
         expect(screen.getAllByText("旁路查询正文。").length).toBeGreaterThan(0);
+    });
+
+    it("keeps the growing text fresh while the turn runs", () => {
+        const state = { messageId: "", state: createIncrementalRenderState() };
+        const progress = Array.from(
+            { length: 30 },
+            (_, index) => `进展段落 ${index}：把这一轮的结论写清楚。`,
+        ).join("\n\n");
+        const frame = (content: string) => {
+            const msg: ChatMessage = {
+                id: "session-live",
+                role: "assistant",
+                content,
+                reasoning: "先确认目标。",
+                toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+                timestamp: Date.now(),
+            };
+            return render(<div>{renderMessage(
+                msg,
+                vi.fn(),
+                lightTheme,
+                true,
+                "Saved file",
+                "zh-Hans",
+                true,
+                bindStreamingMarkdown(state, msg.id, lightTheme),
+                undefined,
+                false,
+                undefined,
+                undefined,
+                undefined,
+                true,
+            )}</div>);
+        };
+
+        const first = frame(`先做一次实测。\n\n${progress}`);
+        expect(first.container.textContent || "").toContain("进展段落 0");
+        expect(first.container.textContent || "").toContain("进展段落 29");
+        first.unmount();
+
+        // The next frame grows the body. The tail that just arrived has to
+        // show up, and the paragraphs the renderer froze must stay.
+        const second = frame(`先做一次实测。\n\n${progress}\n\n新增的一段进展。`);
+        const body = second.container.textContent || "";
+        expect(body).toContain("新增的一段进展。");
+        expect(body).toContain("进展段落 0");
+        expect(body).toContain("进展段落 29");
+        // The goal is drawn once, on its own line.
+        expect(second.container.querySelectorAll("[data-testid='assistant-process-goal']").length).toBe(1);
+        expect(second.container.querySelectorAll("[data-testid='assistant-process-body']").length).toBe(1);
     });
 
     it("leaves an ordinary chat reply alone", () => {
