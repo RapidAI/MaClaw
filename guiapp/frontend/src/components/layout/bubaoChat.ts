@@ -62,6 +62,10 @@ export interface BubaoChatMessage {
     /** 措辞还没定稿：模型正在改写这句话。定稿前不播报，免得声音和
      * 屏幕上的字对不上。 */
     composing?: boolean;
+    /** 本次运行里从存档水合回来的历史：不是新到的，语音不播 —— 刚打开
+     * 程序时盖子先挂载、存档后到，播报指针吃不到它们，得靠这个标记挡。
+     * 落盘时剥掉：存档里不带它，下次装载重新打。 */
+    fromArchive?: boolean;
 }
 
 /** 活窗口保留的消息条数（与 agent 面板 CONVERSATION_VIEW_HOT_MESSAGES 同量级）。 */
@@ -185,8 +189,10 @@ export function hydrateBubaoChatFromBackend(): void {
                     archived = [];
                     cleared = true;
                 } else {
-                    messages = (state.messages || []).map((row) => ({ ...row }));
-                    archived = (state.archived || []).map((row) => ({ ...row }));
+                    // 水合回来的都是历史：本轮不朗读，只播新到的（工作台的
+                    // 播报指针在挂载时初始化，吃不到后到的存档行）。
+                    messages = (state.messages || []).map((row) => ({ ...row, fromArchive: true }));
+                    archived = (state.archived || []).map((row) => ({ ...row, fromArchive: true }));
                     cleared = !!state.cleared;
                     // 与水合期消息撞号的存档行重编号：本轮的新会话 seq 从 1
                     // 起数，存档的 id 也是从 1 起数的 —— 不重编号就会出现
@@ -241,12 +247,14 @@ async function persistBubaoChatNow(): Promise<void> {
 }
 
 /** 当前内存状态的落盘快照。composing 剥掉：那是「改写在途」的临时状态，
- * 重启后没有改写在进行，宿主那句当定稿。 */
+ * 重启后没有改写在进行，宿主那句当定稿。fromArchive 也剥掉：它是「这次
+ * 运行里算不算历史」的临时标记，存档里不带它，下次装载重新打。 */
 function snapshotBubaoChat(): BubaoChatPersistedState {
     const strip = (row: BubaoChatMessage): BubaoChatMessage => {
-        if (!row.composing) return row;
+        if (!row.composing && !row.fromArchive) return row;
         const rest = { ...row };
-        delete rest.composing;
+        if (row.composing) delete rest.composing;
+        if (row.fromArchive) delete rest.fromArchive;
         return rest;
     };
     return {

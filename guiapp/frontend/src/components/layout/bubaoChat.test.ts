@@ -183,6 +183,34 @@ describe('bubaoChat 存档', () => {
         expect(Object.keys(payload)).toContain('lastSeq');
     });
 
+    it('水合回来的行带 fromArchive，本轮新追加的不带，落盘时剥掉', async () => {
+        const saved: BubaoChatPersistedState[] = [];
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [
+                    { role: 'user', text: '上次的问题', id: 1 },
+                    { role: 'assistant', text: '上次的回答', id: 2 },
+                ],
+                archived: [{ role: 'assistant', text: '更早的一句', id: 3 }],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 2,
+            }),
+            save: async (state) => { saved.push(state); },
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(2));
+        // 水合回来的都是历史：本轮不朗读（工作台的播报按这个标记跳过）。
+        expect(getBubaoChatMessages().every((row) => row.fromArchive)).toBe(true);
+        expect(getBubaoArchivedMessages().every((row) => row.fromArchive)).toBe(true);
+        // 本轮新到的不是历史，照常播报。
+        appendBubaoChatMessage('assistant', '本轮新到的回答');
+        expect(getBubaoChatMessages().at(-1)?.fromArchive).toBeUndefined();
+        // 落盘剥掉标记：存档里不带它，下次装载重新打。
+        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+        expect(JSON.stringify(saved.at(-1))).not.toContain('fromArchive');
+    });
+
     it('内容没变就不重复写盘', async () => {
         const saved: BubaoChatPersistedState[] = [];
         setBubaoChatPersistBridgeForTests({

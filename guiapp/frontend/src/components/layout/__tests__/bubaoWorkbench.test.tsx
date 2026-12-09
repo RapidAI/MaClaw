@@ -13,7 +13,7 @@ import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFil
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
-import { appendBubaoChatMessage, getBubaoChatMessages, resetBubaoChatForTests, BUBAO_CHAT_HOT_MESSAGES } from '../bubaoChat';
+import { appendBubaoChatMessage, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { resetBubaoUnreadForTests } from '../bubaoUnread';
@@ -1677,6 +1677,40 @@ describe('布宝工作台', () => {
         sendDraft('帮我查一下北京天气');
         await settleTurn();
         expect(speakBubaoMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('刚打开程序：水合回来的历史不朗读，本轮新到的才播', async () => {
+        // 存档比挂载后到（LoadBubaoChatState 是异步的）：盖子先挂上，播报
+        // 指针初始化时 store 还是空的 —— 历史行靠 fromArchive 标记挡住，
+        // 否则刚打开程序就把上次的对话从头念一遍。
+        let release: (state: BubaoChatPersistedState) => void = () => {};
+        setBubaoChatPersistBridgeForTests({
+            load: () => new Promise<BubaoChatPersistedState>((resolve) => { release = resolve; }),
+            save: async () => {},
+        });
+        try {
+            renderDesk({ defaultOpen: true });
+            release({
+                messages: [
+                    { role: 'user', text: '上次的问题', id: 1 },
+                    { role: 'assistant', text: '上次的回答，不要再念一遍', id: 2 },
+                ],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 2,
+            });
+            await vi.waitFor(() => expect(replyText()).toContain('上次的回答，不要再念一遍'));
+            await settleTurn();
+            expect(speakBubaoMessageMock).not.toHaveBeenCalled();
+            // 本轮新到的照常播。
+            sendDraft('帮我查一下北京天气');
+            await settleTurn();
+            expect(speakBubaoMessageMock).toHaveBeenCalledTimes(1);
+        } finally {
+            // 存取通道是模块级状态：还回去，别让后面的用例读到这份存档。
+            setBubaoChatPersistBridgeForTests(null);
+        }
     });
 
     it('shows 布偶娘 while working and restores the saved pet without persisting it', async () => {
