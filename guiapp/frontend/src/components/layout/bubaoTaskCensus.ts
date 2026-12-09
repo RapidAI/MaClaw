@@ -23,6 +23,7 @@ import {
     catalogTaskLooksFailed,
     catalogTaskLooksFinished,
     getStewardTasks,
+    stewardCensusRowHit,
     stewardListHit,
     type StewardCensusNames,
     type StewardTask,
@@ -140,7 +141,7 @@ export function bubaoTaskCensus(
     const scoped = topic
         ? order.filter((key) => {
             const entry = counted.get(key);
-            return entry ? stewardListHit(topic, entry.title) : false;
+            return entry ? stewardCensusRowHit(topic, entry.title) : false;
         })
         : order;
     const names = emptyNames();

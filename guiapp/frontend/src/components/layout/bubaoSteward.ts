@@ -1801,6 +1801,13 @@ export interface StewardCensusAsk {
     topic: string;
 }
 
+/**
+ * 形容词一样的状态词：它后面还粘着别的话时，那不是限定词
+ * （「异常排查」是一件事的名字，不是「异常」+「排查」）。状态短语
+ * （「在跑」「已完成」）像「的」一样修饰后面的名词，没有「的」也能剥。
+ */
+const CENSUS_FACET_ADJECTIVES = new Set(['异常', '失败', '出错', '报错']);
+
 /** 剥掉状态限定词之后剩下的零碎字：这些不是话题。 */
 const CENSUS_TOPIC_FILLER = /^(已经|已|确认|状态|不对|了|着|呢|吗|吧|的|在|正|还|都|一共|总共|而已|情况|进度|事情)$/;
 
@@ -1825,7 +1832,13 @@ function censusFacetEdge(
                     .replace(/^的/u, '')
                     .replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '')
                     .trim();
-                if (rest && !rest.startsWith('的') && core && !CENSUS_TOPIC_FILLER.test(core)) continue;
+                const qualifier =
+                    !rest ||
+                    rest.startsWith('的') ||
+                    !core ||
+                    CENSUS_TOPIC_FILLER.test(core) ||
+                    !CENSUS_FACET_ADJECTIVES.has(word);
+                if (!qualifier) continue;
             }
             return { word, facet, rest };
         }
@@ -1882,6 +1895,19 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
         return { question: facet, topic: '' };
     }
     return { question: facet, topic: body };
+}
+
+/**
+ * 件数问句认领哪一行：话题对得上的那些。
+ *
+ * 问句垃圾行（「游戏开发得怎么样了？」）不算一件活 —— 它退出所有匹配
+ * （与状态问句同一把尺子），否则「有几个开发任务？」会把一条问句数进去。
+ */
+export function stewardCensusRowHit(topic: string, title: string): boolean {
+    const trimmed = (title || '').trim();
+    if (!trimmed) return false;
+    if (rowNameIsProgressQuestion(trimmed)) return false;
+    return stewardListHit(topic, trimmed);
 }
 
 /** 件数问句问的是哪一类事（「有几个开发任务？」→ 开发）。 */

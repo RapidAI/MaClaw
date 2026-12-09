@@ -20,6 +20,7 @@ import {
     stewardCensusAsk,
     stewardCensusQuestion,
     stewardCensusReply,
+    stewardCensusRowHit,
     stewardCensusTopic,
     stewardReplyIsComposable,
     type StewardTask,
@@ -228,6 +229,29 @@ describe('管理类问句（板面普查）', () => {
         expect(stewardCensusAsk('现在有几个运行中的任务?')).toEqual({ question: 'running', topic: '' });
         expect(stewardCensusTopic('有几个开发任务?')).toBe('开发');
         expect(stewardCensusTopic('几个任务?')).toBe('');
+    });
+
+    it('限定词没有「的」也要剥：「在跑开发任务」问的是跑着的开发活', () => {
+        // 状态短语像「的」一样修饰后面的名词，没有「的」也得剥下来 ——
+        // 剥错了话题就是「在跑开发」，数出来是「一件都没有」。
+        expect(stewardCensusAsk('有几个在跑开发任务?')).toEqual({ question: 'running', topic: '开发' });
+    });
+
+    it('问句垃圾行不算一件活：它不进件数', () => {
+        // 老版本把「游戏开发得怎么样了？」当新活开出来的一条。它不是一件活，
+        // 不能被「有几个开发任务」数进去。
+        const questionRow: TaskManagementItem = {
+            id: 'q1',
+            name: '游戏开发得怎么样了？',
+            project_path: 'D:/tasks/q1',
+        };
+        expect(stewardCensusRowHit('开发', '游戏开发得怎么样了？')).toBe(false);
+        expect(stewardCensusRowHit('开发', '开发一个c++')).toBe(true);
+        expect(bubaoTaskCensus([doneTask, questionRow], [], [], '开发').total).toBe(1);
+    });
+
+    it('状态不对那一面也算异常', () => {
+        expect(stewardCensusQuestion('有几个状态不对的任务?')).toBe('flagged');
     });
 
     it('话题自己带着状态词：那是话题，不是问哪一面', () => {

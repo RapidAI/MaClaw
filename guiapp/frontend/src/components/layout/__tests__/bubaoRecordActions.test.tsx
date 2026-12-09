@@ -394,6 +394,18 @@ describe('布宝工作台 任务记录行的动作', () => {
         expect(screen.getByRole('dialog').textContent).toContain('产出物');
     });
 
+    it('删除：路径爬到根目录之上，不算托管目录', async () => {
+        // 前端剥「..」段时会把盘符也剥掉，后端不会 —— 两边都判成「不是托管
+        // 目录」，这条用例钉住前端这一侧。
+        renderBoard({
+            catalog: [{ name: '爬到根上的路径', project_path: `${DATA_DIR}/tasks/../../..` }],
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        expect(screen.getByRole('dialog').textContent).not.toContain('产出物');
+    });
+
     it('删除：目录正好等于 tasks 根，不算托管目录', async () => {
         // 后端删目录要「严格在 tasks/ 之下」：根目录本身它不动，前端也不该
         // 把话说成产出物一起没。
