@@ -202,7 +202,7 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 // It runs off the poll. The status already went out; a slow model must not
 // hold up the other tasks, and the user should not wait for a paragraph
 // before the board flips.
-func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string) {
+func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string, extra map[string]any) {
 	if a == nil {
 		return
 	}
@@ -227,8 +227,8 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string) {
 		lang := bubaoReportLanguage(goal+"\n"+body, a.bubaoReportAppLanguage())
 		ctx, cancel := context.WithTimeout(context.Background(), bubaoReportTimeout)
 		defer cancel()
-		conclusion := a.bubaoReportConclusion(ctx, lang, name, goal, body, reason)
-		a.emitEvent(EventBubaoTaskStatus, bubaoReportPayload(view, reason, name, path, body, conclusion, attachments, attachmentsTotal))
+		conclusion := a.bubaoReportConclusion(ctx, lang, name, goal, body, reason, extra)
+		a.emitEvent(EventBubaoTaskStatus, bubaoReportPayload(view, reason, name, path, body, conclusion, attachments, attachmentsTotal, extra))
 	}()
 }
 
@@ -239,8 +239,8 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string) {
 // payload must carry exactly the same run and reason as the status that
 // went out first. A different run id here would open a second bubble and
 // say the same thing twice.
-func bubaoReportPayload(view mcpTaskView, reason, name, path, body, conclusion string, attachments []map[string]any, attachmentsTotal int) map[string]any {
-	return map[string]any{
+func bubaoReportPayload(view mcpTaskView, reason, name, path, body, conclusion string, attachments []map[string]any, attachmentsTotal int, extra map[string]any) map[string]any {
+	payload := map[string]any{
 		"project_path": path,
 		"name":         name,
 		"reason":       reason,
@@ -256,6 +256,11 @@ func bubaoReportPayload(view mcpTaskView, reason, name, path, body, conclusion s
 		"attachments_truncated": attachmentsTotal > len(attachments),
 		"enriched":              true,
 	}
+	// 改进循环的细节跟着走：结论模型要拿它们说话，前端合并时也要留着。
+	for key, value := range extra {
+		payload[key] = value
+	}
+	return payload
 }
 
 // bubaoReportConclusion asks 布宝's own model what happened, in a few
@@ -264,7 +269,7 @@ func bubaoReportPayload(view mcpTaskView, reason, name, path, body, conclusion s
 // It never fails the report: a model that is throttled, down or careless
 // leaves the report without a conclusion, and the task's own answer still
 // stands in the card.
-func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body, reason string) string {
+func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body, reason string, extra map[string]any) string {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return ""
@@ -273,13 +278,13 @@ func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body,
 	if !ok {
 		return ""
 	}
-	conclusion, err := a.bubaoReportAsk(ctx, cfg, lang, name, goal, body, reason)
+	conclusion, err := a.bubaoReportAsk(ctx, cfg, lang, name, goal, body, reason, extra)
 	if err != nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
 		// The pinned model is throttled or down: the settings promise a
 		// fall back to MaClaw official auto, so try that once.
 		if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
 			log.Printf("[bubao] report conclusion falls back to official auto: %v", err)
-			conclusion, err = a.bubaoReportAsk(ctx, fallback, lang, name, goal, body, reason)
+			conclusion, err = a.bubaoReportAsk(ctx, fallback, lang, name, goal, body, reason, extra)
 		}
 	}
 	if err != nil {
@@ -290,10 +295,10 @@ func (a *App) bubaoReportConclusion(ctx context.Context, lang, name, goal, body,
 }
 
 // bubaoReportAsk sends one conclusion request and reads the raw model text.
-func (a *App) bubaoReportAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, lang, name, goal, body, reason string) (string, error) {
+func (a *App) bubaoReportAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, lang, name, goal, body, reason string, extra map[string]any) (string, error) {
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": bubaoReportSystemPrompt(lang, reason)},
-		map[string]string{"role": "user", "content": bubaoReportFactSheet(name, goal, body, reason)},
+		map[string]string{"role": "user", "content": bubaoReportFactSheet(name, goal, body, reason, extra)},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-report"})
 	client := &http.Client{Timeout: bubaoReportTimeout}
@@ -340,7 +345,7 @@ func bubaoReportConclusionBrief(reason string) string {
 	case bubaoReasonImproved:
 		return "说清楚改了什么、这一遍做成了什么、结果是什么。"
 	case bubaoReasonImproving:
-		return "说清楚这一版的结果差在哪、缺什么、布宝打算怎么改，以及任务正在重跑。"
+		return "说清楚这一版的结果差在哪、缺什么，以及布宝接下来要让任务做什么。"
 	case bubaoReasonTakeover:
 		return "说清楚重试了几次仍然卡在哪里、为什么布宝改不动、用户接下来该亲自做什么来接管这件事。"
 	default:
@@ -352,7 +357,12 @@ func bubaoReportConclusionBrief(reason string) string {
 //
 // The label of the body follows the ending: calling a failure "任务的结果"
 // invites the model to write a success story about it.
-func bubaoReportFactSheet(name, goal, body, reason string) string {
+//
+// The improvement details come along too: what is missing, what 布宝 is about
+// to make the task do, and what was changed. Without them the model is asked
+// to talk about 「差在哪」while being given no idea what is missing — and it
+// makes one up.
+func bubaoReportFactSheet(name, goal, body, reason string, extra map[string]any) string {
 	var lines []string
 	if trimmed := strings.TrimSpace(name); trimmed != "" {
 		lines = append(lines, "任务名："+trimmed)
@@ -361,7 +371,29 @@ func bubaoReportFactSheet(name, goal, body, reason string) string {
 		lines = append(lines, "用户的要求："+bubaoReportClipRunes(trimmed, bubaoReportGoalMaxRunes))
 	}
 	lines = append(lines, bubaoReportBodyLabel(reason)+"："+bubaoReportClipRunes(body, bubaoReportModelInputMaxRunes))
+	if gap := bubaoReportExtraText(extra, "gap"); gap != "" {
+		lines = append(lines, "差在哪："+gap)
+	}
+	if next := bubaoReportExtraText(extra, "next_step"); next != "" {
+		lines = append(lines, "布宝接下来让任务做什么："+next)
+	}
+	if summary := bubaoReportExtraText(extra, "summary"); summary != "" {
+		label := "改了什么"
+		if reason == bubaoReasonUnimprovable {
+			label = "为什么改不动"
+		}
+		lines = append(lines, label+"："+summary)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// bubaoReportExtraText reads one text field out of a report's extras.
+func bubaoReportExtraText(extra map[string]any, key string) string {
+	if extra == nil {
+		return ""
+	}
+	text, _ := extra[key].(string)
+	return strings.TrimSpace(text)
 }
 
 // bubaoReportBodyLabel names what the model is looking at.

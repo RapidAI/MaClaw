@@ -777,6 +777,19 @@ func bubaoImproveDetail(path string, attempts int, reason string, verdict bubaoI
 	if len(history) > 0 {
 		detail["history"] = history
 	}
+	if reason == bubaoReasonImproving {
+		// 这一轮还没改完：要说清楚差在哪，以及接下来让任务做什么。
+		//
+		// 这里给的是命令，不是裁判那句「改了什么」——裁判那句是写给改完之后
+		// 的汇报的（「我把并发调大了」），这一轮改动还没发生，说出来是假的。
+		if command := strings.TrimSpace(verdict.Command); command != "" {
+			detail["next_step"] = clipBubaoRunes(command, bubaoImproveNextStepMaxRunes)
+		}
+		if gap := strings.TrimSpace(verdict.Gap); gap != "" {
+			detail["gap"] = gap
+		}
+		return detail
+	}
 	if reason == bubaoReasonImproved {
 		// 改了什么：最后一条改进记录就是那句话。
 		if len(history) > 0 {
@@ -896,7 +909,7 @@ func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[str
 	// folds it into the bubble it already showed instead of raising a second
 	// one.
 	if bubaoReportEnabled(a) {
-		a.emitBubaoTaskReport(view, reason)
+		a.emitBubaoTaskReport(view, reason, extra)
 	}
 }
 

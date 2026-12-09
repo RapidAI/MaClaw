@@ -127,7 +127,7 @@ func TestBubaoReportPayloadCarriesTheResult(t *testing.T) {
 		FinishedAt:  "2026-12-06T08:00:00Z",
 	}
 	attachments := []map[string]any{{"name": "report.docx", "path": "D:/out/report.docx"}}
-	payload := bubaoReportPayload(view, bubaoReasonCompleted, "知识库同步脚本", "D:/work/tasks/kb", "完整回答", "结论", attachments, 1)
+	payload := bubaoReportPayload(view, bubaoReasonCompleted, "知识库同步脚本", "D:/work/tasks/kb", "完整回答", "结论", attachments, 1, nil)
 	if payload["body"] != "完整回答" {
 		t.Fatalf("body = %v, want the complete answer", payload["body"])
 	}
@@ -229,7 +229,7 @@ func TestBubaoReportAttachmentsCountsTheFilesItDidNotList(t *testing.T) {
 // 截断的时候必须说得清楚：卡片上写着几个，载荷里也得带着总数。
 func TestBubaoReportPayloadSaysHowManyFilesWereLeftOut(t *testing.T) {
 	attachments := []map[string]any{{"name": "a.txt", "path": "D:/out/a.txt"}}
-	payload := bubaoReportPayload(mcpTaskView{}, bubaoReasonCompleted, "周报", "D:/work/tasks/kb", "完整回答", "结论", attachments, 9)
+	payload := bubaoReportPayload(mcpTaskView{}, bubaoReasonCompleted, "周报", "D:/work/tasks/kb", "完整回答", "结论", attachments, 9, nil)
 	if payload["attachments_total"] != 9 {
 		t.Fatalf("attachments_total = %v, want 9", payload["attachments_total"])
 	}
@@ -270,13 +270,34 @@ func TestBubaoReportSystemPromptFollowsTheEnding(t *testing.T) {
 
 // 事实单上那一行标签要跟着结局走：把失败叫「任务的结果」，模型就会写成功故事。
 func TestBubaoReportFactSheetNamesTheBody(t *testing.T) {
-	failed := bubaoReportFactSheet("周报", "整理周报", "编译失败", bubaoReasonFailed)
+	failed := bubaoReportFactSheet("周报", "整理周报", "编译失败", bubaoReasonFailed, nil)
 	if !strings.Contains(failed, "失败的原因：编译失败") {
 		t.Fatalf("fact sheet = %q", failed)
 	}
-	completed := bubaoReportFactSheet("周报", "整理周报", "周报写好了", bubaoReasonCompleted)
+	completed := bubaoReportFactSheet("周报", "整理周报", "周报写好了", bubaoReasonCompleted, nil)
 	if !strings.Contains(completed, "任务的结果：周报写好了") {
 		t.Fatalf("fact sheet = %q", completed)
+	}
+}
+
+// 事实表要带上改进循环的细节：模型被要求说「差在哪」，却没拿到差在哪，
+// 它就会自己编一个。
+func TestBubaoReportFactSheetCarriesTheImprovementDetails(t *testing.T) {
+	extra := map[string]any{
+		"gap":       "12 条用例只落了 8 条",
+		"next_step": "把漏掉的 4 条用例补上再跑一遍",
+	}
+	sheet := bubaoReportFactSheet("知识库同步脚本", "把 12 条验证用例都写进报告", "同步脚本跑完了", bubaoReasonImproving, extra)
+	if !strings.Contains(sheet, "差在哪：12 条用例只落了 8 条") {
+		t.Fatalf("fact sheet = %q", sheet)
+	}
+	if !strings.Contains(sheet, "布宝接下来让任务做什么：把漏掉的 4 条用例补上再跑一遍") {
+		t.Fatalf("fact sheet = %q", sheet)
+	}
+	// 改完了的那一轮说的是「改了什么」，别和「差在哪」混成一句。
+	changed := bubaoReportFactSheet("性能任务", "吞吐到 90%", "吞吐 93%", bubaoReasonImproved, map[string]any{"summary": "我把并发调大了"})
+	if !strings.Contains(changed, "改了什么：我把并发调大了") {
+		t.Fatalf("fact sheet = %q", changed)
 	}
 }
 

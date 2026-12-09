@@ -229,8 +229,8 @@ func TestBubaoJudgeAndImproveSendsABetterCommandAndSaysItIsTryingAgain(t *testin
 	if gap, _ := reports[0]["gap"].(string); gap != "吞吐只到 85%" {
 		t.Fatalf("gap = %v, want what is missing", reports[0]["gap"])
 	}
-	if summary, _ := reports[0]["summary"].(string); summary != "我把并发调大了" {
-		t.Fatalf("summary = %v, want what is changing", reports[0]["summary"])
+	if next, _ := reports[0]["next_step"].(string); next != "把并发调到 16 再跑一遍" {
+		t.Fatalf("next_step = %v, want what 布宝 is about to make the task do", reports[0]["next_step"])
 	}
 	if attempts, _ := reports[0]["attempts"].(int); attempts != 1 {
 		t.Fatalf("attempts = %v, want 1", reports[0]["attempts"])

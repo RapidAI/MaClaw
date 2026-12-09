@@ -82,18 +82,36 @@ describe('布宝的自我改进', () => {
 
     it('改进中也要说话：这一版没达标、布宝在让它重跑', () => {
         const sentence = stewardReportStatusSentence(
-            { name: '性能任务', reason: 'improving', attempts: 1, gap: '吞吐只到 85%', summary: '我把并发调大了' },
+            { name: '性能任务', reason: 'improving', attempts: 1, gap: '吞吐只到 85%', nextStep: '把并发调到 16 再跑一遍' },
             'zh',
         );
         expect(sentence).toContain('还没达标');
         expect(sentence).toContain('吞吐只到 85%');
         expect(sentence).toContain('再改一遍');
-        expect(sentence).toContain('我把并发调大了');
+        // 接下来做什么说的是布宝下的那条命令，不是裁判写给改完之后的那句。
+        expect(sentence).toContain('把并发调到 16 再跑一遍');
+        expect(sentence).not.toContain('我把并发调大了');
         // 任务真的在重跑：板面回到「进行中」，语气是过程不是结局。
         expect(stewardReportBoardStatus('improving')).toBe('进行中');
         expect(stewardReportTone('improving')).toBe('running');
         // 不是要人管的事：不用弹提示，终局汇报自己会来。
         expect(stewardReportNeedsToast('improving')).toBe(false);
+    });
+
+    it('后端载荷里的「接下来做什么」读得出来', () => {
+        const parsed = parseStewardReport({
+            project_path: 'D:/work/tasks/made',
+            name: '性能任务',
+            reason: 'improving',
+            mcp_status: 'completed',
+            text: '吞吐 85%',
+            run_id: 'run-1',
+            attempts: 1,
+            gap: '吞吐只到 85%',
+            next_step: '把并发调到 16 再跑一遍',
+        });
+        expect(parsed?.nextStep).toBe('把并发调到 16 再跑一遍');
+        expect(parsed?.gap).toBe('吞吐只到 85%');
     });
 
     it('后端载荷里的改进信息读得出来', () => {

@@ -311,6 +311,8 @@ export interface StewardReport {
     attempts?: number;
     /** 改了什么：一句话，用户看得懂的那种。 */
     summary?: string;
+    /** 接下来让任务做什么：改进中那一轮，布宝下的那条命令。 */
+    nextStep?: string;
     /** 每一轮改了什么，从早到晚。 */
     history?: string[];
     /** 差在哪：没达标的原因。 */
@@ -344,6 +346,7 @@ interface StewardReportPayload {
     finished_at?: unknown;
     attempts?: unknown;
     summary?: unknown;
+    next_step?: unknown;
     history?: unknown;
     gap?: unknown;
     body?: unknown;
@@ -422,6 +425,7 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
         location: stewardReportField((source as { location?: unknown }).location),
         attempts: stewardReportNumber(source.attempts),
         summary: stewardReportField(source.summary),
+        nextStep: stewardReportField(source.next_step),
         history: stewardReportHistory(source.history),
         gap: stewardReportField(source.gap),
         body: stewardReportField(source.body),
@@ -494,6 +498,7 @@ function mergeStewardReport(base: StewardReport, next: StewardReport): StewardRe
     if (next.attachmentsTotal) merged.attachmentsTotal = next.attachmentsTotal;
     if (next.attachmentsTruncated) merged.attachmentsTruncated = next.attachmentsTruncated;
     if (next.summary) merged.summary = next.summary;
+    if (next.nextStep) merged.nextStep = next.nextStep;
     if (next.gap) merged.gap = next.gap;
     if (next.history?.length) merged.history = next.history;
     if (next.attempts) merged.attempts = next.attempts;
@@ -577,7 +582,7 @@ export function pendingStewardReportCount(): number {
  *
  * 这是布宝自己的话，不是系统提示：任务跑完了，是布宝去告诉用户，
  * 而不是让用户自己去任务列表里翻。 */
-export function stewardReportStatusSentence(report: { name?: string; reason: string; summary?: string; attempts?: number; gap?: string }, lang?: string): string {
+export function stewardReportStatusSentence(report: { name?: string; reason: string; summary?: string; nextStep?: string; attempts?: number; gap?: string }, lang?: string): string {
     const name = (report.name || "").trim();
     const quoted = name ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`) : "";
     let sentence = "";
@@ -630,7 +635,9 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
     }
     case "improving": {
         const gap = (report.gap || "").trim();
-        const summary = (report.summary || "").trim();
+        // 接下来做什么说的是布宝下的那条命令：裁判那句「改了什么」是写给
+        // 改完之后的那一轮的，这一轮改动还没发生。
+        const next = (report.nextStep || "").trim();
         const head = quoted
             ? localizeText(lang, `${quoted} is not there yet.`, `${quoted}这一版还没达标。`, `${quoted}這一版還沒達標。`)
             : localizeText(lang, "This task is not there yet.", "这项任务这一版还没达标。", "這項任務這一版還沒達標。");
@@ -643,8 +650,8 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
             "我让它自己再改一遍。",
             "我讓它自己再改一遍。",
         );
-        const change = summary
-            ? localizeText(lang, `Here is what I am changing: ${summary}`, `接下来改的是：${summary}`, `接下來改的是：${summary}`)
+        const change = next
+            ? localizeText(lang, `Here is what I am having it do: ${next}`, `接下来改的是：${next}`, `接下來改的是：${next}`)
             : "";
         sentence = change ? `${head} ${detail} ${retry} ${change}` : `${head} ${detail} ${retry}`;
         break;

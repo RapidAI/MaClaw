@@ -888,10 +888,16 @@ router 才跟人说话）。
   对着干。
 - **running 不报**：还在跑不是结局，板面本来就写着「进行中」。
 - **改进中要报**（reason=`improving`）：结果跑完了但没达标，布宝自己下了一条
-  改进命令、任务正在重跑 —— 这一轮立刻报一次（带 gap/summary/attempts/
+  改进命令、任务正在重跑 —— 这一轮立刻报一次（带 gap/next_step/attempts/
   history），并把这一版的结果作为富汇报补上（结论 + 完整回答 + 产出物）。板面
   回到「进行中」，语气是过程不是结局；它不弹应用内提示（不是要人管的事），
   终局汇报（改好了 / 改不动）自己会来。
+- **「接下来做什么」说的是命令，不是裁判那句 summary**：裁判的 summary 是写给
+  改完之后那一轮的（「我把并发调大了」），改进中这一轮改动还没发生，所以那里
+  放的是布宝实际下下去的那条命令（`next_step`）。
+- **结论模型要拿到裁判的细节**（`bubaoReportFactSheet`）：富汇报的结论被要求说
+  「差在哪」「改了什么」，就得真把 gap/next_step/summary 交给它 —— 不给，它只
+  能自己编一个。
 - **去重**：同一 run + 同一 reason 只报一次；换一轮（RunID 变了）是一件
   新的事。后端按 `runID|reason` 去重，前端再按 `path|runId|reason`
   二次去重（`applyStewardReport`），双保险防刷屏。
@@ -1041,7 +1047,7 @@ router 才跟人说话）。
 - **裁判说失败就是失败**：`parseBubaoImproveVerdict` 里 `failed` 强制
   `satisfied=false`，模型嘴硬不算数；裁判读不出 JSON 就报错，不猜结论。
 - **每一轮都说话**：裁判判不达标、布宝决定自己再改一遍时，立刻报一次
-  （reason=`improving`，带 gap/summary/attempts/history），并把这一版的结果
+  （reason=`improving`，带 gap/next_step/attempts/history），并把这一版的结果
   作为富汇报补上（结论 + 完整回答 + 产出物）—— 用户不用一直盯着，但要知道
   任务没被丢掉、改到哪一步了。同一轮只说一次（`bubaoWatchClaimImproving`：
   键是轮次 + 结果指纹；结果一模一样就不再说第二句，轮次用完时的终局汇报会

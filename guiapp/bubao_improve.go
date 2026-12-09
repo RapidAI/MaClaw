@@ -43,6 +43,9 @@ const (
 	bubaoImproveSummaryMaxRunes = 200
 	// bubaoImproveGapMaxRunes bounds the judge's gap description.
 	bubaoImproveGapMaxRunes = 300
+	// bubaoImproveNextStepMaxRunes bounds the "what 布宝 is about to make the
+	// task do" line the improving report carries.
+	bubaoImproveNextStepMaxRunes = 160
 )
 
 // bubaoImproveVerdict is the judge's answer about one result.
