@@ -33,12 +33,15 @@
     margin-left: auto;
 }
 
-.install-skill-footer__install {
+/* 复合选择器提高特异性：全局 button[class*=primary] 重绘会盖过单类选择器，
+   那样会得到「淡蓝底 + 实心绿边」的错配。 */
+.install-skill-footer button.install-skill-footer__install {
     display: flex;
     align-items: center;
     gap: 6px;
-    border-color: var(--theme-success) !important;
-    background: var(--theme-success) !important;
+    border-color: var(--mc-btn-success-border) !important;
+    background: var(--mc-btn-success-bg) !important;
+    color: var(--mc-btn-success-ink) !important;
 }
 
 .install-skill-footer__spinner {
@@ -3268,8 +3271,9 @@ input[type='checkbox'].model-config-switch__input:disabled {
     padding: 6px 16px;
     border: 0;
     border-radius: var(--radius-pill);
-    background: var(--model-accent, var(--theme-primary));
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border);
     cursor: pointer;
     font-size: 0.78rem;
     font-weight: 600;

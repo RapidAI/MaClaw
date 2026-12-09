@@ -35,7 +35,7 @@ import { getWailsAppModule } from "../../utils/wailsAppModule";
 import { isBrowserEchoFieldLabel, stripRolePrefixForDisplay } from "./rolePrefixDisplay";
 import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
-import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
+import { assistantToolCallKey, assistantToolCallTerminalAnswer, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
 import { sessionProcessAnswerText, sessionProcessText } from "./assistantProcessBlock";
 import { SessionAgentProcessBlock } from "./SessionAgentProcessBlock";
@@ -2032,7 +2032,7 @@ export function renderMessage(
             // artifacts stay. The terminal answer the host filed wins; a
             // transcript that ends on a call has none of its own.
             const sessionAnswer = taskSettled
-                ? (omitGoalContinuationHeader(stripAssistantToolCallMarkers(msg.resultText || "").trim())
+                ? (assistantToolCallTerminalAnswer(msg.resultText)
                     || sessionProcessAnswerText(visibleReply.content))
                 : "";
 
@@ -2102,7 +2102,9 @@ export function renderMessage(
                         {sessionProcess ? (
                             <SessionAgentProcessBlock
                                 words={taskSettled ? sessionAnswer : sessionText}
-                                reasoning={stripAssistantToolCallMarkers(visibleReply.reasoning)}
+                                // The thinking is the trail: a settled turn draws
+                                // none of it, so it is not even cleaned here.
+                                reasoning={taskSettled ? "" : stripAssistantToolCallMarkers(visibleReply.reasoning)}
                                 calls={bubbleToolCalls || []}
                                 theme={t}
                                 lang={lang}

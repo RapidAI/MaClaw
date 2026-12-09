@@ -9,7 +9,7 @@ import { SidebarTaskManagement } from '../components/layout/SidebarTaskManagemen
 import { BubaoWorkbenchHost } from '../components/layout/BubaoWorkbenchHost'
 import { EVENT_OPEN_BUBAO_WORKBENCH } from '../constants/events'
 import { applyStewardReport, applyStewardTaskStatus, attachStewardProjectPath, attachStewardTaskGroup, attachStewardTaskModel, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
-import { appendBubaoChatMessage } from '../components/layout/bubaoChat'
+import { appendBubaoBriefingMessage, appendBubaoChatMessage } from '../components/layout/bubaoChat'
 import { bumpBubaoUnread } from '../components/layout/bubaoUnread'
 import { AssistantTitleBar } from '../components/ai/AssistantTitleBar'
 import { darkTheme, overlayTheme } from '../components/ai/aiAssistantPanelTheme'
@@ -255,6 +255,60 @@ function Preview() {
                     history: ['我把漏掉的 4 条用例补上再跑一遍'],
                     at: Date.now(),
                     key: '',
+                })
+            }
+            // ?profile=1：放一张开机画像卡，视觉验证卡片的形态 —— 画像摘要、
+            // 工作习惯、办事倾向、编号建议（每条带「依据」），以及自己写一句
+            // 与跳过。种子是后端那张卡的样子，不是另编的一套话。
+            if (new URLSearchParams(window.location.search).get('profile') === '1') {
+                appendBubaoBriefingMessage({
+                    key: 'profile-2026-12-10-9f2c1ab',
+                    greeting: '这台机器上有 3 个项目，最近在动「天气看板」。我从里面挑了几件能接着做的事。',
+                    source: 'model',
+                    generated_at: '2026-12-10T08:12:00Z',
+                    profile: {
+                        project_count: 3,
+                        focus: 'coding_dev',
+                        threads: ['go', '报表'],
+                        stalled: ['旧站点'],
+                        habits: [
+                            '你反复在做同一类活：go（2 个项目都有）',
+                            '这几个项目里只有 2 个做出了东西（开了 3 个）',
+                            '「旧站点」冷了很久，一直没人接着管',
+                        ],
+                        tendency: '你做的是同一类活的反复（go、报表），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。',
+                        projects: [
+                            { name: '天气看板', path: 'D:/work/weather', kind: 'coding_dev', tags: ['go', '报表'], artifacts: ['weather.pdf'], entry_count: 42, has_output: true },
+                            { name: '报表工具', path: 'D:/work/report', kind: 'coding_dev', tags: ['go'], entry_count: 7 },
+                            { name: '旧站点', path: 'D:/work/legacy', kind: 'coding_dev', artifacts: ['index.html'], stale: true, has_output: true },
+                        ],
+                    },
+                    suggestions: [
+                        {
+                            title: '把「报表工具」这类重复的活排成定时任务',
+                            why: '「go」在好几个项目里都出现过 —— 重复的那部分不用你天天做',
+                            prompt: '在「报表工具」这个项目里，把每次都要重做的那部分排成每天早上 8:30 自动做一次；做完把结果发给我。',
+                            project_path: 'D:/work/report',
+                            project_name: '报表工具',
+                            mode: 'coding_dev',
+                        },
+                        {
+                            title: '把「旧站点」交接掉：它冷了太久了',
+                            why: '「旧站点」很久没人动了，再不收就得从头看',
+                            prompt: '在「旧站点」这个项目里，把现在的状态跑通一次并写成一份交接说明：做到哪、还差什么、怎么接着做。',
+                            project_path: 'D:/work/legacy',
+                            project_name: '旧站点',
+                            mode: 'coding_dev',
+                        },
+                        {
+                            title: '给「天气看板」补一份说明，省下以后重读的时间',
+                            why: '「天气看板」已经做出东西了，但下一次接手还得从头翻',
+                            prompt: '在「天气看板」这个项目里，整理一份 README：这个项目是什么、怎么跑起来、目录怎么分、下一步做什么。',
+                            project_path: 'D:/work/weather',
+                            project_name: '天气看板',
+                            mode: 'coding_dev',
+                        },
+                    ],
                 })
             }
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH))

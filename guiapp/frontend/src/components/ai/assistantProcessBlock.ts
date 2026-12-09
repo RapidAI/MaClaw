@@ -1,6 +1,6 @@
 import { localizeText } from "../../i18n";
 import type { CodingAgentProcessKind } from "./CodingAgentProcessIcon";
-import { sessionToolIconKind, splitAssistantToolCallContent, type AssistantToolCall } from "./assistantToolCall";
+import { sessionToolIconKind, splitAssistantToolCallContent, toolMarkerPattern, type AssistantToolCall } from "./assistantToolCall";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { codingTrailPathLooksLikeFile } from "./CodingAgentProgressStatus";
 import { codingAgentRoundDetailLabel, type CodingProcessRoundCounts } from "./codingProcessRounds";
@@ -151,11 +151,12 @@ export function sessionProcessThinkingItems(reasoning: string): string[] {
  *
  * The host writes a marker where a call happened, so the text after the
  * last marker is the answer. A transcript that ends on a call has no
- * answer of its own.
+ * answer of its own. The marker format comes from `assistantToolCall.ts`,
+ * so this rule cannot drift from the format that writes the markers.
  */
 export function sessionProcessAnswerText(content: string): string {
     const text = content || "";
-    const marker = /<!--maclaw-tool:[A-Za-z0-9_-]+-->/g;
+    const marker = toolMarkerPattern();
     let end = -1;
     let match: RegExpExecArray | null;
     while ((match = marker.exec(text))) end = match.index + match[0].length;

@@ -8690,8 +8690,8 @@ button.knowledge-chip:disabled {
 /* Destructive ghosts (remove item / clear avatar / delete rule) hover in
    danger tones — mark them with ve-btn--danger explicitly. */
 .ve-btn--ghost.ve-btn--danger:hover {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 .ve-btn--link {
@@ -8721,19 +8721,19 @@ button.knowledge-chip:disabled {
 }
 
 .ve-btn--danger {
-    color: var(--theme-danger);
-    border-color: color-mix(in srgb, var(--theme-danger) 40%, var(--theme-border));
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .ve-btn--danger:hover:not(:disabled) {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 /* Ghost + danger combination (delete-rule row button): stays quiet until
    hovered, then reads as destructive rather than generic. */
 .ve-btn--ghost.ve-btn--danger {
-    color: var(--theme-danger);
+    color: var(--mc-btn-danger-ink);
 }
 
 /* Three-way routing rules editor (数字员工 tab). */
@@ -12059,12 +12059,15 @@ button.knowledge-chip:disabled {
     margin-left: auto;
 }
 
-.install-skill-footer__install {
+/* 复合选择器提高特异性：全局 button[class*=primary] 重绘会盖过单类选择器，
+   那样会得到「淡蓝底 + 实心绿边」的错配。 */
+.install-skill-footer button.install-skill-footer__install {
     display: flex;
     align-items: center;
     gap: 6px;
-    border-color: var(--theme-success) !important;
-    background: var(--theme-success) !important;
+    border-color: var(--mc-btn-success-border) !important;
+    background: var(--mc-btn-success-bg) !important;
+    color: var(--mc-btn-success-ink) !important;
 }
 
 .install-skill-footer__spinner {
@@ -15294,8 +15297,9 @@ input[type='checkbox'].model-config-switch__input:disabled {
     padding: 6px 16px;
     border: 0;
     border-radius: var(--radius-pill);
-    background: var(--model-accent, var(--theme-primary));
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border);
     cursor: pointer;
     font-size: 0.78rem;
     font-weight: 600;
@@ -26322,9 +26326,9 @@ button.tbk-pill {
 }
 
 .main-container[data-ai-theme='dark'] .btn-secondary.btn-danger {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
-    border-color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .main-container[data-ai-theme='dark'] .btn-subscribe {
@@ -26873,13 +26877,13 @@ button.tbk-pill {
 
 /* Danger variant for btn-secondary */
 .btn-secondary.btn-danger {
-    background-color: var(--theme-danger-bg);
-    color: var(--theme-danger);
-    border-color: var(--theme-danger);
+    background-color: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .btn-secondary.btn-danger:hover {
-    filter: brightness(0.97);
+    background-color: var(--mc-btn-danger-bg-hover);
 }
 
 /* Information prompt (alert / confirm / prompt). Scoped so other modal-backdrop
@@ -32006,9 +32010,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     border: 0;
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
+    box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border);
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"]:hover {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
+    background: var(--mc-btn-primary-bg-hover);
 }
 .bubao-chat__bar {
     grid-column: 1 / -1;
@@ -32956,11 +32961,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     .bubao-send-spinner { animation: none; }
     .bubao-composer__voice-spinner { animation: none; }
 }
-/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深的 accent 实心。 */
+/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深色调底，不回到实心。 */
 .bubao-composer__send:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010) !important;
-    color: var(--theme-on-primary, #fff) !important;
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent);
+    background: var(--mc-btn-primary-bg-hover) !important;
+    color: var(--mc-btn-primary-ink) !important;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary, #2e75cb) 14%, transparent);
 }
 .bubao-composer__send:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
@@ -33880,10 +33885,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 [data-ai-theme='dark'] .bubao-composer__send {
-    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 [data-ai-theme='dark'] .bubao-composer__send:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 78%, #ffffff);
+    background: var(--mc-btn-primary-bg-hover);
 }
 @media (prefers-reduced-motion: reduce) {
     .bubao-confirm__card { animation: none; }
@@ -35490,12 +35495,12 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   font-weight: 600;
   line-height: 1.4;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(20, 35, 60, .18);
+  box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border), 0 1px 2px rgba(20, 35, 60, .18);
   transition: background 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 }
 .mc-pinned-banner__cta:hover {
-  background: color-mix(in srgb, var(--theme-primary, #2e75cb) 90%, var(--theme-text-primary, #17212f));
-  box-shadow: 0 2px 5px rgba(20, 35, 60, .24);
+  background: var(--mc-btn-primary-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border), 0 2px 5px rgba(20, 35, 60, .24);
 }
 .mc-pinned-banner__cta:active {
   transform: translateY(1px);

@@ -93,7 +93,7 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 	raw := `{
 		"greeting": "你这三个项目我都看了。",
 		"suggestions": [
-			{"title": "把「天气看板」的部署说明补齐", "why": "它最近在动", "prompt": "在「天气看板」里补一份部署说明。", "project_path": "D:/work/weather"},
+			{"title": "把「天气看板」的部署说明补齐", "why": "「天气看板」最近在动", "prompt": "在「天气看板」里补一份部署说明。", "project_path": "D:/work/weather"},
 			{"title": "做一次性能优化", "why": "通用建议", "prompt": "把整个代码库的性能优化一遍。"}
 		]
 	}`
@@ -116,7 +116,7 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 func TestBubaoProfileSuggestionPathMustBelongToTheProfile(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
 	raw := `{"greeting": "看看你的项目。", "suggestions": [
-		{"title": "给「天气看板」补个 README", "why": "它有产出但没说明", "prompt": "在「天气看板」里整理一份 README。", "project_path": "D:/nowhere"}
+		{"title": "给「天气看板」补个 README", "why": "「天气看板」已经有产出，但还没有说明", "prompt": "在「天气看板」里整理一份 README。", "project_path": "D:/nowhere"}
 	]}`
 	_, suggestions := parseBubaoProfileAnswer(raw, profile)
 	if len(suggestions) != 1 {
@@ -330,5 +330,75 @@ func TestBubaoProfileBriefingIsEmptyBeforeItIsMade(t *testing.T) {
 	}
 	if len(briefing.Suggestions) != 0 {
 		t.Fatalf("briefing = %+v, want an empty one", briefing)
+	}
+}
+
+// 依据必须指着画像里真有的东西：卡上写给用户看的是「为什么是现在」。
+func TestBubaoProfileWhyMustPointIntoTheProfile(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	if bubaoProfileWhyGrounded("", profile) {
+		t.Fatal("a missing why is not a basis")
+	}
+	if bubaoProfileWhyGrounded("因为你最近换了新电脑", profile) {
+		t.Fatal("a why the profile never said is not a basis")
+	}
+	if !bubaoProfileWhyGrounded("「天气看板」最近在动", profile) {
+		t.Fatal("a why that names the project is a basis")
+	}
+	if !bubaoProfileWhyGrounded("go 这类活你反复在做", profile) {
+		t.Fatal("a why that names a recurring subject is a basis")
+	}
+	if !bubaoProfileWhyGrounded("重复的那部分不用你天天做", profile) {
+		t.Fatal("a why that leans on the profile's own habit wording is a basis")
+	}
+}
+
+// 模型给的依据接不上画像：那条丢掉，宁可少一条也不摆一句编出来的理由。
+func TestBubaoProfileSuggestionsWithoutAGroundedWhyAreDropped(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	raw := `{"greeting": "我看了你的项目。", "suggestions": [
+		{"title": "给「天气看板」补个 README", "why": "因为你换了新电脑", "prompt": "在「天气看板」里整理一份 README。", "project_path": "D:/work/weather"},
+		{"title": "给「报表工具」补个 README", "why": "", "prompt": "在「报表工具」里整理一份 README。", "project_path": "D:/work/report"}
+	]}`
+	_, suggestions := parseBubaoProfileAnswer(raw, profile)
+	if len(suggestions) != 0 {
+		t.Fatalf("suggestions = %d, want 0 (a why the profile never said is not a basis)", len(suggestions))
+	}
+}
+
+// 用过了就是用过了：重启之后同一张卡不能让人点第二次。
+func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
+	app := &App{}
+	app.testHomeDir = t.TempDir()
+	key := "profile-2026-12-10-abcdef"
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{{
+			ID:   1,
+			Role: "assistant",
+			Text: "这台机器上有 3 个项目。",
+			Briefing: &BubaoProfileBriefing{
+				Key:    key,
+				Picked: "把「天气看板」跑通",
+			},
+		}},
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("save chat state: %v", err)
+	}
+	picked, skipped := app.bubaoProfileSpentState(key)
+	if picked != "把「天气看板」跑通" || skipped {
+		t.Fatalf("spent state = (%q, %v), want the picked title", picked, skipped)
+	}
+	briefing := &BubaoProfileBriefing{Key: key}
+	if !app.bubaoProfileApplySpentState(briefing) {
+		t.Fatal("the card must learn that it was already used")
+	}
+	if briefing.Picked != "把「天气看板」跑通" {
+		t.Fatalf("briefing picked = %q, want the picked title", briefing.Picked)
+	}
+	// 别的卡不受这张卡的影响。
+	other := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if app.bubaoProfileApplySpentState(other) {
+		t.Fatal("another card must not inherit this one's state")
 	}
 }

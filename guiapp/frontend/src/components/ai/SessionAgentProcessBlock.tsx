@@ -12,6 +12,7 @@ import {
     sessionProcessTextParts,
     sessionProcessThinkingItems,
     type SessionProcessCallRow,
+    type SessionProcessTextParts,
 } from "./assistantProcessBlock";
 import { sessionToolIconKind, type AssistantToolCall } from "./assistantToolCall";
 import { codingAgentProcessLivePrefix } from "./CodingAgentProgressStatus";
@@ -46,6 +47,16 @@ function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): Rea
         </div>
     );
 }
+
+/**
+ * A settled turn has no goal and no progress: the text it keeps is the
+ * answer. The memos below still run — the hook count must not change
+ * between renders — but they have nothing to look at.
+ */
+const NO_TEXT_PARTS: SessionProcessTextParts = { goal: "", rest: "" };
+
+/** A settled turn draws no thought rows: the trail is history. */
+const NO_THOUGHTS: string[] = [];
 
 /** One thought of a session turn, shaped like a coding trail thought. */
 function sessionThoughtItem(index: number, content: string): CodingAgentTimelineItem {
@@ -122,7 +133,10 @@ export function SessionAgentProcessBlock({
     // once it settles the whole text is the answer.
     // The split runs once per text, not once per render: a live turn
     // re-renders on every token flush.
-    const parts = React.useMemo(() => sessionProcessTextParts(words), [words]);
+    const parts = React.useMemo(
+        () => (settled ? NO_TEXT_PARTS : sessionProcessTextParts(words)),
+        [settled, words],
+    );
     const goalRaw = settled ? "" : parts.goal;
     // A code block is not a goal: it goes to the body, where it is painted
     // as a code block instead of raw fence markers on the goal row.
@@ -132,7 +146,10 @@ export function SessionAgentProcessBlock({
     // Every thought gets its own row, so the thinking is never one lump.
     // The rows keep their identity between renders, so a settled thought is
     // not parsed again on every flush of the text below it.
-    const thoughts = React.useMemo(() => sessionProcessThinkingItems(reasoning), [reasoning]);
+    const thoughts = React.useMemo(
+        () => (settled ? NO_THOUGHTS : sessionProcessThinkingItems(reasoning)),
+        [settled, reasoning],
+    );
     const thoughtItems = React.useMemo(
         () => thoughts.map((content, index) => sessionThoughtItem(index, content)),
         [thoughts],

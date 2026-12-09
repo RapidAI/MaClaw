@@ -1065,8 +1065,8 @@ button.knowledge-chip:disabled {
 /* Destructive ghosts (remove item / clear avatar / delete rule) hover in
    danger tones — mark them with ve-btn--danger explicitly. */
 .ve-btn--ghost.ve-btn--danger:hover {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 .ve-btn--link {
@@ -1096,19 +1096,19 @@ button.knowledge-chip:disabled {
 }
 
 .ve-btn--danger {
-    color: var(--theme-danger);
-    border-color: color-mix(in srgb, var(--theme-danger) 40%, var(--theme-border));
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .ve-btn--danger:hover:not(:disabled) {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 /* Ghost + danger combination (delete-rule row button): stays quiet until
    hovered, then reads as destructive rather than generic. */
 .ve-btn--ghost.ve-btn--danger {
-    color: var(--theme-danger);
+    color: var(--mc-btn-danger-ink);
 }
 
 /* Three-way routing rules editor (数字员工 tab). */

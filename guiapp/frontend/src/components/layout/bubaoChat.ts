@@ -476,6 +476,27 @@ function appendBubaoChatRow(row: BubaoChatMessage): void {
     notify();
 }
 
+/** 同一张卡的两份样子对在一起：用过的那一份说了算。
+ *
+ * 「已经接下 / 先不用了」是用户做过的决定，存档是它的记录。水合期落进来的
+ * 那张卡可能还没记上（事件先到、装载后到），存档里那份记得 —— 两边对一
+ * 次，卡既不会重复摆，也不会把用过的状态丢掉。
+ *
+ * 返回合好的那一份；两边本来就一样时返回 null（没有可写的变化）。
+ * 不就地改 target：那张卡是存档里共享的一份，就地改会把别处一起改了。
+ */
+function mergeBubaoBriefingSpent(
+    target?: BubaoProfileBriefing | null,
+    source?: BubaoProfileBriefing | null,
+): BubaoProfileBriefing | null {
+    if (!target || !source) return null;
+    const picked = (source.picked || "").trim();
+    const nextPicked = picked && !target.picked ? source.picked : target.picked;
+    const nextSkipped = source.skipped ? true : target.skipped;
+    if (nextPicked === target.picked && nextSkipped === target.skipped) return null;
+    return { ...target, picked: nextPicked, skipped: nextSkipped };
+}
+
 /** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
  * 没有就按原 id 补一条新的。 */
 function restoreBubaoChatRow(row: BubaoChatMessage): void {
@@ -483,9 +504,22 @@ function restoreBubaoChatRow(row: BubaoChatMessage): void {
     if (briefingKey) {
         // 存档里已经有同一张卡了：水合期再补一条就是同一张卡摆两次。
         const live = messages.find((item) => item.briefing?.key === briefingKey);
-        if (live) return;
+        if (live) {
+            // 但水合期这条可能是用户刚点的：用户做过的决定算数。
+            const merged = mergeBubaoBriefingSpent(live.briefing, row.briefing);
+            if (merged) {
+                updateBubaoChatMessage(live.id, "", { briefing: merged });
+            }
+            return;
+        }
         const archivedRow = archived.find((item) => item.briefing?.key === briefingKey);
-        if (archivedRow) return;
+        if (archivedRow) {
+            const merged = mergeBubaoBriefingSpent(archivedRow.briefing, row.briefing);
+            if (merged) {
+                updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });
+            }
+            return;
+        }
     }
     const key = (row.report?.key || "").trim();
     if (key) {
@@ -530,9 +564,22 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     const key = (briefing?.key || "").trim();
     if (!key) return -1;
     const live = messages.find((row) => row.briefing?.key === key);
-    if (live) return -1;
+    if (live) {
+        // 同一张卡又来了：不新摆一张，只把「用过没有」对进去。
+        const merged = mergeBubaoBriefingSpent(live.briefing, briefing);
+        if (merged) {
+            updateBubaoChatMessage(live.id, "", { briefing: merged });
+        }
+        return -1;
+    }
     const archivedRow = archived.find((row) => row.briefing?.key === key);
-    if (archivedRow) return -1;
+    if (archivedRow) {
+        const merged = mergeBubaoBriefingSpent(archivedRow.briefing, briefing);
+        if (merged) {
+            updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });
+        }
+        return -1;
+    }
     seq += 1;
     const row: BubaoChatMessage = {
         role: "assistant",

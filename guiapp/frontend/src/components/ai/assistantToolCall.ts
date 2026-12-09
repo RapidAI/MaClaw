@@ -16,7 +16,13 @@ const TOOL_STATUS_LINE = /^(?:工具|Tool)\s*·\s*(.+)$/i;
 const TOOL_NAME_IN_PARENS = /^(.*?)\s*\(([A-Za-z][A-Za-z0-9_.:-]*)\)\s*$/;
 const PROGRESS_ONLY_ACTION = /^(?:命令进度|脚本进度|技能进度|command progress|script progress|skill progress)$/i;
 
-function toolMarkerPattern(): RegExp {
+/**
+ * The marker the host writes into the transcript where a call happened.
+ * Exported: the rules that read the transcript (which text is the answer,
+ * for one) must not carry a second copy of the format that writes it — a
+ * copy that drifts reads a marker that is not there and answers nothing.
+ */
+export function toolMarkerPattern(): RegExp {
     return /<!--maclaw-tool:([A-Za-z0-9_-]+)-->/g;
 }
 
@@ -41,6 +47,16 @@ export function contentHasAssistantToolCall(text: string | undefined): boolean {
 }
 
 /**
+ * The terminal answer the host filed for a tool-using turn: the model's
+ * last message, with the transport markers and the host continuation header
+ * taken out. One rule, so the bubble and the session process block cannot
+ * disagree about what the answer is.
+ */
+export function assistantToolCallTerminalAnswer(resultText: string | undefined): string {
+    return omitGoalContinuationHeader(stripAssistantToolCallMarkers(resultText || "").trim());
+}
+
+/**
  * Completed body for a tool-using turn.
  * The terminal answer is the model's final message, stored separately from
  * the live transcript. Older history has no such answer: show the prose
@@ -50,7 +66,7 @@ export function contentHasAssistantToolCall(text: string | undefined): boolean {
 export function completedAssistantSummary(content: string, resultText?: string): string {
     // A settled turn shows resultText, not the live transcript. The host
     // continuation header can land there and would otherwise skip the bubble filter.
-    const answer = omitGoalContinuationHeader(stripAssistantToolCallMarkers(resultText || "").trim());
+    const answer = assistantToolCallTerminalAnswer(resultText);
     if (answer) return answer;
     const source = omitGoalContinuationHeader(content || "");
     if (!source.includes("maclaw-tool:")) return source.trim();

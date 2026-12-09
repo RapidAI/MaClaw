@@ -219,7 +219,9 @@ func bubaoProfileProjects(a *App) []BubaoProfileProject {
 	if a == nil {
 		return nil
 	}
-	rows := a.SearchProjects("", bubaoProfileMaxProjects)
+	// 多读一倍再筛：归档的项目也占着搜索窗口。先滤掉再算数，好项目才
+	// 不会被归档的那一堆挤出去。
+	rows := a.SearchProjects("", bubaoProfileMaxProjects*2)
 	out := make([]BubaoProfileProject, 0, len(rows))
 	for _, row := range rows {
 		if row.Archived {
@@ -245,6 +247,9 @@ func bubaoProfileProjects(a *App) []BubaoProfileProject {
 		}
 		project.Stale = bubaoProfileIsStale(project.LastActivity)
 		out = append(out, project)
+		if len(out) >= bubaoProfileMaxProjects {
+			break
+		}
 	}
 	return out
 }
@@ -633,6 +638,51 @@ func bubaoProfileSuggestionGrounded(suggestion BubaoProfileSuggestion, profile B
 	return false
 }
 
+// bubaoProfileBasisMotifs are the words the profile itself uses. A "why"
+// line leaning on one of them points at the profile; a line leaning on nothing
+// the profile said is the model's own guess.
+//
+// 每个词都来自画像自己的句子（习惯与倾向那两段），所以这条守门不会凭空
+// 造出一个画像里没有的「依据」。
+var bubaoProfileBasisMotifs = []string{
+	"反复", "同一类", "重复", "做出", "做完", "开了", "产出", "文档",
+	"工程件", "冷了", "冷下", "没人接着管", "一个项目", "收尾", "排期",
+	"定时任务",
+}
+
+// bubaoProfileWhyGrounded says whether the "why" line points at something the
+// profile actually says: the project, one of the subjects that keep coming
+// back, or a word the profile used about its own patterns.
+//
+// 卡上写给用户看的是「为什么是现在」。这句话如果指着画像之外的东西，
+// 用户点下去之后会发现理由是编的 —— 那比没有理由更坏。
+func bubaoProfileWhyGrounded(why string, profile BubaoUserProfile) bool {
+	trimmed := strings.TrimSpace(why)
+	if trimmed == "" {
+		return false
+	}
+	for _, project := range profile.Projects {
+		if project.Name != "" && strings.Contains(trimmed, project.Name) {
+			return true
+		}
+	}
+	for _, thread := range profile.Threads {
+		if thread != "" && strings.Contains(trimmed, thread) {
+			return true
+		}
+	}
+	basis := profile.Tendency
+	for _, habit := range profile.Habits {
+		basis += "\n" + habit
+	}
+	for _, motif := range bubaoProfileBasisMotifs {
+		if strings.Contains(basis, motif) && strings.Contains(trimmed, motif) {
+			return true
+		}
+	}
+	return false
+}
+
 // bubaoProfileSuggestionStock says whether a suggestion (or the greeting)
 // is one of the empty shells.
 func bubaoProfileSuggestionStock(text string) bool {
@@ -847,6 +897,11 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 			Mode:        strings.TrimSpace(raw.Mode),
 		}
 		if suggestion.Title == "" || suggestion.Prompt == "" {
+			continue
+		}
+		// 依据不能没有，也不能是模型自己编的：卡上写的是「为什么是现在」，
+		// 那句话得指着画像里真有的东西。
+		if !bubaoProfileWhyGrounded(suggestion.Why, profile) {
 			continue
 		}
 		if bubaoProfileSuggestionStock(suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt) {
@@ -1081,6 +1136,16 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	key := bubaoProfileKey(projects)
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil && file != nil && file.Key == key && len(file.Briefing.Suggestions) > 0 {
 		briefing := file.Briefing
+		// 这张卡昨天用过没有？用过就照旧记着，别再摆一遍让人点第二次。
+		if a.bubaoProfileApplySpentState(&briefing) {
+			if err := a.saveBubaoProfileBriefingFile(&bubaoProfileBriefingFile{
+				Key:         key,
+				GeneratedAt: briefing.GeneratedAt,
+				Briefing:    briefing,
+			}); err != nil {
+				log.Printf("[bubao] profile briefing save: %v", err)
+			}
+		}
 		bubaoProfileState.Lock()
 		bubaoProfileState.briefing = &briefing
 		bubaoProfileState.Unlock()
@@ -1101,6 +1166,8 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		Source:      source,
 		GeneratedAt: time.Now().Format(time.RFC3339),
 	}
+	// 同一批项目之前那张卡：用户点过就记着，别让同一条建议再开一件活。
+	a.bubaoProfileApplySpentState(&briefing)
 	bubaoProfileState.Lock()
 	bubaoProfileState.briefing = &briefing
 	bubaoProfileState.Unlock()
@@ -1112,6 +1179,56 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		log.Printf("[bubao] profile briefing save: %v", err)
 	}
 	return &briefing, nil
+}
+
+// bubaoProfileSpentState reads the transcript for what the operator
+// already did with this card.
+//
+// 「已经接下」是用户做过的决定，存档是这件事的记录。卡自己也得知道 ——
+// 否则重启之后同一张卡又摆出来，同一条建议能被点两次，一张卡开出两件活。
+func (a *App) bubaoProfileSpentState(key string) (picked string, skipped bool) {
+	if a == nil || strings.TrimSpace(key) == "" {
+		return "", false
+	}
+	state, err := a.LoadBubaoChatState()
+	if err != nil {
+		// 存档读不出来不是错：这张卡就当还没用过。
+		return "", false
+	}
+	for _, rows := range [][]BubaoChatMessageRow{state.Messages, state.Archived} {
+		for _, row := range rows {
+			if row.Briefing == nil || row.Briefing.Key != key {
+				continue
+			}
+			if trimmed := strings.TrimSpace(row.Briefing.Picked); trimmed != "" {
+				picked = trimmed
+			}
+			if row.Briefing.Skipped {
+				skipped = true
+			}
+		}
+	}
+	return picked, skipped
+}
+
+// bubaoProfileApplySpentState copies what the operator already did onto the
+// card. It reports whether the card changed, so the caller can keep the file
+// in step.
+func (a *App) bubaoProfileApplySpentState(briefing *BubaoProfileBriefing) bool {
+	if a == nil || briefing == nil {
+		return false
+	}
+	picked, skipped := a.bubaoProfileSpentState(briefing.Key)
+	changed := false
+	if picked != "" && briefing.Picked != picked {
+		briefing.Picked = picked
+		changed = true
+	}
+	if skipped && !briefing.Skipped {
+		briefing.Skipped = true
+		changed = true
+	}
+	return changed
 }
 
 // resetBubaoProfileBriefingForTests clears the in-process card.

@@ -1967,7 +1967,7 @@ fieldset.expert-editor__body {
 }
 
 .expert-editor__button--danger:hover {
-    filter: brightness(0.94);
+    background: var(--mc-btn-danger-bg-hover);
 }
 
 @media (prefers-reduced-motion: reduce) {
