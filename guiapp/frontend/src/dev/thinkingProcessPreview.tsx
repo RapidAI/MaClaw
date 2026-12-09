@@ -491,7 +491,7 @@ createRoot(rootEl).render(
             </div>
 
             <div className="tcp-section">
-                <p className="tcp-label">会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总（做了啥），与编程轨迹同形</p>
+                <p className="tcp-label">会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总（做了啥），与编程轨迹同形；落定后过程块整个收走，只留答案</p>
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session',
@@ -526,6 +526,22 @@ createRoot(rootEl).render(
                             { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },
                         ],
                         resultText: '排查完成：路由器 DNS 污染了 chatgpt.com，改用公共 DNS 后恢复。',
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, false)}
+                </div>
+                {/* A settled turn that ended on a call has no answer of its
+                    own, so the process block is gone and the bubble keeps
+                    nothing but the task status. */}
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-settled-ended-on-call',
+                        role: 'assistant',
+                        content: '先在本机做一次连通性和 DNS 实测。\n\n<!--maclaw-tool:bash-1-->',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。',
+                        toolCalls: [
+                            { id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' },
+                            { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },
+                        ],
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, false)}
                 </div>
