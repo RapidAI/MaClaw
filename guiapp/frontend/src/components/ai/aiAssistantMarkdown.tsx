@@ -1981,7 +1981,7 @@ export function renderMessage(
             const lastToolCall = taskRunning ? msg.toolCalls?.[msg.toolCalls.length - 1] : undefined;
             const liveTool = lastToolCall && trailToolCallKeys.has(assistantToolCallKey(lastToolCall)) ? undefined : lastToolCall;
             const summaryText = taskSettled ? completedAssistantSummary(visibleReply.content, msg.resultText) : visibleReply.content;
-            // The body of the turn, computed once. The purpose line above the
+            // The body of the turn, computed once. The text block above the
             // thinking and the rows under it read the same segments, so the
             // reply is never split by two different parsers.
             const preparedReplyBody = prepareChatBodyForDisplay(
