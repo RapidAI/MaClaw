@@ -37,7 +37,7 @@ import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
-import { sessionProcessText } from "./assistantProcessBlock";
+import { sessionProcessAnswerText, sessionProcessText } from "./assistantProcessBlock";
 import { SessionAgentProcessBlock } from "./SessionAgentProcessBlock";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
@@ -2026,6 +2026,15 @@ export function renderMessage(
             const sessionText = sessionProcess
                 ? sessionProcessText(bodyContent, bubbleToolCalls)
                 : "";
+            // A settled turn keeps only its answer. The goal the model
+            // stated, the thoughts and the calls describe work that is done:
+            // once the task is over they go away, and the answer and the
+            // artifacts stay. The terminal answer the host filed wins; a
+            // transcript that ends on a call has none of its own.
+            const sessionAnswer = taskSettled
+                ? (omitGoalContinuationHeader(stripAssistantToolCallMarkers(msg.resultText || "").trim())
+                    || sessionProcessAnswerText(visibleReply.content))
+                : "";
 
             return (
                 <div key={msg.id} role="group" data-testid={`assistant-chat-ai-${msg.id}`} aria-label={localizeText(lang, "AI assistant message", "AI 助手消息")} className="aamd-msg-ai">
@@ -2092,7 +2101,7 @@ export function renderMessage(
                             the counts — the shape a coding round has. */}
                         {sessionProcess ? (
                             <SessionAgentProcessBlock
-                                words={sessionText}
+                                words={taskSettled ? sessionAnswer : sessionText}
                                 reasoning={stripAssistantToolCallMarkers(visibleReply.reasoning)}
                                 calls={bubbleToolCalls || []}
                                 theme={t}

@@ -142,6 +142,28 @@ export function sessionProcessThinkingItems(reasoning: string): string[] {
 }
 
 /**
+ * The answer the model gave after its last call.
+ *
+ * The transcript of a tool-using turn holds what the model said while it
+ * worked and, after the last call, what it finally answered. Only the
+ * second part is the answer — the rest is the narration of the work, and
+ * it goes away once the turn is over.
+ *
+ * The host writes a marker where a call happened, so the text after the
+ * last marker is the answer. A transcript that ends on a call has no
+ * answer of its own.
+ */
+export function sessionProcessAnswerText(content: string): string {
+    const text = content || "";
+    const marker = /<!--maclaw-tool:[A-Za-z0-9_-]+-->/g;
+    let end = -1;
+    let match: RegExpExecArray | null;
+    while ((match = marker.exec(text))) end = match.index + match[0].length;
+    if (end < 0) return "";
+    return text.slice(end).trim();
+}
+
+/**
  * The file a call touched, when the call names one.
  *
  * A call carries its arguments as text: a JSON blob with the path under one
@@ -251,13 +273,16 @@ export function sessionProcessCallRows(
         // was called with.
         const fileKind = kind === "read" || kind === "edit" || kind === "write";
         const object = fileKind && file ? file : (detail || name);
+        // An unknown tool has no mark of its own, so the row names it.
+        const subject = !kind && name ? name : undefined;
         rows.push({
             id: call.id,
             kind,
             label: codingAgentRoundDetailLabel(kind || "other", lang),
-            // An unknown tool has no mark of its own, so the row names it.
-            subject: !kind && name ? name : undefined,
-            object: object || undefined,
+            subject,
+            // An operand that repeats the tool's own name says nothing: the
+            // row already names the tool.
+            object: object && object !== subject ? object : undefined,
             isFile: fileKind && codingTrailPathLooksLikeFile(object),
         });
     }

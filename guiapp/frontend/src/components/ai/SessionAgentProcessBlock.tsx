@@ -137,6 +137,23 @@ export function SessionAgentProcessBlock({
         () => thoughts.map((content, index) => sessionThoughtItem(index, content)),
         [thoughts],
     );
+    // The turn is over: the process is history. The goal the model stated,
+    // the thoughts and the calls describe the work that is done, and the
+    // reader is left with the answer and the artifacts. So a settled turn
+    // keeps its answer and nothing else — the trail is gone, the bubble is
+    // clean. A turn that ended on a call has no answer of its own, and
+    // then nothing is drawn at all.
+    if (settled) {
+        const answer = (words || "").trim();
+        if (!answer) return null;
+        return (
+            <div className="mc-session-process" data-testid="assistant-process">
+                <div className="mc-session-process-body" data-testid="assistant-process-body">
+                    {renderText(answer)}
+                </div>
+            </div>
+        );
+    }
     // What the turn is doing right now. The coding trail names the same
     // thing in front of its closing line: a call that runs now names
     // itself, and a model that is thinking names its thought.
