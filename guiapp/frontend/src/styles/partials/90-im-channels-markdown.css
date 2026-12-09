@@ -2490,9 +2490,9 @@
 }
 
 .main-container[data-ai-theme='dark'] .btn-secondary.btn-danger {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
-    border-color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .main-container[data-ai-theme='dark'] .btn-subscribe {
@@ -3041,13 +3041,13 @@
 
 /* Danger variant for btn-secondary */
 .btn-secondary.btn-danger {
-    background-color: var(--theme-danger-bg);
-    color: var(--theme-danger);
-    border-color: var(--theme-danger);
+    background-color: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+    border-color: var(--mc-btn-danger-border);
 }
 
 .btn-secondary.btn-danger:hover {
-    filter: brightness(0.97);
+    background-color: var(--mc-btn-danger-bg-hover);
 }
 
 /* Information prompt (alert / confirm / prompt). Scoped so other modal-backdrop

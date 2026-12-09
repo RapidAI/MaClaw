@@ -1172,9 +1172,10 @@
     border: 0;
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
+    box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border);
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"]:hover {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
+    background: var(--mc-btn-primary-bg-hover);
 }
 .bubao-chat__bar {
     grid-column: 1 / -1;
@@ -2122,11 +2123,11 @@
     .bubao-send-spinner { animation: none; }
     .bubao-composer__voice-spinner { animation: none; }
 }
-/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深的 accent 实心。 */
+/* send 悬停同样要压过皮肤的紫罗兰通配（见上）：加深色调底，不回到实心。 */
 .bubao-composer__send:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010) !important;
-    color: var(--theme-on-primary, #fff) !important;
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent);
+    background: var(--mc-btn-primary-bg-hover) !important;
+    color: var(--mc-btn-primary-ink) !important;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary, #2e75cb) 14%, transparent);
 }
 .bubao-composer__send:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
@@ -3046,10 +3047,10 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 [data-ai-theme='dark'] .bubao-composer__send {
-    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 [data-ai-theme='dark'] .bubao-composer__send:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 78%, #ffffff);
+    background: var(--mc-btn-primary-bg-hover);
 }
 @media (prefers-reduced-motion: reduce) {
     .bubao-confirm__card { animation: none; }
@@ -4656,12 +4657,12 @@
   font-weight: 600;
   line-height: 1.4;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(20, 35, 60, .18);
+  box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border), 0 1px 2px rgba(20, 35, 60, .18);
   transition: background 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 }
 .mc-pinned-banner__cta:hover {
-  background: color-mix(in srgb, var(--theme-primary, #2e75cb) 90%, var(--theme-text-primary, #17212f));
-  box-shadow: 0 2px 5px rgba(20, 35, 60, .24);
+  background: var(--mc-btn-primary-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--mc-btn-primary-border), 0 2px 5px rgba(20, 35, 60, .24);
 }
 .mc-pinned-banner__cta:active {
   transform: translateY(1px);

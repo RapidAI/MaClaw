@@ -553,14 +553,14 @@
 }
 
 .cgc-primary {
-    border: 1px solid var(--theme-primary, #2f6fed);
+    border: 1px solid var(--mc-btn-primary-border);
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
-    box-shadow: 0 5px 14px color-mix(in srgb, var(--theme-primary, #2f6fed) 24%, transparent);
+    box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--theme-primary, #2f6fed) 16%, transparent);
 }
 
 .cgc-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary, #2f6fed) 88%, #000000);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .cgc-primary:disabled,
