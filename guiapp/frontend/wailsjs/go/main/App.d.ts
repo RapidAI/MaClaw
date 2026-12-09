@@ -3002,6 +3002,9 @@ export function BubaoAnalyzeIntent(arg1:{ text?: string; lang?: string; files?: 
 // MANUAL SYNC: mirrors guiapp/bubao_breakdown.go BubaoBreakdown.
 export function BubaoBreakdown(arg1:{ user_text?: string; goal?: string; name?: string; lang?: string; files?: Array<string>; intent?: string; parts?: number }):Promise<{ subtasks?: Array<{ name?: string; goal?: string; deliverable?: string; parallel?: boolean }>; source?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_board_intent.go BubaoAnalyzeBoardIntent.
+export function BubaoAnalyzeBoardIntent(arg1:{ text?: string; lang?: string }):Promise<{ facet?: string; topic?: string; negated?: boolean; used?: boolean; reason?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string; attachments?: Array<string>; provider?: string; model?: string }):Promise<Record<string, any>>;
 

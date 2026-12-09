@@ -378,6 +378,19 @@ describe('管理类问句（板面普查）', () => {
         expect(reply).not.toContain('3 个');
     });
 
+    it('带话题的件数：名字有上限，念不完要说「等 N 个」', () => {
+        const many = Array.from({ length: 9 }, (_, i) => ({
+            id: `m${i}`,
+            name: `天气任务${i}`,
+            project_path: `D:/tasks/m${i}`,
+            active_workflow: { status: 'completed' },
+        }));
+        const census = bubaoTaskCensus(many, [], [], '天气');
+        expect(census.total).toBe(9);
+        const reply = stewardCensusReply(census, 'total', 'zh', '天气');
+        expect(reply).toContain('9 个');
+        expect(reply).toContain('等 4 个');
+    });
     it('带话题的件数：一件都对不上时说实话', () => {
         const census = bubaoTaskCensus([runningTask], [], [], '龙芯');
         expect(census.total).toBe(0);

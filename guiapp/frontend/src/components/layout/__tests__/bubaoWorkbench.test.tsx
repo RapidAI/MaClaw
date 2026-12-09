@@ -42,6 +42,7 @@ const {
     voiceToggle,
     bubaoCreateTaskMock,
     bubaoAnalyzeIntentMock,
+    bubaoAnalyzeBoardIntentMock,
     bubaoInspectFilesMock,
     bubaoCreateRoutedTaskMock,
     bubaoBreakdownMock,
@@ -126,6 +127,7 @@ const {
     bubaoHideWindowMock: vi.fn(),
     bubaoMaximizeToggleMock: vi.fn(),
     getMaclawLLMProvidersMock: vi.fn(),
+    bubaoAnalyzeBoardIntentMock: vi.fn().mockResolvedValue({ used: false, facet: 'total', topic: '', negated: false }),
 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -197,6 +199,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     localRelayMCP: (...args: unknown[]) => localRelayMCPMock(...args),
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
     BubaoAnalyzeIntent: (...args: unknown[]) => bubaoAnalyzeIntentMock(...args),
+    BubaoAnalyzeBoardIntent: (...args: unknown[]) => bubaoAnalyzeBoardIntentMock(...args),
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
     BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),

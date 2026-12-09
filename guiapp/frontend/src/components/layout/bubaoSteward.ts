@@ -1943,6 +1943,8 @@ export interface StewardTaskCensus {
     total: number;
     /** 每一面的名字。 */
     names: StewardCensusNames;
+    /** 这次数到的那几件事的名字（带话题时是「这一类」的那些）。 */
+    titles?: string[];
 }
 
 /** 问句问的是板面的哪一面。 */
@@ -2171,6 +2173,55 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
 }
 
 /**
+ * 模型对板面问句的判读。
+ *
+ * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。
+ */
+export interface StewardBoardIntent {
+    /** 问的是板面的哪一面（total = 问总数）。 */
+    facet?: StewardCensusQuestion;
+    /** 问的是哪一类事（「跟天气有关的事」→ 天气）。空 = 板面整体。 */
+    topic?: string;
+    /** 问的是这一面之外的那一面（「还没做完」）。 */
+    negated?: boolean;
+    /** 模型的话听懂了没有。false = 宿主自己的判断照用。 */
+    used?: boolean;
+}
+
+/** 板面有几面。模型说的面必须落在这些里面。 */
+const CENSUS_FACET_NAMES: ReadonlySet<StewardCensusQuestion> = new Set<StewardCensusQuestion>([
+    'total', 'running', 'waiting', 'paused', 'done', 'flagged',
+]);
+
+/**
+ * 宿主自己的判断 + 模型的判读 = 真正拿去数的那一句。
+ *
+ * 模型只许收窄，不许放宽：
+ *   - 面：宿主认出了具体的一面就不动它（那句话里就写着「在跑」）。模型
+ *     只在宿主什么也没认出来时把「总数」收窄成某一面。
+ *   - 话题：模型读到的那一类更准（它读的是整句话，不是词表）；模型没读
+ *     到时留宿主的话题 —— 话题是收窄的方向，丢了就退回板面总数。这里只定
+ *     偏好，认不认得出活由 `bubaoCensusTopic` 定。
+ *   - 否定：宿主贴着状态词认出来的否定最实在（「还没」紧挨着「做完」
+ *     才算数），模型只许在宿主什么也没认出来时补一个。
+ *
+ * 模型没回、回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远
+ * 答得出来。
+ */
+export function stewardCensusAskWithIntent(
+    host: StewardCensusAsk,
+    intent?: StewardBoardIntent | null,
+): StewardCensusAsk {
+    if (!intent || !intent.used) return host;
+    const facet = intent.facet && CENSUS_FACET_NAMES.has(intent.facet) ? intent.facet : 'total';
+    const question = host.question !== 'total' ? host.question : facet;
+    const topic = (intent.topic || '').trim() || host.topic;
+    const negated = host.negated
+        || (host.question === 'total' && facet !== 'total' && !!intent.negated);
+    return { question, topic, negated };
+}
+
+/**
  * 件数问句认领哪一行：话题对得上的那些。
  *
  * 问句垃圾行（「游戏开发得怎么样了？」）不算一件活 —— 它退出所有匹配
@@ -2200,6 +2251,23 @@ function censusNameList(names: readonly string[] | undefined, lang?: string): st
         return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
     }
     return quoted.join('、');
+}
+
+/** 名字列表：念不完就说「等 N 个」。
+ *
+ * 名字有上限（`BUBBAO_CENSUS_MAX_NAMES`）：只念前几个而不说还有几件，用户
+ * 会以为那就是全部 —— 「现在有 9 个任务在跑：「a」、「b」」是骗人的。 */
+function censusNameListWithRest(
+    names: readonly string[] | undefined,
+    count: number,
+    lang?: string,
+): string {
+    const listed = censusNameList(names, lang);
+    if (!listed) return '';
+    const shown = (names || []).filter((name) => String(name || '').trim()).length;
+    const rest = count - shown;
+    if (rest <= 0) return listed;
+    return `${listed}${localizeText(lang, ` and ${rest} more`, `等 ${rest} 个`, `等 ${rest} 個`)}`;
 }
 
 /** 板面其它几面的交代：还有多少在等、停着、结束了。 */
@@ -2236,7 +2304,7 @@ export function stewardCensusReply(
     negated?: boolean,
 ): string {
     const rest = censusRestSentence(census, lang, question);
-    const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameList(census.names?.[bucket], lang);
+    const names = (bucket: Exclude<StewardCensusQuestion, 'total'>) => censusNameListWithRest(census.names?.[bucket], census[bucket], lang);
     // 带话题的问句问的是那一类：话里得点名那一类，否则用户听见的是一句
     // 跟他问的对不上的总数。
     const scope = topic
@@ -2381,11 +2449,15 @@ export function stewardCensusReply(
                 parts.push(localizeText(lang, `${census.done} finished`, `${census.done} 个已经结束`, `${census.done} 個已經結束`));
             }
             if (topic) {
+                // 用户问的是「哪几件」，不是「几个」—— 只报个数，用户还得自己翻
+                // 板面去数。名字要跟着一起说。
+                const matched = censusNameListWithRest(census.titles, census.total, lang);
+                const detail = matched ? `${matched}；${parts.join('，')}` : parts.join('，');
                 return localizeText(
                     lang,
-                    `Tasks matching "${topic}" number ${census.total} in total: ${parts.join(', ')}.`,
-                    `跟「${topic}」对得上的任务现在一共有 ${census.total} 个：${parts.join('，')}。`,
-                    `跟「${topic}」對得上的任務現在一共有 ${census.total} 個：${parts.join('，')}。`,
+                    `Tasks matching "${topic}" number ${census.total} in total: ${detail}.`,
+                    `跟「${topic}」对得上的任务现在一共有 ${census.total} 个：${detail}。`,
+                    `跟「${topic}」對得上的任務現在一共有 ${census.total} 個：${detail}。`,
                 );
             }
             return localizeText(

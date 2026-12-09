@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -78,6 +78,7 @@ import {
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
     stewardCensusAsk,
+    stewardCensusAskWithIntent,
     stewardCensusReply,
     stewardCensusUnavailableReply,
     stewardBreakdownQuestion,
@@ -88,6 +89,7 @@ import {
     statusListTopic,
     stewardTaskListReply,
     stewardListUnavailableReply,
+    type StewardBoardIntent,
     type StewardStatusResolution,
     type StewardSubtask,
     stewardRouteIsEligible,
@@ -108,7 +110,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoListMatches, bubaoTaskCensusFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1789,21 +1791,48 @@ export function BubaoWorkbench({
         }
     }
 
+    /** 让模型先判一次这句话问的是板面的哪一面、哪一类事。
+     *
+     * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。模型没回、
+     * 回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远答得出来。 */
+    async function readBoardIntent(text: string): Promise<StewardBoardIntent | null> {
+        const analyze = BubaoAnalyzeBoardIntent as unknown as ((req: unknown) => Promise<StewardBoardIntent | null | undefined>) | undefined;
+        if (typeof analyze !== "function") return null;
+        try {
+            const intent = await analyze({ text, lang: lang || "" });
+            if (!intent || !intent.used) return null;
+            return intent;
+        } catch {
+            return null;
+        }
+    }
+
     /** 管理类问句：布宝自己数板面。
      *
      * 数字是事实，不进改写模型。清单是现读的 —— 布宝刚派出去的那一件也
      * 算数，不会因为前端那份快照还没刷新就答 0。读不到就说实话，不报
-     * 一个假数。 */
+     * 一个假数。
+     *
+     * 模型先判一次意图（「跟天气有关的事」本地词表剥不出来），任务清单
+     * 同时读：两个都不慢，等完就有答案。模型只许收窄，不许放宽。 */
     async function refreshCensusReply(replyId: number, text: string) {
         // 件数问句带话题：「有几个开发任务？」问的是开发那一类，不是板面整体。
         const ask = stewardCensusAsk(text);
         try {
-            const census = await bubaoTaskCensusFromBackend(livePaths, catalog, ask.topic);
-            const reply = stewardCensusReply(census, ask.question, lang, ask.topic, ask.negated);
+            const [intent, entries] = await Promise.all([
+                readBoardIntent(text),
+                bubaoTaskEntriesFromBackend(livePaths, catalog),
+            ]);
+            const merged = stewardCensusAskWithIntent(ask, intent);
+            // 话题取模型的还是宿主的：看它认不认得出活（bubaoCensusTopic）。
+            const topic = bubaoCensusTopic(entries, (intent && intent.topic) || '', ask.topic);
+            const census = bubaoCensusCount(entries, topic);
+            const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
             logBubaoWorkbench("census", {
-                asked: ask.question,
-                topic: ask.topic,
-                negated: ask.negated,
+                asked: merged.question,
+                topic,
+                negated: merged.negated,
+                model_topic: (intent && intent.topic) || "",
                 running: census.running,
                 total: census.total,
             });

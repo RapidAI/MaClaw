@@ -5993,6 +5993,11 @@ export function BubaoBreakdown(arg1) {
   return window['go']['main']['App']['BubaoBreakdown'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_board_intent.go BubaoAnalyzeBoardIntent.
+export function BubaoAnalyzeBoardIntent(arg1) {
+  return window['go']['main']['App']['BubaoAnalyzeBoardIntent'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1) {
   return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);

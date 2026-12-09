@@ -49,7 +49,7 @@ export type BubaoCensusRow = {
 };
 
 /** 板面自己的一行落在哪一面。板面的词就是布宝嘴里的词。 */
-type CensusBucket = 'running' | 'waiting' | 'paused' | 'done' | 'flagged';
+export type CensusBucket = 'running' | 'waiting' | 'paused' | 'done' | 'flagged';
 
 function boardBucket(status: string): CensusBucket {
     switch ((status || '').trim()) {
@@ -88,7 +88,7 @@ function pushName(names: string[], name: string): void {
 }
 
 /** 普查读到的一行：这一件事落在哪一面、叫什么。 */
-type CensusEntry = { bucket: CensusBucket; title: string };
+export type CensusEntry = { bucket: CensusBucket; title: string };
 
 /**
  * 把任务清单和板面合成一行一行的事。
@@ -145,23 +145,54 @@ function censusEntries(
 }
 
 /**
+ * 话题取哪一个：模型的还是宿主的？
+ *
+ * 模型读的是整句话，它读出的那一类更准。但模型也会读错：它读出的那一
+ * 类认不出一件活，而宿主剥出来的那一类认得出 —— 那多半是模型读错了这
+ * 一类，退回宿主的那一类（宿主那一份是用户自己那句话里的词）。
+ *
+ * 两边都认不出一件活：留模型的（那是用户自己说的那一类），说「一件都
+ * 没有对得上的」是实话。模型没读出话题时，留宿主的话题 —— 话题是收窄的
+ * 方向，丢了就退回板面总数。
+ */
+export function bubaoCensusTopic(
+    entries: readonly CensusEntry[],
+    modelTopic: string,
+    hostTopic: string,
+): string {
+    const model = (modelTopic || '').trim();
+    const host = (hostTopic || '').trim();
+    if (!model) return host;
+    if (model === host) return model;
+    // 宿主剥出来的那一类认得出一件事，而模型说的那一类是它的一部分（宿主
+    // 「龙芯开发」、模型「开发」）：模型把范围放宽了 —— 留窄的那一个。
+    if (host.includes(model) && bubaoCensusCount(entries, host).total > 0) return host;
+    if (bubaoCensusCount(entries, model).total > 0) return model;
+    if (bubaoCensusCount(entries, host).total > 0) return host;
+    return model;
+}
+
+/**
  * 数一遍行：每一面几个，名字是哪几个。
  *
  * 带话题的数法：只数跟那一类对得上的（「有几个开发任务？」问的是开发那一
  * 类，不是板面整体）。认领的口径跟清单问句同一套（stewardListHit：话题的
  * 头一个两字组）。
  */
-function censusCount(entries: readonly CensusEntry[], topic?: string): StewardTaskCensus {
+export function bubaoCensusCount(entries: readonly CensusEntry[], topic?: string): StewardTaskCensus {
     const scoped = topic
         ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
         : entries;
     const names = emptyNames();
+    // 这一类的事的名字：答复里要点名（「有几个天气相关的任务」答的是哪几件）。
+    const titles: string[] = [];
     let running = 0;
     let waiting = 0;
     let paused = 0;
     let done = 0;
     let flagged = 0;
     for (const entry of scoped) {
+        if (titles.length < BUBBAO_CENSUS_MAX_NAMES) titles.push(entry.title);
         switch (entry.bucket) {
             case 'running':
                 running += 1;
@@ -185,7 +216,7 @@ function censusCount(entries: readonly CensusEntry[], topic?: string): StewardTa
                 break;
         }
     }
-    return { running, waiting, paused, done, flagged, total: scoped.length, names };
+    return { running, waiting, paused, done, flagged, total: scoped.length, names, titles };
 }
 
 /**
@@ -201,7 +232,7 @@ export function bubaoTaskCensus(
     /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
     topic?: string,
 ): StewardTaskCensus {
-    return censusCount(censusEntries(tasks, livePaths, boardRows), topic);
+    return bubaoCensusCount(censusEntries(tasks, livePaths, boardRows), topic);
 }
 
 /** 现读一次任务清单，数出板面。
@@ -213,14 +244,27 @@ export async function bubaoTaskCensusFromBackend(
     /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
     topic?: string,
 ): Promise<StewardTaskCensus> {
+    const entries = await bubaoTaskEntriesFromBackend(livePaths, snapshot);
+    return bubaoCensusCount(entries, topic);
+}
+
+/**
+ * 现读一次任务清单，摊成一行一行的事。
+ *
+ * 读一次、数一次：守卫和答案出自同一份快照，两个数不可能打架。模型判
+ * 读意图时也要用这份行 —— 换个话题再数一遍，数的是同一份快照。
+ */
+export async function bubaoTaskEntriesFromBackend(
+    livePaths?: readonly string[] | null,
+    snapshot?: readonly BubaoCensusRow[] | null,
+): Promise<CensusEntry[]> {
     const listed = await ListTasks(BUBBAO_CENSUS_TASK_LIMIT);
-    // 读一次、数一次：守卫和答案出自同一份快照，两个数不可能打架。
     const entries = censusEntries(
         (listed || []) as unknown as BubaoCensusRow[],
         livePaths,
         getStewardTasks(),
     );
-    const all = censusCount(entries);
+    const all = bubaoCensusCount(entries);
     // 后端这一份是空的，前端那份快照却有任务：这一次读没有读全（存储
     // 还在起，或者读失败了）。宁可说读不到，也不报一个假 0 —— 用户撞过
     // 的正是那一堵墙：明明有活在跑，答复却说 0。
@@ -231,10 +275,7 @@ export async function bubaoTaskCensusFromBackend(
             throw new Error('task list read came back empty while the snapshot still holds tasks');
         }
     }
-    if (!topic) return all;
-    // 带话题的数法：「没有跟「开发」对得上的任务」是答案，不是「读不到
-    // 任务列表」—— 读没读全看的是全部，不是那一类。
-    return censusCount(entries, topic);
+    return entries;
 }
 
 /** 任务记录里的一件事：名字、状态、目录、最后一次动静。

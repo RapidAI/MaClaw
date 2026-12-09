@@ -1,0 +1,92 @@
+// 板面问句的意图：模型判读和宿主判断怎么合。
+//
+// 模型只出意图，不出数字。它只许收窄，不许放宽：宿主认出了哪一面、哪一
+// 类事，模型就不许把它放宽回板面总数；模型没读出来时，宿主自己的判断
+// 照用 —— 板面永远答得出来。
+
+import { describe, expect, it } from 'vitest';
+
+import { stewardCensusAsk, stewardCensusAskWithIntent } from '../bubaoSteward';
+import { bubaoCensusTopic, type CensusEntry } from '../bubaoTaskCensus';
+
+const rows: CensusEntry[] = [
+    { bucket: 'running', title: '写周报' },
+    { bucket: 'done', title: '游戏开发' },
+];
+
+describe('板面问句的模型判读', () => {
+    it('模型没回话：宿主自己的判断照用', () => {
+        const host = stewardCensusAsk('有几个开发任务?');
+        expect(host).toEqual({ question: 'total', topic: '开发', negated: false });
+        expect(stewardCensusAskWithIntent(host, null)).toEqual(host);
+        expect(stewardCensusAskWithIntent(host, { used: false, facet: 'total', topic: '别的' })).toEqual(host);
+    });
+
+    it('模型读出的话题盖过宿主剥出来的碎片', () => {
+        // 宿主把「跟天气有关的任务还有几件」剥成「天气有关的任务还」——
+        // 那一类永远认不出一件事，答复会变成「一件都没有」。
+        const host = stewardCensusAsk('跟天气有关的任务还有几件?');
+        expect(host.topic).toBe('天气有关的任务还');
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'total', topic: '天气', negated: false });
+        expect(merged.topic).toBe('天气');
+    });
+
+    it('模型没读出话题：宿主的话题留着（话题是收窄的方向）', () => {
+        const host = stewardCensusAsk('有几个开发任务?');
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'total', topic: '', negated: false });
+        expect(merged.topic).toBe('开发');
+    });
+
+    it('宿主认出哪一面，模型就不许放宽回总数', () => {
+        const host = stewardCensusAsk('跟天气有关的任务有几件在跑?');
+        expect(host.question).toBe('running');
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'total', topic: '天气', negated: false });
+        expect(merged.question).toBe('running');
+    });
+
+    it('宿主什么也没认出来时，模型把总数收窄成某一面', () => {
+        // 「跟天气有关的任务还没做完的有几件」：宿主剥出一堆碎片，面也没
+        // 认出来 —— 模型读得出是哪一面、哪一类、还是补集。
+        const host = stewardCensusAsk('跟天气有关的任务还没做完的有几件?');
+        expect(host.question).toBe('total');
+        expect(host.negated).toBe(false);
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'done', topic: '天气', negated: true });
+        expect(merged.question).toBe('done');
+        expect(merged.negated).toBe(true);
+        expect(merged.topic).toBe('天气');
+    });
+
+    it('宿主认出来的否定，模型翻不动', () => {
+        const host = stewardCensusAsk('还没跑完的任务有几件?');
+        expect(host.negated).toBe(true);
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'done', topic: '', negated: false });
+        expect(merged.negated).toBe(true);
+    });
+
+    it('模型说的面不在板面上：不采信', () => {
+        const host = stewardCensusAsk('有几个任务?');
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'whatever' as never, topic: '', negated: true });
+        expect(merged.question).toBe('total');
+        expect(merged.negated).toBe(false);
+    });
+
+    it('模型的话题认不出一件活、宿主那一类认得出：退回宿主的话题', () => {
+        expect(bubaoCensusTopic(rows, '天气', '开发')).toBe('开发');
+    });
+
+    it('模型的话题认得出活：用它', () => {
+        expect(bubaoCensusTopic(rows, '游戏', '开发')).toBe('游戏');
+    });
+
+    it('两边都认不出一件活：留模型的那一类（用户自己说的那一类）', () => {
+        expect(bubaoCensusTopic(rows, '龙芯', '天气')).toBe('龙芯');
+    });
+
+    it('模型不许把范围放宽：宿主那一类更窄时留宿主的', () => {
+        const narrow: CensusEntry[] = [{ bucket: 'done', title: '龙芯开发' }];
+        expect(bubaoCensusTopic(narrow, '开发', '龙芯开发')).toBe('龙芯开发');
+    });
+    it('模型没读出话题：留宿主的话题', () => {
+        expect(bubaoCensusTopic(rows, '', '开发')).toBe('开发');
+    });
+});
