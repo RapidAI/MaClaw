@@ -6255,6 +6255,11 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **工具调用的位置不动**（既有规则）：进行中只有当前这一次调用是实时条
   （`assistant-tool-flip`），回合结束后由结果摘要与产出物取代调用行 ——
   **汇总行补上「做了多少」的缺口**，不改这两条。
+- **「工具调用」这一格就是那条实时条**：进行中只有**最新一次**调用在实时条上，
+  之前的调用不成行（这条比过程块更早，`aiAssistantMarkdown.test.tsx` 的
+  「keeps only the latest call on the strip while the task is running」锁着
+  它）；回合结束后调用行由结果摘要与产出物取代，只剩汇总行的计数。要改这条
+  得连那几条用例一起改。
 - **汇总行**：取 `msg.toolCalls`，文件按路径去重，桶与编码轨迹一致；中文形如
   「工具调用 3 次, 查看 2 个文件, 修改 1 个文件, 执行 1 条命令」。
 - **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
@@ -6278,11 +6283,13 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   一处两处都生效。
 - **预览页**：`guiapp/frontend/thinking-process-preview.html` +
   `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色），含
-  「会话 agent：文本 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合）。
-  JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
+  「会话 agent：文本 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合），
+  外加一个**目标行与进展分开**的进行中回合（带代码围栏，看分段有没有被围栏
+  切开）。JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
   `Unterminated string constant`。
 - **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（文本
-  提取、目标行/正文分段、计数去重、汇总文案、进行中与落定的 DOM 顺序、流式
-  增长不出现陈旧文本、普通聊天不受影响）、
+  提取、目标行/正文分段、计数去重、汇总文案、进行中与落定的 DOM 顺序、
+  **进行中回合的四个格子（目标 → 思考 → 调用 → 汇总）**、流式增长不出现陈旧
+  文本、普通聊天不受影响）、
   `src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx`（轮内
   目的 → 思考 → 工具 → 汇总，折叠态的箭头）。

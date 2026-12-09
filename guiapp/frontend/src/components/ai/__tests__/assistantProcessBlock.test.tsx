@@ -343,6 +343,57 @@ describe("session process block", () => {
         expect(second.container.querySelectorAll("[data-testid='assistant-process-body']").length).toBe(0);
     });
 
+    it("shows the four elements of a live turn: goal, thinking, the call, the counts", () => {
+        const msg: ChatMessage = {
+            id: "session-shape",
+            role: "assistant",
+            content: `${marker("bash-1")}\n\n先做一次连通性实测。\n\n${marker("read-1")}\n\n再看一下解析代码。`,
+            reasoning: "先确认目标。",
+            toolCalls: [
+                call("bash-1", "bash", "执行命令", "netns dns show encryption"),
+                call("read-1", "read_file", "读取文件", "src/net/resolver.ts"),
+            ],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        const goal = screen.getByTestId("assistant-process-goal");
+        const body = screen.getByTestId("assistant-process-body");
+        const reasoning = screen.getByTestId("assistant-reasoning-panel");
+        const strip = screen.getByTestId("assistant-tool-flip");
+        const summary = screen.getByTestId("assistant-process-summary");
+
+        // The goal line is what the model said before it acted; the progress
+        // it reported afterwards follows it.
+        expect(goal.textContent || "").toContain("先做一次连通性实测");
+        expect(goal.textContent || "").not.toContain("再看一下解析代码");
+        expect(body.textContent || "").toContain("再看一下解析代码");
+        // Goal → thinking → the call that runs now → what the turn did.
+        expect(goal.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(reasoning.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(strip.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(summary.textContent || "").toContain("工具调用 2 次");
+        // While the turn runs the newest call owns the strip. The older ones
+        // are not rows: that rule predates the block (the strip replaced the
+        // rows long before).
+        expect(screen.queryAllByTestId("assistant-tool-call")).toHaveLength(0);
+    });
+
     it("leaves an ordinary chat reply alone", () => {
         const msg: ChatMessage = {
             id: "session-3",

@@ -504,6 +504,19 @@ createRoot(rootEl).render(
                 </div>
                 <div className="tcp-bubble">
                     {renderMessage({
+                        id: 'preview-session-split',
+                        role: 'assistant',
+                        content: '先做一次连通性和 DNS 实测，再解释原因。\n\n<!--maclaw-tool:bash-1-->\n\n实测结果指向 DNS 污染，接下来读解析代码。\n\n<!--maclaw-tool:read-1-->\n\n```bash\nnetns dns show encryption\n```',
+                        reasoning: 'DNS 可能是元凶：先看两边的差异，再实测 TLS。',
+                        toolCalls: [
+                            { id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' },
+                            { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },
+                        ],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
+                <div className="tcp-bubble">
+                    {renderMessage({
                         id: 'preview-session-settled',
                         role: 'assistant',
                         content: '排查完成：路由器 DNS 污染了 chatgpt.com，改用公共 DNS 后恢复。',
