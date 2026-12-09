@@ -77,7 +77,6 @@ import {
 import { ATTACHMENT_DOC_SHOT_WIDTH } from "./attachmentOpeningPreview";
 import { partitionUserAttachments, UserAttachmentChip } from "./UserAttachmentChip";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
-import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { isSafeKBImageDataURL, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
 
 import { assistantLiveActivityLabel, codingThoughtTextIsBlank, codingTimelineLastThoughtIndex } from "./assistantLiveActivity";
