@@ -107,8 +107,8 @@ func TestLoadConfigConcurrentFirstRun(t *testing.T) {
 	if !cfg.IsIMProgressNudgeEnabled() {
 		t.Fatal("IMProgressNudgeEnabled = false, want true for first-run default config")
 	}
-	if !cfg.IsShowAppEntryEnabled() {
-		t.Fatal("ShowAppEntry disabled, want enabled (nil or true) for first-run default config")
+	if cfg.IsShowAppEntryEnabled() {
+		t.Fatal("ShowAppEntry enabled, want disabled (nil) for first-run default config")
 	}
 	if cfg.MaclawRoleDescription != corelib.DefaultMaclawRoleDescription {
 		t.Fatalf("MaclawRoleDescription = %q, want %q", cfg.MaclawRoleDescription, corelib.DefaultMaclawRoleDescription)

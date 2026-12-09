@@ -1,17 +1,16 @@
-import { AppsRailIcon, ExpertRailIcon, GossipIcon, ProFeaturesIcon, SettingsIcon } from './SidebarNavIcons';
+import { AppsRailIcon, ExpertRailIcon, GossipIcon, ProFeaturesIcon } from './SidebarNavIcons';
 import { requestRailMiddleFocus, useRailMiddleFocus } from './railMiddleFocus';
 import { localizeText, normalizeLang } from '../../i18n';
 import { miniAppShortLabel } from '../../i18n/maclawMiniAppLabels';
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from 'react';
 
 /**
- * Sibling-menu arbitration for the nav rail's four popups.
+ * Sibling-menu arbitration for the nav rail's popups.
  *
- * Only one popup may be open at a time, and each remembers its trigger element
- * (so focus can be returned on close) plus its anchor offset. That is four
- * pieces of state times four menus — a shape worth one shared implementation
- * rather than four near-identical closures in the rail component, which is
- * under a hard line-count budget.
+ * Only one popup may be open at a time, and each anchored toggle remembers its
+ * trigger element (so focus can be returned on close) plus its anchor offset.
+ * Extensions and connect are opened from the bottom-left system menu rather
+ * than their own rail triggers, so they only need shared open-state setters.
  */
 export type NavMenuKey = 'system' | 'extensions' | 'library' | 'pro' | 'connect';
 
@@ -22,27 +21,23 @@ export type NavMenuToggleState = {
     proMenuOpen: boolean;
     connectMenuOpen: boolean;
     systemMenuOpenerRef: MutableRefObject<HTMLElement | null>;
-    extensionsMenuOpenerRef: MutableRefObject<HTMLElement | null>;
     libraryMenuOpenerRef: MutableRefObject<HTMLElement | null>;
     proMenuOpenerRef: MutableRefObject<HTMLElement | null>;
-    connectMenuOpenerRef: MutableRefObject<HTMLElement | null>;
     setSystemMenuOpen: Dispatch<SetStateAction<boolean>>;
     setExtensionsMenuOpen: Dispatch<SetStateAction<boolean>>;
     setLibraryMenuOpen: Dispatch<SetStateAction<boolean>>;
     setProMenuOpen: Dispatch<SetStateAction<boolean>>;
     setConnectMenuOpen: Dispatch<SetStateAction<boolean>>;
-    setExtensionsMenuTop: Dispatch<SetStateAction<number>>;
     setLibraryMenuTop: Dispatch<SetStateAction<number>>;
     setProMenuTop: Dispatch<SetStateAction<number>>;
-    setConnectMenuTop: Dispatch<SetStateAction<number>>;
 };
 
 export function useNavMenuToggles(state: NavMenuToggleState) {
     const {
         systemMenuOpen, extensionsMenuOpen, libraryMenuOpen, proMenuOpen, connectMenuOpen,
-        systemMenuOpenerRef, extensionsMenuOpenerRef, libraryMenuOpenerRef, proMenuOpenerRef, connectMenuOpenerRef,
+        systemMenuOpenerRef, libraryMenuOpenerRef, proMenuOpenerRef,
         setSystemMenuOpen, setExtensionsMenuOpen, setLibraryMenuOpen, setProMenuOpen, setConnectMenuOpen,
-        setExtensionsMenuTop, setLibraryMenuTop, setProMenuTop, setConnectMenuTop,
+        setLibraryMenuTop, setProMenuTop,
     } = state;
 
     // keep omitted closes every menu — used by scroll-to-dismiss.
@@ -64,18 +59,6 @@ export function useNavMenuToggles(state: NavMenuToggleState) {
         }
         setSystemMenuOpen(prev => !prev);
     };
-    const toggleExtensionsMenu = (target: HTMLElement) => {
-        if (!extensionsMenuOpen) {
-            extensionsMenuOpenerRef.current = target;
-            // Viewport coordinates: the popup is position fixed, so the anchor
-            // must survive rail scrolling (offsetTop is layout-relative and
-            // would point at the pre-scroll position).
-            const rect = target.getBoundingClientRect();
-            setExtensionsMenuTop(rect.top + rect.height / 2);
-            closeSiblingMenus('extensions');
-        }
-        setExtensionsMenuOpen(prev => !prev);
-    };
     const toggleLibraryMenu = (target: HTMLElement) => {
         if (!libraryMenuOpen) {
             libraryMenuOpenerRef.current = target;
@@ -94,17 +77,8 @@ export function useNavMenuToggles(state: NavMenuToggleState) {
         }
         setProMenuOpen(prev => !prev);
     };
-    const toggleConnectMenu = (target: HTMLElement) => {
-        if (!connectMenuOpen) {
-            connectMenuOpenerRef.current = target;
-            const rect = target.getBoundingClientRect();
-            setConnectMenuTop(rect.top + rect.height / 2);
-            closeSiblingMenus('connect');
-        }
-        setConnectMenuOpen(prev => !prev);
-    };
 
-    return { closeSiblingMenus, toggleSystemMenu, toggleExtensionsMenu, toggleLibraryMenu, toggleProMenu, toggleConnectMenu };
+    return { closeSiblingMenus, toggleSystemMenu, toggleLibraryMenu, toggleProMenu };
 }
 
 export type ProFeatureTab = 'utilities' | 'workflows' | 'tools';
@@ -137,9 +111,6 @@ type SidebarPrimaryNavProps = {
     /** Split navigation: Tools joins AI experts and workflows under 专业功能. */
     showToolsEntry?: boolean;
     switchTool: (tool: string) => void;
-    extensionsLabel: string;
-    extensionsMenuOpen: boolean;
-    onToggleExtensionsMenu?: (target: HTMLElement) => void;
     libraryMenuOpen?: boolean;
     onToggleLibraryMenu?: (target: HTMLElement) => void;
     /** True while the settings page shows the Knowledge tab opened from the library menu. */
@@ -162,16 +133,8 @@ type SidebarPrimaryNavProps = {
     proFeaturesLabel?: string;
     /** Workflow catalog stays reachable from the professional-features menu. */
     showWorkflowEntry?: boolean;
-    connectLabel?: string;
-    connectTitle?: string;
-    connectMenuOpen?: boolean;
-    onToggleConnectMenu?: (target: HTMLElement) => void;
-    /** Solo IM, mailbox or hardware, opened from 连接. */
-    connectSoloActive?: boolean;
     /** Display language. Cyrillic samples used to fall through to Chinese. */
     lang?: string;
-    /** Current settings tab, used to mark IM, 邮箱 or 硬件 inside the connect menu. */
-    settingsTab?: string;
 };
 
 const railItemLabelStyle = { fontSize: '0.72rem', lineHeight: 1.15, fontWeight: 700, textAlign: 'center', width: '100%' } as const;
@@ -210,7 +173,7 @@ const TaskRailIcon = () => (
     </svg>
 );
 
-const ExtensionsRailIcon = () => (
+export const ExtensionsRailIcon = () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><path d="M17 13.5v7M13.5 17h7" />
     </svg>
@@ -222,7 +185,7 @@ const FolderRailIcon = () => (
     </svg>
 );
 
-const ConnectRailIcon = () => (
+export const ConnectRailIcon = () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M8 12h8" /><path d="M9 8.5 5.5 12 9 15.5" /><path d="M15 8.5 18.5 12 15 15.5" /><circle cx="12" cy="12" r="9" />
     </svg>
@@ -280,7 +243,7 @@ const SemanticNavItem = ({ id, label, legacyLabel, icon, active, current, onClic
     );
 };
 
-export const SidebarPrimaryNav = ({ lang, navTab, aiAssistantLabel, appsLabel, showAppEntry, showUtilitiesEntry = true, showToolsEntry = false, switchTool, extensionsLabel, extensionsMenuOpen, onToggleExtensionsMenu, libraryMenuOpen = false, onToggleLibraryMenu, knowledgeActive = false, latexTemplatesActive = false, workflowLabel, utilitiesLabel, utilitiesTitle, runningTaskCount = 0, onOpenBackgroundTasks, onRequestTaskPaneOpen, proMenuOpen = false, onToggleProMenu, proFeaturesLabel: proFeaturesLabelProp, showWorkflowEntry = true, connectLabel, connectTitle, connectMenuOpen = false, onToggleConnectMenu, connectSoloActive = false }: SidebarPrimaryNavProps) => {
+export const SidebarPrimaryNav = ({ lang, navTab, aiAssistantLabel, appsLabel, showAppEntry, showUtilitiesEntry = true, showToolsEntry = false, switchTool, libraryMenuOpen = false, onToggleLibraryMenu, knowledgeActive = false, latexTemplatesActive = false, workflowLabel, utilitiesLabel, utilitiesTitle, runningTaskCount = 0, onOpenBackgroundTasks, onRequestTaskPaneOpen, proMenuOpen = false, onToggleProMenu, proFeaturesLabel: proFeaturesLabelProp, showWorkflowEntry = true }: SidebarPrimaryNavProps) => {
     // Callers that omit lang still have to be told apart. Cyrillic is its own
     // case: treating it as "not English" used to print the Simplified labels.
     const languageSample = `${aiAssistantLabel} ${appsLabel} ${utilitiesLabel} ${workflowLabel || ''}`;
@@ -299,7 +262,6 @@ export const SidebarPrimaryNav = ({ lang, navTab, aiAssistantLabel, appsLabel, s
         experts: text('AI experts', 'AI 专家', 'AI 專家'),
         employees: text('Digital employees', '数字员工', '數字員工'),
         files: text('Library', '资料库', '資料庫'),
-        settings: text('Settings', '设置', '設定'),
     };
 
     // Keep the old combined entry available to isolated embedders/tests that
@@ -358,10 +320,7 @@ export const SidebarPrimaryNav = ({ lang, navTab, aiAssistantLabel, appsLabel, s
                 menuTrigger={proMenuAvailable ? { expanded: proMenuOpen, controls: 'pro-features-popup-menu' } : undefined}
             />
             <SemanticNavItem id="employees" label={labels.employees} icon={<GossipIcon />} active={employeesActive} onClick={() => { switchTool('ai'); requestRailMiddleFocus('employees'); onRequestTaskPaneOpen?.(); }} title={labels.employees} testId="sidebar-digital-employees-nav" />
-            <SemanticNavItem id="extensions" label={extensionsLabel} icon={<ExtensionsRailIcon />} active={extensionsMenuOpen || navTab === 'skills' || navTab === 'mcp' || navTab === 'plugins'} current={navTab === 'skills' || navTab === 'mcp' || navTab === 'plugins'} onClick={event => { if (onToggleExtensionsMenu) onToggleExtensionsMenu(event.currentTarget); }} title={extensionsLabel} testId="sidebar-extensions-nav" menuTrigger={{ expanded: extensionsMenuOpen, controls: 'extensions-popup-menu' }} />
             <SemanticNavItem id="files" label={labels.files} icon={<FolderRailIcon />} active={libraryMenuOpen || navTab === 'files' || knowledgeActive || latexTemplatesActive} current={navTab === 'files' || knowledgeActive || latexTemplatesActive} onClick={event => { if (onToggleLibraryMenu) onToggleLibraryMenu(event.currentTarget); }} title={labels.files} testId="sidebar-files-nav" menuTrigger={{ expanded: libraryMenuOpen, controls: 'library-popup-menu' }} />
-            <SemanticNavItem id="connect" label={connectLabel || text('Connect', '连接', '連接')} icon={<ConnectRailIcon />} active={connectMenuOpen || connectSoloActive} current={connectSoloActive} onClick={event => { if (onToggleConnectMenu) onToggleConnectMenu(event.currentTarget); }} title={connectTitle || connectLabel || text('Connect chat, email, GitHub and hardware', '连接即时通讯、邮箱、GitHub 和硬件', '連接即時通訊、郵箱、GitHub 和硬體')} testId="sidebar-connect-nav" menuTrigger={{ expanded: connectMenuOpen, controls: 'connect-popup-menu' }} />
-            <SemanticNavItem id="settings" label={labels.settings} icon={<SettingsIcon />} active={navTab === 'settings' && !knowledgeActive && !connectSoloActive} onClick={() => switchTool('settings')} title={labels.settings} testId="sidebar-settings-nav" />
         </>
     );
 };

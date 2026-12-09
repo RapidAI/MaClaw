@@ -80,20 +80,34 @@ function renderRail(overrides: Partial<React.ComponentProps<typeof SidebarNavRai
     return Object.assign(props, { unmount: view.unmount });
 }
 
+/** Extensions and connect are flyouts of the bottom-left system menu now. */
+function openSystemSubmenu(id: 'extensions' | 'connect') {
+    fireEvent.click(screen.getByTestId('system-menu-trigger'));
+    fireEvent.click(screen.getByTestId(`system-menu-${id}`));
+}
+
 
 describe('SidebarNavRail system popup', () => {
-    it('opens About first from the system menu without duplicating settings or the task monitor', () => {
+    it('moves extensions, connect and settings into the bottom-left system menu', () => {
         const props = renderRail({ lang: 'zh-Hans' });
+
+        // The three entries no longer occupy their own rail slots.
+        expect(screen.queryByTestId('sidebar-extensions-nav')).toBeNull();
+        expect(screen.queryByTestId('sidebar-connect-nav')).toBeNull();
+        expect(screen.queryByTestId('sidebar-settings-nav')).toBeNull();
 
         fireEvent.click(screen.getByTitle('系统菜单'));
 
-        expect(screen.queryByTestId('system-menu-settings')).toBeNull();
-        expect(screen.getByTestId('system-menu-about')).toBeTruthy();
-        expect(screen.getAllByRole('menuitem')[0]).toBe(screen.getByTestId('system-menu-about'));
+        expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
+            'system-menu-extensions',
+            'system-menu-connect',
+            'system-menu-settings',
+            'system-menu-about',
+        ]);
         expect(screen.queryByTestId('system-menu-remote')).toBeNull();
 
-        fireEvent.click(screen.getByTestId('system-menu-about'));
-        expect(props.switchTool).toHaveBeenCalledWith('about');
+        fireEvent.click(screen.getByTestId('system-menu-settings'));
+        expect(props.switchTool).toHaveBeenCalledWith('settings');
     });
 
     it('allows keyboard activation of About from the system menu', () => {
@@ -159,7 +173,7 @@ describe('SidebarNavRail system popup', () => {
         expect(systemTrigger.querySelector('img')).toBeNull();
     });
 
-    it('marks the system menu trigger current on the about and gossip pages', () => {
+    it('marks the system menu trigger current on the pages it now owns', () => {
         const about = renderRail({ navTab: 'about' });
         expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
         about.unmount();
@@ -172,7 +186,21 @@ describe('SidebarNavRail system popup', () => {
         expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBeNull();
         gossipHidden.unmount();
 
-        renderRail({ navTab: 'skills' });
+        // Settings, extensions and solo connect pages used to highlight rail
+        // entries; the bottom-left trigger carries them now.
+        const settings = renderRail({ navTab: 'settings' });
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
+        settings.unmount();
+
+        const skills = renderRail({ navTab: 'skills' });
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
+        skills.unmount();
+
+        const solo = renderRail({ navTab: 'settings', settingsTab: 'im', settingsNavSoloTab: 'im' });
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
+        solo.unmount();
+
+        renderRail({ navTab: 'ai' });
         expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBeNull();
     });
 
@@ -186,7 +214,8 @@ describe('SidebarNavRail system popup', () => {
         renderRail({ lang: 'mn', showAppEntry: true });
 
         expect(screen.getByText('Ажлын талбар')).toBeTruthy();
-        expect(screen.getByTestId('sidebar-settings-nav').textContent).toContain('Тохиргоо');
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-settings').textContent).toContain('Тохиргоо');
         expect(screen.getByTestId('sidebar-digital-employees-nav').textContent).toContain('Тоон ажилтан');
         expect(screen.getByTestId('sidebar-apps-nav').textContent).toContain('MiniAPP');
         expect(screen.getByTestId('sidebar-files-nav').textContent).toContain('Сан');
@@ -434,17 +463,20 @@ describe('SidebarNavRail favorite employees', () => {
         await waitFor(() => expect(screen.getByTestId('sidebar-invite-nav')).toBeTruthy());
     });
 
-    it('places the invitation entry under the bot button and opens the invitation dialog from 推荐', async () => {
+    it('keeps the referral pill at the bottom while MBot joins the main stack', async () => {
         vi.mocked(DesktopBotAccess).mockResolvedValue({ enabled: true });
         vi.mocked(GetHubUserInvitationStatus).mockResolvedValue(invitationStatus(true));
         renderRail({ lang: 'zh-Hans', remoteActivationStatus: { activated: true } });
 
-        await screen.findByTestId('sidebar-bot-nav');
+        const bot = await screen.findByTestId('sidebar-bot-nav');
         const invite = screen.getByTestId('sidebar-invite-nav');
 
-        // The entry lives directly under the Bot icon in the live rail...
-        expect(screen.getByTestId('sidebar-bot-nav')).toBe(invite.previousElementSibling);
-        // ...with the Simplified-Chinese 推荐 label and the original invitation dialog wiring.
+        // MBot moved up into the scrollable main stack, above the spacer...
+        expect(bot.parentElement?.className).toBe('mc-nav-rail__scroll');
+        expect(bot.compareDocumentPosition(invite) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(bot.compareDocumentPosition(screen.getByTestId('sidebar-files-nav')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+        // ...and 推荐 stays the bottom pill right after the spacer.
+        expect(invite.previousElementSibling?.className).toBe('snr-spacer');
         expect(invite.textContent).toContain('推荐');
         fireEvent.click(invite);
         expect(await screen.findByText('邀请好友')).toBeTruthy();
@@ -752,15 +784,15 @@ describe('SidebarNavRail favorite employees', () => {
         await waitFor(() => expect(props.switchTool).toHaveBeenCalledWith('ai'));
         expect(screen.queryByTestId('sidebar-bot-nav')).toBeNull();
     });
-    it('opens the extensions menu from the 扩展 rail entry and opens Skills', () => {
+    it('opens the extensions menu from the bottom-left system menu and opens Skills', () => {
         const props = renderRail({ lang: 'zh-Hans' });
-        const extensionsEntry = screen.getByTestId('sidebar-extensions-nav');
 
-        fireEvent.click(extensionsEntry);
+        openSystemSubmenu('extensions');
 
+        expect(screen.queryByTestId('system-popup-menu')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
-        expect(extensionsEntry.getAttribute('aria-expanded')).toBe('true');
-        expect(extensionsEntry.getAttribute('aria-haspopup')).toBe('menu');
+        // The trigger reports an expanded popup even while a child flyout is open.
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-expanded')).toBe('true');
 
         fireEvent.click(screen.getByTestId('extensions-menu-skills'));
 
@@ -771,7 +803,7 @@ describe('SidebarNavRail favorite employees', () => {
     it('opens the MCP connectors page from the extensions menu', () => {
         const props = renderRail({ lang: 'zh-Hans' });
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         fireEvent.click(screen.getByTestId('extensions-menu-mcp'));
 
         expect(props.switchTool).toHaveBeenCalledWith('mcp');
@@ -782,9 +814,14 @@ describe('SidebarNavRail favorite employees', () => {
         renderRail({ lang: 'zh-Hans', gossipAllowed: false, config: {} });
 
         fireEvent.click(screen.getByTestId('system-menu-trigger'));
-        expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual(['system-menu-about']);
+        expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
+            'system-menu-extensions',
+            'system-menu-connect',
+            'system-menu-settings',
+            'system-menu-about',
+        ]);
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        fireEvent.click(screen.getByTestId('system-menu-extensions'));
         expect(screen.queryByTestId('system-popup-menu')).toBeNull();
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
             'extensions-menu-skills',
@@ -797,7 +834,7 @@ describe('SidebarNavRail favorite employees', () => {
 
     it('opens the Plugins page from the extensions menu', () => {
         const props = renderRail({ lang: 'zh-Hans' });
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
             'extensions-menu-skills',
             'extensions-menu-mcp',
@@ -809,42 +846,40 @@ describe('SidebarNavRail favorite employees', () => {
         expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
     });
 
-    it('marks the 扩展 entry active on the plugins page', () => {
+    it('marks the bottom-left trigger and the plugins item current on the plugins page', () => {
         renderRail({ lang: 'zh-Hans', navTab: 'plugins' });
-        expect(screen.getByTestId('sidebar-extensions-nav').classList.contains('active')).toBe(true);
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
+        openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-menu-plugins').getAttribute('aria-current')).toBe('page');
         expect(screen.getByTestId('extensions-menu-skills').getAttribute('aria-current')).toBeNull();
         expect(screen.getByTestId('extensions-menu-mcp').getAttribute('aria-current')).toBeNull();
     });
 
-    it('marks the 扩展 entry active on the skills and mcp pages', () => {
+    it('marks the bottom-left trigger active on the skills and mcp pages', () => {
         const first = renderRail({ navTab: 'skills' });
-        expect(screen.getByTestId('sidebar-extensions-nav').classList.contains('active')).toBe(true);
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
         first.unmount();
 
         renderRail({ navTab: 'mcp' });
-        expect(screen.getByTestId('sidebar-extensions-nav').classList.contains('active')).toBe(true);
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
     });
 
-    it('closes the extensions menu when its rail entry is clicked again', () => {
+    it('returns to the system menu when the bottom-left trigger is clicked again', () => {
         renderRail({ lang: 'zh-Hans' });
-        const trigger = screen.getByTestId('sidebar-extensions-nav');
 
-        fireEvent.click(trigger);
+        openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
 
-        fireEvent.mouseDown(trigger);
-        fireEvent.click(trigger);
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
 
         expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
-        expect(trigger.getAttribute('aria-expanded')).toBe('false');
+        expect(screen.getByTestId('system-popup-menu')).toBeTruthy();
     });
 
     it('closes the extensions menu on an outside click', async () => {
         renderRail({ lang: 'zh-Hans' });
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
 
         // The menu registers its outside-click listener on a zero-delay timer
@@ -858,15 +893,15 @@ describe('SidebarNavRail favorite employees', () => {
     it('keeps the extensions and system menus mutually exclusive', () => {
         renderRail({ lang: 'zh-Hans' });
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
+        expect(screen.queryByTestId('system-popup-menu')).toBeNull();
 
         fireEvent.click(screen.getByTestId('system-menu-trigger'));
         expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
         expect(screen.getByTestId('system-popup-menu')).toBeTruthy();
 
-        fireEvent.mouseDown(screen.getByTestId('sidebar-extensions-nav'));
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        fireEvent.click(screen.getByTestId('system-menu-extensions'));
         expect(screen.queryByTestId('system-popup-menu')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
     });
@@ -1027,7 +1062,7 @@ describe('SidebarNavRail professional features menu', () => {
         fireEvent.click(screen.getByTestId('sidebar-utilities-nav'));
         expect(screen.getByTestId('pro-features-popup-menu')).toBeTruthy();
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.queryByTestId('pro-features-popup-menu')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
 
@@ -1096,7 +1131,9 @@ describe('SidebarNavRail library menu', () => {
 
         renderRail({ navTab: 'settings', settingsTab: 'knowledge' });
         expect(screen.getByTestId('sidebar-files-nav').classList.contains('active')).toBe(true);
-        expect(screen.getByTestId('sidebar-settings-nav').classList.contains('active')).toBe(false);
+        // Knowledge is a library destination, so the bottom-left trigger
+        // (which now owns 设置) is not current.
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBeNull();
     });
 
     it('closes the library menu when its rail entry is clicked again', () => {
@@ -1133,7 +1170,7 @@ describe('SidebarNavRail library menu', () => {
         fireEvent.click(screen.getByTestId('sidebar-files-nav'));
         expect(screen.getByTestId('library-popup-menu')).toBeTruthy();
 
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.queryByTestId('library-popup-menu')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu')).toBeTruthy();
 
@@ -1151,13 +1188,9 @@ describe('SidebarNavRail library menu', () => {
 describe('SidebarNavRail connect menu', () => {
     it('opens only IM, 邮箱, GitHub and 硬件 under 连接 and requests a solo settings page', () => {
         const props = renderRail({ lang: 'zh-Hans' });
-        const connect = screen.getByTestId('sidebar-connect-nav');
-        const files = screen.getByTestId('sidebar-files-nav');
-        const settings = screen.getByTestId('sidebar-settings-nav');
-        expect(files.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(connect.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByTestId('sidebar-connect-nav')).toBeNull();
 
-        fireEvent.click(connect);
+        openSystemSubmenu('connect');
         expect(screen.getByTestId('connect-popup-menu')).toBeTruthy();
         expect(screen.getByTestId('connect-menu-im').textContent).toContain('IM');
         expect(screen.getByTestId('connect-menu-email').textContent).toContain('邮箱');
@@ -1172,11 +1205,11 @@ describe('SidebarNavRail connect menu', () => {
         window.addEventListener(OPEN_SETTINGS_EVENT, listener);
         try {
             fireEvent.click(screen.getByTestId('connect-menu-im'));
-            fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+            openSystemSubmenu('connect');
             fireEvent.click(screen.getByTestId('connect-menu-email'));
-            fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+            openSystemSubmenu('connect');
             fireEvent.click(screen.getByTestId('connect-menu-github'));
-            fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+            openSystemSubmenu('connect');
             fireEvent.click(screen.getByTestId('connect-menu-hardware'));
             expect(events).toEqual([
                 { tab: 'im', hideSettingsNav: true },
@@ -1192,39 +1225,44 @@ describe('SidebarNavRail connect menu', () => {
 
     it('highlights 连接 for solo IM, email or hardware and 设置 when the same tabs are opened inside full settings', () => {
         const solo = renderRail({ lang: 'zh-Hans', navTab: 'settings', settingsTab: 'im', settingsNavSoloTab: 'im' });
-        expect(screen.getByTestId('sidebar-connect-nav').classList.contains('active')).toBe(true);
-        expect(screen.getByTestId('sidebar-settings-nav').classList.contains('active')).toBe(false);
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-connect').getAttribute('aria-current')).toBe('page');
+        expect(screen.getByTestId('system-menu-settings').getAttribute('aria-current')).toBeNull();
         solo.unmount();
 
         const soloHardware = renderRail({ lang: 'zh-Hans', navTab: 'settings', settingsTab: 'hardware', settingsNavSoloTab: 'hardware' });
-        expect(screen.getByTestId('sidebar-connect-nav').classList.contains('active')).toBe(true);
-        expect(screen.getByTestId('sidebar-settings-nav').classList.contains('active')).toBe(false);
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-connect').getAttribute('aria-current')).toBe('page');
+        expect(screen.getByTestId('system-menu-settings').getAttribute('aria-current')).toBeNull();
         soloHardware.unmount();
 
         const full = renderRail({ lang: 'zh-Hans', navTab: 'settings', settingsTab: 'email' });
-        expect(screen.getByTestId('sidebar-connect-nav').classList.contains('active')).toBe(false);
-        expect(screen.getByTestId('sidebar-settings-nav').classList.contains('active')).toBe(true);
-        fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-settings').getAttribute('aria-current')).toBe('page');
+        expect(screen.getByTestId('system-menu-connect').getAttribute('aria-current')).toBeNull();
+        fireEvent.click(screen.getByTestId('system-menu-connect'));
         expect(screen.getByTestId('connect-menu-email').getAttribute('aria-current')).toBe('page');
         full.unmount();
 
         const fullHardware = renderRail({ lang: 'zh-Hans', navTab: 'settings', settingsTab: 'hardware' });
-        fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+        openSystemSubmenu('connect');
         expect(screen.getByTestId('connect-menu-hardware').getAttribute('aria-current')).toBe('page');
         fullHardware.unmount();
 
         renderRail({ lang: 'en', navTab: 'settings', settingsTab: 'knowledge' });
-        expect(screen.getByTestId('sidebar-connect-nav').textContent).toContain('Connect');
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-connect').textContent).toContain('Connect');
         expect(screen.getByTestId('sidebar-files-nav').classList.contains('active')).toBe(true);
-        expect(screen.getByTestId('sidebar-settings-nav').classList.contains('active')).toBe(false);
+        expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBeNull();
     });
 
     it('uses traditional labels and keeps the library knowledge event unchanged', () => {
         renderRail({ lang: 'zh-Hant' });
-        expect(screen.getByTestId('sidebar-connect-nav').textContent).toContain('連接');
-        fireEvent.click(screen.getByTestId('sidebar-connect-nav'));
+        fireEvent.click(screen.getByTestId('system-menu-trigger'));
+        expect(screen.getByTestId('system-menu-connect').textContent).toContain('連接');
+        fireEvent.click(screen.getByTestId('system-menu-connect'));
         expect(screen.getByTestId('connect-menu-email').textContent).toContain('郵箱');
-        expect(screen.getByTestId('sidebar-connect-nav').getAttribute('title')).toBe('連接即時通訊、郵箱、GitHub 和硬體');
 
         const events: Array<Record<string, unknown>> = [];
         const listener = (event: Event) => {
@@ -1250,7 +1288,7 @@ describe('SidebarNavRail flyout highlight', () => {
         about.unmount();
 
         const skills = renderRail({ lang: 'zh-Hans', navTab: 'skills' });
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-menu-skills').getAttribute('aria-current')).toBe('page');
         expect(screen.getByTestId('extensions-menu-mcp').getAttribute('aria-current')).toBeNull();
         skills.unmount();
@@ -1351,7 +1389,9 @@ describe('SidebarNavRail scroll wrapper', () => {
         // used to add it): check-in happens through a notification's URL
         // (maclaw://nav/checkin) instead.
         expect(wrapper?.querySelector('[data-testid="sidebar-checkin-nav"]')).toBeNull();
-        expect(wrapper?.querySelector('[data-testid="sidebar-settings-nav"]')).toBeTruthy();
+        // Settings moved into the bottom-left system menu, not the scroll stack.
+        expect(wrapper?.querySelector('[data-testid="sidebar-settings-nav"]')).toBeNull();
+        expect(wrapper?.querySelector('[data-testid="sidebar-digital-employees-nav"]')).toBeTruthy();
         // The system trigger is a direct rail child so the scroll container
         // can never clip it.
         const trigger = document.querySelector('.mc-nav-rail > [data-testid="system-menu-trigger"]');

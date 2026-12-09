@@ -184,7 +184,7 @@ export const GeneralSettingsPanel = ({ config, setConfig, lang, t, onLanguageCha
                     </select>
                 </label>
                 <label className="general-settings-option general-settings-option--inline general-settings-option--plain">
-                    <input type="checkbox" checked={effectiveConfig?.show_app_entry !== false} onChange={(e) => saveConfigPatch({ show_app_entry: e.target.checked })} />
+                    <input type="checkbox" checked={effectiveConfig?.show_app_entry === true} onChange={(e) => saveConfigPatch({ show_app_entry: e.target.checked })} />
                     <span>{miniAppEntryLabel(lang)}</span>
                 </label>
                 <label className="general-settings-option general-settings-option--inline general-settings-option--plain">

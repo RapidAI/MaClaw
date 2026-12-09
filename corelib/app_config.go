@@ -301,8 +301,10 @@ type AppConfig struct {
 	// summary and the session_tokens field) under assistant chat replies.
 	// Off is the install default; do not seed it in AppConfigDefaults.
 	ShowTokenUsage bool `json:"show_token_usage,omitempty"`
-	// ShowAppEntry controls the MaClaw Apps sidebar entry. Nil means on
-	// (same default-on contract as show_workflow_entry / show_utilities_entry).
+	// ShowAppEntry controls the MaClaw Apps sidebar entry. Nil means off:
+	// the mini-app entry is opt-in from the settings switch (the one
+	// default-off visibility flag, unlike show_workflow_entry /
+	// show_utilities_entry).
 	ShowAppEntry       *bool `json:"show_app_entry,omitempty"`
 	ShowWorkflowEntry  *bool `json:"show_workflow_entry,omitempty"`
 	ShowUtilitiesEntry *bool `json:"show_utilities_entry,omitempty"`
@@ -1384,9 +1386,9 @@ func NormalizeSubAgentConcurrency(n int) int {
 }
 
 // IsShowAppEntryEnabled reports whether the MaClaw Apps sidebar entry is shown.
-// Default true when the field has never been set (nil).
+// Default false when the field has never been set (nil): the entry is opt-in.
 func (c AppConfig) IsShowAppEntryEnabled() bool {
-	return c.ShowAppEntry == nil || *c.ShowAppEntry
+	return c.ShowAppEntry != nil && *c.ShowAppEntry
 }
 
 // IsRemoteDeviceConnectEnabled reports whether this machine accepts remote
@@ -1867,7 +1869,7 @@ func AppConfigDefaults() AppConfig {
 	return AppConfig{
 		MaclawRoleDescription: DefaultMaclawRoleDescription,
 		ShowAssistantEntry:    true,
-		// ShowAppEntry left nil: absent/nil means enabled (default-on).
+		// ShowAppEntry left nil: absent/nil means disabled (default-off).
 		ShowCodex:           true,
 		HardwareWelcomeText: "Hello, Maclaw",
 		// Keep configuration defaults independent of the TTS runtime package;

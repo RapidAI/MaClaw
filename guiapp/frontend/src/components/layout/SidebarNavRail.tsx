@@ -2,8 +2,8 @@ import { useCallback, useState, useEffect, useRef } from 'react';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import { SystemPopupMenu, type SystemMenuItem } from './SystemPopupMenu';
 import type { FavoriteEmployeeSlot } from './FavoriteEmployeeButtons';
-import { BotHeadMark, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, PluginRailIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon } from './SidebarNavIcons';
-import { SidebarBrandHeader, SidebarPrimaryNav, useNavMenuToggles, visibleProFeatureTabs, type ProFeatureTab } from './SidebarNavRailPieces';
+import { BotHeadMark, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, PluginRailIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon, SettingsIcon } from './SidebarNavIcons';
+import { SidebarBrandHeader, SidebarPrimaryNav, useNavMenuToggles, visibleProFeatureTabs, ExtensionsRailIcon, ConnectRailIcon, type ProFeatureTab } from './SidebarNavRailPieces';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { connectSoloActive } from '../../utils/settingsSolo';
 import { BrowserOpenURL } from '../../../wailsjs/runtime';
@@ -87,7 +87,6 @@ export const SidebarNavRail = ({
     const [systemMenuOpen, setSystemMenuOpen] = useState(false);
     const systemMenuOpenerRef = useRef<HTMLElement | null>(null);
     const [extensionsMenuOpen, setExtensionsMenuOpen] = useState(false);
-    const [extensionsMenuTop, setExtensionsMenuTop] = useState(0);
     const extensionsMenuOpenerRef = useRef<HTMLElement | null>(null);
     const [libraryMenuOpen, setLibraryMenuOpen] = useState(false);
     const [libraryMenuTop, setLibraryMenuTop] = useState(0);
@@ -96,7 +95,6 @@ export const SidebarNavRail = ({
     const [proMenuTop, setProMenuTop] = useState(0);
     const proMenuOpenerRef = useRef<HTMLElement | null>(null);
     const [connectMenuOpen, setConnectMenuOpen] = useState(false);
-    const [connectMenuTop, setConnectMenuTop] = useState(0);
     const connectMenuOpenerRef = useRef<HTMLElement | null>(null);
     const rankingURL = buildUserRankingURL(config?.remote_hub_url || '', config?.remote_tenant_id);
     const showRanking = config?.show_hub_ranking !== false && !!rankingURL;
@@ -121,6 +119,7 @@ export const SidebarNavRail = ({
     const resolvedUtilitiesTitle = showToolsEntry ? expertsPageTitle(lang) : utilitiesPageTitle(lang);
     const resolvedToolsLabel = toolsNavLabel(lang);
     const systemLabel = text('System', zhHans.system, zhHant.system);
+    const settingsLabel = text('Settings', '设置', '設定');
     // Background runs plus bot tasks still in progress. Scheduled tasks and
     // passthrough commands stay off this badge; they are not running.
     const botTaskCount = useInProgressBotTaskCount(desktopBotAccountId(config), botAllowed);
@@ -144,11 +143,21 @@ export const SidebarNavRail = ({
     // The LaTeX template library is one of the library entries, so the rail item
     // stays highlighted while the page is open.
     const latexTemplatesActive = navTab === LATEX_TEMPLATES_NAV_TAB;
-    const systemPageActive = navTab === 'about' || (navTab === 'gossip' && gossipAllowed);
-    const systemActiveId = systemPageActive ? navTab : undefined;
     const extensionsActiveId = navTab === 'skills' || navTab === 'mcp' || navTab === 'plugins' ? navTab : undefined;
+    const systemPageActive = navTab === 'about' || (navTab === 'gossip' && gossipAllowed);
+    const settingsPageActive = navTab === 'settings' && !knowledgeActive && !connectSolo;
+    // The bottom-left trigger owns every destination that used to sit on its
+    // own rail slot: the two submenus, settings and the system pages.
+    const bottomMenuPageActive = systemPageActive || !!extensionsActiveId || connectSolo || settingsPageActive;
+    // The gear also owns the two submenu popups, so its expanded state covers
+    // all three; only the system popup uses the aria-controls id.
+    const bottomMenuExpanded = systemMenuOpen || extensionsMenuOpen || connectMenuOpen;
+    const systemActiveId = systemPageActive ? navTab : extensionsActiveId ? 'extensions' : connectSolo ? 'connect' : settingsPageActive ? 'settings' : undefined;
     const libraryActiveId = navTab === 'files' ? 'documents' : knowledgeActive ? 'knowledge' : latexTemplatesActive ? LATEX_TEMPLATES_NAV_TAB : undefined;
     const systemMenuItems: SystemMenuItem[] = [
+        { id: 'extensions', icon: <ExtensionsRailIcon />, label: extensionsLabel, visible: true },
+        { id: 'connect', icon: <ConnectRailIcon />, label: connectLabel, visible: true },
+        { id: 'settings', icon: <SettingsIcon />, label: settingsLabel, visible: true },
         { id: 'about', icon: <AboutIcon />, label: t('about'), visible: true },
         { id: 'gossip', icon: <GossipIcon />, label: t('gossip'), visible: gossipAllowed },
         { id: 'ranking', icon: <RankingIcon />, label: rankingLabel, visible: showRanking },
@@ -156,6 +165,19 @@ export const SidebarNavRail = ({
     const selectSystemMenuItem = (id: string) => {
         if (id === 'ranking') {
             if (rankingURL) BrowserOpenURL(rankingURL);
+            return;
+        }
+        // Extensions and connect stay flyout menus; they open from the
+        // bottom-left trigger instead of their own rail slot.
+        if (id === 'extensions' || id === 'connect') {
+            const opener = systemMenuOpenerRef.current;
+            if (id === 'extensions') {
+                extensionsMenuOpenerRef.current = opener;
+                setExtensionsMenuOpen(true);
+            } else {
+                connectMenuOpenerRef.current = opener;
+                setConnectMenuOpen(true);
+            }
             return;
         }
         switchTool(id);
@@ -177,11 +199,11 @@ export const SidebarNavRail = ({
         tools: { id: 'tools', icon: <ToolsRailIcon />, label: resolvedToolsLabel, visible: true },
     };
     const proMenuItems = proTabs.map(id => proMenuByTab[id]);
-    const { closeSiblingMenus, toggleSystemMenu, toggleExtensionsMenu, toggleLibraryMenu, toggleProMenu, toggleConnectMenu } = useNavMenuToggles({
+    const { closeSiblingMenus, toggleSystemMenu, toggleLibraryMenu, toggleProMenu } = useNavMenuToggles({
         systemMenuOpen, extensionsMenuOpen, libraryMenuOpen, proMenuOpen, connectMenuOpen,
-        systemMenuOpenerRef, extensionsMenuOpenerRef, libraryMenuOpenerRef, proMenuOpenerRef, connectMenuOpenerRef,
+        systemMenuOpenerRef, libraryMenuOpenerRef, proMenuOpenerRef,
         setSystemMenuOpen, setExtensionsMenuOpen, setLibraryMenuOpen, setProMenuOpen, setConnectMenuOpen,
-        setExtensionsMenuTop, setLibraryMenuTop, setProMenuTop, setConnectMenuTop,
+        setLibraryMenuTop, setProMenuTop,
     });
     useEffect(() => {
         // Split mode is what turns this rail entry into a menu. One remaining
@@ -234,11 +256,9 @@ export const SidebarNavRail = ({
                 the system trigger + popup menus below stay outside so they are
                 never clipped by the scroll container. */}
             <div className="mc-nav-rail__scroll" onScroll={handleRailScroll}>
-                <SidebarPrimaryNav lang={lang} navTab={navTab} aiAssistantLabel={aiAssistantLabel} appsLabel={appsLabel} showAppEntry={showAppEntry} showUtilitiesEntry={showUtilitiesEntry} showToolsEntry={showToolsEntry} switchTool={switchTool} extensionsLabel={extensionsLabel} extensionsMenuOpen={extensionsMenuOpen} onToggleExtensionsMenu={toggleExtensionsMenu} libraryMenuOpen={libraryMenuOpen} onToggleLibraryMenu={toggleLibraryMenu} knowledgeActive={knowledgeActive} latexTemplatesActive={latexTemplatesActive} workflowLabel={workflowLabel} utilitiesLabel={resolvedUtilitiesLabel} utilitiesTitle={resolvedUtilitiesTitle} runningTaskCount={runningTaskTotal} onOpenBackgroundTasks={onOpenBackgroundTasks} onRequestTaskPaneOpen={onRequestTaskPaneOpen} proMenuOpen={proMenuOpen} onToggleProMenu={toggleProMenu} proFeaturesLabel={proFeaturesLabel} showWorkflowEntry={showWorkflowEntry} connectLabel={connectLabel} connectTitle={connectTitle} connectMenuOpen={connectMenuOpen} onToggleConnectMenu={toggleConnectMenu} connectSoloActive={connectSolo} />
-                <div className="snr-spacer" />
-                {/* The daily check-in has no rail entry: when the tenant feature
-                    is on, check-in happens through a notification's URL
-                    (maclaw://nav/checkin pinned banner) instead. */}
+                <SidebarPrimaryNav lang={lang} navTab={navTab} aiAssistantLabel={aiAssistantLabel} appsLabel={appsLabel} showAppEntry={showAppEntry} showUtilitiesEntry={showUtilitiesEntry} showToolsEntry={showToolsEntry} switchTool={switchTool} libraryMenuOpen={libraryMenuOpen} onToggleLibraryMenu={toggleLibraryMenu} knowledgeActive={knowledgeActive} latexTemplatesActive={latexTemplatesActive} workflowLabel={workflowLabel} utilitiesLabel={resolvedUtilitiesLabel} utilitiesTitle={resolvedUtilitiesTitle} runningTaskCount={runningTaskTotal} onOpenBackgroundTasks={onOpenBackgroundTasks} onRequestTaskPaneOpen={onRequestTaskPaneOpen} proMenuOpen={proMenuOpen} onToggleProMenu={toggleProMenu} proFeaturesLabel={proFeaturesLabel} showWorkflowEntry={showWorkflowEntry} />
+                {/* MBot is a primary destination now; only the referral pill
+                    stays pinned at the bottom above the system trigger. */}
                 {botAllowed && (
                     <button
                         type="button"
@@ -253,6 +273,7 @@ export const SidebarNavRail = ({
                         <span className="bot-nav-label">MBot</span>
                     </button>
                 )}
+                <div className="snr-spacer" />
                 {invitationEnabled && (
                     <button
                         type="button"
@@ -266,22 +287,25 @@ export const SidebarNavRail = ({
                         <span className="bot-nav-label">{inviteLabel}</span>
                     </button>
                 )}
+                {/* The daily check-in has no rail entry: when the tenant feature
+                    is on, check-in happens through a notification's URL
+                    (maclaw://nav/checkin pinned banner) instead. */}
             </div>
             <div className="mc-legacy-rail-footer">
                 <div
-                    className={'sidebar-item left-nav-item ' + (systemMenuOpen || systemPageActive ? 'active' : '')}
-                    role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={systemMenuOpen} aria-controls="system-popup-menu"
-                    aria-current={systemPageActive ? 'page' : undefined}
+                    className={'sidebar-item left-nav-item ' + (systemMenuOpen || bottomMenuPageActive ? 'active' : '')}
+                    role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={bottomMenuExpanded} aria-controls="system-popup-menu"
+                    aria-current={bottomMenuPageActive ? 'page' : undefined}
                     onClick={event => toggleSystemMenu(event.currentTarget)}
                     onKeyDown={event => { if (event.key !== 'Enter' && event.key !== ' ') return; event.preventDefault(); toggleSystemMenu(event.currentTarget); }}
-                    style={{ flexDirection: 'column', padding: '5px 0', width: '100%', gap: '4px', borderLeft: 'none', borderRight: '1px solid transparent', boxShadow: systemMenuOpen || systemPageActive ? 'inset -1px 0 0 var(--theme-text-muted)' : 'none', justifyContent: 'center' }}
+                    style={{ flexDirection: 'column', padding: '5px 0', width: '100%', gap: '4px', borderLeft: 'none', borderRight: '1px solid transparent', boxShadow: systemMenuOpen || bottomMenuPageActive ? 'inset -1px 0 0 var(--theme-text-muted)' : 'none', justifyContent: 'center' }}
                     title={systemLabel}
                 >
-                    <span className="sidebar-icon" style={{ margin: 0, display: 'inline-flex', color: systemMenuOpen || systemPageActive ? 'var(--theme-primary)' : 'var(--theme-text-primary)' }}><SystemIcon /></span>
+                    <span className="sidebar-icon" style={{ margin: 0, display: 'inline-flex', color: systemMenuOpen || bottomMenuPageActive ? 'var(--theme-primary)' : 'var(--theme-text-primary)' }}><SystemIcon /></span>
                     <span className="snr-system-label">{systemLabel}</span>
                 </div>
             </div>
-            <button type="button" role="button" className="mc-profile-rail" data-testid="system-menu-trigger" aria-label={text('System menu', '系统菜单', '系統選單')} title={text('System menu', '系统菜单', '系統選單')} aria-haspopup="menu" aria-expanded={systemMenuOpen} aria-controls="system-popup-menu" aria-current={systemPageActive ? 'page' : undefined} onClick={event => toggleSystemMenu(event.currentTarget)} onKeyDown={event => { if (event.key !== 'Enter' && event.key !== ' ') return; event.preventDefault(); toggleSystemMenu(event.currentTarget); }}>
+            <button type="button" role="button" className="mc-profile-rail" data-testid="system-menu-trigger" aria-label={text('System menu', '系统菜单', '系統選單')} title={text('System menu', '系统菜单', '系統選單')} aria-haspopup="menu" aria-expanded={bottomMenuExpanded} aria-controls="system-popup-menu" aria-current={bottomMenuPageActive ? 'page' : undefined} onClick={event => toggleSystemMenu(event.currentTarget)} onKeyDown={event => { if (event.key !== 'Enter' && event.key !== ' ') return; event.preventDefault(); toggleSystemMenu(event.currentTarget); }}>
                 <span className="mc-profile-rail__avatar mc-profile-rail__avatar--system" aria-hidden="true"><SystemIcon /></span>
             </button>
             {systemMenuOpen && (
@@ -301,8 +325,6 @@ export const SidebarNavRail = ({
                     onClose={() => setExtensionsMenuOpen(false)}
                     returnFocus={() => extensionsMenuOpenerRef.current}
                     ariaLabel={extensionsLabel}
-                    anchorTop={extensionsMenuTop}
-                    excludeTriggerSelector='[data-testid="sidebar-extensions-nav"]'
                     menuId="extensions-popup-menu"
                     testIdPrefix="extensions-menu"
                     activeId={extensionsActiveId}
@@ -329,8 +351,6 @@ export const SidebarNavRail = ({
                     onClose={() => setConnectMenuOpen(false)}
                     returnFocus={() => connectMenuOpenerRef.current}
                     ariaLabel={connectTitle}
-                    anchorTop={connectMenuTop}
-                    excludeTriggerSelector='[data-testid="sidebar-connect-nav"]'
                     menuId="connect-popup-menu"
                     testIdPrefix="connect-menu"
                     activeId={connectActiveId}

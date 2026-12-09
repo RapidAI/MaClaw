@@ -1834,6 +1834,41 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   until the hub names the newest turn. Deploy is what makes finished states
   complete for every device.
 
+## Left nav rail composition: bottom-left menu owns 扩展/连接/设置 (guiapp/frontend)
+
+- The rail's middle stack is 工作台 / 任务 / [小程序] / 专业功能 / 数字员工 /
+  资料库, then **MBot** (moved up out of the bottom cluster into the same
+  scroll wrapper, user request 2026-12-09). 推荐 stays the pinned bottom pill
+  (`.snr-spacer` then the invite button) above the system trigger.
+- **扩展、连接、设置 are not rail items.** The bottom-left gear
+  (`mc-profile-rail` / `system-menu-trigger`, `SidebarNavRail.tsx`
+  `systemMenuItems`) opens one `SystemPopupMenu` owning them plus
+  关于/八卦/排行榜, in that order. Selecting 扩展/连接 keeps them as flyout
+  submenus (same `extensions-popup-menu` / `connect-popup-menu`, ids and
+  `activeId`): the system menu closes and the submenu opens bottom-anchored
+  (both menus sit at `bottom: 8px`; the old rail-item `anchorTop` anchoring is
+  gone). 设置 is a direct `switchTool('settings')`.
+- The trigger stays current for every page it now owns:
+  `bottomMenuPageActive` = about / gossip / skills / mcp / plugins /
+  settings (non-knowledge, non-solo) / solo connect (IM, 邮箱, GitHub, 硬件).
+  Inside the menu `systemActiveId` marks 扩展/连接/设置 as `aria-current`.
+  Knowledge keeps 资料库 as its rail owner, so the gear is not current there.
+- `useNavMenuToggles` only anchors the popups that still own a rail trigger
+  (system, library, pro); extensions/connect keep shared open-state setters so
+  siblings still close each other and scroll-to-dismiss stays one funnel.
+- **小程序 is default-off**: `show_app_entry` nil now means off
+  (`corelib.AppConfig.IsShowAppEntryEnabled`), the settings → 通用 switch is
+  the opt-in, and the frontend renders the entry/page only on `=== true`
+  (`App.tsx` `showAppEntryEnabled`, `GeneralSettingsPanel` checkbox). Tests:
+  `SidebarNavRail.test.tsx` "moves extensions, connect and settings into the
+  bottom-left system menu" + the `openSystemSubmenu` helper,
+  `GeneralSettingsPanel.test.tsx` MiniAPP switch, corelib
+  `TestIsShowAppEntryEnabled_DefaultOff`.
+- Guard: `scripts/check-main-ui-guards.mjs` still forbids skills/mcp (and
+  tokenbank) ids inside `systemMenuItems`; only the rail structure guard's
+  line budget (390 for `SidebarNavRail.tsx`) constrains growth — add UI to
+  dedicated files instead of growing the rail.
+
 ## Sidebar collapse 功能栏/任务列表折叠 (guiapp/frontend)
 
 - State home: `src/components/layout/useSidebarCollapse.ts` — two booleans

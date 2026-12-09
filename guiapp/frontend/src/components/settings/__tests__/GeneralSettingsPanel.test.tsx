@@ -101,13 +101,14 @@ describe('GeneralSettingsPanel', () => {
 
         const languageSelect = screen.getByRole('combobox', { name: 'language' });
         const toggle = screen.getByLabelText(miniAppLabels.entry.zhHans) as HTMLInputElement;
-        // Default-on when field is absent (same as workflow / utilities entry).
-        expect(toggle.checked).toBe(true);
+        // Default-off when field is absent: the mini-app entry is opt-in
+        // (unlike workflow / utilities entry).
+        expect(toggle.checked).toBe(false);
         expect(languageSelect.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
         fireEvent.click(toggle);
 
-        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ show_app_entry: false });
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ show_app_entry: true });
     });
 
     it('persists disabling the MiniAPP entry switch', () => {
