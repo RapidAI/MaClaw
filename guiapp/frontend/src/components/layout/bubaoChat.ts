@@ -520,6 +520,9 @@ export function resetBubaoChatForTests(): void {
     hydrating = false;
     arrivedDuringHydration = [];
     clearedDuringHydration = false;
+    // 存取通道也是模块级状态：连它一起复位，某个用例注入了假通道而忘了
+    // 还，不至于让后面的用例读到别人的存档。
+    persistBridge = defaultBubaoChatPersistBridge();
     if (saveTimer != null) {
         clearTimeout(saveTimer);
         saveTimer = null;

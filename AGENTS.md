@@ -1069,7 +1069,8 @@ profile 可能被清掉，存那儿等于没存。
 - 句柄生命周期照 `aiAssistantUIStateDB`：shutdown 与数据目录变更两处
   钩子点 close（app.go），WAL，`testing.Testing()` 下 MaxIdleConns(0)。
 - 测试：`TestBubaoChatState*`（guiapp）、`bubaoChat.test.ts` 的
-  「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`）。
+  「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`），
+  `resetBubaoChatForTests` 连它一起复位 —— 用例注入假通道不还也不会外漏。
 
 ## 布宝工作台：聊天 | 任务栏分隔线可拖动 (guiapp/frontend)
 
