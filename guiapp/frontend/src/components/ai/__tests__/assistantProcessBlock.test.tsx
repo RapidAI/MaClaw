@@ -149,6 +149,39 @@ describe("session process block", () => {
         expect(screen.queryByTestId("assistant-tool-call")).toBeNull();
     });
 
+    it("leaves a /btw side query out of the process block", () => {
+        const msg: ChatMessage = {
+            id: "session-btw",
+            role: "assistant",
+            requestId: "btw-1",
+            content: "**/btw 查询结果**\n\n旁路查询正文。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "nslookup example.com")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        // A side query is a result, not a process: no goal block, no closing
+        // line, and the body keeps its own place.
+        expect(screen.queryByTestId("assistant-process-text")).toBeNull();
+        expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
+        expect(screen.getAllByText("旁路查询正文。").length).toBeGreaterThan(0);
+    });
+
     it("leaves an ordinary chat reply alone", () => {
         const msg: ChatMessage = {
             id: "session-3",

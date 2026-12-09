@@ -32,7 +32,8 @@ export interface SessionProcessCounts {
  *
  * The session agent says what it is about to do before it acts, and keeps
  * saying where it is while it works. That text leads the block; the tool
- * markers inside it are taken out, because the calls have their own rows.
+ * markers inside it are taken out, because a call is not part of the
+ * model's words.
  */
 export function sessionProcessText(content: string, calls: AssistantToolCall[] | undefined): string {
     const segments = splitAssistantToolCallContent(content, calls);
