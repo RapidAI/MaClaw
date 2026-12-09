@@ -3033,6 +3033,18 @@ func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string
 	if c != nil && botControlPlaneTool(strings.TrimSpace(name)) && !c.managedSurfaceHandles(name) {
 		return c.ExecuteToolStructured(name, argsJSON)
 	}
+	// MaClaw Help is offered a fixed set of legacy tool names
+	// (knowledge_search/read_file/list_directory/ripgrep/Glob) while its turn
+	// may run under the managed semantic surface. That surface executes only
+	// the names the plan granted, so an intent the classifier read as
+	// something else (2026-12-09: "怎么添加服务商？" → config_manage) left
+	// every Help tool ungranted and the employee answered "调用报错". The
+	// structured path enforces the same read-only profile — whitelist, mirror
+	// jail, help-user-pinned knowledge read — so an ungranted Help tool goes
+	// there instead of being rejected.
+	if c != nil && c.onlineHelpToolBypassesSemanticSurface(name) {
+		return c.ExecuteToolStructured(name, argsJSON)
+	}
 	if c != nil && c.dynamicSemanticManaged && c.dynamicSemanticSurface != nil {
 		if result, handled := c.dynamicSemanticSurface.Execute(c.ctx, c.principal, c.mcpProvider, c.skillProvider, strings.TrimSpace(name), argsJSON, callID); handled {
 			c.markSessionGovernedAfterDynamicResult(result)

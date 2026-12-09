@@ -5502,6 +5502,50 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 探测走 Hub 的出口，不是 Bot 机器的出口：它证明 Key 有效，不证明 Bot 那侧的
   网络路径可达。
 
+## 联机帮助：客服工具面与语义授权表之间的回落通道（agentservice）
+
+- **客服员工的工具面是固定旧名，执行权却来自语义授权表——两侧必须有一条回落通道**
+  （2026-12-09 修复）。Help 员工的工具面写死 `knowledge_search/read_file/
+  list_directory/ripgrep/Glob`（`onlineHelpToolAllowed`），`BuildTools` 对它提前返回、
+  不走语义计划的 `ClosedManagedDefinitionsForProfile`；但**执行**要过受管语义面
+  （`core_agent_executor.go` 的 `dynamicSemanticSurface.Execute`），而该面只执行
+  **本轮计划实际签发的授权名**。授权表的键是
+  `RenderedSemanticFunctionName(adapter, token)`（`host_knowledge_read_local` →
+  `knowledge_search`，`host_fs_read_local` → `read_file`），不是模型调的旧名。
+  于是只要意图分类没落在 `knowledge_read`/`file_read`，**5 个工具会同时全部失灵**，
+  模型收到 `Error: unknown semantic tool <name>`，客服只能如实回答"调用报错"。
+  实测现场：`[UnifiedIntentClassifier] result: primary=config_manage conf=0.88`
+  （用户问"怎么添加服务商？"，被判成"改自己的 provider 配置"），该轮 plan 只有
+  `config.manage.self` 一项，9 次 `knowledge_search` + 3 次 `ripgrep` 全部被拒。
+- 修法是**给 Help 工具一条到结构化路径的回落**：
+  `onlineHelpToolBypassesSemanticSurface`（`online_help_tools.go`）+ 分发器里
+  `core_agent_executor.go` 的回落分支。结构化路径**本来就完整实现了客服只读画像**：
+  `executeToolStructuredUnguarded` 开头按白名单拦掉一切非客服工具、
+  `resolveWorkspacePath`/`executeScopedSearchTool` 把读路径 jail 进只读镜像、
+  `executeKnowledgeSearch` 对 help 绑死客服用户身份（不并企业库、不读模型给的
+  `search_scope`/`project_path`/`source_ids`）。所以回落**不扩大权限**，只保证
+  "模型看得见的工具不会因为分类偏差而变成未知工具"。
+- 判定用 `managedSurfaceHandles(name)`（活授权+已退役授权）：**有授权时仍走语义面**，
+  保持一次性 grant 的消耗/重放语义；只有"该名字压根没被授权"才回落。
+  参照物是既有的 `botControlPlaneTool`（`bot_schedule`/`repo`）——同样是
+  "模型看得见但语义面没有 grant"的名字必须能到达自己的 handler。
+- **不要靠给 `ripgrep`/`glob`/`list_directory` 补 `semanticModelFunctionNames` 映射来修**：
+  那 3 个名字本来就没有对应的 host adapter（表里只有 `host_fs_read_local` →
+  `read_file`），客服路径上它们只能靠结构化路径执行。补映射会让普通员工的
+  语义面多出 3 个可授权名字，属于扩大治理面，不是本问题的解法。
+- **回落的调用不进语义审计表**：走了回落通道的调用没有授权可物化，所以
+  `semantic_route_materializations` 里**没有**它的行，它只在 `[tool-call]`
+  日志里留痕。查"这一轮到底调了什么"时不能只看语义表 —— 回落的那几次要对着
+  日志看。
+- 回归测试：`corelib/agentservice/online_help_managed_test.go`
+  （`TestOnlineHelpManagedTurnStillExecutesItsOwnTools`：受管回合 + 授权表里
+  只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒；
+  `TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface`：**已授权**的客服工具
+  仍然走语义面，不被回落通道截胡）。
+  诊断入口：`data/semantic-routing/semantic-execution.db` 的
+  `semantic_route_states.plan_json`（看这一轮到底授权了什么）+ `open_needs_json`
+  （看意图分类判成了什么）；`[tool-call] fail name=…` 日志行给出被拒的工具名。
+
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
