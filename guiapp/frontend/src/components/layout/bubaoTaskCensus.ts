@@ -17,6 +17,7 @@ import { visibleTaskRows } from "../ai/codingTaskMode";
 import { listedTaskTitle } from "../ai/describeTaskTitle";
 import { normalizeProjectSessionPath } from "../ai/aiAssistantPanelSessionUtils";
 import { taskStatusBucketFor } from "./SidebarTaskManagement";
+import { normalizeTaskPathKey } from "./bubaoTaskActions";
 import {
     catalogTaskLooksCancelled,
     catalogTaskLooksFailed,
@@ -273,9 +274,11 @@ export function bubaoTaskRecords(
     records.sort((a, b) => b.recency - a.recency);
     // 同一个目录就是同一件事：清单里偶尔有两行指着同一个任务目录，
     // 板面只列一行（最近动过的那一行），免得两行抢同一个动作。
+    // 路径的比较键和删除范围那套是同一个（normalizeTaskPathKey）：两边
+    // 认的不是同一个目录，就会既漏翻又翻错。
     const seen = new Set<string>();
     return records.filter((record) => {
-        const key = record.projectPath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const key = normalizeTaskPathKey(record.projectPath);
         if (!key) return true;
         if (seen.has(key)) return false;
         seen.add(key);

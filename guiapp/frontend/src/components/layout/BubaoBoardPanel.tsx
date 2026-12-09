@@ -401,30 +401,39 @@ export function BubaoBoardPanel({
      *
      * 托管任务目录是整目录删的，里面的产出物一起没；别的目录只摘清单上的
      * 这一条记录和本地会话 —— 说成「产出物一起没」就是把没发生的事说给
-     * 用户听。 */
-    function deleteConfirmText(record: BubaoTaskRecord, scope: BubaoDeleteScope): string {
+     * 用户听。标题也跟着变：只从清单里摘掉的那一件不叫「删除」。 */
+    function deleteConfirmCopy(record: BubaoTaskRecord, scope: BubaoDeleteScope): { title: string; message: string } {
         if (scope === "remote") {
-            return localizeText(
-                lang,
-                `Delete the task "${record.name}"? The local task folder and everything in it go; what is on the remote machine stays.`,
-                `删除任务「${record.name}」？本地这一份任务目录和里面的东西一起删掉；远端机器上的产出物不动。`,
-                `刪除任務「${record.name}」？本地這一份任務目錄和裡面的東西一起刪掉；遠端機器上的產出物不動。`,
-            );
+            return {
+                title: localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+                message: localizeText(
+                    lang,
+                    `Delete the task "${record.name}"? The local task folder and everything in it go; what is on the remote machine stays.`,
+                    `删除任务「${record.name}」？本地这一份任务目录和里面的东西一起删掉；远端机器上的产出物不动。`,
+                    `刪除任務「${record.name}」？本地這一份任務目錄和裡面的東西一起刪掉；遠端機器上的產出物不動。`,
+                ),
+            };
         }
         if (scope === "external") {
-            return localizeText(
-                lang,
-                `Delete the task "${record.name}"? It leaves the task list, and the local chat history for it goes with it. The task folder itself stays.`,
-                `删除任务「${record.name}」？这一条从任务清单里去掉，本地会话记录也一起清掉；任务目录不动。`,
-                `刪除任務「${record.name}」？這一條從任務清單裡去掉，本地會話記錄也一起清掉；任務目錄不動。`,
-            );
+            return {
+                title: localizeText(lang, "Remove from the task list", "从任务清单移除", "從任務清單移除"),
+                message: localizeText(
+                    lang,
+                    `Remove "${record.name}" from the task list? The local chat history for it goes with it. The task folder itself stays.`,
+                    `把「${record.name}」从任务清单里移除？本地会话记录也一起清掉；任务目录不动。`,
+                    `把「${record.name}」從任務清單裡移除？本地會話記錄也一起清掉；任務目錄不動。`,
+                ),
+            };
         }
-        return localizeText(
-            lang,
-            `Delete the task "${record.name}"? Its task folder and everything in it are deleted for good — the output files go with it.`,
-            `删除任务「${record.name}」？任务目录和里面的产出物一起没了，撤不回来。`,
-            `刪除任務「${record.name}」？任務目錄和裡面的產出物一起沒了，撤不回來。`,
-        );
+        return {
+            title: localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+            message: localizeText(
+                lang,
+                `Delete the task "${record.name}"? Its task folder and everything in it are deleted for good — the output files go with it.`,
+                `删除任务「${record.name}」？任务目录和里面的产出物一起没了，撤不回来。`,
+                `刪除任務「${record.name}」？任務目錄和裡面的產出物一起沒了，撤不回來。`,
+            ),
+        };
     }
 
     /** 删除任务：先问一句。问之前先把这一行锁上 —— 确认框开着的时候再点
@@ -434,9 +443,10 @@ export function BubaoBoardPanel({
         if (!path) return;
         await withRecordLock(path, async () => {
             const scope = await bubaoDeleteScope(path, record.tags);
+            const copy = deleteConfirmCopy(record, scope);
             const confirmed = await dialog.showConfirm(
-                deleteConfirmText(record, scope),
-                localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+                copy.message,
+                copy.title,
                 { confirmVariant: "danger" },
             );
             if (!confirmed) return;

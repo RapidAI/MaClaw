@@ -328,4 +328,81 @@ describe('布宝工作台 任务记录行的动作', () => {
         const dialog = screen.getByRole('dialog');
         expect(dialog.textContent).toContain('远端机器上的产出物不动');
     });
+
+    it('删除：远端任务但本地目录不在托管下，按「目录不动」说', async () => {
+        // 后端删目录的判据是「路径在 <数据目录>/tasks 下面」。本地目录不在
+        // 那儿，就别把远端那一套说成「本地目录一起删」。
+        renderBoard({
+            catalog: [{ name: '远端那一件', project_path: 'D:/remote/project', tags: ['remote_coding_dev'] }],
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.textContent).toContain('任务目录不动');
+        expect(dialog.textContent).not.toContain('远端机器上的产出物不动');
+    });
+
+    it('删除：只从清单里摘掉的那一件，标题不叫「删除任务」', async () => {
+        renderBoard({ catalog: [{ name: '我自己存的项目', project_path: OWN_PATH }] });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        expect(screen.getByRole('dialog').textContent).toContain('从任务清单移除');
+    });
+
+    it('删除：读不到数据目录时按最坏的说', async () => {
+        getDataDirMock.mockRejectedValue(new Error('data dir unavailable'));
+        renderBoard();
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        // 宁可把话说重，也不能让用户以为产出物还在。
+        expect(screen.getByRole('dialog').textContent).toContain('产出物');
+    });
+
+    it('删除：数据目录搬走以后按新的判，不拿旧值说', async () => {
+        renderBoard();
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        expect(screen.getByRole('dialog').textContent).toContain('产出物');
+        // 取消，把这一行放开。
+        const dialog = screen.getByRole('dialog');
+        const footer = dialog.querySelector('.custom-dialog__footer');
+        if (!footer) throw new Error('record delete dialog footer missing');
+        const [cancelBtn] = Array.from(footer.querySelectorAll('button'));
+        await act(async () => {
+            fireEvent.click(cancelBtn as HTMLElement);
+        });
+        // 数据目录搬走了：同一个任务不再在托管目录下面。
+        getDataDirMock.mockResolvedValue('D:/other/data');
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        expect(screen.getByRole('dialog').textContent).not.toContain('产出物');
+    });
+
+    it('删除：路径带 .. 段也按托管目录判', async () => {
+        renderBoard({
+            catalog: [{ name: '带点路径的任务', project_path: `${DATA_DIR}/tasks/../tasks/kb-1` }],
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        // 后端清理路径后再比；前端不清理就会把托管目录说成「目录不动」。
+        expect(screen.getByRole('dialog').textContent).toContain('产出物');
+    });
+
+    it('删除：目录正好等于 tasks 根，不算托管目录', async () => {
+        // 后端删目录要「严格在 tasks/ 之下」：根目录本身它不动，前端也不该
+        // 把话说成产出物一起没。
+        renderBoard({
+            catalog: [{ name: '正好是根目录', project_path: `${DATA_DIR}/tasks` }],
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        expect(screen.getByRole('dialog').textContent).not.toContain('产出物');
+    });
 });

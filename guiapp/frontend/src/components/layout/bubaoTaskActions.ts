@@ -13,11 +13,6 @@ import {
 import { agentModeFromTaskTags } from "../ai/codingTaskMode";
 import { stewardSessionKey } from "./bubaoSteward";
 
-/** 路径的比较键：斜杠统一、大小写不敏感（Windows 上目录名不分大小写）。 */
-function pathKey(value: string): string {
-    return String(value || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-
 /**
  * 重命名。空名字＝恢复自动名（后端就是这么定的：RenameTask 收到空串就把
  * 自定义名撤掉，名字回到目录自己那份）。
@@ -95,27 +90,57 @@ export async function deleteBubaoTask(projectPath: string): Promise<void> {
 /** 删除会连带删掉什么 —— 确认框得按这个说话。 */
 export type BubaoDeleteScope = "managed" | "remote" | "external";
 
-/** 数据目录读一次就够：删东西的口气不因一次读失败而变软。 */
-let cachedDataDir = "";
-let dataDirRead = false;
-
-async function bubaoDataDir(): Promise<string> {
-    if (dataDirRead) return cachedDataDir;
-    dataDirRead = true;
-    try {
-        cachedDataDir = String((await GetDataDir()) || "").trim();
-    } catch {
-        cachedDataDir = "";
+/**
+ * 路径的比较键：和后端那套（filepath.Clean + ToSlash + 小写）同一口径。
+ *
+ * 两边必须一致：后端按清理过的路径判「这是不是托管目录」，前端拿没清理过
+ * 的路径去比，就会把「会删产出物」说成「目录不动」—— 那是最不能错的方向。
+ */
+export function normalizeTaskPathKey(value: string): string {
+    const raw = String(value || "").trim().replace(/\\/g, "/");
+    const absolute = raw.startsWith("/");
+    const out: string[] = [];
+    for (const part of raw.split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") {
+            out.pop();
+            continue;
+        }
+        out.push(part);
     }
-    return cachedDataDir;
+    const joined = out.join("/");
+    return (absolute ? "/" : "") + joined.toLowerCase();
 }
 
-/** 这个目录是不是布宝自己管的那一份（<数据目录>/tasks 下面）。 */
+/**
+ * 数据目录：每问一次读一次，不缓存。
+ *
+ * 用户能在设置里改数据目录（SetDataDir / MigrateDataDir）。缓存住旧路径，
+ * 新目录下的任务就会被判成「不是托管目录」，文案说「目录不动」，而后端
+ * 照删不误。
+ */
+async function bubaoDataDir(): Promise<string> {
+    try {
+        return String((await GetDataDir()) || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * 这个目录是不是布宝自己管的那一份（<数据目录>/tasks 下面）。
+ *
+ * 照着后端 DeleteTask 那一条判：整目录删要同时满足「是托管任务目录」和
+ * 「路径在当前数据目录的 tasks/ 下面」（后端另外还有一条兜底：默认基目录
+ * 的 data/tasks 也算托管目录 —— 但那条只影响托管语义，不触发删目录）。
+ * 判据不一样就会把「会删产出物」说成「目录不动」，那是唯一不能错的方向。
+ */
 export function bubaoManagedTaskPath(projectPath: string, dataDir: string): boolean {
-    const path = pathKey(projectPath);
-    const root = dataDir ? pathKey(pathKey(dataDir) + "/tasks") : "";
+    const path = normalizeTaskPathKey(projectPath);
+    const root = dataDir ? normalizeTaskPathKey(dataDir + "/tasks") : "";
     if (!path || !root) return false;
-    return path === root || path.startsWith(root + "/");
+    // 严格在根目录之下：根目录本身后端不动，前端也不该说它会没。
+    return path.startsWith(root + "/");
 }
 
 /**
@@ -126,15 +151,15 @@ export function bubaoManagedTaskPath(projectPath: string, dataDir: string): bool
  * - external：别的目录（云端工作区的本地缓存、用户自己存下来的项目）——
  *   只摘清单上的这条记录和本地会话，目录不动。
  *
- * 读不到数据目录时按最坏的说（managed）：宁可把话说重，也不能让用户以为
- * 产出物还在。
+ * 读不到数据目录时按最坏的说：宁可把话说重，也不能让用户以为产出物还在。
  */
 export async function bubaoDeleteScope(
     projectPath: string,
     tags: readonly string[] = [],
 ): Promise<BubaoDeleteScope> {
-    if (agentModeFromTaskTags([...tags]) === "remote_coding_dev") return "remote";
+    const remote = agentModeFromTaskTags([...tags]) === "remote_coding_dev";
     const dataDir = await bubaoDataDir();
-    if (!dataDir) return "managed";
-    return bubaoManagedTaskPath(projectPath, dataDir) ? "managed" : "external";
+    if (!dataDir) return remote ? "remote" : "managed";
+    if (!bubaoManagedTaskPath(projectPath, dataDir)) return "external";
+    return remote ? "remote" : "managed";
 }
