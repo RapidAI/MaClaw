@@ -6,7 +6,7 @@ import { useState, type ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DialogProvider } from '../../CustomDialog';
 import { ToastProvider } from '../../Toast';
-import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
+import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { LEGACY_TASK_LIST_ORDER_STORAGE_KEY } from '../SidebarTaskManagement';
 import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
@@ -18,7 +18,7 @@ import { appendBubaoBriefingMessage, appendBubaoChatMessage, getBubaoChatMessage
 import { normalizeBubaoProfileBriefing, type BubaoProfileBriefing } from '../bubaoProfile';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
-import { resetBubaoUnreadForTests } from '../bubaoUnread';
+import { getBubaoUnreadCount, resetBubaoUnreadForTests } from '../bubaoUnread';
 import { getBubaoReturnCloudTask, getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
 import { dismissBubaoCover, getBubaoCoverOpen, resetBubaoCoverForTests } from '../bubaoCover';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
@@ -4074,6 +4074,27 @@ describe('布宝开机给的那张画像卡', () => {
         expect(call[3]).toBe('D:/work/weather');
         // 卡上记着用户接下了哪一条。
         await waitFor(() => expect(screen.getByTestId('bubao-profile-picked')).toBeTruthy());
+    });
+
+    it('盖子关着时那张卡亮未读角标，打开工作台就归零', async () => {
+        const captured: Record<string, (...args: unknown[]) => void> = {};
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            const [name, cb] = args;
+            if (typeof name === 'string' && typeof cb === 'function') {
+                captured[name] = cb as (...args: unknown[]) => void;
+            }
+            return vi.fn();
+        });
+        renderDesk();
+        // 后端把那张卡推过来的时候，盖子还关着。
+        expect(captured[EVENT_BUBAO_PROFILE_BRIEFING]).toBeTruthy();
+        act(() => {
+            captured[EVENT_BUBAO_PROFILE_BRIEFING]?.({ ...profileBriefing() });
+        });
+        expect(getBubaoUnreadCount()).toBe(1);
+        // 用户打开工作台：这张卡就在眼前了，角标归零。
+        await openWorkbench();
+        expect(getBubaoUnreadCount()).toBe(0);
     });
 
     it('跳过的卡不再摆同样的选项', async () => {
