@@ -1989,6 +1989,9 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = body.replace(/(相关|有关|关于)(的)?$/u, '').trim();
     body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '').trim();
     body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在|了)/u, '').trim();
+    // 「要测试的任务」：要字是修饰（要测的那些），不是任务名字的一部分 ——
+    // 留着它，这一类永远对不上任何一行（「没有跟「要测试」对得上的任务」）。
+    body = body.replace(/^(?:需要|打算|准备|想要|要|该|想)\s*(?=\S{2,})/u, '').trim();
     body = body.replace(/的$/u, '').trim();
     if (!body || CENSUS_TOPIC_FILLER.test(body) || Array.from(body).length < 2) {
         return { question: facet, topic: '', negated };
@@ -2076,6 +2079,18 @@ export function stewardCensusReply(
     // 的有几个」就是把话说反了。census 已经是按话题过滤过的那一份：补集在
     // 那一类里数，不在板面整体上数。
     if (negated && question !== 'total') {
+        // 一件都没有：那是「没有」，不是「都在那一边」—— 说成「都已经做完了」
+        // 是在告诉用户一件没做的事已经做完了（那一类压根没有时尤其要命）。
+        if (census.total <= 0) {
+            return topic
+                ? localizeText(
+                    lang,
+                    `Nothing in my task list matches "${topic}".`,
+                    `我这边没有跟「${topic}」对得上的任务。`,
+                    `我這邊沒有跟「${topic}」對得上的任務。`,
+                )
+                : localizeText(lang, 'There is no task on the board right now.', '板面上现在一个任务都没有。', '板面上現在一個任務都沒有。');
+        }
         const others = Math.max(0, census.total - census[question]);
         const label = CENSUS_NEGATED_LABELS[question];
         if (others === 0) {
@@ -2746,7 +2761,42 @@ export function stewardListHit(topic: string, name: string): boolean {
     return whole.length >= 2 && haystack.includes(whole);
 }
 
+/**
+ * 这句话是在问「有几件」吗？
+ *
+ * 问件数的时候，句子里带着动作词（「没暂停」「要删除」「定时」）也不能把问句
+ * 变成命令 —— 该答的数不答，反而去停活、删活。
+ *
+ * 判据是「有」：命令不会以「有几件」开头（命令是「删除几个任务」「把那几个
+ * 任务暂停」）。光秃秃的「几个任务」靠句尾的问号认 ——「几个任务暂停一下」
+ * 是命令，「几个任务暂停？」是问数。
+ */
+export function isCensusCountQuestion(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    // 问的是任务，不是别的活。
+    if (!CENSUS_TASK_PATTERN.test(trimmed)) return false;
+    const head = trimmed.replace(/^(?:现在|目前|今天|一共|总共|还有|到底|究竟)\s*/u, '');
+    const interrogative =
+        /有\s*(?:多少|几个|几件|几项|几条)/u.test(trimmed)
+        || /多少\s*(?:个|条|项|件)/u.test(trimmed)
+        || /\b(?:how\s+many|number\s+of)\b/i.test(trimmed)
+        || (/^(?:多少|几)\s*(?:个|条|项|件)?\s*(?:任务|工作项|活儿|tasks?|jobs?)/iu.test(head)
+            && /[?？]\s*$/u.test(trimmed));
+    if (!interrogative) return false;
+    // 动词在交待活儿：那是命令，不是问数。
+    if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
+    // 后半句在交待新活：整句是要活。
+    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
+    if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    return true;
+}
+
 function classify(text: string, rows: readonly StewardTask[]): StewardKind {
+    // 问件数的句子就是问件数的：句首就是「有几个任务」时，后面的动作词
+    // （「没暂停」「要删除」「定时」）不能把问句抢成命令。
+    if (isCensusCountQuestion(text)) return 'status_census';
     if (/删除|刪除|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
     if (/部署|\bdeploy\b/i.test(text)) return 'deploy';

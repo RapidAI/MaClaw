@@ -303,6 +303,36 @@ describe('管理类问句（板面普查）', () => {
         expect(stewardCensusReply(allBad, 'flagged', 'zh', '', true)).toBe('板面上的任务都有异常。');
     });
 
+    it('否定问句：一件都没有时说「没有」，不说「都做完了」', () => {
+        // 那一类压根没有时，说「都已经做完了」是在骗用户 —— 板面上一件都没
+        // 有，更不能说「都做完了」。
+        const none = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], [], '龙芯');
+        expect(stewardCensusReply(none, 'done', 'zh', '龙芯', true)).toBe('我这边没有跟「龙芯」对得上的任务。');
+        const empty = bubaoTaskCensus([], [], []);
+        expect(stewardCensusReply(empty, 'done', 'zh', '', true)).toBe('板面上现在一个任务都没有。');
+    });
+
+    it('问件数的句子不会被动作词抢成命令', () => {
+        // 问的是数，不能因为句子里有「暂停」就去停活、有「删除」就去删活。
+        expect(planStewardTurn('有几个任务没暂停?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个任务暂停了?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个要删除的任务?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个定时任务?').kind).toBe('status_census');
+        expect(planStewardTurn('how many tasks are paused').kind).toBe('status_census');
+        // 命令还是命令。
+        expect(planStewardTurn('删除几个任务').kind).toBe('delete');
+        expect(planStewardTurn('把那几个任务暂停').kind).toBe('pause');
+        expect(planStewardTurn('几个任务暂停一下').kind).toBe('pause');
+        expect(planStewardTurn('帮我建几个任务').kind).toBe('create_task');
+        expect(planStewardTurn('这几个任务先跑一下').kind).toBe('create_task');
+    });
+
+    it('话题里的「要」字是修饰，不是任务名字的一部分', () => {
+        // 「要测试的任务」问的是要测的那些；「要」留着，这一类永远对不上任何
+        // 一行，答复就成了「没有跟「要测试」对得上的任务」。
+        expect(stewardCensusAsk('有几个要测试的任务?').topic).toBe('测试');
+    });
+
     it('带话题的否定问句数的是那一类里的补集', () => {
         const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], [], '开发');
         expect(stewardCensusReply(census, 'done', 'zh', '开发', true)).toBe('跟「开发」对得上的任务都已经做完了。');
