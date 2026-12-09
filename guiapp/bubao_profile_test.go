@@ -336,20 +336,56 @@ func TestBubaoProfileBriefingIsEmptyBeforeItIsMade(t *testing.T) {
 // 依据必须指着画像里真有的东西：卡上写给用户看的是「为什么是现在」。
 func TestBubaoProfileWhyMustPointIntoTheProfile(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
-	if bubaoProfileWhyGrounded("", profile) {
+	weather := profile.Projects[0]
+	if bubaoProfileWhyGrounded("", weather, profile) {
 		t.Fatal("a missing why is not a basis")
 	}
-	if bubaoProfileWhyGrounded("因为你最近换了新电脑", profile) {
+	if bubaoProfileWhyGrounded("因为你最近换了新电脑", weather, profile) {
 		t.Fatal("a why the profile never said is not a basis")
 	}
-	if !bubaoProfileWhyGrounded("「天气看板」最近在动", profile) {
+	if !bubaoProfileWhyGrounded("「天气看板」最近在动", weather, profile) {
 		t.Fatal("a why that names the project is a basis")
 	}
-	if !bubaoProfileWhyGrounded("go 这类活你反复在做", profile) {
-		t.Fatal("a why that names a recurring subject is a basis")
+	if !bubaoProfileWhyGrounded("go 这类活你反复在做", weather, profile) {
+		t.Fatal("a why that names a recurring subject of this project is a basis")
 	}
-	if !bubaoProfileWhyGrounded("重复的那部分不用你天天做", profile) {
+	if !bubaoProfileWhyGrounded("重复的那部分不用你天天做", weather, profile) {
 		t.Fatal("a why that leans on the profile's own habit wording is a basis")
+	}
+}
+
+// 依据说的是别的项目 = 理由跟活儿对不上：用户点下去会发现「因为 A」却在
+// B 里干活。那条丢掉。
+func TestBubaoProfileWhyMustPointAtTheSameProject(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	weather := profile.Projects[0]
+	if bubaoProfileWhyGrounded("「报表工具」最近在动", weather, profile) {
+		t.Fatal("a why about another project is not a basis for this one")
+	}
+	raw := `{"greeting": "我看了你的项目。", "suggestions": [
+		{"title": "把「天气看板」的部署说明补齐", "why": "「报表工具」最近在动", "prompt": "在「天气看板」里补一份部署说明。", "project_path": "D:/work/weather"}
+	]}`
+	_, suggestions := parseBubaoProfileAnswer(raw, profile)
+	if len(suggestions) != 0 {
+		t.Fatalf("suggestions = %d, want 0 (the basis talks about another project)", len(suggestions))
+	}
+}
+
+// 名字套名字时认长的那个：认错了项目，活儿就开在别的目录里。
+func TestBubaoProfileSuggestionPicksTheLongestMatchingProject(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "报表", Path: "D:/work/report", Kind: "coding_dev"},
+		{Name: "报表工具", Path: "D:/work/report-tool", Kind: "coding_dev"},
+	})
+	raw := `{"greeting": "我看了你的项目。", "suggestions": [
+		{"title": "给「报表工具」补个 README", "why": "「报表工具」已经做出东西了", "prompt": "在「报表工具」里整理一份 README。"}
+	]}`
+	_, suggestions := parseBubaoProfileAnswer(raw, profile)
+	if len(suggestions) != 1 {
+		t.Fatalf("suggestions = %d, want 1", len(suggestions))
+	}
+	if suggestions[0].ProjectPath != "D:/work/report-tool" {
+		t.Fatalf("project path = %q, want the longer name's project D:/work/report-tool", suggestions[0].ProjectPath)
 	}
 }
 

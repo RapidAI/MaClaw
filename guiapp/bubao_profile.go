@@ -629,13 +629,8 @@ func bubaoProfileSuggestionGrounded(suggestion BubaoProfileSuggestion, profile B
 	if len(profile.Projects) == 0 {
 		return false
 	}
-	haystack := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
-	for _, project := range profile.Projects {
-		if project.Name != "" && strings.Contains(haystack, project.Name) {
-			return true
-		}
-	}
-	return false
+	_, ok := bubaoProfileProjectFor(suggestion, profile)
+	return ok
 }
 
 // bubaoProfileBasisMotifs are the words the profile itself uses. A "why"
@@ -650,27 +645,50 @@ var bubaoProfileBasisMotifs = []string{
 	"定时任务",
 }
 
-// bubaoProfileWhyGrounded says whether the "why" line points at something the
-// profile actually says: the project, one of the subjects that keep coming
-// back, or a word the profile used about its own patterns.
+// bubaoProfileWhyGrounded says whether the "why" line points at the project
+// this suggestion is about, or at a pattern the profile itself stated.
 //
-// 卡上写给用户看的是「为什么是现在」。这句话如果指着画像之外的东西，
-// 用户点下去之后会发现理由是编的 —— 那比没有理由更坏。
-func bubaoProfileWhyGrounded(why string, profile BubaoUserProfile) bool {
+// 卡上写给用户看的是「为什么是现在」。这句话得指着**这件活所在的那个项目**
+// （或画像自己说过的模式）：依据说别的项目，理由就跟活儿对不上 —— 用户
+// 点下去会发现「因为 A」却在 B 里干活，那比没有理由更坏。
+func bubaoProfileWhyGrounded(why string, project BubaoProfileProject, profile BubaoUserProfile) bool {
 	trimmed := strings.TrimSpace(why)
 	if trimmed == "" {
 		return false
 	}
-	for _, project := range profile.Projects {
-		if project.Name != "" && strings.Contains(trimmed, project.Name) {
+	resolved := strings.TrimSpace(project.Name)
+	// 依据里点了别的项目 = 理由跟这件活对不上，直接不算依据。
+	for _, other := range profile.Projects {
+		name := strings.TrimSpace(other.Name)
+		if name == "" || name == resolved {
+			continue
+		}
+		// 「报表」是「报表工具」的一部分，不算点了别的项目。
+		if resolved != "" && strings.Contains(resolved, name) {
+			continue
+		}
+		if strings.Contains(trimmed, name) {
+			return false
+		}
+	}
+	if resolved != "" && strings.Contains(trimmed, resolved) {
+		return true
+	}
+	for _, tag := range project.Tags {
+		if tag != "" && strings.Contains(trimmed, tag) {
 			return true
 		}
 	}
+	// 反复出现的主题：前提是这个项目确实带着那个主题。
 	for _, thread := range profile.Threads {
-		if thread != "" && strings.Contains(trimmed, thread) {
+		if thread == "" || !strings.Contains(trimmed, thread) {
+			continue
+		}
+		if bubaoProfileProjectHasTag(project, thread) {
 			return true
 		}
 	}
+	// 画像自己说过的模式词：那是整个画像的规律，跟具体哪个项目无关。
 	basis := profile.Tendency
 	for _, habit := range profile.Habits {
 		basis += "\n" + habit
@@ -899,24 +917,21 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 		if suggestion.Title == "" || suggestion.Prompt == "" {
 			continue
 		}
-		// 依据不能没有，也不能是模型自己编的：卡上写的是「为什么是现在」，
-		// 那句话得指着画像里真有的东西。
-		if !bubaoProfileWhyGrounded(suggestion.Why, profile) {
-			continue
-		}
 		if bubaoProfileSuggestionStock(suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt) {
 			continue
 		}
 		if bubaoProfileSuggestionIsQuestion(suggestion.Prompt) {
 			continue
 		}
-		if !bubaoProfileSuggestionGrounded(suggestion, profile) {
-			continue
-		}
-		// The path has to be a project the profile knows. A path the model
-		// made up would send the task to a directory that is not there.
+		// 先认项目：这件事在哪个项目里做，是它的落点。认错了项目，活儿就会
+		// 开在别的目录里；项目认不出（模型编的目录、没点名的活）就丢掉。
 		project, ok := bubaoProfileProjectFor(suggestion, profile)
 		if !ok {
+			continue
+		}
+		// 依据不能没有，也不能是模型自己编的：卡上写的是「为什么是现在」，
+		// 那句话得指着这件活所在的项目（或者画像自己说过的模式）。
+		if !bubaoProfileWhyGrounded(suggestion.Why, project, profile) {
 			continue
 		}
 		suggestion.ProjectPath = project.Path
@@ -932,8 +947,12 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 	return greeting, out
 }
 
-// bubaoProfileProjectFor finds the project a suggestion belongs to: by the
-// path the model wrote, or by the name it mentioned.
+// bubaoProfileProjectFor finds the project a suggestion belongs to.
+//
+// 顺序有讲究：先认模型写下的目录，再认**动作里**点名的项目（title +
+// prompt —— 那是这件事在哪儿做），最后才轮到「依据」。名字匹配取最长的
+// 那个：「报表」和「报表工具」都在画像里时先认「报表工具」—— 认错了
+// 项目，活儿就会开在别的目录里。
 func bubaoProfileProjectFor(suggestion BubaoProfileSuggestion, profile BubaoUserProfile) (BubaoProfileProject, bool) {
 	if suggestion.ProjectPath != "" {
 		for _, project := range profile.Projects {
@@ -942,13 +961,30 @@ func bubaoProfileProjectFor(suggestion BubaoProfileSuggestion, profile BubaoUser
 			}
 		}
 	}
-	haystack := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
+	action := suggestion.Title + " " + suggestion.Prompt
+	if project, ok := bubaoProfileProjectByName(action, profile); ok {
+		return project, true
+	}
+	return bubaoProfileProjectByName(action+" "+suggestion.Why, profile)
+}
+
+// bubaoProfileProjectByName returns the project whose name the text mentions.
+// Among several mentions it takes the longest name: a shorter name is usually
+// part of a longer one, and the longer one is what the text meant.
+func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (BubaoProfileProject, bool) {
+	best := BubaoProfileProject{}
+	bestLen := 0
 	for _, project := range profile.Projects {
-		if project.Name != "" && strings.Contains(haystack, project.Name) {
-			return project, true
+		name := strings.TrimSpace(project.Name)
+		if name == "" || !strings.Contains(haystack, name) {
+			continue
+		}
+		if length := len([]rune(name)); length > bestLen {
+			best = project
+			bestLen = length
 		}
 	}
-	return BubaoProfileProject{}, false
+	return best, bestLen > 0
 }
 
 // bubaoProfileSuggest asks the model for the things worth doing, and falls
@@ -1190,25 +1226,8 @@ func (a *App) bubaoProfileSpentState(key string) (picked string, skipped bool) {
 	if a == nil || strings.TrimSpace(key) == "" {
 		return "", false
 	}
-	state, err := a.LoadBubaoChatState()
-	if err != nil {
-		// 存档读不出来不是错：这张卡就当还没用过。
-		return "", false
-	}
-	for _, rows := range [][]BubaoChatMessageRow{state.Messages, state.Archived} {
-		for _, row := range rows {
-			if row.Briefing == nil || row.Briefing.Key != key {
-				continue
-			}
-			if trimmed := strings.TrimSpace(row.Briefing.Picked); trimmed != "" {
-				picked = trimmed
-			}
-			if row.Briefing.Skipped {
-				skipped = true
-			}
-		}
-	}
-	return picked, skipped
+	// 存档读不出来不是错：这张卡就当还没用过。
+	return a.loadBubaoChatBriefingSpentState(key)
 }
 
 // bubaoProfileApplySpentState copies what the operator already did onto the

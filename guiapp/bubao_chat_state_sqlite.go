@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -223,6 +224,52 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 		return state, err
 	}
 	return state, nil
+}
+
+// loadBubaoChatBriefingSpentState reads what the operator already did with
+// one profile card.
+//
+// 只读 briefing_json 这一列：回答「这张卡用过没有」不必把整份存档拉进
+// 内存（存档有热窗口与归档两段，每行还带着汇报 JSON）。按 key 精确找，
+// 也不受存档封顶的影响 —— 卡片被挤出归档，也不该忘记「已经接下」。
+func (a *App) loadBubaoChatBriefingSpentState(key string) (picked string, skipped bool) {
+	key = strings.TrimSpace(key)
+	if a == nil || key == "" {
+		return "", false
+	}
+	bubaoChatStateMu.Lock()
+	defer bubaoChatStateMu.Unlock()
+	db, err := a.bubaoChatStateDBLocked()
+	if err != nil {
+		return "", false
+	}
+	rows, err := db.Query(`SELECT briefing_json FROM bubao_chat_messages WHERE briefing_json IS NOT NULL AND briefing_json <> ''`)
+	if err != nil {
+		log.Printf("[bubao] chat state briefing lookup: %v", err)
+		return "", false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return picked, skipped
+		}
+		briefing := &BubaoProfileBriefing{}
+		if err := json.Unmarshal([]byte(raw), briefing); err != nil {
+			// 一张读不懂的卡不拖垮整次查询：跳过它。
+			continue
+		}
+		if briefing.Key != key {
+			continue
+		}
+		if trimmed := strings.TrimSpace(briefing.Picked); trimmed != "" {
+			picked = trimmed
+		}
+		if briefing.Skipped {
+			skipped = true
+		}
+	}
+	return picked, skipped
 }
 
 func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, error) {
