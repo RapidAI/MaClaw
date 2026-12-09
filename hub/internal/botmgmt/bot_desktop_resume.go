@@ -150,8 +150,10 @@ func (s *Service) watchDesktopTakeover(ctl DesktopCtl, tenantID, desktopUser, ke
 func (s *Service) resumeAfterHandBack(tenantID, desktopUser, key string, resume map[string]any) {
 	owner, botID := desktop.SplitDesktopUser(desktopUser)
 	since := fmt.Sprint(resume["since"])
+	var sinceAt time.Time
 	if f, ok := resume["since"].(float64); ok {
 		since = fmt.Sprintf("%d", int64(f))
+		sinceAt = time.Unix(int64(f), 0).UTC()
 	}
 	once := key + "\x00" + since
 	w := &desktopResumeWatches
@@ -180,8 +182,73 @@ func (s *Service) resumeAfterHandBack(tenantID, desktopUser, key string, resume 
 	// A memory park of this resume has no chat poll. The give-up has to be
 	// listed as something the person still needs to do.
 	ctx = WithDesktopContinuation(withQueueSurface(ctx, desktopQueueSurfaceNeedsUser))
+	// The resume continues the work the takeover was waiting for. A note
+	// with nothing to continue is not admitted at all: read as free text
+	// it starts a new task, and the bot opens the same page again — the
+	// loop that kept a task the person had stopped coming back.
+	commitmentID, known := s.desktopResumeCommitment(ctx, tenantID, owner, botID, sinceAt)
+	if known && commitmentID == "" {
+		log.Printf("[bot-desktop] auto hand back (%s): bot %s has no open commitment, nothing to resume", trigger, botID)
+		return
+	}
+	if commitmentID != "" {
+		ctx = withDesktopCommitmentID(ctx, commitmentID)
+	}
 	err := desktopResumeAdmit(s, ctx, tenantID, owner, botID, message, "execute", "handback-"+botID+"-"+since)
-	log.Printf("[bot-desktop] auto hand back (%s) resumed bot %s: err=%v", trigger, botID, err)
+	log.Printf("[bot-desktop] auto hand back (%s) resumed bot %s commitment=%s: err=%v", trigger, botID, commitmentID, err)
+}
+
+// desktopResumeCommitment names the commitment the takeover was waiting for.
+//
+// The turn that asked for the takeover created its commitment before the
+// takeover began, so the newest open commitment created at or before the
+// takeover's start is the work the person was asked to unblock.
+//
+// known is false when the commitments could not be read: the caller then
+// admits the resume unbound rather than dropping a continuation it could
+// not judge.
+func (s *Service) desktopResumeCommitment(ctx context.Context, tenantID, userID, botID string, since time.Time) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		log.Printf("[bot-desktop] auto hand back: load bot %s: %v", botID, err)
+		return "", false
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 || rec.Bots[index].OwnerUserID != userID {
+		return "", true
+	}
+	botID = rec.Bots[index].ID
+	instanceID := strings.TrimSpace(rec.Bots[index].InstanceID)
+	rows, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID)
+	if err != nil {
+		log.Printf("[bot-desktop] auto hand back: open commitments for %s: %v", botID, err)
+		return "", false
+	}
+	best, bestAt := "", time.Time{}
+	for _, row := range rows {
+		if !commitmentOwnedByBot(row, botID, instanceID) {
+			continue
+		}
+		if commitmentProjectionTerminal(row.Status) {
+			continue
+		}
+		created := row.CreatedAt
+		if created.IsZero() {
+			continue
+		}
+		if !since.IsZero() && created.After(since) {
+			// Opened after the takeover began: a later turn's work, not
+			// the one that asked for the takeover.
+			continue
+		}
+		if best == "" || created.After(bestAt) {
+			best, bestAt = row.ID, created
+		}
+	}
+	return best, true
 }
 
 // storeDesktopOrientation writes the rotated orientation onto the bot and its

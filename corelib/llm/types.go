@@ -480,7 +480,7 @@ func ParseNonStreamOpenAIResponseBody(body []byte) (*Response, error) {
 
 func parseNonStreamOpenAIResponseBodyWithToolParser(body []byte, contentToolParser contentToolCallParser) (*Response, error) {
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
+	if responseBodyLooksLikeSSE(trimmed) {
 		return parseSSEToResponseWithToolParser(body, contentToolParser)
 	}
 	if upstreamErr := upstreamModelErrorFromPayload(trimmed); upstreamErr != nil {
@@ -492,6 +492,39 @@ func parseNonStreamOpenAIResponseBodyWithToolParser(body []byte, contentToolPars
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 	return projectOpenAIWireResponseWithToolParser(wire, contentToolParser), nil
+}
+
+// responseBodyLooksLikeSSE reports whether a response body is an SSE stream.
+//
+// A gateway may open the stream with a comment frame (": ping"), an
+// event/id/retry field, or blank lines before the first data field. Hub's
+// own OpenAI endpoint writes a keepalive comment as its very first byte, so
+// a body that starts with one is still a stream and not JSON: a test that
+// looked for a "data:" prefix alone read it as JSON and every control-plane
+// decision made through that provider failed to parse, which turned each
+// message into a new task.
+//
+// A JSON body starts with "{" or "[", and no JSON body is mistaken for a
+// stream here.
+func responseBodyLooksLikeSSE(trimmed []byte) bool {
+	if len(trimmed) == 0 {
+		return false
+	}
+	switch trimmed[0] {
+	case '{', '[':
+		return false
+	}
+	first := trimmed
+	if i := bytes.IndexAny(first, "\r\n"); i >= 0 {
+		first = first[:i]
+	}
+	first = bytes.TrimSpace(first)
+	for _, field := range []string{"data:", ":", "event:", "id:", "retry:"} {
+		if bytes.HasPrefix(first, []byte(field)) {
+			return true
+		}
+	}
+	return false
 }
 
 func ParseNonStreamOpenAIResponse(resp *http.Response) (*Response, error) {

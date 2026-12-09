@@ -3,6 +3,8 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +27,19 @@ import (
 // arrives after this deadline is a decision nobody reads, so the wait is
 // wider than the sum of both passes.
 var desktopIntakeBudget = 15 * time.Second
+
+// desktopStoppedAck and desktopPausedAck answer a stop or a pause that
+// found nothing running. The model's own ack is used when it wrote one;
+// these lines only fill a silence, because a person who stopped something
+// and got no answer cannot tell whether it stopped.
+//
+// They say that nothing is running rather than claiming a stop that did not
+// happen: the person asked for work to end, and the honest answer is that
+// there was none.
+const (
+	desktopStoppedAck = "当前没有正在进行的任务，这条已经停下。"
+	desktopPausedAck  = "当前没有正在进行的任务，这条已经暂停。"
+)
 
 // DesktopSchedule is a timer MaClawSrv decided and armed on its own clock
 // during bot-intake. Hub returns it so the GUI can show the ack. Hub does
@@ -112,10 +127,19 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		decision.RunID = ""
 	}
 	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) {
-		decision.Kind = "new"
-		decision.RunID = ""
-		if strings.TrimSpace(decision.Instruction) == "" {
-			decision.Instruction = content
+		switch decision.Kind {
+		case "stop", "pause":
+			// The named work is already gone. A stop that finds nothing to
+			// stop is answered, not restarted: handing the person's own
+			// words to the bot as a work order would start the very thing
+			// they asked to end.
+			decision.RunID = ""
+		default:
+			decision.Kind = "new"
+			decision.RunID = ""
+			if strings.TrimSpace(decision.Instruction) == "" {
+				decision.Instruction = content
+			}
 		}
 	}
 	if strings.TrimSpace(decision.Phase) != "plan" {
@@ -206,14 +230,36 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			if err := s.CancelDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 				return content, base, true, err
 			}
-			base.Settled = true
-			base.Reply.Text = decision.Ack
-			return content, base, true, nil
-		} else if s.CancelDesktopRunWithReason(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, DesktopRunStopReason) == nil {
+			s.releaseStoppedDesktop(ctx, in)
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
+		if decision.RunID != "" {
+			err := s.CancelDesktopRunWithReason(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, DesktopRunStopReason)
+			if err == nil {
+				s.releaseStoppedDesktop(ctx, in)
+				base.Settled = true
+				base.Reply.Text = decision.Ack
+				return content, base, true, nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				// The cancel itself failed. Say so: a stop that quietly
+				// did nothing leaves the person believing it stopped.
+				return content, base, true, err
+			}
+			// The run is gone. Nothing is running that this could stop.
+		}
+		// Nothing is running that this could stop. The person asked for
+		// work to end; starting their words as a task would do the exact
+		// opposite of what they asked for.
+		base.Settled = true
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+		if strings.TrimSpace(base.Reply.Text) == "" {
+			base.Reply.Text = desktopStoppedAck
+		}
+		base.RunID = ""
+		return content, base, true, nil
 	case "pause":
 		if decision.CommitmentID != "" {
 			if err := s.PauseDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
@@ -222,14 +268,22 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
-		} else {
-			_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
-			if err == nil || err == ErrPauseUnsupported {
-				base.Settled = true
-				base.Reply.Text = decision.Ack
-				return content, base, true, nil
-			}
 		}
+		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
+		if err == nil || err == ErrPauseUnsupported {
+			base.Settled = true
+			base.Reply.Text = decision.Ack
+			return content, base, true, nil
+		}
+		// There is no run to pause. A pause is not a work order: the
+		// person's words must not start something new here.
+		base.Settled = true
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+		if strings.TrimSpace(base.Reply.Text) == "" {
+			base.Reply.Text = desktopPausedAck
+		}
+		base.RunID = ""
+		return content, base, true, nil
 	case "continue":
 		if decision.CommitmentID != "" {
 			projection, err := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID)
@@ -332,6 +386,29 @@ func (s *Service) answerWaitingDesktopCommitment(ctx context.Context, tenantID, 
 
 func supplementOff() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SUPPLEMENT")), "off")
+}
+
+// releaseStoppedDesktop gives the display back to the person after they
+// stopped the work on it.
+//
+// A takeover that is left open expires on its own idle timer, and the
+// supervisor then resumes the bot on that display: the task the person just
+// stopped would be picked up again, and the chat would say the bot is going
+// on while nobody asked for it. Ending the takeover takes that path away.
+func (s *Service) releaseStoppedDesktop(ctx context.Context, in desktopSteerRequest) {
+	if s == nil {
+		return
+	}
+	botID := strings.TrimSpace(in.BotID)
+	if botID == "" {
+		return
+	}
+	if bot, ok := s.findOwnedBot(ctx, in.TenantID, strings.TrimSpace(in.UserID), botID); ok {
+		if err := s.endDesktopTakeover(ctx, in.TenantID, in.DesktopUser, bot); err != nil {
+			log.Printf("[bot-desktop] stop: end takeover for %s: %v", botID, err)
+		}
+	}
+	s.releaseDesktopKeyboard(in.TenantID, in.DesktopUser, botID)
 }
 
 func briefHas(running []desktopRunBrief, runID string) bool {

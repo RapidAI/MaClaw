@@ -111,7 +111,7 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
 		started := time.Now()
-		cfg, err := s.svc.DemoSkillLLMConfig(p)
+		cfg, err := s.svc.ControlPlaneLLMConfig(p)
 		if err != nil {
 			log.Printf("[bot-intake] classify user=%s config_err=%v dur_ms=%d", p.UserID, err, time.Since(started).Milliseconds())
 			return "", err
@@ -155,7 +155,7 @@ func (s *HTTPServer) specRefineClassifier(p agentservice.Principal) agentservice
 		return botIntakeClassifierOverride
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
-		cfg, err := s.svc.DemoSkillLLMConfig(p)
+		cfg, err := s.svc.ControlPlaneLLMConfig(p)
 		if err != nil {
 			return "", err
 		}
@@ -184,7 +184,7 @@ func (s *HTTPServer) botRouteClassifier(p agentservice.Principal) agentservice.B
 		return botRouteClassifierOverride
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
-		cfg, err := s.svc.DemoSkillLLMConfig(p)
+		cfg, err := s.svc.ControlPlaneLLMConfig(p)
 		if err != nil {
 			return "", err
 		}
