@@ -76,8 +76,8 @@
 }
 
 .grc-segmented button[aria-pressed='true'] {
-    background: var(--theme-primary, #4f6bed);
-    color: #ffffff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .grc-checkbox {
@@ -130,8 +130,8 @@
     padding: 8px 18px;
     border: none;
     border-radius: 8px;
-    background: var(--theme-primary, #4f6bed);
-    color: #ffffff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-size: 0.86rem;
     cursor: pointer;
 }

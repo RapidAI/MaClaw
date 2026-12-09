@@ -700,15 +700,15 @@
 }
 
 .mc-cloud-overview__action--accent {
-    border-color: color-mix(in srgb, var(--theme-primary) 36%, var(--theme-border));
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .mc-cloud-overview__action--accent:hover:not(:disabled) {
-    border-color: var(--theme-primary);
-    background: color-mix(in srgb, var(--theme-primary) 16%, var(--mc-cloud-shell));
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .mc-cloud-overview__action--danger {
@@ -724,15 +724,15 @@
 }
 
 .mc-cloud-overview__action--confirm-danger {
-    border-color: var(--theme-danger);
-    background: var(--theme-danger);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-danger-border);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 .mc-cloud-overview__action--confirm-danger:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--theme-danger) 86%, #000);
-    background: color-mix(in srgb, var(--theme-danger) 86%, #000);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-danger-border);
+    background: var(--mc-btn-danger-bg-hover);
+    color: var(--mc-btn-danger-ink);
 }
 
 [data-ai-theme='dark'] .mc-cloud-overview__action--confirm-danger {

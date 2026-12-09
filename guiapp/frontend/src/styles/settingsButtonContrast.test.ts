@@ -29,27 +29,31 @@ describe("settings button contrast", () => {
         expect(responsive).not.toContain(".settings-panel button:not(.btn-primary):not([type='submit'])");
         expect(responsive).not.toContain("@layer settings-button-fallback");
 
+        // Solid accent fills became the shared pale house style: a tinted
+        // panel plus an ink that mixes the accent toward --theme-text-primary.
         const save = extractRule(webSearch, ".web-search-config__save {");
-        expect(save).toContain("background: var(--theme-primary)");
-        expect(save).toContain("color: var(--theme-on-primary, #ffffff)");
+        expect(save).toContain("background: var(--mc-btn-primary-bg)");
+        expect(save).toContain("color: var(--mc-btn-primary-ink)");
         expect(responsive).not.toContain(".settings-panel :is(");
         expect(responsive).not.toContain("color-mix(in srgb, var(--theme-primary) 75%, #000)");
 
-        const grain = extractRule(webSearch, "#App:not([data-ai-theme='dark']) .settings-content.settings-panel button.token-usage-trend__grain.is-active");
-        expect(grain).toContain("color-mix(in srgb, var(--theme-primary) 75%, #000)");
+        const grain = extractRule(webSearch, ".settings-content.settings-panel button.token-usage-trend__grain.is-active");
+        expect(grain).toContain("background: var(--mc-btn-primary-bg-hover)");
+        expect(grain).toContain("color: var(--mc-btn-primary-ink)");
+        expect(webSearch).not.toContain("color-mix(in srgb, var(--theme-primary) 75%, #000)");
 
         const activeMode = extractRule(webSearch, ".prog-tools__mode-btn[data-active=\"true\"]");
-        expect(activeMode).toContain("color: var(--theme-on-primary)");
+        expect(activeMode).toContain("color: var(--mc-btn-primary-ink)");
 
         const activeTab = extractRule(webSearch, ".prog-tools__kb-tab[data-active=\"true\"]");
-        expect(activeTab).toContain("color: var(--theme-on-primary)");
+        expect(activeTab).toContain("color: var(--mc-btn-primary-ink)");
 
         const restingTab = extractRule(webSearch, ".prog-tools__kb-tab {");
         expect(restingTab).toContain("color: var(--theme-text-secondary)");
         expect(restingTab).not.toContain("--theme-text-tertiary");
 
         const refresh = extractRule(webSearch, ".usage-display__button {");
-        expect(refresh).toContain("color: var(--theme-on-primary)");
+        expect(refresh).toContain("color: var(--mc-btn-primary-ink)");
         const refreshDisabled = extractRule(webSearch, ".usage-display__button:disabled");
         expect(refreshDisabled).toContain("background: var(--theme-surface-muted)");
         expect(refreshDisabled).toContain("color: var(--theme-text-muted)");

@@ -84,6 +84,78 @@ func TestBubaoReplyProblemAsksForTheProductTerm(t *testing.T) {
 	}
 }
 
+// 2026-12-10 的截图事故：模型改写后的一句还是模板 ——
+// 「成都天气这个任务我这就去查，把眼下的气温和下雨情况摸清楚，查完直接回给你。」
+// 它过了 12-08 的每一道守门：不在罐头短语表里、点了名、用的是「你」、
+// 也不是刚说过的那句。毛病不在词，在句式：布宝把自己写成「要去干活的人」，
+// 收尾是一句许诺，而不是结果会落在哪儿。
+func TestBubaoReplyProblemCatchesThePromiseShape(t *testing.T) {
+	const promise = "像在许诺将来再回报，换成说结果会落在哪儿"
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"the marked sentence", "成都天气这个任务我这就去查，把眼下的气温和下雨情况摸清楚，查完直接回给你。"},
+		{"the sentence before it", "这就建个任务去查北京天气，结果一出来我就给您汇报。"},
+		{"the same shape with 你", "这就建个任务去查北京天气，结果一出来我就跟你汇报。"},
+		{"a promise split in two clauses", "等这个任务跑完，结果我告诉你。"},
+	}
+	for _, tc := range cases {
+		if got := bubaoReplyProblem(tc.text, "zh-Hans", nil); got != promise {
+			t.Fatalf("%s: problem = %q, want %q", tc.name, got, promise)
+		}
+	}
+}
+
+// 有落点的话不算许诺：说清结果会出现在哪儿，是回话，不是空话。
+func TestBubaoReplyProblemLetsALandingThrough(t *testing.T) {
+	for _, text := range []string{
+		"北京的天气我让任务去查了，跑完把温度和降水贴在这儿给你看。",
+		"北京天气我让任务去查了，查完告诉你结果放在哪儿。",
+		"北京天气我让任务去查了，文件放在桌面，查完告诉你。",
+	} {
+		if got := bubaoReplyProblem(text, "zh-Hans", nil); got != "" {
+			t.Fatalf("a sentence that names where the result lands must pass: %q -> %q", text, got)
+		}
+	}
+	// 去掉落点，同一句就退回了许诺 —— 落点是这句话唯一的分界。
+	if got := bubaoReplyProblem("北京天气我让任务去查了，查完告诉你。", "zh-Hans", nil); got == "" {
+		t.Fatalf("without a landing the same sentence is a promise")
+	}
+}
+
+// 用户自己写的话里带了许诺，事实优先于口气：任务名里就写着「查完告诉你」，
+// 那三个字是用户自己的，守门不能逼着模型改写它 —— 否则这一轮永远过不去。
+func TestBubaoReplyProblemLetsTheFactCarryThePromise(t *testing.T) {
+	text := "任务已经在跑了，查完告诉你。"
+	// 事实里没有这句许诺：它就是许诺。
+	if got := bubaoReplyProblem(text, "zh-Hans", []string{"北京天气"}); got == "" {
+		t.Fatalf("a promise outside the fact must be reported: %q", text)
+	}
+	// 事实里带着这句许诺：用户自己的字，放行。
+	if got := bubaoReplyProblem(text, "zh-Hans", []string{"查完告诉你"}); got != "" {
+		t.Fatalf("a fact the operator wrote must be allowed: %q", got)
+	}
+}
+
+// 「这个任务每天会向你汇报一次用量」也是同一张表：12-08 那句「每10分钟向
+// 你汇报一次状态」就是它。守门不把它拦死，只是让模型换一句。
+func TestBubaoReplyProblemNudgesTheHabitualReportToo(t *testing.T) {
+	if got := bubaoReplyProblem("这个任务每天会向你汇报一次用量。", "zh-Hans", nil); got == "" {
+		t.Fatalf("a habitual report line must be reported")
+	}
+}
+
+// 提示词不能教出许诺句式：它得说清结果落在哪儿，并点名禁用许诺的说法。
+func TestBubaoReplyPromptBansThePromiseShape(t *testing.T) {
+	prompt := bubaoReplySystemPrompt(BubaoComposeReplyRequest{Lang: "zh-Hans"})
+	for _, want := range []string{"查完我告诉你", "落在哪儿"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("the prompt must mention %q: %s", want, prompt)
+		}
+	}
+}
+
 // The same sentence twice is a template, however well it is written.
 func TestBubaoReplyProblemRemembersTheLastSentence(t *testing.T) {
 	bubaoReplyMemory.lines = nil

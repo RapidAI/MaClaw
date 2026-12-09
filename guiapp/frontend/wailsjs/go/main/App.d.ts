@@ -3713,3 +3713,6 @@ export function SaveBubaoChatState(arg1:main.BubaoChatState):Promise<void>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_connectors.go BubaoConnectors.
 export function BubaoConnectors():Promise<Array<{ id?: string; name?: string; source?: string; endpoint?: string; health?: string; tools?: number }>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
+export function BubaoProfileBriefing():Promise<{ key: string; profile: { project_count: number; projects: Array<{ name: string; path: string; kind?: string; tags?: Array<string>; artifacts?: Array<string>; last_activity?: string; entry_count?: number; has_output?: boolean; stale?: boolean }>; focus?: string; threads?: Array<string>; stalled?: Array<string>; habits?: Array<string>; tendency?: string; facts?: Array<string> }; greeting: string; suggestions: Array<{ title: string; why: string; prompt: string; project_path?: string; project_name?: string; mode?: string }>; source: string; generated_at: string; picked?: string; skipped?: boolean }>;

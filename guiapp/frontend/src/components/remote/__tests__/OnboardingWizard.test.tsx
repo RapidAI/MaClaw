@@ -903,6 +903,8 @@ describe('OnboardingWizard registration', () => {
 
 		await waitFor(() => {
 			expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('invited@example.com', 'INVITE-1');
+			// The route validated on the Register click is reused by the send.
+			expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledTimes(1);
 			expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', 'tenant-acme', 'INVITE-1');
 		});
 		fireEvent.change(await screen.findByLabelText('Email verification code'), { target: { value: '123456' } });

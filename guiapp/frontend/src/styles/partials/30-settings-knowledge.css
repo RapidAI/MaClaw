@@ -1222,8 +1222,8 @@
 }
 .knowledge-import-button:hover:not(:disabled) { border-color: var(--theme-primary-soft); color: var(--theme-text-primary); }
 .knowledge-import-button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theme-primary-soft); }
-.knowledge-import-button--primary { color: var(--theme-on-primary, #ffffff); background: var(--theme-primary); border-color: var(--theme-primary); }
-.knowledge-import-button--primary:hover:not(:disabled) { color: var(--theme-on-primary, #ffffff); background: var(--theme-primary-strong); border-color: var(--theme-primary-strong); }
+.knowledge-import-button--primary { color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg); border-color: var(--mc-btn-primary-border); }
+.knowledge-import-button--primary:hover:not(:disabled) { color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg-hover); border-color: var(--mc-btn-primary-border); }
 .knowledge-import-button--secondary { color: var(--theme-text-secondary); background: var(--theme-surface); }
 .knowledge-import-button--warning { color: var(--theme-primary-strong); background: transparent; border-color: color-mix(in srgb, var(--theme-primary) 30%, transparent); }
 .knowledge-import-button--warning:hover:not(:disabled) { color: var(--theme-primary-strong); border-color: var(--theme-primary-soft); }
@@ -1472,11 +1472,11 @@ body:has(
 .app-update-float__button--outline:hover { background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 10%, transparent); }
 .app-update-float__button--primary {
     border-color: var(--app-update-accent, var(--theme-success));
-    background: var(--app-update-accent, var(--theme-success));
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-success-bg);
+    color: var(--mc-btn-success-ink);
     box-shadow: 0 2px 7px color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 24%, transparent);
 }
-.app-update-float__button--primary:hover { background: var(--app-update-accent-strong, var(--theme-success)); border-color: var(--app-update-accent-strong, var(--theme-success)); }
+.app-update-float__button--primary:hover { background: var(--mc-btn-success-bg-hover); border-color: var(--app-update-accent-strong, var(--theme-success)); }
 .app-update-float__close {
     position: absolute;
     top: 5px;
@@ -1583,15 +1583,15 @@ body:has(
 }
 
 .knowledge-button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .knowledge-button--primary:hover:not(:disabled) {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .knowledge-button--danger {

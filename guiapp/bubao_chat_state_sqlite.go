@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS bubao_chat_messages (
     content TEXT NOT NULL DEFAULT '',
     report_json TEXT,
     task_key TEXT NOT NULL DEFAULT '',
+    briefing_json TEXT,
     PRIMARY KEY(location, position)
 );
 `
@@ -89,6 +90,12 @@ func (a *App) bubaoChatStateDBLocked() (*sql.DB, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		// 画像建议卡是后加的一列，道理一样：老库没有这一列，不补，
+		// 老存档读回来直接报错（那一屏就白了）。
+		if err := migrateBubaoChatBriefingColumn(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		a.bubaoChatStateDB = &bubaoChatStateDatabase{db: db, path: path}
 	}
 	return a.bubaoChatStateDB.db, nil
@@ -128,6 +135,49 @@ func migrateBubaoChatTaskKeyColumn(db *sql.DB) error {
 		return nil
 	}
 	_, err = db.Exec(`ALTER TABLE bubao_chat_messages ADD COLUMN task_key TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+// migrateBubaoChatBriefingColumn adds the briefing_json column to an older
+// transcript table. It is idempotent: the column is added only when it is
+// missing, so a fresh database and a migrated one look the same.
+func migrateBubaoChatBriefingColumn(db *sql.DB) error {
+	return ensureBubaoChatColumn(db, "briefing_json", "ALTER TABLE bubao_chat_messages ADD COLUMN briefing_json TEXT")
+}
+
+// ensureBubaoChatColumn adds one column to the transcript table when it is
+// missing. CREATE TABLE IF NOT EXISTS never adds a column to a table that
+// already exists, so every column added after the first release needs this.
+func ensureBubaoChatColumn(db *sql.DB, name, ddl string) error {
+	rows, err := db.Query(`PRAGMA table_info(bubao_chat_messages)`)
+	if err != nil {
+		return err
+	}
+	missing := true
+	for rows.Next() {
+		var cid int
+		var columnName string
+		var ctype sql.NullString
+		var notnull sql.NullInt64
+		var dflt sql.NullString
+		var pk sql.NullInt64
+		if err := rows.Scan(&cid, &columnName, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if columnName == name {
+			missing = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !missing {
+		return nil
+	}
+	_, err = db.Exec(ddl)
 	return err
 }
 
@@ -176,7 +226,7 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 }
 
 func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, error) {
-	rows, err := db.Query(`SELECT message_id, role, content, report_json, task_key
+	rows, err := db.Query(`SELECT message_id, role, content, report_json, task_key, briefing_json
 		FROM bubao_chat_messages WHERE location=? ORDER BY position`, location)
 	if err != nil {
 		return nil, err
@@ -186,8 +236,19 @@ func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, 
 	for rows.Next() {
 		var row BubaoChatMessageRow
 		var reportJSON sql.NullString
-		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON, &row.TaskKey); err != nil {
+		var briefingJSON sql.NullString
+		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON, &row.TaskKey, &briefingJSON); err != nil {
 			return nil, err
+		}
+		if briefingJSON.Valid && briefingJSON.String != "" {
+			briefing := &BubaoProfileBriefing{}
+			if err := json.Unmarshal([]byte(briefingJSON.String), briefing); err != nil {
+				// 一条读不懂的卡不拖垮整个存档：气泡还在，卡片内容丢，
+				// 记一笔。
+				log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
+			} else {
+				row.Briefing = briefing
+			}
 		}
 		if reportJSON.Valid && reportJSON.String != "" {
 			report := &BubaoChatReportRow{}
@@ -257,9 +318,17 @@ func writeBubaoChatMessageRows(tx *sql.Tx, location int, messages []BubaoChatMes
 			}
 			reportJSON = sql.NullString{String: string(raw), Valid: true}
 		}
+		var briefingJSON sql.NullString
+		if row.Briefing != nil {
+			raw, err := json.Marshal(row.Briefing)
+			if err != nil {
+				return fmt.Errorf("encode bubao chat briefing: %w", err)
+			}
+			briefingJSON = sql.NullString{String: string(raw), Valid: true}
+		}
 		if _, err := tx.Exec(`INSERT INTO bubao_chat_messages(
-			location, position, message_id, role, content, report_json, task_key)
-			VALUES(?,?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey); err != nil {
+			location, position, message_id, role, content, report_json, task_key, briefing_json)
+			VALUES(?,?,?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey, briefingJSON); err != nil {
 			return err
 		}
 	}

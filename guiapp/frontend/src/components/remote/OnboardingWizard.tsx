@@ -62,6 +62,26 @@ import {
 } from "./onboardingMigration";
 import { localizeOnboardingRegistrationError, onboardingErrorText } from "./onboardingErrors";
 
+type ParsedRegistrationRoute = {
+    hubURL: string;
+    hubID: string;
+    tenantID: string;
+    method: string;
+    emailVerificationRequired: boolean;
+};
+
+// Route payloads come back in both snake_case (Go) and PascalCase (Wails)
+// shapes; normalize once so each caller only reasons about the values.
+function parseRegistrationRoute(route: any): ParsedRegistrationRoute {
+    return {
+        hubURL: String(route?.hub_url || route?.HubURL || "").trim(),
+        hubID: String(route?.hub_id || route?.HubID || "").trim(),
+        tenantID: String(route?.tenant_id || route?.TenantID || "").trim(),
+        method: String(route?.method || route?.Method || "email").toLowerCase(),
+        emailVerificationRequired: route?.email_verification_required !== false,
+    };
+}
+
 export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId, brandDisplayName, onClose, onLLMConfigured, onRegistered, onMigrationCompleted, onOnboardingCompleted, onSaveField }: Props) {
     const t = useCallback((zh: string, en: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant), [lang]);
     const hubT = useCallback((en: string, zhHans: string, zhHant?: string) => localizeText(lang, en, zhHans, zhHant ?? zhHans), [lang]);
@@ -607,7 +627,11 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                     return;
                 }
                 if (inviteCodePrompt) {
+                    const wasEmailResend = inviteCodePrompt === "email-resend";
                     setInviteCodePrompt(null);
+                    // The code dialog stays open on Escape; put focus back
+                    // where the user already was instead of on <body>.
+                    if (wasEmailResend) window.setTimeout(() => emailCodeInputRef.current?.focus(), 0);
                     return;
                 }
                 if (showConfirm) {
@@ -999,23 +1023,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         [lang],
     );
 
-    // Route payloads come back in both snake_case (Go) and PascalCase (Wails)
-    // shapes; normalize once so each caller only reasons about the values.
-    type ParsedInvitationRoute = {
-        hubURL: string;
-        hubID: string;
-        tenantID: string;
-        method: string;
-        emailVerificationRequired: boolean;
-    };
-    const parseInvitationRoute = (route: any): ParsedInvitationRoute => ({
-        hubURL: String(route?.hub_url || route?.HubURL || "").trim(),
-        hubID: String(route?.hub_id || route?.HubID || "").trim(),
-        tenantID: String(route?.tenant_id || route?.TenantID || "").trim(),
-        method: String(route?.method || route?.Method || "email").toLowerCase(),
-        emailVerificationRequired: route?.email_verification_required !== false,
-    });
-
     // Both channels ask the same question before every code send: an
     // invitation code must be typed in first, because the send resolves the
     // hub/tenant through it and a later edit invalidates the code that was
@@ -1087,7 +1094,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             let targetTenantID = registrationBaseTarget.tenantID || registrationTenantID;
             let targetHubID = registrationBaseTarget.hubID || registrationHubID;
             if (invitationCode) {
-                const parsed = parseInvitationRoute(await ResolveRemoteRegistrationTargetWithInvitation(normalizedPhone, invitationCode));
+                const parsed = parseRegistrationRoute(await ResolveRemoteRegistrationTargetWithInvitation(normalizedPhone, invitationCode));
                 if (smsCodeRequestRef.current !== requestID) return;
                 targetHubURL = parsed.hubURL;
                 targetTenantID = parsed.tenantID;
@@ -1166,7 +1173,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             try {
                 const target = await ResolveRemoteRegistrationTargetWithInvitation(regEmail.trim(), invitationCode) as any;
                 if (attemptID !== invitationRegistrationAttemptRef.current) return;
-                const parsed = parseInvitationRoute(target);
+                const parsed = parseRegistrationRoute(target);
                 const targetMethod = parsed.method;
                 const targetRequiresEmailVerification = parsed.emailVerificationRequired;
                 if (targetMethod === "phone") {
@@ -1213,7 +1220,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         void handleSendEmailCode(resolvedInvitation ?? undefined);
     };
 
-    const handleSendEmailCode = async () => {
+    const handleSendEmailCode = async (preResolvedInvitation?: { invitationCode: string; route: any }) => {
         const target = normalizeEmailVerificationTarget(regEmail);
         if (!target || emailCodeSending || emailCodeCountdown > 0) return;
         // The identity field stays editable between the route lookup and the
@@ -1238,15 +1245,30 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             let targetHubURL = registrationBaseTarget.hubURL || registrationHubUrl || hubUrl;
             let targetTenantID = registrationBaseTarget.tenantID || registrationTenantID;
             let targetHubID = registrationBaseTarget.hubID || registrationHubID;
-            const invitationCode = invCode.trim().toUpperCase();
-            if (invitationCode) {
-                const route = await ResolveRemoteRegistrationTargetWithInvitation(target, invitationCode) as any;
-                if (emailCodeRequestRef.current !== requestID) return;
-                targetHubURL = String(route?.hub_url || route?.HubURL || "").trim();
-                targetTenantID = String(route?.tenant_id || route?.TenantID || "").trim();
-                targetHubID = String(route?.hub_id || route?.HubID || "").trim();
+            const invitationCode = (preResolvedInvitation?.invitationCode ?? invCode.trim()).toUpperCase();
+            if (preResolvedInvitation) {
+                // The registration click just validated this route; reuse it
+                // instead of asking HubCenter for the same answer twice.
+                const parsed = parseRegistrationRoute(preResolvedInvitation.route);
+                targetHubURL = parsed.hubURL;
+                targetTenantID = parsed.tenantID;
+                targetHubID = parsed.hubID;
                 if (!targetHubURL || !targetHubID) throw new Error("INVITATION_CODE_NOT_ROUTED");
-                if (String(route?.method || route?.Method || "email").toLowerCase() === "phone") {
+                if (parsed.method === "phone") {
+                    setEmailCodeError(t("邀请码对应的租户仅支持手机号注册，请返回后使用手机号继续", "The invitation routes to a phone-only tenant. Go back and use a phone number to continue."));
+                    return;
+                }
+                setRegistrationHubUrl(targetHubURL);
+                setRegistrationTenantID(targetTenantID);
+                setRegistrationHubID(targetHubID);
+            } else if (invitationCode) {
+                const parsed = parseRegistrationRoute(await ResolveRemoteRegistrationTargetWithInvitation(target, invitationCode));
+                if (emailCodeRequestRef.current !== requestID) return;
+                targetHubURL = parsed.hubURL;
+                targetTenantID = parsed.tenantID;
+                targetHubID = parsed.hubID;
+                if (!targetHubURL || !targetHubID) throw new Error("INVITATION_CODE_NOT_ROUTED");
+                if (parsed.method === "phone") {
                     setEmailCodeError(t("邀请码对应的租户仅支持手机号注册，请返回后使用手机号继续", "The invitation routes to a phone-only tenant. Go back and use a phone number to continue."));
                     return;
                 }
@@ -1259,20 +1281,19 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 // that happened to be selected when this page was opened:
                 // resolve immediately before every public email send so the
                 // request follows the current authoritative fallback route.
-                const route = await ResolveRemoteRegistrationTarget(target) as any;
+                const parsed = parseRegistrationRoute(await ResolveRemoteRegistrationTarget(target));
                 if (emailCodeRequestRef.current !== requestID) return;
-                targetHubURL = String(route?.hub_url || route?.HubURL || "").trim();
-                targetTenantID = String(route?.tenant_id || route?.TenantID || "").trim();
-                targetHubID = String(route?.hub_id || route?.HubID || "").trim();
-                const method = String(route?.method || route?.Method || "email").toLowerCase();
+                targetHubURL = parsed.hubURL;
+                targetTenantID = parsed.tenantID;
+                targetHubID = parsed.hubID;
                 if (!targetHubURL) throw new Error("REGISTRATION_ROUTE_NOT_FOUND");
-                if (method === "phone") throw new Error("REGISTRATION_METHOD_CHANGED_TO_PHONE");
+                if (parsed.method === "phone") throw new Error("REGISTRATION_METHOD_CHANGED_TO_PHONE");
                 setRegistrationHubUrl(targetHubURL);
                 setRegistrationTenantID(targetTenantID);
                 setRegistrationHubID(targetHubID);
                 setRegistrationBaseTarget({ hubURL: targetHubURL, hubID: targetHubID, tenantID: targetTenantID });
-                setRegistrationAuthMethod(method === "mixed" ? "mixed" : "email");
-                setEmailVerificationRequired(route?.email_verification_required !== false);
+                setRegistrationAuthMethod(parsed.method === "mixed" ? "mixed" : "email");
+                setEmailVerificationRequired(parsed.emailVerificationRequired);
             }
             attemptedHubURL = targetHubURL;
             const result = referralActive

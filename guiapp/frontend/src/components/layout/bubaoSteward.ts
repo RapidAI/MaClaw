@@ -155,6 +155,10 @@ export interface StewardPlan {
     /** The pieces this assignment was broken into. Set only after the
      * operator saw the breakdown and agreed to it. */
     subtasks?: StewardSubtask[];
+    /** The directory the task must run in. Empty = the machine's current
+     * working directory. The profile card sets it: the suggestion names a
+     * project, so the work belongs in that project. */
+    workingDir?: string;
 }
 
 /** The host's fact sheet for one reply. The reply model may reword these
@@ -3500,10 +3504,23 @@ export function stewardFirstReply(
     }
 }
 
-export function planStewardTurn(text: string, files: StewardFile[] = [], resumeTargets: ResumeTarget[] = [], lang?: string): StewardPlan {
+/**
+ * One turn, read from the operator's own words.
+ *
+ * forcedKind says what this turn IS, for the turns that already know: the
+ * profile card carries its own instruction and must not be re-read as a
+ * status question. Everything else is read from the words themselves.
+ */
+export function planStewardTurn(
+    text: string,
+    files: StewardFile[] = [],
+    resumeTargets: ResumeTarget[] = [],
+    lang?: string,
+    forcedKind?: StewardKind,
+): StewardPlan {
     const trimmed = text.trim();
     const attachmentOnly = !trimmed && files.length > 0;
-    const kind: StewardKind = attachmentOnly || !trimmed ? 'create_task' : classify(trimmed, tasks);
+    const kind: StewardKind = forcedKind ?? (attachmentOnly || !trimmed ? 'create_task' : classify(trimmed, tasks));
     const needsConfirm = kind === 'delete' || kind === 'secret' || kind === 'deploy' || kind === 'spend';
     let goal = trimmed;
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');

@@ -159,22 +159,29 @@ func bubaoReplyIsStock(text string, required []string) bool {
 }
 
 // bubaoReplyIsPromise reports whether the reply only promises to come back
-// later: the closing clause says "when it is done I will tell you" and names
-// nothing concrete.
+// later: it says "when it is done I will tell you" and names nothing
+// concrete.
 //
-// The judgement is on the closing clause, because that is where a promise
-// hides; the rest of the sentence may be perfectly good. A reply that names
-// where the result lands (「做完告诉你文件放在哪儿」) is telling the operator
+// Two things have to be there: a future marker somewhere in the reply, and a
+// report-back verb in the closing clause — that is where a promise hides, and
+// the rest of the sentence may be perfectly good. A reply that names where
+// the result lands (「做完告诉你文件放在哪儿」) is telling the operator
 // something, and it passes.
 func bubaoReplyIsPromise(text string, required []string) bool {
 	clause := bubaoReplyClosingClause(text)
 	if clause == "" {
 		return false
 	}
-	if bubaoReplyHasAny(clause, bubaoReplyPromiseLandings) {
+	// A landing anywhere in the reply makes it a statement, not a promise:
+	// 「查完告诉你，文件放在桌面」 says where the result lands, and that is
+	// what the operator asked for.
+	if bubaoReplyHasAny(text, bubaoReplyPromiseLandings) {
 		return false
 	}
-	if !bubaoReplyHasAny(clause, bubaoReplyPromiseFutures) {
+	// The future marker may sit in another clause: a promise is often split
+	// in two (「等这个任务跑完，结果我告诉你」). Only the report-back verb
+	// has to be in the closing clause — that is where the promise hides.
+	if !bubaoReplyHasAny(text, bubaoReplyPromiseFutures) {
 		return false
 	}
 	for _, verb := range bubaoReplyPromiseVerbs {

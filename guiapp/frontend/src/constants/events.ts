@@ -213,6 +213,15 @@ export const EVENT_OPEN_BUBAO_WORKBENCH = "maclaw:open-bubao-workbench";
 export const EVENT_BUBAO_TASK_STATUS = "bubao:task-status";
 
 /**
+ * 布宝开机时给的那张卡：用户画像 + 从画像里挑出来的几件可做的事。
+ * Payload: a BubaoProfileBriefing (key, profile, greeting, suggestions).
+ * The backend posts it whether or not the workbench is open, so a card that
+ * arrives while the cover is closed still waits for the operator (the
+ * sidebar 布宝 button shows an unread badge for it).
+ */
+export const EVENT_BUBAO_PROFILE_BRIEFING = "bubao:profile-briefing";
+
+/**
  * Pinned banner create-task link. The detail is a CreateTaskLink from
  * utils/createTaskLink.ts. The new-task wiring starts the task.
  */

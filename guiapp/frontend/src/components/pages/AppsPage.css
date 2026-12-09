@@ -3665,8 +3665,8 @@
     padding: 0 12px;
     border: 1px solid var(--theme-primary-strong);
     border-radius: var(--radius-md);
-    color: var(--theme-on-primary);
-    background: var(--theme-primary);
+    color: var(--mc-btn-primary-ink);
+    background: var(--mc-btn-primary-bg);
     font-weight: 700;
     cursor: pointer;
     transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
@@ -3682,7 +3682,7 @@
 }
 
 .apps-primary-button:active:not(:disabled) {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .apps-primary-button:disabled,

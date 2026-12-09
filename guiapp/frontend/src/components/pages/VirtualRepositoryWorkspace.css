@@ -40,7 +40,7 @@
   transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
-.vrepo-page button:hover:not(:disabled) { background: var(--theme-primary-strong, var(--vrepo-primary)); }
+.vrepo-page button:hover:not(:disabled) { background: var(--mc-btn-primary-bg-hover); }
 .vrepo-page button.secondary { border-color: var(--vrepo-border); background: var(--vrepo-surface); color: var(--vrepo-secondary); }
 .vrepo-page button.secondary:hover:not(:disabled) { border-color: var(--vrepo-primary); background: var(--vrepo-muted); color: var(--vrepo-ink); }
 .vrepo-page button.danger { border-color: color-mix(in srgb, var(--vrepo-danger) 58%, var(--vrepo-border)); background: var(--theme-danger-bg, #fbf1f0); color: var(--vrepo-danger); }

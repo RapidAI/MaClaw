@@ -554,8 +554,8 @@
 
 .cgc-primary {
     border: 1px solid var(--theme-primary, #2f6fed);
-    background: var(--theme-primary, #2f6fed);
-    color: var(--theme-on-primary, #ffffff);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: 0 5px 14px color-mix(in srgb, var(--theme-primary, #2f6fed) 24%, transparent);
 }
 
@@ -635,8 +635,8 @@
 }
 
 .cgc-mode-toggle button[aria-pressed='true'] {
-    background: var(--theme-primary, #4f6bed);
-    color: #ffffff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .cgc-mode-toggle button:disabled {

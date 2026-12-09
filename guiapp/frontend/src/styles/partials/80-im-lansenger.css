@@ -1129,15 +1129,16 @@
 }
 
 .data-directory-section__save {
-    border-color: transparent !important;
-    background: var(--theme-primary) !important;
-    color: var(--theme-on-primary, #ffffff) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .data-directory-section__save:hover,
 .data-directory-section__save:focus-visible {
-    border-color: transparent !important;
-    color: var(--theme-on-primary, #ffffff) !important;
+    background: var(--mc-btn-primary-bg-hover) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .system-diagnostics-table-wrap {
@@ -2754,15 +2755,15 @@
 
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save {
     border-color: transparent;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save:hover:not(:disabled),
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save:focus-visible:not(:disabled) {
     border-color: transparent;
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* The mail manager rides on the app-wide modal shell (.modal-backdrop /

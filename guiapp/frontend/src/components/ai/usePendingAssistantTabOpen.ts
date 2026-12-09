@@ -16,6 +16,7 @@ import { userTurnDisplayOptions } from "./userTurnDisplay";
 import { describeTaskTitle } from "./describeTaskTitle";
 import { getNewTaskCoverHeld, subscribeNewTaskCoverHeld } from "./task-config/newTaskCoverHold";
 import { localizeText } from "../../i18n";
+import { dismissBubaoCover } from "../layout/bubaoCover";
 
 /** Pending project tab open request from external (e.g. sidebar "create task") */
 export type PendingProjectTabOpen = CodingTaskLaunch;
@@ -448,7 +449,13 @@ export function usePendingAssistantTabOpen({
         // A scheduled run is not the user leaving the new-task cover. Keep the
         // cover and the tab they were on; the task still opens and sends.
         const keepCover = pendingProjectTabOpen.backgroundLaunch === true && newTaskCoverHeldRef.current?.() === true;
-        if (!keepCover) beforeUserProjectOpenRef.current?.(projectPath, cloudWorkspaceId);
+        if (!keepCover) {
+            // 有任务页签要开了：布宝工作台那一顶盖子得让位，否则任务开在
+            // 盖子底下，用户看到的是「点了没反应」。后台启动（keepCover）
+            // 不抢用户的场，盖子留着。
+            dismissBubaoCover();
+            beforeUserProjectOpenRef.current?.(projectPath, cloudWorkspaceId);
+        }
 
         const tab = createProjectTabRef.current(projectPath, taskTitle, { prepareMode, openIntent, cloudWorkspaceId, fileWorkspaceId, agentMode, remoteHost, remoteSafety, remoteNeedsReconnect, expertId, expertName, expertIcon, ...(keepCover ? { focus: false } : {}) });
         if (!tab) {
@@ -923,7 +930,10 @@ export function usePendingAssistantTabOpen({
             // The cover dropped onto a different task. Stay there: no focus,
             // no idle-close, and no paper bound to that task's preview.
             const quiet = background && !coverUp && !onThisExpert;
-            if (!keepCover && !quiet) beforeUserExpertOpenRef.current?.(expertId);
+            if (!keepCover && !quiet) {
+                dismissBubaoCover();
+                beforeUserExpertOpenRef.current?.(expertId);
+            }
             const suppressFocus = keepCover || quiet;
 
             // The launch already carries the task created for this wizard

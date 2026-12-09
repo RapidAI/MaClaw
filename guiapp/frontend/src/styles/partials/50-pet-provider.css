@@ -655,10 +655,10 @@
 
 /* Buttons */
 .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     padding: 5px 14px;
-    border: 1px solid color-mix(in srgb, var(--theme-primary) 58%, var(--theme-border));
+    border: 1px solid var(--mc-btn-primary-border);
     border-radius: var(--radius-sm);
     font-size: 0.8rem;
     font-weight: 600;
@@ -668,8 +668,8 @@
 }
 
 .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: var(--shadow-sm);
 }
 
@@ -980,8 +980,8 @@
 
 /* Launch Button */
 .btn-launch {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     padding: 6px 20px;
     border: none;
     border-radius: var(--radius-md);
@@ -998,7 +998,7 @@
 }
 
 .btn-launch:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: var(--shadow-md);
 }
 
@@ -1664,8 +1664,8 @@
 }
 
 .provider-selector-filter[data-active='true'] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .provider-selector-scroll {
@@ -2022,9 +2022,9 @@
 }
 
 .ve-auth-action--primary {
-    background: var(--theme-primary, #2e75cb);
-    border-color: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .ve-auth-action--secondary {

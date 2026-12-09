@@ -152,34 +152,34 @@
 
 /* Toggled-on state (fullscreen active). */
 .rsc-iconbtn--active {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .rsc-iconbtn--active:hover:not(:disabled) {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* Destructive actions (terminate). */
 .rsc-iconbtn--danger:hover:not(:disabled) {
-    background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
 }
 
 /* Primary send action. */
 .rsc-iconbtn--primary {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .rsc-iconbtn--primary:hover:not(:disabled) {
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .rsc-iconbtn--primary:active:not(:disabled) {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 /* ── Output canvas ── */
@@ -289,9 +289,9 @@
 }
 
 .rsc-chip:hover:not(:disabled) {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* ── Send feedback strip ── */

@@ -1,0 +1,1122 @@
+package guiapp
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+)
+
+// 布宝的用户画像与开局建议。
+//
+// 程序刚打开时，布宝读一遍用户手头的项目（名字、标签、产出物、活跃度），
+// 拼成一张画像，再从这张画像里挑出几件值得做的事，摆成一张卡给用户选。
+//
+// 三条硬规矩，都是 AGENTS.md 里布宝那几节约定在这里的落点：
+//   - 建议必须从画像里长出来：每一条都要点名画像里的某个项目，点不到名的
+//     那条不算数，直接丢掉。
+//   - 布宝的话不能是模板：套话、空壳、点名禁用句式一律不收。
+//   - 画像读不出来就不说：没有项目就没有画像，也没有建议 —— 不编。
+//
+// 权威边界：这张卡只是**建议**。用户点一条，那句话才成为交待，布宝才去
+// 建任务；删除、密钥、部署、花钱那四道门照旧要人过。
+
+const (
+	// bubaoProfileTimeout bounds one suggestion call.
+	bubaoProfileTimeout = 25 * time.Second
+	// bubaoProfileMaxProjects is how many recent projects the profile reads.
+	// 更多不是更准：画像要的是主线，不是流水账。
+	bubaoProfileMaxProjects = 12
+	// bubaoProfileMaxSuggestions is how many things 布宝 may propose.
+	bubaoProfileMaxSuggestions = 4
+	// bubaoProfileStaleDays is when a project counts as cold.
+	bubaoProfileStaleDays = 7
+	// bubaoProfileTitleMaxRunes bounds one suggestion title.
+	bubaoProfileTitleMaxRunes = 60
+	// bubaoProfileWhyMaxRunes bounds the "why" line.
+	bubaoProfileWhyMaxRunes = 120
+	// bubaoProfilePromptMaxRunes bounds the instruction the task receives.
+	bubaoProfilePromptMaxRunes = 300
+	// bubaoProfileGreetingMaxRunes bounds the greeting line.
+	bubaoProfileGreetingMaxRunes = 160
+	// bubaoProfileFactMaxRunes bounds one fact line.
+	bubaoProfileFactMaxRunes = 200
+	// bubaoProfileStartDelay gives the project index a moment to load before
+	// the first read: an empty index at t=0 would read as "this user has no
+	// projects" and skip the card for the whole session.
+	bubaoProfileStartDelay = 2 * time.Second
+	// bubaoProfileRetryDelay is when a first read came back empty.
+	bubaoProfileRetryDelay = 30 * time.Second
+)
+
+// BubaoProfileProject is one project as the profile reads it.
+type BubaoProfileProject struct {
+	// Name is what the operator calls this project.
+	Name string `json:"name"`
+	// Path is the project directory. It is the working dir of the task a
+	// suggestion opens.
+	Path string `json:"path"`
+	// Kind is the workflow type (coding_dev, product_design, ...).
+	Kind string `json:"kind,omitempty"`
+	// Tags are the project's own tags.
+	Tags []string `json:"tags,omitempty"`
+	// Artifacts are the files this project has already produced.
+	Artifacts []string `json:"artifacts,omitempty"`
+	// LastActivity is when the project was last touched (RFC3339).
+	LastActivity string `json:"last_activity,omitempty"`
+	// EntryCount is how much the project has recorded.
+	EntryCount int `json:"entry_count,omitempty"`
+	// HasOutput says the project already produced something.
+	HasOutput bool `json:"has_output,omitempty"`
+	// Stale says the project has been quiet for a while.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// BubaoUserProfile is 布宝's read of this user, built from their projects.
+//
+// 画像不是项目清单 —— 清单谁都能列。画像要说出**工作习惯**（同一类活反复
+// 出现、开工比收尾多、产出清一色是文档、冷掉的项目没人管）和**办事倾向**
+// （这些习惯说明这个人眼下该先做什么）。建议从这两样里长出来，才是提效。
+type BubaoUserProfile struct {
+	// ProjectCount is how many projects the profile read.
+	ProjectCount int `json:"project_count"`
+	// Projects are the projects themselves, newest first.
+	Projects []BubaoProfileProject `json:"projects"`
+	// Focus is the main line of work: the kind most of the projects share.
+	Focus string `json:"focus,omitempty"`
+	// Threads are the subjects that keep coming back.
+	Threads []string `json:"threads,omitempty"`
+	// Stalled are the projects that went quiet.
+	Stalled []string `json:"stalled,omitempty"`
+	// Habits are the working patterns the projects show. Each one is an
+	// observation in plain words: what this person keeps doing, and what
+	// that says about how they work.
+	Habits []string `json:"habits,omitempty"`
+	// Tendency is what those habits predict about this operator: what they
+	// are likely to need next, and which way their work leans.
+	Tendency string `json:"tendency,omitempty"`
+	// Facts are the lines the suggestion model gets to look at. Every
+	// suggestion has to grow out of one of them.
+	Facts []string `json:"facts,omitempty"`
+}
+
+// BubaoProfileSuggestion is one thing 布宝 proposes, and why.
+type BubaoProfileSuggestion struct {
+	// Title says what to do, in one line.
+	Title string `json:"title"`
+	// Why says which fact of the profile made this worth proposing.
+	Why string `json:"why"`
+	// Prompt is the instruction the task receives when the operator picks
+	// this one. It stands on its own: the project name is in it.
+	Prompt string `json:"prompt"`
+	// ProjectPath is the project this one runs in.
+	ProjectPath string `json:"project_path,omitempty"`
+	// ProjectName is that project's name.
+	ProjectName string `json:"project_name,omitempty"`
+	// Mode is the task mode (coding_dev | chat).
+	Mode string `json:"mode,omitempty"`
+}
+
+// BubaoProfileBriefing is the whole card: the profile and the things 布宝
+// proposes out of it.
+type BubaoProfileBriefing struct {
+	// Key identifies this briefing. The same day and the same projects mean
+	// the same key, so 布宝 does not post the same card twice a day.
+	Key string `json:"key"`
+	// Profile is the read of the user.
+	Profile BubaoUserProfile `json:"profile"`
+	// Greeting is 布宝's own line for the card.
+	Greeting string `json:"greeting"`
+	// Suggestions are the things the operator can pick.
+	Suggestions []BubaoProfileSuggestion `json:"suggestions"`
+	// Source says who wrote the suggestions: "model" or "rules".
+	Source string `json:"source"`
+	// GeneratedAt is when the card was made (RFC3339).
+	GeneratedAt string `json:"generated_at"`
+	// Picked is the suggestion the operator took ("已经接下：…"). The card
+	// rewrites itself in place and that rewrite lands in the transcript, so
+	// the field has to survive a restart — without it the same suggestion
+	// can be picked twice (two tasks off one card).
+	Picked string `json:"picked,omitempty"`
+	// Skipped says the operator dismissed this card.
+	Skipped bool `json:"skipped,omitempty"`
+}
+
+// bubaoProfileState is the briefing this process already made. The frontend
+// asks for it (catch-up after a missed event) and the startup goroutine
+// fills it in.
+var bubaoProfileState struct {
+	sync.Mutex
+	briefing *BubaoProfileBriefing
+}
+
+// bubaoProfileBriefingOnce keeps the card to one per process: the main
+// window and the file companion both run the startup path, and the card is
+// made once (one model call, one file, one event).
+var bubaoProfileBriefingOnce sync.Once
+
+// bubaoProfileBriefingFile is what lands in the data directory.
+type bubaoProfileBriefingFile struct {
+	Key         string               `json:"key"`
+	GeneratedAt string               `json:"generated_at"`
+	Briefing    BubaoProfileBriefing `json:"briefing"`
+}
+
+// bubaoProfileStockPhrases are the sentences a card may not contain. They
+// are the shells AGENTS.md calls out: a suggestion that says nothing about
+// the user's own projects is not a suggestion.
+var bubaoProfileStockPhrases = []string{
+	"根据您的项目",
+	"根据你的项目",
+	"根据以上项目",
+	"为您推荐",
+	"为你推荐",
+	"我为您推荐",
+	"我为你推荐",
+	"建议您",
+	"建议你",
+	"进一步探索",
+	"全面提升",
+	"可以帮您",
+	"我可以帮您",
+	"可以帮你",
+	"我可以帮你",
+	"基于您的",
+	"基于你的",
+	"based on your",
+	"i recommend",
+	"we recommend",
+	"suggest that you",
+	// 空壳提效：听着像建议，其实没有对象。
+	"优化代码",
+	"提升效率",
+	"提高效率",
+	"改进性能",
+	"完善功能",
+	"增强功能",
+	"持续优化",
+}
+
+// bubaoProfileProjects reads the operator's recent projects.
+//
+// Only what the profile needs: name, directory, kind, tags, artifacts and
+// when it was last touched. Archived projects are skipped — a project the
+// operator filed away is not a live interest.
+func bubaoProfileProjects(a *App) []BubaoProfileProject {
+	if a == nil {
+		return nil
+	}
+	rows := a.SearchProjects("", bubaoProfileMaxProjects)
+	out := make([]BubaoProfileProject, 0, len(rows))
+	for _, row := range rows {
+		if row.Archived {
+			continue
+		}
+		path := strings.TrimSpace(row.ProjectPath)
+		name := strings.TrimSpace(row.Name)
+		if name == "" {
+			name = strings.TrimSpace(row.WorkingDir)
+		}
+		if name == "" && path == "" {
+			continue
+		}
+		project := BubaoProfileProject{
+			Name:         name,
+			Path:         path,
+			Kind:         strings.TrimSpace(row.WorkflowType),
+			Tags:         bubaoProfileTags(row.Tags),
+			Artifacts:    bubaoProfileArtifacts(row.RecentArtifacts),
+			LastActivity: strings.TrimSpace(row.LastActivity),
+			EntryCount:   row.EntryCount,
+			HasOutput:    row.HasOutput,
+		}
+		project.Stale = bubaoProfileIsStale(project.LastActivity)
+		out = append(out, project)
+	}
+	return out
+}
+
+// bubaoProfileTags drops the internal tags. A tag the operator never wrote
+// (fork markers, source pointers) says nothing about their work.
+func bubaoProfileTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if strings.Contains(tag, ":") || strings.HasPrefix(tag, "forked_") {
+			continue
+		}
+		if len([]rune(tag)) > 24 {
+			continue
+		}
+		out = append(out, tag)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// bubaoProfileArtifacts lists the files a project has produced.
+func bubaoProfileArtifacts(items []ProjectSearchArtifact) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		title := strings.TrimSpace(item.Title)
+		if title == "" {
+			continue
+		}
+		out = append(out, title)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// bubaoProfileIsStale says whether a project went quiet.
+func bubaoProfileIsStale(lastActivity string) bool {
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(lastActivity))
+	if err != nil || at.IsZero() {
+		return false
+	}
+	return time.Since(at) > bubaoProfileStaleDays*24*time.Hour
+}
+
+// bubaoProfileBuild turns the projects into the profile: the main line, the
+// subjects that keep coming back, the projects that went quiet, and the
+// fact lines the suggestion model gets to look at.
+func bubaoProfileBuild(projects []BubaoProfileProject) BubaoUserProfile {
+	profile := BubaoUserProfile{
+		ProjectCount: len(projects),
+		Projects:     projects,
+	}
+	if len(projects) == 0 {
+		return profile
+	}
+	profile.Focus = bubaoProfileFocus(projects)
+	profile.Threads = bubaoProfileThreads(projects)
+	for _, project := range projects {
+		if project.Stale {
+			profile.Stalled = append(profile.Stalled, project.Name)
+		}
+	}
+	profile.Habits = bubaoProfileHabits(projects)
+	profile.Tendency = bubaoProfileTendency(profile)
+	profile.Facts = bubaoProfileFactLines(profile)
+	return profile
+}
+
+// bubaoProfileFocus is the kind most of the projects share. It is the main
+// line of work, not the newest project: a user with six Go projects and one
+// design file is working on Go.
+func bubaoProfileFocus(projects []BubaoProfileProject) string {
+	counts := map[string]int{}
+	for _, project := range projects {
+		if project.Kind == "" {
+			continue
+		}
+		counts[project.Kind]++
+	}
+	best := ""
+	bestCount := 0
+	for kind, count := range counts {
+		if count > bestCount || (count == bestCount && kind < best) {
+			best = kind
+			bestCount = count
+		}
+	}
+	return best
+}
+
+// bubaoProfileThreads are the subjects that show up in more than one project.
+func bubaoProfileThreads(projects []BubaoProfileProject) []string {
+	counts := map[string]int{}
+	for _, project := range projects {
+		seen := map[string]bool{}
+		for _, tag := range project.Tags {
+			if seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			counts[tag]++
+		}
+	}
+	type thread struct {
+		tag   string
+		count int
+	}
+	items := make([]thread, 0, len(counts))
+	for tag, count := range counts {
+		items = append(items, thread{tag: tag, count: count})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].count != items[j].count {
+			return items[i].count > items[j].count
+		}
+		return items[i].tag < items[j].tag
+	})
+	out := make([]string, 0, 4)
+	for _, item := range items {
+		if item.count < 2 {
+			break
+		}
+		out = append(out, item.tag)
+		if len(out) >= 4 {
+			break
+		}
+	}
+	return out
+}
+
+
+// bubaoProfileRepeatedThreads are the subjects that show up in more than one
+// project. A subject that keeps coming back is the most valuable thing the
+// profile can notice: the work around it is repeatable.
+func bubaoProfileRepeatedThreads(projects []BubaoProfileProject) []string {
+	counts := map[string]int{}
+	for _, project := range projects {
+		seen := map[string]bool{}
+		for _, tag := range project.Tags {
+			if seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			counts[tag]++
+		}
+	}
+	type thread struct {
+		tag   string
+		count int
+	}
+	items := make([]thread, 0, len(counts))
+	for tag, count := range counts {
+		items = append(items, thread{tag: tag, count: count})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].count != items[j].count {
+			return items[i].count > items[j].count
+		}
+		return items[i].tag < items[j].tag
+	})
+	out := make([]string, 0, 3)
+	for _, item := range items {
+		if item.count < 2 {
+			break
+		}
+		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", item.tag, item.count))
+		if len(out) >= 3 {
+			break
+		}
+	}
+	return out
+}
+
+// bubaoProfileShippedCounts counts the projects that produced something and
+// the ones that did not.
+func bubaoProfileShippedCounts(projects []BubaoProfileProject) (started int, shipped int) {
+	for _, project := range projects {
+		if project.HasOutput || len(project.Artifacts) > 0 {
+			shipped++
+		} else {
+			started++
+		}
+	}
+	return started, shipped
+}
+
+// bubaoProfileDocumentExts are the deliverables that are prose: they are
+// written by hand, every time.
+var bubaoProfileDocumentExts = map[string]bool{
+	"pdf": true, "doc": true, "docx": true, "md": true, "txt": true,
+	"ppt": true, "pptx": true, "xls": true, "xlsx": true, "csv": true,
+	"rtf": true, "odt": true,
+}
+
+// bubaoProfileArtifactShape says what the operator actually hands over:
+// documents or engineering files. Each shape has its own wasted time.
+func bubaoProfileArtifactShape(projects []BubaoProfileProject) (docs int, code int, kinds []string) {
+	seen := map[string]bool{}
+	for _, project := range projects {
+		for _, artifact := range project.Artifacts {
+			ext := strings.ToLower(filepath.Ext(artifact))
+			ext = strings.TrimPrefix(ext, ".")
+			if ext == "" {
+				continue
+			}
+			if !seen[ext] {
+				seen[ext] = true
+				kinds = append(kinds, ext)
+			}
+			if bubaoProfileDocumentExts[ext] {
+				docs++
+			} else {
+				code++
+			}
+		}
+	}
+	sort.Strings(kinds)
+	return docs, code, kinds
+}
+
+// bubaoProfileHabits reads the working habits out of the projects.
+//
+// 习惯不是「这个项目叫什么」，是**模式**：同一类活反复出现、开工比收尾多、
+// 产出清一色是文档、冷掉的项目没人接着管。用户自己往往说不出来，画像说
+// 出来，建议才有着落。
+//
+// 每一条都是事实，不带判断：判断留给「倾向」那一段。
+func bubaoProfileHabits(projects []BubaoProfileProject) []string {
+	if len(projects) == 0 {
+		return nil
+	}
+	var habits []string
+	// 1. 同一类活反复出现 —— 最值钱的一条：重复的部分本来就不用人天天做。
+	if repeated := bubaoProfileRepeatedThreads(projects); len(repeated) > 0 {
+		habits = append(habits, "你反复在做同一类活："+strings.Join(repeated, "、"))
+	}
+	// 2. 开工比收尾多。
+	started, shipped := bubaoProfileShippedCounts(projects)
+	if started > 0 && started > shipped {
+		habits = append(habits, fmt.Sprintf("这几个项目里只有 %d 个做出了东西（开了 %d 个）", shipped, len(projects)))
+	}
+	// 3. 产出是什么形状：文档还是工程件。
+	docs, code, kinds := bubaoProfileArtifactShape(projects)
+	if docs > 0 && code == 0 {
+		habits = append(habits, fmt.Sprintf("你的产出清一色是文档（%s）", strings.Join(kinds, "、")))
+	} else if code > 0 && docs == 0 && len(projects) > 1 {
+		habits = append(habits, fmt.Sprintf("你的产出都是工程件（%s），文档类的产出一个都没有", strings.Join(kinds, "、")))
+	}
+	// 4. 冷掉的项目没人接着管。
+	var stalled []string
+	for _, project := range projects {
+		if project.Stale {
+			stalled = append(stalled, project.Name)
+		}
+	}
+	if len(stalled) > 0 {
+		habits = append(habits, fmt.Sprintf("「%s」冷了很久，一直没人接着管", strings.Join(stalled, "、")))
+	}
+	// 5. 只有一个项目：活儿全压在这儿。
+	if len(projects) == 1 {
+		habits = append(habits, fmt.Sprintf("这台机器上只有「%s」一个项目，你的活儿都压在这儿", projects[0].Name))
+	}
+	return habits
+}
+
+// bubaoProfileTendency says what the habits predict about this operator.
+//
+// 这是**推断**：所以它只说倾向，不下结论，也不点名项目。真正的落点留给
+// 建议 —— 每一条建议都要落在画像里的某个项目上。
+func bubaoProfileTendency(profile BubaoUserProfile) string {
+	started, shipped := bubaoProfileShippedCounts(profile.Projects)
+	switch {
+	case len(profile.Threads) > 0 && len(profile.Projects) >= 2:
+		return fmt.Sprintf(
+			"你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。",
+			strings.Join(profile.Threads, "、"),
+		)
+	case started > 0 && started > shipped:
+		return "你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。"
+	case len(profile.Stalled) > 0:
+		return "你的活儿会做完但会搁置 —— 眼下适合定一条收尾的排期，别让它继续冷下去。"
+	case len(profile.Projects) == 1:
+		return "你的活儿集中在一个项目上 —— 眼下适合把它做出一个能看的结果。"
+	default:
+		return "你的项目分散、没有明显重复 —— 眼下适合先把最近这一个做出能看的结果。"
+	}
+}
+
+// bubaoProfileFactLines are the lines the suggestion model reads. Every
+// suggestion has to grow out of one of them.
+func bubaoProfileFactLines(profile BubaoUserProfile) []string {
+	var facts []string
+	for _, project := range profile.Projects {
+		var parts []string
+		if project.Kind != "" {
+			parts = append(parts, "类型 "+project.Kind)
+		}
+		if len(project.Tags) > 0 {
+			parts = append(parts, "标签 "+strings.Join(project.Tags, "、"))
+		}
+		if len(project.Artifacts) > 0 {
+			parts = append(parts, "产出 "+strings.Join(project.Artifacts, "、"))
+		}
+		if project.LastActivity != "" {
+			parts = append(parts, "最近活动 "+project.LastActivity)
+		}
+		if project.EntryCount > 0 {
+			parts = append(parts, "记录 "+fmt.Sprintf("%d", project.EntryCount)+" 条")
+		}
+		line := fmt.Sprintf("项目「%s」（目录 %s）", project.Name, project.Path)
+		if len(parts) > 0 {
+			line += "：" + strings.Join(parts, "；")
+		}
+		facts = append(facts, clipBubaoRunes(line, bubaoProfileFactMaxRunes))
+	}
+	if len(profile.Threads) > 0 {
+		facts = append(facts, "反复出现的主题："+strings.Join(profile.Threads, "、"))
+	}
+	if profile.Focus != "" {
+		facts = append(facts, "多数项目都是 "+profile.Focus+" 一类")
+	}
+	if len(profile.Stalled) > 0 {
+		facts = append(facts, "很久没动的项目："+strings.Join(profile.Stalled, "、"))
+	}
+	if len(profile.Habits) > 0 {
+		facts = append(facts, "用户的工作习惯："+strings.Join(profile.Habits, "；"))
+	}
+	if profile.Tendency != "" {
+		facts = append(facts, "从这些习惯看出的倾向："+profile.Tendency)
+	}
+	return facts
+}
+
+// bubaoProfileGreeting is 布宝's own line for the card. It names the
+// projects: a greeting that says nothing about the user's own work is a
+// template, and templates are what AGENTS.md keeps banning.
+func bubaoProfileGreeting(profile BubaoUserProfile) string {
+	if len(profile.Projects) == 0 {
+		return ""
+	}
+	newest := profile.Projects[0]
+	switch len(profile.Projects) {
+	case 1:
+		return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
+	default:
+		return fmt.Sprintf("这台机器上有 %d 个项目，最近在动「%s」。我从里面挑了几件能接着做的事。", len(profile.Projects), newest.Name)
+	}
+}
+
+// bubaoProfileKey identifies a briefing: the same day and the same projects
+// mean the same card. The operator should not get the same card twice a day,
+// and a new project means a new card.
+func bubaoProfileKey(projects []BubaoProfileProject) string {
+	paths := make([]string, 0, len(projects))
+	for _, project := range projects {
+		paths = append(paths, project.Path+"|"+project.Name)
+	}
+	sort.Strings(paths)
+	sum := sha256.Sum256([]byte(strings.Join(paths, "\n")))
+	return "profile-" + time.Now().Format("2006-01-02") + "-" + hex.EncodeToString(sum[:6])
+}
+
+// bubaoProfileSuggestionGrounded says whether a suggestion really comes out
+// of the profile: it has to name a project the profile knows.
+func bubaoProfileSuggestionGrounded(suggestion BubaoProfileSuggestion, profile BubaoUserProfile) bool {
+	if len(profile.Projects) == 0 {
+		return false
+	}
+	haystack := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
+	for _, project := range profile.Projects {
+		if project.Name != "" && strings.Contains(haystack, project.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileSuggestionStock says whether a suggestion (or the greeting)
+// is one of the empty shells.
+func bubaoProfileSuggestionStock(text string) bool {
+	lowered := strings.ToLower(text)
+	for _, phrase := range bubaoProfileStockPhrases {
+		if strings.Contains(text, phrase) || strings.Contains(lowered, strings.ToLower(phrase)) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileSuggestionIsQuestion says whether the instruction is a question
+// instead of a handout. A question would be read as "ask about the status of
+// that task" — the very mistake AGENTS.md keeps catching.
+func bubaoProfileSuggestionIsQuestion(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return false
+	}
+	runes := []rune(trimmed)
+	last := runes[len(runes)-1]
+	return last == '?' || last == '？'
+}
+
+// bubaoProfileSuggestionsFromRules is the offline path: the suggestions come
+// out of the profile without a model.
+//
+// 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
+// 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
+func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
+	out := make([]BubaoProfileSuggestion, 0, 3)
+	used := map[string]bool{}
+	// 一个项目一条建议，按目录认人：两个同名的项目不是同一件活。
+	projectKey := func(project BubaoProfileProject) string {
+		if path := strings.TrimSpace(project.Path); path != "" {
+			return strings.ToLower(path)
+		}
+		return "name:" + project.Name
+	}
+	// 1. 反复做的那类活：排成定时任务，从此不用人天天做。
+	if len(profile.Threads) > 0 {
+		thread := profile.Threads[0]
+		for _, project := range profile.Projects {
+			if used[projectKey(project)] || !bubaoProfileProjectHasTag(project, thread) {
+				continue
+			}
+			used[projectKey(project)] = true
+			out = append(out, BubaoProfileSuggestion{
+				Title: fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name),
+				Why:   fmt.Sprintf("「%s」在好几个项目里都出现过 —— 重复的那部分不用你天天做", thread),
+				Prompt: fmt.Sprintf(
+					"在「%s」这个项目里，把每次都要重做的那部分排成每天早上 8:30 自动做一次；做完把结果发给我。",
+					project.Name,
+				),
+				ProjectPath: project.Path,
+				ProjectName: project.Name,
+				Mode:        "coding_dev",
+			})
+			break
+		}
+	}
+	// 2. 冷掉的：交接掉，别让它继续冷下去。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] || !project.Stale {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name),
+			Why:   fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name),
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，把现在的状态跑通一次并写成一份交接说明：做到哪、还差什么、怎么接着做。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	// 3. 开了没收尾的：先做完一件，别再开新的。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] || project.HasOutput || len(project.Artifacts) > 0 {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name),
+			Why:   "这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间",
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，把现在的状态跑通一次，跑出来的结果和跑法都交给我。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	// 4. 有产出、但下一次接手还得从头翻的：补一份说明。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] {
+			continue
+		}
+		if !project.HasOutput && len(project.Artifacts) == 0 {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("给「%s」补一份说明，省下以后重读的时间", project.Name),
+			Why:   fmt.Sprintf("「%s」已经做出东西了，但下一次接手还得从头翻", project.Name),
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，整理一份 README：这个项目是什么、怎么跑起来、目录怎么分、下一步做什么。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	return out
+}
+
+// bubaoProfileProjectHasTag says whether a project carries one tag.
+func bubaoProfileProjectHasTag(project BubaoProfileProject, tag string) bool {
+	for _, item := range project.Tags {
+		if item == tag {
+			return true
+		}
+	}
+	return false
+}
+
+
+// bubaoProfileSystemPrompt tells the model what it may write.
+//
+// The prompt names what a good card looks like and what a bad one looks
+// like, but it never writes a sample suggestion: a model handed a sample
+// copies the sample (the same reason the reply prompt carries no template
+// sentences).
+func bubaoProfileSystemPrompt() string {
+	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
+		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
+		"规则如下：\n" +
+		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
+		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
+		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
+		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
+		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
+		"  模板）、把冷掉的项目结掉。\n" +
+		"- 不许建议「优化代码」「提升效率」「完善功能」这类没有具体对象的空话。\n" +
+		"- 建议写的是交待，不是问句。问句会被读成「问进度」，不是「安排活」。\n" +
+		"- 不要写套话。不要出现「根据您的项目」「为您推荐」「建议您」「进一步\n" +
+		"  探索」「全面提升」这类没有内容的句子。\n" +
+		"- title 一句话说清要做什么；why 一句话说清为什么是现在（依据哪条习惯或\n" +
+		"  事实）；prompt 是用户点下之后你会发给任务的那句原话，必须自带项目名，\n" +
+		"  能直接执行。\n" +
+		"- greeting 一句话，像管家跟用户打招呼：说他手上有几个项目、他的活儿眼下\n" +
+		"  是什么倾向。不要客套。\n" +
+		"- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n" +
+		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
+		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\"}]}\n" +
+		"- suggestions 最多 4 条，最少 1 条。\n" +
+		"- project_path 必须是事实里出现过的那个项目目录，原样照抄。\n" +
+		"- 真的想不出值得做的事时，suggestions 给空数组，不要编。"
+}
+
+// bubaoProfileFactSheet is what the model gets to look at.
+func bubaoProfileFactSheet(profile BubaoUserProfile) string {
+	if len(profile.Facts) == 0 {
+		return ""
+	}
+	return strings.Join(profile.Facts, "\n")
+}
+
+// bubaoProfileModelAnswer is the model's answer.
+type bubaoProfileModelAnswer struct {
+	Greeting    string                   `json:"greeting"`
+	Suggestions []BubaoProfileSuggestion `json:"suggestions"`
+}
+
+// parseBubaoProfileAnswer reads the model's JSON and keeps only the
+// suggestions that really come out of the profile.
+//
+// Three gates: the sentence is not a shell, the sentence is not a question,
+// the sentence names a project the profile knows. A suggestion that fails a
+// gate is dropped, not repaired — repairing it here would put a sentence the
+// model never wrote in front of the operator.
+func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []BubaoProfileSuggestion) {
+	text := extractJSONObject(raw)
+	if text == "" {
+		return "", nil
+	}
+	var answer bubaoProfileModelAnswer
+	if err := json.Unmarshal([]byte(text), &answer); err != nil {
+		return "", nil
+	}
+	greeting := clipBubaoRunes(strings.TrimSpace(answer.Greeting), bubaoProfileGreetingMaxRunes)
+	if greeting == "" || bubaoProfileSuggestionStock(greeting) {
+		greeting = bubaoProfileGreeting(profile)
+	}
+	out := make([]BubaoProfileSuggestion, 0, len(answer.Suggestions))
+	for _, raw := range answer.Suggestions {
+		suggestion := BubaoProfileSuggestion{
+			Title:       clipBubaoRunes(strings.TrimSpace(raw.Title), bubaoProfileTitleMaxRunes),
+			Why:         clipBubaoRunes(strings.TrimSpace(raw.Why), bubaoProfileWhyMaxRunes),
+			Prompt:      clipBubaoRunes(strings.TrimSpace(raw.Prompt), bubaoProfilePromptMaxRunes),
+			ProjectPath: strings.TrimSpace(raw.ProjectPath),
+			ProjectName: strings.TrimSpace(raw.ProjectName),
+			Mode:        strings.TrimSpace(raw.Mode),
+		}
+		if suggestion.Title == "" || suggestion.Prompt == "" {
+			continue
+		}
+		if bubaoProfileSuggestionStock(suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt) {
+			continue
+		}
+		if bubaoProfileSuggestionIsQuestion(suggestion.Prompt) {
+			continue
+		}
+		if !bubaoProfileSuggestionGrounded(suggestion, profile) {
+			continue
+		}
+		// The path has to be a project the profile knows. A path the model
+		// made up would send the task to a directory that is not there.
+		project, ok := bubaoProfileProjectFor(suggestion, profile)
+		if !ok {
+			continue
+		}
+		suggestion.ProjectPath = project.Path
+		suggestion.ProjectName = project.Name
+		if suggestion.Mode == "" {
+			suggestion.Mode = "coding_dev"
+		}
+		out = append(out, suggestion)
+		if len(out) >= bubaoProfileMaxSuggestions {
+			break
+		}
+	}
+	return greeting, out
+}
+
+// bubaoProfileProjectFor finds the project a suggestion belongs to: by the
+// path the model wrote, or by the name it mentioned.
+func bubaoProfileProjectFor(suggestion BubaoProfileSuggestion, profile BubaoUserProfile) (BubaoProfileProject, bool) {
+	if suggestion.ProjectPath != "" {
+		for _, project := range profile.Projects {
+			if strings.EqualFold(project.Path, suggestion.ProjectPath) {
+				return project, true
+			}
+		}
+	}
+	haystack := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
+	for _, project := range profile.Projects {
+		if project.Name != "" && strings.Contains(haystack, project.Name) {
+			return project, true
+		}
+	}
+	return BubaoProfileProject{}, false
+}
+
+// bubaoProfileSuggest asks the model for the things worth doing, and falls
+// back to the rules when the model is not there or does not answer with
+// something grounded.
+//
+// The fallback is not a lesser answer: the rules also read the profile, they
+// just read it without a model. Either way the operator only sees
+// suggestions that name a project of their own.
+func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string) {
+	rules := bubaoProfileSuggestionsFromRules(profile)
+	cfg, ok := a.bubaoReplyLLMConfig("")
+	if !ok {
+		return bubaoProfileGreeting(profile), rules, "rules"
+	}
+	greeting, suggestions, err := a.bubaoProfileAsk(ctx, cfg, profile)
+	if err != nil {
+		if isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error()) {
+			if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
+				log.Printf("[bubao] profile briefing falls back to official auto: %v", err)
+				greeting, suggestions, err = a.bubaoProfileAsk(ctx, fallback, profile)
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("[bubao] profile briefing: %v", err)
+		return bubaoProfileGreeting(profile), rules, "rules"
+	}
+	if len(suggestions) == 0 {
+		return bubaoProfileGreeting(profile), rules, "rules"
+	}
+	return greeting, suggestions, "model"
+}
+
+// bubaoProfileAsk sends one suggestion request.
+func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, error) {
+	facts := bubaoProfileFactSheet(profile)
+	if facts == "" {
+		return "", nil, errors.New("bubao profile: 没有可读的项目事实")
+	}
+	messages := []interface{}{
+		map[string]string{"role": "system", "content": bubaoProfileSystemPrompt()},
+		map[string]string{"role": "user", "content": facts},
+	}
+	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-profile"})
+	client := &http.Client{Timeout: bubaoProfileTimeout}
+	resp, err := doSimpleLLMRequest(traceCtx, cfg, messages, client, bubaoProfileTimeout)
+	if err != nil {
+		return "", nil, err
+	}
+	if resp == nil {
+		return "", nil, errors.New("bubao profile: empty response")
+	}
+	greeting, suggestions := parseBubaoProfileAnswer(resp.Content, profile)
+	return greeting, suggestions, nil
+}
+
+// bubaoProfileBriefingPath is where the card of the day is kept.
+func (a *App) bubaoProfileBriefingPath() string {
+	return filepath.Join(a.GetDataDir(), "bubao_profile_briefing.json")
+}
+
+// loadBubaoProfileBriefingFile reads the card of the day. A missing file is
+// not an error: there simply was no card yet.
+func (a *App) loadBubaoProfileBriefingFile() (*bubaoProfileBriefingFile, error) {
+	raw, err := os.ReadFile(a.bubaoProfileBriefingPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var file bubaoProfileBriefingFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+// saveBubaoProfileBriefingFile keeps the card of the day.
+func (a *App) saveBubaoProfileBriefingFile(file *bubaoProfileBriefingFile) error {
+	if file == nil {
+		return errors.New("bubao profile: 没有可写的简报")
+	}
+	raw, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := a.bubaoProfileBriefingPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// 先写临时文件再改名：另一个进程正好在读这张卡时读到半个 JSON，比写
+	// 失败更难查。
+	tmp, err := os.CreateTemp(filepath.Dir(path), "bubao_profile_briefing-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// BubaoProfileBriefing returns the card 布宝 made for this operator.
+//
+// It is the catch-up path: the startup goroutine posts the card as an event,
+// and a frontend that mounted too late (or a window that was not up yet)
+// asks for it here instead. It never generates anything on the spot — the
+// card is made once and kept, so the operator does not get a different
+// answer every time they open the workbench.
+func (a *App) BubaoProfileBriefing() (BubaoProfileBriefing, error) {
+	bubaoProfileState.Lock()
+	defer bubaoProfileState.Unlock()
+	if bubaoProfileState.briefing == nil {
+		return BubaoProfileBriefing{}, nil
+	}
+	return *bubaoProfileState.briefing, nil
+}
+
+// startBubaoProfileBriefing makes the card at startup and posts it.
+//
+// It runs in the background: the program must not wait for a model before
+// it shows its window. A first read that comes back empty (the project index
+// was not loaded yet) is retried once, because "this user has no projects"
+// and "the index was not ready yet" are two very different things.
+func (a *App) startBubaoProfileBriefing() {
+	if a == nil {
+		return
+	}
+	// finishDomReady 会为文件伴随窗口再跑一遍（file_companion_process.go）：
+	// 没有这道门就会起两个 goroutine 做同一张卡 —— 两次模型调用、两份
+	// 落盘、事件还发两遍。
+	bubaoProfileBriefingOnce.Do(func() {
+		go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bubao] profile briefing panicked: %v", r)
+			}
+		}()
+		time.Sleep(bubaoProfileStartDelay)
+		briefing, err := a.bubaoProfileBriefingNow()
+		if err != nil {
+			log.Printf("[bubao] profile briefing: %v", err)
+			return
+		}
+		if briefing == nil {
+			// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
+			time.Sleep(bubaoProfileRetryDelay)
+			retry, retryErr := a.bubaoProfileBriefingNow()
+			if retryErr != nil {
+				log.Printf("[bubao] profile briefing retry: %v", retryErr)
+				return
+			}
+			briefing = retry
+		}
+		if briefing == nil || len(briefing.Suggestions) == 0 {
+			return
+		}
+		a.emitEvent(EventBubaoProfileBriefing, briefing)
+		}()
+	})
+}
+
+// bubaoProfileBriefingNow reads the profile and makes the card.
+//
+// The same day and the same projects mean the same card: it is kept in the
+// data directory and reused, so opening the program three times does not
+// cost three model calls and does not change the advice under the operator's
+// feet.
+func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
+	projects := bubaoProfileProjects(a)
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	key := bubaoProfileKey(projects)
+	if file, err := a.loadBubaoProfileBriefingFile(); err == nil && file != nil && file.Key == key && len(file.Briefing.Suggestions) > 0 {
+		briefing := file.Briefing
+		bubaoProfileState.Lock()
+		bubaoProfileState.briefing = &briefing
+		bubaoProfileState.Unlock()
+		return &briefing, nil
+	}
+	profile := bubaoProfileBuild(projects)
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
+	defer cancel()
+	greeting, suggestions, source := a.bubaoProfileSuggest(ctx, profile)
+	if len(suggestions) == 0 {
+		return nil, nil
+	}
+	briefing := BubaoProfileBriefing{
+		Key:         key,
+		Profile:     profile,
+		Greeting:    greeting,
+		Suggestions: suggestions,
+		Source:      source,
+		GeneratedAt: time.Now().Format(time.RFC3339),
+	}
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = &briefing
+	bubaoProfileState.Unlock()
+	if err := a.saveBubaoProfileBriefingFile(&bubaoProfileBriefingFile{
+		Key:         key,
+		GeneratedAt: briefing.GeneratedAt,
+		Briefing:    briefing,
+	}); err != nil {
+		log.Printf("[bubao] profile briefing save: %v", err)
+	}
+	return &briefing, nil
+}
+
+// resetBubaoProfileBriefingForTests clears the in-process card.
+func resetBubaoProfileBriefingForTests() {
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	bubaoProfileState.Unlock()
+}

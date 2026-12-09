@@ -24,6 +24,46 @@ function contrastRatio(fg: string, bg: string): number {
     return (lighter + 0.05) / (darker + 0.05);
 }
 
+type Rgb = { r: number; g: number; b: number; a: number };
+
+function parseCssColor(value: string): Rgb | null {
+    const s = value.trim();
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (hex) {
+        let h = hex[1];
+        if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+        const n = parseInt(h, 16);
+        return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+    }
+    const rgba = /^rgba?\(([^)]+)\)$/i.exec(s);
+    if (!rgba) return null;
+    const p = rgba[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+}
+
+function toHex(c: { r: number; g: number; b: number }): string {
+    return "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+}
+
+/** color-mix(in srgb, a pct%, b) — both operands are opaque. */
+function mixHex(a: string, b: string, pct: number): string {
+    const ca = parseCssColor(a)!;
+    const cb = parseCssColor(b)!;
+    const t = pct / 100;
+    return toHex({ r: ca.r * t + cb.r * (1 - t), g: ca.g * t + cb.g * (1 - t), b: ca.b * t + cb.b * (1 - t) });
+}
+
+/** Source-over composite of a translucent tint onto an opaque parent. */
+function tintOver(fill: string, parent: string): string {
+    const cf = parseCssColor(fill)!;
+    const cp = parseCssColor(parent)!;
+    return toHex({
+        r: cf.r * cf.a + cp.r * (1 - cf.a),
+        g: cf.g * cf.a + cp.g * (1 - cf.a),
+        b: cf.b * cf.a + cp.b * (1 - cf.a),
+    });
+}
+
 function parseSchemeBlock(css: string, schemeId: string): Record<string, string> {
     const re = new RegExp(`\\[data-ai-light-scheme='${schemeId}'\\]\\s*\\{([^}]+)\\}`);
     const match = re.exec(css);
@@ -118,30 +158,28 @@ describe("assistant light schemes", () => {
         expect(contrastRatio(scheme.assistantTheme.sendBtnColor, scheme.assistantTheme.sendBtnBg)).toBeGreaterThanOrEqual(4.5);
     });
 
-    it("paints the new-task send mark white on a deepened primary", () => {
+    it("paints the new-task send mark in the shared accent ink on the pale primary fill", () => {
         const shell = readFileSync(resolve(frontendSrc, "styles/partials/110-mc-app-shell.css"), "utf8");
         expect(shell).toContain("#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send");
-        expect(shell).toContain("color-mix(in srgb, var(--theme-primary, #2e75cb) 68%, #06101c)");
-        expect(shell).toContain("color: #ffffff !important");
+        expect(shell).toContain("background: var(--mc-btn-primary-bg) !important");
+        expect(shell).toContain("color: var(--mc-btn-primary-ink) !important");
         expect(shell).toContain("button.ai-composer-send svg *");
         expect(shell).toContain("stroke-width: 2.25");
         const mark = shell.slice(shell.indexOf("button.ai-composer-send > span"));
-        expect(mark.indexOf("border-color: #ffffff !important")).toBeGreaterThanOrEqual(0);
-        expect(mark.indexOf("border-top-color: transparent !important")).toBeGreaterThan(mark.indexOf("border-color: #ffffff !important"));
-        const darkMark = mark.slice(mark.indexOf("data-ai-theme='dark']"));
-        const darkRing = darkMark.indexOf("border-color: var(--theme-on-primary, #ffffff) !important");
+        expect(mark.indexOf("border-color: var(--mc-btn-primary-ink) !important")).toBeGreaterThanOrEqual(0);
+        expect(mark.indexOf("border-top-color: transparent !important")).toBeGreaterThan(mark.indexOf("border-color: var(--mc-btn-primary-ink) !important"));
+        const darkMark = mark.slice(mark.indexOf("data-ai-theme='dark'"));
+        const darkRing = darkMark.indexOf("border-color: var(--mc-btn-primary-ink) !important");
         expect(darkRing).toBeGreaterThanOrEqual(0);
         expect(darkMark.indexOf("border-top-color: transparent !important")).toBeGreaterThan(darkRing);
-        const ink = { r: 6, g: 16, b: 28 };
-        const mix = (hex: string) => {
-            const n = parseInt(hex.slice(1), 16);
-            const channel = (shift: number) => Math.round(((n >> shift) & 255) * 0.68 + (shift === 16 ? ink.r : shift === 8 ? ink.g : ink.b) * 0.32);
-            const rgb = { r: channel(16), g: channel(8), b: channel(0) };
-            return "#" + [rgb.r, rgb.g, rgb.b].map((c) => c.toString(16).padStart(2, "0")).join("");
-        };
+        // The mark rides the shared pale fill, so the accent ink (mixed toward
+        // the scheme body ink) has to clear 4.5:1 on the tint itself.
         for (const scheme of assistantLightSchemes) {
-            const fill = mix(scheme.cssVars.primary);
-            expect(contrastRatio("#ffffff", fill), scheme.id).toBeGreaterThanOrEqual(7);
+            const ink = mixHex(scheme.cssVars.primaryStrong, scheme.cssVars.textPrimary, 55);
+            const base = tintOver(scheme.cssVars.primarySoft, scheme.cssVars.surface);
+            const hover = mixHex(scheme.cssVars.primary, scheme.cssVars.surface, 16);
+            expect(contrastRatio(ink, base), scheme.id + " base").toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(ink, hover), scheme.id + " hover").toBeGreaterThanOrEqual(4.5);
         }
     });
 
