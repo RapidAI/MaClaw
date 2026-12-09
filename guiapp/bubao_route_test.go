@@ -453,10 +453,10 @@ func TestBubaoRouteFallsBackWhenModelIsUnsure(t *testing.T) {
 
 // 管理类问句不进路由：布宝自己数板面回答，不建任务。
 //
-// 后端只对「真的要开一件事」的 kind 调路由模型；件数问句（status_census）
-// 和状态问句（status_query）都由工作台自己回答。
+// 后端只对「真的要开一件事」的 kind 调路由模型；件数问句（status_census）、
+// 状态问句（status_query）和清单问句（status_list）都由工作台自己回答。
 func TestBubaoKindOpensTaskKeepsCensusAndStatusTurnsOut(t *testing.T) {
-	for _, kind := range []string{"status_census", "status_query", "delete", "secret", "pause", "command", "resume", "improve", "config", "schedule", "spend"} {
+	for _, kind := range []string{"status_census", "status_query", "status_list", "delete", "secret", "pause", "command", "resume", "improve", "config", "schedule", "spend"} {
 		if bubaoKindOpensTask(kind) {
 			t.Fatalf("kind %q must not open a task", kind)
 		}

@@ -76,6 +76,9 @@ import {
     stewardCensusQuestion,
     stewardCensusReply,
     stewardCensusUnavailableReply,
+    statusListTopic,
+    stewardTaskListReply,
+    stewardListUnavailableReply,
     type StewardStatusResolution,
     stewardRouteIsEligible,
     stewardRouteNeedsAnswer,
@@ -93,7 +96,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoTaskCensusFromBackend } from "./bubaoTaskCensus";
+import { bubaoListMatches, bubaoTaskCensusFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1523,6 +1526,30 @@ export function BubaoWorkbench({
         }
     }
 
+    /**
+     * 清单问句：去翻一遍任务记录，把对得上的名字念出来。
+     *
+     * 记录是现读的 —— 布宝刚派出去的那一件已经在清单里了。清单是事实，
+     * 不进改写模型：模型只会把这些名字说丢。读不到就说实话，不编一份
+     * 假清单出来。 */
+    async function refreshListReply(replyId: number, text: string) {
+        const topic = statusListTopic(text);
+        try {
+            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            const matches = bubaoListMatches(records, topic);
+            const reply = stewardTaskListReply(matches, topic, lang);
+            logBubaoWorkbench("task-list", {
+                topic,
+                total: records.length,
+                matched: matches.length,
+            });
+            updateBubaoChatMessage(replyId, reply, { composing: false });
+        } catch {
+            logBubaoWorkbench("task-list", { topic, error: true }, "warn");
+            updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false });
+        }
+    }
+
     /** 模型的话迟到时，语音先说宿主那句：嘴不能一直等着。 */
     function armVoiceDeadline(replyId: number, hostText: string) {
         const timer = setTimeout(() => {
@@ -1661,7 +1688,10 @@ export function BubaoWorkbench({
         // 管理类问句也先不定稿：它要去数一次板面，数回来的那一句才是给
         // 用户看的那一句。
         const censusTurn = plan.kind === "status_census";
-        const initialComposing = routeEligible || composableNow || statusTurn || censusTurn;
+        // 清单问句也一样先不定稿：它要翻一遍任务记录，翻回来的那一句才
+        // 是答案。
+        const listTurn = plan.kind === "status_list";
+        const initialComposing = routeEligible || composableNow || statusTurn || censusTurn || listTurn;
         const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
@@ -1670,6 +1700,8 @@ export function BubaoWorkbench({
             void refreshStatusReply(replyId, text);
         } else if (censusTurn) {
             void refreshCensusReply(replyId, text);
+        } else if (listTurn) {
+            void refreshListReply(replyId, text);
         }
         if (!voice) {
             setDraft("");
@@ -2388,6 +2420,7 @@ export function BubaoWorkbench({
                     lang={lang}
                     rows={board}
                     catalog={catalog}
+                    livePaths={livePaths}
                     savedPet={savedPet}
                     onActivate={activate}
                     onRemove={(task) => { void dropBoardRow(task); }}

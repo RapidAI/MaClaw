@@ -20,6 +20,7 @@ export type StewardKind =
     | 'improve'
     | 'status_query'
     | 'status_census'
+    | 'status_list'
     | 'create_task';
 
 export type StewardEffect =
@@ -896,7 +897,7 @@ export function catalogTaskLooksCancelled(item: {
  * The task list files that word before it reads the phase, so a leftover
  * execute or running phase does not keep the task open. A phase that only
  * mentions 失败 does not count: the status word is the signal. */
-function catalogTaskLooksFailed(item: {
+export function catalogTaskLooksFailed(item: {
     status?: string;
     active_workflow?: { status?: string } | null;
 }): boolean {
@@ -1264,6 +1265,12 @@ const PROGRESS_ASK_TAILS: readonly RegExp[] = [
     /跑完[了吗嘛没]*$/, /写完[了吗嘛没]*$/, /结束[了吗嘛没]*$/,
     /搞定[吗嘛没]*$/, /弄好[吗嘛没]*$/,
     /(进展|进度|情况|状态|结果)(如何|怎样|怎么样)$/,
+    // 「结果呢」「结果出来了吗」问的是那一轮做出来的东西：「天气任务的
+    // 结果呢？」不是在要一件新活，是在问已经跑过的那一件。语气词是必需
+    // 的 —— 光秃秃一个「结果」（「把结果发我」）是要东西，不是问状态。
+    /结果(?:出来|出來)?(?:了)?[吗嘛么呢]$/,
+    // 「任务什么进度」问的是那件活的进度，不是又一件新活。
+    /什么(进展|进度|情况|状态)$/,
     /在干[什什]么$/, /在做什么$/,
     /还在[跑做干写]$/,
     /(还没|尚未)(做?完|好|成?功)$/,
@@ -1312,7 +1319,8 @@ const TOPIC_STOPWORDS = new Set([
 export function statusQueryTopic(text: string): string {
     let body = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
     // 指代壳
-    body = body.replace(/^(请问|帮我|麻烦|替我|那个|这个|刚才那个|刚才|刚刚|之前|上次|上一次|我们的|我的|你的)/i, '');
+    body = body.replace(/^(请问|为什么|帮我|麻烦|替我|那个|这个|刚才那个|刚才|刚刚|之前|上次|上一次|我们的|我的|你的)/i, '');
+    body = body.replace(/^(那个|这个)/i, '');
     body = body.replace(/^(的|了)/, '');
     // 问句尾巴
     body = body.replace(/(怎么样了|怎样了|咋样了|好了[吗嘛没]?|完[了吗嘛没]?|完成[了吗嘛没]?|做完[了吗嘛没]?|跑完[了吗嘛没]?|写完[了吗嘛没]?|结束[了吗嘛没]?|搞定[吗嘛没]?|弄好[吗嘛没]?|进展如何|进度如何|情况如何|状态如何|结果如何|怎么样|怎样|咋样|如何)$/u, '');
@@ -1388,6 +1396,14 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     // is riding along with a request.
     const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
     if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    // 「为什么这个任务失败了」问的是那件活出了什么事，不是要新活：布宝去查
+    // 那件活，把它的报错说给用户听。后半句在交待新活的整句（「为什么任务
+    // 失败，给我建一个新的」）仍然是要活。
+    if (/为什么|why\b/i.test(trimmed)
+        && /任务|task\b|刚才|刚刚|上次|上一次/i.test(trimmed)
+        && !/建[个一]|创建|新建|安排|派发|重新做/.test(trimmed)) {
+        return true;
+    }
     const head = clauses[0] || trimmed;
     const progress = isProgressAsk(head);
     if (!progress && !GENERIC_ASK_PATTERN.test(head)) return false;
@@ -1406,7 +1422,7 @@ function statusQueryTaskName(text: string): string {
     const head = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
     if (!/任务|task\b/i.test(head)) return '';
     const peeled = head
-        .replace(/^(刚才那个|刚才|刚刚|之前|上次|上一次|那个|请问|帮我看看|帮我查查|帮我|麻烦|看看|查一下|看一下)+/i, '')
+        .replace(/^(刚才那个|刚才|刚刚|之前|上次|上一次|那个|这个|为什么|请问|帮我看看|帮我查查|帮我|麻烦|看看|查一下|看一下)+/i, '')
         .replace(/^的/, '');
     const match = peeled.match(/^(.*?)(?:任务|tasks?\b)/i);
     let name = (match ? match[1] : peeled).trim();
@@ -1879,6 +1895,96 @@ export function stewardCensusUnavailableReply(lang?: string): string {
     );
 }
 
+/** 板面状态词：协议词，测试和目录匹配认它；界面显示的是人话。 */
+const BUBAO_STATUS_LABELS: Record<string, [string, string, string]> = {
+    '进行中': ['Running', '进行中', '進行中'],
+    '待处理': ['Waiting', '待处理', '待處理'],
+    '已暂停': ['Paused', '已暂停', '已暫停'],
+    '已取消': ['Cancelled', '已取消', '已取消'],
+    '已完成': ['Done', '已完成', '已完成'],
+    '需要处理': ['Needs attention', '需要处理', '需要處理'],
+};
+
+/** 状态词显示成人话。协议词本身不动（data-status 存的是它）。 */
+export function bubaoStatusLabel(status: string, lang?: string): string {
+    const entry = BUBAO_STATUS_LABELS[status];
+    if (!entry) return status;
+    return localizeText(lang, entry[0], entry[1], entry[2]);
+}
+
+/** 清单还没翻完时，屏幕上先落这一句。 */
+export function stewardListPendingReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'Let me go through the task list.',
+        '我去翻一下任务清单。',
+        '我去翻一下任務清單。',
+    );
+}
+
+/** 读不到任务列表时的实话：宁可说读不到，也不编一份清单出来。 */
+export function stewardListUnavailableReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'I could not read the task list, so I cannot list it for you. Every task is still in the task list in the sidebar.',
+        '我这边读不到任务列表，给不了清单 —— 侧边栏的任务列表里每一件都在。',
+        '我這邊讀不到任務列表，給不了清單 —— 側邊欄的任務列表裡每一件都在。',
+    );
+}
+
+/**
+ * 任务清单的答案：名字、状态，一件都不改写。
+ *
+ * 改写模型只会把这些名字说丢 —— 清单是事实。
+ */
+export function stewardTaskListReply(
+    items: readonly { name?: string; status?: string }[],
+    topic: string,
+    lang?: string,
+): string {
+    const rows = (items || [])
+        .map((item) => ({ name: (item.name || '').trim(), status: (item.status || '').trim() }))
+        .filter((item) => item.name);
+    if (rows.length === 0) {
+        if (topic) {
+            return localizeText(
+                lang,
+                `Nothing in my task list matches "${topic}" — it was probably handed out somewhere else.`,
+                `我这边没有跟「${topic}」对得上的任务 —— 可能不是从这里交待的。`,
+                `我這邊沒有跟「${topic}」對得上的任務 —— 可能不是從這裡交待的。`,
+            );
+        }
+        return localizeText(
+            lang,
+            'My task list is empty right now.',
+            '我这边还没有任务记录。',
+            '我這邊還沒有任務記錄。',
+        );
+    }
+    const shown = rows.slice(0, 5)
+        .map((item) => (item.status ? `「${item.name}」（${bubaoStatusLabel(item.status, lang)}）` : `「${item.name}」`))
+        .join('、');
+    const rest = rows.length - 5;
+    const more = rest > 0
+        ? localizeText(lang, ` and ${rest} more`, `，还有 ${rest} 件`, `，還有 ${rest} 件`)
+        : '';
+    if (topic) {
+        return localizeText(
+            lang,
+            `Tasks matching "${topic}": ${shown}${more}.`,
+            `跟「${topic}」对得上的任务有 ${rows.length} 件：${shown}${more}。`,
+            `跟「${topic}」對得上的任務有 ${rows.length} 件：${shown}${more}。`,
+        );
+    }
+    return localizeText(
+        lang,
+        `My task list holds ${rows.length}: ${shown}${more}.`,
+        `任务清单里有 ${rows.length} 件：${shown}${more}。`,
+        `任務清單裡有 ${rows.length} 件：${shown}${more}。`,
+    );
+}
+
+
 /** 后端查回来的任务状态。
  *
  * 板面（进程内）和任务列表（持久）只告诉布宝「这件事在不在」；真正回答
@@ -2200,6 +2306,83 @@ export function isStewardCensusUtterance(text: string): boolean {
     return true;
 }
 
+/**
+ * 清单问句的枚举词：「有哪些」「哪些」「哪几个」。
+ *
+ * 它问的是「有哪些」，不是「给我做一件」—— 布宝自己翻任务清单，把对得上
+ * 的名字念出来。旧版把它当成新活，板面上就多了一条名字是问句本身的垃圾
+ * 任务（「龙芯开发相关的任务有哪些？」被开成了「龙芯开发相关的任务有哪…」）。
+ */
+const LIST_ENUM_PATTERN = /(哪些|哪几个|哪几件|啥|什么|都是什么|列出|列一下|罗列|列举)/;
+const LIST_ENUM_EN_PATTERN = /\b(which|what)\s+tasks?\b|\blist\s+(all\s+|the\s+)?tasks?\b/i;
+/** 问的是任务，不是别的活。 */
+const LIST_TASK_PATTERN = /(任务|工作项|活儿|tasks?|jobs?)/i;
+
+/**
+ * 这句话问的是任务清单吗？「龙芯开发相关的任务有哪些？」
+ *
+ * 三件事同时成立才算：句子里有任务、有枚举词、没有一个动词在交待活儿。
+ * 后半句在交待新活的整句（「有哪些任务，顺便把北京天气查了」）是要活，不是
+ * 问清单。
+ */
+export function isStewardListUtterance(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (!LIST_TASK_PATTERN.test(trimmed)) return false;
+    if (!LIST_ENUM_PATTERN.test(trimmed) && !LIST_ENUM_EN_PATTERN.test(trimmed)) return false;
+    // 「任务什么进度」「任务啥情况」是问进度，不是问清单。
+    if (/(什么|啥)(进展|进度|情况|状态|结果)/.test(trimmed)) return false;
+    // 「为什么这个任务失败了」问的是原因，不是清单。
+    if (/为什么/.test(trimmed)) return false;
+    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
+    if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
+    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
+    return true;
+}
+
+/**
+ * 清单问句在问哪一类事：「龙芯开发相关的任务有哪些？」→ 龙芯开发。
+ *
+ * 问句的壳（枚举词、任务、相关、的）剥掉，剩下的就是这件事本身。剥不出
+ * 东西，说明问句没有指名一类事 —— 那就答全部任务。
+ */
+export function statusListTopic(text: string): string {
+    let body = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
+    body = body.replace(/^(请问|帮我|麻烦|替我|给我看看|看看|我想知道|我想看|想看|列出|列一下|罗列)/i, '');
+    // 枚举词之前的部分才是这件事：「龙芯开发相关的任务有哪些」→「龙芯开发相关的任务」
+    const enumAt = body.search(/(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:which|what)/i);
+    if (enumAt >= 0) body = body.slice(0, enumAt);
+    body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '');
+    // 「所有任务」「全部任务」不是一类事，是一个集合：剥掉就没有话题了。
+    body = body.replace(/^(所有|全部|一切|all|everything)/i, '');
+    body = body.replace(/(在运行|在跑|正在跑|还在跑|跑着|完成了|已完成的|做完了|在执行)$/u, '');
+    body = body.replace(/的$/u, '');
+    body = body.replace(/(相关|有关|关于)(的)?/u, '');
+    body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '');
+    body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在)/u, '');
+    body = body.replace(/的$/u, '').trim();
+    if (!body) return '';
+    if (Array.from(body).length < 2) return '';
+    if (/^(what|which|how|is|are|the|list|show|task|tasks|jobs?)$/i.test(body)) return '';
+    return body;
+}
+
+/**
+ * 清单问句认领哪一行：话题的头一个两字组最实在（「龙芯开发」认「龙芯…」，
+ * 不认只沾了「开发」两个字的那些）。
+ */
+export function stewardListHit(topic: string, name: string): boolean {
+    const fragments = statusTopicFragments(topic);
+    if (fragments.length === 0) return false;
+    const haystack = (name || '').toLowerCase();
+    if (!haystack) return false;
+    if (haystack.includes(fragments[0])) return true;
+    const whole = topic.trim().toLowerCase();
+    return whole.length >= 2 && haystack.includes(whole);
+}
+
 function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (/删除|刪除|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
@@ -2218,6 +2401,9 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     if (isStatusQueryUtterance(text, rows)) return 'status_query';
     // 管理类问句：布宝自己数板面回答，不建任务。
     if (isStewardCensusUtterance(text)) return 'status_census';
+    // 清单问句（「龙芯开发相关的任务有哪些？」）：布宝自己翻任务清单，
+    // 把对得上的名字念出来，不建任务。
+    if (isStewardListUtterance(text)) return 'status_list';
     return 'create_task';
 }
 
@@ -2430,8 +2616,12 @@ export function stewardConfirmQuestion(kind: StewardKind, lang?: string): string
  * and a rewording can only lose the status. */
 export function stewardReplyIsComposable(plan: StewardPlan): boolean {
     // A status answer keeps the host's wording. A census keeps it too: the
-    // numbers are facts, and a rewording can only lose them.
-    return !plan.needsConfirm && plan.kind !== 'status_query' && plan.kind !== 'status_census';
+    // numbers are facts, and a rewording can only lose them. A task list is
+    // facts too: the names and their statuses must survive verbatim.
+    return !plan.needsConfirm
+        && plan.kind !== 'status_query'
+        && plan.kind !== 'status_census'
+        && plan.kind !== 'status_list';
 }
 
 export function stewardFirstReply(
@@ -2639,7 +2829,8 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     let goal = trimmed;
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
     // A census is a question, not a handout: it has no goal to work towards.
-    else if (kind === 'status_census') goal = '';
+    // A task list is the same kind of turn: the list IS the answer.
+    else if (kind === 'status_census' || kind === 'status_list') goal = '';
     else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
     const clock = kind === 'schedule' ? parseClock(trimmed) : {};
@@ -2661,14 +2852,16 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         : kind === 'command'
             ? (commandVictim?.name || commandVictim?.goal || '')
             : '';
-    const name = kind === 'status_census' ? '' : taskNameFromGoal(goal, lang);
+    const name = kind === 'status_census' || kind === 'status_list' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
     // A census turn counts the board: the workbench reads the task list and
     // writes that sentence in, so the host only holds the placeholder.
     let reply = kind === 'status_census'
         ? stewardCensusPendingReply(lang)
-        : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
+        : kind === 'status_list'
+            ? stewardListPendingReply(lang)
+            : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,
@@ -2718,7 +2911,7 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         facts: {
             intent: kind,
             task_name: name,
-            goal: needsConfirm || kind === 'status_census' ? '' : trimmed,
+            goal: needsConfirm || kind === 'status_census' || kind === 'status_list' ? '' : trimmed,
             files: files.map((file) => file.name),
             schedule,
             resume: resumeLines,
@@ -3239,7 +3432,9 @@ export function commitStewardPlan(
     // A census question is the same kind of turn: 布宝 counts the board and
     // answers. It never opens a task to ask — that is how a question about
     // the board used to leave a row named after the question on it.
-    if (plan.kind === 'status_query' || plan.kind === 'status_census') {
+    // A task list is the same: the list is the answer, and a row named
+    // after the question is the junk this kind exists to stop.
+    if (plan.kind === 'status_query' || plan.kind === 'status_census' || plan.kind === 'status_list') {
         return { effects: [], task: null };
     }
     const effect = effectFor(plan.kind);

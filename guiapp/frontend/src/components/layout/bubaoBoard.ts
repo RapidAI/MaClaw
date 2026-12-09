@@ -1,9 +1,8 @@
 // Board shaping for the 布宝 workbench panel (the right-hand column).
 // Pure helpers only: the panel renders what these decide, and the tests pin
-// the wording. Every value here comes from a real steward row — the board
-// never invents an activity it cannot point at.
+// the wording. Every value here comes from a real row — a steward row or a
+// task-list row — the board never invents an activity it cannot point at.
 
-import { localizeText } from "../../i18n";
 import { relativeTimeLabel } from "./taskRelativeTime";
 import type { StewardFile } from "./bubaoSteward";
 
@@ -44,22 +43,13 @@ export function bubaoStatusTone(status: string): string {
     return "settle";
 }
 
-/** The raw status word is protocol vocabulary (catalog matching, tests);
- * the pill DISPLAYS the interface word while data-status keeps the raw one. */
-const BUBAO_STATUS_LABELS: Record<string, [string, string, string]> = {
-    "进行中": ["Running", "进行中", "進行中"],
-    "待处理": ["Waiting", "待处理", "待處理"],
-    "已暂停": ["Paused", "已暂停", "已暫停"],
-    "已取消": ["Cancelled", "已取消", "已取消"],
-    "已完成": ["Done", "已完成", "已完成"],
-    "需要处理": ["Needs attention", "需要处理", "需要處理"],
-};
-
-export function bubaoStatusLabel(status: string, lang?: string): string {
-    const entry = BUBAO_STATUS_LABELS[status];
-    if (!entry) return status;
-    return localizeText(lang, entry[0], entry[1], entry[2]);
-}
+/**
+ * The raw status word is protocol vocabulary (catalog matching, tests);
+ * the pill DISPLAYS the interface word while data-status keeps the raw one.
+ * The vocabulary itself lives with 布宝's wording so the chat answers and the
+ * board never drift apart.
+ */
+export { bubaoStatusLabel } from './bubaoSteward';
 
 /** Daily schedule clock on a board row, zero-padded so digits do not jitter. */
 export function bubaoTaskClock(hour: number, minute?: number | null): string {

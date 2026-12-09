@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
     bubaoCloudAgentInstanceId,
@@ -130,7 +130,30 @@ describe('布宝工作台 board', () => {
         expect(cards[0].getAttribute('data-open')).toBe('true');
         const headings = Array.from(document.querySelectorAll('.bubao-board__section-title'))
             .map((node) => node.textContent || '');
-        expect(headings).toEqual(['进行中', '待处理']);
+        // 板面自己的三段，加上完整的任务记录段。
+        expect(headings).toEqual(['进行中', '待处理', '任务记录 · 1']);
+        // 任务记录段列的是任务清单里的每一件事。
+        const records = screen.getAllByTestId('bubao-record');
+        expect(records.length).toBe(1);
+        expect(records[0].textContent).toContain('知识库');
+    });
+
+    it('opens the task behind a record row', () => {
+        const onActivate = vi.fn();
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[]}
+                catalog={[{ name: '知识库 macmini 信息', project_path: 'D:/work/tasks/kb' }]}
+                onActivate={onActivate}
+                onRemove={() => {}}
+            />,
+        );
+        const record = screen.getByTestId('bubao-record');
+        expect(record.getAttribute('data-project-path')).toBe('D:/work/tasks/kb');
+        fireEvent.click(record);
+        expect(onActivate).toHaveBeenCalledTimes(1);
+        expect(onActivate.mock.calls[0][0].projectPath).toBe('D:/work/tasks/kb');
     });
 
     it('opens and folds a card from its head', () => {

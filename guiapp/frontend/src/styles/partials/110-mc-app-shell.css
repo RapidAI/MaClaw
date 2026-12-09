@@ -2379,6 +2379,24 @@
     background: color-mix(in srgb, var(--theme-warning, #aa5d05) 10%, transparent);
     color: var(--theme-warning, #aa5d05);
 }
+/* 任务记录段：完整的任务清单，一行一件。板面上的卡片是「布宝交待的活」，
+   这里是全部 —— 用户问「我有哪些任务」时看的就是这一段。清单长，段自己
+   滚，板面下面那几段不会被它顶走。 */
+.bubao-board__record-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 320px;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+.bubao-board__section-count {
+    margin-left: 4px;
+    opacity: 0.7;
+}
 /* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
    依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
    点击目标，动作就是两个图标按钮。 */

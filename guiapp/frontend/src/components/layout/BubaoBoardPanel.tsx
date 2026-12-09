@@ -33,6 +33,7 @@ import {
     type BubaoScheduleRow,
 } from "./bubaoSchedules";
 import type { StewardFile, StewardTask } from "./bubaoSteward";
+import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
  * A project path groups its rows (arrange, resume, cancel...); a path-less
@@ -58,6 +59,8 @@ interface Props {
     rows: StewardTask[];
     /** Task catalog, used for a group's real task name. */
     catalog?: BubaoCatalogTask[];
+    /** Paths that are executing right now: a task on this list is running. */
+    livePaths?: readonly string[];
     savedPet?: BubaoSavedPet;
     /** Open the task behind a row. */
     onActivate: (task: StewardTask) => void;
@@ -211,10 +214,27 @@ const RunRing = () => (
 
 const NO_CATALOG: BubaoCatalogTask[] = [];
 
+/** 记录里的一件就是一个任务：点它就打开那个任务。
+ *
+ * 记录不是一张纸 —— 每一行背后都有一个真实的任务目录。 */
+function recordTask(record: BubaoTaskRecord): StewardTask {
+    return {
+        id: `catalog:${record.projectPath || record.name}`,
+        name: record.name,
+        goal: '',
+        status: record.status,
+        recency: record.recency,
+        hostAuthored: false,
+        referenceFiles: [],
+        projectPath: record.projectPath,
+    };
+}
+
 export function BubaoBoardPanel({
     lang,
     rows,
     catalog = NO_CATALOG,
+    livePaths,
     savedPet,
     onActivate,
     onRemove,
@@ -242,6 +262,10 @@ export function BubaoBoardPanel({
     }, []);
 
     const cards = useMemo(() => buildCards(rows, catalog), [rows, catalog]);
+    // The whole task record: every task in the catalog, not only the ones
+    // Bubao arranged herself. The cards above are her own view; this is the
+    // list the operator asks for when they ask "what tasks do I have".
+    const records = useMemo(() => bubaoTaskRecords(catalog, livePaths), [catalog, livePaths]);
     const needle = query.trim().toLowerCase();
     const visibleSchedules = useMemo(() => {
         if (!needle) return schedules;
@@ -261,6 +285,14 @@ export function BubaoBoardPanel({
             ))
         ));
     }, [cards, needle]);
+
+    const visibleRecords = useMemo(() => {
+        if (!needle) return records;
+        return records.filter((record) => (
+            record.name.toLowerCase().includes(needle)
+            || record.projectPath.toLowerCase().includes(needle)
+        ));
+    }, [records, needle]);
 
     const sections = useMemo(() => {
         const groups: Record<BubaoBoardSection, BoardCard[]> = { running: [], waiting: [], settled: [] };
@@ -284,6 +316,30 @@ export function BubaoBoardPanel({
     const allWord = localizeText(lang, "All", "全部", "全部");
     const imageWord = localizeText(lang, "Images", "图片", "圖片");
     const docWord = localizeText(lang, "Documents", "文档", "文檔");
+
+    /** 记录段的一行：任务名、状态、最后一次动静。 */
+    const renderRecord = (record: BubaoTaskRecord) => {
+        const tone = bubaoStatusTone(record.status);
+        const timeLabel = stewardBoardTimeLabel(record.recency, lang);
+        return (
+            <li key={record.projectPath || record.name + '#' + record.recency} className="bubao-task-row" data-status={record.status}>
+                <button
+                    type="button"
+                    className="bubao-task"
+                    data-testid="bubao-record"
+                    data-status={record.status}
+                    data-project-path={record.projectPath}
+                    title={record.name}
+                    onClick={() => onActivate(recordTask(record))}
+                >
+                    <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
+                    <span className="bubao-task__name">{record.name}</span>
+                    <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
+                    {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
+                </button>
+            </li>
+        );
+    };
 
     const renderRow = (task: StewardTask) => {
         const tone = bubaoStatusTone(task.status);
@@ -584,6 +640,7 @@ export function BubaoBoardPanel({
     const settledTitle = localizeText(lang, "Finished", "已结束", "已結束");
     const scheduleTitle = localizeText(lang, "Scheduled", "定时任务", "定時任務");
     const boardTitle = localizeText(lang, "Tasks", "任务", "任務");
+    const recordTitle = localizeText(lang, "Task record", "任务记录", "任務記錄");
     const searchLabel = localizeText(lang, "Search tasks", "搜索任务", "搜尋任務");
 
     return (
@@ -638,7 +695,7 @@ export function BubaoBoardPanel({
                         <span>{localizeText(lang, "New task", "新建任务", "新建任務")}</span>
                     </button>
                 </div>
-            ) : visible.length === 0 && visibleSchedules.length === 0 ? (
+            ) : visible.length === 0 && visibleRecords.length === 0 && visibleSchedules.length === 0 ? (
                 <p className="bubao-board__empty" data-testid="bubao-board-no-match">
                     {localizeText(lang, "No task matches", "没有匹配的任务", "沒有符合的任務")}
                 </p>
@@ -648,6 +705,17 @@ export function BubaoBoardPanel({
                     {renderSection("waiting", waitingTitle)}
                     {renderSection("settled", settledTitle)}
                 </>
+            )}
+            {visibleRecords.length > 0 && (
+                <section className="bubao-board__section" data-section="records" data-testid="bubao-records-section">
+                    <h3 className="bubao-board__section-title">
+                        {recordTitle}
+                        <span className="bubao-board__section-count">{' · '}{visibleRecords.length}</span>
+                    </h3>
+                    <ul className="bubao-board__record-list">
+                        {visibleRecords.map((record) => renderRecord(record))}
+                    </ul>
+                </section>
             )}
             {visibleSchedules.length > 0 && (
                 <section className="bubao-board__section" data-section="scheduled" data-testid="bubao-schedule-section">

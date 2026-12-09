@@ -18,7 +18,11 @@ import { listedTaskTitle } from "../ai/describeTaskTitle";
 import { normalizeProjectSessionPath } from "../ai/aiAssistantPanelSessionUtils";
 import { taskStatusBucketFor } from "./SidebarTaskManagement";
 import {
+    catalogTaskLooksCancelled,
+    catalogTaskLooksFailed,
+    catalogTaskLooksFinished,
     getStewardTasks,
+    stewardListHit,
     type StewardCensusNames,
     type StewardTask,
     type StewardTaskCensus,
@@ -39,6 +43,7 @@ export type BubaoCensusRow = {
     has_output?: boolean;
     tags?: string[];
     active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;
+    last_activity?: string;
 };
 
 /** 板面自己的一行落在哪一面。板面的词就是布宝嘴里的词。 */
@@ -181,4 +186,119 @@ export async function bubaoTaskCensusFromBackend(
         }
     }
     return census;
+}
+
+/** 任务记录里的一件事：名字、状态、目录、最后一次动静。
+ *
+ * 这是布宝手上「完整的任务记录」：清单里的每一件事，不是只有布宝自己交待
+ * 出去的那几件。用户要问「我有哪些任务」，答的就是这份记录。 */
+export interface BubaoTaskRecord {
+    name: string;
+    /** 板面的状态词（进行中/待处理/…）。 */
+    status: string;
+    projectPath: string;
+    /** 最后一次动静，epoch 毫秒；读不到就是 0。 */
+    recency: number;
+}
+
+/** A task row without a name still points at a directory: name it after
+ * that directory, not with an empty row. */
+function pathTailName(path: string): string {
+    const trimmed = (path || '').trim().replace(/[\\/]+$/, '');
+    if (!trimmed) return '';
+    const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+/**
+ * 任务记录里的状态词。
+ *
+ * 口径跟侧边栏的任务列表同一套（taskStatusBucketFor）：布宝报一个状态、
+ * 界面显示另一个状态，用户会先信界面那一个。只有布宝自己的板面词汇
+ * （进行中/待处理/已暂停/已完成/已取消/需要处理）在这里落地。 */
+export function bubaoCatalogStatus(
+    item: {
+        project_path?: string;
+        status?: string;
+        has_output?: boolean;
+        active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;
+    },
+    livePaths: readonly string[] = [],
+): string {
+    const path = normalizeProjectSessionPath(item.project_path || '');
+    if (path && livePaths.some((live) => normalizeProjectSessionPath(live) === path)) return '进行中';
+    if (catalogTaskLooksCancelled(item)) return '已取消';
+    if (catalogTaskLooksFailed(item)) return '需要处理';
+    if (catalogTaskLooksFinished(item)) return '已完成';
+    switch (taskStatusBucketFor({
+        active_workflow: item.active_workflow ?? undefined,
+        has_output: item.has_output,
+    })) {
+        case 'running': return '进行中';
+        case 'paused': return '已暂停';
+        case 'pending': return '待处理';
+        case 'completed': return '已完成';
+        // 还没开始的那几件也在这儿：它们在等，不是在跑。
+        default: return '待处理';
+    }
+}
+
+/**
+ * 任务记录：清单里的每一件事，最近动过的排在前面。
+ *
+ * 隐藏掉的任务不算数 —— 侧边栏看不见它们，板面也不该假装看得见。 */
+export function bubaoTaskRecords(
+    tasks: readonly BubaoCensusRow[] | null | undefined,
+    livePaths?: readonly string[] | null,
+): BubaoTaskRecord[] {
+    const rows = visibleTaskRows([...(tasks || [])] as BubaoCensusRow[]);
+    const records = rows
+        .map((row) => {
+            // The path stays raw: it is the task's own directory, and the
+            // task list opens tasks by that exact path. Normalizing it here
+            // (backslashes become slashes) would hand the opener a path the
+            // task list never knew. Normalized copies are for comparing.
+            const projectPath = String(row.project_path || '').trim();
+            return {
+                name: listedTaskTitle(row) || String(row.name || '').trim() || pathTailName(projectPath),
+                status: bubaoCatalogStatus(row, livePaths || []),
+                projectPath,
+                recency: Date.parse(row.last_activity || '') || 0,
+            };
+        })
+        .filter((record) => record.name || record.projectPath);
+    records.sort((a, b) => b.recency - a.recency);
+    return records;
+}
+
+/**
+ * 现读一次任务清单，拿到完整记录。
+ *
+ * 读不到就抛出去：布宝宁可说读不到，也不报一份假清单。 */
+export async function bubaoTaskRecordsFromBackend(
+    livePaths?: readonly string[] | null,
+    snapshot?: readonly BubaoCensusRow[] | null,
+): Promise<BubaoTaskRecord[]> {
+    const listed = await ListTasks(BUBBAO_CENSUS_TASK_LIMIT);
+    const records = bubaoTaskRecords(listed as unknown as BubaoCensusRow[], livePaths);
+    if (records.length === 0) {
+        const visible = visibleTaskRows([...(snapshot || [])] as BubaoCensusRow[]).length;
+        if (visible > 0) {
+            throw new Error('task list read came back empty while the snapshot still holds tasks');
+        }
+    }
+    return records;
+}
+
+/**
+ * 清单问句认领哪几件：话题对得上的那些。
+ *
+ * 没有话题（「有哪些任务？」）就是全部 —— 问句没指名一类事。 */
+export function bubaoListMatches(
+    records: readonly BubaoTaskRecord[],
+    topic: string,
+): BubaoTaskRecord[] {
+    const trimmed = (topic || '').trim();
+    if (!trimmed) return [...records];
+    return records.filter((record) => stewardListHit(trimmed, record.name));
 }
