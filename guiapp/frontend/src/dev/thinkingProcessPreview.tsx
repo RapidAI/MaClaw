@@ -491,6 +491,34 @@ createRoot(rootEl).render(
             </div>
 
             <div className="tcp-section">
+                <p className="tcp-label">会话 agent：目标 → 思考 → 工具调用 → 汇总（做了啥）</p>
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session',
+                        role: 'assistant',
+                        content: '<!--maclaw-tool:bash-1-->\n\n先在本机做一次连通性和 DNS 实测，再解释原因；同时说明 192.168.1.1 的 root 密码我这边没有存档。',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。先看两边的差异，再实测 TLS。',
+                        toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-settled',
+                        role: 'assistant',
+                        content: '排查完成：路由器 DNS 污染了 chatgpt.com，改用公共 DNS 后恢复。',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。',
+                        toolCalls: [
+                            { id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' },
+                            { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },
+                        ],
+                        resultText: '排查完成：路由器 DNS 污染了 chatgpt.com，改用公共 DNS 后恢复。',
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, false)}
+                </div>
+            </div>
+
+            <div className="tcp-section">
                 <p className="tcp-label">超长思考：头尾都留，中间省略（超过 16000 字显示上限）</p>
                 <div className="tcp-bubble tcp-long">
                     {renderMessage({

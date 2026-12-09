@@ -37,6 +37,7 @@ import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
+import { sessionProcessCounts, sessionProcessPurpose, sessionProcessSummaryText } from "./assistantProcessBlock";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
 import { ChatTaskCard } from "./ChatTaskCard";
@@ -75,6 +76,7 @@ import {
 import { ATTACHMENT_DOC_SHOT_WIDTH } from "./attachmentOpeningPreview";
 import { partitionUserAttachments, UserAttachmentChip } from "./UserAttachmentChip";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
+import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { isSafeKBImageDataURL, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
 
 import { assistantLiveActivityLabel, codingThoughtTextIsBlank, codingTimelineLastThoughtIndex } from "./assistantLiveActivity";
@@ -1979,6 +1981,52 @@ export function renderMessage(
             const lastToolCall = taskRunning ? msg.toolCalls?.[msg.toolCalls.length - 1] : undefined;
             const liveTool = lastToolCall && trailToolCallKeys.has(assistantToolCallKey(lastToolCall)) ? undefined : lastToolCall;
             const summaryText = taskSettled ? completedAssistantSummary(visibleReply.content, msg.resultText) : visibleReply.content;
+            // The body of the turn, computed once. The purpose line above the
+            // thinking and the rows under it read the same segments, so the
+            // reply is never split by two different parsers.
+            const preparedReplyBody = prepareChatBodyForDisplay(
+                formatUnfinishedSlotNotice(summaryText, msg.unfinishedSlot, lang),
+            );
+            const displayedReply = replyBodyForDisplay(msg.id, preparedReplyBody);
+            const rawFormattedContent = displayedReply.audited;
+            // /btw side query results are collapsible to reduce space.
+            // Detection: requestId starts with "btw-" (set by sendBtwMessage)
+            // OR content starts with the backend prefix (fallback for history reload).
+            // Prefer requestId; content may still carry a legacy "/btw result" heading from history.
+            const btwHeadingMatch = rawFormattedContent?.match(
+                /^\*\*\/btw (?:查询结果|query result)\*\*\n\n/u,
+            );
+            const matchedBtwPrefix = btwHeadingMatch?.[0];
+            const isBtwResult = msg.requestId?.startsWith("btw-") || !!matchedBtwPrefix;
+            const formattedContent = displayedReply.visible;
+            // The trail lists a call as a row; the bubble lists it
+            // as a call record. A call the trail already shows is
+            // dropped here, so one tool never appears twice.
+            const bubbleToolCalls = msg.toolCalls?.filter((call) => !trailToolCallKeys.has(assistantToolCallKey(call)));
+            const bodyToolCalls = liveTool || taskSettled ? undefined : bubbleToolCalls;
+            let bodyContent = formattedContent;
+            if (!bodyToolCalls?.length && formattedContent.includes("maclaw-tool:")) {
+                bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();
+            }
+            // The session agent's block: the purpose leads, the thinking and
+            // the tool calls follow it, and the turn closes with what it did.
+            // A coding turn has its own trail (rounds, each with an aggregate
+            // line), so this is the ordinary chat's shape only.
+            const sessionProcess = !collapseReasoningByDefault
+                && !msg.codingTimeline?.length
+                && !!msg.toolCalls?.length;
+            // While the turn runs, the reply is what the model is about to do,
+            // so it leads the block. Once the turn settles the reply is the
+            // answer, and the answer keeps its place under the thinking.
+            const sessionPurpose = sessionProcess && !taskSettled && !isBtwResult
+                ? sessionProcessPurpose(bodyContent, bodyToolCalls)
+                : "";
+            const sessionSummary = sessionProcess
+                ? sessionProcessSummaryText(sessionProcessCounts(msg.toolCalls), lang)
+                : "";
+            // The purpose line shows that sentence; the body must not show it
+            // a second time.
+            let purposeShown = false;
             return (
                 <div key={msg.id} role="group" data-testid={`assistant-chat-ai-${msg.id}`} aria-label={localizeText(lang, "AI assistant message", "AI 助手消息")} className="aamd-msg-ai">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: `0 4px ${CHAT_SPEAKER_LABEL_GAP}px`, color: t.textMuted, fontSize: 11, lineHeight: 1.2 }}><span className="mc-message-avatar mc-message-avatar--assistant" aria-hidden="true">M</span><span>{assistantSpeakerLabel(lang)}</span></span>
@@ -2038,6 +2086,25 @@ export function renderMessage(
                             </span>
                         )}
                         {screenshotBase64 && renderScreenshotPreview(screenshotBase64, msg.localFilePath, t, lang)}
+                        {/* The purpose of the turn leads the block: the model
+                            says what it is about to do, and the thinking and the
+                            tool calls are the work behind that sentence. */}
+                        {sessionPurpose ? (
+                            <div
+                                data-testid="assistant-process-purpose"
+                                style={{
+                                    margin: "0 0 6px",
+                                    color: t.text,
+                                    fontSize: 13,
+                                    fontWeight: 600,
+                                    lineHeight: 1.6,
+                                    whiteSpace: "pre-wrap",
+                                    overflowWrap: "break-word",
+                                }}
+                            >
+                                {renderContentWithCodeBlocks(sessionPurpose, t)}
+                            </div>
+                        ) : null}
                         {/* The thinking panel follows the token stream — open while a
                             round is actively streaming, folded when the stream ends
                             (stream-done fires per LLM round). Live tool steps reuse
@@ -2071,24 +2138,6 @@ export function renderMessage(
                         })()}
                         {liveTool ? <AssistantToolFlipTicker call={liveTool} theme={t} /> : null}
                         {(() => {
-                            // Strip line-leading pictographs once up front so /btw heading match
-                            // works on legacy history that still prefixes decorative marks.
-                            // renderContentWithCodeBlocks re-strips after compact-heading normalize
-                            // (idempotent; that second pass catches "### <pictograph> …").
-                            const preparedReplyBody = prepareChatBodyForDisplay(
-                                formatUnfinishedSlotNotice(summaryText, msg.unfinishedSlot, lang),
-                            );
-                            const displayedReply = replyBodyForDisplay(msg.id, preparedReplyBody);
-                            const rawFormattedContent = displayedReply.audited;
-                            // /btw side query results are collapsible to reduce space.
-                            // Detection: requestId starts with "btw-" (set by sendBtwMessage)
-                            // OR content starts with the backend prefix (fallback for history reload).
-                            // Prefer requestId; content may still carry a legacy "/btw result" heading from history.
-                            const btwHeadingMatch = rawFormattedContent?.match(
-                                /^\*\*\/btw (?:查询结果|query result)\*\*\n\n/u,
-                            );
-                            const matchedBtwPrefix = btwHeadingMatch?.[0];
-                            const isBtwResult = msg.requestId?.startsWith("btw-") || !!matchedBtwPrefix;
                             if (isBtwResult && rawFormattedContent) {
                                 const rawBtwBody = matchedBtwPrefix ? rawFormattedContent.slice(matchedBtwPrefix.length) : rawFormattedContent;
                                 const btwBody = stripAssistantToolCallMarkers(stripRolePrefixForDisplay(rawBtwBody)).trim();
@@ -2108,24 +2157,6 @@ export function renderMessage(
                                     </details>
                                 );
                             }
-                            const formattedContent = displayedReply.visible;
-                            // Use incremental renderer when provided (streaming long messages)
-                            // to avoid O(content.length) full re-parse every 33ms token flush.
-                            // A tool row splits the body, so that shared cache stays unused
-                            // until the reply has no calls. A finished task drops the rows
-                            // and keeps the result summary.
-                            // The strip is the only live tool. It keeps the latest call, then hides when the task settles.
-                            // Anchors stay in the stored transcript. This renderer paints text nodes, so an
-                            // HTML comment is visible. Drop it unless a row is actually placed from it.
-                            // The trail lists a call as a row; the bubble lists it
-                            // as a call record. A call the trail already shows is
-                            // dropped here, so one tool never appears twice.
-                            const bubbleToolCalls = msg.toolCalls?.filter((call) => !trailToolCallKeys.has(assistantToolCallKey(call)));
-                            const toolCalls = liveTool || taskSettled ? undefined : bubbleToolCalls;
-                            let bodyContent = formattedContent;
-                            if (!toolCalls?.length && formattedContent.includes("maclaw-tool:")) {
-                                bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();
-                            }
                             return (
                             <>
                             {taskSettled && (
@@ -2139,11 +2170,17 @@ export function renderMessage(
                                         : localizeText(lang, "Completed", "已完成", "已完成")}
                                 </div>
                             )}
-                            {renderAssistantBodyWithToolCalls(bodyContent, toolCalls, t, (segment, isTail) => {
+                            {renderAssistantBodyWithToolCalls(bodyContent, bodyToolCalls, t, (segment, isTail) => {
+                                // The purpose line above the thinking already shows
+                                // this sentence; the body shows the rest.
+                                if (!purposeShown && sessionPurpose && segment.trim() === sessionPurpose) {
+                                    purposeShown = true;
+                                    return null;
+                                }
                                 // The incremental cache is keyed to one growing string. A tool
                                 // row splits that string, so a slice would reuse frozen paragraphs
                                 // from the wrong half of the reply.
-                                if (isTail && incrementalContentRenderer && !toolCalls?.length && segment) {
+                                if (isTail && incrementalContentRenderer && !bodyToolCalls?.length && segment) {
                                     return incrementalContentRenderer(segment);
                                 }
                                 return renderContentWithCodeBlocks(segment, t);
@@ -2151,6 +2188,27 @@ export function renderMessage(
                             </>
                             );
                         })()}
+                        {/* What the turn did. It closes the block, the way the
+                            coding trail's aggregate line closes a round. */}
+                        {sessionSummary ? (
+                            <div
+                                data-testid="assistant-process-summary"
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                    margin: "6px 0 2px",
+                                    color: t.textMuted,
+                                    fontSize: 12,
+                                    lineHeight: 1.6,
+                                }}
+                            >
+                                <span aria-hidden="true" style={{ display: "inline-flex", flex: "0 0 auto" }}>
+                                    <CodingAgentProcessIcon kind="brain" />
+                                </span>
+                                <span>{sessionSummary}</span>
+                            </div>
+                        ) : null}
                         {msg.confirmation && renderConfirmationCard(confirmationCardDeps, msg.confirmation, msg.actions, executeAction, t, lang)}
                         {msg.unfinishedSlot && renderUnfinishedSlotCard(msg.unfinishedSlot, executeAction, t, lang)}
                         {msg.recoverableSession && renderRecoverableSessionCard(msg.recoverableSession, executeAction, t, lang)}
