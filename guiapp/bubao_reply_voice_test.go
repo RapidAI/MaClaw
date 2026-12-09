@@ -107,6 +107,38 @@ func TestBubaoReplyProblemCatchesThePromiseShape(t *testing.T) {
 	}
 }
 
+// 回报动作不止「告诉你」这一种说法：同步、回话、喊你、通知、跟你讲、回你
+// —— 都是同一个骨架。漏一种说法就漏一句模板。
+func TestBubaoReplyProblemCatchesEveryReportBackVerb(t *testing.T) {
+	const promise = "像在许诺将来再回报，换成说结果会落在哪儿"
+	for _, text := range []string{
+		"这个任务跑完我跟你同步一声。",
+		"这个任务跑完了给你回话。",
+		"这个任务搞完了喊你一声。",
+		"这个任务有结果了我通知你。",
+		"这个任务好了我跟你讲。",
+		"这个任务稍后回你。",
+		"这个任务完成后我讲给你听。",
+	} {
+		if got := bubaoReplyProblem(text, "zh-Hans", nil); got != promise {
+			t.Fatalf("a promise in another wording must be reported: %q -> %q", text, got)
+		}
+	}
+}
+
+// 已经发生过的事不是将来时：「这个任务已经跑完了，结果我发给你」说的是过去，
+// 不是许诺将来再回报。
+func TestBubaoReplyProblemLetsAPastFactThrough(t *testing.T) {
+	for _, text := range []string{
+		"这个任务已经跑完了，结果我发给你。",
+		"任务已经建好了，每十分钟给你汇报一次状态。",
+	} {
+		if got := bubaoReplyProblem(text, "zh-Hans", nil); got != "" {
+			t.Fatalf("a fact that already happened must pass: %q -> %q", text, got)
+		}
+	}
+}
+
 // 有落点的话不算许诺：说清结果会出现在哪儿，是回话，不是空话。
 func TestBubaoReplyProblemLetsALandingThrough(t *testing.T) {
 	for _, text := range []string{

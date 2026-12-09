@@ -75,8 +75,10 @@ var bubaoReplyStockPhrases = []string{
 // work, and they say 「你」.
 var bubaoReplyPromiseVerbs = []string{
 	"告诉你", "告訴你",
-	"回给你", "回給你",
-	"跟你说", "跟您说", "跟你說", "跟您說",
+	"回你", "回给你", "回給你",
+	"跟你说", "跟您说", "跟你說", "跟您說", "跟你讲", "跟你講", "讲给你", "講給你",
+	"通知你", "通知您", "同步给你", "同步給你", "跟你同步", "喊你",
+	"回话", "回話",
 	"汇报", "匯報",
 }
 
@@ -84,8 +86,10 @@ var bubaoReplyPromiseVerbs = []string{
 // 「告诉你」 is a fact, not a promise.
 var bubaoReplyPromiseFutures = []string{
 	"查完", "做完", "跑完", "写完", "寫完", "弄完", "搞完", "整完",
-	"结果出来", "結果出來", "结果一出来", "有结果", "有結果",
+	"完成", "好了",
+	"结果出来", "結果出來", "结果一出来", "出结果", "出結果", "有结果", "有結果",
 	"完了", "结束", "結束", "稍后", "稍後", "等会儿", "等會兒", "待会儿", "待會兒",
+	"一会儿", "一會兒", "过会儿", "過會兒", "到时候", "到時候",
 	"回头", "回頭", "马上", "馬上", "立刻", "会", "會",
 }
 
@@ -167,6 +171,9 @@ func bubaoReplyIsStock(text string, required []string) bool {
 // the rest of the sentence may be perfectly good. A reply that names where
 // the result lands (「做完告诉你文件放在哪儿」) is telling the operator
 // something, and it passes.
+//
+// The marker has to be a future: 「已经跑完了」 is what happened, so the
+// rule looks at the clause and skips the markers a 已经 took past.
 func bubaoReplyIsPromise(text string, required []string) bool {
 	clause := bubaoReplyClosingClause(text)
 	if clause == "" {
@@ -181,7 +188,7 @@ func bubaoReplyIsPromise(text string, required []string) bool {
 	// The future marker may sit in another clause: a promise is often split
 	// in two (「等这个任务跑完，结果我告诉你」). Only the report-back verb
 	// has to be in the closing clause — that is where the promise hides.
-	if !bubaoReplyHasAny(text, bubaoReplyPromiseFutures) {
+	if !bubaoReplyHasFuture(text) {
 		return false
 	}
 	for _, verb := range bubaoReplyPromiseVerbs {
@@ -196,22 +203,52 @@ func bubaoReplyIsPromise(text string, required []string) bool {
 	return false
 }
 
-// bubaoReplyClosingClause is the last clause of a sentence: the part after
-// the last comma or full stop.
-func bubaoReplyClosingClause(text string) string {
-	clauses := strings.FieldsFunc(text, func(r rune) bool {
+// bubaoReplyClauses splits a reply into clauses: the parts a comma or a
+// full stop separates.
+func bubaoReplyClauses(text string) []string {
+	parts := strings.FieldsFunc(text, func(r rune) bool {
 		switch r {
 		case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '、':
 			return true
 		}
 		return false
 	})
-	for i := len(clauses) - 1; i >= 0; i-- {
-		if clause := strings.TrimSpace(clauses[i]); clause != "" {
-			return clause
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
 		}
 	}
-	return ""
+	return out
+}
+
+// bubaoReplyClosingClause is the last clause of a sentence: the part after
+// the last comma or full stop.
+func bubaoReplyClosingClause(text string) string {
+	clauses := bubaoReplyClauses(text)
+	if len(clauses) == 0 {
+		return ""
+	}
+	return clauses[len(clauses)-1]
+}
+
+// bubaoReplyHasFuture reports whether the reply promises something that has
+// not happened yet.
+//
+// A marker inside a clause that already says 已经 is a fact, not a future:
+// 「任务已经跑完了，结果我告诉你」 says what happened, and it must not turn
+// into a promise to report back. The marker may sit in any clause — a
+// promise is often split in two (「等这个任务跑完，结果我告诉你」).
+func bubaoReplyHasFuture(text string) bool {
+	for _, clause := range bubaoReplyClauses(text) {
+		if strings.Contains(clause, "已经") || strings.Contains(clause, "已經") {
+			continue
+		}
+		if bubaoReplyHasAny(clause, bubaoReplyPromiseFutures) {
+			return true
+		}
+	}
+	return false
 }
 
 // bubaoReplyHasAny reports whether the text carries one of the words.
