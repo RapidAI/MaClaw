@@ -45,6 +45,11 @@ build/deploy/stage/
 build/deploy/*.exe
 build/deploy/maclawsrv
 build/deploy/maclaw-hub
+# The deploy sync also drops arch-suffixed binaries (maclaw-hub-linux-amd64
+# landed as a 99MB tracked blob on 2026-12-09); keep every arch variant out.
+build/deploy/maclaw-hub-*
+build/deploy/maclawsrv-*
+build/deploy/desktopd-*
 build/deploy/desktopd
 build/deploy_last.log
 build/windows/*.tmp
