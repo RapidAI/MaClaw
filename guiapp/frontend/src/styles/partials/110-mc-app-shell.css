@@ -2397,6 +2397,58 @@
     margin-left: 4px;
     opacity: 0.7;
 }
+/* 任务记录行的三个动作：重命名、暂停、删除。它们是行的兄弟节点 —— 行本体
+   是一个 button，里面不能再放 button —— 排在行右侧，图标按钮跟排期行
+   同一套。 */
+.bubao-record__actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 2px;
+}
+.bubao-record__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+}
+.bubao-record__btn:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-record__btn:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-record__btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.bubao-record__btn--danger:hover {
+    color: var(--theme-danger, #dc1f25);
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+}
+/* 行内改名：整行换成一个输入框，Enter 保存，Esc 取消。 */
+.bubao-record__rename {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--theme-primary, #2e75cb);
+    border-radius: var(--radius-md, 8px);
+    background: var(--theme-surface, #fff);
+    color: inherit;
+    font-family: inherit;
+    font-size: inherit;
+}
+.bubao-record__rename:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
 /* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
    依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
    点击目标，动作就是两个图标按钮。 */
@@ -2486,6 +2538,8 @@
     .bubao-board { padding: 12px; }
     /* 220px 的板装不下整行：下次执行只在宽板展示，行仍带 data-next 供测试。 */
     .bubao-sched__next { display: none; }
+    /* 记录行也一样：先舍「几分钟前」，名字和三个动作留下」 */
+    .bubao-board__record-list .bubao-task__ago { display: none; }
 }
 [data-ai-theme='dark'] .bubao-confirm__card {
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);

@@ -765,9 +765,26 @@
   里的**每一件**（`bubaoTaskRecords`），一行一件，点一行打开那个任务。状态词
   跟侧边栏任务列表同一套口径（`bubaoCatalogStatus` → `taskStatusBucketFor`）：
   布宝报一个状态、界面显示另一个状态，用户先信界面那一个。
+- **任务记录行的三个动作**（重命名 / 暂停 / 删除）：动作落在真实的任务目录上，
+  走侧边栏同一套后端能力（`bubaoTaskActions.ts` → `RenameTask` /
+  `BubaoStopTask` + `CancelAIAssistantSessionForSession` / `DeleteTask`），
+  板面不另造一套「板面专属的删除」。
+  - **重命名**是行内输入框：Enter / 失焦保存，Esc 取消；**空名＝恢复自动名**
+    （后端 `RenameTask` 收到空串就撤掉自定义名）。后端返回的名字才是权威，
+    清单刷新后行上自己改过来。
+  - **暂停只给「进行中」的行**：停掉这一件正在跑的事（MCP 轮次与助手会话
+    那一轮，两处都停、任一处失败不挡另一处），**任务和产出物都留着**，点开
+    可以再接着做。停完之后行上的状态词由后端说了算，界面不替它写死。
+  - **删除要过确认框**（danger）：托管任务目录是整目录删的（后端
+    `DeleteTask` → `os.RemoveAll`），**里面的产出物一起没，撤不回来** ——
+    确认文案必须说清这一点，不能只写「确定删除吗」。
+  - 没有任务目录的记录（只有名字）动不了：三个动作都不渲染。
+  - 动作按钮是行的**兄弟节点**（行本体是 `<button class="bubao-task">`，
+    里面不能再放 button），视觉复用排期行的图标按钮。
 - 测试：`bubaoTaskList.test.ts`（问结果、问清单都不建任务；剥话题；清单答复）、
   `bubaoBoard.test.tsx`（板面多出「任务记录」段，点一行打开那个任务）、
-  `guiapp/bubao_route_test.go`（`status_list` 不开任务）。
+  `bubaoRecordActions.test.tsx`（记录行的三个动作：改名保存/取消、暂停停两处、
+  删除先过确认框）、`guiapp/bubao_route_test.go`（`status_list` 不开任务）。
 
 ## 布宝的回话：不能是模板 (guiapp)
 
