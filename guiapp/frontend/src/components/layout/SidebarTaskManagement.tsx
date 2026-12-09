@@ -5210,6 +5210,9 @@ export const SidebarTaskManagement = ({
                 // Remote tasks open on the shared remote surface, not an
                 // assistant tab — retire the new-task cover like a tab switch.
                 dismissNewTaskCover();
+                // 布宝工作台的盖子同样不认远端面（不激活页签）：点远端任务
+                // 时盖子要让位，否则会话开在盖子底下 —— 「点了没反应」。
+                dismissBubaoCover();
                 remoteRef.current.openTask(task.project_path);
             }
             return;
@@ -5219,6 +5222,11 @@ export const SidebarTaskManagement = ({
         // The click that leaves the field is the same gesture. The path state
         // is still set until the blur's render, so focus decides, not that state.
         if (renameFieldHasFocus() || removingTaskPaths.has(task.project_path)) return;
+        // 用户点了任务行：布宝工作台的盖子让位，任务才看得见（开好的
+        // 任务走 App 的 resumeTask/activateTaskInstance，盖子在那儿也会收，
+        // 这里先收一次是为了不等后端那几秒）。助手还没就绪时点了是空操作
+        // （onTaskSwitchBlocked），那种时候别把工作台收掉。
+        if (assistantReady) dismissBubaoCover();
         const open = isTaskInstanceOpen(task);
         const bucket = taskStatusBucketFor(task);
         const liveRunning = isLiveRunningRow(task);
@@ -5257,6 +5265,7 @@ export const SidebarTaskManagement = ({
         if (remoteRef.current.selected) {
             if (remoteRef.current.selected.online !== false) {
                 dismissNewTaskCover();
+                dismissBubaoCover();
                 remoteRef.current.openTask(task.project_path);
             }
             return;
@@ -5278,6 +5287,8 @@ export const SidebarTaskManagement = ({
             onTaskSwitchBlocked?.();
             return;
         }
+        // 双击/回车开任务：盖子先让位，别等后端那几秒。
+        dismissBubaoCover();
         openingTaskPathRef.current = projectPath;
         recentTaskOpenRef.current = { path: projectPath, at: Date.now() };
         setOpeningTaskPath(projectPath);

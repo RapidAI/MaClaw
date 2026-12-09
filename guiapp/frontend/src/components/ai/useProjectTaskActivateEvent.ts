@@ -3,6 +3,7 @@ import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { cloudWorkspaceIdFromPath } from "./codingTaskMode";
 import { logAIPanelDiagnostic, normalizeProjectSessionPath } from "./aiAssistantPanelSessionUtils";
+import { dismissBubaoCover } from "../layout/bubaoCover";
 import type { AITab } from "./AITabTypes";
 
 /**
@@ -19,7 +20,12 @@ export function useProjectTaskActivateEvent(opts: {
             const detail = typeof payload === "string" ? { projectPath: payload } : payload || {};
             if (detail.local) {
                 const localTab = getTabs().find(t => t.type === "local");
-                if (localTab) activateTab(localTab.id);
+                if (localTab) {
+                    // 用户点了任务（只切焦点那条）：布宝工作台的盖子要让位，
+                    // 否则焦点切过去了、盖子还压着，用户看到的是「点了没反应」。
+                    dismissBubaoCover();
+                    activateTab(localTab.id);
+                }
                 return;
             }
             const expertId = String(detail.expertId || "").trim();
@@ -50,7 +56,12 @@ export function useProjectTaskActivateEvent(opts: {
                     .filter(Boolean)
                     .slice(0, 20),
             });
-            if (tab) activateTab(tab.id);
+            if (tab) {
+                // 找到要切过去的页签了：盖子让位。没找到（activate_miss）
+                // 就别收盖子 —— 收了也开不出东西，用户只看到工作台凭空没了。
+                dismissBubaoCover();
+                activateTab(tab.id);
+            }
         });
         return () => {
             if (typeof offActivate === "function") offActivate();

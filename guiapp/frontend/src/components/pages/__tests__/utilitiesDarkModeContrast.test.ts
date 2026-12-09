@@ -81,7 +81,7 @@ describe('dark-mode button/card text contrast', () => {
     it('industry expert install actions follow the active primary text token', () => {
         const css = readCss('components/pages/UtilitiesPage.css');
         expect(anyBody(css, '.utilities-expert-card__industry-install', (body) =>
-            /color\s*:\s*var\(\s*--theme-on-primary\b/.test(body),
+            /color\s*:\s*var\(\s*--mc-btn-primary-ink\b/.test(body),
         )).toBe(true);
     });
 

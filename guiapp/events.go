@@ -135,4 +135,11 @@ const (
 	// The backend watcher emits it independently of the workbench window, so
 	// a task that finishes while the workbench is closed is still reported.
 	EventBubaoTaskStatus = "bubao:task-status"
+
+	// EventBubaoProfileBriefing carries the card 布宝 made at startup: the
+	// read of the operator's projects and the things it proposes out of it.
+	// The backend posts it whether or not the workbench is open, so a card
+	// that arrives while the cover is closed still waits for the operator.
+	// Payload: a BubaoProfileBriefing (key, profile, greeting, suggestions).
+	EventBubaoProfileBriefing = "bubao:profile-briefing"
 )

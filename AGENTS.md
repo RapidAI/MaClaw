@@ -913,6 +913,42 @@
   认得罐头话、同一句不许说两遍）、`guiapp/frontend/src/components/layout/__tests__/
   bubaoReplyVoice.test.ts`（宿主句点名、不同的活说不同的话、排期点名）。
 
+2026-12-10 的第二次截图事故：**同一类毛病换了个形状**。用户先指出被蓝线标出的
+那句「成都天气这个任务我这就去查，把眼下的气温和下雨情况摸清楚，查完直接回给你。」，
+随后又指出**它前面**还有一句「这就建个任务去查北京天气，结果一出来我就给您汇报。」
+两句是同一个骨架。模型改写出的话过了 12-08 的**每一道**守门：不在罐头短语表里、
+点了名、用的是「你」、也不是刚说过的那句。但它读起来还是一张填好的表 —— 布宝把
+自己写成「要去干活的人」，收尾是一句**许诺**（查完回给你／结果出来我汇报），而不
+是结果会落在哪儿。12-08 的守门是**字面短语表**：罐头话逐条点名，罐头句换个说法
+就漏。
+
+- **许诺句式要按结构判，不能按词判**（`guiapp/bubao_reply.go` 的
+  `bubaoReplyIsPromise`）：许诺要凑齐两样才算 —— 一句**将来时**（查完/做完/结果
+  出来/稍后/回头…，`bubaoReplyPromiseFutures`，**整句里找**：将来时可以待在
+  另一个分句，「等这个任务跑完，结果我告诉你」同样是许诺）加一个**回报动作**
+  （告诉你/回给你/跟你说/跟您说/汇报…，`bubaoReplyPromiseVerbs`，**只认收尾那
+  一句** `bubaoReplyClosingClause`：许诺藏在最后那一句）。缺一样都不算 —— 只说
+  「查完了」是活儿，只说「我告诉你」是通知，两样凑齐才是许诺。
+- **有落点就不是许诺**（`bubaoReplyPromiseLandings`，**整句里找**）：「做完告诉你
+  文件放在哪儿」「跑完把温度和降水贴在这儿给你看」「文件放在桌面，查完告诉你」说的
+  是结果**在哪儿**，是回话不是空话，放行。这是这一条的分界线，不是「承诺」两个字。
+- **这条守门的已知边界**（记下来，别当成万能的）：它认的是回报动作的**名单**。
+  名单外的说法（「跑完后我把结果发给你」）判不出来 —— 那种句子也点了名要说的事，
+  只是把回报动作换了词。要收口得靠提示词，不是靠再往名单里堆词。
+- **习惯句也会被点名一次**：「这个任务每天会向你汇报一次用量」跟 12-08 那句「每
+  10分钟向你汇报一次状态」是同一张表。它被点名不是被拦死 —— 守门是「可以再问
+  一次」的问题，模型换一句就过，换不出来才留宿主句。
+- **守门是「可以再问一次」的问题，不是硬拦**：命中就让模型按
+  `bubaoReplyNudge` 点名的那一点改一遍；还不合格这一轮就留宿主句（宿主句不受
+  守门约束，它本来就点名了那件事）。
+- **提示词不能教这个句式**（`guiapp/bubaoReplySystemPrompt`）：旧的一行「说
+  清楚接下来会发生什么：…做完用户会在哪儿看到结果」在教「我会去做…然后告诉你」，
+  模型照着这个骨架回。现在改成讲**这件活现在是什么样**、结果**落在哪儿**，并点
+  名禁用「查完我告诉你」「回头我给你」。**提示词里不能留下可以照抄的句式**这条
+  规矩仍然成立。
+- 测试：`guiapp/bubao_reply_voice_test.go`（许诺句式被认出来、有落点的话放行、
+  用户自己写的许诺事实优先、提示词禁用许诺句式）。
+
 ## MBot 的回话：短问句是问，不是活 (guiapp + hub + corelib)
 
 2026-12-08 的截图事故：用户问「可以了吗？」（问的是 Bot 6 正在跑的京东买牛奶），
@@ -1117,6 +1153,38 @@ router 才跟人说话）。
   回归测试：`bubaoWorkbench.test.tsx` 的「retires the cover when a sidebar
   cloud row opens underneath」（任务栏的云端列表读 `window.go` 绑定，不走
   模块 mock 的 `ListCloudAgents`）。
+- **启动默认那一顶盖子不因被动页签恢复而退场（2026-12-10）**：盖子挂在 AI
+  面板上（`BubaoWorkbenchHost`，App.tsx 用 `defaultOpen` 挂载），启动默认
+  就是布宝工作台。但面板自己会把上次那个任务页签恢复成当前页签
+  （`useAITabManager` 从 localStorage 的 `ai_assistant_active_tab_id` 取，
+  再与后端页签索引合并），页签身份（`activeTabKey`）随之变化 —— 那是启动
+  的被动恢复，不是用户点了任务。盖子照老规矩退场，用户看到的就是某个
+  任务的 agent 界面（「启动随机弹一个任务的界面」）。
+  修法是给盖子分「来路」：`BubaoWorkbenchHost` 记 `coverOrigin`
+  （`'startup'` = 挂载即开的那一顶，`'user'` = 侧边栏按钮/归家按钮打开
+  的），只有 `'user'` 那一顶才按 `activeTabKey` 变化退场
+  （`BubaoWorkbench` 的 `retireOnTabChange`）。来路在一顶盖子的生命周期
+  里定死：启动那一顶中途点侧边栏按钮也不改判（用户本来就要看工作台）。
+  启动那一顶的退场改跟用户手势走 —— 点任务必须能切到那个任务：
+  - 本地任务行：`SidebarTaskManagement.handleTaskRowClick` 调
+    `dismissBubaoCover()`（点一个已经开着的任务走 `activateTask`，
+    也一样收；双击/回车走 `handleTaskDoubleClick`）。**助手还没就绪
+    （`assistantReady` 为假）时点了是空操作**（`onTaskSwitchBlocked`），
+    那种时候不收盖子 —— 白白把工作台收掉；
+  - 远端任务行（开在共享远端面，不激活页签）：同一条；
+  - 云端行：早就有（`openCloudRow`）；
+  - 面板侧总闸：`usePendingAssistantTabOpen`（任务页签要开的那条：新建
+    向导、归家、板面行、IM 里建出来的任务；后台启动 `keepCover` 不抢
+    用户的场，盖子留着）与 `useProjectTaskActivateEvent`（只切焦点那条：
+    点一个已经开着的任务）。这两个钩子在面板里，不在 App.tsx ——
+    App.tsx 有 7750 行的硬上限，别把接线塞回去。
+  回归测试：`bubaoWorkbench.test.tsx` 的「keeps the startup default cover
+  when the panel restores the last task tab」与「retires the startup cover
+  when the operator clicks a task row」；面板侧那两处让位在
+  `components/ai/__tests__/bubaoCoverDismiss.test.tsx`；启动恢复那一半
+  （面板把上次那个任务页签恢复成当前页签）在 `useAITabManager.test.ts` 的
+  「restores the persisted active project tab as the active tab at startup」
+  —— 这三条一起才是「启动即工作台」的完整契约。
 
 ## 布宝工作台的结果要看得见：别停在折叠线以下 (guiapp)
 

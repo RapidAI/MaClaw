@@ -1064,15 +1064,15 @@
 }
 
 .deep-crawl-button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .deep-crawl-button--primary:hover:not(:disabled) {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .deep-crawl-button--danger {
@@ -2275,14 +2275,14 @@
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-secondary {
@@ -2383,17 +2383,17 @@
 .main-container[data-ai-theme='dark'] .btn-primary,
 .main-container[data-ai-theme='dark'] .btn-launch,
 .main-container[data-ai-theme='dark'] .model-btn.selected {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: none;
 }
 
 .main-container[data-ai-theme='dark'] .btn-primary:hover,
 .main-container[data-ai-theme='dark'] .btn-launch:hover,
 .main-container[data-ai-theme='dark'] .model-btn.selected:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 /* Dark mode: generic editors / inputs / selects / textareas */
@@ -2624,14 +2624,14 @@
 }
 
 .global-action-bar[data-ai-theme='dark'] .btn-launch {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: none;
 }
 
 .global-action-bar[data-ai-theme='dark'] .btn-launch:hover {
-    background: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .global-action-bar[data-ai-theme='dark'] select option {
@@ -2645,8 +2645,8 @@
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-tool-name {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-segmented {
@@ -2663,9 +2663,9 @@
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-segmented button.is-active {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 30%, transparent);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    box-shadow: 0 2px 8px -3px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-check {
@@ -2933,14 +2933,14 @@
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-secondary {
@@ -3312,14 +3312,14 @@
 }
 
 .custom-dialog__footer .btn-primary {
-    background: var(--theme-primary);
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
 }
 
 .custom-dialog__footer .btn-primary:hover {
-    background: var(--theme-primary-strong);
-    color: #fff;
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }
@@ -3341,30 +3341,30 @@
    The extra .custom-dialog-backdrop class makes this (0,5,0). */
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger,
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger:hover {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
     filter: none;
 }
 
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary,
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary:hover {
-    color: #fff;
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary {
-    background: #2e75cb;
+    background: var(--mc-btn-primary-bg);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary:hover {
-    background: #1e6bc5;
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__mark--info {
@@ -3660,13 +3660,13 @@
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 .ndet-invite-accept {
-  border: 1px solid color-mix(in srgb, var(--theme-primary) 58%, var(--theme-border));
-  background: var(--theme-primary-soft);
-  color: var(--theme-primary-strong);
+  border: 1px solid var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .ndet-invite-accept:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
-  border-color: var(--theme-primary);
+  background: var(--mc-btn-primary-bg-hover);
+  border-color: var(--mc-btn-primary-border);
 }
 .ndet-invite-decline {
   border: 1px solid var(--theme-border);

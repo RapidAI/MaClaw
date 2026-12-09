@@ -515,8 +515,8 @@
 .web-search-config__human-assist { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--theme-border); }
 .web-search-config__footer { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 40px; }
 .web-search-config__footer span { color: var(--theme-success, var(--theme-primary-strong)); font-size: .8125rem; }
-.web-search-config__save { min-height: 40px; padding: 8px 15px; border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary, #ffffff); font-size: .875rem; font-weight: 600; }
-.web-search-config__save:hover:not(:disabled) { filter: brightness(.96); }
+.web-search-config__save { min-height: 40px; padding: 8px 15px; border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); font-size: .875rem; font-weight: 600; }
+.web-search-config__save:hover:not(:disabled) { background: var(--mc-btn-primary-bg-hover); }
 .web-search-config__error { padding: 10px 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--theme-danger) 8%, var(--theme-surface)); color: var(--theme-danger); font-size: .875rem; line-height: 1.45; }
 .web-search-config__load-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--theme-danger) 8%, var(--theme-surface)); color: var(--theme-danger); font-size: .875rem; line-height: 1.45; }
 .web-search-config__load-error p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -1164,8 +1164,8 @@
 .usage-display__button {
     padding: 3px 10px;
     border: 0;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .usage-display__button:disabled {
@@ -1330,13 +1330,13 @@
 }
 
 .token-usage-trend__grain.is-active {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
-/* Selected grain uses on-primary on a darkened primary fill. Fluent primary
-   under white is about 4.6:1; mixing 75% toward black clears 5:1. */
+/* Selected grain wears the shared pale primary fill; the ink mixes the
+   accent toward --theme-text-primary so it clears 4.5:1 in every scheme. */
 .settings-content.settings-panel button.token-usage-trend__grain {
     min-height: 26px;
     padding: 2px 9px;
@@ -1345,15 +1345,10 @@
 }
 
 .settings-content.settings-panel button.token-usage-trend__grain.is-active {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     font-weight: 700;
-}
-
-#App:not([data-ai-theme='dark']) .settings-content.settings-panel button.token-usage-trend__grain.is-active {
-    border-color: color-mix(in srgb, var(--theme-primary) 75%, #000);
-    background: color-mix(in srgb, var(--theme-primary) 75%, #000);
 }
 
 .token-usage-trend__sum,
@@ -1645,8 +1640,8 @@
 }
 
 .prog-tools__mode-btn[data-active="true"] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary) 30%, transparent);
 }
 
@@ -1910,8 +1905,8 @@
 }
 
 .prog-tools__kb-tab[data-active="true"] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .prog-tools__kb-search {

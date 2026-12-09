@@ -22249,12 +22249,187 @@ export namespace tool {
 		return a;
 	}
 	}
+	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
+	export class BubaoProfileBriefing {
+	    key: string;
+	    profile: BubaoUserProfile;
+	    greeting: string;
+	    suggestions: Array<BubaoProfileSuggestion>;
+	    source: string;
+	    generated_at: string;
+	    picked?: string;
+	    skipped?: boolean;
+	    static createFrom(source: any = {}) {
+	        return new BubaoProfileBriefing(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.profile = this.convertValues(source["profile"], BubaoUserProfile);
+	        this.greeting = source["greeting"];
+	        this.suggestions = this.convertValues(source["suggestions"], BubaoProfileSuggestion);
+	        this.source = source["source"];
+	        this.generated_at = source["generated_at"];
+	        this.picked = source["picked"];
+	        this.skipped = source["skipped"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+			if (!a) {
+				return a;
+			}
+			if (a.slice && a.map) {
+				return (a as any[]).map(elem => this.convertValues(elem, classs));
+			} else if ("object" === typeof a) {
+				if (asMap) {
+					for (const key of Object.keys(a)) {
+						a[key] = new classs(a[key]);
+					}
+					return a;
+				}
+				return new classs(a);
+			}
+			return a;
+		}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoUserProfile.
+	export class BubaoUserProfile {
+	    project_count: number;
+	    projects: Array<BubaoProfileProject>;
+	    focus?: string;
+	    threads?: Array<string>;
+	    stalled?: Array<string>;
+	    habits?: Array<string>;
+	    tendency?: string;
+	    facts?: Array<string>;
+	    static createFrom(source: any = {}) {
+	        return new BubaoUserProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project_count = source["project_count"];
+	        this.projects = this.convertValues(source["projects"], BubaoProfileProject);
+	        this.focus = source["focus"];
+	        this.threads = source["threads"];
+	        this.stalled = source["stalled"];
+	        this.habits = source["habits"];
+	        this.tendency = source["tendency"];
+	        this.facts = source["facts"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+			if (!a) {
+				return a;
+			}
+			if (a.slice && a.map) {
+				return (a as any[]).map(elem => this.convertValues(elem, classs));
+			} else if ("object" === typeof a) {
+				if (asMap) {
+					for (const key of Object.keys(a)) {
+						a[key] = new classs(a[key]);
+					}
+					return a;
+				}
+				return new classs(a);
+			}
+			return a;
+		}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileProject.
+	export class BubaoProfileProject {
+	    name: string;
+	    path: string;
+	    kind?: string;
+	    tags?: Array<string>;
+	    artifacts?: Array<string>;
+	    last_activity?: string;
+	    entry_count?: number;
+	    has_output?: boolean;
+	    stale?: boolean;
+	    static createFrom(source: any = {}) {
+	        return new BubaoProfileProject(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.kind = source["kind"];
+	        this.tags = source["tags"];
+	        this.artifacts = source["artifacts"];
+	        this.last_activity = source["last_activity"];
+	        this.entry_count = source["entry_count"];
+	        this.has_output = source["has_output"];
+	        this.stale = source["stale"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+			if (!a) {
+				return a;
+			}
+			if (a.slice && a.map) {
+				return (a as any[]).map(elem => this.convertValues(elem, classs));
+			} else if ("object" === typeof a) {
+				if (asMap) {
+					for (const key of Object.keys(a)) {
+						a[key] = new classs(a[key]);
+					}
+					return a;
+				}
+				return new classs(a);
+			}
+			return a;
+		}
+	}
+	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileSuggestion.
+	export class BubaoProfileSuggestion {
+	    title: string;
+	    why: string;
+	    prompt: string;
+	    project_path?: string;
+	    project_name?: string;
+	    mode?: string;
+	    static createFrom(source: any = {}) {
+	        return new BubaoProfileSuggestion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.why = source["why"];
+	        this.prompt = source["prompt"];
+	        this.project_path = source["project_path"];
+	        this.project_name = source["project_name"];
+	        this.mode = source["mode"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+			if (!a) {
+				return a;
+			}
+			if (a.slice && a.map) {
+				return (a as any[]).map(elem => this.convertValues(elem, classs));
+			} else if ("object" === typeof a) {
+				if (asMap) {
+					for (const key of Object.keys(a)) {
+						a[key] = new classs(a[key]);
+					}
+					return a;
+				}
+				return new classs(a);
+			}
+			return a;
+		}
+	}
 	// MANUAL SYNC: mirrors guiapp/bubao_chat_state.go BubaoChatMessageRow.
 	export class BubaoChatMessageRow {
 	    id: number;
 	    role: string;
 	    text: string;
 	    report?: BubaoChatReportRow;
+	    briefing?: BubaoProfileBriefing;
 	
 	    static createFrom(source: any = {}) {
 	        return new BubaoChatMessageRow(source);
@@ -22266,6 +22441,7 @@ export namespace tool {
 	        this.role = source["role"];
 	        this.text = source["text"];
 	        this.report = this.convertValues(source["report"], BubaoChatReportRow);
+	        this.briefing = this.convertValues(source["briefing"], BubaoProfileBriefing);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

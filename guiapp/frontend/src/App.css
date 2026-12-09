@@ -136,6 +136,26 @@
     --theme-text-tertiary: color-mix(in srgb, var(--theme-text-muted) 72%, var(--theme-surface));
     --theme-switch-track-off: color-mix(in srgb, var(--theme-text-muted) 42%, var(--theme-surface));
     --theme-control-well: color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface));
+    /*
+     * Pale house style for every solid-fill button (primary / danger /
+     * success): a tinted panel, a hairline accent border and a tinted-ink
+     * label. The ink mixes the accent toward --theme-text-primary so every
+     * scheme keeps >= 4.5:1 on its own fill: DARK/classic's
+     * --theme-primary-strong is darker than its --theme-primary, and the
+     * light schemes' raw accent drops under 4.5:1 on --theme-surface-muted.
+     */
+    --mc-btn-primary-bg: var(--theme-primary-soft);
+    --mc-btn-primary-ink: color-mix(in srgb, var(--theme-primary-strong) 55%, var(--theme-text-primary));
+    --mc-btn-primary-border: color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border));
+    --mc-btn-primary-bg-hover: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
+    --mc-btn-danger-bg: var(--theme-danger-bg);
+    --mc-btn-danger-ink: color-mix(in srgb, var(--theme-danger) 55%, var(--theme-text-primary));
+    --mc-btn-danger-border: color-mix(in srgb, var(--theme-danger) 32%, var(--theme-border));
+    --mc-btn-danger-bg-hover: color-mix(in srgb, var(--theme-danger) 16%, var(--theme-surface));
+    --mc-btn-success-bg: var(--theme-success-bg);
+    --mc-btn-success-ink: color-mix(in srgb, var(--theme-success) 55%, var(--theme-text-primary));
+    --mc-btn-success-border: color-mix(in srgb, var(--theme-success) 32%, var(--theme-border));
+    --mc-btn-success-bg-hover: color-mix(in srgb, var(--theme-success) 16%, var(--theme-surface));
 }
 
 /* Conversation canvas layout — lives here, not in 00-tokens.css: tokens stay
@@ -270,9 +290,9 @@
 .hub-invitation-dialog__link-actions { display: flex; gap: var(--space-2); }
 .hub-invitation-dialog__link-actions input { min-width: 0; flex: 1; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-primary); padding: 9px 10px; font: inherit; font-size: .8rem; }
 .hub-invitation-dialog__button { min-height: 34px; border: 1px solid var(--theme-border); border-radius: var(--radius-sm); background: var(--theme-surface); color: var(--theme-text-primary); padding: 0 11px; font: inherit; font-size: .78rem; font-weight: 700; cursor: pointer; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }
-.hub-invitation-dialog__button:hover:not(:disabled) { border-color: var(--theme-primary); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
-.hub-invitation-dialog__button--primary { border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary); }
-.hub-invitation-dialog__button--primary:hover:not(:disabled) { background: var(--theme-primary-strong); color: var(--theme-on-primary); }
+.hub-invitation-dialog__button:hover:not(:disabled) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg-hover); color: var(--mc-btn-primary-ink); }
+.hub-invitation-dialog__button--primary { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
+.hub-invitation-dialog__button--primary:hover:not(:disabled) { background: var(--mc-btn-primary-bg-hover); color: var(--mc-btn-primary-ink); }
 .hub-invitation-dialog__button:disabled { cursor: default; opacity: .55; }
 .hub-invitation-dialog__close:focus-visible, .hub-invitation-dialog__button:focus-visible, .hub-invitation-dialog__link-actions input:focus-visible { outline: 2px solid var(--theme-focus); outline-offset: 2px; }
 .hub-invitation-dialog__qr { display: grid; place-items: center; padding: 10px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: #fff; }
@@ -485,13 +505,14 @@
 }
 
 .about-hero-button--primary {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 35%, transparent);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 
 .about-hero-button--primary:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .about-hero-button--ghost {
@@ -647,9 +668,9 @@
 }
 
 .about-status-pill.about-pill-button--accent {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .about-status-pill.about-pill-button--accent:hover {
@@ -658,7 +679,7 @@
 
 .about-status-pill.about-pill-button--danger {
     background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    color: var(--mc-btn-danger-ink);
     border-color: color-mix(in srgb, var(--theme-danger) 24%, var(--theme-border));
 }
 
@@ -747,18 +768,18 @@
     flex: 0 0 auto;
     min-height: 24px;
     padding: 0 9px;
-    border: 1px solid color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
+    border: 1px solid var(--mc-btn-primary-border);
     border-radius: var(--radius-pill);
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-size: 0.72rem;
     font-weight: 700;
     cursor: pointer;
 }
 
 .about-inline-action:hover {
-    border-color: color-mix(in srgb, var(--theme-primary) 44%, var(--theme-border));
-    background: color-mix(in srgb, var(--theme-primary-soft) 72%, var(--theme-surface));
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .about-stats {
@@ -2837,9 +2858,9 @@ body {
 }
 
 .sidebar-system-status__buy:hover {
-    background: var(--theme-primary);
-    border-color: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .sidebar-system-status__buy:active {
@@ -3750,8 +3771,8 @@ body {
 }
 
 .coding-launch-segmented button.is-active {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: var(--shadow-sm);
 }
 
@@ -3884,8 +3905,8 @@ body {
     min-width: 132px;
     padding: 0 18px;
     border-radius: var(--radius-md);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: 0 12px 24px color-mix(in srgb, var(--theme-primary) 24%, transparent);
     flex-shrink: 0;
 }
@@ -6401,8 +6422,8 @@ body {
 }
 .knowledge-import-button:hover:not(:disabled) { border-color: var(--theme-primary-soft); color: var(--theme-text-primary); }
 .knowledge-import-button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theme-primary-soft); }
-.knowledge-import-button--primary { color: var(--theme-on-primary, #ffffff); background: var(--theme-primary); border-color: var(--theme-primary); }
-.knowledge-import-button--primary:hover:not(:disabled) { color: var(--theme-on-primary, #ffffff); background: var(--theme-primary-strong); border-color: var(--theme-primary-strong); }
+.knowledge-import-button--primary { color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg); border-color: var(--mc-btn-primary-border); }
+.knowledge-import-button--primary:hover:not(:disabled) { color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg-hover); border-color: var(--mc-btn-primary-border); }
 .knowledge-import-button--secondary { color: var(--theme-text-secondary); background: var(--theme-surface); }
 .knowledge-import-button--warning { color: var(--theme-primary-strong); background: transparent; border-color: color-mix(in srgb, var(--theme-primary) 30%, transparent); }
 .knowledge-import-button--warning:hover:not(:disabled) { color: var(--theme-primary-strong); border-color: var(--theme-primary-soft); }
@@ -6651,11 +6672,11 @@ body:has(
 .app-update-float__button--outline:hover { background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 10%, transparent); }
 .app-update-float__button--primary {
     border-color: var(--app-update-accent, var(--theme-success));
-    background: var(--app-update-accent, var(--theme-success));
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-success-bg);
+    color: var(--mc-btn-success-ink);
     box-shadow: 0 2px 7px color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 24%, transparent);
 }
-.app-update-float__button--primary:hover { background: var(--app-update-accent-strong, var(--theme-success)); border-color: var(--app-update-accent-strong, var(--theme-success)); }
+.app-update-float__button--primary:hover { background: var(--mc-btn-success-bg-hover); border-color: var(--app-update-accent-strong, var(--theme-success)); }
 .app-update-float__close {
     position: absolute;
     top: 5px;
@@ -6762,15 +6783,15 @@ body:has(
 }
 
 .knowledge-button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .knowledge-button--primary:hover:not(:disabled) {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .knowledge-button--danger {
@@ -8632,14 +8653,14 @@ button.knowledge-chip:disabled {
 }
 
 .ve-btn--primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
-    border-color: color-mix(in srgb, var(--theme-primary) 50%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
     font-weight: 600;
 }
 
 .ve-btn--primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary-soft) 80%, var(--theme-primary));
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .ve-btn--primary:disabled {
@@ -9106,7 +9127,7 @@ button.knowledge-chip:disabled {
 .expert-share-categories__options label { display: flex !important; align-items: center !important; gap: 6px; padding: 6px 12px; border: 1px solid var(--theme-border); border-radius: var(--radius-pill, 999px); cursor: pointer; font-size: .76rem; color: var(--theme-text-primary); }
 .expert-share-categories__options label:hover { background: var(--theme-surface-muted); }
 .expert-share-categories__options input { margin: 0; }
-.expert-share-categories__options label:has(input:checked) { border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary, #ffffff); }
+.expert-share-categories__options label:has(input:checked) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 .expert-share-categories small { display: block; margin-top: 6px; color: var(--theme-text-secondary); font-size: .68rem; line-height: 1.4; }
 
 .expert-share-distribution {
@@ -9143,7 +9164,7 @@ button.knowledge-chip:disabled {
     .expert-share-fields, .expert-share-visibility__options, .expert-share-meta-fields { grid-template-columns: 1fr; }
     .expert-share-footer > button { flex: 1 1 auto; }
 }
-.expert-market-library h3, .expert-market-share h3 { margin: 0 0 10px; font-size: .92rem; }.expert-market-library h3:not(:first-child) { margin-top: 25px; }.expert-market-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--theme-border); }.expert-market-row > span { display: grid; width: 30px; height: 30px; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); }.expert-market-row > div { min-width: 0; flex: 1; }.expert-market-row strong, .expert-market-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.expert-market-row small { margin-top: 2px; color: var(--theme-text-secondary); font-size: .7rem; }.expert-market-submissions { margin-top: 25px; }.expert-market-library-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }.expert-market-library-heading ~ .expert-market-library-heading { margin-top: 25px; }.expert-market-library-heading > span { color: var(--theme-text-secondary); font-size: .72rem; }.expert-market-submission-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }.expert-market-submission-card { display: flex; min-width: 0; min-height: 112px; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); }.expert-market-submission-card__head { display: flex; min-width: 0; align-items: center; gap: 9px; }.expert-market-submission-card__head > span { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); }.expert-market-submission-card__head > div { min-width: 0; }.expert-market-submission-card strong, .expert-market-submission-card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.expert-market-submission-card strong { font-size: .79rem; }.expert-market-submission-card small { margin-top: 3px; color: var(--theme-text-secondary); font-size: .69rem; }.expert-market-submission-card__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: auto; }.expert-market-submission-card__actions > button { min-height: 30px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface-muted); color: var(--theme-text-primary); padding: 5px 9px; font: inherit; font-size: .74rem; cursor: pointer; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }.expert-market-submission-card__actions > button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--theme-primary) 45%, var(--theme-border)); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }.expert-market-submission-card__actions > .expert-market-install { border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary, #ffffff); }.expert-market-submission-card__actions > .expert-market-install:hover:not(:disabled) { border-color: var(--theme-primary-strong); background: var(--theme-primary-strong); color: var(--theme-on-primary, #ffffff); }.expert-market-submission-card__actions > .expert-market-uninstall { border-color: color-mix(in srgb, var(--theme-danger, #dc1f25) 46%, var(--theme-border)); background: transparent; color: var(--theme-danger, #dc1f25); }.expert-market-submission-card__actions > .expert-market-uninstall:hover:not(:disabled) { border-color: var(--theme-danger, #dc1f25); background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent); color: var(--theme-danger, #dc1f25); }.expert-market-submission-card__actions > button:disabled { cursor: wait; opacity: .68; }.expert-market-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 16px; }.expert-market-pagination span { color: var(--theme-text-secondary); font-size: .74rem; }.expert-market-pagination button { border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-primary); padding: 6px 9px; font: inherit; font-size: .74rem; cursor: pointer; }.expert-market-pagination button:disabled { cursor: default; opacity: .5; }.expert-market-share { max-width: 540px; }.expert-market-share > p { margin: 0 0 16px; color: var(--theme-text-secondary); font-size: .8rem; line-height: 1.5; }.expert-market-share label { display: grid; gap: 5px; margin: 12px 0; color: var(--theme-text-secondary); font-size: .76rem; }.expert-market-share-preview { margin: 16px 0; padding: 13px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface-muted); }.expert-market-share-preview__heading { display: flex; align-items: center; gap: 9px; padding-bottom: 11px; border-bottom: 1px solid var(--theme-border); }.expert-market-share-preview__heading > span { display: grid; width: 34px; height: 34px; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); font-size: 1.2rem; }.expert-market-share-preview__heading strong, .expert-market-share-preview__heading small { display: block; }.expert-market-share-preview__heading small { margin-top: 2px; color: var(--theme-text-secondary); font-size: .7rem; }.expert-market-share-preview dl { display: grid; gap: 10px; margin: 12px 0 0; }.expert-market-share-preview dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }.expert-market-share-preview dt { color: var(--theme-text-secondary); font-size: .72rem; }.expert-market-share-preview dd { min-width: 0; margin: 0; color: var(--theme-text-primary); font-size: .74rem; line-height: 1.45; overflow-wrap: anywhere; }.expert-market-share-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }.expert-market-share-fields label { margin: 0; }.expert-market-share .btn-primary { margin-top: 18px; }
+.expert-market-library h3, .expert-market-share h3 { margin: 0 0 10px; font-size: .92rem; }.expert-market-library h3:not(:first-child) { margin-top: 25px; }.expert-market-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--theme-border); }.expert-market-row > span { display: grid; width: 30px; height: 30px; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); }.expert-market-row > div { min-width: 0; flex: 1; }.expert-market-row strong, .expert-market-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.expert-market-row small { margin-top: 2px; color: var(--theme-text-secondary); font-size: .7rem; }.expert-market-submissions { margin-top: 25px; }.expert-market-library-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }.expert-market-library-heading ~ .expert-market-library-heading { margin-top: 25px; }.expert-market-library-heading > span { color: var(--theme-text-secondary); font-size: .72rem; }.expert-market-submission-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }.expert-market-submission-card { display: flex; min-width: 0; min-height: 112px; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); }.expert-market-submission-card__head { display: flex; min-width: 0; align-items: center; gap: 9px; }.expert-market-submission-card__head > span { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); }.expert-market-submission-card__head > div { min-width: 0; }.expert-market-submission-card strong, .expert-market-submission-card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.expert-market-submission-card strong { font-size: .79rem; }.expert-market-submission-card small { margin-top: 3px; color: var(--theme-text-secondary); font-size: .69rem; }.expert-market-submission-card__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: auto; }.expert-market-submission-card__actions > button { min-height: 30px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface-muted); color: var(--theme-text-primary); padding: 5px 9px; font: inherit; font-size: .74rem; cursor: pointer; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }.expert-market-submission-card__actions > button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--theme-primary) 45%, var(--theme-border)); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }.expert-market-submission-card__actions > .expert-market-install { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }.expert-market-submission-card__actions > .expert-market-install:hover:not(:disabled) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg-hover); color: var(--mc-btn-primary-ink); }.expert-market-submission-card__actions > .expert-market-uninstall { border-color: color-mix(in srgb, var(--theme-danger, #dc1f25) 46%, var(--theme-border)); background: transparent; color: var(--theme-danger, #dc1f25); }.expert-market-submission-card__actions > .expert-market-uninstall:hover:not(:disabled) { border-color: var(--theme-danger, #dc1f25); background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent); color: var(--theme-danger, #dc1f25); }.expert-market-submission-card__actions > button:disabled { cursor: wait; opacity: .68; }.expert-market-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 16px; }.expert-market-pagination span { color: var(--theme-text-secondary); font-size: .74rem; }.expert-market-pagination button { border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-primary); padding: 6px 9px; font: inherit; font-size: .74rem; cursor: pointer; }.expert-market-pagination button:disabled { cursor: default; opacity: .5; }.expert-market-share { max-width: 540px; }.expert-market-share > p { margin: 0 0 16px; color: var(--theme-text-secondary); font-size: .8rem; line-height: 1.5; }.expert-market-share label { display: grid; gap: 5px; margin: 12px 0; color: var(--theme-text-secondary); font-size: .76rem; }.expert-market-share-preview { margin: 16px 0; padding: 13px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface-muted); }.expert-market-share-preview__heading { display: flex; align-items: center; gap: 9px; padding-bottom: 11px; border-bottom: 1px solid var(--theme-border); }.expert-market-share-preview__heading > span { display: grid; width: 34px; height: 34px; place-items: center; border-radius: var(--radius-md); background: var(--theme-primary-soft); font-size: 1.2rem; }.expert-market-share-preview__heading strong, .expert-market-share-preview__heading small { display: block; }.expert-market-share-preview__heading small { margin-top: 2px; color: var(--theme-text-secondary); font-size: .7rem; }.expert-market-share-preview dl { display: grid; gap: 10px; margin: 12px 0 0; }.expert-market-share-preview dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }.expert-market-share-preview dt { color: var(--theme-text-secondary); font-size: .72rem; }.expert-market-share-preview dd { min-width: 0; margin: 0; color: var(--theme-text-primary); font-size: .74rem; line-height: 1.45; overflow-wrap: anywhere; }.expert-market-share-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }.expert-market-share-fields label { margin: 0; }.expert-market-share .btn-primary { margin-top: 18px; }
 .expert-market-close:focus-visible, .expert-market-tabs button:focus-visible, .expert-market-toolbar input:focus-visible, .expert-market-toolbar select:focus-visible, .expert-market-toolbar button:focus-visible, .expert-market-card footer button:focus-visible, .expert-market-submission-card__actions > button:focus-visible, .expert-market-pagination button:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 2px; }.expert-market-grid[aria-busy='true'] { opacity: 0.62; } @media (max-width: 760px) { .expert-market-grid, .expert-market-submission-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } } @media (max-width: 560px) { .expert-market-overlay { padding: 0; }.expert-market-shell { width: 100%; min-height: 100vh; max-height: 100vh; border-radius: 0; }.expert-market-header, .expert-market-tabs, .expert-market-body { padding-left: 14px; padding-right: 14px; }.expert-market-tabs { overflow-x: auto; }.expert-market-account-actions { margin-left: auto; }.expert-market-toolbar { flex-wrap: wrap; }.expert-market-toolbar input { flex-basis: 100%; }.expert-market-balance { display: none; }.expert-market-grid, .expert-market-submission-grid { grid-template-columns: 1fr; }.expert-market-card { height: 154px; }.expert-market-card footer .btn-primary, .expert-market-card footer .expert-market-uninstall, .expert-market-submission-card__actions > button { min-height: 36px; } } @media (prefers-reduced-motion: reduce) { .expert-market-overlay, .expert-market-shell, .expert-market-card, .expert-market-submission-card__actions > button { animation: none; transition: none; } }
 
 .pet-store-button {
@@ -9282,7 +9303,7 @@ button.knowledge-chip:disabled {
     border-radius: var(--radius-md);
     border: 1px solid rgba(196, 61, 52, 0.35);
     background: rgba(196, 61, 52, 0.08);
-    color: var(--theme-danger);
+    color: var(--mc-btn-danger-ink);
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
@@ -10498,10 +10519,10 @@ button.knowledge-chip:disabled {
 
 /* Buttons */
 .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     padding: 5px 14px;
-    border: 1px solid color-mix(in srgb, var(--theme-primary) 58%, var(--theme-border));
+    border: 1px solid var(--mc-btn-primary-border);
     border-radius: var(--radius-sm);
     font-size: 0.8rem;
     font-weight: 600;
@@ -10511,8 +10532,8 @@ button.knowledge-chip:disabled {
 }
 
 .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: var(--shadow-sm);
 }
 
@@ -10823,8 +10844,8 @@ button.knowledge-chip:disabled {
 
 /* Launch Button */
 .btn-launch {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     padding: 6px 20px;
     border: none;
     border-radius: var(--radius-md);
@@ -10841,7 +10862,7 @@ button.knowledge-chip:disabled {
 }
 
 .btn-launch:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: var(--shadow-md);
 }
 
@@ -11507,8 +11528,8 @@ button.knowledge-chip:disabled {
 }
 
 .provider-selector-filter[data-active='true'] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .provider-selector-scroll {
@@ -11865,9 +11886,9 @@ button.knowledge-chip:disabled {
 }
 
 .ve-auth-action--primary {
-    background: var(--theme-primary, #2e75cb);
-    border-color: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .ve-auth-action--secondary {
@@ -12380,14 +12401,14 @@ button.knowledge-chip:disabled {
 
 .confirm-dialog__button--danger {
     border: 1px solid var(--theme-danger);
-    background: var(--theme-danger);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
     box-shadow: 0 2px 4px color-mix(in srgb, var(--theme-danger) 30%, transparent);
 }
 
 .confirm-dialog__button--danger:not(:disabled):hover,
 .confirm-dialog__button--danger:focus-visible {
-    background: color-mix(in srgb, var(--theme-danger) 86%, #000);
+    background: var(--mc-btn-danger-bg-hover);
     box-shadow: 0 4px 8px color-mix(in srgb, var(--theme-danger) 40%, transparent);
 }
 
@@ -13156,8 +13177,8 @@ button.knowledge-chip:disabled {
     padding: 9px 16px;
     border: 1px solid transparent;
     border-radius: var(--radius-md);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.85rem;
@@ -13168,7 +13189,7 @@ button.knowledge-chip:disabled {
 }
 
 .update-modal__cta-button:hover:not(:disabled) {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: 0 6px 16px color-mix(in srgb, var(--theme-primary) 30%, transparent);
 }
 
@@ -13537,15 +13558,15 @@ button.knowledge-chip:disabled {
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action {
-    background: var(--theme-primary);
-    border-color: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action:hover:not(:disabled) {
-    background: var(--theme-primary-strong);
-    border-color: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action:disabled,
@@ -14050,18 +14071,18 @@ button.knowledge-chip:disabled {
 .llm-config-dialog button.llm-config-btn--primary,
 .settings-content.settings-panel .llm-config-dialog button.llm-config-btn--primary,
 .settings-content.settings-panel .llm-config-btn--primary {
-    background: var(--theme-primary) !important;
-    border-color: var(--theme-primary) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
     font-weight: 700;
 }
 
 .llm-config-dialog button.llm-config-btn--primary:hover:not(:disabled),
 .settings-content.settings-panel .llm-config-dialog button.llm-config-btn--primary:hover:not(:disabled),
 .settings-content.settings-panel .llm-config-btn--primary:hover:not(:disabled) {
-    background: var(--theme-primary-strong) !important;
-    border-color: var(--theme-primary-strong) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg-hover) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .llm-config-dialog button.llm-config-btn--primary:disabled,
@@ -14081,9 +14102,9 @@ button.knowledge-chip:disabled {
 }
 
 .settings-content.settings-panel .llm-profile-footer button.llm-config-btn--primary {
-    background: var(--theme-primary) !important;
-    border-color: var(--theme-primary) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
     font-weight: 700;
 }
 
@@ -15114,14 +15135,14 @@ input[type='checkbox'].model-config-switch__input:disabled {
 /* Filled main action (e.g. “校准麦克风”). */
 .model-config-button--accent {
     border-color: transparent;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .model-config-button--accent:hover:not(:disabled) {
     border-color: transparent;
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* Destructive variants hover in danger tones, never the primary blue. */
@@ -15560,9 +15581,9 @@ input[type='checkbox'].model-config-switch__input:disabled {
 }
 
 .hub-service-redeem__button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .hub-service-redeem__button--secondary {
@@ -15573,17 +15594,17 @@ input[type='checkbox'].model-config-switch__input:disabled {
 .hub-service-redeem__button--buy {
     min-height: 44px;
     padding: 9px 18px;
-    border-color: color-mix(in srgb, var(--theme-primary) 42%, transparent);
-    background: color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface));
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-size: 0.86rem;
     font-weight: 900;
     box-shadow: none;
 }
 
 .hub-service-redeem__button--buy:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--theme-primary) 52%, transparent);
-    background: color-mix(in srgb, var(--theme-primary) 14%, var(--theme-surface));
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: none;
 }
 
@@ -17943,8 +17964,8 @@ button.tbk-pill {
 .web-search-config__human-assist { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--theme-border); }
 .web-search-config__footer { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 40px; }
 .web-search-config__footer span { color: var(--theme-success, var(--theme-primary-strong)); font-size: .8125rem; }
-.web-search-config__save { min-height: 40px; padding: 8px 15px; border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary, #ffffff); font-size: .875rem; font-weight: 600; }
-.web-search-config__save:hover:not(:disabled) { filter: brightness(.96); }
+.web-search-config__save { min-height: 40px; padding: 8px 15px; border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); font-size: .875rem; font-weight: 600; }
+.web-search-config__save:hover:not(:disabled) { background: var(--mc-btn-primary-bg-hover); }
 .web-search-config__error { padding: 10px 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--theme-danger) 8%, var(--theme-surface)); color: var(--theme-danger); font-size: .875rem; line-height: 1.45; }
 .web-search-config__load-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--theme-danger) 8%, var(--theme-surface)); color: var(--theme-danger); font-size: .875rem; line-height: 1.45; }
 .web-search-config__load-error p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -18592,8 +18613,8 @@ button.tbk-pill {
 .usage-display__button {
     padding: 3px 10px;
     border: 0;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .usage-display__button:disabled {
@@ -18758,13 +18779,13 @@ button.tbk-pill {
 }
 
 .token-usage-trend__grain.is-active {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
-/* Selected grain uses on-primary on a darkened primary fill. Fluent primary
-   under white is about 4.6:1; mixing 75% toward black clears 5:1. */
+/* Selected grain wears the shared pale primary fill; the ink mixes the
+   accent toward --theme-text-primary so it clears 4.5:1 in every scheme. */
 .settings-content.settings-panel button.token-usage-trend__grain {
     min-height: 26px;
     padding: 2px 9px;
@@ -18773,15 +18794,10 @@ button.tbk-pill {
 }
 
 .settings-content.settings-panel button.token-usage-trend__grain.is-active {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     font-weight: 700;
-}
-
-#App:not([data-ai-theme='dark']) .settings-content.settings-panel button.token-usage-trend__grain.is-active {
-    border-color: color-mix(in srgb, var(--theme-primary) 75%, #000);
-    background: color-mix(in srgb, var(--theme-primary) 75%, #000);
 }
 
 .token-usage-trend__sum,
@@ -19073,8 +19089,8 @@ button.tbk-pill {
 }
 
 .prog-tools__mode-btn[data-active="true"] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary) 30%, transparent);
 }
 
@@ -19338,8 +19354,8 @@ button.tbk-pill {
 }
 
 .prog-tools__kb-tab[data-active="true"] {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .prog-tools__kb-search {
@@ -20879,15 +20895,16 @@ button.tbk-pill {
 }
 
 .data-directory-section__save {
-    border-color: transparent !important;
-    background: var(--theme-primary) !important;
-    color: var(--theme-on-primary, #ffffff) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .data-directory-section__save:hover,
 .data-directory-section__save:focus-visible {
-    border-color: transparent !important;
-    color: var(--theme-on-primary, #ffffff) !important;
+    background: var(--mc-btn-primary-bg-hover) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .system-diagnostics-table-wrap {
@@ -22504,15 +22521,15 @@ button.tbk-pill {
 
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save {
     border-color: transparent;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save:hover:not(:disabled),
 .settings-content.settings-panel.email-settings-panel button.email-settings-button--save:focus-visible:not(:disabled) {
     border-color: transparent;
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* The mail manager rides on the app-wide modal shell (.modal-backdrop /
@@ -24879,15 +24896,15 @@ button.tbk-pill {
 }
 
 .deep-crawl-button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .deep-crawl-button--primary:hover:not(:disabled) {
-    border-color: var(--theme-primary-strong);
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary, #ffffff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 .deep-crawl-button--danger {
@@ -26090,14 +26107,14 @@ button.tbk-pill {
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 #App[data-ai-theme='dark'] .modal-content .btn-secondary {
@@ -26198,17 +26215,17 @@ button.tbk-pill {
 .main-container[data-ai-theme='dark'] .btn-primary,
 .main-container[data-ai-theme='dark'] .btn-launch,
 .main-container[data-ai-theme='dark'] .model-btn.selected {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: none;
 }
 
 .main-container[data-ai-theme='dark'] .btn-primary:hover,
 .main-container[data-ai-theme='dark'] .btn-launch:hover,
 .main-container[data-ai-theme='dark'] .model-btn.selected:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 /* Dark mode: generic editors / inputs / selects / textareas */
@@ -26439,14 +26456,14 @@ button.tbk-pill {
 }
 
 .global-action-bar[data-ai-theme='dark'] .btn-launch {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
     box-shadow: none;
 }
 
 .global-action-bar[data-ai-theme='dark'] .btn-launch:hover {
-    background: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .global-action-bar[data-ai-theme='dark'] select option {
@@ -26460,8 +26477,8 @@ button.tbk-pill {
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-tool-name {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-segmented {
@@ -26478,9 +26495,9 @@ button.tbk-pill {
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-segmented button.is-active {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 30%, transparent);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    box-shadow: 0 2px 8px -3px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 
 .global-action-bar[data-ai-theme='dark'] .coding-launch-check {
@@ -26748,14 +26765,14 @@ button.tbk-pill {
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-primary {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 54%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-primary:hover {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
-    border-color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .modal-content .btn-secondary {
@@ -27127,14 +27144,14 @@ button.tbk-pill {
 }
 
 .custom-dialog__footer .btn-primary {
-    background: var(--theme-primary);
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
 }
 
 .custom-dialog__footer .btn-primary:hover {
-    background: var(--theme-primary-strong);
-    color: #fff;
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }
@@ -27156,30 +27173,30 @@ button.tbk-pill {
    The extra .custom-dialog-backdrop class makes this (0,5,0). */
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger,
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger:hover {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
     filter: none;
 }
 
 .modal-backdrop.custom-dialog-backdrop .custom-dialog__footer .btn-secondary.btn-danger:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary,
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary:hover {
-    color: #fff;
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary {
-    background: #2e75cb;
+    background: var(--mc-btn-primary-bg);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__footer .btn-primary:hover {
-    background: #1e6bc5;
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .modal-backdrop[data-ai-theme='dark'] .custom-dialog__mark--info {
@@ -27475,13 +27492,13 @@ button.tbk-pill {
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 .ndet-invite-accept {
-  border: 1px solid color-mix(in srgb, var(--theme-primary) 58%, var(--theme-border));
-  background: var(--theme-primary-soft);
-  color: var(--theme-primary-strong);
+  border: 1px solid var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .ndet-invite-accept:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
-  border-color: var(--theme-primary);
+  background: var(--mc-btn-primary-bg-hover);
+  border-color: var(--mc-btn-primary-border);
 }
 .ndet-invite-decline {
   border: 1px solid var(--theme-border);
@@ -29259,7 +29276,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   transition: border-color .18s ease, box-shadow .18s ease;
 }
 textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), 0 12px 34px rgba(35,40,70,.08) !important; }
-button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--office-accent) !important; color: var(--theme-on-primary) !important; }
+button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 /* Compact status footer */
 .status-bar, .global-status-bar, .bottom-status-bar { border-top: 1px solid var(--office-line); background: var(--office-panel); color: var(--office-muted); }
 @media (max-width: 900px) {
@@ -29442,9 +29459,11 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   box-shadow: 0 10px 26px rgba(35,40,70,.10) !important;
   transform: translateY(-2px);
 }
+/* Pale house style: hover deepens the tint instead of brightening a solid
+   fill, and the glow drops to a whisper so the button still reads light. */
 button.btn-primary:hover, button[class*='primary']:hover, button[type='submit']:hover {
-  filter: brightness(1.05);
-  box-shadow: 0 6px 16px rgba(109,93,252,.24) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--theme-primary) 16%, transparent) !important;
   transform: translateY(-1px);
 }
 button.btn-primary:active, button[class*='primary']:active, button[type='submit']:active { transform: translateY(0); }
@@ -29967,9 +29986,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
    form (0,2,1) so every other header button resolves exactly as before; the
    sidebar toggle cluster stays ghost-styled by .sb-toggle-btn (110 partial). */
 /* .mc-task-pane__bubao excluded: the steward entry keeps a quiet transparent
-   tile (its own hover wash), not the solid accent paint the other header
-   buttons use. */
-.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
+   tile (its own hover wash), not the accent wash the other header buttons
+   use. */
+.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 .mc-task-pane .sidebar-task-row { margin: 2px; padding: 4px 6px 4px 8px !important; border-radius: var(--radius-md); }
 .mc-task-pane [data-task-kind] { margin-bottom: 0; }
 
@@ -30465,9 +30484,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .mc-task-execution [data-testid='confirmation-card'] button[class*='primary'],
 .mc-task-execution [data-testid='unfinished-slot-card'] button[class*='primary'] {
-  background: var(--mc-accent, #2e75cb) !important;
-  border-color: var(--mc-accent, #2e75cb) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 
 /* Reference card hierarchy */
@@ -30530,16 +30549,16 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Reference primary action emphasis */
 .mc-welcome .btn-primary,
 .mc-welcome button[type='submit'],
-.mc-input-stack .btn-primary { min-width: 38px; min-height: 38px; border-radius: 50% !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; box-shadow: 0 4px 12px rgba(23,105,232,.22); }
+.mc-input-stack .btn-primary { min-width: 38px; min-height: 38px; border-radius: 50% !important; background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--theme-primary) 24%, transparent); }
 .mc-welcome .btn-primary:hover,
 .mc-welcome button[type='submit']:hover,
-.mc-input-stack .btn-primary:hover { background: var(--theme-primary-strong) !important; transform: translateY(-1px); }
+.mc-input-stack .btn-primary:hover { background: var(--mc-btn-primary-bg-hover) !important; transform: translateY(-1px); }
 
 /* Reference composer utility buttons. This 34px floor is for square icon
    buttons; the row's text chips (permission, working dir, model, compose)
    pin their own height inline so they line up at the shared control height. */
 .mc-input-stack button:not(.btn-primary) { min-width: 34px; min-height: 34px; border: 1px solid var(--theme-border) !important; border-radius: var(--radius-md) !important; background: var(--theme-surface) !important; color: var(--theme-text-muted) !important; }
-.mc-input-stack button:not(.btn-primary):hover { border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important; background: var(--theme-primary-soft) !important; color: var(--mc-accent, #2e75cb) !important; }
+.mc-input-stack button:not(.btn-primary):hover { border-color: var(--mc-btn-primary-border) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 .aiti-avatar-wrap { position: relative; width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; }
 .aiti-avatar-img { width: 14px; height: 14px; border-radius: 50%; object-fit: cover; display: block; }
 .aiti-icon { flex-shrink: 0; }
@@ -30735,19 +30754,19 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     color: var(--theme-primary-strong);
     border-color: var(--theme-primary);
 }
-/* Match the main confirm dialog: solid brand blue, including inside dark #App. */
+/* Match the main confirm dialog: the shared pale primary fill, including inside dark #App. */
 .aap-scope-dialog .custom-dialog__footer .btn-primary,
 #App[data-ai-theme='dark'] .aap-scope-dialog .custom-dialog__footer .btn-primary {
-    background: #2e75cb;
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
     font-variant-numeric: tabular-nums;
 }
 .aap-scope-dialog .custom-dialog__footer .btn-primary:hover,
 #App[data-ai-theme='dark'] .aap-scope-dialog .custom-dialog__footer .btn-primary:hover {
-    background: #1e6bc5;
-    color: #fff;
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }
@@ -30945,13 +30964,13 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   font-weight: 600;
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary {
-  border-color: transparent;
-  background: var(--cwcp-btn-bg, var(--theme-primary));
-  color: var(--cwcp-btn-fg, var(--theme-on-primary, #ffffff));
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-weight: 600;
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary:hover:not([disabled]) {
-  background: color-mix(in srgb, var(--cwcp-btn-bg, var(--theme-primary)) 88%, var(--theme-page-bg, #101010));
+  background: var(--mc-btn-primary-bg-hover);
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary[disabled] { cursor: not-allowed; opacity: 0.55; }
 [data-testid="coding-control-popover"] .aap-seg-btn--danger {
@@ -31301,7 +31320,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .gui-bug-report-tool svg { display: block; flex: 0 0 auto; }
 .gui-bug-report-tool:hover { background: var(--theme-surface-muted); color: var(--theme-text-primary); }
-.gui-bug-report-tool[aria-pressed="true"] { background: var(--theme-primary-soft); color: var(--theme-primary); }
+.gui-bug-report-tool[aria-pressed="true"] { background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 .gui-bug-report-tool:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 2px; }
 .gui-bug-report-tool:disabled { opacity: 0.45; cursor: not-allowed; }
 .gui-bug-report-tool:disabled:hover { background: transparent; color: var(--theme-text-secondary); }
@@ -31985,8 +32004,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"] {
     border: 0;
-    background: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary, #fff);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"]:hover {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
@@ -32256,6 +32275,177 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .bubao-bubble[data-role="assistant"][data-markdown="true"] {
     white-space: normal;
 }
+/* 用户画像卡：程序刚打开时布宝摆的那张卡（画像 + 几件可做的事）。
+   形态照 MBot 的 onboarding 卡（编号选项 + 自己写一句 + 跳过），内容是
+   布宝从用户自己的项目里读出来的画像，以及从这份画像里挑出的几件事 ——
+   每一条都写着「为什么是现在」，那是它的依据。 */
+.bubao-profile-card {
+    box-sizing: border-box;
+    align-self: flex-start;
+    width: 100%;
+    max-width: min(100%, 42rem);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__greeting {
+    margin: 0;
+    font-size: 1em;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.bubao-profile-card__summary {
+    margin: 0;
+    font-size: 0.857em;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habits {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-profile-card__habits-title {
+    margin: 0;
+    font-size: 0.857em;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habit-list {
+    margin: 0;
+    padding-left: 1.2em;
+    font-size: 0.857em;
+    line-height: 1.6;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habit {
+    margin: 0;
+}
+.bubao-profile-card__tendency {
+    margin: 0;
+    font-size: 0.929em;
+    line-height: 1.6;
+}
+.bubao-profile-card__lead {
+    margin: 0;
+    font-size: 0.929em;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.bubao-profile-card__list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.bubao-profile-card__item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    padding: 8px 10px;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.929em;
+    line-height: 1.5;
+}
+.bubao-profile-card__item:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f7fb) 70%, transparent);
+}
+.bubao-profile-card__item:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+.bubao-profile-card__num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface-muted, #f4f7fb);
+    font-size: 12px;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.bubao-profile-card__title {
+    font-weight: 500;
+}
+.bubao-profile-card__why {
+    font-size: 0.857em;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__done {
+    margin: 0;
+    font-size: 0.857em;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--theme-border, #e6edf5);
+}
+.bubao-profile-card__other {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px dashed var(--theme-border, #e6edf5);
+    background: transparent;
+    color: inherit;
+    padding: 6px 2px;
+    font: inherit;
+    font-size: 0.929em;
+    outline: none;
+}
+.bubao-profile-card__other:focus {
+    border-bottom-color: var(--theme-primary, #2e75cb);
+}
+.bubao-profile-card__other:disabled {
+    opacity: 0.6;
+}
+.bubao-profile-card__skip {
+    flex: 0 0 auto;
+    appearance: none;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: 10px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 0.929em;
+    cursor: pointer;
+}
+.bubao-profile-card__skip:hover:not(:disabled) {
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__skip:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
 /* 「查看历史消息」横条：挂在 .bubao-chat__log 滚动内容的最顶部，钉在底部
    时看不见，往上翻才露出来 —— 与 agent 面板的归档横条同款（静置渲染，
    可见性由滚动位置决定）。 */
@@ -32683,13 +32873,13 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface, #fff));
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
-/* send 色调（getInputActionButtonStyle 'send'）：实心 accent + 同色调投影。 */
+/* send 色调（getInputActionButtonStyle 'send'）：淡雅 accent 底 + 强调色字 + 轻投影。 */
 .bubao-composer__send {
-    border-color: var(--theme-primary, #2e75cb);
-    background: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary, #fff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-weight: 600;
-    box-shadow: 0 3px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary, #2e75cb) 14%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .bubao-composer__send svg { display: block; }
 .bubao-composer__tool:disabled {
@@ -34751,15 +34941,15 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   padding: 7px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--theme-primary);
-  color: var(--theme-on-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, box-shadow 0.15s ease;
 }
 .mc-task-pane .mc-task-machine-add .mc-task-machine-primary:hover:not(:disabled) {
-  background: var(--theme-primary-strong);
+  background: var(--mc-btn-primary-bg-hover);
   box-shadow: var(--shadow-md);
 }
 .mc-task-pane .mc-task-machine-add .mc-task-machine-primary:focus-visible {
@@ -34880,18 +35070,18 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Selected stays 淡雅: a soft primary wash only — no border change, and the
    count inherits the primary tint so the whole chip reads as one tone. */
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--theme-primary) 9%, transparent);
-  color: var(--theme-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true'] b {
-  color: var(--theme-primary);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn:hover {
   background: color-mix(in srgb, var(--theme-primary) 6%, transparent);
-  color: var(--theme-primary);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true']:hover {
-  background: color-mix(in srgb, var(--theme-primary) 13%, transparent);
+  background: var(--mc-btn-primary-bg-hover);
 }
 
 /* Dark surfaces for the live redesign. These rules intentionally follow the
@@ -34907,7 +35097,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 [data-ai-theme='dark'].mc-sidebar-shell .mc-task-pane { background: var(--theme-surface) !important; color: var(--theme-text-primary) !important; }
 #App[data-ai-theme='dark'] .mc-tab-bar,
 #App[data-ai-theme='dark'] .mc-task-execution-header { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; }
-#App[data-ai-theme='dark'] .mc-tab-bar [role='tab'][aria-selected='true'] { background: var(--theme-primary-soft) !important; color: var(--theme-primary-strong) !important; border-color: var(--theme-primary) !important; }
+#App[data-ai-theme='dark'] .mc-tab-bar [role='tab'][aria-selected='true'] { background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; border-color: var(--mc-btn-primary-border) !important; }
 #App[data-ai-theme='dark'] .mc-tab-bar [role='tab'] { color: var(--theme-text-secondary) !important; }
 #App[data-ai-theme='dark'] .mc-welcome__title,
 #App[data-ai-theme='dark'] .mc-task-execution h1,
@@ -34929,7 +35119,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 #App[data-ai-theme='dark'] .mc-header-notification,
 #App[data-ai-theme='dark'] .mc-task-pane__save-group > button,
 #App[data-ai-theme='dark'] .mc-input-stack button:not(.btn-primary) { color: var(--theme-text-secondary) !important; }
-#App[data-ai-theme='dark'] .mc-task-execution-status { background: var(--theme-primary-soft) !important; border-color: var(--theme-border) !important; color: var(--theme-primary-strong) !important; }
+#App[data-ai-theme='dark'] .mc-task-execution-status { background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--completed { background: color-mix(in srgb, var(--mc-done) 14%, var(--theme-surface)) !important; border-color: color-mix(in srgb, var(--mc-done) 42%, var(--theme-border)) !important; color: var(--mc-done) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--online { background: color-mix(in srgb, var(--theme-success) 16%, var(--theme-surface)) !important; border-color: color-mix(in srgb, var(--theme-success) 48%, var(--theme-border)) !important; color: var(--theme-success) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--failed,
@@ -34940,7 +35130,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__popover { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item { color: var(--theme-text-secondary); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item:hover { background: var(--theme-surface-muted); color: var(--theme-primary); }
-#App[data-ai-theme='dark'] .mc-task-tab-switcher__item[data-active] { background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
+#App[data-ai-theme='dark'] .mc-task-tab-switcher__item[data-active] { background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item--unopened { color: var(--theme-text-muted); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item--unopened:hover { color: var(--theme-primary); }
 #App[data-ai-theme='dark'] .mc-task-execution-actions .mc-task-tab-switcher__close { background: transparent !important; color: var(--theme-text-muted) !important; }
@@ -35017,7 +35207,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 #App[data-ai-theme='dark'] .mc-welcome [class*='composer'] { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; box-shadow: var(--shadow-md) !important; }
 #App[data-ai-theme='dark'] .mc-welcome .btn-primary,
 #App[data-ai-theme='dark'] .mc-welcome button[type='submit'],
-#App[data-ai-theme='dark'] .mc-input-stack .btn-primary { background: var(--theme-primary) !important; border-color: var(--theme-primary) !important; color: var(--theme-on-primary) !important; }
+#App[data-ai-theme='dark'] .mc-input-stack .btn-primary { background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 #App[data-ai-theme='dark'] .mc-input-stack {
   background: var(--theme-surface) !important;
   border-color: var(--theme-border) !important;
@@ -35285,19 +35475,17 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   gap: 6px;
   flex-shrink: 0;
 }
-/* CTA rides the shared primary-button vocabulary (--theme-primary fill +
-   --theme-on-primary text) so it matches the scheme accent in light AND
-   dark — the hard-coded near-black pill fought the blue glass card.
-   Hover mixes the fill toward --theme-text-primary (dark ink in light
-   schemes, light ink in dark ones), which DEEPENS the gap to the on-primary
-   text in both; the page-bg mix the workbench segments use would lighten a
-   light-theme fill to ~3.8:1 under 12px white text. */
+/* CTA rides the shared pale primary vocabulary (tinted fill + tinted-ink
+   label) so it matches the scheme accent in light AND dark — the hard-coded
+   near-black pill fought the blue glass card. The ink mixes the accent
+   toward --theme-text-primary (dark ink in light schemes, light ink in dark
+   ones), which keeps every scheme at or above 4.5:1 on its own fill. */
 .mc-pinned-banner__cta {
   padding: 5px 14px;
   border: 0;
   border-radius: 999px;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
@@ -37044,22 +37232,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 .mc-task-artifact-item__actions.mc-task-result-card__actions .mc-task-upload--error,
 .mc-task-artifact-item__actions.mc-task-result-card__actions .mc-task-upload--error:hover:not(:disabled) { color: var(--theme-danger); }
-/* Filled primary (预览) leads the strip. The class says "fill", not
-   "primary": a global office-repaint repaints button[class*='primary']
-   with --office-accent and would fight this theme-token fill here. */
+/* Pale primary (预览) leads the strip. The class says "fill", not
+   "primary": the global button repaint targets button[class*='primary']
+   and would fight this theme-token fill here. */
 .mc-task-artifact-item__actions .mc-artifact-btn--fill {
-  border: 1px solid transparent; border-radius: 9px;
-  background: linear-gradient(180deg, var(--theme-primary), var(--theme-primary-strong));
-  color: var(--theme-on-primary); font-weight: 600;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--theme-primary) 32%, transparent);
+  border: 1px solid var(--mc-btn-primary-border); border-radius: 9px;
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink); font-weight: 600;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--theme-primary) 14%, transparent);
 }
-/* Generic button:hover paints --mc-accent, the same blue as this fill.
-   --mc-accent-strong is --theme-primary-strong on #App, so the hover fill is flat. */
+/* The hover deepens the tint instead of filling the pill with accent, so the
+   strip's buttons keep one voice across rest and hover. */
 .mc-task-artifact-item__actions .mc-artifact-btn--fill:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--theme-primary-strong);
-  color: var(--theme-on-primary);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 38%, transparent);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 .mc-task-artifact-item__actions button:focus-visible { outline: 2px solid color-mix(in srgb, var(--mc-accent, #2e75cb) 45%, transparent); outline-offset: 1px; }
 .mc-task-artifact {
@@ -37108,8 +37296,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 .mc-task-artifacts__export[data-status='error'] { color: var(--theme-danger); }
 .mc-task-result-card__actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .mc-task-result-card__actions button { min-height: 28px; padding: 0 10px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-secondary); font-size: 11px; cursor: pointer; }
-/* Skip the filled preview. Accent text here is the same blue as its fill. */
-.mc-task-result-card__actions button:hover:not(.mc-artifact-btn--fill) { border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)); color: var(--mc-accent, #2e75cb); background: var(--theme-primary-soft); }
+/* Skip the filled preview. The accent ink mixes toward --theme-text-primary
+   so the tinted wash stays at 4.5:1 in every scheme. */
+.mc-task-result-card__actions button:hover:not(.mc-artifact-btn--fill) { border-color: var(--mc-btn-primary-border); color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg); }
 #App[data-ai-theme='dark'] .mc-task-pane .sidebar-task-row.is-active { background: var(--theme-surface-muted) !important; }
 #App[data-ai-theme='dark'] .mc-execution-timeline { background: var(--theme-surface) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step { color: var(--theme-text-primary) !important; }
@@ -37134,7 +37323,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 /* Scoped so they out-rank the generic dark action rule above. */
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button { border-color: var(--theme-border); background: transparent; color: var(--theme-text-secondary); }
-#App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button:hover:not(:disabled):not(.mc-artifact-btn--fill) { border-color: color-mix(in srgb, var(--theme-primary) 42%, var(--theme-border)); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
+#App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button:hover:not(:disabled):not(.mc-artifact-btn--fill) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-task-upload--done,
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-task-upload--done:hover:not(:disabled) {
   color: var(--theme-success); background: transparent; border-color: var(--theme-border);
@@ -37144,8 +37333,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-artifact-btn--fill,
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-artifact-btn--fill:hover:not(:disabled) {
   border-color: transparent;
-  background: linear-gradient(180deg, var(--theme-primary), var(--theme-primary-strong));
-  color: var(--theme-on-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 #App[data-ai-theme='dark'] .mc-task-artifact__icon {
   background: linear-gradient(160deg, color-mix(in srgb, var(--theme-primary) 22%, var(--theme-surface)), color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface)));
@@ -37390,23 +37579,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send,
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover,
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:disabled {
-  background: color-mix(in srgb, var(--theme-primary, #2e75cb) 68%, #06101c) !important;
-  border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 68%, #06101c) !important;
-  color: #ffffff !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
   opacity: 1 !important;
-  box-shadow: 0 3px 8px rgba(8, 28, 58, .28) !important;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary) 14%, transparent) !important;
 }
-#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover:not(:disabled),
-#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:active:not(:disabled) {
-  filter: brightness(1.08);
+#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover:not(:disabled) {
+  background: var(--mc-btn-primary-bg-hover) !important;
 }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:active:not(:disabled) {
-  filter: brightness(0.94);
+  background: var(--mc-btn-primary-bg) !important;
 }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send svg {
   width: 18px;
   height: 18px;
-  color: #ffffff !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 /* The icon sets stroke-width on the path. A value on the svg is inherited
    only when the shape has none, so the weight has to be set on the shape. */
@@ -37417,22 +37605,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 /* Busy mark is a 2px ring. border-color paints every side, so the gap has to
    be reset after it or the spinner becomes a solid circle. */
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span {
-  border-color: #ffffff !important;
+  border-color: var(--mc-btn-primary-ink) !important;
   border-top-color: transparent !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send,
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover,
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:disabled {
-  background: var(--theme-primary) !important;
-  border-color: var(--theme-primary) !important;
-  color: var(--theme-on-primary, #ffffff) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
   box-shadow: none !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send svg {
-  color: var(--theme-on-primary, #ffffff) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span {
-  border-color: var(--theme-on-primary, #ffffff) !important;
+  border-color: var(--mc-btn-primary-ink) !important;
   border-top-color: transparent !important;
 }
 
@@ -38177,8 +38365,8 @@ input.stsm-remote-input {
   justify-content: center;
   gap: 6px;
   border: 1px solid transparent;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   border-radius: var(--radius-md);
   min-height: 34px;
   padding: 0 14px;
@@ -38189,8 +38377,8 @@ input.stsm-remote-input {
 }
 .mdoc-header .mdoc-upload-btn:hover:not(:disabled) {
   border-color: transparent;
-  background: var(--theme-primary-strong, #1e6bc5);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
 }
 .mdoc-ghost-btn {
   font-family: inherit;
@@ -38805,17 +38993,17 @@ input.mdoc-search:focus-visible {
   background: color-mix(in srgb, var(--theme-danger, #dc1f25) 8%, var(--theme-surface, #ffffff));
   color: var(--theme-danger, #dc1f25);
 }
-/* Named accent, not "primary": button[class*='primary'] would force the
-   office-accent fill and a hover lift that covers the viewer toolbar. */
+/* Named accent, not "primary": the global button repaint targets
+   button[class*='primary'] and would override this toolbar's own fill. */
 .mdoc-toolbar-btn--accent {
-  border-color: transparent;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .mdoc-toolbar-btn--accent:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--theme-primary-strong, #1e6bc5);
-  color: var(--theme-on-primary, #ffffff);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
   transform: none;
   filter: none;
 }
@@ -39997,8 +40185,8 @@ mark.companion-preview-find[data-find-active="true"] {
   color: var(--theme-primary, #2e75cb);
 }
 .companion-pdf-menu-btn--accent:hover:not(:disabled) {
-  background: var(--theme-primary, #2e75cb);
-  color: #fff;
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .companion-pdf-menu-btn:disabled {
   opacity: 0.45;
@@ -40369,9 +40557,9 @@ mark.companion-preview-find[data-find-active="true"] {
   cursor: pointer;
 }
 .companion-pptx-note-card-actions button[data-accent="true"] {
-  background: var(--theme-primary, #2e75cb);
-  border-color: var(--theme-primary, #2e75cb);
-  color: #fff;
+  background: var(--mc-btn-primary-bg);
+  border-color: var(--mc-btn-primary-border);
+  color: var(--mc-btn-primary-ink);
 }
 .companion-pptx-note-card-actions button:disabled {
   opacity: 0.45;
@@ -41300,12 +41488,12 @@ body.companion-pdf-translation-dragging * {
   gap: 6px;
 }
 .file-companion-folder-danger {
-  border-color: var(--theme-danger, #dc2626);
-  background: var(--theme-danger, #dc2626);
+  border-color: var(--mc-btn-danger-border);
+  background: var(--mc-btn-danger-bg);
 }
 .file-companion-folder-danger:hover:not(:disabled) {
-  border-color: var(--theme-danger, #dc2626);
-  background: color-mix(in srgb, var(--theme-danger, #dc2626) 88%, #000000);
+  border-color: var(--mc-btn-danger-border);
+  background: var(--mc-btn-danger-bg-hover);
 }
 @media (max-width: 720px) {
   .file-companion-library-body {
@@ -42005,12 +42193,12 @@ body.companion-pdf-translation-dragging * {
 }
 .file-companion-dialog-primary {
   border: 1px solid var(--theme-primary, #2563eb);
-  background: var(--theme-primary, #2563eb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .file-companion-dialog-primary:hover:not(:disabled) {
-  background: var(--theme-primary-strong, #1d4ed8);
-  border-color: var(--theme-primary-strong, #1d4ed8);
+  background: var(--mc-btn-primary-bg-hover);
+  border-color: var(--mc-btn-primary-border);
 }
 .file-companion-dialog-secondary:disabled,
 .file-companion-dialog-primary:disabled {
@@ -42913,18 +43101,18 @@ body.companion-pdf-translation-dragging * {
   flex: 0 0 auto;
   height: 40px;
   padding: 0 18px;
-  border: 1px solid var(--theme-primary, #2e75cb);
+  border: 1px solid var(--mc-btn-primary-border);
   border-radius: var(--radius-md);
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   white-space: nowrap;
   transition: filter 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .file-companion-open-go:hover:not(:disabled):not(.file-companion-open-search) {
-  filter: brightness(1.08);
-  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--theme-primary, #2e75cb) 50%, transparent);
+  background: var(--mc-btn-primary-bg-hover);
+  box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent);
 }
 .file-companion-open-go:disabled {
   opacity: 0.45;
@@ -43552,14 +43740,14 @@ body.companion-pdf-translation-dragging * {
   padding: 0 16px;
   border: none;
   border-radius: var(--radius-md);
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   flex-shrink: 0;
 }
 .file-companion-send:hover:not(:disabled) {
-  background: var(--theme-primary-strong, #1e6bc5);
+  background: var(--mc-btn-primary-bg-hover);
 }
 .file-companion-send:disabled {
   background: var(--theme-surface-muted);
@@ -43567,8 +43755,8 @@ body.companion-pdf-translation-dragging * {
   cursor: default;
 }
 .file-companion-send[aria-busy="true"] {
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .file-companion-split {
   flex: 1;
@@ -45331,12 +45519,12 @@ body.companion-pdf-translation-dragging * {
 
 /* Shared button hierarchy on secondary pages. */
 .secondary-page-shell :where(.btn-primary, button[data-tone='primary'], button[class*='--primary']) {
-  border-color: var(--theme-primary) !important;
-  background: var(--theme-primary) !important;
-  color: var(--theme-on-primary) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .secondary-page-shell :where(.btn-primary, button[data-tone='primary'], button[class*='--primary']):hover:not(:disabled) {
-  background: var(--theme-primary-strong) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
 }
 
 #App[data-ai-theme='dark'] .secondary-page-shell,
@@ -46371,38 +46559,38 @@ body.companion-pdf-translation-dragging * {
 }
 .mc-input-stack button.ai-queue-action--accent,
 #App .mc-input-stack button.ai-queue-action--accent {
-  color: var(--mc-accent, #2e75cb) !important;
-  border-color: color-mix(in srgb, var(--mc-accent, #2e75cb) 42%, var(--mc-line, #d9e1ec)) !important;
-  background: color-mix(in srgb, var(--mc-accent, #2e75cb) 8%, var(--mc-surface, #fff)) !important;
+  color: var(--mc-btn-primary-ink) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
 }
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--accent {
-  color: var(--theme-primary) !important;
-  border-color: var(--theme-border) !important;
-  background: color-mix(in srgb, var(--theme-primary) 12%, var(--theme-surface)) !important;
+  color: var(--mc-btn-primary-ink) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
 }
 .mc-input-stack button.ai-queue-action--send,
 #App .mc-input-stack button.ai-queue-action--send {
-  background: var(--mc-accent, #2e75cb) !important;
-  border-color: var(--mc-accent, #2e75cb) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .mc-input-stack button.ai-queue-action--send:hover:not(:disabled),
 #App .mc-input-stack button.ai-queue-action--send:hover:not(:disabled) {
-  background: var(--mc-accent-strong, #1e6bc5) !important;
-  border-color: var(--mc-accent-strong, #1e6bc5) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--send,
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--send:hover:not(:disabled) {
-  background: var(--theme-primary) !important;
-  border-color: var(--theme-primary) !important;
-  color: var(--theme-on-primary, #ffffff) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .mc-input-stack button.ai-queue-action--danger:hover:not(:disabled),
 #App .mc-input-stack button.ai-queue-action--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, var(--mc-surface, #fff)) !important;
-  border-color: color-mix(in srgb, var(--theme-danger, #dc1f25) 42%, var(--mc-line, #d9e1ec)) !important;
-  color: var(--theme-danger, #dc1f25) !important;
+  background: var(--mc-btn-danger-bg) !important;
+  border-color: var(--mc-btn-danger-border) !important;
+  color: var(--mc-btn-danger-ink) !important;
 }
 .mc-input-stack button.ai-queue-text-action,
 #App .mc-input-stack button.ai-queue-text-action {

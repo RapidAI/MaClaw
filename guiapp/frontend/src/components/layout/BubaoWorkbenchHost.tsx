@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BubaoConnectors, GetMaclawLLMProviders } from "../../../wailsjs/go/main/App";
+import { BubaoConnectors, BubaoProfileBriefing, GetMaclawLLMProviders } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
-import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
+import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { useOptionalToast } from "../Toast";
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
@@ -27,7 +27,8 @@ import {
     parseBubaoMbotDelivery,
     parseBubaoMbotResponse,
 } from "./bubaoMbot";
-import { hydrateBubaoChatFromBackend, upsertBubaoChatReport } from "./bubaoChat";
+import { appendBubaoBriefingMessage, hydrateBubaoChatFromBackend, upsertBubaoChatReport } from "./bubaoChat";
+import { normalizeBubaoProfileBriefing } from "./bubaoProfile";
 import { normalizeBubaoConnectors, type BubaoConnector } from "./bubaoSteward";
 import { bumpBubaoUnread, clearBubaoUnread } from "./bubaoUnread";
 import { clearBubaoReturnTask } from "./bubaoReturn";
@@ -82,6 +83,21 @@ export function BubaoWorkbenchHost({
     onOpenTask,
 }: Props) {
     const [open, setOpen] = useState(defaultOpen);
+    // 盖子的来路：启动默认（defaultOpen 那一顶）还是用户手势打开的。
+    //
+    // 启动那一顶底下压着面板自己的「恢复上次任务」：面板一挂载就把上次
+    // 那个任务页签恢复成当前页签，页签身份随之一变。那是启动自己做的，
+    // 不是用户点的任务 —— 盖子不能因此退场，退场了用户看到的就是某个
+    // 任务的 agent 界面，而不是工作台（用户要的是「启动即工作台」）。
+    //
+    // 用户手势打开的盖子仍按老规矩：底下页签一变就退场（那才是用户
+    // 点了一个任务、却开在盖子底下）。启动那一顶的退场改跟用户手势走：
+    // 任务列表点一行（本地/远端/云端）会显式调 dismissBubaoCover。
+    //
+    // 来路在一顶盖子的生命周期里是定死的：启动那一顶到关掉为止都是
+    // 'startup'（中途点侧边栏按钮也不会改判 —— 用户本来就要看工作台）；
+    // 关掉之后由手势打开的才是 'user'。
+    const [coverOrigin, setCoverOrigin] = useState<'startup' | 'user' | null>(defaultOpen ? 'startup' : null);
     // 这件活能跑在哪些模型上。清单来自后端 —— 后端说能用的，这里才摆出来；
     // 摆不出来的那些，建任务时会被后端回落并标出来。
     const [taskProviders, setTaskProviders] = useState<BubaoTaskModelOption[]>([]);
@@ -98,6 +114,10 @@ export function BubaoWorkbenchHost({
         const onOpen = () => {
             openRef.current = true;
             setPinnedTab(underlyingTabId ?? null);
+            // 侧边栏按钮/归家按钮打开的盖子：用户自己要看工作台，底下
+            // 页签再变就是有人抢场，按老规矩退场。盖子已经开着的时候不改
+            // 来路 —— 那一顶的判据是它自己怎么来的。
+            setCoverOrigin(prev => (prev === null ? 'user' : prev));
             setOpen(true);
             // 用户把工作台打开了：没说过的那几条这就在聊天里了，角标归零。
             clearBubaoUnread();
@@ -207,6 +227,39 @@ export function BubaoWorkbenchHost({
         return () => { off?.(); };
     }, []);
 
+    // 布宝开机时给的那张卡：用户画像 + 从画像里挑出来的几件可做的事。
+    //
+    // 后端在启动时读一遍用户的项目、算好这张卡，然后推过来。盖子关着的时候
+    // 它照样推 —— 侧边栏布宝按钮上亮一个未读角标，用户点开就能看到。
+    useEffect(() => {
+        const off = EventsOn(EVENT_BUBAO_PROFILE_BRIEFING, (payload: unknown) => {
+            const briefing = normalizeBubaoProfileBriefing(payload);
+            if (!briefing) return;
+            // 同一张卡只摆一次：重复推来的那张不是新闻。
+            if (appendBubaoBriefingMessage(briefing) < 0) return;
+            if (!openRef.current) bumpBubaoUnread();
+        });
+        return () => { off?.(); };
+    }, []);
+
+    // 补一次：这张卡可能算得比界面挂载还早，那次事件没人接。
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            try {
+                const rows = await BubaoProfileBriefing();
+                if (cancelled) return;
+                const briefing = normalizeBubaoProfileBriefing(rows);
+                if (!briefing) return;
+                if (appendBubaoBriefingMessage(briefing) < 0) return;
+                if (!openRef.current) bumpBubaoUnread();
+            } catch {
+                // 拿不到不是错：工作台照旧。
+            }
+        })();
+        return () => { cancelled = true; };
+    }, []);
+
     // MBot 轮次的结果：本进程等的那一轮走 ai-assistant-response；窗口不在
     // 或进程重启时由 Hub 补发的交付走 desktop-bot-report。两条通道都按
     // request id 对到布宝派出的那一行，去重后只落一个气泡。
@@ -253,6 +306,7 @@ export function BubaoWorkbenchHost({
             activeTabKey={activeTabKey}
             tasks={tasks}
             livePaths={livePaths}
+            retireOnTabChange={coverOrigin === 'user'}
             savedPet={savedPet}
             profile={profile}
             providers={providers}
@@ -270,6 +324,8 @@ export function BubaoWorkbenchHost({
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。
                 openRef.current = false;
                 setOpen(false);
+                // 盖子没了：下一次打开（手势）才算 'user'。
+                setCoverOrigin(null);
             }}
         />
     );

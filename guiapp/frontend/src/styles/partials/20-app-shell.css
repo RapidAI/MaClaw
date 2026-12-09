@@ -1020,9 +1020,9 @@
 }
 
 .sidebar-system-status__buy:hover {
-    background: var(--theme-primary);
-    border-color: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .sidebar-system-status__buy:active {
@@ -1933,8 +1933,8 @@
 }
 
 .coding-launch-segmented button.is-active {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: var(--shadow-sm);
 }
 
@@ -2067,8 +2067,8 @@
     min-width: 132px;
     padding: 0 18px;
     border-radius: var(--radius-md);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     box-shadow: 0 12px 24px color-mix(in srgb, var(--theme-primary) 24%, transparent);
     flex-shrink: 0;
 }

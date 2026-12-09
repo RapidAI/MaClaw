@@ -7481,3 +7481,8 @@ export function SaveBubaoChatState(arg1) {
 export function BubaoConnectors() {
   return window['go']['main']['App']['BubaoConnectors']();
 }
+
+// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
+export function BubaoProfileBriefing() {
+  return window['go']['main']['App']['BubaoProfileBriefing']();
+}

@@ -3473,6 +3473,10 @@ func (a *App) finishDomReady(ctx context.Context) {
 	// not the workbench cover is open: a task that finishes while the cover
 	// is closed still has to be reported.
 	a.startBubaoWatch()
+	// 布宝 reads the operator's projects at startup and proposes a few
+	// things out of that profile. It runs in the background: the window
+	// must not wait for a model.
+	a.startBubaoProfileBriefing()
 	// Startup may begin maximised (low-res policy). Clamp after first paint so
 	// Win10 frameless windows do not sit under the taskbar.
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)

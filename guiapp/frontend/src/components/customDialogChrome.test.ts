@@ -53,14 +53,14 @@ describe('custom dialog danger chrome', () => {
             /\.modal-backdrop\.custom-dialog-backdrop \.custom-dialog__footer \.btn-secondary\.btn-danger,\s*\.modal-backdrop\.custom-dialog-backdrop \.custom-dialog__footer \.btn-secondary\.btn-danger:hover\s*\{([^}]+)\}/,
         )?.[1];
         expect(action, 'grouped danger button rule').toBeTruthy();
-        expect(action).toMatch(/background:\s*var\(--theme-primary\)/);
-        expect(action).toMatch(/color:\s*var\(--theme-on-primary\)/);
+        expect(action).toMatch(/background:\s*var\(--mc-btn-primary-bg\)/);
+        expect(action).toMatch(/color:\s*var\(--mc-btn-primary-ink\)/);
         expect(action).not.toMatch(/#2f6fbc|#fff/);
 
         const hover = dialog.match(
             /\}\s*\.modal-backdrop\.custom-dialog-backdrop \.custom-dialog__footer \.btn-secondary\.btn-danger:hover\s*\{([^}]+)\}/,
         )?.[1];
         expect(hover, 'danger hover rule').toBeTruthy();
-        expect(hover).toMatch(/background:\s*var\(--theme-primary-strong\)/);
+        expect(hover).toMatch(/background:\s*var\(--mc-btn-primary-bg-hover\)/);
     });
 });

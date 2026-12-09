@@ -218,7 +218,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   transition: border-color .18s ease, box-shadow .18s ease;
 }
 textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), 0 12px 34px rgba(35,40,70,.08) !important; }
-button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--office-accent) !important; color: var(--theme-on-primary) !important; }
+button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 /* Compact status footer */
 .status-bar, .global-status-bar, .bottom-status-bar { border-top: 1px solid var(--office-line); background: var(--office-panel); color: var(--office-muted); }
 @media (max-width: 900px) {
@@ -401,9 +401,11 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   box-shadow: 0 10px 26px rgba(35,40,70,.10) !important;
   transform: translateY(-2px);
 }
+/* Pale house style: hover deepens the tint instead of brightening a solid
+   fill, and the glow drops to a whisper so the button still reads light. */
 button.btn-primary:hover, button[class*='primary']:hover, button[type='submit']:hover {
-  filter: brightness(1.05);
-  box-shadow: 0 6px 16px rgba(109,93,252,.24) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--theme-primary) 16%, transparent) !important;
   transform: translateY(-1px);
 }
 button.btn-primary:active, button[class*='primary']:active, button[type='submit']:active { transform: translateY(0); }
@@ -926,9 +928,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
    form (0,2,1) so every other header button resolves exactly as before; the
    sidebar toggle cluster stays ghost-styled by .sb-toggle-btn (110 partial). */
 /* .mc-task-pane__bubao excluded: the steward entry keeps a quiet transparent
-   tile (its own hover wash), not the solid accent paint the other header
-   buttons use. */
-.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; }
+   tile (its own hover wash), not the accent wash the other header buttons
+   use. */
+.mc-task-pane > .mc-task-pane__header :where(button:not(.sb-toggle-btn):not(.mc-task-pane__bubao)) { width: 32px !important; height: 32px !important; border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 .mc-task-pane .sidebar-task-row { margin: 2px; padding: 4px 6px 4px 8px !important; border-radius: var(--radius-md); }
 .mc-task-pane [data-task-kind] { margin-bottom: 0; }
 
@@ -1424,9 +1426,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .mc-task-execution [data-testid='confirmation-card'] button[class*='primary'],
 .mc-task-execution [data-testid='unfinished-slot-card'] button[class*='primary'] {
-  background: var(--mc-accent, #2e75cb) !important;
-  border-color: var(--mc-accent, #2e75cb) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 
 /* Reference card hierarchy */
@@ -1489,16 +1491,16 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Reference primary action emphasis */
 .mc-welcome .btn-primary,
 .mc-welcome button[type='submit'],
-.mc-input-stack .btn-primary { min-width: 38px; min-height: 38px; border-radius: 50% !important; background: var(--mc-accent, #2e75cb) !important; border-color: var(--mc-accent, #2e75cb) !important; color: var(--theme-on-primary) !important; box-shadow: 0 4px 12px rgba(23,105,232,.22); }
+.mc-input-stack .btn-primary { min-width: 38px; min-height: 38px; border-radius: 50% !important; background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--theme-primary) 24%, transparent); }
 .mc-welcome .btn-primary:hover,
 .mc-welcome button[type='submit']:hover,
-.mc-input-stack .btn-primary:hover { background: var(--theme-primary-strong) !important; transform: translateY(-1px); }
+.mc-input-stack .btn-primary:hover { background: var(--mc-btn-primary-bg-hover) !important; transform: translateY(-1px); }
 
 /* Reference composer utility buttons. This 34px floor is for square icon
    buttons; the row's text chips (permission, working dir, model, compose)
    pin their own height inline so they line up at the shared control height. */
 .mc-input-stack button:not(.btn-primary) { min-width: 34px; min-height: 34px; border: 1px solid var(--theme-border) !important; border-radius: var(--radius-md) !important; background: var(--theme-surface) !important; color: var(--theme-text-muted) !important; }
-.mc-input-stack button:not(.btn-primary):hover { border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important; background: var(--theme-primary-soft) !important; color: var(--mc-accent, #2e75cb) !important; }
+.mc-input-stack button:not(.btn-primary):hover { border-color: var(--mc-btn-primary-border) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 .aiti-avatar-wrap { position: relative; width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; }
 .aiti-avatar-img { width: 14px; height: 14px; border-radius: 50%; object-fit: cover; display: block; }
 .aiti-icon { flex-shrink: 0; }
@@ -1694,19 +1696,19 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     color: var(--theme-primary-strong);
     border-color: var(--theme-primary);
 }
-/* Match the main confirm dialog: solid brand blue, including inside dark #App. */
+/* Match the main confirm dialog: the shared pale primary fill, including inside dark #App. */
 .aap-scope-dialog .custom-dialog__footer .btn-primary,
 #App[data-ai-theme='dark'] .aap-scope-dialog .custom-dialog__footer .btn-primary {
-    background: #2e75cb;
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
     font-variant-numeric: tabular-nums;
 }
 .aap-scope-dialog .custom-dialog__footer .btn-primary:hover,
 #App[data-ai-theme='dark'] .aap-scope-dialog .custom-dialog__footer .btn-primary:hover {
-    background: #1e6bc5;
-    color: #fff;
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
     border-color: transparent;
     box-shadow: none;
 }

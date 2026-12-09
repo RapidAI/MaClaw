@@ -81,6 +81,11 @@ type BubaoChatMessageRow struct {
 	Role   string              `json:"role"`
 	Text   string              `json:"text"`
 	Report *BubaoChatReportRow `json:"report,omitempty"`
+	// Briefing is the profile card 布宝 posts at startup: the read of the
+	// operator's projects and the things it proposes out of it. It rides
+	// along as a bubble so the operator sees it in the transcript, and it
+	// survives a restart the same way a report does.
+	Briefing *BubaoProfileBriefing `json:"briefing,omitempty"`
 	// TaskKey says which task this bubble belongs to. Empty = a global
 	// line of talk. It is what the workbench filters on, so it has to
 	// survive a restart — otherwise every thread empties on relaunch.
@@ -171,6 +176,22 @@ func normalizeBubaoChatRows(rows []BubaoChatMessageRow, limit int) []BubaoChatMe
 			report.Body = truncateBubaoChatText(report.Body)
 			report.Attachments = normalizeBubaoChatAttachments(report.Attachments)
 			row.Report = &report
+		}
+		if row.Briefing != nil {
+			// The card is a copy: the caller keeps its own struct. The
+			// suggestions slice is copied too — a shallow copy would truncate
+			// the caller's own entries behind its back.
+			briefing := *row.Briefing
+			briefing.Greeting = truncateBubaoChatText(briefing.Greeting)
+			suggestions := make([]BubaoProfileSuggestion, len(row.Briefing.Suggestions))
+			copy(suggestions, row.Briefing.Suggestions)
+			for i := range suggestions {
+				suggestions[i].Title = truncateBubaoChatText(suggestions[i].Title)
+				suggestions[i].Why = truncateBubaoChatText(suggestions[i].Why)
+				suggestions[i].Prompt = truncateBubaoChatText(suggestions[i].Prompt)
+			}
+			briefing.Suggestions = suggestions
+			row.Briefing = &briefing
 		}
 		out = append(out, row)
 	}

@@ -104,6 +104,7 @@ import {
     type BubaoProviderRef,
     type BubaoTaskModelOption,
     type StewardFile,
+    type StewardKind,
     type StewardPlan,
     type StewardRoute,
     type StewardTask,
@@ -131,7 +132,10 @@ import {
     upsertBubaoChatReport,
     bubaoChatSignature,
     bubaoTaskKeyForPath,
+    markBubaoBriefingUsed,
 } from "./bubaoChat";
+import { BubaoProfileCard } from "./BubaoProfileCard";
+import type { BubaoProfileBriefing, BubaoProfileSuggestion } from "./bubaoProfile";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
 import {
@@ -232,6 +236,11 @@ interface Props {
      * local AI tab). While the cover is open a change means another tab was
      * activated underneath — the cover retires so that task shows. */
     activeTabKey?: string;
+    /** 底下页签变了要不要让位。启动默认那一顶盖子传 false：面板启动时
+     * 恢复上次任务是它自己做的，不是用户点的任务，让位了就等于把工作台
+     * 换成某个任务的 agent 界面（用户要「启动即工作台」）。用户手势打开
+     * 的盖子传 true：底下页签变了就是有人抢场，老规矩让位。 */
+    retireOnTabChange?: boolean;
     tasks?: BubaoCatalogTask[];
     /** Catalog paths that are executing right now. Leftover output on one of
      * these must not flip the board row to 已完成. */
@@ -283,6 +292,7 @@ export function BubaoWorkbench({
     lang,
     underlyingTabId,
     activeTabKey,
+    retireOnTabChange = true,
     tasks: catalog = NO_TASKS,
     livePaths,
     savedPet,
@@ -898,14 +908,21 @@ export function BubaoWorkbench({
     // changing IS that activation; retire through requestClose so the pet
     // working state clears exactly like the close button. The ref starts at
     // the mount value, so opening the cover never retires itself.
+    //
+    // retireOnTabChange=false（启动默认那一顶）：启动时面板自己把上次那个
+    // 任务页签恢复成当前页签，身份随之变 —— 那是启动的被动恢复，不是用户
+    // 点了任务，盖子不能因此退场（退场 = 启动看到的是某个任务的 agent
+    // 界面，不是工作台）。基线照样跟着更新，用户真的点了任务（页签再变
+    // 一次）时仍然能判出来。
     const activeTabKeyRef = useRef(activeTabKey);
     useEffect(() => {
         if (activeTabKey === activeTabKeyRef.current) return;
         activeTabKeyRef.current = activeTabKey;
+        if (!retireOnTabChange) return;
         requestClose();
         // requestClose reads refs only; a key change is the only trigger.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeTabKey]);
+    }, [activeTabKey, retireOnTabChange]);
 
     // The new-task wizard opens as a screen INSIDE the panel, while this cover
     // is an App-level sibling of the panel (z-index 9999) — the wizard would
@@ -1247,6 +1264,58 @@ export function BubaoWorkbench({
     }
 
     /**
+     * 用户点了画像卡上的一件建议。
+     *
+     * 那句话就是交待：布宝把它当成用户自己说的话，建一个任务跑起来。活儿
+     * 落在建议点名的那个项目里 —— 建议既然说的是那个项目，就该在那儿做。
+     */
+    async function runProfileSuggestion(
+        briefingId: number,
+        briefing: BubaoProfileBriefing,
+        suggestion: BubaoProfileSuggestion,
+    ) {
+        const prompt = (suggestion.prompt || "").trim();
+        if (!prompt) return;
+        await sendText(prompt, false, {
+            kind: "create_task",
+            workingDir: suggestion.project_path || "",
+            local: true,
+            // 卡片记「已经接下」的时刻 = 这一轮真的开出去了。sendText
+            // 前面几道门（正忙着、上一句被问句吃掉、串空）都可能把这一轮
+            // 退回来 —— 那时候卡片不能先记上「接下了」，否则活儿没开出来、
+            // 卡却灰了，用户再也点不动它。
+            onStart: () => { markBubaoBriefingUsed(briefingId, { picked: suggestion.title }); },
+        });
+    }
+
+    /**
+     * 用户在画像卡上自己写了一句话。
+     *
+     * 走的是同一件活（用户自己说的），只是没有点名项目：那就落在画像里
+     * 最近的那个项目上 —— 卡片本来就是关于这些项目的。
+     */
+    async function runProfileOther(
+        briefingId: number,
+        briefing: BubaoProfileBriefing,
+        text: string,
+    ) {
+        const body = (text || "").trim();
+        if (!body) return;
+        const newest = (briefing.profile?.projects?.[0]?.path || "").trim();
+        await sendText(body, false, {
+            kind: "create_task",
+            workingDir: newest,
+            local: true,
+            onStart: () => { markBubaoBriefingUsed(briefingId, { picked: body }); },
+        });
+    }
+
+    /** 用户跳过了这张卡：这张卡自己记着「已经用过」，不会再骗人。 */
+    function skipProfileBriefing(briefingId: number) {
+        markBubaoBriefingUsed(briefingId, { skipped: true });
+    }
+
+    /**
      * 建一个任务。
      *
      * 挑了模型就走带选项的那条路；没挑的活还是原来那个调用形状 —— 那条
@@ -1260,11 +1329,15 @@ export function BubaoWorkbench({
     ) {
         const routed = plan.place !== "local" || plan.location !== "";
         const withModel = !!(modelPick.provider || modelPick.model);
+        // 画像卡上的建议点名了项目：活儿落在那个项目里。空的时候还是老
+        // 样子（空目录由后端按当前工作目录定）。
+        const workingDir = plan.place === "local" ? (plan.workingDir || "") : "";
         if (routed || withModel) {
             return await BubaoCreateRoutedTask({
                 name,
                 prompt,
                 mode: plan.mode,
+                working_dir: workingDir,
                 location: plan.place === "cloud" ? "cloud" : plan.place === "remote" ? "remote_device" : "local",
                 grant_id: plan.remoteGrantId || "",
                 cloud_agent_id: plan.cloudAgentId || "",
@@ -1273,7 +1346,7 @@ export function BubaoWorkbench({
                 model: modelPick.model,
             });
         }
-        return await BubaoCreateTask(name, prompt, plan.mode, "", plan.location);
+        return await BubaoCreateTask(name, prompt, plan.mode, workingDir, plan.location);
     }
 
     /**
@@ -1906,7 +1979,20 @@ export function BubaoWorkbench({
         await sendText(draft);
     }
 
-    async function sendText(text: string, voice = false) {
+    /**
+     * 发一句话。
+     *
+     * opts 说清这一轮已经知道的事：kind 是「这一轮是什么」（画像卡上的
+     * 建议带着自己的交待，不该再被读成问句），workingDir 是活儿要落在
+     * 哪个项目里，local 是「就跑在本机这个项目里，别再问放云端还是本机」。
+     * onStart 在这一轮真的开出去的那一刻叫一次（被前面的门退回来就不叫），
+     * 调用方用它把「已经接下」记在正确的时刻。
+     */
+    async function sendText(
+        text: string,
+        voice = false,
+        opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void },
+    ) {
         if (pendingRef.current || busyRef.current) return;
         if (pendingRouteRef.current) {
             const pending = pendingRouteRef.current;
@@ -1931,6 +2017,8 @@ export function BubaoWorkbench({
         // （DesktopBotWorkspace.send(preset) 同款契约 —— preset 不清字段）。
         const files = voice ? [] : attached.slice();
         if (!text.trim() && files.length === 0) return;
+        // 过了前面那几道门，这一轮真的要开出去了。
+        opts?.onStart?.();
         // 这一句是补充给某件在跑的活的：不走意图分析，直接递过去。
         // 意图分析会把「顺便把海报也做出来」读成一句新活 —— 那正是
         // 2026-12-08「问句被当新活开出来」那类事故的同一形状。
@@ -1955,8 +2043,15 @@ export function BubaoWorkbench({
         const resumeTargets = resumeUtterance(text)
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
-        const plan = planStewardTurn(text, files, resumeTargets, lang);
-        const routeEligible = stewardRouteIsEligible(plan);
+        const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
+        if (opts?.workingDir) plan.workingDir = opts.workingDir;
+        if (opts?.local) {
+            // 建议已经点名了项目：活儿就跑在那个项目里，不再问一遍
+            // 「要放云端还是本机」。
+            plan.place = "local";
+            plan.location = "";
+        }
+        const routeEligible = stewardRouteIsEligible(plan) && !opts?.local;
         logBubaoWorkbench("turn", {
             kind: plan.kind,
             place: plan.place,
@@ -2553,8 +2648,19 @@ export function BubaoWorkbench({
                                 <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "Tell me what to arrange.", "有要安排的，直接跟我说。", "有要安排的，直接跟我說。")}</p>
                             </>
                         ) : null}
-                        {threadMessages.map((bubble) => (
-                            bubble.report ? (
+                        {threadMessages.map((bubble) => {
+                            const briefing = bubble.briefing;
+                            return (
+                            briefing ? (
+                                <BubaoProfileCard
+                                    key={bubble.id}
+                                    briefing={briefing}
+                                    lang={lang}
+                                    onPick={(suggestion) => { void runProfileSuggestion(bubble.id, briefing, suggestion); }}
+                                    onOther={(text) => { void runProfileOther(bubble.id, briefing, text); }}
+                                    onSkip={() => skipProfileBriefing(bubble.id)}
+                                />
+                            ) : bubble.report ? (
                                 <BubaoReportCard
                                     key={bubble.id}
                                     report={bubble.report}
@@ -2588,7 +2694,8 @@ export function BubaoWorkbench({
                                     {bubble.text}
                                 </p>
                             )
-                        ))}
+                            );
+                        })}
                         {unreadBelow.count > 0 || unreadBelow.updated ? (
                             // 读者滚上去看历史时，新到的汇报停在下面看不见 ——
                             // 给他一个口子：点一下回到最下面那条，结果就不会

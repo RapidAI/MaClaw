@@ -129,7 +129,7 @@
 }
 
 .latex-template-page__btn.latex-template-page__btn--primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--theme-primary) 18%, var(--theme-surface));
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .latex-template-page__btn:disabled {
@@ -144,9 +144,9 @@
 }
 
 .latex-template-page__btn--primary {
-    background: color-mix(in srgb, var(--theme-primary) 12%, var(--theme-surface));
-    border-color: color-mix(in srgb, var(--theme-primary) 40%, var(--theme-border));
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .latex-template-page__btn--danger {

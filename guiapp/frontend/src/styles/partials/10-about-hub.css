@@ -46,9 +46,9 @@
 .hub-invitation-dialog__link-actions { display: flex; gap: var(--space-2); }
 .hub-invitation-dialog__link-actions input { min-width: 0; flex: 1; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-primary); padding: 9px 10px; font: inherit; font-size: .8rem; }
 .hub-invitation-dialog__button { min-height: 34px; border: 1px solid var(--theme-border); border-radius: var(--radius-sm); background: var(--theme-surface); color: var(--theme-text-primary); padding: 0 11px; font: inherit; font-size: .78rem; font-weight: 700; cursor: pointer; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }
-.hub-invitation-dialog__button:hover:not(:disabled) { border-color: var(--theme-primary); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
-.hub-invitation-dialog__button--primary { border-color: var(--theme-primary); background: var(--theme-primary); color: var(--theme-on-primary); }
-.hub-invitation-dialog__button--primary:hover:not(:disabled) { background: var(--theme-primary-strong); color: var(--theme-on-primary); }
+.hub-invitation-dialog__button:hover:not(:disabled) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg-hover); color: var(--mc-btn-primary-ink); }
+.hub-invitation-dialog__button--primary { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
+.hub-invitation-dialog__button--primary:hover:not(:disabled) { background: var(--mc-btn-primary-bg-hover); color: var(--mc-btn-primary-ink); }
 .hub-invitation-dialog__button:disabled { cursor: default; opacity: .55; }
 .hub-invitation-dialog__close:focus-visible, .hub-invitation-dialog__button:focus-visible, .hub-invitation-dialog__link-actions input:focus-visible { outline: 2px solid var(--theme-focus); outline-offset: 2px; }
 .hub-invitation-dialog__qr { display: grid; place-items: center; padding: 10px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: #fff; }
@@ -261,13 +261,14 @@
 }
 
 .about-hero-button--primary {
-    background: var(--theme-primary);
-    color: var(--theme-on-primary, #ffffff);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 35%, transparent);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 
 .about-hero-button--primary:hover {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .about-hero-button--ghost {
@@ -423,9 +424,9 @@
 }
 
 .about-status-pill.about-pill-button--accent {
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
-    border-color: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    border-color: var(--mc-btn-primary-border);
 }
 
 .about-status-pill.about-pill-button--accent:hover {
@@ -434,7 +435,7 @@
 
 .about-status-pill.about-pill-button--danger {
     background: var(--theme-danger-bg);
-    color: var(--theme-danger);
+    color: var(--mc-btn-danger-ink);
     border-color: color-mix(in srgb, var(--theme-danger) 24%, var(--theme-border));
 }
 
@@ -523,18 +524,18 @@
     flex: 0 0 auto;
     min-height: 24px;
     padding: 0 9px;
-    border: 1px solid color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
+    border: 1px solid var(--mc-btn-primary-border);
     border-radius: var(--radius-pill);
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-size: 0.72rem;
     font-weight: 700;
     cursor: pointer;
 }
 
 .about-inline-action:hover {
-    border-color: color-mix(in srgb, var(--theme-primary) 44%, var(--theme-border));
-    background: color-mix(in srgb, var(--theme-primary-soft) 72%, var(--theme-surface));
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .about-stats {

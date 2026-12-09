@@ -1232,4 +1232,18 @@ describe("useAITabManager - expert persona on a task tab", () => {
         expect(tab?.expertIcon).toBeUndefined();
         expect(tab?.title).toBe("你是我的爱人");
     });
+
+    // 启动恢复：上次开着哪个任务页签，这次启动就把它恢复成当前页签。
+    // 布宝工作台的启动默认盖子靠这条「被动恢复」判定（盖子不因它退场，见
+    // AGENTS.md「启动默认那一顶盖子不因被动页签恢复而退场」），所以这条
+    // 行为不能悄悄改掉 —— 改了盖子就不用再挡启动那一下了。
+    it("restores the persisted active project tab as the active tab at startup", () => {
+        localStorage.setItem("ai_assistant_project_tabs", JSON.stringify([
+            { id: "proj-restored", type: "project", title: "上次那个任务", projectPath: "D:/tasks/last" },
+        ]));
+        localStorage.setItem("ai_assistant_active_tab_id", "proj-restored");
+        const { result } = renderHook(() => useAITabManager());
+        expect(result.current.tabState.activeTabId).toBe("proj-restored");
+        expect(result.current.activeTab.projectPath).toBe("D:/tasks/last");
+    });
 });

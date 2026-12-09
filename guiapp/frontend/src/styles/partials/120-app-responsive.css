@@ -871,12 +871,12 @@
 
 /* Shared button hierarchy on secondary pages. */
 .secondary-page-shell :where(.btn-primary, button[data-tone='primary'], button[class*='--primary']) {
-  border-color: var(--theme-primary) !important;
-  background: var(--theme-primary) !important;
-  color: var(--theme-on-primary) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .secondary-page-shell :where(.btn-primary, button[data-tone='primary'], button[class*='--primary']):hover:not(:disabled) {
-  background: var(--theme-primary-strong) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
 }
 
 #App[data-ai-theme='dark'] .secondary-page-shell,
@@ -1911,38 +1911,38 @@
 }
 .mc-input-stack button.ai-queue-action--accent,
 #App .mc-input-stack button.ai-queue-action--accent {
-  color: var(--mc-accent, #2e75cb) !important;
-  border-color: color-mix(in srgb, var(--mc-accent, #2e75cb) 42%, var(--mc-line, #d9e1ec)) !important;
-  background: color-mix(in srgb, var(--mc-accent, #2e75cb) 8%, var(--mc-surface, #fff)) !important;
+  color: var(--mc-btn-primary-ink) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
 }
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--accent {
-  color: var(--theme-primary) !important;
-  border-color: var(--theme-border) !important;
-  background: color-mix(in srgb, var(--theme-primary) 12%, var(--theme-surface)) !important;
+  color: var(--mc-btn-primary-ink) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  background: var(--mc-btn-primary-bg) !important;
 }
 .mc-input-stack button.ai-queue-action--send,
 #App .mc-input-stack button.ai-queue-action--send {
-  background: var(--mc-accent, #2e75cb) !important;
-  border-color: var(--mc-accent, #2e75cb) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .mc-input-stack button.ai-queue-action--send:hover:not(:disabled),
 #App .mc-input-stack button.ai-queue-action--send:hover:not(:disabled) {
-  background: var(--mc-accent-strong, #1e6bc5) !important;
-  border-color: var(--mc-accent-strong, #1e6bc5) !important;
-  color: var(--theme-on-primary) !important;
+  background: var(--mc-btn-primary-bg-hover) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--send,
 #App[data-ai-theme='dark'] .mc-input-stack button.ai-queue-action--send:hover:not(:disabled) {
-  background: var(--theme-primary) !important;
-  border-color: var(--theme-primary) !important;
-  color: var(--theme-on-primary, #ffffff) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 .mc-input-stack button.ai-queue-action--danger:hover:not(:disabled),
 #App .mc-input-stack button.ai-queue-action--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, var(--mc-surface, #fff)) !important;
-  border-color: color-mix(in srgb, var(--theme-danger, #dc1f25) 42%, var(--mc-line, #d9e1ec)) !important;
-  color: var(--theme-danger, #dc1f25) !important;
+  background: var(--mc-btn-danger-bg) !important;
+  border-color: var(--mc-btn-danger-border) !important;
+  color: var(--mc-btn-danger-ink) !important;
 }
 .mc-input-stack button.ai-queue-text-action,
 #App .mc-input-stack button.ai-queue-text-action {

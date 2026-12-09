@@ -130,13 +130,13 @@
   font-weight: 600;
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary {
-  border-color: transparent;
-  background: var(--cwcp-btn-bg, var(--theme-primary));
-  color: var(--cwcp-btn-fg, var(--theme-on-primary, #ffffff));
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-weight: 600;
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary:hover:not([disabled]) {
-  background: color-mix(in srgb, var(--cwcp-btn-bg, var(--theme-primary)) 88%, var(--theme-page-bg, #101010));
+  background: var(--mc-btn-primary-bg-hover);
 }
 [data-testid="coding-control-popover"] .aap-seg-btn--primary[disabled] { cursor: not-allowed; opacity: 0.55; }
 [data-testid="coding-control-popover"] .aap-seg-btn--danger {
@@ -486,7 +486,7 @@
 }
 .gui-bug-report-tool svg { display: block; flex: 0 0 auto; }
 .gui-bug-report-tool:hover { background: var(--theme-surface-muted); color: var(--theme-text-primary); }
-.gui-bug-report-tool[aria-pressed="true"] { background: var(--theme-primary-soft); color: var(--theme-primary); }
+.gui-bug-report-tool[aria-pressed="true"] { background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 .gui-bug-report-tool:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 2px; }
 .gui-bug-report-tool:disabled { opacity: 0.45; cursor: not-allowed; }
 .gui-bug-report-tool:disabled:hover { background: transparent; color: var(--theme-text-secondary); }
@@ -1170,8 +1170,8 @@
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"] {
     border: 0;
-    background: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary, #fff);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 .bubao-confirm__actions [data-testid="bubao-confirm"]:hover {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 88%, #101010);
@@ -1441,6 +1441,177 @@
 .bubao-bubble[data-role="assistant"][data-markdown="true"] {
     white-space: normal;
 }
+/* 用户画像卡：程序刚打开时布宝摆的那张卡（画像 + 几件可做的事）。
+   形态照 MBot 的 onboarding 卡（编号选项 + 自己写一句 + 跳过），内容是
+   布宝从用户自己的项目里读出来的画像，以及从这份画像里挑出的几件事 ——
+   每一条都写着「为什么是现在」，那是它的依据。 */
+.bubao-profile-card {
+    box-sizing: border-box;
+    align-self: flex-start;
+    width: 100%;
+    max-width: min(100%, 42rem);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__greeting {
+    margin: 0;
+    font-size: 1em;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.bubao-profile-card__summary {
+    margin: 0;
+    font-size: 0.857em;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habits {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-profile-card__habits-title {
+    margin: 0;
+    font-size: 0.857em;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habit-list {
+    margin: 0;
+    padding-left: 1.2em;
+    font-size: 0.857em;
+    line-height: 1.6;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__habit {
+    margin: 0;
+}
+.bubao-profile-card__tendency {
+    margin: 0;
+    font-size: 0.929em;
+    line-height: 1.6;
+}
+.bubao-profile-card__lead {
+    margin: 0;
+    font-size: 0.929em;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.bubao-profile-card__list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.bubao-profile-card__item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    padding: 8px 10px;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.929em;
+    line-height: 1.5;
+}
+.bubao-profile-card__item:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f7fb) 70%, transparent);
+}
+.bubao-profile-card__item:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+.bubao-profile-card__num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface-muted, #f4f7fb);
+    font-size: 12px;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.bubao-profile-card__title {
+    font-weight: 500;
+}
+.bubao-profile-card__why {
+    font-size: 0.857em;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__done {
+    margin: 0;
+    font-size: 0.857em;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-profile-card__footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--theme-border, #e6edf5);
+}
+.bubao-profile-card__other {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px dashed var(--theme-border, #e6edf5);
+    background: transparent;
+    color: inherit;
+    padding: 6px 2px;
+    font: inherit;
+    font-size: 0.929em;
+    outline: none;
+}
+.bubao-profile-card__other:focus {
+    border-bottom-color: var(--theme-primary, #2e75cb);
+}
+.bubao-profile-card__other:disabled {
+    opacity: 0.6;
+}
+.bubao-profile-card__skip {
+    flex: 0 0 auto;
+    appearance: none;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: 10px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 0.929em;
+    cursor: pointer;
+}
+.bubao-profile-card__skip:hover:not(:disabled) {
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__skip:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
 /* 「查看历史消息」横条：挂在 .bubao-chat__log 滚动内容的最顶部，钉在底部
    时看不见，往上翻才露出来 —— 与 agent 面板的归档横条同款（静置渲染，
    可见性由滚动位置决定）。 */
@@ -1868,13 +2039,13 @@
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface, #fff));
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
-/* send 色调（getInputActionButtonStyle 'send'）：实心 accent + 同色调投影。 */
+/* send 色调（getInputActionButtonStyle 'send'）：淡雅 accent 底 + 强调色字 + 轻投影。 */
 .bubao-composer__send {
-    border-color: var(--theme-primary, #2e75cb);
-    background: var(--theme-primary, #2e75cb);
-    color: var(--theme-on-primary, #fff);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-weight: 600;
-    box-shadow: 0 3px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary, #2e75cb) 14%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .bubao-composer__send svg { display: block; }
 .bubao-composer__tool:disabled {
@@ -3936,15 +4107,15 @@
   padding: 7px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--theme-primary);
-  color: var(--theme-on-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, box-shadow 0.15s ease;
 }
 .mc-task-pane .mc-task-machine-add .mc-task-machine-primary:hover:not(:disabled) {
-  background: var(--theme-primary-strong);
+  background: var(--mc-btn-primary-bg-hover);
   box-shadow: var(--shadow-md);
 }
 .mc-task-pane .mc-task-machine-add .mc-task-machine-primary:focus-visible {
@@ -4065,18 +4236,18 @@
 /* Selected stays 淡雅: a soft primary wash only — no border change, and the
    count inherits the primary tint so the whole chip reads as one tone. */
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--theme-primary) 9%, transparent);
-  color: var(--theme-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true'] b {
-  color: var(--theme-primary);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn:hover {
   background: color-mix(in srgb, var(--theme-primary) 6%, transparent);
-  color: var(--theme-primary);
+  color: var(--mc-btn-primary-ink);
 }
 .mc-task-pane .mc-task-filter-btn[aria-pressed='true']:hover {
-  background: color-mix(in srgb, var(--theme-primary) 13%, transparent);
+  background: var(--mc-btn-primary-bg-hover);
 }
 
 /* Dark surfaces for the live redesign. These rules intentionally follow the
@@ -4092,7 +4263,7 @@
 [data-ai-theme='dark'].mc-sidebar-shell .mc-task-pane { background: var(--theme-surface) !important; color: var(--theme-text-primary) !important; }
 #App[data-ai-theme='dark'] .mc-tab-bar,
 #App[data-ai-theme='dark'] .mc-task-execution-header { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; }
-#App[data-ai-theme='dark'] .mc-tab-bar [role='tab'][aria-selected='true'] { background: var(--theme-primary-soft) !important; color: var(--theme-primary-strong) !important; border-color: var(--theme-primary) !important; }
+#App[data-ai-theme='dark'] .mc-tab-bar [role='tab'][aria-selected='true'] { background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; border-color: var(--mc-btn-primary-border) !important; }
 #App[data-ai-theme='dark'] .mc-tab-bar [role='tab'] { color: var(--theme-text-secondary) !important; }
 #App[data-ai-theme='dark'] .mc-welcome__title,
 #App[data-ai-theme='dark'] .mc-task-execution h1,
@@ -4114,7 +4285,7 @@
 #App[data-ai-theme='dark'] .mc-header-notification,
 #App[data-ai-theme='dark'] .mc-task-pane__save-group > button,
 #App[data-ai-theme='dark'] .mc-input-stack button:not(.btn-primary) { color: var(--theme-text-secondary) !important; }
-#App[data-ai-theme='dark'] .mc-task-execution-status { background: var(--theme-primary-soft) !important; border-color: var(--theme-border) !important; color: var(--theme-primary-strong) !important; }
+#App[data-ai-theme='dark'] .mc-task-execution-status { background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--completed { background: color-mix(in srgb, var(--mc-done) 14%, var(--theme-surface)) !important; border-color: color-mix(in srgb, var(--mc-done) 42%, var(--theme-border)) !important; color: var(--mc-done) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--online { background: color-mix(in srgb, var(--theme-success) 16%, var(--theme-surface)) !important; border-color: color-mix(in srgb, var(--theme-success) 48%, var(--theme-border)) !important; color: var(--theme-success) !important; }
 #App[data-ai-theme='dark'] .mc-task-execution-status--failed,
@@ -4125,7 +4296,7 @@
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__popover { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item { color: var(--theme-text-secondary); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item:hover { background: var(--theme-surface-muted); color: var(--theme-primary); }
-#App[data-ai-theme='dark'] .mc-task-tab-switcher__item[data-active] { background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
+#App[data-ai-theme='dark'] .mc-task-tab-switcher__item[data-active] { background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item--unopened { color: var(--theme-text-muted); }
 #App[data-ai-theme='dark'] .mc-task-tab-switcher__item--unopened:hover { color: var(--theme-primary); }
 #App[data-ai-theme='dark'] .mc-task-execution-actions .mc-task-tab-switcher__close { background: transparent !important; color: var(--theme-text-muted) !important; }
@@ -4202,7 +4373,7 @@
 #App[data-ai-theme='dark'] .mc-welcome [class*='composer'] { background: var(--theme-surface) !important; border-color: var(--theme-border) !important; box-shadow: var(--shadow-md) !important; }
 #App[data-ai-theme='dark'] .mc-welcome .btn-primary,
 #App[data-ai-theme='dark'] .mc-welcome button[type='submit'],
-#App[data-ai-theme='dark'] .mc-input-stack .btn-primary { background: var(--theme-primary) !important; border-color: var(--theme-primary) !important; color: var(--theme-on-primary) !important; }
+#App[data-ai-theme='dark'] .mc-input-stack .btn-primary { background: var(--mc-btn-primary-bg) !important; border-color: var(--mc-btn-primary-border) !important; color: var(--mc-btn-primary-ink) !important; }
 #App[data-ai-theme='dark'] .mc-input-stack {
   background: var(--theme-surface) !important;
   border-color: var(--theme-border) !important;
@@ -4470,19 +4641,17 @@
   gap: 6px;
   flex-shrink: 0;
 }
-/* CTA rides the shared primary-button vocabulary (--theme-primary fill +
-   --theme-on-primary text) so it matches the scheme accent in light AND
-   dark — the hard-coded near-black pill fought the blue glass card.
-   Hover mixes the fill toward --theme-text-primary (dark ink in light
-   schemes, light ink in dark ones), which DEEPENS the gap to the on-primary
-   text in both; the page-bg mix the workbench segments use would lighten a
-   light-theme fill to ~3.8:1 under 12px white text. */
+/* CTA rides the shared pale primary vocabulary (tinted fill + tinted-ink
+   label) so it matches the scheme accent in light AND dark — the hard-coded
+   near-black pill fought the blue glass card. The ink mixes the accent
+   toward --theme-text-primary (dark ink in light schemes, light ink in dark
+   ones), which keeps every scheme at or above 4.5:1 on its own fill. */
 .mc-pinned-banner__cta {
   padding: 5px 14px;
   border: 0;
   border-radius: 999px;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
@@ -6229,22 +6398,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 .mc-task-artifact-item__actions.mc-task-result-card__actions .mc-task-upload--error,
 .mc-task-artifact-item__actions.mc-task-result-card__actions .mc-task-upload--error:hover:not(:disabled) { color: var(--theme-danger); }
-/* Filled primary (预览) leads the strip. The class says "fill", not
-   "primary": a global office-repaint repaints button[class*='primary']
-   with --office-accent and would fight this theme-token fill here. */
+/* Pale primary (预览) leads the strip. The class says "fill", not
+   "primary": the global button repaint targets button[class*='primary']
+   and would fight this theme-token fill here. */
 .mc-task-artifact-item__actions .mc-artifact-btn--fill {
-  border: 1px solid transparent; border-radius: 9px;
-  background: linear-gradient(180deg, var(--theme-primary), var(--theme-primary-strong));
-  color: var(--theme-on-primary); font-weight: 600;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--theme-primary) 32%, transparent);
+  border: 1px solid var(--mc-btn-primary-border); border-radius: 9px;
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink); font-weight: 600;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--theme-primary) 14%, transparent);
 }
-/* Generic button:hover paints --mc-accent, the same blue as this fill.
-   --mc-accent-strong is --theme-primary-strong on #App, so the hover fill is flat. */
+/* The hover deepens the tint instead of filling the pill with accent, so the
+   strip's buttons keep one voice across rest and hover. */
 .mc-task-artifact-item__actions .mc-artifact-btn--fill:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--theme-primary-strong);
-  color: var(--theme-on-primary);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 38%, transparent);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary) 16%, transparent);
 }
 .mc-task-artifact-item__actions button:focus-visible { outline: 2px solid color-mix(in srgb, var(--mc-accent, #2e75cb) 45%, transparent); outline-offset: 1px; }
 .mc-task-artifact {
@@ -6293,8 +6462,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 .mc-task-artifacts__export[data-status='error'] { color: var(--theme-danger); }
 .mc-task-result-card__actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .mc-task-result-card__actions button { min-height: 28px; padding: 0 10px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); color: var(--theme-text-secondary); font-size: 11px; cursor: pointer; }
-/* Skip the filled preview. Accent text here is the same blue as its fill. */
-.mc-task-result-card__actions button:hover:not(.mc-artifact-btn--fill) { border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)); color: var(--mc-accent, #2e75cb); background: var(--theme-primary-soft); }
+/* Skip the filled preview. The accent ink mixes toward --theme-text-primary
+   so the tinted wash stays at 4.5:1 in every scheme. */
+.mc-task-result-card__actions button:hover:not(.mc-artifact-btn--fill) { border-color: var(--mc-btn-primary-border); color: var(--mc-btn-primary-ink); background: var(--mc-btn-primary-bg); }
 #App[data-ai-theme='dark'] .mc-task-pane .sidebar-task-row.is-active { background: var(--theme-surface-muted) !important; }
 #App[data-ai-theme='dark'] .mc-execution-timeline { background: var(--theme-surface) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step { color: var(--theme-text-primary) !important; }
@@ -6319,7 +6489,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 /* Scoped so they out-rank the generic dark action rule above. */
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button { border-color: var(--theme-border); background: transparent; color: var(--theme-text-secondary); }
-#App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button:hover:not(:disabled):not(.mc-artifact-btn--fill) { border-color: color-mix(in srgb, var(--theme-primary) 42%, var(--theme-border)); background: var(--theme-primary-soft); color: var(--theme-primary-strong); }
+#App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions button:hover:not(:disabled):not(.mc-artifact-btn--fill) { border-color: var(--mc-btn-primary-border); background: var(--mc-btn-primary-bg); color: var(--mc-btn-primary-ink); }
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-task-upload--done,
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-task-upload--done:hover:not(:disabled) {
   color: var(--theme-success); background: transparent; border-color: var(--theme-border);
@@ -6329,8 +6499,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-artifact-btn--fill,
 #App[data-ai-theme='dark'] .mc-task-artifacts .mc-task-artifact-item__actions .mc-artifact-btn--fill:hover:not(:disabled) {
   border-color: transparent;
-  background: linear-gradient(180deg, var(--theme-primary), var(--theme-primary-strong));
-  color: var(--theme-on-primary);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 #App[data-ai-theme='dark'] .mc-task-artifact__icon {
   background: linear-gradient(160deg, color-mix(in srgb, var(--theme-primary) 22%, var(--theme-surface)), color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface)));
@@ -6575,23 +6745,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send,
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover,
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:disabled {
-  background: color-mix(in srgb, var(--theme-primary, #2e75cb) 68%, #06101c) !important;
-  border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 68%, #06101c) !important;
-  color: #ffffff !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
   opacity: 1 !important;
-  box-shadow: 0 3px 8px rgba(8, 28, 58, .28) !important;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--theme-primary) 14%, transparent) !important;
 }
-#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover:not(:disabled),
-#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:active:not(:disabled) {
-  filter: brightness(1.08);
+#App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover:not(:disabled) {
+  background: var(--mc-btn-primary-bg-hover) !important;
 }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:active:not(:disabled) {
-  filter: brightness(0.94);
+  background: var(--mc-btn-primary-bg) !important;
 }
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send svg {
   width: 18px;
   height: 18px;
-  color: #ffffff !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 /* The icon sets stroke-width on the path. A value on the svg is inherited
    only when the shape has none, so the weight has to be set on the shape. */
@@ -6602,22 +6771,22 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 /* Busy mark is a 2px ring. border-color paints every side, so the gap has to
    be reset after it or the spinner becomes a solid circle. */
 #App [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span {
-  border-color: #ffffff !important;
+  border-color: var(--mc-btn-primary-ink) !important;
   border-top-color: transparent !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send,
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover,
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:disabled {
-  background: var(--theme-primary) !important;
-  border-color: var(--theme-primary) !important;
-  color: var(--theme-on-primary, #ffffff) !important;
+  background: var(--mc-btn-primary-bg) !important;
+  border-color: var(--mc-btn-primary-border) !important;
+  color: var(--mc-btn-primary-ink) !important;
   box-shadow: none !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send svg {
-  color: var(--theme-on-primary, #ffffff) !important;
+  color: var(--mc-btn-primary-ink) !important;
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span {
-  border-color: var(--theme-on-primary, #ffffff) !important;
+  border-color: var(--mc-btn-primary-ink) !important;
   border-top-color: transparent !important;
 }
 
@@ -7362,8 +7531,8 @@ input.stsm-remote-input {
   justify-content: center;
   gap: 6px;
   border: 1px solid transparent;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   border-radius: var(--radius-md);
   min-height: 34px;
   padding: 0 14px;
@@ -7374,8 +7543,8 @@ input.stsm-remote-input {
 }
 .mdoc-header .mdoc-upload-btn:hover:not(:disabled) {
   border-color: transparent;
-  background: var(--theme-primary-strong, #1e6bc5);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
 }
 .mdoc-ghost-btn {
   font-family: inherit;
@@ -7990,17 +8159,17 @@ input.mdoc-search:focus-visible {
   background: color-mix(in srgb, var(--theme-danger, #dc1f25) 8%, var(--theme-surface, #ffffff));
   color: var(--theme-danger, #dc1f25);
 }
-/* Named accent, not "primary": button[class*='primary'] would force the
-   office-accent fill and a hover lift that covers the viewer toolbar. */
+/* Named accent, not "primary": the global button repaint targets
+   button[class*='primary'] and would override this toolbar's own fill. */
 .mdoc-toolbar-btn--accent {
-  border-color: transparent;
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .mdoc-toolbar-btn--accent:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--theme-primary-strong, #1e6bc5);
-  color: var(--theme-on-primary, #ffffff);
+  border-color: var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg-hover);
+  color: var(--mc-btn-primary-ink);
   transform: none;
   filter: none;
 }
@@ -9182,8 +9351,8 @@ mark.companion-preview-find[data-find-active="true"] {
   color: var(--theme-primary, #2e75cb);
 }
 .companion-pdf-menu-btn--accent:hover:not(:disabled) {
-  background: var(--theme-primary, #2e75cb);
-  color: #fff;
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .companion-pdf-menu-btn:disabled {
   opacity: 0.45;
@@ -9554,9 +9723,9 @@ mark.companion-preview-find[data-find-active="true"] {
   cursor: pointer;
 }
 .companion-pptx-note-card-actions button[data-accent="true"] {
-  background: var(--theme-primary, #2e75cb);
-  border-color: var(--theme-primary, #2e75cb);
-  color: #fff;
+  background: var(--mc-btn-primary-bg);
+  border-color: var(--mc-btn-primary-border);
+  color: var(--mc-btn-primary-ink);
 }
 .companion-pptx-note-card-actions button:disabled {
   opacity: 0.45;
@@ -10485,12 +10654,12 @@ body.companion-pdf-translation-dragging * {
   gap: 6px;
 }
 .file-companion-folder-danger {
-  border-color: var(--theme-danger, #dc2626);
-  background: var(--theme-danger, #dc2626);
+  border-color: var(--mc-btn-danger-border);
+  background: var(--mc-btn-danger-bg);
 }
 .file-companion-folder-danger:hover:not(:disabled) {
-  border-color: var(--theme-danger, #dc2626);
-  background: color-mix(in srgb, var(--theme-danger, #dc2626) 88%, #000000);
+  border-color: var(--mc-btn-danger-border);
+  background: var(--mc-btn-danger-bg-hover);
 }
 @media (max-width: 720px) {
   .file-companion-library-body {
@@ -11190,12 +11359,12 @@ body.companion-pdf-translation-dragging * {
 }
 .file-companion-dialog-primary {
   border: 1px solid var(--theme-primary, #2563eb);
-  background: var(--theme-primary, #2563eb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .file-companion-dialog-primary:hover:not(:disabled) {
-  background: var(--theme-primary-strong, #1d4ed8);
-  border-color: var(--theme-primary-strong, #1d4ed8);
+  background: var(--mc-btn-primary-bg-hover);
+  border-color: var(--mc-btn-primary-border);
 }
 .file-companion-dialog-secondary:disabled,
 .file-companion-dialog-primary:disabled {
@@ -12098,18 +12267,18 @@ body.companion-pdf-translation-dragging * {
   flex: 0 0 auto;
   height: 40px;
   padding: 0 18px;
-  border: 1px solid var(--theme-primary, #2e75cb);
+  border: 1px solid var(--mc-btn-primary-border);
   border-radius: var(--radius-md);
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   white-space: nowrap;
   transition: filter 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .file-companion-open-go:hover:not(:disabled):not(.file-companion-open-search) {
-  filter: brightness(1.08);
-  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--theme-primary, #2e75cb) 50%, transparent);
+  background: var(--mc-btn-primary-bg-hover);
+  box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent);
 }
 .file-companion-open-go:disabled {
   opacity: 0.45;
@@ -12737,14 +12906,14 @@ body.companion-pdf-translation-dragging * {
   padding: 0 16px;
   border: none;
   border-radius: var(--radius-md);
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   flex-shrink: 0;
 }
 .file-companion-send:hover:not(:disabled) {
-  background: var(--theme-primary-strong, #1e6bc5);
+  background: var(--mc-btn-primary-bg-hover);
 }
 .file-companion-send:disabled {
   background: var(--theme-surface-muted);
@@ -12752,8 +12921,8 @@ body.companion-pdf-translation-dragging * {
   cursor: default;
 }
 .file-companion-send[aria-busy="true"] {
-  background: var(--theme-primary, #2e75cb);
-  color: var(--theme-on-primary, #ffffff);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
 }
 .file-companion-split {
   flex: 1;

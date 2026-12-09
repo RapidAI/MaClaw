@@ -375,14 +375,14 @@
 
 .confirm-dialog__button--danger {
     border: 1px solid var(--theme-danger);
-    background: var(--theme-danger);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
     box-shadow: 0 2px 4px color-mix(in srgb, var(--theme-danger) 30%, transparent);
 }
 
 .confirm-dialog__button--danger:not(:disabled):hover,
 .confirm-dialog__button--danger:focus-visible {
-    background: color-mix(in srgb, var(--theme-danger) 86%, #000);
+    background: var(--mc-btn-danger-bg-hover);
     box-shadow: 0 4px 8px color-mix(in srgb, var(--theme-danger) 40%, transparent);
 }
 
@@ -1151,8 +1151,8 @@
     padding: 9px 16px;
     border: 1px solid transparent;
     border-radius: var(--radius-md);
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.85rem;
@@ -1163,7 +1163,7 @@
 }
 
 .update-modal__cta-button:hover:not(:disabled) {
-    background: var(--theme-primary-strong);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: 0 6px 16px color-mix(in srgb, var(--theme-primary) 30%, transparent);
 }
 
@@ -1532,15 +1532,15 @@
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action {
-    background: var(--theme-primary);
-    border-color: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action:hover:not(:disabled) {
-    background: var(--theme-primary-strong);
-    border-color: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
 }
 
 .settings-content.settings-panel .llm-config-header button.llm-config-primary-action:disabled,
@@ -2045,18 +2045,18 @@
 .llm-config-dialog button.llm-config-btn--primary,
 .settings-content.settings-panel .llm-config-dialog button.llm-config-btn--primary,
 .settings-content.settings-panel .llm-config-btn--primary {
-    background: var(--theme-primary) !important;
-    border-color: var(--theme-primary) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
     font-weight: 700;
 }
 
 .llm-config-dialog button.llm-config-btn--primary:hover:not(:disabled),
 .settings-content.settings-panel .llm-config-dialog button.llm-config-btn--primary:hover:not(:disabled),
 .settings-content.settings-panel .llm-config-btn--primary:hover:not(:disabled) {
-    background: var(--theme-primary-strong) !important;
-    border-color: var(--theme-primary-strong) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg-hover) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
 }
 
 .llm-config-dialog button.llm-config-btn--primary:disabled,
@@ -2076,9 +2076,9 @@
 }
 
 .settings-content.settings-panel .llm-profile-footer button.llm-config-btn--primary {
-    background: var(--theme-primary) !important;
-    border-color: var(--theme-primary) !important;
-    color: var(--theme-on-primary) !important;
+    background: var(--mc-btn-primary-bg) !important;
+    border-color: var(--mc-btn-primary-border) !important;
+    color: var(--mc-btn-primary-ink) !important;
     font-weight: 700;
 }
 
@@ -3109,14 +3109,14 @@ input[type='checkbox'].model-config-switch__input:disabled {
 /* Filled main action (e.g. “校准麦克风”). */
 .model-config-button--accent {
     border-color: transparent;
-    background: var(--theme-primary);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .model-config-button--accent:hover:not(:disabled) {
     border-color: transparent;
-    background: var(--theme-primary-strong);
-    color: var(--theme-on-primary);
+    background: var(--mc-btn-primary-bg-hover);
+    color: var(--mc-btn-primary-ink);
 }
 
 /* Destructive variants hover in danger tones, never the primary blue. */
@@ -3555,9 +3555,9 @@ input[type='checkbox'].model-config-switch__input:disabled {
 }
 
 .hub-service-redeem__button--primary {
-    border-color: var(--theme-primary);
-    background: var(--theme-primary-soft);
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
 }
 
 .hub-service-redeem__button--secondary {
@@ -3568,17 +3568,17 @@ input[type='checkbox'].model-config-switch__input:disabled {
 .hub-service-redeem__button--buy {
     min-height: 44px;
     padding: 9px 18px;
-    border-color: color-mix(in srgb, var(--theme-primary) 42%, transparent);
-    background: color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface));
-    color: var(--theme-primary-strong);
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
     font-size: 0.86rem;
     font-weight: 900;
     box-shadow: none;
 }
 
 .hub-service-redeem__button--buy:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--theme-primary) 52%, transparent);
-    background: color-mix(in srgb, var(--theme-primary) 14%, var(--theme-surface));
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg-hover);
     box-shadow: none;
 }
 

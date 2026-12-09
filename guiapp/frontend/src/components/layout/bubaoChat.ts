@@ -21,6 +21,7 @@
 import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
 import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
+import type { BubaoProfileBriefing } from "./bubaoProfile";
 
 /** 汇报气泡带着的那份报告。
  *
@@ -59,6 +60,9 @@ export interface BubaoChatMessage {
     id: number;
     /** 布宝 watcher 的汇报气泡：与板面说的是同一件事（同 reason/路径）。 */
     report?: BubaoChatReport;
+    /** 布宝开机时给的那张卡：用户画像 + 从画像里挑出来的几件可做的事。
+     * 它占一个气泡，所以它在聊天记录里，也重启后还在。 */
+    briefing?: BubaoProfileBriefing;
     /** 措辞还没定稿：模型正在改写这句话。定稿前不播报，免得声音和
      * 屏幕上的字对不上。 */
     composing?: boolean;
@@ -475,6 +479,14 @@ function appendBubaoChatRow(row: BubaoChatMessage): void {
 /** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
  * 没有就按原 id 补一条新的。 */
 function restoreBubaoChatRow(row: BubaoChatMessage): void {
+    const briefingKey = (row.briefing?.key || "").trim();
+    if (briefingKey) {
+        // 存档里已经有同一张卡了：水合期再补一条就是同一张卡摆两次。
+        const live = messages.find((item) => item.briefing?.key === briefingKey);
+        if (live) return;
+        const archivedRow = archived.find((item) => item.briefing?.key === briefingKey);
+        if (archivedRow) return;
+    }
     const key = (row.report?.key || "").trim();
     if (key) {
         const live = messages.find((item) => item.report?.key === key);
@@ -508,6 +520,44 @@ export function appendBubaoChatMessage(
     return row.id;
 }
 
+/**
+ * 把布宝那张画像卡落成一个气泡。
+ *
+ * 同一张卡只占一个气泡：一天里重复推来的那张卡不是新闻，用户要点的是
+ * 第一次那张。已经摆过的返回 -1（和「清屏后不复活」的汇报一个口径）。
+ */
+export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): number {
+    const key = (briefing?.key || "").trim();
+    if (!key) return -1;
+    const live = messages.find((row) => row.briefing?.key === key);
+    if (live) return -1;
+    const archivedRow = archived.find((row) => row.briefing?.key === key);
+    if (archivedRow) return -1;
+    seq += 1;
+    const row: BubaoChatMessage = {
+        role: "assistant",
+        text: briefing.greeting || "",
+        id: seq,
+        briefing,
+    };
+    appendBubaoChatRow(row);
+    return row.id;
+}
+
+/** 用户接下了卡上的一件事（或者跳过了）：就地改写这张卡，让它自己记着。
+ * 改写落在存档里，重启之后这张卡还是「已经用过了」的样子。 */
+export function markBubaoBriefingUsed(
+    id: number,
+    patch: { picked?: string; skipped?: boolean },
+): boolean {
+    const row = messages.find((item) => item.id === id) || archived.find((item) => item.id === id);
+    if (!row?.briefing) return false;
+    const briefing: BubaoProfileBriefing = { ...row.briefing };
+    if (patch.picked !== undefined) briefing.picked = patch.picked;
+    if (patch.skipped !== undefined) briefing.skipped = patch.skipped;
+    return updateBubaoChatMessage(id, "", { briefing });
+}
+
 /** 一件活的键：本地用规范化后的路径，云端用实例 + 任务键。 */
 export function bubaoTaskKeyForPath(projectPath: string): string {
     const path = (projectPath || "").trim();
@@ -520,7 +570,7 @@ export function bubaoTaskKeyForPath(projectPath: string): string {
 export function updateBubaoChatMessage(
     id: number,
     text: string,
-    options?: { composing?: boolean; report?: BubaoChatReport; taskKey?: string },
+    options?: { composing?: boolean; report?: BubaoChatReport; taskKey?: string; briefing?: BubaoProfileBriefing },
 ): boolean {
     const patch = (row: BubaoChatMessage): BubaoChatMessage => {
         const next = { ...row };
@@ -530,6 +580,7 @@ export function updateBubaoChatMessage(
             else delete next.composing;
         }
         if (options?.report) next.report = options.report;
+        if (options?.briefing) next.briefing = options.briefing;
         // 这条消息归哪件活：任务建好之后才补上，所以是就地改写。
         if (options && "taskKey" in options) {
             const key = (options.taskKey || "").trim();
