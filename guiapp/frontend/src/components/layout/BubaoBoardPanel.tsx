@@ -32,7 +32,7 @@ import {
     subscribeBubaoSchedules,
     type BubaoScheduleRow,
 } from "./bubaoSchedules";
-import type { StewardFile, StewardTask } from "./bubaoSteward";
+import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { deleteBubaoTask, pauseBubaoTask, renameBubaoTask } from "./bubaoTaskActions";
 
@@ -251,9 +251,12 @@ export function BubaoBoardPanel({
     /** 任务记录行：正在改名的行（行内输入框）、正在做动作的行。 */
     const [recordRenamePath, setRecordRenamePath] = useState("");
     const [recordRenameValue, setRecordRenameValue] = useState("");
-    const [recordBusyPath, setRecordBusyPath] = useState("");
-    /** 连点保护：同一行的一个动作没做完，第二个点击不排队。 */
-    const recordBusyRef = useRef("");
+    /** 正在做动作的行：一行一把锁，别让两个动作挤同一行。 */
+    const [recordBusyPaths, setRecordBusyPaths] = useState<string[]>([]);
+    /** 连点保护（真锁）：同一行的一个动作没做完，第二个点击不排队。 */
+    const recordBusyRef = useRef<Set<string>>(new Set());
+    /** 这一轮改名已经提交过：Enter 之后输入框再失焦一次也不能存第二遍。 */
+    const recordRenameSavedRef = useRef("");
     /** 取消标记：Esc 取消改名之后，输入框失焦不能再当成一次保存。 */
     const recordRenameCancelRef = useRef(false);
     const dialog = useDialog();
@@ -331,24 +334,46 @@ export function BubaoBoardPanel({
      * 没有落点的记录（只有名字，没有目录）动不了：三个动作都要一个目录。 */
     async function runRecordAction(record: BubaoTaskRecord, action: "pause" | "delete") {
         const path = record.projectPath;
-        if (!path || recordBusyRef.current) return;
-        recordBusyRef.current = path;
-        setRecordBusyPath(path);
+        if (!path || recordBusyRef.current.has(path)) return;
+        markRecordBusy(path);
         try {
-            if (action === "pause") await pauseBubaoTask(path);
-            else await deleteBubaoTask(path);
+            if (action === "pause") {
+                await pauseBubaoTask(path);
+                syncStewardRows(path, "已暂停");
+            } else {
+                await deleteBubaoTask(path);
+                syncStewardRows(path, "已取消");
+            }
         } catch {
             // 后端是权威：没做成时，行上的状态词还是它说的那句。
         } finally {
-            recordBusyRef.current = "";
-            setRecordBusyPath("");
+            clearRecordBusy(path);
+        }
+    }
+
+    function markRecordBusy(path: string) {
+        recordBusyRef.current.add(path);
+        setRecordBusyPaths([...recordBusyRef.current]);
+    }
+
+    function clearRecordBusy(path: string) {
+        recordBusyRef.current.delete(path);
+        setRecordBusyPaths([...recordBusyRef.current]);
+    }
+
+    /** 板面自己的那一行也得跟着翻：用户自己停掉或删掉的那件事，watcher 已经
+     * 不再盯着它，不会替布宝汇报 —— 板面不能还写着「进行中」。 */
+    function syncStewardRows(path: string, status: string) {
+        for (const row of getStewardTasks()) {
+            if (!sameStewardPath(row.projectPath, path)) continue;
+            applyStewardTaskStatus(row.id, status);
         }
     }
 
     /** 删除任务：先问一句。托管任务目录是整目录删的，里面的产出物一起没。 */
     async function removeRecord(record: BubaoTaskRecord) {
         const path = record.projectPath;
-        if (!path || recordBusyRef.current) return;
+        if (!path || recordBusyRef.current.has(path)) return;
         const confirmed = await dialog.showConfirm(
             localizeText(
                 lang,
@@ -363,25 +388,27 @@ export function BubaoBoardPanel({
         await runRecordAction(record, "delete");
     }
 
-    /** 行内改名：Enter / 失焦保存，Esc 取消。空名＝恢复自动名。 */
+    /** 行内改名：Enter / 失焦保存，Esc 取消。空名＝恢复自动名。
+     *
+     * 这一步不占动作锁：改名走的是行内输入框，用户点「删除」时失焦会先存
+     * 一次名 —— 那时行上的按钮必须还能点。 */
     async function saveRecordRename(record: BubaoTaskRecord) {
         if (recordRenameCancelRef.current) {
             recordRenameCancelRef.current = false;
             return;
         }
         const path = record.projectPath;
-        if (!path || recordBusyRef.current) return;
-        recordBusyRef.current = path;
-        setRecordBusyPath(path);
+        if (!path) return;
+        // 这一轮已经存过（Enter 之后输入框又失焦一次）：不再存第二遍。
+        if (recordRenameSavedRef.current === path) return;
+        recordRenameSavedRef.current = path;
         setRecordRenamePath("");
+        setRecordRenameValue("");
         const next = recordRenameValue.trim();
         try {
             await renameBubaoTask(path, next);
         } catch {
             // 没改成：行上还写着原来的名字（后端说了算）。
-        } finally {
-            recordBusyRef.current = "";
-            setRecordBusyPath("");
         }
     }
 
@@ -399,7 +426,7 @@ export function BubaoBoardPanel({
         // 三个动作都要一个真实的任务目录：只有名字的记录动不了。
         const actionable = !!path;
         const renaming = actionable && recordRenamePath === path;
-        const busy = actionable && recordBusyPath === path;
+        const busy = actionable && recordBusyPaths.includes(path);
         return (
             <li key={record.projectPath || record.name + '#' + record.recency} className="bubao-task-row" data-status={record.status}>
                 {renaming ? (
@@ -450,6 +477,7 @@ export function BubaoBoardPanel({
                             disabled={busy}
                             onClick={() => {
                                 recordRenameCancelRef.current = false;
+                                recordRenameSavedRef.current = "";
                                 setRecordRenamePath(path);
                                 setRecordRenameValue(record.name);
                             }}

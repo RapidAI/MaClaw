@@ -6,6 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { DialogProvider } from '../../CustomDialog';
 import { BubaoBoardPanel } from '../BubaoBoardPanel';
+import {
+    applyStewardTaskStatus,
+    attachStewardProjectPath,
+    commitStewardPlan,
+    getStewardTasks,
+    resetStewardForTests,
+} from '../bubaoSteward';
 
 const {
     renameTaskMock,
@@ -58,6 +65,7 @@ function renderBoard(options: {
 
 describe('布宝工作台 任务记录行的动作', () => {
     beforeEach(() => {
+        resetStewardForTests();
         renameTaskMock.mockReset();
         deleteTaskMock.mockReset();
         stopTaskMock.mockReset();
@@ -148,6 +156,54 @@ describe('布宝工作台 任务记录行的动作', () => {
             fireEvent.click(screen.getByTestId('bubao-record-pause'));
         });
         expect(cancelSessionMock).toHaveBeenCalledWith('desktop-user:D:/work/tasks/kb');
+    });
+
+    it('暂停后板面自己的那一行跟着翻成已暂停', async () => {
+        // 布宝交待出去的那一件在板面上另有一行。用户自己停掉它以后，watcher
+        // 已经不再盯着它 —— 板面那一行不能还写着「进行中」。
+        const { task } = commitStewardPlan({
+            kind: 'create_task',
+            needsConfirm: false,
+            goal: '把知识库同步脚本跑一遍',
+            hostAuthored: false,
+            reply: '',
+            mode: 'coding_dev',
+            location: '',
+            place: 'local',
+            name: '知识库同步脚本',
+        }, { confirmed: true, files: [] });
+        expect(task).toBeTruthy();
+        if (!task) return;
+        attachStewardProjectPath(task.id, KB_PATH);
+        applyStewardTaskStatus(task.id, '进行中');
+        renderBoard({ livePaths: [KB_PATH] });
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-pause'));
+        });
+        const row = getStewardTasks().find((item) => item.id === task.id);
+        expect(row?.status).toBe('已暂停');
+    });
+
+    it('改完名再点删除：改名不能把删除作废', async () => {
+        renderBoard();
+        fireEvent.click(screen.getByTestId('bubao-record-rename'));
+        const input = screen.getByTestId('bubao-record-rename-input');
+        fireEvent.change(input, { target: { value: '新名字' } });
+        // 真浏览器里点别的按钮就是这个顺序：先失焦（存一次名），再落点击。
+        await act(async () => {
+            fireEvent.focusOut(input);
+        });
+        expect(renameTaskMock).toHaveBeenCalledWith(KB_PATH, '新名字');
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-delete'));
+        });
+        const dialog = screen.getByRole('dialog');
+        const dangerBtn = dialog.querySelector('.custom-dialog__footer button.btn-danger');
+        if (!dangerBtn) throw new Error('record delete dialog danger button missing');
+        await act(async () => {
+            fireEvent.click(dangerBtn);
+        });
+        expect(deleteTaskMock).toHaveBeenCalledWith(KB_PATH);
     });
 
     it('删除：确认框问清楚了才删', async () => {
