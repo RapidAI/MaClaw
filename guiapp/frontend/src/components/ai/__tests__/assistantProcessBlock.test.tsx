@@ -295,6 +295,54 @@ describe("session process block", () => {
         expect(second.container.querySelectorAll("[data-testid='assistant-process-body']").length).toBe(1);
     });
 
+    it("keeps a long goal line fresh while it streams", () => {
+        const state = { messageId: "", state: createIncrementalRenderState() };
+        // One long paragraph: the whole text is the goal line, so it is
+        // parsed on its own while it grows.
+        const goal = Array.from(
+            { length: 40 },
+            (_, index) => `目标说明第 ${index} 段：这一段把要做的写清楚。`,
+        ).join("，");
+        const frame = (content: string) => {
+            const msg: ChatMessage = {
+                id: "session-long-goal",
+                role: "assistant",
+                content,
+                reasoning: "先确认目标。",
+                toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+                timestamp: Date.now(),
+            };
+            return render(<div>{renderMessage(
+                msg,
+                vi.fn(),
+                lightTheme,
+                true,
+                "Saved file",
+                "zh-Hans",
+                true,
+                bindStreamingMarkdown(state, msg.id, lightTheme),
+                undefined,
+                false,
+                undefined,
+                undefined,
+                undefined,
+                true,
+            )}</div>);
+        };
+
+        const first = frame(goal);
+        expect(first.container.textContent || "").toContain("目标说明第 39 段");
+        first.unmount();
+
+        const second = frame(`${goal}，再补一句收尾。`);
+        const text = second.container.textContent || "";
+        expect(text).toContain("再补一句收尾。");
+        expect(text).toContain("目标说明第 0 段");
+        // The goal is drawn once, and nothing is left in a body block.
+        expect(second.container.querySelectorAll("[data-testid='assistant-process-goal']").length).toBe(1);
+        expect(second.container.querySelectorAll("[data-testid='assistant-process-body']").length).toBe(0);
+    });
+
     it("leaves an ordinary chat reply alone", () => {
         const msg: ChatMessage = {
             id: "session-3",
