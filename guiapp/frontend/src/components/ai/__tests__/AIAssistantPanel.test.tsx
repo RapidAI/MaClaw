@@ -2762,9 +2762,11 @@ describe('AIAssistantPanel property tests', () => {
                 }}
             />,
         );
-        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在提取网页');
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"]')?.getAttribute('data-live')).toBe('true');
-        expect(container.querySelector('[data-testid="assistant-reasoning-panel"] .assistant-reasoning-live-label')).toBeTruthy();
+        // The session block owns the thinking now: the thinking is one row
+        // per thought, and the live action names the round in front of the
+        // closing line.
+        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程');
+        expect(container.querySelector('[data-testid="assistant-process-summary"]')?.textContent).toContain('正在提取网页');
         const toolFlip = container.querySelector('[data-testid="assistant-tool-flip"]');
         expect(toolFlip?.getAttribute('aria-label')).toBe('web_fetch (https://weather)');
         expect(container.querySelector('[data-testid="assistant-tool-call"]')).toBeNull();

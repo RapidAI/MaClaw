@@ -80,11 +80,11 @@ func TestEnsurePhoneIdentityCanRegisterAllowsCurrentUserToClaimPlaceholder(t *te
 		t.Fatalf("get current user: %v", err)
 	}
 
-	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", currentUser)
+	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", "", currentUser)
 	if err != nil {
 		t.Fatalf("current user should be able to claim placeholder phone identity: %v", err)
 	}
-	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", nil)
+	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", "", nil)
 	if _, ok := err.(errPhoneAlreadyRegistered); !ok {
 		t.Fatalf("anonymous registration should still see placeholder as registered, got %T %v", err, err)
 	}
@@ -107,7 +107,7 @@ func TestEnsurePhoneIdentityCanRegisterAllowsCurrentUserToClaimPlaceholderWithSt
 	routeSyncer := &fakeRegistrationSMSRouteSyncer{allowed: false, targetHubID: "stale-hub"}
 	identity.SetUserRouteSyncer(routeSyncer)
 
-	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", currentUser)
+	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", "", currentUser)
 	if err != nil {
 		t.Fatalf("current user should be able to claim placeholder phone identity despite stale route: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestEnsurePhoneIdentityCanRegisterRejectsCrossTenantPlaceholderClaim(t *tes
 		t.Fatalf("get current user: %v", err)
 	}
 
-	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", currentUser)
+	err = ensurePhoneIdentityCanRegister(context.Background(), identity, store.DefaultTenantID, "phone:19900001111", "", currentUser)
 	if _, ok := err.(errPhoneAlreadyRegistered); !ok {
 		t.Fatalf("cross-tenant placeholder claim should be rejected, got %T %v", err, err)
 	}
@@ -384,6 +384,67 @@ func TestRegistrationSMSInvitationPlacesPhoneOnTheCodeTenant(t *testing.T) {
 		t.Fatalf("hint tenant user = %+v err=%v", hintUser, err)
 	}
 	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), home, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != phoneIdentity {
+		t.Fatalf("invitation was not consumed by the phone identity: %+v err=%v", used, err)
+	}
+}
+
+func TestRegistrationSMSInvitationCodeOverridesPhoneRouteCheck(t *testing.T) {
+	const phone = "19900005555"
+	const phoneIdentity = "phone:" + phone
+	_, st, _ := newPreservationTestIdentity(t)
+	invites := invitation.NewService(st.InvitationCodes, st.System)
+	identity := auth.NewIdentityService(
+		st.Users, st.Enrollments, st.EmailBlocks, st.Machines,
+		st.ViewerTokens, st.LoginTokens, st.System,
+		invites, "open", true, nil, "http://127.0.0.1:9399",
+	)
+	identity.SetTenantRepository(st.Tenants)
+	saveRegistrationSMSCredentialsForMixedMode(t, st.System, store.DefaultTenantID)
+	codes, err := invites.GenerateCodesForTenant(context.Background(), store.DefaultTenantID, 1, 0, false)
+	if err != nil || len(codes) != 1 || codes[0].Code == "" {
+		t.Fatalf("generate invitation code: codes=%v err=%v", codes, err)
+	}
+	provider := &fakeRegistrationSMSProvider{checkPass: true}
+	handlerFactory := func(RegistrationAuthConfig) registrationSMSProvider { return provider }
+	routeSyncer := &fakeRegistrationSMSRouteSyncer{allowed: false, targetHubID: "hub_other"}
+	identity.SetUserRouteSyncer(routeSyncer)
+
+	// Without a code the phone has no route on this Hub and the center check
+	// rejects it as belonging elsewhere.
+	rejected := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/send-code", bytes.NewBufferString(`{"phone_number":"`+phone+`"}`))
+	rejectedRec := httptest.NewRecorder()
+	RegistrationSMSSendCodeHandler(identity, st.System, handlerFactory).ServeHTTP(rejectedRec, rejected)
+	if rejectedRec.Code != http.StatusConflict || !strings.Contains(rejectedRec.Body.String(), "PHONE_ALREADY_REGISTERED") {
+		t.Fatalf("no-code status=%d body=%s", rejectedRec.Code, rejectedRec.Body.String())
+	}
+	if provider.sendCount != 0 {
+		t.Fatalf("rejected request sent SMS %d times", provider.sendCount)
+	}
+
+	// A code this Hub can honor is an explicit placement and must bypass the
+	// center route check, matching email enrollment.
+	send := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/send-code", bytes.NewBufferString(`{"phone_number":"`+phone+`","invitation_code":"`+strings.ToLower(codes[0].Code)+`"}`))
+	sendRec := httptest.NewRecorder()
+	RegistrationSMSSendCodeHandler(identity, st.System, handlerFactory).ServeHTTP(sendRec, send)
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("invitation send status=%d body=%s", sendRec.Code, sendRec.Body.String())
+	}
+	if provider.sendCount != 1 {
+		t.Fatalf("send count = %d, want 1", provider.sendCount)
+	}
+
+	verify := httptest.NewRequest(http.MethodPost, "/api/enroll/sms/verify-and-start", bytes.NewBufferString(`{"phone_number":"`+phone+`","verify_code":"303246","invitation_code":"`+strings.ToLower(codes[0].Code)+`","machine_name":"MaClaw","platform":"windows","client_id":"cid-sms-invite-route"}`))
+	verifyRec := httptest.NewRecorder()
+	RegistrationSMSVerifyAndStartHandler(identity, st.System, handlerFactory).ServeHTTP(verifyRec, verify)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("invitation verify status=%d body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	user, err := identity.UsersRepo().GetByTenantEmail(context.Background(), store.DefaultTenantID, phoneIdentity)
+	if err != nil || user == nil {
+		t.Fatalf("phone user after invitation enrollment = %+v err=%v", user, err)
+	}
+	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), store.DefaultTenantID, codes[0].Code)
 	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != phoneIdentity {
 		t.Fatalf("invitation was not consumed by the phone identity: %+v err=%v", used, err)
 	}

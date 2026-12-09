@@ -769,6 +769,20 @@ func clampRegistryTime(t time.Time) time.Time {
 	return t
 }
 
+// clampRegistryTimeField clamps a timestamp in place but only writes when the
+// value actually changes. Registry clones share the cached slice elements, so
+// an unconditional assignment would race with another request normalizing the
+// same entry.
+func clampRegistryTimeField(t *time.Time) {
+	if t == nil {
+		return
+	}
+	clamped := clampRegistryTime(*t)
+	if !clamped.Equal(*t) {
+		*t = clamped
+	}
+}
+
 func clampGrantUsageWindowTimes(usage CreditPeriodUsage) CreditPeriodUsage {
 	usage.FiveHour.WindowStart = clampRegistryTime(usage.FiveHour.WindowStart)
 	usage.Daily.WindowStart = clampRegistryTime(usage.Daily.WindowStart)
@@ -877,21 +891,29 @@ func (r *Registry) Normalize() {
 		}
 		r.Grants[i].PeriodUsage = clampGrantUsageWindowTimes(r.Grants[i].PeriodUsage)
 	}
+	// The runtime cache hands every caller a registry clone, and the clone
+	// shares these slice elements with the cached copy. Two requests can
+	// therefore normalize the same entry at the same time, so a timestamp is
+	// written back only when the clamp actually changed it: an unconditional
+	// assignment would race on every concurrent request even though the
+	// stored value never differs.
 	for i := range r.ResetVouchers {
-		r.ResetVouchers[i].IssuedAt = clampRegistryTime(r.ResetVouchers[i].IssuedAt)
-		r.ResetVouchers[i].ExpiresAt = clampRegistryTime(r.ResetVouchers[i].ExpiresAt)
+		clampRegistryTimeField(&r.ResetVouchers[i].IssuedAt)
+		clampRegistryTimeField(&r.ResetVouchers[i].ExpiresAt)
 		if r.ResetVouchers[i].RedeemedAt != nil {
 			clamped := clampRegistryTime(*r.ResetVouchers[i].RedeemedAt)
-			r.ResetVouchers[i].RedeemedAt = &clamped
+			if !clamped.Equal(*r.ResetVouchers[i].RedeemedAt) {
+				r.ResetVouchers[i].RedeemedAt = &clamped
+			}
 		}
 	}
 	for i := range r.BillingReservations {
-		r.BillingReservations[i].SentAt = clampRegistryTime(r.BillingReservations[i].SentAt)
-		r.BillingReservations[i].ExpiresAt = clampRegistryTime(r.BillingReservations[i].ExpiresAt)
-		r.BillingReservations[i].CreatedAt = clampRegistryTime(r.BillingReservations[i].CreatedAt)
+		clampRegistryTimeField(&r.BillingReservations[i].SentAt)
+		clampRegistryTimeField(&r.BillingReservations[i].ExpiresAt)
+		clampRegistryTimeField(&r.BillingReservations[i].CreatedAt)
 	}
 	for i := range r.BillingLedger {
-		r.BillingLedger[i].CreatedAt = clampRegistryTime(r.BillingLedger[i].CreatedAt)
+		clampRegistryTimeField(&r.BillingLedger[i].CreatedAt)
 	}
 	r.SystemDefaultServiceGroupID = strings.TrimSpace(r.SystemDefaultServiceGroupID)
 	r.DefaultNewUserServiceGroups = normalizeStringSlice(r.DefaultNewUserServiceGroups)

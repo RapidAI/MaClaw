@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
@@ -196,5 +197,32 @@ func TestTokenBankGrantInvalidatesServiceRegistryCache(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("cached registry missing token-bank grant: %+v", reg.Grants)
+	}
+}
+
+// The cached registry clone used to share the reset-voucher and billing-
+// reservation slices with the cached copy. Both are normalized in place, so
+// two concurrent requests wrote the same timestamp at the same time. The
+// clone must own them.
+func TestCloneLLMServiceRegistryOwnsVoucherAndReservationSlices(t *testing.T) {
+	now := time.Now().UTC()
+	source := &llmservice.Registry{
+		ResetVouchers:       []llmservice.ResetVoucher{{ID: "v1", IssuedAt: now}},
+		BillingReservations: []llmservice.BillingReservation{{RequestID: "r1", CreatedAt: now, ServiceGroupIDs: []string{"group-a"}}},
+	}
+
+	clone := cloneLLMServiceRegistry(source)
+	clone.ResetVouchers[0].IssuedAt = now.Add(time.Hour)
+	clone.BillingReservations[0].CreatedAt = now.Add(time.Hour)
+	clone.BillingReservations[0].ServiceGroupIDs[0] = "group-b"
+
+	if !source.ResetVouchers[0].IssuedAt.Equal(now) {
+		t.Fatalf("source voucher issued_at = %v, want %v", source.ResetVouchers[0].IssuedAt, now)
+	}
+	if !source.BillingReservations[0].CreatedAt.Equal(now) {
+		t.Fatalf("source reservation created_at = %v, want %v", source.BillingReservations[0].CreatedAt, now)
+	}
+	if got := source.BillingReservations[0].ServiceGroupIDs[0]; got != "group-a" {
+		t.Fatalf("source reservation service group = %q, want group-a", got)
 	}
 }

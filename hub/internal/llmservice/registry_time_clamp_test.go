@@ -3,6 +3,7 @@ package llmservice
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 )
@@ -52,5 +53,58 @@ func TestRegistrySaveClampsOutOfRangeTimestamps(t *testing.T) {
 	}
 	if len(grant.UsageEvents) != 1 || grant.UsageEvents[0].OccurredAt.Year() > 9999 {
 		t.Fatalf("usage event time %v was not clamped", grant.UsageEvents)
+	}
+}
+
+// The runtime cache hands every caller a registry clone, and the clone shares
+// the cached slice elements. Two requests can therefore normalize the same
+// entry at the same time, so a timestamp must be written back only when the
+// clamp actually changed it. A replaced pointer is the observable form of
+// that write.
+func TestRegistryNormalizeKeepsUnchangedSharedTimestamps(t *testing.T) {
+	redeemed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	created := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	reg := &Registry{
+		ResetVouchers:       []ResetVoucher{{ID: "v1", IssuedAt: created, ExpiresAt: created, RedeemedAt: &redeemed}},
+		BillingReservations: []BillingReservation{{RequestID: "r1", SentAt: created, ExpiresAt: created, CreatedAt: created}},
+		BillingLedger:       []BillingLedgerEntry{{RequestID: "l1", CreatedAt: created}},
+	}
+	beforePointer := reg.ResetVouchers[0].RedeemedAt
+
+	reg.Normalize()
+
+	if reg.ResetVouchers[0].RedeemedAt != beforePointer {
+		t.Fatal("Normalize replaced an unchanged voucher timestamp pointer")
+	}
+	if !reg.ResetVouchers[0].IssuedAt.Equal(created) {
+		t.Fatalf("voucher issued_at = %v, want %v", reg.ResetVouchers[0].IssuedAt, created)
+	}
+	if !reg.BillingReservations[0].CreatedAt.Equal(created) {
+		t.Fatalf("reservation created_at = %v, want %v", reg.BillingReservations[0].CreatedAt, created)
+	}
+	if !reg.BillingLedger[0].CreatedAt.Equal(created) {
+		t.Fatalf("ledger created_at = %v, want %v", reg.BillingLedger[0].CreatedAt, created)
+	}
+}
+
+// The same shared slice is normalized by concurrent requests. Run with -race,
+// this fails when Normalize writes the timestamp back unconditionally.
+func TestRegistryNormalizeOnSharedLedgerIsRaceFree(t *testing.T) {
+	created := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	base := &Registry{BillingLedger: []BillingLedgerEntry{{RequestID: "l1", CreatedAt: created}}}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			clone := *base
+			clone.Normalize()
+		}()
+	}
+	wg.Wait()
+
+	if !base.BillingLedger[0].CreatedAt.Equal(created) {
+		t.Fatalf("shared ledger entry changed to %v", base.BillingLedger[0].CreatedAt)
 	}
 }

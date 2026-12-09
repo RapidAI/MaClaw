@@ -65,4 +65,26 @@ describe("coding round order", () => {
         expect(detail.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(summary.textContent || "").toContain("执行 1 条命令");
     });
+
+    it("keeps the switch's chevron on a folded round", () => {
+        const { container } = render(
+            <CodingAgentProcessTimeline
+                items={[row("run", event({
+                    event: "tool_finished",
+                    detail: "bash",
+                    outcome: "success",
+                    command: "go test ./...",
+                }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        // The closing line is the switch that opens the rows, so a folded
+        // round keeps the chevron that says so.
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.getAttribute("aria-expanded")).toBe("false");
+        expect(container.querySelector(".caps-process-summary-chevron")).toBeTruthy();
+    });
 });

@@ -1,38 +1,29 @@
 import { localizeText } from "../../i18n";
+import type { CodingAgentProcessKind } from "./CodingAgentProcessIcon";
 import { sessionToolIconKind, splitAssistantToolCallContent, type AssistantToolCall } from "./assistantToolCall";
+import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { codingTrailPathLooksLikeFile } from "./CodingAgentProgressStatus";
+import { codingAgentRoundDetailLabel, type CodingProcessRoundCounts } from "./codingProcessRounds";
 
 /**
- * The session agent's turn, the way a reader wants to meet it: the model's
- * purpose first, then the thinking behind it, then the tool calls, and a
- * closing line that names what the turn did.
+ * The session agent's turn, the way a reader wants to meet it: the goal
+ * the model stated, the operations behind it (every thought on its own
+ * row, every call on its own row), and a closing line that names what
+ * the turn did.
  *
- * The coding trail has its own shape (rounds, each with an aggregate line).
- * This is the ordinary-chat counterpart: one turn, one purpose, one count.
+ * The coding trail has the same shape with its own rounds, so this is the
+ * ordinary-chat counterpart: one turn, one goal, one set of operations,
+ * one count. The words here are the coding trail's words, so the two
+ * surfaces read the same.
  */
-
-/** What a session turn did, counted for the closing line. */
-export interface SessionProcessCounts {
-    /** Tool calls the turn made, in total. */
-    calls: number;
-    /** Distinct files the turn read. */
-    viewed: number;
-    /** Distinct files the turn changed. */
-    modified: number;
-    /** Commands the turn ran. */
-    commands: number;
-    /** Searches the turn ran. */
-    searches: number;
-    /** Everything else the turn called. */
-    tools: number;
-}
 
 /**
  * The model's own words: the goal and the action direction it states.
  *
  * The session agent says what it is about to do before it acts, and keeps
  * saying where it is while it works. That text leads the block; the tool
- * markers inside it are taken out, because the calls have their own rows.
+ * markers inside it are taken out, because a call is not part of the
+ * model's words.
  */
 export function sessionProcessText(content: string, calls: AssistantToolCall[] | undefined): string {
     const segments = splitAssistantToolCallContent(content, calls);
@@ -43,6 +34,111 @@ export function sessionProcessText(content: string, calls: AssistantToolCall[] |
         if (text) parts.push(text);
     }
     return parts.join("\n\n");
+}
+
+/**
+ * The model's words, split by the job they do.
+ *
+ * While the turn runs the first paragraph is the goal and the action
+ * direction the model states; the paragraphs after it are the progress it
+ * reports while it works. A settled turn has no goal line: its text is the
+ * answer.
+ *
+ * A fenced code block is never split. A blank line inside one is source,
+ * not a paragraph break, so the cut waits for the fence to close.
+ */
+export interface SessionProcessTextParts {
+    /** The first paragraph: the goal the model states. */
+    goal: string;
+    /** Everything after the goal, in order. */
+    rest: string;
+}
+
+export function sessionProcessTextParts(text: string): SessionProcessTextParts {
+    const trimmed = (text || "").trim();
+    if (!trimmed) return { goal: "", rest: "" };
+    const lines = trimmed.split("\n");
+    let fence = "";
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index].trim();
+        if (fence) {
+            if (line.startsWith(fence)) fence = "";
+            continue;
+        }
+        if (line.startsWith("```") || line.startsWith("~~~")) {
+            fence = line.slice(0, 3);
+            continue;
+        }
+        if (!line) {
+            return {
+                goal: lines.slice(0, index).join("\n").trim(),
+                rest: lines.slice(index + 1).join("\n").trim(),
+            };
+        }
+    }
+    // One paragraph: the whole text is the goal.
+    return { goal: trimmed, rest: "" };
+}
+
+/**
+ * The goal line is one row, so it cannot carry a block. A heading, a
+ * quote or a list marker would show its raw characters there, so the
+ * marker is dropped and the words behind it stay.
+ *
+ * The coding trail's goal row is plain prose — a request, a task title —
+ * so the session goal reads the same way.
+ */
+export function sessionProcessGoalText(text: string): string {
+    return (text || "")
+        // A heading.
+        .replace(/^\s{0,3}#{1,6}\s+/u, "")
+        // A quote.
+        .replace(/^\s{0,3}>\s?/u, "")
+        // A bullet.
+        .replace(/^\s{0,3}(?:[-*+]|\u2022|\u00b7)\s+/u, "")
+        // An ordered item.
+        .replace(/^\s{0,3}\d+[.)]\s+/u, "")
+        .trim();
+}
+
+/**
+ * The turn's thinking, one item per paragraph.
+ *
+ * The coding trail shows every thought on its own row; a session turn gets
+ * the same treatment, so the thinking is never one lump. A blank line ends
+ * a thought; a fenced code block is never split.
+ *
+ * A thought with nothing to read — whitespace, a rule, a step banner — is
+ * not a thought: the coding trail drops those too, and the count on the
+ * closing line must match the rows above it.
+ */
+export function sessionProcessThinkingItems(reasoning: string): string[] {
+    const text = (reasoning || "").trim();
+    if (!text) return [];
+    const blocks: string[] = [];
+    let current: string[] = [];
+    let fence = "";
+    for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (fence) {
+            if (trimmed.startsWith(fence)) fence = "";
+            current.push(line);
+            continue;
+        }
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            fence = trimmed.slice(0, 3);
+            current.push(line);
+            continue;
+        }
+        if (!trimmed) {
+            if (current.length) blocks.push(current.join("\n").trim());
+            current = [];
+            continue;
+        }
+        current.push(line);
+    }
+    if (current.length) blocks.push(current.join("\n").trim());
+    return blocks.filter((block) => block && !codingThoughtTextIsBlank(block));
 }
 
 /**
@@ -70,21 +166,22 @@ function sessionCallFile(call: AssistantToolCall): string {
 }
 
 /**
- * The counts of a session turn.
+ * The counts of a session turn, in the coding trail's own shape.
  *
- * Files are counted once: three reads of the same file are one file the turn
- * looked at. The buckets match the coding trail's, so the two surfaces read
- * the same way.
+ * Files are counted once: three reads of the same file are one file the
+ * turn looked at. The buckets match the coding trail's, so the two surfaces
+ * read the same way.
  */
-export function sessionProcessCounts(calls: AssistantToolCall[] | undefined): SessionProcessCounts {
+export function sessionProcessCounts(
+    calls: AssistantToolCall[] | undefined,
+    thoughts: number,
+): CodingProcessRoundCounts {
     const viewed = new Set<string>();
     const modified = new Set<string>();
     let commands = 0;
     let searches = 0;
     let tools = 0;
-    let total = 0;
     for (const call of calls || []) {
-        total += 1;
         const kind = sessionToolIconKind(call);
         const file = sessionCallFile(call);
         switch (kind) {
@@ -108,7 +205,7 @@ export function sessionProcessCounts(calls: AssistantToolCall[] | undefined): Se
         }
     }
     return {
-        calls: total,
+        thoughts,
         viewed: viewed.size,
         modified: modified.size,
         commands,
@@ -117,61 +214,52 @@ export function sessionProcessCounts(calls: AssistantToolCall[] | undefined): Se
     };
 }
 
+/** One operation row of a session turn: a call the turn made. */
+export interface SessionProcessCallRow {
+    id: string;
+    /** The mark the row carries, from the tool's own name. */
+    kind: CodingAgentProcessKind | null;
+    /** What the turn did: 已执行. The coding trail's own wording. */
+    label: string;
+    /** The tool behind the row, when the mark alone does not name it. */
+    subject?: string;
+    /** The operand: the file, the command, the pattern. */
+    object?: string;
+    /** The operand names a file, so it gets the file mark. */
+    isFile?: boolean;
+}
+
 /**
- * The closing line of a session turn: what it did, in one line.
+ * The calls of a session turn, as the rows the coding trail paints.
  *
- * The wording follows the coding trail's aggregate line ("查看 3 个文件,
- * 执行 2 条命令"), so the two surfaces speak the same language.
+ * The call that runs now is not one of them: the live strip already shows
+ * it, and one call must never appear twice.
  */
-export function sessionProcessSummaryText(counts: SessionProcessCounts, lang: string): string {
-    const parts: string[] = [];
-    if (counts.calls > 0) {
-        parts.push(localizeText(
-            lang,
-            `made ${counts.calls} tool ${counts.calls === 1 ? "call" : "calls"}`,
-            `工具调用 ${counts.calls} 次`,
-            `工具呼叫 ${counts.calls} 次`,
-        ));
+export function sessionProcessCallRows(
+    calls: AssistantToolCall[] | undefined,
+    lang: string,
+    excludeId?: string,
+): SessionProcessCallRow[] {
+    const rows: SessionProcessCallRow[] = [];
+    for (const call of calls || []) {
+        if (excludeId && call.id === excludeId) continue;
+        const kind = sessionToolIconKind(call);
+        const name = (call.name || "").trim();
+        const detail = (call.detail || "").trim();
+        const file = sessionCallFile(call);
+        // A file operation names the file it touched, not the JSON blob it
+        // was called with.
+        const fileKind = kind === "read" || kind === "edit" || kind === "write";
+        const object = fileKind && file ? file : (detail || name);
+        rows.push({
+            id: call.id,
+            kind,
+            label: codingAgentRoundDetailLabel(kind || "other", lang),
+            // An unknown tool has no mark of its own, so the row names it.
+            subject: !kind && name ? name : undefined,
+            object: object || undefined,
+            isFile: fileKind && codingTrailPathLooksLikeFile(object),
+        });
     }
-    if (counts.viewed > 0) {
-        parts.push(localizeText(
-            lang,
-            `viewed ${counts.viewed} ${counts.viewed === 1 ? "file" : "files"}`,
-            `查看 ${counts.viewed} 个文件`,
-            `查看 ${counts.viewed} 個檔案`,
-        ));
-    }
-    if (counts.modified > 0) {
-        parts.push(localizeText(
-            lang,
-            `modified ${counts.modified} ${counts.modified === 1 ? "file" : "files"}`,
-            `修改 ${counts.modified} 个文件`,
-            `修改 ${counts.modified} 個檔案`,
-        ));
-    }
-    if (counts.commands > 0) {
-        parts.push(localizeText(
-            lang,
-            `ran ${counts.commands} ${counts.commands === 1 ? "command" : "commands"}`,
-            `执行 ${counts.commands} 条命令`,
-            `執行 ${counts.commands} 條命令`,
-        ));
-    }
-    if (counts.searches > 0) {
-        parts.push(localizeText(
-            lang,
-            `searched ${counts.searches} ${counts.searches === 1 ? "time" : "times"}`,
-            `搜索 ${counts.searches} 次`,
-            `搜尋 ${counts.searches} 次`,
-        ));
-    }
-    if (counts.tools > 0) {
-        parts.push(localizeText(
-            lang,
-            `used ${counts.tools} other ${counts.tools === 1 ? "tool" : "tools"}`,
-            `其他工具 ${counts.tools} 个`,
-            `其他工具 ${counts.tools} 個`,
-        ));
-    }
-    return parts.join(", ");
+    return rows;
 }

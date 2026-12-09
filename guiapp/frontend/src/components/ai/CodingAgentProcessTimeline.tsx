@@ -174,22 +174,25 @@ function sameSummaryInputs(prev: CodingAgentTimelineItem[], next: CodingAgentTim
  * The round's work is one line — "思考 1 次, 查看 3 个文件" — and the rows
  * behind it stay folded until the reader opens them.
  */
-function CodingAgentProcessRoundSummary({
+export function CodingAgentProcessRoundSummary({
     summary,
     open,
     onToggle,
+    testId = "coding-agent-round-summary",
 }: {
     /** The aggregate line of the round, already counted. */
     summary: string;
     open: boolean;
     onToggle: () => void;
+    /** The anchor a test looks for. The session block has its own. */
+    testId?: string;
 }): React.ReactElement | null {
     if (!summary) return null;
     return (
         <button
             type="button"
             className="caps-process-round-summary"
-            data-testid="coding-agent-round-summary"
+            data-testid={testId}
             aria-expanded={open}
             onClick={onToggle}
         >
@@ -197,11 +200,11 @@ function CodingAgentProcessRoundSummary({
                 <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
             </span>
             <span className="caps-process-round-summary-text">{summary}</span>
-            {open ? (
-                <span className="caps-process-summary-chevron" aria-hidden="true">
-                    <CodingAgentProcessChevron />
-                </span>
-            ) : null}
+            {/* The chevron is the affordance: the closing line is also the
+                switch that opens the rows, so it shows one either way. */}
+            <span className="caps-process-summary-chevron" aria-hidden="true">
+                <CodingAgentProcessChevron />
+            </span>
         </button>
     );
 }

@@ -741,6 +741,16 @@ func SetUserBillingTimezone(ctx context.Context, system SystemSettingsRepository
 	return timezone, nil
 }
 
+// billingTimezoneCache memoizes the zones this process has already
+// accepted. time.LoadLocation re-reads the zoneinfo file on every call and
+// never caches its own result, and normalizeBillingTimezone runs once per
+// grant on every service-status resolve, so the repeated file I/O showed up
+// as a double-digit share of hub CPU on the admin user list.
+//
+// Only accepted zones are stored. The set of IANA names is bounded, while
+// rejected input arrives from a client endpoint and must not grow the map.
+var billingTimezoneCache sync.Map // string -> struct{}
+
 // normalizeBillingTimezone accepts only canonical IANA location names. Fixed
 // offsets and the host-dependent "Local" label are deliberately rejected so
 // daylight-saving changes are calculated by the server from its timezone DB.
@@ -759,10 +769,14 @@ func normalizeBillingTimezone(value string) string {
 	if value == "" || !strings.Contains(value, "/") {
 		return ""
 	}
+	if _, ok := billingTimezoneCache.Load(value); ok {
+		return value
+	}
 	location, err := time.LoadLocation(value)
 	if err != nil || location == nil || location.String() != value {
 		return ""
 	}
+	billingTimezoneCache.Store(value, struct{}{})
 	return value
 }
 

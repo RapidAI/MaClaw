@@ -37,7 +37,8 @@ import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
-import { sessionProcessCounts, sessionProcessSummaryText, sessionProcessText } from "./assistantProcessBlock";
+import { sessionProcessText } from "./assistantProcessBlock";
+import { SessionAgentProcessBlock } from "./SessionAgentProcessBlock";
 import { AssistantToolFlipTicker } from "./AssistantToolFlipTicker";
 import { RemoteTaskArtifacts, TaskResultArtifacts } from "./assistantTaskArtifacts";
 import { ChatTaskCard } from "./ChatTaskCard";
@@ -76,7 +77,6 @@ import {
 import { ATTACHMENT_DOC_SHOT_WIDTH } from "./attachmentOpeningPreview";
 import { partitionUserAttachments, UserAttachmentChip } from "./UserAttachmentChip";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
-import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { isSafeKBImageDataURL, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
 
 import { assistantLiveActivityLabel, codingThoughtTextIsBlank, codingTimelineLastThoughtIndex } from "./assistantLiveActivity";
@@ -1981,7 +1981,7 @@ export function renderMessage(
             const lastToolCall = taskRunning ? msg.toolCalls?.[msg.toolCalls.length - 1] : undefined;
             const liveTool = lastToolCall && trailToolCallKeys.has(assistantToolCallKey(lastToolCall)) ? undefined : lastToolCall;
             const summaryText = taskSettled ? completedAssistantSummary(visibleReply.content, msg.resultText) : visibleReply.content;
-            // The body of the turn, computed once. The purpose line above the
+            // The body of the turn, computed once. The text block above the
             // thinking and the rows under it read the same segments, so the
             // reply is never split by two different parsers.
             const preparedReplyBody = prepareChatBodyForDisplay(
@@ -2008,12 +2008,13 @@ export function renderMessage(
             if (!bodyToolCalls?.length && formattedContent.includes("maclaw-tool:")) {
                 bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();
             }
-            // The session agent's block: the model's own words lead (the
-            // goal and the action direction it states), the thinking follows,
-            // then the tool calls, and the turn closes with what it did. A
-            // coding turn has its own trail (rounds, each with an aggregate
-            // line), so this is the ordinary chat's shape only. A /btw side
-            // query is a result, not a process.
+            // The session agent's block: the same shape as a coding round —
+            // the goal the model states, the operations behind it (every
+            // thought on its own row, every call on its own row), and the
+            // closing line with the counts. A coding turn has its own trail
+            // (rounds, each with an aggregate line), so this is the ordinary
+            // chat's shape only. A /btw side query is a result, not a
+            // process.
             const sessionProcess = !collapseReasoningByDefault
                 && !msg.codingTimeline?.length
                 && !!msg.toolCalls?.length
@@ -2025,13 +2026,7 @@ export function renderMessage(
             const sessionText = sessionProcess
                 ? sessionProcessText(bodyContent, bubbleToolCalls)
                 : "";
-            // The calls keep their own place: the newest one is the live
-            // ticker while the turn runs, and a turn that has finished shows
-            // the result summary instead of the rows. The closing line says
-            // how many calls the turn made.
-            const sessionSummary = sessionProcess
-                ? sessionProcessSummaryText(sessionProcessCounts(msg.toolCalls), lang)
-                : "";
+
             return (
                 <div key={msg.id} role="group" data-testid={`assistant-chat-ai-${msg.id}`} aria-label={localizeText(lang, "AI assistant message", "AI 助手消息")} className="aamd-msg-ai">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: `0 4px ${CHAT_SPEAKER_LABEL_GAP}px`, color: t.textMuted, fontSize: 11, lineHeight: 1.2 }}><span className="mc-message-avatar mc-message-avatar--assistant" aria-hidden="true">M</span><span>{assistantSpeakerLabel(lang)}</span></span>
@@ -2091,15 +2086,28 @@ export function renderMessage(
                             </span>
                         )}
                         {screenshotBase64 && renderScreenshotPreview(screenshotBase64, msg.localFilePath, t, lang)}
-                        {/* The model's own words lead the block: the goal and
-                            the action direction it states. The thinking and the
-                            tool calls are the work behind those sentences. */}
-                        {sessionText ? (
-                            <div className="mc-session-process-text" data-testid="assistant-process-text">
-                                {incrementalContentRenderer
-                                    ? incrementalContentRenderer(sessionText)
-                                    : renderContentWithCodeBlocks(sessionText, t)}
-                            </div>
+                        {/* The session block: the goal the model states, the
+                            operations behind it (every thought on its own row,
+                            every call on its own row), and the closing line with
+                            the counts — the shape a coding round has. */}
+                        {sessionProcess ? (
+                            <SessionAgentProcessBlock
+                                words={sessionText}
+                                reasoning={stripAssistantToolCallMarkers(visibleReply.reasoning)}
+                                calls={bubbleToolCalls || []}
+                                theme={t}
+                                lang={lang}
+                                live={taskRunning}
+                                liveLabel={liveReasoningLabel}
+                                liveObject={liveReasoningObject}
+                                liveCallId={liveTool?.id}
+                                liveNode={liveTool ? <AssistantToolFlipTicker call={liveTool} theme={t} /> : null}
+                                settled={taskSettled}
+                                renderGoal={(text) => renderInlineMarkdown(text, t, true)}
+                                renderText={(text) => (incrementalContentRenderer && !taskSettled
+                                    ? incrementalContentRenderer(text)
+                                    : renderContentWithCodeBlocks(text, t))}
+                            />
                         ) : null}
                         {/* The thinking panel follows the token stream — open while a
                             round is actively streaming, folded when the stream ends
@@ -2107,7 +2115,9 @@ export function renderMessage(
                             this header and stay folded when no tokens are arriving.
                             Programming agents use the same rule until the coding
                             timeline owns the thought. */}
-                        {(showPeeledReasoning || (!msg.codingTimeline?.length && isLastAssistant && !!liveReasoningLabel)) && (() => {
+                        {/* The session block paints its own thoughts, one row
+                            each; the panel below is for the other shapes. */}
+                        {!sessionProcess && (showPeeledReasoning || (!msg.codingTimeline?.length && isLastAssistant && !!liveReasoningLabel)) && (() => {
                             // A tools-only trail has its own live row. This panel is the
                             // peeled plan, not a second "正在思考" header.
                             const live = liveForReasoning && !msg.codingTimeline?.length;
@@ -2132,7 +2142,10 @@ export function renderMessage(
                                 </AssistantReasoningPanel>
                             );
                         })()}
-                        {liveTool ? <AssistantToolFlipTicker call={liveTool} theme={t} /> : null}
+                        {/* The live strip belongs to the session block: it owns
+                            the call that runs now, so the call is never painted
+                            twice. */}
+                        {!sessionProcess && liveTool ? <AssistantToolFlipTicker call={liveTool} theme={t} /> : null}
                         {(() => {
                             if (isBtwResult && rawFormattedContent) {
                                 const rawBtwBody = matchedBtwPrefix ? rawFormattedContent.slice(matchedBtwPrefix.length) : rawFormattedContent;
@@ -2180,16 +2193,6 @@ export function renderMessage(
                             </>
                             );
                         })()}
-                        {/* What the turn did. It closes the block, the way the
-                            coding trail's aggregate line closes a round. */}
-                        {sessionSummary ? (
-                            <div className="mc-session-process-summary" data-testid="assistant-process-summary">
-                                <span aria-hidden="true" className="mc-session-process-summary-icon">
-                                    <CodingAgentProcessIcon kind="brain" />
-                                </span>
-                                <span>{sessionSummary}</span>
-                            </div>
-                        ) : null}
                         {msg.confirmation && renderConfirmationCard(confirmationCardDeps, msg.confirmation, msg.actions, executeAction, t, lang)}
                         {msg.unfinishedSlot && renderUnfinishedSlotCard(msg.unfinishedSlot, executeAction, t, lang)}
                         {msg.recoverableSession && renderRecoverableSessionCard(msg.recoverableSession, executeAction, t, lang)}

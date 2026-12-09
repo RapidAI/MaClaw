@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/tooldef"
 )
@@ -61,6 +62,37 @@ func onlineHelpToolAllowed(name string) bool {
 	default:
 		return false
 	}
+}
+
+// onlineHelpToolBypassesSemanticSurface reports a Help tool name that must
+// reach the structured path even when the managed semantic surface holds no
+// invocation grant for it.
+//
+// The Help employee's tool surface is a fixed set of legacy names, but a
+// managed turn executes only the names the plan granted. The intent
+// classifier labelled one turn "config_manage", so the plan granted
+// manage_config alone and every Help tool was rejected with "Error: unknown
+// semantic tool knowledge_search" — the customer service employee answered
+// with "调用报错" instead of reading its own knowledge base.
+//
+// The Help profile is already fully enforced on the structured path: the
+// whitelist, the read-only mirror jail, and the help-user-pinned knowledge
+// read all live there. A grant keeps its authority when one exists; this
+// bypass only decides what happens when the plan granted nothing for this
+// name, so the employee can still do the one job it exists for.
+func (c *coreAgentCallbacks) onlineHelpToolBypassesSemanticSurface(name string) bool {
+	if c == nil || !c.onlineHelpEmployee() {
+		return false
+	}
+	// The dispatcher canonicalizes the model name before it reaches this
+	// check, but the predicate keeps itself self-contained: the help
+	// whitelist spells the glob tool "Glob" while a model may ask for
+	// "glob", and a future caller need not canonicalize first.
+	canonical, _, _ := agentruntime.CanonicalizeToolCallJSON(name, "")
+	if !onlineHelpToolAllowed(canonical) {
+		return false
+	}
+	return !c.managedSurfaceHandles(canonical)
 }
 
 func filterOnlineHelpToolDefinitions(tools []map[string]interface{}) []map[string]interface{} {

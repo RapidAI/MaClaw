@@ -358,6 +358,15 @@ func cloneLLMServiceRegistry(reg *llmservice.Registry) *llmservice.Registry {
 	}
 	clone.Cards = append([]llmservice.RechargeCard(nil), reg.Cards...)
 	clone.Grants = append([]llmservice.Grant(nil), reg.Grants...)
+	// Reset vouchers and billing reservations are small and are normalized
+	// in place, so the clone must own them: a shared element would let two
+	// concurrent requests write the same timestamp at the same time.
+	clone.ResetVouchers = append([]llmservice.ResetVoucher(nil), reg.ResetVouchers...)
+	clone.BillingReservations = make([]llmservice.BillingReservation, len(reg.BillingReservations))
+	for i, reservation := range reg.BillingReservations {
+		clone.BillingReservations[i] = reservation
+		clone.BillingReservations[i].ServiceGroupIDs = append([]string(nil), reservation.ServiceGroupIDs...)
+	}
 	clone.DefaultNewUserServiceGroups = append([]string(nil), reg.DefaultNewUserServiceGroups...)
 	return &clone
 }

@@ -5597,6 +5597,66 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 探测走 Hub 的出口，不是 Bot 机器的出口：它证明 Key 有效，不证明 Bot 那侧的
   网络路径可达。
 
+## 联机帮助：客服工具面与语义授权表之间的回落通道（agentservice）
+
+- **客服员工的工具面是固定旧名，执行权却来自语义授权表——两侧必须有一条回落通道**
+  （2026-12-09 修复）。Help 员工的工具面写死 `knowledge_search/read_file/
+  list_directory/ripgrep/Glob`（`onlineHelpToolAllowed`），`BuildTools` 对它提前返回、
+  不走语义计划的 `ClosedManagedDefinitionsForProfile`；但**执行**要过受管语义面
+  （`core_agent_executor.go` 的 `dynamicSemanticSurface.Execute`），而该面只执行
+  **本轮计划实际签发的授权名**。授权表的键是
+  `RenderedSemanticFunctionName(adapter, token)`（`host_knowledge_read_local` →
+  `knowledge_search`，`host_fs_read_local` → `read_file`），不是模型调的旧名。
+  于是只要意图分类没落在 `knowledge_read`/`file_read`，**5 个工具会同时全部失灵**，
+  模型收到 `Error: unknown semantic tool <name>`，客服只能如实回答"调用报错"。
+  实测现场：`[UnifiedIntentClassifier] result: primary=config_manage conf=0.88`
+  （用户问"怎么添加服务商？"，被判成"改自己的 provider 配置"），该轮 plan 只有
+  `config.manage.self` 一项，9 次 `knowledge_search` + 3 次 `ripgrep` 全部被拒。
+- 修法是**给 Help 工具一条到结构化路径的回落**：
+  `onlineHelpToolBypassesSemanticSurface`（`online_help_tools.go`）+ 分发器里
+  `core_agent_executor.go` 的回落分支。结构化路径**本来就完整实现了客服只读画像**：
+  `executeToolStructuredUnguarded` 开头按白名单拦掉一切非客服工具、
+  `resolveWorkspacePath`/`executeScopedSearchTool` 把读路径 jail 进只读镜像、
+  `executeKnowledgeSearch` 对 help 绑死客服用户身份（不并企业库、不读模型给的
+  `search_scope`/`project_path`/`source_ids`）。所以回落**不扩大权限**，只保证
+  "模型看得见的工具不会因为分类偏差而变成未知工具"。
+- 判定用 `managedSurfaceHandles(name)`（活授权+已退役授权）：**有授权时仍走语义面**，
+  保持一次性 grant 的消耗/重放语义；只有"该名字压根没被授权"才回落。
+  参照物是既有的 `botControlPlaneTool`（`bot_schedule`/`repo`）——同样是
+  "模型看得见但语义面没有 grant"的名字必须能到达自己的 handler。
+- **判定别改成"只看活授权"**：客服这两个能力（knowledge.read.local / fs.read.local）
+  都在 `continuableRepeatCapability` 里 —— 一次调用成功后受管面会挂出 repeat
+  sibling 并**续签新授权**（`listNextSettledIterativeSibling` / `AppendRepeatSibling`），
+  所以重复调用不是"重放已消费的授权"；只有 send/delete/deliver/schedule 这类一次性
+  家族才会撞 `invocation_grant_replayed`。改成只看 live 等于给客服单方面放宽全局
+  的一次性授权语义。
+- **客服只读画像在两处生效，不在受管面上**：模型路径上真正把关的是回路的授权回调
+  （`IsToolCallAllowed`，`corelib/agent/loop.go` 在派发前问一次），结构化路径上还有
+  一道白名单闸门；**受管语义面自己不查这张画像**，它只执行计划授权的名字。所以
+  "计划给客服授权了 write_file"是授权回调挡下来的。写测试要断言画像自己那句
+  "… is not available to MaClaw Help"，拿语义面的 "unknown semantic tool" 当画像
+  生效的证据是错的。
+- **模型只能叫渲染名**：`Glob` 就是渲染名，回路的 rendered-name fence
+  （`toolCallNameWasRendered`）不放行别的拼写，所以画像那几处按原始名比较是
+  一致的；回落判定里的规范化只是防御，不是生产路径。
+- **不要靠给 `ripgrep`/`glob`/`list_directory` 补 `semanticModelFunctionNames` 映射来修**：
+  那 3 个名字本来就没有对应的 host adapter（表里只有 `host_fs_read_local` →
+  `read_file`），客服路径上它们只能靠结构化路径执行。补映射会让普通员工的
+  语义面多出 3 个可授权名字，属于扩大治理面，不是本问题的解法。
+- **回落的调用不进语义审计表**：走了回落通道的调用没有授权可物化，所以
+  `semantic_route_materializations` 里**没有**它的行，它只在 `[tool-call]`
+  日志里留痕。查"这一轮到底调了什么"时不能只看语义表 —— 回落的那几次要对着
+  日志看。
+- 回归测试：`corelib/agentservice/online_help_managed_test.go`
+  （`TestOnlineHelpManagedTurnStillExecutesItsOwnTools`：受管回合 + 授权表里
+  只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒
+  —— 画像那句由 `IsToolCallAllowed` 断言，不是语义面那句；
+  `TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface`：**已授权**的客服工具
+  仍然走语义面，不被回落通道截胡）。
+  诊断入口：`data/semantic-routing/semantic-execution.db` 的
+  `semantic_route_states.plan_json`（看这一轮到底授权了什么）+ `open_needs_json`
+  （看意图分类判成了什么）；`[tool-call] fail name=…` 日志行给出被拒的工具名。
+
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
@@ -6340,34 +6400,84 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **会话 agent 的块**（`aiAssistantMarkdown.tsx` 的 `sessionProcess`）：普通聊天
   （`collapseReasoningByDefault` 为假）、没有编码轨迹、这一回合带工具调用，
   且不是 `/btw` 旁问结果。没有工具调用的普通聊天回复保持原样。
+- **块本体是 `SessionAgentProcessBlock.tsx`**（新文件）：会话路径不再在
+  `aiAssistantMarkdown.tsx` 里内联拼装。形状**直接复用编码轨迹的构件**，不是
+  另写一套长得像的样式：目标行 `caps-process-goal`、思考项
+  `CodingAgentThinkingTimelineItem`、调用行 `caps-process-detail`、汇总行
+  `CodingAgentProcessRoundSummary`（从 `CodingAgentProcessTimeline.tsx` 导出，
+  顺带加了可选 `testId`）。**一个会话回合 = 一个编程轮次**。
 - **模型自己说的整段话提到顶部**（`sessionProcessText`）：进行中是目标与行动
   方向，落定后是最终答案 —— **两者都在顶部**，回合结束时不跳动。工具标记
   `<!--maclaw-tool:ID-->` 从文字里摘掉，调用另有自己的位置。
 - **正文只算一次**：正文计算（`preparedReplyBody` / `displayedReply` /
   `bubbleToolCalls` / `bodyContent` / `isBtwResult`）提到 JSX 之前，顶部文本块、
-  思考面板、实时条、汇总行读同一份结果。测试锚点：顶部文本块
-  `assistant-process-text`、汇总行 `assistant-process-summary`。
-- **工具调用的位置不动**（既有规则）：进行中只有当前这一次调用是实时条
-  （`assistant-tool-flip`），回合结束后由结果摘要与产出物取代调用行 ——
-  **汇总行补上「做了多少」的缺口**，不改这两条。
-- **汇总行**：取 `msg.toolCalls`，文件按路径去重，桶与编码轨迹一致；中文形如
-  「工具调用 3 次, 查看 2 个文件, 修改 1 个文件, 执行 1 条命令」。
+  思考项、实时条、汇总行读同一份结果。测试锚点：块 `assistant-process`、
+  文本块 `assistant-process-text`、目标行 `assistant-process-goal`、正文
+  `assistant-process-body`、调用行 `assistant-process-call`、汇总行
+  `assistant-process-summary`。
+- **思考逐条成行**（`sessionProcessThinkingItems`）：按空行把思考切成一个念头
+  一行，逐条用 `CodingAgentThinkingTimelineItem` 画 —— **不再是一整块面板**。
+  围栏内不切；只有规则/空白的段落不算念头（`codingThoughtTextIsBlank`），
+  汇总行的「思考 N 次」必须与行数一致。
+- **调用行现在存在了**（2026-12-10 改，**推翻了 2026-12-09 的「之前的调用不成
+  行」**）：会话块按编程轨迹的形状列出**每一次调用**
+  （`sessionProcessCallRows`，文案走 `codingAgentRoundDetailLabel`：
+  「已读取文件」「已执行」…，没有专属图标的工具在行里点名）。进行中**最新一次
+  调用仍由实时条 `assistant-tool-flip` 独占**（它不进调用行 —— 同一个调用
+  不出现两次），之前的调用成行。落定后调用行**默认折叠**，点汇总行展开；
+  读者看过的回合（`wasLive`）保持展开，历史回合默认折叠。
+- **汇总行**：用编码轨迹自己的 `codingAgentRoundSummaryText`，桶也一致
+  （`sessionProcessCounts` 返回 `CodingProcessRoundCounts`）；中文形如
+  「思考 2 次, 查看 1 个文件, 执行 1 条命令」。汇总行同时是展开/收起的开关
+  （折叠朝下 `rotate(90deg)`，展开朝上 `rotate(-90deg)`）。
+- **实时活动叫什么**：宿主给的实时标签（`liveReasoningLabel`，如「正在提取
+  网页」）优先，其次由正在跑的那次调用推（`codingAgentProcessLivePrefix`：
+  「正在运行命令」），都没有才是「正在思考」。只有「正在思考」才让最后一条思考
+  带实时标记 —— 正在跑的是工具时，思考行不该冒充当前动作。
 - **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
   **汇总行收尾**。汇总行从轮次顶部移到了轮次末尾，它同时是展开/收起的开关，
   展开时箭头朝上（`rotate(-90deg)`）。
 - **样式走 CSS 类，不走内联 style**：`check-css-discipline.mjs` 的 TSX 内联
   style 预算已到上限，新增样式一律进
   `src/styles/partials/90-im-channels-markdown.css`，并用
-  `node scripts/assemble-app-css.mjs` 装配回 `src/App.css`（有 vitest 守卫
-  校验两者同步）。
+  `node scripts/assemble-app-css.mjs` 装配回 `src/App.css`。**prebuild 会
+  重新装配**（它会静默改写 `App.css`）；`scripts/verify-app-css-baseline.mjs`
+  能自查漂移，但它**不在 prebuild 里、也不是 vitest 守卫** —— 别把它当守卫用。
+- **目标行与正文分层**（`sessionProcessTextParts`）：进行中的回合，模型说的
+  第一段是目标/行动方向，单独一行 —— 现在**直接用编码轨迹的目标行**
+  （`caps-process-goal` + `caps-process-goal-label` + `caps-process-goal-text`），
+  **跟随气泡自己的字号**（`.mc-session-process .mc-session-process-goal` 把
+  `font-size` 压回 `1em`，别定死 px —— 定死会比正文小，看着像脚注），而且
+  **换行**（`white-space: pre-wrap`）：模型那句是句子，不是请求行，不能切掉
+  一截。后面的段落是进展，走正文样式。回合落定后整段是答案，只走正文样式、
+  没有目标行。代码围栏里的空行不算分段。目标行走普通渲染（内联 markdown），
+  **正文（增长的尾巴）才交给增量渲染器** —— 一个冻结缓存只认一条增长的字符串，
+  拆成两段喂会把缓存打散。
+- **目标行只装散文**（`sessionProcessGoalText`，2026-12-10 复查补）：目标行只有
+  一行，装不下块 —— `## 标题`、`> 引用`、`- 条目`、`1. 条目` 这些块级标记会被
+  **摘掉**，只留后面的字（内联 markdown 照旧：`**粗体**`、`` `代码` ``、链接）。
+  **代码围栏不是目标**：模型第一段是代码块时，目标行空着，整段落到正文，
+  由正文画成代码块 —— 目标行里露出裸的 ``` 是最糟的一种显示。
+- **记忆化**（2026-12-10 复查补）：目标/正文切分、思考切条、思考项对象都按输入
+  记忆化。流式回合每个 token 都会重渲染，不记忆化就是每帧重切整段思考；思考项
+  还要**保持对象身份**（`CodingAgentThinkingTimelineItem` 是 `React.memo`，靠
+  `item` 身份命中），否则落定的思考每帧重新解析一遍。
+- **折叠态也有箭头**：编码轨迹每轮的汇总行同时是展开开关，折叠时也画箭头
+  （朝下；展开时朝上），否则读者不知道那一行可以点。
 - **主面板与远端面共用 `renderMessage`**（`remoteAssistantChatNodes.tsx`），改
   一处两处都生效。
 - **预览页**：`guiapp/frontend/thinking-process-preview.html` +
   `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色），含
-  「会话 agent：文本 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合）。
-  JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
-  `Unterminated string constant`。
+  「会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总」场景（进行中 + 落定两个
+  回合，思考写成多段，看是不是一行一条），外加一个**目标行与进展分开**的进行中
+  回合（带代码围栏，看分段有没有被围栏切开）。JSX 属性里的字符串不能跨行写多
+  行内容，要用 `\n` 转义，否则 vite 报 `Unterminated string constant`。
 - **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（文本
-  提取、计数去重、汇总文案、进行中与落定的 DOM 顺序、普通聊天不受影响）、
+  提取、目标行/正文分段、**思考切成一条条**、计数去重、调用行的文案与归属、
+  汇总文案、进行中与落定的 DOM 顺序、**进行中回合的四个格子（目标 → 思考 →
+  调用 → 汇总）**、**落定后调用行折叠、点汇总行才展开**、流式增长不出现陈旧
+  文本、普通聊天不受影响）、
   `src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx`（轮内
-  目的 → 思考 → 工具 → 汇总）。
+  目的 → 思考 → 工具 → 汇总，折叠态的箭头）。`AIAssistantPanel.test.tsx` 的
+  「changes the thinking-panel label to the current action」也跟着改了：会话路径
+  不再有思考面板，实时动作改由汇总行前缀点名。

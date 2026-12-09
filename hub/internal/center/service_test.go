@@ -455,6 +455,90 @@ func TestAllowsUserRouteAllowsCurrentOrUnroutedHub(t *testing.T) {
 	}
 }
 
+func TestAllowsUserRouteAllowsNewPhoneOnPublicFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/entry/resolve" {
+			t.Fatalf("path = %q, want /api/entry/resolve", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"default_hub_id":"hub_official","hubs":[{"hub_id":"hub_official","route_kind":"public_fallback"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Center.BaseURL = server.URL
+	cfg.Center.Enabled = true
+	settings := newFakeSettingsRepo()
+	svc := NewService(cfg, settings)
+	if err := settings.Set(context.Background(), systemKeyCenterRegistration, mustJSON(registrationRecord{Registered: true, HubID: "hub_private", HubSecret: "secret"})); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+
+	allowed, targetHubID, err := svc.AllowsUserRoute(context.Background(), "phone:18310259060")
+	if err != nil {
+		t.Fatalf("AllowsUserRoute() error = %v", err)
+	}
+	if !allowed || targetHubID != "hub_official" {
+		t.Fatalf("allowed=%t target=%q, want true hub_official (public fallback is not ownership)", allowed, targetHubID)
+	}
+}
+
+func TestAllowsUserRouteRejectsPhoneExplicitRouteToDifferentHub(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/entry/resolve" {
+			t.Fatalf("path = %q, want /api/entry/resolve", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"default_hub_id":"hub_other","hubs":[{"hub_id":"hub_other","route_kind":"user"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Center.BaseURL = server.URL
+	cfg.Center.Enabled = true
+	settings := newFakeSettingsRepo()
+	svc := NewService(cfg, settings)
+	if err := settings.Set(context.Background(), systemKeyCenterRegistration, mustJSON(registrationRecord{Registered: true, HubID: "hub_private", HubSecret: "secret"})); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+
+	allowed, targetHubID, err := svc.AllowsUserRoute(context.Background(), "phone:18310259060")
+	if err != nil {
+		t.Fatalf("AllowsUserRoute() error = %v", err)
+	}
+	if allowed || targetHubID != "hub_other" {
+		t.Fatalf("allowed=%t target=%q, want false hub_other", allowed, targetHubID)
+	}
+}
+
+func TestAllowsUserRouteKeepsEmailPublicFallbackRejected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/entry/resolve-domain" {
+			t.Fatalf("path = %q, want /api/entry/resolve-domain", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"default_hub_id":"hub_official","hubs":[{"hub_id":"hub_official","route_kind":"public_fallback"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Center.BaseURL = server.URL
+	cfg.Center.Enabled = true
+	settings := newFakeSettingsRepo()
+	svc := NewService(cfg, settings)
+	if err := settings.Set(context.Background(), systemKeyCenterRegistration, mustJSON(registrationRecord{Registered: true, HubID: "hub_private", HubSecret: "secret"})); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+
+	allowed, targetHubID, err := svc.AllowsUserRoute(context.Background(), "newuser@gmail.com")
+	if err != nil {
+		t.Fatalf("AllowsUserRoute() error = %v", err)
+	}
+	if allowed || targetHubID != "hub_official" {
+		t.Fatalf("allowed=%t target=%q, want false hub_official (phone-only exception)", allowed, targetHubID)
+	}
+}
+
 func TestRegistrationCapabilitiesIncludesTenantCounts(t *testing.T) {
 	svc := NewService(config.Default(), newFakeSettingsRepo())
 	svc.users = fakeCenterUsers{items: []*store.User{

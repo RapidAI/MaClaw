@@ -1063,17 +1063,99 @@ func pruneLLMUsageReports(rep *llmUsageReportsStore, now time.Time) {
 // the save path (imports, direct DB edits).
 const llmUsageReportsCacheTTL = 5 * time.Second
 
+// llmUsageUserTotalsCacheTTL bounds how long a published per-user usage
+// snapshot may be served without re-reading the settings row.
+//
+// The snapshot is republished by every flush, so while usage is flowing it
+// is always younger than this bound and the multi-MB blob is never parsed
+// again. The bound still lets a row edit that bypassed the flush path
+// (import, direct DB edit) surface on its own.
+const llmUsageUserTotalsCacheTTL = 5 * time.Minute
+
 type cachedLLMUsageReports struct {
 	loadedAt time.Time
 	value    *llmUsageReportsStore
 	err      error
 }
 
+// llmUsageUserTotalsSnapshot is the immutable per-user view of one usage
+// reports document. The map is built once and never mutated afterwards, so
+// readers may hold it without copying.
+type llmUsageUserTotalsSnapshot struct {
+	loadedAt time.Time
+	totals   map[string]llmUsageCounters
+}
+
 var (
 	globalLLMUsageReportsCache      = map[string]cachedLLMUsageReports{}
 	globalLLMUsageReportsCacheMu    sync.RWMutex
 	globalLLMUsageReportsCacheLocks sync.Map // key -> *sync.Mutex (per-scope load serialization)
+
+	globalLLMUsageUserTotalsMu sync.RWMutex
+	globalLLMUsageUserTotals   = map[string]llmUsageUserTotalsSnapshot{}
 )
+
+// llmUsageUserTotalsOf reduces a usage-reports document to the per-user
+// totals the service-account endpoint serves.
+//
+// It reproduces exactly what the read path used to compute while walking the
+// parsed document: for every day, the entry stored under the requested
+// (trimmed, lower-cased) address is normalized the same way the parser
+// normalizes it and then summed across days.
+//
+// A stored key is only reachable when it already is in trimmed lower case,
+// because the lookup key is always trimmed and lower-cased. A key that is
+// not (for example "Foo@Example.com") was therefore never matched by the
+// old lookup either, so it is skipped here as well instead of silently
+// starting to match.
+func llmUsageUserTotalsOf(rep *llmUsageReportsStore) map[string]llmUsageCounters {
+	out := make(map[string]llmUsageCounters)
+	if rep == nil {
+		return out
+	}
+	for _, day := range rep.Days {
+		if day == nil || day.Users == nil {
+			continue
+		}
+		for email, entry := range day.Users {
+			if entry == nil {
+				continue
+			}
+			canonical := strings.ToLower(strings.TrimSpace(email))
+			if canonical == "" || email != canonical {
+				continue
+			}
+			counters := entry.Totals
+			normalizeLLMUsageCountersRMBCostTotal(&counters)
+			total := out[canonical]
+			addUsageCountersFromTotals(&total, counters)
+			out[canonical] = total
+		}
+	}
+	return out
+}
+
+func lookupLLMUsageUserTotals(key string) (map[string]llmUsageCounters, bool) {
+	globalLLMUsageUserTotalsMu.RLock()
+	entry, ok := globalLLMUsageUserTotals[key]
+	globalLLMUsageUserTotalsMu.RUnlock()
+	if !ok || time.Since(entry.loadedAt) >= llmUsageUserTotalsCacheTTL {
+		return nil, false
+	}
+	return entry.totals, true
+}
+
+func publishLLMUsageUserTotals(key string, totals map[string]llmUsageCounters) {
+	globalLLMUsageUserTotalsMu.Lock()
+	globalLLMUsageUserTotals[key] = llmUsageUserTotalsSnapshot{loadedAt: time.Now(), totals: totals}
+	globalLLMUsageUserTotalsMu.Unlock()
+}
+
+func dropLLMUsageUserTotals(key string) {
+	globalLLMUsageUserTotalsMu.Lock()
+	delete(globalLLMUsageUserTotals, key)
+	globalLLMUsageUserTotalsMu.Unlock()
+}
 
 // loadCachedLLMUsageReports returns a shared, read-only parsed reports
 // document. Callers must not mutate the result: merge/prune paths use
@@ -1115,6 +1197,9 @@ func invalidateLLMUsageReportsCache(system store.SystemSettingsRepository) {
 	globalLLMUsageReportsCacheMu.Lock()
 	delete(globalLLMUsageReportsCache, key)
 	globalLLMUsageReportsCacheMu.Unlock()
+	// The row this cache mirrored has just been replaced by another
+	// document, so the published per-user snapshot no longer describes it.
+	dropLLMUsageUserTotals(key)
 }
 
 func loadLLMUsageReports(ctx context.Context, system store.SystemSettingsRepository) (*llmUsageReportsStore, error) {
@@ -1166,24 +1251,32 @@ func parseLLMUsageReportsRaw(raw string) (*llmUsageReportsStore, error) {
 }
 
 func llmUsageTotalsForUser(ctx context.Context, system store.SystemSettingsRepository, email string) (llmUsageCounters, error) {
-	rep, err := loadCachedLLMUsageReports(ctx, system)
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return llmUsageCounters{}, nil
+	}
+	if system == nil {
+		rep, err := loadLLMUsageReports(ctx, system)
+		if err != nil {
+			return llmUsageCounters{}, err
+		}
+		return llmUsageUserTotalsOf(rep)[email], nil
+	}
+	key := llmRuntimeCacheKey(system)
+	if totals, ok := lookupLLMUsageUserTotals(key); ok {
+		return totals[email], nil
+	}
+	// Cold path: no snapshot has been published for this scope yet (first
+	// request after a restart, or after a write that bypassed the flush).
+	// Parse the multi-MB row once and publish the per-user view so every
+	// later request is a map lookup instead of a full re-parse.
+	rep, err := loadLLMUsageReports(ctx, system)
 	if err != nil {
 		return llmUsageCounters{}, err
 	}
-	var totals llmUsageCounters
-	email = strings.ToLower(strings.TrimSpace(email))
-	if rep == nil || email == "" {
-		return totals, nil
-	}
-	for _, day := range rep.Days {
-		if day == nil || day.Users == nil {
-			continue
-		}
-		if entry := day.Users[email]; entry != nil {
-			addUsageCountersFromTotals(&totals, entry.Totals)
-		}
-	}
-	return totals, nil
+	snapshot := llmUsageUserTotalsOf(rep)
+	publishLLMUsageUserTotals(key, snapshot)
+	return snapshot[email], nil
 }
 
 func saveLLMUsageReports(ctx context.Context, system store.SystemSettingsRepository, rep *llmUsageReportsStore) error {
@@ -1294,6 +1387,10 @@ func flushLLMUsageReports(ctx context.Context, system store.SystemSettingsReposi
 		return err
 	}
 	storeLLMUsageFlushBase(key, string(data), rep)
+	// Publish the per-user view of the document that was just written. The
+	// snapshot is immutable, so readers may use it without copying, and the
+	// service-account endpoint never has to parse the multi-MB row again.
+	publishLLMUsageUserTotals(key, llmUsageUserTotalsOf(rep))
 	// No read-cache invalidation here. Flushes run constantly, and dropping
 	// the cache on each one made every /api/llm/service/account hit re-parse
 	// the whole report (25 MB on papers). Buffered usage is already delayed,
