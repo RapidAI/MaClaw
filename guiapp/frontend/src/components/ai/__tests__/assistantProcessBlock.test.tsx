@@ -6,6 +6,7 @@ import { lightTheme } from "../aiAssistantPanelTheme";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
+    sessionProcessGoalText,
     sessionProcessText,
     sessionProcessTextParts,
     sessionProcessThinkingItems,
@@ -47,6 +48,20 @@ describe("session process block", () => {
             .toEqual({ goal: "```bash\n\necho hi\n```", rest: "" });
         expect(sessionProcessTextParts("```bash\n\necho hi\n```\n\n收尾。"))
             .toEqual({ goal: "```bash\n\necho hi\n```", rest: "收尾。" });
+    });
+
+    it("takes the block markers off the goal line", () => {
+        // The goal row is one line, so a heading, a quote or a list marker
+        // would show its raw characters there.
+        expect(sessionProcessGoalText("## 检查依赖")).toBe("检查依赖");
+        expect(sessionProcessGoalText("### 检查依赖")).toBe("检查依赖");
+        expect(sessionProcessGoalText("> 检查依赖")).toBe("检查依赖");
+        expect(sessionProcessGoalText("- 检查依赖")).toBe("检查依赖");
+        expect(sessionProcessGoalText("1. 检查依赖")).toBe("检查依赖");
+        // Plain prose is untouched.
+        expect(sessionProcessGoalText("先做一次连通性实测。")).toBe("先做一次连通性实测。");
+        // A number that is not an item marker stays.
+        expect(sessionProcessGoalText("2026 年的计划")).toBe("2026 年的计划");
     });
 
     it("splits the thinking into one item per thought", () => {
@@ -413,6 +428,76 @@ describe("session process block", () => {
         // The newest call owns the strip; the one before it is a row.
         expect(strip.getAttribute("aria-label")).toBe("read_file (src/net/resolver.ts)");
         expect(row.textContent || "").toContain("netns dns show encryption");
+    });
+
+    it("shows the goal without the raw heading markers", () => {
+        const msg: ChatMessage = {
+            id: "session-heading-goal",
+            role: "assistant",
+            content: `${marker("bash-1")}\n\n## 检查依赖\n\n先做一次连通性实测。`,
+            reasoning: "先确认目标。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        // The goal row is prose: the heading marker is dropped, the words
+        // behind it stay.
+        const goal = screen.getByTestId("assistant-process-goal");
+        expect(goal.textContent || "").toContain("检查依赖");
+        expect(goal.textContent || "").not.toContain("##");
+        // The paragraph after it stays the progress below the goal line.
+        const body = screen.getByTestId("assistant-process-body");
+        expect(body.textContent || "").toContain("先做一次连通性实测");
+    });
+
+    it("keeps a leading code block in the body, not on the goal row", () => {
+        const msg: ChatMessage = {
+            id: "session-code-goal",
+            role: "assistant",
+            content: marker("bash-1") + "\n\n```bash\nnetns dns show encryption\n```\n\n结论在下面。",
+            reasoning: "先确认目标。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        // A code block is not a goal: it is painted as a code block in the
+        // body, where it belongs.
+        expect(screen.queryByTestId("assistant-process-goal")).toBeNull();
+        const body = screen.getByTestId("assistant-process-body");
+        expect(body.textContent || "").toContain("netns dns show encryption");
+        expect(body.textContent || "").toContain("结论在下面");
     });
 
     it("leaves an ordinary chat reply alone", () => {

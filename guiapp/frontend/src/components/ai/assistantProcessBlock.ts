@@ -81,6 +81,27 @@ export function sessionProcessTextParts(text: string): SessionProcessTextParts {
 }
 
 /**
+ * The goal line is one row, so it cannot carry a block. A heading, a
+ * quote or a list marker would show its raw characters there, so the
+ * marker is dropped and the words behind it stay.
+ *
+ * The coding trail's goal row is plain prose — a request, a task title —
+ * so the session goal reads the same way.
+ */
+export function sessionProcessGoalText(text: string): string {
+    return (text || "")
+        // A heading.
+        .replace(/^\s{0,3}#{1,6}\s+/u, "")
+        // A quote.
+        .replace(/^\s{0,3}>\s?/u, "")
+        // A bullet.
+        .replace(/^\s{0,3}(?:[-*+]|\u2022|\u00b7)\s+/u, "")
+        // An ordered item.
+        .replace(/^\s{0,3}\d+[.)]\s+/u, "")
+        .trim();
+}
+
+/**
  * The turn's thinking, one item per paragraph.
  *
  * The coding trail shows every thought on its own row; a session turn gets

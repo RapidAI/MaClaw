@@ -529,6 +529,28 @@ createRoot(rootEl).render(
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, false)}
                 </div>
+                {/* The goal row is prose: a heading marker is dropped, and a
+                    code block is not a goal at all — it stays in the body. */}
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-heading-goal',
+                        role: 'assistant',
+                        content: '<!--maclaw-tool:bash-1-->\n\n## 检查 DNS 解析\n\n先在本机做一次连通性和 DNS 实测，再解释原因。',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。',
+                        toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-code-goal',
+                        role: 'assistant',
+                        content: '<!--maclaw-tool:bash-1-->\n\n```bash\nnetns dns show encryption\n```\n\n实测结果指向 DNS 污染。',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。',
+                        toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
             </div>
 
             <div className="tcp-section">

@@ -8,6 +8,7 @@ import { codingAgentRoundSummaryText } from "./codingProcessRounds";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
+    sessionProcessGoalText,
     sessionProcessTextParts,
     sessionProcessThinkingItems,
     type SessionProcessCallRow,
@@ -119,11 +120,23 @@ export function SessionAgentProcessBlock({
     const open = userOpen ?? wasLive;
     // While the turn runs the first paragraph is the goal the model stated;
     // once it settles the whole text is the answer.
-    const parts = sessionProcessTextParts(words);
-    const goal = settled ? "" : parts.goal;
-    const body = settled ? words : parts.rest;
+    // The split runs once per text, not once per render: a live turn
+    // re-renders on every token flush.
+    const parts = React.useMemo(() => sessionProcessTextParts(words), [words]);
+    const goalRaw = settled ? "" : parts.goal;
+    // A code block is not a goal: it goes to the body, where it is painted
+    // as a code block instead of raw fence markers on the goal row.
+    const goalFenced = goalRaw.startsWith("```") || goalRaw.startsWith("~~~");
+    const goal = goalFenced ? "" : sessionProcessGoalText(goalRaw);
+    const body = settled || goalFenced ? words : parts.rest;
     // Every thought gets its own row, so the thinking is never one lump.
-    const thoughts = sessionProcessThinkingItems(reasoning);
+    // The rows keep their identity between renders, so a settled thought is
+    // not parsed again on every flush of the text below it.
+    const thoughts = React.useMemo(() => sessionProcessThinkingItems(reasoning), [reasoning]);
+    const thoughtItems = React.useMemo(
+        () => thoughts.map((content, index) => sessionThoughtItem(index, content)),
+        [thoughts],
+    );
     // What the turn is doing right now. The coding trail names the same
     // thing in front of its closing line: a call that runs now names
     // itself, and a model that is thinking names its thought.
@@ -170,14 +183,14 @@ export function SessionAgentProcessBlock({
                     ) : null}
                 </div>
             ) : null}
-            {thoughts.map((content, index) => (
+            {thoughtItems.map((item, index) => (
                 <CodingAgentThinkingTimelineItem
-                    key={`session-thought-${index}`}
-                    item={sessionThoughtItem(index, content)}
+                    key={item.id}
+                    item={item}
                     theme={theme}
                     lang={lang}
-                    liveLabel={thoughtLive && index === thoughts.length - 1 ? activity : undefined}
-                    liveObject={thoughtLive && index === thoughts.length - 1 ? liveObject : undefined}
+                    liveLabel={thoughtLive && index === thoughtItems.length - 1 ? activity : undefined}
+                    liveObject={thoughtLive && index === thoughtItems.length - 1 ? liveObject : undefined}
                 />
             ))}
             {/* A turn that is thinking but has not written anything yet still
