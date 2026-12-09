@@ -4097,6 +4097,23 @@ describe('布宝开机给的那张画像卡', () => {
         expect(getBubaoUnreadCount()).toBe(0);
     });
 
+    it('盖子开着时那张卡不亮角标：用户正看着', async () => {
+        const captured: Record<string, (...args: unknown[]) => void> = {};
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            const [name, cb] = args;
+            if (typeof name === 'string' && typeof cb === 'function') {
+                captured[name] = cb as (...args: unknown[]) => void;
+            }
+            return vi.fn();
+        });
+        renderDesk();
+        await openWorkbench();
+        act(() => {
+            captured[EVENT_BUBAO_PROFILE_BRIEFING]?.({ ...profileBriefing() });
+        });
+        expect(getBubaoUnreadCount()).toBe(0);
+    });
+
     it('跳过的卡不再摆同样的选项', async () => {
         renderDesk();
         await openWorkbench();

@@ -657,21 +657,25 @@ func bubaoProfileWhyGrounded(why string, project BubaoProfileProject, profile Bu
 		return false
 	}
 	resolved := strings.TrimSpace(project.Name)
-	// 依据里点了别的项目 = 理由跟这件活对不上，直接不算依据。
-	for _, other := range profile.Projects {
-		name := strings.TrimSpace(other.Name)
-		if name == "" || name == resolved {
-			continue
-		}
-		// 「报表」是「报表工具」的一部分，不算点了别的项目。
-		if resolved != "" && strings.Contains(resolved, name) {
-			continue
-		}
-		if strings.Contains(trimmed, name) {
-			return false
+	mentionsResolved := resolved != "" && strings.Contains(trimmed, resolved)
+	if !mentionsResolved {
+		// 依据里只点了别的项目 = 理由跟这件活对不上，直接不算依据。
+		// （提了这件活的项目、顺带比了另一个项目 —— 那条留着。）
+		for _, other := range profile.Projects {
+			name := strings.TrimSpace(other.Name)
+			if name == "" || name == resolved {
+				continue
+			}
+			// 「报表」是「报表工具」的一部分，不算点了别的项目。
+			if resolved != "" && strings.Contains(resolved, name) {
+				continue
+			}
+			if strings.Contains(trimmed, name) {
+				return false
+			}
 		}
 	}
-	if resolved != "" && strings.Contains(trimmed, resolved) {
+	if mentionsResolved {
 		return true
 	}
 	for _, tag := range project.Tags {

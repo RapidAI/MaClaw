@@ -371,6 +371,15 @@ func TestBubaoProfileWhyMustPointAtTheSameProject(t *testing.T) {
 	}
 }
 
+// 依据顺带比了另一个项目不算跑偏：它得先说清这件活所在的那个项目。
+func TestBubaoProfileWhyMayCompareWithAnotherProject(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	weather := profile.Projects[0]
+	if !bubaoProfileWhyGrounded("和「报表工具」一样，「天气看板」也还没写说明", weather, profile) {
+		t.Fatal("a why that names this project and compares is still a basis")
+	}
+}
+
 // 名字套名字时认长的那个：认错了项目，活儿就开在别的目录里。
 func TestBubaoProfileSuggestionPicksTheLongestMatchingProject(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
