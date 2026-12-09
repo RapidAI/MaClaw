@@ -6305,23 +6305,40 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **会话 agent 的块**（`aiAssistantMarkdown.tsx` 的 `sessionProcess`）：普通聊天
   （`collapseReasoningByDefault` 为假）、没有编码轨迹、这一回合带工具调用，
   且不是 `/btw` 旁问结果。没有工具调用的普通聊天回复保持原样。
+- **块本体是 `SessionAgentProcessBlock.tsx`**（新文件）：会话路径不再在
+  `aiAssistantMarkdown.tsx` 里内联拼装。形状**直接复用编码轨迹的构件**，不是
+  另写一套长得像的样式：目标行 `caps-process-goal`、思考项
+  `CodingAgentThinkingTimelineItem`、调用行 `caps-process-detail`、汇总行
+  `CodingAgentProcessRoundSummary`（从 `CodingAgentProcessTimeline.tsx` 导出，
+  顺带加了可选 `testId`）。**一个会话回合 = 一个编程轮次**。
 - **模型自己说的整段话提到顶部**（`sessionProcessText`）：进行中是目标与行动
   方向，落定后是最终答案 —— **两者都在顶部**，回合结束时不跳动。工具标记
   `<!--maclaw-tool:ID-->` 从文字里摘掉，调用另有自己的位置。
 - **正文只算一次**：正文计算（`preparedReplyBody` / `displayedReply` /
   `bubbleToolCalls` / `bodyContent` / `isBtwResult`）提到 JSX 之前，顶部文本块、
-  思考面板、实时条、汇总行读同一份结果。测试锚点：顶部文本块
-  `assistant-process-text`、汇总行 `assistant-process-summary`。
-- **工具调用的位置不动**（既有规则）：进行中只有当前这一次调用是实时条
-  （`assistant-tool-flip`），回合结束后由结果摘要与产出物取代调用行 ——
-  **汇总行补上「做了多少」的缺口**，不改这两条。
-- **「工具调用」这一格就是那条实时条**：进行中只有**最新一次**调用在实时条上，
-  之前的调用不成行（这条比过程块更早，`aiAssistantMarkdown.test.tsx` 的
-  「keeps only the latest call on the strip while the task is running」锁着
-  它）；回合结束后调用行由结果摘要与产出物取代，只剩汇总行的计数。要改这条
-  得连那几条用例一起改。
-- **汇总行**：取 `msg.toolCalls`，文件按路径去重，桶与编码轨迹一致；中文形如
-  「工具调用 3 次, 查看 2 个文件, 修改 1 个文件, 执行 1 条命令」。
+  思考项、实时条、汇总行读同一份结果。测试锚点：块 `assistant-process`、
+  文本块 `assistant-process-text`、目标行 `assistant-process-goal`、正文
+  `assistant-process-body`、调用行 `assistant-process-call`、汇总行
+  `assistant-process-summary`。
+- **思考逐条成行**（`sessionProcessThinkingItems`）：按空行把思考切成一个念头
+  一行，逐条用 `CodingAgentThinkingTimelineItem` 画 —— **不再是一整块面板**。
+  围栏内不切；只有规则/空白的段落不算念头（`codingThoughtTextIsBlank`），
+  汇总行的「思考 N 次」必须与行数一致。
+- **调用行现在存在了**（2026-12-10 改，**推翻了 2026-12-09 的「之前的调用不成
+  行」**）：会话块按编程轨迹的形状列出**每一次调用**
+  （`sessionProcessCallRows`，文案走 `codingAgentRoundDetailLabel`：
+  「已读取文件」「已执行」…，没有专属图标的工具在行里点名）。进行中**最新一次
+  调用仍由实时条 `assistant-tool-flip` 独占**（它不进调用行 —— 同一个调用
+  不出现两次），之前的调用成行。落定后调用行**默认折叠**，点汇总行展开；
+  读者看过的回合（`wasLive`）保持展开，历史回合默认折叠。
+- **汇总行**：用编码轨迹自己的 `codingAgentRoundSummaryText`，桶也一致
+  （`sessionProcessCounts` 返回 `CodingProcessRoundCounts`）；中文形如
+  「思考 2 次, 查看 1 个文件, 执行 1 条命令」。汇总行同时是展开/收起的开关
+  （折叠朝下 `rotate(90deg)`，展开朝上 `rotate(-90deg)`）。
+- **实时活动叫什么**：宿主给的实时标签（`liveReasoningLabel`，如「正在提取
+  网页」）优先，其次由正在跑的那次调用推（`codingAgentProcessLivePrefix`：
+  「正在运行命令」），都没有才是「正在思考」。只有「正在思考」才让最后一条思考
+  带实时标记 —— 正在跑的是工具时，思考行不该冒充当前动作。
 - **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
   **汇总行收尾**。汇总行从轮次顶部移到了轮次末尾，它同时是展开/收起的开关，
   展开时箭头朝上（`rotate(-90deg)`）。
@@ -6332,24 +6349,31 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   重新装配**（它会静默改写 `App.css`）；`scripts/verify-app-css-baseline.mjs`
   能自查漂移，但它**不在 prebuild 里、也不是 vitest 守卫** —— 别把它当守卫用。
 - **目标行与正文分层**（`sessionProcessTextParts`）：进行中的回合，模型说的
-  第一段是目标/行动方向，单独一行（`.mc-session-process-goal`，加粗、**跟随
-  气泡自己的字号**，别定死 px —— 定死会比正文小，看着像脚注）；后面的段落是
-  进展，走正文样式。回合落定后整段是答案，只走正文样式、没有目标行。代码围栏
-  里的空行不算分段。目标行走普通渲染，**正文（增长的尾巴）才交给增量渲染
-  器** —— 一个冻结缓存只认一条增长的字符串，拆成两段喂会把缓存打散。
+  第一段是目标/行动方向，单独一行 —— 现在**直接用编码轨迹的目标行**
+  （`caps-process-goal` + `caps-process-goal-label` + `caps-process-goal-text`），
+  **跟随气泡自己的字号**（`.mc-session-process .mc-session-process-goal` 把
+  `font-size` 压回 `1em`，别定死 px —— 定死会比正文小，看着像脚注），而且
+  **换行**（`white-space: pre-wrap`）：模型那句是句子，不是请求行，不能切掉
+  一截。后面的段落是进展，走正文样式。回合落定后整段是答案，只走正文样式、
+  没有目标行。代码围栏里的空行不算分段。目标行走普通渲染（内联 markdown），
+  **正文（增长的尾巴）才交给增量渲染器** —— 一个冻结缓存只认一条增长的字符串，
+  拆成两段喂会把缓存打散。
 - **折叠态也有箭头**：编码轨迹每轮的汇总行同时是展开开关，折叠时也画箭头
   （朝下；展开时朝上），否则读者不知道那一行可以点。
 - **主面板与远端面共用 `renderMessage`**（`remoteAssistantChatNodes.tsx`），改
   一处两处都生效。
 - **预览页**：`guiapp/frontend/thinking-process-preview.html` +
   `src/dev/thinkingProcessPreview.tsx`（vite dev，`?theme=dark` 走深色），含
-  「会话 agent：文本 → 思考 → 工具调用 → 汇总」场景（进行中 + 落定两个回合），
-  外加一个**目标行与进展分开**的进行中回合（带代码围栏，看分段有没有被围栏
-  切开）。JSX 属性里的字符串不能跨行写多行内容，要用 `\n` 转义，否则 vite 报
-  `Unterminated string constant`。
+  「会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总」场景（进行中 + 落定两个
+  回合，思考写成多段，看是不是一行一条），外加一个**目标行与进展分开**的进行中
+  回合（带代码围栏，看分段有没有被围栏切开）。JSX 属性里的字符串不能跨行写多
+  行内容，要用 `\n` 转义，否则 vite 报 `Unterminated string constant`。
 - **测试**：`src/components/ai/__tests__/assistantProcessBlock.test.tsx`（文本
-  提取、目标行/正文分段、计数去重、汇总文案、进行中与落定的 DOM 顺序、
-  **进行中回合的四个格子（目标 → 思考 → 调用 → 汇总）**、流式增长不出现陈旧
+  提取、目标行/正文分段、**思考切成一条条**、计数去重、调用行的文案与归属、
+  汇总文案、进行中与落定的 DOM 顺序、**进行中回合的四个格子（目标 → 思考 →
+  调用 → 汇总）**、**落定后调用行折叠、点汇总行才展开**、流式增长不出现陈旧
   文本、普通聊天不受影响）、
   `src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx`（轮内
-  目的 → 思考 → 工具 → 汇总，折叠态的箭头）。
+  目的 → 思考 → 工具 → 汇总，折叠态的箭头）。`AIAssistantPanel.test.tsx` 的
+  「changes the thinking-panel label to the current action」也跟着改了：会话路径
+  不再有思考面板，实时动作改由汇总行前缀点名。

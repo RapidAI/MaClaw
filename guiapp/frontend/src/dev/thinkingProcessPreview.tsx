@@ -491,13 +491,13 @@ createRoot(rootEl).render(
             </div>
 
             <div className="tcp-section">
-                <p className="tcp-label">会话 agent：目标 → 思考 → 工具调用 → 汇总（做了啥）</p>
+                <p className="tcp-label">会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总（做了啥），与编程轨迹同形</p>
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session',
                         role: 'assistant',
                         content: '<!--maclaw-tool:bash-1-->\n\n先在本机做一次连通性和 DNS 实测，再解释原因；同时说明 192.168.1.1 的 root 密码我这边没有存档。',
-                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。先看两边的差异，再实测 TLS。',
+                        reasoning: 'DNS 可能是元凶：系统解析和路由器的解析差在哪。\n\n先看两边的差异，再实测 TLS。\n\n如果两边一致，就去查上游的劫持。',
                         toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
@@ -507,7 +507,7 @@ createRoot(rootEl).render(
                         id: 'preview-session-split',
                         role: 'assistant',
                         content: '先做一次连通性和 DNS 实测，再解释原因。\n\n<!--maclaw-tool:bash-1-->\n\n实测结果指向 DNS 污染，接下来读解析代码。\n\n<!--maclaw-tool:read-1-->\n\n```bash\nnetns dns show encryption\n```',
-                        reasoning: 'DNS 可能是元凶：先看两边的差异，再实测 TLS。',
+                        reasoning: 'DNS 可能是元凶：先看两边的差异，再实测 TLS。\n\n两边的解析结果不一致，差异指向路由器。',
                         toolCalls: [
                             { id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' },
                             { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },

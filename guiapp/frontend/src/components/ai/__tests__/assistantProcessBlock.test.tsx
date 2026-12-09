@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderMessage } from "../aiAssistantMarkdown";
 import { lightTheme } from "../aiAssistantPanelTheme";
 import {
+    sessionProcessCallRows,
     sessionProcessCounts,
-    sessionProcessSummaryText,
     sessionProcessText,
     sessionProcessTextParts,
+    sessionProcessThinkingItems,
 } from "../assistantProcessBlock";
 import { bindStreamingMarkdown, createIncrementalRenderState } from "../IncrementalMarkdownRenderer";
 import type { AssistantToolCall } from "../assistantToolCall";
@@ -48,6 +49,19 @@ describe("session process block", () => {
             .toEqual({ goal: "```bash\n\necho hi\n```", rest: "收尾。" });
     });
 
+    it("splits the thinking into one item per thought", () => {
+        // The thinking is never one lump: every thought is its own row.
+        expect(sessionProcessThinkingItems("先想第一件事。\n\n再想第二件事。"))
+            .toEqual(["先想第一件事。", "再想第二件事。"]);
+        expect(sessionProcessThinkingItems("只有一个念头。")).toEqual(["只有一个念头。"]);
+        expect(sessionProcessThinkingItems("")).toEqual([]);
+        // A rule is not a thought: the count on the closing line has to match
+        // the rows above it.
+        expect(sessionProcessThinkingItems("---")).toEqual([]);
+        expect(sessionProcessThinkingItems("先想第一件事。\n\n---\n\n再想第二件事。"))
+            .toEqual(["先想第一件事。", "再想第二件事。"]);
+    });
+
     it("counts what the turn did, with files counted once", () => {
         const counts = sessionProcessCounts([
             call("read-1", "read_file", "读取文件", "src/a.ts"),
@@ -57,26 +71,30 @@ describe("session process block", () => {
             call("grep-1", "ripgrep", "检索内容", "性能"),
             call("edit-1", "edit_file", "编辑文件", "src/a.ts"),
             call("todo-1", "todo_write", "待办", ""),
-        ]);
-        expect(counts).toEqual({ calls: 7, viewed: 2, modified: 1, commands: 1, searches: 1, tools: 1 });
+        ], 2);
+        expect(counts).toEqual({ thoughts: 2, viewed: 2, modified: 1, commands: 1, searches: 1, tools: 1 });
     });
 
-    it("names the turn in one line", () => {
-        expect(sessionProcessSummaryText(
-            { calls: 6, viewed: 2, modified: 1, commands: 3, searches: 0, tools: 0 },
-            "zh-Hans",
-        )).toBe("工具调用 6 次, 查看 2 个文件, 修改 1 个文件, 执行 3 条命令");
-        expect(sessionProcessSummaryText(
-            { calls: 1, viewed: 0, modified: 0, commands: 0, searches: 0, tools: 1 },
-            "en",
-        )).toBe("made 1 tool call, used 1 other tool");
-        expect(sessionProcessSummaryText(
-            { calls: 0, viewed: 0, modified: 0, commands: 0, searches: 0, tools: 0 },
-            "zh-Hans",
-        )).toBe("");
+    it("paints the calls as the rows the coding trail paints", () => {
+        const rows = sessionProcessCallRows([
+            call("read-1", "read_file", "读取文件", "src/a.ts"),
+            call("bash-1", "bash", "执行命令", "go test ./..."),
+            call("web-1", "web_fetch", "访问网页", "https://example.com"),
+        ], "zh-Hans");
+        // The coding trail's own wording: 已读取文件, 已执行.
+        expect(rows.map((row) => row.label)).toEqual(["已读取文件", "已执行", "已调用工具"]);
+        expect(rows[0].object).toBe("src/a.ts");
+        expect(rows[0].isFile).toBe(true);
+        expect(rows[1].object).toBe("go test ./...");
+        // An unknown tool has no mark of its own, so the row names it.
+        expect(rows[2].subject).toBe("web_fetch");
+        // The call that runs now belongs to the live strip, so it is never
+        // a row as well.
+        expect(sessionProcessCallRows([call("bash-1", "bash", "执行命令", "ls")], "zh-Hans", "bash-1"))
+            .toEqual([]);
     });
 
-    it("leads the block with the model's words and closes it with what the turn did", () => {
+    it("leads with the goal, paints the thoughts one by one, and closes with the counts", () => {
         const msg: ChatMessage = {
             id: "session-1",
             role: "assistant",
@@ -85,7 +103,7 @@ describe("session process block", () => {
             toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
             timestamp: Date.now(),
         };
-        const { container } = render(<div>{renderMessage(
+        render(<div>{renderMessage(
             msg,
             vi.fn(),
             lightTheme,
@@ -102,32 +120,31 @@ describe("session process block", () => {
             true,
         )}</div>);
 
-        const text = screen.getByTestId("assistant-process-text");
-        const reasoning = screen.getByTestId("assistant-reasoning-panel");
+        const goal = screen.getByTestId("assistant-process-goal");
+        const thought = screen.getByTestId("coding-agent-thought");
         // While the turn runs, the call that runs now is the live strip.
-        const tool = screen.getByTestId("assistant-tool-flip");
+        const strip = screen.getByTestId("assistant-tool-flip");
         const summary = screen.getByTestId("assistant-process-summary");
 
-        expect(text.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
-        // While the turn runs the first paragraph is the goal line: the
-        // purpose the model states, carried like the coding trail's.
-        const goal = screen.getByTestId("assistant-process-goal");
+        // The goal line is the coding trail's own row.
+        expect(goal.textContent || "").toContain("目标");
         expect(goal.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
         // One paragraph is all goal, so there is no progress block under it.
         expect(screen.queryByTestId("assistant-process-body")).toBeNull();
-        // The model's words lead, the thinking and the tool call follow them,
-        // and the turn closes with what it did.
-        expect(text.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(reasoning.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(tool.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // The thinking is one row per thought, not one lump.
+        expect(thought.textContent || "").toContain("DNS 可能是元凶");
+        // Goal → thought → the call that runs now → the closing line.
+        expect(goal.compareDocumentPosition(thought) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(thought.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(strip.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // The closing line says what the turn did, in the coding trail's words.
+        expect(summary.textContent || "").toContain("思考 1 次");
         expect(summary.textContent || "").toContain("执行 1 条命令");
-
-        // The words are shown once: the block's text owns that sentence.
-        const all = container.textContent || "";
-        expect(all.split("先在本机做一次连通性和 DNS 实测").length - 1).toBe(1);
+        // The running call owns the strip, so it is not a row as well.
+        expect(screen.queryAllByTestId("assistant-process-call")).toHaveLength(0);
     });
 
-    it("leads with the goal line and keeps the progress below it", () => {
+    it("keeps the progress below the goal line", () => {
         const msg: ChatMessage = {
             id: "session-live-2",
             role: "assistant",
@@ -163,7 +180,7 @@ describe("session process block", () => {
         expect(goal.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it("puts the settled answer on top and closes the turn with the summary", () => {
+    it("puts the settled answer on top and folds the calls behind the closing line", () => {
         const msg: ChatMessage = {
             id: "session-2",
             role: "assistant",
@@ -195,21 +212,22 @@ describe("session process block", () => {
 
         // The settled answer leads the block, the same place the goal led it
         // while the turn ran, so the block does not jump when the turn ends.
-        const text = screen.getByTestId("assistant-process-text");
-        const reasoning = screen.getByTestId("assistant-reasoning-panel");
+        const body = screen.getByTestId("assistant-process-body");
         const summary = screen.getByTestId("assistant-process-summary");
-        expect(text.textContent || "").toContain("排查完成");
+        expect(body.textContent || "").toContain("排查完成");
         // A settled turn is an answer, not a goal: the whole text is body
         // text and no goal line is drawn.
         expect(screen.queryByTestId("assistant-process-goal")).toBeNull();
-        expect(screen.getByTestId("assistant-process-body").textContent || "").toContain("排查完成");
-        expect(text.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(reasoning.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        // The closing line says how many calls the turn made.
-        expect(summary.textContent || "").toContain("工具调用 2 次");
+        // The closing line says what the turn did.
+        expect(summary.textContent || "").toContain("思考 1 次");
         expect(summary.textContent || "").toContain("查看 1 个文件");
-        // A finished turn shows the result summary, not the call rows.
-        expect(screen.queryByTestId("assistant-tool-call")).toBeNull();
+        expect(summary.textContent || "").toContain("执行 1 条命令");
+        // The calls stay folded: the reader opens them from the closing line.
+        expect(screen.queryByTestId("assistant-process-calls")).toBeNull();
+        fireEvent.click(summary);
+        const calls = screen.getByTestId("assistant-process-calls");
+        expect(calls.textContent || "").toContain("netns dns show encryption");
+        expect(calls.textContent || "").toContain("src/net/resolver.ts");
     });
 
     it("leaves a /btw side query out of the process block", () => {
@@ -240,7 +258,7 @@ describe("session process block", () => {
 
         // A side query is a result, not a process: no goal block, no closing
         // line, and the body keeps its own place.
-        expect(screen.queryByTestId("assistant-process-text")).toBeNull();
+        expect(screen.queryByTestId("assistant-process")).toBeNull();
         expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
         expect(screen.getAllByText("旁路查询正文。").length).toBeGreaterThan(0);
     });
@@ -374,8 +392,9 @@ describe("session process block", () => {
 
         const goal = screen.getByTestId("assistant-process-goal");
         const body = screen.getByTestId("assistant-process-body");
-        const reasoning = screen.getByTestId("assistant-reasoning-panel");
+        const thought = screen.getByTestId("coding-agent-thought");
         const strip = screen.getByTestId("assistant-tool-flip");
+        const row = screen.getByTestId("assistant-process-call");
         const summary = screen.getByTestId("assistant-process-summary");
 
         // The goal line is what the model said before it acted; the progress
@@ -383,15 +402,17 @@ describe("session process block", () => {
         expect(goal.textContent || "").toContain("先做一次连通性实测");
         expect(goal.textContent || "").not.toContain("再看一下解析代码");
         expect(body.textContent || "").toContain("再看一下解析代码");
-        // Goal → thinking → the call that runs now → what the turn did.
-        expect(goal.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(reasoning.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(strip.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(summary.textContent || "").toContain("工具调用 2 次");
-        // While the turn runs the newest call owns the strip. The older ones
-        // are not rows: that rule predates the block (the strip replaced the
-        // rows long before).
-        expect(screen.queryAllByTestId("assistant-tool-call")).toHaveLength(0);
+        // Goal → thinking → the call that runs now → the calls behind it →
+        // what the turn did.
+        expect(goal.compareDocumentPosition(thought) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(thought.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(strip.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(row.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(summary.textContent || "").toContain("思考 1 次");
+        expect(summary.textContent || "").toContain("查看 1 个文件");
+        // The newest call owns the strip; the one before it is a row.
+        expect(strip.getAttribute("aria-label")).toBe("read_file (src/net/resolver.ts)");
+        expect(row.textContent || "").toContain("netns dns show encryption");
     });
 
     it("leaves an ordinary chat reply alone", () => {
@@ -419,7 +440,7 @@ describe("session process block", () => {
             true,
         )}</div>);
 
-        expect(screen.queryByTestId("assistant-process-text")).toBeNull();
+        expect(screen.queryByTestId("assistant-process")).toBeNull();
         expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
     });
 });
