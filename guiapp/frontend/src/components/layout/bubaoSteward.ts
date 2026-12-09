@@ -2248,7 +2248,11 @@ export function stewardCensusAskWithIntent(
  * 指的那一类事。碎片认不出活 —— 这时候模型读出的那一类才作数。
  */
 export function stewardTopicIsFragment(topic: string): boolean {
-    return /(任务|工作项|活儿|还有|吗|呢|吧)/.test((topic || '').trim());
+    const text = (topic || '').trim();
+    if (!text) return false;
+    // 壳留在尾巴上（「…的任务」「…的任务还」「…吗」），或者中间留着「还有」。
+    // 「任务管理」是一类活 —— 壳不在尾巴上，不算碎片。
+    return /(任务|工作项|活儿|还|吗|呢|吧)$/u.test(text) || /还有/u.test(text);
 }
 
 /**

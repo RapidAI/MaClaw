@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { stewardCensusAsk, stewardCensusAskWithIntent } from '../bubaoSteward';
+import { stewardCensusAsk, stewardCensusAskWithIntent, stewardTopicIsFragment } from '../bubaoSteward';
 import { bubaoCensusTopic, bubaoListTopic, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
 
 const rows: CensusEntry[] = [
@@ -109,6 +109,18 @@ describe('板面问句的模型判读', () => {
 
     it('两边认领到同一批活：用模型那个（说法更准）', () => {
         expect(bubaoCensusTopic(weatherRows, '天气', '天气方面')).toBe('天气');
+    });
+
+    it('模型读出的那一类一件都没有：还是那一类，不是板面总数', () => {
+        // 宿主没剥出话题（空话题在计数那边认领得到全部行），模型读出「龙芯」
+        // —— 一件都没有。答复要说「没有跟「龙芯」对得上的任务」，不是板面总数。
+        expect(bubaoCensusTopic(rows, '龙芯', '')).toBe('龙芯');
+    });
+
+    it('话题里带壳的才算碎片：「任务管理」是一类活', () => {
+        expect(stewardTopicIsFragment('天气有关的任务还')).toBe(true);
+        expect(stewardTopicIsFragment('任务管理')).toBe(false);
+        expect(stewardTopicIsFragment('龙芯开发')).toBe(false);
     });
 
     it('模型没读出话题：留宿主的话题', () => {

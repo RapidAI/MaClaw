@@ -168,8 +168,11 @@ export function bubaoPickTopic(
     const host = (hostTopic || '').trim();
     if (!model) return host;
     if (model === host) return model;
-    const modelHits = new Set(matched(model));
-    const hostHits = new Set(matched(host));
+    // 空话题不是一类事：它认领不到任何一行。
+    // （认领函数对空话题返回「全部」—— 那是计数那边的口径，用在这儿会
+    // 让「模型读出的那一类一件都没有」被当成板面总数。）
+    const modelHits = model ? new Set(matched(model)) : new Set<string>();
+    const hostHits = host ? new Set(matched(host)) : new Set<string>();
     // 模型把范围放宽了（它认领的那几件里，有宿主的这一类之外的东西）：留宿
     // 主的那一类 —— 只许收窄，不许放宽。宿主那一类本身是碎片（剥剩的）就另
     // 说：碎片认不出活，模型的判读才作数。
