@@ -783,7 +783,8 @@ func bubaoImproveDetail(path string, attempts int, reason string, verdict bubaoI
 		// 这里给的是命令，不是裁判那句「改了什么」——裁判那句是写给改完之后
 		// 的汇报的（「我把并发调大了」），这一轮改动还没发生，说出来是假的。
 		if command := strings.TrimSpace(verdict.Command); command != "" {
-			detail["next_step"] = clipBubaoRunes(command, bubaoImproveNextStepMaxRunes)
+			// 裁了要标出来：直接切一刀，用户看到的是半句话，还以为命令就那么长。
+			detail["next_step"] = bubaoReportClipRunes(command, bubaoImproveNextStepMaxRunes)
 		}
 		if gap := strings.TrimSpace(verdict.Gap); gap != "" {
 			detail["gap"] = gap

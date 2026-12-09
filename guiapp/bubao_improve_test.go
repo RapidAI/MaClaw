@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -234,6 +235,38 @@ func TestBubaoJudgeAndImproveSendsABetterCommandAndSaysItIsTryingAgain(t *testin
 	}
 	if attempts, _ := reports[0]["attempts"].(int); attempts != 1 {
 		t.Fatalf("attempts = %v, want 1", reports[0]["attempts"])
+	}
+}
+
+// TestBubaoJudgeAndImproveMarksACutNextStep 太长的命令要标出被裁了：直接切
+// 一刀，用户看到的是半句话，还以为命令就那么长。
+func TestBubaoJudgeAndImproveMarksACutNextStep(t *testing.T) {
+	app, collector := newBubaoTestApp(t)
+	path := "D:/tasks/long-command"
+	registerBubaoTask(t, app, path, "长命令的活", "性能指标要达到 90%", mcpStatusCompleted, "run-1", "吞吐 85%", "")
+	long := strings.Repeat("很长的改进说明", 40)
+	stubBubaoImprove(t,
+		func(req bubaoImproveRequest) (bubaoImproveVerdict, error) {
+			return bubaoImproveVerdict{
+				Satisfied: false,
+				Gap:       "吞吐只到 85%",
+				Command:   long,
+				Summary:   "我改了",
+			}, nil
+		},
+		func(p, command string) error { return nil })
+	view := mcpTaskView{ProjectPath: path, Name: "长命令的活", Status: mcpStatusCompleted, RunID: "run-1", Text: "吞吐 85%"}
+	app.bubaoJudgeAndImprove(path, view, bubaoReasonCompleted)
+	reports := collector.reports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one improving report", len(reports))
+	}
+	next, _ := reports[0]["next_step"].(string)
+	if !strings.HasSuffix(next, "…") {
+		t.Fatalf("next_step = %q, want the cut marked", next)
+	}
+	if len([]rune(next)) > bubaoImproveNextStepMaxRunes+1 {
+		t.Fatalf("next_step is %d runes, want it bounded", len([]rune(next)))
 	}
 }
 
