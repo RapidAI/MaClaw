@@ -33639,7 +33639,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     .bubao-board { padding: 12px; }
     /* 220px 的板装不下整行：下次执行只在宽板展示，行仍带 data-next 供测试。 */
     .bubao-sched__next { display: none; }
-    /* 记录行也一样：先舍「几分钟前」，名字和三个动作留下。 */
+    /* 记录行也一样：先舍「几分钟前」，名字和三个动作留下」 */
     .bubao-board__record-list .bubao-task__ago { display: none; }
 }
 [data-ai-theme='dark'] .bubao-confirm__card {

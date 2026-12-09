@@ -17,8 +17,11 @@ import {
     commitStewardPlan,
     isStewardCensusUtterance,
     planStewardTurn,
+    stewardCensusAsk,
     stewardCensusQuestion,
     stewardCensusReply,
+    stewardCensusRowHit,
+    stewardCensusTopic,
     stewardReplyIsComposable,
     type StewardTask,
 } from '../bubaoSteward';
@@ -51,6 +54,21 @@ describe('管理类问句（板面普查）', () => {
         expect(planStewardTurn('有几个任务在跑').kind).toBe('status_census');
         expect(planStewardTurn('运行中的任务有几个？').kind).toBe('status_census');
         expect(planStewardTurn('how many tasks are running').kind).toBe('status_census');
+    });
+
+    it('件数问句不再被状态问句抢走', () => {
+        // 「有几个任务还没做完」问的是件数，不是那一件活干到哪了 —— 数字得从
+        // 板面上数，拿一件活的进度去答就是把话说歪。
+        expect(planStewardTurn('有几个任务还没做完?').kind).toBe('status_census');
+        expect(planStewardTurn('几个任务还没结束?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个任务完成了?').kind).toBe('status_census');
+        expect(planStewardTurn('还有几个任务没做完').kind).toBe('status_census');
+        // 问的是几件，不是那一件活干到哪了。
+        expect(planStewardTurn('几个任务怎么样了').kind).toBe('status_census');
+        // 指名道姓指的那几件，问的还是某几件活。
+        expect(planStewardTurn('刚才那几个任务怎么样了').kind).toBe('status_query');
+        expect(planStewardTurn('那几个任务完成了没').kind).toBe('status_query');
+        expect(planStewardTurn('刚才的北京天气任务怎么样了').kind).toBe('status_query');
     });
 
     it('真正的新活不被件数问句吃掉', () => {
@@ -212,6 +230,170 @@ describe('管理类问句（板面普查）', () => {
     it('两处都空：板面真的没有任务', async () => {
         listTasksMock.mockResolvedValue([]);
         const census = await bubaoTaskCensusFromBackend([], []);
+        expect(census.total).toBe(0);
+    });
+
+    it('件数问句带话题：「有几个开发任务」问的是开发那一类', () => {
+        expect(stewardCensusAsk('有几个开发任务?')).toEqual({ question: 'total', topic: '开发', negated: false });
+        // 剥不出话题就是问板面整体。
+        expect(stewardCensusAsk('几个任务?')).toEqual({ question: 'total', topic: '', negated: false });
+        // 限定词问的是哪一面，话题问的是哪一类：两样都要剥。
+        expect(stewardCensusAsk('有几个在跑的开发任务?')).toEqual({ question: 'running', topic: '开发', negated: false });
+        expect(stewardCensusAsk('有几个开发任务在跑?')).toEqual({ question: 'running', topic: '开发', negated: false });
+        expect(stewardCensusAsk('有几个任务已经结束?')).toEqual({ question: 'done', topic: '', negated: false });
+        expect(stewardCensusAsk('现在有几个运行中的任务?')).toEqual({ question: 'running', topic: '', negated: false });
+        expect(stewardCensusTopic('有几个开发任务?')).toBe('开发');
+        expect(stewardCensusTopic('几个任务?')).toBe('');
+    });
+
+    it('限定词没有「的」也要剥：「在跑开发任务」问的是跑着的开发活', () => {
+        // 状态短语像「的」一样修饰后面的名词，没有「的」也得剥下来 ——
+        // 剥错了话题就是「在跑开发」，数出来是「一件都没有」。
+        expect(stewardCensusAsk('有几个在跑开发任务?')).toEqual({ question: 'running', topic: '开发', negated: false });
+    });
+
+    it('数量词在句尾也是问法：「任务有几个」问的是板面整体', () => {
+        // 只剥开头的话，这一句会被剥成话题「几个」，答复变成「一件都没有」。
+        expect(stewardCensusAsk('任务有几个?')).toEqual({ question: 'total', topic: '', negated: false });
+        expect(stewardCensusAsk('运行中的任务有几个?')).toEqual({ question: 'running', topic: '', negated: false });
+        expect(stewardCensusAsk('开发有几个任务?')).toEqual({ question: 'total', topic: '开发', negated: false });
+    });
+
+    it('否定问的是那一面之外：「还没做完」不是在数做完的', () => {
+        expect(stewardCensusAsk('还没做完的任务有几个?')).toEqual({ question: 'done', topic: '', negated: true });
+        expect(stewardCensusAsk('有几个任务还没做完?')).toEqual({ question: 'done', topic: '', negated: true });
+        expect(stewardCensusAsk('几个任务还没结束?')).toEqual({ question: 'done', topic: '', negated: true });
+        expect(stewardCensusAsk('有多少任务没在跑?')).toEqual({ question: 'running', topic: '', negated: true });
+        expect(stewardCensusAsk('没做完的开发任务有几个?')).toEqual({ question: 'done', topic: '开发', negated: true });
+    });
+
+    it('否定没落在状态面上时，它不是话题的一部分', () => {
+        // 「异常排查」是一类活的名字；否定没贴在状态词上，它就是问句的零碎字
+        // —— 留在话题里，那句话永远对不上任何一行。
+        expect(stewardCensusAsk('没异常排查的任务有几个?')).toEqual({ question: 'total', topic: '异常排查', negated: false });
+    });
+
+    it('否定问句的答复数的是补集，不是那一面', () => {
+        // 三件：1 在跑、1 在等、1 已经结束。「还没做完」= 3 − 1 = 2。
+        const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], []);
+        expect(stewardCensusReply(census, 'done', 'zh', '', true)).toBe('板面上有 2 个任务还没做完。');
+        expect(stewardCensusReply(census, 'running', 'zh', '', true)).toBe('板面上有 2 个任务不在跑。');
+        expect(stewardCensusReply(census, 'waiting', 'zh', '', true)).toBe('板面上有 2 个任务不在等确认。');
+        expect(stewardCensusReply(census, 'done', 'en', '', true)).toBe('2 tasks on the board are not finished yet.');
+    });
+
+    it('补集是 0 时说「都在那一边」', () => {
+        const census = bubaoTaskCensus([doneTask], [], []);
+        expect(stewardCensusReply(census, 'done', 'zh', '', true)).toBe('板面上的任务都已经做完了。');
+    });
+
+    it('否定问句的补集按桶算：异常格里连没开始的活也在', () => {
+        // 「异常」格里除了失败、取消，还有从没开始过的那几件（既有口径）。
+        const idle: TaskManagementItem = {
+            id: 'i2',
+            name: '还没开始的活',
+            project_path: 'D:/tasks/i2',
+        };
+        const census = bubaoTaskCensus([doneTask, idle], [], []);
+        // 两件：1 已经结束、1 在异常格。「没异常」= 2 − 1 = 1。
+        expect(stewardCensusReply(census, 'flagged', 'zh', '', true)).toBe('板面上有 1 个任务没有异常。');
+        // 补集是 0 = 每一件都落在异常格里 —— 说的是「都有异常」，不是「都没
+        // 有异常」（那正好说反）。
+        const allBad = bubaoTaskCensus([idle], [], []);
+        expect(stewardCensusReply(allBad, 'flagged', 'zh', '', true)).toBe('板面上的任务都有异常。');
+    });
+
+    it('否定问句：一件都没有时说「没有」，不说「都做完了」', () => {
+        // 那一类压根没有时，说「都已经做完了」是在骗用户 —— 板面上一件都没
+        // 有，更不能说「都做完了」。
+        const none = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], [], '龙芯');
+        expect(stewardCensusReply(none, 'done', 'zh', '龙芯', true)).toBe('我这边没有跟「龙芯」对得上的任务。');
+        const empty = bubaoTaskCensus([], [], []);
+        expect(stewardCensusReply(empty, 'done', 'zh', '', true)).toBe('板面上现在一个任务都没有。');
+    });
+
+    it('问件数的句子不会被动作词抢成命令', () => {
+        // 问的是数，不能因为句子里有「暂停」就去停活、有「删除」就去删活。
+        expect(planStewardTurn('有几个任务没暂停?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个任务暂停了?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个要删除的任务?').kind).toBe('status_census');
+        expect(planStewardTurn('有几个定时任务?').kind).toBe('status_census');
+        expect(planStewardTurn('how many tasks are paused').kind).toBe('status_census');
+        // 命令还是命令。
+        expect(planStewardTurn('删除几个任务').kind).toBe('delete');
+        expect(planStewardTurn('把那几个任务暂停').kind).toBe('pause');
+        expect(planStewardTurn('几个任务暂停一下').kind).toBe('pause');
+        expect(planStewardTurn('帮我建几个任务').kind).toBe('create_task');
+        expect(planStewardTurn('这几个任务先跑一下').kind).toBe('create_task');
+    });
+
+    it('话题里的「要」字是修饰，不是任务名字的一部分', () => {
+        // 「要测试的任务」问的是要测的那些；「要」留着，这一类永远对不上任何
+        // 一行，答复就成了「没有跟「要测试」对得上的任务」。
+        expect(stewardCensusAsk('有几个要测试的任务?').topic).toBe('测试');
+    });
+
+    it('带话题的否定问句数的是那一类里的补集', () => {
+        const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], [], '开发');
+        expect(stewardCensusReply(census, 'done', 'zh', '开发', true)).toBe('跟「开发」对得上的任务都已经做完了。');
+    });
+
+    it('问句垃圾行不算一件活：它不进件数', () => {
+        // 老版本把「游戏开发得怎么样了？」当新活开出来的一条。它不是一件活，
+        // 不能被「有几个开发任务」数进去。
+        const questionRow: TaskManagementItem = {
+            id: 'q1',
+            name: '游戏开发得怎么样了？',
+            project_path: 'D:/tasks/q1',
+        };
+        expect(stewardCensusRowHit('开发', '游戏开发得怎么样了？')).toBe(false);
+        expect(stewardCensusRowHit('开发', '开发一个c++')).toBe(true);
+        expect(bubaoTaskCensus([doneTask, questionRow], [], [], '开发').total).toBe(1);
+    });
+
+    it('状态不对那一面也算异常', () => {
+        expect(stewardCensusQuestion('有几个状态不对的任务?')).toBe('flagged');
+    });
+
+    it('话题自己带着状态词：那是话题，不是问哪一面', () => {
+        // 「异常排查」是一件事的名字，不是「异常」那一面 —— 把它当限定词
+        // 就把话题咬掉了一半，答出来的数也不是用户问的那一类。
+        expect(stewardCensusAsk('有几个异常排查的任务?')).toEqual({ question: 'total', topic: '异常排查', negated: false });
+    });
+
+    it('带话题的件数问句仍然是件数问句，不开新活', () => {
+        expect(planStewardTurn('有几个开发任务?').kind).toBe('status_census');
+    });
+
+    it('带话题的件数：只数对得上的那几件', () => {
+        // 板面上三件：写周报 / 北京天气 / 游戏开发。问开发，只数开发。
+        const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], [], '开发');
+        expect(census.total).toBe(1);
+        expect(census.done).toBe(1);
+        expect(census.running).toBe(0);
+        const reply = stewardCensusReply(census, 'total', 'zh', '开发');
+        // 答复里得点名那一类，也要说清是几件 —— 不能是板面总数。
+        expect(reply).toContain('开发');
+        expect(reply).toContain('1 个');
+        expect(reply).not.toContain('3 个');
+    });
+
+    it('带话题的件数：一件都对不上时说实话', () => {
+        const census = bubaoTaskCensus([runningTask], [], [], '龙芯');
+        expect(census.total).toBe(0);
+        expect(stewardCensusReply(census, 'total', 'zh', '龙芯')).toContain('龙芯');
+    });
+
+    it('没话题的件数答复一个字都不改', () => {
+        const census = bubaoTaskCensus([runningTask, waitingTask, doneTask], [], []);
+        expect(stewardCensusReply(census, 'total', 'zh')).toBe('板面上现在一共有 3 个任务：1 个在跑，1 个在等确认，1 个已经结束。');
+        expect(stewardCensusReply(census, 'running', 'zh')).toContain('现在有 1 个任务在跑');
+    });
+
+    it('带话题的读空了：那是「没有对得上的」，不是「读不到」', async () => {
+        listTasksMock.mockResolvedValue([runningTask, waitingTask, doneTask]);
+        // 那一类一件都没有，但板面明明有任务：这是答案，不是读失败。
+        const census = await bubaoTaskCensusFromBackend([], [], '龙芯');
         expect(census.total).toBe(0);
     });
 

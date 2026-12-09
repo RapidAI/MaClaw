@@ -23,6 +23,7 @@ import {
     catalogTaskLooksFailed,
     catalogTaskLooksFinished,
     getStewardTasks,
+    stewardCensusRowHit,
     stewardListHit,
     type StewardCensusNames,
     type StewardTask,
@@ -86,15 +87,21 @@ function pushName(names: string[], name: string): void {
     names.push(name);
 }
 
-/** 数板面。
+/** 普查读到的一行：这一件事落在哪一面、叫什么。 */
+type CensusEntry = { bucket: CensusBucket; title: string };
+
+/**
+ * 把任务清单和板面合成一行一行的事。
  *
- * livePaths 是前端那份「真的在跑」的路径清单：一条任务的持久状态可能还
- * 写着上一次尝试的结果，在跑的那一条要按活的算。 */
-export function bubaoTaskCensus(
+ * 两份清单一起数：清单里现读的那几行，加上板面自己交待出去的行。同一件
+ * 事在两边都有时按路径去重，只数一次；清单对某一行只有一个笼统的判断
+ * （既没输出也没状态）时以板面为准 —— 板面知道自己交待出去的活还在跑。
+ */
+function censusEntries(
     tasks: readonly BubaoCensusRow[] | null | undefined,
     livePaths?: readonly string[] | null,
-    boardRows: readonly StewardTask[] | null = getStewardTasks(),
-): StewardTaskCensus {
+    boardRows?: readonly StewardTask[] | null,
+): CensusEntry[] {
     const rows = visibleTaskRows([...(tasks || [])] as BubaoCensusRow[]);
     const live = new Set(
         (livePaths || [])
@@ -102,7 +109,7 @@ export function bubaoTaskCensus(
             .filter(Boolean),
     );
     // path → 这一件事落在哪一面、叫什么。
-    const counted = new Map<string, { bucket: CensusBucket; title: string }>();
+    const counted = new Map<string, CensusEntry>();
     const order: string[] = [];
     for (const row of rows) {
         const path = normalizeProjectSessionPath(row.project_path || "");
@@ -132,15 +139,29 @@ export function bubaoTaskCensus(
         counted.set(key, { bucket, title });
         order.push(key);
     }
+    return order
+        .map((key) => counted.get(key))
+        .filter((entry): entry is CensusEntry => !!entry);
+}
+
+/**
+ * 数一遍行：每一面几个，名字是哪几个。
+ *
+ * 带话题的数法：只数跟那一类对得上的（「有几个开发任务？」问的是开发那一
+ * 类，不是板面整体）。认领的口径跟清单问句同一套（stewardListHit：话题的
+ * 头一个两字组）。
+ */
+function censusCount(entries: readonly CensusEntry[], topic?: string): StewardTaskCensus {
+    const scoped = topic
+        ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
+        : entries;
     const names = emptyNames();
     let running = 0;
     let waiting = 0;
     let paused = 0;
     let done = 0;
     let flagged = 0;
-    for (const key of order) {
-        const entry = counted.get(key);
-        if (!entry) continue;
+    for (const entry of scoped) {
         switch (entry.bucket) {
             case 'running':
                 running += 1;
@@ -164,7 +185,23 @@ export function bubaoTaskCensus(
                 break;
         }
     }
-    return { running, waiting, paused, done, flagged, total: order.length, names };
+    return { running, waiting, paused, done, flagged, total: scoped.length, names };
+}
+
+/**
+ * 数板面。
+ *
+ * livePaths 是前端那份「真的在跑」的路径清单：一条任务的持久状态可能还
+ * 写着上一次尝试的结果，在跑的那一条要按活的算。
+ */
+export function bubaoTaskCensus(
+    tasks: readonly BubaoCensusRow[] | null | undefined,
+    livePaths?: readonly string[] | null,
+    boardRows: readonly StewardTask[] | null = getStewardTasks(),
+    /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
+    topic?: string,
+): StewardTaskCensus {
+    return censusCount(censusEntries(tasks, livePaths, boardRows), topic);
 }
 
 /** 现读一次任务清单，数出板面。
@@ -173,20 +210,31 @@ export function bubaoTaskCensus(
 export async function bubaoTaskCensusFromBackend(
     livePaths?: readonly string[] | null,
     snapshot?: readonly BubaoCensusRow[] | null,
+    /** 只数跟这一类对得上的（「有几个开发任务？」）。空 = 全部。 */
+    topic?: string,
 ): Promise<StewardTaskCensus> {
     const listed = await ListTasks(BUBBAO_CENSUS_TASK_LIMIT);
-    const census = bubaoTaskCensus((listed || []) as unknown as BubaoCensusRow[], livePaths);
+    // 读一次、数一次：守卫和答案出自同一份快照，两个数不可能打架。
+    const entries = censusEntries(
+        (listed || []) as unknown as BubaoCensusRow[],
+        livePaths,
+        getStewardTasks(),
+    );
+    const all = censusCount(entries);
     // 后端这一份是空的，前端那份快照却有任务：这一次读没有读全（存储
     // 还在起，或者读失败了）。宁可说读不到，也不报一个假 0 —— 用户撞过
     // 的正是那一堵墙：明明有活在跑，答复却说 0。
     // 快照里被侧边栏藏起来的行不算数：那份清单本来就看不见它们。
-    if (census.total === 0) {
+    if (all.total === 0) {
         const visible = visibleTaskRows([...(snapshot || [])] as BubaoCensusRow[]).length;
         if (visible > 0) {
             throw new Error('task list read came back empty while the snapshot still holds tasks');
         }
     }
-    return census;
+    if (!topic) return all;
+    // 带话题的数法：「没有跟「开发」对得上的任务」是答案，不是「读不到
+    // 任务列表」—— 读没读全看的是全部，不是那一类。
+    return censusCount(entries, topic);
 }
 
 /** 任务记录里的一件事：名字、状态、目录、最后一次动静。

@@ -77,7 +77,7 @@ import {
     stewardReplyIsComposable,
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
-    stewardCensusQuestion,
+    stewardCensusAsk,
     stewardCensusReply,
     stewardCensusUnavailableReply,
     stewardBreakdownQuestion,
@@ -1795,18 +1795,21 @@ export function BubaoWorkbench({
      * 算数，不会因为前端那份快照还没刷新就答 0。读不到就说实话，不报
      * 一个假数。 */
     async function refreshCensusReply(replyId: number, text: string) {
-        const asked = stewardCensusQuestion(text);
+        // 件数问句带话题：「有几个开发任务？」问的是开发那一类，不是板面整体。
+        const ask = stewardCensusAsk(text);
         try {
-            const census = await bubaoTaskCensusFromBackend(livePaths, catalog);
-            const reply = stewardCensusReply(census, asked, lang);
+            const census = await bubaoTaskCensusFromBackend(livePaths, catalog, ask.topic);
+            const reply = stewardCensusReply(census, ask.question, lang, ask.topic, ask.negated);
             logBubaoWorkbench("census", {
-                asked,
+                asked: ask.question,
+                topic: ask.topic,
+                negated: ask.negated,
                 running: census.running,
                 total: census.total,
             });
             updateBubaoChatMessage(replyId, reply, { composing: false });
         } catch {
-            logBubaoWorkbench("census", { asked, error: true }, "warn");
+            logBubaoWorkbench("census", { asked: ask.question, topic: ask.topic, negated: ask.negated, error: true }, "warn");
             updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false });
         }
     }
