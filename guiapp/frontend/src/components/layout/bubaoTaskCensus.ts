@@ -25,6 +25,7 @@ import {
     getStewardTasks,
     stewardCensusRowHit,
     stewardListHit,
+    stewardTopicIsFragment,
     type StewardCensusNames,
     type StewardTask,
     type StewardTaskCensus,
@@ -154,22 +155,68 @@ function censusEntries(
  * 两边都认不出一件活：留模型的（那是用户自己说的那一类），说「一件都
  * 没有对得上的」是实话。模型没读出话题时，留宿主的话题 —— 话题是收窄的
  * 方向，丢了就退回板面总数。
+ *
+ * count 认领一遍这一类有几件（件数问句数板面，清单问句数清单）。
+ */
+export function bubaoPickTopic(
+    modelTopic: string,
+    hostTopic: string,
+    /** 这一类认领到哪几件（认领口径跟计数同一套）。 */
+    matched: (topic: string) => readonly string[],
+): string {
+    const model = (modelTopic || '').trim();
+    const host = (hostTopic || '').trim();
+    if (!model) return host;
+    if (model === host) return model;
+    const modelHits = new Set(matched(model));
+    const hostHits = new Set(matched(host));
+    // 模型把范围放宽了（它认领的那几件里，有宿主的这一类之外的东西）：留宿
+    // 主的那一类 —— 只许收窄，不许放宽。宿主那一类本身是碎片（剥剩的）就另
+    // 说：碎片认不出活，模型的判读才作数。
+    const widened = hostHits.size > 0
+        && modelHits.size > hostHits.size
+        && [...hostHits].every((hit) => modelHits.has(hit));
+    if (widened && !stewardTopicIsFragment(host)) return host;
+    if (modelHits.size > 0) return model;
+    if (hostHits.size > 0) return host;
+    return model;
+}
+
+/**
+ * 话题取哪一个：模型的还是宿主的？
+ *
+ * 模型读的是整句话，它读出的那一类更准。但模型也会读错：它读出的那一
+ * 类认不出一件活，而宿主剥出来的那一类认得出 —— 那多半是模型读错了这
+ * 一类，退回宿主的那一类（宿主那一份是用户自己那句话里的词）。
+ *
+ * 两边都认不出一件活：留模型的（那是用户自己说的那一类），说「一件都
+ * 没有对得上的」是实话。模型没读出话题时，留宿主的话题 —— 话题是收窄的
+ * 方向，丢了就退回板面总数。
  */
 export function bubaoCensusTopic(
     entries: readonly CensusEntry[],
     modelTopic: string,
     hostTopic: string,
 ): string {
-    const model = (modelTopic || '').trim();
-    const host = (hostTopic || '').trim();
-    if (!model) return host;
-    if (model === host) return model;
-    // 宿主剥出来的那一类认得出一件事，而模型说的那一类是它的一部分（宿主
-    // 「龙芯开发」、模型「开发」）：模型把范围放宽了 —— 留窄的那一个。
-    if (host.includes(model) && bubaoCensusCount(entries, host).total > 0) return host;
-    if (bubaoCensusCount(entries, model).total > 0) return model;
-    if (bubaoCensusCount(entries, host).total > 0) return host;
-    return model;
+    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoCensusMatches(entries, topic));
+}
+
+/** 这一类认领到哪几件（认领口径跟计数同一套）。 */
+export function bubaoCensusMatches(entries: readonly CensusEntry[], topic: string): string[] {
+    if (!topic) return entries.map((entry) => entry.title);
+    return entries
+        .filter((entry) => stewardCensusRowHit(topic, entry.title))
+        .map((entry) => entry.title);
+}
+
+/**
+ * 清单问句的话题取舍：同一把尺子，认领的是清单里的哪几行。 */
+export function bubaoListTopic(
+    records: readonly BubaoTaskRecord[],
+    modelTopic: string,
+    hostTopic: string,
+): string {
+    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoListMatches(records, topic).map((record) => record.name));
 }
 
 /**

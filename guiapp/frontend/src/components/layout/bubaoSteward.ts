@@ -2057,13 +2057,24 @@ const CENSUS_ASK_COUNT_CORE = /(有)?\s*(多少|几个|几件|几项|几条|几�
 function censusStripCountWords(body: string): string {
     const text = (body || '').trim();
     const head = new RegExp(`^${CENSUS_ASK_COUNT_CORE.source}`, 'i');
-    const tail = new RegExp(`${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
+    const tail = new RegExp(`(?:还|都)?${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
     const nearTask = new RegExp(`${CENSUS_ASK_COUNT_CORE.source}\\s*(?=(任务|工作项|活儿|tasks?|jobs?))`, 'i');
     // 句尾先剥：那句问的是「前面那一类有几个」（「任务有几个」「几行代码的
     // 审查有几个」）—— 按句首剥会把话题自己的数量咬掉。
     if (tail.test(text)) return text.replace(tail, ' ').trim();
     if (head.test(text)) return text.replace(head, ' ').trim();
     return text.replace(nearTask, ' ').trim();
+}
+
+/** 只剥句尾那个数量词。
+ *
+ * 状态限定词剥掉之后，数量词可能又露在尾巴上（「跟天气有关的任务有几件
+ * 在跑?」→ 剥掉「在跑」→ 「…任务有几件」）。只剥句尾：句首那个数量词
+ * 可能是话题自己的（「几行代码的审查」），剥了问的就成了另一类。 */
+function censusStripTrailingCount(body: string): string {
+    const text = (body || '').trim();
+    const tail = new RegExp(`(?:还|都)?${CENSUS_ASK_COUNT_CORE.source}\\s*[吗呢吧了的]?$`, 'i');
+    return tail.test(text) ? text.replace(tail, ' ').trim() : text;
 }
 
 /** 剥掉状态限定词之后剩下的零碎字：这些不是话题。 */
@@ -2136,6 +2147,9 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
         facet = edge.facet;
         negated = edge.negated;
         body = edge.rest;
+        // 面在句尾时，数量词被留在中间（「…任务有几件在跑」→ 剥掉「在跑」）
+        // —— 再剥一次句尾那个数量词。
+        body = censusStripTrailingCount(body);
     }
     // 「任务」和它的「的」。
     body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').trim();
@@ -2158,7 +2172,11 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = body.replace(/^(所有|全部|一切|all|everything)/i, '').trim();
     body = body.replace(/(相关|有关|关于)(的)?$/u, '').trim();
     body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '').trim();
-    body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在|了)/u, '').trim();
+    // 开头那个「跟」「和」「有关」可能是词的一部分：「跟踪」「和谐」「有关天气」
+    // —— 剥完只剩一个字就不是话题了，那就留着原来那个。
+    const beforeShell = body;
+    body = body.replace(/^(关于|有关|相关|跟|和|与|的|都|还有|还|有(?!关|系)|在|了)/u, '').trim();
+    if (Array.from(body).length < 2 && Array.from(beforeShell).length >= 2) body = beforeShell;
     // 「要测试的任务」：要字是修饰（要测的那些），不是任务名字的一部分 ——
     // 留着它，这一类永远对不上任何一行（「没有跟「要测试」对得上的任务」）。
     body = body.replace(/^(?:需要|打算|准备|要)\s*(?=\S{2,})/u, '').trim();
@@ -2219,6 +2237,14 @@ export function stewardCensusAskWithIntent(
     const negated = host.negated
         || (host.question === 'total' && facet !== 'total' && !!intent.negated);
     return { question, topic, negated };
+}
+
+/**
+ * 话题里还带着问句的壳（「任务」「还有」「吗」）：那是剥剩的碎片，不是用户
+ * 指的那一类事。碎片认不出活 —— 这时候模型读出的那一类才作数。
+ */
+export function stewardTopicIsFragment(topic: string): boolean {
+    return /(任务|工作项|活儿|还有|吗|呢|吧)/.test((topic || '').trim());
 }
 
 /**

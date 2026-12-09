@@ -110,7 +110,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1850,19 +1850,26 @@ export function BubaoWorkbench({
      * 不进改写模型：模型只会把这些名字说丢。读不到就说实话，不编一份
      * 假清单出来。 */
     async function refreshListReply(replyId: number, text: string) {
-        const topic = statusListTopic(text);
+        const hostTopic = statusListTopic(text);
         try {
-            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            // 模型先判一次意图，任务清单同时读：两个都不慢，等完就有答案。
+            const [intent, records] = await Promise.all([
+                readBoardIntent(text),
+                bubaoTaskRecordsFromBackend(livePaths, catalog),
+            ]);
+            // 话题取模型的还是宿主的：看它认不认得出清单里的哪几行。
+            const topic = bubaoListTopic(records, (intent && intent.topic) || '', hostTopic);
             const matches = bubaoListMatches(records, topic);
             const reply = stewardTaskListReply(matches, topic, lang);
             logBubaoWorkbench("task-list", {
                 topic,
+                model_topic: (intent && intent.topic) || "",
                 total: records.length,
                 matched: matches.length,
             });
             updateBubaoChatMessage(replyId, reply, { composing: false });
         } catch {
-            logBubaoWorkbench("task-list", { topic, error: true }, "warn");
+            logBubaoWorkbench("task-list", { topic: hostTopic, error: true }, "warn");
             updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false });
         }
     }
