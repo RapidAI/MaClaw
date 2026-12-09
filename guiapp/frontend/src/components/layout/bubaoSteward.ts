@@ -3,6 +3,7 @@
 // deploys by itself.
 
 import { localizeText } from "../../i18n";
+import { hubOfficialModelAliases } from "../../utils/capabilityModelLabel";
 
 export type StewardKind =
     | 'delete'
@@ -92,6 +93,21 @@ export interface StewardFile {
     recognizeError?: string;
 }
 
+/** One piece of an assignment 布宝 broke it into.
+ *
+ * There is no place, no target and no model here: a breakdown cannot send
+ * work to a machine or an account the operator did not name. */
+export interface StewardSubtask {
+    /** The board row name of this piece. */
+    name: string;
+    /** What this piece does. */
+    goal: string;
+    /** What this piece produces (PPT, poster, speech, ...). */
+    deliverable?: string;
+    /** This piece does not wait for the others. */
+    parallel?: boolean;
+}
+
 export interface StewardPlan {
     kind: StewardKind;
     needsConfirm: boolean;
@@ -112,6 +128,10 @@ export interface StewardPlan {
     /** Repeat gap in minutes for an interval schedule (每10分钟 → 10).
      * Undefined keeps the clock-only schedule. */
     intervalMinutes?: number;
+    /** What the scheduler runs when the slot comes. Undefined = the goal.
+     * A daily digest needs more than the operator's words: it has to say
+     * what to summarize and that it must be the real state. */
+    scheduleAction?: string;
     mode: 'coding_dev' | 'chat';
     /** The 5th argument of the legacy create binding. Local stays '' so the
      * existing call shape is unchanged; cloud/remote reach the routed create. */
@@ -132,6 +152,9 @@ export interface StewardPlan {
     routeQuestion?: string;
     name: string;
     resumeTargets?: ResumeTarget[];
+    /** The pieces this assignment was broken into. Set only after the
+     * operator saw the breakdown and agreed to it. */
+    subtasks?: StewardSubtask[];
 }
 
 /** The host's fact sheet for one reply. The reply model may reword these
@@ -168,6 +191,24 @@ export interface StewardTask {
     hour?: number;
     minute?: number;
     scheduleId?: string;
+    /** The model this task actually ran on. Empty = the task's own default.
+     * The requested pick is not what ran — a provider that was unavailable
+     * falls back, and the row must show what really ran. */
+    provider?: string;
+    model?: string;
+    /** The pick the operator made, before the fallback. */
+    providerRequested?: string;
+    modelRequested?: string;
+    /** The pick could not be used: the task fell back to the default.
+     * A board row that says nothing about this would read as if the pick
+     * had been honoured. */
+    modelFellBack?: boolean;
+    /** Why the pick was dropped ("没有找到可用的服务商" and the like). */
+    modelFellBackReason?: string;
+    /** The assignment this row is one piece of. Empty = a whole assignment. */
+    groupName?: string;
+    /** What this piece produces (PPT, poster, speech, ...). */
+    deliverable?: string;
 }
 
 export interface BubaoProfileRef {
@@ -773,11 +814,57 @@ export function attachStewardProjectPath(id: string, projectPath: string) {
     replaceTasks(tasks.map((task) => (task.id === id ? { ...task, projectPath } : task)));
 }
 
+/** Record that this row is one piece of a bigger assignment, and what that
+ * piece produces. The board groups the pieces under the assignment. */
+export function attachStewardTaskGroup(id: string, groupName: string, deliverable?: string) {
+    const group = (groupName || "").trim();
+    const product = (deliverable || "").trim();
+    if (!group && !product) return;
+    replaceTasks(tasks.map((task) => (
+        task.id === id
+            ? {
+                ...task,
+                groupName: group || undefined,
+                deliverable: product || undefined,
+            }
+            : task
+    )));
+}
+
 /** Drop a board row outright. Only rows that never became a real task
  * (待处理 schedules, 需要处理 create failures) use this; a path row is
  * cancelled through BubaoStopTask instead. */
 export function removeStewardTask(id: string) {
     replaceTasks(tasks.filter((task) => task.id !== id));
+}
+
+/** Record which model this task really ran on. The board shows it:
+ * a pick that fell back must not read as if it were honoured. */
+export function attachStewardTaskModel(
+    id: string,
+    provider: string,
+    model: string,
+    providerRequested?: string,
+    modelRequested?: string,
+    fellBack?: boolean,
+    fellBackReason?: string,
+) {
+    // Nothing to say: no pick, no model, no fallback. Leave the row alone
+    // instead of writing empty strings over a model it may already carry.
+    if (!provider && !model && !fellBack) return;
+    replaceTasks(tasks.map((task) => (
+        task.id === id
+            ? {
+                ...task,
+                provider: provider || undefined,
+                model: model || undefined,
+                providerRequested: providerRequested || undefined,
+                modelRequested: modelRequested || undefined,
+                modelFellBack: fellBack === true ? true : undefined,
+                modelFellBackReason: fellBackReason || undefined,
+            }
+            : task
+    )));
 }
 
 export function attachStewardScheduleId(id: string, scheduleId: string) {
@@ -857,6 +944,87 @@ export function stewardCreatePrompt(goal: string, files: StewardFile[], lang?: s
     if (parts.length === 0) return body;
     const block = parts.join('\n\n');
     return body ? `${body}\n\n${block}` : block;
+}
+
+
+/** The host sentence for a breakdown. It names the assignment the operator
+ * gave and the pieces it was split into — never a form letter. */
+export function stewardBreakdownReply(assignment: string, pieces: StewardSubtask[], lang?: string): string {
+    const names = stewardPieceNames(pieces, lang);
+    const whole = (assignment || "").trim();
+    return localizeText(
+        lang,
+        `I broke "${whole}" into ${pieces.length} pieces: ${names}. Each one gets its own task and reports on its own.`,
+        `「${whole}」我拆成了 ${pieces.length} 件：${names}。每件各建一个任务，各自汇报。`,
+        `「${whole}」我拆成了 ${pieces.length} 件：${names}。每件各建一個任務，各自匯報。`,
+    );
+}
+
+/** The question the confirm gate asks. The operator reads this one, so it
+ * names the assignment and the pieces, and asks plainly. */
+export function stewardBreakdownQuestion(assignment: string, pieces: StewardSubtask[], lang?: string): string {
+    const names = stewardPieceNames(pieces, lang);
+    const whole = (assignment || "").trim();
+    return localizeText(
+        lang,
+        `Break "${whole}" into ${pieces.length} pieces (${names}) and run them?`,
+        `「${whole}」拆成 ${pieces.length} 件（${names}），就这么办？`,
+        `「${whole}」拆成 ${pieces.length} 件（${names}），就這麼辦？`,
+    );
+}
+
+/** What 布宝 says once the pieces are on their way. */
+export function stewardBreakdownStartedReply(assignment: string, count: number, lang?: string): string {
+    const whole = (assignment || "").trim();
+    return localizeText(
+        lang,
+        `"${whole}" is now ${count} tasks. Each one reports on its own.`,
+        `「${whole}」现在是 ${count} 个任务，每个各自汇报。`,
+        `「${whole}」現在是 ${count} 個任務，每個各自匯報。`,
+    );
+}
+
+/** The prompt one piece of a broken-down assignment gets.
+ *
+ * Every piece carries the original assignment, so the pieces build on the
+ * same material. 布宝 does not assemble that material itself: the task
+ * produces its own deliverable. */
+export function stewardPiecePrompt(piece: StewardSubtask, assignment: string, lang?: string): string {
+    const lines: string[] = [];
+    const whole = (assignment || "").trim();
+    if (whole) {
+        lines.push(localizeText(
+            lang,
+            `The whole assignment: ${whole}`,
+            `这件活的整体交待：${whole}`,
+            `這件活的整體交待：${whole}`,
+        ));
+    }
+    lines.push(localizeText(
+        lang,
+        `Your part of it: ${(piece.goal || "").trim()}`,
+        `你负责的这一件：${(piece.goal || "").trim()}`,
+        `你負責的這一件：${(piece.goal || "").trim()}`,
+    ));
+    const product = (piece.deliverable || "").trim();
+    if (product) {
+        lines.push(localizeText(
+            lang,
+            `What to produce: ${product}`,
+            `这一件要交出：${product}`,
+            `這一件要交出：${product}`,
+        ));
+    }
+    return lines.join("\n");
+}
+
+/** The piece names, as one list. */
+function stewardPieceNames(pieces: StewardSubtask[], lang?: string): string {
+    const separator = (lang || "").toLowerCase().startsWith("zh") ? "、" : ", ";
+    return pieces
+        .map((piece) => (piece.name || "").trim())
+        .filter((name) => name !== "")
+        .join(separator);
 }
 
 function fileNameFromPromptPath(path?: string): string {
@@ -2867,8 +3035,14 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
     else if (kind === 'status_census' || kind === 'status_list') goal = '';
     else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
-    const clock = kind === 'schedule' ? parseClock(trimmed) : {};
+    const parsedClock = kind === 'schedule' ? parseClock(trimmed) : {};
     const intervalMinutes = kind === 'schedule' ? parseIntervalMinutes(trimmed) : undefined;
+    // 「每天给我汇总一次」是一件完整的交待：排期缺钟点时补上默认时段，
+    // 而不是再问一遍几点（问一次是一趟往返，问完了活还没排上）。
+    const digest = kind === 'schedule' && stewardDigestRequested(trimmed);
+    const clock = digest && parsedClock.hour == null && !intervalMinutes && !mentionsClock(trimmed)
+        ? { hour: STEWARD_DIGEST_DEFAULT_HOUR, minute: STEWARD_DIGEST_DEFAULT_MINUTE }
+        : parsedClock;
     const continuing = kind === 'resume';
     // An interval (每10分钟) is a schedule in its own right: the repeat gap
     // needs no clock.
@@ -2955,6 +3129,11 @@ export function planStewardTurn(text: string, files: StewardFile[] = [], resumeT
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,
+        // The digest wording only matters when a slot really exists: a
+        // schedule without a clock is still asking the operator for one.
+        scheduleAction: digest && (clock.hour != null || (intervalMinutes ?? 0) > 0)
+            ? stewardDigestAction(trimmed, lang)
+            : undefined,
         mode: modeFor(kind, trimmed),
         location: '',
         place: 'local',
@@ -3599,6 +3778,75 @@ export function resolveBubaoModel(
     return officialAuto(providers, true);
 }
 
+/** One provider a task may run on, with the models it offers. */
+export interface BubaoTaskModelOption {
+    /** The provider name the create call resolves against. */
+    name: string;
+    /** The models this provider offers. */
+    models: string[];
+    /** The official service: its models are the official bands. */
+    official: boolean;
+}
+
+/** One provider row as the app hands it out. */
+export interface BubaoTaskProviderWire {
+    id?: string;
+    name?: string;
+    model?: string;
+    models?: string[];
+    connection_test_passed?: boolean;
+    is_hub_service?: boolean;
+}
+
+/**
+ * The providers a task may run on.
+ *
+ * Only a provider whose connection test passed is offered, plus the one the
+ * app currently uses. That is the rule the task creator resolves against,
+ * so the picker cannot offer something a create would reject. The official
+ * service is always offered: it is this app's own service.
+ */
+export function bubaoTaskModelOptions(
+    providers: readonly BubaoTaskProviderWire[] | undefined | null,
+    current = '',
+): BubaoTaskModelOption[] {
+    const list = Array.isArray(providers) ? providers : [];
+    const currentName = (current || '').trim();
+    const out: BubaoTaskModelOption[] = [];
+    for (const provider of list) {
+        const name = String(provider?.name || '').trim();
+        if (!name) continue;
+        const official = provider?.is_hub_service === true;
+        const tested = provider?.connection_test_passed === true;
+        if (!official && !tested && name !== currentName) continue;
+        const models = bubaoProviderModelList(provider, official);
+        if (models.length === 0) continue;
+        out.push({ name, models, official });
+    }
+    return out;
+}
+
+/**
+ * The models one provider offers. The official service offers the bands
+ * (auto / low / mid / high); every other provider offers what it listed.
+ */
+function bubaoProviderModelList(provider: BubaoTaskProviderWire, official: boolean): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (value: unknown) => {
+        const model = String(value || '').trim();
+        if (!model) return;
+        const key = model.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(model);
+    };
+    if (official) hubOfficialModelAliases().forEach(add);
+    add(provider?.model);
+    (provider?.models || []).forEach(add);
+    return out;
+}
+
 export interface DisplayPet {
     skin: string;
     enabled: boolean;
@@ -3613,4 +3861,229 @@ export function displayPet(
     if (!saved) return { skin: 'ragdoll', enabled: false, persist: false };
     const skin = (saved.skin || '').trim() || 'ragdoll';
     return { skin, enabled: !!saved.enabled, persist: false };
+}
+
+
+/* --- 连接器：布宝能拿什么去接这件事 --------------------------------- */
+
+/** One connector 布宝 can hand a job to (this machine's MCP servers). */
+export interface BubaoConnector {
+    id: string;
+    name: string;
+    /** "local" (added here) or "market" (installed from the capability market). */
+    source: string;
+    endpoint?: string;
+    /** healthy | slow | degraded | unavailable | unknown */
+    health: string;
+    tools?: number;
+}
+
+/** The wire shape BubaoConnectors returns (snake_case, omitempty). */
+export interface BubaoConnectorWire {
+    id?: string;
+    name?: string;
+    source?: string;
+    endpoint?: string;
+    health?: string;
+    tools?: number;
+}
+
+/** The connectors as the workbench uses them. */
+export function normalizeBubaoConnectors(raw: unknown): BubaoConnector[] {
+    const list = Array.isArray(raw) ? raw : [];
+    const out: BubaoConnector[] = [];
+    for (const item of list) {
+        const wire = (item || {}) as BubaoConnectorWire;
+        const name = String(wire.name || "").trim();
+        if (!name) continue;
+        const tools = Number(wire.tools);
+        out.push({
+            id: String(wire.id || name),
+            name,
+            source: String(wire.source || "local"),
+            endpoint: String(wire.endpoint || "").trim() || undefined,
+            health: String(wire.health || "unknown").trim() || "unknown",
+            tools: Number.isFinite(tools) && tools > 0 ? tools : undefined,
+        });
+    }
+    return out;
+}
+
+// The plumbing words in a connector name say nothing about which service it
+// is: 「京东 MCP」 and 「京东连接器」 are the same connector.
+const CONNECTOR_NOISE_WORDS = [
+    "mcp", "server", "servers", "connector", "connectors", "tool", "tools",
+    "plugin", "plugins", "插件", "连接器", "連接器", "服务", "服務", "工具",
+];
+
+/**
+ * The words that identify one connector.
+ *
+ * The name is the operator's own word for it, so the part that says which
+ * service it is has to survive and the plumbing words do not. A connector
+ * that is called nothing but "MCP" has no word of its own — it never matches.
+ */
+export function bubaoConnectorKeywords(name: string): string[] {
+    const text = String(name || "").trim();
+    if (!text) return [];
+    const parts = text.split(/[\s\-_/·、,，]+/).filter(Boolean);
+    const out: string[] = [];
+    for (const raw of parts) {
+        let part = raw;
+        for (const noise of CONNECTOR_NOISE_WORDS) {
+            // Latin noise words only count as whole words: "MCPHub" must
+            // not become "hub" (every GitHub request would match it).
+            const pattern = /[\u4e00-\u9fff]/.test(noise)
+                ? new RegExp(noise, "g")
+                : new RegExp(`\\b${noise}\\b`, "gi");
+            part = part.replace(pattern, "");
+        }
+        part = part.trim();
+        if (!part) continue;
+        if (/[\u4e00-\u9fff]/.test(part)) {
+            // A Chinese run is the identity itself (「京东」).
+            out.push(part);
+            continue;
+        }
+        const lower = part.toLowerCase();
+        // One or two latin letters hit too easily ("go", "ai").
+        if (lower.length >= 3) out.push(lower);
+    }
+    return Array.from(new Set(out));
+}
+
+/**
+ * The connectors this request could use.
+ *
+ * The match is on the operator's own words: a connector named 「京东 MCP」
+ * matches 「查一下京东价格」, and a request that names no service matches
+ * nothing — 布宝 does not offer a connector the operator did not ask about.
+ */
+export function bubaoConnectorMatches(text: string, connectors: readonly BubaoConnector[]): BubaoConnector[] {
+    const haystack = String(text || "").toLowerCase();
+    if (!haystack.trim()) return [];
+    const out: BubaoConnector[] = [];
+    for (const connector of connectors || []) {
+        if (!connector || !connector.name) continue;
+        const keywords = bubaoConnectorKeywords(connector.name);
+        if (keywords.length === 0) continue;
+        if (keywords.some((keyword) => haystack.includes(keyword))) {
+            out.push(connector);
+        }
+    }
+    return out;
+}
+
+/**
+ * The line above the composer: what this machine can plug into.
+ *
+ * It stands there before the operator hands a job over, so "布宝能拿什么去
+ * 接" is answered before the question. An empty list says so — silence would
+ * read as "there is nothing here either way".
+ */
+export function bubaoConnectorBarText(connectors: readonly BubaoConnector[], lang?: string): string {
+    // 同名的连接器只摆一次：端点型与本地型可能指的是同一个东西。
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const connector of connectors || []) {
+        const name = String(connector?.name || "").trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        names.push(name);
+    }
+    if (names.length === 0) {
+        return localizeText(
+            lang,
+            "No connector on this machine yet — Bubao does it with the general tools.",
+            "这台机器还没装连接器 —— 布宝只能用通用工具做。",
+            "這台機器還沒裝連接器 —— 布寶只能用通用工具做。",
+        );
+    }
+    const shown = names.slice(0, 3);
+    const more = names.length - shown.length;
+    const joined = shown.join(" · ");
+    const tail = more > 0
+        ? localizeText(lang, ` · +${more} more`, ` · 还有 ${more} 个`, ` · 還有 ${more} 個`)
+        : "";
+    return localizeText(
+        lang,
+        `Can plug in: ${joined}${tail}`,
+        `能接：${joined}${tail}`,
+        `能接：${joined}${tail}`,
+    );
+}
+
+/**
+ * The sentence that names the connector for this job.
+ *
+ * It names the job too: 「I can use a connector」 is a template, 「京东价格这
+ * 件事我能用「京东 MCP」接」 lands on the work.
+ */
+export function stewardConnectorHint(subject: string, matched: readonly BubaoConnector[], lang?: string): string {
+    const names = (matched || []).map((connector) => String(connector?.name || "").trim()).filter(Boolean);
+    if (names.length === 0) return "";
+    const english = (lang || "").toLowerCase().startsWith("en");
+    const quoted = names.map((name) => (english ? `"${name}"` : `「${name}」`)).join(english ? ", " : "、");
+    const thing = String(subject || "").trim();
+    return localizeText(
+        lang,
+        thing ? `For "${thing}" I can plug in ${quoted}.` : `I can plug in ${quoted}.`,
+        thing ? `「${thing}」这件事我能用${quoted}接。` : `这件事我能用${quoted}接。`,
+        thing ? `「${thing}」這件事我能用${quoted}接。` : `這件事我能用${quoted}接。`,
+    );
+}
+
+/* --- 每日汇总：默认排期 + 说真实状态的交待 --------------------------- */
+
+/** The default slot for a daily digest. */
+export const STEWARD_DIGEST_DEFAULT_HOUR = 8;
+export const STEWARD_DIGEST_DEFAULT_MINUTE = 30;
+
+/**
+ * Any time expression at all \u2014 including the Chinese numerals the clock
+ * parser cannot read.
+ *
+ * The digest default must not overrule a time the operator did say:
+ * 「每天早上九点汇总」 is nine o'clock, and quietly scheduling it for
+ * 08:30 would be a lie about what they asked for.
+ */
+function mentionsClock(text: string): boolean {
+    return /\d{1,2}\s*[:：]\s*\d{2}/.test(text)
+        || /\d{1,2}\s*点/.test(text)
+        || /[零一二三四五六七八九十两]{1,3}\s*点/.test(text)
+        || /\b\d{1,2}\s*(am|pm)\b/i.test(text);
+}
+
+/**
+ * Is this turn asking for a daily digest of the operator's own work?
+ *
+ * Both halves have to be there: 「每天」 is the cadence, 「汇总」 is the
+ * work. 「每天整理周报」 is a writing job, not a digest of what the operator
+ * handed out — so it keeps asking for a clock like any other schedule.
+ */
+export function stewardDigestRequested(text: string): boolean {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return false;
+    const daily = /每天|每日|天天|每工作日|每個工作日|every day|daily/i.test(trimmed);
+    const digest = /汇总|匯總|总结|總結|日报|日報|回顾|回顧|汇报|匯報|摘要|简报|簡報|digest|summar/i.test(trimmed);
+    return daily && digest;
+}
+
+/**
+ * What the digest has to do when it wakes up.
+ *
+ * It has to say what to summarize (the work the operator handed out) and
+ * that the answer is the real state — a digest that reads like a template is
+ * worse than no digest.
+ */
+export function stewardDigestAction(userText: string, lang?: string): string {
+    const said = String(userText || "").trim();
+    return localizeText(
+        lang,
+        `Summarize the work I handed out, as it really stands: what each job is, what step it is at, what it produced. If nothing is running, say so plainly — ${said}`,
+        `把我交待过的活按真实状态汇总给我：每件活叫什么、现在到哪一步、产出了什么；没有在跑的活就直说没有，别套话。（${said}）`,
+        `把我交待過的活按真實狀態匯總給我：每件活叫什麼、現在到哪一步、產出了什麼；沒有在跑的活就直說沒有，別套話。（${said}）`,
+    );
 }

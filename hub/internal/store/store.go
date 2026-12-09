@@ -1124,6 +1124,7 @@ type Store struct {
 	WorkflowRepo     WorkflowRepository
 	LLMPromptCache   LLMPromptCacheRepository
 	LLMUsage         LLMUsageRepository
+	LLMUsageReports  LLMUsageReportRepository
 	LLMBillingLedger LLMBillingLedgerRepository
 	KnowledgeShares  KnowledgeShareRepository
 	DigitalAssets    DigitalAssetRepository

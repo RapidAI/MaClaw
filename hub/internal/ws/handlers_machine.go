@@ -447,6 +447,19 @@ type NotificationMarkReader interface {
 	MarkRead(ctx context.Context, machineID, notificationID string) error
 }
 
+// BubaoStatusPublisher receives the Bubao board summary a machine pushes.
+//
+// The desktop watches the work 布宝 arranged and reports what is running, what
+// waits for the person, and what finished. The phone reads that summary from
+// the Hub, so the person can see the progress away from the desk.
+//
+// The publisher lives behind an interface because the mobile realtime channel
+// lives in another package: the WebSocket layer only knows that a machine
+// reported a board, not what a phone does with it.
+type BubaoStatusPublisher interface {
+	PublishBubaoStatus(ctx context.Context, tenantID, userID, machineID string, payload json.RawMessage) error
+}
+
 type Gateway struct {
 	Identity identityService
 	Devices  DeviceBinder
@@ -484,6 +497,10 @@ type Gateway struct {
 	// NotificationService handles notification.ack messages from clients.
 	// Set via SetNotificationService after construction.
 	NotificationService NotificationMarkReader
+
+	// BubaoStatus receives the Bubao board summary a machine pushes.
+	// Set via SetBubaoStatusPublisher after construction.
+	BubaoStatus BubaoStatusPublisher
 
 	mu                sync.RWMutex
 	viewersByMachine  map[string]map[*ConnContext]struct{}
@@ -542,6 +559,11 @@ func (g *Gateway) SetDeviceNotifyHook(hook DeviceNotifyHook) {
 // notification.ack messages from clients.
 func (g *Gateway) SetNotificationService(svc NotificationMarkReader) {
 	g.NotificationService = svc
+}
+
+// SetBubaoStatusPublisher wires the receiver for the Bubao board summary.
+func (g *Gateway) SetBubaoStatusPublisher(p BubaoStatusPublisher) {
+	g.BubaoStatus = p
 }
 
 func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
@@ -676,6 +698,10 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		case "machine.heartbeat":
 			if err := g.handleMachineHeartbeat(ctx, msg); err != nil {
+				return
+			}
+		case "machine.bubao_status":
+			if err := g.handleMachineBubaoStatus(ctx, msg); err != nil {
 				return
 			}
 		case "machine.projects":
@@ -1206,6 +1232,23 @@ func (g *Gateway) injectSecurityPolicy(ackPayload map[string]any, userID, tenant
 	if policy != nil {
 		ackPayload["security_policy"] = policy
 	}
+}
+
+// handleMachineBubaoStatus takes the Bubao board summary a machine pushes.
+//
+// The summary is only a status view: the machine decides what is in it, the Hub
+// stores it and hands it to the phone. Nothing here can start or stop work.
+func (g *Gateway) handleMachineBubaoStatus(ctx *ConnContext, msg Envelope) error {
+	if g.BubaoStatus == nil {
+		// A Hub without the publisher still answers: the machine must not see
+		// an error for a frame nobody reads yet.
+		return writeAck(ctx.Conn, msg.RequestID)
+	}
+	if err := g.BubaoStatus.PublishBubaoStatus(context.Background(), ctx.TenantID, ctx.UserID, ctx.MachineID, msg.Payload); err != nil {
+		log.Printf("[ws] handleMachineBubaoStatus: machine_id=%s err=%v", ctx.MachineID, err)
+		return writeWSError(ctx.Conn, "INVALID_MESSAGE", err.Error())
+	}
+	return writeAck(ctx.Conn, msg.RequestID)
 }
 
 func (g *Gateway) handleMachineHeartbeat(ctx *ConnContext, msg Envelope) error {

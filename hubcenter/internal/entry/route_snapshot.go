@@ -189,12 +189,18 @@ func listSnapshotPages[T any](ctx context.Context, listPage func(context.Context
 func buildRouteSnapshotFromItems(hubItems []*store.HubInstance, linkItems []*store.HubUserLink, routeItems []*store.HubDomainRoute, blockedEmailItems []*store.BlockedEmail, blockedIPItems []*store.BlockedIP, policies map[string]registrationPolicyConfig, includeOwnerLinks bool) *routeSnapshot {
 	activeHubs := make(map[string]*store.HubInstance, len(hubItems))
 	tenantDomainsByHub := make(map[string]map[string][]string, len(hubItems))
+	// One parse of each hub's capability document. The snapshot asks for the
+	// tenant of every email the hub owns, and re-reading that whole document
+	// per email was the most expensive step of a rebuild.
+	capsByHub := make(map[string]*hubCapabilities, len(hubItems))
 	for _, hub := range hubItems {
 		if hub == nil || hub.IsDisabled || hub.Status != "online" {
 			continue
 		}
 		activeHubs[hub.ID] = hub
-		if tenantDomains := tenantDomainCapabilityMap(hub); len(tenantDomains) > 0 {
+		caps := parseHubCapabilities(hub)
+		capsByHub[hub.ID] = caps
+		if tenantDomains := tenantDomainCapabilityMapFromCaps(hub, caps); len(tenantDomains) > 0 {
 			tenantDomainsByHub[hub.ID] = tenantDomains
 		}
 	}
@@ -264,7 +270,7 @@ func buildRouteSnapshotFromItems(hubItems []*store.HubInstance, linkItems []*sto
 			continue
 		}
 		if candidate.tenantID == "" {
-			candidate.tenantID = tenantIDForHubEmail(hub, email)
+			candidate.tenantID = capsByHub[hub.ID].tenantForEmail(email)
 		}
 		if _, adminManaged := adminUserLinks[emailTenantRouteKey(email, candidate.tenantID)]; adminManaged && !isAdminUserLink(link) {
 			continue
@@ -282,12 +288,13 @@ func buildRouteSnapshotFromItems(hubItems []*store.HubInstance, linkItems []*sto
 		}
 	}
 	if includeOwnerLinks {
-		for _, hub := range activeHubs {
-			for _, email := range hubInventoryEmails(hub) {
+		for hubID, hub := range activeHubs {
+			caps := capsByHub[hubID]
+			for _, email := range caps.inventoryEmails() {
 				if email == "" {
 					continue
 				}
-				snap.emailRoutes[email] = append(snap.emailRoutes[email], snapshotCandidate{hub: hub, tenantID: tenantIDForHubEmail(hub, email), rank: rankLinkedHub, routePriority: 0, routeKind: "user"})
+				snap.emailRoutes[email] = append(snap.emailRoutes[email], snapshotCandidate{hub: hub, tenantID: caps.tenantForEmail(email), rank: rankLinkedHub, routePriority: 0, routeKind: "user"})
 			}
 		}
 	}
@@ -481,8 +488,13 @@ func hubInventoryEmails(hub *store.HubInstance) []string {
 	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
 		return nil
 	}
-	var caps map[string]any
-	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
+	return parseHubCapabilities(hub).inventoryEmails()
+}
+
+// hubInventoryEmailsFromCaps collects the user emails of an already parsed
+// capability document.
+func hubInventoryEmailsFromCaps(caps map[string]any) []string {
+	if caps == nil {
 		return nil
 	}
 	seen := map[string]struct{}{}
@@ -516,31 +528,96 @@ func hubInventoryEmails(hub *store.HubInstance) []string {
 	return out
 }
 
+// hubCapabilities is one hub's capability document, parsed once. The document
+// lists every user email the hub owns, and the route snapshot asks for the
+// tenant of each of those emails. Parsing the whole document again per email
+// turned one snapshot rebuild into hundreds of full JSON parses, and that was
+// the largest CPU consumer in hubcenter.
+type hubCapabilities struct {
+	raw           map[string]any
+	emails        []string
+	tenantByEmail map[string]string
+	tenantNames   map[string]string
+}
+
+// parseHubCapabilities reads a hub's capability document once. A hub with no
+// document, or with one that cannot be parsed, yields an empty result: every
+// lookup then answers the way the per-email parse did.
+func parseHubCapabilities(hub *store.HubInstance) *hubCapabilities {
+	out := &hubCapabilities{tenantByEmail: map[string]string{}, tenantNames: map[string]string{}}
+	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
+		return out
+	}
+	var caps map[string]any
+	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
+		return out
+	}
+	out.raw = caps
+	if tenantEmails, ok := capabilityStringListMap(caps["tenant_user_emails"]); ok {
+		for rawTenantID, rawEmails := range tenantEmails {
+			tenantID := normalizeCapabilityTenantID(rawTenantID)
+			if tenantID == "" {
+				continue
+			}
+			for _, rawEmail := range rawEmails {
+				email := strings.TrimSpace(strings.ToLower(rawEmail))
+				if email == "" {
+					continue
+				}
+				if _, exists := out.tenantByEmail[email]; !exists {
+					out.tenantByEmail[email] = tenantID
+				}
+			}
+		}
+	}
+	if names, ok := caps["tenant_names"].(map[string]any); ok {
+		for rawTenantID, name := range names {
+			tenantID := strings.TrimSpace(rawTenantID)
+			if tenantID == "" || name == nil {
+				continue
+			}
+			out.tenantNames[tenantID] = strings.TrimSpace(fmt.Sprint(name))
+		}
+	}
+	out.emails = hubInventoryEmailsFromCaps(caps)
+	return out
+}
+
+// tenantForEmail returns the tenant that owns an email, or an empty string
+// when the hub reports no owner for it.
+func (c *hubCapabilities) tenantForEmail(email string) string {
+	if c == nil {
+		return ""
+	}
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" {
+		return ""
+	}
+	return c.tenantByEmail[email]
+}
+
+// tenantName returns the display name of a tenant, or an empty string.
+func (c *hubCapabilities) tenantName(tenantID string) string {
+	if c == nil {
+		return ""
+	}
+	return c.tenantNames[strings.TrimSpace(tenantID)]
+}
+
+// inventoryEmails returns the user emails the hub reports.
+func (c *hubCapabilities) inventoryEmails() []string {
+	if c == nil {
+		return nil
+	}
+	return c.emails
+}
+
 func tenantIDForHubEmail(hub *store.HubInstance, email string) string {
 	email = strings.TrimSpace(strings.ToLower(email))
 	if hub == nil || email == "" || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
 		return ""
 	}
-	var caps map[string]any
-	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
-		return ""
-	}
-	tenantEmails, ok := capabilityStringListMap(caps["tenant_user_emails"])
-	if !ok {
-		return ""
-	}
-	for rawTenantID, rawEmails := range tenantEmails {
-		tenantID := normalizeCapabilityTenantID(rawTenantID)
-		if tenantID == "" {
-			continue
-		}
-		for _, rawEmail := range rawEmails {
-			if strings.TrimSpace(strings.ToLower(rawEmail)) == email {
-				return tenantID
-			}
-		}
-	}
-	return ""
+	return parseHubCapabilities(hub).tenantForEmail(email)
 }
 
 func normalizeCapabilityTenantID(tenantID string) string {
@@ -556,19 +633,7 @@ func tenantNameForHubTenant(hub *store.HubInstance, tenantID string) string {
 	if hub == nil || tenantID == "" || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
 		return ""
 	}
-	var caps map[string]any
-	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
-		return ""
-	}
-	names, ok := caps["tenant_names"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	name, ok := names[tenantID]
-	if !ok || name == nil {
-		return ""
-	}
-	return strings.TrimSpace(fmt.Sprint(name))
+	return parseHubCapabilities(hub).tenantName(tenantID)
 }
 
 func capabilityStringList(value any) []string {
@@ -954,16 +1019,18 @@ func (s *routeSnapshot) candidateEmailDomainStatus(candidate snapshotCandidate, 
 }
 
 func tenantDomainCapabilityMap(hub *store.HubInstance) map[string][]string {
-	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
-		return tenantDomainMapWithDefaultCorporateDomains(nil, hub, nil)
-	}
-	var caps map[string]any
-	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
+	return tenantDomainCapabilityMapFromCaps(hub, parseHubCapabilities(hub))
+}
+
+// tenantDomainCapabilityMapFromCaps answers the same question as
+// tenantDomainCapabilityMap but reuses an already parsed capability document.
+func tenantDomainCapabilityMapFromCaps(hub *store.HubInstance, caps *hubCapabilities) map[string][]string {
+	if caps == nil || caps.raw == nil {
 		return tenantDomainMapWithDefaultCorporateDomains(nil, hub, nil)
 	}
 	out := map[string][]string{}
-	if strings.EqualFold(strings.TrimSpace(fmt.Sprint(caps["tenant_domain_source"])), "configured") {
-		if raw, ok := caps["tenant_domains"].(map[string]any); ok {
+	if strings.EqualFold(strings.TrimSpace(fmt.Sprint(caps.raw["tenant_domain_source"])), "configured") {
+		if raw, ok := caps.raw["tenant_domains"].(map[string]any); ok {
 			for rawTenantID, rawDomains := range raw {
 				domains := normalizeTenantCapabilityDomains(capabilityStringList(rawDomains))
 				if len(domains) == 0 {
@@ -973,7 +1040,7 @@ func tenantDomainCapabilityMap(hub *store.HubInstance) map[string][]string {
 			}
 		}
 	}
-	return tenantDomainMapWithDefaultCorporateDomains(out, hub, caps)
+	return tenantDomainMapWithDefaultCorporateDomains(out, hub, caps.raw)
 }
 
 func tenantDomainMapWithDefaultCorporateDomains(out map[string][]string, hub *store.HubInstance, caps map[string]any) map[string][]string {

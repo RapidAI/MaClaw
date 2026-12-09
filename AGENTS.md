@@ -765,9 +765,58 @@
   里的**每一件**（`bubaoTaskRecords`），一行一件，点一行打开那个任务。状态词
   跟侧边栏任务列表同一套口径（`bubaoCatalogStatus` → `taskStatusBucketFor`）：
   布宝报一个状态、界面显示另一个状态，用户先信界面那一个。
+- **任务记录行的三个动作**（重命名 / 暂停 / 删除）：动作落在真实的任务目录上，
+  走侧边栏同一套后端能力（`bubaoTaskActions.ts` → `RenameTask` /
+  `BubaoStopTask` + `CancelAIAssistantSessionForSession` / `DeleteTask`），
+  板面不另造一套「板面专属的删除」。
+  - **重命名**是行内输入框：Enter / 失焦保存，Esc 取消；**空名＝恢复自动名**
+    （后端 `RenameTask` 收到空串就撤掉自定义名）。后端返回的名字才是权威，
+    清单刷新后行上自己改过来。改名**不占动作锁**：用户点「删除」时失焦会先存
+    一次名，那一下不能把删除作废。
+  - **暂停只给「进行中」的行**：停掉这一件正在跑的事（MCP 轮次与助手会话
+    那一轮，两处都停、任一处失败不挡另一处），**任务和产出物都留着**，点开
+    可以再接着做。
+  - **停不掉就不写「已暂停」**：两处都没停掉时把失败说出来（`showAlert`），
+    板面那一行的状态词不动 —— 那一轮还在跑的时候写「已暂停」是骗人。
+  - **删除先停再删**：还在跑的那一轮先停掉（`BubaoStopTask`），再删目录。
+    反过来删，目录没了那一轮还会重新落盘，后端启动时按 `task.md` 又把它复活。
+  - **删除要过确认框**（danger），**文案按这一行真的会删到什么写**
+    （`bubaoDeleteScope`）。判据就是后端 `DeleteTask` 删目录的那一条：
+    路径要**严格在 `<当前数据目录>/tasks/` 下面**才算 —— 后端是「是托管任务
+    目录」与「key 以当前数据目录的 tasks/ 开头」两条同时成立。
+    `isManagedRecentTaskWorkspacePath` 里那条兜底（默认基目录的
+    `data/tasks` 也算托管目录）只影响托管语义，**不触发删目录** —— 前端
+    跟着它判会把不删的目录说成会删。两边比路径要按同一套口径清理
+    （`.`/`..` 段、多余斜杠、大小写），否则前端会把「会删产出物」说成
+    「目录不动」，那是唯一不能错的方向。
+    - **managed**（托管任务目录）：整目录删（后端 `DeleteTask` →
+      `os.RemoveAll`），**里面的产出物一起没，撤不回来**。
+    - **remote**（托管目录 + 远端任务）：本地这一份目录删掉，**远端机器上的
+      产出物不动**。
+    - **external**（别的目录：云端工作区的本地缓存、用户自己存下来的项目）：
+      **只摘清单上的这一条记录和本地会话，目录不动** —— 说成「产出物一起没」
+      就是把没发生的事说给用户听；标题也跟着改成「从任务清单移除」。
+    - 数据目录**每次现读**（用户在设置里能搬数据目录）：拿旧值会把「会删产出物」
+      说成「目录不动」。读不到时按最坏的说：宁可把话说重，也不能让用户以为
+      产出物还在。
+  - **确认框开着的时候这一行锁着**（`withRecordLock`）：后一个确认框会把前一个
+    顶掉 —— 用户点确认删掉的得是他刚才点的那一件。
+  - **板面自己那一行跟着翻**：用户停掉或删掉的那件事，watcher 已经不再盯着
+    它，不会替布宝汇报 —— 板面那一行不能还写着「进行中」（暂停→已暂停、
+    删除→已取消，与聊天里的「删除」意图同一套口径）。**只翻这一件**：暂停只动
+    正在跑的那一行，删除把这一路上还没落地的行一起作废；**已经落地的行是历史**
+    （已完成/已取消），翻它等于改写过去发生的事。
+  - 没有任务目录的记录（只有名字）动不了：三个动作都不渲染。
+  - **同一个目录只列一行**（`bubaoTaskRecords` 按路径去重）：清单里偶尔有两行
+    指着同一个任务目录，板面只留最近动过的那一行。
+  - 动作按钮是行的**兄弟节点**（行本体是 `<button class="bubao-task">`，
+    里面不能再放 button），视觉复用排期行的图标按钮。
 - 测试：`bubaoTaskList.test.ts`（问结果、问清单都不建任务；剥话题；清单答复）、
   `bubaoBoard.test.tsx`（板面多出「任务记录」段，点一行打开那个任务）、
-  `guiapp/bubao_route_test.go`（`status_list` 不开任务）。
+  `bubaoRecordActions.test.tsx`（记录行的三个动作：改名保存/取消、暂停停两处、
+  停不掉不写已暂停、历史行不跟着翻、删除先停再删、确认框期间锁着、文案按删除
+  范围写、数据目录现读、路径带 `..` 段仍按托管判、目录正好等于 tasks 根不算
+  托管）、`guiapp/bubao_route_test.go`（`status_list` 不开任务）。
 
 ## 布宝的回话：不能是模板 (guiapp)
 
@@ -983,8 +1032,21 @@ router 才跟人说话）。
   `bubao-close` 关盖子的老写法已迁到 Escape（确认框在顶上时用
   `EVENT_OPEN_NEW_TASK_WIZARD`，Escape 只会取消确认）。宿主没传回调
   （预览/测试）时两个按钮都不渲染，渲染条件与其它 agent 界面一致。
+  **最大化时盖子要整窗压在面板上面（2026-12-09）**：□/顶栏双击走
+  `handleAIPanelMaximizeToggle`，AI 面板变成 `position:fixed; z-index:12000`
+  的整窗层；盖子默认只有 `--z-overlay`(9999) 并被 `.ai-main-panel-shell`
+  定位在内容区里，于是面板反过来盖住工作台和它自己的窗口控制 —— 而面板
+  标题条在盖子开着时又整条让位（`display:none`），最大化/还原/隐藏三个
+  按钮一个不剩，用户看到的是「别的任务界面被最大化」。修法：盖子根节点在
+  `maximized` 时带 `data-maximized="true"`，CSS 给
+  `.bubao-cover[data-maximized='true']` 整窗 `position:fixed; z-index:12001`
+  （只压过最大化面板，仍低于 CustomDialog 这类应用级弹层）。动面板最大化
+  层或盖子层级时两处要一起看；回归测试在 `bubaoWorkbench.test.tsx` 的
+  「toggles maximize from the □ control…」「lifts the maximized cover above
+  the full-bleed AI panel」。
 - **盖子只认页签身份变化，云端会话要自己让位（2026-12-08）**：工作台盖子
-  （`BubaoWorkbench`，`position:absolute; inset:0`，只盖面板、不盖任务栏）
+  （`BubaoWorkbench`，未最大化时 `position:absolute; inset:0`，只盖面板、
+  不盖任务栏；最大化时的整窗层见上一条）
   的退场触发是 `activeTabKey` 变化，因为本地任务行点击会激活助手页签。
   云端实例开在共享的远端面上、**不激活页签**，所以工作台开着时从任务列表
   点云端行，会话开在盖子底下 —— 用户看到的是「点了没反应」；先点一条本地
@@ -1127,6 +1189,248 @@ profile 可能被清掉，存那儿等于没存。
 - 测试：`TestBubaoChatState*`（guiapp）、`bubaoChat.test.ts` 的
   「bubaoChat 存档」段。存取通道可注入（`setBubaoChatPersistBridgeForTests`），
   `resetBubaoChatForTests` 连它一起复位 —— 用例注入假通道不还也不会外漏。
+
+## 布宝插需求：任务在跑的时候也能改方向 (guiapp)
+
+对标 Loomy 2.0「Wow 超级助手」最值钱的一条：任务进行中随时加需求、改方向。
+workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等它结束再排队」，
+布宝今天正是那堵墙 —— 运行中的任务发命令被 `mcpSendCommand` 硬拒
+（`mcp_tasks.go` 的 `errMCPTaskRunning`）。
+
+- **插需求不走 `mcpSendCommand`**：那条路要的是一个**新轮次**，插需求要的
+  是**当前轮接着干** —— 不重启、不换 run id。分界线只有这一条。
+- **复用 agent loop 已有的注入通道**（`guiapp/bubao_steer.go`）：
+  - 写入 `IMMessageHandler.accumulateInjection(userID, text)`
+    （`im_loop_control.go`）；
+  - 消费 `appendPendingSteerInjections`（`im_agent_loop_iteration.go`）
+    在迭代边界把它取出来，作为**用户角色**消息拼进当前对话。
+- **键空间是同源的**（这一条查实过，不是推断）：MCP 轮次的 userID 就是
+  `desktop-user:<projectPath>`（`acp_ai_assistant_backend.go` 的
+  `RunAIAssistantProgrammingPrompt` → `desktopAIAssistantUserIDForProjectPath`
+  → `projectSessionOwnerID`），而消费点用的就是这个 userID。
+- **注入必须带引导包装**：裸文本进 `pendingInjection` 会被当 system 角色
+  补充，语义退化成「背景」而不是「指令」；用 `buildGuideLaunchInjection(text)`
+  包一层（`im_loop_control.go`），消费端据此认出来，落到用户角色。
+- **命令仍是命令**：插需求是**显式手势**（板面「补充需求」按钮 + 输入区的
+  目标条），**不劫持「发命令 X」的说法** —— 那条契约是开新一轮的活。
+- **插不进去要说清楚**：`BubaoSteerTask` 在活不在跑时返回
+  `errBubaoSteerNotRunning`（「这件活现在没在跑」），前端据此退回发命令；
+  排队成功但那一轮没读到，用 `BubaoSteerPendingNote`（走
+  `pendingSteerInjectionNote`）把它取回来告诉用户「这句没插进去」。
+- **宿主句点名那件活**：插进去之后布宝说的是「我把「X」的新要求递过去了」，
+  不是「已收到」（见上面「布宝的回话：不能是模板」）。
+- 测试：`guiapp/bubao_steer_test.go`（run id 不变 / 注入进下一迭代 /
+  非运行时的明确错误 / 没消费时的提示）、`bubaoWorkbench.test.tsx` 的
+  「板面「补充需求」把话插进在跑的那一轮，不新开一轮」、
+  `guiapp/bubao_steer_e2e_test.go`（**整条链路**：App 的公开方法 → 注入队列 →
+  正在跑的那一轮 → 模型以用户角色收到这句补充；跑的是真的循环
+  `agent.RunLoop` + 生产回调 `sharedAgentLoopCallbacks`，模型是假的）。
+- **真模型那一下还没验**：假模型只会把收到的字抄回来，验不出「模型照着补充
+  改了做法」。对着真模型验的那一步写在
+  `docs/bubao-device-verification-checklist-zh.md` §2。
+
+## 布宝工作台的聊天按任务分道 (guiapp/frontend)
+
+聊天曾经是一条**全局流**，板面却已经按任务分组 —— 任务分得清、对话分不清。
+文章开篇那个痛点（被打个岔，回来找不到刚才聊到哪了）说的就是这个。
+
+- **每条消息带 `taskKey`**（`bubaoChat.ts`）：本地用规范化后的 project path，
+  云端用实例 + 任务键（`cloud-agent/<实例>/<任务>`）；空 = 全局的话。
+  汇报气泡自带路径，不用另说一遍（`bubaoTaskKeyForPath`）。
+- **分道只动「显示哪几条」**：存档、清屏、贴底、语音都不动。语音走**全量**
+  —— 布宝的声音是布宝的声音，不是某条线的。
+- **线程条在聊天列顶部**（`bubao-threads`）：「全部」+ 每条线（带条数）。
+  点一条就切过去，落到那条线的最后一条（`switchThread`）。
+- **板面有两条互不相同的入口**：点行 = 打开任务（归家契约，会把盖子收掉）；
+  「只看这条线」= 回到那句话，**不离开工作台**（`onFocusThread`）。
+- **贴底逻辑不能被过滤破坏**：`bubaoChat.ts` 的贴底是粘滞位（由 `scroll`
+  事件维持），过滤后仍要能落到那条线的最后一条 —— 不要退回成「渲染后重算
+  `atBottom`」（那是 2026-12-08 把汇报藏在折叠线以下的根因）。
+- **快照引用要稳定**：`getBubaoThreadMessages` / `getBubaoChatThreads` 的结果
+  缓存到下一次 notify —— `useSyncExternalStore` 的 getSnapshot 必须在两次通知
+  之间返回同一个引用，每次重算新数组会让 React 无限重渲染。
+- **taskKey 要活过重启**：落进 SQLite（`bubao_chat_state.go` 的
+  `BubaoChatMessageRow.TaskKey` + `bubao_chat_state_sqlite.go` 的
+  `task_key` 列）。老库没有这一列，`migrateBubaoChatTaskKeyColumn` 幂等补上
+  —— `CREATE TABLE IF NOT EXISTS` 不给已存在的表加列，不补这一句老存档读
+  回来直接报错（那一屏就白了）。
+- 测试：`bubaoThreads.test.ts`（分道 / 切线 / 快照稳定）、
+  `bubaoChat.test.ts` 的「taskKey 活过存档」、`guiapp/bubao_chat_state_test.go`
+  的 `TestBubaoChatStateKeepsTheTaskKey` 与
+  `TestBubaoChatStateMigratesAnOlderDatabase`。
+
+## 布宝按任务选模型 (guiapp)
+
+文章里「多模型按需选，拿不准就自动」那一条。布宝原来只有一个全局 pin
+（`cfg.MaclawLLMProfiles.Bubao`），一件活跑在哪个模型上不是它说了算。
+
+- **模型是「每件活」的维度，不是全局的**：`BubaoCreateTaskOptions` 带
+  `Provider` / `Model`（`guiapp/bubao_tasks.go`），建任务时透传给
+  `mcpCreateArgs`（它本来就有这两个字段）。**没挑的时候调用形状完全不变**
+  —— `BubaoCreateTask`（本机路径，5 个参数）有十几处测试钉着，不能为了
+  统一而改它；挑了才走 `BubaoCreateRoutedTask`。
+- **回落发生在布宝这一层，不在 MCP 那一层**：`mcpResolveProviderModel`
+  （`mcp_catalog.go`）找不到服务商就**报错**，整件活会建不起来。所以挑的
+  那对模型先在布宝这里解析（`bubaoResolveTaskModelFrom`）：解析不到就
+  落回默认（当前服务商 + 它的默认模型），**并且把回落写进结果**
+  （`model_fell_back` / `model_fell_back_reason`）。板面靠这个标记说清
+  「你选的那个没赶上，它跑的是哪个」—— 回落不许静默。
+- **请求的与生效的要分清**：MCP 层把 `ProviderRequested` 与
+  `ProviderEffective` 填成同一个值（`mcpStampResolvedModels`），所以
+  「生效的」只能从布宝这一层写回去（`bubaoStampTaskModel`）—— 它就是
+  建任务时钉在这件活上的那对（`mcpRememberResolvedModels` → 任务 pin）。
+- **选择器只摆后端会认的**：`bubaoTaskModelOptions`（前端）照后端的可见
+  规则过滤（连通过的 + 当前在用的 + 官方服务）。摆出来的服务商建任务时
+  一定能用上；摆不出来的那次回落会被标出来。
+- **改模型只对不在跑的那件活生效**：既有约束「续跑当前轮不能同时改模型」
+  （`mcp_tasks.go` 的 `mcpCommandChangesModel`）不变；插需求也不换模型。
+- 测试：`guiapp/bubao_model_task_test.go`（挑得到 / 没挑 / 服务商没了 /
+  模型没了 / 附件那一路）、`frontend/.../__tests__/bubaoTaskModel.test.ts`、
+  `bubaoWorkbench.test.tsx` 的「挑了模型就把模型带进建任务」。
+- **板面上的模型 chip 要显眼但不抢戏**：跑的是哪个模型（`bubao-task__model`），
+  回落时还要挂上「已回落」旗标（`bubao-task__model-flag`）—— 回落不许看起来
+  像照办了。这颗 chip 与产出物 chip 一起会挤行名，排版见「布宝拆解与多交付」
+  里那条行布局的规矩。
+
+## 布宝拆解与多交付 (guiapp)
+
+文章里最惊艳的那一步：一件交待拆成几件，各自建任务、各自报状态；一次
+交几种产物。
+
+- **拆解只拆「一件事」，不改目标**：新文件 `guiapp/bubao_breakdown.go`，
+  绑定 `BubaoBreakdown`。子活只有名字、目标、产出物、是否并行四个字段 ——
+  **没有位置、没有目标机器、没有模型**：拆解这一步不可能顺手把活送进
+  操作者没点名的云端 Agent（2026-12-07 串任务事故的教训）。
+- **要不要拆由宿主先判，模型只管怎么拆**：`bubaoBreakdownLooksSplittable`
+  看的是用户自己的话（几种产出物？说了「拆成 / 分别做」？），**一句交待
+  就是一件事时不问模型**（省一次模型往返）。判不出来就照旧建一个任务。
+- **「别拆」是宿主的否决权**：`bubaoBreakdownVeto`（别拆 / 不要拆 /
+  不用拆 / 一件做完…）在模型之前判 —— 模型不在、模型不听话时「别拆」照样
+  算数。
+- **问句不拆**：`bubaoBreakdownIntentMaySplit` 把 status_query /
+  status_census / status_list 挡在外面。问句照旧直接回答，不建任务。
+- **拆法先给操作者看，认可了才建**：工作台拿到 2–5 件后摆确认门
+  （`bubao-breakdown-pieces`），**没点确认一个任务都不建**；点「取消」
+  也不留垃圾任务行。宿主句点名那件交待与那几件（`stewardBreakdownReply` /
+  `stewardBreakdownQuestion`）。
+- **每一件各自建任务、各自汇报**：拆出来的每一件走自己的
+  `commitStewardPlan` + 自己的建任务调用，因此有自己的板面行、自己的
+  watcher、自己的汇报。共享的那份事实（原始交待 + 附件）跟着每一件走
+  （`stewardPiecePrompt`）—— **产出由任务自己用工具做，布宝只负责盯与
+  汇报，不自己拼素材**。
+- **板面上是一件一卡**：`buildCards` 认 `groupName`，拆出来的几件归到
+  同一张卡下面（交待是卡名，每件是卡里的一行，各自有状态行）。
+- **板面行不许把名字挤成一个字**：一行上现在可能同时挂着产出物 chip、
+  模型 chip 和状态药丸，窄栏里它们会一起把行名压没（曾压成「演…」）。
+  `.bubao-task` 允许折行、`.bubao-task__name` 有 `min-width: 5em` 下限、
+  相对时间靠 `margin-left: auto` 留在右边 —— **挤不下就折成两行，不许把
+  名字省略成一个字**。改这块样式时连着 `bubao-task__ago` 一起看。
+- 四道安全门（删除 / 密钥 / 部署 / 花钱）不因「拆开了」而绕过：拆解只改
+  「拆成几件」，每件照样走自己的门。
+- 测试：`guiapp/bubao_breakdown_test.go`（别拆 / 问句 / 读不出来就不拆 /
+  最多五件）、`frontend/.../__tests__/bubaoBreakdown.test.ts`、
+  `bubaoWorkbench.test.tsx` 的「一句交待拆成几件」。
+
+## 布宝能接什么：连接器可见 (guiapp)
+
+交待一件事之前，用户就该知道布宝能拿什么去接 —— 否则他只能等活跑砸了
+才发现这台机器没有那个连接器。
+
+- **清单只有两个来源，都是这台机器自己的 MCP 注册表**：**端点型**
+  （`MCPRegistry.ListServers`，走 HTTP 的）与**本地 stdio 型**
+  （`ListLocalMCPServers`，跑命令的）。**能力市场装上的能力落在本地 stdio
+  那份里**（安装写的是 `cfg.LocalMCPServers`，见
+  `guiapp/capability_market_sync.go`）—— 所以「市场里装了哪些」不用另查，
+  清单里就有。市场里那 100+ 个没人装的条目**不进清单**：既吵又用不上。
+- **名字缺失就用 id 顶上，没有名字也没有 id 的不算连接器**；健康状态走
+  归一化（healthy / slow / degraded / unavailable / unknown）。
+- **输入区常驻一行**「能接：A · B · C」（`.bubao-connectors`，最多摆三个，
+  后面写「还有 N 个」）。**一个都没装也要直说「还没装连接器」** —— 沉默
+  读起来像「有没有都一样」。
+- **命中才点名**：用户的话里点了名（「查一下京东价格」→ 京东 MCP）才在
+  回话里补一句「「京东价格」这件事我能用「京东 MCP」接」；没点名就不报 ——
+  每句都报一遍清单就成了噪音。
+- **名字里的管道词不算身份**：「MCP / server / 连接器」剥掉，剩下的才是
+  那个服务（`bubaoConnectorKeywords`）。只有管道词的连接器永远不匹配。
+- **布宝只报，不代选**：报的是「能拿什么接」，用哪个连接器仍是任务自己的
+  事（红线：目标只由操作者自己的话决定）。
+- 测试：`guiapp/bubao_connectors_test.go`（名字/来源/健康/排序）、
+  `frontend/.../__tests__/bubaoConnectors.test.ts`（关键词、命中、话术）、
+  `bubaoWorkbench.test.tsx` 的「布宝能接什么」。
+
+## 布宝每日主动汇总 (guiapp/frontend)
+
+「每天给我汇总一次」是一件完整的交待 —— 不该再多问一趟「几点」。
+
+- **认得出这是汇总**：`stewardDigestRequested` 要两半都在（每天 + 汇总 /
+  日报 / 回顾 / 汇报…）。**「每天整理周报」不是汇总** —— 那是写稿的活，
+  照旧问时间。
+- **没给点子就用默认时段 08:30**（`STEWARD_DIGEST_DEFAULT_HOUR/MINUTE`），
+  少问一趟；板面上那一行照旧写着 08:30。
+- **用户自己说了点子就不许被默认盖掉**：`mentionsClock` 连中文数字
+  （「九点」）都认 —— 认得出就用用户的，认不出（解析器读不懂）就照旧问
+  时间，**不许偷偷排到 8:30**。
+- **汇总跑起来做什么，由 `scheduleAction` 说清**：按真实状态汇总「我交待过
+  的活」，没有在跑的活就直说没有，别套话；**用户的原话进交待**（点名那件
+  事）。排期照旧走既有通道（`CreateScheduledTask` + 板面定时任务段），
+  **不新增推送**。
+- 测试：`frontend/.../__tests__/bubaoDigest.test.ts`。
+
+## 布宝在手机上看得见 (guiapp + hub + mobilebot)
+
+不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
+Hub 侧的会话，**不能**在手机端插需求、不能停任务。
+
+- **数据源是后端的 watcher，不是前端板面**：`guiapp/bubao_mobile_status.go`
+  汇总的是布宝**观察名单**里那几件活（watcher 每 10 秒看一次，把看到的样子
+  记在 `bubaoWatchEntry.lastView`）。**工作台盖子关着也要能报** —— 手机端
+  的摘要不能因为盖子关着就停更。
+- **口径与板面一致**：段名只有 running / waiting / settled 三段（对应板面的
+  进行中 / 待处理 / 已结束）；「一句话阶段」走板面同一条规矩
+  （`bubaoMobileStage`）：只有「人能读成地名」的阶段才算，机器 id、路径、
+  状态词都不算。
+- **指纹一样就不重推**：watcher 每 10 秒走一轮，不能每轮都吵 Hub 一次
+  （`bubaoMobileStatusFingerprint`）。**指纹只看事情本身，不看时钟** ——
+  看一次任务的时刻会变，事情不会变；把时钟算进指纹等于每轮都推一次。**刚连上
+  Hub 时强制补推一次** —— Hub 刚重启时手里是空的，不能拿指纹说「没变就不推」。
+- **手机上的时间是「这件事最后一次变的时刻」**，不是「最后一次被看的时刻」
+  （watch 记录 `changedAt`：状态词变了才动）。
+- **手机上的口径是「布宝在盯的活」**，不是侧边栏那份任务清单：板面按目录把
+  清单与布宝的活并排显示，手机上只摆布宝交待出去的那些。**段名与板面同名**
+  （running / waiting / settled），但判定用的是 **MCP 任务视图的状态词**
+  （watcher 认的那份权威状态），不是前端的 `taskStatusBucketFor`。
+- **同一账号多台电脑**：Hub 按账号存一份，后推的覆盖先推的 —— 手机上看的是
+  最近报过的那台。
+- **通道复用既有的，不新造**：桌面端 → Hub 是机器 WebSocket 上的一条
+  `machine.bubao_status`（`RemoteHubClient.SendBubaoStatus`）；Hub → 手机
+  是**已有的** realtime 广播（`mobileRealtimeBroadcast`），帧类型
+  `bubao_status`。手机拉的那一份与推的那一份**同源**
+  （`mobileBubaoStatusPayload`）。
+- **Hub 侧按账号存、按账号读**：`GET /api/mobile/bubao/status` 只给本人看
+  （跨账号读不到）。**桌面端还没报过时直说「还没有」**，不说「0 件在跑」——
+  没报过和报过 0 是两回事。
+- **手机上是只读的**：`mobilebot/lib/features/bubao/`（板面摘要页 + 状态页
+  那张卡与角标）。云端活点进去是 Hub 侧那场会话（`/cloud/task`）；本地活
+  在电脑上跑，手机上**没有会话可跳**，就说清楚，不假装能打开。
+- **落在 mobilebot（MaclawGo 手机端）**：`mobile/maclaw_mobile/` 已废弃
+  （见本文件「mobilebot (Flutter client)」一节），PWA Pocket 在本仓库里只有
+  设计稿（`docs/04-pwa-pocket-ui.md`）没有实现体 —— 这一条落在唯一在用的
+  客户端上。
+- **三端要接得上**：分开测的时候两边各自都能过，**格式对不上也能过** ——
+  所以有一条把它们接起来的用例
+  （`hub/internal/httpapi/mobile_bubao_status_wire_test.go`）：一台机器按桌面端
+  的格式推一帧过来，手机端点读出来的那份必须就是推过来的那份（件数、每件的
+  名字与阶段、云端那对会话键）。手机侧再钉一次「读得懂 Hub 的写法」
+  （`mobilebot/test/bubao_status_test.dart`：按 Hub 的字段名解析 + Hub 推来的
+  帧能替换手机上的板面）。
+- 测试：`guiapp/bubao_mobile_status_test.go`、
+  `hub/internal/httpapi/mobile_bubao_status_test.go`、
+  `hub/internal/httpapi/mobile_bubao_status_wire_test.go`、
+  `hub/internal/ws/bubao_status_test.go`、
+  `mobilebot/test/bubao_status_test.dart`。
+- **真机那一步没验**：桌面端 → 真的 Hub → 真机手机这条链路、还有手机页面的
+  样子，都没验过（本机没有模拟器，也没人对着真 Hub 推过）。照着
+  `docs/bubao-device-verification-checklist-zh.md` 跑一遍。
 
 ## 布宝工作台：聊天 | 任务栏分隔线可拖动 (guiapp/frontend)
 
@@ -3457,6 +3761,10 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   (`syncText`/`syncList`/`syncInt`/`syncTextAny`…). `bot_models.dart`
   re-exports it so existing imports keep working. Never read `json['x']`
   directly in model factories.
+- 布宝的板面（`features/bubao/`）：手机上那份**只读**的进度摘要（桌面端
+  推给 Hub，Hub 存一份并广播 `bubao_status`）。手机端**不插需求、不停
+  任务** —— 那是桌面端的活；云端活点进去是 Hub 侧那场会话（`/cloud/task`），
+  本地活在电脑上跑，手机上没有会话可跳，页面要说清楚。
 - Remote control (`features/remote/`): phone is an ACCOUNT-LEVEL controller —
   no `X-Machine-Id` header, so Hub `controller_machine_id=''` and
   `controllerIdentity` in `hub/internal/remotecontrol/service.go` resolves the
@@ -3776,6 +4084,69 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   admin console (writes `system_settings.hub_visibility`); the next
   heartbeat converges HubCenter and clears the lock.
 
+## 本地存储：直接用 SQLite，写入走事务 (hub + hubcenter)
+
+- **本地持久化直接落 SQLite**：hub 与 hubcenter 的本地库就是 SQLite
+  (`hub/internal/store/sqlite`、`hubcenter/internal/store/sqlite`)。新增
+  本地状态不要再造一层 JSON blob 塞进 `system_settings`：能用表就用表。
+  `llm_billing_ledger` 已经把每次结算的 request_id 落成
+  `PRIMARY KEY (tenant_id, request_id)`，点查走索引，不用再在注册表里
+  抄一份（注册表里那份占 88% 的体积：2000 条 = 1.8 MB / 共 2.0 MB）。
+- **读-改-写必须在一个事务里**：否则进程外的一个写者可以夹在读和写之间，
+  那一次写就丢了。设置行的读改写用
+  `MutateSetting(ctx, key, mutate)`（接口 `llmservice.SettingsRowMutator`，
+  sqlite 实现在 `repositories_stub.go`）：读当前值 → 改 → 写回 → 一次提交。
+  服务注册表 `llmservice.SaveRegistry` 走的就是这条路——token bank 的
+  grant 不会再被并发写覆盖。
+- **事务里不要干重活**：`mutate` 在事务内执行，必须短、不能再碰数据库。
+  服务注册表那 2 MB 的解析/序列化就在事务里（它得读到当前值才能合并
+  grant）：WAL 下读不受影响，但写锁会被占住约 100ms，能挪出去就挪出去。
+- 事务要**先拿写锁**（`BEGIN IMMEDIATE`）：延迟事务先读快照再写，遇上
+  别的写者已经提交会直接 SQLITE_BUSY_SNAPSHOT 失败；先拿锁就变成等
+  busy timeout。
+- 事务只挡住"读到的是当前值"这一类丢更新，挡不住"拿旧快照写回去"——
+  那种场景要另外收敛快照本身（见用量报表的 flush base）。
+
+
+### 大对象改成真表（用量报表 + 服务注册表）
+
+- **用量报表不再是一个 JSON blob**：42 MB 的 `llm_usage_reports_v1` 拆成
+  `llm_usage_report_entries` / `_sources` / `_provider_multipliers` /
+  `_provider_pricing` 四张业务表 + `llm_usage_report_imports` 迁移标记表
+  （`tenant_id` 进主键）。标量字段一律是真列；两个 counter map 落到
+  `_sources`（按 source_key 相加）；provider 倍数/价格各一张表，按完整元组
+  去重（主键含 REAL 列时用 UNIQUE 索引，不要用复合主键）。
+  - flush 改增量：pending 只覆盖哪几天就只读/重写哪几天
+    （`MergeLLMUsageReportDays` 在 `BEGIN IMMEDIATE` 里 SELECT→合并→
+    DELETE+INSERT），不再每 20 秒重写整份历史。
+  - 每用户合计改 SQL 聚合（只扫 `hour=-1` 的当日汇总行）；报表 handler 只加载
+    目标周期（当天 / 当月 dayPrefix），不再整库加载。
+  - 旧 blob 的导入在**一个事务**里完成（写行 + 删旧 settings 行），失败整体
+    回滚、blob 原样保留；标记表让导入幂等。启动时
+    `httpapi.MigrateLLMUsageReportsToTables` 必须先于任何 flush 执行——导入会
+    替换该租户的全部行，flush 先跑就会把刚落的用量冲掉。
+- **服务注册表也不再是一个 JSON blob**：`llm_service_registry` 里的
+  `grants` / `billing_reservations` / `billing_ledger` 三块拆成
+  `llm_service_grants` / `_grant_usage_events` / `_billing_reservations` /
+  `_billing_ledger` 四张表 + `llm_service_registry_imports` 标记表；文档只剩配置
+  （服务组、卡、绑定），`llmservice.SaveRegistry` 渲染文档时不再把那三块编进去。
+  - **扣款与幂等记录必须落在同一事务**（`SaveRegistry` → 仓储的
+    `MutateLLMServiceRegistry`）：文档、grants、reservations 和新增的账本条目
+    在一个 `BEGIN IMMEDIATE` 里落盘，中间崩了不会既多扣又丢账。账本条目
+    append-only：已存在的条目保留已存事实，重放的结算改写不了历史。
+  - token bank 的 grant 合并在**事务内**读当前行再合并（`mergeTokenBankGrants`），
+    进程外的写者挤不进读写之间。
+  - 账本默认整体加载进内存（`HasBillingRequest` 是纯内存判断）。只读配置的热
+    路径用 `llmservice.LoadServiceRegistry`（不加载账本）：它给 registry 挂一个
+    `ledgerLookup`，`HasBillingRequest` / `BillingLedgerEntryForRequest` 在内存
+    没命中时走这个 lookup 去表里点查，幂等判断照样成立。**不要**去掉这个
+    lookup——那会让重放的请求被二次扣费。token bank 那条路径（每 30 秒、每个
+    用户一次）已经切到这个加载器：账本一度占 hub CPU 的三分之一。
+  - 租户迁移/合并必须连行一起搬：`moveLLMServiceAssignments` 拆用户的 grant 行、
+    `copyLLMRegistryBase` 复制整租户的行、`mergeTenantLLMRegistrySetting` 合并
+    两边的行；只搬文档会丢余额。
+- **别把大对象再塞回 `system_settings`**：需要按字段查、按租户隔离、按时间
+  增删改的状态，一律建表；JSON 只留给配置这类小而整体读写的文档。
 ## Pinned messages 置顶消息 (hub + hubcenter + guiapp)
 
 - A notification can carry `pinned` / `pinned_forever` / `link_url` / `button_text`
@@ -6295,6 +6666,35 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   （分组与文案的纯函数）。复审期补的回归用例：阶段注记不当目的句、同一句话的两轮
   不被合并（`repeated` 短路已删）、顾问按工具名判定、结果行窗口优先于请求窗口、
   下一轮开始时上一轮自动折叠、git_diff 不计入修改文件数。
+
+## 定时任务（scheduled task）的恢复状态：自治 owner 不能等人回答 (guiapp, 2026-12-09)
+
+布宝工作台的定时任务每 10 分钟触发一次，自 2026-12-08 19:15 关程序起每一次都
+`recovery_checkpoint_failed`，Hub 把
+「Unable to safely persist tool progress; automatic execution stopped.」当结果
+发成通知/邮件。根因不是模型或工具，而是**恢复槽位把自治轮次锁死了**：
+
+- 关程序时 `snapshotInterruptedSessionsForShutdown` 给仍在跑的
+  `scheduled_task` 会话写了 `app_exit` 未完成任务槽（`recovery_slots` 里还排着
+  更早的 crash 槽）。
+- 后台轮次按设计**不自动 resume** 槽位（`applyAppExitAutoResumeDecision` 的
+  `msg.IsBackground`），`maybeReturnUnfinishedSlotHint` 也不给后台轮次出卡片；
+  而 `scheduled_task` 是系统合成 owner，**根本没有界面能回答**这个「继续/忽略」。
+- 于是每次触发的第一个工具批次写 pre-tool checkpoint 时，
+  `PersistInFlightCheckpoint` 以 `ErrInFlightCheckpointRunConflict`
+  （`pending_slot=…`）拒绝，内核按安全策略 `HardExit` —— 槽位永远没人清，
+  定时任务永远跑不起来。hard kill 留下的 in-flight marker 同理会以
+  `checkpoint_run … owner_run …` 拒绝。
+
+修法：`prepareIMMessagePreflight` 在读取槽位前调用
+`retireScheduledOwnerRecoveryState`（`guiapp/im_inflight_recovery.go`），对
+`isScheduledTaskConversationOwner` 的 owner 清掉 in-flight marker **和全部排队
+槽位**（`DismissUnfinishedSlot(userID, "")`）并同步 flush。对话历史不动，只退役
+那个没人能回答的恢复入口；交互会话的槽位不受影响（用户仍要保留 resume/dismiss
+选择）。定时任务没有「续跑上一次」的语义 —— 每次触发都是一条新指令。
+- 测试：`guiapp/scheduled_recovery_state_test.go`（pending slot 先复现拒绝 →
+  preflight 之后新 run 的 checkpoint 通过；stale marker 同理；desktopUser 的槽位
+  不被误清）。
 
 ## 会话过程块与编码轨迹：目标 → 思考 → 工具 → 汇总 (guiapp/frontend)
 

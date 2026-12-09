@@ -120,7 +120,7 @@ func NewRouter(
 	var userReferralRepo store.UserReferralRepository
 	if hubDB != nil && identity != nil && tenantRepo != nil {
 		userReferralRepo = storesqlite.NewUserReferralRepository(hubDB, hubDB)
-		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubDB)}
+		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubDB), reports: storesqlite.NewLLMUsageReportRepository(hubDB, hubDB)}
 	}
 	if identity != nil {
 		userLookup = identity.UsersRepo()
@@ -1038,6 +1038,8 @@ func NewRouter(
 	mux.HandleFunc("GET /api/mobile/entitlements/caps", MobileEntitlementsCapsHandler(identity, system, securitySvc))
 	mux.HandleFunc("PUT /api/mobile/entitlements/caps", MobileEntitlementsCapsHandler(identity, system, securitySvc))
 	mux.HandleFunc("GET /api/mobile/realtime", MobileRealtimeHandler(identity))
+	// 布宝的板面摘要：手机上看布宝在跑什么（只读）。
+	mux.HandleFunc("GET /api/mobile/bubao/status", MobileBubaoStatusHandler(identity))
 	// Mobile push: device registry + offline pending completion sync (+ optional webhook/FCM).
 	mux.HandleFunc("GET /api/mobile/push/devices", MobilePushDevicesHandler(identity))
 	mux.HandleFunc("POST /api/mobile/push/devices", MobilePushDevicesHandler(identity))

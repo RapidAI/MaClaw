@@ -8,7 +8,7 @@ import { DialogProvider } from '../components/CustomDialog'
 import { SidebarTaskManagement } from '../components/layout/SidebarTaskManagement'
 import { BubaoWorkbenchHost } from '../components/layout/BubaoWorkbenchHost'
 import { EVENT_OPEN_BUBAO_WORKBENCH } from '../constants/events'
-import { applyStewardReport, applyStewardTaskStatus, attachStewardProjectPath, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
+import { applyStewardReport, applyStewardTaskStatus, attachStewardProjectPath, attachStewardTaskGroup, attachStewardTaskModel, commitStewardPlan, type StewardFile, type StewardPlan } from '../components/layout/bubaoSteward'
 import { appendBubaoChatMessage } from '../components/layout/bubaoChat'
 import { bumpBubaoUnread } from '../components/layout/bubaoUnread'
 import { AssistantTitleBar } from '../components/ai/AssistantTitleBar'
@@ -53,7 +53,18 @@ const previewPet = new URLSearchParams(window.location.search).get('pet') || 'pe
  * preview only needs the shape, not the backend. */
 function seedPreviewBoard() {
     const now = Date.now();
-    const seeds: Array<{ plan: StewardPlan; path?: string; status?: string; ago: number; files?: StewardFile[] }> = [
+    // The model / grouping fields are optional: a seed without them is a
+    // plain whole assignment, a seed with a group is one piece of a bigger
+    // assignment (the board folds the pieces into one card).
+    const seeds: Array<{
+        plan: StewardPlan;
+        path?: string;
+        status?: string;
+        ago: number;
+        files?: StewardFile[];
+        model?: { provider: string; model: string; providerRequested?: string; modelRequested?: string; fellBack?: boolean; reason?: string };
+        group?: { name: string; deliverable?: string };
+    }> = [
         {
             plan: {
                 kind: 'create_task', needsConfirm: false, goal: '把知识库同步脚本跑一遍，确认新增的验证用例都通过',
@@ -100,6 +111,45 @@ function seedPreviewBoard() {
             },
             path: 'D:/work/tasks/gui', status: '已完成', ago: 26 * 60 * 60 * 1000,
         },
+        {
+            // 一件交待拆出来的两件：板面归到同一张卡，每件一行，各带产出物。
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把发布会内容整理成 12 页 PPT',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '发布会 PPT',
+            },
+            path: 'D:/work/tasks/launch', status: '进行中', ago: 30 * 60 * 1000,
+            group: { name: '发布会物料', deliverable: 'PPT' },
+            model: { provider: '本地 Ollama', model: 'qwen3-coder' },
+        },
+        {
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '做一张发布会主视觉海报',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '发布会海报',
+            },
+            path: 'D:/work/tasks/launch', status: '待处理', ago: 40 * 60 * 1000,
+            group: { name: '发布会物料', deliverable: '海报' },
+        },
+        {
+            // 一个模型名很长的行：模型名要能省略，行不能被撑开。
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把上个月的代码变更逐条说出来',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '代码变更复盘',
+            },
+            path: 'D:/work/tasks/review', status: '进行中', ago: 50 * 60 * 1000,
+            model: { provider: '本地 Ollama', model: 'deepseek-r1-distill-qwen-32b' },
+        },
+        {
+            // 挑的模型当时不可用：板面要说出它实际跑在哪儿、回落了。
+            plan: {
+                kind: 'create_task', needsConfirm: false, goal: '把上周的工时汇总成周报',
+                hostAuthored: false, reply: '', mode: 'coding_dev', location: '', place: 'local', name: '周报汇总',
+            },
+            path: 'D:/work/tasks/report', status: '进行中', ago: 15 * 60 * 1000,
+            model: {
+                provider: '官方服务', model: 'auto', providerRequested: '本地 Ollama', modelRequested: 'deepseek-r1',
+                fellBack: true, reason: '没有找到可用的服务商',
+            },
+        },
     ];
     for (const seed of seeds) {
         const result = commitStewardPlan(seed.plan, { confirmed: true, files: seed.files ?? [] });
@@ -112,6 +162,20 @@ function seedPreviewBoard() {
         task.recency = now - seed.ago;
         if (seed.path) attachStewardProjectPath(task.id, seed.path);
         if (seed.status) applyStewardTaskStatus(task.id, seed.status);
+        // The model / group helpers rewrite the row by id, so they run
+        // after the path/status helpers (those replace the row too).
+        if (seed.model) {
+            attachStewardTaskModel(
+                task.id,
+                seed.model.provider,
+                seed.model.model,
+                seed.model.providerRequested,
+                seed.model.modelRequested,
+                seed.model.fellBack,
+                seed.model.reason,
+            );
+        }
+        if (seed.group) attachStewardTaskGroup(task.id, seed.group.name, seed.group.deliverable);
     }
 }
 

@@ -117,6 +117,7 @@ func NewStore(p *Provider) *store.Store {
 		WorkflowRepo:     &workflowRepo{db: p.Write, readDB: p.Read},
 		LLMPromptCache:   &llmPromptCacheRepo{db: p.Write, readDB: p.Read, batch: p.batch},
 		LLMUsage:         NewLLMUsageRepository(p.Write, p.Read),
+		LLMUsageReports:  NewLLMUsageReportRepository(p.Write, p.Read),
 		LLMBillingLedger: NewLLMBillingLedgerRepository(p.Write, p.Read),
 		KnowledgeShares:  &knowledgeShareRepo{db: p.Write, readDB: p.Read, batch: p.batch},
 		DigitalAssets:    &digitalAssetRepo{db: p.Write, readDB: p.Read, batch: p.batch},
@@ -368,6 +369,15 @@ func (r *systemRepo) Set(ctx context.Context, key, valueJSON string) error {
 	return err
 }
 
+// LLMServiceRegistryRepository returns the repository that stores the service
+// registry as rows.
+//
+// The registry travels with the settings repository because that is the only
+// dependency the registry code receives.
+func (r *systemRepo) LLMServiceRegistryRepository() store.LLMServiceRegistryRepository {
+	return NewLLMServiceRegistryRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string
@@ -378,6 +388,100 @@ func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 		return "", err
 	}
 	return value, nil
+}
+
+// beginImmediate starts a write transaction on the connection. The write
+// lock is taken up front, so the read inside the transaction sees the row as
+// it is stored and a concurrent writer waits instead of failing the
+// transaction with SQLITE_BUSY_SNAPSHOT. A hub whose busy timeout is zero
+// would fail on the first attempt, so a locked database is retried.
+func beginImmediate(ctx context.Context, conn *sql.Conn) error {
+	const attempts = 6
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err == nil {
+			return nil
+		}
+		if !isSQLiteBusyError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return err
+}
+
+// isSQLiteBusyError reports whether the error means the database was locked
+// by another writer.
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "is busy")
+}
+
+// MutateSetting reads the current value of a settings row, hands it to
+// mutate, and stores the returned value. The read and the write share one
+// transaction, so a writer outside this process cannot store a value between
+// them and have that value dropped by the write.
+//
+// The transaction takes the write lock up front (BEGIN IMMEDIATE). A deferred
+// transaction would read a snapshot and then fail with SQLITE_BUSY_SNAPSHOT
+// when another writer committed in between; taking the lock first turns that
+// race into a wait for the busy timeout instead of a failed write.
+//
+// The mutation runs while the transaction is open: it must stay short and
+// must not use the database itself.
+func (r *systemRepo) MutateSetting(ctx context.Context, key string, mutate func(current string) (string, error)) (string, error) {
+	if r == nil || r.db == nil {
+		return "", errors.New("settings repository is not available")
+	}
+	if mutate == nil {
+		return "", errors.New("settings mutation is not available")
+	}
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := beginImmediate(ctx, conn); err != nil {
+		return "", err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+	var current string
+	err = conn.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key).Scan(&current)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	next, err := mutate(current)
+	if err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO system_settings (key, value_json, updated_at)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key,
+		next,
+		time.Now().Format(time.RFC3339),
+	); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return "", err
+	}
+	committed = true
+	return next, nil
 }
 
 func (r *adminAuditRepo) Create(ctx context.Context, log *store.AdminAuditLog) error {

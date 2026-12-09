@@ -17,6 +17,7 @@ import { visibleTaskRows } from "../ai/codingTaskMode";
 import { listedTaskTitle } from "../ai/describeTaskTitle";
 import { normalizeProjectSessionPath } from "../ai/aiAssistantPanelSessionUtils";
 import { taskStatusBucketFor } from "./SidebarTaskManagement";
+import { normalizeTaskPathKey } from "./bubaoTaskActions";
 import {
     catalogTaskLooksCancelled,
     catalogTaskLooksFailed,
@@ -199,6 +200,8 @@ export interface BubaoTaskRecord {
     projectPath: string;
     /** 最后一次动静，epoch 毫秒；读不到就是 0。 */
     recency: number;
+    /** 清单这一行的标签：认得出远端任务（删法不一样）。 */
+    tags: string[];
 }
 
 /** A task row without a name still points at a directory: name it after
@@ -264,11 +267,23 @@ export function bubaoTaskRecords(
                 status: bubaoCatalogStatus(row, livePaths || []),
                 projectPath,
                 recency: Date.parse(row.last_activity || '') || 0,
+                tags: Array.isArray(row.tags) ? row.tags.map((tag) => String(tag || '')) : [],
             };
         })
         .filter((record) => record.name || record.projectPath);
     records.sort((a, b) => b.recency - a.recency);
-    return records;
+    // 同一个目录就是同一件事：清单里偶尔有两行指着同一个任务目录，
+    // 板面只列一行（最近动过的那一行），免得两行抢同一个动作。
+    // 路径的比较键和删除范围那套是同一个（normalizeTaskPathKey）：两边
+    // 认的不是同一个目录，就会既漏翻又翻错。
+    const seen = new Set<string>();
+    return records.filter((record) => {
+        const key = normalizeTaskPathKey(record.projectPath);
+        if (!key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
 }
 
 /**

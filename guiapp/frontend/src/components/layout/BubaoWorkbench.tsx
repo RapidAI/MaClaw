@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { BubaoAnalyzeIntent, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -35,9 +35,13 @@ import { BubaoTitlePet } from "./BubaoTitlePet";
 import {
     applyStewardRoute,
     applyStewardTaskStatus,
+    bubaoConnectorBarText,
+    bubaoConnectorMatches,
     attachStewardMBotRun,
     attachStewardProjectPath,
     attachStewardScheduleId,
+    attachStewardTaskGroup,
+    attachStewardTaskModel,
     catalogTaskLooksCancelled,
     catalogTaskLooksFinished,
     chooseStewardMBotReply,
@@ -76,10 +80,16 @@ import {
     stewardCensusQuestion,
     stewardCensusReply,
     stewardCensusUnavailableReply,
+    stewardBreakdownQuestion,
+    stewardBreakdownReply,
+    stewardConnectorHint,
+    stewardBreakdownStartedReply,
+    stewardPiecePrompt,
     statusListTopic,
     stewardTaskListReply,
     stewardListUnavailableReply,
     type StewardStatusResolution,
+    type StewardSubtask,
     stewardRouteIsEligible,
     stewardRouteNeedsAnswer,
     stewardRouteQuestionText,
@@ -89,8 +99,10 @@ import {
     subscribeStewardReports,
     subscribeStewardTasks,
     takeStewardReports,
+    type BubaoConnector,
     type BubaoProfileRef,
     type BubaoProviderRef,
+    type BubaoTaskModelOption,
     type StewardFile,
     type StewardPlan,
     type StewardRoute,
@@ -109,11 +121,16 @@ import {
     getBubaoArchivedCount,
     getBubaoChatCleared,
     getBubaoChatMessages,
+    getBubaoChatThreads,
+    getBubaoChatThread,
+    getBubaoThreadMessages,
     getBubaoUserPromptRows,
+    setBubaoChatThread,
     subscribeBubaoChat,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
     bubaoChatSignature,
+    bubaoTaskKeyForPath,
 } from "./bubaoChat";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
@@ -223,6 +240,12 @@ interface Props {
     profile?: BubaoProfileRef | null;
     providers?: BubaoProviderRef[];
     availability?: string;
+    /** The providers a task may run on. Empty = the picker offers nothing
+     * and every task follows the assistant default. */
+    taskProviders?: BubaoTaskModelOption[];
+    /** 这台机器能接的连接器。空 = 还没装 —— 工作台会直说，
+     * 不假装有，也不假装没有。 */
+    connectors?: BubaoConnector[];
     /** 聊天字体设置：与 agent 轨迹同一份（12–24 的字号 + 会话字体）。
      * 整个工作台按字号缩放；聊天正文（气泡/历史/确认问句）再取会话字形。
      * 缺省 14 与 agent 面板一致。 */
@@ -266,6 +289,8 @@ export function BubaoWorkbench({
     profile,
     providers = [],
     availability = "",
+    taskProviders = [],
+    connectors = [],
     chatFontSize = 14,
     chatFontFamily = "system",
     theme: themeProp,
@@ -284,6 +309,10 @@ export function BubaoWorkbench({
     // 聊天消息在模块级 store（bubaoChat.ts）：cover 切走任务 tab 时整体卸载，
     // 组件本地的 useState 会跟着丢，模块级状态不会 —— 切回来聊天还在。
     const chatMessages = useSyncExternalStore(subscribeBubaoChat, getBubaoChatMessages, getBubaoChatMessages);
+    // 按任务分道：显示哪几条由线程决定，存档与贴底逻辑照旧。
+    const threadMessages = useSyncExternalStore(subscribeBubaoChat, getBubaoThreadMessages, getBubaoThreadMessages);
+    const chatThreads = useSyncExternalStore(subscribeBubaoChat, getBubaoChatThreads, getBubaoChatThreads);
+    const chatThread = useSyncExternalStore(subscribeBubaoChat, getBubaoChatThread, getBubaoChatThread);
     const archivedCount = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedCount, getBubaoArchivedCount);
     const chatCleared = useSyncExternalStore(subscribeBubaoChat, getBubaoChatCleared, getBubaoChatCleared);
     const [historyOpen, setHistoryOpen] = useState(false);
@@ -293,6 +322,15 @@ export function BubaoWorkbench({
     const [working, setWorking] = useState(false);
     const [effects, setEffects] = useState<string[]>([]);
     const [voiceOn, setVoiceOn] = useState(() => loadBubaoVoiceReadback());
+    /** The running task the next sentence is aimed at. Empty = normal turn. */
+    const [supplementTarget, setSupplementTarget] = useState<StewardTask | null>(null);
+    /** 这件活挑的模型。空 = 跟随布宝设置里那套默认。
+     *  挑只对**下一件**活生效 —— 已经在跑的活不换模型。 */
+    const [modelPick, setModelPick] = useState<{ provider: string; model: string }>({ provider: "", model: "" });
+    /** 模型选择器开没开。 */
+    const [modelPickOpen, setModelPickOpen] = useState(false);
+    /** The bubble that is waiting for its task key. */
+    const lastUserBubbleRef = useRef(0);
     const draftRef = useRef<HTMLTextAreaElement>(null);
     const logRef = useRef<HTMLDivElement>(null);
     const cancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -589,6 +627,24 @@ export function BubaoWorkbench({
     // the floating desktop pet (and the cover attribute tests read).
     const titleSkin = (savedPet?.skin || "").trim() || "ragdoll";
     const model = resolveBubaoModel(profile, providers, availability);
+    // 这件活挑的模型：只对下一件活生效。没挑 = 跟随布宝设置里的默认。
+    const modelPickLabel = modelPick.provider
+        ? `${modelPick.provider}${modelPick.model ? ` · ${modelPick.model}` : ""}`
+        : "";
+    const modelPickModels = taskProviders.find((option) => option.name === modelPick.provider)?.models || [];
+
+    /** 换服务商：模型跟着换成那个服务商能用的第一个。 */
+    function pickModelProvider(name: string) {
+        if (!name) {
+            setModelPick({ provider: "", model: "" });
+            return;
+        }
+        const models = taskProviders.find((option) => option.name === name)?.models || [];
+        setModelPick({
+            provider: name,
+            model: models.includes(modelPick.model) ? modelPick.model : (models[0] || ""),
+        });
+    }
     const title = localizeText(lang, "Bubao workbench", "布宝工作台", "布寶工作台");
     // 聊天正文的字形取设置里选的会话字体（agent 轨迹同一份选择）。
     const chatFace = resolveAssistantFont("conversation", chatFontFamily);
@@ -657,17 +713,18 @@ export function BubaoWorkbench({
     }, []);
     useEffect(() => {
         const log = logRef.current;
-        if (!log || chatMessages.length === 0) return;
+        if (!log || threadMessages.length === 0) return;
         // 新消息**按 id 数**，不按条数：活窗口有上限（40 条），满了以后条数
         // 不再涨（旧的滚进归档），按条数数就永远数不到新来的 —— 读者上翻
         // 着看历史，底下的新汇报就永远没有提示。
-        const fresh = chatMessages.filter((bubble) => bubble.id > seenIdsRef.current).length;
+        // 数新消息按线程数：别的线上刚来的消息不是这一线的「下面有新东西」。
+        const fresh = threadMessages.filter((bubble) => bubble.id > seenIdsRef.current).length;
         // 气泡数没变、内容却变了（汇报补了结论、模型换了措辞）：下面还是有
         // 新东西，只是长在已经存在的那条上。
-        const sig = bubaoChatSignature(chatMessages);
+        const sig = bubaoChatSignature(threadMessages);
         const changed = sig !== sigRef.current;
         sigRef.current = sig;
-        for (const bubble of chatMessages) {
+        for (const bubble of threadMessages) {
             if (bubble.id > seenIdsRef.current) seenIdsRef.current = bubble.id;
         }
         if (forceFollowRef.current || stickRef.current) {
@@ -689,7 +746,7 @@ export function BubaoWorkbench({
             setUnreadBelow(next);
         }
         forceFollowRef.current = false;
-    }, [chatMessages]);
+    }, [threadMessages]);
 
     // Voice-readback mirror: the announce effect must read the CURRENT switch,
     // not the one captured when the effect bound.
@@ -744,6 +801,8 @@ export function BubaoWorkbench({
     // 水合回来的历史（fromArchive）不播：程序刚打开时盖子先挂载、存档后到，
     // 上面的指针初始化吃不到它们 —— 靠标记跳过，才守得住「只念新到的」。
     useEffect(() => {
+        // 语音走全量，不走线程：布宝的声音是布宝的声音，不是某条线的。
+        // 分道只管眼睛看到哪几条 —— 别的线上刚来的那一句，用户照样听得见。
         for (const bubble of chatMessages) {
             if (bubble.composing) continue;
             if (bubble.fromArchive) continue;
@@ -1087,7 +1146,223 @@ export function BubaoWorkbench({
         return "";
     }
 
+    /**
+     * 把一句话交给一件已经交待出去的活。
+     *
+     * 它在跑 → 插进去（当前轮接着干，不重启、不换 run）；它不在跑 →
+     * 照旧发命令（那是新的一轮）。
+     *
+     * 这条分界线是文章里最值钱的一条：任务进行中随时加需求、改方向。
+     * 插不进去要说清楚是哪一种失败 —— 「没插进去」和「没送达」不是
+     * 一回事，用户要知道自己那句话去了哪儿。
+     */
+    async function sendTaskInstruction(victim: StewardTask, text: string) {
+        const body = text.trim();
+        if (!body) return;
+        const name = victim.name || victim.goal || "";
+        // 在跑的那一件：先试插需求。
+        if (victim.status === "进行中" && victim.projectPath) {
+            try {
+                const outcome = await BubaoSteerTask(victim.projectPath, body);
+                if (outcome?.accepted) {
+                    // 插进去了就说插进去了 —— 点名那件活，不说"已收到"。
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        `I handed "${name}" your addition. It keeps working on it.`,
+                        `我把「${name}」的新要求递过去了，它接着干。`,
+                        `我把「${name}」的新要求遞過去了，它接著幹。`,
+                    ));
+                    return;
+                }
+                // 没插进去：这一轮已经收不到新的调整了。
+                appendBubaoChatMessage("assistant", localizeText(
+                    lang,
+                    `"${name}" has already closed its round, so your addition did not go in. Say it again and it starts a new round.`,
+                    `「${name}」这一轮已经收不到了，你那句话没能递进去，再说一遍它就新开一轮。`,
+                    `「${name}」這一轮已經收不到了，你那句話沒能遞進去，再說一遍它就新開一輪。`,
+                ));
+                return;
+            } catch {
+                // 插需求这条路走不通（任务其实没在跑）：退回发命令。
+                // 命令那条路自己会说话，它没送达时也有话说。
+            }
+        }
+        try {
+            await BubaoSendTaskCommand(victim.projectPath, body);
+        } catch {
+            // The row keeps its own status (no row was invented); say
+            // plainly that the command did not land.
+            appendBubaoChatMessage("assistant", localizeText(
+                lang,
+                "The command did not reach the task. Try again shortly.",
+                "这条命令没有送达到任务，稍后再试一次。",
+                "這條命令沒有送達到任務，稍後再試一次。",
+            ));
+        }
+    }
+
+    /** 这条用户话属于哪件活。路径是建任务时给的，所以拿到路径再回填。 */
+    function tagUserBubble(path: string) {
+        const id = lastUserBubbleRef.current;
+        const key = bubaoTaskKeyForPath(path);
+        if (!id || !key) return;
+        updateBubaoChatMessage(id, "", { taskKey: key });
+        lastUserBubbleRef.current = 0;
+    }
+
+    /** 只看这件活的那条线。点行本身是「打开任务」（会把盖子收掉），
+     * 这一条是「回到那句话」—— 不离开工作台。 */
+    function focusThread(task: StewardTask) {
+        const key = bubaoTaskKeyForPath(task.projectPath || "");
+        if (!key) return;
+        switchThread(key);
+    }
+
+    /** 切到某条线（空 = 全部）。切过去就落到那条线的最后一条。 */
+    function switchThread(key: string) {
+        setBubaoChatThread(key);
+        // 切线要落到那条线的最后一条 —— 这正是「回来找不到刚才聊到哪了」
+        // 的解法：点哪条线，就回到哪条线的话尾。
+        forceFollowRef.current = true;
+        stickRef.current = true;
+        setUnreadBelow({ count: 0, updated: false });
+        unreadRef.current = { count: 0, updated: false };
+    }
+
+    /**
+     * 补充一句给正在跑的那件活。
+     *
+     * 输入框里有话就直接递过去；没有就先把输入框标成「正在给这件活
+     * 补充」，下一句按补充处理。用户不该被要求先想好两段话。
+     */
+    async function supplementTask(task: StewardTask) {
+        const body = draft.trim();
+        if (!body) {
+            setSupplementTarget(task);
+            draftRef.current?.focus({ preventScroll: true });
+            return;
+        }
+        setDraft("");
+        await sendTaskInstruction(task, body);
+    }
+
+    /**
+     * 建一个任务。
+     *
+     * 挑了模型就走带选项的那条路；没挑的活还是原来那个调用形状 —— 那条
+     * 形状有测试钉着，不能为了统一而改它。
+     */
+    async function createTaskForPlan(
+        plan: StewardPlan,
+        name: string,
+        prompt: string,
+        attachments: string[],
+    ) {
+        const routed = plan.place !== "local" || plan.location !== "";
+        const withModel = !!(modelPick.provider || modelPick.model);
+        if (routed || withModel) {
+            return await BubaoCreateRoutedTask({
+                name,
+                prompt,
+                mode: plan.mode,
+                location: plan.place === "cloud" ? "cloud" : plan.place === "remote" ? "remote_device" : "local",
+                grant_id: plan.remoteGrantId || "",
+                cloud_agent_id: plan.cloudAgentId || "",
+                attachments,
+                provider: modelPick.provider,
+                model: modelPick.model,
+            });
+        }
+        return await BubaoCreateTask(name, prompt, plan.mode, "", plan.location);
+    }
+
+    /**
+     * 问后端：这件交待要拆成几件。拆不出来就是一件 —— 原样建一个任务，
+     * 和以前一样。问句不拆，操作者说别拆也不拆（后端那两把关）。
+     */
+    async function breakdownPieces(plan: StewardPlan, files: StewardFile[]): Promise<StewardSubtask[]> {
+        try {
+            const outcome = await BubaoBreakdown({
+                user_text: plan.goal,
+                goal: plan.goal,
+                name: plan.name,
+                lang: lang || "",
+                files: files.map((file) => file.name),
+                intent: plan.kind,
+            });
+            const pieces = Array.isArray(outcome?.subtasks) ? outcome.subtasks : [];
+            return pieces
+                .map((piece) => ({
+                    name: String(piece?.name || "").trim(),
+                    goal: String(piece?.goal || "").trim(),
+                    deliverable: String(piece?.deliverable || "").trim() || undefined,
+                    parallel: piece?.parallel === true,
+                }))
+                .filter((piece) => piece.name !== "" && piece.goal !== "");
+        } catch {
+            // 拆不出来不是错：这件活还是一件活。
+            return [];
+        }
+    }
+
+    /**
+     * 拆出来的每一件各自建一个任务：各自有板面行、各自被盯着、各自汇报。
+     *
+     * 共享的那份事实（原始交待 + 附件）跟着每一件走 —— 让任务自己去产出，
+     * 布宝只负责盯与汇报，不自己拼素材。
+     */
+    async function createBreakdownTasks(plan: StewardPlan, pieces: StewardSubtask[], files: StewardFile[]) {
+        const assignment = (plan.name || plan.goal || "").trim();
+        const attachments = files
+            .map((file) => (file.path || "").trim())
+            .filter((path) => path !== "");
+        let started = 0;
+        for (const piece of pieces) {
+            const piecePlan: StewardPlan = {
+                ...plan,
+                name: piece.name,
+                goal: piece.goal,
+                needsConfirm: false,
+                subtasks: undefined,
+            };
+            const { task } = commitStewardPlan(piecePlan, { confirmed: true, files });
+            if (!task) continue;
+            const prompt = stewardCreatePrompt(
+                // 共享的那份事实是**用户原话**（goal），不是板面行上的短名 ——
+                // 这一件要知道自己属于哪件事。
+                stewardPiecePrompt(piece, plan.goal || assignment, lang),
+                files,
+                lang,
+            );
+            try {
+                const view = await createTaskForPlan(plan, piece.name, prompt, attachments);
+                const path = String(view?.project_path || "");
+                if (path) {
+                    attachStewardProjectPath(task.id, path);
+                    // 这一条用户话属于这件活：分道靠它。
+                    tagUserBubble(path);
+                }
+                attachStewardTaskGroup(task.id, assignment, piece.deliverable);
+                if (view?.failed) {
+                    applyStewardTaskStatus(task.id, "需要处理");
+                } else {
+                    started += 1;
+                }
+            } catch {
+                // 这一件没建起来：它自己的行说「需要处理」，别的件照跑。
+                applyStewardTaskStatus(task.id, "需要处理");
+            }
+        }
+        appendBubaoChatMessage("assistant", stewardBreakdownStartedReply(assignment, started, lang));
+    }
+
     async function finish(plan: StewardPlan, files: StewardFile[]) {
+        // 拆出来的每一件各自建一个任务。确认之后 finish 再进来时，
+        // plan.subtasks 已经在里面了 —— 拆解只发生一次。
+        if (plan.subtasks && plan.subtasks.length >= 2) {
+            await createBreakdownTasks(plan, plan.subtasks, files);
+            return;
+        }
         const result = commitStewardPlan(plan, { confirmed: true, files });
         logBubaoWorkbench("commit", {
             kind: plan.kind,
@@ -1160,6 +1435,10 @@ export function BubaoWorkbench({
         if (result.effects.includes("command")) {
             const victim = latestStewardTaskWithPath();
             if (victim?.projectPath) {
+                // 「发命令 X」是开新一轮的活，不改这个契约。插需求是另一件事：
+                // 它有自己的手势（板面的「补充需求」与输入区的目标条），
+                // 用户明说「补充」才走插需求那条路。
+                tagUserBubble(victim.projectPath);
                 try {
                     await BubaoSendTaskCommand(victim.projectPath, plan.goal);
                 } catch {
@@ -1293,20 +1572,24 @@ export function BubaoWorkbench({
                     }
                     return;
                 }
-                const routed = plan.place !== "local" || plan.location !== "";
-                const view = routed
-                    ? await BubaoCreateRoutedTask({
-                        name: plan.name,
-                        prompt,
-                        mode: plan.mode,
-                        location: plan.place === "cloud" ? "cloud" : plan.place === "remote" ? "remote_device" : "local",
-                        grant_id: plan.remoteGrantId || "",
-                        cloud_agent_id: plan.cloudAgentId || "",
-                        attachments,
-                    })
-                    : await BubaoCreateTask(plan.name, prompt, plan.mode, "", plan.location);
+                const view = await createTaskForPlan(plan, plan.name, prompt, attachments);
                 const path = String(view?.project_path || "");
-                if (path) attachStewardProjectPath(task.id, path);
+                if (path) {
+                    attachStewardProjectPath(task.id, path);
+                    // 这条用户话属于这件活：分道靠它。
+                    tagUserBubble(path);
+                }
+                // 板面要显示这件活真的跑在哪个模型上。挑的那个没赶上时也得
+                // 说清 —— 不许让「回落」看起来像「照办了」。
+                attachStewardTaskModel(
+                    task.id,
+                    String(view?.provider || ""),
+                    String(view?.model || ""),
+                    String(view?.provider_requested || ""),
+                    String(view?.model_requested || ""),
+                    view?.model_fell_back === true,
+                    String(view?.model_fell_back_reason || ""),
+                );
                 if (view?.failed) {
                     applyStewardTaskStatus(task.id, "需要处理");
                 } else if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
@@ -1399,7 +1682,9 @@ export function BubaoWorkbench({
                 // -1 is the scheduler's every-day sentinel, same as the schedule panel.
                 const id = await CreateScheduledTask(
                     plan.name,
-                    plan.goal,
+                    // A daily digest runs its own wording: the operator's
+                    // words say "every day", not what to summarize.
+                    plan.scheduleAction || plan.goal,
                     hasClock ? (plan.hour as number) : 0,
                     hasClock ? (plan.minute as number) : 0,
                     -1,
@@ -1643,6 +1928,25 @@ export function BubaoWorkbench({
         // （DesktopBotWorkspace.send(preset) 同款契约 —— preset 不清字段）。
         const files = voice ? [] : attached.slice();
         if (!text.trim() && files.length === 0) return;
+        // 这一句是补充给某件在跑的活的：不走意图分析，直接递过去。
+        // 意图分析会把「顺便把海报也做出来」读成一句新活 —— 那正是
+        // 2026-12-08「问句被当新活开出来」那类事故的同一形状。
+        if (supplementTarget) {
+            const target = supplementTarget;
+            setSupplementTarget(null);
+            if (!voice) {
+                setDraft("");
+                setAttached([]);
+            }
+            const bubbleId = appendBubaoChatMessage("user", text);
+            if (target.projectPath) {
+                updateBubaoChatMessage(bubbleId, "", { taskKey: bubaoTaskKeyForPath(target.projectPath) });
+            }
+            forceFollowRef.current = true;
+            await sendTaskInstruction(target, text);
+            resetHistoryBrowsing();
+            return;
+        }
         busyRef.current = true;
         const turn = ++turnSeqRef.current;
         const resumeTargets = resumeUtterance(text)
@@ -1670,7 +1974,11 @@ export function BubaoWorkbench({
         // 纯附件发送（文本为空）不落用户气泡：空的 <p> 在主面板和归档对话框
         // 里都只是一条空行；应答自己会点名附件（stewardFirstReply 的
         // attachmentOnly 分支），轮次不缺头部。召回列表本来也跳过空行。
-        if (text.trim()) appendBubaoChatMessage("user", text);
+        if (text.trim()) {
+            // 这条用户话属于哪件活，要等活建好才知道（路径是建任务时给的）。
+            // 先把 id 记下来，拿到路径再回填 —— 分道靠的是 taskKey。
+            lastUserBubbleRef.current = appendBubaoChatMessage("user", text);
+        }
         // 附件随行记进会话级召回历史（文字的召回源就是聊天行本身）。
         rememberBubaoInputEntry(text, files);
         // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
@@ -1773,6 +2081,38 @@ export function BubaoWorkbench({
                 setPending(finalPlan);
                 setEffects([]);
                 return;
+            }
+            // 拆解：一句交待可能要拆成几件。拆法先摆给操作者看，认可了才
+            // 逐件建任务 —— 拆解不是布宝自己说了算。
+            if (finalPlan.kind === "create_task" && !finalPlan.subtasks?.length) {
+                const pieces = await breakdownPieces(finalPlan, finalFiles);
+                if (pieces.length >= 2) {
+                    const assignment = (finalPlan.name || finalPlan.goal || "").trim();
+                    const gatePlan: StewardPlan = {
+                        ...finalPlan,
+                        needsConfirm: true,
+                        subtasks: pieces,
+                        reply: stewardBreakdownReply(assignment, pieces, lang),
+                        confirmQuestion: stewardBreakdownQuestion(assignment, pieces, lang),
+                    };
+                    updateBubaoChatMessage(replyId, gatePlan.reply, { composing: false });
+                    keepWorking = true;
+                    pendingRef.current = gatePlan;
+                    pendingFilesRef.current = finalFiles;
+                    setPending(gatePlan);
+                    setEffects([]);
+                    return;
+                }
+            }
+            // 这件事能拿哪个连接器接：布宝把它点出来。命中才说 ——
+            // 每一句都报一遍清单就成了噪音。
+            if (finalPlan.kind === "create_task" && finalPlan.place === "local") {
+                const hint = stewardConnectorHint(
+                    finalPlan.name,
+                    bubaoConnectorMatches(text, connectors),
+                    lang,
+                );
+                if (hint) appendBubaoChatMessage("assistant", hint);
             }
             await finish(finalPlan, finalFiles);
         } finally {
@@ -2015,6 +2355,10 @@ export function BubaoWorkbench({
         <div
             className="bubao-cover"
             data-testid="bubao-cover"
+            // 面板整窗最大化时盖子也要整窗、并且压着最大化面板：否则 AI 面板
+            // （fixed, z-index 12000）会盖住工作台，而面板标题条在盖子开着时
+            // 整条让位（display:none）—— 最大化/还原/隐藏三个按钮同时消失。
+            data-maximized={maximized ? "true" : undefined}
             data-underlying-tab={underlyingTabId || ""}
             data-pet-skin={pet.skin}
             data-pet-enabled={pet.enabled ? "true" : "false"}
@@ -2146,6 +2490,36 @@ export function BubaoWorkbench({
                     )}
                 </header>
                 <div className="bubao-chat">
+                    {/* 线程条：哪几条线、现在看的是哪一条。空线 = 全部。
+                        点一条就切过去 —— 板面点一行也能切。 */}
+                    {chatThreads.length > 0 ? (
+                        <div className="bubao-threads" data-testid="bubao-threads">
+                            <button
+                                type="button"
+                                className={`bubao-thread${chatThread ? "" : " bubao-thread--active"}`}
+                                data-testid="bubao-thread-all"
+                                aria-pressed={!chatThread}
+                                onClick={() => switchThread("")}
+                            >
+                                {localizeText(lang, "All", "全部", "全部")}
+                            </button>
+                            {chatThreads.map((thread) => (
+                                <button
+                                    key={thread.key}
+                                    type="button"
+                                    className={`bubao-thread${chatThread === thread.key ? " bubao-thread--active" : ""}`}
+                                    data-testid="bubao-thread"
+                                    data-thread-key={thread.key}
+                                    aria-pressed={chatThread === thread.key}
+                                    title={thread.name}
+                                    onClick={() => switchThread(thread.key)}
+                                >
+                                    {thread.name}
+                                    <span className="bubao-thread__count">{thread.count}</span>
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                     <div className="bubao-chat__log" ref={logRef} role="log" aria-live="polite">
                         {/* 归档横条挂在滚动内容的最顶部：钉在底部时看不见，
                             往上翻就露出来 —— 与 agent 面板「查看更早的对话」同款。 */}
@@ -2164,7 +2538,7 @@ export function BubaoWorkbench({
                                 )}
                             </button>
                         ) : null}
-                        {!chatCleared && chatMessages.length === 0 ? (
+                        {!chatCleared && threadMessages.length === 0 ? (
                             <>
                                 <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "I am Bubao, the steward of MaClaw.", "我是布宝，MaClaw 的管家。", "我是布寶，MaClaw 的管家。")}</p>
                                 <p className="bubao-bubble" data-role="assistant">{localizeText(
@@ -2176,7 +2550,7 @@ export function BubaoWorkbench({
                                 <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "Tell me what to arrange.", "有要安排的，直接跟我说。", "有要安排的，直接跟我說。")}</p>
                             </>
                         ) : null}
-                        {chatMessages.map((bubble) => (
+                        {threadMessages.map((bubble) => (
                             bubble.report ? (
                                 <BubaoReportCard
                                     key={bubble.id}
@@ -2267,6 +2641,118 @@ export function BubaoWorkbench({
                                     </li>
                                 ))}
                             </ul>
+                        )}
+                        {supplementTarget && (
+                            <div className="bubao-supplement" data-testid="bubao-supplement-target">
+                                <span className="bubao-supplement__label">
+                                    {localizeText(
+                                        lang,
+                                        `Adding to "${supplementTarget.name || supplementTarget.goal}"`,
+                                        `正在给「${supplementTarget.name || supplementTarget.goal}」补充`,
+                                        `正在給「${supplementTarget.name || supplementTarget.goal}」補充`,
+                                    )}
+                                </span>
+                                <button
+                                    type="button"
+                                    data-testid="bubao-supplement-cancel"
+                                    aria-label={localizeText(lang, "Cancel adding a requirement", "取消补充", "取消補充")}
+                                    onClick={() => { setSupplementTarget(null); setDraft(""); }}
+                                >
+                                    {localizeText(lang, "Cancel", "取消", "取消")}
+                                </button>
+                            </div>
+                        )}
+                        {/* 这台机器能接什么：交待之前先摆在那儿，省得用户猜。 */}
+                        <div className="bubao-connectors" data-testid="bubao-connectors">
+                            {bubaoConnectorBarText(connectors, lang)}
+                        </div>
+                        {/* 这件活跑在哪个模型上：默认跟随布宝设置，也可以按这件活改。
+                            挑只对下一件活生效 —— 已经在跑的活不换模型。 */}
+                        <div className="bubao-composer__model">
+                            <button
+                                type="button"
+                                className="bubao-model-chip"
+                                data-testid="bubao-model-toggle"
+                                aria-expanded={modelPickOpen}
+                                aria-label={localizeText(
+                                    lang,
+                                    "Choose the model for the next task",
+                                    "给下一件活挑个模型",
+                                    "給下一件活挑個模型",
+                                )}
+                                title={localizeText(
+                                    lang,
+                                    modelPickLabel
+                                        ? `The next task runs on ${modelPickLabel}`
+                                        : "The next task follows the default model",
+                                    modelPickLabel
+                                        ? `下一件活跑在 ${modelPickLabel} 上`
+                                        : "下一件活跟随默认模型",
+                                    modelPickLabel
+                                        ? `下一件活跑在 ${modelPickLabel} 上`
+                                        : "下一件活跟隨預設模型",
+                                )}
+                                onClick={() => setModelPickOpen((open) => !open)}
+                            >
+                                <AssistantInputIcon name="brain" size={13} />
+                                <span className="bubao-model-chip__label">
+                                    {localizeText(lang, "Model", "模型", "模型")}
+                                </span>
+                                <span className="bubao-model-chip__value" data-testid="bubao-model-value">
+                                    {modelPickLabel || localizeText(
+                                        lang,
+                                        "Follow the default",
+                                        "跟随布宝设置",
+                                        "跟隨布寶設定",
+                                    )}
+                                </span>
+                            </button>
+                        </div>
+                        {modelPickOpen && (
+                            <div className="bubao-model-pick" data-testid="bubao-model-pick">
+                                <label className="bubao-model-pick__label" htmlFor="bubao-model-provider">
+                                    {localizeText(lang, "Provider", "服务商", "服務商")}
+                                </label>
+                                <select
+                                    id="bubao-model-provider"
+                                    className="bubao-model-pick__select"
+                                    data-testid="bubao-model-provider"
+                                    value={modelPick.provider}
+                                    onChange={(event) => pickModelProvider(event.target.value)}
+                                >
+                                    <option value="">
+                                        {localizeText(lang, "Follow the default", "跟随布宝设置", "跟隨布寶設定")}
+                                    </option>
+                                    {taskProviders.map((option) => (
+                                        <option key={option.name} value={option.name}>{option.name}</option>
+                                    ))}
+                                </select>
+                                <label className="bubao-model-pick__label" htmlFor="bubao-model-model">
+                                    {localizeText(lang, "Model", "模型", "模型")}
+                                </label>
+                                <select
+                                    id="bubao-model-model"
+                                    className="bubao-model-pick__select"
+                                    data-testid="bubao-model-model"
+                                    value={modelPick.model}
+                                    disabled={!modelPick.provider}
+                                    onChange={(event) => setModelPick((pick) => ({ ...pick, model: event.target.value }))}
+                                >
+                                    {modelPickModels.map((item) => (
+                                        <option key={item} value={item}>{item}</option>
+                                    ))}
+                                </select>
+                                {modelPick.provider && (
+                                    <button
+                                        type="button"
+                                        className="bubao-model-pick__reset"
+                                        data-testid="bubao-model-reset"
+                                        onClick={() => setModelPick({ provider: "", model: "" })}
+                                    >
+                                        {localizeText(lang, "Reset", "恢复默认", "恢復預設")}
+                                    </button>
+                                )}
+                            </div>
                         )}
                         <textarea
                             ref={draftRef}
@@ -2424,6 +2910,8 @@ export function BubaoWorkbench({
                     savedPet={savedPet}
                     onActivate={activate}
                     onRemove={(task) => { void dropBoardRow(task); }}
+                    onSupplement={(task) => { void supplementTask(task); }}
+                    onFocusThread={(task) => { focusThread(task); }}
                 />
             </section>
             {pending && (
@@ -2437,6 +2925,19 @@ export function BubaoWorkbench({
                 >
                     <div className="bubao-confirm__card" onClick={(event) => event.stopPropagation()}>
                         <p id="bubao-confirm-question">{pending.confirmQuestion || pending.reply}</p>
+                        {pending.subtasks && pending.subtasks.length > 0 && (
+                            <ul className="bubao-confirm__pieces" data-testid="bubao-breakdown-pieces">
+                                {pending.subtasks.map((piece) => (
+                                    <li key={piece.name} data-testid="bubao-breakdown-piece">
+                                        <span className="bubao-confirm__piece-name">{piece.name}</span>
+                                        <span className="bubao-confirm__piece-goal">{piece.goal}</span>
+                                        {piece.deliverable && (
+                                            <span className="bubao-confirm__piece-product">{piece.deliverable}</span>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
                         <div className="bubao-confirm__actions">
                             <button type="button" ref={cancelBtnRef} data-testid="bubao-cancel" onClick={cancel}>
                                 {localizeText(lang, "Cancel", "取消", "取消")}

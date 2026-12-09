@@ -213,7 +213,7 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 	// The snapshot is reloaded only when this pass may have changed it (a
 	// confirm round trip) and always right before a debit, so the debit still
 	// decides on fresh data.
-	reg, err := llmservice.LoadRegistry(ctx, s.settings)
+	reg, err := llmservice.LoadServiceRegistry(ctx, s.settings)
 	if err != nil {
 		return err
 	}
@@ -236,7 +236,7 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", user.Email, ackErr))
 		}
 		if confirmed {
-			if reg, err = llmservice.LoadRegistry(ctx, s.settings); err != nil {
+			if reg, err = llmservice.LoadServiceRegistry(ctx, s.settings); err != nil {
 				errs = append(errs, err)
 				return errors.Join(errs...)
 			}
@@ -248,7 +248,7 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 			continue
 		}
 		// About to debit: decide on a fresh registry, not the pass snapshot.
-		if reg, err = llmservice.LoadRegistry(ctx, s.settings); err != nil {
+		if reg, err = llmservice.LoadServiceRegistry(ctx, s.settings); err != nil {
 			errs = append(errs, err)
 			return errors.Join(errs...)
 		}
@@ -264,7 +264,7 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 		// snapshot. Only a refusal that names an empty or short bank is known
 		// to have written nothing.
 		if !errors.Is(pullErr, llmservice.ErrTokenBankNothingToWithdraw) && !errors.Is(pullErr, llmservice.ErrTokenBankInsufficient) {
-			if fresh, loadErr := llmservice.LoadRegistry(ctx, s.settings); loadErr == nil {
+			if fresh, loadErr := llmservice.LoadServiceRegistry(ctx, s.settings); loadErr == nil {
 				reg = fresh
 			} else {
 				errs = append(errs, loadErr)
@@ -410,7 +410,7 @@ func (s *Service) PullTokenBankForAdmissionShortfall(ctx context.Context, userID
 	if err != nil || strings.TrimSpace(record.HubID) == "" {
 		return false, err
 	}
-	reg, err := llmservice.LoadRegistry(ctx, s.settings)
+	reg, err := llmservice.LoadServiceRegistry(ctx, s.settings)
 	if err != nil {
 		return false, err
 	}
@@ -422,7 +422,7 @@ func (s *Service) PullTokenBankForAdmissionShortfall(ctx context.Context, userID
 	if seq < 0 {
 		return false, ackErr
 	}
-	reg, err = llmservice.LoadRegistry(ctx, s.settings)
+	reg, err = llmservice.LoadServiceRegistry(ctx, s.settings)
 	if err != nil {
 		return false, err
 	}
@@ -446,7 +446,7 @@ func (s *Service) PullTokenBankForAdmissionShortfall(ctx context.Context, userID
 			return false, nil
 		}
 		if errors.Is(err, llmservice.ErrTokenBankGrantPending) {
-			fresh, loadErr := llmservice.LoadRegistry(ctx, s.settings)
+			fresh, loadErr := llmservice.LoadServiceRegistry(ctx, s.settings)
 			if loadErr == nil && llmservice.TokenBankGrantIDForRequest(fresh, requestID) != "" {
 				// The debit is spendable. Leave the stored head where the ack
 				// walk stopped so the next pass confirms before another share.

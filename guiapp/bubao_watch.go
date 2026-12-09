@@ -134,6 +134,14 @@ type bubaoWatchEntry struct {
 	// retryEpoch 是这一串失败的编号。任务中途跑成了，这一串就作废：在途的
 	// 那条重试落地时不能再算进新的账里。
 	retryEpoch int
+	// lastView 是最近一次看到这项活的样子，seenAt 是看到它的时间。
+	// 手机端那份摘要就用它：不必为了看一眼进度再回机器上一次。
+	lastView mcpTaskView
+	seenAt   time.Time
+	// lastStatus 是上一次看到的状态词，changedAt 是它最后一次变的时刻。
+	// 「最后变过」比「最后看过」诚实：手机上的时间说的是这件事本身。
+	lastStatus string
+	changedAt  time.Time
 }
 
 // bubaoWatchState 是 watcher 的全部状态。
@@ -159,6 +167,67 @@ func bubaoWatchPaths() []string {
 		out = append(out, path)
 	}
 	return out
+}
+
+// bubaoWatchRow 是观察名单里一项活现在的样子。
+type bubaoWatchRow struct {
+	path       string
+	name       string
+	status     string
+	location   string
+	finishedAt string
+	startedAt  time.Time
+	seenAt     time.Time
+	changedAt  time.Time
+}
+
+// bubaoWatchSnapshot 取出观察名单当前的样子。
+//
+// 手机端那份摘要从它来：这份数据在后台，workbench 盖子关着也一样在。
+func bubaoWatchSnapshot() []bubaoWatchRow {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	out := make([]bubaoWatchRow, 0, len(bubaoWatch.state.tasks))
+	for path, entry := range bubaoWatch.state.tasks {
+		if entry == nil {
+			continue
+		}
+		row := bubaoWatchRow{
+			path:      path,
+			name:      strings.TrimSpace(entry.name),
+			startedAt: entry.startedAt,
+			seenAt:    entry.seenAt,
+			changedAt: entry.changedAt,
+		}
+		if strings.TrimSpace(entry.lastView.Status) != "" {
+			row.status = entry.lastView.Status
+			row.location = entry.lastView.Location
+			row.finishedAt = entry.lastView.FinishedAt
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// bubaoWatchNoteView 记下刚刚看到的一项活的样子。
+func bubaoWatchNoteView(path string, view mcpTaskView) {
+	key := normalizeProjectSessionPath(path)
+	if key == "" {
+		return
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry := bubaoWatch.state.tasks[key]
+	if entry == nil {
+		return
+	}
+	changed := entry.lastStatus != strings.TrimSpace(view.Status)
+	entry.lastView = view
+	entry.seenAt = time.Now()
+	if changed {
+		entry.lastStatus = strings.TrimSpace(view.Status)
+		entry.changedAt = entry.seenAt
+	}
 }
 
 // bubaoWatchTask 登记一项要被观察的任务。同一项任务重复登记只更新名字。
@@ -362,10 +431,14 @@ func (a *App) bubaoWatchPoll() {
 	}
 	paths := bubaoWatchPaths()
 	if len(paths) == 0 {
+		// 没有在盯的活也要推一次：手机端那份摘要得从「3 件在跑」变成
+		//「没有在跑」，否则用户看到的还是一个早就过期的数字。
+		go a.bubaoPublishMobileStatus()
 		return
 	}
 	if len(paths) == 1 {
 		a.bubaoWatchCheck(paths[0])
+		go a.bubaoPublishMobileStatus()
 		return
 	}
 	workers := bubaoWatchPollConcurrency
@@ -388,6 +461,9 @@ func (a *App) bubaoWatchPoll() {
 	}
 	close(queue)
 	wg.Wait()
+	// 这一轮看到的样子就是手机端要的那份摘要。指纹一样就不重复推。
+	// 推送不等这轮：Hub 那边慢一点，不该把布宝的汇报也拖住。
+	go a.bubaoPublishMobileStatus()
 }
 
 // bubaoWatchCheck 看一项任务的当前状态，决定要不要汇报。
@@ -403,6 +479,9 @@ func (a *App) bubaoWatchCheck(path string) {
 		// 下一轮再看。不给用户报任何东西。
 		return
 	}
+	// 手机端那份摘要用的就是这次看到的样子：记下来，省得为了看一眼进度
+	// 再回机器上一次。
+	bubaoWatchNoteView(path, view)
 	// 编程计划确认门是布宝自己的事：用户把任务交待给它，确认页不能把任务
 	// 停住。安静期只拦住"在等你"这句汇报，不拦住这次批准。批准也不算
 	// 改进轮次。送失败、或者同一张卡试完仍在，才回到下面的汇报。

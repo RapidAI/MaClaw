@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
 )
 
 // bubaoCreateTaskFn is the in-process create path. Tests replace it to
@@ -64,6 +66,12 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 		"mode":         view.Mode,
 		"location":     view.Location,
 		"grant_id":     view.GrantID,
+		// 实际生效的模型：板面要显示它。请求的那个不作数 —— 服务端
+		// 落回官方 auto 时，用户得看见「它跑的是哪个」。
+		"provider":         view.ProviderEffective,
+		"model":            view.ModelEffective,
+		"provider_requested": view.ProviderRequested,
+		"model_requested":    view.ModelRequested,
 	}
 }
 
@@ -80,6 +88,14 @@ type BubaoCreateTaskOptions struct {
 	GrantID      string   `json:"grant_id,omitempty"`
 	CloudAgentID string   `json:"cloud_agent_id,omitempty"`
 	Attachments  []string `json:"attachments,omitempty"`
+	// Provider and Model pick the model FOR THIS TASK. Empty means the
+	// task follows whatever the assistant would use anyway.
+	//
+	// The article's "pick the model you want, auto when unsure" lands here:
+	// one workbench can hand one task to a strong model and another to a
+	// cheap one. An unusable pick falls back and says so — never silently.
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // BubaoCreateTask creates a task through the same function the MCP host
@@ -102,6 +118,108 @@ func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (
 	return bubaoTaskMap(view), nil
 }
 
+// bubaoProviderCatalogFunc returns the provider catalog a task may run
+// on. Tests replace it so the routing decision can be exercised offline.
+var bubaoProviderCatalogFunc = func(a *App) ([]corelib.MaclawLLMProvider, string) {
+	if a == nil {
+		return nil, ""
+	}
+	data := a.GetMaclawLLMProviders()
+	return data.Providers, data.Current
+}
+
+// bubaoTaskModelPick is the model one task asked for, and the one it got.
+//
+// Requested is what the operator picked. Provider and Model are what the
+// task really runs on. A pick that cannot be honored falls back to the
+// assistant default and says so: the board must never show a model that
+// did not run, and it must never hide that the pick was dropped.
+type bubaoTaskModelPick struct {
+	RequestedProvider string
+	RequestedModel    string
+	Provider          string
+	Model             string
+	FellBack          bool
+	Reason            string
+}
+
+// bubaoResolveTaskModel resolves a per-task model pick against the live
+// provider catalog.
+//
+// An empty pick means "follow the assistant default": nothing is resolved
+// and nothing is stamped, so the task keeps the default it would have had.
+//
+// A pick that no longer resolves — the provider was removed, the model was
+// renamed, the connection test never passed — falls back to the default
+// task model and is marked. The mark is what the board shows; the task
+// still runs.
+func (a *App) bubaoResolveTaskModel(provider, model string) bubaoTaskModelPick {
+	providers, current := bubaoProviderCatalogFunc(a)
+	return bubaoResolveTaskModelFrom(providers, current, provider, model)
+}
+
+// bubaoResolveTaskModelFrom is the pure part of the pick: it resolves
+// against a catalog it is handed. The default it falls back to is the
+// provider the app currently uses, with that provider's default model —
+// the same pair an unpinned task resolves to.
+func bubaoResolveTaskModelFrom(providers []corelib.MaclawLLMProvider, current, provider, model string) bubaoTaskModelPick {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" && model == "" {
+		return bubaoTaskModelPick{}
+	}
+	pick := bubaoTaskModelPick{
+		RequestedProvider: provider,
+		RequestedModel:    model,
+	}
+	name, chosen, err := mcpResolveProviderModel(providers, current, provider, model)
+	if err != nil {
+		pick.FellBack = true
+		pick.Reason = err.Error()
+		pick.Provider, pick.Model = bubaoDefaultTaskModelFrom(providers, current)
+		return pick
+	}
+	pick.Provider = name
+	pick.Model = chosen
+	return pick
+}
+
+// bubaoDefaultTaskModelFrom is the model a task runs on when the operator
+// picked nothing, or picked something that could not be used.
+func bubaoDefaultTaskModelFrom(providers []corelib.MaclawLLMProvider, current string) (string, string) {
+	current = strings.TrimSpace(current)
+	if current == "" {
+		return "", ""
+	}
+	name, model, err := mcpResolveProviderModel(providers, current, current, "")
+	if err != nil {
+		return "", ""
+	}
+	return name, model
+}
+
+// bubaoStampTaskModel writes the per-task model facts onto a create
+// result. The effective pair is the task view's own; the requested pair is
+// the operator's pick. A fallback is explicit: the row says which model it
+// asked for and that it could not use it.
+func bubaoStampTaskModel(result map[string]any, pick bubaoTaskModelPick) {
+	if pick.RequestedProvider == "" && pick.RequestedModel == "" {
+		return
+	}
+	result["provider_requested"] = pick.RequestedProvider
+	result["model_requested"] = pick.RequestedModel
+	result["model_fell_back"] = pick.FellBack
+	if pick.FellBack {
+		result["model_fell_back_reason"] = pick.Reason
+	}
+	// 这一对就是它真的跑的那一对：建任务时它被钉在这对模型上
+	// （mcpRememberResolvedModels），板面照这个显示。
+	if pick.Provider != "" && pick.Model != "" {
+		result["provider"] = pick.Provider
+		result["model"] = pick.Model
+	}
+}
+
 // BubaoCreateRoutedTask creates a task on the chosen target. It shares the
 // old path's watch registration, so cloud and remote tasks are reported the
 // same way local ones are.
@@ -121,6 +239,9 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 			return a.bubaoCreateRoutedTaskWithAttachments(opts, files, transferWarnings)
 		}
 	}
+	// 这件活自己挑的模型。挑不动就回落，并把回落写进结果里 ——
+	// 板面要能说清「你选的那个没赶上，它跑的是哪个」。
+	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
 	view, err := a.bubaoCreateTask(mcpCreateArgs{
 		Name:         strings.TrimSpace(opts.Name),
 		Prompt:       opts.Prompt,
@@ -129,11 +250,14 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 		Location:     strings.TrimSpace(opts.Location),
 		GrantID:      strings.TrimSpace(opts.GrantID),
 		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
+		Provider:     pick.Provider,
+		Model:        pick.Model,
 	})
 	if err != nil {
 		return nil, err
 	}
 	result := bubaoTaskMap(view)
+	bubaoStampTaskModel(result, pick)
 	if id := strings.TrimSpace(opts.CloudAgentID); id != "" {
 		result["cloud_agent_id"] = id
 	}
@@ -156,6 +280,8 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	}); normalizeErr == nil {
 		location = normalized
 	}
+	// 附件那一路也带着挑好的模型：先建再送，首条指令跑的还是它。
+	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
 	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
 		Name:         strings.TrimSpace(opts.Name),
 		Prompt:       "",
@@ -164,6 +290,8 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 		Location:     strings.TrimSpace(opts.Location),
 		GrantID:      strings.TrimSpace(opts.GrantID),
 		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
+		Provider:     pick.Provider,
+		Model:        pick.Model,
 	}, opts.Prompt)
 	if err != nil {
 		return nil, err
@@ -198,6 +326,7 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	} else {
 		result = bubaoTaskMap(sent)
 	}
+	bubaoStampTaskModel(result, pick)
 	if warning := bubaoAttachmentWarnings(allWarnings); warning != "" {
 		result["warning"] = warning
 	}

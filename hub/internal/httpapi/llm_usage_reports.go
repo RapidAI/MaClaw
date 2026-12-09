@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"sort"
@@ -25,33 +26,6 @@ const (
 	llmUsageReportsKeepDays = 366
 )
 
-// llmUsageProviderMultiplier is a settled request-pricing fact retained with
-// usage statistics. A directional HubCenter route records both the provider
-// multiplier and the Hub service-group multiplier. It is never inferred again
-// from current settings.
-type llmUsageProviderMultiplier struct {
-	ProviderID       string  `json:"provider_id"`
-	ProviderName     string  `json:"provider_name,omitempty"`
-	Multiplier       float64 `json:"multiplier"`
-	MultiplierSource string  `json:"multiplier_source"`
-}
-
-// llmUsageProviderPricing is the frozen HubCenter base price that contributed
-// to a settled request. Retaining it lets the tooltip show the provider's
-// configured price separately from the final, multiplied rate.
-type llmUsageProviderPricing struct {
-	ProviderID              string  `json:"provider_id"`
-	ProviderName            string  `json:"provider_name,omitempty"`
-	InputCreditsPer10K      float64 `json:"input_credits_per_10k"`
-	OutputCreditsPer10K     float64 `json:"output_credits_per_10k"`
-	CacheReadCreditsPer10K  float64 `json:"cache_read_credits_per_10k"`
-	CacheWriteCreditsPer10K float64 `json:"cache_write_credits_per_10k"`
-	InputRMBPer10K          float64 `json:"input_rmb_per_10k"`
-	OutputRMBPer10K         float64 `json:"output_rmb_per_10k"`
-	CacheReadRMBPer10K      float64 `json:"cache_read_rmb_per_10k"`
-	CacheWriteRMBPer10K     float64 `json:"cache_write_rmb_per_10k"`
-}
-
 type llmUsageReportsStore struct {
 	Version int                           `json:"version"`
 	Days    map[string]*llmUsageReportDay `json:"days,omitempty"`
@@ -70,66 +44,6 @@ type llmUsageReportEntry struct {
 	Hours  []llmUsageCounters `json:"hours,omitempty"`
 }
 
-type llmUsageCounters struct {
-	InputTokens       int64            `json:"input_tokens"`
-	OutputTokens      int64            `json:"output_tokens"`
-	TotalTokens       int64            `json:"total_tokens"`
-	CachedInputTokens int64            `json:"cached_input_tokens,omitempty"`
-	CacheWriteTokens  int64            `json:"cache_write_tokens,omitempty"`
-	CacheUsageSources map[string]int64 `json:"cache_usage_sources,omitempty"`
-	PricingSources    map[string]int64 `json:"pricing_sources,omitempty"`
-	UsageAnomalyCount int64            `json:"usage_anomaly_count,omitempty"`
-	InputCostRMB      float64          `json:"input_cost_rmb,omitempty"`
-	OutputCostRMB     float64          `json:"output_cost_rmb,omitempty"`
-	CacheReadCostRMB  float64          `json:"cache_read_cost_rmb,omitempty"`
-	CacheWriteCostRMB float64          `json:"cache_write_cost_rmb,omitempty"`
-	TotalCostRMB      float64          `json:"total_cost_rmb,omitempty"`
-	// LegacyTotalCostRMB carries aggregate-only RMB totals from report records
-	// written before directional RMB components existed. It is kept as a
-	// separate component so merging old and new records never erases either
-	// side; the persisted/displayed TotalCostRMB is always the four directional
-	// components plus this legacy component.
-	LegacyTotalCostRMB float64 `json:"legacy_total_cost_rmb,omitempty"`
-	// RMBPriced* identifies the settled requests for which Hub retained a
-	// directional RMB pricing snapshot.  A report can contain older Credits
-	// without one, so these fields keep a small reference-cost total from being
-	// misread as the RMB value of every Credit in the same row.
-	RMBPricedInputTokens  int64 `json:"rmb_priced_input_tokens,omitempty"`
-	RMBPricedOutputTokens int64 `json:"rmb_priced_output_tokens,omitempty"`
-	// Priced*Tokens are the directional denominators for credit components that
-	// have a frozen provider/local-service price snapshot. They deliberately do
-	// not include legacy token-only usage: mixing the two is what previously
-	// produced a fictitious "credits per 10K" rate in Usage Stats.
-	PricedNormalInputTokens    int64   `json:"priced_normal_input_tokens,omitempty"`
-	PricedCacheReadTokens      int64   `json:"priced_cache_read_tokens,omitempty"`
-	PricedCacheWriteTokens     int64   `json:"priced_cache_write_tokens,omitempty"`
-	PricedOutputTokens         int64   `json:"priced_output_tokens,omitempty"`
-	RMBPricedCredits           float64 `json:"rmb_priced_credits,omitempty"`
-	RMBPricedRequests          int64   `json:"rmb_priced_requests,omitempty"`
-	RMBPricingSnapshotRequests int64   `json:"rmb_pricing_snapshot_requests,omitempty"`
-	Requests                   int64   `json:"requests"`
-	CachedRequests             int64   `json:"cached_requests,omitempty"`
-	Credits                    float64 `json:"credits,omitempty"`
-	CreditInputComponent       float64 `json:"credit_input_component,omitempty"`
-	CreditNormalInputComponent float64 `json:"credit_normal_input_component,omitempty"`
-	CreditCacheReadComponent   float64 `json:"credit_cache_read_component,omitempty"`
-	CreditCacheWriteComponent  float64 `json:"credit_cache_write_component,omitempty"`
-	CreditOutputComponent      float64 `json:"credit_output_component,omitempty"`
-	CreditMinimumAdjustment    float64 `json:"credit_minimum_adjustment,omitempty"`
-	CreditRoundingAdjustment   float64 `json:"credit_rounding_adjustment,omitempty"`
-	CreditUnitemizedComponent  float64 `json:"credit_unitemized_component,omitempty"`
-	// Unitemized* scope the legacy token-count settlements whose Credits land
-	// in CreditUnitemizedComponent (no frozen price snapshot). They let the
-	// Usage Stats tooltip reconcile the itemized directional legs with the row
-	// totals instead of leaving the legacy share unexplainable.
-	UnitemizedRequests          int64                        `json:"unitemized_requests,omitempty"`
-	UnitemizedInputTokens       int64                        `json:"unitemized_input_tokens,omitempty"`
-	UnitemizedCachedInputTokens int64                        `json:"unitemized_cached_input_tokens,omitempty"`
-	UnitemizedCacheWriteTokens  int64                        `json:"unitemized_cache_write_tokens,omitempty"`
-	UnitemizedOutputTokens      int64                        `json:"unitemized_output_tokens,omitempty"`
-	ProviderMultipliers         []llmUsageProviderMultiplier `json:"provider_multipliers,omitempty"`
-	ProviderPricing             []llmUsageProviderPricing    `json:"provider_pricing,omitempty"`
-}
 
 // llmUsageCreditBreakdown preserves the settled components of a request's
 // credit charge. A report may span price changes and service-group multipliers,
@@ -1202,9 +1116,24 @@ func invalidateLLMUsageReportsCache(system store.SystemSettingsRepository) {
 	dropLLMUsageUserTotals(key)
 }
 
+// loadLLMUsageReports loads the usage reports of one scope.
+//
+// The reports live in the usage-report tables when the scope can reach the
+// repository. A scope without a repository keeps the legacy JSON document:
+// that is the path the unit tests use and the path the migration reads.
 func loadLLMUsageReports(ctx context.Context, system store.SystemSettingsRepository) (*llmUsageReportsStore, error) {
+	return loadLLMUsageReportsFiltered(ctx, system, store.LLMUsageReportRowFilter{})
+}
+
+// loadLLMUsageReportsFiltered loads the usage reports of one scope, limited
+// to the rows the caller needs.
+func loadLLMUsageReportsFiltered(ctx context.Context, system store.SystemSettingsRepository, filter store.LLMUsageReportRowFilter) (*llmUsageReportsStore, error) {
 	if system == nil {
 		return &llmUsageReportsStore{Version: llmUsageReportsVersion, Days: map[string]*llmUsageReportDay{}}, nil
+	}
+	if repo := llmUsageReportRepository(system); repo != nil {
+		tenantID, _ := llmUsageReportScope(system)
+		return loadLLMUsageReportsFromTables(ctx, system, repo, tenantID, filter)
 	}
 	raw, err := system.Get(ctx, llmUsageReportsKey)
 	if err != nil || strings.TrimSpace(raw) == "" {
@@ -1230,6 +1159,19 @@ func parseLLMUsageReportsRaw(raw string) (*llmUsageReportsStore, error) {
 	}
 	// Move pre-cache-v1 aggregate-only RMB totals into the legacy component at
 	// load time, before any merge recomputes totals from directional parts.
+	normalizeLLMUsageReportRMCostTotals(&rep)
+	return &rep, nil
+}
+
+// normalizeLLMUsageReportRMCostTotals moves pre-cache-v1 aggregate-only RMB
+// totals into the legacy component of every counter of a document.
+//
+// The table path applies the same normalization to the rows it reads, so a
+// report never shows a different RMB total depending on where it came from.
+func normalizeLLMUsageReportRMCostTotals(rep *llmUsageReportsStore) {
+	if rep == nil {
+		return
+	}
 	for _, day := range rep.Days {
 		if day == nil {
 			continue
@@ -1247,7 +1189,6 @@ func parseLLMUsageReportsRaw(raw string) (*llmUsageReportsStore, error) {
 			}
 		}
 	}
-	return &rep, nil
 }
 
 func llmUsageTotalsForUser(ctx context.Context, system store.SystemSettingsRepository, email string) (llmUsageCounters, error) {
@@ -1268,8 +1209,17 @@ func llmUsageTotalsForUser(ctx context.Context, system store.SystemSettingsRepos
 	}
 	// Cold path: no snapshot has been published for this scope yet (first
 	// request after a restart, or after a write that bypassed the flush).
-	// Parse the multi-MB row once and publish the per-user view so every
-	// later request is a map lookup instead of a full re-parse.
+	// Reduce the stored rows once and publish the per-user view so every
+	// later request is a map lookup instead of a full re-read.
+	if repo := llmUsageReportRepository(system); repo != nil {
+		tenantID, _ := llmUsageReportScope(system)
+		snapshot, err := llmUsageUserTotalsFromTables(ctx, system, repo, tenantID)
+		if err != nil {
+			return llmUsageCounters{}, err
+		}
+		publishLLMUsageUserTotals(key, snapshot)
+		return snapshot[email], nil
+	}
 	rep, err := loadLLMUsageReports(ctx, system)
 	if err != nil {
 		return llmUsageCounters{}, err
@@ -1291,6 +1241,14 @@ func saveLLMUsageReports(ctx context.Context, system store.SystemSettingsReposit
 		rep.Days = map[string]*llmUsageReportDay{}
 	}
 	pruneLLMUsageReports(rep, time.Now())
+	if repo := llmUsageReportRepository(system); repo != nil {
+		tenantID, _ := llmUsageReportScope(system)
+		if err := repo.ReplaceLLMUsageReportRows(ctx, tenantID, llmUsageReportDocumentToRows(rep)); err != nil {
+			return err
+		}
+		invalidateLLMUsageReportsCache(system)
+		return nil
+	}
 	data, err := json.Marshal(rep)
 	if err != nil {
 		return err
@@ -1343,6 +1301,11 @@ func dropLLMUsageFlushBase(key string) {
 	delete(globalLLMUsageFlushBase, key)
 }
 
+// flushLLMUsageReports persists the pending usage batch.
+//
+// With the usage-report tables the flush only reads and rewrites the days the
+// batch carries. Without them the batch is merged into the legacy JSON
+// document, which rewrites the whole retained history on every interval.
 func flushLLMUsageReports(ctx context.Context, system store.SystemSettingsRepository, pending *llmUsageReportsStore) error {
 	if pending == nil || len(pending.Days) == 0 {
 		return nil
@@ -1355,6 +1318,28 @@ func flushLLMUsageReports(ctx context.Context, system store.SystemSettingsReposi
 	flushMu := lockRaw.(*sync.Mutex)
 	flushMu.Lock()
 	defer flushMu.Unlock()
+	if repo := llmUsageReportRepository(system); repo != nil {
+		tenantID, _ := llmUsageReportScope(system)
+		if err := flushLLMUsageReportsToTables(ctx, system, repo, tenantID, pending); err != nil {
+			return err
+		}
+		// Publish the per-user view of the rows that were just written. The
+		// snapshot is immutable, so readers may use it without copying, and
+		// the service-account endpoint never walks the report rows again.
+		totals, err := llmUsageUserTotalsFromTables(ctx, system, repo, tenantID)
+		if err != nil {
+			log.Printf("[llm-usage] aggregate user totals failed: %v", err)
+		} else {
+			publishLLMUsageUserTotals(key, totals)
+		}
+		return nil
+	}
+	return flushLLMUsageReportsToSettings(ctx, system, key, pending)
+}
+
+// flushLLMUsageReportsToSettings merges the pending batch into the legacy
+// JSON document.
+func flushLLMUsageReportsToSettings(ctx context.Context, system store.SystemSettingsRepository, key string, pending *llmUsageReportsStore) error {
 	raw, err := system.Get(ctx, llmUsageReportsKey)
 	if err != nil {
 		// Fail the flush instead of merging onto an empty base: persisting
@@ -1796,11 +1781,6 @@ func buildLLMUsageReportResponse(ctx context.Context, rep *llmUsageReportsStore,
 func GetLLMUsageReportHandler(system store.SystemSettingsRepository, securitySvc *security.SecurityService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		rep, err := loadLLMUsageReports(r.Context(), system)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "LLM_USAGE_REPORT_LOAD_FAILED", err.Error())
-			return
-		}
 		now := time.Now()
 		scope := normalizeUsageScope(r.URL.Query().Get("scope"))
 		period := normalizeUsagePeriod(r.URL.Query().Get("period"))
@@ -1809,6 +1789,13 @@ func GetLLMUsageReportHandler(system store.SystemSettingsRepository, securitySvc
 		entity := strings.TrimSpace(r.URL.Query().Get("entity"))
 		if scope == "user" {
 			entity = strings.ToLower(entity)
+		}
+		// A report shows one day or one month: load just those rows instead
+		// of the whole retained history.
+		rep, err := loadLLMUsageReportsFiltered(r.Context(), system, llmUsageReportPeriodFilter(period, dayKey, monthKey))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "LLM_USAGE_REPORT_LOAD_FAILED", err.Error())
+			return
 		}
 		resp := buildLLMUsageReportResponse(r.Context(), rep, securitySvc, scope, period, dayKey, monthKey, entity, now, providerNameMap(r.Context(), system))
 		writeJSON(w, http.StatusOK, resp)
@@ -1837,7 +1824,7 @@ func GetLLMUsageReconciliationHandler(system store.SystemSettingsRepository) htt
 		response := llmUsageReconciliationResponse{
 			Date: date, Timezone: timezone, Status: "unavailable", CheckedAt: now.UTC(),
 		}
-		reports, err := loadLLMUsageReports(r.Context(), system)
+		reports, err := loadLLMUsageReportsFiltered(r.Context(), system, store.LLMUsageReportRowFilter{Days: []string{date}})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_USAGE_REPORT_LOAD_FAILED", err.Error())
 			return

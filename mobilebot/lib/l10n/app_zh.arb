@@ -1314,5 +1314,47 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bubaoTitle": "布宝进度",
+  "bubaoEntryLabel": "布宝",
+  "bubaoRunning": "{count} 件在跑",
+  "@bubaoRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoWaiting": "{count} 件等人",
+  "@bubaoWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoSettled": "{count} 件已结束",
+  "@bubaoSettled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoNotReported": "电脑还没报过进度",
+  "bubaoUnavailable": "读不到布宝的进度",
+  "bubaoEmpty": "现在没有布宝在盯的活",
+  "bubaoUnnamedTask": "没名字的一件活",
+  "bubaoStatusRunning": "在跑",
+  "bubaoStatusWaiting": "等人",
+  "bubaoStatusSettled": "已结束",
+  "bubaoUpdatedAt": "{time} 更新",
+  "@bubaoUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "bubaoLocalOnlyNote": "这件活在电脑上跑，手机上看不到细节"
 }

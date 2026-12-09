@@ -1,15 +1,15 @@
 {
   "totals": {
-    "files": 238,
-    "styleAttrs": 3223,
-    "static": 904,
-    "dynamicLayout": 689,
-    "dynamicColor": 1630
+    "files": 273,
+    "styleAttrs": 3430,
+    "static": 948,
+    "dynamicLayout": 774,
+    "dynamicColor": 1708
   },
   "report": [
     {
       "file": "src/components/remote/SkillsManagementPanelView.tsx",
-      "static": 173,
+      "static": 155,
       "dynamicLayout": 61,
       "dynamicColor": 126
     },
@@ -21,9 +21,9 @@
     },
     {
       "file": "src/components/remote/OnboardingWizard.tsx",
-      "static": 50,
-      "dynamicLayout": 44,
-      "dynamicColor": 61
+      "static": 52,
+      "dynamicLayout": 46,
+      "dynamicColor": 65
     },
     {
       "file": "src/components/ai/AgentTaskPanel.tsx",
@@ -33,32 +33,32 @@
     },
     {
       "file": "src/components/remote/MCPManagementPanel.tsx",
-      "static": 55,
+      "static": 45,
       "dynamicLayout": 12,
       "dynamicColor": 31
     },
     {
       "file": "src/components/remote/ScheduledTasksPanel.tsx",
       "static": 45,
-      "dynamicLayout": 28,
-      "dynamicColor": 35
+      "dynamicLayout": 27,
+      "dynamicColor": 29
     },
     {
       "file": "src/components/remote/MemoryManagementPanel.tsx",
       "static": 29,
-      "dynamicLayout": 15,
+      "dynamicLayout": 16,
       "dynamicColor": 32
     },
     {
       "file": "src/components/SystemDoctorDialog.tsx",
-      "static": 43,
+      "static": 45,
       "dynamicLayout": 5,
       "dynamicColor": 10
     },
     {
       "file": "src/components/ai/aiAssistantMarkdown.tsx",
-      "static": 0,
-      "dynamicLayout": 17,
+      "static": 2,
+      "dynamicLayout": 19,
       "dynamicColor": 49
     },
     {
@@ -87,9 +87,9 @@
     },
     {
       "file": "src/components/ai/CodePreviewPanel.tsx",
-      "static": 0,
+      "static": 1,
       "dynamicLayout": 9,
-      "dynamicColor": 38
+      "dynamicColor": 39
     },
     {
       "file": "src/components/settings/ModelRoutesSettingsSection.tsx",
@@ -116,18 +116,6 @@
       "dynamicColor": 24
     },
     {
-      "file": "src/components/ai/AIAssistantPanel.tsx",
-      "static": 0,
-      "dynamicLayout": 4,
-      "dynamicColor": 32
-    },
-    {
-      "file": "src/components/remote/RemoteSessionConsole.tsx",
-      "static": 25,
-      "dynamicLayout": 20,
-      "dynamicColor": 6
-    },
-    {
       "file": "src/components/remote/MemorySessionHistoryTab.tsx",
       "static": 12,
       "dynamicLayout": 4,
@@ -138,6 +126,12 @@
       "static": 11,
       "dynamicLayout": 2,
       "dynamicColor": 17
+    },
+    {
+      "file": "src/components/ai/CloudWorkflowPanel.tsx",
+      "static": 8,
+      "dynamicLayout": 5,
+      "dynamicColor": 18
     },
     {
       "file": "src/components/ai/WelcomePromptParamDialog.tsx",
@@ -152,27 +146,15 @@
       "dynamicColor": 4
     },
     {
-      "file": "src/components/remote/LLMProfileAssignments.tsx",
-      "static": 9,
-      "dynamicLayout": 3,
-      "dynamicColor": 16
-    },
-    {
       "file": "src/components/remote/MoAConfigSection.tsx",
       "static": 13,
       "dynamicLayout": 4,
       "dynamicColor": 12
     },
     {
-      "file": "src/components/ai/CodePreviewMarkdown.tsx",
-      "static": 0,
-      "dynamicLayout": 6,
-      "dynamicColor": 24
-    },
-    {
       "file": "src/components/ai/CodePreviewWorkspace.tsx",
       "static": 3,
-      "dynamicLayout": 6,
+      "dynamicLayout": 7,
       "dynamicColor": 20
     },
     {
@@ -182,22 +164,64 @@
       "dynamicColor": 16
     },
     {
+      "file": "src/components/remote/RemoteSessionConsole.tsx",
+      "static": 12,
+      "dynamicLayout": 5,
+      "dynamicColor": 11
+    },
+    {
+      "file": "src/components/layout/SidebarTaskManagement.tsx",
+      "static": 8,
+      "dynamicLayout": 10,
+      "dynamicColor": 14
+    },
+    {
+      "file": "src/components/remote/SharedPagesPanel.tsx",
+      "static": 11,
+      "dynamicLayout": 1,
+      "dynamicColor": 11
+    },
+    {
+      "file": "src/components/ai/AIAssistantPanel.tsx",
+      "static": 4,
+      "dynamicLayout": 6,
+      "dynamicColor": 17
+    },
+    {
+      "file": "src/components/ai/MemoryUsageRing.tsx",
+      "static": 3,
+      "dynamicLayout": 4,
+      "dynamicColor": 18
+    },
+    {
+      "file": "src/components/ai/task-config/TaskConfigBar.tsx",
+      "static": 11,
+      "dynamicLayout": 5,
+      "dynamicColor": 10
+    },
+    {
+      "file": "src/components/ai/CodePreviewMarkdown.tsx",
+      "static": 2,
+      "dynamicLayout": 4,
+      "dynamicColor": 17
+    },
+    {
       "file": "src/components/ai/CodingConflictSidePanel.tsx",
       "static": 0,
       "dynamicLayout": 10,
       "dynamicColor": 19
     },
     {
-      "file": "src/components/ai/task-config/TaskConfigBar.tsx",
-      "static": 9,
-      "dynamicLayout": 4,
-      "dynamicColor": 9
+      "file": "src/components/settings/PDFStylesSettingsPanel.tsx",
+      "static": 0,
+      "dynamicLayout": 0,
+      "dynamicColor": 19
     },
     {
-      "file": "src/components/layout/SidebarTaskManagement.tsx",
-      "static": 3,
-      "dynamicLayout": 6,
-      "dynamicColor": 15
+      "file": "src/components/ai/useConversationViewArchive.tsx",
+      "static": 6,
+      "dynamicLayout": 3,
+      "dynamicColor": 12
     },
     {
       "file": "src/components/ai/VEAuthorizationDialog.tsx",
@@ -206,22 +230,22 @@
       "dynamicColor": 17
     },
     {
-      "file": "src/components/remote/LLMConfigPanel.tsx",
-      "static": 8,
-      "dynamicLayout": 2,
-      "dynamicColor": 9
-    },
-    {
-      "file": "src/components/ai/FileTabBar.tsx",
-      "static": 0,
-      "dynamicLayout": 5,
-      "dynamicColor": 16
+      "file": "src/components/ai/VEConversationView.tsx",
+      "static": 2,
+      "dynamicLayout": 6,
+      "dynamicColor": 15
     },
     {
       "file": "src/components/filecompanion/FileCompanionWindow.tsx",
       "static": 10,
       "dynamicLayout": 4,
-      "dynamicColor": 6
+      "dynamicColor": 7
+    },
+    {
+      "file": "src/components/remote/LLMConfigPanel.tsx",
+      "static": 8,
+      "dynamicLayout": 2,
+      "dynamicColor": 9
     },
     {
       "file": "src/components/remote/MCPRemoteServerRow.tsx",
@@ -230,27 +254,33 @@
       "dynamicColor": 11
     },
     {
-      "file": "src/components/ai/CodePreviewFileList.tsx",
-      "static": 2,
-      "dynamicLayout": 0,
-      "dynamicColor": 13
-    },
-    {
       "file": "src/components/ai/CodingAgentProgressStatus.tsx",
       "static": 0,
       "dynamicLayout": 3,
       "dynamicColor": 15
     },
     {
-      "file": "src/components/ai/VEConversationView.tsx",
+      "file": "src/components/ai/ContextWindowMeter.tsx",
+      "static": 4,
+      "dynamicLayout": 3,
+      "dynamicColor": 11
+    },
+    {
+      "file": "src/components/ai/FileTabBar.tsx",
       "static": 0,
       "dynamicLayout": 6,
       "dynamicColor": 15
     },
     {
-      "file": "src/components/ai/ChatTaskCard.tsx",
+      "file": "src/components/ai/CodePreviewFileList.tsx",
+      "static": 2,
+      "dynamicLayout": 1,
+      "dynamicColor": 12
+    },
+    {
+      "file": "src/components/remote/AgentGroupPanel.tsx",
       "static": 7,
-      "dynamicLayout": 0,
+      "dynamicLayout": 2,
       "dynamicColor": 7
     },
     {
@@ -290,22 +320,16 @@
       "dynamicColor": 12
     },
     {
-      "file": "src/components/settings/PDFStylesSettingsPanel.tsx",
-      "static": 0,
-      "dynamicLayout": 0,
-      "dynamicColor": 12
+      "file": "src/components/remote/BotCatalogPanel.tsx",
+      "static": 5,
+      "dynamicLayout": 2,
+      "dynamicColor": 7
     },
     {
       "file": "src/components/ai/AssistantGroupDiscussionDropdown.tsx",
       "static": 0,
       "dynamicLayout": 5,
       "dynamicColor": 11
-    },
-    {
-      "file": "src/components/ai/CodingAgentPlanChecklist.tsx",
-      "static": 1,
-      "dynamicLayout": 2,
-      "dynamicColor": 10
     },
     {
       "file": "src/components/ai/HistoryGroupDiscussionTab.tsx",
@@ -318,12 +342,6 @@
       "static": 0,
       "dynamicLayout": 5,
       "dynamicColor": 11
-    },
-    {
-      "file": "src/components/ai/useConversationViewArchive.tsx",
-      "static": 4,
-      "dynamicLayout": 0,
-      "dynamicColor": 7
     },
     {
       "file": "src/components/remote/LLMConfigHubOfficialCard.tsx",
@@ -344,22 +362,10 @@
       "dynamicColor": 6
     },
     {
-      "file": "src/components/ai/AITabBar.tsx",
-      "static": 0,
-      "dynamicLayout": 1,
-      "dynamicColor": 10
-    },
-    {
       "file": "src/components/ai/AssistantInputActions.tsx",
       "static": 0,
       "dynamicLayout": 4,
       "dynamicColor": 10
-    },
-    {
-      "file": "src/components/filecompanion/CompanionFigureStrip.tsx",
-      "static": 5,
-      "dynamicLayout": 0,
-      "dynamicColor": 5
     },
     {
       "file": "src/components/pages/ApiStorePage.tsx",
@@ -368,10 +374,10 @@
       "dynamicColor": 0
     },
     {
-      "file": "src/components/AboutPanel.tsx",
-      "static": 8,
-      "dynamicLayout": 0,
-      "dynamicColor": 1
+      "file": "src/components/ai/AITabBar.tsx",
+      "static": 0,
+      "dynamicLayout": 2,
+      "dynamicColor": 9
     },
     {
       "file": "src/components/ai/BufferQueuePanel.tsx",
@@ -380,10 +386,10 @@
       "dynamicColor": 9
     },
     {
-      "file": "src/components/ai/CodingWorkbenchControlPanel.tsx",
-      "static": 0,
+      "file": "src/components/ai/GoalChecklistOverlay.tsx",
+      "static": 4,
       "dynamicLayout": 0,
-      "dynamicColor": 9
+      "dynamicColor": 5
     },
     {
       "file": "src/components/ai/GroupParticipantPanel.tsx",
@@ -392,10 +398,34 @@
       "dynamicColor": 9
     },
     {
+      "file": "src/components/ai/PptxPreviewPanel.tsx",
+      "static": 0,
+      "dynamicLayout": 0,
+      "dynamicColor": 9
+    },
+    {
+      "file": "src/components/ai/useRepoWiki.tsx",
+      "static": 3,
+      "dynamicLayout": 2,
+      "dynamicColor": 6
+    },
+    {
       "file": "src/components/ai/WelcomeTemplatesImportPreview.tsx",
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 9
+    },
+    {
+      "file": "src/components/ai/__tests__/useAssistantOutputScroll.test.tsx",
+      "static": 9,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/filecompanion/CompanionFigureStrip.tsx",
+      "static": 5,
+      "dynamicLayout": 0,
+      "dynamicColor": 4
     },
     {
       "file": "src/components/remote/LLMConfigProviderLimitsFields.tsx",
@@ -416,10 +446,16 @@
       "dynamicColor": 8
     },
     {
-      "file": "src/components/ai/CompanionPdfReader.tsx",
-      "static": 6,
-      "dynamicLayout": 4,
-      "dynamicColor": 2
+      "file": "src/components/ai/CodingAgentPlanChecklist.tsx",
+      "static": 0,
+      "dynamicLayout": 6,
+      "dynamicColor": 8
+    },
+    {
+      "file": "src/components/ai/CodingWorkbenchControlPanel.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 8
     },
     {
       "file": "src/components/ai/confirmationCard.tsx",
@@ -434,16 +470,16 @@
       "dynamicColor": 4
     },
     {
-      "file": "src/components/ai/PptxPreviewPanel.tsx",
+      "file": "src/components/ai/ProjectSearchArchivedPanel.tsx",
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 8
     },
     {
-      "file": "src/components/ai/ProjectSearchArchivedPanel.tsx",
-      "static": 0,
-      "dynamicLayout": 0,
-      "dynamicColor": 8
+      "file": "src/components/ai/ProjectSearchPanel.tsx",
+      "static": 1,
+      "dynamicLayout": 1,
+      "dynamicColor": 7
     },
     {
       "file": "src/components/ai/RecordingSessionCard.tsx",
@@ -458,22 +494,10 @@
       "dynamicColor": 8
     },
     {
-      "file": "src/components/ai/TabParticipantInviteDialog.tsx",
-      "static": 0,
-      "dynamicLayout": 0,
-      "dynamicColor": 8
-    },
-    {
       "file": "src/components/ai/task-config/RemoteServerPopover.tsx",
       "static": 3,
       "dynamicLayout": 1,
       "dynamicColor": 5
-    },
-    {
-      "file": "src/components/layout/TaskWorkspaceTransferDialog.tsx",
-      "static": 8,
-      "dynamicLayout": 0,
-      "dynamicColor": 0
     },
     {
       "file": "src/components/remote/OnboardingOfflineModeOption.tsx",
@@ -482,10 +506,10 @@
       "dynamicColor": 5
     },
     {
-      "file": "src/components/ai/ChatTaskTray.tsx",
-      "static": 2,
-      "dynamicLayout": 0,
-      "dynamicColor": 5
+      "file": "src/components/ai/AssistantQuickModelMenuPopover.tsx",
+      "static": 4,
+      "dynamicLayout": 9,
+      "dynamicColor": 3
     },
     {
       "file": "src/components/ai/LatexPreviewPanel.tsx",
@@ -494,10 +518,28 @@
       "dynamicColor": 6
     },
     {
-      "file": "src/components/DataMigrationOverlay.tsx",
-      "static": 2,
+      "file": "src/components/ai/TabParticipantInviteDialog.tsx",
+      "static": 0,
       "dynamicLayout": 1,
-      "dynamicColor": 5
+      "dynamicColor": 7
+    },
+    {
+      "file": "src/components/ai/task-config/WorkspacePickerPopover.tsx",
+      "static": 3,
+      "dynamicLayout": 8,
+      "dynamicColor": 4
+    },
+    {
+      "file": "src/components/layout/BubaoReportCard.tsx",
+      "static": 1,
+      "dynamicLayout": 1,
+      "dynamicColor": 6
+    },
+    {
+      "file": "src/components/layout/CloudAgentManage.tsx",
+      "static": 5,
+      "dynamicLayout": 0,
+      "dynamicColor": 2
     },
     {
       "file": "src/components/remote/SkillInstallProgressPanel.tsx",
@@ -506,19 +548,31 @@
       "dynamicColor": 5
     },
     {
+      "file": "src/components/settings/GitHubSettingsPanel.tsx",
+      "static": 6,
+      "dynamicLayout": 0,
+      "dynamicColor": 1
+    },
+    {
       "file": "src/components/ai/AIAssistantRenameGroupDialog.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 6
     },
     {
-      "file": "src/components/ai/ProjectSceneDetailPanel.tsx",
+      "file": "src/components/ai/AssistantPreviewPane.tsx",
+      "static": 3,
+      "dynamicLayout": 4,
+      "dynamicColor": 3
+    },
+    {
+      "file": "src/components/ai/CodingAgentFileChanges.tsx",
       "static": 0,
-      "dynamicLayout": 1,
+      "dynamicLayout": 0,
       "dynamicColor": 6
     },
     {
-      "file": "src/components/ai/ProjectSearchPanel.tsx",
+      "file": "src/components/ai/ProjectSceneDetailPanel.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 6
@@ -530,16 +584,22 @@
       "dynamicColor": 6
     },
     {
-      "file": "src/components/ai/XlsxPreviewPanel.tsx",
+      "file": "src/components/bots/BotFilePreview.tsx",
+      "static": 4,
+      "dynamicLayout": 0,
+      "dynamicColor": 2
+    },
+    {
+      "file": "src/components/DataMigrationOverlay.tsx",
       "static": 2,
       "dynamicLayout": 2,
       "dynamicColor": 4
     },
     {
-      "file": "src/components/bots/BotFilePreview.tsx",
-      "static": 4,
-      "dynamicLayout": 0,
-      "dynamicColor": 2
+      "file": "src/components/filecompanion/CompanionPptxAnnotator.tsx",
+      "static": 2,
+      "dynamicLayout": 6,
+      "dynamicColor": 4
     },
     {
       "file": "src/components/layout/MainTopHeaderActions.tsx",
@@ -560,12 +620,6 @@
       "dynamicColor": 3
     },
     {
-      "file": "src/components/ai/aiCodingWorkbenchMiniPanels.tsx",
-      "static": 0,
-      "dynamicLayout": 1,
-      "dynamicColor": 5
-    },
-    {
       "file": "src/components/ai/assistantPanelInlineBanners.tsx",
       "static": 0,
       "dynamicLayout": 0,
@@ -584,16 +638,16 @@
       "dynamicColor": 3
     },
     {
-      "file": "src/components/ai/task-config/WorkspacePickerPopover.tsx",
-      "static": 1,
-      "dynamicLayout": 6,
-      "dynamicColor": 4
-    },
-    {
       "file": "src/components/ai/WelcomeTemplateSaveOffer.tsx",
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 5
+    },
+    {
+      "file": "src/components/ai/XlsxPreviewPanel.tsx",
+      "static": 1,
+      "dynamicLayout": 4,
+      "dynamicColor": 4
     },
     {
       "file": "src/components/layout/CodingAgentCompactStatus.tsx",
@@ -650,10 +704,22 @@
       "dynamicColor": 2
     },
     {
+      "file": "src/components/settings/MessengerSettings.tsx",
+      "static": 5,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/ai/AITabItem.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 4
+    },
+    {
+      "file": "src/components/ai/AssistantAttachmentsStrip.tsx",
+      "static": 3,
+      "dynamicLayout": 1,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/ai/AssistantConversationBody.tsx",
@@ -680,16 +746,22 @@
       "dynamicColor": 4
     },
     {
+      "file": "src/components/ai/CompanionPdfReader.tsx",
+      "static": 1,
+      "dynamicLayout": 5,
+      "dynamicColor": 3
+    },
+    {
       "file": "src/components/ai/InputHistoryAutocomplete.tsx",
       "static": 1,
       "dynamicLayout": 1,
       "dynamicColor": 3
     },
     {
-      "file": "src/components/ai/MentionPopover.tsx",
-      "static": 0,
-      "dynamicLayout": 0,
-      "dynamicColor": 4
+      "file": "src/components/ai/markdownMedia.tsx",
+      "static": 3,
+      "dynamicLayout": 4,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/ai/ProjectSearchLibraryRows.tsx",
@@ -708,12 +780,6 @@
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 4
-    },
-    {
-      "file": "src/components/layout/SidebarTaskEvidencePanel.tsx",
-      "static": 2,
-      "dynamicLayout": 2,
-      "dynamicColor": 2
     },
     {
       "file": "src/components/pages/ProjectManagerItem.tsx",
@@ -740,15 +806,21 @@
       "dynamicColor": 2
     },
     {
-      "file": "src/components/ai/AssistantAttachmentsStrip.tsx",
-      "static": 2,
-      "dynamicLayout": 1,
-      "dynamicColor": 1
+      "file": "src/components/ai/aiCodingWorkbenchMiniPanels.tsx",
+      "static": 1,
+      "dynamicLayout": 2,
+      "dynamicColor": 2
     },
     {
-      "file": "src/components/ai/AssistantPreviewPane.tsx",
+      "file": "src/components/ai/CodingSubAgentPreviewViews.tsx",
       "static": 0,
-      "dynamicLayout": 4,
+      "dynamicLayout": 0,
+      "dynamicColor": 3
+    },
+    {
+      "file": "src/components/ai/CodingSubAgentsChip.tsx",
+      "static": 0,
+      "dynamicLayout": 0,
       "dynamicColor": 3
     },
     {
@@ -758,16 +830,28 @@
       "dynamicColor": 3
     },
     {
+      "file": "src/components/ai/ComputerUseQuickBar.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 3
+    },
+    {
+      "file": "src/components/ai/MentionPopover.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 3
+    },
+    {
       "file": "src/components/ai/ProjectSearchForkForm.tsx",
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 3
     },
     {
-      "file": "src/components/ai/__tests__/useAssistantOutputScroll.test.tsx",
-      "static": 3,
-      "dynamicLayout": 0,
-      "dynamicColor": 0
+      "file": "src/components/filecompanion/CompanionDocAnnotator.tsx",
+      "static": 2,
+      "dynamicLayout": 1,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/layout/CodingAgentSidebarStatus.tsx",
@@ -780,6 +864,12 @@
       "static": 2,
       "dynamicLayout": 1,
       "dynamicColor": 1
+    },
+    {
+      "file": "src/components/layout/TaskWorkspaceTransferDialog.tsx",
+      "static": 3,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
     },
     {
       "file": "src/components/pages/ApiStoreProviderCard.tsx",
@@ -806,6 +896,12 @@
       "dynamicColor": 2
     },
     {
+      "file": "src/components/remote/providerLogos.tsx",
+      "static": 3,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/settings/KnowledgeImportDialog.tsx",
       "static": 3,
       "dynamicLayout": 2,
@@ -830,12 +926,6 @@
       "dynamicColor": 3
     },
     {
-      "file": "src/components/ai/AssistantInputComposer.tsx",
-      "static": 1,
-      "dynamicLayout": 2,
-      "dynamicColor": 1
-    },
-    {
       "file": "src/components/ai/AssistantInputStack.tsx",
       "static": 0,
       "dynamicLayout": 1,
@@ -856,8 +946,14 @@
     {
       "file": "src/components/ai/AssistantReasoningPanel.tsx",
       "static": 0,
-      "dynamicLayout": 2,
+      "dynamicLayout": 0,
       "dynamicColor": 2
+    },
+    {
+      "file": "src/components/ai/AssistantTitleBarBubao.tsx",
+      "static": 1,
+      "dynamicLayout": 1,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/ai/CodePreviewDiffView.tsx",
@@ -866,10 +962,16 @@
       "dynamicColor": 2
     },
     {
-      "file": "src/components/ai/ComputerUseQuickBar.tsx",
+      "file": "src/components/ai/ComputerUseReadinessBanner.tsx",
       "static": 0,
-      "dynamicLayout": 0,
+      "dynamicLayout": 3,
       "dynamicColor": 2
+    },
+    {
+      "file": "src/components/ai/DocxPreviewPanel.tsx",
+      "static": 1,
+      "dynamicLayout": 1,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/ai/KnowledgeDialog.tsx",
@@ -884,6 +986,12 @@
       "dynamicColor": 1
     },
     {
+      "file": "src/components/ai/task-config/TaskModelPickerPopover.tsx",
+      "static": 2,
+      "dynamicLayout": 2,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/ai/__tests__/AssistantAttachmentsStrip.test.tsx",
       "static": 2,
       "dynamicLayout": 0,
@@ -896,9 +1004,15 @@
       "dynamicColor": 0
     },
     {
-      "file": "src/components/layout/AppStatusMessageBar.tsx",
+      "file": "src/components/filecompanion/CompanionChatAnnotations.tsx",
+      "static": 2,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/filecompanion/CompanionChatMarkMenu.tsx",
       "static": 0,
-      "dynamicLayout": 0,
+      "dynamicLayout": 1,
       "dynamicColor": 2
     },
     {
@@ -932,16 +1046,16 @@
       "dynamicColor": 0
     },
     {
-      "file": "src/components/remote/LLMConfigToast.tsx",
+      "file": "src/components/remote/LLMConfigCodeGenSSOFields.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 2
     },
     {
-      "file": "src/components/remote/providerLogos.tsx",
-      "static": 2,
-      "dynamicLayout": 0,
-      "dynamicColor": 0
+      "file": "src/components/remote/LLMConfigToast.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 2
     },
     {
       "file": "src/components/remote/ProviderModelCombobox.tsx",
@@ -974,10 +1088,28 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/dev/envSplashPreview.tsx",
+      "static": 1,
+      "dynamicLayout": 0,
+      "dynamicColor": 1
+    },
+    {
+      "file": "src/dev/planConfirmationPreview.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 2
+    },
+    {
       "file": "src/main.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 2
+    },
+    {
+      "file": "src/App.tsx",
+      "static": 0,
+      "dynamicLayout": 3,
+      "dynamicColor": 1
     },
     {
       "file": "src/components/ai/aiAssistantControls.tsx",
@@ -990,6 +1122,12 @@
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 1
+    },
+    {
+      "file": "src/components/ai/AssistantInputComposer.tsx",
+      "static": 1,
+      "dynamicLayout": 3,
+      "dynamicColor": 0
     },
     {
       "file": "src/components/ai/AssistantQuickModelSwitcher.tsx",
@@ -1010,6 +1148,12 @@
       "dynamicColor": 1
     },
     {
+      "file": "src/components/ai/assistantTaskArtifacts.tsx",
+      "static": 0,
+      "dynamicLayout": 0,
+      "dynamicColor": 1
+    },
+    {
       "file": "src/components/ai/AssistantToolFlipTicker.tsx",
       "static": 0,
       "dynamicLayout": 0,
@@ -1022,16 +1166,22 @@
       "dynamicColor": 1
     },
     {
-      "file": "src/components/ai/ComputerUseReadinessBanner.tsx",
+      "file": "src/components/ai/BugReportShotEditor.tsx",
       "static": 0,
-      "dynamicLayout": 3,
+      "dynamicLayout": 0,
       "dynamicColor": 1
     },
     {
-      "file": "src/components/ai/DocxPreviewPanel.tsx",
+      "file": "src/components/ai/chatMediaMenu.tsx",
       "static": 0,
-      "dynamicLayout": 2,
+      "dynamicLayout": 0,
       "dynamicColor": 1
+    },
+    {
+      "file": "src/components/ai/conversationRenderWindow.test.tsx",
+      "static": 1,
+      "dynamicLayout": 15,
+      "dynamicColor": 0
     },
     {
       "file": "src/components/ai/InlineChatCard.tsx",
@@ -1065,9 +1215,9 @@
     },
     {
       "file": "src/components/ai/PreviewProgressBar.tsx",
-      "static": 0,
+      "static": 1,
       "dynamicLayout": 2,
-      "dynamicColor": 1
+      "dynamicColor": 0
     },
     {
       "file": "src/components/ai/ProjectSearchContextMenu.tsx",
@@ -1102,7 +1252,7 @@
     {
       "file": "src/components/bots/BotEditDialog.tsx",
       "static": 0,
-      "dynamicLayout": 0,
+      "dynamicLayout": 1,
       "dynamicColor": 1
     },
     {
@@ -1112,16 +1262,34 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/components/bots/collab/BotRoomsDialog.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 1
+    },
+    {
+      "file": "src/components/bots/DesktopBotWorkspace.tsx",
+      "static": 1,
+      "dynamicLayout": 2,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/common/MarkdownLink.tsx",
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 1
     },
     {
-      "file": "src/components/filecompanion/CompanionChatMarkMenu.tsx",
+      "file": "src/components/layout/AppStatusMessageBar.tsx",
       "static": 0,
-      "dynamicLayout": 1,
+      "dynamicLayout": 0,
       "dynamicColor": 1
+    },
+    {
+      "file": "src/components/layout/BubaoHistoryDialog.tsx",
+      "static": 1,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
     },
     {
       "file": "src/components/layout/cloudDriveGlyphs.tsx",
@@ -1158,6 +1326,12 @@
       "static": 0,
       "dynamicLayout": 0,
       "dynamicColor": 1
+    },
+    {
+      "file": "src/components/layout/taskPlace.tsx",
+      "static": 1,
+      "dynamicLayout": 2,
+      "dynamicColor": 0
     },
     {
       "file": "src/components/pages/MCPPage.tsx",
@@ -1202,6 +1376,12 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/components/settings/GeneralSettingsPanel.tsx",
+      "static": 1,
+      "dynamicLayout": 0,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/settings/LansengerSettings.tsx",
       "static": 1,
       "dynamicLayout": 0,
@@ -1226,25 +1406,7 @@
       "dynamicColor": 1
     },
     {
-      "file": "src/App.tsx",
-      "static": 0,
-      "dynamicLayout": 3,
-      "dynamicColor": 0
-    },
-    {
       "file": "src/components/ai/AssistantActiveTabContent.tsx",
-      "static": 0,
-      "dynamicLayout": 1,
-      "dynamicColor": 0
-    },
-    {
-      "file": "src/components/ai/AssistantQuickModelMenuPopover.tsx",
-      "static": 0,
-      "dynamicLayout": 3,
-      "dynamicColor": 0
-    },
-    {
-      "file": "src/components/ai/AssistantWarmupSplash.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 0
@@ -1268,7 +1430,7 @@
       "dynamicColor": 0
     },
     {
-      "file": "src/components/ai/MemoryUsageRing.tsx",
+      "file": "src/components/ai/GoalChecklistCard.tsx",
       "static": 0,
       "dynamicLayout": 2,
       "dynamicColor": 0
@@ -1298,13 +1460,13 @@
       "dynamicColor": 0
     },
     {
-      "file": "src/components/bots/DesktopBotWorkspace.tsx",
+      "file": "src/components/CustomDialog.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 0
     },
     {
-      "file": "src/components/CustomDialog.tsx",
+      "file": "src/components/filecompanion/CompanionAnnotatorRail.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 0
@@ -1322,7 +1484,25 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/components/layout/BubaoWorkbench.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/layout/CloudAgentFilesDialog.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/layout/CloudWorkspaceFilesDialog.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/layout/PinnedMessagePreview.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 0
@@ -1370,9 +1550,27 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/components/remote/BubaoModelAssignment.tsx",
+      "static": 0,
+      "dynamicLayout": 3,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/remote/consoleIcons.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/remote/HubServiceRedeemPanel.tsx",
       "static": 0,
       "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/components/remote/LLMProfileAssignments.tsx",
+      "static": 0,
+      "dynamicLayout": 4,
       "dynamicColor": 0
     },
     {
@@ -1418,6 +1616,12 @@
       "dynamicColor": 0
     },
     {
+      "file": "src/components/settings/SystemCleanupSection.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
       "file": "src/components/settings/UISettingsPanel.tsx",
       "static": 0,
       "dynamicLayout": 3,
@@ -1431,6 +1635,12 @@
     },
     {
       "file": "src/components/TokenBankShareableProviders.tsx",
+      "static": 0,
+      "dynamicLayout": 1,
+      "dynamicColor": 0
+    },
+    {
+      "file": "src/dev/desktopBotPreview.tsx",
       "static": 0,
       "dynamicLayout": 1,
       "dynamicColor": 0

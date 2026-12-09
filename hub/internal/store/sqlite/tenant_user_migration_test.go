@@ -256,11 +256,26 @@ func TestTenantUserMigrationMovesLLMServiceAssignments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode target: %v", err)
 	}
-	if len(sourceAfter.Grants) != 1 || sourceAfter.Grants[0].Email != "other@example.com" || len(sourceAfter.Cards) != 1 || sourceAfter.Cards[0].ID != "card-unused" {
+	if len(sourceAfter.Cards) != 1 || sourceAfter.Cards[0].ID != "card-unused" {
 		t.Fatalf("source registry did not remove alice entries: %+v", sourceAfter)
 	}
-	if len(targetAfter.ModelServiceGroups) == 0 || len(targetAfter.Grants) != 1 || targetAfter.Grants[0].ID != "grant-alice" || len(targetAfter.Cards) != 1 || targetAfter.Cards[0].ID != "card-alice" {
+	if len(targetAfter.ModelServiceGroups) == 0 || len(targetAfter.Cards) != 1 || targetAfter.Cards[0].ID != "card-alice" {
 		t.Fatalf("target registry did not receive alice entries/base config: %+v", targetAfter)
+	}
+	// The grants live in their own tables now: they must move with the user.
+	sourceGrants, err := loadLLMServiceGrants(ctx, provider.Write, store.DefaultTenantID)
+	if err != nil {
+		t.Fatalf("load source grants: %v", err)
+	}
+	if len(sourceGrants) != 1 || sourceGrants[0].ID != "grant-other" || sourceGrants[0].Email != "other@example.com" {
+		t.Fatalf("source grants = %+v", sourceGrants)
+	}
+	targetGrants, err := loadLLMServiceGrants(ctx, provider.Write, "tenant_a")
+	if err != nil {
+		t.Fatalf("load target grants: %v", err)
+	}
+	if len(targetGrants) != 1 || targetGrants[0].ID != "grant-alice" || targetGrants[0].Email != "alice@example.com" {
+		t.Fatalf("target grants = %+v", targetGrants)
 	}
 }
 

@@ -161,6 +161,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const [invRequired, setInvRequired] = useState(false);
     const [invError, setInvError] = useState("");
     const [showConfirm, setShowConfirm] = useState(false);
+    // Which code request is waiting on the "do you still need to enter an
+    // invitation code?" confirmation. An invitation code chooses the hub and
+    // tenant the code is sent through, so it has to be in the field before the
+    // send; entering it afterwards invalidates the code that was already sent
+    // (resetVerificationForInvitationChange).
+    const [inviteCodePrompt, setInviteCodePrompt] = useState<"sms" | "email" | "email-resend" | null>(null);
+    const invitationCodeInputRef = useRef<HTMLInputElement>(null);
     const [emailCode, setEmailCode] = useState("");
     const [emailCodeLength, setEmailCodeLength] = useState(6);
     const [emailCodeSending, setEmailCodeSending] = useState(false);
@@ -599,6 +606,10 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                     setShowOfflineModeNotice(false);
                     return;
                 }
+                if (inviteCodePrompt) {
+                    setInviteCodePrompt(null);
+                    return;
+                }
                 if (showConfirm) {
                     if (!regBusy) setShowConfirm(false);
                     return;
@@ -609,7 +620,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [cancelActiveOAuth, migrationPackage, migrationPromptDismissed, onClose, regBusy, selectedProvider?.name, showConfirm, showOfflineModeNotice]);
+    }, [cancelActiveOAuth, migrationPackage, migrationPromptDismissed, onClose, regBusy, selectedProvider?.name, showConfirm, showOfflineModeNotice, inviteCodePrompt]);
 
     useEffect(() => {
         const allDone = isOnboardingComplete(onboardingFlow, { regDone: effectiveRegDone, llmDone, wxCompleted });
@@ -988,6 +999,54 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         [lang],
     );
 
+    // Both channels ask the same question before every code send: an
+    // invitation code must be typed in first, because the send resolves the
+    // hub/tenant through it and a later edit invalidates the code that was
+    // already sent. Referral handoffs already carry their invitation context,
+    // so they skip the question.
+    const invitationCodePromptNeeded = !referralActive && !invCode.trim();
+
+    const handleRequestSMSCode = () => {
+        if (smsSending || smsCountdown > 0) return;
+        if (invitationCodePromptNeeded) {
+            setInviteCodePrompt("sms");
+            return;
+        }
+        void handleSendSMSCode();
+    };
+
+    const handleRequestEmailCode = () => {
+        if (emailCodeSending || emailCodeCountdown > 0) return;
+        if (invitationCodePromptNeeded) {
+            setInviteCodePrompt("email-resend");
+            return;
+        }
+        void handleSendEmailCode();
+    };
+
+    const confirmInvitationCodePrompt = () => {
+        const pending = inviteCodePrompt;
+        setInviteCodePrompt(null);
+        if (pending === "sms") {
+            void handleSendSMSCode();
+            return;
+        }
+        if (pending === "email") {
+            setShowConfirm(true);
+            void handleSendEmailCode();
+            return;
+        }
+        if (pending === "email-resend") void handleSendEmailCode();
+    };
+
+    const dismissInvitationCodePrompt = () => {
+        setInviteCodePrompt(null);
+        // "Enter the invitation code first" means back to the registration
+        // form: for an email resend that also means leaving the code dialog.
+        setShowConfirm(false);
+        window.setTimeout(() => invitationCodeInputRef.current?.focus(), 0);
+    };
+
     const handleSendSMSCode = async () => {
         const normalizedPhone = normalizeSMSPhone(regPhone);
         if (normalizedPhone.length < 6) {
@@ -1114,6 +1173,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         }
         setEmailCode("");
         setEmailCodeError("");
+        // Sending the email code is what the identity step does next, so the
+        // reminder has to land here rather than inside the code dialog: after
+        // the dialog is open the code has already gone out.
+        if (invitationCodePromptNeeded) {
+            setInviteCodePrompt("email");
+            return;
+        }
         setShowConfirm(true);
         void handleSendEmailCode();
     };
@@ -2055,7 +2121,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
 																readOnly={registrationStage === "details" || referralRegistrationCompleted}
 																onChange={e => { if (registrationStage !== "details") { setRegPhone(e.target.value); setSmsCode(""); setRegResult(null); } }}
 																placeholder="13800138000" inputMode="tel" spellCheck={false} />
-															{!referralRegistrationCompleted && <button onClick={handleSendSMSCode} disabled={smsActionDisabled} style={{
+															{!referralRegistrationCompleted && <button onClick={handleRequestSMSCode} disabled={smsActionDisabled} style={{
                                                                 ...wizardPrimaryButtonStyle,
                                                                 flex: "0 0 108px",
                                                                 padding: "0 10px",
@@ -2090,6 +2156,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 </label>
                                                 <div style={{ flex: 1, minWidth: 0 }}>
                                                     <input style={{ ...inputStyle, width: "100%", ...(invError ? { borderColor: colors.danger } : {}) }}
+                                                        ref={invitationCodeInputRef}
                                                         value={invCode}
                                                         onChange={e => {
                                                             const nextCode = e.target.value.toUpperCase();
@@ -2637,7 +2704,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                 onChange={e => setEmailCode(sanitizeEmailVerificationCode(e.target.value, emailCodeLength))}
                                 onKeyDown={e => { if (e.key === "Enter" && emailCodeTarget === normalizeEmailVerificationTarget(regEmail) && canSubmitEmailVerification({ target: emailCodeTarget, code: emailCode, codeLength: emailCodeLength, sending: emailCodeSending, busy: regBusy })) void doRegister(); }}
                                 placeholder={"•".repeat(emailCodeLength)} inputMode="numeric" autoComplete="one-time-code" disabled={regBusy} />
-                            <button type="button" onClick={handleSendEmailCode} disabled={emailCodeSending || emailCodeCountdown > 0 || regBusy} style={{
+                            <button type="button" onClick={handleRequestEmailCode} disabled={emailCodeSending || emailCodeCountdown > 0 || regBusy} style={{
                                 ...wizardGhostButtonStyle, flex: "0 0 104px", padding: "0 10px", fontSize: "0.74rem",
                                 opacity: emailCodeSending || emailCodeCountdown > 0 || regBusy ? 0.62 : 1,
                             }}>
@@ -2663,6 +2730,45 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                 width: "auto", padding: "8px 18px", fontSize: "0.8rem",
                             }}>
                                 {regBusy ? t("验证中...", "Verifying...") : t("验证并继续", "Verify & continue")}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ── Invitation-code reminder before a verification code send ── */}
+            {inviteCodePrompt && (
+                <div style={{
+                    position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+                    background: colors.overlay, display: "flex",
+                    alignItems: "center", justifyContent: "center", zIndex: Z.stickyToast + 1,
+                }} onClick={dismissInvitationCodePrompt}>
+                    <div style={{
+                        background: colors.surface, borderRadius: 14, padding: "22px 26px",
+                        maxWidth: 400, width: "90%", boxShadow: "0 12px 36px rgba(15,23,42,0.18)",
+                        color: colors.text,
+                    }} role="dialog" aria-modal="true" aria-labelledby="invite-code-confirm-title" aria-describedby="invite-code-confirm-detail" onClick={e => e.stopPropagation()}>
+                        <div id="invite-code-confirm-title" style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>
+                            {t("获取验证码", "Get verification code", "取得驗證碼")}
+                        </div>
+                        <div id="invite-code-confirm-detail">
+                            <p style={{ margin: "0 0 8px", fontSize: 13, color: colors.textSecondary, lineHeight: 1.5 }}>
+                                {t("如果你有邀请码，请在获取验证码之前先输入邀请码。是否现在获取验证码？", "If you have an invitation code, enter it before requesting a verification code. Request the verification code now?", "如果你有邀請碼，請在取得驗證碼之前先輸入邀請碼。是否現在取得驗證碼？")}
+                            </p>
+                            <p style={{ margin: "0 0 14px", fontSize: 12, color: colors.textMuted, lineHeight: 1.5 }}>
+                                {t("邀请码决定注册到哪个 Hub 和租户。先获取验证码、后输入邀请码会让已发送的验证码失效，需要重新获取。", "The invitation code decides which Hub and tenant you register on. Entering it after requesting a code invalidates that code, so you would need a new one.", "邀請碼決定註冊到哪個 Hub 和租戶。先取得驗證碼、後輸入邀請碼會讓已發送的驗證碼失效，需要重新取得。")}
+                            </p>
+                        </div>
+                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                            <button type="button" autoFocus onClick={dismissInvitationCodePrompt} style={{
+                                ...wizardGhostButtonStyle, padding: "8px 18px", fontSize: "0.8rem",
+                            }}>
+                                {t("先输入邀请码", "Enter invitation code first", "先輸入邀請碼")}
+                            </button>
+                            <button type="button" onClick={confirmInvitationCodePrompt} style={{
+                                ...wizardPrimaryButtonStyle, width: "auto", padding: "8px 18px", fontSize: "0.8rem",
+                            }}>
+                                {t("确认获取验证码", "Yes, send the code", "確認取得驗證碼")}
                             </button>
                         </div>
                     </div>

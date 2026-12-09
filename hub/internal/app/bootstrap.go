@@ -149,6 +149,8 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	centerService.SetStatsProviders(identityService, deviceService, sessionService)
 	gateway := ws.NewGateway(identityService, deviceService, sessionService)
 	sessionService.RegisterListener(gateway.HandleSessionEvent)
+	// 布宝的板面摘要从桌面端推过来：Hub 收下存一份，手机来读。
+	gateway.SetBubaoStatusPublisher(httpapi.NewMobileBubaoStatusPublisher())
 
 	// Feishu notifier: push session events to users via Feishu cards.
 	feishuAppID, feishuAppSecret := cfg.Feishu.AppID, cfg.Feishu.AppSecret
@@ -667,6 +669,14 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		go runOfficialBillingReconciliationLoop(st.System, st.Tenants)
 	}
 	ensureLLMRegistryBuiltinsForAllTenants(context.Background(), st.System, st.Tenants)
+	// The usage reports move from one JSON document per tenant into
+	// relational rows. The import must run before the first flush, because it
+	// replaces every row of the tenant it imports.
+	httpapi.MigrateLLMUsageReportsToTables(context.Background(), st.System, st.Tenants, st.LLMUsageReports)
+	// The service registries move from one JSON document per tenant into
+	// relational rows. The import must run before the first request, because
+	// it rewrites the document without the rows.
+	httpapi.MigrateLLMServiceRegistriesToTables(context.Background(), st.System, st.Tenants)
 	if cleaned, err := httpapi.CleanupExpiredUserReferrals(context.Background(), st.UserReferrals, st.Tenants, time.Now().UTC()); err != nil {
 		// Expiry cleanup is maintenance only. A failure must not prevent Hub
 		// startup; the next periodic pass will retry it.

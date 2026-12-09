@@ -829,5 +829,47 @@
   "homeHeroBots": "{count} 個 MBot 在線待命",
   "homeHeroRunning": "{count} 項任務進行中",
   "homeSectionBots": "MBot",
-  "chatMaterialFallbackPath": "~/素材/{bot}/{name}"
+  "chatMaterialFallbackPath": "~/素材/{bot}/{name}",
+  "bubaoTitle": "布寶進度",
+  "bubaoEntryLabel": "布寶",
+  "bubaoRunning": "{count} 件在跑",
+  "@bubaoRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoWaiting": "{count} 件等人",
+  "@bubaoWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoSettled": "{count} 件已結束",
+  "@bubaoSettled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoNotReported": "電腦還沒報過進度",
+  "bubaoUnavailable": "讀不到布寶的進度",
+  "bubaoEmpty": "現在沒有布寶在盯的活",
+  "bubaoUnnamedTask": "沒名字的一件活",
+  "bubaoStatusRunning": "在跑",
+  "bubaoStatusWaiting": "等人",
+  "bubaoStatusSettled": "已結束",
+  "bubaoUpdatedAt": "{time} 更新",
+  "@bubaoUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "bubaoLocalOnlyNote": "這件活在電腦上跑，手機上看不到細節"
 }

@@ -485,12 +485,94 @@ func mergeTenantSystemSettings(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 	return result, nil
 }
 
+
+// tenantIDFromRegistryKey resolves the tenant a registry settings key
+// belongs to.
+func tenantIDFromRegistryKey(key string) string {
+	key = strings.TrimSpace(key)
+	if key == llmservice.RegistryKey {
+		return store.DefaultTenantID
+	}
+	suffix := ":" + llmservice.RegistryKey
+	if strings.HasPrefix(key, "tenant:") && strings.HasSuffix(key, suffix) {
+		return store.NormalizeTenantID(strings.TrimSuffix(strings.TrimPrefix(key, "tenant:"), suffix))
+	}
+	return store.DefaultTenantID
+}
+
+// mergeLLMServiceRegistryRows merges the rows of one tenant into another.
+//
+// A tenant merge moves the balances, the holds and the settlement facts of
+// the source tenant into the target tenant, exactly like the configuration
+// that still lives in the registry document.
+func mergeLLMServiceRegistryRows(ctx context.Context, tx *sql.Tx, fromTenant, toTenant string) error {
+	fromTenant = store.NormalizeTenantID(fromTenant)
+	toTenant = store.NormalizeTenantID(toTenant)
+	if fromTenant == toTenant {
+		return nil
+	}
+	repo := &llmServiceRegistryRepo{}
+	sourceGrants, err := repo.loadGrants(ctx, tx, fromTenant)
+	if err != nil {
+		return err
+	}
+	targetGrants, err := repo.loadGrants(ctx, tx, toTenant)
+	if err != nil {
+		return err
+	}
+	if err := repo.replaceGrants(ctx, tx, toTenant, mergeGrants(targetGrants, sourceGrants)); err != nil {
+		return err
+	}
+	sourceReservations, err := repo.loadReservations(ctx, tx, fromTenant)
+	if err != nil {
+		return err
+	}
+	targetReservations, err := repo.loadReservations(ctx, tx, toTenant)
+	if err != nil {
+		return err
+	}
+	if err := repo.replaceReservations(ctx, tx, toTenant, append(targetReservations, sourceReservations...)); err != nil {
+		return err
+	}
+	sourceLedger, err := repo.loadLedger(ctx, tx, fromTenant)
+	if err != nil {
+		return err
+	}
+	return repo.appendLedger(ctx, tx, toTenant, sourceLedger)
+}
+
+// deleteLLMServiceRegistryRows removes every row of one tenant.
+func deleteLLMServiceRegistryRows(ctx context.Context, tx *sql.Tx, tenantID string) error {
+	tenantID = store.NormalizeTenantID(tenantID)
+	for _, table := range []string{
+		"llm_service_grant_usage_events",
+		"llm_service_grants",
+		"llm_service_billing_reservations",
+		"llm_service_billing_ledger",
+	} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE tenant_id = ?", tenantID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func mergeTenantLLMRegistrySetting(ctx context.Context, tx *sql.Tx, sourceKey, targetKey, sourceRaw string, groupIDMap map[string]string, deleteSource bool) (bool, error) {
 	sourceReg, err := decodeLLMRegistry(sourceRaw)
 	if err != nil {
 		return false, fmt.Errorf("decode source llm registry: %w", err)
 	}
 	remapRegistryGroupIDs(sourceReg, groupIDMap)
+	// The grants live in their own tables now: import the documents first so
+	// the merge moves the balances, the holds and the settlement facts too.
+	fromTenant := tenantIDFromRegistryKey(sourceKey)
+	toTenant := tenantIDFromRegistryKey(targetKey)
+	if err := ensureLLMServiceRegistryImported(ctx, tx, fromTenant, sourceKey); err != nil {
+		return false, err
+	}
+	if err := ensureLLMServiceRegistryImported(ctx, tx, toTenant, targetKey); err != nil {
+		return false, err
+	}
 	targetRaw, err := getSystemSetting(ctx, tx, targetKey)
 	if err != nil {
 		return false, err
@@ -510,8 +592,15 @@ func mergeTenantLLMRegistrySetting(ctx context.Context, tx *sql.Tx, sourceKey, t
 			return false, err
 		}
 	}
+	// The rows of the source tenant move into the target tenant.
+	if err := mergeLLMServiceRegistryRows(ctx, tx, fromTenant, toTenant); err != nil {
+		return false, err
+	}
 	if deleteSource {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, sourceKey); err != nil {
+			return false, err
+		}
+		if err := deleteLLMServiceRegistryRows(ctx, tx, fromTenant); err != nil {
 			return false, err
 		}
 	}
@@ -752,6 +841,14 @@ func moveLLMServiceAssignments(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 	updates := map[string]int64{}
 	sourceKey := tenantRegistryKey(fromTenant)
 	targetKey := tenantRegistryKey(toTenant)
+	// The grants live in their own tables now. Import the legacy documents
+	// first, so the grants that move are the ones the tables hold.
+	if err := ensureLLMServiceRegistryImported(ctx, tx, fromTenant, sourceKey); err != nil {
+		return nil, err
+	}
+	if err := ensureLLMServiceRegistryImported(ctx, tx, toTenant, targetKey); err != nil {
+		return nil, err
+	}
 	sourceRaw, err := getSystemSetting(ctx, tx, sourceKey)
 	if err != nil || strings.TrimSpace(sourceRaw) == "" {
 		return updates, err
@@ -771,15 +868,9 @@ func moveLLMServiceAssignments(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 		}
 		keptBindings = append(keptBindings, binding)
 	}
-	var movedGrants []llmservice.Grant
-	var keptGrants []llmservice.Grant
-	for _, grant := range sourceReg.Grants {
-		if strings.EqualFold(strings.TrimSpace(grant.Email), email) {
-			grant.Email = email
-			movedGrants = append(movedGrants, grant)
-			continue
-		}
-		keptGrants = append(keptGrants, grant)
+	movedGrants, keptGrants, err := splitLLMServiceGrants(ctx, tx, fromTenant, email)
+	if err != nil {
+		return nil, err
 	}
 	var movedCards []llmservice.RechargeCard
 	var keptCards []llmservice.RechargeCard
@@ -799,15 +890,26 @@ func moveLLMServiceAssignments(ctx context.Context, tx *sql.Tx, fromTenant, toTe
 		return nil, err
 	}
 	targetReg.UserBindings = mergeUserBindings(targetReg.UserBindings, movedBindings)
-	targetReg.Grants = mergeGrants(targetReg.Grants, movedGrants)
+	targetReg.Grants = nil
 	targetReg.Cards = mergeCards(targetReg.Cards, movedCards)
 	sourceReg.UserBindings = keptBindings
-	sourceReg.Grants = keptGrants
+	sourceReg.Grants = nil
 	sourceReg.Cards = keptCards
 	if err := saveLLMRegistrySetting(ctx, tx, sourceKey, sourceReg); err != nil {
 		return nil, err
 	}
 	if err := saveLLMRegistrySetting(ctx, tx, targetKey, targetReg); err != nil {
+		return nil, err
+	}
+	// The grant rows move with the user.
+	if err := writeLLMServiceGrants(ctx, tx, fromTenant, keptGrants); err != nil {
+		return nil, err
+	}
+	targetGrants, err := loadLLMServiceGrants(ctx, tx, toTenant)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeLLMServiceGrants(ctx, tx, toTenant, mergeGrants(targetGrants, movedGrants)); err != nil {
 		return nil, err
 	}
 	updates["llm_service_user_bindings"] = int64(len(movedBindings))
@@ -862,6 +964,11 @@ func copyLLMRegistryBase(ctx context.Context, tx *sql.Tx, fromTenant, toTenant s
 	if err != nil {
 		return 0, fmt.Errorf("decode source llm registry: %w", err)
 	}
+	// The grants live in their own tables now: import the legacy document
+	// first, so the rows the new tenant copies are the ones the tables hold.
+	if err := ensureLLMServiceRegistryImported(ctx, tx, fromTenant, tenantRegistryKey(fromTenant)); err != nil {
+		return 0, err
+	}
 	targetKey := tenantRegistryKey(toTenant)
 	targetRaw, err := getSystemSetting(ctx, tx, targetKey)
 	if err != nil {
@@ -872,6 +979,10 @@ func copyLLMRegistryBase(ctx context.Context, tx *sql.Tx, fromTenant, toTenant s
 	}
 	base := cloneLLMRegistryBase(sourceReg)
 	if err := saveLLMRegistrySetting(ctx, tx, targetKey, base); err != nil {
+		return 0, err
+	}
+	// The balances, holds and settlement facts of the tenant move with it.
+	if err := copyLLMServiceRegistryRows(ctx, tx, fromTenant, toTenant); err != nil {
 		return 0, err
 	}
 	return 1, nil
@@ -912,6 +1023,8 @@ func cloneLLMRegistryBase(source *llmservice.Registry) *llmservice.Registry {
 	base.UserBindings = nil
 	base.Cards = nil
 	base.Grants = nil
+	base.BillingLedger = nil
+	base.BillingReservations = nil
 	base.Normalize()
 	return &base
 }
@@ -925,7 +1038,13 @@ func saveLLMRegistrySetting(ctx context.Context, tx *sql.Tx, key string, reg *ll
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, key, string(data))
+	// The grants, the reservations and the ledger live in their own tables:
+	// the document must not carry them again.
+	document, err := store.StripLLMServiceRegistryRows(string(data))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, key, document)
 	return err
 }
 

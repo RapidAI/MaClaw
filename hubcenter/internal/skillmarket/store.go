@@ -51,6 +51,13 @@ func (s *Store) migrate() error {
 			updated_at          TEXT NOT NULL,
 			verified_at         TEXT NOT NULL DEFAULT ''
 		);`,
+		// The email lookup is case-insensitive: `WHERE email = ? COLLATE
+		// NOCASE`. The plain UNIQUE index on email cannot serve that
+		// comparison, so SQLite fell back to a full table scan on every
+		// lookup. This index matches the comparison's collation and also
+		// covers the ORDER BY created_at the lookup uses to pick the oldest
+		// row.
+		`CREATE INDEX IF NOT EXISTS idx_sm_users_email_nocase_created ON sm_users(email COLLATE NOCASE, created_at);`,
 		`CREATE TABLE IF NOT EXISTS sm_credits_transactions (
 			id          TEXT PRIMARY KEY,
 			user_id     TEXT NOT NULL,

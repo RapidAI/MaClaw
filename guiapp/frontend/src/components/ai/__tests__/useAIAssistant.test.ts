@@ -6569,6 +6569,13 @@ describe('useAIAssistant property tests', () => {
 
         const { result } = renderAssistantHook();
 
+        // 挂载时那次 LoadConfig 要落地：它决定 preferences.showTraceEntry，
+        // 而字段是按 preferences 画的。没等它落地就发消息，字段按旧值画
+        // —— 全量跑时序一变，这条就红了。
+        await act(async () => {
+            await Promise.resolve();
+        });
+
         await waitFor(() => {
             expect(LoadConfig).toHaveBeenCalled();
         });

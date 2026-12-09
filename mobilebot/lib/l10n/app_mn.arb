@@ -1293,5 +1293,47 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bubaoTitle": "Бубао-ийн ажил",
+  "bubaoEntryLabel": "Бубао",
+  "bubaoRunning": "{count} ажил гүйцэтгэж байна",
+  "@bubaoRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoWaiting": "{count} ажил хүлээж байна",
+  "@bubaoWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoSettled": "{count} ажил дуусаж болсон",
+  "@bubaoSettled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoNotReported": "Компьютер ажлын явдал бүртгээгүй байна",
+  "bubaoUnavailable": "Бубао-ийн ажлын явдал уншиж чадсан байхгүй",
+  "bubaoEmpty": "Бубао-ийн харааж буй ажил одоо байхгүй",
+  "bubaoUnnamedTask": "Нэргүй ажил",
+  "bubaoStatusRunning": "Гүйцэтгэж байна",
+  "bubaoStatusWaiting": "Хүлээж байна",
+  "bubaoStatusSettled": "Дуусаж болсон",
+  "bubaoUpdatedAt": "{time} шинэчлэгдсэн",
+  "@bubaoUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "bubaoLocalOnlyNote": "Энэ ажил компьютерт гүйцэтгэгдэж байгаа тул утасар дэлгэрэнгүй харагдана"
 }

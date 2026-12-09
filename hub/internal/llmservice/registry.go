@@ -36,6 +36,19 @@ const (
 
 const cardCodeAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+// The grants, the billing reservations and the settlement ledger are stored
+// as rows, so their types live in the store package. The aliases keep every
+// existing call site unchanged.
+type (
+	CreditPeriodLimits  = store.CreditPeriodLimits
+	CreditPeriodUsage   = store.CreditPeriodUsage
+	CreditUsageEvent    = store.CreditUsageEvent
+	GrantUsageWindow    = store.GrantUsageWindow
+	Grant               = store.Grant
+	BillingReservation  = store.BillingReservation
+	BillingLedgerEntry  = store.BillingLedgerEntry
+)
+
 type SystemSettingsRepository interface {
 	Set(ctx context.Context, key, valueJSON string) error
 	Get(ctx context.Context, key string) (string, error)
@@ -76,6 +89,15 @@ type Registry struct {
 	// Empty fields are not pins: status resolution fills them from the single
 	// configured model, or from auto when the catalog has more than one.
 	DefaultModelRoles ModelRoles `json:"default_model_roles,omitempty"`
+
+	// ledgerLookup resolves a settlement entry of the ledger that lives in
+	// its own table.
+	//
+	// The registry keeps the ledger it was loaded with. A registry that was
+	// loaded without the ledger (the read-only loader) carries this lookup
+	// instead, so the idempotency check still sees the entries that are
+	// already settled.
+	ledgerLookup func(requestID string) (BillingLedgerEntry, bool)
 }
 
 // ResetVoucher is a one-time entitlement that clears the holder's current
@@ -88,32 +110,6 @@ type ResetVoucher struct {
 	IssuedAt   time.Time  `json:"issued_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	RedeemedAt *time.Time `json:"redeemed_at,omitempty"`
-}
-
-type BillingReservation struct {
-	RequestID       string   `json:"request_id"`
-	UserID          string   `json:"user_id,omitempty"`
-	Email           string   `json:"email,omitempty"`
-	ServiceGroupIDs []string `json:"service_group_ids,omitempty"`
-	Credits         float64  `json:"credits"`
-	ProviderID      string   `json:"provider_id,omitempty"`
-	// ProviderMultiplier and BillingGroupMultiplier are frozen at admission so
-	// delayed reconciliation never reinterprets usage under later provider or
-	// service-group price changes. A zero ProviderMultiplier means an older
-	// reservation and is treated as the legacy default of 1.
-	ProviderMultiplier     float64 `json:"provider_multiplier,omitempty"`
-	BillingGroupMultiplier float64 `json:"billing_group_multiplier,omitempty"`
-	// SentAt is recorded immediately before an upstream request is dispatched.
-	// It prevents expiry recovery from treating an ambiguous network outcome as
-	// a request that was never sent.
-	SentAt    time.Time `json:"sent_at,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
-	CreatedAt time.Time `json:"created_at"`
-	// Status is empty while the hold is live. BillingReservationUsageUnresolved
-	// marks a sent local reservation whose response was lost past the recovery
-	// window: the hold no longer counts against the balance, but the row is
-	// retained as audit evidence instead of being silently deleted.
-	Status string `json:"status,omitempty"`
 }
 
 const (
@@ -132,57 +128,6 @@ const (
 	// pruning drops it, keeping the registry JSON bounded.
 	BillingReservationTerminalRetention = 30 * 24 * time.Hour
 )
-
-// BillingLedgerEntry is the immutable settlement fact for one Hub request.
-// Prices are snapshots, never looked up again when reviewing historical usage.
-type BillingLedgerEntry struct {
-	RequestID        string   `json:"request_id"`
-	UserID           string   `json:"user_id,omitempty"`
-	Email            string   `json:"email,omitempty"`
-	ProviderID       string   `json:"provider_id,omitempty"`
-	ServiceGroupIDs  []string `json:"service_group_ids,omitempty"`
-	InputTokens      int64    `json:"input_tokens,omitempty"`
-	OutputTokens     int64    `json:"output_tokens,omitempty"`
-	RequestedCredits float64  `json:"requested_credits"`
-	DeductedCredits  float64  `json:"deducted_credits"`
-	// CachedInputTokens/CacheWriteTokens freeze the cache-direction usage legs.
-	// Without them a replayed request would rebuild its report from input/output
-	// only and silently lose the Cache Read/Write provenance of the original
-	// debit. Older entries predate the fields and simply decode as zero.
-	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"`
-	CacheWriteTokens  int64 `json:"cache_write_tokens,omitempty"`
-	// The four directional amounts are the already-computed settlement facts
-	// (design: history must never be recalculated from a later price). They are
-	// expressed on the requested-amount scale: when a balance cap truncates the
-	// final debit, their sum matches RequestedCredits, not DeductedMicrocredits.
-	// An explicit zero direction is indistinguishable from a legacy entry in
-	// JSON because of omitempty; the presence signal for "this entry carries a
-	// directional price snapshot" is Pricing != nil. Legacy token-count debits
-	// keep all eight fields empty.
-	NormalInputCredits float64 `json:"normal_input_credits,omitempty"`
-	CacheReadCredits   float64 `json:"cache_read_credits,omitempty"`
-	CacheWriteCredits  float64 `json:"cache_write_credits,omitempty"`
-	OutputCredits      float64 `json:"output_credits,omitempty"`
-	NormalInputCostRMB float64 `json:"normal_input_cost_rmb,omitempty"`
-	CacheReadCostRMB   float64 `json:"cache_read_cost_rmb,omitempty"`
-	CacheWriteCostRMB  float64 `json:"cache_write_cost_rmb,omitempty"`
-	OutputCostRMB      float64 `json:"output_cost_rmb,omitempty"`
-	// PricingSource is the audit label of the frozen price's configuration
-	// owner ("provider" or "service_group_override"), frozen so a replayed
-	// request reports the same source as the original debit.
-	PricingSource string `json:"pricing_source,omitempty"`
-	// Requested/DeductedMicrocredits are the authoritative fixed-point amounts.
-	// Float fields remain for compatibility with existing JSON consumers.
-	RequestedMicrocredits int64 `json:"requested_microcredits,omitempty"`
-	DeductedMicrocredits  int64 `json:"deducted_microcredits,omitempty"`
-	// ProviderMultiplier is HubCenter's request-frozen provider/time-of-use
-	// factor; BillingGroupMultiplier belongs to Hub's service group. Keeping
-	// both factors makes the immutable ledger explain the exact debit.
-	ProviderMultiplier     float64                       `json:"provider_multiplier,omitempty"`
-	BillingGroupMultiplier float64                       `json:"billing_group_multiplier"`
-	Pricing                *llmpool.ResolvedTokenPricing `json:"pricing,omitempty"`
-	CreatedAt              time.Time                     `json:"created_at"`
-}
 
 // NewUserLimitCard describes the rate-limited welcome entitlement. A zero
 // DurationDays means the card never expires; zero period limits mean that
@@ -260,64 +205,10 @@ type RechargeCard struct {
 	RedeemedAt       *time.Time         `json:"redeemed_at,omitempty"`
 }
 
-type CreditPeriodLimits struct {
-	FiveHour float64 `json:"five_hour,omitempty"`
-	Daily    float64 `json:"daily,omitempty"`
-	Weekly   float64 `json:"weekly,omitempty"`
-	Monthly  float64 `json:"monthly,omitempty"`
-}
-
-type CreditPeriodUsage struct {
-	FiveHour GrantUsageWindow `json:"five_hour,omitempty"`
-	Daily    GrantUsageWindow `json:"daily,omitempty"`
-	Weekly   GrantUsageWindow `json:"weekly,omitempty"`
-	Monthly  GrantUsageWindow `json:"monthly,omitempty"`
-}
-
-type CreditUsageEvent struct {
-	OccurredAt  time.Time `json:"occurred_at"`
-	CreditsUsed float64   `json:"credits_used"`
-}
-
-type GrantUsageWindow struct {
-	WindowStart time.Time `json:"window_start,omitempty"`
-	CreditsUsed float64   `json:"credits_used,omitempty"`
-}
-
 // PlainCode returns the decrypted card code, or empty string if unavailable
 // (legacy cards created before encrypted storage was added).
 func (c RechargeCard) PlainCode() string {
 	return DecryptCardCode(c.EncryptedCode)
-}
-
-type Grant struct {
-	ID     string `json:"id"`
-	UserID string `json:"user_id,omitempty"`
-	Email  string `json:"email"`
-	// BillingTimezone is a materialized copy of the account timezone used when
-	// this grant was last evaluated. Empty means legacy UTC until the account is
-	// backfilled by the authenticated desktop client.
-	BillingTimezone string    `json:"billing_timezone,omitempty"`
-	ServiceGroupID  string    `json:"service_group_id"`
-	Source          string    `json:"source"`
-	CardID          string    `json:"card_id,omitempty"`
-	StartsAt        time.Time `json:"starts_at"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	CreatedAt       time.Time `json:"created_at"`
-	Permanent       bool      `json:"permanent,omitempty"`
-	RollingFiveHour bool      `json:"rolling_five_hour,omitempty"`
-	// AnchoredFiveHour uses the first-use timestamp as the start of recurring
-	// five-hour windows. It is materialized only in the effective new-user
-	// limit-card view and is cleared from the stored qualification snapshot.
-	AnchoredFiveHour bool    `json:"anchored_five_hour,omitempty"`
-	CreditsTotal     float64 `json:"credits_total,omitempty"`
-	CreditsUsed      float64 `json:"credits_used,omitempty"`
-	// Frozen grants are retained for audit but never participate in billing.
-	// Referral revocation uses this rather than deleting already-issued grants.
-	Frozen       bool               `json:"frozen,omitempty"`
-	PeriodLimits CreditPeriodLimits `json:"period_limits,omitempty"`
-	PeriodUsage  CreditPeriodUsage  `json:"period_usage,omitempty"`
-	UsageEvents  []CreditUsageEvent `json:"usage_events,omitempty"`
 }
 
 type AuthorizedModel struct {
@@ -431,8 +322,173 @@ type ServiceStatus struct {
 }
 
 func LoadRegistry(ctx context.Context, system SystemSettingsRepository) (*Registry, error) {
+	if repo := registryRepositoryOf(system); repo != nil {
+		return loadRegistryFromRepository(ctx, system, repo)
+	}
 	raw, err := system.Get(ctx, RegistryKey)
 	if err != nil || strings.TrimSpace(raw) == "" {
+		reg := &Registry{}
+		reg.Normalize()
+		return reg, nil
+	}
+	return parseRegistryJSON(raw)
+}
+
+// registryRepositoryProvider hands out the service-registry repository.
+//
+// The settings repository is the only dependency the registry code receives,
+// so the repository travels with it: the application wraps the root settings
+// repository once and every tenant scope inherits the accessor.
+type registryRepositoryProvider interface {
+	LLMServiceRegistryRepository() store.LLMServiceRegistryRepository
+}
+
+// registryRepositoryOf returns the service-registry repository of a settings
+// scope, or nil when the scope still stores the registry as a JSON document.
+func registryRepositoryOf(system SystemSettingsRepository) store.LLMServiceRegistryRepository {
+	if system == nil {
+		return nil
+	}
+	provider, ok := system.(registryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMServiceRegistryRepository()
+}
+
+// registryScope resolves the tenant and the settings key of the registry.
+//
+// The default tenant keeps the unscoped settings key, exactly like the
+// tenant wrapper does.
+func registryScope(system SystemSettingsRepository) (string, string) {
+	tenantID := ""
+	if scoped, ok := system.(interface{ TenantID() string }); ok {
+		tenantID = strings.TrimSpace(scoped.TenantID())
+	}
+	tenantID = store.NormalizeTenantID(tenantID)
+	if tenantID == store.DefaultTenantID {
+		return store.DefaultTenantID, RegistryKey
+	}
+	return tenantID, "tenant:" + tenantID + ":" + RegistryKey
+}
+
+// loadRegistryFromRepository loads the registry of one tenant from the
+// registry tables.
+//
+// The document holds the configuration, the rows hold the grants, the
+// reservations and the settlement ledger. The two are merged into one
+// registry, so every caller keeps the same in-memory model it had when the
+// registry was one JSON document.
+func loadRegistryFromRepository(ctx context.Context, system SystemSettingsRepository, repo store.LLMServiceRegistryRepository) (*Registry, error) {
+	tenantID, settingsKey := registryScope(system)
+	state, err := repo.LoadLLMServiceRegistry(ctx, tenantID, settingsKey)
+	if err != nil {
+		return nil, err
+	}
+	reg := registryFromState(state)
+	reg.ledgerLookup = newLedgerLookup(repo, tenantID)
+	reg.Normalize()
+	return reg, nil
+}
+
+// LoadServiceRegistry loads the registry of one tenant without the settlement
+// ledger.
+//
+// The ledger is the biggest part of the registry and only the settlement
+// path needs it. A caller that reads the configuration must not pay for
+// loading it. The registry still resolves the settlement entries through its
+// ledger lookup, so the idempotency check stays correct.
+func LoadServiceRegistry(ctx context.Context, system SystemSettingsRepository) (*Registry, error) {
+	repo := registryRepositoryOf(system)
+	if repo == nil {
+		// The legacy document always carries the ledger.
+		return LoadRegistry(ctx, system)
+	}
+	tenantID, settingsKey := registryScope(system)
+	state, err := repo.LoadLLMServiceRegistryConfig(ctx, tenantID, settingsKey)
+	if err != nil {
+		return nil, err
+	}
+	reg := registryFromState(state)
+	reg.ledgerLookup = newLedgerLookup(repo, tenantID)
+	reg.Normalize()
+	return reg, nil
+}
+
+// registryFromState merges the stored document and rows into one registry.
+func registryFromState(state *store.LLMServiceRegistryState) *Registry {
+	reg := &Registry{}
+	if state == nil {
+		return reg
+	}
+	if strings.TrimSpace(state.Document) != "" {
+		_ = json.Unmarshal([]byte(state.Document), reg)
+	}
+	reg.Grants = state.Grants
+	reg.BillingReservations = state.Reservations
+	reg.BillingLedger = state.Ledger
+	return reg
+}
+
+// newLedgerLookup returns the resolver of the settlement entries of one
+// tenant.
+//
+// The lookup runs outside the registry lock and outside a transaction, so it
+// uses its own short-lived context.
+func newLedgerLookup(repo store.LLMServiceRegistryRepository, tenantID string) func(string) (BillingLedgerEntry, bool) {
+	return func(requestID string) (BillingLedgerEntry, bool) {
+		requestID = strings.TrimSpace(requestID)
+		if requestID == "" {
+			return BillingLedgerEntry{}, false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		entry, ok, err := repo.LoadLLMBillingLedgerEntry(ctx, tenantID, requestID)
+		if err != nil {
+			return BillingLedgerEntry{}, false
+		}
+		return entry, ok
+	}
+}
+
+// EnsureServiceRegistryImported imports the legacy registry document of one
+// tenant into the registry tables.
+//
+// The import rewrites the document without the rows, so it must run before
+// the first request: a request that loaded the legacy shape first would
+// write the rows back into the document.
+func EnsureServiceRegistryImported(ctx context.Context, system SystemSettingsRepository) error {
+	repo := registryRepositoryOf(system)
+	if repo == nil {
+		return nil
+	}
+	tenantID, settingsKey := registryScope(system)
+	_, err := repo.LoadLLMServiceRegistry(ctx, tenantID, settingsKey)
+	return err
+}
+
+// registryDocumentJSON renders the registry document without the rows that
+// live in their own tables.
+//
+// The rows are left out of the marshal instead of being stripped afterwards,
+// so a save never pays for encoding a multi-megabyte row set it does not
+// store in the document.
+func registryDocumentJSON(reg *Registry) (string, error) {
+	document := *reg
+	document.Grants = nil
+	document.BillingReservations = nil
+	document.BillingLedger = nil
+	data, err := json.Marshal(&document)
+	if err != nil {
+		return "", err
+	}
+	return store.StripLLMServiceRegistryRows(string(data))
+}
+
+// parseRegistryJSON unmarshals a stored registry document and normalizes it.
+func parseRegistryJSON(raw string) (*Registry, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		reg := &Registry{}
 		reg.Normalize()
 		return reg, nil
@@ -490,10 +546,50 @@ func notifyServiceRegistrySave(system SystemSettingsRepository) {
 	}
 }
 
+// SettingsRowMutator is implemented by a settings repository that can read
+// a row and write it back inside one transaction. A read-modify-write of a
+// settings row through two separate calls can lose an update: a writer
+// outside this process can store its value between the read and the write,
+// and the write then drops it. The mutation runs inside the transaction, so
+// it must stay short and must not touch the database itself.
+type SettingsRowMutator interface {
+	MutateSetting(ctx context.Context, key string, mutate func(current string) (string, error)) (string, error)
+}
+
 func SaveRegistry(ctx context.Context, system SystemSettingsRepository, reg *Registry) error {
 	if reg == nil {
 		reg = &Registry{}
 	}
+	if repo := registryRepositoryOf(system); repo != nil {
+		return saveRegistryToRepository(ctx, system, repo, reg)
+	}
+	if mutator, ok := system.(SettingsRowMutator); ok && mutator != nil {
+		// The stored row is read, the token-bank grants it holds are merged
+		// into the caller's registry, and the merged document is written, all
+		// inside one transaction. A writer outside this process can no longer
+		// slip between the read and the write and lose a grant.
+		if _, err := mutator.MutateSetting(ctx, RegistryKey, func(current string) (string, error) {
+			fresh, err := parseRegistryJSON(current)
+			if err != nil {
+				return "", err
+			}
+			if err := mergeStoredTokenBankGrantsInto(fresh, reg); err != nil {
+				return "", err
+			}
+			reg.Normalize()
+			data, err := json.Marshal(reg)
+			if err != nil {
+				return "", err
+			}
+			return string(data), nil
+		}); err != nil {
+			return err
+		}
+		notifyServiceRegistrySave(system)
+		return nil
+	}
+	// A repository without the transactional path keeps the previous
+	// read-then-write behavior.
 	if err := mergeStoredTokenBankGrants(ctx, system, reg); err != nil {
 		return err
 	}
@@ -509,6 +605,38 @@ func SaveRegistry(ctx context.Context, system SystemSettingsRepository, reg *Reg
 	return nil
 }
 
+// saveRegistryToRepository writes the registry of one tenant into the
+// registry tables.
+//
+// The document, the grants, the reservations and the new ledger entries are
+// written in one transaction, so the debit of a grant and the settlement
+// entry that makes it idempotent always land together.
+func saveRegistryToRepository(ctx context.Context, system SystemSettingsRepository, repo store.LLMServiceRegistryRepository, reg *Registry) error {
+	tenantID, settingsKey := registryScope(system)
+	err := repo.MutateLLMServiceRegistry(ctx, tenantID, settingsKey, func(state *store.LLMServiceRegistryState) (*store.LLMServiceRegistryUpdate, error) {
+		// The stored token-bank grants are merged into the registry of the
+		// caller inside the transaction. A writer outside this process must
+		// not be able to slip a grant between the read and the write and have
+		// it dropped.
+		mergeTokenBankGrants(state.Grants, reg)
+		reg.Normalize()
+		document, err := registryDocumentJSON(reg)
+		if err != nil {
+			return nil, err
+		}
+		return &store.LLMServiceRegistryUpdate{
+			Document:     document,
+			Grants:       reg.Grants,
+			Reservations: reg.BillingReservations,
+			Ledger:       reg.BillingLedger,
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+	notifyServiceRegistrySave(system)
+	return nil
+}
 // mergeStoredTokenBankGrants keeps token-bank grants that the caller never
 // loaded. A pull writes the grant into the store, then a saver holding an
 // older snapshot would otherwise delete it. When both copies have the grant,
@@ -524,13 +652,36 @@ func mergeStoredTokenBankGrants(ctx context.Context, system SystemSettingsReposi
 	if fresh == nil {
 		return nil
 	}
+	return mergeStoredTokenBankGrantsInto(fresh, reg)
+}
+
+// mergeStoredTokenBankGrantsInto merges the token-bank grants of an already
+// loaded registry into the caller registry.
+func mergeStoredTokenBankGrantsInto(fresh *Registry, reg *Registry) error {
+	if fresh == nil {
+		return nil
+	}
+	mergeTokenBankGrants(fresh.Grants, reg)
+	return nil
+}
+
+// mergeTokenBankGrants merges the token-bank grants of the stored rows into
+// the registry of the caller.
+//
+// A pull writes the grant into the store, then a saver holding an older
+// snapshot would otherwise delete it. When both copies have the grant, the
+// higher CreditsUsed wins so a debit that already landed is not refunded.
+func mergeTokenBankGrants(stored []Grant, reg *Registry) error {
+	if reg == nil {
+		return nil
+	}
 	index := make(map[string]int)
 	for i := range reg.Grants {
 		if key, ok := tokenBankGrantMergeKey(reg.Grants[i]); ok {
 			index[key] = i
 		}
 	}
-	for _, grant := range fresh.Grants {
+	for _, grant := range stored {
 		key, ok := tokenBankGrantMergeKey(grant)
 		if !ok {
 			continue

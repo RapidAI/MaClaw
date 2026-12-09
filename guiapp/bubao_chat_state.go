@@ -81,6 +81,10 @@ type BubaoChatMessageRow struct {
 	Role   string              `json:"role"`
 	Text   string              `json:"text"`
 	Report *BubaoChatReportRow `json:"report,omitempty"`
+	// TaskKey says which task this bubble belongs to. Empty = a global
+	// line of talk. It is what the workbench filters on, so it has to
+	// survive a restart — otherwise every thread empties on relaunch.
+	TaskKey string `json:"taskKey,omitempty"`
 }
 
 // BubaoChatState is the whole persisted transcript. The frontend owns the

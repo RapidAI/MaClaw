@@ -10,6 +10,7 @@ import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TAS
 import { LEGACY_TASK_LIST_ORDER_STORAGE_KEY } from '../SidebarTaskManagement';
 import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
+import { maximizedInlineStyle } from '../../ai/aiAssistantPanelTheme';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
@@ -43,9 +44,12 @@ const {
     bubaoAnalyzeIntentMock,
     bubaoInspectFilesMock,
     bubaoCreateRoutedTaskMock,
+    bubaoBreakdownMock,
+    bubaoConnectorsMock,
     bubaoRunMBotTaskMock,
     bubaoStopTaskMock,
     bubaoSendCommandMock,
+    bubaoSteerTaskMock,
     bubaoImproveTaskMock,
     bubaoTaskStatusMock,
     listTasksMock,
@@ -70,6 +74,7 @@ const {
     loadConfigMock,
     listExpertsMock,
     cloudWorkspaceEntitlementMock,
+    getMaclawLLMProvidersMock,
     captureBugReportMock,
     listCloudAgentsMock,
     bubaoHideWindowMock,
@@ -86,9 +91,12 @@ const {
     bubaoAnalyzeIntentMock: vi.fn(),
     bubaoInspectFilesMock: vi.fn(),
     bubaoCreateRoutedTaskMock: vi.fn(),
+    bubaoBreakdownMock: vi.fn(),
+    bubaoConnectorsMock: vi.fn(),
     bubaoRunMBotTaskMock: vi.fn(),
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
+    bubaoSteerTaskMock: vi.fn(),
     bubaoImproveTaskMock: vi.fn(),
     bubaoTaskStatusMock: vi.fn(),
     listTasksMock: vi.fn(),
@@ -117,6 +125,7 @@ const {
     listCloudAgentsMock: vi.fn(),
     bubaoHideWindowMock: vi.fn(),
     bubaoMaximizeToggleMock: vi.fn(),
+    getMaclawLLMProvidersMock: vi.fn(),
 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -190,9 +199,12 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoAnalyzeIntent: (...args: unknown[]) => bubaoAnalyzeIntentMock(...args),
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
+    BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),
+    BubaoConnectors: (...args: unknown[]) => bubaoConnectorsMock(...args),
     BubaoRunMBotTask: (...args: unknown[]) => bubaoRunMBotTaskMock(...args),
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
+    BubaoSteerTask: (...args: unknown[]) => bubaoSteerTaskMock(...args),
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
     BubaoTaskStatus: (...args: unknown[]) => bubaoTaskStatusMock(...args),
     ListTasks: (...args: unknown[]) => listTasksMock(...args),
@@ -205,6 +217,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SubmitGUIBugReport: vi.fn(),
     ResolveBubaoAssistantModel: (...args: unknown[]) => resolveBubaoModelMock(...args),
     GetMaclawLLMProfilePanelState: (...args: unknown[]) => getPanelMock(...args),
+    GetMaclawLLMProviders: (...args: unknown[]) => getMaclawLLMProvidersMock(...args),
     SaveMaclawLLMProfiles: vi.fn().mockResolvedValue(undefined),
     FetchMaclawLLMProfileModels: vi.fn().mockResolvedValue([]),
     TestMaclawLLMProfile: vi.fn().mockResolvedValue(undefined),
@@ -450,11 +463,22 @@ describe('布宝工作台', () => {
         bubaoInspectFilesMock.mockResolvedValue([]);
         bubaoCreateRoutedTaskMock.mockReset();
         bubaoCreateRoutedTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
+        // 拆解：默认拆不出来（只有一件活的时候）。
+        bubaoBreakdownMock.mockReset();
+        // 连接器清单：这台机器默认什么都没装 —— 工作台会直说没装。
+        bubaoConnectorsMock.mockReset();
+        bubaoConnectorsMock.mockResolvedValue([]);
+        bubaoBreakdownMock.mockResolvedValue({ subtasks: [] });
+        // 服务商清单：建任务能挑的模型就在这份清单里。
+        getMaclawLLMProvidersMock.mockReset();
+        getMaclawLLMProvidersMock.mockResolvedValue({ providers: [], current: '' });
         bubaoRunMBotTaskMock.mockReset();
         bubaoRunMBotTaskMock.mockResolvedValue({ bot_id: 'bot-1', bot_name: '小助', request_id: 'desktop-bot-bubao-test', location: 'mbot' });
         bubaoStopTaskMock.mockReset();
         bubaoStopTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'cancelled', name: 'made', task_id: 'task-made' });
         bubaoSendCommandMock.mockReset();
+    bubaoSteerTaskMock.mockReset();
+    bubaoSteerTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', task_id: 'task-made', run_id: 'run-1', accepted: true, running: true });
         bubaoSendCommandMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         bubaoImproveTaskMock.mockReset();
         bubaoImproveTaskMock.mockResolvedValue({ sent: true, satisfied: false, command: '把并发调到 16 再跑一遍', summary: '我把并发调大了' });
@@ -746,6 +770,142 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-bubao-official', 'true');
     });
 
+    // M3 按任务选模型：挑的那对模型要真的进到建任务里去，板面要显示它
+    // 实际跑在哪个上，挑没赶上时还不能静默。
+    it('挑了模型就把模型带进建任务', async () => {
+        getMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'MaClaw官方', model: 'auto', models: ['auto'], is_hub_service: true, connection_test_passed: true },
+                { name: 'DeepSeek', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], connection_test_passed: true },
+            ],
+            current: 'MaClaw官方',
+        });
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-model-toggle'));
+        fireEvent.change(screen.getByTestId('bubao-model-provider'), { target: { value: 'DeepSeek' } });
+        await waitFor(() => expect(screen.getByTestId('bubao-model-model')).toHaveValue('deepseek-chat'));
+        fireEvent.change(screen.getByTestId('bubao-model-model'), { target: { value: 'deepseek-reasoner' } });
+        expect(screen.getByTestId('bubao-model-value').textContent || '').toContain('DeepSeek');
+        sendDraft('把材料整理成周报');
+        await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalled());
+        const opts = bubaoCreateRoutedTaskMock.mock.calls[0][0] as { provider?: string; model?: string };
+        expect(opts.provider).toBe('DeepSeek');
+        expect(opts.model).toBe('deepseek-reasoner');
+        // 挑了就不能退回旧的那条调用。
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+    });
+
+    it('板面显示这件活真的跑在哪个模型上', async () => {
+        getMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'DeepSeek', model: 'deepseek-chat', models: ['deepseek-chat'], connection_test_passed: true },
+            ],
+            current: 'DeepSeek',
+        });
+        bubaoCreateRoutedTaskMock.mockResolvedValue({
+            project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made',
+            provider: 'DeepSeek', model: 'deepseek-reasoner',
+            provider_requested: 'DeepSeek', model_requested: 'deepseek-reasoner',
+            model_fell_back: false,
+        });
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-model-toggle'));
+        fireEvent.change(screen.getByTestId('bubao-model-provider'), { target: { value: 'DeepSeek' } });
+        sendDraft('把材料整理成周报');
+        const chip = await screen.findByTestId('bubao-task-model');
+        expect(chip.textContent || '').toContain('deepseek-reasoner');
+        expect(chip.getAttribute('data-fell-back')).toBeNull();
+    });
+
+    it('挑的那个没赶上要说清楚', async () => {
+        getMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'DeepSeek', model: 'deepseek-chat', models: ['deepseek-chat'], connection_test_passed: true },
+            ],
+            current: 'DeepSeek',
+        });
+        bubaoCreateRoutedTaskMock.mockResolvedValue({
+            project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made',
+            provider: 'MaClaw官方', model: 'auto',
+            provider_requested: 'DeepSeek', model_requested: 'deepseek-reasoner',
+            model_fell_back: true, model_fell_back_reason: '没有找到可用的服务商',
+        });
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-model-toggle'));
+        fireEvent.change(screen.getByTestId('bubao-model-provider'), { target: { value: 'DeepSeek' } });
+        sendDraft('把材料整理成周报');
+        const chip = await screen.findByTestId('bubao-task-model');
+        // 回落要显眼：不能看起来像照办了。
+        expect(chip.getAttribute('data-fell-back')).toBe('true');
+        expect(screen.getByTestId('bubao-task-model-fallback').textContent || '').toContain('已回落');
+        expect(chip.getAttribute('title') || '').toContain('DeepSeek');
+    });
+
+
+    // M2 拆解与多交付：一句交待拆成几件，先给操作者看，认可了才逐件建任务。
+    it('一句交待拆成几件：先摆给操作者看，认可了才逐件建任务', async () => {
+        bubaoBreakdownMock.mockResolvedValue({
+            subtasks: [
+                { name: '做 PPT', goal: '把材料扩写成 PPT', deliverable: 'PPT', parallel: true },
+                { name: '做海报', goal: '把材料扩写成海报', deliverable: '海报', parallel: true },
+                { name: '写演讲稿', goal: '把材料扩写成演讲稿', deliverable: '演讲稿', parallel: false },
+            ],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把附件扩写并出 PPT、海报、LED、视频、演讲稿');
+        // 确认门先摆出来：一个任务都还没建。
+        const pieces = await screen.findByTestId('bubao-breakdown-pieces');
+        expect(pieces.textContent || '').toContain('做 PPT');
+        expect(pieces.textContent || '').toContain('写演讲稿');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(bubaoCreateRoutedTaskMock).not.toHaveBeenCalled();
+        // 认可了才建：一件一个任务，各自一行。
+        fireEvent.click(screen.getByTestId('bubao-confirm'));
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(3));
+        const rows = await screen.findAllByTestId('bubao-task');
+        expect(rows.length).toBe(3);
+        // 板面上是一张卡：交待是卡名，每件是卡里的一行。
+        const cards = screen.getAllByTestId('bubao-card');
+        expect(cards.length).toBe(1);
+        expect(cards[0].textContent || '').toContain('做 PPT');
+        const prompts = bubaoCreateTaskMock.mock.calls.map((call) => String(call[1] || '')).join('\n');
+        const names = bubaoCreateTaskMock.mock.calls.map((call) => String(call[0] || ''));
+        // 每一件各叫各的。
+        expect(names).toEqual(['做 PPT', '做海报', '写演讲稿']);
+        // 共享的那份事实跟着每一件走。
+        expect(prompts).toContain('把附件扩写并出 PPT、海报、LED、视频、演讲稿');
+        expect(prompts).toContain('把材料扩写成海报');
+    });
+
+    it('拆不出来就是一件活：老样子建一个任务', async () => {
+        bubaoBreakdownMock.mockResolvedValue({ subtasks: [] });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把这份材料整理成周报');
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+        expect(screen.queryByTestId('bubao-breakdown-pieces')).toBeNull();
+    });
+
+    it('拆解被取消时不留垃圾任务行', async () => {
+        bubaoBreakdownMock.mockResolvedValue({
+            subtasks: [
+                { name: '做 PPT', goal: '做 PPT' },
+                { name: '做海报', goal: '做海报' },
+            ],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把附件扩写并出 PPT 和海报');
+        await screen.findByTestId('bubao-breakdown-pieces');
+        fireEvent.click(screen.getByTestId('bubao-cancel'));
+        await waitFor(() => expect(screen.queryByTestId('bubao-confirm')).toBeNull());
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(screen.queryAllByTestId('bubao-task').length).toBe(0);
+    });
     it('paints the picked attachments with the type icon and keeps the name', async () => {
         renderDesk();
         await openWorkbench();
@@ -1143,6 +1303,66 @@ describe('布宝工作台', () => {
 
     // 「游戏开发得怎么样了」—— 问的是已经在跑的那件事。布宝得去查它的
     // 真实状态再回答，而不是拿一句模板把问句顶回去。
+    it('板面「补充需求」把话插进在跑的那一轮，不新开一轮', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        await settleTurn();
+
+        // 在跑的行有「补充需求」按钮：点了它，输入框里的那句话递给这件活。
+        const supplement = await screen.findByTestId('bubao-task-supplement');
+        typeDraft('顺便把海报也做了');
+        fireEvent.click(supplement);
+
+        await waitFor(() => expect(bubaoSteerTaskMock).toHaveBeenCalledWith(
+            'D:/work/tasks/made',
+            '顺便把海报也做了',
+        ));
+        expect(bubaoSendCommandMock).not.toHaveBeenCalled();
+        // 插进去的话要点名那件活 —— 宿主句不许是模板，也不许说「已收到」。
+        expect(replyText()).toContain('安排周报');
+        expect(replyText()).toContain('递过去了');
+    });
+
+    it('插不进去时说清楚是哪一种失败，不装成已接受', async () => {
+        bubaoSteerTaskMock.mockResolvedValue({
+            project_path: 'D:/work/tasks/made',
+            task_id: 'task-made',
+            run_id: 'run-1',
+            accepted: false,
+            running: false,
+            reason: '这一轮已经收不到新的调整了',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        await settleTurn();
+
+        const supplement = await screen.findByTestId('bubao-task-supplement');
+        typeDraft('顺便把海报也做了');
+        fireEvent.click(supplement);
+
+        await waitFor(() => expect(bubaoSteerTaskMock).toHaveBeenCalled());
+        await waitFor(() => expect(replyText()).toContain('没能递进去'));
+    });
+
+    it('命令仍是命令：插需求不劫持「发命令」的说法', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        await settleTurn();
+
+        sendDraft('发命令 继续检查');
+        await waitFor(() => expect(bubaoSendCommandMock).toHaveBeenCalledWith(
+            'D:/work/tasks/made',
+            '发命令 继续检查',
+        ));
+        expect(bubaoSteerTaskMock).not.toHaveBeenCalled();
+    });
+
     it('状态问句查一次任务的真实状态，按查回来的结果回答', async () => {
         renderDesk();
         await openWorkbench();
@@ -1534,19 +1754,38 @@ describe('布宝工作台', () => {
 
     it('toggles maximize from the □ control and reads the maximized state', async () => {
         const desk = renderDesk();
-        await openWorkbench();
+        const cover = await openWorkbench();
         const maximize = screen.getByTestId('bubao-maximize-toggle');
         expect(maximize).toHaveAttribute('aria-pressed', 'false');
         expect(maximize).toHaveAttribute('title', '最大化窗口');
+        expect(cover.getAttribute('data-maximized')).toBeNull();
         fireEvent.click(maximize);
         expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(1);
         // 盖子开着的时候由 App 把最大化翻成真状态（aiPanelMaximized）；
         // 状态回来后按钮变还原（pressed + 还原窗口）。
         desk.updateDesk({ maximized: true });
+        expect(screen.getByTestId('bubao-cover')).toHaveAttribute('data-maximized', 'true');
         expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('aria-pressed', 'true');
         expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('title', '还原窗口');
         desk.updateDesk({ maximized: false });
+        expect(screen.getByTestId('bubao-cover').getAttribute('data-maximized')).toBeNull();
         expect(screen.getByTestId('bubao-maximize-toggle')).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('lifts the maximized cover above the full-bleed AI panel', () => {
+        // 面板最大化是 fixed + z-index 12000（aiAssistantPanelTheme
+        // maximizedInlineStyle），会盖住内容区里的工作台；而面板标题条在
+        // 盖子开着时整条让位（display:none）。盖子不升成整窗一层、不压过
+        // 面板，最大化后工作台连同它自己的最大化/还原/隐藏按钮就一起消失。
+        const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+        const rule = css.match(/\.bubao-cover\[data-maximized='true'\]\s*\{([^}]*)\}/);
+        expect(rule).not.toBeNull();
+        expect(rule![1]).toMatch(/position:\s*fixed/);
+        // 相对比较而不是写死 12001：面板最大化层的 z-index 变了，这条测试
+        // 要逼着盖子的层级一起改，否则面板又会盖回去。
+        const coverZ = Number(rule![1].match(/z-index:\s*(\d+)/)?.[1]);
+        expect(Number.isFinite(coverZ)).toBe(true);
+        expect(coverZ).toBeGreaterThan(Number(maximizedInlineStyle.zIndex));
     });
 
     it('double-click on the bar toggles maximize, bar controls do not leak it', async () => {
@@ -3621,6 +3860,64 @@ describe('布宝工作台', () => {
             await openWorkbench();
             expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
             expect(screen.queryByTestId('bubao-attachment')).toBeNull();
+        });
+    });
+
+    describe('布宝能接什么', () => {
+        it('交待之前就摆出这台机器能接的连接器', async () => {
+            bubaoConnectorsMock.mockResolvedValue([
+                { id: 'jd', name: '京东 MCP', source: 'market', health: 'healthy' },
+                { id: 'fs', name: '飞书连接器', source: 'local', health: 'healthy' },
+            ]);
+            renderDesk();
+            await openWorkbench();
+            await waitFor(() => {
+                const bar = screen.getByTestId('bubao-connectors');
+                expect(bar.textContent).toContain('京东 MCP');
+                expect(bar.textContent).toContain('飞书连接器');
+            });
+        });
+
+        it('一个都没装的时候直说没装', async () => {
+            bubaoConnectorsMock.mockResolvedValue([]);
+            renderDesk();
+            await openWorkbench();
+            await waitFor(() => {
+                expect(screen.getByTestId('bubao-connectors').textContent).toContain('还没装连接器');
+            });
+        });
+
+        it('用户点了名，布宝就把能接的那个点出来', async () => {
+            bubaoConnectorsMock.mockResolvedValue([
+                { id: 'jd', name: '京东 MCP', source: 'market', health: 'healthy' },
+            ]);
+            renderDesk();
+            await openWorkbench();
+            sendDraft('查一下京东价格');
+            await waitFor(() => expect(replyText()).toContain('京东 MCP'));
+        });
+
+        it('「每天给我汇总一次」排到默认时段，汇总的交待说的是真实状态', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('每天给我汇总一次');
+            await waitFor(() => expect(createScheduledTaskMock).toHaveBeenCalledTimes(1));
+            const call = createScheduledTaskMock.mock.calls[0] as unknown[];
+            expect(call[2]).toBe(8);
+            expect(call[3]).toBe(30);
+            expect(String(call[1])).toContain('真实状态');
+            expect(String(call[1])).toContain('每天给我汇总一次');
+        });
+
+        it('用户没点名就不报连接器', async () => {
+            bubaoConnectorsMock.mockResolvedValue([
+                { id: 'jd', name: '京东 MCP', source: 'market', health: 'healthy' },
+            ]);
+            renderDesk();
+            await openWorkbench();
+            sendDraft('写一份周报');
+            await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalled());
+            expect(replyText()).not.toContain('京东 MCP');
         });
     });
 });

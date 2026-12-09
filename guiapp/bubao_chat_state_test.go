@@ -1,11 +1,14 @@
 package guiapp
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestBubaoChatStateRoundtrip(t *testing.T) {
@@ -72,6 +75,90 @@ func TestBubaoChatStateRoundtrip(t *testing.T) {
 	}
 	if len(loaded.SpokenKeys) != 2 || loaded.SpokenKeys[0] != "run1|completed" {
 		t.Fatalf("SpokenKeys = %#v", loaded.SpokenKeys)
+	}
+}
+
+// taskKey 要活过重启：分道靠它，存不住就等于每次重启都回到一条大杂烩。
+func TestBubaoChatStateKeepsTheTaskKey(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "user", Text: "安排周报", TaskKey: "d:/work/tasks/made"},
+			{ID: 2, Role: "assistant", Text: "好。", TaskKey: "d:/work/tasks/made"},
+			{ID: 3, Role: "user", Text: "今天天气怎么样"},
+		},
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("SaveBubaoChatState() error = %v", err)
+	}
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() error = %v", err)
+	}
+	if len(loaded.Messages) != 3 {
+		t.Fatalf("Messages = %#v", loaded.Messages)
+	}
+	if loaded.Messages[0].TaskKey != "d:/work/tasks/made" {
+		t.Fatalf("task key lost on roundtrip: %#v", loaded.Messages[0])
+	}
+	// 全局的话没有键：空就是空，别给它编一个。
+	if loaded.Messages[2].TaskKey != "" {
+		t.Fatalf("global line grew a task key: %#v", loaded.Messages[2])
+	}
+}
+
+// 老库没有 task_key 列：读回来不能报错，不补这一句老存档就白屏。
+func TestBubaoChatStateMigratesAnOlderDatabase(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	dbPath := filepath.Join(home, ".maclaw", "data", "bubao_chat_state.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 造一个老库：表在，但没有 task_key 列。
+	legacy := `CREATE TABLE IF NOT EXISTS bubao_chat_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bubao_chat_messages (
+    location INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    report_json TEXT,
+    PRIMARY KEY(location, position)
+);
+INSERT INTO bubao_chat_messages(location, position, message_id, role, content)
+VALUES(0, 0, 1, 'user', '老库里的老话');
+`
+	if err := execSQLiteForTest(dbPath, legacy); err != nil {
+		t.Fatalf("legacy db setup: %v", err)
+	}
+
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() error = %v", err)
+	}
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Text != "老库里的老话" {
+		t.Fatalf("legacy transcript = %#v", loaded.Messages)
+	}
+	if loaded.Messages[0].TaskKey != "" {
+		t.Fatalf("legacy row grew a task key: %#v", loaded.Messages[0])
+	}
+	// 迁移后能继续写：列补上了。
+	if err := app.SaveBubaoChatState(BubaoChatState{
+		Messages: []BubaoChatMessageRow{{ID: 2, Role: "user", Text: "新的一句", TaskKey: "d:/work/tasks/new"}},
+	}); err != nil {
+		t.Fatalf("SaveBubaoChatState() after migration error = %v", err)
+	}
+	again, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState() after migration error = %v", err)
+	}
+	if len(again.Messages) != 1 || again.Messages[0].TaskKey != "d:/work/tasks/new" {
+		t.Fatalf("post-migration transcript = %#v", again.Messages)
 	}
 }
 
@@ -378,4 +465,18 @@ func TestBubaoChatStateNilApp(t *testing.T) {
 	if err := (*App)(nil).SaveBubaoChatState(BubaoChatState{}); err == nil {
 		t.Fatalf("nil App SaveBubaoChatState() = nil error, want error")
 	}
+}
+
+// execSQLiteForTest runs a script against a sqlite file. Tests use it to
+// lay down an OLD database shape — one the current schema no longer creates.
+func execSQLiteForTest(path string, script string) error {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec(script); err != nil {
+		return err
+	}
+	return nil
 }

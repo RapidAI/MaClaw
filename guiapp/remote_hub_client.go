@@ -618,6 +618,10 @@ func (c *RemoteHubClient) Connect() error {
 	go c.syncDeviceGatewayPetProfile()
 	go c.syncDeviceGatewayHardwareState()
 
+	// 布宝的板面摘要也补一份：Hub 刚重启时手里是空的，不能拿指纹说
+	//「没变就不推」。
+	go c.app.bubaoPublishMobileStatusForce()
+
 	log.Printf("[onboarding] RemoteHubClient.Connect total=%s", time.Since(start))
 
 	return nil
@@ -1020,6 +1024,10 @@ func (c *RemoteHubClient) ConnectAuthOnly() error {
 	go c.syncDeviceGatewayPetProfile()
 	go c.syncDeviceGatewayHardwareState()
 
+	// 布宝的板面摘要也补一份：Hub 刚重启时手里是空的，不能拿指纹说
+	//「没变就不推」。
+	go c.app.bubaoPublishMobileStatusForce()
+
 	log.Printf("[asyncHubConnect] ConnectAuthOnly total=%s", time.Since(start))
 
 	return nil
@@ -1218,6 +1226,25 @@ func (c *RemoteHubClient) SendSessionSummary(summary SessionSummary) error {
 		c.app.emitEvent("remote-session-changed", "summary", summary.SessionID)
 	}
 	return err
+}
+
+// SendBubaoStatus 把布宝的板面摘要推给 Hub。
+//
+// 手机端在 Hub 那边读这份摘要：不在电脑前也能看见布宝在跑什么。这条消息
+// 只报状态，不带内容 —— 手机上看到的是「几件在跑」，不是任务里的正文。
+func (c *RemoteHubClient) SendBubaoStatus(payload map[string]any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connected || c.conn == nil {
+		return nil
+	}
+	msg := HubEnvelope{
+		Type:      "machine.bubao_status",
+		TS:        time.Now().Unix(),
+		MachineID: c.machineID,
+		Payload:   payload,
+	}
+	return c.writeHubJSON(msg)
 }
 
 func (c *RemoteHubClient) SendImportantEvent(event ImportantEvent) error {

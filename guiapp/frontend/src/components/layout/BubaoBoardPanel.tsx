@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
 import { useDialog } from "../CustomDialog";
 import { EventsOn } from "../../../wailsjs/runtime";
@@ -32,8 +32,9 @@ import {
     subscribeBubaoSchedules,
     type BubaoScheduleRow,
 } from "./bubaoSchedules";
-import type { StewardFile, StewardTask } from "./bubaoSteward";
+import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
+import { bubaoDeleteScope, deleteBubaoTask, pauseBubaoTask, renameBubaoTask, type BubaoDeleteScope } from "./bubaoTaskActions";
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
  * A project path groups its rows (arrange, resume, cancel...); a path-less
@@ -48,6 +49,9 @@ interface BoardCard {
     runningCount: number;
     /** The catalog knows this group's real task name. */
     named: boolean;
+    /** The assignment this card's pieces belong to. Empty = the card is one
+     * task; a broken-down assignment is one card with a row per piece. */
+    group?: string;
     latestRecency: number;
     files: StewardFile[];
 }
@@ -66,6 +70,13 @@ interface Props {
     onActivate: (task: StewardTask) => void;
     /** Drop a path-less row from the board. */
     onRemove: (task: StewardTask) => void;
+    /** Hand a running task another requirement. Only running rows offer it:
+     * a task that is not running takes a normal command instead. */
+    onSupplement?: (task: StewardTask) => void;
+    /** Show only this task's line of talk. Clicking the row itself opens
+     * the task (and closes the workbench) — this is the way to come back
+     * to the conversation without leaving. */
+    onFocusThread?: (task: StewardTask) => void;
 }
 
 function pathKey(path: string): string {
@@ -101,15 +112,18 @@ function buildCards(rows: readonly StewardTask[], catalog: readonly BubaoCatalog
     const ordered = [...rows].sort((a, b) => b.recency - a.recency);
     for (const row of ordered) {
         const path = row.projectPath.trim();
-        const key = path ? pathKey(path) : `row:${row.id}`;
+        // 拆出来的几件归到同一张卡下面：交待是卡名，每件是卡里的一行。
+        const group = (row.groupName || "").trim();
+        const key = group ? `group:${group.toLowerCase()}` : (path ? pathKey(path) : `row:${row.id}`);
         let card = cards.get(key);
         if (!card) {
-            const named = catalogByPath.get(key);
+            const named = group ? undefined : catalogByPath.get(key);
             const catalogName = (named?.name || "").trim();
             card = {
                 key: `row:${row.id}`,
-                title: catalogName || row.name || row.goal || "",
+                title: group || catalogName || row.name || row.goal || "",
                 named: !!catalogName,
+                group: group || undefined,
                 projectPath: path,
                 children: [],
                 primary: row,
@@ -133,7 +147,7 @@ function buildCards(rows: readonly StewardTask[], catalog: readonly BubaoCatalog
         // next step on it, and a card that only holds finished rows falls back
         // to its newest row.
         card.primary = primaryRow(card);
-        if (!card.named) {
+        if (!card.named && !card.group) {
             card.title = (card.primary.name || card.primary.goal || card.title).trim();
         }
     }
@@ -238,6 +252,8 @@ export function BubaoBoardPanel({
     savedPet,
     onActivate,
     onRemove,
+    onSupplement,
+    onFocusThread,
 }: Props) {
     const [searchOpen, setSearchOpen] = useState(false);
     const [query, setQuery] = useState("");
@@ -247,6 +263,17 @@ export function BubaoBoardPanel({
     const [endedOpen, setEndedOpen] = useState<Record<string, boolean>>({});
     const [fileFilter, setFileFilter] = useState<Record<string, BubaoFileFilter>>({});
     const [scheduleBusyId, setScheduleBusyId] = useState("");
+    /** 任务记录行：正在改名的行（行内输入框）、正在做动作的行。 */
+    const [recordRenamePath, setRecordRenamePath] = useState("");
+    const [recordRenameValue, setRecordRenameValue] = useState("");
+    /** 正在做动作的行：一行一把锁，别让两个动作挤同一行。 */
+    const [recordBusyPaths, setRecordBusyPaths] = useState<string[]>([]);
+    /** 连点保护（真锁）：同一行的一个动作没做完，第二个点击不排队。 */
+    const recordBusyRef = useRef<Set<string>>(new Set());
+    /** 这一轮改名已经提交过：Enter 之后输入框再失焦一次也不能存第二遍。 */
+    const recordRenameSavedRef = useRef("");
+    /** 取消标记：Esc 取消改名之后，输入框失焦不能再当成一次保存。 */
+    const recordRenameCancelRef = useRef(false);
     const dialog = useDialog();
 
     // 定时任务是调度器的只读视图：打开面板先取一次快照，之后靠
@@ -317,26 +344,258 @@ export function BubaoBoardPanel({
     const imageWord = localizeText(lang, "Images", "图片", "圖片");
     const docWord = localizeText(lang, "Documents", "文档", "文檔");
 
-    /** 记录段的一行：任务名、状态、最后一次动静。 */
+    /** 任务记录行的三个动作都落在真实的任务目录上。
+     *
+     * 没有落点的记录（只有名字，没有目录）动不了：三个动作都要一个目录。 */
+    async function runRecordAction(record: BubaoTaskRecord, action: "pause" | "delete") {
+        const path = record.projectPath;
+        if (!path) return;
+        try {
+            if (action === "pause") {
+                const outcome = await pauseBubaoTask(path);
+                if (!outcome.stopped) {
+                    // 停不掉就不写「已暂停」：行上的状态词得是真的。
+                    await dialog.showAlert(
+                        localizeText(
+                            lang,
+                            `Could not pause "${record.name}": ${outcome.reason}`,
+                            `没能暂停「${record.name}」：${outcome.reason}`,
+                            `沒能暫停「${record.name}」：${outcome.reason}`,
+                        ),
+                        localizeText(lang, "Could not pause", "没能暂停", "沒能暫停"),
+                    );
+                    return;
+                }
+                syncStewardRows(path, "已暂停", "running");
+                return;
+            }
+            await deleteBubaoTask(path);
+            syncStewardRows(path, "已取消", "open");
+        } catch {
+            // 后端是权威：没做成时，行上的状态词还是它说的那句。
+        }
+    }
+
+    /** 拿住一行的锁，跑完再放：确认框开着的时候这一行不许再点。 */
+    async function withRecordLock(path: string, run: () => Promise<void>) {
+        if (!path || recordBusyRef.current.has(path)) return;
+        markRecordBusy(path);
+        try {
+            await run();
+        } finally {
+            clearRecordBusy(path);
+        }
+    }
+
+    function markRecordBusy(path: string) {
+        recordBusyRef.current.add(path);
+        setRecordBusyPaths([...recordBusyRef.current]);
+    }
+
+    function clearRecordBusy(path: string) {
+        recordBusyRef.current.delete(path);
+        setRecordBusyPaths([...recordBusyRef.current]);
+    }
+
+    /** 板面自己的那一行也得跟着翻：用户自己停掉或删掉的那件事，watcher 已经
+     * 不再盯着它，不会替布宝汇报 —— 板面不能还写着「进行中」。
+     *
+     * 只翻「这一件」：暂停只动正在跑的那一行；删除把这一路上还没落地的行
+     * 一起作废（那一件事的目录都没了）。已经落地的行是历史 —— 翻它等于
+     * 改写过去发生的事。 */
+    function syncStewardRows(path: string, status: string, scope: "running" | "open") {
+        for (const row of getStewardTasks()) {
+            if (!sameStewardPath(row.projectPath, path)) continue;
+            if (stewardRowIsSettled(row.status)) continue;
+            if (scope === "running" && row.status !== "进行中") continue;
+            applyStewardTaskStatus(row.id, status);
+        }
+    }
+
+    /** 删除确认框的文案：按这一行真的会删到什么说话。
+     *
+     * 托管任务目录是整目录删的，里面的产出物一起没；别的目录只摘清单上的
+     * 这一条记录和本地会话 —— 说成「产出物一起没」就是把没发生的事说给
+     * 用户听。标题也跟着变：只从清单里摘掉的那一件不叫「删除」。 */
+    function deleteConfirmCopy(record: BubaoTaskRecord, scope: BubaoDeleteScope): { title: string; message: string } {
+        if (scope === "remote") {
+            return {
+                title: localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+                message: localizeText(
+                    lang,
+                    `Delete the task "${record.name}"? The local task folder and everything in it go; what is on the remote machine stays.`,
+                    `删除任务「${record.name}」？本地这一份任务目录和里面的东西一起删掉；远端机器上的产出物不动。`,
+                    `刪除任務「${record.name}」？本地這一份任務目錄和裡面的東西一起刪掉；遠端機器上的產出物不動。`,
+                ),
+            };
+        }
+        if (scope === "external") {
+            return {
+                title: localizeText(lang, "Remove from the task list", "从任务清单移除", "從任務清單移除"),
+                message: localizeText(
+                    lang,
+                    `Remove "${record.name}" from the task list? The local chat history for it goes with it. The task folder itself stays.`,
+                    `把「${record.name}」从任务清单里移除？本地会话记录也一起清掉；任务目录不动。`,
+                    `把「${record.name}」從任務清單裡移除？本地會話記錄也一起清掉；任務目錄不動。`,
+                ),
+            };
+        }
+        return {
+            title: localizeText(lang, "Delete task", "删除任务", "刪除任務"),
+            message: localizeText(
+                lang,
+                `Delete the task "${record.name}"? Its task folder and everything in it are deleted for good — the output files go with it.`,
+                `删除任务「${record.name}」？任务目录和里面的产出物一起没了，撤不回来。`,
+                `刪除任務「${record.name}」？任務目錄和裡面的產出物一起沒了，撤不回來。`,
+            ),
+        };
+    }
+
+    /** 删除任务：先问一句。问之前先把这一行锁上 —— 确认框开着的时候再点
+     * 别的删除按钮，后一个框会把前一个顶掉，用户点确认删掉的却是另一件。 */
+    async function removeRecord(record: BubaoTaskRecord) {
+        const path = record.projectPath;
+        if (!path) return;
+        await withRecordLock(path, async () => {
+            const scope = await bubaoDeleteScope(path, record.tags);
+            const copy = deleteConfirmCopy(record, scope);
+            const confirmed = await dialog.showConfirm(
+                copy.message,
+                copy.title,
+                { confirmVariant: "danger" },
+            );
+            if (!confirmed) return;
+            await runRecordAction(record, "delete");
+        });
+    }
+
+    /** 行内改名：Enter / 失焦保存，Esc 取消。空名＝恢复自动名。
+     *
+     * 这一步不占动作锁：改名走的是行内输入框，用户点「删除」时失焦会先存
+     * 一次名 —— 那时行上的按钮必须还能点。 */
+    async function saveRecordRename(record: BubaoTaskRecord) {
+        if (recordRenameCancelRef.current) {
+            recordRenameCancelRef.current = false;
+            return;
+        }
+        const path = record.projectPath;
+        if (!path) return;
+        // 这一轮已经存过（Enter 之后输入框又失焦一次）：不再存第二遍。
+        if (recordRenameSavedRef.current === path) return;
+        recordRenameSavedRef.current = path;
+        setRecordRenamePath("");
+        setRecordRenameValue("");
+        const next = recordRenameValue.trim();
+        try {
+            await renameBubaoTask(path, next);
+        } catch {
+            // 没改成：行上还写着原来的名字（后端说了算）。
+        }
+    }
+
+    function cancelRecordRename() {
+        recordRenameCancelRef.current = true;
+        setRecordRenamePath("");
+        setRecordRenameValue("");
+    }
+
+    /** 记录段的一行：任务名、状态、最后一次动静，外加三个动作。 */
     const renderRecord = (record: BubaoTaskRecord) => {
         const tone = bubaoStatusTone(record.status);
         const timeLabel = stewardBoardTimeLabel(record.recency, lang);
+        const path = record.projectPath;
+        // 三个动作都要一个真实的任务目录：只有名字的记录动不了。
+        const actionable = !!path;
+        const renaming = actionable && recordRenamePath === path;
+        const busy = actionable && recordBusyPaths.includes(path);
         return (
             <li key={record.projectPath || record.name + '#' + record.recency} className="bubao-task-row" data-status={record.status}>
-                <button
-                    type="button"
-                    className="bubao-task"
-                    data-testid="bubao-record"
-                    data-status={record.status}
-                    data-project-path={record.projectPath}
-                    title={record.name}
-                    onClick={() => onActivate(recordTask(record))}
-                >
-                    <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
-                    <span className="bubao-task__name">{record.name}</span>
-                    <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
-                    {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
-                </button>
+                {renaming ? (
+                    <input
+                        className="bubao-record__rename"
+                        data-testid="bubao-record-rename-input"
+                        autoFocus
+                        value={recordRenameValue}
+                        aria-label={localizeText(lang, "Task name", "任务名字", "任務名稱")}
+                        onChange={(event) => setRecordRenameValue(event.target.value)}
+                        onBlur={() => { void saveRecordRename(record); }}
+                        onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveRecordRename(record);
+                                return;
+                            }
+                            if (event.key === "Escape") {
+                                event.preventDefault();
+                                cancelRecordRename();
+                            }
+                        }}
+                    />
+                ) : (
+                    <button
+                        type="button"
+                        className="bubao-task"
+                        data-testid="bubao-record"
+                        data-status={record.status}
+                        data-project-path={record.projectPath}
+                        title={record.name}
+                        onClick={() => onActivate(recordTask(record))}
+                    >
+                        <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
+                        <span className="bubao-task__name">{record.name}</span>
+                        <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
+                        {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
+                    </button>
+                )}
+                {actionable && !renaming && (
+                    <span className="bubao-record__actions">
+                        <button
+                            type="button"
+                            className="bubao-record__btn"
+                            data-testid="bubao-record-rename"
+                            aria-label={localizeText(lang, `Rename "${record.name}"`, `重命名「${record.name}」`, `重新命名「${record.name}」`)}
+                            title={localizeText(lang, "Rename", "重命名", "重新命名")}
+                            disabled={busy}
+                            onClick={() => {
+                                recordRenameCancelRef.current = false;
+                                recordRenameSavedRef.current = "";
+                                setRecordRenamePath(path);
+                                setRecordRenameValue(record.name);
+                            }}
+                        >
+                            <AssistantInputIcon name="edit" size={12} />
+                        </button>
+                        {record.status === "进行中" && (
+                            <button
+                                type="button"
+                                className="bubao-record__btn"
+                                data-testid="bubao-record-pause"
+                                aria-label={localizeText(lang, `Pause "${record.name}"`, `暂停「${record.name}」`, `暫停「${record.name}」`)}
+                                title={localizeText(
+                                    lang,
+                                    "Pause this round. The task and its files stay.",
+                                    "暂停这一轮：任务和产出物都留着",
+                                    "暫停這一輪：任務和產出物都留著",
+                                )}
+                                disabled={busy}
+                                onClick={() => { void withRecordLock(record.projectPath, () => runRecordAction(record, "pause")); }}
+                            >
+                                <AssistantInputIcon name="pause" size={12} />
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            className="bubao-record__btn bubao-record__btn--danger"
+                            data-testid="bubao-record-delete"
+                            aria-label={localizeText(lang, `Delete "${record.name}"`, `删除「${record.name}」`, `刪除「${record.name}」`)}
+                            title={localizeText(lang, "Delete", "删除", "刪除")}
+                            disabled={busy}
+                            onClick={() => { void removeRecord(record); }}
+                        >
+                            <AssistantInputIcon name="trash" size={12} />
+                        </button>
+                    </span>
+                )}
             </li>
         );
     };
@@ -382,9 +641,74 @@ export function BubaoBoardPanel({
                     {task.hour != null && (
                         <span className="bubao-task__time">{bubaoTaskClock(task.hour, task.minute)}</span>
                     )}
+                    {task.deliverable && (
+                        <span className="bubao-task__product" data-testid="bubao-task-product">
+                            {task.deliverable}
+                        </span>
+                    )}
+                    {(task.model || task.modelFellBack) && (
+                        <span
+                            className="bubao-task__model"
+                            data-testid="bubao-task-model"
+                            data-fell-back={task.modelFellBack === true ? "true" : undefined}
+                            title={localizeText(
+                                lang,
+                                task.modelFellBack === true
+                                    ? `Fell back to ${task.model || "the default"} (${task.providerRequested || "your pick"} was unavailable${task.modelFellBackReason ? `: ${task.modelFellBackReason}` : ""})`
+                                    : `Ran on ${task.model}`,
+                                task.modelFellBack === true
+                                    ? `已回落到 ${task.model || "默认模型"}（${task.providerRequested || "你挑的那个"} 当时不可用${task.modelFellBackReason ? `：${task.modelFellBackReason}` : ""}）`
+                                    : `跑在 ${task.model} 上`,
+                                task.modelFellBack === true
+                                    ? `已回落到 ${task.model || "預設模型"}（${task.providerRequested || "你挑的那個"} 當時不可用${task.modelFellBackReason ? `：${task.modelFellBackReason}` : ""}）`
+                                    : `跑在 ${task.model} 上`,
+                            )}
+                        >
+                            <span className="bubao-task__model-name">{task.model}</span>
+                            {task.modelFellBack === true && (
+                                <span className="bubao-task__model-flag" data-testid="bubao-task-model-fallback">
+                                    {localizeText(lang, "fell back", "已回落", "已回落")}
+                                </span>
+                            )}
+                        </span>
+                    )}
                     <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(task.status, lang)}</span>
                     {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
                 </button>
+                {onFocusThread && task.projectPath && (
+                    <button
+                        type="button"
+                        className="bubao-task__delete"
+                        data-testid="bubao-task-thread"
+                        aria-label={localizeText(lang, `Show only "${task.name}"`, `只看「${task.name}」这一条线`, `只看「${task.name}」這一條線`)}
+                        title={localizeText(
+                            lang,
+                            "Show only this task's line of talk",
+                            "只看这件活的那条线",
+                            "只看這件活的那條線",
+                        )}
+                        onClick={() => onFocusThread(task)}
+                    >
+                        <AssistantInputIcon name="messagePlus" size={12} />
+                    </button>
+                )}
+                {task.status === "进行中" && onSupplement && (
+                    <button
+                        type="button"
+                        className="bubao-task__delete"
+                        data-testid="bubao-task-supplement"
+                        aria-label={localizeText(lang, `Add a requirement to "${task.name}"`, `给「${task.name}」补充要求`, `給「${task.name}」補充要求`)}
+                        title={localizeText(
+                            lang,
+                            "Add a requirement while it keeps running",
+                            "它还在跑，先给它补充一句",
+                            "它還在跑，先給它補充一句",
+                        )}
+                        onClick={() => onSupplement(task)}
+                    >
+                        <AssistantInputIcon name="plus" size={12} />
+                    </button>
+                )}
                 {!task.projectPath && (
                     <button
                         type="button"

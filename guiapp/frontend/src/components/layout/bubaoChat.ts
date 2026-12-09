@@ -66,6 +66,13 @@ export interface BubaoChatMessage {
      * 程序时盖子先挂载、存档后到，播报指针吃不到它们，得靠这个标记挡。
      * 落盘时剥掉：存档里不带它，下次装载重新打。 */
     fromArchive?: boolean;
+    /** 这条消息属于哪一件活。空 = 不属于任何一件（全局的话）。
+     *
+     * 聊天曾经是一条全局流，板面却已经按任务分组 —— 任务分得清、
+     * 对话分不清。文章开篇那个痛点（被打个岔，回来找不到刚才聊到
+     * 哪了）说的就是这个。本地任务用规范化后的 project path，
+     * 云端用实例 + 任务键（cloud-agent/<实例>/<任务>）。 */
+    taskKey?: string;
 }
 
 /** 活窗口保留的消息条数（与 agent 面板 CONVERSATION_VIEW_HOT_MESSAGES 同量级）。 */
@@ -92,6 +99,8 @@ const listeners = new Set<Listener>();
 
 function notify() {
     userPromptRowsCache = null;
+    threadMessagesCache = null;
+    threadListCache = null;
     listeners.forEach((listener) => listener());
 }
 
@@ -270,6 +279,85 @@ export function getBubaoChatMessages(): BubaoChatMessage[] {
     return messages;
 }
 
+// —— 按任务分道 ——
+//
+// 聊天曾经是一条全局流：几十件活挤在一条时间线上，打个岔回来就不知道
+// 刚才在跟哪件活说话。文章开篇那个痛点说的就是这个。
+//
+// 分道只动「显示哪几条」，不动存档、不动贴底、不动清屏：
+//   - 线程选择是模块级的（盖子卸载不丢）；
+//   - 空线程 = 全部（默认就是全部，别把用户关在自己的门外）；
+//   - 归档与历史对话框照旧翻全部 —— 分道是给眼睛的，不是给存档的。
+
+/** 当前线程。空 = 全部。 */
+let threadKey = "";
+
+/** 这个键属于哪条线：空键（全局的话）属于全部线程。 */
+function rowBelongsToThread(row: BubaoChatMessage, key: string): boolean {
+    if (!key) return true;
+    return (row.taskKey || "") === key;
+}
+
+export function getBubaoChatThread(): string {
+    return threadKey;
+}
+
+/** 切到某条线。空串 = 看全部。 */
+export function setBubaoChatThread(key: string): void {
+    const next = (key || "").trim();
+    if (next === threadKey) return;
+    threadKey = next;
+    notify();
+}
+
+export function subscribeBubaoChatThread(listener: Listener): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+/** 当前线程下的活窗口。
+ *
+ * 结果缓存到下一次 notify：useSyncExternalStore 的 getSnapshot 必须在
+ * 两次通知之间返回同一个引用，每次重算新数组会让 React 无限重渲染。 */
+let threadMessagesCache: BubaoChatMessage[] | null = null;
+
+export function getBubaoThreadMessages(): BubaoChatMessage[] {
+    if (!threadKey) return messages;
+    if (threadMessagesCache) return threadMessagesCache;
+    threadMessagesCache = messages.filter((row) => rowBelongsToThread(row, threadKey));
+    return threadMessagesCache;
+}
+
+/** 聊天里出现过哪几条线：每条线一个键 + 名字 + 条数。 */
+export interface BubaoChatThread {
+    key: string;
+    name: string;
+    count: number;
+}
+
+let threadListCache: BubaoChatThread[] | null = null;
+
+export function getBubaoChatThreads(): BubaoChatThread[] {
+    if (threadListCache) return threadListCache;
+    const out = new Map<string, BubaoChatThread>();
+    for (const row of [...archived, ...messages]) {
+        const key = (row.taskKey || "").trim();
+        if (!key) continue;
+        const name = row.report?.name || row.text.slice(0, 24);
+        const entry = out.get(key);
+        if (entry) {
+            entry.count += 1;
+            if (!entry.name && row.report?.name) entry.name = row.report.name;
+            continue;
+        }
+        out.set(key, { key, name: name || key, count: 1 });
+    }
+    threadListCache = [...out.values()];
+    return threadListCache;
+}
+
 export function getBubaoArchivedMessages(): BubaoChatMessage[] {
     return archived;
 }
@@ -407,14 +495,24 @@ export function appendBubaoChatMessage(
     role: BubaoChatMessage["role"],
     text: string,
     report?: BubaoChatReport,
-    options?: { composing?: boolean },
+    options?: { composing?: boolean; taskKey?: string },
 ): number {
     seq += 1;
     const row: BubaoChatMessage = { role, text, id: seq };
     if (report) row.report = report;
     if (options?.composing) row.composing = true;
+    // 汇报气泡自带路径：它属于哪件活不用另说一遍。
+    const key = options?.taskKey ?? (report ? bubaoTaskKeyForPath(report.projectPath) : "");
+    if (key) row.taskKey = key;
     appendBubaoChatRow(row);
     return row.id;
+}
+
+/** 一件活的键：本地用规范化后的路径，云端用实例 + 任务键。 */
+export function bubaoTaskKeyForPath(projectPath: string): string {
+    const path = (projectPath || "").trim();
+    if (!path) return "";
+    return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
 /** 就地改一条消息的措辞：模型回话后，宿主那句被换成模型那句。
@@ -422,7 +520,7 @@ export function appendBubaoChatMessage(
 export function updateBubaoChatMessage(
     id: number,
     text: string,
-    options?: { composing?: boolean; report?: BubaoChatReport },
+    options?: { composing?: boolean; report?: BubaoChatReport; taskKey?: string },
 ): boolean {
     const patch = (row: BubaoChatMessage): BubaoChatMessage => {
         const next = { ...row };
@@ -432,6 +530,12 @@ export function updateBubaoChatMessage(
             else delete next.composing;
         }
         if (options?.report) next.report = options.report;
+        // 这条消息归哪件活：任务建好之后才补上，所以是就地改写。
+        if (options && "taskKey" in options) {
+            const key = (options.taskKey || "").trim();
+            if (key) next.taskKey = key;
+            else delete next.taskKey;
+        }
         return next;
     };
     let hit = false;
@@ -514,6 +618,7 @@ export function resetBubaoChatForTests(): void {
     archived = [];
     cleared = false;
     seq = 0;
+    threadKey = "";
     spokenReportKeys.length = 0;
     spokenReportKeySet.clear();
     hydrated = false;

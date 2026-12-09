@@ -42,6 +42,48 @@
     if (name === 'ListLatexTemplates') return Promise.resolve('{"templates":[]}');
     if (name === 'CloudWorkspaceEntitlement') return Promise.resolve({ enabled: false });
     if (name === 'GetMaclawLLMProfilePanelState') return Promise.resolve({ providers: [], profiles: {}, revision: 'preview' });
+    if (name === 'GetMaclawLLMProviders') {
+      // The per-task model picker reads the provider list from here. The
+      // preview offers the official service, one tested provider and one
+      // provider that never passed its connection test \u2014 the last one must
+      // NOT show up in the picker (only connected providers are offered).
+      return Promise.resolve({
+        providers: [
+          { name: '\u5b98\u65b9\u670d\u52a1', models: ['auto', 'low', 'mid', 'high'], is_hub_service: true, connection_test_passed: true },
+          { name: '\u672c\u5730 Ollama', model: 'qwen3-coder', models: ['qwen3-coder', 'deepseek-r1'], connection_test_passed: true },
+          { name: '\u6ca1\u8fde\u901a\u7684', model: 'ghost-model', connection_test_passed: false },
+        ],
+        current: '\u672c\u5730 Ollama',
+      });
+    }
+    if (name === 'BubaoConnectors') {
+      // \u8fd9\u53f0\u673a\u5668\u80fd\u63a5\u7684\u8fde\u63a5\u5668\uff1a\u672c\u5730\u52a0\u7684\u548c\u80fd\u529b\u5e02\u573a\u88c5\u7684\u90fd\u5728\u6e05\u5355\u91cc\u3002
+      return Promise.resolve([
+        { id: 'jd', name: '\u4eac\u4e1c MCP', source: 'market', endpoint: 'https://jd.example/mcp', health: 'healthy', tools: 6 },
+        { id: 'fs', name: '\u98de\u4e66\u8fde\u63a5\u5668', source: 'local', health: 'healthy', tools: 12 },
+        { id: 'pw', name: 'Playwright', source: 'local', health: 'degraded', tools: 3 },
+      ]);
+    }
+    if (name === 'BubaoAnalyzeIntent') {
+      // The route stays local: the preview never hands a turn to a cloud
+      // agent or a remote machine.
+      return Promise.resolve({ mode: 'coding', place: 'local', source: 'preview' });
+    }
+    if (name === 'BubaoBreakdown') {
+      // ?breakdown=1 exercises the breakdown gate: the pieces are shown
+      // to the operator first, and no task exists yet.
+      if (new URLSearchParams(window.location.search).get('breakdown') !== '1') {
+        return Promise.resolve({ subtasks: [], source: 'preview' });
+      }
+      return Promise.resolve({
+        subtasks: [
+          { name: '\u53d1\u5e03\u4f1a PPT', goal: '\u628a\u53d1\u5e03\u4f1a\u5185\u5bb9\u6574\u7406\u6210 12 \u9875 PPT', deliverable: 'PPT', parallel: true },
+          { name: '\u53d1\u5e03\u4f1a\u6d77\u62a5', goal: '\u505a\u4e00\u5f20\u53d1\u5e03\u4f1a\u4e3b\u89c6\u89c9\u6d77\u62a5', deliverable: '\u6d77\u62a5', parallel: true },
+          { name: '\u6f14\u8bb2\u7a3f', goal: '\u5199\u4e00\u7bc7 10 \u5206\u949f\u7684\u53d1\u5e03\u4f1a\u6f14\u8bb2\u7a3f', deliverable: '\u6f14\u8bb2\u7a3f', parallel: false },
+        ],
+        source: 'preview',
+      });
+    }
     if (name === 'CreateScheduledTask') {
       // A counter id lets schedule rows carry a scheduleId so pause/resume
       // flows can be exercised in the preview.

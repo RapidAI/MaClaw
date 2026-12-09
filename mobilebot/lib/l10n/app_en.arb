@@ -1293,5 +1293,47 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bubaoTitle": "Bubao progress",
+  "bubaoEntryLabel": "Bubao",
+  "bubaoRunning": "{count} running",
+  "@bubaoRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoWaiting": "{count} waiting",
+  "@bubaoWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoSettled": "{count} finished",
+  "@bubaoSettled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "bubaoNotReported": "The desktop has not reported progress yet",
+  "bubaoUnavailable": "Cannot read Bubao's progress",
+  "bubaoEmpty": "Bubao is not watching any work right now",
+  "bubaoUnnamedTask": "Untitled work",
+  "bubaoStatusRunning": "Running",
+  "bubaoStatusWaiting": "Waiting",
+  "bubaoStatusSettled": "Finished",
+  "bubaoUpdatedAt": "updated {time}",
+  "@bubaoUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "bubaoLocalOnlyNote": "This one runs on the desktop \u2014 the phone cannot show the details"
 }

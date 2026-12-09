@@ -16,6 +16,7 @@ import '../../l10n/gen/app_localizations.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart';
 import '../bots/widgets.dart' show runStatusColor;
+import '../bubao/bubao_summary_card.dart';
 
 /// Per-bot work status — 对应 GUI 任务 tab：进行中的 run + 最近任务状态。
 class BotStatusScreen extends ConsumerWidget {
@@ -372,6 +373,9 @@ class _StatusScreenState extends ConsumerState<StatusScreen> {
               onChanged: (i) => setState(() => _segment = i),
             ),
           ),
+          // Bubao's board sits above the bot rows: what the desktop is
+          // running is the first thing the person asks for.
+          const BubaoSummaryCard(),
           Expanded(
             child: RefreshIndicator(
               onRefresh: () async {

@@ -195,7 +195,7 @@ func issueTokenBankGrantLocked(ctx context.Context, system SystemSettingsReposit
 	var grantID string
 	var created bool
 	err := WithServiceRegistryMutation(func() error {
-		reg, err := LoadRegistry(ctx, system)
+		reg, err := LoadServiceRegistry(ctx, system)
 		if err != nil {
 			return err
 		}
@@ -262,7 +262,7 @@ func PullTokenBankGrant(ctx context.Context, system SystemSettingsRepository, cl
 	if serviceGroupID == "" || requestID == "" {
 		return zero, fmt.Errorf("token bank pull requires request id and service group")
 	}
-	reg, err := LoadRegistry(ctx, system)
+	reg, err := LoadServiceRegistry(ctx, system)
 	if err != nil {
 		return zero, err
 	}
@@ -389,7 +389,7 @@ func SaveTokenBankAutoMaxPerWithdraw(ctx context.Context, system SystemSettingsR
 // exactly one group that is not a built-in fallback, so a multi-group hub
 // cannot guess.
 func ResolveTokenBankServiceGroup(ctx context.Context, system SystemSettingsRepository, configured string) (string, error) {
-	reg, err := LoadRegistry(ctx, system)
+	reg, err := LoadServiceRegistry(ctx, system)
 	if err != nil {
 		return "", err
 	}

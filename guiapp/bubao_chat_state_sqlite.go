@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS bubao_chat_messages (
     role TEXT NOT NULL,
     content TEXT NOT NULL DEFAULT '',
     report_json TEXT,
+    task_key TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(location, position)
 );
 `
@@ -82,9 +83,52 @@ func (a *App) bubaoChatStateDBLocked() (*sql.DB, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		// 老库没有 task_key 列：CREATE TABLE IF NOT EXISTS 不会给已存在的表
+		// 加列，不补这一句，老存档读回来直接报错（那一屏就白了）。
+		if err := migrateBubaoChatTaskKeyColumn(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		a.bubaoChatStateDB = &bubaoChatStateDatabase{db: db, path: path}
 	}
 	return a.bubaoChatStateDB.db, nil
+}
+
+
+// migrateBubaoChatTaskKeyColumn adds the task_key column to an older
+// transcript table. It is idempotent: the column is added only when it is
+// missing, so a fresh database and a migrated one look the same.
+func migrateBubaoChatTaskKeyColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(bubao_chat_messages)`)
+	if err != nil {
+		return err
+	}
+	missing := true
+	for rows.Next() {
+		var cid int
+		var name string
+		var ctype sql.NullString
+		var notnull sql.NullInt64
+		var dflt sql.NullString
+		var pk sql.NullInt64
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "task_key" {
+			missing = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !missing {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE bubao_chat_messages ADD COLUMN task_key TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 // loadBubaoChatStateLocked 读回整个存档。空库不是错误：返回的是零值状态，
@@ -132,7 +176,7 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 }
 
 func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, error) {
-	rows, err := db.Query(`SELECT message_id, role, content, report_json
+	rows, err := db.Query(`SELECT message_id, role, content, report_json, task_key
 		FROM bubao_chat_messages WHERE location=? ORDER BY position`, location)
 	if err != nil {
 		return nil, err
@@ -142,7 +186,7 @@ func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, 
 	for rows.Next() {
 		var row BubaoChatMessageRow
 		var reportJSON sql.NullString
-		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON); err != nil {
+		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON, &row.TaskKey); err != nil {
 			return nil, err
 		}
 		if reportJSON.Valid && reportJSON.String != "" {
@@ -214,8 +258,8 @@ func writeBubaoChatMessageRows(tx *sql.Tx, location int, messages []BubaoChatMes
 			reportJSON = sql.NullString{String: string(raw), Valid: true}
 		}
 		if _, err := tx.Exec(`INSERT INTO bubao_chat_messages(
-			location, position, message_id, role, content, report_json)
-			VALUES(?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON); err != nil {
+			location, position, message_id, role, content, report_json, task_key)
+			VALUES(?,?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey); err != nil {
 			return err
 		}
 	}

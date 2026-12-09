@@ -338,16 +338,19 @@ function buildDiagramTokens(theme: MermaidThemeSource): DiagramTokens {
     const accent = mermaidAccent(theme);
     const paper = dark ? { r: 15, g: 23, b: 42 } : { r: 255, g: 255, b: 255 };
     // A panel can hand over a surface that is not a plain colour. The diagram
-    // still needs one to sit on, so the first usable colour wins.
+    // still needs one to sit on, so the first usable colour wins; without one
+    // the page the diagram tints are mixed from is the honest stand-in.
     const surface = [theme.fieldBg, theme.bg]
-        .find((color): color is string => !!color && MERMAID_STYLE_COLOR.test(color)) ?? "#ffffff";
+        .find((color): color is string => !!color && MERMAID_STYLE_COLOR.test(color)) ?? hexColor(paper);
 
     const primary = hexColor(mixRgb(paper, accent, dark ? 0.3 : 0.15));
-    // The active task bar is the strongest surface this ink is painted on, so
-    // the ink is chosen against it and every lighter surface follows.
-    const active = hexColor(mixRgb(paper, accent, dark ? 0.72 : 0.62));
-    const ink = readableInk(active, theme.text);
-    // The edge chip is the second surface the node ink has to hold on.
+    // Everything the diagram writes on the page — edge labels on their chip,
+    // sequence messages, group titles, class text — takes the page ink. It
+    // used to be chosen against the bright gantt bar: on most dark schemes
+    // the accent is pale enough that the bar takes black ink, and reusing
+    // that here painted black edge labels on the night-blue chip.
+    const ink = readableInk(surface, theme.text);
+    // The edge chip is the second surface the page ink has to hold on.
     const chip = holdInk(mixRgb(paper, rotateHue(accent, -26), dark ? 0.26 : 0.16), ink, paper);
     // A group box is a quiet surface, not another node.
     const cluster = holdInk(mixRgb(paper, accent, dark ? 0.14 : 0.06), ink, paper);
@@ -355,9 +358,17 @@ function buildDiagramTokens(theme: MermaidThemeSource): DiagramTokens {
     const line = accentLine([surface, cluster, primary], accent, dark);
     const noteAccent: Rgb = { r: 234, g: 179, b: 8 };
     const note = hexColor(mixRgb(paper, noteAccent, dark ? 0.34 : 0.3));
-    const done = hexColor(mixRgb(paper, accent, dark ? 0.34 : 0.28));
+    // Gantt bars share one text color across the active, done, and critical
+    // states, so the bars have to agree on an ink. The done bar is the
+    // quietest of them and sets the bar ink; the brighter active bar is then
+    // held until that ink reads on it.
+    const activeFill = mixRgb(paper, accent, dark ? 0.72 : 0.62);
+    const doneFill = mixRgb(paper, accent, dark ? 0.34 : 0.28);
     const critAccent: Rgb = { r: 220, g: 38, b: 38 };
-    const crit = hexColor(mixRgb(paper, critAccent, dark ? 0.62 : 0.5));
+    const barInk = readableInk(hexColor(doneFill), theme.text);
+    const active = liftContrast(activeFill, barInk);
+    const done = liftContrast(doneFill, barInk);
+    const crit = liftContrast(mixRgb(paper, critAccent, dark ? 0.62 : 0.5), barInk);
     const grid = visibleOn(surface, dark, 3);
     const themeVariables: Record<string, string | boolean> = {
         darkMode: dark,
@@ -388,7 +399,7 @@ function buildDiagramTokens(theme: MermaidThemeSource): DiagramTokens {
         // and stays the bubble gray while flowchart arrows follow lineColor.
         signalColor: line,
         // The message text sits on the page, not on a node fill, so it takes
-        // the panel ink. Without this it copies the connector gray and
+        // the page ink. Without this it copies the connector gray and
         // disappears on a dark bubble.
         signalTextColor: ink,
         sequenceNumberColor: readableInk(line, theme.text),
@@ -405,11 +416,14 @@ function buildDiagramTokens(theme: MermaidThemeSource): DiagramTokens {
         pieStrokeColor: line,
         pieOuterStrokeColor: line,
         pieOpacity: "1",
-        // Task labels sit on the bar. Mermaid's done-bar default is lightgrey,
-        // so in a dark chat the light bubble text disappears on it.
+        // Text inside a default task bar sits on primaryColor; active and
+        // done bars share the bar ink; text outside a bar sits on the page.
+        // Clickable text can land in any of those slots, so it takes the bar
+        // ink — the one ink held to read on the bars and on the page.
         taskTextColor: ink,
-        taskTextDarkColor: ink,
-        taskTextClickableColor: ink,
+        taskTextOutsideColor: ink,
+        taskTextDarkColor: barInk,
+        taskTextClickableColor: barInk,
         activeTaskBkgColor: active,
         activeTaskBorderColor: strokeColor(accent, active, dark),
         doneTaskBkgColor: done,

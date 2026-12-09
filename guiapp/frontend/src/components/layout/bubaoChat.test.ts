@@ -84,6 +84,28 @@ describe('bubaoChat 存档', () => {
         setBubaoChatPersistBridgeForTests({ load: async () => blank, save: async () => {} });
     });
 
+    it('taskKey 活过存档：分道靠它，存不住就等于每次重启都回到一条大杂烩', async () => {
+        const saved: BubaoChatPersistedState[] = [];
+        setBubaoChatPersistBridgeForTests({
+            load: async () => blank,
+            save: async (state) => {
+                saved.push(state);
+            },
+        });
+        // 先水合：没水合过的 store 不落盘（那是「还没加载完」的实话）。
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(0));
+
+        appendBubaoChatMessage('user', '安排周报', undefined, { taskKey: 'd:/work/tasks/made' });
+        appendBubaoChatMessage('user', '今天天气怎么样');
+        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+
+        const snapshot = saved[saved.length - 1];
+        expect(snapshot?.messages[0]?.taskKey).toBe('d:/work/tasks/made');
+        // 全局的话没有键：空就是空，别给它编一个。
+        expect(snapshot?.messages[1]?.taskKey).toBeUndefined();
+    });
+
     it('水合把上一次的对话装回来，序号接着走', async () => {
         setBubaoChatPersistBridgeForTests({
             load: async () => ({

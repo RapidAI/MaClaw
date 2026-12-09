@@ -2811,6 +2811,13 @@ func HasBillingRequest(reg *Registry, requestID string) bool {
 			return true
 		}
 	}
+	// A registry that was loaded without the ledger resolves the entry
+	// through its lookup, so the idempotency check stays correct.
+	if reg.ledgerLookup != nil {
+		if _, ok := reg.ledgerLookup(strings.TrimSpace(requestID)); ok {
+			return true
+		}
+	}
 	return false
 }
 
@@ -2823,19 +2830,32 @@ func BillingLedgerEntryForRequest(reg *Registry, requestID string) (BillingLedge
 	}
 	for _, entry := range reg.BillingLedger {
 		if strings.EqualFold(strings.TrimSpace(entry.RequestID), strings.TrimSpace(requestID)) {
-			if entry.Pricing != nil {
-				pricing := *entry.Pricing
-				// The copy must not alias the ledger's presence-aware price
-				// pointers; the entry is an immutable fact shared by repair
-				// and replay readers.
-				pricing.TokenPricing = pricing.TokenPricing.Clone()
-				entry.Pricing = &pricing
-			}
-			entry.ServiceGroupIDs = append([]string(nil), entry.ServiceGroupIDs...)
-			return entry, true
+			return cloneBillingLedgerEntry(entry), true
+		}
+	}
+	// A registry that was loaded without the ledger resolves the entry
+	// through its lookup.
+	if reg.ledgerLookup != nil {
+		if entry, ok := reg.ledgerLookup(strings.TrimSpace(requestID)); ok {
+			return cloneBillingLedgerEntry(entry), true
 		}
 	}
 	return BillingLedgerEntry{}, false
+}
+
+// cloneBillingLedgerEntry copies one settlement entry so the caller cannot
+// reach the shared price pointers of the stored fact.
+func cloneBillingLedgerEntry(entry BillingLedgerEntry) BillingLedgerEntry {
+	if entry.Pricing != nil {
+		pricing := *entry.Pricing
+		// The copy must not alias the ledger's presence-aware price
+		// pointers; the entry is an immutable fact shared by repair
+		// and replay readers.
+		pricing.TokenPricing = pricing.TokenPricing.Clone()
+		entry.Pricing = &pricing
+	}
+	entry.ServiceGroupIDs = append([]string(nil), entry.ServiceGroupIDs...)
+	return entry
 }
 
 // BillingLedgerRegistryKeep bounds how many settlement entries are retained

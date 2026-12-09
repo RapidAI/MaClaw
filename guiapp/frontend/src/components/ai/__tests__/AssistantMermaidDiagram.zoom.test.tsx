@@ -15,6 +15,8 @@ import React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { darkTheme, lightTheme, relativeLuminance } from "../aiAssistantPanelTheme";
+import { assistantDarkSchemes } from "../assistantDarkSchemes";
+import { assistantLightSchemes } from "../assistantLightSchemes";
 import {
     applyMermaidDiagramCitation,
     AssistantMermaidDiagram,
@@ -1102,6 +1104,56 @@ describe("getMermaidTheme", () => {
         expect(light.textColor).toBe(lightTheme.text);
         expect(dark.darkMode).toBe(true);
         expect(light.darkMode).toBe(false);
+    });
+
+    it("keeps every label ink readable on every scheme", () => {
+        // Edge labels, sequence messages, and group titles are painted with
+        // the page ink; gantt bars, pie wedges, and journey bars carry inks of
+        // their own. The page ink used to be chosen against the bright gantt
+        // bar: with a pale accent that ink is black, so every flowchart edge
+        // label became black text on a night-blue chip (the chip then
+        // collapsed to the page because nothing could hold black at 4.5:1
+        // either).
+        const schemes = [
+            ...assistantDarkSchemes.map((scheme) => ({ id: scheme.id, theme: { ...scheme.assistantTheme, isDark: true } })),
+            ...assistantLightSchemes.map((scheme) => ({ id: scheme.id, theme: { ...scheme.assistantTheme, isDark: false } })),
+        ];
+        for (const { id, theme } of schemes) {
+            const variables = getMermaidTheme(theme).themeVariables;
+            const ink = String(variables.primaryTextColor);
+            expect(contrast(ink, String(variables.secondaryColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(ink, String(variables.tertiaryColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(ink, String(variables.primaryColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(ink, theme.fieldBg), id).toBeGreaterThanOrEqual(4.5);
+            // The default task bar is primaryColor; the active, done, and
+            // critical bars share the bar ink; text outside a bar sits on the
+            // page. Clickable text can land in any of those slots.
+            expect(contrast(variables.taskTextColor, String(variables.primaryColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(variables.taskTextDarkColor, String(variables.activeTaskBkgColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(variables.taskTextDarkColor, String(variables.doneTaskBkgColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(variables.taskTextDarkColor, String(variables.critBkgColor)), id).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(variables.taskTextOutsideColor, theme.fieldBg), id).toBeGreaterThanOrEqual(4.5);
+            for (const surface of [variables.primaryColor, variables.activeTaskBkgColor, variables.doneTaskBkgColor, variables.critBkgColor, theme.fieldBg]) {
+                expect(contrast(variables.taskTextClickableColor, surface), id).toBeGreaterThanOrEqual(4.5);
+            }
+            // The other label inks Mermaid paints on a fill of its own.
+            for (const [label, text, surface] of [
+                ["sequence number", variables.sequenceNumberColor, variables.lineColor],
+                ["note", variables.noteTextColor, variables.noteBkgColor],
+                ["pie", variables.pieSectionTextColor, variables.pie1],
+                ["mindmap label", variables.cScaleLabel0, variables.cScale0],
+                ["journey bar", variables.primaryTextColor, variables.fillType0],
+                ["actor", variables.actorTextColor, variables.actorBkg],
+                ["label box", variables.labelTextColor, variables.labelBoxBkgColor],
+                ["loop", variables.loopTextColor, variables.boxBkgColor],
+            ] as const) {
+                expect(contrast(text, surface), `${id} ${label}`).toBeGreaterThanOrEqual(4.5);
+            }
+            // The rule written into the drawn svg has to carry that same
+            // ink, or the chip and the text would disagree again.
+            const svg = reinforceMermaidSvg('<svg id="scheme" xmlns="http://www.w3.org/2000/svg"><g/></svg>', theme);
+            expect(svg, id).toContain(`background-color:${variables.secondaryColor};fill:${variables.secondaryColor};color:${ink}`);
+        }
     });
 
     it("gives every node a colourway that reads in both modes", () => {

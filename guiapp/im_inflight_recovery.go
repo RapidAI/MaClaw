@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"log"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -61,4 +62,43 @@ func (h *IMMessageHandler) clearInFlightTaskMarker(userID string) {
 	h.detachProjectTabTranscript(userID)
 	h.memory.ClearInFlightTask(userID)
 	_ = h.memory.FlushUser(userID)
+}
+
+// retireScheduledOwnerRecoveryState retires recovery state for an autonomous
+// scheduled-task owner before a fresh trigger runs. A scheduled trigger is a
+// new instruction with no user turn behind it: nobody can accept or dismiss a
+// resume card. Both an app-exit snapshot and a hard-killed in-flight marker
+// make the run's first pre-tool checkpoint fail with
+// ErrInFlightCheckpointRunConflict, and the core loop then stops every trigger
+// with recovery_checkpoint_failed ("Unable to safely persist tool progress;
+// automatic execution stopped.") before the first tool can run — forever,
+// because the pending slot never gets answered. Conversation history is left
+// intact; only the recovery affordance nobody can answer is dropped.
+//
+// This is scoped to scheduled owners. Interactive sessions keep their slot so
+// the person still gets the resume/dismiss choice.
+func (h *IMMessageHandler) retireScheduledOwnerRecoveryState(userID string) {
+	if h == nil || h.memory == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || !isScheduledTaskConversationOwner(userID) {
+		return
+	}
+	pending := 0
+	for _, slot := range h.memory.UnfinishedSlots() {
+		if slot != nil && strings.TrimSpace(slot.UserID) == userID && unfinishedSlotNeedsDecision(slot) {
+			pending++
+		}
+	}
+	// Marker first: a hard kill can leave one beside the visible slot. The
+	// queued recovery slots are cleared by the empty slot ID.
+	h.memory.ClearInFlightTask(userID)
+	h.memory.DismissUnfinishedSlot(userID, "")
+	if pending > 0 {
+		log.Printf("[InFlightTask] retired autonomous recovery state user=%q slots=%d", userID, pending)
+	}
+	if err := h.memory.FlushUser(userID); err != nil {
+		log.Printf("[InFlightTask] retire autonomous recovery state flush failed user=%q err=%v", userID, err)
+	}
 }

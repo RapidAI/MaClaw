@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BubaoConnectors, GetMaclawLLMProviders } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
@@ -12,8 +13,11 @@ import {
     stewardReportToastText,
     stewardReportToastType,
     stewardTaskByMBotRequest,
+    bubaoTaskModelOptions,
     type BubaoProfileRef,
     type BubaoProviderRef,
+    type BubaoTaskModelOption,
+    type BubaoTaskProviderWire,
 } from "./bubaoSteward";
 import {
     acceptBubaoMbotReport,
@@ -24,6 +28,7 @@ import {
     parseBubaoMbotResponse,
 } from "./bubaoMbot";
 import { hydrateBubaoChatFromBackend, upsertBubaoChatReport } from "./bubaoChat";
+import { normalizeBubaoConnectors, type BubaoConnector } from "./bubaoSteward";
 import { bumpBubaoUnread, clearBubaoUnread } from "./bubaoUnread";
 import { clearBubaoReturnTask } from "./bubaoReturn";
 import { noteBubaoCoverOpen } from "./bubaoCover";
@@ -77,6 +82,12 @@ export function BubaoWorkbenchHost({
     onOpenTask,
 }: Props) {
     const [open, setOpen] = useState(defaultOpen);
+    // 这件活能跑在哪些模型上。清单来自后端 —— 后端说能用的，这里才摆出来；
+    // 摆不出来的那些，建任务时会被后端回落并标出来。
+    const [taskProviders, setTaskProviders] = useState<BubaoTaskModelOption[]>([]);
+    // 这台机器能接的连接器。拿不到就摆空清单 —— 工作台会直说还没装，
+    // 不猜也不装。
+    const [connectors, setConnectors] = useState<BubaoConnector[]>([]);
     // 盖子默认打开时把当时的任务身份一并钉住，与事件打开路径同款。
     const [pinnedTab, setPinnedTab] = useState<string | null>(defaultOpen ? (underlyingTabId ?? null) : null);
     // 盖子开没开的同步镜像。汇报回调那一刻就要知道，不能等 effect 补：
@@ -136,6 +147,44 @@ export function BubaoWorkbenchHost({
     // 幂等 —— 宿主随 AI 页签重挂不会重复装载，重挂时早已是水合过的状态。
     useEffect(() => {
         hydrateBubaoChatFromBackend();
+    }, []);
+    // 服务商清单：建任务要用的模型就在这份清单里。拿不到不挡路 ——
+    // 那就每一件活都跟随默认，板面照旧。
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            try {
+                const data = await GetMaclawLLMProviders() as {
+                    providers?: unknown;
+                    Providers?: unknown;
+                    current?: unknown;
+                    Current?: unknown;
+                } | null;
+                if (cancelled) return;
+                const rows = (data?.providers ?? data?.Providers);
+                setTaskProviders(bubaoTaskModelOptions(
+                    Array.isArray(rows) ? rows as BubaoTaskProviderWire[] : [],
+                    String(data?.current ?? data?.Current ?? ""),
+                ));
+            } catch {
+                if (!cancelled) setTaskProviders([]);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, []);
+    // 连接器清单：这台机器装了哪些能接的东西（本地 MCP + 能力市场装的）。
+    // 拿不到不是错 —— 工作台会直说还没装。
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            try {
+                const rows = await BubaoConnectors();
+                if (!cancelled) setConnectors(normalizeBubaoConnectors(rows));
+            } catch {
+                if (!cancelled) setConnectors([]);
+            }
+        })();
+        return () => { cancelled = true; };
     }, []);
     useEffect(() => {
         const off = EventsOn(EVENT_BUBAO_TASK_STATUS, (payload: unknown) => {
@@ -208,6 +257,8 @@ export function BubaoWorkbenchHost({
             profile={profile}
             providers={providers}
             availability={availability}
+            taskProviders={taskProviders}
+            connectors={connectors}
             chatFontSize={chatFontSize}
             chatFontFamily={chatFontFamily}
             theme={theme}

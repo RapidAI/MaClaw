@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Memory usage ring (记忆占用) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* Preview-only stage: stands in for the composer's bottom strip so the
+         hover card's fixed anchor has a realistic position. */
+      .mup-page { box-sizing: border-box; padding: 24px 32px 20px; display: flex; flex-direction: column; gap: 16px; align-items: center; width: 100%; min-height: 100%; }
+      .mup-composer { margin-top: auto; }
+      .mup-note { width: 680px; max-width: 100%; color: var(--theme-text-muted, #5b6b80); font-size: 12px; }
+      .mup-composer { width: 680px; max-width: 100%; box-sizing: border-box; min-height: 120px; border: 1.5px solid var(--theme-border, #d5e0ef); border-radius: 14px; background: var(--theme-surface, #fff); display: flex; flex-direction: column; justify-content: flex-end; padding: 10px 12px; }
+      .mup-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 28px; color: var(--theme-text-muted, #5b6b80); font-size: 11px; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/memoryUsagePreview.tsx" type="module"></script>
+</body>
+</html>

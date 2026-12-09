@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -22,6 +24,7 @@ type userReferralMetricSystemSettings struct {
 	repo    store.UserReferralRepository
 	usage   store.LLMUsageRepository
 	billing store.LLMBillingLedgerRepository
+	reports store.LLMUsageReportRepository
 }
 
 func (s userReferralMetricSystemSettings) UserReferralMetricRepository() store.UserReferralRepository {
@@ -34,6 +37,67 @@ func (s userReferralMetricSystemSettings) LLMUsageRepository() store.LLMUsageRep
 
 func (s userReferralMetricSystemSettings) LLMBillingLedgerRepository() store.LLMBillingLedgerRepository {
 	return s.billing
+}
+
+// MutateSetting forwards the transactional row mutation to the wrapped
+// repository so a settings row can be read and written in one transaction.
+//
+// A wrapped repository that cannot mutate a row in one transaction (a test
+// double, an in-memory settings store) degrades to a read-then-write instead
+// of failing: the wrapper always satisfies the mutator interface, so a hard
+// error here would break every caller that only needs the row to be written.
+func (s userReferralMetricSystemSettings) MutateSetting(ctx context.Context, key string, mutate func(current string) (string, error)) (string, error) {
+	mutator, ok := s.SystemSettingsRepository.(llmservice.SettingsRowMutator)
+	if !ok {
+		return mutateSettingWithoutTransaction(ctx, s.SystemSettingsRepository, key, mutate)
+	}
+	return mutator.MutateSetting(ctx, key, mutate)
+}
+
+// mutateSettingWithoutTransaction reads a settings row, hands it to mutate,
+// and writes the result back. It is the degraded path of the transactional
+// row mutation.
+func mutateSettingWithoutTransaction(ctx context.Context, system store.SystemSettingsRepository, key string, mutate func(current string) (string, error)) (string, error) {
+	if system == nil {
+		return "", errors.New("settings repository is not available")
+	}
+	if mutate == nil {
+		return "", errors.New("settings mutation is not available")
+	}
+	current, err := system.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	next, err := mutate(current)
+	if err != nil {
+		return "", err
+	}
+	if err := system.Set(ctx, key, next); err != nil {
+		return "", err
+	}
+	return next, nil
+}
+
+// LLMUsageReportRepository forwards the usage-report repository to the
+// tenant scope, so a tenant-scoped request reaches the same tables as the
+// default tenant.
+func (s userReferralMetricSystemSettings) LLMUsageReportRepository() store.LLMUsageReportRepository {
+	provider, ok := s.SystemSettingsRepository.(llmUsageReportRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMUsageReportRepository()
+}
+
+// LLMServiceRegistryRepository forwards the service-registry repository of the
+// wrapped scope, so a tenant-scoped request reaches the same tables as the
+// default tenant.
+func (s userReferralMetricSystemSettings) LLMServiceRegistryRepository() store.LLMServiceRegistryRepository {
+	provider, ok := s.SystemSettingsRepository.(llmServiceRegistryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMServiceRegistryRepository()
 }
 
 func (s userReferralMetricSystemSettings) TenantID() string {
@@ -95,8 +159,44 @@ func (s tenantScopedSystemSettings) Get(ctx context.Context, key string) (string
 	return s.base.Get(ctx, s.key(key))
 }
 
+// MutateSetting keeps the tenant scope on the row the mutation touches: the
+// read and the write share one transaction on the base repository.
+//
+// A base repository that cannot mutate a row in one transaction degrades to a
+// read-then-write instead of failing, for the same reason as the metric
+// wrapper above.
+func (s tenantScopedSystemSettings) MutateSetting(ctx context.Context, key string, mutate func(current string) (string, error)) (string, error) {
+	mutator, ok := s.base.(llmservice.SettingsRowMutator)
+	if !ok {
+		return mutateSettingWithoutTransaction(ctx, s.base, s.key(key), mutate)
+	}
+	return mutator.MutateSetting(ctx, s.key(key), mutate)
+}
+
 func (s tenantScopedSystemSettings) TenantID() string {
 	return s.tenantID
+}
+
+// LLMUsageReportRepository forwards the usage-report repository of the base
+// scope. The tenant id itself selects the rows, so the same repository
+// serves every tenant.
+func (s tenantScopedSystemSettings) LLMUsageReportRepository() store.LLMUsageReportRepository {
+	provider, ok := s.base.(llmUsageReportRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMUsageReportRepository()
+}
+
+// LLMServiceRegistryRepository forwards the service-registry repository of the
+// base scope. The tenant id itself selects the rows, so the same repository
+// serves every tenant.
+func (s tenantScopedSystemSettings) LLMServiceRegistryRepository() store.LLMServiceRegistryRepository {
+	provider, ok := s.base.(llmServiceRegistryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.LLMServiceRegistryRepository()
 }
 
 func (s tenantScopedSystemSettings) key(key string) string {

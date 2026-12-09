@@ -5988,6 +5988,11 @@ export function BubaoAnalyzeIntent(arg1) {
   return window['go']['main']['App']['BubaoAnalyzeIntent'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_breakdown.go BubaoBreakdown.
+export function BubaoBreakdown(arg1) {
+  return window['go']['main']['App']['BubaoBreakdown'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1) {
   return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);
@@ -6019,6 +6024,16 @@ export function BubaoStopTask(arg1) {
 
 export function BubaoSendTaskCommand(arg1, arg2) {
   return window['go']['main']['App']['BubaoSendTaskCommand'](arg1, arg2);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerTask.
+export function BubaoSteerTask(arg1, arg2) {
+  return window['go']['main']['App']['BubaoSteerTask'](arg1, arg2);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
+export function BubaoSteerPendingNote(arg1) {
+  return window['go']['main']['App']['BubaoSteerPendingNote'](arg1);
 }
 
 export function ResolveBubaoAssistantModel(arg1) {
@@ -7460,4 +7475,9 @@ export function LoadBubaoChatState() {
 // MANUAL SYNC: mirrors guiapp/bubao_chat_state.go SaveBubaoChatState.
 export function SaveBubaoChatState(arg1) {
   return window['go']['main']['App']['SaveBubaoChatState'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_connectors.go BubaoConnectors.
+export function BubaoConnectors() {
+  return window['go']['main']['App']['BubaoConnectors']();
 }

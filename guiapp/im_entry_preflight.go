@@ -33,6 +33,13 @@ func (h *IMMessageHandler) prepareIMMessagePreflight(msg *IMUserMessage, trimmed
 		h.confirmationStore.clearExpired(time.Now())
 	}
 
+	// A scheduled trigger is autonomous and has no one to answer a recovery
+	// card. Retire whatever an app exit or a hard kill left for that owner
+	// before this turn reads the slot below; otherwise the first pre-tool
+	// checkpoint is refused and every later trigger repeats
+	// recovery_checkpoint_failed.
+	h.retireScheduledOwnerRecoveryState(msg.UserID)
+
 	result.EntriesBeforeClear = sanitizeVEGroupExecutorHistory(msg.UserID, h.memory.Load(msg.UserID))
 	result.UnfinishedSlot = h.memory.GetUnfinishedSlot(msg.UserID)
 

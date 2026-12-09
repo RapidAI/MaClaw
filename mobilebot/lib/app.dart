@@ -32,6 +32,7 @@ import 'features/bots/bots_controller.dart';
 import 'features/bots/bots_screen.dart';
 import 'features/cloud/cloud_models.dart';
 import 'features/cloud/cloud_screen.dart';
+import 'features/bubao/bubao_status_screen.dart';
 import 'features/remote/remote_models.dart';
 import 'features/remote/remote_screen.dart';
 import 'features/remote/remote_task_screen.dart';
@@ -156,6 +157,9 @@ final _routerProvider = Provider<GoRouter>((ref) {
       // pushed as a full screen (with a back button) instead of taking its own
       // bottom-navigation slot.
       GoRoute(path: '/cloud', builder: (_, _) => const CloudScreen()),
+      // Bubao's board: a read-only view of what the desktop is running.
+      // It is pushed as a full screen, like the cloud task list.
+      GoRoute(path: '/bubao', builder: (_, _) => const BubaoStatusScreen()),
       // A link that names nothing the app knows lands here: the person
       // tapped it on purpose, so saying nothing is the wrong answer.
       GoRoute(

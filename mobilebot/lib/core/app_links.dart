@@ -72,6 +72,9 @@ String? routeForExternalLink(Uri uri) {
       });
     case 'assistant':
       return '/assistant';
+    // Bubao's board: the read-only view of what the desktop is running.
+    case 'bubao':
+      return '/bubao';
     default:
       return null;
   }

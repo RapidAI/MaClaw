@@ -204,7 +204,30 @@ describe('OnboardingWizard registration', () => {
         await waitForRegistrationDetails();
     };
 
+    // The first SMS/email code request asks the user to enter an invitation
+    // code first. Tests that go on without one answer the reminder here.
+    const confirmInvitationCodePromptIfShown = () => {
+        const confirm = screen.queryByRole('button', { name: /Yes, send the code|确认获取验证码|確認取得驗證碼/ });
+        if (confirm) fireEvent.click(confirm);
+    };
+
+    const clickSendCode = (name: string | RegExp = 'Code') => {
+        fireEvent.click(screen.getByRole('button', { name }));
+        confirmInvitationCodePromptIfShown();
+    };
+
+    const clickRegister = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        confirmInvitationCodePromptIfShown();
+    };
+
+    const clickRegisterExpectingInvitationPrompt = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+    };
+
     const confirmEmailRegistration = async () => {
+        confirmInvitationCodePromptIfShown();
         fireEvent.change(await screen.findByLabelText('Email verification code'), { target: { value: '123456' } });
         fireEvent.click(await screen.findByRole('button', { name: /Verify & continue/ }));
     };
@@ -275,7 +298,7 @@ describe('OnboardingWizard registration', () => {
 
         render(<CompletionHarness />);
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
         await waitFor(() => expect(baseProps.onRegistered).toHaveBeenCalled());
         fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -320,7 +343,7 @@ describe('OnboardingWizard registration', () => {
         expect(screen.queryByLabelText('Email verification code')).toBeNull();
         expect(screen.queryByPlaceholderText('Enter invitation code (optional)')).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(ActivateReferralRemoteEmailMock).toHaveBeenCalledWith(
@@ -354,7 +377,7 @@ describe('OnboardingWizard registration', () => {
         });
         expect(screen.queryByLabelText('Phone')).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(ActivateReferralRemoteEmailMock).toHaveBeenCalledWith(
@@ -507,7 +530,7 @@ describe('OnboardingWizard registration', () => {
         expect(phoneInput.value).toBe('13800138000');
         expect(screen.queryByText(/current verification method is email registration/i)).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://phone-hub.example.com', '13800138000', 'tenant-phone');
         });
@@ -528,10 +551,68 @@ describe('OnboardingWizard registration', () => {
         expect(phoneInput.value).toBe('13800138000');
         expect(screen.queryByText(/current verification method is email registration/i)).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://phone-hub.example.com', '13800138000', 'tenant-phone');
         });
+    });
+
+    it('asks whether an invitation code is needed before sending an SMS code', async () => {
+        mockPhoneRegistrationTarget('http://generic-hub.example.com');
+        ResolveRemoteRegistrationTargetWithInvitationMock.mockResolvedValue({
+            hub_url: 'http://tenant-hub.example.com',
+            hub_id: 'hub-tenant',
+            tenant_id: 'tenant-acme',
+            method: 'phone',
+            code_length: 6,
+        });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('13800138000');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+        expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Enter invitation code first' }));
+        const invitationInput = screen.getByPlaceholderText('Enter invitation code (optional)') as HTMLInputElement;
+        await waitFor(() => expect(document.activeElement).toBe(invitationInput));
+        expect(screen.queryByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeNull();
+        expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+
+        fireEvent.change(invitationInput, { target: { value: 'invite-1' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        await waitFor(() => {
+            expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('13800138000', 'INVITE-1');
+            expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://tenant-hub.example.com', '13800138000', 'tenant-acme');
+        });
+    });
+
+    it('asks whether an invitation code is needed before sending the email code', async () => {
+        ResolveRemoteRegistrationTargetMock.mockResolvedValue({
+            hub_url: 'http://generic-hub.example.com', hub_id: 'hub-generic', method: 'email', code_length: 6,
+        });
+        ResolveRemoteRegistrationTargetWithInvitationMock.mockResolvedValue({
+            hub_url: 'http://tenant-hub.example.com', hub_id: 'hub-tenant', tenant_id: 'tenant-acme', method: 'email', code_length: 6,
+        });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('invited@example.com');
+
+        clickRegisterExpectingInvitationPrompt();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Enter invitation code first' }));
+        const invitationInput = screen.getByPlaceholderText('Enter invitation code (optional)') as HTMLInputElement;
+        await waitFor(() => expect(document.activeElement).toBe(invitationInput));
+        expect(screen.queryByLabelText('Email verification code')).toBeNull();
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+
+        fireEvent.change(invitationInput, { target: { value: 'invite-1' } });
+        clickRegister();
+        await waitFor(() => {
+            expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', 'tenant-acme', 'INVITE-1');
+        });
+        expect(await screen.findByLabelText('Email verification code')).toBeTruthy();
     });
 
     it('ignores a stale routed target when the user ID changes while resolving', async () => {
@@ -626,7 +707,7 @@ describe('OnboardingWizard registration', () => {
 
         fireEvent.change(phoneInput, { target: { value: '13800138000' } });
         expect(registerButton.disabled).toBe(true);
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
 
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://hub.example.com', '13800138000', 'tenant-phone');
@@ -661,7 +742,7 @@ describe('OnboardingWizard registration', () => {
         const resolvedIdentity = screen.getByLabelText(/User ID/) as HTMLInputElement;
         expect(resolvedIdentity.value).toBe('mixed@example.com');
         expect(resolvedIdentity.readOnly).toBe(true);
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://mixed-hub.example.com', 'mixed@example.com', 'tenant-mixed', '');
@@ -696,7 +777,7 @@ describe('OnboardingWizard registration', () => {
 
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('fresh@example.com');
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(ResolveRemoteRegistrationTargetMock).toHaveBeenCalledTimes(2);
@@ -723,10 +804,11 @@ describe('OnboardingWizard registration', () => {
 
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('mixed@example.com');
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText(/mixed-hub\.example\.com.*not configured email delivery/i)).toBeTruthy();
         fireEvent.click(screen.getByRole('button', { name: 'Resend' }));
+        confirmInvitationCodePromptIfShown();
 
         await waitFor(() => expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(screen.queryByText(/not configured email delivery/i)).toBeNull());
@@ -742,7 +824,7 @@ describe('OnboardingWizard registration', () => {
         // the hub's rejection. A malformed identity is now stopped locally
         // before any request is sent.
         await continueRegistrationIdentity('user@example.com');
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText('Please enter a valid email address.')).toBeTruthy();
         expect(screen.queryByText(/RuntimeError/i)).toBeNull();
@@ -756,7 +838,7 @@ describe('OnboardingWizard registration', () => {
 
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('user@example.com');
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         expect(await screen.findByText(/machine credentials are missing or expired/i)).toBeTruthy();
@@ -782,7 +864,7 @@ describe('OnboardingWizard registration', () => {
 		render(<OnboardingWizard {...baseProps} />);
 		await continueRegistrationIdentity('invited@example.com');
 		fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-1' } });
-		fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+		clickRegister();
 
 		await waitFor(() => {
 			expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('invited@example.com', 'INVITE-1');
@@ -807,7 +889,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('invited@example.com');
         fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-1' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(ActivateRemoteEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', '', 'INVITE-1', 'tenant-acme', 'hub-tenant');
@@ -828,7 +910,7 @@ describe('OnboardingWizard registration', () => {
         await continueRegistrationIdentity('invited@example.com');
         const invitationInput = screen.getByPlaceholderText('Enter invitation code (optional)');
         fireEvent.change(invitationInput, { target: { value: 'invite-1' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await waitFor(() => expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('invited@example.com', 'INVITE-1'));
 
         fireEvent.change(invitationInput, { target: { value: 'invite-2' } });
@@ -855,14 +937,14 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('13800138000');
         fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-1' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
 
         await waitFor(() => {
             expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('13800138000', 'INVITE-1');
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://tenant-hub.example.com', '13800138000', 'tenant-acme');
         });
         fireEvent.change(screen.getByPlaceholderText('Enter 6-digit code'), { target: { value: '123456' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await waitFor(() => {
             expect(ActivateRemoteSMSMock).toHaveBeenCalledWith('http://tenant-hub.example.com', '13800138000', '123456', 'INVITE-1', 'tenant-acme', 'hub-tenant');
         });
@@ -879,7 +961,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('invited@example.com');
         fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-1' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText(/phone-only tenant/i)).toBeTruthy();
         expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
@@ -896,7 +978,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('invited@example.com');
         fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-default' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', '', 'INVITE-DEFAULT');
@@ -920,11 +1002,14 @@ describe('OnboardingWizard registration', () => {
         await continueRegistrationIdentity('invited@example.com');
         const invitationInput = screen.getByPlaceholderText('Enter invitation code (optional)');
         fireEvent.change(invitationInput, { target: { value: 'invite-1' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await waitFor(() => expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', 'tenant-acme', 'INVITE-1'));
 
         fireEvent.change(invitationInput, { target: { value: '' } });
         fireEvent.click(screen.getByRole('button', { name: 'Resend' }));
+        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+        expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledTimes(1);
+        confirmInvitationCodePromptIfShown();
         await waitFor(() => {
             expect(SendRemoteRegistrationEmailMock).toHaveBeenLastCalledWith('http://generic-hub.example.com', 'invited@example.com', 'tenant-generic', '');
         });
@@ -939,7 +1024,7 @@ describe('OnboardingWizard registration', () => {
 
         render(<OnboardingWizard {...baseProps} />);
         await continueRegistrationIdentity('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledTimes(1));
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -963,12 +1048,12 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity('13800138000');
         expect((screen.getByLabelText(/Phone/) as HTMLInputElement).value).toBe('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://mixed-hub.example.com', '13800138000', 'tenant-mixed');
         });
         fireEvent.change(screen.getByPlaceholderText('Enter 6-digit code'), { target: { value: '123456' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         await waitFor(() => {
             expect(ActivateRemoteSMSMock).toHaveBeenCalledWith('http://mixed-hub.example.com', '13800138000', '123456', '', 'tenant-mixed', 'hub-mixed');
@@ -983,12 +1068,12 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalled();
         });
         fireEvent.change(screen.getByLabelText(/SMS Code/), { target: { value: '123456' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText(/does not accept new phone registrations/i)).toBeTruthy();
     });
@@ -1002,13 +1087,13 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
 
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://hub.example.com', '13800138000', 'tenant-phone');
         });
         fireEvent.change(screen.getByPlaceholderText('Enter 6-digit code'), { target: { value: '123456' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText(/Device binding complete/i)).toBeTruthy();
         expect(await screen.findByText(/Phone verified\. Connecting to Hub/i)).toBeTruthy();
@@ -1024,7 +1109,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} lang="zh-CN" />);
 
         await continueRegistrationIdentity('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: /验证码|Code/ }));
+        clickSendCode(/验证码|Code/);
 
         expect(await screen.findByText(/今日短信验证码次数已达上限/)).toBeTruthy();
         expect(screen.getByText(/每天最多 3 次/)).toBeTruthy();
@@ -1041,12 +1126,12 @@ describe('OnboardingWizard registration', () => {
         const { rerender } = render(<OnboardingWizard {...baseProps} hubUrl="" />);
 
         await continueRegistrationIdentity('13800138000');
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://phone-hub.example.com', '13800138000', 'tenant-phone');
         });
         fireEvent.change(screen.getByPlaceholderText('Enter 6-digit code'), { target: { value: '123456' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
 
         expect(await screen.findByText(/Device binding complete/i)).toBeTruthy();
 
@@ -1071,7 +1156,7 @@ describe('OnboardingWizard registration', () => {
         fireEvent.change(phoneInput, { target: { value: '13900139000' } });
         expect(phoneInput.value).toBe('13800138000');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        clickSendCode();
         await waitFor(() => {
             expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://hub.example.com', '13800138000', 'tenant-phone');
         });
@@ -1085,7 +1170,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: ' card123 ' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1107,7 +1192,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'MYCODE' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1140,7 +1225,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'WAITCODE' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1168,7 +1253,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'WAITCODE' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         expect(await screen.findByText(/authorization starts in about 2h/i)).toBeTruthy();
@@ -1188,7 +1273,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'LIMITED' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         expect(await screen.findByText(/period limited\. LLM setup is not skipped yet/i)).toBeTruthy();
@@ -1208,7 +1293,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'USEDUP' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         expect(await screen.findByText(/credits are exhausted/i)).toBeTruthy();
@@ -1229,7 +1314,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.change(screen.getByPlaceholderText('Enter service redeem code (optional)'), { target: { value: 'COVERED' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1246,7 +1331,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1272,7 +1357,7 @@ describe('OnboardingWizard registration', () => {
         await continueRegistrationIdentity();
         expect(screen.getByRole('button', { name: /Online mode/ }).getAttribute('aria-pressed')).toBe('true');
         expect((screen.getByLabelText(/Free trial/) as HTMLInputElement).checked).toBe(true);
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1303,7 +1388,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.click(screen.getByLabelText(/Free trial/));
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1413,7 +1498,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         expect(screen.getByText('Free trial')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1432,7 +1517,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1452,7 +1537,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1482,7 +1567,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         expect(screen.getByRole('button', { name: 'Registering...' })).toBeTruthy();
@@ -1505,7 +1590,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1521,7 +1606,7 @@ describe('OnboardingWizard registration', () => {
         render(<OnboardingWizard {...baseProps} />);
 
         await continueRegistrationIdentity();
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1545,7 +1630,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.click(screen.getByLabelText(/Free trial/));
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
@@ -1588,7 +1673,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.click(screen.getByLabelText(/Free trial/));
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
         await waitFor(() => {
             expect(screen.getByText(/Registration successful/)).toBeTruthy();
@@ -1619,7 +1704,7 @@ describe('OnboardingWizard registration', () => {
 
         await continueRegistrationIdentity();
         fireEvent.click(screen.getByLabelText(/Free trial/));
-        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        clickRegister();
         await confirmEmailRegistration();
 
         await waitFor(() => {
