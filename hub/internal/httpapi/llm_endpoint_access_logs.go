@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -199,7 +200,7 @@ func (s *llmEndpointAccessLogStore) add(entry llmEndpointAccessLogEntry) {
 	}
 	entry.ID = strings.TrimSpace(entry.ID)
 	if entry.ID == "" {
-		entry.ID = entry.CreatedAt.UTC().Format("20060102T150405.000000000")
+		entry.ID = llmEndpointAccessLogEntryID(entry.CreatedAt)
 	}
 	entry.Email = strings.ToLower(strings.TrimSpace(entry.Email))
 	entry.ClientIP = strings.TrimSpace(entry.ClientIP)
@@ -214,6 +215,20 @@ func (s *llmEndpointAccessLogStore) add(entry llmEndpointAccessLogEntry) {
 	}
 	s.Entries = append(s.Entries, entry)
 	pruneLLMEndpointAccessLogs(s)
+}
+
+// llmEndpointAccessLogIDSequence keeps the generated entry ids apart.
+//
+// The id of an entry is derived from its creation time, but the clock of a
+// Windows host has a coarse resolution: two requests of the same tick would
+// share an id, and the table stores one row per (tenant, id), so the second
+// request would be dropped.
+var llmEndpointAccessLogIDSequence atomic.Uint64
+
+// llmEndpointAccessLogEntryID builds the id of one entry.
+func llmEndpointAccessLogEntryID(createdAt time.Time) string {
+	sequence := llmEndpointAccessLogIDSequence.Add(1) % 1000000
+	return fmt.Sprintf("%s-%06d", createdAt.UTC().Format("20060102T150405.000000000"), sequence)
 }
 
 func pruneLLMEndpointAccessLogs(logs *llmEndpointAccessLogStore) {

@@ -378,6 +378,29 @@ func (r *systemRepo) LLMServiceRegistryRepository() store.LLMServiceRegistryRepo
 	return NewLLMServiceRegistryRepository(r.db, r.readDB)
 }
 
+// LLMUsageReportRepository returns the repository that stores the usage
+// reports as rows.
+//
+// The reports travel with the settings repository because that is the only
+// dependency the usage-report code receives. Every scope that wraps this
+// repository forwards the accessor, so without it the whole table path is
+// dead: the flush keeps writing the legacy JSON document and the report
+// handlers keep reading it instead of the tables.
+func (r *systemRepo) LLMUsageReportRepository() store.LLMUsageReportRepository {
+	return NewLLMUsageReportRepository(r.db, r.readDB)
+}
+
+// LLMEndpointAccessLogRepository returns the repository that stores the LLM
+// endpoint access log as rows.
+//
+// The access log travels with the settings repository for the same reason:
+// every scope that wraps this repository forwards the accessor, so a scope
+// that cannot reach the repository would keep writing the legacy JSON
+// document instead of the rows.
+func (r *systemRepo) LLMEndpointAccessLogRepository() store.LLMEndpointAccessLogRepository {
+	return NewLLMEndpointAccessLogRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -65,23 +66,6 @@ func NewLLMUsageReportRepository(db, readDB *sql.DB) store.LLMUsageReportReposit
 		readDB = db
 	}
 	return &llmUsageReportRepo{db: db, readDB: readDB}
-}
-
-// llmUsageReportEntryInsertIgnoreSQL builds the insert statement for one
-// entry row that must not overwrite a stored row.
-func llmUsageReportEntryInsertIgnoreSQL() string {
-	columns := make([]string, 0, len(llmUsageReportEntryColumns)+5)
-	columns = append(columns, "tenant_id", "day", "scope", "entity_key", "hour")
-	columns = append(columns, llmUsageReportEntryColumns...)
-	placeholders := make([]string, len(columns))
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	return fmt.Sprintf(
-		"INSERT OR IGNORE INTO llm_usage_report_entries (%s) VALUES (%s)",
-		strings.Join(columns, ", "),
-		strings.Join(placeholders, ", "),
-	)
 }
 
 // llmUsageReportEntryInsertSQL builds the insert statement for one entry row.
@@ -304,10 +288,19 @@ func (r *llmUsageReportRepo) ImportLLMUsageReport(ctx context.Context, tenantID,
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	// The import fills the gaps; it never clears the tenant. A tenant whose
-	// legacy document is gone but whose rows are not (a restored backup, an
-	// older process that writes the document again) must keep its history.
-	if err := insertLLMUsageReportRowsIgnore(ctx, conn, tenantID, rows); err != nil {
+	// The import replaces the days the legacy rows cover and leaves the
+	// other days alone. A tenant whose legacy document is gone but whose
+	// rows are not (a restored backup, an older process that writes the
+	// document again) must keep its history. The caller merges the legacy
+	// counters into the stored ones before it calls this, so the rows it
+	// passes already describe the merged day.
+	days := llmUsageReportRowDays(rows)
+	if len(days) > 0 {
+		if _, err := deleteLLMUsageReportRows(ctx, conn, tenantID, llmUsageReportFilter{days: days}); err != nil {
+			return err
+		}
+	}
+	if err := insertLLMUsageReportRows(ctx, conn, tenantID, rows); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx,
@@ -808,36 +801,43 @@ func deleteLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tena
 	return removed, nil
 }
 
+// llmUsageReportRowDays returns the distinct days the rows cover.
+func llmUsageReportRowDays(rows []store.LLMUsageReportRow) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	days := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 8)
+	for _, row := range rows {
+		day := strings.TrimSpace(row.Day)
+		if day == "" {
+			continue
+		}
+		if _, ok := seen[day]; ok {
+			continue
+		}
+		seen[day] = struct{}{}
+		days = append(days, day)
+	}
+	sort.Strings(days)
+	return days
+}
+
 // insertLLMUsageReportRows writes the entry rows and their child rows.
 //
 // The statements are prepared once: the import of a production document
 // writes hundreds of thousands of rows, and an unprepared ExecContext would
 // re-prepare every single one of them.
-func insertLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow) error {
-	return insertLLMUsageReportRowsWith(ctx, q, tenantID, rows, false)
-}
-
-// insertLLMUsageReportRowsIgnore fills the gaps of the stored rows instead
-// of replacing them.
 //
-// The import of a legacy document must never clear the tenant: a tenant
-// that has rows but no legacy document (a restored backup, an older process
-// that writes the document again) would lose its whole history. A stored
-// row keeps its value, so the import can neither double count nor destroy.
-func insertLLMUsageReportRowsIgnore(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow) error {
-	return insertLLMUsageReportRowsWith(ctx, q, tenantID, rows, true)
-}
-
-func insertLLMUsageReportRowsWith(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow, ignoreExisting bool) error {
+// The rows replace the days they cover: the caller deletes those days
+// before the insert, so a plain insert can neither double count nor leave
+// a stale row behind.
+func insertLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tenantID string, rows []store.LLMUsageReportRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	entrySQL := llmUsageReportEntryInsertSQL()
 	sourceSQL := "INSERT INTO llm_usage_report_sources (tenant_id, day, scope, entity_key, hour, kind, source_key, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-	if ignoreExisting {
-		entrySQL = llmUsageReportEntryInsertIgnoreSQL()
-		sourceSQL = "INSERT OR IGNORE INTO llm_usage_report_sources (tenant_id, day, scope, entity_key, hour, kind, source_key, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-	}
 	entryStmt, err := q.PrepareContext(ctx, entrySQL)
 	if err != nil {
 		return err

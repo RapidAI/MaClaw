@@ -411,6 +411,25 @@ func ensureLLMUsageReportsImported(ctx context.Context, system store.SystemSetti
 		return err
 	}
 	rows := llmUsageReportDocumentToRows(doc)
+	// The legacy document and the stored rows describe the same usage
+	// stream, and neither is a superset of the other: the document can carry
+	// the usage that was flushed after the rows were written (the flush
+	// kept writing the document while the table path was unreachable). The
+	// counters add up, so the import merges them instead of picking one.
+	days := make([]string, 0, len(doc.Days))
+	for dayKey := range doc.Days {
+		days = append(days, dayKey)
+	}
+	sort.Strings(days)
+	if len(days) > 0 {
+		current, err := repo.LoadLLMUsageReportRows(ctx, tenantID, store.LLMUsageReportRowFilter{Days: days})
+		if err != nil {
+			return err
+		}
+		merged := llmUsageReportRowsToDocument(current)
+		mergeLLMUsageReportDays(merged, doc)
+		rows = llmUsageReportDocumentToRows(merged)
+	}
 	_, settingsKey := llmUsageReportScope(system)
 	log.Printf("[llm-usage] importing %d usage report rows for tenant %s from %s", len(rows), tenantID, settingsKey)
 	return repo.ImportLLMUsageReport(ctx, tenantID, settingsKey, len(raw), rows)

@@ -151,12 +151,15 @@ type LLMUsageReportRepository interface {
 	// the given rows. It runs in one transaction so a half-imported tenant is
 	// never visible.
 	ReplaceLLMUsageReportRows(ctx context.Context, tenantID string, rows []LLMUsageReportRow) error
-	// ImportLLMUsageReport replaces the rows of one tenant, records the import
-	// marker, and removes the legacy settings row in one transaction.
+	// ImportLLMUsageReport replaces the rows of the days the given rows
+	// cover, records the import marker, and removes the legacy settings row
+	// in one transaction. The days outside the given rows stay untouched, so
+	// a tenant that has rows but no legacy document keeps its history.
 	//
-	// The marker makes the import idempotent: a tenant that was imported is
-	// never imported twice, and a failed import leaves the legacy document
-	// untouched.
+	// The caller merges the legacy counters into the stored ones before it
+	// calls this, so the rows it passes already describe the merged day. The
+	// legacy row is removed in the same transaction, so the document is
+	// consumed exactly once and a failed import leaves it untouched.
 	ImportLLMUsageReport(ctx context.Context, tenantID, sourceKey string, sourceBytes int, rows []LLMUsageReportRow) error
 	// LLMUsageReportImported reports whether the legacy JSON document of one
 	// tenant was already imported into the usage-report tables.
