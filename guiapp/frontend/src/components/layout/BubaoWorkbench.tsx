@@ -1514,16 +1514,17 @@ export function BubaoWorkbench({
         const ask = stewardCensusAsk(text);
         try {
             const census = await bubaoTaskCensusFromBackend(livePaths, catalog, ask.topic);
-            const reply = stewardCensusReply(census, ask.question, lang, ask.topic);
+            const reply = stewardCensusReply(census, ask.question, lang, ask.topic, ask.negated);
             logBubaoWorkbench("census", {
                 asked: ask.question,
                 topic: ask.topic,
+                negated: ask.negated,
                 running: census.running,
                 total: census.total,
             });
             updateBubaoChatMessage(replyId, reply, { composing: false });
         } catch {
-            logBubaoWorkbench("census", { asked: ask.question, topic: ask.topic, error: true }, "warn");
+            logBubaoWorkbench("census", { asked: ask.question, topic: ask.topic, negated: ask.negated, error: true }, "warn");
             updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false });
         }
     }
