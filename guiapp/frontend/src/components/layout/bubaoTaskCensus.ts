@@ -163,6 +163,12 @@ export function bubaoPickTopic(
     hostTopic: string,
     /** 这一类认领到哪几件（认领口径跟计数同一套）。 */
     matched: (topic: string) => readonly string[],
+    /** 模型看着板面挑出来的那几件。模型挑的是「这一类有哪些活」，
+     * 比按字面认领准 ——「编程」认「开发一个贪吃蛇游戏，c++」。
+     *
+     * 给了就用它当模型这一类的认领结果：话题取舍要比的就是「认领到哪
+     * 几件」，两边用各自的认领口径才比得公平。 */
+    modelRows?: readonly string[],
 ): string {
     const model = (modelTopic || '').trim();
     const host = (hostTopic || '').trim();
@@ -171,7 +177,9 @@ export function bubaoPickTopic(
     // 空话题不是一类事：它认领不到任何一行。
     // （认领函数对空话题返回「全部」—— 那是计数那边的口径，用在这儿会
     // 让「模型读出的那一类一件都没有」被当成板面总数。）
-    const modelHits = model ? new Set(matched(model)) : new Set<string>();
+    const modelHits = model
+        ? new Set(modelRows && modelRows.length ? modelRows : matched(model))
+        : new Set<string>();
     const hostHits = host ? new Set(matched(host)) : new Set<string>();
     // 模型把范围放宽了（它认领的那几件里，有宿主的这一类之外的东西）：留宿
     // 主的那一类 —— 只许收窄，不许放宽。宿主那一类本身是碎片（剥剩的）就另
@@ -200,8 +208,15 @@ export function bubaoCensusTopic(
     entries: readonly CensusEntry[],
     modelTopic: string,
     hostTopic: string,
+    /** 模型看着板面挑出来的那几件（它认领到的那一批）。 */
+    modelRows?: readonly string[],
 ): string {
-    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoCensusMatches(entries, topic));
+    return bubaoPickTopic(
+        modelTopic,
+        hostTopic,
+        (topic) => bubaoCensusMatches(entries, topic),
+        modelRows,
+    );
 }
 
 /** 这一类认领到哪几件（认领口径跟计数同一套）。 */
@@ -218,8 +233,15 @@ export function bubaoListTopic(
     records: readonly BubaoTaskRecord[],
     modelTopic: string,
     hostTopic: string,
+    /** 模型看着板面挑出来的那几件（它认领到的那一批）。 */
+    modelRows?: readonly string[],
 ): string {
-    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoListMatches(records, topic).map((record) => record.name));
+    return bubaoPickTopic(
+        modelTopic,
+        hostTopic,
+        (topic) => bubaoListMatches(records, topic).map((record) => record.name),
+        modelRows,
+    );
 }
 
 /**
@@ -229,10 +251,17 @@ export function bubaoListTopic(
  * 类，不是板面整体）。认领的口径跟清单问句同一套（stewardListHit：话题的
  * 头一个两字组）。
  */
-export function bubaoCensusCount(entries: readonly CensusEntry[], topic?: string): StewardTaskCensus {
-    const scoped = topic
-        ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
-        : entries;
+export function bubaoCensusCount(
+    entries: readonly CensusEntry[],
+    topic?: string,
+    /** 认领到的那几件（模型看着板面挑的）。给了就按它数，不再按话题的字面认。 */
+    picked?: readonly string[],
+): StewardTaskCensus {
+    const scoped = picked && picked.length
+        ? entries.filter((entry) => picked.includes(entry.title))
+        : topic
+            ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
+            : entries;
     const names = emptyNames();
     // 这一类的事的名字：答复里要点名（「有几个天气相关的任务」答的是哪几件）。
     const titles: string[] = [];
@@ -451,7 +480,13 @@ export async function bubaoTaskRecordsFromBackend(
 export function bubaoListMatches(
     records: readonly BubaoTaskRecord[],
     topic: string,
+    /** 认领到的那几件（模型看着板面挑的）。给了就按它数，不再按话题的字面认。 */
+    names?: readonly string[],
 ): BubaoTaskRecord[] {
+    if (names && names.length) {
+        const wanted = new Set(names.map((name) => (name || '').trim()).filter((name) => !!name));
+        return records.filter((record) => wanted.has((record.name || '').trim()));
+    }
     const trimmed = (topic || '').trim();
     if (!trimmed) return [...records];
     return records.filter((record) => stewardListHit(trimmed, record.name));

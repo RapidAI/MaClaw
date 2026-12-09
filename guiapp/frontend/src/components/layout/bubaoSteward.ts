@@ -2237,6 +2237,11 @@ export interface StewardBoardIntent {
     topic?: string;
     /** 问的是这一面之外的那一面（「还没做完」）。 */
     negated?: boolean;
+    /** 模型看着板面挑出来的那几件：属于它读到的那一类。
+     *
+     * 只有板面上真的有的行算数（后端剔掉了编出来的名字）。这一份是
+     * 「哪几件」，不是「有几件」—— 件数仍然是本机数出来的。 */
+    matched?: string[];
     /** 模型的话听懂了没有。false = 宿主自己的判断照用。 */
     used?: boolean;
 }

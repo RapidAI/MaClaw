@@ -97,6 +97,31 @@ func TestBubaoAnalyzeBoardIntentOverRealHTTP(t *testing.T) {
 	}
 }
 
+// TestBubaoAnalyzeBoardIntentOverRealHTTPCarriesTheBoardRows: the model can
+// only judge which rows belong to the class if it sees them. The request has
+// to carry the board's row names, and the rows it names back have to be rows
+// that are really there.
+func TestBubaoAnalyzeBoardIntentOverRealHTTPCarriesTheBoardRows(t *testing.T) {
+	reply := "{\"facet\":\"total\",\"topic\":\"编程\",\"negated\":false,\"matched\":[\"开发一个贪吃蛇游戏，c++\",\"没听过的任务\"]}"
+	endpoint := newBoardIntentEndpoint(t, reply, http.StatusOK)
+	withBoardIntentEndpoint(t, endpoint.srv)
+
+	result := (&App{}).BubaoAnalyzeBoardIntent(BubaoBoardIntentRequest{
+		Text: "有几个编程任务?",
+		Lang: "zh-Hans",
+		Rows: []string{"开发一个贪吃蛇游戏，c++", "北京天气", "北京天气，生成pdf"},
+	})
+	if !result.Used {
+		t.Fatalf("the model reading was not used: %+v", result)
+	}
+	if !strings.Contains(endpoint.body, "开发一个贪吃蛇游戏，c++") {
+		t.Fatalf("the request body did not carry the board's rows: %s", endpoint.body)
+	}
+	if len(result.Matched) != 1 || result.Matched[0] != "开发一个贪吃蛇游戏，c++" {
+		t.Fatalf("matched = %#v, want only the row that is really on the board", result.Matched)
+	}
+}
+
 // TestBubaoAnalyzeBoardIntentOverRealHTTPToleratesChattyModel: models wrap the
 // object in prose. The reader has to survive that on the real path too.
 func TestBubaoAnalyzeBoardIntentOverRealHTTPToleratesChattyModel(t *testing.T) {

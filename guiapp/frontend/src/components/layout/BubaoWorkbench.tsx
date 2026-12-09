@@ -114,7 +114,7 @@ import {
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1873,11 +1873,11 @@ export function BubaoWorkbench({
      *
      * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。模型没回、
      * 回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远答得出来。 */
-    async function readBoardIntent(text: string): Promise<StewardBoardIntent | null> {
+    async function readBoardIntent(text: string, rows: readonly string[] = []): Promise<StewardBoardIntent | null> {
         const analyze = BubaoAnalyzeBoardIntent as unknown as ((req: unknown) => Promise<StewardBoardIntent | null | undefined>) | undefined;
         if (typeof analyze !== "function") return null;
         try {
-            const intent = await analyze({ text, lang: lang || "" });
+            const intent = await analyze({ text, lang: lang || "", rows: [...rows] });
             if (!intent || !intent.used) return null;
             return intent;
         } catch {
@@ -1897,14 +1897,22 @@ export function BubaoWorkbench({
         // 件数问句带话题：「有几个开发任务？」问的是开发那一类，不是板面整体。
         const ask = stewardCensusAsk(text);
         try {
-            const [intent, entries] = await Promise.all([
-                readBoardIntent(text),
-                bubaoTaskEntriesFromBackend(livePaths, catalog),
-            ]);
+            // 清单先读：模型要**看着清单**挑出哪几件属于用户问的那一类 ——
+            // 只把问题给模型，它只能回一个词（「编程」），而词认不出
+            // 「开发一个贪吃蛇游戏，c++」。读清单是本机的活，不等模型。
+            const entries = await bubaoTaskEntriesFromBackend(livePaths, catalog);
+            const intent = await readBoardIntent(text, entries.map((entry) => entry.title));
             const merged = stewardCensusAskWithIntent(ask, intent);
+            const modelTopic = (intent && intent.topic) || '';
+            // 模型挑的那几件（板上真的有的行）。
+            const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出活（bubaoCensusTopic）。
-            const topic = bubaoCensusTopic(entries, (intent && intent.topic) || '', ask.topic);
-            const census = bubaoCensusCount(entries, topic);
+            const topic = bubaoCensusTopic(entries, modelTopic, ask.topic, modelRows);
+            // 认领到哪几件：模型读出的那一类就是模型挑的那几件（「编程」认
+            // 「开发一个贪吃蛇游戏，c++」）；话题是宿主的那一类，就按字面认。
+            const literal = bubaoCensusMatches(entries, topic);
+            const rows = (modelRows.length && topic === modelTopic) ? modelRows : literal;
+            const census = bubaoCensusCount(entries, topic, rows);
             const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
             logBubaoWorkbench("census", {
                 asked: merged.question,
@@ -1969,14 +1977,20 @@ export function BubaoWorkbench({
         }
         const hostTopic = statusListTopic(text);
         try {
-            // 模型先判一次意图，任务清单同时读：两个都不慢，等完就有答案。
-            const [intent, records] = await Promise.all([
-                readBoardIntent(text),
-                bubaoTaskRecordsFromBackend(livePaths, catalog),
-            ]);
+            // 清单先读：模型要看着清单挑出哪几件属于用户问的那一类（跟件数
+            // 问句同一套口径）。读清单是本机的活，不等模型。
+            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            const intent = await readBoardIntent(text, records.map((record) => record.name));
+            const modelTopic = (intent && intent.topic) || '';
+            const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出清单里的哪几行。
-            const topic = bubaoListTopic(records, (intent && intent.topic) || '', hostTopic);
-            const matches = bubaoListMatches(records, topic);
+            const topic = bubaoListTopic(records, modelTopic, hostTopic, modelRows);
+            // 认领到哪几件：模型读出的那一类就是模型挑的那几件。
+            const literal = bubaoListMatches(records, topic);
+            const rows = (modelRows.length && topic === modelTopic)
+                ? modelRows.map((name) => (name || '').trim())
+                : literal.map((record) => record.name);
+            const matches = bubaoListMatches(records, topic, rows);
             const reply = stewardTaskListReply(matches, topic, lang);
             logBubaoWorkbench("task-list", {
                 topic,

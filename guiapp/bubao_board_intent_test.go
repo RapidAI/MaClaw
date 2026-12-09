@@ -62,16 +62,16 @@ func TestBubaoAnalyzeBoardIntentKeepsTheHostWithoutAModel(t *testing.T) {
 }
 
 func TestBubaoParseBoardIntentRefusesAnUnknownFacet(t *testing.T) {
-	if _, ok := bubaoParseBoardIntent("{\"facet\":\"whatever\",\"topic\":\"x\"}"); ok {
+	if _, ok := bubaoParseBoardIntent("{\"facet\":\"whatever\",\"topic\":\"x\"}", nil); ok {
 		t.Fatal("an unknown facet must be refused")
 	}
-	if _, ok := bubaoParseBoardIntent("no json here"); ok {
+	if _, ok := bubaoParseBoardIntent("no json here", nil); ok {
 		t.Fatal("a reply without json must be refused")
 	}
 }
 
 func TestBubaoParseBoardIntentDropsANegationWithoutASide(t *testing.T) {
-	parsed, ok := bubaoParseBoardIntent("here you go: {\"facet\":\"total\",\"topic\":\"\",\"negated\":true}")
+	parsed, ok := bubaoParseBoardIntent("here you go: {\"facet\":\"total\",\"topic\":\"\",\"negated\":true}", nil)
 	if !ok {
 		t.Fatal("a reply with prose around the object must still parse")
 	}
@@ -79,3 +79,35 @@ func TestBubaoParseBoardIntentDropsANegationWithoutASide(t *testing.T) {
 		t.Fatalf("a negated question needs a side: %+v", parsed)
 	}
 }
+
+// The model picks rows, but it does not get to invent them: a name that is
+// not on the board is dropped, and the survivors come back in the board's
+// own spelling so the host counts exactly those rows.
+func TestBubaoParseBoardIntentKeepsOnlyRowsThatAreOnTheBoard(t *testing.T) {
+	allowed := []string{"开发一个贪吃蛇游戏，c++", "北京天气", "北京天气，生成pdf"}
+	parsed, ok := bubaoParseBoardIntent(
+		`{"facet":"total","topic":"编程","negated":false,"matched":["开发一个贪吃蛇游戏，c++","没听过的任务"]}`,
+		allowed)
+	if !ok {
+		t.Fatal("a reply with a row list must still parse")
+	}
+	if len(parsed.Matched) != 1 || parsed.Matched[0] != "开发一个贪吃蛇游戏，c++" {
+		t.Fatalf("matched = %#v, want only the row that is really on the board", parsed.Matched)
+	}
+}
+
+// The model may answer in a different case or with stray spaces: the row it
+// meant still has to be counted.
+func TestBubaoParseBoardIntentMatchesRowsLooselyButCountsThemExactly(t *testing.T) {
+	allowed := []string{"北京天气，生成pdf"}
+	parsed, ok := bubaoParseBoardIntent(
+		`{"facet":"total","topic":"北京天气","negated":false,"matched":["  北京天气，生成pdf  "]}`,
+		allowed)
+	if !ok {
+		t.Fatal("a reply with a row list must still parse")
+	}
+	if len(parsed.Matched) != 1 || parsed.Matched[0] != "北京天气，生成pdf" {
+		t.Fatalf("matched = %#v, want the board's own spelling", parsed.Matched)
+	}
+}
+

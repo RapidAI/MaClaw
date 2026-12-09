@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { stewardCensusAsk, stewardCensusAskWithIntent, stewardTopicIsFragment } from '../bubaoSteward';
-import { bubaoCensusTopic, bubaoListTopic, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
+import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
 
 const rows: CensusEntry[] = [
     { bucket: 'running', title: '写周报' },
@@ -131,5 +131,45 @@ describe('板面问句的模型判读', () => {
         expect(bubaoListTopic(records, '天气', '天气方面')).toBe('天气');
         expect(bubaoListTopic(records, '龙芯', '写周报')).toBe('写周报');
         expect(bubaoListTopic(records, '', '写周报')).toBe('写周报');
+    });
+
+    it('模型看着板面挑出来的那几件：认得出词认不出的那一类', () => {
+        // 「有几个编程任务?」：板面上是「开发一个贪吃蛇游戏，c++」—— 名字里
+        // 没有「编程」，按字面认一件都认不出。模型看着清单挑出来的那几件
+        // 才是答案 —— 数字仍然是本机数出来的。
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        const census = bubaoCensusCount(snake, '编程', ['开发一个贪吃蛇游戏，c++']);
+        expect(census.total).toBe(1);
+        expect(census.titles).toEqual(['开发一个贪吃蛇游戏，c++']);
+    });
+
+    it('模型读的话题跟宿主的不一样，但认到的是同一类：还是模型的判读作数', () => {
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '编程类任务', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+    });
+
+    it('模型挑的那几件比宿主那一类宽：留宿主的（不许放宽）', () => {
+        // 宿主问「北京天气」，模型看着清单挑了所有天气活 —— 那就宽了。
+        expect(bubaoCensusTopic(weatherRows, '天气', '北京天气', ['成都天气', '北京天气'])).toBe('北京天气');
+    });
+
+    it('模型没挑出几件：还是按话题的字面认', () => {
+        expect(bubaoCensusCount(weatherRows, '天气').total).toBe(2);
+        expect(bubaoListMatches(records, '天气').length).toBe(1);
+    });
+
+    it('清单问句也按模型挑的那几件念', () => {
+        const snake: BubaoTaskRecord[] = [
+            { name: '开发一个贪吃蛇游戏，c++', status: '已完成', projectPath: 'D:/t/9', recency: 3, tags: [] },
+        ];
+        expect(bubaoListTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        expect(bubaoListMatches(snake, '编程', ['开发一个贪吃蛇游戏，c++']).length).toBe(1);
     });
 });
