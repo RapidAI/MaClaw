@@ -5529,6 +5529,21 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   保持一次性 grant 的消耗/重放语义；只有"该名字压根没被授权"才回落。
   参照物是既有的 `botControlPlaneTool`（`bot_schedule`/`repo`）——同样是
   "模型看得见但语义面没有 grant"的名字必须能到达自己的 handler。
+- **判定别改成"只看活授权"**：客服这两个能力（knowledge.read.local / fs.read.local）
+  都在 `continuableRepeatCapability` 里 —— 一次调用成功后受管面会挂出 repeat
+  sibling 并**续签新授权**（`listNextSettledIterativeSibling` / `AppendRepeatSibling`），
+  所以重复调用不是"重放已消费的授权"；只有 send/delete/deliver/schedule 这类一次性
+  家族才会撞 `invocation_grant_replayed`。改成只看 live 等于给客服单方面放宽全局
+  的一次性授权语义。
+- **客服只读画像在两处生效，不在受管面上**：模型路径上真正把关的是回路的授权回调
+  （`IsToolCallAllowed`，`corelib/agent/loop.go` 在派发前问一次），结构化路径上还有
+  一道白名单闸门；**受管语义面自己不查这张画像**，它只执行计划授权的名字。所以
+  "计划给客服授权了 write_file"是授权回调挡下来的。写测试要断言画像自己那句
+  "… is not available to MaClaw Help"，拿语义面的 "unknown semantic tool" 当画像
+  生效的证据是错的。
+- **模型只能叫渲染名**：`Glob` 就是渲染名，回路的 rendered-name fence
+  （`toolCallNameWasRendered`）不放行别的拼写，所以画像那几处按原始名比较是
+  一致的；回落判定里的规范化只是防御，不是生产路径。
 - **不要靠给 `ripgrep`/`glob`/`list_directory` 补 `semanticModelFunctionNames` 映射来修**：
   那 3 个名字本来就没有对应的 host adapter（表里只有 `host_fs_read_local` →
   `read_file`），客服路径上它们只能靠结构化路径执行。补映射会让普通员工的
@@ -5539,7 +5554,8 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   日志看。
 - 回归测试：`corelib/agentservice/online_help_managed_test.go`
   （`TestOnlineHelpManagedTurnStillExecutesItsOwnTools`：受管回合 + 授权表里
-  只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒；
+  只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒
+  —— 画像那句由 `IsToolCallAllowed` 断言，不是语义面那句；
   `TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface`：**已授权**的客服工具
   仍然走语义面，不被回落通道截胡）。
   诊断入口：`data/semantic-routing/semantic-execution.db` 的

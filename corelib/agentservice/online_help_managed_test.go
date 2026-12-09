@@ -81,11 +81,29 @@ func TestOnlineHelpManagedTurnStillExecutesItsOwnTools(t *testing.T) {
 		t.Fatalf("managed list_directory = %+v", listed)
 	}
 
-	globbed := help.ExecuteToolCall("glob", onlineHelpToolArgs(t, map[string]any{"pattern": "*.txt"}), "call-help-5")
+	// "Glob" is the rendered name the model is offered. The loop's
+	// rendered-name fence admits nothing else, so this is the production
+	// spelling.
+	globbed := help.ExecuteToolCall("Glob", onlineHelpToolArgs(t, map[string]any{"pattern": "*.txt"}), "call-help-5")
 	if globbed.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(globbed.Result, "only-in-mirror.txt") {
-		t.Fatalf("managed glob = %+v", globbed)
+		t.Fatalf("managed Glob = %+v", globbed)
+	}
+	// Defensive only: a lowercase alias never reaches the dispatcher from
+	// the model loop, but the fallback must not depend on its caller
+	// having canonicalized the name first.
+	alias := help.ExecuteToolCall("glob", onlineHelpToolArgs(t, map[string]any{"pattern": "*.txt"}), "call-help-5-alias")
+	if alias.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(alias.Result, "only-in-mirror.txt") {
+		t.Fatalf("managed glob alias = %+v", alias)
 	}
 
+	// The read-only profile is enforced where the model path actually
+	// gates it: the loop asks the authorizer before it dispatches, and the
+	// denial carries the profile's own text. Asserting the managed
+	// surface's "unknown semantic tool" instead would not prove the
+	// profile held.
+	if allowed, reason := help.IsToolCallAllowed("write_file", "{}"); allowed || !strings.Contains(reason, "not available to MaClaw Help") {
+		t.Fatalf("the help profile must refuse write_file: allowed=%v reason=%q", allowed, reason)
+	}
 	// The profile still holds on the managed path: a write tool stays denied
 	// even though the plan is live.
 	denied := help.ExecuteToolCall("write_file", onlineHelpToolArgs(t, map[string]any{"path": "pwned.txt", "content": "PWNED"}), "call-help-6")
@@ -131,5 +149,10 @@ func TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface(t *testing.T) {
 	}
 	if strings.Contains(granted.Result, "unknown semantic tool") {
 		t.Fatalf("a granted help tool was rejected as unknown: %+v", granted)
+	}
+	// The surface owns the call: a grant with no host-call recorder is
+	// refused by the surface itself, not run on the structured path.
+	if !strings.Contains(granted.Result, "host_call_identity_required") {
+		t.Fatalf("a granted help tool was not handled by the semantic surface: %+v", granted)
 	}
 }
