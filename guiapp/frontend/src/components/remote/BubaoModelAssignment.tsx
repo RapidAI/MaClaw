@@ -45,7 +45,20 @@ function modelChoices(provider: BubaoProviderRef | undefined, hub: boolean): str
 }
 
 export function BubaoModelAssignment({ lang, providers, profile, disabled, onChange }: Props) {
-    const [providerId, setProviderId] = useState(profile?.provider_id || "");
+    // The official service has ONE row in this picker. Its provider row in
+    // `providers` (name "MaClaw官方") and the empty "no provider = official
+    // auto" option are the same service, so listing both put two MaClaw
+    // entries in the dropdown (2026-12-10 report). The empty option stands for
+    // the service; picking a band other than auto saves that band on the hub
+    // row, which is exactly what normalizeBubaoProfile keeps.
+    const hubProvider = providers.find(isHub);
+    const hubId = (hubProvider?.id || "").trim();
+    const officialId = (id: string | undefined): boolean => {
+        const value = (id || "").trim();
+        return !value || (!!hubId && value === hubId);
+    };
+
+    const [providerId, setProviderId] = useState(officialId(profile?.provider_id) ? "" : (profile?.provider_id || ""));
     const [model, setModel] = useState(profile?.model || "auto");
     const skipSync = useRef(false);
 
@@ -54,15 +67,20 @@ export function BubaoModelAssignment({ lang, providers, profile, disabled, onCha
             skipSync.current = false;
             return;
         }
-        setProviderId(profile?.provider_id || "");
+        setProviderId(officialId(profile?.provider_id) ? "" : (profile?.provider_id || ""));
         setModel(profile?.model || "auto");
-    }, [profile?.provider_id, profile?.model]);
+    }, [profile?.provider_id, profile?.model, hubId]);
 
     const selected = providers.find((provider) => (provider.id || "") === providerId);
-    const hub = isHub(selected);
-    const models = providerId ? modelChoices(selected, hub) : hubOfficialModelAliases();
+    const official = !providerId;
+    const models = official
+        ? modelChoices(hubProvider, true)
+        : modelChoices(selected, isHub(selected));
     const savedNil = !String(profile?.provider_id || "").trim() && !String(profile?.model || "").trim();
-    const providerName = (selected?.name || "").trim() || (profile?.provider_id || "");
+    const officialLabel = localizeText(lang, "MaClaw official", "MaClaw 官方", "MaClaw 官方");
+    const providerName = official
+        ? officialLabel
+        : ((selected?.name || "").trim() || (profile?.provider_id || ""));
     const readout = savedNil
         ? localizeText(lang, "MaClaw official · auto", "MaClaw 官方 · auto", "MaClaw 官方 · auto")
         : `${providerName} · ${profile?.model || model}`;
@@ -95,17 +113,22 @@ export function BubaoModelAssignment({ lang, providers, profile, disabled, onCha
 
     function pickModel(next: string) {
         setModel(next);
-        const id = providerId;
-        if (!id) {
-            emit(null);
+        if (!providerId) {
+            // Official auto stays the nil profile. A named band is an explicit
+            // official choice and needs the hub row as its anchor.
+            if (next.toLowerCase() === "auto" || !hubId) {
+                emit(null);
+                return;
+            }
+            emit({ provider_id: hubId, model: next, inherit_assistant: false });
             return;
         }
-        const provider = providers.find((item) => (item.id || "") === id);
+        const provider = providers.find((item) => (item.id || "") === providerId);
         if (isHub(provider) && next.toLowerCase() === "auto") {
             emit(null);
             return;
         }
-        emit({ provider_id: id, model: next, inherit_assistant: false });
+        emit({ provider_id: providerId, model: next, inherit_assistant: false });
     }
 
     return (
@@ -135,8 +158,8 @@ export function BubaoModelAssignment({ lang, providers, profile, disabled, onCha
                             style={{ ...inputStyle, cursor: "pointer" }}
                             onChange={(event) => pickProvider(event.target.value)}
                         >
-                            <option value="">{localizeText(lang, "MaClaw official", "MaClaw 官方", "MaClaw 官方")}</option>
-                            {providers.map((provider) => (
+                            <option value="">{officialLabel}</option>
+                            {providers.filter((provider) => !isHub(provider)).map((provider) => (
                                 <option key={provider.id || provider.name} value={provider.id || ""}>
                                     {provider.name || provider.id}
                                 </option>

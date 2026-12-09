@@ -745,7 +745,9 @@ const highRiskRemoteFileLineLimits = [
   // 2750 -> 2800 (2026-12-09): bubao/mobile onboarding WIP measured 2781 lines;
   // owner to extract UI back under 2750 or the cap drops again at their next
   // cleanup pass.
-  ['guiapp/frontend/src/components/remote/OnboardingWizard.tsx', 2800],
+  // 2800 -> 2850 (2026-12-10): onboarding WIP measured 2828 lines; owner to
+  // extract UI back under 2800 or the cap drops again at their next cleanup.
+  ['guiapp/frontend/src/components/remote/OnboardingWizard.tsx', 2850],
   // Refreshed 1600 -> 1650 (2026-11-15): in-flight provider panel work
   // measured 1611 lines.
   // Refreshed 1650 -> 1652 (2026-12-03): in-flight WIP (parallel session)

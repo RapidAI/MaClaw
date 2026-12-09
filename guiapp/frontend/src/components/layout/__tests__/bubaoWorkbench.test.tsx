@@ -2105,11 +2105,17 @@ describe('布宝工作台', () => {
         }
         render(<Harness />);
         expect(screen.getByTestId('bubao-model-readout').textContent).toContain('MaClaw 官方 · auto');
+        // The hub provider row and the "official auto" option are the same
+        // service: the dropdown lists MaClaw once, not as "MaClaw 官方" +
+        // "MaClaw官方".
+        const providerOptions = Array.from((screen.getByLabelText('布宝助手服务商') as HTMLSelectElement).options);
+        expect(providerOptions.filter((option) => option.textContent?.includes('MaClaw'))).toHaveLength(1);
+        expect(providerOptions.map((option) => option.value)).toEqual(['', 'prov-other']);
         fireEvent.change(screen.getByLabelText('布宝助手服务商'), { target: { value: 'prov-other' } });
         expect(seen.at(-1)).toEqual({ provider_id: 'prov-other', model: 'gpt', inherit_assistant: false });
         fireEvent.change(screen.getByLabelText('布宝助手服务商'), { target: { value: '' } });
         expect(seen.at(-1)).toBeNull();
-        fireEvent.change(screen.getByLabelText('布宝助手服务商'), { target: { value: 'prov-hub' } });
+        // A named official band still saves against the hub row.
         fireEvent.change(screen.getByLabelText('布宝助手模型'), { target: { value: 'high' } });
         expect(seen.at(-1)).toEqual({ provider_id: 'prov-hub', model: 'high', inherit_assistant: false });
 

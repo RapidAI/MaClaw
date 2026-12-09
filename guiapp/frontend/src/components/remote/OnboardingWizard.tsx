@@ -999,6 +999,23 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         [lang],
     );
 
+    // Route payloads come back in both snake_case (Go) and PascalCase (Wails)
+    // shapes; normalize once so each caller only reasons about the values.
+    type ParsedInvitationRoute = {
+        hubURL: string;
+        hubID: string;
+        tenantID: string;
+        method: string;
+        emailVerificationRequired: boolean;
+    };
+    const parseInvitationRoute = (route: any): ParsedInvitationRoute => ({
+        hubURL: String(route?.hub_url || route?.HubURL || "").trim(),
+        hubID: String(route?.hub_id || route?.HubID || "").trim(),
+        tenantID: String(route?.tenant_id || route?.TenantID || "").trim(),
+        method: String(route?.method || route?.Method || "email").toLowerCase(),
+        emailVerificationRequired: route?.email_verification_required !== false,
+    });
+
     // Both channels ask the same question before every code send: an
     // invitation code must be typed in first, because the send resolves the
     // hub/tenant through it and a later edit invalidates the code that was
@@ -1009,6 +1026,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const handleRequestSMSCode = () => {
         if (smsSending || smsCountdown > 0) return;
         if (invitationCodePromptNeeded) {
+            setRegResult(null);
             setInviteCodePrompt("sms");
             return;
         }
@@ -1018,6 +1036,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const handleRequestEmailCode = () => {
         if (emailCodeSending || emailCodeCountdown > 0) return;
         if (invitationCodePromptNeeded) {
+            setRegResult(null);
             setInviteCodePrompt("email-resend");
             return;
         }
@@ -1058,21 +1077,24 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         smsCodeRequestRef.current = requestID;
         setSmsSending(true);
         setRegResult(null);
+        // Re-check the invitation code on every request: it is optional, but
+        // once typed it must resolve before a code is sent, and a stale error
+        // from an earlier attempt must not outlive the retry.
+        const invitationCode = invCode.trim().toUpperCase();
+        if (invitationCode) setInvError("");
         try {
             let targetHubURL = registrationBaseTarget.hubURL || registrationHubUrl || hubUrl;
             let targetTenantID = registrationBaseTarget.tenantID || registrationTenantID;
             let targetHubID = registrationBaseTarget.hubID || registrationHubID;
-            const invitationCode = invCode.trim().toUpperCase();
             if (invitationCode) {
-                const route = await ResolveRemoteRegistrationTargetWithInvitation(normalizedPhone, invitationCode) as any;
+                const parsed = parseInvitationRoute(await ResolveRemoteRegistrationTargetWithInvitation(normalizedPhone, invitationCode));
                 if (smsCodeRequestRef.current !== requestID) return;
-                targetHubURL = String(route?.hub_url || route?.HubURL || "").trim();
-                targetTenantID = String(route?.tenant_id || route?.TenantID || "").trim();
-                targetHubID = String(route?.hub_id || route?.HubID || "").trim();
-                const method = String(route?.method || route?.Method || "email").toLowerCase();
+                targetHubURL = parsed.hubURL;
+                targetTenantID = parsed.tenantID;
+                targetHubID = parsed.hubID;
                 if (!targetHubURL || !targetHubID) throw new Error("INVITATION_CODE_NOT_ROUTED");
-                if (method === "email") {
-                    setRegResult({ ok: false, msg: t("邀请码对应的租户仅支持邮箱注册，请使用邮箱后重新继续", "The invitation routes to an email-only tenant. Use an email address and continue again.") });
+                if (parsed.method === "email") {
+                    setInvError(t("邀请码对应的租户仅支持邮箱注册，请使用邮箱后重新继续", "The invitation routes to an email-only tenant. Use an email address and continue again."));
                     return;
                 }
                 setRegistrationHubUrl(targetHubURL); setRegistrationTenantID(targetTenantID); setRegistrationHubID(targetHubID);
@@ -1098,7 +1120,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             if (/SMS_|PHONE_ALREADY_REGISTERED|INVALID_PHONE_NUMBER/.test(errMsg)) {
                 setRegResult({ ok: false, msg: localizeRegistrationSMSError(e) });
             } else if (/INVITATION_CODE_NOT_ROUTED|INVALID_INVITATION_CODE/.test(errMsg)) {
-                setRegResult({ ok: false, msg: t("邀请码无效或无法找到对应 Hub", "The invitation code is invalid or cannot be routed to a Hub.") });
+                setInvError(t("邀请码无效或无法找到对应 Hub", "The invitation code is invalid or cannot be routed to a Hub."));
             } else {
                 setRegResult({ ok: false, msg: localizeOnboardingRegistrationError(errMsg, lang) });
             }
@@ -1134,22 +1156,27 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             return;
         }
         const invitationCode = invCode.trim().toUpperCase();
+        // A route checked here is handed to the send so the same hub/tenant
+        // that was just validated is the one that receives the code request;
+        // resolving twice could (and on slow routes did) reach the hub twice.
+        let resolvedInvitation: { invitationCode: string; route: any } | null = null;
         if (invitationCode) {
             const attemptID = invitationRegistrationAttemptRef.current + 1;
             invitationRegistrationAttemptRef.current = attemptID;
             try {
                 const target = await ResolveRemoteRegistrationTargetWithInvitation(regEmail.trim(), invitationCode) as any;
                 if (attemptID !== invitationRegistrationAttemptRef.current) return;
-                const targetMethod = String(target?.method || target?.Method || "email").toLowerCase();
-                const targetRequiresEmailVerification = target?.email_verification_required !== false;
+                const parsed = parseInvitationRoute(target);
+                const targetMethod = parsed.method;
+                const targetRequiresEmailVerification = parsed.emailVerificationRequired;
                 if (targetMethod === "phone") {
                     setRegResult({ ok: false, msg: t("邀请码对应的租户仅支持手机号注册，请返回后使用手机号继续。", "The invitation routes to a phone-only tenant. Go back and use a phone number to continue.") });
                     return;
                 }
                 if (targetMethod !== "phone" && !targetRequiresEmailVerification) {
-                    const targetHubURL = String(target?.hub_url || target?.HubURL || registrationHubUrl || hubUrl).trim();
-                    const targetTenantID = String(target?.tenant_id || target?.TenantID || registrationTenantID).trim();
-                    const targetHubID = String(target?.hub_id || target?.HubID || registrationHubID).trim();
+                    const targetHubURL = String(parsed.hubURL || registrationHubUrl || hubUrl).trim();
+                    const targetTenantID = String(parsed.tenantID || registrationTenantID).trim();
+                    const targetHubID = String(parsed.hubID || registrationHubID).trim();
                     if (!targetHubURL) throw new Error("INVITATION_CODE_NOT_ROUTED");
                     setRegistrationHubUrl(targetHubURL);
                     setRegistrationTenantID(targetTenantID);
@@ -1160,6 +1187,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                     await doRegister({ skipEmailVerification: true, invitationCode, hubURL: targetHubURL, tenantID: targetTenantID, hubID: targetHubID });
                     return;
                 }
+                resolvedInvitation = { invitationCode, route: target };
             } catch (e) {
                 if (attemptID !== invitationRegistrationAttemptRef.current) return;
                 const message = onboardingErrorText(e);
@@ -1177,11 +1205,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         // reminder has to land here rather than inside the code dialog: after
         // the dialog is open the code has already gone out.
         if (invitationCodePromptNeeded) {
+            setRegResult(null);
             setInviteCodePrompt("email");
             return;
         }
         setShowConfirm(true);
-        void handleSendEmailCode();
+        void handleSendEmailCode(resolvedInvitation ?? undefined);
     };
 
     const handleSendEmailCode = async () => {
@@ -2753,7 +2782,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                         </div>
                         <div id="invite-code-confirm-detail">
                             <p style={{ margin: "0 0 8px", fontSize: 13, color: colors.textSecondary, lineHeight: 1.5 }}>
-                                {t("如果你有邀请码，请在获取验证码之前先输入邀请码。是否现在获取验证码？", "If you have an invitation code, enter it before requesting a verification code. Request the verification code now?", "如果你有邀請碼，請在取得驗證碼之前先輸入邀請碼。是否現在取得驗證碼？")}
+                                {t("邀请码不是必填项。如果你有邀请码，请在获取验证码之前先输入。是否现在获取验证码？", "An invitation code is optional. If you have one, enter it before requesting a verification code. Request the verification code now?", "邀請碼不是必填項。如果你有邀請碼，請在取得驗證碼之前先輸入。是否現在取得驗證碼？")}
                             </p>
                             <p style={{ margin: "0 0 14px", fontSize: 12, color: colors.textMuted, lineHeight: 1.5 }}>
                                 {t("邀请码决定注册到哪个 Hub 和租户。先获取验证码、后输入邀请码会让已发送的验证码失效，需要重新获取。", "The invitation code decides which Hub and tenant you register on. Entering it after requesting a code invalidates that code, so you would need a new one.", "邀請碼決定註冊到哪個 Hub 和租戶。先取得驗證碼、後輸入邀請碼會讓已發送的驗證碼失效，需要重新取得。")}
@@ -2768,7 +2797,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             <button type="button" onClick={confirmInvitationCodePrompt} style={{
                                 ...wizardPrimaryButtonStyle, width: "auto", padding: "8px 18px", fontSize: "0.8rem",
                             }}>
-                                {t("确认获取验证码", "Yes, send the code", "確認取得驗證碼")}
+                                {t("我没有邀请码", "I don't have an invitation code", "我沒有邀請碼")}
                             </button>
                         </div>
                     </div>

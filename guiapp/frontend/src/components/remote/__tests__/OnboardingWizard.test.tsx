@@ -207,7 +207,7 @@ describe('OnboardingWizard registration', () => {
     // The first SMS/email code request asks the user to enter an invitation
     // code first. Tests that go on without one answer the reminder here.
     const confirmInvitationCodePromptIfShown = () => {
-        const confirm = screen.queryByRole('button', { name: /Yes, send the code|确认获取验证码|確認取得驗證碼/ });
+        const confirm = screen.queryByRole('button', { name: /I don't have an invitation code|我没有邀请码|我沒有邀請碼/ });
         if (confirm) fireEvent.click(confirm);
     };
 
@@ -223,7 +223,7 @@ describe('OnboardingWizard registration', () => {
 
     const clickRegisterExpectingInvitationPrompt = () => {
         fireEvent.click(screen.getByRole('button', { name: 'Register' }));
-        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+        expect(screen.getByText(/An invitation code is optional/i)).toBeTruthy();
     };
 
     const confirmEmailRegistration = async () => {
@@ -571,14 +571,21 @@ describe('OnboardingWizard registration', () => {
         await continueRegistrationIdentity('13800138000');
 
         fireEvent.click(screen.getByRole('button', { name: 'Code' }));
-        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+        expect(screen.getByText(/An invitation code is optional/i)).toBeTruthy();
         expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Enter invitation code first' }));
         const invitationInput = screen.getByPlaceholderText('Enter invitation code (optional)') as HTMLInputElement;
         await waitFor(() => expect(document.activeElement).toBe(invitationInput));
-        expect(screen.queryByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeNull();
+        expect(screen.queryByText(/An invitation code is optional/i)).toBeNull();
         expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+
+        // Choosing "enter it first" and asking again while the field is still
+        // empty asks once more instead of silently sending.
+        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        expect(screen.getByText(/An invitation code is optional/i)).toBeTruthy();
+        expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Enter invitation code first' }));
 
         fireEvent.change(invitationInput, { target: { value: 'invite-1' } });
         fireEvent.click(screen.getByRole('button', { name: 'Code' }));
@@ -613,6 +620,34 @@ describe('OnboardingWizard registration', () => {
             expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://tenant-hub.example.com', 'invited@example.com', 'tenant-acme', 'INVITE-1');
         });
         expect(await screen.findByLabelText('Email verification code')).toBeTruthy();
+    });
+
+    it('checks the entered invitation code before sending an SMS code', async () => {
+        mockPhoneRegistrationTarget();
+        ResolveRemoteRegistrationTargetWithInvitationMock.mockRejectedValue(new Error('INVALID_INVITATION_CODE: invitation code not found'));
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('13800138000');
+        fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'bad-code' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+
+        expect(await screen.findByText('The invitation code is invalid or cannot be routed to a Hub.')).toBeTruthy();
+        expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('13800138000', 'BAD-CODE');
+        expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+    });
+
+    it('checks the entered invitation code before sending the email code', async () => {
+        ResolveRemoteRegistrationTargetWithInvitationMock.mockRejectedValue(new Error('INVALID_INVITATION_CODE: invitation code not found'));
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('invited@example.com');
+        fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'bad-code' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+        expect(await screen.findByText('The invitation code is invalid or cannot be routed to a Hub.')).toBeTruthy();
+        expect(ResolveRemoteRegistrationTargetWithInvitationMock).toHaveBeenCalledWith('invited@example.com', 'BAD-CODE');
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+        expect(screen.queryByLabelText('Email verification code')).toBeNull();
     });
 
     it('ignores a stale routed target when the user ID changes while resolving', async () => {
@@ -1007,7 +1042,7 @@ describe('OnboardingWizard registration', () => {
 
         fireEvent.change(invitationInput, { target: { value: '' } });
         fireEvent.click(screen.getByRole('button', { name: 'Resend' }));
-        expect(screen.getByText(/If you have an invitation code, enter it before requesting a verification code/i)).toBeTruthy();
+        expect(screen.getByText(/An invitation code is optional/i)).toBeTruthy();
         expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledTimes(1);
         confirmInvitationCodePromptIfShown();
         await waitFor(() => {

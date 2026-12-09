@@ -61,8 +61,42 @@ var bubaoReplyStockPhrases = []string{
 	"i will keep an eye",
 	"i'll let you know",
 	"i will let you know",
+	"i'll tell you",
+	"i will tell you",
+	"get back to you",
 	"i've put it on",
 	"i have put it on",
+}
+
+// bubaoReplyPromiseVerbs are the words that turn a reply into a promise to
+// come back later. 2026-12-10: 「查完直接回给你」「结果一出来我就给您汇报」
+// are the same canned shape the 2026-12-08 fix chased, wearing new clothes —
+// and they pass every other guard, because they are polite, they name the
+// work, and they say 「你」.
+var bubaoReplyPromiseVerbs = []string{
+	"告诉你", "告訴你",
+	"回给你", "回給你",
+	"跟你说", "跟您说", "跟你說", "跟您說",
+	"汇报", "匯報",
+}
+
+// bubaoReplyPromiseFutures put a promise in the future. Without one of them
+// 「告诉你」 is a fact, not a promise.
+var bubaoReplyPromiseFutures = []string{
+	"查完", "做完", "跑完", "写完", "寫完", "弄完", "搞完", "整完",
+	"结果出来", "結果出來", "结果一出来", "有结果", "有結果",
+	"完了", "结束", "結束", "稍后", "稍後", "等会儿", "等會兒", "待会儿", "待會兒",
+	"回头", "回頭", "马上", "馬上", "立刻", "会", "會",
+}
+
+// bubaoReplyPromiseLandings are the things that make a promise concrete:
+// where the result will be, which file, which picture. A reply that names
+// one is telling the operator something; a reply that only promises is a
+// form.
+var bubaoReplyPromiseLandings = []string{
+	"文件", "放在", "放哪", "哪儿", "哪裡", "哪里", "在哪", "路径", "路徑",
+	"目录", "目錄", "链接", "連結", "截图", "截圖", "附件", "面板", "板上",
+	"这儿", "這兒", "这里", "這裡", "桌上", "桌面", "邮件", "郵件",
 }
 
 // bubaoReplyMemory holds the sentences 布宝 said lately.
@@ -124,6 +158,65 @@ func bubaoReplyIsStock(text string, required []string) bool {
 	return false
 }
 
+// bubaoReplyIsPromise reports whether the reply only promises to come back
+// later: the closing clause says "when it is done I will tell you" and names
+// nothing concrete.
+//
+// The judgement is on the closing clause, because that is where a promise
+// hides; the rest of the sentence may be perfectly good. A reply that names
+// where the result lands (「做完告诉你文件放在哪儿」) is telling the operator
+// something, and it passes.
+func bubaoReplyIsPromise(text string, required []string) bool {
+	clause := bubaoReplyClosingClause(text)
+	if clause == "" {
+		return false
+	}
+	if bubaoReplyHasAny(clause, bubaoReplyPromiseLandings) {
+		return false
+	}
+	if !bubaoReplyHasAny(clause, bubaoReplyPromiseFutures) {
+		return false
+	}
+	for _, verb := range bubaoReplyPromiseVerbs {
+		// A fact the operator wrote wins: the reply has to carry it.
+		if bubaoReplyRequiredHas(required, verb) {
+			continue
+		}
+		if strings.Contains(clause, verb) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoReplyClosingClause is the last clause of a sentence: the part after
+// the last comma or full stop.
+func bubaoReplyClosingClause(text string) string {
+	clauses := strings.FieldsFunc(text, func(r rune) bool {
+		switch r {
+		case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '、':
+			return true
+		}
+		return false
+	})
+	for i := len(clauses) - 1; i >= 0; i-- {
+		if clause := strings.TrimSpace(clauses[i]); clause != "" {
+			return clause
+		}
+	}
+	return ""
+}
+
+// bubaoReplyHasAny reports whether the text carries one of the words.
+func bubaoReplyHasAny(text string, words []string) bool {
+	for _, word := range words {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
+}
+
 // bubaoReplyRepeatsRecent reports whether the sentence is the one 布宝 just
 // said: the same words again are a template, however well written.
 func bubaoReplyRepeatsRecent(text string) bool {
@@ -153,6 +246,9 @@ func bubaoReplyRepeatsRecent(text string) bool {
 func bubaoReplyProblem(text string, lang string, required []string) string {
 	if bubaoReplyIsStock(text, required) {
 		return "像模板，换一种完全不同的说法"
+	}
+	if bubaoReplyIsPromise(text, required) {
+		return "像在许诺将来再回报，换成说结果会落在哪儿"
 	}
 	if bubaoReplyRepeatsRecent(text) {
 		return "和刚说过的话一模一样，换一种完全不同的说法"
@@ -392,8 +488,8 @@ func bubaoReplySystemPrompt(req BubaoComposeReplyRequest) string {
 		"- 一到两句，越短越好。不要小标题、列表、Markdown、代码块、表情。\n" +
 		"- 说这件事本身：把用户交待的那件事讲出来（下面「用户交待的事」那行就是），别拿「这件事」「这活儿」代替内容。\n" +
 		"- 不要把用户的话原样抄一遍，用自己的话说这件事是什么。\n" +
-		"- 不要用「已经安排好了」「我这边盯着它跑完」这种话，也不要用「我收到了」这种客套开头。\n" +
-		"- 说清楚接下来会发生什么：具体会做什么，做完用户会在哪儿看到结果。不要保证结果一定如何。\n" +
+		"- 不要用「已经安排好了」「我这边盯着它跑完」这种话，也不要用「我收到了」这种客套开头，更不要许诺「查完我告诉你」「回头我给你」。\n" +
+		"- 说这件活现在是什么样：交给谁在做、要做出来的是什么样子；做完了结果落在哪儿，就写那个地方。不要保证结果一定如何。\n" +
 		"- 换个说法：不要每次都用同一个开头或同一个结尾。\n" +
 		"- " + bubaoReplyWarmthRule(language) + "\n" +
 		"- " + bubaoReplyTermRule(language) + "\n" +
