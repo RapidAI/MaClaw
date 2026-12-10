@@ -3517,6 +3517,52 @@ describe('布宝工作台', () => {
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
+    // 等结果的时候不落套话：屏幕上只有一个「在工作中」的动态指示，
+    // 答复到了才把那条气泡换成答复。
+    it('件数问句在等结果时只有工作指示，不落「我数一下板面上有几件在跑」', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '写周报', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+        ]);
+        // 意图模型还没回：这一轮就停在等结果那一步。
+        let resolveIntent: (value: Record<string, unknown>) => void = () => {};
+        bubaoAnalyzeBoardIntentMock.mockImplementation(() => new Promise((resolve) => {
+            resolveIntent = resolve;
+        }));
+        renderDesk();
+        await openWorkbench();
+        sendDraft('现在有几个运行中的任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-working')).toBeTruthy());
+        // 等结果的时候没有一句话落在屏幕上。
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        expect(document.body.textContent || '').not.toContain('我数一下板面上有几件在跑');
+        // 答案到了，那条气泡才变成答复。
+        await act(async () => {
+            resolveIntent({ used: false, facet: 'total', topic: '', negated: false });
+        });
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('1 个任务在跑'));
+        expect(screen.queryByTestId('bubao-working')).toBeNull();
+    });
+
+    it('「这个事呢？」在等结果时也是工作指示，不先说「我看看它」', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        // 任务视图还没读回来：这一轮就停在等结果那一步。
+        let resolveStatus: (value: Record<string, unknown>) => void = () => {};
+        bubaoTaskStatusMock.mockImplementation(() => new Promise((resolve) => {
+            resolveStatus = resolve;
+        }));
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(screen.getByTestId('bubao-working')).toBeTruthy());
+        expect(document.body.textContent || '').not.toContain('我看看它到哪一步了');
+        await act(async () => {
+            resolveStatus({ status: 'running', text: '正在改编译错误', round: 2 });
+        });
+        await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
+        expect(screen.queryByTestId('bubao-working')).toBeNull();
+    });
+
     it('超过活窗口的历史自动归档，横条打开分页的历史对话框', async () => {
         renderDesk();
         await openWorkbench();

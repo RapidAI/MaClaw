@@ -923,6 +923,8 @@ export function BubaoWorkbench({
         // 分道只管眼睛看到哪几条 —— 别的线上刚来的那一句，用户照样听得见。
         for (const bubble of chatMessages) {
             if (bubble.composing) continue;
+            // 等结果的那一条还没有话可说：念出来是空的，也不该占掉播报指针。
+            if (bubble.thinking) continue;
             if (bubble.fromArchive) continue;
             if (spokenIdsRef.current.has(bubble.id)) continue;
             spokenIdsRef.current.add(bubble.id);
@@ -1959,6 +1961,9 @@ export function BubaoWorkbench({
      * 一句模板。查不到就留着宿主那句：没有事实就不装懂。 */
     async function refreshStatusReply(replyId: number, text: string) {
         let target: StewardStatusResolution | null = null;
+        // 视图读不出东西时，板面知道的答案：指代问到的那一行，板面说得出
+        // 「在不在」。没有它，这条气泡会空着 —— 用户问了，得有句话回。
+        let fallback = '';
         try {
             if (isStewardDeicticStatusAsk(text)) {
                 // 「这个事呢？」：上下文指代得到就查那件事，指代不到就追问
@@ -1966,22 +1971,23 @@ export function BubaoWorkbench({
                 const referent = resolveStewardContextTarget(bubaoRecentChatTexts());
                 if (!referent) {
                     logBubaoWorkbench("status-view", { tier: "deictic", clarified: true });
-                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false });
+                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false, thinking: false });
                     return;
                 }
                 target = referent.resolution;
+                fallback = stewardStatusSentence(referent.row, lang);
                 if (!target.projectPath) {
                     // 这一行还没有目录（还没建出来、排期的那种）：板面只说得出
                     // 「在不在」，就把板面知道的答了 —— 不能留一句「我看看它」
                     // 一直挂在屏幕上。
-                    updateBubaoChatMessage(replyId, stewardStatusSentence(referent.row, lang), { composing: false });
+                    updateBubaoChatMessage(replyId, fallback, { composing: false, thinking: false });
                     return;
                 }
             } else {
                 target = resolveStewardStatusTarget(text);
             }
             if (!target.projectPath) {
-                updateBubaoChatMessage(replyId, "", { composing: false });
+                updateBubaoChatMessage(replyId, "", { composing: false, thinking: false });
                 return;
             }
             const view = await BubaoTaskStatus(target.projectPath);
@@ -2000,12 +2006,12 @@ export function BubaoWorkbench({
                     applyStewardTaskStatus(row.id, boardStatus);
                 }
             }
-            updateBubaoChatMessage(replyId, reply || "", { composing: false });
+            updateBubaoChatMessage(replyId, reply || fallback, { composing: false, thinking: false });
         } catch {
             // target 声明在 try 外面：catch 里读它不会抛 ReferenceError
             // （那会把整段 async 变成一个 unhandled rejection）。
             logBubaoWorkbench("status-view", { tier: target?.tier ?? "", error: true }, "warn");
-            updateBubaoChatMessage(replyId, "", { composing: false });
+            updateBubaoChatMessage(replyId, fallback, { composing: false, thinking: false });
         }
     }
 
@@ -2066,10 +2072,10 @@ export function BubaoWorkbench({
                 running: census.running,
                 total: census.total,
             });
-            updateBubaoChatMessage(replyId, reply, { composing: false });
+            updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         } catch {
             logBubaoWorkbench("census", { asked: ask.question, topic: ask.topic, negated: ask.negated, error: true }, "warn");
-            updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false, thinking: false });
         }
     }
 
@@ -2116,7 +2122,7 @@ export function BubaoWorkbench({
         if (stewardListAsk(text).pending) {
             const items = stewardPendingItems();
             logBubaoWorkbench("task-list", { pending: true, total: items.length });
-            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false, thinking: false });
             return;
         }
         const hostTopic = statusListTopic(text);
@@ -2144,10 +2150,10 @@ export function BubaoWorkbench({
                 total: records.length,
                 matched: matches.length,
             });
-            updateBubaoChatMessage(replyId, reply, { composing: false });
+            updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         } catch {
             logBubaoWorkbench("task-list", { topic: hostTopic, error: true }, "warn");
-            updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false, thinking: false });
         }
     }
 
@@ -2338,7 +2344,15 @@ export function BubaoWorkbench({
         // 是答案。
         const listTurn = plan.kind === "status_list";
         const initialComposing = routeEligible || composableNow || statusTurn || censusTurn || listTurn;
-        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
+        // 等结果的那几类回合：宿主手里没有话可说（plan.reply 是空的）—— 屏幕
+        // 上放一个「在工作中」的动态指示，不落一句套话（「我数一下板面上有
+        // 几件在跑」）。答案到了，那条气泡才变成答复。
+        const waitingTurn = statusTurn || censusTurn || listTurn;
+        const thinkingReply = waitingTurn && !plan.reply.trim();
+        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, {
+            composing: initialComposing,
+            thinking: thinkingReply,
+        });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
@@ -2909,19 +2923,36 @@ export function BubaoWorkbench({
                                     onOpenTask={openReportTask}
                                 />
                             ) : bubble.role === "assistant" ? (
-                                // 助手气泡走完整 Markdown 管线：布宝和汇报正文都是
-                                // 模型写的，加粗/列表/表格/代码该按结构显示，而不是
-                                // 把 ** 和 - 原样摊在屏幕上。
-                                <div
-                                    key={bubble.id}
-                                    className="bubao-bubble"
-                                    data-role="assistant"
-                                    data-markdown="true"
-                                    data-testid="bubao-reply"
-                                    data-host-authored="false"
-                                >
-                                    <MessageContentRenderer content={bubble.text} theme={theme} />
-                                </div>
+                                bubble.thinking ? (
+                                    // 等结果：屏幕上只有几个波动的小点 —— 不落套话
+                                    // （「我数一下板面上有几件在跑」），答案到了再把
+                                    // 这条气泡换成答复。
+                                    <div
+                                        key={bubble.id}
+                                        className="bubao-bubble bubao-bubble--working"
+                                        data-role="assistant"
+                                        data-testid="bubao-working"
+                                        aria-label={localizeText(lang, "Working on it", "正在处理", "正在處理")}
+                                    >
+                                        <span className="bubao-bubble__dot" />
+                                        <span className="bubao-bubble__dot" />
+                                        <span className="bubao-bubble__dot" />
+                                    </div>
+                                ) : (bubble.text || '').trim() ? (
+                                    // 助手气泡走完整 Markdown 管线：布宝和汇报正文都是
+                                    // 模型写的，加粗/列表/表格/代码该按结构显示，而不是
+                                    // 把 ** 和 - 原样摊在屏幕上。
+                                    <div
+                                        key={bubble.id}
+                                        className="bubao-bubble"
+                                        data-role="assistant"
+                                        data-markdown="true"
+                                        data-testid="bubao-reply"
+                                        data-host-authored="false"
+                                    >
+                                        <MessageContentRenderer content={bubble.text} theme={theme} />
+                                    </div>
+                                ) : null
                             ) : (
                                 // 用户消息保持 pre-wrap 纯文本：人敲的话不该被当成 Markdown 解析。
                                 <p
