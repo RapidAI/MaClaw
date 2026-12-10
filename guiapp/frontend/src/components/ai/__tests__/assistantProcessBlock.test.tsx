@@ -7,6 +7,7 @@ import {
     sessionProcessAnswerText,
     sessionProcessCallRows,
     sessionProcessCounts,
+    sessionProcessGoalParts,
     sessionProcessGoalText,
     sessionProcessText,
     sessionProcessTextParts,
@@ -573,8 +574,11 @@ describe("session process block", () => {
         )}</div>);
 
         // A code block is not a goal: it is painted as a code block in the
-        // body, where it belongs.
-        expect(screen.queryByTestId("assistant-process-goal")).toBeNull();
+        // body, where it belongs. The goal comes from the model's thinking,
+        // which is where it states what it is about to do.
+        const goal = screen.getByTestId("assistant-process-goal");
+        expect(goal.textContent || "").toContain("先确认目标");
+        expect(goal.textContent || "").not.toContain("netns");
         const body = screen.getByTestId("assistant-process-body");
         expect(body.textContent || "").toContain("netns dns show encryption");
         expect(body.textContent || "").toContain("结论在下面");
@@ -607,5 +611,88 @@ describe("session process block", () => {
 
         expect(screen.queryByTestId("assistant-process")).toBeNull();
         expect(screen.queryByTestId("assistant-process-summary")).toBeNull();
+    });
+
+    it("takes the goal from the model's words, and from its first thought when it wrote none", () => {
+        // The model wrote before it acted: its first paragraph is the goal.
+        const withWords = sessionProcessGoalParts("先做一次实测。\n\n再解释原因。", "先看解析。\n\n再实测。");
+        expect(withWords.goal).toBe("先做一次实测。");
+        expect(withWords.rest).toBe("再解释原因。");
+        expect(withWords.thoughts).toEqual(["先看解析。", "再实测。"]);
+
+        // A turn that opens with a tool call writes no words at all — the
+        // stored sessions show an empty body in every one of them. The
+        // model's own sentence is its first thought then, and that thought
+        // is the goal, not a row.
+        const withoutWords = sessionProcessGoalParts("", "让我先查实际状态，别猜。\n\n再看解析代码。");
+        expect(withoutWords.goal).toBe("让我先查实际状态，别猜。");
+        expect(withoutWords.rest).toBe("");
+        expect(withoutWords.goalThoughtIndex).toBe(0);
+        expect(withoutWords.thoughts).toEqual(["让我先查实际状态，别猜。", "再看解析代码。"]);
+
+        // A thought that opens with a code fence cannot carry the goal:
+        // the fence would show its raw characters on the goal row.
+        const fencedThought = sessionProcessGoalParts("", "```bash\nnslookup example.com\n```\n\n先看解析。");
+        expect(fencedThought.goal).toBe("先看解析。");
+        expect(fencedThought.goalThoughtIndex).toBe(1);
+        // Every thought is a code block: there is no goal, and the rows
+        // stay as they are.
+        const allFenced = sessionProcessGoalParts("", "```bash\nnslookup example.com\n```");
+        expect(allFenced.goal).toBe("");
+        expect(allFenced.goalThoughtIndex).toBe(-1);
+        expect(allFenced.thoughts).toEqual(["```bash\nnslookup example.com\n```"]);
+
+        // Nothing said at all: no goal, no rows.
+        const silent = sessionProcessGoalParts("", "");
+        expect(silent.goal).toBe("");
+        expect(silent.thoughts).toEqual([]);
+
+        // A code block is not a goal: it stays in the body, and the goal
+        // comes from the thinking.
+        const withCode = sessionProcessGoalParts("```bash\nnetns dns show encryption\n```", "先查解析。");
+        expect(withCode.goal).toBe("先查解析。");
+        expect(withCode.rest).toContain("netns dns show encryption");
+    });
+
+    it("leads with the goal the model stated in its thinking when it wrote no words", () => {
+        const msg: ChatMessage = {
+            id: "session-goal-from-thought",
+            role: "assistant",
+            // A turn that starts with a tool call carries no words: the
+            // model's own sentence lives in its thinking.
+            content: marker("bash-1"),
+            reasoning: "让我先查实际状态，别猜。\n\n再看解析代码。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        const goal = screen.getByTestId("assistant-process-goal");
+        // The goal leads, and it says what the model was about to do.
+        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").toContain("让我先查实际状态");
+        // The thought that became the goal is not a row as well.
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].textContent || "").toContain("再看解析代码");
+        expect(thoughts[0].textContent || "").not.toContain("让我先查实际状态");
+        // The count on the closing line matches the rows above it.
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("思考 1 次");
     });
 });

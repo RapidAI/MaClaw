@@ -502,6 +502,20 @@ createRoot(rootEl).render(
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
                 </div>
+                {/* The real shape of a session turn: it opens with a tool
+                    call, so it carries no words at all and the model's own
+                    sentence lives in its thinking. The goal comes from
+                    there — without it the block would lead with nothing. */}
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-no-words',
+                        role: 'assistant',
+                        content: '<!--maclaw-tool:bash-1-->',
+                        reasoning: '让我先查实际状态，别猜。\n\n再看两边的解析差在哪。',
+                        toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session-split',

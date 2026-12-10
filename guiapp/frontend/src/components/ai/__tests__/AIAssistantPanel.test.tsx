@@ -2762,10 +2762,12 @@ describe('AIAssistantPanel property tests', () => {
                 }}
             />,
         );
-        // The session block owns the thinking now: the thinking is one row
-        // per thought, and the live action names the round in front of the
-        // closing line.
-        expect(container.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程');
+        // The session block owns the thinking now: the model's own
+        // statement leads as the goal (this turn wrote no words, so its
+        // one thought became the goal) and the live action names the round
+        // in front of the closing line.
+        expect(container.querySelector('[data-testid="assistant-process-goal"]')?.textContent).toContain('先查天气源');
+        expect(container.querySelectorAll('[data-testid="assistant-reasoning-label"]')).toHaveLength(0);
         expect(container.querySelector('[data-testid="assistant-process-summary"]')?.textContent).toContain('正在提取网页');
         const toolFlip = container.querySelector('[data-testid="assistant-tool-flip"]');
         expect(toolFlip?.getAttribute('aria-label')).toBe('web_fetch (https://weather)');

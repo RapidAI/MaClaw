@@ -4135,6 +4135,19 @@
    not a request line, so none of it may be cut away. */
 .mc-session-process .mc-session-process-goal { font-size: 1em; }
 .mc-session-process .mc-session-process-goal .caps-process-goal-text { white-space: pre-wrap; overflow-wrap: break-word; font-weight: 600; }
+/* The label is a pill here, so the line reads as the goal and not as one
+   more sentence of the answer. Without it the goal line and the progress
+   under it are the same size, the same weight and the same colour, and the
+   reader cannot tell which one names the goal. */
+.mc-session-process .mc-session-process-goal .caps-process-goal-label {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 14%, transparent);
+    color: var(--theme-text-muted, #5b6b80);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.7;
+} /*
 .caps-process-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 28px; color: var(--theme-text-primary, #24364e); list-style: none; }
 /* A session turn reports its tools as styled rows; the tool name keeps its
    own muted column so the operand stays readable. */
