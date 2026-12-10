@@ -55,6 +55,8 @@ import {
     latestStewardTaskWithPath,
     noteResumedTasks,
     noteStewardCatalog,
+    isStewardDeicticStatusAsk,
+    resolveStewardContextTarget,
     resolveStewardStatus,
     resolveStewardStatusTarget,
     planStewardTurn,
@@ -77,6 +79,7 @@ import {
     stewardReplyIsComposable,
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
+    stewardClarifyTargetReply,
     stewardCensusAsk,
     stewardCensusAskWithIntent,
     stewardCensusReply,
@@ -188,6 +191,9 @@ function joinSpokenDraft(prev: string, spoken: string): string {
 const LIVE_PATHS_EMPTY: readonly string[] = [];
 /** 语音等模型回话的时限：超时先说宿主那句，嘴不能一直闲着。 */
 const BUBBAO_VOICE_DEADLINE_MS = 2000;
+
+/** 指代问句翻多少条聊天去找「刚才那件事」。够覆盖一来一回的对话就行。 */
+const BUBBAO_CONTEXT_TEXTS = 20;
 
 /** 聊天列与任务栏之间那条竖线的可调宽度（拖过才写存档；没拖过时由
  *  CSS 断点的 --bubao-board-width 决定）。上下限保护两侧：任务栏太窄放
@@ -1831,6 +1837,14 @@ export function BubaoWorkbench({
         removeStewardTask(task.id);
     }
 
+    /** 最近的聊天文本（从新到旧）：指代问句靠它找「刚才那件事」。 */
+    function bubaoRecentChatTexts(): string[] {
+        return getBubaoChatMessages()
+            .slice(-BUBBAO_CONTEXT_TEXTS)
+            .reverse()
+            .map((message) => message.text || '');
+    }
+
     /** 状态问句：去查一次任务的真实状态，按查回来的结果回答。
      *
      * 板面只说得出「在不在」，视图才说得出「做到哪一步了」。回答里带的是
@@ -1839,7 +1853,19 @@ export function BubaoWorkbench({
     async function refreshStatusReply(replyId: number, text: string) {
         let target: StewardStatusResolution | null = null;
         try {
-            target = resolveStewardStatusTarget(text);
+            if (isStewardDeicticStatusAsk(text)) {
+                // 「这个事呢？」：上下文指代得到就查那件事，指代不到就追问
+                // 用户 —— 自己猜一件就是把用户的问题答歪了。
+                const referent = resolveStewardContextTarget(bubaoRecentChatTexts());
+                if (!referent) {
+                    logBubaoWorkbench("status-view", { tier: "deictic", clarified: true }, "warn");
+                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false });
+                    return;
+                }
+                target = referent;
+            } else {
+                target = resolveStewardStatusTarget(text);
+            }
             if (!target.projectPath) {
                 updateBubaoChatMessage(replyId, "", { composing: false });
                 return;

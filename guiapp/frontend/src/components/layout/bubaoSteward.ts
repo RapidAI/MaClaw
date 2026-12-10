@@ -1509,6 +1509,31 @@ const STATUS_REFERENT_PATTERN = /任务|task\b|刚才|刚刚|上次|上一次|�
  */
 const STATUS_NAMED_SET_PATTERN = /刚才|刚刚|上次|上一次|之前|那(?:些|个|批|点|几)|这(?:些|个|批|点|几)/i;
 
+/**
+ * 指代问句：「这个事呢？」「那个呢？」「它呢？」—— 问的是「刚才那件事」，
+ * 句子里没有它的名字。
+ *
+ * 只有指代 + 壳（事/任务/…）+ 问句语气才算：指代后面还说了别的（「这个事
+ * 顺手删了」），那是别的意图；光秃秃一个「这个事」不是问句。
+ */
+const DEICTIC_SUBJECT = '(?:这|那)(?:个|件|条|项|种)?(?:事|事情|任务|工作项|活儿|活|东西)?|它';
+const DEICTIC_TAIL = '(?:呢|吗|嘛|么|怎么样了|怎样了|咋样了|好了吗|完了吗|完成了吗|做完了吗|跑完了吗|写完了吗|结束了吗|搞定了吗|弄好了吗|进展如何|进度如何|情况如何|状态如何|结果如何|怎么样|怎样|咋样|如何)';
+const DEICTIC_SUBJECT_RE = new RegExp(`^(?:${DEICTIC_SUBJECT})$`);
+const DEICTIC_ASK_RE = new RegExp(`^(?:${DEICTIC_SUBJECT})(?:${DEICTIC_TAIL})$`);
+
+/** 「这个事呢？」是不是在问那件事的状态。 */
+export function isStewardDeicticStatusAsk(text: string): boolean {
+    const raw = (text || '').trim();
+    if (!raw) return false;
+    const asked = raw.replace(/[?？]\s*$/, '').trim();
+    if (!asked) return false;
+    // 指代 + 问句语气（「这个事呢」「这个事怎么样了」「它呢」）。
+    if (DEICTIC_ASK_RE.test(asked)) return true;
+    // 只有指代（「这个事」）：得带问号才算问句。
+    if (!DEICTIC_SUBJECT_RE.test(asked)) return false;
+    return /[?？]\s*$/.test(raw);
+}
+
 /** 这句话在问进度吗？
  *
  * 「游戏开发得怎么样了」问的是那件游戏的进度，不是又一件叫「游戏开发」
@@ -1607,6 +1632,9 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     const trimmed = text.trim();
     if (!trimmed) return false;
     if (NOT_STATUS_PATTERN.test(trimmed)) return false;
+    // 指代问句（「这个事呢？」）：问的是「刚才那件事」—— 它没有名字，答的
+    // 是那件事的状态：上下文指代得到就查那件，指代不到就追问用户。
+    if (isStewardDeicticStatusAsk(trimmed)) return true;
     // 清单问句（「还有跟天气有关的事吗」）问的是板上的一类，不是那一件的
     // 进度 —— 它归布宝自己翻清单，不归状态问句。
     if (isStewardListUtterance(text) || isStewardPendingAsk(text)) return false;
@@ -1902,6 +1930,16 @@ function stewardStatusSentence(row: StewardTask, lang?: string): string {
  * invents one: the board is the live truth, and the task list is the
  * persisted one — the question is answered from what 布宝 already knows. */
 export function stewardStatusReply(text: string, lang?: string): string {
+    // 指代问句：这句话本身没有名字，不知道指的是哪一件 —— 先说「我看看」，
+    // 等工作台按上下文查到那一件再定稿；指代不到就是一句追问。
+    if (isStewardDeicticStatusAsk(text)) {
+        return localizeText(
+            lang,
+            'Let me look at it.',
+            '我看看它到哪一步了。',
+            '我看看它到哪一步了。',
+        );
+    }
     const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
     if (target) return stewardStatusSentence(target, lang);
     const asked = statusQueryTaskName(text);
@@ -2866,17 +2904,104 @@ export interface StewardStatusResolution {
 /** 状态问句指的是哪一件事：名字、状态、目录、跑在哪儿。 */
 export function resolveStewardStatusTarget(text: string): StewardStatusResolution {
     const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
-    if (target) {
-        return {
-            tier: target.id.startsWith('catalog:') ? 'catalog' : 'board',
-            name: (target.name || target.goal || '').trim(),
-            label: stewardTaskLabel(target),
-            status: target.status,
-            projectPath: (target.projectPath || '').trim(),
-            place: target.place,
-        };
-    }
+    if (target) return stewardStatusResolutionFor(target);
     return { tier: 'none', name: statusQueryTaskName(text), status: '' };
+}
+
+/** 一行任务的状态答话要用的一切：名字、状态、目录、跑在哪儿。 */
+function stewardStatusResolutionFor(target: StewardTask): StewardStatusResolution {
+    return {
+        tier: target.id.startsWith('catalog:') ? 'catalog' : 'board',
+        name: (target.name || target.goal || '').trim(),
+        label: stewardTaskLabel(target),
+        status: target.status,
+        projectPath: (target.projectPath || '').trim(),
+        place: target.place,
+    };
+}
+
+/** 板面和任务列表里可能指代的事：板面行 + 任务清单行（同一个目录只留一行
+ * —— 板面知道得更准）。 */
+function stewardContextCandidates(): StewardTask[] {
+    const out: StewardTask[] = [];
+    const seen = new Set<string>();
+    const add = (row: StewardTask) => {
+        const key = (row.projectPath || row.name || '').trim().toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        out.push(row);
+    };
+    for (const row of tasks) add(row);
+    for (const row of catalogRows) add(catalogRowTask(row, catalogLivePaths));
+    return out;
+}
+
+/** 话里引用的名字（「写周报」）：答复点出来的那件事。 */
+function stewardQuotedNames(text: string): string[] {
+    const out: string[] = [];
+    const pattern = /[「『“"]\s*([^「』“”"\n]{2,40})\s*[」』”"]/g;
+    let match = pattern.exec(text);
+    while (match) {
+        const name = (match[1] || '').trim();
+        if (name) out.push(name);
+        match = pattern.exec(text);
+    }
+    return out;
+}
+
+/** 这段话点到这一行了吗：行名、目标或引号里引用的名字对得上就算。 */
+function stewardRowMentioned(text: string, row: StewardTask): boolean {
+    const haystack = (text || '').toLowerCase();
+    if (!haystack.trim()) return false;
+    const keys = [row.name, row.goal, stewardTaskLabel(row)]
+        .map((value) => (value || '').trim().toLowerCase())
+        .filter((value) => Array.from(value).length >= 2);
+    for (const key of keys) {
+        if (haystack.includes(key)) return true;
+        // 答复里引用的名字可能被截短（20 字 + 省略号）：前半截对得上也算。
+        const runes = Array.from(key);
+        if (runes.length > 20 && haystack.includes(runes.slice(0, 20).join(''))) return true;
+    }
+    for (const quoted of stewardQuotedNames(text)) {
+        const lower = quoted.toLowerCase();
+        if (keys.some((key) => key.includes(lower) || lower.includes(key))) return true;
+    }
+    return false;
+}
+
+/**
+ * 「这个事呢？」指的是哪一件：从上下文里找最近点到过的那件事。
+ *
+ * 找法：最近的消息里点到的那一行（助手答复里引用的名字、用户自己说的事名
+ * 都算）。一条消息点到多件 —— 指代不清；整段上下文都没点到、板面上却只有
+ * 一件事 —— 那就是它； otherwise 追问用户（`stewardClarifyTargetReply`）。
+ *
+ * texts 是从新到旧的消息。
+ */
+export function resolveStewardContextTarget(recentTexts: readonly string[]): StewardStatusResolution | null {
+    const rows = stewardContextCandidates();
+    if (rows.length === 0) return null;
+    const texts = (recentTexts || [])
+        .map((text) => String(text || ''))
+        .filter((text) => !!text.trim());
+    for (const text of texts) {
+        const hits = rows.filter((row) => stewardRowMentioned(text, row));
+        if (hits.length === 1) return stewardStatusResolutionFor(hits[0]);
+        // 指代不清：别自己猜一件。
+        if (hits.length > 1) return null;
+    }
+    if (rows.length === 1) return stewardStatusResolutionFor(rows[0]);
+    return null;
+}
+
+/** 指代不到时追问用户：问清是哪一件，别自己猜一件。 */
+export function stewardClarifyTargetReply(lang?: string): string {
+    return localizeText(
+        lang,
+        'Which one do you mean? Give me its name (or what it is doing) and I will check its status.',
+        '你说的是哪一件？把名字说给我（或者告诉我它在做什么），我就去查它的状态。',
+        '你說的是哪一件？把名字說給我（或者告訴我它在做什麼），我就去查它的狀態。',
+    );
 }
 
 export function resolveStewardStatus(text: string): StewardStatusResolution {

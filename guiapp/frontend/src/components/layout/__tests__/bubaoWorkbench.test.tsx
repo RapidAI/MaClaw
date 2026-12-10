@@ -1414,6 +1414,37 @@ describe('布宝工作台', () => {
         await waitFor(() => expect(replyText()).toContain('还在做'));
     });
 
+    it('「这个事呢？」：上下文指代得到就查那件事', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        bubaoTaskStatusMock.mockResolvedValue({ status: 'running', text: '正在改编译错误', round: 2 });
+        // 指代问句：指的是刚交待出去的那件事。
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
+        // 不另开一个任务。
+        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('指代不到时追问用户，不自己猜一件', async () => {
+        const { showCatalog } = renderDesk();
+        await openWorkbench();
+        // 板面上两件事，上下文又没点到哪一件 —— 说不准是哪一件。
+        await act(async () => {
+            showCatalog([
+                { name: '安排周报', project_path: 'D:/work/tasks/made' },
+                { name: '查北京天气', project_path: 'D:/work/tasks/weather' },
+            ]);
+        });
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(replyText()).toContain('哪一件'));
+        // 没有指代就不去查任何一件：猜一件就是把用户的问题答歪。
+        expect(bubaoTaskStatusMock).not.toHaveBeenCalled();
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+    });
+
     it('shows 已完成 when the catalog task finishes', async () => {
         const { showCatalog } = renderDesk();
         await openWorkbench();
