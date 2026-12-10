@@ -977,6 +977,15 @@ describe('布宝工作台', () => {
         expect(prompts).toContain('「提升龙芯平台推理性能」这一件');
     });
 
+    it('不是「家里那几件」就不读家里：建任务那轮不白读任务清单', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把材料整理成周报');
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+        // 读一次任务清单不便宜 —— 不是「家里那几件」就别读。
+        expect(listTasksMock).not.toHaveBeenCalled();
+    });
+
     it('拆不出来就是一件活：老样子建一个任务', async () => {
         bubaoBreakdownMock.mockResolvedValue({ subtasks: [] });
         renderDesk();

@@ -43,24 +43,34 @@ export const BUBBAO_SCOPE_MAX_PIECES = 12;
 const EACH_WORDS = '各个|所有|全部|每一个|每个|每件|每项|每一件|每一项|逐个';
 /** 复数说法后面跟的那个名词（「各个**任务**」）。 */
 const EACH_NOUN = '(?:任务|工作项|活儿|活|件|东西)';
-/** 「都 + 任务」也是复数说法（「把任务都优化一下」）。 */
-const ALL_NOUN_RE = new RegExp(`都\\s*${EACH_NOUN}`, 'u');
-const EACH_RE = new RegExp(`(?:${EACH_WORDS})\\s*${EACH_NOUN}`, 'u');
+/** 复数说法的三种样子：「各个任务」「任务都」「都任务」。
+ *
+ * 三种都要认 —— 「把项目的任务都优化一下」和「把项目的各个任务都优化一下」
+ * 说的是同一件事，只是语序不同。 */
+const SCOPE_EACH_RE = new RegExp(
+    `(?:(?:${EACH_WORDS})\\s*${EACH_NOUN})|(?:${EACH_NOUN}\\s*都)|(?:都\\s*${EACH_NOUN})`,
+    'u',
+);
 /** 范围短语里剥掉的壳：这些词说的是范围本身，不是范围里那一类事。 */
 const SCOPE_SHELL = /(的|项目|工程|仓库|代码库|任务|工作项|活儿|东西)$/u;
 
 /** 话里说的是不是「家里那几件」。 */
 export function stewardScopeAsksEach(text: string): boolean {
-    const trimmed = (text || '').trim();
-    if (!trimmed) return false;
-    return EACH_RE.test(trimmed) || ALL_NOUN_RE.test(trimmed);
+    return scopeMarker((text || '').trim()) !== null;
 }
 
 /** 话里那个复数说法的位置：范围短语到这儿为止。 */
 function scopeMarker(text: string): { index: number; end: number } | null {
-    const match = new RegExp(`(?:${EACH_WORDS}|都)\\s*${EACH_NOUN}`, 'u').exec(text);
+    const match = SCOPE_EACH_RE.exec(text);
     if (!match) return null;
-    return { index: match.index, end: match.index + match[0].length };
+    const end = match.index + match[0].length;
+    // 「任务都写完了」是**陈述**（说活做完了），不是交待（要布宝去做）。
+    // 陈述句不该被读成「把家里那几件都做一遍」。
+    if (/都$/.test(match[0])) {
+        const clause = text.slice(end).split(/[，,。；;！!？?]/)[0].trim();
+        if (/了$/.test(clause)) return null;
+    }
+    return { index: match.index, end };
 }
 
 /** 范围词的尾巴：去掉「的」「项目」「工程」这类壳。 */
@@ -108,17 +118,20 @@ function segmentMatches(segment: string, needle: string): boolean {
 }
 
 /** 这一行对不对得上那个范围词。 */
-function rowMatchesWord(row: BubaoScopeRow, needle: string): boolean {
-    // 目录里的那一段就是范围（「QmStampRegV26」在项目路径里）。
-    for (const segment of pathSegments(row.projectPath)) {
-        if (segmentMatches(segment, needle)) return true;
+function rowMatchesWord(row: BubaoScopeRow, needle: string, mode: 'path' | 'name'): boolean {
+    if (mode === 'path') {
+        // 目录里的那一段就是范围（「QmStampRegV26」在项目路径里）。
+        for (const segment of pathSegments(row.projectPath)) {
+            if (segmentMatches(segment, needle)) return true;
+        }
+        return false;
     }
     // 行名按字面认：跟清单问句同一把尺子。
     return stewardListHit(needle, row.name);
 }
 
 /** 家里哪几件对得上这个范围词（同一件事按目录只算一件）。 */
-function rowsInScope(rows: readonly BubaoScopeRow[], word: string): BubaoScopeRow[] {
+function rowsInScope(rows: readonly BubaoScopeRow[], word: string, mode: 'path' | 'name'): BubaoScopeRow[] {
     const needle = (word || '').trim().toLowerCase();
     if (!needle) return [];
     const hit: BubaoScopeRow[] = [];
@@ -126,7 +139,7 @@ function rowsInScope(rows: readonly BubaoScopeRow[], word: string): BubaoScopeRo
     for (const row of rows || []) {
         const name = (row?.name || '').trim();
         if (!name) continue;
-        if (!rowMatchesWord(row, needle)) continue;
+        if (!rowMatchesWord(row, needle, mode)) continue;
         const key = ((row.projectPath || '').trim() || name).toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
@@ -148,19 +161,27 @@ export function bubaoScope(text: string, rows: readonly BubaoScopeRow[]): BubaoS
     const marker = scopeMarker(trimmed);
     if (!marker) return null;
     const prefix = trimmed.slice(0, marker.index);
-    for (const word of scopeCandidates(prefix)) {
-        const hit = rowsInScope(rows, word);
-        if (hit.length < 2 || hit.length > BUBBAO_SCOPE_MAX_PIECES) continue;
-        const start = prefix.lastIndexOf(word);
-        if (start < 0) continue;
-        return {
-            word,
-            phrase: trimmed.slice(start, marker.end),
-            start,
-            end: marker.end,
-            text: trimmed,
-            rows: hit,
-        };
+    const candidates = scopeCandidates(prefix);
+    // 先按目录认，再按行名认。
+    //
+    // 「QmStampRegV26」说的是那个目录下的那几件 —— 名字里恰好也带这个词的
+    // 另一件事不在范围里。按目录认不出来，才轮到按行名认（「龙芯开发」这一类
+    // 事，项目目录未必叫这个名）。
+    for (const mode of ['path', 'name'] as const) {
+        for (const word of candidates) {
+            const hit = rowsInScope(rows, word, mode);
+            if (hit.length < 2 || hit.length > BUBBAO_SCOPE_MAX_PIECES) continue;
+            const start = prefix.lastIndexOf(word);
+            if (start < 0) continue;
+            return {
+                word,
+                phrase: trimmed.slice(start, marker.end),
+                start,
+                end: marker.end,
+                text: trimmed,
+                rows: hit,
+            };
+        }
     }
     return null;
 }
@@ -178,7 +199,13 @@ export function stewardScopePieceGoal(scope: BubaoScope, rowName: string): strin
 export function stewardScopePieceName(scope: BubaoScope, rowName: string): string {
     const name = (rowName || '').trim();
     if (!name || !scope) return name;
-    const action = scope.text.slice(scope.end).replace(/^\s*都/u, '').trim();
+    // 动作只取第一个短句：后面那句多半是给布宝的交代（「做完告诉我」），
+    // 不该进任务名。
+    const action = scope.text
+        .slice(scope.end)
+        .replace(/^\s*都/u, '')
+        .split(/[，,。；;！!？?]/)[0]
+        .trim();
     if (!action || action.length > 24) return name;
     return `${name} · ${action}`;
 }

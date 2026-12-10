@@ -120,7 +120,7 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
-import { bubaoScope, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
+import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1481,7 +1481,9 @@ export function BubaoWorkbench({
      */
     async function scopePieces(plan: StewardPlan): Promise<{ assignment: string; pieces: StewardSubtask[] } | null> {
         const goal = (plan.goal || '').trim();
-        if (!goal) return null;
+        // 不是「家里那几件」就别读家里 —— 读一次任务清单不便宜，每一轮建任务都
+        // 付这笔钱不值当。
+        if (!goal || !stewardScopeAsksEach(goal)) return null;
         let rows: BubaoScopeRow[] = [];
         try {
             const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
