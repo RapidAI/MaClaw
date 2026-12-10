@@ -76,7 +76,7 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 	// credential.
 	if _, team := desktopRepoServiceToken(scope, service); team {
 		desktopRepoTeamPick(bot, service)
-		return desktopRepoTeamGrantedText(service, desktopOwnerForgeScope(scope, service)), nil
+		return desktopRepoTeamGrantedText(service), nil
 	}
 	key := bot + "\x00" + service
 	if value, ok := repoAuthWaits.Load(key); ok {
@@ -130,14 +130,8 @@ func desktopRepoConnectText(service, scopes, link string) string {
 // holds this login. The person must not be asked to authorize it again, and
 // the bot still picks its repositories the same way. The text does not claim
 // a scope set: the owner's login carries the scopes it was created with.
-func desktopRepoTeamGrantedText(service string, approved desktopForgeScope) string {
-	text := service + " 已经由这个人的登录授权给整个团队了，不用再走一次授权。"
-	if approved.granted && !approved.all {
-		text += "可用范围只有这个登录能看到的这些仓库：" + approved.scopeText() + "。超出这个范围的仓库不能授权。"
-	} else {
-		text += "可用权限就是这个登录自带的范围。"
-	}
-	return text + "调用 action=repos 把组织和仓库清单给这个人，他选定后用 action=grant。"
+func desktopRepoTeamGrantedText(service string) string {
+	return service + " 已经由这个人的登录授权给整个团队了，不用再走一次授权。可用权限就是这个登录自带的范围。调用 action=repos 把组织和仓库清单给这个人，他选定后用 action=grant。"
 }
 
 // desktopRepoHasChoice reports whether this bot already has a
@@ -228,19 +222,11 @@ func desktopRepoRepos(ctx context.Context, scope agentruntime.Scope, args map[st
 	if err != nil {
 		return "", err
 	}
-	// The list a bot may choose from is the range the person approved. A
-	// repository outside it is not offered in the first place.
-	approved := desktopOwnerForgeScope(scope, service)
-	text, err := desktopRepoClient(scope, token, service).VisibleFiltered(ctx, repo, func(name string) bool {
-		return approved.allows(name)
-	})
+	text, err := desktopRepoClient(scope, token, service).Visible(ctx, repo)
 	if err != nil {
 		return "", fmt.Errorf("%s", desktopScrubSecrets(err.Error(), map[string]string{gitforge.TokenEnv(service): token}))
 	}
 	text = desktopScrubSecrets(text, map[string]string{gitforge.TokenEnv(service): token})
-	if approved.granted && !approved.all {
-		text += "\n这个人的团队授权只允许这些仓库：" + approved.scopeText() + "。超出这个范围的仓库不能授权。\n"
-	}
 	return text + "选定后 action=grant，repos 填上面的名字，多个用逗号，或 * 表示这些全部。", nil
 }
 
@@ -258,12 +244,9 @@ func desktopRepoGrant(scope agentruntime.Scope, args map[string]interface{}) (st
 	if service == gitforge.GitLab {
 		host = desktopRepoHost(scope)
 	}
-	// The person approves the range the team may work in. A bot may only
-	// narrow inside it, so a grant cannot reach further than the approved
-	// scope.
-	approved := desktopOwnerForgeScope(scope, service)
 	if raw == "*" {
-		return desktopRepoGrantAll(bot, service, approved)
+		desktopSetRepoGrant(bot, service, true, nil)
+		return "granted " + service + " all visible repositories", nil
 	}
 	paths := map[string]bool{}
 	var names []string
@@ -273,14 +256,12 @@ func desktopRepoGrant(scope agentruntime.Scope, args map[string]interface{}) (st
 			continue
 		}
 		if part == "*" {
-			return desktopRepoGrantAll(bot, service, approved)
+			desktopSetRepoGrant(bot, service, true, nil)
+			return "granted " + service + " all visible repositories", nil
 		}
 		repo, err := gitforge.Parse(part, service, host)
 		if err != nil {
 			return "", err
-		}
-		if !approved.allows(repo.Path) {
-			return "", desktopRepoScopeError(repo.Path, approved)
 		}
 		key := strings.ToLower(repo.Path)
 		if paths[key] {
@@ -296,35 +277,9 @@ func desktopRepoGrant(scope agentruntime.Scope, args map[string]interface{}) (st
 	return "granted " + service + " " + strings.Join(names, ", "), nil
 }
 
-// desktopRepoGrantAll grants every repository the team may work in. When
-// the person approved a narrower range, "all" means that range and not the
-// whole login.
-func desktopRepoGrantAll(bot, service string, approved desktopForgeScope) (string, error) {
-	if !approved.granted || approved.all {
-		desktopSetRepoGrant(bot, service, true, nil)
-		return "granted " + service + " all visible repositories", nil
-	}
-	if len(approved.names) == 0 {
-		return "", desktopRepoScopeError("", approved)
-	}
-	paths := map[string]bool{}
-	for _, name := range approved.names {
-		paths[strings.ToLower(name)] = true
-	}
-	desktopSetRepoGrant(bot, service, false, paths)
-	return "granted " + service + " " + strings.Join(approved.names, ", "), nil
-}
-
 func desktopRepoAdmit(scope agentruntime.Scope, repo gitforge.Repo) error {
 	if strings.TrimSpace(repo.Path) == "" {
 		return nil
-	}
-	// The person's approved range is the ceiling for every bot of the team.
-	// It is checked before the saved choice, so a grant that was widened
-	// by a bot can never reach a repository the person did not approve.
-	approved := desktopOwnerForgeScope(scope, repo.Service)
-	if !approved.allows(repo.Path) {
-		return desktopRepoScopeError(repo.Path, approved)
 	}
 	bot := desktopRepoBot(scope)
 	turn := desktopBotTurnOf(bot)

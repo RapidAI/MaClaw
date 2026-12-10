@@ -36,9 +36,6 @@ type forgeSrvRecorder struct {
 	// hostSeen is the host of the last relayed body. The host is not a
 	// secret, so it can be compared in a failure message.
 	hostSeen string
-	// reposSeen is the approved repository scope of the last relayed body.
-	// The scope is not a secret either: it is the person's own decision.
-	reposSeen []string
 }
 
 func (r *forgeSrvRecorder) serve(t *testing.T) http.HandlerFunc {
@@ -49,14 +46,12 @@ func (r *forgeSrvRecorder) serve(t *testing.T) http.HandlerFunc {
 			_, _ = io.WriteString(w, `{"access_token":"owner-bearer","expires_at":"2026-12-10T06:00:00Z","principal":{"user_id":"user_alice"}}`)
 		case req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/forge-secrets/"):
 			var body struct {
-				Host  string   `json:"host"`
-				Token string   `json:"token"`
-				Repos []string `json:"repos"`
+				Host  string `json:"host"`
+				Token string `json:"token"`
 			}
 			_ = json.NewDecoder(req.Body).Decode(&body)
 			r.record(http.MethodPut, req.URL.Path, strings.TrimSpace(body.Token) != "")
 			r.recordHost(strings.TrimSpace(body.Host))
-			r.recordRepos(body.Repos)
 			if r.putStatus != http.StatusOK {
 				w.WriteHeader(r.putStatus)
 				return
@@ -89,20 +84,6 @@ func (r *forgeSrvRecorder) recordHost(host string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hostSeen = host
-}
-
-// recordRepos remembers the approved scope of the last relayed body.
-func (r *forgeSrvRecorder) recordRepos(repos []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.reposSeen = append([]string(nil), repos...)
-}
-
-// relayedRepos returns the approved scope of the last relayed body.
-func (r *forgeSrvRecorder) relayedRepos() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.reposSeen...)
 }
 
 // relayedHost returns the host of the last relayed body.
@@ -377,58 +358,6 @@ func TestOwnerForgeCanonicalisesABareHost(t *testing.T) {
 	// copy has to be the canonical origin as well.
 	if host := recorder.relayedHost(); host != "https://github.com" {
 		t.Fatalf("relayed host = %q, want the canonical https origin", host)
-	}
-}
-
-// The person's approved repository scope is stored with the grant and
-// relayed to the runtime, so the bots can only work inside it.
-func TestOwnerForgeGrantStoresAndRelaysTheApprovedScope(t *testing.T) {
-	svc, recorder := newForgeFixture(t)
-	ctx := context.Background()
-	view, err := svc.GrantOwnerForge(ctx, "tenant-a", "alice", botforge.SyncRequest{
-		Service: botforge.GitHub, Host: "https://github.com", Login: "alice", Token: "forge-token-value",
-		Repos: []string{" RapidAI/MaClaw ", "RapidAI/MaClaw", "RapidAI/RapidOCR"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(view.Items) != 1 || len(view.Items[0].Repos) != 2 {
-		t.Fatalf("items = %#v", view.Items)
-	}
-	if view.Items[0].Repos[0] != "RapidAI/MaClaw" || view.Items[0].Repos[1] != "RapidAI/RapidOCR" {
-		t.Fatalf("repos = %#v", view.Items[0].Repos)
-	}
-	repos := recorder.relayedRepos()
-	if len(repos) != 2 || repos[0] != "RapidAI/MaClaw" {
-		t.Fatalf("relayed repos = %#v", repos)
-	}
-}
-
-// A scope the runtime could not compare against is refused instead of
-// silently widening or narrowing the team range.
-func TestOwnerForgeRejectsAnInvalidApprovedScope(t *testing.T) {
-	svc, recorder := newForgeFixture(t)
-	cases := []struct {
-		name  string
-		repos []string
-	}{
-		{name: "empty entry", repos: []string{""}},
-		{name: "traversal", repos: []string{"RapidAI/../secret"}},
-		{name: "path with an empty part", repos: []string{"RapidAI/"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := svc.GrantOwnerForge(context.Background(), "tenant-a", "alice", botforge.SyncRequest{
-				Service: botforge.GitHub, Host: "https://github.com", Token: "forge-token-value",
-				Repos: tc.repos,
-			})
-			if !errors.Is(err, ErrInvalidInput) {
-				t.Fatalf("err = %v, want invalid input", err)
-			}
-		})
-	}
-	if calls := recorder.snapshot(); len(calls) != 0 {
-		t.Fatalf("a rejected scope still reached MaClawSrv: %#v", calls)
 	}
 }
 

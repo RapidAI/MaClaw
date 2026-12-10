@@ -1186,8 +1186,6 @@ export function GetPetPackRuntimeInfo():Promise<main.PetPackRuntimeInfo>;
 
 export function GetPetPackStateFrameDataURL(arg1:string,arg2:string,arg3:string):Promise<string>;
 
-export function GetPetPackPreviewReel(arg1:string,arg2:string,arg3:string):Promise<{frame_ms:number, frames:string[] | null}>;
-
 export function GetPetCompanionTranscript():Promise<string>;
 
 export function GetPetPacksDir():Promise<string>;
@@ -2816,7 +2814,7 @@ export function SetBotMailboxPermission(arg1:string,arg2:boolean):Promise<Array<
 
 export function BotForgePermissionList():Promise<Array<Record<string, any>>>;
 
-export function SetBotForgePermission(arg1:string,arg2:boolean,arg3:string):Promise<Array<Record<string, any>>>;
+export function SetBotForgePermission(arg1:string,arg2:boolean):Promise<Array<Record<string, any>>>;
 
 export function SetBotControlMode(arg1:string):Promise<string>;
 

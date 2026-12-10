@@ -90,33 +90,6 @@ func TestDesktopForgeSecretRejectsAPathEscape(t *testing.T) {
 	}
 }
 
-// The runtime is where the scope is enforced, so it refuses a scope it
-// cannot compare against. A list that drops every entry would otherwise be
-// stored as "the whole login" and quietly widen the team.
-func TestDesktopForgeSecretRefusesAnInvalidApprovedScope(t *testing.T) {
-	dir := t.TempDir()
-	prev := desktopForgeSecretDir
-	desktopForgeSecretDir = dir
-	t.Cleanup(func() { desktopForgeSecretDir = prev })
-
-	if err := writeDesktopForgeSecret("ten", "user_1", botforge.GitHub, botforge.SyncRequest{
-		Service: botforge.GitHub, Token: "ghp_testtokenvalue1234567890",
-		Repos: []string{"", " "},
-	}); err == nil {
-		t.Fatal("a scope that drops every entry was stored as the whole login")
-	}
-	if err := writeDesktopForgeSecret("ten", "user_1", botforge.GitHub, botforge.SyncRequest{
-		Service: botforge.GitHub, Token: "ghp_testtokenvalue1234567890",
-		Repos: []string{"RapidAI/MaClaw"},
-	}); err != nil {
-		t.Fatalf("a named scope was refused: %v", err)
-	}
-	file, ok := readDesktopForgeSecret("ten", "user_1", botforge.GitHub)
-	if !ok || len(file.Repos) != 1 || file.Repos[0] != "RapidAI/MaClaw" {
-		t.Fatalf("repos = %#v", file.Repos)
-	}
-}
-
 // rememberForgeInstance binds an instance to the runtime's own tenant and
 // user ids, the way a message for that instance does.
 func rememberForgeInstance(t *testing.T, instanceID, srvUser, srvTenant string) {

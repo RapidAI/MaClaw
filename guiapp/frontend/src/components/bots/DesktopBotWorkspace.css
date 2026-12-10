@@ -5408,37 +5408,6 @@ button.desktop-bot-feed__file {
     color: var(--theme-text-muted, #667085);
 }
 
-/* 代码托管：团队可用仓库范围，落在「权限」页的授权行下面。 */
-.bot-forge-scope {
-    margin-bottom: 8px;
-}
-
-.bot-forge-scope__row {
-    padding-top: 6px;
-}
-
-.bot-forge-scope__control {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 8px;
-}
-
-.bot-forge-scope__input {
-    width: 260px;
-    height: 32px;
-    padding: 0 8px;
-    border: 1px solid var(--theme-border, #d0d5dd);
-    border-radius: 8px;
-    background: var(--theme-surface, #fff);
-    color: var(--theme-text-primary, #101828);
-    font-size: 0.875rem;
-}
-
-.bot-forge-scope__input:disabled {
-    opacity: 0.6;
-}
-
 /* 搜索引擎：序号 + 开关 + 说明 + API Key 输入，一行一个引擎。 */
 .bot-search-engine__list {
     display: flex;

@@ -111,15 +111,12 @@ func (a *App) BotForgePermissionList() ([]map[string]interface{}, error) {
 			host = strings.TrimSpace(grant.Host)
 		}
 		rows = append(rows, map[string]interface{}{
-			"service":   svc.id,
-			"name":      svc.name,
-			"host":      host,
-			"login":     login,
-			"connected": cred != nil,
-			"granted":   grant.Granted,
-			// repos is the range the person approved for the whole team.
-			// "*" means every repository this login can see.
-			"repos":      desktopForgeScopeText(grant.Repos),
+			"service":    svc.id,
+			"name":       svc.name,
+			"host":       host,
+			"login":      login,
+			"connected":  cred != nil,
+			"granted":    grant.Granted,
 			"updated_at": grant.UpdatedAt,
 		})
 	}
@@ -131,37 +128,10 @@ func (a *App) BotForgePermissionList() ([]map[string]interface{}, error) {
 	return rows, nil
 }
 
-// desktopForgeScopeText is the approved scope as the settings page shows
-// it. An empty approval means the person approved every repository this
-// login can see, which the page writes as "*".
-func desktopForgeScopeText(repos []string) string {
-	if len(repos) == 0 {
-		return botforge.RepoScopeAll
-	}
-	return strings.Join(repos, ", ")
-}
-
-// desktopForgeScopeList splits the approved scope the person typed into the
-// list the runtime compares against. A comma, a semicolon or a space
-// separates two repositories.
-func desktopForgeScopeList(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		switch r {
-		case ',', ';', ' ', '\t', '\n', '\r':
-			return true
-		}
-		return false
-	})
-	return botforge.NormalizeRepos(parts)
-}
-
 // SetBotForgePermission grants or revokes one forge credential for the whole
 // MBot team. Granting copies the already saved credential to the cloud
 // runtime once, so no bot has to walk its own device-code login again.
-// repos is the repository range the person approved for the team: the bots
-// may only work inside it, and "*" approves every repository this login can
-// see.
-func (a *App) SetBotForgePermission(service string, granted bool, repos string) ([]map[string]interface{}, error) {
+func (a *App) SetBotForgePermission(service string, granted bool) ([]map[string]interface{}, error) {
 	if a == nil {
 		return nil, errDesktopBotUnavailable
 	}
@@ -180,12 +150,6 @@ func (a *App) SetBotForgePermission(service string, granted bool, repos string) 
 	if cred == nil {
 		return nil, errors.New("还没有连接 " + botForgeServiceName(service) + "，请先在「接入 → GitHub & GitLab」里登录")
 	}
-	if strings.TrimSpace(repos) == "" {
-		// An empty scope would mean the whole login, and a cleared input
-		// must never widen the team's range by accident.
-		return nil, errors.New("团队可用仓库不能为空。填 * 表示这个登录能看到的全部仓库，或者写上具体仓库名（例如 owner/name）")
-	}
-	scope := desktopForgeScopeList(repos)
 	sync := botforge.SyncRequest{
 		Service: service,
 		Host:    botForgeHost(service, cred),
@@ -196,7 +160,6 @@ func (a *App) SetBotForgePermission(service string, granted bool, repos string) 
 		// An OAuth credential uses the bearer header instead, so the flag
 		// follows the credential this desktop really holds.
 		GitLabBearer: service == botforge.GitLab && strings.EqualFold(strings.TrimSpace(cred.Type), "oauth"),
-		Repos:        scope,
 	}
 	var view botforge.View
 	if err := a.desktopBotCall(context.Background(), http.MethodPut, path, sync, &view, 40*time.Second); err != nil {
