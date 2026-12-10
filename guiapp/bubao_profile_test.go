@@ -50,11 +50,12 @@ func TestBubaoProfileFactsReadTheOperatorsOwnProjects(t *testing.T) {
 	if profile.ProjectCount != 3 {
 		t.Fatalf("project count = %d, want 3", profile.ProjectCount)
 	}
-	if profile.Focus != "coding_dev" {
-		t.Fatalf("focus = %q, want coding_dev", profile.Focus)
+	// 主线说的是「这类活」：用户自己写的标签（go）比机器词好用。
+	if profile.Focus != "go" {
+		t.Fatalf("focus = %q, want go", profile.Focus)
 	}
 	facts := strings.Join(profile.Facts, "\n")
-	for _, want := range []string{"天气看板", "报表工具", "旧站点", "go", "weather.pdf", "反复出现的主题"} {
+	for _, want := range []string{"天气看板", "报表工具", "旧站点", "go", "weather.pdf", "反复做的是"} {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("facts are missing %q:\n%s", want, facts)
 		}
@@ -252,6 +253,97 @@ func TestBubaoProfileRulesFallbackStillNamesProjects(t *testing.T) {
 		if suggestion.ProjectPath == "" {
 			t.Fatalf("suggestion has no project to run in: %+v", suggestion)
 		}
+	}
+}
+
+// 机器的簿记标签不摆给用户：用户读到的是一串机器词，不是自己的活儿。
+func TestBubaoProfileHidesInternalTagsFromTheOperator(t *testing.T) {
+	projects := []BubaoProfileProject{
+		{Name: "北京天气", Path: "D:/work/weather", Tags: []string{"manual_task", "recent_task", "task_management", "task_user_created"}},
+		{Name: "北京天气，生成pdf", Path: "D:/work/weather-pdf", Tags: []string{"manual_task", "recent_task", "task_management", "task_user_created"}},
+		{Name: "中文打砖块 MCP 测试", Path: "D:/work/breakout", Tags: []string{"manual_task", "recent_task", "task_management", "task_user_created", "coding_dev"}},
+	}
+	profile := bubaoProfileBuild(projects)
+	card := strings.Join(profile.Habits, "\n") + "\n" + strings.Join(profile.Facts, "\n") + "\n" + profile.Tendency
+	for _, marker := range bubaoProfileInternalTags {
+		if strings.Contains(card, marker) {
+			t.Fatalf("the card shows the machine marker %q:\n%s", marker, card)
+		}
+	}
+	if !strings.Contains(card, "自己手动发起的小活儿") {
+		t.Fatalf("the card should say what kind of work it is:\n%s", card)
+	}
+	// 一个项目只归一类：三个簿记标签不数成三条。
+	if len(profile.Threads) != 1 || profile.Threads[0] != "自己手动发起的小活儿" {
+		t.Fatalf("threads = %v, want one human label", profile.Threads)
+	}
+}
+
+// 依据说的是「这类活」也算数：模型写的是人话，接得上活儿。
+func TestBubaoProfileWhyGroundsOnTheHumanKindOfWork(t *testing.T) {
+	projects := []BubaoProfileProject{
+		{Name: "北京天气", Path: "D:/work/weather", Tags: []string{"manual_task", "task_management"}},
+		{Name: "北京天气，生成pdf", Path: "D:/work/weather-pdf", Tags: []string{"manual_task", "task_management"}},
+	}
+	profile := bubaoProfileBuild(projects)
+	weather := profile.Projects[0]
+	if !bubaoProfileWhyGrounded("你反复在手动发起这样的小活儿，同一件事建了好几遍", weather, profile) {
+		t.Fatal("a why that names this kind of work is a basis")
+	}
+}
+
+// 建议里漏出机器词 = 那句话是从事实表里抄的，不摆给用户。
+func TestBubaoProfileSuggestionLeakingInternalMarkersIsDropped(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	raw := `{"greeting": "我看了你的项目。", "suggestions": [
+		{"title": "把「天气看板」排成定时任务", "why": "这些项目都是 manual_task，重复的那部分不用你天天做", "prompt": "在「天气看板」里把每次都要重做的那部分排成定时任务。", "project_path": "D:/work/weather"}
+	]}`
+	_, suggestions := parseBubaoProfileAnswer(raw, profile)
+	if len(suggestions) != 0 {
+		t.Fatalf("suggestions = %d, want 0 (a sentence that leaks machine words is not a handout)", len(suggestions))
+	}
+}
+
+// 文案变了就重做这张卡：用户该读到新的说法，而不是早上那句。
+func TestBubaoProfileBriefingIsRemadeWhenTheWordingChanges(t *testing.T) {
+	key := "profile-2026-12-10-abcdef"
+	suggestions := []BubaoProfileSuggestion{{Title: "把「天气看板」跑通"}}
+	stale := &bubaoProfileBriefingFile{Key: key, Briefing: BubaoProfileBriefing{Key: key, TextVersion: "v1", Suggestions: suggestions}}
+	if bubaoProfileBriefingReusable(stale, key) {
+		t.Fatal("a card written in another wording must not be reused")
+	}
+	fresh := &bubaoProfileBriefingFile{Key: key, Briefing: BubaoProfileBriefing{Key: key, TextVersion: bubaoProfileTextVersion, Suggestions: suggestions}}
+	if !bubaoProfileBriefingReusable(fresh, key) {
+		t.Fatal("a card written in the current wording must be reused")
+	}
+}
+
+// 开场白里的项目数得数对：卡上不能自相矛盾（开场白说 11 个、摘要说 12 个）。
+func TestBubaoProfileGreetingMustCountTheProjectsRight(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	raw := `{"greeting": "你手上有 5 个项目。", "suggestions": [
+		{"title": "把「天气看板」的部署说明补齐", "why": "「天气看板」最近在动", "prompt": "在「天气看板」里补一份部署说明。", "project_path": "D:/work/weather"}
+	]}`
+	greeting, _ := parseBubaoProfileAnswer(raw, profile)
+	if !strings.Contains(greeting, "3 个项目") {
+		t.Fatalf("greeting = %q, want the host line that counts right", greeting)
+	}
+	good := `{"greeting": "你手上有 3 个项目。", "suggestions": []}`
+	kept, _ := parseBubaoProfileAnswer(good, profile)
+	if !strings.Contains(kept, "3 个项目") {
+		t.Fatalf("greeting = %q, want the model's own line when the count is right", kept)
+	}
+}
+
+// 宿主开场白要点最近真的动过的那个：列表不是按最近活动排的。
+func TestBubaoProfileGreetingNamesTheMostRecentProject(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "冷掉的", Path: "D:/cold", LastActivity: "2026-11-18T06:43:26Z", Stale: true},
+		{Name: "刚动过", Path: "D:/fresh", LastActivity: "2026-12-09T20:28:00Z"},
+	})
+	greeting := bubaoProfileGreeting(profile)
+	if !strings.Contains(greeting, "刚动过") {
+		t.Fatalf("greeting = %q, want the most recently touched project", greeting)
 	}
 }
 

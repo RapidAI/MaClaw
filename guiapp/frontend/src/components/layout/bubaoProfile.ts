@@ -65,6 +65,8 @@ export interface BubaoProfile {
 export interface BubaoProfileBriefing {
     /** 这张卡的身份：同一天、同一批项目就是同一张卡。 */
     key: string;
+    /** 这张卡的文案版本：后端换了说法，这张卡就重做一遍。 */
+    text_version?: string;
     /** 布宝自己那句开场。 */
     greeting: string;
     /** 建议是谁写的：model 还是 rules。 */
@@ -85,6 +87,8 @@ export interface BubaoProfileBriefing {
 interface BubaoProfileBriefingWire {
     key?: string;
     Key?: string;
+    text_version?: string;
+    TextVersion?: string;
     greeting?: string;
     Greeting?: string;
     source?: string;
@@ -189,6 +193,7 @@ export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefin
     const projects = normalizeProfileProjects(profileSource.projects ?? profileSource.Projects);
     return {
         key,
+        text_version: wireString(source, "text_version", "TextVersion") || undefined,
         greeting: wireString(source, "greeting", "Greeting"),
         source: wireString(source, "source", "Source") || undefined,
         generated_at: wireString(source, "generated_at", "GeneratedAt") || undefined,
@@ -211,18 +216,33 @@ export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefin
 /**
  * 画像的一句话摘要：卡上要让用户看见建议是从哪儿来的。
  *
- * 「3 个项目 · 多数是 coding_dev 一类 · 反复出现 go、报表」
+ * 「12 个项目 · 多数是自己手动发起的小活儿」
+ *
+ * 摘要只说主线：习惯那栏已经把「反复做哪一类活」摆开了，摘要再说一遍
+ * 就是同一句话说两遍。
  */
 export function bubaoProfileSummary(briefing: BubaoProfileBriefing): string {
     const profile = briefing.profile || {};
     const parts: string[] = [];
     const count = Number(profile.project_count || profile.projects?.length || 0);
     if (count > 0) parts.push(`${count} 个项目`);
-    if (profile.focus) parts.push(`多数是 ${profile.focus} 一类`);
-    if (profile.threads && profile.threads.length > 0) {
-        parts.push(`反复出现 ${profile.threads.join("、")}`);
-    }
+    if (profile.focus) parts.push(`多数是${profile.focus}`);
     return parts.join(" · ");
+}
+
+/**
+ * 卡片的文案版本：数字越大越新，认不出的当最旧。
+ *
+ * 后端换了说法就会重做这张卡（版本号跟着变）。前端靠它认出来：这一张
+ * 是新做的那张，不是早上摆过的那张 —— 该原地换掉，不该再摆一张。
+ */
+export function bubaoProfileTextVersionRank(briefing?: BubaoProfileBriefing | null): number {
+    const raw = (briefing?.text_version || "").trim();
+    if (!raw) return 0;
+    const match = /(\d+)\s*$/.exec(raw);
+    if (!match) return 1;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : 1;
 }
 
 /** 画像里的工作习惯（卡片上逐条列出来用）。 */

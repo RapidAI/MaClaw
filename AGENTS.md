@@ -1595,6 +1595,24 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **一天一张卡**：键 = 日期 + 项目集合哈希，同一天同一批项目就是同一张卡，
   落盘在 `<data>/bubao_profile_briefing.json` 再复用 —— 打开三次程序不该调三次
   模型，也不该让脚下的建议换来换去。
+- **给用户看的是「这类活」，不是机器的标签**：项目的标签里混着系统簿记标签
+  （`manual_task` / `recent_task` / `task_management` / `task_user_created` 这些
+  是机器写下的，操作者从没手写过一个字）。直接摆出来，用户读到的是一串机器
+  词，不是自己的活儿。**每个项目只归一类**（`bubaoProfileWorkTypes`）：簿记
+  标签先翻成人话（「自己手动发起的小活儿」「写代码的活儿」），没有就用用户
+  自己写的标签，再没有才看活儿类型。**一个项目只算一次** —— 三个簿记标签说的
+  是同一件事，数成三条就是同一句话说三遍。
+- **漏出机器词的建议整条丢**：建议或开场白里出现内部标记
+  （`bubaoProfileInternalMarkers`）说明那句话是从事实表里抄的，不是写给用户
+  的话 —— 丢掉，不修（`bubaoProfileLeaksInternals`）。
+- **依据可以写「这类活」**：接地按归类后的说法判定（`bubaoProfileTypeFor`），
+  模型写「你反复在手动发起这样的小活儿」接得上；写机器词的那条已经在上一道
+  门丢了。
+- **卡上的话有版本号**：文案改了版本号跟着改（`bubaoProfileTextVersion`）。
+  版本对不上的旧卡不重用，重做一张（`bubaoProfileBriefingReusable`）；前端拿
+  新卡**原地换掉**早上那张（`mergeBubaoBriefingContent`）—— 用户看的还是同一
+  张卡，聊天里也不会堆着两张画像卡。**用户做过的决定不因换文案丢掉**
+  （接下哪一条、跳过，都留着）。
 - **用过了就是用过了**：用户接下哪一条、还是跳过了，卡自己记着（`picked` /
   `skipped`）并随聊天存档落盘；后端开卡时从存档里把这张卡用没用过读回来
   （`bubaoProfileSpentState`），前端同键合并时也把「用过」对进去
@@ -1604,8 +1622,9 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   （建议写着「把…跑通」，分类器会读成「问进度」）。
 - **安全边界不变**：这张卡只是建议。删除 / 密钥 / 部署 / 花钱四道门照旧要人过。
 - 测试：`guiapp/bubao_profile_test.go`（习惯与倾向、依据守门、规则兜底、已用
-  状态）、`frontend/.../__tests__/bubaoProfile.test.ts`、`bubaoProfileCard.test.tsx`、
-  `bubaoProfileBriefing.test.ts`（同键合并）。视觉自检走
+  状态、**机器词不外泄 / 依据接人话 / 文案变了重做卡**）、
+  `frontend/.../__tests__/bubaoProfile.test.ts`、`bubaoProfileCard.test.tsx`、
+  `bubaoProfileBriefing.test.ts`（同键合并、**原地换卡**）。视觉自检走
   `bubao-workbench-preview.html?profile=1`（vite dev）。
 
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
