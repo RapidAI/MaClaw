@@ -1092,8 +1092,13 @@
   删了 —— 「我数一下板面上有几件在跑」「我去翻一下任务清单」不再落屏。
   `stewardStatusReply` 对指代问句返回空，也不再先说「我看看它到哪一步了」。
 - **`thinking` 与 `composing` 是两件事**：`composing` = 有句子、措辞还没定稿；
-  `thinking` = 还没有句子。两者都不播报（`thinking` 那条还没有话可说），都不落盘
-  （`snapshotBubaoChat` 的 strip）—— 存档里不会留下一条永远转下去的指示。
+  `thinking` = 还没有句子。两者都不播报（`thinking` 那条还没有话可说）。
+  `thinking` 那一条**整个不落盘**（`snapshotBubaoChat` 里被滤掉）—— 它还没有话说，
+  存档里留一条空气泡没有意义；`composing` 照旧只是剥掉标记。
+- **读屏也要知道布宝在忙**：那个指示是一个 `role="status"` 的状态区
+  （`aria-label`「正在处理」），不是几个静悄悄的小点。
+- **指示变成答复也算「下面有新东西」**：`bubaoChatSignature` 把 `thinking` 算进
+  指纹 —— 指示收掉、答复换上去，读者上翻着看历史时也要看见提示。
 - **空气泡不渲染**：等结果那一条在答案到了之前是空的，渲染层跳过空白的助手
   气泡 —— 屏幕上不留一个空胶囊。
 - 测试：`bubaoWorkbench.test.tsx`（件数问句等待期只有工作指示、答案到了才替换）、
@@ -1499,7 +1504,8 @@ profile 可能被清掉，存那儿等于没存。
   一起落盘，重启后补发的富汇报不能把清屏前的气泡复活。名册不只存键
   列表 —— 存档里带键的汇报气泡本身也回填进名册，键列表滚出 200 条后
   这道保险不缺口。
-- `composing`（改写在途）与 `thinking`（在等结果）都不落盘；绑定缺失（预览页）读不到存档不是错误，
+- `composing`（改写在途）只剥标记；`thinking`（在等结果）那一条整个不落盘 ——
+  它还没有话可说，存档里留一条空气泡没有意义；绑定缺失（预览页）读不到存档不是错误，
   内存照旧。改动三处都要跟 store 同步：`appendBubaoChatRow` /
   `updateBubaoChatMessage` / `clearBubaoChat` 里的持久化钩子。
 - 后端写侧护栏（`normalizeBubaoChatState`）：只收 user/assistant 两种

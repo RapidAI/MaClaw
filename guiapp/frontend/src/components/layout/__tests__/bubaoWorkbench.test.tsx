@@ -3532,6 +3532,8 @@ describe('布宝工作台', () => {
         await openWorkbench();
         sendDraft('现在有几个运行中的任务?');
         await waitFor(() => expect(screen.getByTestId('bubao-working')).toBeTruthy());
+        // 读屏也念得出来：这是一个状态区，不是静悄悄的小点。
+        expect(screen.getByTestId('bubao-working').getAttribute('role')).toBe('status');
         // 等结果的时候没有一句话落在屏幕上。
         expect(screen.queryByTestId('bubao-reply')).toBeNull();
         expect(document.body.textContent || '').not.toContain('我数一下板面上有几件在跑');
@@ -4137,10 +4139,22 @@ describe('布宝工作台', () => {
         });
 
         it('重启回来的用户行（聊天存档）也能召回，会话级附件不跟着回来', async () => {
-            appendBubaoChatMessage('user', '上一场对话里的请求');
+            // 这一行是**重启后从存档里回来的**：水合把它装回活窗口，↑ 才召得回来。
+            // （早先的写法是在挂载前往 store 里塞一行 —— 那条会被随后落地的存档
+            // 整个换掉，测的其实是产品里不存在的时序。）
+            loadBubaoChatStateMock.mockResolvedValue({
+                messages: [{ role: 'user', text: '上一场对话里的请求', id: 1 }],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 1,
+            });
             renderDesk();
             await openWorkbench();
+            // 等水合落定：那一行已经回到活窗口里了。
+            await waitFor(() => expect(screen.getAllByTestId('bubao-user').length).toBeGreaterThan(0));
             expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
+            // 附件是会话级的：存档里没有它，召回也不该凭空多出附件。
             expect(screen.queryByTestId('bubao-attachment')).toBeNull();
         });
     });

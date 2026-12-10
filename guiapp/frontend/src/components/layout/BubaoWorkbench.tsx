@@ -2932,6 +2932,7 @@ export function BubaoWorkbench({
                                         className="bubao-bubble bubao-bubble--working"
                                         data-role="assistant"
                                         data-testid="bubao-working"
+                                        role="status"
                                         aria-label={localizeText(lang, "Working on it", "正在处理", "正在處理")}
                                     >
                                         <span className="bubao-bubble__dot" />

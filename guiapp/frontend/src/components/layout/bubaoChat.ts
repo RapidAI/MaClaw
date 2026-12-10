@@ -275,22 +275,24 @@ async function persistBubaoChatNow(): Promise<void> {
 }
 
 /** 当前内存状态的落盘快照。composing 剥掉：那是「改写在途」的临时状态，
- * 重启后没有改写在进行，宿主那句当定稿。thinking 也剥掉：那是「还在等
- * 结果」的临时状态，重启后没有在等 —— 留着会让存档里那条永远转下去。
- * fromArchive 也剥掉：它是「这次运行里算不算历史」的临时标记，存档里不带
- * 它，下次装载重新打。 */
+ * 重启后没有改写在进行，宿主那句当定稿。fromArchive 也剥掉：它是「这次
+ * 运行里算不算历史」的临时标记，存档里不带它，下次装载重新打。
+ *
+ * 等结果的那一条（thinking）整个不落盘：它还没有话可说，落下来只是一条
+ * 空气泡 —— 重启后它在存档里，界面上却什么都不显示（白占一个位置）。 */
 function snapshotBubaoChat(): BubaoChatPersistedState {
     const strip = (row: BubaoChatMessage): BubaoChatMessage => {
-        if (!row.composing && !row.thinking && !row.fromArchive) return row;
+        if (!row.composing && !row.fromArchive) return row;
         const rest = { ...row };
         if (row.composing) delete rest.composing;
-        if (row.thinking) delete rest.thinking;
         if (row.fromArchive) delete rest.fromArchive;
         return rest;
     };
+    // 在等结果的那一条还没成话：存档里不留它。
+    const settled = (row: BubaoChatMessage): boolean => !row.thinking;
     return {
-        messages: messages.map(strip),
-        archived: archived.map(strip),
+        messages: messages.filter(settled).map(strip),
+        archived: archived.filter(settled).map(strip),
         spokenKeys: [...spokenReportKeys],
         cleared,
         lastSeq: seq,
@@ -442,6 +444,8 @@ export function bubaoChatSignature(rows: BubaoChatMessage[]): string {
         const parts = [
             String(row.id),
             String(row.text.length),
+            // 等结果的那一条还没有话可说：指示变成答复也算「下面有新东西」。
+            row.thinking ? 'thinking' : '',
             String(report?.conclusion?.length ?? 0),
             String(report?.body?.length ?? 0),
             String(report?.attachments?.length ?? 0),

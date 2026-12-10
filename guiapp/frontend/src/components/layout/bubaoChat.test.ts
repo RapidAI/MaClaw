@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     appendBubaoChatMessage,
     bubaoChatHotCut,
+    bubaoChatSignature,
     clearBubaoChat,
     getBubaoArchivedCount,
     getBubaoArchivedMessages,
@@ -104,6 +105,39 @@ describe('bubaoChat 存档', () => {
         expect(snapshot?.messages[0]?.taskKey).toBe('d:/work/tasks/made');
         // 全局的话没有键：空就是空，别给它编一个。
         expect(snapshot?.messages[1]?.taskKey).toBeUndefined();
+    });
+
+    it('等结果的那一条不落盘：存档里不留一条空气泡', async () => {
+        const saved: BubaoChatPersistedState[] = [];
+        setBubaoChatPersistBridgeForTests({
+            load: async () => blank,
+            save: async (state) => {
+                saved.push(state);
+            },
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(0));
+
+        // 屏幕上正转着的那一条（还没有话可说）。
+        appendBubaoChatMessage('assistant', '', undefined, { thinking: true });
+        appendBubaoChatMessage('user', '安排周报');
+        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+
+        const snapshot = saved[saved.length - 1];
+        // 它还没成话：存档里不留它 —— 重启后界面上不留一个空气泡。
+        expect(snapshot?.messages.some((row) => !row.text)).toBe(false);
+        expect(snapshot?.messages.map((row) => row.text)).toContain('安排周报');
+        // 内存里它还在：屏幕上的指示还在转。
+        expect(getBubaoChatMessages().some((row) => row.thinking)).toBe(true);
+    });
+
+    it('指示变成答复也算「下面有新东西」：内容指纹得变', () => {
+        appendBubaoChatMessage('assistant', '', undefined, { thinking: true });
+        const waiting = bubaoChatSignature(getBubaoChatMessages());
+        const id = getBubaoChatMessages()[0]?.id ?? 0;
+        // 答复到了，指示收掉 —— 哪怕答复也是空的，指针也得动。
+        updateBubaoChatMessage(id, '', { thinking: false });
+        expect(bubaoChatSignature(getBubaoChatMessages())).not.toBe(waiting);
     });
 
     it('水合把上一次的对话装回来，序号接着走', async () => {
