@@ -33,6 +33,11 @@ export function BubaoProfileCard({
     const tendency = (briefing.profile?.tendency || "").trim();
     const picked = (briefing.picked || "").trim();
     const spent = picked !== "" || !!briefing.skipped;
+    // 今天接下的那件事，标题还是这张卡上的吗？画面变了（项目变了 → 重做
+    // 了一张卡）就未必是 —— 指着一张卡上没有的标题说「已经接下」，用户会
+    // 以为看错了。这种时候只说「今天已经接下过一件事」。
+    const pickedHere =
+        picked !== "" && briefing.suggestions.some((item) => (item.title || "").trim() === picked);
 
     const submitOther = () => {
         const text = typed.trim();
@@ -103,12 +108,19 @@ export function BubaoProfileCard({
             </div>
             {picked ? (
                 <p className="bubao-profile-card__done" data-testid="bubao-profile-picked">
-                    {localizeText(
-                        lang,
-                        `Took it on: ${picked}`,
-                        `已经接下：${picked}`,
-                        `已經接下：${picked}`,
-                    )}
+                    {pickedHere
+                        ? localizeText(
+                              lang,
+                              `Took it on: ${picked}`,
+                              `已经接下：${picked}`,
+                              `已經接下：${picked}`,
+                          )
+                        : localizeText(
+                              lang,
+                              "You already took one on today.",
+                              "今天已经接下过一件事。",
+                              "今天已經接下過一件事。",
+                          )}
                 </p>
             ) : null}
             {briefing.skipped ? (

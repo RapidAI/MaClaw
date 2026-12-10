@@ -86,4 +86,22 @@ describe("布宝的画像卡", () => {
         expect(onPick).not.toHaveBeenCalled();
         cleanup();
     });
+
+    it("今天接下的是上一张卡的那件事：不指着这张卡上没有的标题", () => {
+        render(
+            <BubaoProfileCard
+                briefing={briefing({ picked: "结掉冷了一个月的「中文打砖块 MCP 测试」" })}
+                lang="zh"
+                onPick={vi.fn()}
+                onOther={vi.fn()}
+                onSkip={vi.fn()}
+            />,
+        );
+        const done = screen.getByTestId("bubao-profile-picked").textContent || "";
+        expect(done).toContain("今天已经接下过一件事");
+        expect(done).not.toContain("结掉冷了一个月");
+        const options = screen.getAllByTestId("bubao-profile-option") as HTMLButtonElement[];
+        expect(options.every((item) => item.disabled)).toBe(true);
+        cleanup();
+    });
 });
