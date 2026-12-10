@@ -996,7 +996,8 @@
   的行数有上限**）、`guiapp/bubao_board_intent_http_test.go`
   （真实 HTTP 路径、请求带着板面的行）、`bubaoBoardIntent.test.ts`（合并规则、
   话题取舍、**模型挑的那几件是证据**、**模型读成另一件事时留宿主那一类**、
-  **模型只许加不许减**、模型放宽时它挑的不算数）、`bubaoWorkbench.test.tsx`
+  **模型只许加不许减**、**模型排除的那几件照旧算数**、模型放宽时它挑的不算数）、
+  `bubaoWorkbench.test.tsx`
   （模型看着板面挑出哪几件、**模型漏看的那几件照旧算数**）、
   `bubaoTaskCensus.test.ts`（带话题只数对得上的那几件、答复点名）。
 

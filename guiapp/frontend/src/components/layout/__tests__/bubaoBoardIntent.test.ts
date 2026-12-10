@@ -179,6 +179,21 @@ describe('板面问句的模型判读', () => {
         expect(bubaoCensusCount(many, '编程', rows).total).toBe(2);
     });
 
+    it('模型排除的那几件，宿主按字面认到的照旧算数', () => {
+        // 「北京天气」按字面认的是头一个两字组（「北京」）——「北京地铁」也
+        // 算那一类。模型把它排除了，字面认到的那几件照旧算数（模型只许加、
+        // 不许减）：数字不许比模型不参与时更小，答复里还会点名，用户看得见。
+        const wide: CensusEntry[] = [
+            { bucket: 'done', title: '北京天气' },
+            { bucket: 'done', title: '北京地铁' },
+        ];
+        const literal = bubaoCensusMatches(wide, '北京天气');
+        expect(literal).toEqual(['北京天气', '北京地铁']);
+        const picked = bubaoPickRows(literal, ['北京天气'], true);
+        expect(picked).toEqual(['北京天气', '北京地铁']);
+        expect(bubaoCensusCount(wide, '北京天气', picked).total).toBe(2);
+    });
+
     it('模型把范围放宽的时候，它挑的那几件不算数', () => {
         expect(bubaoPickRows(['北京天气'], ['成都天气', '北京天气'], false)).toEqual(['北京天气']);
     });
