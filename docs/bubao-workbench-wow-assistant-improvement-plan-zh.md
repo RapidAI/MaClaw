@@ -275,7 +275,7 @@
 才看活儿类型；**漏出机器词的建议或开场白整条丢**（`bubaoProfileLeaksInternals`）；
 接地改按归类后的说法判定（模型写「你反复在手动发起这样的小活儿」接得上）。
 卡上的话另有**版本号**（`bubaoProfileTextVersion`）：文案变了旧卡不重用、重做一张，
-前端拿新卡**原地换掉**早上那张（`mergeBubaoBriefingContent`），聊天里不会堆两张画像卡，
+前端拿新卡**原地换掉**早上那张（`bubaoBriefingWithSpent` / `bubaoBriefingIsNewer`），聊天里不会堆两张画像卡，
 用户做过的决定不因换文案丢掉。
 
 用户点一条 → 那句话直接当作交待开出任务（强制 `create_task`、强制本机、指定
