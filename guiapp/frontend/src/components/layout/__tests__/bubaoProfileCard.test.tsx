@@ -104,4 +104,70 @@ describe("布宝的画像卡", () => {
         expect(options.every((item) => item.disabled)).toBe(true);
         cleanup();
     });
+
+    it("记下了一个目录：只锁那个目录，别的目录、自写和跳过都还在", () => {
+        const onPick = vi.fn();
+        const onOther = vi.fn();
+        render(
+            <BubaoProfileCard
+                briefing={briefing({
+                    picked: "把「天气看板」的部署说明补齐",
+                    picked_paths: ["d:/work/weather"],
+                })}
+                lang="zh"
+                onPick={onPick}
+                onOther={onOther}
+                onSkip={vi.fn()}
+            />,
+        );
+        const options = screen.getAllByTestId("bubao-profile-option") as HTMLButtonElement[];
+        expect(options[0].disabled).toBe(true);
+        expect(options[1].disabled).toBe(false);
+        fireEvent.click(options[0]);
+        expect(onPick).not.toHaveBeenCalled();
+        fireEvent.click(options[1]);
+        expect(onPick).toHaveBeenCalledTimes(1);
+        expect(onPick.mock.calls[0][0].project_path).toBe("D:/work/report");
+        const input = screen.getByTestId("bubao-profile-other") as HTMLInputElement;
+        expect(input.disabled).toBe(false);
+        fireEvent.change(input, { target: { value: "把两个项目串起来" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(onOther).toHaveBeenCalledWith("把两个项目串起来");
+        expect((screen.getByTestId("bubao-profile-skip") as HTMLButtonElement).disabled).toBe(false);
+        expect(screen.getByTestId("bubao-profile-picked").textContent).toContain(
+            "已经接下：把「天气看板」的部署说明补齐",
+        );
+        cleanup();
+    });
+
+    it("自写用过了：编号还在，输入框不再收，跳过还在", () => {
+        const onPick = vi.fn();
+        const onOther = vi.fn();
+        render(
+            <BubaoProfileCard
+                briefing={briefing({
+                    picked: "把两个项目串起来",
+                    free_text_used: true,
+                })}
+                lang="zh"
+                onPick={onPick}
+                onOther={onOther}
+                onSkip={vi.fn()}
+            />,
+        );
+        const options = screen.getAllByTestId("bubao-profile-option") as HTMLButtonElement[];
+        expect(options.every((item) => !item.disabled)).toBe(true);
+        fireEvent.click(options[0]);
+        expect(onPick).toHaveBeenCalledTimes(1);
+        const input = screen.getByTestId("bubao-profile-other") as HTMLInputElement;
+        expect(input.disabled).toBe(true);
+        fireEvent.change(input, { target: { value: "再写一句" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(onOther).not.toHaveBeenCalled();
+        expect((screen.getByTestId("bubao-profile-skip") as HTMLButtonElement).disabled).toBe(false);
+        const done = screen.getByTestId("bubao-profile-picked").textContent || "";
+        expect(done).toContain("今天已经接下过一件事");
+        expect(done).not.toContain("把两个项目串起来");
+        cleanup();
+    });
 });

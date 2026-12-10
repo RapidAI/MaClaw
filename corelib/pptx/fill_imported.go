@@ -1,0 +1,1095 @@
+package pptx
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"log"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ImportedSlotMap is the agent's reading of which source slides to keep and
+// which words to replace. Generation copies the stored file and fills these.
+type ImportedSlotMap struct {
+	Slides []ImportedSlideSlot `json:"slides"`
+}
+
+// ImportedSlideSlot is one source slide. Index is the digest slide index.
+type ImportedSlideSlot struct {
+	Index      int                `json:"index"`
+	Role       string             `json:"role"`
+	Clone      string             `json:"clone"`
+	Background string             `json:"background,omitempty"`
+	Texts      []ImportedTextSlot `json:"texts"`
+}
+
+// ImportedTextSlot points at one paragraph in a text shape.
+// Shape is 0-based among shapes that contain text. Fill false leaves every
+// a:t in that paragraph unchanged.
+type ImportedTextSlot struct {
+	Shape     int    `json:"shape"`
+	Paragraph int    `json:"paragraph"`
+	Fill      bool   `json:"fill"`
+	Sample    string `json:"sample,omitempty"`
+	Slot      string `json:"slot,omitempty"`
+	Template  string `json:"template,omitempty"`
+}
+
+// ImportedDeck is one stored template the writer can fill.
+type ImportedDeck struct {
+	ID         string
+	MasterPath string
+	Slots      ImportedSlotMap
+}
+
+var (
+	importedDeckMu  sync.Mutex
+	importedDecks   = map[string]ImportedDeck{}
+	importedFillNow = func() time.Time { return time.Now() }
+)
+
+// SetImportedDecks replaces the in-memory import registry. Nil clears it.
+func SetImportedDecks(decks []ImportedDeck) error {
+	next := make(map[string]ImportedDeck, len(decks))
+	for _, deck := range decks {
+		id := strings.ToLower(strings.TrimSpace(deck.ID))
+		if id == "" {
+			continue
+		}
+		deck.ID = id
+		next[id] = deck
+	}
+	importedDeckMu.Lock()
+	importedDecks = next
+	importedDeckMu.Unlock()
+	return nil
+}
+
+// LookupImportedDeck resolves a theme id. A theme= prefix is ignored.
+// auto does not select an imported deck.
+func LookupImportedDeck(theme string) (ImportedDeck, bool) {
+	key := strings.ToLower(strings.TrimSpace(theme))
+	key = strings.TrimSpace(strings.TrimPrefix(key, "theme="))
+	switch key {
+	case "", "auto", "default", "自动", "默认":
+		return ImportedDeck{}, false
+	}
+	importedDeckMu.Lock()
+	deck, ok := importedDecks[key]
+	importedDeckMu.Unlock()
+	return deck, ok
+}
+
+// WriteImportedIfMatched fills a stored template when theme names one.
+// A registered deck whose file is missing is an error, not a new blank deck.
+func WriteImportedIfMatched(path string, outline Outline) (bool, error) {
+	deck, ok := LookupImportedDeck(outline.Theme)
+	if !ok {
+		return false, nil
+	}
+	if strings.TrimSpace(deck.MasterPath) == "" {
+		log.Printf("[ppt-import] fill miss id=%s", deck.ID)
+		return true, fmt.Errorf("导入模板「%s」的源文件不在了", deck.ID)
+	}
+	if _, err := os.Stat(deck.MasterPath); err != nil {
+		log.Printf("[ppt-import] fill miss id=%s", deck.ID)
+		return true, fmt.Errorf("导入模板「%s」的源文件不在了", deck.ID)
+	}
+	if err := FillImportedDeck(path, deck.MasterPath, deck.Slots, outline); err != nil {
+		return true, err
+	}
+	log.Printf("[ppt-import] fill id=%s", deck.ID)
+	return true, nil
+}
+
+// ValidateImportedSlotMap checks a model slot map against the digest.
+func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
+	if len(slots.Slides) == 0 {
+		return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+	}
+	seen := map[int]bool{}
+	var cover, toc, closing, content int
+	filled := false
+	for _, slide := range slots.Slides {
+		if slide.Index < 0 || slide.Index >= len(digest.Slides) || seen[slide.Index] {
+			return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		seen[slide.Index] = true
+		switch slide.Role {
+		case "cover":
+			cover++
+			if slide.Clone != "once" {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+		case "toc":
+			toc++
+			if slide.Clone != "once" {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+		case "closing", "fixed":
+			if slide.Role == "closing" {
+				closing++
+			}
+			if slide.Clone != "once" {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+		case "section":
+			if slide.Clone != "per_section" {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+		case "content":
+			content++
+			if slide.Clone != "per_content" {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+		default:
+			return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		view := digest.Slides[slide.Index]
+		if slide.Background != "" && !slideNamesMedia(view, slide.Background) {
+			return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		for _, text := range slide.Texts {
+			if text.Shape < 0 || text.Shape >= len(view.Shapes) {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			shape := view.Shapes[text.Shape]
+			if shape.StockPlaceholder {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			if text.Paragraph < 0 || text.Paragraph >= len(shape.Paragraphs) {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			if text.Fill {
+				filled = true
+				if strings.TrimSpace(text.Template) == "" && !knownFillSlot(text.Slot) {
+					return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+				}
+			}
+		}
+	}
+	if cover > 1 || toc > 1 || closing > 1 || content < 1 || !filled {
+		return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+	}
+	return nil
+}
+
+func knownFillSlot(slot string) bool {
+	switch slot {
+	case "title", "subtitle", "date", "toc_item", "section_title", "section_index", "body", "kicker":
+		return true
+	default:
+		return false
+	}
+}
+
+func slideNamesMedia(slide ImportDigestSlide, name string) bool {
+	if slide.Background == name {
+		return true
+	}
+	for _, pic := range slide.Pictures {
+		if pic.Media == name {
+			return true
+		}
+	}
+	return false
+}
+
+// FillImportedDeck copies masterPath to dstPath and replaces fill-in text.
+// Image and background relationships stay byte-for-byte. A chart part is kept
+// by the first output page that uses it; each later page gets its own copy of
+// that chart and of the chart's non-image parts. Only slot-map slides are emitted.
+func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline Outline) error {
+	pkg, err := readImportPackage(masterPath)
+	if err != nil {
+		return err
+	}
+	digest, err := digestPackage(pkg)
+	if err != nil {
+		return err
+	}
+	if err := ValidateImportedSlotMap(slots, digest); err != nil {
+		return err
+	}
+	plans := planImportedSlides(slots, outline)
+	if len(plans) == 0 {
+		return importErr("slots", "这份大纲没有能填进模板的页")
+	}
+	files := make(map[string][]byte, len(pkg.files)+len(plans))
+	for name, body := range pkg.files {
+		if isGeneratedSlidePart(name) {
+			continue
+		}
+		files[name] = body
+	}
+	pres := files["ppt/presentation.xml"]
+	presRoot, err := documentElement(pres)
+	if err != nil {
+		return importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
+	}
+	lists := presRoot.findAll("sldIdLst")
+	if len(lists) == 0 {
+		return importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
+	}
+	relPrefix := relationshipPrefix(presRoot)
+	sldPrefix := lists[0].prefix
+	var relIDs []string
+	relsPath := "ppt/_rels/presentation.xml.rels"
+	nextRel := nextRelationshipID(files[relsPath])
+	claimedCharts := map[string]bool{}
+	for i, plan := range plans {
+		part := pkg.slides[plan.source].part
+		edited, err := fillSlideXML(pkg.files[part], plan.spec, plan.values)
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprintf("slide%d.xml", i+1)
+		files["ppt/slides/"+name] = edited
+		relName := slideRelsName("ppt/slides/" + name)
+		var relBytes []byte
+		if raw := pkg.files[pkg.slides[plan.source].rels]; len(raw) > 0 {
+			relBytes = append([]byte(nil), raw...)
+		} else {
+			relBytes = []byte(emptyRels)
+		}
+		files[relName] = duplicateSharedCharts(files, relBytes, claimedCharts)
+		relIDs = append(relIDs, fmt.Sprintf("rId%d", nextRel+i))
+	}
+	files[relsPath] = rewriteRelationships(files[relsPath], relIDs)
+	files["ppt/presentation.xml"] = rewriteSlideList(pres, lists[0], sldPrefix, relPrefix, relIDs)
+	files["[Content_Types].xml"] = rewriteContentTypes(files["[Content_Types].xml"], len(plans))
+	if err := writeZipFile(dstPath, files); err != nil {
+		return err
+	}
+	log.Printf("[ppt-import] fill pages=%d", len(plans))
+	return nil
+}
+
+const emptyRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n" +
+	`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`
+
+type importedPlan struct {
+	source int
+	spec   ImportedSlideSlot
+	values fillValues
+}
+
+type fillValues struct {
+	title, subtitle, kicker, body string
+	sectionTitle, sectionIndex    string
+	toc                           []string
+	date, speaker, dept           string
+}
+
+func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
+	ordered := append([]ImportedSlideSlot(nil), slots.Slides...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Index < ordered[j].Index })
+	agenda, sections, contents, closing := classifyOutline(outline)
+	toc := agenda
+	if len(toc) == 0 {
+		for _, section := range sections {
+			toc = append(toc, section.title)
+		}
+	}
+	base := fillValues{
+		date:     importedFillNow().Format("2006-01-02"),
+		speaker:  strings.TrimSpace(outline.Subtitle),
+		toc:      toc,
+		title:    strings.TrimSpace(outline.Title),
+		subtitle: strings.TrimSpace(outline.Subtitle),
+	}
+	var plans []importedPlan
+	for _, slide := range ordered {
+		switch slide.Role {
+		case "cover", "fixed":
+			plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: base})
+		case "toc":
+			values := base
+			values.title = ""
+			values.body = ""
+			plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+		case "closing":
+			values := base
+			values.title = ""
+			values.body = ""
+			if closing != nil {
+				values.title = closing.title
+				values.kicker = closing.kicker
+				values.body = strings.Join(closing.bullets, "\n")
+			}
+			plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+		case "section":
+			for i, section := range sections {
+				values := base
+				values.title = section.title
+				values.kicker = section.kicker
+				values.sectionTitle = section.title
+				values.sectionIndex = fmt.Sprintf("%02d", i+1)
+				values.body = ""
+				plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+			}
+		case "content":
+			if len(contents) > 0 {
+				for _, page := range contents {
+					values := base
+					values.title = page.title
+					values.kicker = page.kicker
+					values.body = strings.Join(page.bullets, "\n")
+					plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+				}
+				continue
+			}
+			for _, section := range sections {
+				values := base
+				values.title = section.title
+				values.kicker = ""
+				values.body = section.title
+				plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+			}
+		}
+	}
+	return plans
+}
+
+type outlinePage struct {
+	title, kicker string
+	bullets       []string
+}
+
+func classifyOutline(outline Outline) (agenda []string, sections, contents []outlinePage, closing *outlinePage) {
+	for _, spec := range outline.Slides {
+		page := outlinePage{
+			title:   strings.TrimSpace(spec.Title),
+			kicker:  strings.TrimSpace(spec.Kicker),
+			bullets: nonemptyBullets(spec.Bullets),
+		}
+		switch effectiveLayout(spec) {
+		case "section":
+			sections = append(sections, page)
+		case "closing":
+			if closing == nil {
+				cp := page
+				closing = &cp
+			}
+		case "agenda":
+			if len(agenda) == 0 {
+				agenda = append([]string(nil), page.bullets...)
+			}
+		default:
+			contents = append(contents, page)
+		}
+	}
+	return agenda, sections, contents, closing
+}
+
+func fillSlideXML(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {
+	root, err := documentElement(raw)
+	if err != nil {
+		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
+	}
+	shapes := textShapes(root)
+	bodySlots := 0
+	for _, slot := range spec.Texts {
+		if plainBodyFill(slot) {
+			bodySlots++
+		}
+	}
+	var edits []xmlEdit
+	toc := 0
+	bodyIndex := 0
+	for _, slot := range spec.Texts {
+		if !slot.Fill {
+			continue
+		}
+		if slot.Shape < 0 || slot.Shape >= len(shapes) {
+			return nil, importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		paras := shapeParagraphs(shapes[slot.Shape])
+		if slot.Paragraph < 0 || slot.Paragraph >= len(paras) {
+			return nil, importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		para := paras[slot.Paragraph]
+		nodes := para.findAll("t")
+		if len(nodes) == 0 {
+			return nil, importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+		}
+		var text string
+		if bodySlots > 1 && plainBodyFill(slot) {
+			text = withListMarker(paragraphText(para), distributedBody(bodyLines(values.body), bodyIndex, bodySlots))
+			bodyIndex++
+		} else {
+			text = slotReplacement(slot, values, &toc)
+		}
+		edits = append(edits, textNodeEdit(raw, nodes[0], text))
+		for _, extra := range nodes[1:] {
+			edits = append(edits, textNodeEdit(raw, extra, ""))
+		}
+	}
+	return applyXMLEdits(raw, edits), nil
+}
+
+func bodyLines(body string) []string {
+	if body == "" {
+		return nil
+	}
+	return strings.Split(body, "\n")
+}
+
+func plainBodyFill(slot ImportedTextSlot) bool {
+	return slot.Fill && slot.Slot == "body" && strings.TrimSpace(slot.Template) == ""
+}
+
+func distributedBody(bullets []string, index, total int) string {
+	if index >= len(bullets) {
+		return ""
+	}
+	if index == total-1 {
+		return strings.Join(bullets[index:], "\n")
+	}
+	return bullets[index]
+}
+
+func withListMarker(original, text string) string {
+	if text == "" {
+		return ""
+	}
+	marker := ""
+	for _, m := range []string{"- ", "• ", "· "} {
+		if strings.HasPrefix(original, m) {
+			marker = m
+			break
+		}
+	}
+	if marker == "" {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, marker) {
+			continue
+		}
+		lines[i] = marker + line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func slotReplacement(slot ImportedTextSlot, values fillValues, toc *int) string {
+	if strings.TrimSpace(slot.Template) != "" {
+		return applySlotTemplate(slot.Template, values, toc)
+	}
+	return slotPlainValue(slot.Slot, values, toc)
+}
+
+func applySlotTemplate(tmpl string, values fillValues, toc *int) string {
+	tokens := []string{"section_title", "section_index", "subtitle", "toc_item", "speaker", "kicker", "title", "body", "date", "dept"}
+	out := tmpl
+	for _, token := range tokens {
+		needle := "{" + token + "}"
+		for strings.Contains(out, needle) {
+			out = strings.Replace(out, needle, slotPlainValue(token, values, toc), 1)
+		}
+	}
+	return out
+}
+
+func slotPlainValue(slot string, values fillValues, toc *int) string {
+	switch slot {
+	case "title":
+		return values.title
+	case "subtitle":
+		return values.subtitle
+	case "date":
+		return values.date
+	case "kicker":
+		return values.kicker
+	case "body":
+		return values.body
+	case "section_title":
+		return values.sectionTitle
+	case "section_index":
+		return values.sectionIndex
+	case "speaker":
+		return values.speaker
+	case "dept":
+		return values.dept
+	case "toc_item":
+		if toc != nil && *toc < len(values.toc) {
+			v := values.toc[*toc]
+			*toc++
+			return v
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func textNodeEdit(raw []byte, el *xElem, text string) xmlEdit {
+	esc := []byte(escapeXMLText(text))
+	if el.selfClose {
+		body := bytesTrimEmptyTag(raw[el.start:el.end])
+		closeName := el.local
+		if el.prefix != "" {
+			closeName = el.prefix + ":" + el.local
+		}
+		repl := append(append(body, '>'), esc...)
+		repl = append(repl, []byte("</"+closeName+">")...)
+		return xmlEdit{start: el.start, end: el.end, repl: repl}
+	}
+	return xmlEdit{start: el.innerStart, end: el.innerEnd, repl: esc}
+}
+
+func bytesTrimEmptyTag(tag []byte) []byte {
+	tag = append([]byte(nil), tag...)
+	tag = []byte(strings.TrimSpace(string(tag)))
+	tag = []byte(strings.TrimSuffix(string(tag), "/>"))
+	return tag
+}
+
+func relationshipPrefix(root *xElem) string {
+	for key, val := range root.attrs {
+		if !strings.Contains(val, "officeDocument/2006/relationships") {
+			continue
+		}
+		if strings.HasPrefix(key, "xmlns:") {
+			return strings.TrimPrefix(key, "xmlns:")
+		}
+	}
+	return "r"
+}
+
+func rewriteSlideList(original []byte, list *xElem, sldPrefix, relPrefix string, relIDs []string) []byte {
+	var extra strings.Builder
+	sld := sldPrefix
+	if sld != "" {
+		sld += ":"
+	}
+	for i, id := range relIDs {
+		fmt.Fprintf(&extra, `<%ssldId id="%d" %s:id="%s"/>`, sld, 256+i, relPrefix, id)
+	}
+	return rewriteElementInner(original, list, func(*xElem) bool { return false }, extra.String())
+}
+
+func rewriteRelationships(original []byte, relIDs []string) []byte {
+	root, err := documentElement(original)
+	if err != nil || root.local != "Relationships" {
+		return original
+	}
+	var extra strings.Builder
+	for i, id := range relIDs {
+		fmt.Fprintf(&extra, `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide%d.xml"/>`, id, i+1)
+	}
+	return rewriteElementInner(original, root, func(child *xElem) bool {
+		return !(child.local == "Relationship" && isSlidePartName(resolvePart("ppt", child.attr("Target"))))
+	}, extra.String())
+}
+
+func rewriteContentTypes(original []byte, slides int) []byte {
+	root, err := documentElement(original)
+	if err != nil {
+		return original
+	}
+	var extra strings.Builder
+	for i := 1; i <= slides; i++ {
+		fmt.Fprintf(&extra, `<Override PartName="/ppt/slides/slide%d.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`, i)
+	}
+	return rewriteElementInner(original, root, func(child *xElem) bool {
+		if child.local != "Override" {
+			return true
+		}
+		part := strings.TrimPrefix(child.attr("PartName"), "/")
+		return !isSlidePartName(part)
+	}, extra.String())
+}
+
+func rewriteElementInner(original []byte, el *xElem, keep func(*xElem) bool, extra string) []byte {
+	if el.selfClose {
+		var b strings.Builder
+		b.Write(original[:el.start])
+		b.Write(bytesTrimEmptyTag(original[el.start:el.end]))
+		b.WriteByte('>')
+		b.WriteString(extra)
+		closeName := el.local
+		if el.prefix != "" {
+			closeName = el.prefix + ":" + el.local
+		}
+		b.WriteString("</" + closeName + ">")
+		b.Write(original[el.end:])
+		return []byte(b.String())
+	}
+	var b strings.Builder
+	b.Write(original[:el.innerStart])
+	for _, child := range el.children {
+		if keep(child) {
+			b.Write(original[child.start:child.end])
+		}
+	}
+	b.WriteString(extra)
+	b.Write(original[el.innerEnd:])
+	return []byte(b.String())
+}
+
+func nextRelationshipID(rels []byte) int {
+	maxID := 1
+	root, err := parseXMLTree(rels)
+	if err != nil {
+		return maxID
+	}
+	for _, rel := range root.findAll("Relationship") {
+		id := rel.attr("Id")
+		if !strings.HasPrefix(id, "rId") {
+			continue
+		}
+		n := 0
+		for _, c := range id[len("rId"):] {
+			if c < '0' || c > '9' {
+				n = 0
+				break
+			}
+			n = n*10 + int(c-'0')
+		}
+		if n >= maxID {
+			maxID = n + 1
+		}
+	}
+	return maxID
+}
+
+func isGeneratedSlidePart(name string) bool {
+	name = filepath.ToSlash(name)
+	if strings.HasPrefix(name, "ppt/slides/_rels/") {
+		base := filepath.Base(name)
+		if strings.HasPrefix(base, "slide") && strings.HasSuffix(base, ".xml.rels") {
+			return isSlidePartName(strings.TrimSuffix(base, ".rels"))
+		}
+		return false
+	}
+	if strings.Count(name, "/") == 2 && strings.HasPrefix(name, "ppt/slides/") {
+		return isSlidePartName(name)
+	}
+	return false
+}
+
+// duplicateSharedCharts gives each later output page its own chart file.
+// The first page that references a chart keeps the original part and the
+// original relationship bytes. A later page that would reuse that part gets
+// a deep copy. Image and media targets are not retargeted. When nothing is
+// duplicated the original slice is returned unchanged.
+func duplicateSharedCharts(files map[string][]byte, rels []byte, claimed map[string]bool) []byte {
+	if len(rels) == 0 || !bytes.Contains(rels, []byte("chart")) {
+		return rels
+	}
+	root, err := documentElement(rels)
+	if err != nil || root.local != "Relationships" {
+		return rels
+	}
+	var parts []string
+	targets := map[string][]string{}
+	for _, rel := range root.findAll("Relationship") {
+		part, raw, ok := slideChartPart(rel, files)
+		if !ok {
+			continue
+		}
+		if _, seen := targets[part]; !seen {
+			parts = append(parts, part)
+		}
+		targets[part] = appendUnique(targets[part], raw)
+	}
+	out := rels
+	changed := false
+	for _, part := range parts {
+		if !claimed[part] {
+			claimed[part] = true
+			continue
+		}
+		dest, ok := duplicateChartPart(files, part)
+		if !ok {
+			continue
+		}
+		newTarget := relativeZipTarget("ppt/slides", dest)
+		for _, raw := range targets[part] {
+			next := replaceExactTarget(out, raw, newTarget)
+			if !bytes.Equal(next, out) {
+				out = next
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return rels
+	}
+	return out
+}
+
+func slideChartPart(rel *xElem, files map[string][]byte) (part, raw string, ok bool) {
+	if rel == nil || strings.EqualFold(rel.attr("TargetMode"), "External") {
+		return "", "", false
+	}
+	if !isChartRelType(rel.attr("Type")) {
+		return "", "", false
+	}
+	raw = rel.attr("Target")
+	part = resolvePart("ppt/slides", raw)
+	if !isChartPackagePart(part) {
+		return "", "", false
+	}
+	if _, exists := files[part]; !exists {
+		return "", "", false
+	}
+	return part, raw, true
+}
+
+func isChartRelType(typ string) bool {
+	typ = strings.TrimSpace(typ)
+	return strings.HasSuffix(typ, "/chart") || strings.HasSuffix(typ, "/chartEx")
+}
+
+func isChartPackagePart(name string) bool {
+	name = filepath.ToSlash(name)
+	if path.Dir(name) != "ppt/charts" {
+		return false
+	}
+	_, _, ok := splitChartBase(path.Base(name))
+	return ok
+}
+
+func splitChartBase(base string) (prefix string, n int, ok bool) {
+	if !strings.HasSuffix(base, ".xml") {
+		return "", 0, false
+	}
+	stem := strings.TrimSuffix(base, ".xml")
+	switch {
+	case strings.HasPrefix(stem, "chartEx"):
+		prefix = "chartEx"
+	case strings.HasPrefix(stem, "chart"):
+		prefix = "chart"
+	default:
+		return "", 0, false
+	}
+	digits := stem[len(prefix):]
+	if digits == "" || !allDigits(digits) {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return "", 0, false
+	}
+	return prefix, n, true
+}
+
+func allDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func duplicateChartPart(files map[string][]byte, src string) (string, bool) {
+	return copyPackagePart(files, src, 0, map[string]string{})
+}
+
+// copyPackagePart copies src to a new package name. depth caps how far a
+// chart's own relationships (embedding, style, colors) are followed.
+func copyPackagePart(files map[string][]byte, src string, depth int, visited map[string]string) (string, bool) {
+	if dest, ok := visited[src]; ok {
+		return dest, true
+	}
+	body, ok := files[src]
+	if !ok {
+		return "", false
+	}
+	dest := ""
+	if isChartPackagePart(src) {
+		dest = nextChartPart(files, src)
+	} else {
+		dest = nextLoosePart(files, src)
+	}
+	if dest == "" || dest == src {
+		return "", false
+	}
+	if _, exists := files[dest]; exists {
+		return "", false
+	}
+	files[dest] = append([]byte(nil), body...)
+	cloneContentTypeOverride(files, src, dest)
+	visited[src] = dest
+	if depth >= 4 {
+		return dest, true
+	}
+	raw := files[slideRelsName(src)]
+	if len(raw) == 0 {
+		return dest, true
+	}
+	dir := path.Dir(filepath.ToSlash(src))
+	files[slideRelsName(dest)] = rewriteCopiedRels(files, raw, dir, depth+1, visited)
+	return dest, true
+}
+
+func rewriteCopiedRels(files map[string][]byte, rels []byte, dir string, depth int, visited map[string]string) []byte {
+	root, err := documentElement(rels)
+	if err != nil {
+		return append([]byte(nil), rels...)
+	}
+	out := append([]byte(nil), rels...)
+	for _, rel := range root.findAll("Relationship") {
+		if strings.EqualFold(rel.attr("TargetMode"), "External") {
+			continue
+		}
+		if strings.HasSuffix(strings.TrimSpace(rel.attr("Type")), "/image") {
+			continue
+		}
+		raw := rel.attr("Target")
+		part := resolvePart(dir, raw)
+		if part == "" || strings.HasPrefix(part, "ppt/media/") {
+			continue
+		}
+		if _, ok := files[part]; !ok {
+			continue
+		}
+		dest, ok := visited[part]
+		if !ok {
+			dest, ok = copyPackagePart(files, part, depth, visited)
+			if !ok {
+				continue
+			}
+		}
+		out = replaceExactTarget(out, raw, relativeZipTarget(dir, dest))
+	}
+	return out
+}
+
+func nextChartPart(files map[string][]byte, src string) string {
+	prefix, _, ok := splitChartBase(path.Base(src))
+	if !ok {
+		return ""
+	}
+	maxN := 0
+	for name := range files {
+		base := path.Base(filepath.ToSlash(name))
+		p, n, ok := splitChartBase(base)
+		if !ok || p != prefix || n <= maxN {
+			continue
+		}
+		if path.Dir(filepath.ToSlash(name)) != "ppt/charts" {
+			continue
+		}
+		maxN = n
+	}
+	for n := maxN + 1; n < maxN+10000; n++ {
+		name := "ppt/charts/" + prefix + strconv.Itoa(n) + ".xml"
+		if _, exists := files[name]; !exists {
+			return name
+		}
+	}
+	return ""
+}
+
+func nextLoosePart(files map[string][]byte, src string) string {
+	src = filepath.ToSlash(src)
+	dir := path.Dir(src)
+	base := path.Base(src)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	head := stem
+	for len(head) > 0 && head[len(head)-1] >= '0' && head[len(head)-1] <= '9' {
+		head = head[:len(head)-1]
+	}
+	if head == "" {
+		head = stem
+	}
+	for n := 2; n <= 10000; n++ {
+		name := dir + "/" + head + strconv.Itoa(n) + ext
+		if _, exists := files[name]; !exists {
+			return name
+		}
+	}
+	for n := 2; n <= 10000; n++ {
+		name := dir + "/" + stem + "-copy"
+		if n > 2 {
+			name += strconv.Itoa(n)
+		}
+		if _, exists := files[name]; !exists {
+			return name
+		}
+	}
+	return ""
+}
+
+func cloneContentTypeOverride(files map[string][]byte, src, dst string) {
+	raw := files["[Content_Types].xml"]
+	if len(raw) == 0 {
+		return
+	}
+	root, err := documentElement(raw)
+	if err != nil {
+		return
+	}
+	srcName := "/" + strings.TrimPrefix(filepath.ToSlash(src), "/")
+	dstName := "/" + strings.TrimPrefix(filepath.ToSlash(dst), "/")
+	var sample []byte
+	for _, child := range root.children {
+		if child.local != "Override" {
+			continue
+		}
+		switch child.attr("PartName") {
+		case dstName:
+			return
+		case srcName:
+			sample = raw[child.start:child.end]
+		}
+	}
+	if len(sample) == 0 {
+		return
+	}
+	cloned := replacePartName(sample, srcName, dstName)
+	idx := bytes.LastIndex(raw, []byte("</Types>"))
+	if idx < 0 {
+		return
+	}
+	next := make([]byte, 0, len(raw)+len(cloned))
+	next = append(next, raw[:idx]...)
+	next = append(next, cloned...)
+	next = append(next, raw[idx:]...)
+	files["[Content_Types].xml"] = next
+}
+
+func replacePartName(el []byte, srcName, dstName string) []byte {
+	out := bytes.Replace(el, []byte(`PartName="`+srcName+`"`), []byte(`PartName="`+dstName+`"`), 1)
+	return bytes.Replace(out, []byte(`PartName='`+srcName+`'`), []byte(`PartName='`+dstName+`'`), 1)
+}
+
+func replaceExactTarget(rels []byte, oldTarget, newTarget string) []byte {
+	if oldTarget == "" || oldTarget == newTarget {
+		return rels
+	}
+	oldEsc := escapeXMLAttr(oldTarget)
+	newEsc := escapeXMLAttr(newTarget)
+	s := string(rels)
+	s = strings.ReplaceAll(s, `Target="`+oldEsc+`"`, `Target="`+newEsc+`"`)
+	s = strings.ReplaceAll(s, `Target='`+oldEsc+`'`, `Target='`+newEsc+`'`)
+	if s == string(rels) {
+		return rels
+	}
+	return []byte(s)
+}
+
+func escapeXMLAttr(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '&':
+			b.WriteString("&amp;")
+		case '<':
+			b.WriteString("&lt;")
+		case '"':
+			b.WriteString("&quot;")
+		case '\'':
+			b.WriteString("&apos;")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func relativeZipTarget(fromDir, toPart string) string {
+	fromDir = strings.Trim(filepath.ToSlash(fromDir), "/")
+	toPart = strings.Trim(filepath.ToSlash(toPart), "/")
+	var fromParts []string
+	if fromDir != "" {
+		fromParts = strings.Split(fromDir, "/")
+	}
+	toParts := strings.Split(toPart, "/")
+	i := 0
+	for i < len(fromParts) && i < len(toParts)-1 && fromParts[i] == toParts[i] {
+		i++
+	}
+	var b strings.Builder
+	for n := i; n < len(fromParts); n++ {
+		if b.Len() > 0 {
+			b.WriteByte('/')
+		}
+		b.WriteString("..")
+	}
+	for _, p := range toParts[i:] {
+		if p == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('/')
+		}
+		b.WriteString(p)
+	}
+	if b.Len() == 0 {
+		return path.Base(toPart)
+	}
+	return b.String()
+}
+
+func appendUnique(dst []string, v string) []string {
+	for _, s := range dst {
+		if s == v {
+			return dst
+		}
+	}
+	return append(dst, v)
+}
+
+func writeZipFile(path string, files map[string][]byte) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	tmp := path + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	zw := zip.NewWriter(f)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		w, err := zw.Create(name)
+		if err != nil {
+			_ = zw.Close()
+			_ = f.Close()
+			return err
+		}
+		if _, err := w.Write(files[name]); err != nil {
+			_ = zw.Close()
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}

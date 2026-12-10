@@ -266,7 +266,7 @@ func attachLivePPTStyles(def *ExpertDefinition) *ExpertDefinition {
 	if i := strings.Index(cp.SystemPrompt, marker); i >= 0 {
 		cp.SystemPrompt = cp.SystemPrompt[:i]
 	}
-	cp.SystemPrompt += marker + pptx.FormatDeckStyleCatalog() + "\ntheme 填上面的 id 或名称。自定义风格与内置风格一样可用，并且要走 office 的 write_pptx。\n"
+	cp.SystemPrompt += marker + pptx.FormatDeckStyleCatalog() + "\ntheme 填上面的 id 或名称。自定义风格与内置风格一样可用，并且要走 office 的 write_pptx。导入模板的 id 由已存文件填字，不要交给 pptx-gen。\n"
 	return &cp
 }
 

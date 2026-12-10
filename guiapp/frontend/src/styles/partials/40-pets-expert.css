@@ -2085,9 +2085,17 @@ button.knowledge-chip:disabled {
 
 .pet-preview-stage[data-motion="off"] .pet-preview-avatar,
 .pet-preview-stage[data-motion="off"] .pet-preview-face,
-.pet-preview-stage[data-motion="off"] .pet-preview-motion-mark {
+.pet-preview-stage[data-motion="off"] .pet-preview-motion-mark,
+.pet-preview-stage[data-reel="live"] .pet-preview-avatar,
+.pet-preview-stage[data-reel="live"] .pet-preview-face,
+.pet-preview-stage[data-reel="live"] .pet-preview-motion-mark {
     animation: none;
 }
+
+.pet-preview-stage[data-reel="live"] .pet-preview-motion-mark {
+    display: none;
+}
+
 
 @media (prefers-reduced-motion: reduce) {
     .pet-preview-avatar,

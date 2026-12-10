@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Onboarding wizard (首次运行设置) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* #App 只作主题令牌载体；向导是全屏 portal，底下的 obp-stage 只提供
+         一个虚化的应用背景，让遮罩后面的层次可见。 */
+      .obp-stage { position: fixed; inset: 0; display: grid; place-items: center; gap: 16px; }
+      .obp-hint { position: fixed; left: 16px; bottom: 12px; font-size: 12px; color: var(--theme-text-muted, #5b6b80); z-index: 1; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    var r = ev && (ev.error || ev.message);
+    window.__MACLAW_LAST_ERROR = 'error: ' + String((r && (r.message || r)) || r);
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason;
+    try { window.__MACLAW_LAST_ERROR = 'rejection: ' + String((r && (r.stack || r.message || r)) || r); }
+    catch (e) { window.__MACLAW_LAST_ERROR = 'rejection: (unstringifiable)'; }
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/onboardingPreview.tsx" type="module"></script>
+</body>
+</html>

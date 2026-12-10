@@ -23,6 +23,8 @@ var pptStyleStoreMu sync.Mutex
 
 const pptStyleGenerateTimeout = 60 * time.Second
 
+const pptStyleSourceDir = "ppt_style_sources"
+
 // PPTStyleCard is one style in the settings gallery, with a cover preview.
 type PPTStyleCard struct {
 	ID         string   `json:"id"`
@@ -34,8 +36,16 @@ type PPTStyleCard struct {
 	PreviewURL string   `json:"preview_url"`
 }
 
+type pptStyleImport struct {
+	SourceFile string               `json:"source_file"`
+	SourceName string               `json:"source_name,omitempty"`
+	SlideCount int                  `json:"slide_count"`
+	Slots      pptx.ImportedSlotMap `json:"slots"`
+}
+
 type pptStyleFile struct {
-	Styles []pptx.CustomStyle `json:"styles"`
+	Styles  []pptx.CustomStyle        `json:"styles"`
+	Imports map[string]pptStyleImport `json:"imports,omitempty"`
 }
 
 func (a *App) pptStylePath() string {
@@ -61,11 +71,49 @@ func (a *App) reloadPPTStyles() error {
 }
 
 func (a *App) reloadPPTStylesUnlocked() error {
-	styles, err := readPPTStyleFile(a.pptStylePath())
+	file, err := readPPTStyleFile(a.pptStylePath())
 	if err != nil {
 		return err
 	}
-	return pptx.SetCustomStyles(usableCustomStyles(styles))
+	usable := usableCustomStyles(file.Styles)
+	if err := pptx.SetCustomStyles(usable); err != nil {
+		return err
+	}
+	return pptx.SetImportedDecks(a.importedDecksFrom(usable, file.Imports))
+}
+
+// importedDecksFrom keeps an import only when its style record still validates.
+// A missing source file stays registered so a later write fails instead of
+// painting a motif cover.
+func (a *App) importedDecksFrom(styles []pptx.CustomStyle, imports map[string]pptStyleImport) []pptx.ImportedDeck {
+	ok := map[string]bool{}
+	for _, style := range styles {
+		ok[strings.ToLower(style.ID)] = true
+	}
+	out := make([]pptx.ImportedDeck, 0, len(imports))
+	for id, imp := range imports {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if !ok[id] {
+			continue
+		}
+		full, _ := a.pptStyleSourceInside(imp.SourceFile)
+		out = append(out, pptx.ImportedDeck{ID: id, MasterPath: full, Slots: imp.Slots})
+	}
+	return out
+}
+
+func (a *App) pptStyleSourceInside(rel string) (string, bool) {
+	rel = filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel)))
+	if rel == "." || rel == "" || filepath.IsAbs(rel) {
+		return "", false
+	}
+	full := filepath.Join(a.GetDataDir(), rel)
+	root := filepath.Join(a.GetDataDir(), pptStyleSourceDir)
+	relTo, err := filepath.Rel(root, full)
+	if err != nil || relTo == ".." || strings.HasPrefix(relTo, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return full, true
 }
 
 // usableCustomStyles drops records that no longer validate so one bad palette
@@ -85,26 +133,26 @@ func usableCustomStyles(styles []pptx.CustomStyle) []pptx.CustomStyle {
 	return out
 }
 
-func readPPTStyleFile(path string) ([]pptx.CustomStyle, error) {
+func readPPTStyleFile(path string) (pptStyleFile, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return pptStyleFile{}, nil
 		}
-		return nil, err
+		return pptStyleFile{}, err
 	}
 	var file pptStyleFile
 	if err := json.Unmarshal(body, &file); err != nil {
-		return nil, err
+		return pptStyleFile{}, err
 	}
-	return file.Styles, nil
+	return file, nil
 }
 
-func writePPTStyleFile(path string, styles []pptx.CustomStyle) error {
+func writePPTStyleFile(path string, file pptStyleFile) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	body, err := json.MarshalIndent(pptStyleFile{Styles: styles}, "", "  ")
+	body, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -124,7 +172,32 @@ func writePPTStyleFile(path string, styles []pptx.CustomStyle) error {
 		return err
 	}
 	_ = os.Remove(backup)
+	cleanOrphanPPTStyleSources(filepath.Dir(path), file.Imports)
 	return nil
+}
+
+func cleanOrphanPPTStyleSources(dataDir string, imports map[string]pptStyleImport) {
+	dir := filepath.Join(dataDir, pptStyleSourceDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keep := map[string]bool{}
+	for _, imp := range imports {
+		keep[filepath.Base(filepath.FromSlash(imp.SourceFile))] = true
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") || keep[name] {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		rel, err := filepath.Rel(dir, full)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		_ = os.Remove(full)
+	}
 }
 
 // ListPPTStyleChoices returns style ids, labels, and keywords without rendering previews.
@@ -159,6 +232,9 @@ func (a *App) ListPPTStyles() ([]PPTStyleCard, error) {
 }
 
 func (a *App) ensurePPTStylePreview(id, lang string) (string, error) {
+	if _, imported := pptx.LookupImportedDeck(id); imported {
+		return a.ensureImportedPPTStylePreview(id)
+	}
 	path := a.pptStylePreviewPath(id, lang)
 	body, err := os.ReadFile(path)
 	if err != nil || !validPreviewPNG(body) {
@@ -171,6 +247,57 @@ func (a *App) ensurePPTStylePreview(id, lang string) (string, error) {
 		}
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(body), nil
+}
+
+// ensureImportedPPTStylePreview rasters slide 1 of the stored file. The same
+// PNG is written for every language cache. A raster failure is not replaced
+// with a motif cover.
+func (a *App) ensureImportedPPTStylePreview(id string) (string, error) {
+	path := a.pptStylePreviewPath(id, "zh-Hans")
+	body, err := os.ReadFile(path)
+	if err != nil || !validPreviewPNG(body) {
+		deck, ok := pptx.LookupImportedDeck(id)
+		if !ok || strings.TrimSpace(deck.MasterPath) == "" {
+			return "", fmt.Errorf("预览暂不可用")
+		}
+		body, err = renderImportedCover(a.GetDataDir(), deck.MasterPath)
+		if err != nil {
+			return "", err
+		}
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr == nil {
+			for _, lang := range []string{"zh-Hans", "zh-Hant", "en"} {
+				_ = os.WriteFile(a.pptStylePreviewPath(id, lang), body, 0o644)
+			}
+		}
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(body), nil
+}
+
+func renderImportedCover(dataDir, master string) ([]byte, error) {
+	dir, err := os.MkdirTemp(dataDir, "ppt-import-preview-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	result, err := pptx.RenderPreview(master, pptx.PreviewOptions{
+		OutputDir:   dir,
+		SlideOffset: 0,
+		MaxSlides:   1,
+		Width:       480,
+		Format:      "png",
+		Draft:       false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || len(result.Images) == 0 {
+		return nil, fmt.Errorf("预览暂不可用")
+	}
+	body, err := os.ReadFile(result.Images[0])
+	if err != nil || !validPreviewPNG(body) {
+		return nil, fmt.Errorf("预览暂不可用")
+	}
+	return body, nil
 }
 
 func validPreviewPNG(body []byte) bool {
@@ -206,11 +333,11 @@ func (a *App) GeneratePPTStyle(request, lang string) (PPTStyleCard, error) {
 func (a *App) storeGeneratedPPTStyle(style pptx.CustomStyle) (pptx.CustomStyle, error) {
 	pptStyleStoreMu.Lock()
 	defer pptStyleStoreMu.Unlock()
-	existing, err := readPPTStyleFile(a.pptStylePath())
+	file, err := readPPTStyleFile(a.pptStylePath())
 	if err != nil {
 		return pptx.CustomStyle{}, err
 	}
-	merged, style, err := mergeGeneratedStyle(existing, style)
+	merged, style, err := mergeGeneratedStyle(file.Styles, style)
 	if err != nil {
 		return pptx.CustomStyle{}, err
 	}
@@ -218,7 +345,8 @@ func (a *App) storeGeneratedPPTStyle(style pptx.CustomStyle) (pptx.CustomStyle, 
 		_ = a.reloadPPTStylesUnlocked()
 		return pptx.CustomStyle{}, err
 	}
-	if err := writePPTStyleFile(a.pptStylePath(), merged); err != nil {
+	file.Styles = merged
+	if err := writePPTStyleFile(a.pptStylePath(), file); err != nil {
 		_ = a.reloadPPTStylesUnlocked()
 		return pptx.CustomStyle{}, err
 	}
@@ -240,13 +368,13 @@ func (a *App) DeletePPTStyle(id string) error {
 			return fmt.Errorf("内置风格不能删除")
 		}
 	}
-	existing, err := readPPTStyleFile(a.pptStylePath())
+	file, err := readPPTStyleFile(a.pptStylePath())
 	if err != nil {
 		return err
 	}
-	next := make([]pptx.CustomStyle, 0, len(existing))
+	next := make([]pptx.CustomStyle, 0, len(file.Styles))
 	found := false
-	for _, style := range usableCustomStyles(existing) {
+	for _, style := range usableCustomStyles(file.Styles) {
 		if strings.EqualFold(style.ID, id) {
 			found = true
 			continue
@@ -256,8 +384,13 @@ func (a *App) DeletePPTStyle(id string) error {
 	if !found {
 		return fmt.Errorf("没有这套自定义风格")
 	}
-	if err := writePPTStyleFile(a.pptStylePath(), next); err != nil {
+	source := dropPPTStyleImport(file.Imports, id)
+	file.Styles = next
+	if err := writePPTStyleFile(a.pptStylePath(), file); err != nil {
 		return err
+	}
+	if full, ok := a.pptStyleSourceInside(source); ok {
+		_ = os.Remove(full)
 	}
 	a.removePPTStylePreviews(id)
 	invalidateExpertDefCache("builtin-pptx-maker")

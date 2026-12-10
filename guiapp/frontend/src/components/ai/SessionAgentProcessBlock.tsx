@@ -85,6 +85,7 @@ export function SessionAgentProcessBlock({
     liveObject,
     liveCallId,
     liveNode,
+    liveThinking,
     settled,
     renderGoal,
     renderText,
@@ -107,6 +108,8 @@ export function SessionAgentProcessBlock({
     liveCallId?: string;
     /** The live strip: the call that runs now. */
     liveNode?: React.ReactNode;
+    /** The host says the model is thinking right now. It outranks the label comparison. */
+    liveThinking?: boolean;
     /** The turn finished: its text is the answer, not a goal. */
     settled: boolean;
     /** Paints the goal line: inline markdown, so it stays one row. */
@@ -182,7 +185,7 @@ export function SessionAgentProcessBlock({
         : "";
     // A thought is live only while the model is thinking. A call that runs
     // now belongs to the live strip, not to the thought above it.
-    const thoughtLive = live && activity === thinkingLabel;
+    const thoughtLive = live && (liveThinking ?? activity === thinkingLabel);
     // The live strip shows the call that runs now; the rows are the others.
     const rows = sessionProcessCallRows(calls, lang, liveCallId);
     // The count on the closing line names the rows above it: the thought

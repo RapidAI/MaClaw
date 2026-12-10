@@ -4147,7 +4147,7 @@
     font-size: 12px;
     font-weight: 600;
     line-height: 1.7;
-} /*
+}
 .caps-process-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; border-radius: var(--radius-sm); font-size: 13px; line-height: 28px; color: var(--theme-text-primary, #24364e); list-style: none; }
 /* A session turn reports its tools as styled rows; the tool name keeps its
    own muted column so the operand stays readable. */

@@ -1801,6 +1801,8 @@ export function renderMessage(
     taskRunning = false,
     /** Paper expert: export the sources beside the PDF as one zip. */
     latexSourceBundle = false,
+    /** The host says the model is thinking right now, whatever its label reads. */
+    liveIsThinking?: boolean,
 ): React.ReactNode {
     if (msg.kind === "chatTask" && msg.chatTask) {
         return <ChatTaskCard key={msg.id} task={msg.chatTask} theme={t} lang={lang} />;
@@ -2113,6 +2115,9 @@ export function renderMessage(
                                 liveObject={liveReasoningObject}
                                 liveCallId={liveTool?.id}
                                 liveNode={liveTool ? <AssistantToolFlipTicker call={liveTool} theme={t} /> : null}
+                                // The host says the model is thinking; the block must
+                                // not reverse-engineer that from a localized label.
+                                liveThinking={liveIsThinking}
                                 settled={taskSettled}
                                 renderGoal={(text) => renderInlineMarkdown(text, t, true)}
                                 renderText={(text) => (incrementalContentRenderer && !taskSettled

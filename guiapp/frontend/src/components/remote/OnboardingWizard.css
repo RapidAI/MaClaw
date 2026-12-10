@@ -1,0 +1,479 @@
+/* OnboardingWizard — first-run setup wizard overlay.
+   Every color rides the --theme-* / --mc-btn-* / --shadow-* / --radius-*
+   token system so the wizard reads as the same product as the main
+   workbench in every light/dark scheme (the portal root carries the
+   data-ai-theme attributes copied from #App, so the [data-ai-theme] token
+   blocks apply inside it).
+   Buttons deliberately reuse the house pale-fill button language defined
+   in 00-tokens.css (--mc-btn-primary-*) instead of solid accent fills.
+   The onb- classes own the interactive states (hover / focus-visible /
+   disabled) that inline styles cannot express; inline styles at the call
+   sites only keep layout overrides (width / padding / font-size).
+   Class names avoid the words "primary" / "muted" / "chip": the mc-* app
+   chrome styles bare substring matches (button[class*='primary'],
+   :where([class*='muted']), [class*='chip']) and would fight the wizard's
+   own tones with !important. */
+
+.onb-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* Same scrim token as the app's other overlays (styles.ts colors.overlay). */
+    background: var(--theme-overlay, rgba(15, 23, 42, 0.48));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20000;
+}
+
+/* ── Wizard shell ── */
+
+.onb-card {
+    background: var(--theme-surface);
+    border-radius: var(--radius-lg, 12px);
+    width: min(520px, calc(100vw - 32px));
+    max-height: 90vh;
+    overflow-y: auto;
+    border: 1px solid var(--theme-border);
+    /* The app's shared modal elevation (00-tokens.css --shadow-xl). */
+    box-shadow: var(--shadow-xl, 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10));
+    display: flex;
+    flex-direction: column;
+}
+
+/* ── Header ── */
+
+.onb-header {
+    background: var(--theme-info-bg, #f3f7fb);
+    padding: 22px 22px 18px;
+    position: relative;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--theme-border);
+    padding-right: 60px; /* keep the title clear of the close button */
+}
+
+.onb-title {
+    margin: 0;
+    color: var(--theme-text-primary);
+    font-size: 1.12rem;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: 0.002em;
+    text-wrap: balance;
+}
+
+.onb-subtitle {
+    margin: 4px 0 0;
+    font-size: 0.78rem;
+    color: var(--theme-text-secondary);
+    line-height: 1.45;
+}
+
+.onb-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-muted);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.onb-close:hover:not(:disabled) {
+    background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface)));
+    color: var(--theme-text-primary);
+}
+
+.onb-close:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+.onb-close:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+
+/* ── Step rail ── */
+
+.onb-stepper {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 18px 22px 10px;
+    flex-shrink: 0;
+}
+
+.onb-step {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 64px;
+    gap: 7px;
+}
+
+.onb-step-dot {
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 0.74rem;
+    font-weight: 700;
+    background: var(--theme-control-well, var(--theme-surface-muted));
+    color: var(--theme-text-muted);
+    border: 1px solid var(--theme-border);
+    transition: background 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
+}
+
+.onb-step-label {
+    font-size: 0.7rem;
+    line-height: 1.3;
+    text-align: center;
+    color: var(--theme-text-muted);
+    font-weight: 400;
+    transition: color 0.2s;
+}
+
+.onb-step[data-state="active"] .onb-step-dot {
+    background: var(--theme-primary);
+    color: var(--theme-on-primary);
+    border-color: var(--theme-primary);
+    box-shadow: 0 0 0 4px var(--theme-primary-soft);
+}
+
+.onb-step[data-state="active"] .onb-step-label {
+    color: var(--theme-primary-strong);
+    font-weight: 600;
+}
+
+.onb-step[data-state="done"] .onb-step-dot {
+    background: var(--theme-success);
+    color: var(--theme-surface);
+    border-color: var(--theme-success);
+}
+
+.onb-step[data-state="done"] .onb-step-label {
+    color: var(--theme-text-secondary);
+}
+
+.onb-step[data-state="skipped"] .onb-step-dot {
+    background: var(--theme-control-well, var(--theme-surface-muted));
+    color: var(--theme-text-muted);
+    border-color: var(--theme-border);
+}
+
+.onb-step-link {
+    flex: 1 1 24px;
+    min-width: 24px;
+    height: 2px;
+    border-radius: 1px;
+    margin: 13px 4px 0; /* aligns with the dot's vertical center */
+    background: var(--theme-border);
+    transition: background 0.2s;
+}
+
+.onb-step-link[data-done="true"] {
+    background: var(--theme-success);
+}
+
+/* ── Step content ── */
+
+.onb-body {
+    padding: 12px 22px 6px;
+    flex: 1;
+    overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    /* Remounts on every step change (keyed wrapper), so this entrance only
+       ever plays on an actual step switch. */
+    .onb-pane {
+        animation: onb-pane-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes onb-pane-in {
+        from {
+            opacity: 0;
+            transform: translateY(5px);
+        }
+
+        to {
+            opacity: 1;
+            transform: none;
+        }
+    }
+}
+
+/* Muted inset panel used by the LLM config form and the SSO model picker. */
+.onb-panel {
+    padding: 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--theme-border-subtle);
+    background: var(--theme-surface-muted);
+}
+
+/* ── Footer navigation ── */
+
+.onb-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 20px 16px;
+    border-top: 1px solid var(--theme-border);
+    flex-shrink: 0;
+}
+
+.onb-counter {
+    font-size: 0.72rem;
+    color: var(--theme-text-muted);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+}
+
+/* ── Buttons ──
+   Tones mirror the exported wizard*ButtonStyle objects. The CTA and
+   success tones reuse the house pale-fill button tokens (--mc-btn-*,
+   00-tokens.css): a tinted panel, a hairline accent border and a
+   tinted-ink label — the same solid-button language as the workbench.
+   Fallbacks keep the wizard legible if the token block ever changes. */
+
+.onb-btn {
+    font-weight: 600;
+    border-radius: var(--radius-md, 8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.onb-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+.onb-btn:disabled {
+    cursor: default;
+}
+
+.onb-btn--cta {
+    background: var(--mc-btn-primary-bg, var(--theme-primary-soft));
+    color: var(--mc-btn-primary-ink, var(--theme-primary-strong));
+    border: 1px solid var(--mc-btn-primary-border, color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border)));
+}
+
+.onb-btn--cta:hover:not(:disabled) {
+    background: var(--mc-btn-primary-bg-hover, color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface)));
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--theme-primary) 16%, transparent);
+}
+
+.onb-btn--cta:active:not(:disabled) {
+    box-shadow: none;
+}
+
+.onb-btn--success {
+    background: var(--mc-btn-success-bg, var(--theme-success-bg));
+    color: var(--mc-btn-success-ink, var(--theme-success));
+    border: 1px solid var(--mc-btn-success-border, color-mix(in srgb, var(--theme-success) 32%, var(--theme-border)));
+    cursor: default;
+}
+
+.onb-btn--blocked {
+    background: var(--theme-control-well, var(--theme-surface-muted));
+    color: var(--theme-text-muted);
+    border: 1px solid var(--theme-border);
+    box-shadow: none;
+    cursor: default;
+}
+
+.onb-btn--ghost {
+    /* Ghost buttons keep the old inline-block sizing: several of them sit in
+       text-align:center parents (WeChat QR refresh) or float alone in the
+       form flow (编辑), so they must shrink-wrap instead of filling. */
+    display: inline-flex;
+    background: transparent;
+    color: var(--theme-text-secondary);
+    border: 1px solid var(--theme-border);
+    font-weight: 500;
+}
+
+.onb-btn--ghost:hover:not(:disabled) {
+    background: var(--theme-info-bg);
+    color: var(--theme-text-primary);
+}
+
+.onb-btn--ghost:active:not(:disabled) {
+    background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface)));
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+    .onb-btn,
+    .onb-close,
+    .onb-pick,
+    .onb-provider,
+    .onb-seg-btn {
+        transition: none;
+    }
+}
+
+/* ── Provider & option selectors ── */
+
+.onb-provider {
+    font-size: 0.78rem;
+    padding: 6px 14px;
+    cursor: pointer;
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md, 8px);
+    font-weight: 400;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.onb-provider:hover:not(.onb-provider--on) {
+    /* The house chip hover: hairline picks up the accent, ink follows.
+       Scoped to the idle state — the hover rule outranks the --on class,
+       and a selected provider must keep its selected ink/border. */
+    border-color: color-mix(in srgb, var(--theme-primary) 35%, var(--theme-border));
+    color: var(--theme-primary-strong);
+}
+
+.onb-provider:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+.onb-provider--on {
+    background: var(--mc-btn-primary-bg, var(--theme-primary-soft));
+    color: var(--mc-btn-primary-ink, var(--theme-primary-strong));
+    border-color: var(--mc-btn-primary-border, color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border)));
+    font-weight: 600;
+}
+
+.onb-provider--on:hover {
+    background: var(--mc-btn-primary-bg-hover, color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface)));
+}
+
+.onb-pick {
+    cursor: pointer;
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-sm, 6px);
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.onb-pick:hover:not(.onb-pick--on) {
+    border-color: color-mix(in srgb, var(--theme-primary) 35%, var(--theme-border));
+    color: var(--theme-primary-strong);
+}
+
+.onb-pick:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+.onb-pick--on {
+    background: var(--mc-btn-primary-bg, var(--theme-primary-soft));
+    color: var(--mc-btn-primary-ink, var(--theme-primary-strong));
+    border-color: var(--mc-btn-primary-border, color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border)));
+    font-weight: 600;
+}
+
+/* ── Segmented mode toggle (online / offline) ──
+   The buttons sit inside an overflow-hidden group, so the focus ring is inset
+   and the hover wash only applies to the unpressed side. */
+
+.onb-seg-btn {
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.onb-seg-btn:hover:not([aria-pressed="true"]) {
+    background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 15%, var(--theme-surface)));
+}
+
+.onb-seg-btn:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--theme-primary-soft);
+}
+
+/* ── Inputs ── */
+
+.onb-overlay input:focus-visible {
+    outline: none;
+    border-color: color-mix(in srgb, var(--theme-primary) 55%, var(--theme-border));
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+.onb-overlay input:read-only:focus-visible {
+    border-color: var(--theme-border);
+    box-shadow: none;
+}
+
+/* ── Registration toast ── */
+
+.onb-toast {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: var(--theme-surface);
+    border-radius: var(--radius-lg, 12px);
+    box-shadow: var(--shadow-lg, 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06));
+    border: 1px solid var(--theme-border);
+}
+
+.onb-toast-icon {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    margin-top: 1px;
+}
+
+.onb-toast-icon--success {
+    background: var(--theme-success-bg);
+    color: var(--theme-success);
+}
+
+.onb-toast-icon--warning {
+    background: var(--theme-info-bg);
+    color: var(--theme-primary-strong);
+}
+
+.onb-toast-icon--error {
+    background: var(--theme-danger-bg);
+    color: var(--theme-danger);
+}
+
+.onb-toast-title {
+    color: var(--theme-text-primary);
+    font-size: 0.82rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.onb-toast-detail {
+    margin-top: 2px;
+    color: var(--theme-text-secondary);
+    font-size: 0.74rem;
+    font-weight: 500;
+    line-height: 1.45;
+}

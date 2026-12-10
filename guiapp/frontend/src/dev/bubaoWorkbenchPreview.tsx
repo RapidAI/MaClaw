@@ -43,9 +43,10 @@ const previewFontSize = Number(new URLSearchParams(window.location.search).get('
 // ?maximized=1 previews the □ control's restore state (还原窗口 + pressed)。
 // 预览没有真窗口，最大化/隐藏回调只是占位：隐藏弹提示，最大化翻转本地状态。
 const previewMaximized = new URLSearchParams(window.location.search).get('maximized') === '1'
-// ?pet=ragdoll shows the title stroll. The default stays penguin so the
+// ?pet=ragdoll shows the baked title reel. The default stays penguin so the
 // working-state swap (penguin at rest, ragdoll while a task is pending) is
-// still what this page opens on.
+// still what this page opens on. Motion is forced on: this page exists to
+// show the stroll, and the display's reduced-motion flag is not the switch.
 const previewPet = new URLSearchParams(window.location.search).get('pet') || 'penguin'
 
 
@@ -293,6 +294,24 @@ function Preview() {
                             mode: 'coding_dev',
                             class: 'schedule',
                         },
+                        {
+                            title: '把「报表工具」的 README 补齐',
+                            why: '它有产出但没有说明，回头自己都要翻半天',
+                            prompt: '在「报表工具」这个项目里，按现在的产出整理一份 README。',
+                            project_path: 'D:/work/report',
+                            project_name: '报表工具',
+                            mode: 'coding_dev',
+                            class: 'finish',
+                        },
+                        {
+                            title: '收掉冷了很久的「旧站点」',
+                            why: '它 20 天没动过了，一直没人接着管',
+                            prompt: '把「旧站点」里没做完的事列出来，能收尾的直接收尾。',
+                            project_path: 'D:/work/legacy',
+                            project_name: '旧站点',
+                            mode: 'coding_dev',
+                            class: 'closeout',
+                        },
                     ],
                 })
             }
@@ -350,7 +369,7 @@ function Preview() {
                             lang={previewLang}
                             underlyingTabId={keptTask.project_path}
                             tasks={resumeCatalog}
-                            savedPet={{ skin: previewPet, enabled: false }}
+                            savedPet={{ skin: previewPet, enabled: false, motionEnabled: true }}
                             chatFontSize={previewFontSize}
                             theme={previewTheme === 'dark' ? darkTheme : overlayTheme}
                             onHideWindow={() => { window.alert('preview: WindowHide()') }}

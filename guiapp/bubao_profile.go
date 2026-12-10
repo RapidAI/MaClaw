@@ -1493,10 +1493,8 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		// 没有建议就不盖掉上一张卡。
 		return nil, nil
 	}
-	previousCalls := 0
-	if existing != nil {
-		previousCalls = existing.ModelCalls
-	}
+	// 次数跟着键走。键里有日期，新的一天不继承昨天已经用完的名额。
+	previousCalls := bubaoProfileCarriedModelCalls(existing, key)
 	briefing := BubaoProfileBriefing{
 		Key:         key,
 		TextVersion: bubaoProfileTextVersion,
@@ -1527,8 +1525,8 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 // bubaoProfileSpentState reads the transcript for what the operator
 // already did with this card.
 //
-// 「已经接下」是用户做过的决定，存档是这件事的记录。卡自己也得知道 ——
-// 否则重启之后同一张卡又摆出来，同一条建议能被点两次，一张卡开出两件活。
+// 带回的是目录名单：接下过的目录仍锁着，别的目录和还没写过的自写仍能接。
+// 没有目录名单、也没标过自写的旧整卡才整张作废。
 func (a *App) bubaoProfileSpentState(key string, day string) bubaoProfileSpent {
 	if a == nil || strings.TrimSpace(key) == "" {
 		return bubaoProfileSpent{}

@@ -218,6 +218,10 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             : localizeText(lang, "Thinking on the other computer…", "对方正在思考…", "對方正在思考…")) : undefined,
                         undefined,
                         streaming,
+                        // The mirrored label says where the model thinks, not that
+                        // it thinks — the block needs the fact, not the wording.
+                        undefined,
+                        liveThinking,
                     )}
                 </Fragment>
             );

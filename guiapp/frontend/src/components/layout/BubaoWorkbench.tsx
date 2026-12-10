@@ -1048,11 +1048,10 @@ export function BubaoWorkbench({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 云端实例（以及远端机器任务）开在共享的远端面上，不会激活助手页签：
-    // 上面的 activeTabKey 让位规则对它们不触发，从任务列表点一条云端行，
-    // 会话就开在盖子底下 —— 用户看到的是「点了没反应」。打开这类会话的手势
-    // 会先调 dismissBubaoCover；这里绑定退场，走 requestClose，宠物工作中
-    // 状态与关闭按钮/页签切换完全同一条路。
+    // 启动默认那一顶不跟页签身份走，云端/远端会话又不换页签：用户点开的
+    // 会话会停在盖子底下。那些手势（任务行、已经开着的任务、数字员工、
+    // 历史会话、专家、项目页签、云端/远端）先调 dismissBubaoCover；这里把
+    // 退场绑到 requestClose，宠物工作中状态与关闭按钮/页签切换同一条路。
     useEffect(() => {
         bindBubaoCoverDismiss(() => requestClose());
         return () => bindBubaoCoverDismiss(null);
@@ -2226,7 +2225,11 @@ export function BubaoWorkbench({
      * 建议带着自己的交待，不该再被读成问句），workingDir 是活儿要落在
      * 哪个项目里，local 是「就跑在本机这个项目里，别再问放云端还是本机」。
      * onStart 在这一轮真的开出去的那一刻叫一次（被前面的门退回来就不叫），
-     * 调用方用它把「已经接下」记在正确的时刻。
+     * 调用方用它把「已经接下」记在正确的时刻。输入框标着「给某件在跑的活
+     * 补充」时，没点名种类的句子走补充、不开新任务，那一次也不叫 onStart。
+     * 点名了种类的这一轮（画像卡上的建议）是卡自己的交待，不是输入框的
+     * 下一句：不走补充，也不回答、不清掉「交给哪个 MBot / 哪台电脑」，
+     * 也不带走、不擦掉输入框里的草稿和附件。
      */
     async function sendText(
         text: string,
@@ -2234,7 +2237,10 @@ export function BubaoWorkbench({
         opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void },
     ) {
         if (pendingRef.current || busyRef.current) return;
-        if (pendingRouteRef.current) {
+        // 点名了种类的这一轮是卡上自己的交待。它不拿去回答还开着的
+        // 「交给哪个 MBot / 哪台电脑」，也不把那一问清掉。
+        const preset = !!opts?.kind;
+        if (!preset && pendingRouteRef.current) {
             const pending = pendingRouteRef.current;
             try {
                 if (await resolvePendingRoute(pending.plan, pending.files, text)) {
@@ -2253,16 +2259,18 @@ export function BubaoWorkbench({
             }
             pendingRouteRef.current = null;
         }
-        // 语音轮只带它自己那句话：输入框里的草稿和附件属于下一次打字发送
-        // （DesktopBotWorkspace.send(preset) 同款契约 —— preset 不清字段）。
-        const files = voice ? [] : attached.slice();
+        // 语音轮、以及点名了种类的这一轮，只带自己那句话：输入框里的草稿
+        // 和附件属于下一次打字发送（DesktopBotWorkspace.send(preset) 同款
+        // 契约 —— preset 不清字段）。
+        const files = (voice || preset) ? [] : attached.slice();
         if (!text.trim() && files.length === 0) return;
-        // 过了前面那几道门，这一轮真的要开出去了。
-        opts?.onStart?.();
-        // 这一句是补充给某件在跑的活的：不走意图分析，直接递过去。
+        // 补充条是输入框下一句的去处。调用方已经点名了这一轮是什么
+        // （画像卡上的建议就是交待，要新建任务），那一句不进补充。
+        // 记「已经接下」放在这道岔路之后：被补进去的句子没有开出新任务，
+        // 不能先把目录记上。
         // 意图分析会把「顺便把海报也做出来」读成一句新活 —— 那正是
         // 2026-12-08「问句被当新活开出来」那类事故的同一形状。
-        if (supplementTarget) {
+        if (supplementTarget && !opts?.kind) {
             const target = supplementTarget;
             setSupplementTarget(null);
             if (!voice) {
@@ -2278,6 +2286,8 @@ export function BubaoWorkbench({
             resetHistoryBrowsing();
             return;
         }
+        // 过了前面那几道门，这一轮真的要开出去了。
+        opts?.onStart?.();
         busyRef.current = true;
         const turn = ++turnSeqRef.current;
         const resumeTargets = resumeUtterance(text)
@@ -2349,7 +2359,7 @@ export function BubaoWorkbench({
         } else if (listTurn) {
             void refreshListReply(replyId, text);
         }
-        if (!voice) {
+        if (!voice && !preset) {
             setDraft("");
             setAttached([]);
         }

@@ -7,6 +7,13 @@
 // - TSX inline style attributes (style={{ ... }}) must not exceed the
 //   baseline (4064 as of the Phase C inventory). Migrations to classes only
 //   decrease this number.
+// - CSS comments must stay balanced AND inert. Comments do not nest: one
+//   stray unclosed `/*` comments out every rule up to the NEXT `*/`
+//   silently (2026-12-10: `} /*` after the session-goal pill rule ate the
+//   whole .caps-process-row base rule, and the coding trail's 思考过程
+//   rows collapsed into the UA `summary { display: list-item }` layout).
+//   The rules the browser actually keeps come from the comment-stripped
+//   sheet, so that is the sheet this check reads.
 // Refresh a baseline intentionally (after review) by editing the constants.
 
 import {readdirSync, readFileSync} from 'node:fs'
@@ -14,6 +21,85 @@ import {join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
+
+// Markers are assembled from pieces so this source cannot terminate its own
+// comment scope by accident (a stray close inside a string literal is
+// inert, but a stray open in source text is not).
+const COMMENT_OPEN = '/' + '*'
+const COMMENT_CLOSE = '*' + '/'
+
+// Walk a stylesheet the way the browser walks it: a comment runs from the
+// opening marker to the next closing marker — or to EOF when that never
+// comes (comments do not nest). Returns the sheet the browser keeps plus
+// every comment span with its offset, and reports an unterminated opening
+// as a hard error.
+function splitComments(css, name) {
+    const issues = []
+    const spans = []
+    let active = ''
+    let i = 0
+    while (i < css.length) {
+        const open = css.indexOf(COMMENT_OPEN, i)
+        if (open === -1) {
+            active += css.slice(i)
+            break
+        }
+        active += css.slice(i, open)
+        const close = css.indexOf(COMMENT_CLOSE, open + COMMENT_OPEN.length)
+        if (close === -1) {
+            issues.push(`${name}: CSS comment near line ${css.slice(0, open).split('\n').length} never closes — every rule after it is commented out`)
+            spans.push({text: css.slice(open + COMMENT_OPEN.length), line: css.slice(0, open).split('\n').length})
+            break
+        }
+        spans.push({text: css.slice(open + COMMENT_OPEN.length, close), line: css.slice(0, open).split('\n').length})
+        i = close + COMMENT_CLOSE.length
+    }
+    return {active, spans, issues}
+}
+
+// True when the exact selector still opens a rule in the active sheet.
+function selectorSurvives(selector, activeSheet) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*')
+    // Anchored to a rule boundary so a longer selector that merely contains
+    // the text (.caps-process-row:hover, summary.caps-process-row) does not
+    // vouch for the bare one; a grouped member is allowed on either side.
+    return new RegExp('(^|[}\\n])\\s*(?:[^{};\\n]*,\\s*)?' + escaped + '\\s*(,|\\{)').test(activeSheet)
+}
+
+// A declaration list with a statement separator — the shape of a real rule,
+// not of a documentation quote like a bare `{ color: inherit }`. The
+// selector has to look like a class/id so bare-glob glosses never trip the
+// survivor check.
+// Known miss, accepted on purpose: a swallowed one-declaration rule without
+// a trailing semicolon (`… { flex: 1 }`) is not flagged. The separator is
+// what tells rules apart from prose — prose that quotes a single
+// declaration is common, and demanding it too would false-positive on
+// future comment wording. Layout rules in this sheet carry several
+// declarations, so the shapes that matter are covered.
+const RULE_IN_COMMENT = new RegExp('(?:^|[^\\w-])([.#][\\w][^{}]*?)\\{([^{}]*;[^{}]*)\\}', 'g')
+
+// Reports comments that disable rules: an unclosed opening kills everything
+// to EOF; a closed span can eat the rules up to a later closing marker, and
+// any rule shape inside it whose exact selector no longer opens a rule in
+// the active sheet is flagged. Documentation quotes of REAL rules keep
+// passing, because their selector is still there.
+function commentSwallowIssues(css, name) {
+    const {active, spans, issues} = splitComments(css, name)
+    for (const span of spans) {
+        RULE_IN_COMMENT.lastIndex = 0
+        let match
+        while ((match = RULE_IN_COMMENT.exec(span.text)) !== null) {
+            const selector = match[1].trim()
+            if (!selectorSurvives(selector, active)) {
+                issues.push(
+                    `${name}: comment near line ${span.line} swallows \`${selector} { … }\` `
+                    + `and that selector opens no rule in the active sheet — restore the rule or reword the comment (drop the braces)`
+                )
+            }
+        }
+    }
+    return issues
+}
 
 // Refreshed 1550 -> 1560 (2026-09-24 review) after the src/styles/ partial
 // split landed: the same work migrated TSX inline styles 4064 -> 3263, and the
@@ -89,6 +175,25 @@ const appCss = readFileSync(join(root, 'src/App.css'), 'utf8')
 const important = countImportant(appCss)
 if (important > IMPORTANT_BASELINE) {
     console.error(`App.css !important count ${important} exceeds baseline ${IMPORTANT_BASELINE}`)
+    process.exit(1)
+}
+
+// Comment-integrity guard, on every manifest partial plus the assembled
+// sheet (the assembled scan also covers the generated theme-scheme blocks).
+// A stray comment open is invisible in review — the rules it eats still sit
+// in the file — so this walks the sheet the way the browser does.
+const commentIssues = []
+const stylesDir = join(root, 'src', 'styles')
+const appCssManifest = JSON.parse(readFileSync(join(stylesDir, 'app-css.manifest.json'), 'utf8'))
+for (const entry of appCssManifest) {
+    if (typeof entry !== 'string') continue
+    for (const issue of commentSwallowIssues(readFileSync(join(stylesDir, entry), 'utf8'), `src/styles/${entry}`)) {
+        commentIssues.push(issue)
+    }
+}
+for (const issue of commentSwallowIssues(appCss, 'src/App.css')) commentIssues.push(issue)
+if (commentIssues.length > 0) {
+    for (const issue of commentIssues) console.error(issue)
     process.exit(1)
 }
 

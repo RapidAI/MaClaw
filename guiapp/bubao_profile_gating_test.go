@@ -241,6 +241,19 @@ func TestBubaoProfileGatingUnchangedDigestDoesNotCallTheModel(t *testing.T) {
 	}
 }
 
+func TestBubaoProfileGatingDigestIgnoresWindowOrder(t *testing.T) {
+	first := BubaoProfileProject{
+		Name: "甲", Path: "D:/a", LastActivity: "2026-12-09T01:00:00Z",
+		HasOutput: true, Tags: []string{"周报"}, Artifacts: []string{"a.pdf"},
+	}
+	second := BubaoProfileProject{
+		Name: "乙", Path: "D:/b", LastActivity: "2026-12-09T12:00:00Z",
+	}
+	if bubaoProfileFactDigest([]BubaoProfileProject{first, second}) != bubaoProfileFactDigest([]BubaoProfileProject{second, first}) {
+		t.Fatal("the same facts in another window order must keep the digest")
+	}
+}
+
 func TestBubaoProfileGatingFourthModelCallDoesNotHappen(t *testing.T) {
 	key := "profile-2026-12-10-abcdef"
 	existing := &bubaoProfileBriefingFile{
@@ -267,6 +280,51 @@ func TestBubaoProfileGatingFourthModelCallDoesNotHappen(t *testing.T) {
 	moved := bubaoProfileDecideRefresh(existing, "profile-2026-12-10-other", "new")
 	if !moved.Call || !moved.ChargeCall || moved.KeepExisting {
 		t.Fatalf("a new project key = %+v, want a charged call", moved)
+	}
+	if bubaoProfileCarriedModelCalls(existing, existing.Key) != 3 {
+		t.Fatal("the same day keeps the count it already spent")
+	}
+	if bubaoProfileNextModelCalls(bubaoProfileCarriedModelCalls(existing, "profile-2026-12-10-other"), "model", moved.ChargeCall) != 1 {
+		t.Fatal("a new project key starts the call count over")
+	}
+}
+
+func TestBubaoProfileGatingANewDayStartsTheCallCountOver(t *testing.T) {
+	yesterday := &bubaoProfileBriefingFile{
+		Key:        "profile-2026-12-09-abcdef",
+		FactDigest: "old",
+		ModelCalls: bubaoProfileModelCallCap,
+		Briefing: BubaoProfileBriefing{
+			Key:         "profile-2026-12-09-abcdef",
+			TextVersion: bubaoProfileTextVersion,
+			Suggestions: []BubaoProfileSuggestion{{Title: "昨天"}},
+		},
+	}
+	today := "profile-2026-12-10-abcdef"
+	decision := bubaoProfileDecideRefresh(yesterday, today, "new")
+	if !decision.Call || !decision.ChargeCall || decision.KeepExisting {
+		t.Fatalf("new day = %+v, want a charged call", decision)
+	}
+	if bubaoProfileCarriedModelCalls(yesterday, today) != 0 {
+		t.Fatal("a new day must not inherit yesterday's call count")
+	}
+	if bubaoProfileNextModelCalls(bubaoProfileCarriedModelCalls(yesterday, today), "model", decision.ChargeCall) != 1 {
+		t.Fatal("the first model answer of a new day is call 1, not call 4")
+	}
+	yesterday.Briefing.TextVersion = "v4"
+	rebuild := bubaoProfileDecideRefresh(yesterday, today, "new")
+	if !rebuild.Call || rebuild.ChargeCall {
+		t.Fatalf("new-day wording rebuild = %+v, want one uncharged call", rebuild)
+	}
+	if bubaoProfileNextModelCalls(bubaoProfileCarriedModelCalls(yesterday, today), "model", rebuild.ChargeCall) != 0 {
+		t.Fatal("a new day's wording rebuild must not keep yesterday's spent count")
+	}
+	sameDay := bubaoProfileDecideRefresh(yesterday, yesterday.Key, "new")
+	if !sameDay.Call || sameDay.ChargeCall {
+		t.Fatalf("same-day wording rebuild = %+v, want one uncharged call", sameDay)
+	}
+	if bubaoProfileNextModelCalls(bubaoProfileCarriedModelCalls(yesterday, yesterday.Key), "model", sameDay.ChargeCall) != bubaoProfileModelCallCap {
+		t.Fatal("the same day's wording rebuild still sees the count already spent")
 	}
 }
 

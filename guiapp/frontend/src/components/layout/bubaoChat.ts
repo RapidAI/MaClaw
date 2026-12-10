@@ -24,7 +24,9 @@ import type { StewardAttachment } from "./bubaoSteward";
 import {
     bubaoProfileBriefingDay,
     bubaoProfileTextVersionRank,
+    bubaoProfileUnionPaths,
     type BubaoProfileBriefing,
+    type BubaoProfileUseMark,
 } from "./bubaoProfile";
 
 /** 汇报气泡带着的那份报告。
@@ -485,11 +487,25 @@ function appendBubaoChatRow(row: BubaoChatMessage): void {
     notify();
 }
 
+/** 两份目录名单是不是同一份。比较时忽略大小写和首尾空白，空名单与没写一样。 */
+function bubaoBriefingPathsEqual(left?: string[], right?: string[]): boolean {
+    const a = bubaoProfileUnionPaths(left);
+    const b = bubaoProfileUnionPaths(right);
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i].toLowerCase() !== b[i].toLowerCase()) return false;
+    }
+    return true;
+}
+
 /** 同一张卡的两份样子对在一起：用过的那一份说了算。
  *
  * 「已经接下 / 先不用了」是用户做过的决定，存档是它的记录。水合期落进来的
  * 那张卡可能还没记上（事件先到、装载后到），存档里那份记得 —— 两边对一
  * 次，卡既不会重复摆，也不会把用过的状态丢掉。
+ *
+ * 目录名单取并集，自写用过一次就留着：后到的那张卡没带这些字段，不能把
+ * 已经记下的抹掉。跳过只在同一张卡的两份之间对。
  *
  * 返回合好的那一份；两边本来就一样时返回 null（没有可写的变化）。
  * 不就地改 target：那张卡是存档里共享的一份，就地改会把别处一起改了。
@@ -501,33 +517,61 @@ function mergeBubaoBriefingSpent(
     if (!target || !source) return null;
     const picked = (source.picked || "").trim();
     const nextPicked = picked && !target.picked ? source.picked : target.picked;
-    const nextSkipped = source.skipped ? true : target.skipped;
-    if (nextPicked === target.picked && nextSkipped === target.skipped) return null;
-    return { ...target, picked: nextPicked, skipped: nextSkipped };
+    // 跳过只在同一张卡的两份之间对。项目变了是另一张卡，跳过不跟着走。
+    const sameCard = (source.key || "").trim() === (target.key || "").trim();
+    const nextSkipped = source.skipped && sameCard ? true : target.skipped;
+    const nextPaths = bubaoProfileUnionPaths(target.picked_paths, source.picked_paths);
+    const nextFree = !!(target.free_text_used || source.free_text_used);
+    if (
+        nextPicked === target.picked &&
+        nextSkipped === target.skipped &&
+        bubaoBriefingPathsEqual(nextPaths, target.picked_paths) &&
+        nextFree === !!target.free_text_used
+    ) {
+        return null;
+    }
+    const next: BubaoProfileBriefing = { ...target, picked: nextPicked, skipped: nextSkipped };
+    if (nextPaths.length > 0) next.picked_paths = nextPaths;
+    else delete next.picked_paths;
+    if (nextFree) next.free_text_used = true;
+    else delete next.free_text_used;
+    return next;
 }
 
 /**
  * 新来的那张卡，把「用过没有」并进去。
  *
- * 用过的状态两边都算：用户接下过哪一件、跳过没有 —— 那是用户做过的决定，
- * 换一张卡不该把它抹掉。
+ * 接下过哪一件，标题跟着走；跳过只留在被跳过的那张卡。换文案是同一个键，
+ * 跳过还在；项目变了是另一张卡，跳过不跟着走。目录名单和自写跟着同一天
+ * 的任何一张卡走：新卡自己没带，也不能把已经记下的抹掉。
  */
 function bubaoBriefingWithSpent(
     base: BubaoProfileBriefing,
     ...spentFrom: (BubaoProfileBriefing | null | undefined)[]
 ): BubaoProfileBriefing {
     let picked = "";
-    let skipped = false;
+    let skipped = !!base.skipped;
+    let freeText = !!base.free_text_used;
+    let paths = bubaoProfileUnionPaths(base.picked_paths);
+    const baseKey = (base.key || "").trim();
     for (const other of spentFrom) {
         if (!other) continue;
         if (!picked) picked = (other.picked || "").trim();
-        skipped = skipped || !!other.skipped;
+        if ((other.key || "").trim() === baseKey) {
+            skipped = skipped || !!other.skipped;
+        }
+        freeText = freeText || !!other.free_text_used;
+        paths = bubaoProfileUnionPaths(paths, other.picked_paths);
     }
     const next: BubaoProfileBriefing = { ...base };
     if (picked) next.picked = picked;
     else delete next.picked;
     if (skipped) next.skipped = true;
     else delete next.skipped;
+    if (paths.length > 0) next.picked_paths = paths;
+    else delete next.picked_paths;
+    if (freeText) next.free_text_used = true;
+    else delete next.free_text_used;
     return next;
 }
 
@@ -804,17 +848,22 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     return row.id;
 }
 
-/** 用户接下了卡上的一件事（或者跳过了）：就地改写这张卡，让它自己记着。
- * 改写落在存档里，重启之后这张卡还是「已经用过了」的样子。 */
-export function markBubaoBriefingUsed(
-    id: number,
-    patch: { picked?: string; skipped?: boolean },
-): boolean {
+/** 用户接下了卡上的一件事（或者跳过了、或者用了自写）：就地改写这张卡。
+ *
+ * 编号记下那个目录，和已经记下的目录取并集。自写是另外一次，记下它不把
+ * 编号名单清掉。只有标题、没有目录、也没标自写，才是旧的整张卡。
+ * 改写落在存档里，重启之后这张卡还记着接下过哪些目录。 */
+export function markBubaoBriefingUsed(id: number, patch: BubaoProfileUseMark): boolean {
     const row = messages.find((item) => item.id === id) || archived.find((item) => item.id === id);
     if (!row?.briefing) return false;
     const briefing: BubaoProfileBriefing = { ...row.briefing };
     if (patch.picked !== undefined) briefing.picked = patch.picked;
     if (patch.skipped !== undefined) briefing.skipped = patch.skipped;
+    const added = bubaoProfileUnionPaths(patch.picked_paths);
+    if (added.length > 0) {
+        briefing.picked_paths = bubaoProfileUnionPaths(briefing.picked_paths, added);
+    }
+    if (patch.free_text_used) briefing.free_text_used = true;
     return updateBubaoChatMessage(id, "", { briefing });
 }
 

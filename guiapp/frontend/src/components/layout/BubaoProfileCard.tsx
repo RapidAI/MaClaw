@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { localizeText } from "../../i18n";
 import {
+    bubaoProfileCardRetired,
+    bubaoProfileFreeTextOpen,
     bubaoProfileHabits,
+    bubaoProfilePathTaken,
+    bubaoProfileProjectId,
     bubaoProfileSummary,
     type BubaoProfileBriefing,
     type BubaoProfileSuggestion,
@@ -10,10 +14,95 @@ import {
 /**
  * 布宝的用户画像卡：程序刚打开时摆在工作台里的一张卡。
  *
- * 形态照 MBot 那张 onboarding 卡（编号选项 + 自己写一句 + 跳过），内容
- * 不一样：上面是布宝读出来的画像，下面是从这份画像里挑出来的几件事，每
- * 一件都写清「为什么是现在」—— 那是它的依据。
+ * 形态是「观察 + 建议」两段：上面是布宝读出来的画像（开场白、项目摘要、
+ * 工作习惯、办事倾向），下面是从这份画像里挑出来的几件事。每一条带一个
+ * 按建议类别挑的小图标（定时 / 接着做 / 收尾 / 看产出 …）和一句
+ * 「为什么是现在」—— 那是它的依据。
  */
+
+/** 卡内小图标：口径与工作台其它内联图标一致（24 视窗、stroke 2、currentColor）。 */
+function ProfileGlyph({ children, size = 14 }: { children: ReactNode; size?: number }) {
+    return (
+        <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            focusable="false"
+        >
+            {children}
+        </svg>
+    );
+}
+
+const profileSparklesIcon = (
+    <>
+        <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .963L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+        <path d="M20 3v4" />
+        <path d="M22 5h-4" />
+        <path d="M4 17v2" />
+        <path d="M5 18H3" />
+    </>
+);
+
+const profileFolderIcon = <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />;
+const profileActivityIcon = <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />;
+const profileLeadIcon = (
+    <>
+        <polyline points="15 10 20 15 15 20" />
+        <path d="M4 4v7a4 4 0 0 0 4 4h12" />
+    </>
+);
+const profileCheckIcon = (
+    <>
+        <circle cx="12" cy="12" r="10" />
+        <path d="m9 12 2 2 4-4" />
+    </>
+);
+const profileGoIcon = <polyline points="9 18 15 12 9 6" />;
+const profileScheduleIcon = (
+    <>
+        <circle cx="12" cy="12" r="10" />
+        <polyline points="12 6 12 12 16 14" />
+    </>
+);
+const profileFinishIcon = (
+    <>
+        <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1-1-4-1-5 2-8 2-4 1-4 1z" />
+        <line x1="4" y1="22" x2="4" y2="15" />
+    </>
+);
+const profileEyeIcon = (
+    <>
+        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+        <circle cx="12" cy="12" r="3" />
+    </>
+);
+const profileZapIcon = <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />;
+
+/** 建议的类别小图标：口径与后端 bubaoProfileClass* 常量一致，认不出就用火花。 */
+function profileSuggestionIcon(suggestion: BubaoProfileSuggestion): ReactNode {
+    switch ((suggestion.class || "").trim()) {
+        case "schedule": // 排成定时任务
+            return profileScheduleIcon;
+        case "finish": // 把没做完的接着做完
+            return profileFinishIcon;
+        case "closeout": // 收尾归档
+            return profileCheckIcon;
+        case "visible-result": // 把已有的成果摆出来
+            return profileEyeIcon;
+        case "recent-visible": // 最近有产出可看
+            return profileFolderIcon;
+        default:
+            return profileZapIcon;
+    }
+}
+
 export function BubaoProfileCard({
     briefing,
     lang,
@@ -31,8 +120,10 @@ export function BubaoProfileCard({
     const summary = bubaoProfileSummary(briefing);
     const habits = bubaoProfileHabits(briefing);
     const tendency = (briefing.profile?.tendency || "").trim();
+    const greeting = (briefing.greeting || "").trim();
     const picked = (briefing.picked || "").trim();
-    const spent = picked !== "" || !!briefing.skipped;
+    const retired = bubaoProfileCardRetired(briefing);
+    const freeTextOpen = bubaoProfileFreeTextOpen(briefing);
     // 今天接下的那件事，标题还是这张卡上的吗？画面变了（项目变了 → 重做
     // 了一张卡）就未必是 —— 指着一张卡上没有的标题说「已经接下」，用户会
     // 以为看错了。这种时候只说「今天已经接下过一件事」。
@@ -41,24 +132,41 @@ export function BubaoProfileCard({
 
     const submitOther = () => {
         const text = typed.trim();
-        if (!text || spent) return;
+        if (!text || !freeTextOpen) return;
         onOther(text);
         setTyped("");
     };
 
     return (
         <div className="bubao-profile-card" data-testid="bubao-profile-card">
-            {briefing.greeting ? (
-                <p className="bubao-profile-card__greeting" data-testid="bubao-profile-greeting">
-                    {briefing.greeting}
-                </p>
-            ) : null}
-            {summary ? (
-                <p className="bubao-profile-card__summary" data-testid="bubao-profile-summary">{summary}</p>
+            {greeting || summary ? (
+                <div className="bubao-profile-card__head">
+                    <span className="bubao-profile-card__badge" aria-hidden="true">
+                        <ProfileGlyph size={15}>{profileSparklesIcon}</ProfileGlyph>
+                    </span>
+                    <div className="bubao-profile-card__head-text">
+                        {greeting ? (
+                            <p className="bubao-profile-card__greeting" data-testid="bubao-profile-greeting">
+                                {greeting}
+                            </p>
+                        ) : null}
+                        {summary ? (
+                            <p className="bubao-profile-card__summary" data-testid="bubao-profile-summary">
+                                <span className="bubao-profile-card__meta-icon" aria-hidden="true">
+                                    <ProfileGlyph size={12}>{profileFolderIcon}</ProfileGlyph>
+                                </span>
+                                <span className="bubao-profile-card__summary-text">{summary}</span>
+                            </p>
+                        ) : null}
+                    </div>
+                </div>
             ) : null}
             {habits.length > 0 ? (
                 <div className="bubao-profile-card__habits" data-testid="bubao-profile-habits">
                     <p className="bubao-profile-card__habits-title">
+                        <span className="bubao-profile-card__habits-icon" aria-hidden="true">
+                            <ProfileGlyph size={13}>{profileActivityIcon}</ProfileGlyph>
+                        </span>
                         {localizeText(lang, "How you work", "你的工作习惯", "你的工作習慣")}
                     </p>
                     <ul className="bubao-profile-card__habit-list">
@@ -76,6 +184,9 @@ export function BubaoProfileCard({
                 </p>
             ) : null}
             <p className="bubao-profile-card__lead">
+                <span className="bubao-profile-card__lead-icon" aria-hidden="true">
+                    <ProfileGlyph size={13}>{profileLeadIcon}</ProfileGlyph>
+                </span>
                 {localizeText(
                     lang,
                     "From that profile, these are the things worth doing next:",
@@ -90,10 +201,15 @@ export function BubaoProfileCard({
                         key={`${index}:${suggestion.title}`}
                         className="bubao-profile-card__item"
                         data-testid="bubao-profile-option"
-                        disabled={spent}
+                        disabled={bubaoProfilePathTaken(
+                            briefing,
+                            bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
+                        )}
                         onClick={() => onPick(suggestion)}
                     >
-                        <span className="bubao-profile-card__num" aria-hidden="true">{index + 1}</span>
+                        <span className="bubao-profile-card__item-icon" aria-hidden="true">
+                            <ProfileGlyph size={14}>{profileSuggestionIcon(suggestion)}</ProfileGlyph>
+                        </span>
                         <span className="bubao-profile-card__body">
                             <span className="bubao-profile-card__title">{suggestion.title}</span>
                             {suggestion.why ? (
@@ -103,11 +219,17 @@ export function BubaoProfileCard({
                                 </span>
                             ) : null}
                         </span>
+                        <span className="bubao-profile-card__go" aria-hidden="true">
+                            <ProfileGlyph size={15}>{profileGoIcon}</ProfileGlyph>
+                        </span>
                     </button>
                 ))}
             </div>
             {picked ? (
                 <p className="bubao-profile-card__done" data-testid="bubao-profile-picked">
+                    <span className="bubao-profile-card__done-icon" aria-hidden="true">
+                        <ProfileGlyph size={13}>{profileCheckIcon}</ProfileGlyph>
+                    </span>
                     {pickedHere
                         ? localizeText(
                               lang,
@@ -124,7 +246,7 @@ export function BubaoProfileCard({
                 </p>
             ) : null}
             {briefing.skipped ? (
-                <p className="bubao-profile-card__done" data-testid="bubao-profile-skipped">
+                <p className="bubao-profile-card__done bubao-profile-card__done--quiet" data-testid="bubao-profile-skipped">
                     {localizeText(
                         lang,
                         "Not now. I will keep watching your projects.",
@@ -140,7 +262,7 @@ export function BubaoProfileCard({
                     value={typed}
                     placeholder={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
                     aria-label={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
-                    disabled={spent}
+                    disabled={!freeTextOpen}
                     onChange={event => setTyped(event.target.value)}
                     onKeyDown={event => {
                         if (event.key === "Enter") {
@@ -153,7 +275,7 @@ export function BubaoProfileCard({
                     type="button"
                     className="bubao-profile-card__skip"
                     data-testid="bubao-profile-skip"
-                    disabled={spent}
+                    disabled={retired}
                     onClick={onSkip}
                 >
                     {localizeText(lang, "Skip", "跳过", "跳過")}

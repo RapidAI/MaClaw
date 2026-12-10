@@ -105,6 +105,23 @@ describe('布宝的画像卡在聊天里', () => {
         expect(getBubaoChatMessages()[0].briefing?.picked).toBe('把「天气看板」跑通');
     });
 
+    it('跳过只留在被跳过的那张卡：同一天重做的那张仍能接', () => {
+        const id = appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
+        markBubaoBriefingUsed(id, { skipped: true });
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-bbbbbb' }));
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.key).toBe('profile-2026-12-10-bbbbbb');
+        expect(card?.skipped).toBeFalsy();
+    });
+
+    it('换文案不抹掉跳过：还是同一张卡', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, { skipped: true });
+        appendBubaoBriefingMessage(briefing({ text_version: 'v2' }));
+        expect(getBubaoChatMessages()[0].briefing?.skipped).toBe(true);
+        expect(getBubaoChatMessages()[0].briefing?.text_version).toBe('v2');
+    });
+
     it('别的日子那张卡是另一张卡：各摆各的', () => {
         appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
         appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-11-bbbbbb' }));
@@ -152,6 +169,45 @@ describe('布宝的画像卡在聊天里', () => {
         expect(getBubaoChatMessages()[0].text).toContain('后来那张卡');
     });
 
+    it('存档里早上那张跳过了：后来的那张不跟着跳过', async () => {
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [
+                    {
+                        role: 'assistant',
+                        text: '早上那张卡',
+                        id: 1,
+                        briefing: briefing({
+                            key: 'profile-2026-12-10-aaaaaa',
+                            skipped: true,
+                            generated_at: '2026-12-10T08:00:00Z',
+                        }),
+                    },
+                    {
+                        role: 'assistant',
+                        text: '后来那张卡',
+                        id: 2,
+                        briefing: briefing({
+                            key: 'profile-2026-12-10-bbbbbb',
+                            greeting: '后来那张卡。',
+                            generated_at: '2026-12-10T09:00:00Z',
+                        }),
+                    },
+                ],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 2,
+            }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getBubaoChatMessages().length).toBe(1);
+        expect(getBubaoChatMessages()[0].briefing?.key).toBe('profile-2026-12-10-bbbbbb');
+        expect(getBubaoChatMessages()[0].briefing?.skipped).toBeFalsy();
+    });
+
     it('存档里是早上那张卡：后来的那张原地换掉它，存档里也不留两张', async () => {
         setBubaoChatPersistBridgeForTests({
             load: async () => ({
@@ -175,5 +231,74 @@ describe('布宝的画像卡在聊天里', () => {
         appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-bbbbbb' }));
         expect(getBubaoChatMessages().length).toBe(1);
         expect(getBubaoChatMessages()[0].briefing?.key).toBe('profile-2026-12-10-bbbbbb');
+    });
+
+    it('只有标题、没有目录、也没标自写：目录名单仍是空的', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, { picked: '把「天气看板」跑通' });
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.picked).toBe('把「天气看板」跑通');
+        expect(card?.picked_paths).toBeUndefined();
+        expect(card?.free_text_used).toBeFalsy();
+    });
+
+    it('编号记下那个目录，再点另一个目录就并进去，自写还没用', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, {
+            picked: '把「天气看板」跑通',
+            picked_paths: ['D:/work/weather'],
+        });
+        markBubaoBriefingUsed(id, {
+            picked: '给「报表工具」补一份 README',
+            picked_paths: ['D:/work/report'],
+        });
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.picked_paths).toEqual(['D:/work/weather', 'D:/work/report']);
+        expect(card?.free_text_used).toBeFalsy();
+    });
+
+    it('自写记下自写用过，不抹掉已经记下的目录', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, {
+            picked: '把「天气看板」跑通',
+            picked_paths: ['D:/work/weather'],
+        });
+        markBubaoBriefingUsed(id, { free_text_used: true, picked: '自己写的一句' });
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.free_text_used).toBe(true);
+        expect(card?.picked_paths).toEqual(['D:/work/weather']);
+        expect(card?.picked).toBe('自己写的一句');
+    });
+
+    it('换文案还带着已经记下的目录和自写', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, {
+            picked: '把「天气看板」跑通',
+            picked_paths: ['D:/work/weather'],
+        });
+        markBubaoBriefingUsed(id, { free_text_used: true, picked: '自己写的一句' });
+        appendBubaoBriefingMessage(briefing({ text_version: 'v2' }));
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.text_version).toBe('v2');
+        expect(card?.picked_paths).toEqual(['D:/work/weather']);
+        expect(card?.free_text_used).toBe(true);
+        expect(card?.picked).toBe('自己写的一句');
+    });
+
+    it('同一天换了卡：目录和自写跟着走，跳过不跟着另一张卡走', () => {
+        const id = appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
+        markBubaoBriefingUsed(id, {
+            picked: '把「天气看板」跑通',
+            picked_paths: ['D:/work/weather'],
+        });
+        markBubaoBriefingUsed(id, { free_text_used: true, picked: '自己写的一句' });
+        markBubaoBriefingUsed(id, { skipped: true });
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-bbbbbb' }));
+        const card = getBubaoChatMessages()[0].briefing;
+        expect(card?.key).toBe('profile-2026-12-10-bbbbbb');
+        expect(card?.skipped).toBeFalsy();
+        expect(card?.picked_paths).toEqual(['D:/work/weather']);
+        expect(card?.free_text_used).toBe(true);
+        expect(card?.picked).toBe('自己写的一句');
     });
 });

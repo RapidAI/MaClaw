@@ -473,6 +473,11 @@ func validHexColor(raw string) bool {
 	return true
 }
 
+// BuiltinStyleTaken reports whether id is a built-in style id or one of its aliases.
+func BuiltinStyleTaken(id string) bool {
+	return builtinStyleTaken(id)
+}
+
 func builtinStyleTaken(id string) bool {
 	key := strings.ToLower(strings.TrimSpace(id))
 	for _, spec := range styleCatalog {

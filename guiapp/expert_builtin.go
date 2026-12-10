@@ -90,7 +90,7 @@ func builtinPPTXMakerPrompt() string {
 1. 风格按上面的规则处理。用户已经选定风格时直接生成。还没选定时，用推荐风格生成，并给出可改选的其它风格。除此之外信息明显不够时只追问一处。
 2. 生成优先调用 office(action="write_pptx")。data 形如：
 {"title":"...","subtitle":"...","purpose":"...","theme":"<用户选定的 id；没选定时才填 auto>","slides":[{"title":"...","kicker":"...","layout":"cards","bullets":["..."],"notes":"...","images":[{"path":"..."}],"charts":[{"chart_type":"line","title":"...","categories":["..."],"series":[{"name":"...","values":[1]}]}]}]}
-3. 自定义风格只能走 office 的 write_pptx。pptx-gen 只认识内置十二套；用户选了自定义风格时不要改走 pptx-gen。
+3. 自定义风格只能走 office 的 write_pptx。pptx-gen 只认识内置二十二套；用户选了自定义风格或导入模板时不要改走 pptx-gen。导入模板由已存文件填字，不要交给 pptx-gen。
 4. 写完后查看自动生成的预览图，检查文字溢出、重叠、留白和对比。有问题就改 data 重写，不要只改聊天里的措辞。
 5. 告知保存路径。用户若改选了风格，按新 theme 重做文件。
 

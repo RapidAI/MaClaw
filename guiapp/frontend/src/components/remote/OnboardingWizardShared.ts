@@ -105,67 +105,59 @@ export const localizeText = localizeByLang;
 /* ── Shared button styles for the onboarding wizard ──
    These centralize the visual hierarchy so the same look is reused across
    every step without changing any behavior:
-     • primary  – the dominant call-to-action (solid accent, white text)
+     • primary  – the dominant call-to-action (house pale accent fill,
+                  --mc-btn-primary-*)
      • success  – the primary CTA's completed state (green, non-interactive)
-     • disabled – the primary CTA's blocked state (muted, non-interactive)
+     • muted    – the primary CTA's blocked state (non-interactive)
      • ghost    – neutral / dismissive actions (transparent + border)
-   Disabled/done variations are applied inline at each call site so the
-   existing conditional logic stays untouched.
-   The shadow uses a neutral translucent tint (not a fixed accent hue) so it
-   stays correct when a brand overrides --theme-primary. */
+   The full visuals (colors, border, hover / focus-visible states) live in
+   OnboardingWizard.css under the onb-btn classes — inline styles cannot
+   express hover. These exports keep only the layout defaults that call
+   sites spread and override (width / padding / font-size / cursor); pair
+   them with wizardButtonClass() so the tone comes from CSS.
+   Class names deliberately avoid the words "primary" / "muted" / "chip":
+   the mc-* app chrome styles bare substring matches
+   (button[class*='primary'], :where([class*='muted']), [class*='chip']),
+   which would fight the wizard's own tone colors with !important. */
+
+export type WizardButtonTone = "primary" | "success" | "muted" | "ghost";
+
+const WIZARD_BUTTON_CLASS: Record<WizardButtonTone, string> = {
+    primary: "onb-btn onb-btn--cta",
+    success: "onb-btn onb-btn--success",
+    muted: "onb-btn onb-btn--blocked",
+    ghost: "onb-btn onb-btn--ghost",
+};
+
+export const wizardButtonClass = (tone: WizardButtonTone): string => WIZARD_BUTTON_CLASS[tone];
 
 export const wizardPrimaryButtonStyle: CSSProperties = {
     width: "100%",
     padding: "10px 0",
     fontSize: "0.82rem",
-    fontWeight: 600,
-    background: colors.primary,
-    color: colors.onPrimary,
-    border: `1px solid ${colors.primary}`,
-    borderRadius: radius.md,
     cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    boxShadow: "var(--shadow-sm, 0 1px 2px rgba(30,58,95,0.06))",
-    transition: "background 0.15s, box-shadow 0.15s",
 };
 
 export const wizardSuccessButtonStyle: CSSProperties = {
     ...wizardPrimaryButtonStyle,
-    background: colors.successBg,
-    color: colors.success,
-    border: `1px solid ${colors.success}`,
-    boxShadow: "none",
     cursor: "default",
 };
 
 export const wizardDisabledButtonStyle: CSSProperties = {
     ...wizardPrimaryButtonStyle,
-    background: colors.surfaceMuted,
-    color: colors.textMuted,
-    border: `1px solid ${colors.border}`,
-    boxShadow: "none",
     cursor: "default",
 };
 
 export const wizardGhostButtonStyle: CSSProperties = {
     padding: "8px 18px",
     fontSize: "0.8rem",
-    fontWeight: 500,
-    background: "transparent",
-    color: colors.textSecondary,
-    border: `1px solid ${colors.border}`,
-    borderRadius: radius.md,
     cursor: "pointer",
-    transition: "background 0.15s, border-color 0.15s",
 };
 
 /* Status banner container (success / warning / error) used for inline results. */
 export const wizardStatusBannerStyle: CSSProperties = {
     marginTop: 10,
-    padding: "8px 12px",
+    padding: "9px 12px",
     borderRadius: radius.md,
     fontSize: "0.74rem",
     lineHeight: 1.55,
@@ -206,21 +198,22 @@ export const wizardGhostButtonBlockStyle: CSSProperties = {
 };
 
 /* Selectable "soft" chip used for non-exclusive option toggles (model picks,
-   protocol / user-agent segmented toggles). Active = soft accent fill; idle =
-   plain surface. The provider selector intentionally uses a stronger solid-fill
-   treatment and is not built from this helper.
+   protocol / user-agent segmented toggles). Active = house pale accent fill;
+   idle = plain surface. The provider selector is a separate class family
+   (onb-provider) with the same house treatment.
+   Visuals (background / border / hover / focus) live in OnboardingWizard.css
+   under onb-pick (named to dodge the mc-* :where([class*='chip']) catch);
+   pair with wizardSelectableChipClass(active).
    `size` controls only font/padding so the two existing footprints stay intact:
      • "sm"  – dense chips (model lists)
      • "md"  – segmented toggles (protocol / user-agent) */
-export const wizardSelectableChipStyle = (active: boolean, size: "sm" | "md" = "md"): CSSProperties => ({
+export const wizardSelectableChipClass = (active: boolean): string =>
+    active ? "onb-pick onb-pick--on" : "onb-pick";
+
+export const wizardSelectableChipStyle = (size: "sm" | "md" = "md"): CSSProperties => ({
     fontSize: size === "sm" ? "0.7rem" : "0.76rem",
     padding: size === "sm" ? "4px 10px" : "5px 16px",
     cursor: "pointer",
-    background: active ? colors.primaryLight : colors.surface,
-    color: active ? colors.primaryDark : colors.text,
-    border: `1px solid ${active ? colors.primary : colors.border}`,
-    borderRadius: 4,
-    transition: "all 0.15s",
 });
 
 /* Base layout for a full-width selectable "option card" (radio / checkbox rows

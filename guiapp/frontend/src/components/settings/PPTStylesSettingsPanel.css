@@ -115,7 +115,14 @@
     resize: vertical;
 }
 
-.ppt-styles-create .btn-primary {
+.ppt-styles-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ppt-styles-create .btn-primary,
+.ppt-styles-create .btn-secondary {
     align-self: flex-start;
 }
 

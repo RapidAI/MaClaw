@@ -85,7 +85,7 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 			"subtitle": map[string]interface{}{"type": "string"},
 			"theme": map[string]interface{}{
 				"type":        "string",
-				"description": "Style id: clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, any custom style id, or auto. Legacy aliases (business, academic, warm, launch, tech, education, ceremony, minimal, modern, consulting) and Chinese labels also resolve. An explicit id wins; when the user specifies a style or theme=<id>, pass that exact id.",
+				"description": "Style id: clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, any custom style id, or auto. Legacy aliases (business, academic, warm, launch, tech, education, ceremony, minimal, modern, consulting) and Chinese labels also resolve. An explicit id wins; when the user specifies a style or theme=<id>, pass that exact id. 导入模板的 id 由已存文件填字。",
 			},
 			"purpose": map[string]interface{}{
 				"type":        "string",

@@ -292,7 +292,9 @@ func (a *App) loadBubaoChatBriefingSpentState(key string, day string) bubaoProfi
 		if briefing.FreeTextUsed {
 			spent.FreeText = true
 		}
-		if briefing.Skipped {
+		// 跳过只留在被跳过的那张卡。换文案是同一键，跳过还在；
+		// 项目变了是另一张卡，跳过不跟着走。
+		if briefing.Skipped && briefing.Key == key {
 			spent.Skipped = true
 		}
 	}

@@ -19,6 +19,8 @@ type PPTStyleBridge = {
     PPTStylePreview?: (id: string, lang: string) => Promise<string>;
     GeneratePPTStyle: (request: string, lang: string) => Promise<PPTStyleCard>;
     DeletePPTStyle: (id: string) => Promise<void>;
+    SelectPPTStyleImportFile?: () => Promise<string>;
+    ImportPPTStyle?: (path: string, lang: string) => Promise<PPTStyleCard>;
 };
 
 function pptStyleBridge(): PPTStyleBridge | null {
@@ -33,7 +35,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
     const [styles, setStyles] = useState<PPTStyleCard[]>([]);
     const [request, setRequest] = useState('');
     const [loading, setLoading] = useState(true);
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<'generate' | 'import' | ''>('');
     const [error, setError] = useState('');
     const refreshTicket = useRef(0);
     const loadedOnce = useRef(false);
@@ -110,7 +112,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
         if (!text || busy) return;
         const bridge = pptStyleBridge();
         if (!bridge) return;
-        setBusy(true);
+        setBusy('generate');
         setError('');
         try {
             const created = await bridge.GeneratePPTStyle(text, lang);
@@ -123,14 +125,35 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err || ''));
         } finally {
-            setBusy(false);
+            setBusy('');
+        }
+    };
+
+    const importDeck = async () => {
+        const bridge = pptStyleBridge();
+        if (!bridge?.SelectPPTStyleImportFile || !bridge.ImportPPTStyle || busy) return;
+        setBusy('import');
+        setError('');
+        try {
+            const picked = await bridge.SelectPPTStyleImportFile();
+            if (!picked) return;
+            const created = await bridge.ImportPPTStyle(picked, lang);
+            setStyles((prev) => {
+                const rest = prev.filter((item) => item.id !== created.id);
+                return [...rest, created];
+            });
+            await refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err || ''));
+        } finally {
+            setBusy('');
         }
     };
 
     const remove = async (id: string) => {
         const bridge = pptStyleBridge();
         if (!bridge || busy) return;
-        setBusy(true);
+        setBusy('generate');
         setError('');
         try {
             await bridge.DeletePPTStyle(id);
@@ -138,7 +161,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err || ''));
         } finally {
-            setBusy(false);
+            setBusy('');
         }
     };
 
@@ -148,9 +171,9 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
                 <h2>{t('PPT Styles', 'PPT 风格', 'PPT 風格')}</h2>
                 <p>
                     {t(
-                        'These styles are available while making a deck. Name one, or let the purpose pick it. A generated style is saved here and can be cited the same way.',
-                        '制作 PPT 时可以直接点名这些风格，也可以按用途自动选用。按描述生成的风格会保存在这里，之后同样可以引用。',
-                        '製作 PPT 時可以直接點名這些風格，也可以按用途自動選用。按描述生成的風格會保存在這裡，之後同樣可以引用。',
+                        'These styles are available while making a deck. Name one, or let the purpose pick it. A generated style is saved here and can be cited the same way. After you import a PPT, a later deck keeps the cover and page backgrounds and the logo; the session, speaker, title and body are what change.',
+                        '制作 PPT 时可以直接点名这些风格，也可以按用途自动选用。按描述生成的风格会保存在这里，之后同样可以引用。导入一份现成的 PPT 之后，以后用这个模板做新 PPT 时，封面和内页的背景图、logo 还在，换掉的是专场、讲者、题目和正文。',
+                        '製作 PPT 時可以直接點名這些風格，也可以按用途自動選用。按描述生成的風格會保存在這裡，之後同樣可以引用。匯入一份現成的 PPT 之後，以後用這個模板做新 PPT 時，封面和內頁的背景圖、logo 還在，換掉的是專場、講者、題目和正文。',
                     )}
                 </p>
             </header>
@@ -176,7 +199,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
                                 <p>{localizedStyleSummary(style, lang)}</p>
                                 <code>{style.id}</code>
                                 {!style.builtin ? (
-                                    <button type="button" className="btn-secondary ppt-style-delete" onClick={() => { void remove(style.id); }} disabled={busy}>
+                                    <button type="button" className="btn-secondary ppt-style-delete" onClick={() => { void remove(style.id); }} disabled={busy !== ''}>
                                         {t('Delete', '删除', '刪除')}
                                     </button>
                                 ) : null}
@@ -205,9 +228,16 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
                         '例如：深色賽博風，洋紅霓虹，內容頁用冷灰',
                     )}
                 />
-                <button type="submit" className="btn-primary" disabled={busy || request.trim() === ''}>
-                    {busy ? t('Generating…', '正在生成…', '正在生成…') : t('Generate style', '生成风格', '生成風格')}
-                </button>
+                <div className="ppt-styles-actions">
+                    <button type="submit" className="btn-primary" disabled={busy !== '' || request.trim() === ''}>
+                        {busy === 'generate' ? t('Generating…', '正在生成…', '正在生成…') : t('Generate style', '生成风格', '生成風格')}
+                    </button>
+                    {pptStyleBridge()?.SelectPPTStyleImportFile && pptStyleBridge()?.ImportPPTStyle ? (
+                        <button type="button" className="btn-secondary" data-testid="ppt-style-import" disabled={busy !== ''} onClick={() => { void importDeck(); }}>
+                            {busy === 'import' ? t('Importing…', '正在导入…', '正在匯入…') : t('Import from PPT', '从 PPT 导入', '從 PPT 匯入')}
+                        </button>
+                    ) : null}
+                </div>
             </form>
         </section>
     );

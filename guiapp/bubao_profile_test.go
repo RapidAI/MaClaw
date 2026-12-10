@@ -564,7 +564,7 @@ func TestBubaoProfileSuggestionsWithoutAGroundedWhyAreDropped(t *testing.T) {
 	}
 }
 
-// 用过了就是用过了：重启之后同一张卡不能让人点第二次。
+// 旧存档只有整卡标题、没有目录名单：整张作废，含自写。
 func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	app := &App{}
 	app.testHomeDir = t.TempDir()
@@ -597,6 +597,9 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	if briefing.Picked != "把「天气看板」跑通" {
 		t.Fatalf("briefing picked = %q, want the picked title", briefing.Picked)
 	}
+	if !briefing.PickedLegacy {
+		t.Fatal("a title with no directory list must retire the whole card")
+	}
 	// 别的日子不受这张卡的影响。
 	otherDay := &BubaoProfileBriefing{Key: "profile-2026-12-11-other"}
 	if app.bubaoProfileApplySpentState(otherDay) {
@@ -606,5 +609,154 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	sameDay := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
 	if !app.bubaoProfileApplySpentState(sameDay) {
 		t.Fatal("another card of the same day must inherit today's decision")
+	}
+	if !sameDay.PickedLegacy {
+		t.Fatal("the same-day card must keep the whole-card latch")
+	}
+}
+
+// 带目录名单的接下只锁那个目录。别的目录和还没写过的自写仍能接。
+// 自写带了标题、但没有目录名单时，也不是旧的整卡。
+func TestBubaoProfileBriefingLocksOnlyTheTakenDirectory(t *testing.T) {
+	app := &App{}
+	app.testHomeDir = t.TempDir()
+	key := "profile-2026-12-10-paths"
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{{
+			ID:   1,
+			Role: "assistant",
+			Text: "这台机器上有 3 个项目。",
+			Briefing: &BubaoProfileBriefing{
+				Key:         key,
+				Picked:      "把「天气看板」跑通",
+				PickedPaths: []string{"D:/Work/Weather"},
+			},
+		}},
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("save chat state: %v", err)
+	}
+	spent := app.bubaoProfileSpentState(key, "2026-12-10")
+	if spent.Legacy || spent.FreeText {
+		t.Fatalf("a directory list must leave the card and the free-text shot open: %+v", spent)
+	}
+	if !spent.Paths["d:/work/weather"] {
+		t.Fatalf("paths = %v, want the taken directory", spent.Paths)
+	}
+	if spent.Paths["d:/work/report"] {
+		t.Fatal("another directory must stay open")
+	}
+	sameDay := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if !app.bubaoProfileApplySpentState(sameDay) {
+		t.Fatal("another card of the same day must inherit the directory list")
+	}
+	if sameDay.PickedLegacy || sameDay.FreeTextUsed {
+		t.Fatalf("the inherited card retired the rest: legacy=%v free=%v", sameDay.PickedLegacy, sameDay.FreeTextUsed)
+	}
+	if len(sameDay.PickedPaths) != 1 || strings.ToLower(sameDay.PickedPaths[0]) != "d:/work/weather" {
+		t.Fatalf("inherited paths = %v, want only the taken directory", sameDay.PickedPaths)
+	}
+
+	free := &App{}
+	free.testHomeDir = t.TempDir()
+	freeKey := "profile-2026-12-10-freetext"
+	freeState := BubaoChatState{
+		Messages: []BubaoChatMessageRow{{
+			ID:   1,
+			Role: "assistant",
+			Text: "这台机器上有 3 个项目。",
+			Briefing: &BubaoProfileBriefing{
+				Key:          freeKey,
+				Picked:       "我自己写的一句",
+				FreeTextUsed: true,
+			},
+		}},
+	}
+	if err := free.SaveBubaoChatState(freeState); err != nil {
+		t.Fatalf("save free-text card: %v", err)
+	}
+	freeSpent := free.bubaoProfileSpentState(freeKey, "2026-12-10")
+	if freeSpent.Legacy {
+		t.Fatal("a free-text shot with a title and no directory list is not a whole-card pick")
+	}
+	if !freeSpent.FreeText {
+		t.Fatal("the free-text shot must be recorded")
+	}
+	if len(freeSpent.Paths) != 0 {
+		t.Fatalf("free text must not invent a directory lock: %v", freeSpent.Paths)
+	}
+	card := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if !free.bubaoProfileApplySpentState(card) {
+		t.Fatal("the same day must inherit the free-text shot")
+	}
+	if card.PickedLegacy || !card.FreeTextUsed || len(card.PickedPaths) != 0 {
+		t.Fatalf("inherited free-text card = legacy %v free %v paths %v", card.PickedLegacy, card.FreeTextUsed, card.PickedPaths)
+	}
+}
+
+// 跳过只留在被跳过的那张卡。同一天项目变了，重做的那张不继承跳过：
+// 别的目录和还没写过的自写仍能接。同一张卡（同一键）的跳过还在。
+// 跳过的那张卡上已经接下的目录，仍按目录跟着走。
+func TestBubaoProfileBriefingSkipStaysOnTheSkippedCard(t *testing.T) {
+	app := &App{}
+	app.testHomeDir = t.TempDir()
+	morning := "profile-2026-12-10-morning"
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{{
+			ID:   1,
+			Role: "assistant",
+			Text: "早上那张卡。",
+			Briefing: &BubaoProfileBriefing{
+				Key:     morning,
+				Skipped: true,
+			},
+		}},
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("save chat state: %v", err)
+	}
+	other := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if app.bubaoProfileApplySpentState(other) {
+		t.Fatal("a different card of the same day must not inherit a skip")
+	}
+	if other.Skipped || other.PickedLegacy || other.FreeTextUsed || len(other.PickedPaths) != 0 {
+		t.Fatalf("the later card picked up the skip: skipped=%v legacy=%v free=%v paths=%v",
+			other.Skipped, other.PickedLegacy, other.FreeTextUsed, other.PickedPaths)
+	}
+	same := &BubaoProfileBriefing{Key: morning}
+	if !app.bubaoProfileApplySpentState(same) {
+		t.Fatal("the skipped card itself must stay skipped")
+	}
+	if !same.Skipped {
+		t.Fatal("the same card must keep the skip")
+	}
+
+	withPath := &App{}
+	withPath.testHomeDir = t.TempDir()
+	pathState := BubaoChatState{
+		Messages: []BubaoChatMessageRow{{
+			ID:   1,
+			Role: "assistant",
+			Text: "早上那张卡。",
+			Briefing: &BubaoProfileBriefing{
+				Key:         "profile-2026-12-10-skipped-path",
+				Skipped:     true,
+				PickedPaths: []string{"D:/Work/Weather"},
+			},
+		}},
+	}
+	if err := withPath.SaveBubaoChatState(pathState); err != nil {
+		t.Fatalf("save skipped-path card: %v", err)
+	}
+	later := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if !withPath.bubaoProfileApplySpentState(later) {
+		t.Fatal("the taken directory still follows a same-day remake")
+	}
+	if later.Skipped || later.PickedLegacy || later.FreeTextUsed {
+		t.Fatalf("the skip must not follow the directory: skipped=%v legacy=%v free=%v",
+			later.Skipped, later.PickedLegacy, later.FreeTextUsed)
+	}
+	if len(later.PickedPaths) != 1 || strings.ToLower(later.PickedPaths[0]) != "d:/work/weather" {
+		t.Fatalf("inherited paths = %v, want only the taken directory", later.PickedPaths)
 	}
 }

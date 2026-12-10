@@ -4339,5 +4339,107 @@ describe('布宝开机给的那张画像卡', () => {
         expect(options.every((item) => item.disabled)).toBe(true);
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
+
+    it('输入框已经标成补充时，点画像建议仍开新任务，不把那句话塞进在跑的活', async () => {
+        bubaoSteerTaskMock.mockReset();
+        bubaoSteerTaskMock.mockResolvedValue({
+            project_path: 'D:/work/weather',
+            task_id: 'task-made',
+            run_id: 'run-1',
+            accepted: true,
+            running: true,
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '进行中'));
+        await settleTurn();
+        const createdBefore = bubaoCreateTaskMock.mock.calls.length;
+
+        // 空草稿点「补充需求」只把输入框标成补充，不立刻递话。
+        fireEvent.click(screen.getByTestId('bubao-task-supplement'));
+        expect(screen.getByTestId('bubao-supplement-target')).toBeTruthy();
+        expect(bubaoSteerTaskMock).not.toHaveBeenCalled();
+
+        act(() => {
+            appendBubaoBriefingMessage(profileBriefing());
+        });
+        fireEvent.click(screen.getAllByTestId('bubao-profile-option')[0]);
+        await waitFor(() => expect(bubaoCreateTaskMock.mock.calls.length).toBe(createdBefore + 1));
+        const call = bubaoCreateTaskMock.mock.calls[createdBefore] as unknown[];
+        expect(String(call[1])).toContain('补一份部署说明');
+        expect(call[3]).toBe('D:/work/weather');
+        expect(bubaoSteerTaskMock).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByTestId('bubao-profile-picked')).toBeTruthy());
+        // 补充条还在：这一轮没把它当成自己的句子吃掉。
+        expect(screen.getByTestId('bubao-supplement-target')).toBeTruthy();
+    });
+
+    it('输入框里打到一半、还挂着附件时，点画像建议不带走它们', async () => {
+        selectAIAssistantFilesMock.mockResolvedValueOnce(['D:\\materials\\brief.pdf']);
+        renderDesk();
+        await openWorkbench();
+        typeDraft('帮我把这份文件整理成一页纪要');
+        fireEvent.click(screen.getByTestId('bubao-file'));
+        await waitFor(() => expect(screen.getAllByTestId('bubao-attachment')).toHaveLength(1));
+        act(() => {
+            appendBubaoBriefingMessage(profileBriefing());
+        });
+        const createdBefore = bubaoCreateTaskMock.mock.calls.length;
+        fireEvent.click(screen.getAllByTestId('bubao-profile-option')[0]);
+        await waitFor(() => expect(bubaoCreateTaskMock.mock.calls.length).toBe(createdBefore + 1));
+        const call = bubaoCreateTaskMock.mock.calls[createdBefore] as unknown[];
+        expect(String(call[1])).toContain('补一份部署说明');
+        // 附件只属于输入框：建任务的交待里不该出现这份文件。
+        expect(String(call[1])).not.toContain('brief.pdf');
+        expect(call[3]).toBe('D:/work/weather');
+        expect(screen.getByTestId('bubao-draft')).toHaveValue('帮我把这份文件整理成一页纪要');
+        expect(screen.getAllByTestId('bubao-attachment')).toHaveLength(1);
+        await waitFor(() => expect(screen.getByTestId('bubao-profile-picked')).toBeTruthy());
+    });
+
+    it('正在问交给哪个 MBot 时，点画像建议不开那一问，问句还留着', async () => {
+        bubaoAnalyzeIntentMock.mockReset();
+        bubaoAnalyzeIntentMock.mockResolvedValueOnce({
+            place: 'mbot',
+            mbot_action: 'ask',
+            question: 'mbot_choose',
+            mbot_candidates: [{ id: 'b1', name: '部署' }],
+            mbot_total: 1,
+        });
+        bubaoRunMBotTaskMock.mockReset();
+        bubaoRunMBotTaskMock.mockResolvedValue({
+            bot_id: 'b1',
+            bot_name: '部署',
+            request_id: 'desktop-bot-bubao-test',
+            location: 'mbot',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('让 MBot 整理周报');
+        await waitFor(() => expect(replyText()).toContain('要交给哪个 MBot'));
+        expect(bubaoRunMBotTaskMock).not.toHaveBeenCalled();
+
+        act(() => {
+            appendBubaoBriefingMessage(profileBriefing());
+        });
+        const createdBefore = bubaoCreateTaskMock.mock.calls.length;
+        fireEvent.click(screen.getAllByTestId('bubao-profile-option')[0]);
+        await waitFor(() => expect(bubaoCreateTaskMock.mock.calls.length).toBe(createdBefore + 1));
+        const call = bubaoCreateTaskMock.mock.calls[createdBefore] as unknown[];
+        expect(String(call[1])).toContain('补一份部署说明');
+        expect(call[3]).toBe('D:/work/weather');
+        expect(bubaoRunMBotTaskMock).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByTestId('bubao-profile-picked')).toBeTruthy());
+        await settleTurn();
+
+        // 问句还在：接着在输入框里回答，交出去的仍是当初那句，不是画像上的话。
+        sendDraft('部署');
+        await waitFor(() => expect(bubaoRunMBotTaskMock).toHaveBeenCalledTimes(1));
+        const request = bubaoRunMBotTaskMock.mock.calls[0][0] as Record<string, unknown>;
+        expect(request.bot_id).toBe('b1');
+        expect(String(request.text || '')).toContain('让 MBot 整理周报');
+        expect(String(request.text || '')).not.toContain('补一份部署说明');
+    });
 });
 

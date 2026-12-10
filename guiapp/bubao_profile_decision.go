@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -387,14 +388,16 @@ func bubaoProfileFinish(projects []BubaoProfileProject, truncation string) Bubao
 //
 // 只收活动的日期（不是完整时刻）、有没有产出、标签和产出物。秒数变了不算
 // 变；工作流类型原文和冷掉与否都不进摘要 —— 它们不是「这天的事实换了」。
+// 行先按内容排序再哈希：最近列表按时刻排，时刻相同的次序来自 map 遍历，
+// 同一天里只是换了先后，不能算事实变了。
 func bubaoProfileFactDigest(projects []BubaoProfileProject) string {
-	hash := sha256.New()
-	for _, project := range projects {
+	lines := make([]string, len(projects))
+	for i, project := range projects {
 		date := ""
 		if at, ok := bubaoProfileActivityTime(project.LastActivity); ok {
 			date = at.UTC().Format("2006-01-02")
 		}
-		fmt.Fprintf(hash, "%s\t%s\t%t\t%s\t%s\t%s\n",
+		lines[i] = fmt.Sprintf("%s\t%s\t%t\t%s\t%s\t%s",
 			strings.ToLower(strings.TrimSpace(project.Path)),
 			project.Name,
 			project.HasOutput,
@@ -402,6 +405,11 @@ func bubaoProfileFactDigest(projects []BubaoProfileProject) string {
 			strings.Join(project.Tags, ","),
 			strings.Join(project.Artifacts, ","),
 		)
+	}
+	sort.Strings(lines)
+	hash := sha256.New()
+	for _, line := range lines {
+		fmt.Fprintf(hash, "%s\n", line)
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -431,6 +439,16 @@ func bubaoProfileNextModelCalls(previous int, source string, charge bool) int {
 		return previous + 1
 	}
 	return previous
+}
+
+// bubaoProfileCarriedModelCalls 是这一天、这一批项目已经花掉的次数。
+// 键里带着日期：换了一天，或换了一批项目，次数从零再数。同一天的文案重做
+// 仍看见原来的次数，所以那一次不计次之后，后面的变化还受同一天的上限约束。
+func bubaoProfileCarriedModelCalls(existing *bubaoProfileBriefingFile, key string) int {
+	if existing == nil || existing.Key != key {
+		return 0
+	}
+	return existing.ModelCalls
 }
 
 // bubaoProfileTagRecencyCmp 比较两个手写标签谁更近。

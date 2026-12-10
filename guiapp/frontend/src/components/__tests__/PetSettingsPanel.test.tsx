@@ -14,6 +14,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SelectPetPackZip: vi.fn().mockResolvedValue(''),
     UninstallPetPack: vi.fn().mockResolvedValue(undefined),
     GetPetPackPreviewDataURL: vi.fn().mockResolvedValue(''),
+    GetPetPackPreviewReel: vi.fn().mockResolvedValue({ frame_ms: 0, frames: [] }),
     GetPetPackStateFrameDataURL: vi.fn().mockResolvedValue(''),
     GetPetPackRuntimeInfo: vi.fn().mockResolvedValue({ pack_id: 'clawmate', variant: 'default', declared_renderer: 'native-character', effective_renderer: 'native-character', degradation_reason: '' }),
     OpenPetPacksDir: vi.fn().mockResolvedValue(undefined),
@@ -74,6 +75,7 @@ describe('PetSettingsPanel localization', () => {
         Object.defineProperty(window.navigator, 'platform', { value: 'Win32', configurable: true });
         vi.mocked(AppAPI.GetPetPackStateFrameDataURL).mockResolvedValue('');
         vi.mocked(AppAPI.GetPetPackPreviewDataURL).mockResolvedValue('');
+        vi.mocked(AppAPI.GetPetPackPreviewReel).mockResolvedValue({ frame_ms: 0, frames: [] });
         vi.mocked(AppAPI.GetPetPacksDir).mockResolvedValue('C:/Users/test/.maclaw/pet-packs');
         vi.mocked(AppAPI.OpenPetPacksDir).mockResolvedValue(undefined);
         mockListPetPacks([]);
@@ -354,6 +356,22 @@ describe('PetSettingsPanel localization', () => {
 
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Share pet pack' })).toBeNull());
         expect(document.activeElement).toBe(share);
+    });
+
+    it('plays the pack performance instead of posing a still', async () => {
+        vi.mocked(AppAPI.GetPetPackPreviewReel).mockResolvedValue({
+            frame_ms: 50,
+            frames: ['data:image/png;base64,walk', 'data:image/png;base64,run'],
+        });
+        await act(async () => {
+            renderPetSettings('en', { pet_variant: 'default', pet_skin: 'ragdoll', pet_motion_enabled: true });
+        });
+        const stage = await screen.findByRole('img', { name: /ragdoll|布偶/i });
+        await waitFor(() => {
+            expect(stage.closest('.pet-preview-stage')?.getAttribute('data-reel')).toBe('live');
+        });
+        expect(AppAPI.GetPetPackPreviewReel).toHaveBeenCalledWith('ragdoll', 'idle', 'default');
+        expect(AppAPI.GetPetPackStateFrameDataURL).not.toHaveBeenCalled();
     });
 
     it('loads state frames from the selected pack', async () => {

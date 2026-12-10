@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
-import { colors, radius } from './styles';
+import { colors } from './styles';
+import "./OnboardingWizard.css";
 import { QRCodeSVG } from 'qrcode.react';
 import { ActivateReferralRemoteEmail, ActivateReferralRemotePhone, ActivateRemote, ActivateRemoteEmail, ActivateRemoteSMS, CancelCodeGenSSOPolling, CancelKimiCodeOAuth, CancelMiniMaxCodeOAuth, CancelOpenAIOAuth, CancelXAIOAuth, ClaimReferralHandoff, FetchCodeGenModels, GetHubLLMServiceStatus, GetMaclawLLMProviders, GetReferralRegistrationStatus, GetRemoteConnectionStatus, GetRemoteRegistrationAuth, GetUserDataMigrationJob, GetWeixinStatus, PollWeixinQRStatus, ProbeRemoteHub, RedeemHubLLMService, RegisterReferralEmail, RegisterReferralPhone, ResolveRemoteRegistrationTarget, ResolveRemoteRegistrationTargetWithInvitation, SaveCodeGenModelChoice, SaveMaclawLLMProviders, SendReferralRegistrationEmail, SendReferralRegistrationSMS, SendRemoteRegistrationEmail, SendRemoteRegistrationSMS, StartCodeGenSSO, StartCodeGenSSOEmbedded, StartUserDataMigrationImport, StartWeixinQRLogin, TestAndSaveMaclawLLMProviders, UserDataMigrationInstances, UserDataMigrationStatus, WaitCodeGenSSOResult } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
@@ -34,6 +35,8 @@ import {
     wizardGhostButtonStyle,
     wizardGhostButtonBlockStyle,
     wizardSelectableChipStyle,
+    wizardButtonClass,
+    wizardSelectableChipClass,
     wizardBannerStyle,
     type HubLLMActiveGrant,
     type HubLLMServiceStatus,
@@ -69,6 +72,46 @@ type ParsedRegistrationRoute = {
     method: string;
     emailVerificationRequired: boolean;
 };
+
+/* ── Inline status / step glyphs ──
+   Purely decorative (aria-hidden); the accessible text lives in sr-only spans
+   and aria-labels. Replaces the old literal "OK"/"WARN"/"ERR" text markers. */
+function OnbCheckGlyph() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function OnbCloseGlyph() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+    );
+}
+
+function OnbAlertCircleGlyph() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M8 4.8v3.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            <circle cx="8" cy="11.1" r="0.9" fill="currentColor" />
+        </svg>
+    );
+}
+
+function OnbAlertTriangleGlyph() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6.7 2.6a1.5 1.5 0 0 1 2.6 0l5.2 9.1a1.5 1.5 0 0 1-1.3 2.25H2.8A1.5 1.5 0 0 1 1.5 11.7z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+            <path d="M8 5.6v3.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="8" cy="11.2" r="0.85" fill="currentColor" />
+        </svg>
+    );
+}
+
 
 // Route payloads come back in both snake_case (Go) and PascalCase (Wails)
 // shapes; normalize once so each caller only reasons about the values.
@@ -671,6 +714,10 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const regResultWarning = regResult?.tone === "warning";
     const normalizedRegPhone = normalizeSMSPhone(regPhone);
     const trimmedRegistrationIdentity = regEmail.trim();
+    // Email verification gate, derived once: the verify dialog reads it four
+    // times (disabled attr, tone, style, Enter-key submit) and the repeats
+    // must never drift apart.
+    const emailVerificationReady = emailCodeTarget === normalizeEmailVerificationTarget(regEmail) && canSubmitEmailVerification({ target: emailCodeTarget, code: emailCode, codeLength: emailCodeLength, sending: emailCodeSending, busy: regBusy });
     const registrationIdentityDigits = normalizeSMSPhone(trimmedRegistrationIdentity);
     const registrationIdentityLooksPhone = registrationIdentityDigits.length >= 6 && /^[+\d\s().-]+$/.test(trimmedRegistrationIdentity);
     const isValidSMSPhone = normalizedRegPhone.length >= 6;
@@ -1845,26 +1892,24 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const srOnlyStyle = { position: "absolute", width: 1, height: 1, padding: 0, margin: -1, overflow: "hidden", clip: "rect(0, 0, 0, 0)", whiteSpace: "nowrap", border: 0 } as const;
 
     return createPortal(
-        <div style={{
-            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-            background: "rgba(0,0,0,0.3)", backdropFilter: "blur(3px)",
-            display: "flex", alignItems: "center", justifyContent: "center", zIndex: 20000,
-        }} data-ai-theme={portalTheme} data-ai-dark-scheme={portalDarkScheme} data-ai-light-scheme={portalLightScheme}>
-            {showRegistrationToast && regResult && (
-                <div style={{ position: "absolute", top: 116, left: "50%", transform: "translateX(-50%)", zIndex: 20001, width: "min(420px, calc(100vw - 36px))", maxHeight: "calc(100vh - 148px)", overflowY: "auto", boxSizing: "border-box" }} role={regResult.ok ? "status" : "alert"} aria-live="polite">
-                    <div style={{ ...wizardBannerStyle(regResultWarning ? "warning" : regResult.ok ? "success" : "error"), marginTop: 0, background: "var(--theme-surface)", border: `1px solid ${regResultWarning ? colors.primary : regResult.ok ? colors.success : colors.danger}`, boxShadow: "0 14px 36px rgba(15,23,42,0.24)" }}>
-                        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                            <span aria-hidden="true" style={{ flexShrink: 0, fontSize: "1rem", lineHeight: 1.35 }}>
-                                {regResultWarning ? "WARN" : regResult.ok ? "OK" : "ERR"}
+        <div className="onb-overlay" data-ai-theme={portalTheme} data-ai-dark-scheme={portalDarkScheme} data-ai-light-scheme={portalLightScheme}>
+            {showRegistrationToast && regResult && (() => {
+                const toastTone = regResultWarning ? "warning" : regResult.ok ? "success" : "error";
+                const ToastGlyph = regResultWarning ? OnbAlertTriangleGlyph : regResult.ok ? OnbCheckGlyph : OnbAlertCircleGlyph;
+                return (
+                    <div style={{ position: "absolute", top: 116, left: "50%", transform: "translateX(-50%)", zIndex: 20001, width: "min(420px, calc(100vw - 36px))", maxHeight: "calc(100vh - 148px)", overflowY: "auto", boxSizing: "border-box" }} role={regResult.ok ? "status" : "alert"} aria-live="polite">
+                        <div className="onb-toast" style={{ padding: "10px 12px", borderColor: regResultWarning ? colors.primary : regResult.ok ? colors.success : colors.danger }}>
+                            <span className={`onb-toast-icon onb-toast-icon--${toastTone}`}>
+                                <ToastGlyph />
                             </span>
                             <div style={{ minWidth: 0 }}>
-                                <div style={{ color: colors.textPrimary, fontSize: "0.82rem", fontWeight: 800, lineHeight: 1.35 }}>
+                                <div className="onb-toast-title">
                                     {registrationToastTitle}
                                     {regResult.ok && !regResultWarning && (
                                         <span style={srOnlyStyle}>{t("注册成功", "Registration successful", "註冊成功")}</span>
                                     )}
                                 </div>
-                                <div style={{ marginTop: 2, color: regResult.ok && !regResultWarning ? colors.success : colors.textSecondary, fontSize: "0.74rem", fontWeight: 600, lineHeight: 1.45 }}>
+                                <div className="onb-toast-detail" style={regResult.ok && !regResultWarning ? { color: colors.success } : undefined}>
                                     {registrationToastDetail}
                                     {regResult.ok && hubConnecting && !offlineMode && (
                                         <>
@@ -1879,89 +1924,54 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             </div>
                         </div>
                     </div>
-                </div>
-            )}
-            <div style={{
-                background: "var(--theme-surface)", borderRadius: 16, width: "min(460px, calc(100vw - 32px))", maxHeight: "90vh",
-                overflowY: "auto", boxShadow: "0 16px 48px rgba(15,23,42,0.22)",
-                border: "1px solid var(--theme-border)", display: "flex", flexDirection: "column",
-            }}>
-                <div style={{
-                    background: "var(--theme-info-bg, #f3f7fb)",
-                    padding: "20px 22px 18px", position: "relative", flexShrink: 0,
-                    borderBottom: "1px solid var(--theme-border)",
-                }}>
+                );
+            })()}
+            <div className="onb-card">
+                <div className="onb-header">
                     <button aria-label={t("关闭", "Close")} onClick={() => {
                         if (!migrationPackage || migrationPromptDismissed) {
                             cancelActiveOAuth(selectedProvider?.name);
                             onClose();
                         }
-                    }} disabled={!!migrationPackage && !migrationPromptDismissed} style={{
-                        position: "absolute", top: 12, right: 14, border: "none",
-                        background: "transparent", cursor: "pointer", fontSize: "1.25rem",
-                        color: colors.textMuted, lineHeight: 1,
-                        opacity: migrationPackage && !migrationPromptDismissed ? 0.45 : 1,
-                    }}>X</button>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                        <div style={{ minWidth: 0 }}>
-                            <h3 style={{ margin: 0, color: colors.primaryDark, fontSize: "1.05rem", fontWeight: 600, lineHeight: 1.25 }}>
-                                {t(`来，配置一下 ${displayName} 吧`, `Let's get ${displayName} ready!`)}
-                            </h3>
-                            <p style={{ margin: "3px 0 0", fontSize: "0.74rem", color: colors.textSecondary, lineHeight: 1.4 }}>
-                                {t("快速完成几步配置即可开始使用", "Just a few quick steps to get started")}
-                            </p>
-                        </div>
-                    </div>
+                    }} disabled={!!migrationPackage && !migrationPromptDismissed} className="onb-close">
+                        <OnbCloseGlyph />
+                    </button>
+                    <h3 className="onb-title">
+                        {t(`来，配置一下 ${displayName} 吧`, `Let's get ${displayName} ready!`)}
+                    </h3>
+                    <p className="onb-subtitle">
+                        {t("快速完成几步配置即可开始使用", "Just a few quick steps to get started")}
+                    </p>
                 </div>
 
-                <div style={{
-                    display: "flex", alignItems: "flex-start", justifyContent: "center",
-                    gap: 0, padding: "16px 18px 8px", flexShrink: 0,
-                }}>
+                <div className="onb-stepper">
                     {Array.from({ length: totalSteps }, (_, i) => {
                         const s = i + 1;
                         const done = stepDone[s];
                         const active = s === step;
                         // Last step (WeChat) skipped: show grey instead of green
                         const skippedStep = s === totalSteps && wxSkipped && !wxDone;
-                        const circleColor = skippedStep ? colors.textMuted : done ? colors.success : active ? colors.primary : "var(--theme-border)";
-                        const filled = skippedStep || done || active;
+                        const state = skippedStep ? "skipped" : done ? "done" : active ? "active" : "todo";
                         return (
-                            <div key={s} style={{ display: "flex", alignItems: "center" }}>
-                                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", minWidth: 58 }}>
-                                    <div style={{
-                                        width: 28, height: 28, borderRadius: "50%",
-                                        background: circleColor,
-                                        color: filled ? colors.onPrimary : colors.textMuted,
-                                        display: "flex", alignItems: "center", justifyContent: "center",
-                                        fontSize: "0.74rem", fontWeight: 700,
-                                        boxShadow: active ? `0 0 0 4px var(--theme-primary-soft)` : "none",
-                                        transition: "background 0.2s, box-shadow 0.2s",
-                                    }}>
-                                        {skippedStep ? "—" : done ? "OK" : s}
+                            <Fragment key={s}>
+                                <div className="onb-step" data-state={state} aria-current={active ? "step" : undefined}>
+                                    <div className="onb-step-dot">
+                                        {skippedStep ? "—" : done ? <OnbCheckGlyph /> : s}
                                     </div>
-                                    <span style={{
-                                        fontSize: "0.66rem", marginTop: 6, textAlign: "center",
-                                        color: active ? colors.primaryDark : done ? colors.textSecondary : colors.textMuted,
-                                        fontWeight: active ? 600 : 400,
-                                    }}>
+                                    <span className="onb-step-label">
                                         {labels[i]}
                                     </span>
                                 </div>
                                 {s < totalSteps && (
-                                    <div style={{
-                                        width: 34, height: 2, background: stepDone[s] ? colors.success : "var(--theme-border)",
-                                        margin: "0 2px", marginBottom: 18, borderRadius: 1, transition: "background 0.2s",
-                                    }} />
+                                    <div className="onb-step-link" data-done={!!stepDone[s]} aria-hidden="true" />
                                 )}
-                            </div>
+                            </Fragment>
                         );
                     })}
                 </div>
 
-                <div style={{ padding: "12px 20px 4px", flex: 1, overflowY: "auto" }}>
-
-                    <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+                <div className="onb-body">
+                    <div className="onb-pane" key={step}>
 
                     {isCurrentOnboardingStep(onboardingFlow, step, 'sso') && (
                         <div>
@@ -1971,7 +1981,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                     `Sign in with your enterprise account to configure ${displayName}, QAgent Code, and register to Hub.`
                                 )}
                             </p>
-                            <button onClick={handleEmbeddedSSOLogin} disabled={ssoBusy || (llmDone && regDone)} style={{
+                            <button onClick={handleEmbeddedSSOLogin} disabled={ssoBusy || (llmDone && regDone)}
+                                className={wizardButtonClass((llmDone && regDone) ? "success" : "primary")} style={{
                                 ...((llmDone && regDone) ? wizardSuccessButtonStyle : wizardPrimaryButtonStyle),
                                 fontSize: "0.84rem",
                                 cursor: (ssoBusy || regBusy || (llmDone && regDone)) ? "default" : "pointer",
@@ -2033,12 +2044,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                             }
                                             setRegDone(true);
                                         }).catch(e => setSsoResult({ ok: false, msg: onboardingErrorText(e) }));
-                                    }} style={{
+                                    }} className={wizardButtonClass("ghost")} style={{
                                         ...wizardGhostButtonBlockStyle, color: colors.primaryDark,
                                     }}>
                                         {t("在浏览器中打开", "Open in Browser")}
                                     </button>
-                                    <button onClick={handleEmbeddedSSOLogin} style={{
+                                    <button onClick={handleEmbeddedSSOLogin} className={wizardButtonClass("ghost")} style={{
                                         ...wizardGhostButtonBlockStyle, color: colors.primaryDark,
                                     }}>
                                         {t("重试", "Retry")}
@@ -2058,7 +2069,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
 
                             {/* ── 模型选择区域（SSO 成功后显示）── */}
                             {llmDone && (
-                                <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.surfaceMuted }}>
+                                <div className="onb-panel" style={{ marginTop: 14, padding: "12px 14px" }}>
                                     <div style={{ fontSize: "0.76rem", fontWeight: 600, color: colors.text, marginBottom: 10 }}>
                                         {t("选择使用的模型（可选）", "Select Models (optional)")}
                                     </div>
@@ -2078,7 +2089,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 </label>
                                                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                                                     {codegenModels.map(m => (
-                                                        <button key={m.id} onClick={() => setMaclawModel(m.id)} style={wizardSelectableChipStyle(maclawModel === m.id, "sm")}>
+                                                        <button key={m.id} onClick={() => setMaclawModel(m.id)} className={wizardSelectableChipClass(maclawModel === m.id)} style={wizardSelectableChipStyle("sm")}>
                                                             {localizeModelNote(lang, m.name)}
                                                         </button>
                                                     ))}
@@ -2092,7 +2103,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 </label>
                                                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                                                     {codegenModels.map(m => (
-                                                        <button key={m.id} onClick={() => setClaudeCodeModel(m.id)} style={wizardSelectableChipStyle(claudeCodeModel === m.id, "sm")}>
+                                                        <button key={m.id} onClick={() => setClaudeCodeModel(m.id)} className={wizardSelectableChipClass(claudeCodeModel === m.id)} style={wizardSelectableChipStyle("sm")}>
                                                             {localizeModelNote(lang, m.name)}
                                                         </button>
                                                     ))}
@@ -2100,7 +2111,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                             </div>
 
                                             {/* 保存按钮 */}
-                                            <button onClick={handleModelSave} disabled={modelSaving || modelSaved} style={{
+                                            <button onClick={handleModelSave} disabled={modelSaving || modelSaved}
+                                                className={wizardButtonClass(modelSaved ? "success" : "primary")} style={{
                                                 ...(modelSaved ? wizardSuccessButtonStyle : wizardPrimaryButtonStyle),
                                                 padding: "7px 0", fontSize: "0.76rem",
                                                 cursor: modelSaving || modelSaved ? "default" : "pointer",
@@ -2131,7 +2143,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                             onChange={e => { registrationTargetVersionRef.current += 1; setRegistrationTargetResolving(false); setRegEmail(e.target.value); setRegResult(null); setRedeemCode(""); }}
                                             placeholder={t("邮箱或手机号", "Email or phone")} autoComplete="username" spellCheck={false} />
                                     </div>
-                                    <button onClick={handleRegistrationIdentityContinue} disabled={registrationTargetResolving || !trimmedRegistrationIdentity} style={{
+                                    <button onClick={handleRegistrationIdentityContinue} disabled={registrationTargetResolving || !trimmedRegistrationIdentity}
+                                        className={wizardButtonClass((registrationTargetResolving || !trimmedRegistrationIdentity) ? "muted" : "primary")} style={{
                                         ...(registrationTargetResolving || !trimmedRegistrationIdentity ? wizardDisabledButtonStyle : wizardPrimaryButtonStyle),
                                         padding: "10px 0", fontSize: "0.8rem",
                                         cursor: registrationTargetResolving || !trimmedRegistrationIdentity ? "default" : "pointer",
@@ -2149,7 +2162,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 : (referralRegistrationCompleted ? t("账号已完成推荐注册，正在绑定此设备。", "Your account is registered. Bind this device to continue.") : t("使用真实用户ID注册到 Hub 后即可使用所有功能。", "Register your real user ID to the Hub to unlock all features.", "使用真實使用者ID註冊到 Hub 後即可使用所有功能。"))}
                                     </p>
                                     {registrationStage === "details" && !regDone && !referralRegistrationCompleted && (
-                                        <button type="button" onClick={returnToRegistrationIdentity} style={{ ...wizardGhostButtonStyle, padding: "6px 10px", marginBottom: 10, fontSize: "0.74rem" }}>
+                                        <button type="button" onClick={returnToRegistrationIdentity} className={wizardButtonClass("ghost")} style={{ ...wizardGhostButtonStyle, padding: "6px 10px", marginBottom: 10, fontSize: "0.74rem" }}>
                                             {t("编辑", "Edit")}
                                         </button>
                                     )}
@@ -2171,7 +2184,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
 																readOnly={registrationStage === "details" || referralRegistrationCompleted}
 																onChange={e => { if (registrationStage !== "details") { setRegPhone(e.target.value); setSmsCode(""); setRegResult(null); } }}
 																placeholder="13800138000" inputMode="tel" spellCheck={false} />
-															{!referralRegistrationCompleted && <button onClick={handleRequestSMSCode} disabled={smsActionDisabled} style={{
+															{!referralRegistrationCompleted && <button onClick={handleRequestSMSCode} disabled={smsActionDisabled} className={wizardButtonClass("primary")} style={{
                                                                 ...wizardPrimaryButtonStyle,
                                                                 flex: "0 0 108px",
                                                                 padding: "0 10px",
@@ -2237,7 +2250,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                     placeholder={t("请输入服务兑换码（可选）", "Enter service redeem code (optional)", "請輸入服務兌換碼（可選）")}
                                                     spellCheck={false} />
                                             </div>
-                                            <button onClick={handleRegisterClick} disabled={registerActionDisabled} style={{
+                                            <button onClick={handleRegisterClick} disabled={registerActionDisabled}
+                                                className={wizardButtonClass((regDone && !hubConnecting) ? "success" : registerActionDisabled ? "muted" : "primary")} style={{
                                                 ...((regDone && !hubConnecting) ? wizardSuccessButtonStyle : registerActionDisabled ? wizardDisabledButtonStyle : wizardPrimaryButtonStyle),
                                                 padding: "10px 0", fontSize: "0.8rem",
                                                 cursor: registerActionDisabled ? "default" : "pointer",
@@ -2247,7 +2261,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                         </>
                                     )}
                                     {!offlineMode && regDone && (
-                                        <button type="button" disabled style={{
+                                        <button type="button" disabled className={wizardButtonClass("success")} style={{
                                             ...wizardSuccessButtonStyle,
                                             padding: "10px 0",
                                             fontSize: "0.8rem",
@@ -2278,19 +2292,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                         <div key={i} style={{ textAlign: "center" }}>
                                             <button onClick={() => {
                                                 setSelectedIdx(active ? null : i); setLlmResult(null);
-                                            }} style={{
-                                                fontSize: "0.78rem", padding: "6px 16px", cursor: "pointer",
-                                                background: active ? colors.primary : colors.surfaceMuted,
-                                                color: active ? colors.onPrimary : colors.text,
-                                                border: `1px solid ${active ? colors.primary : colors.border}`,
-                                                borderRadius: 6, fontWeight: active ? 600 : 400,
-                                                transition: "all 0.15s",
-                                                display: "inline-flex", alignItems: "center", gap: 5,
-                                            }}>
+                                            }} aria-pressed={active}
+                                                className={active ? "onb-provider onb-provider--on" : "onb-provider"}>
                                                 {PROVIDER_LOGOS[p.name] ?? null}{presetProviderDisplayName(lang, p.name)}
                                             </button>
                                             {p.auth_type === "oauth" && (
-                                                <div style={{ fontSize: "0.62rem", color: colors.textMuted, marginTop: 2 }}>
+                                                <div style={{ fontSize: "0.64rem", color: colors.textMuted, marginTop: 3 }}>
                                                     {t("一键登录", "One-click")}
                                                 </div>
                                             )}
@@ -2300,16 +2307,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             </div>
                             {/* LLM config form */}
                             {selectedProvider && (
-                                <div style={{
-                                    padding: 14, borderRadius: 8,
-                                    border: `1px solid ${colors.border}`, background: colors.surfaceMuted,
-                                }}>
+                                <div className="onb-panel">
                                     {selectedProvider.auth_type === "oauth" ? (
                                         <>
                                             <p style={{ fontSize: "0.76rem", color: colors.textSecondary, margin: "0 0 12px 0", lineHeight: 1.4 }}>
                                                 {oauthBrowserHelp(selectedProvider.name, (en, zh) => t(zh, en))}
                                             </p>
-                                            <button onClick={handleOAuthLogin} disabled={oauthBusy} style={{
+                                            <button onClick={handleOAuthLogin} disabled={oauthBusy} className={wizardButtonClass("primary")} style={{
                                                 ...wizardPrimaryButtonStyle, cursor: oauthBusy ? "default" : "pointer",
                                             }}>
                                                 {oauthBusy
@@ -2332,7 +2336,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                             setLlmDone(true);
                                                             onLLMConfigured();
                                                         }).catch(e => setLlmResult({ ok: false, msg: onboardingErrorText(e) }));
-                                                    }} style={{ ...wizardGhostButtonBlockStyle, width: "auto", padding: "0 14px" }}>
+                                                    }} className={wizardButtonClass("ghost")} style={{ ...wizardGhostButtonBlockStyle, width: "auto", padding: "0 14px" }}>
                                                         {t("完成", "Done")}
                                                     </button>
                                                 </div>
@@ -2340,7 +2344,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                             {oauthBusy && (
                                                 <button onClick={() => {
                                                     cancelActiveOAuth(selectedProvider.name);
-                                                }} style={{
+                                                }} className={wizardButtonClass("ghost")} style={{
                                                     ...wizardGhostButtonBlockStyle, color: colors.textMuted,
                                                 }}>
                                                     {t("取消", "Cancel")}
@@ -2358,7 +2362,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                             {(["openai", "anthropic"] as const).map(proto => {
                                                                 const active = (selectedProvider.protocol || "openai") === proto;
                                                                 return (
-                                                                    <button key={proto} onClick={() => updateField("protocol", proto)} style={wizardSelectableChipStyle(active, "md")}>
+                                                                    <button key={proto} onClick={() => updateField("protocol", proto)} className={wizardSelectableChipClass(active)} style={wizardSelectableChipStyle("md")}>
                                                                         {proto === "openai" ? "OpenAI" : "Anthropic"}
                                                                     </button>
                                                                 );
@@ -2375,11 +2379,11 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                         <label style={labelStyle}>User-Agent</label>
                                                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                                                             {KNOWN_USER_AGENTS.map(ua => (
-                                                                <button key={ua} onClick={() => customUserAgent.selectPreset(ua, value => updateField("agent_type", value))} style={wizardSelectableChipStyle(customUserAgent.presetActive(ua), "md")}>
+                                                                <button key={ua} onClick={() => customUserAgent.selectPreset(ua, value => updateField("agent_type", value))} className={wizardSelectableChipClass(customUserAgent.presetActive(ua))} style={wizardSelectableChipStyle("md")}>
                                                                     {ua}
                                                                 </button>
                                                             ))}
-                                                            <button onClick={() => customUserAgent.selectCustom(value => updateField("agent_type", value))} style={wizardSelectableChipStyle(customUserAgent.isCustom, "md")}>
+                                                            <button onClick={() => customUserAgent.selectCustom(value => updateField("agent_type", value))} className={wizardSelectableChipClass(customUserAgent.isCustom)} style={wizardSelectableChipStyle("md")}>
                                                                 {t("\u81ea\u5b9a\u4e49", "Custom", "\u81ea\u8a02")}
                                                             </button>
                                                         </div>
@@ -2419,7 +2423,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                     placeholder={selectedProvider.is_custom ? "sk-..." : ((selectedProvider.name === "智谱编程") ? "xxxxxxxx.yyyyyyyy" : "sk-...")}
                                                     autoComplete="off" />
                                             </div>
-                                            <button onClick={handleLLMSave} disabled={llmSaving} style={{
+                                            <button onClick={handleLLMSave} disabled={llmSaving} className={wizardButtonClass("primary")} style={{
                                                 ...wizardPrimaryButtonStyle, padding: "8px 0", fontSize: "0.8rem",
                                                 cursor: llmSaving ? "default" : "pointer",
                                             }}>
@@ -2469,7 +2473,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             ) : (
                                 <div>
                                     {!wxQrUrl && wxStatus !== "error" && (
-                                        <button onClick={startWxQR} disabled={wxLoading} style={{
+                                        <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("primary")} style={{
                                             ...wizardPrimaryButtonStyle, cursor: wxLoading ? "default" : "pointer",
                                         }}>
                                             {wxLoading ? t("获取中...", "Loading...") : t("显示二维码", "Show QR Code")}
@@ -2484,11 +2488,11 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                 borderRadius: 8, border: `1px solid ${colors.border}`,
                                                 padding: 8, background: "#ffffff",
                                             }} />
-                                            <div style={{ marginTop: 8 }}>
-                                                <button onClick={startWxQR} disabled={wxLoading} style={{
-                                                    fontSize: "0.72rem", padding: "4px 14px",
-                                                    background: "transparent", color: colors.primary,
-                                                    border: `1px solid ${colors.border}`, borderRadius: 4,
+                                            <div style={{ marginTop: 10 }}>
+                                                <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("ghost")} style={{
+                                                    ...wizardGhostButtonStyle,
+                                                    fontSize: "0.72rem", padding: "5px 14px",
+                                                    color: colors.primaryDark,
                                                     cursor: wxLoading ? "default" : "pointer",
                                                     opacity: wxLoading ? 0.5 : 1,
                                                 }}>
@@ -2498,7 +2502,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                         </div>
                                     )}
                                     {(wxStatus === "expired" || wxStatus === "error") && (
-                                        <button onClick={startWxQR} disabled={wxLoading} style={{
+                                        <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("primary")} style={{
                                             ...wizardPrimaryButtonStyle, cursor: wxLoading ? "default" : "pointer",
                                         }}>
                                             {t("刷新二维码", "Refresh QR Code")}
@@ -2517,19 +2521,18 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             )}
                         </div>
                     )}
+                    </div>
                 </div>
 
                 {/* ── Navigation bar ── */}
-                <div style={{
-                    display: "flex", justifyContent: "space-between", alignItems: "center",
-                    padding: "14px 20px 16px", borderTop: `1px solid ${colors.border}`, flexShrink: 0,
-                }}>
+                <div className="onb-footer">
                     <button
                         onClick={() => {
                             cancelActiveOAuth(selectedProvider?.name);
                             setStep(s => getPrevStep(s));
                         }}
                         disabled={!canPrev}
+                        className={wizardButtonClass("ghost")}
                         style={{
                             ...wizardGhostButtonStyle,
                             color: canPrev ? colors.textSecondary : colors.textMuted,
@@ -2540,7 +2543,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                         {t("上一步", "Back")}
                     </button>
 
-                    <span style={{ fontSize: "0.72rem", color: colors.textMuted, fontWeight: 500 }}>
+                    <span className="onb-counter">
                         {step} / {totalSteps}
                     </span>
 
@@ -2551,6 +2554,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                     onClick={() => {
                                         setWxSkipped(true);
                                     }}
+                                    className={wizardButtonClass("ghost")}
                                     style={{
                                         ...wizardGhostButtonStyle, padding: "8px 14px",
                                         fontSize: "0.75rem", color: colors.textMuted,
@@ -2569,6 +2573,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                     });
                                 }}
                                 disabled={!lastStepCompleted}
+                                className={wizardButtonClass(lastStepCompleted ? "success" : "muted")}
                                 style={{
                                     ...(lastStepCompleted ? wizardSuccessButtonStyle : wizardDisabledButtonStyle),
                                     width: "auto", padding: "8px 22px", fontSize: "0.8rem",
@@ -2585,6 +2590,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                 setStep(s => getNextStep(s));
                             }}
                             disabled={!canNext}
+                            className={wizardButtonClass(canNext ? "primary" : "muted")}
                             style={{
                                 ...(canNext ? wizardPrimaryButtonStyle : wizardDisabledButtonStyle),
                                 width: "auto", padding: "8px 22px", fontSize: "0.8rem",
@@ -2701,12 +2707,13 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                         ) : null}
 
                         <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-                            <button type="button" onClick={continueExistingOnboarding} disabled={migrationJobRunning || migrationImportSucceeded} style={{
+                            <button type="button" onClick={continueExistingOnboarding} disabled={migrationJobRunning || migrationImportSucceeded} className={wizardButtonClass("ghost")} style={{
                                 ...wizardGhostButtonStyle, padding: "8px 15px", fontSize: "0.8rem",
                             }}>
                                 {t("暂不恢复，继续设置", "Not now, continue setup")}
                             </button>
-                            <button type="button" onClick={() => void startOnboardingMigration()} disabled={(!migrationPassword && !migrationImportSucceeded) || migrationJobRunning} style={{
+                            <button type="button" onClick={() => void startOnboardingMigration()} disabled={(!migrationPassword && !migrationImportSucceeded) || migrationJobRunning}
+                                className={wizardButtonClass(((!migrationPassword && !migrationImportSucceeded) || migrationJobRunning) ? "muted" : "primary")} style={{
                                 ...((!migrationPassword && !migrationImportSucceeded) || migrationJobRunning ? wizardDisabledButtonStyle : wizardPrimaryButtonStyle),
                                 width: "auto", padding: "8px 16px", fontSize: "0.8rem",
                             }}>
@@ -2752,9 +2759,9 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                 style={{ ...inputStyle, flex: 1, minWidth: 0, fontSize: 20, fontWeight: 700, letterSpacing: "0.22em", textAlign: "center" }}
                                 value={emailCode}
                                 onChange={e => setEmailCode(sanitizeEmailVerificationCode(e.target.value, emailCodeLength))}
-                                onKeyDown={e => { if (e.key === "Enter" && emailCodeTarget === normalizeEmailVerificationTarget(regEmail) && canSubmitEmailVerification({ target: emailCodeTarget, code: emailCode, codeLength: emailCodeLength, sending: emailCodeSending, busy: regBusy })) void doRegister(); }}
+                                onKeyDown={e => { if (e.key === "Enter" && emailVerificationReady) void doRegister(); }}
                                 placeholder={"•".repeat(emailCodeLength)} inputMode="numeric" autoComplete="one-time-code" disabled={regBusy} />
-                            <button type="button" onClick={handleRequestEmailCode} disabled={emailCodeSending || emailCodeCountdown > 0 || regBusy} style={{
+                            <button type="button" onClick={handleRequestEmailCode} disabled={emailCodeSending || emailCodeCountdown > 0 || regBusy} className={wizardButtonClass("ghost")} style={{
                                 ...wizardGhostButtonStyle, flex: "0 0 104px", padding: "0 10px", fontSize: "0.74rem",
                                 opacity: emailCodeSending || emailCodeCountdown > 0 || regBusy ? 0.62 : 1,
                             }}>
@@ -2770,13 +2777,14 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             {t("首次登录会自动创建账号；后续登录同样需要验证。", "First-time sign-in creates the account automatically. Returning sign-ins are verified too.")}
                         </div>
                         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 14 }}>
-                            <button onClick={() => setShowConfirm(false)} disabled={regBusy} style={{
+                            <button onClick={() => setShowConfirm(false)} disabled={regBusy} className={wizardButtonClass("ghost")} style={{
                                 ...wizardGhostButtonStyle, padding: "8px 18px", fontSize: "0.8rem", color: colors.text,
                             }}>
                                 {t("返回修改", "Go Back")}
                             </button>
-                            <button onClick={() => void doRegister()} disabled={emailCodeTarget !== normalizeEmailVerificationTarget(regEmail) || !canSubmitEmailVerification({ target: emailCodeTarget, code: emailCode, codeLength: emailCodeLength, sending: emailCodeSending, busy: regBusy })} style={{
-                                ...(emailCodeTarget !== normalizeEmailVerificationTarget(regEmail) || !canSubmitEmailVerification({ target: emailCodeTarget, code: emailCode, codeLength: emailCodeLength, sending: emailCodeSending, busy: regBusy }) ? wizardDisabledButtonStyle : wizardPrimaryButtonStyle),
+                            <button onClick={() => void doRegister()} disabled={!emailVerificationReady}
+                                className={wizardButtonClass(emailVerificationReady ? "primary" : "muted")} style={{
+                                ...(emailVerificationReady ? wizardPrimaryButtonStyle : wizardDisabledButtonStyle),
                                 width: "auto", padding: "8px 18px", fontSize: "0.8rem",
                             }}>
                                 {regBusy ? t("验证中...", "Verifying...") : t("验证并继续", "Verify & continue")}
@@ -2810,12 +2818,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             </p>
                         </div>
                         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-                            <button type="button" autoFocus onClick={dismissInvitationCodePrompt} style={{
+                            <button type="button" autoFocus onClick={dismissInvitationCodePrompt} className={wizardButtonClass("ghost")} style={{
                                 ...wizardGhostButtonStyle, padding: "8px 18px", fontSize: "0.8rem",
                             }}>
                                 {t("先输入邀请码", "Enter invitation code first", "先輸入邀請碼")}
                             </button>
-                            <button type="button" onClick={confirmInvitationCodePrompt} style={{
+                            <button type="button" onClick={confirmInvitationCodePrompt} className={wizardButtonClass("primary")} style={{
                                 ...wizardPrimaryButtonStyle, width: "auto", padding: "8px 18px", fontSize: "0.8rem",
                             }}>
                                 {t("我没有邀请码", "I don't have an invitation code", "我沒有邀請碼")}

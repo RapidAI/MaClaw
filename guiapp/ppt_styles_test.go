@@ -66,15 +66,20 @@ func TestPPTStyleFileRoundTrip(t *testing.T) {
 			Slate: "3C3658", Card: "FFFFFF", OnDark: "F6F3FF", OnDarkMute: "D5CCF0",
 		},
 	}
-	if err := writePPTStyleFile(path, []pptx.CustomStyle{style}); err != nil {
+	if err := writePPTStyleFile(path, pptStyleFile{Styles: []pptx.CustomStyle{style}, Imports: map[string]pptStyleImport{
+		"tsc": {SourceFile: "ppt_style_sources/tsc.pptx", SourceName: "模板.pptx", SlideCount: 5},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readPPTStyleFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].ID != "nebula" {
-		t.Fatalf("round trip = %+v", got)
+	if len(got.Styles) != 1 || got.Styles[0].ID != "nebula" {
+		t.Fatalf("round trip = %+v", got.Styles)
+	}
+	if got.Imports["tsc"].SourceFile != "ppt_style_sources/tsc.pptx" || got.Imports["tsc"].SlideCount != 5 {
+		t.Fatalf("imports = %+v", got.Imports)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)

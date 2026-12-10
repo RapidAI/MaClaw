@@ -276,6 +276,12 @@ export function usePendingAssistantTabOpen({
         const discussionId = String(discussion?.id || "").trim();
         if (!discussionId) return;
 
+        // 点历史会话是用户手势，和点数字员工同一类。启动那一顶布宝盖子
+        // 不跟页签身份走。不在这里收掉的话，已有页签、新开的员工聊天和
+        // 群组都会开在盖子底下，看起来就是没反应。建页签失败也先收掉，
+        // 好让面板上的失败露出来。
+        dismissBubaoCover();
+
         const readOnly = isHistoryDiscussionReadOnly(discussion);
 
         const bindHistoryStateToTab = (tabId: string) => {
@@ -353,6 +359,9 @@ export function usePendingAssistantTabOpen({
             onPendingVEOpenHandled?.();
             return;
         }
+        // 点数字员工是用户手势。启动那一顶布宝盖子不跟页签身份走，
+        // 不在这里收掉的话，员工聊天开在盖子底下，看起来就是没反应。
+        dismissBubaoCover();
         createVETab(
             participantId,
             pendingVEOpen.name,

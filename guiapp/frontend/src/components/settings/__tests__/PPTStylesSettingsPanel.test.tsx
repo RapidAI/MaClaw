@@ -63,4 +63,20 @@ describe('PPTStylesSettingsPanel', () => {
         await waitFor(() => expect(remove).toHaveBeenCalledWith('cyber'));
         await waitFor(() => expect(screen.queryByText('赛博')).toBeNull());
     });
+
+    it('imports a pptx from the file picker and treats cancel as no error', async () => {
+        const select = vi.fn().mockResolvedValueOnce('').mockResolvedValueOnce('C:/deck.pptx');
+        const importStyle = vi.fn().mockResolvedValue({ id: 'tsc-2', label: '发布模板', summary: '背景还在', builtin: false });
+        (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App.SelectPPTStyleImportFile = select;
+        (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App.ImportPPTStyle = importStyle;
+        list.mockResolvedValueOnce([]).mockResolvedValue([{ id: 'tsc-2', label: '发布模板', summary: '背景还在', builtin: false }]);
+        render(<PPTStylesSettingsPanel lang="zh-Hans" />);
+        const button = await screen.findByRole('button', { name: '从 PPT 导入' });
+        fireEvent.click(button);
+        await waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+        expect(importStyle).not.toHaveBeenCalled();
+        fireEvent.click(button);
+        await waitFor(() => expect(importStyle).toHaveBeenCalledWith('C:/deck.pptx', 'zh-Hans'));
+        expect(await screen.findByText('发布模板')).toBeTruthy();
+    });
 });

@@ -8,6 +8,7 @@ import {
     SelectPetPackZip,
     UninstallPetPack,
     GetPetPackPreviewDataURL,
+    GetPetPackPreviewReel,
     GetPetPackStateFrameDataURL,
     GetPetPackRuntimeInfo,
     OpenPetPacksDir,
@@ -20,6 +21,7 @@ import {
 } from '../../wailsjs/go/main/App';
 import { buildHubPetPackHelpURL } from '../utils/hubCredits';
 import { petMotionAllowed } from './petMotion';
+import { PetPreviewFilm } from './PetPreviewFilm';
 import {
     defaultPetSize,
     defaultPetSkinId,
@@ -368,6 +370,7 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
     const [installError, setInstallError] = useState('');
 	const [installNotice, setInstallNotice] = useState('');
     const [stageImage, setStageImage] = useState('');
+    const [stageReel, setStageReel] = useState<{ frame_ms: number; frames: string[] } | null>(null);
     const [packRuntimeInfo, setPackRuntimeInfo] = useState<main.PetPackRuntimeInfo | null>(null);
     const [packsDirLabel, setPacksDirLabel] = useState('');
     const [petStoreOpen, setPetStoreOpen] = useState(false);
@@ -559,22 +562,37 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
         const state = previewState;
         const fallback = getPetSkinOption(skin, packOptions).image;
 
-        void GetPetPackStateFrameDataURL(skin, state, variant)
+        const showStill = (url: string) => {
+            if (cancelled) return;
+            setStageReel(null);
+            setStageImage(url);
+        };
+        void GetPetPackPreviewReel(skin, state, variant)
+            .then((reel) => {
+                if (cancelled) return null;
+                const frames = (reel?.frames || []).filter((frame) => frame.startsWith('data:image/'));
+                if (frames.length > 1) {
+                    setStageReel({ frame_ms: reel.frame_ms > 0 ? reel.frame_ms : 50, frames });
+                    setStageImage(frames[0]);
+                    return null;
+                }
+                return GetPetPackStateFrameDataURL(skin, state, variant);
+            })
             .then((url) => {
-                if (cancelled) return;
+                if (cancelled || url == null) return;
                 if (url && url.startsWith('data:image/')) {
-                    setStageImage(url);
+                    showStill(url);
                     return;
                 }
                 // Variants without raster frames (e.g. classic) return empty:
                 // fall back to the pack's static preview, then the builtin image.
                 return GetPetPackPreviewDataURL(skin).then((preview) => {
                     if (cancelled) return;
-                    setStageImage(preview && preview.startsWith('data:image/') ? preview : fallback);
+                    showStill(preview && preview.startsWith('data:image/') ? preview : fallback);
                 });
             })
             .catch(() => {
-                if (!cancelled) setStageImage(fallback);
+                if (!cancelled) showStill(fallback);
             });
 
         return () => {
@@ -1218,19 +1236,30 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
                         data-pet-state={previewState}
                         data-interaction-mode={interactionMode}
                         data-motion={petMotionAllowed(config) ? 'on' : 'off'}
+                        data-reel={stageReel ? 'live' : 'still'}
                     >
                         <div
                             className="pet-preview-avatar"
                             style={{ width: petSize * 1.45, height: petSize * 1.45 }}
                             data-pet-variant={previewVariant}
                         >
-                            <img
-                                src={stageImage || selectedSkinOption.image}
-                                alt={selectedSkinOption.label}
-                                className="pet-preview-image"
-                            />
-                            {/* Only packs that request it receive the CSS face overlay. */}
-                            {selectedSkinOption.faceOverlay && (
+                            {stageReel ? (
+                                <PetPreviewFilm
+                                    frames={stageReel.frames}
+                                    frameMS={stageReel.frame_ms}
+                                    play={petMotionAllowed(config)}
+                                    alt={selectedSkinOption.label}
+                                />
+                            ) : (
+                                <img
+                                    src={stageImage || selectedSkinOption.image}
+                                    alt={selectedSkinOption.label}
+                                    className="pet-preview-image"
+                                />
+                            )}
+                            {/* Only a still that asks for it gets the CSS face.
+                                A live reel already draws her eyes and mouth. */}
+                            {!stageReel && selectedSkinOption.faceOverlay && (
                                 <>
                                     <span className="pet-preview-face pet-preview-face--eye-left" aria-hidden="true" />
                                     <span className="pet-preview-face pet-preview-face--eye-right" aria-hidden="true" />

@@ -37,14 +37,15 @@ export function noteBubaoCoverOpen(open: boolean): void {
     notify();
 }
 
-// --- 非页签会话面的让位通道 ---
+// --- 用户手势的让位通道 ---
 //
-// 远端机器任务和云端实例不开助手页签：它们发布在共享的远端面上，页签身份
-// （activeTabKey）不变，所以工作台的「页签被激活就退场」那条规则不会触发。
-// 用户在工作台开着的时候从任务列表点开一条云端行，会话就开在盖子底下，
-// 看不见 —— 与当初远端盖子「点了没反应」是同一个坑。打开这类会话的手势在
-// 动手前调用 dismissBubaoCover，让盖子走和页签切换同一条 requestClose
-// 退场路径（宠物工作中状态照常收尾）。
+// 启动默认那一顶盖子不跟页签身份走（retireOnTabChange 为假）。远端机器任务
+// 和云端实例又不开助手页签，activeTabKey 不变，页签退场规则同样不触发。
+// 这两种情况下，用户点开的会话都会停在盖子底下，看起来就是没反应。
+// 打开这类会话的手势在动手前调用 dismissBubaoCover：任务行、已经开着的
+// 任务、数字员工、历史会话、专家、项目页签，以及云端/远端那条不换页签的
+// 路，都走这里。退场与页签切换同一条 requestClose（宠物工作中状态照常收尾）。
+// 没有可打开的身份时不要调；盖子没开、或还没绑上退场动作，调用本身是空操作。
 let dismissCover: (() => void) | null = null;
 
 /** 工作台挂载时绑定退场动作（走它自己的 requestClose）。 */
@@ -52,8 +53,8 @@ export function bindBubaoCoverDismiss(fn: (() => void) | null): void {
     dismissCover = fn;
 }
 
-/** 一个非页签会话面（云端实例、远端机器任务）正要打开：盖子开着就收起来。
- * 盖子没开时是空操作。 */
+/** 用户正要打开一块启动盖子不会自己让开的会话：盖子开着就收起来。
+ * 盖子没开、或还没绑上退场动作时是空操作。 */
 export function dismissBubaoCover(): void {
     dismissCover?.();
 }

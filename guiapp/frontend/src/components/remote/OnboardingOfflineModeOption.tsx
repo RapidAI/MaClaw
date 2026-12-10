@@ -15,8 +15,8 @@ export function OnboardingOfflineModeOption({ offlineMode, freeTrial, onToggle, 
     return (
         <div style={{ display: "grid", gap: 6, marginBottom: 10 }}>
             <div style={{ display: "flex", alignItems: "stretch", gap: 8, flexWrap: "wrap" }}>
-                <div role="group" aria-label={t("运行模式", "Run mode", "運行模式")} style={{ display: "inline-flex", border: `1px solid ${colors.border}`, borderRadius: 8, overflow: "hidden", background: colors.surfaceMuted }}>
-                    <button type="button" aria-label={t("联网模式", "Online mode", "聯網模式")} aria-pressed={!offlineMode} onClick={() => onToggle(false)} style={{
+                <div role="group" aria-label={t("运行模式", "Run mode", "運行模式")} style={{ display: "inline-flex", border: `1px solid ${colors.border}`, borderRadius: "var(--radius-md, 8px)", overflow: "hidden", background: colors.surfaceMuted }}>
+                    <button type="button" aria-label={t("联网模式", "Online mode", "聯網模式")} aria-pressed={!offlineMode} onClick={() => onToggle(false)} className="onb-seg-btn" style={{
                         minHeight: 44,
                         padding: "0 14px",
                         border: 0,
@@ -32,7 +32,7 @@ export function OnboardingOfflineModeOption({ offlineMode, freeTrial, onToggle, 
                             {t("推荐", "Recommended", "推薦")}
                         </span>
                     </button>
-                    <button type="button" aria-label={t("离网模式", "Offline mode", "離網模式")} aria-pressed={offlineMode} onClick={() => onToggle(true)} style={{
+                    <button type="button" aria-label={t("离网模式", "Offline mode", "離網模式")} aria-pressed={offlineMode} onClick={() => onToggle(true)} className="onb-seg-btn" style={{
                         minHeight: 44,
                         padding: "0 14px",
                         border: 0,

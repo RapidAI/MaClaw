@@ -94,6 +94,12 @@ func WriteFile(path string, outline Outline) error {
 	if !strings.EqualFold(filepath.Ext(path), ".pptx") {
 		path += ".pptx"
 	}
+	// Imported templates are a copy of the stored file with the fill-in words
+	// replaced. That has to happen before ppt.New(), which always recolors a
+	// blank deck and would drop the background art.
+	if handled, err := WriteImportedIfMatched(path, outline); handled {
+		return err
+	}
 
 	p := ppt.New()
 	p.GetLayout().SetLayout(ppt.LayoutScreen16x9)
