@@ -186,6 +186,13 @@ func autoDeliverReplyFiles(ctx context.Context, scope agentruntime.Scope, msg *a
 		if _, skip := desktopSkipInboundBytes(ctx, scope, filePath, raw, true); skip {
 			continue
 		}
+		if desktopDeliveryAlreadyPublished(scope, raw) {
+			// The person already has this file from an earlier message of
+			// this run. Sending it again would hand over the same bytes
+			// twice.
+			noteDesktopPublishedFile(ctx, name)
+			continue
+		}
 		if len(raw) > desktopDeliverLargeMax {
 			failures = append(failures, desktopReplyFailure(desktopOutputTooLarge, filePath, desktopDeliverTooLargeError(len(raw))))
 			continue

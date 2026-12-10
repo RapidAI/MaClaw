@@ -4701,6 +4701,7 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 		}
 		desktopNoteScheduleDelivered(ctx, scope, name, raw)
 		desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+		noteDesktopDeliveryPublished(scope, raw, name)
 		return desktopAppendDeliverEvidence(deliverOwnText(text), name, raw), nil
 	}
 	if !saidFileFitsInbox(name, desktopDeliverMIME(name), len(raw)) {
@@ -4711,6 +4712,7 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 	}
 	desktopNoteScheduleDelivered(ctx, scope, name, raw)
 	desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+	noteDesktopDeliveryPublished(scope, raw, name)
 	return desktopAppendDeliverEvidence(deliverOwnText(fmt.Sprintf("Delivered %s (%d bytes) as its own chat message. The person's MaClaw app has the file. Say that it was sent as a separate message.", name, len(raw))), name, raw), nil
 }
 
@@ -4933,6 +4935,25 @@ func desktopDeliveryFingerprint(raw []byte) string {
 // message: it is on an earlier one.
 func desktopDeliveryAlreadyPublishedText(name string) string {
 	return fmt.Sprintf("%s 已经随本轮前面的一条消息发出去了，不要再发一遍。请在回复里说明它已经发过了，并给出它的路径或内容要点。", name)
+}
+
+// noteDesktopDeliveryPublished records that this file reached the person in
+// this run, even when it went out as its own message instead of an
+// attachment on the reply. A turn continued after a restart must not send
+// the same file twice.
+func noteDesktopDeliveryPublished(scope agentruntime.Scope, raw []byte, name string) {
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryLedger)
+	if !ok || ledger == nil {
+		return
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return
+	}
+	if err := ledger.RecordDesktopDelivery(runID, desktopDeliveryFingerprint(raw), name); err != nil {
+		log.Printf("[desktop-delivery] run=%s record %s: %v", runID, name, err)
+	}
 }
 
 // noteDesktopPublishedDeliveries records the files this reply carried to the
