@@ -436,6 +436,11 @@ func (s *HTTPServer) handleVirtualEmployeeMessage(w http.ResponseWriter, r *http
 		// opening from chunks and folds this ending once. Folding here as well
 		// makes Hub fold the same answer a second time.
 	} else {
+		// Without SSE the response is written only after the turn finishes,
+		// so it needs the same write budget the streaming path takes: the
+		// server write deadline is absolute and would otherwise expire
+		// before the answer is written.
+		allowMessageResponseWrite(w)
 		log.Printf("[VE-STREAMING] ===== NOT STREAMING: Hub did not send Accept: text/event-stream =====")
 	}
 
@@ -2751,6 +2756,16 @@ type platformSSEWriter struct {
 }
 
 func newPlatformSSEWriter(w http.ResponseWriter) *platformSSEWriter {
+	// The server write deadline is 120s from the moment the request headers
+	// are read, and it is absolute: writing activity frames does not move
+	// it. A platform turn lives as long as the model works, so the deadline
+	// expires in the middle of an answer — the next frame write fails, the
+	// server cancels the request context, the turn ends as "cancelled"
+	// with no text, and the Hub reads the cut stream as "unexpected EOF"
+	// (2026-12-10: a MaClaw Help turn that answered nothing after 2m0s).
+	// The synchronous /messages path extends the same deadline for the
+	// same reason; this stream needs it too.
+	allowMessageResponseWrite(w)
 	flusher, _ := w.(http.Flusher)
 	return &platformSSEWriter{w: w, flusher: flusher}
 }
