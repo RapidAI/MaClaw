@@ -203,6 +203,19 @@
 - Main-window shutdown retires the companion automatically because both windows
   share one process. The retired `maclaw-lock-file-companion` lock is still cleaned
   up on upgrade so a stale file cannot block an old launch.
+- The companion window is the SAME bundle as the main window; only the shell
+  decides which one renders. `fileCompanionBootMiddleware` injects
+  `window.__MACLAW_FILE_COMPANION__=true` into the companion window's
+  `index.html` (the `x-wails-window-name` header carries the window), and
+  `main.tsx` renders `FileCompanionWindow` only when that flag is set. The
+  injector must therefore match the ASSIGNMENT (`fileCompanionBootFlagMarker`),
+  never the bare `__MACLAW_FILE_COMPANION__` token: `index.html` itself READS
+  that token (the static splash skips the brand clip for the companion), so a
+  token-shaped idempotence guard skips the injection and the companion window
+  boots the MAIN app — a second copy of the workbench instead of the companion
+  UI (regressed 2026-12-08 with `ea55489e`). Guard:
+  `TestInjectFileCompanionBootFlagIntoRealShell` runs against the real
+  `frontend/index.html`, because a synthetic shell cannot catch this.
 - `maclaw-data-srv.exe` is an independent long-running service, unrelated to the
   desktop lifecycle.
 - Web tabs (kind "web", e.g. articles, YouTube) have no file grant and no tools.
