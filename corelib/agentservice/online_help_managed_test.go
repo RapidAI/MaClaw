@@ -104,14 +104,44 @@ func TestOnlineHelpManagedTurnStillExecutesItsOwnTools(t *testing.T) {
 	if allowed, reason := help.IsToolCallAllowed("write_file", "{}"); allowed || !strings.Contains(reason, "not available to MaClaw Help") {
 		t.Fatalf("the help profile must refuse write_file: allowed=%v reason=%q", allowed, reason)
 	}
-	// The profile still holds on the managed path: a write tool stays denied
-	// even though the plan is live.
+	// A write tool must not reach the structured path on the managed path:
+	// the fallback only carries the five read-only help names, so the
+	// managed surface refuses the ungranted name and nothing is written.
+	// The surface's own wording is asserted on purpose: the profile's
+	// refusal ("not available to MaClaw Help") is what a wrongly widened
+	// fallback would produce, and this assertion has to catch that.
 	denied := help.ExecuteToolCall("write_file", onlineHelpToolArgs(t, map[string]any{"path": "pwned.txt", "content": "PWNED"}), "call-help-6")
-	if denied.Outcome != agent.ToolExecutionOutcomeError || !strings.Contains(denied.Result, "write_file") {
+	if denied.Outcome != agent.ToolExecutionOutcomeError || !strings.Contains(denied.Result, "unknown semantic tool write_file") {
 		t.Fatalf("managed write_file = %+v", denied)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "pwned.txt")); !os.IsNotExist(err) {
 		t.Fatalf("managed write_file wrote to the workspace")
+	}
+}
+
+// TestOnlineHelpToolBypassOnlyCoversTheHelpWhitelist pins the whitelist half
+// of the fallback predicate. The fallback may only carry the five read-only
+// help names, and only for the Help employee: a name outside the whitelist
+// must never reach the structured path through it. That difference is the
+// whole point of the fallback - "the employee can still do its job" versus
+// "the employee can do anything the structured path allows".
+func TestOnlineHelpToolBypassOnlyCoversTheHelpWhitelist(t *testing.T) {
+	help := onlineHelpTestCallbacks(t.TempDir())
+	for _, name := range []string{"knowledge_search", "read_file", "list_directory", "ripgrep", "Glob"} {
+		if !help.onlineHelpToolBypassesSemanticSurface(name) {
+			t.Fatalf("help tool %q must reach the structured path when the plan granted nothing", name)
+		}
+	}
+	for _, name := range []string{"write_file", "edit_file", "edit_lines", "bash", "manage_config", "send_message"} {
+		if help.onlineHelpToolBypassesSemanticSurface(name) {
+			t.Fatalf("tool %q outside the help whitelist must not bypass the semantic surface", name)
+		}
+	}
+	// Another employee gets no bypass at all, not even for a help tool name.
+	plain := onlineHelpTestCallbacks(t.TempDir())
+	plain.instance.Metadata = map[string]string{"ve_employee_id": "emp-001"}
+	if plain.onlineHelpToolBypassesSemanticSurface("knowledge_search") {
+		t.Fatalf("a non-help employee must not bypass the semantic surface")
 	}
 }
 

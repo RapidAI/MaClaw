@@ -723,8 +723,9 @@
   （`isStewardDeicticStatusAsk`）：指代 + 壳（事/事情/任务/…）+ 问句语气才算
   ——「这个事呢」「那个呢」「它呢」「这件事怎么样了」「那个任务做完了吗」。指代
   后面还说了别的（「这个事顺手删掉」）是别的意图；光秃秃一个「这个事」不是问
-  句。它归**状态问句**（`status_query`）：板上不建同名新行，宿主那句先说
-  「我看看它到哪一步了」，等查回来的那一件再定稿。
+  句。它归**状态问句**（`status_query`）：板上不建同名新行 —— 指代问句宿主没
+  有话可说（`stewardStatusReply` 对它返回空），屏幕上先放一个「在工作中」的动态
+  指示（`thinking` 气泡），等查回来的那一件再定稿。
 - **指代到哪一件按上下文找**（`resolveStewardContextTarget`）：最近的消息里点
   到的那一行 —— 助手答复里引用的名字（「「写周报」交给任务去做了」）、用户自
   己说的事名都算；工作台把最近 20 条聊天（`bubaoRecentChatTexts`）交给它。一
@@ -1011,9 +1012,11 @@
   立刻回（`used=false`），模型的话听不出来（未知面、坏 JSON、否定却没有面）也当
   没听见。提示词里带的板面行数有上限（`bubaoBoardIntentMaxRows` = 120）：模型是
   逐条判的，板面几百行的话答复就慢了。
-- **模型调用走异步答复路径**（`refreshCensusReply` / `refreshListReply`）：气泡先以
-  「我数一下板面上有几件在跑」落屏，模型读完之后才定稿 —— **板面问句的答复会比
-  原来慢几秒**（件数问句和清单问句都走这一条）。
+- **模型调用走异步答复路径**（`refreshCensusReply` / `refreshListReply`）：等待期
+  间屏幕上只有一个「在工作中」的动态指示（`thinking` 气泡）—— **不落套话**
+  （「我数一下板面上有几件在跑」「我去翻一下任务清单」这两句占位已经删掉）；模型
+  读完之后，那条气泡才变成答复 —— **板面问句的答复会比原来慢几秒**（件数问句和
+  清单问句都走这一条）。
 - **清单问句也走模型**（`refreshListReply`）：「跟天气有关的任务有哪些」的话题靠剥
   （`statusListTopic`），剥不动时用模型读出的那一类 —— 清单的答复本来就点名
   （「跟「天气」对得上的任务有 2 件：「成都天气」（已完成）、「北京天气」（已完成）。」）。
@@ -1037,6 +1040,43 @@
   时宿主认出的那几件照旧算数**）、
   `bubaoTaskCensus.test.ts`（带话题只数对得上的那几件、答复点名）。
 
+## 布宝动手之前先读「家里有什么」 (guiapp)
+
+2026-12-10 的截图事故：用户说「帮我把QmStampRegV26项目的各个任务都优化下性能」，
+布宝另起了一个新活（名字就是用户那句话），既不知道那个项目里有 6 件，也没有点名
+它们 —— **前台助手不是模板机**：它动手之前得先看家里有什么。
+
+- **范围由宿主认**（`bubaoScope.ts` 的 `bubaoScope`）：行名与目录是事实，模型看不见
+  家里有哪几件，也认不出「项目」这种范围。两样凑齐才算「说的是家里那几件」：
+  复数说法 + 话里点了项目名（任务目录里的那一段，如 `QmStampRegV26`）或某件活
+  的名字（行名按字面认，跟清单问句同一把尺子）。
+- **复数说法有三种样子**：「各个任务」「任务都」「都任务」都算 —— 语序不同，说的是
+  同一件事（「把项目的任务都优化一下」和「把项目的各个任务都优化一下」）。
+  **陈述句不是交待**：「我把任务都写完了」是在说活做完了，不是要布宝去做 ——
+  那一句后面跟着「了」就不算范围（`scopeMarker` 里那道门）。
+- **先按目录认，再按行名认**：「QmStampRegV26」说的是那个目录下的那几件 —— 名字里
+  恰好也带这个词、却住在别的目录里的那件不在范围里。按目录认不出来，才轮到按行名
+  认（「龙芯开发」这一类事，项目目录未必叫这个名）。
+- **认不出就不拆**：没提范围、只对上一件、或者对上了太多件（`BUBBAO_SCOPE_MAX_PIECES`
+  = 12）→ 照旧做**一件**新活。宁可少拆，不可瞎猜一批 —— 一次交待开出十几件活
+  不是安排，是失控。
+- **不是「家里那几件」就别读家里**：读一次任务清单不便宜，每一轮建任务都付这笔钱
+  不值当 —— 先用 `stewardScopeAsksEach`（纯词法，不读盘）挡一道。
+- **任务名里只留那个动作**：「<行名> · 优化下性能」。后面那句多半是给布宝的交代
+  （「做完告诉我」），不进任务名。
+- **拆法由宿主定，但还是走那道确认门**（`stewardBreakdownReply` /
+  `stewardBreakdownQuestion`）：用户看得见认的是哪几件（每件的名字就是那件活
+  的名字），认可了才逐件建任务。拆解不是布宝自己说了算 —— 这道门是现成的。
+- **每一件的交待点着自己**（`stewardScopePieceGoal`）：把范围短语换成它自己
+  （「帮我把「提升龙芯平台推理性能」这一件优化下性能」），共享的那份事实
+  （用户原话）照旧跟着每一件走（`stewardPiecePrompt`）。
+- **认出了范围就不必再让模型改写那句**：确认门摆出来的那句才是给用户看的，模型
+  的改写会被它顶掉（还白等一次模型）—— 这条路径不走 `composeReply`。
+- **只管走路由那条路**（`routeEligible` 的 `create_task`）：画像卡上的建议
+  （`opts.local`）本来就不拆解，仍是一件。
+- 测试：`bubaoScope.test.ts`（认范围、每一件的做法、中文范围按字面认、认不出就不拆、
+  太多件不拆）、`bubaoWorkbench.test.tsx`（「把项目的各个任务都…」→ 确认门摆出
+  家里那几件 → 认可后逐件建任务，每件的交待点着自己）。
 ## 布宝的删除：答复、确认框和真删是同一件 (guiapp)
 
 用户说「把几个任务删掉」，布宝要认得出这是**删除**（「删除/刪除/删掉/删了」/
@@ -1090,6 +1130,29 @@
 - 测试：`guiapp/bubao_reply_voice_test.go`（提示词不教模板、事实清单像便条、守门
   认得罐头话、同一句不许说两遍）、`guiapp/frontend/src/components/layout/__tests__/
   bubaoReplyVoice.test.ts`（宿主句点名、不同的活说不同的话、排期点名）。
+
+2026-12-10 的第三次截图事故：**等结果的时候，屏幕上先落了一句套话**。用户问
+「现在有几个运行中的任务」，布宝先回一句「我数一下板面上有几件在跑。」—— 问的
+是件数，不是过程；这句套话占着屏幕，真答案几秒后才换上来。
+
+- **等结果的时候不落句子**（`thinking` 气泡）：宿主没有话可说的时候（件数问句、
+  清单问句、指代状态问句），屏幕上只放一个「在工作中」的动态指示 —— 三个波动
+  的小点（`.bubao-bubble--working`）。真答复到了，那条气泡才变成答复。
+- **占位套话删掉**：`stewardCensusPendingReply` / `stewardListPendingReply` 已经
+  删了 —— 「我数一下板面上有几件在跑」「我去翻一下任务清单」不再落屏。
+  `stewardStatusReply` 对指代问句返回空，也不再先说「我看看它到哪一步了」。
+- **`thinking` 与 `composing` 是两件事**：`composing` = 有句子、措辞还没定稿；
+  `thinking` = 还没有句子。两者都不播报（`thinking` 那条还没有话可说）。
+  `thinking` 那一条**整个不落盘**（`snapshotBubaoChat` 里被滤掉）—— 它还没有话说，
+  存档里留一条空气泡没有意义；`composing` 照旧只是剥掉标记。
+- **读屏也要知道布宝在忙**：那个指示是一个 `role="status"` 的状态区
+  （`aria-label`「正在处理」），不是几个静悄悄的小点。
+- **指示变成答复也算「下面有新东西」**：`bubaoChatSignature` 把 `thinking` 算进
+  指纹 —— 指示收掉、答复换上去，读者上翻着看历史时也要看见提示。
+- **空气泡不渲染**：等结果那一条在答案到了之前是空的，渲染层跳过空白的助手
+  气泡 —— 屏幕上不留一个空胶囊。
+- 测试：`bubaoWorkbench.test.tsx`（件数问句等待期只有工作指示、答案到了才替换）、
+  `bubaoTaskCensus.test.ts` / `bubaoTaskList.test.ts`（计划里没有占位句）。
 
 2026-12-10 的第二次截图事故：**同一类毛病换了个形状**。用户先指出被蓝线标出的
 那句「成都天气这个任务我这就去查，把眼下的气温和下雨情况摸清楚，查完直接回给你。」，
@@ -1491,7 +1554,8 @@ profile 可能被清掉，存那儿等于没存。
   一起落盘，重启后补发的富汇报不能把清屏前的气泡复活。名册不只存键
   列表 —— 存档里带键的汇报气泡本身也回填进名册，键列表滚出 200 条后
   这道保险不缺口。
-- `composing`（改写在途）不落盘；绑定缺失（预览页）读不到存档不是错误，
+- `composing`（改写在途）只剥标记；`thinking`（在等结果）那一条整个不落盘 ——
+  它还没有话可说，存档里留一条空气泡没有意义；绑定缺失（预览页）读不到存档不是错误，
   内存照旧。改动三处都要跟 store 同步：`appendBubaoChatRow` /
   `updateBubaoChatMessage` / `clearBubaoChat` 里的持久化钩子。
 - 后端写侧护栏（`normalizeBubaoChatState`）：只收 user/assistant 两种
@@ -1739,23 +1803,6 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   手动发起。次数相同时，最近还在动的那个项目所带的标签赢；两个标签只活在同一
   个项目上、分不出先后时，仍按字典序。**一个项目只算一次** —— 三个簿记标签说的
   是同一件事，数成三条就是同一句话说三遍。项目名共用词和产出扩展名不进反复。
-  两个项目都标了「周报」、又带着 `manual_task` 时，焦点和反复都是「周报」。
-- **倾向只产出那一类的一条**：赢的那一类（`bubaoProfileClassOf`：反复且至少两个
-  项目 → 排期；开工多于收尾 → 收尾；有冷掉的 → 交接；只剩一个项目 → 做出能看的
-  结果；还有项目 → 最近这一个）决定倾向那句话，也只产出那一类的一条建议。
-  规则写完这一条就停。这一类没有合格项目，或画像是空的，卡上就没有建议。
-  选定项目的产出都是文档（pdf/doc/docx/md/txt/ppt/pptx/xls/xlsx/csv/rtf/odt）时，
-  交待说「整理手头的材料，补上缺的说明」，否则说「跑通一次」。任务模式仍是
-  `coding_dev`。排期那句钟点从 `bubaoSteward.ts` 的
-  `STEWARD_DIGEST_DEFAULT_HOUR` / `MINUTE` 读，现在是「每天早上 8:30，把我交待过的活汇总一次。」
-  模型没答上来、或答的不是这一类，宿主过滤（`bubaoProfileFilterSuggestions`）
-  也只留这一类；滤空了就用那一条规则建议。
-- **冷掉相对最新活动**（`bubaoProfileMarkRelativeStale`）：先找能解析的最新一条
-  活动。这条本身比现在早超过 7 天，就一个都不冷。否则比它早不少于 7 天的才冷。
-  差 6 天 23 小时不算冷。解析失败或空时间不冷，也不要求已经有产出。
-- **开场白在窗口被截断时不说整机总数**：搜索满了一页（`page_full`）说「最近这些」，
-  不说「这台机器上有 N 个」，也不说「最近看的 12 个」。窗口被上限截断（`capped`）
-  才说「最近看的 N 个」。没被截断（`none`）才允许「这台机器上有 N 个」。
 - **漏出机器词的建议整条丢**：建议或开场白里出现内部标记
   （`bubaoProfileInternalMarkers`）说明那句话是从事实表里抄的，不是写给用户
   的话 —— 丢掉，不修（`bubaoProfileLeaksInternals`）。
@@ -1769,8 +1816,7 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   换文案丢掉**（接下哪一条、跳过，都留着）。
 - **一天只留一张卡**：项目变了 → 画面变了 → 重做的那张**原地换掉**同一天那张
   旧的（卡上带 `day`，老卡从 key 的日期里读）。聊天里一天一张画像卡，不堆。
-  同一天的用户决定跟着走：接下过的目录仍锁着，别的目录和还没写过的自写仍能接；
-  只带回目录名单；没有目录名单、也没标过自写的旧整卡才整张作废
+  同一天的用户决定跟着走：今天已经接下过一件事，就别再让用户接第二件
   （`bubaoProfileSpentState` 按 key + 日期一起找）。继承来的那件事**标题不在这张
   卡上**时，卡上只说「今天已经接下过一件事」—— 指着一张卡上没有的标题，用户
   会以为看错了（`BubaoProfileCard` 的 `pickedHere`）。
@@ -1781,27 +1827,20 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **事实表里不许有机器词**：给模型看的事实只摆人话（「写代码的活儿」），
   `coding_dev` 这种任务模式名不进去 —— 模型照抄机器词，那条建议会被
   `bubaoProfileLeaksInternals` 丢掉，好建议白白没了。
-- **用户自己写的标签比机器的任务模式更该摆出来**：归类顺序是「手写标签 →
-  簿记人话 → 活儿类型 → 工作流名」。用户写下的词（go、报表、周报）压过机器
-  记的账（`bubaoProfileWorkTypes`）。
-- **用过按目录记**：编号建议锁的是项目目录（小写路径；没有路径时用 `name:`
-  加名字，与 `bubaoProfileProjectKey` 同一把尺子），随 `picked_paths` 落盘。
-  同一目录当天再开出第二件编号任务是不能要的。自写另有一次
-  （`free_text_used`），不把还没点的编号作废，点编号也不把这一次用掉；自写
-  用的是开场白那个最近还在动的项目，这个目录今天已经接下就在发送前拒绝，
-  并且不消耗这一次。跳过整张作废。只有标题、没有目录名单、也没标过自写的
-  旧整卡才整张作废（`picked_legacy`）。标记在这一轮真的开出去之后才写。
-  后端开卡时从存档读回（`bubaoProfileSpentState`），前端同键合并时也把
-  「用过」对进去（`mergeBubaoBriefingSpent`）。
+- **用户自己写的标签比机器的任务模式更该摆出来**：归类顺序是「簿记标签 →
+  用户自己写的标签 → 活儿类型 → 工作流名」—— 用户写下的词（go、报表）是
+  用户自己的话，压过机器记的账（`bubaoProfileWorkTypes`）。
+- **用过了就是用过了**：用户接下哪一条、还是跳过了，卡自己记着（`picked` /
+  `skipped`）并随聊天存档落盘；后端开卡时从存档里把这张卡用没用过读回来
+  （`bubaoProfileSpentState`），前端同键合并时也把「用过」对进去
+  （`mergeBubaoBriefingSpent`）。一张卡点出两件活是不能要的。
 - **点选即交待**：点一条，那句话就是用户自己说的交待 —— 强制 `create_task`、
   强制本机、指定 `working_dir` 落在建议点名的那个项目上，不走意图分类
   （建议写着「把…跑通」，分类器会读成「问进度」）。
 - **安全边界不变**：这张卡只是建议。删除 / 密钥 / 部署 / 花钱四道门照旧要人过。
 - 测试：`guiapp/bubao_profile_test.go`（习惯与倾向、依据守门、规则兜底、已用
   状态、**机器词不外泄 / 依据接人话 / 文案变了重做卡 / 事实表无机器词 /
-  同一天继承今天的决定 / 目录锁只锁接下的目录**）、
-  `guiapp/bubao_profile_gating_test.go`（**一类一条 / 相对冷掉 / 截断开场白 /
-  手写标签先于簿记**）、
+  同一天继承今天的决定**）、
   `frontend/.../__tests__/bubaoProfile.test.ts`、`bubaoProfileCard.test.tsx`、
   `bubaoProfileBriefing.test.ts`（同键合并、**原地换卡**、**一天只留一张卡**、
   **水合期同一天不摆第二张**、**存档里同一天的几张卡留最新的那张**）。视觉自检走
@@ -5835,6 +5874,36 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   runId, so duplicate says written before v12809 also render once. The say
   `key` rides the existing `/api/v1/bots/said` payload (`BotSaidItem.Key`).
 
+## 交付是物化在回复上的：日志回放不能替代真正的交付 (v12882, 2026-12-10)
+
+- 事故（2026-12-10，内网 Bot 1 `run_a8eac3bb`）：PDF 其实做出来了（步骤 14 的
+  `deliver` 成功，90072 字节），但**人没收到**，而且人被告知「只完成了一部分」。
+  根因是**交付被当成可回放的机器副作用**：`desktopbot.SideEffect("deliver")=true`
+  → 步骤日志在工具返回时就提交（done=1）→ 重启续做时同一个 run（同 run id）用
+  同一语义键再调一次 `deliver`，命中已提交行 → **只回放旧文本、不执行工具体**
+  → 文件没进新回复的附件槽 → `correctDesktopAttachClaim` 把模型那句「PDF 已经
+  附在这条消息里」删掉 → 判定 `output contract incomplete` → partial。
+  交付的副作用在**回复真正发出**那一刻才成立，日志在工具返回时就提交，两者不是
+  同一件事 —— 这是机制缺陷，不是模型问题。
+- 规则：`desktopbot.MaterializedEffect("deliver")=true` 的步骤是**物化**步骤 ——
+  日志照记（恢复简报要能说出已产出哪些文件），但**已提交行不再抑制工具体**
+  （`desktopbot.Step.Materialized` → `RunDesktopStep` 不走回放分支；
+  `core_agent_executor.replayDoneDesktopStep` 直接放行）。机器副作用
+  （install/charge/email/bash push）仍旧回放；prepared/unknown 的死行也不再
+  挡住物化步骤 —— 死掉的尝试没有发出过任何回复，文件只能重新物化一次。
+- 「已送达」要有凭据：新增 `desktop_delivery_ledger`（run_id + 文件指纹），
+  **回执落库成功后**才记（`noteDesktopPublishedDeliveries`）。续做回合再交付
+  同一份文件时：台账里没有 → 真的再交一次（人第一次根本没收到）；台账里有 →
+  不重复发，工具明确告诉模型「已经随本轮前面的一条消息发出去了」，避免模型
+  再声称「附在这条消息里」。
+- 续做简报要带**已交付的文件名**（`DesktopStepRecoverySummary.DeliveredArtifacts`
+  → checkpoint `externalRefs.delivered_artifacts` → `commitmentRestartBrief`）：
+  交付**不进**「不得重复的副作用」清单（人可能压根没收到），简报改为「先看聊天
+  里有没有附件，没有就重新 deliver 同一个文件，不要从头重做整条管线」。
+- 测试：`corelib/agentservice/desktop_delivery_materialized_test.go`、
+  `MaClawSrv/desktop_delivery_materialized_test.go`、
+  `corelib/desktopbot/steps_materialized_test.go`。
+
 ## Task continuity across a service restart (2026-12-06)
 
 - The rule the person asked for: **a service restart must not stop a task.**
@@ -6372,7 +6441,9 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒
   —— 画像那句由 `IsToolCallAllowed` 断言，不是语义面那句；
   `TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface`：**已授权**的客服工具
-  仍然走语义面，不被回落通道截胡）。
+  仍然走语义面，不被回落通道截胡；
+  `TestOnlineHelpToolBypassOnlyCoversTheHelpWhitelist`：回落只覆盖白名单里那 5 个
+  只读名，且只对客服员工生效 —— 白名单外的名字（write_file/bash/…）永远不回落。
   诊断入口：`data/semantic-routing/semantic-execution.db` 的
   `semantic_route_states.plan_json`（看这一轮到底授权了什么）+ `open_needs_json`
   （看意图分类判成了什么）；`[tool-call] fail name=…` 日志行给出被拒的工具名。
@@ -6390,16 +6461,52 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   duration=2m0.33s: MaClawSrv runtime SSE read failed: unexpected EOF`；期间
   30 个活动帧都正常到了前端，所以**不是**"流太安静被代理掐了"。
 - **长流必须自己改写写截止时间**：同步 `/messages` 早就有
-  `allowMessageResponseWrite`（`http.go`，预算 30 分钟），平台 SSE 这条路
-  漏了。现在 `newPlatformSSEWriter` 里也调它 —— **任何**跨代理、跨回合的
-  SSE 响应，都要在写第一帧之前改写写截止时间。
-- 回归测试：`MaClawSrv/platform_sse_write_deadline_test.go`
-  （`TestPlatformSSEWriterOutlivesServerWriteTimeout`：写超时 150ms 的服务
-  上睡 400ms 再写一帧，改写截止时间后这帧到得了；
-  `TestServerWriteTimeoutDropsTheLateFrameWithoutThePlatformWriter`：同样
-  的帧不经过平台 writer 就被截止时间砍掉，证明砍人的是截止时间本身）。
+  `allowMessageResponseWrite`（`http.go`，预算 30 分钟）。MaClawSrv 里现在有
+  **两条**长流，都在写第一帧之前改写写截止时间：
+  - 平台运行时 SSE（`newPlatformSSEWriter`）—— 一个回合一条流；
+  - 运行事件流（`handleStreamRunEvents`，
+    `GET /api/v1/instances/{instanceId}/runs/{runId}/events`）—— 每 300ms 轮询
+    事件箱、每秒一个快照，一直开到 run 离开 running 状态。
+
+  **任何**跨代理、跨回合、跨快照的 SSE 响应，都要在写第一帧之前改写写截止
+  时间；只改一条流，下一条同样的掐断还在。
+- 回归测试：
+  - `MaClawSrv/platform_sse_write_deadline_test.go`
+    （`TestPlatformSSEWriterOutlivesServerWriteTimeout`：写超时 250ms 的服务
+    上睡 800ms 再写一帧，改写截止时间后这帧到得了；
+    `TestServerWriteTimeoutDropsTheLateFrameWithoutThePlatformWriter`：对照组，
+    同样两帧但不经过平台 writer —— 早帧到得了、晚帧被截止时间砍掉，证明砍人
+    的是截止时间本身）；
+  - `MaClawSrv/run_events_write_deadline_test.go`
+    （`TestRunEventsStreamOutlivesServerWriteTimeout`：真 `http.Server` +
+    写超时 500ms + 阻塞执行器，回合在截止时间**之后**才完成，完成帧到得了；
+    `httptest.NewServer` 没有写超时，测不出这个坑）。
 
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
+
+- **`protocol.version=2` 要按本机 git 的能力给**：git 2.18 才有这个键（2.26 起默认
+  v2）。Ubuntu 18.04 的 git 2.17.1 **拒绝这个值**，每一次 fetch 都死在
+  `fatal: unknown value for config 'protocol.version': 2` —— 镜像永远停在旧
+  提交，客服读的是过期源码（2026-12-10 现场：`help-sync.json` 里 `ok:false`、
+  `sync_pending:true`、`last_error` 就是这句）。`helpGitNetworkConfigs()` 现在按
+  `helpGitSupportsProtocolV2()`（探测 `git version`，2.18+ 才给）决定要不要加这个
+  `-c`；`persistHelpGitTransport()` 在老 git 上**删掉**仓库配置里已有的
+  `protocol.version`（嵌套的 blob fetch 读的是仓库配置，不是父进程的 `-c`），
+  这样旧 build 写坏的镜像会被自愈。注意：`git config --unset` 删不存在的键会
+  退出码 5，得当成功处理。
+
+- **Hub 侧的投递超时必须和服务端的写预算对齐**：客服回合是长流，maclawsrv 把平台
+  SSE 的写截止时间放宽到 30 分钟（`messageResponseWriteBudget`），但 Hub 读这条流的
+  客户端默认 10 分钟就超时（`hub/internal/httpapi/platform_handlers.go` 的
+  `platformA2ADeliveryTimeout` ← 环境变量 `HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS`，
+  缺省 `corelib.DefaultAgentTimeoutSec` = 600）。10 分钟处客户端主动断开 → 请求 ctx 被
+  取消 → 这一轮以 `cancelled during LLM retry` 收场，答案一个字都没落库（Hub 日志：
+  `MaClawSrv runtime SSE read failed: context deadline exceeded (Client.Timeout or
+  context cancellation while reading body)`；服务端日志：`runtime event sink: context
+  canceled`）。线上用 systemd drop-in
+  `/etc/systemd/system/maclaw-hub.service.d/override.conf` 把
+  `HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS` 设成 1800 与之对齐（drop-in 不会被二进制
+  部署覆盖）。**以后动 maclawsrv 的写预算，要同步改这个值**，否则换个方向再被砍一次。
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
   runtime 目录下、workspace 之外：`help-source/`（产品源码，默认

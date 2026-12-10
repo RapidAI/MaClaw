@@ -1930,15 +1930,11 @@ export function stewardStatusSentence(row: StewardTask, lang?: string): string {
  * invents one: the board is the live truth, and the task list is the
  * persisted one — the question is answered from what 布宝 already knows. */
 export function stewardStatusReply(text: string, lang?: string): string {
-    // 指代问句：这句话本身没有名字，不知道指的是哪一件 —— 先说「我看看」，
-    // 等工作台按上下文查到那一件再定稿；指代不到就是一句追问。
+    // 指代问句：这句话本身没有名字，不知道指的是哪一件 —— 宿主没有话可说，
+    // 屏幕上先放一个「在工作中」的指示（工作台按上下文查到那一件再定稿）；
+    // 指代不到就是一句追问。先落一句「我看看它」只是套话，用户要的是答复。
     if (isStewardDeicticStatusAsk(text)) {
-        return localizeText(
-            lang,
-            'Let me look at it.',
-            '我看看它到哪一步了。',
-            '我看看它到哪一步了。',
-        );
+        return '';
     }
     const target = stewardStatusTarget(text, tasks) || stewardCatalogTarget(text);
     if (target) return stewardStatusSentence(target, lang);
@@ -2578,16 +2574,6 @@ export function stewardCensusReply(
     }
 }
 
-/** 普查还没数完时，屏幕上先落这一句。 */
-export function stewardCensusPendingReply(lang?: string): string {
-    return localizeText(
-        lang,
-        'Let me count what is on the board.',
-        '我数一下板面上有几件在跑。',
-        '我數一下板面上有幾件在跑。',
-    );
-}
-
 /** 读不到任务列表时的实话：宁可说读不到，也不报一个假数。 */
 export function stewardCensusUnavailableReply(lang?: string): string {
     return localizeText(
@@ -2613,16 +2599,6 @@ export function bubaoStatusLabel(status: string, lang?: string): string {
     const entry = BUBAO_STATUS_LABELS[status];
     if (!entry) return status;
     return localizeText(lang, entry[0], entry[1], entry[2]);
-}
-
-/** 清单还没翻完时，屏幕上先落这一句。 */
-export function stewardListPendingReply(lang?: string): string {
-    return localizeText(
-        lang,
-        'Let me go through the task list.',
-        '我去翻一下任务清单。',
-        '我去翻一下任務清單。',
-    );
 }
 
 /** 读不到任务列表时的实话：宁可说读不到，也不编一份清单出来。 */
@@ -3923,13 +3899,13 @@ export function planStewardTurn(
     const name = kind === 'status_census' || kind === 'status_list' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
-    // A census turn counts the board: the workbench reads the task list and
-    // writes that sentence in, so the host only holds the placeholder.
-    let reply = kind === 'status_census'
-        ? stewardCensusPendingReply(lang)
-        : kind === 'status_list'
-            ? stewardListPendingReply(lang)
-            : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
+    // A census turn counts the board and a list turn reads the task list:
+    // both answers are read back, not written here. While they are on their
+    // way the screen shows a working indicator, not a placeholder sentence —
+    // "I will count what is on the board" is filler the user never asked for.
+    let reply = kind === 'status_census' || kind === 'status_list'
+        ? ''
+        : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
         minute: clock.minute,
         intervalMinutes,

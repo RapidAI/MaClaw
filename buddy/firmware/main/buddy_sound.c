@@ -16,6 +16,7 @@
 #include "buddy_i2c.h"
 #include "buddy_protocol.h"
 #include "buddy_sound_index.h"
+#include "buddy_state.h"
 
 #define SOUND_I2C_ADDR 0x18
 #define SOUND_MUTE_REG 0x31
@@ -418,6 +419,10 @@ bool buddy_sound_toggle_master(void) {
 void buddy_sound_event(int event) {
     if (event < 0 || event >= BUDDY_SOUND_EVENT_COUNT) return;
     if (!s_available || !s_queue || !s_cfg_lock) return;
+    // A do-not-disturb window outranks every per-event switch. Checking it here
+    // keeps the rule in one place: no caller can forget it, and the glass keeps
+    // updating while the speaker stays quiet.
+    if (buddy_state_silenced()) return;
     xSemaphoreTake(s_cfg_lock, portMAX_DELAY);
     const bool play = s_cfg.master && s_cfg.enabled[event];
     const int effect = s_cfg.effect[event];

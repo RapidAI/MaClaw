@@ -6640,3 +6640,52 @@ func TestBuildRequestBodies_ConfigTemperature(t *testing.T) {
 		t.Fatalf("kimi top_p = %#v, want absent", chat["top_p"])
 	}
 }
+func TestOpenAIChatToolChoiceOnWireDropsNonExplicitChoiceForConservativeProvider(t *testing.T) {
+	codeGen := corelib.MaclawLLMConfig{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/deepseek-v4-flash"}
+	if _, ok := OpenAIChatToolChoiceOnWire(codeGen, "auto"); ok {
+		t.Fatal("a conservative upstream must not carry a non-explicit tool_choice")
+	}
+	// A Flash checkpoint rewrites a required choice to auto first, and the
+	// conservative upstream then drops it.
+	if _, ok := OpenAIChatToolChoiceOnWire(codeGen, "required"); ok {
+		t.Fatal("a flash checkpoint on a conservative upstream must not carry a required tool_choice")
+	}
+	codeGenModel := corelib.MaclawLLMConfig{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/qwen3-max"}
+	if choice, ok := OpenAIChatToolChoiceOnWire(codeGenModel, "required"); !ok || choice != "required" {
+		t.Fatalf("explicit choice became %#v (ok=%v)", choice, ok)
+	}
+	flash := corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"}
+	choice, ok := OpenAIChatToolChoiceOnWire(flash, map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "desktop"}})
+	if !ok || choice != "auto" {
+		t.Fatalf("flash named choice became %#v (ok=%v)", choice, ok)
+	}
+}
+
+func TestBuildOpenAIChatRequestDataDropsNonExplicitToolChoiceForConservativeProvider(t *testing.T) {
+	parallel := false
+	_, body, err := BuildOpenAIChatRequestData(
+		corelib.MaclawLLMConfig{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/deepseek-v4-flash"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "finish"}},
+		OpenAIChatRequestOptions{
+			Tools: []map[string]interface{}{{
+				"type":     "function",
+				"function": map[string]interface{}{"name": "desktop", "parameters": map[string]interface{}{"type": "object"}},
+			}},
+			ToolChoice:        "auto",
+			ParallelToolCalls: &parallel,
+		},
+	)
+	if err != nil {
+		t.Fatalf("BuildOpenAIChatRequestData: %v", err)
+	}
+	var request map[string]interface{}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if _, found := request["tool_choice"]; found {
+		t.Fatalf("the conservative upstream must not see tool_choice: %#v", request["tool_choice"])
+	}
+	if request["parallel_tool_calls"] != false {
+		t.Fatalf("parallel_tool_calls = %#v, want false", request["parallel_tool_calls"])
+	}
+}

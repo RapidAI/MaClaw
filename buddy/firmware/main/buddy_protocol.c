@@ -335,6 +335,40 @@ static void handle_celebrate(cJSON *root) {
     buddy_state_apply_celebrate(title, get_int(celebrate, "seconds", 5));
 }
 
+static void handle_notice(cJSON *root) {
+    cJSON *notice = obj(root, "notice");
+    if (!cJSON_IsObject(notice)) {
+        buddy_protocol_send_log("warn", "notice without payload");
+        return;
+    }
+    char id[24] = {0};
+    char kind[12] = {0};
+    char title[BUDDY_TITLE_BYTES + 1] = {0};
+    char body[BUDDY_NOTICE_BODY_BYTES + 1] = {0};
+    const bool has_title = get_string(notice, "title", title, sizeof(title));
+    if (!has_title) {
+        buddy_protocol_send_log("warn", "notice without title");
+        return;
+    }
+    get_string(notice, "id", id, sizeof(id));
+    get_string(notice, "kind", kind, sizeof(kind));
+    get_string(notice, "body", body, sizeof(body));
+    // An empty title is the documented take-down signal, not an error: the
+    // host uses it to clear a notice before its TTL runs out.
+    buddy_state_apply_notice(id, kind, title, body, get_int(notice, "ttl_s", 30));
+}
+
+static void handle_silence(cJSON *root) {
+    cJSON *silence = obj(root, "silence");
+    if (!cJSON_IsObject(silence)) {
+        buddy_protocol_send_log("warn", "silence without payload");
+        return;
+    }
+    int64_t for_ms = get_i64(silence, "for_ms");
+    if (for_ms < 0) for_ms = 0;
+    buddy_state_apply_silence(for_ms, get_bool(silence, "dim_only", false));
+}
+
 static void parse_sound_event(cJSON *sound, const char *name, bool *enabled, int *effect) {
     cJSON *event = obj(sound, name);
     if (!cJSON_IsObject(event)) return;
@@ -442,7 +476,7 @@ static void handle_line(const char *line) {
     // State frames light the glass from handle_state, and only when the frame
     // is applied or shown as an error. A stale sequence is ignored there.
     if (strcmp(type, BUDDY_MSG_CELEBRATE) == 0 || strcmp(type, BUDDY_MSG_SOUND) == 0 ||
-        strcmp(type, BUDDY_MSG_HELLO) == 0) {
+        strcmp(type, BUDDY_MSG_HELLO) == 0 || strcmp(type, BUDDY_MSG_NOTICE) == 0) {
         buddy_display_note_activity();
     }
 
@@ -456,6 +490,10 @@ static void handle_line(const char *line) {
         handle_celebrate(root);
     } else if (strcmp(type, BUDDY_MSG_SOUND) == 0) {
         handle_sound(root);
+    } else if (strcmp(type, BUDDY_MSG_NOTICE) == 0) {
+        handle_notice(root);
+    } else if (strcmp(type, BUDDY_MSG_SILENCE) == 0) {
+        handle_silence(root);
     } else if (strcmp(type, BUDDY_MSG_ASSET_CHUNK) == 0) {
         handle_asset_chunk(root);
     } else if (strcmp(type, BUDDY_MSG_HELLO) == 0) {

@@ -47,6 +47,7 @@ func restoreHelpSeams(t *testing.T) {
 	afterRead := helpSyncPendingAfterRead
 	delay := helpGitRetryDelay
 	docsDefault := helpDocsDefaultGitURL
+	protocolV2 := helpGitSupportsProtocolV2
 	helpGitRetryDelay = func(int) time.Duration { return 0 }
 	// A test that does not stage a local documentation origin must never
 	// reach the internet; the dedicated docs tests configure their own remote
@@ -60,6 +61,7 @@ func restoreHelpSeams(t *testing.T) {
 		helpSyncPendingAfterRead = afterRead
 		helpGitRetryDelay = delay
 		helpDocsDefaultGitURL = docsDefault
+		helpGitSupportsProtocolV2 = protocolV2
 		StopHelpSchedules()
 	})
 }
@@ -2007,6 +2009,127 @@ func runHelpGitBlockHelper() int {
 		return 0
 	default:
 		return 0
+	}
+}
+
+// TestHelpGitVersionSupportsProtocolV2 pins the version gate. Protocol v2
+// needs git 2.18 (experimental there, the default from 2.26). Ubuntu 18.04
+// ships git 2.17.1, which refuses the value outright.
+func TestHelpGitVersionSupportsProtocolV2(t *testing.T) {
+	cases := []struct {
+		out  string
+		want bool
+	}{
+		{out: "git version 2.17.1", want: false},
+		{out: "git version 1.9.5", want: false},
+		{out: "git version 2.18.0", want: true},
+		{out: "git version 2.26.2", want: true},
+		{out: "git version 3.0.1", want: true},
+		{out: "git version 2.39.3 (Apple Git-145)", want: true},
+		{out: "git version", want: false},
+		{out: "", want: false},
+	}
+	for _, tc := range cases {
+		if got := helpGitVersionSupportsProtocolV2(tc.out); got != tc.want {
+			t.Fatalf("helpGitVersionSupportsProtocolV2(%q) = %v, want %v", tc.out, got, tc.want)
+		}
+	}
+}
+
+// TestHelpGitNetworkConfigsSkipsProtocolV2OnOldGit pins the gate on the
+// flags. An old git must never be handed protocol.version=2: it dies with
+// "fatal: unknown value for config 'protocol.version': 2" before the fetch
+// starts, so the mirror never advances.
+func TestHelpGitNetworkConfigsSkipsProtocolV2OnOldGit(t *testing.T) {
+	restoreHelpSeams(t)
+	helpGitSupportsProtocolV2 = func() bool { return false }
+	for _, arg := range helpGitNetworkConfigs() {
+		if strings.Contains(arg, "protocol.version") {
+			t.Fatalf("an old git must not be told protocol.version: %v", helpGitNetworkConfigs())
+		}
+	}
+	helpGitSupportsProtocolV2 = func() bool { return true }
+	found := false
+	for _, arg := range helpGitNetworkConfigs() {
+		if arg == "protocol.version=2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a new git must keep protocol.version=2: %v", helpGitNetworkConfigs())
+	}
+}
+
+// TestPersistHelpGitTransportDropsProtocolVersionOnOldGit pins the repair. A
+// mirror whose repository config already carries protocol.version=2 (an
+// older build wrote it there) fails every later fetch, because the nested
+// blob fetch reads that config and not the parent's -c flags. An old git
+// must have the key removed instead.
+func TestPersistHelpGitTransportDropsProtocolVersionOnOldGit(t *testing.T) {
+	restoreHelpSeams(t)
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "listing")
+	var observed [][]string
+	helpGitObserveArgs = func(args []string) {
+		observed = append(observed, append([]string(nil), args...))
+	}
+	dir := t.TempDir()
+
+	helpGitSupportsProtocolV2 = func() bool { return false }
+	if err := persistHelpGitTransport(context.Background(), dir, "", "", ""); err != nil {
+		t.Fatalf("persistHelpGitTransport: %v", err)
+	}
+	unset := 0
+	wrote := 0
+	for _, args := range observed {
+		if len(args) < 3 {
+			continue
+		}
+		tail := args[len(args)-3:]
+		if tail[0] != "config" {
+			continue
+		}
+		switch {
+		case len(tail) == 3 && tail[1] == "--unset" && tail[2] == "protocol.version":
+			unset++
+		case len(tail) == 3 && tail[1] == "protocol.version" && tail[2] == "2":
+			wrote++
+		}
+	}
+	if unset != 1 {
+		t.Fatalf("an old git must remove protocol.version once: %d (%#v)", unset, observed)
+	}
+	if wrote != 0 {
+		t.Fatalf("an old git must not write protocol.version: %d (%#v)", wrote, observed)
+	}
+
+	observed = nil
+	helpGitSupportsProtocolV2 = func() bool { return true }
+	if err := persistHelpGitTransport(context.Background(), dir, "", "", ""); err != nil {
+		t.Fatalf("persistHelpGitTransport: %v", err)
+	}
+	unset, wrote = 0, 0
+	for _, args := range observed {
+		if len(args) < 3 {
+			continue
+		}
+		tail := args[len(args)-3:]
+		if tail[0] != "config" {
+			continue
+		}
+		switch {
+		case len(tail) == 3 && tail[1] == "--unset" && tail[2] == "protocol.version":
+			unset++
+		case len(tail) == 3 && tail[1] == "protocol.version" && tail[2] == "2":
+			wrote++
+		}
+	}
+	if wrote != 1 {
+		t.Fatalf("a new git must write protocol.version=2 once: %d (%#v)", wrote, observed)
+	}
+	if unset != 0 {
+		t.Fatalf("a new git must not remove protocol.version: %d (%#v)", unset, observed)
 	}
 }
 

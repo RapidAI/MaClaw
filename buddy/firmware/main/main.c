@@ -29,10 +29,10 @@ static void ui_task(void *arg) {
         buddy_view_t view;
         buddy_state_get(&view);
         const int page = buddy_ui_page(&view);
-        // A running task or an error page is not idle. Counting those frames
-        // as activity keeps the backlight up; the idle timer starts once the
-        // glass returns to standby.
-        if (page == BUDDY_PAGE_TASKS || page == BUDDY_PAGE_PROMPT) {
+        // A running task, an error page, or a live notice is not idle. Counting
+        // those frames as activity keeps the backlight up; the idle timer starts
+        // once the glass returns to standby.
+        if (page == BUDDY_PAGE_TASKS || page == BUDDY_PAGE_PROMPT || page == BUDDY_PAGE_NOTICE) {
             buddy_display_note_activity();
         }
         buddy_display_tick();
@@ -69,6 +69,24 @@ static void ui_task(void *arg) {
         } else {
             chimed_id[0] = '\0';
             chimed_title[0] = '\0';
+        }
+
+        // A notice chimes once per new title+body pair, mirroring the attention
+        // row: a host retry of the same alert must not ring twice. The page
+        // itself is armed by the notice frame; this only adds the cue.
+        static char chimed_notice_title[BUDDY_TITLE_BYTES + 1];
+        static char chimed_notice_body[BUDDY_NOTICE_BODY_BYTES + 1];
+        if (view.notice_active && view.notice_title[0]) {
+            const bool same = strcmp(chimed_notice_title, view.notice_title) == 0 &&
+                              strcmp(chimed_notice_body, view.notice_body) == 0;
+            if (view.online && !same) {
+                buddy_sound_event(BUDDY_SOUND_ATTENTION);
+                strlcpy(chimed_notice_title, view.notice_title, sizeof(chimed_notice_title));
+                strlcpy(chimed_notice_body, view.notice_body, sizeof(chimed_notice_body));
+            }
+        } else {
+            chimed_notice_title[0] = '\0';
+            chimed_notice_body[0] = '\0';
         }
 
         buddy_ui_render(&view, esp_timer_get_time() / 1000);

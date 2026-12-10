@@ -36,6 +36,8 @@
 | `pet` | 宠物情绪（`idle/happy/busy/sleep`）。空状态按页面推导：离线为 sleep，背光变暗或熄灭为 sleep，任务页为 busy，庆祝页为 happy，其余为 idle。Host 在助手这一轮正在跑时发 `busy`，轮次结束发 `idle`。`busy`/`happy` 在连线时优先于变暗；`idle` 在变暗或熄灭时仍改为睡。idle/happy/busy 播主机下发的宠物帧，并按情绪改变帧间隔；sleep 改画内置闭眼睡姿，不播这些帧。该帧不点亮背光 |
 | `heartbeat` | 保活（3s） |
 | `asset_chunk` | 宠物资产分块（逐块 ACK 流控） |
+| `notice` | 主动通知：`kind`(info/warn/action) + `title` + `body` + `ttl_s`，见 §4.5 |
+| `silence` | 勿扰窗口：`for_ms`（剩余毫秒）+ `dim_only`，见 §4.6 |
 
 ### Device → Host
 
@@ -201,6 +203,45 @@ Host 连接后把 GUI 当前宠物渲染成 **8 帧 128×128 RGB565+A8**
   y=33..52，与宠物顶部（canvas y=82，玻璃 y=54）留 1px 间隙）；宠物居中放大到 176px（底边 y=258）；
   **天气+温度画在底部外环**（r=142）、**地点画在内环**（r=112），
   字符沿弧旋转，为宠物留出中心空间。
+
+## 4.5 主动通知 `notice`
+
+Host 侧的 heartbeat / 后台任务 / 提醒把一句话推到玻璃上。它不是 `state` 的一部分：
+`state` 帧不能把它冲掉，它自己按 TTL 过期。
+
+```json
+{"type":"notice","proto":2,"notice":{"id":"hb-42","kind":"warn","title":"备份失败","body":"外置磁盘未挂载","ttl_s":30}}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `kind` | `info` / `warn` / `action`，缺省按 `info`；只影响标签颜色与文案 |
+| `title` | 必填，≤64 B（`MaxTitleBytes`），单行居中，超出加省略号 |
+| `body` | 可选，≤96 B（`MaxNoticeBodyBytes`），最多两行 |
+| `ttl_s` | 1..600（`MaxNoticeTTL`），缺省 30 |
+
+- 设备行为：`page_of()` 把 notice 排在 `prompt` 之后、`celebrate` 之前，**优先于任务页与待确认页**——
+  一个"有任务在跑就看不到"的提醒不算提醒。页面显示 kind 标签 + 标题 + 正文，并保持背光。
+- 同 `title`+`body` 重复下发只刷新到期时间、不重新响铃（与 `attention` 的去重口径一致）。
+- 下发空 `title` 的 `notice` 帧即"收起"，Host 用它在 TTL 到期前撤下；设备侧另有 TTL 兜底，
+  即使这一帧丢了也不会把提醒永久钉在屏上。
+- Host 重连时若提醒仍在 TTL 内会重发一次，过期则不重发（旧提醒上屏比没有提醒更糟）。
+
+## 4.6 勿扰 `silence`
+
+```json
+{"type":"silence","proto":2,"silence":{"for_ms":5400000,"dim_only":true}}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `for_ms` | 剩余毫秒；`0` 表示解除。设备无 RTC，所以传**剩余时长**而不是绝对时刻 |
+| `dim_only` | 为真时只静音、不熄屏（`60s` 变暗仍然生效，`120s` 熄屏跳过） |
+
+- 设备行为：`buddy_sound_event()` 在选曲之前先比一次窗口，命中就直接返回。
+  规则只有这一处，任何调用点都不可能漏掉；画面照常刷新，只是扬声器安静。
+- 断连不会让设备永久静音：窗口按本地单调时钟倒数，到点自动失效。
+- 这是 `notice` 的配套而非可选项：主动通知一旦存在，就必须给出"别吵我"。
 
 ## 5. 控制台隔离（P0-2，强制）
 

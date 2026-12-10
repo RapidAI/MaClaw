@@ -40,6 +40,15 @@ type Step struct {
 	// This lets a deployment move from call-id keys to semantic keys without
 	// losing the side effects journaled by interrupted pre-upgrade runs.
 	CompatKeys []string
+	// Materialized marks a step whose effect lives in the reply that is
+	// published, not on the machine. A delivery is the bytes on the person's
+	// message: the journal commits when the tool returns, but the file
+	// reaches the person only when that reply is published. A committed row
+	// must therefore never suppress the body, or a turn continued after a
+	// restart replays the old text and drops the bytes (Bot 1, run_a8eac3bb,
+	// 2026-12-10: the PDF was never attached and the person was told the
+	// task was only half done).
+	Materialized bool
 }
 
 // ResumePlan is where a crashed round continues.
@@ -86,8 +95,19 @@ func SemanticStepKey(runID, effect, canonicalArgs string) string {
 	return "desktop-step:v1:" + runID + ":" + effect + ":" + hex.EncodeToString(sum[:])
 }
 
+// MaterializedEffect reports that the effect of this tool is materialized on
+// the reply that gets published rather than committed on the machine. Such a
+// step is journaled, so a recovery brief can name what was produced, but a
+// committed row never replays it: the reply that carried the effect may
+// never have reached the person.
+func MaterializedEffect(tool string) bool {
+	return EffectName(tool, "") == "deliver"
+}
+
 // SideEffect reports whether a retry of this tool must return the recorded
-// result instead of running again. GUI/browser/file mutations are
+// result instead of running again. A delivery is journaled like a side
+// effect but is not replayed: it is materialized on the reply that is
+// published (see MaterializedEffect). GUI/browser/file mutations are
 // conservatively treated as effects: a click, keypress, page script, app step,
 // file write, upload, or publish may already have submitted or changed the
 // machine, even when the model meant it as navigation. Shell commands are
@@ -249,7 +269,10 @@ func ResumeExecution(fileText string, copy Sections, steps []Step) ResumePlan {
 	progress := fileText + "\n" + plan.Display
 	seen := map[string]struct{}{}
 	for _, step := range steps {
-		if !step.Done || strings.TrimSpace(step.Key) == "" || !SideEffect(step.Tool, "") {
+		// A materialized effect is never blocked here: the reply that
+		// carried it may never have been published, so the continuation has
+		// to deliver again rather than treat the file as done.
+		if !step.Done || strings.TrimSpace(step.Key) == "" || !SideEffect(step.Tool, "") || MaterializedEffect(step.Tool) {
 			continue
 		}
 		if !ProgressRepeatsDone(progress, step.Tool) {

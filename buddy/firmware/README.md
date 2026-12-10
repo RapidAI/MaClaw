@@ -60,3 +60,10 @@ keep the USB port free of ESP-IDF log output; diagnostics travel as protocol
 (16 MB layout): app at `0x10000` (3.625 MB), `model`/`storage` untouched, so
 flashing only the app keeps NVS and recording data. `tools/flash-buddy.ps1`
 backs up the previous app image before writing.
+
+The profile choice is also a flash-time check: `flash-buddy.ps1` reads
+`nv3023-240` / `st77916-360` out of the image (both are `buddy_display_panel_id()`
+string constants) and refuses to write when `-ExpectPanel` disagrees. The round
+profile on the 240 module is a black screen with a healthy protocol link, because
+the backlight moves with the panel: GPIO41 on the round glass, GPIO13 on the
+module. Use `-CheckOnly` to validate a build without touching the port.

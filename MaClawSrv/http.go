@@ -2708,7 +2708,12 @@ func allowMessageResponseWrite(w http.ResponseWriter) {
 	if w == nil {
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(messageResponseWriteBudget))
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(messageResponseWriteBudget)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		// A writer that cannot take a deadline keeps the server's 120s one,
+		// and a long turn then loses its response mid-write. Say so here
+		// instead of failing quietly at the last frame.
+		srvLog().Warn("could not extend the response write deadline", slog.String("error", err.Error()))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

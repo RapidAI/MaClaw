@@ -1,5 +1,6 @@
 #include "buddy_display.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -13,7 +14,9 @@
 #include "freertos/semphr.h"
 #include "sdkconfig.h"
 
+#include "buddy_protocol.h"
 #include "buddy_protocol_generated.h"
+#include "buddy_state.h"
 
 /* buddy_ui.c composes one 360x360 canvas and stays panel-agnostic; this file
  * owns the mapping from that canvas onto the selected module. */
@@ -303,8 +306,33 @@ void buddy_display_flush_rows(int y0, int y1) {
         while (xSemaphoreTake(s_transfer_done, 0) == pdTRUE) {
         }
         esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, 0, py, LCD_WIDTH, py + rows, s_stripe);
-        if (err != ESP_OK) return;
-        xSemaphoreTake(s_transfer_done, pdMS_TO_TICKS(500));
+        if (err != ESP_OK) {
+            // A failed transfer used to return silently, which looks exactly
+            // like a healthy link on a dark glass. Report it once: the host
+            // otherwise cannot tell "panel never lit" from "we stopped drawing".
+            static bool reported;
+            if (!reported) {
+                reported = true;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "panel flush failed at row %d: %s", py,
+                         esp_err_to_name(err));
+                buddy_protocol_send_log("error", msg);
+            }
+            return;
+        }
+        if (xSemaphoreTake(s_transfer_done, pdMS_TO_TICKS(500)) != pdTRUE) {
+            // The fence, not the submit, is what keeps the stripe buffer
+            // reusable. Losing it means the bus stalled while the protocol
+            // stayed healthy -- another dark glass with no other symptom.
+            static bool reported_stall;
+            if (!reported_stall) {
+                reported_stall = true;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "panel flush stalled at row %d", py);
+                buddy_protocol_send_log("error", msg);
+            }
+            return;
+        }
     }
 }
 
@@ -327,7 +355,19 @@ void buddy_display_tick(void) {
      * first sample and the backlight write; acting on the stale sample would
      * dim or blank a glass the user just woke. */
     int64_t idle_ms = (esp_timer_get_time() / 1000) - s_last_activity_ms;
+    /* A dim-only do-not-disturb window keeps the glass readable while every
+     * sound stays muted: "don't interrupt me" must not mean "go dark". The
+     * 120s blank is skipped; the 60s dim still applies so it stays calm. */
+    const bool keep_lit = buddy_state_silenced_dim_only();
     if (idle_ms >= BACKLIGHT_OFF_AFTER_MS) {
+        if (keep_lit) {
+            idle_ms = (esp_timer_get_time() / 1000) - s_last_activity_ms;
+            if (idle_ms >= BACKLIGHT_OFF_AFTER_MS && s_awake && !s_dimmed) {
+                set_backlight(BACKLIGHT_DIM_PERCENT);
+                s_dimmed = true;
+            }
+            return;
+        }
         idle_ms = (esp_timer_get_time() / 1000) - s_last_activity_ms;
         if (idle_ms >= BACKLIGHT_OFF_AFTER_MS && s_awake) {
             set_backlight(0);

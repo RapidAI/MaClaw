@@ -5,6 +5,8 @@
 #define BUDDY_MAX_LINE_BYTES 1024
 #define BUDDY_MAX_CURRENT_TASKS 5
 #define BUDDY_MAX_TITLE_BYTES 64
+#define BUDDY_MAX_NOTICE_BODY_BYTES 96
+#define BUDDY_NOTICE_MAX_TTL_S 600
 #define BUDDY_HEARTBEAT_MS 3000
 #define BUDDY_OFFLINE_MS 10000
 #define BUDDY_STALE_MS 60000
@@ -24,7 +26,9 @@
 #define BUDDY_MSG_HELLO "hello"
 #define BUDDY_MSG_INPUT "input"
 #define BUDDY_MSG_LOG "log"
+#define BUDDY_MSG_NOTICE "notice"
 #define BUDDY_MSG_PET "pet"
+#define BUDDY_MSG_SILENCE "silence"
 #define BUDDY_MSG_SOUND "sound"
 #define BUDDY_MSG_STATE "state"
 #define BUDDY_MSG_STATE_ACK "state_ack"

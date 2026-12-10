@@ -30,7 +30,7 @@ func publishDesktopReplyIn(ctx context.Context, scope agentruntime.Scope, msg *a
 	if msg != nil {
 		msg.Content = correctDesktopPathClaim(msg.Content, desktopSavedPath(slot))
 		msg.Content = replaceLeakedMonologue(msg.Content)
-		msg.Content = correctDesktopAttachClaim(msg.Content, len(msg.Attachments))
+		msg.Content = correctDesktopAttachClaimWithSlot(msg.Content, len(msg.Attachments), slot)
 	}
 	return images, files
 }
@@ -184,6 +184,13 @@ func autoDeliverReplyFiles(ctx context.Context, scope agentruntime.Scope, msg *a
 			continue
 		}
 		if _, skip := desktopSkipInboundBytes(ctx, scope, filePath, raw, true); skip {
+			continue
+		}
+		if desktopDeliveryAlreadyPublished(scope, raw) {
+			// The person already has this file from an earlier message of
+			// this run. Sending it again would hand over the same bytes
+			// twice.
+			noteDesktopPublishedFile(ctx, name)
 			continue
 		}
 		if len(raw) > desktopDeliverLargeMax {

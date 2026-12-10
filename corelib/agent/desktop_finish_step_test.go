@@ -635,35 +635,52 @@ func TestDeepSeekFlashFinishStepUsesExpressibleToolChoice(t *testing.T) {
 	}
 }
 
-func TestProjectDeepSeekFlashInvocationPolicy(t *testing.T) {
-	flash := corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"}
+func TestProjectWireInvocationPolicy(t *testing.T) {
 	forced := ToolSurfaceInvocationPolicy{
 		Envelope:          ToolSurfaceEnvelopeOpenAIChat,
 		ToolChoice:        ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceSpecific, Name: "desktop"},
 		ParallelToolCalls: ToolSurfaceOptionalBool{Present: true, Value: false},
 	}
-	got := projectDeepSeekFlashInvocationPolicy(flash, forced)
+	flash := corelib.MaclawLLMConfig{URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash"}
+	got := projectWireInvocationPolicy(flash, forced)
 	if got.ToolChoice.Mode != ToolSurfaceToolChoiceAuto || got.ToolChoice.Name != "" || !got.ParallelToolCalls.Present || got.ParallelToolCalls.Value {
 		t.Fatalf("projected %#v", got)
 	}
 	required := forced
 	required.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceRequired}
-	if got := projectDeepSeekFlashInvocationPolicy(flash, required); got.ToolChoice.Mode != ToolSurfaceToolChoiceAuto {
+	if got := projectWireInvocationPolicy(flash, required); got.ToolChoice.Mode != ToolSurfaceToolChoiceAuto {
 		t.Fatalf("required projected %#v", got.ToolChoice)
 	}
 	for _, mode := range []string{ToolSurfaceToolChoiceNone, ToolSurfaceToolChoiceAuto, ToolSurfaceToolChoiceProviderDefault} {
 		policy := forced
 		policy.ToolChoice = ToolSurfaceToolChoice{Mode: mode}
-		if got := projectDeepSeekFlashInvocationPolicy(flash, policy); got.ToolChoice.Mode != mode {
+		if got := projectWireInvocationPolicy(flash, policy); got.ToolChoice.Mode != mode {
 			t.Fatalf("mode %s became %s", mode, got.ToolChoice.Mode)
 		}
 	}
-	if got := projectDeepSeekFlashInvocationPolicy(corelib.MaclawLLMConfig{Model: "gpt-test"}, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceSpecific || got.ToolChoice.Name != "desktop" {
+	if got := projectWireInvocationPolicy(corelib.MaclawLLMConfig{Model: "gpt-test"}, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceSpecific || got.ToolChoice.Name != "desktop" {
 		t.Fatalf("non-flash projected %#v", got.ToolChoice)
 	}
 	responses := flash
 	responses.WireAPI = "responses"
-	if got := projectDeepSeekFlashInvocationPolicy(responses, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceSpecific {
+	if got := projectWireInvocationPolicy(responses, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceSpecific {
 		t.Fatalf("responses projected %#v", got.ToolChoice)
+	}
+
+	// A conservative upstream drops a non-explicit choice, so the provider
+	// observes its own default. The manifest has to record that default, or
+	// the receipt rejects every request before a byte is sent.
+	codeGen := corelib.MaclawLLMConfig{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/deepseek-v4-flash"}
+	if got := projectWireInvocationPolicy(codeGen, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceProviderDefault {
+		t.Fatalf("codeGen named choice projected %#v", got.ToolChoice)
+	}
+	auto := forced
+	auto.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceAuto}
+	if got := projectWireInvocationPolicy(codeGen, auto); got.ToolChoice.Mode != ToolSurfaceToolChoiceProviderDefault {
+		t.Fatalf("codeGen auto projected %#v", got.ToolChoice)
+	}
+	codeGenModel := corelib.MaclawLLMConfig{URL: "https://codegen.qianxin-inc.cn/api/v1", Model: "vendor/qwen3-max"}
+	if got := projectWireInvocationPolicy(codeGenModel, forced); got.ToolChoice.Mode != ToolSurfaceToolChoiceSpecific || got.ToolChoice.Name != "desktop" {
+		t.Fatalf("codeGen explicit choice projected %#v", got.ToolChoice)
 	}
 }

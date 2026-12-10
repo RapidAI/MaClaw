@@ -27,6 +27,12 @@ func main() {
 	titlesFile := flag.String("titles", "", "JSON array of titles to push one at a time (font coverage check)")
 	celebrateDemo := flag.Bool("celebrate-demo", false, "push a fake task completion and watch the celebration page")
 	petDemo := flag.Bool("pet-demo", false, "send a synthetic 128x128 pet asset and weather, then exit")
+	noticeDemo := flag.String("notice", "", "push one proactive notice with this title, then exit")
+	noticeBody := flag.String("notice-body", "", "body text for -notice")
+	noticeKind := flag.String("notice-kind", "info", "notice kind for -notice: info|warn|action")
+	noticeTTL := flag.Int("notice-ttl", 30, "notice TTL in seconds for -notice")
+	silenceDemo := flag.Int("silence", 0, "mute the device for this many minutes, then exit (0 skips)")
+	silenceDim := flag.Bool("silence-dim", false, "with -silence, keep the glass readable while muted")
 	verbose := flag.Bool("v", true, "log link events")
 	duration := flag.Duration("duration", 0, "exit after this long (e.g. 8s); 0 = run until ctrl-c")
 	flag.Parse()
@@ -83,6 +89,28 @@ func main() {
 	}
 	if *petDemo {
 		runPetDemo(ctx, runner)
+		return
+	}
+	if *noticeDemo != "" {
+		runner.SetNotice(protocol.Notice{
+			ID:     fmt.Sprintf("demo-%d", time.Now().UnixNano()),
+			Kind:   protocol.NoticeKind(*noticeKind),
+			Title:  *noticeDemo,
+			Body:   *noticeBody,
+			TTLSec: *noticeTTL,
+		})
+		if *silenceDemo > 0 {
+			runner.SetSilence(time.Duration(*silenceDemo)*time.Minute, *silenceDim)
+		}
+		fmt.Printf("buddy-host: notice %q ttl=%ds; ctrl-c to stop\n", *noticeDemo, *noticeTTL)
+		<-ctx.Done()
+		return
+	}
+	if *silenceDemo > 0 {
+		runner.SetSilence(time.Duration(*silenceDemo)*time.Minute, *silenceDim)
+		fmt.Printf("buddy-host: muted for %d min (dim_only=%v); ctrl-c to stop\n",
+			*silenceDemo, *silenceDim)
+		<-ctx.Done()
 		return
 	}
 

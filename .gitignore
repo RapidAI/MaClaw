@@ -492,3 +492,6 @@ build/linux_deploy/
 # 本地 deploy 产物目录（hub/maclawsrv/desktopd 二进制，184MB 级），不得入库
 /build/deploy/bin/
 /build/maclawsrv_local/
+
+# MSVC 中间产物：Buddy 桌面布局预览在宿主侧编译产生的 .obj，不得入库
+*.obj

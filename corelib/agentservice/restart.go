@@ -914,6 +914,10 @@ func commitmentRestartBriefBody(cp CommitmentCheckpoint) string {
 		b.WriteString("安全下一步：" + strings.TrimSpace(cp.NextSafeAction) + "\n")
 	}
 	b.WriteString("已完成且不得盲目重复的副作用：" + list(cp.MustNotRepeat) + "\n")
+	if artifacts := commitmentDeliveredArtifactsBrief(cp.ExternalRefs); artifacts != "" {
+		b.WriteString("已生成并交付过的文件：" + artifacts + "\n")
+		b.WriteString("这些文件只有在回复真正发出时才会到达聊天：先看聊天里有没有附件，没有就重新 deliver 一次同一个文件，不要从头重做整条管线。\n")
+	}
 	b.WriteString("结果不确定、必须先核实的副作用：" + list(cp.UnknownEffects) + "\n")
 	if refs := commitmentCheckpointExternalRefsBrief(cp.ExternalRefs); refs != "" {
 		b.WriteString("外部环境事实：" + refs + "\n")
@@ -922,6 +926,21 @@ func commitmentRestartBriefBody(cp CommitmentCheckpoint) string {
 		b.WriteString("环境恢复判断：" + recovery + "\n")
 	}
 	return b.String()
+}
+
+// commitmentDeliveredArtifactsBrief names the files an earlier attempt
+// delivered. A delivery is not a machine side effect: the bytes reach the
+// person only when the reply is published, so a continuation has to check the
+// chat and deliver the same file again when the chat carries no attachment.
+func commitmentDeliveredArtifactsBrief(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var refs map[string]string
+	if json.Unmarshal([]byte(raw), &refs) != nil {
+		return ""
+	}
+	return strings.TrimSpace(refs["delivered_artifacts"])
 }
 
 func commitmentCheckpointExternalRefsBrief(raw string) string {

@@ -1017,6 +1017,11 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 		Key:        key,
 		CompatKeys: compatKeys,
 		Journaled:  action == "cap_mcp" || action == "cap_install" || action == "cap_remove",
+		// A delivery lives on the reply that is published. The journal row
+		// still records it for the recovery brief, but a committed row must
+		// not suppress the body: the bytes have to be attached to the reply
+		// this turn publishes.
+		Materialized: desktopbot.MaterializedEffect(action),
 	}
 	text, _, err := steps.RunDesktopStep(step, command, func() (string, error) {
 		return operateDesktopBody(ctx, scope, args)
@@ -4297,8 +4302,13 @@ type desktopShotSlot struct {
 	// files are this request's delivered files in order. Their encoded
 	// total stays within desktop.FileDeliverBase64Max: the reply body Hub and
 	// the GUI read is sized for one screenshot plus that much.
-	files     []agent.MessageAttachment
-	savedPath string
+	files []agent.MessageAttachment
+	// publishedFiles are the files this turn delivered that the person
+	// already has from an earlier message of the same run. The reply must
+	// not claim they are attached here, and must not say they stayed on the
+	// computer either: they went out with a published reply.
+	publishedFiles []string
+	savedPath      string
 	// outputs are files this run wrote or edited and declared with output=true.
 	outputs []string
 	// request is the person's message, so the run's end knows whether a
@@ -4500,6 +4510,13 @@ func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime 
 	if err := desktopRefuseRepeatScheduleFile(ctx, scope, name, raw); err != nil {
 		return "", err
 	}
+	if desktopDeliveryAlreadyPublished(scope, raw) {
+		// The bytes already reached the person in this run. Attaching them
+		// again would send the same file twice, so the reply says where it
+		// went instead.
+		noteDesktopPublishedFile(ctx, name)
+		return desktopDeliveryAlreadyPublishedText(name), nil
+	}
 	var text string
 	var err error
 	if base64.StdEncoding.EncodedLen(len(raw)) > desktopHubReplyFileMax {
@@ -4684,6 +4701,7 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 		}
 		desktopNoteScheduleDelivered(ctx, scope, name, raw)
 		desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+		noteDesktopDeliveryPublished(scope, raw, name)
 		return desktopAppendDeliverEvidence(deliverOwnText(text), name, raw), nil
 	}
 	if !saidFileFitsInbox(name, desktopDeliverMIME(name), len(raw)) {
@@ -4694,6 +4712,7 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 	}
 	desktopNoteScheduleDelivered(ctx, scope, name, raw)
 	desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+	noteDesktopDeliveryPublished(scope, raw, name)
 	return desktopAppendDeliverEvidence(deliverOwnText(fmt.Sprintf("Delivered %s (%d bytes) as its own chat message. The person's MaClaw app has the file. Say that it was sent as a separate message.", name, len(raw))), name, raw), nil
 }
 
@@ -4865,6 +4884,103 @@ func desktopAppendPDFTextEvidence(text, body string) string {
 		body = string(runes[:500]) + "…"
 	}
 	return text + " Server-checked PDF first-page text: " + body
+}
+
+// desktopDeliveryAlreadyPublished reports that this exact file already
+// reached the person in this run. A delivery is materialized on the reply
+// that is published, so a turn continued after a restart delivers it again;
+// when the earlier reply did reach the person, the file must not arrive
+// twice.
+func desktopDeliveryAlreadyPublished(scope agentruntime.Scope, raw []byte) bool {
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryLedger)
+	if !ok || ledger == nil {
+		return false
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return false
+	}
+	published, err := ledger.DesktopDeliveryPublished(runID, desktopDeliveryFingerprint(raw))
+	return err == nil && published
+}
+
+// noteDesktopPublishedFile records that this turn delivered a file the
+// person already has. The reply correction uses it: such a file is not
+// attached to this message and not left on the computer either.
+func noteDesktopPublishedFile(ctx context.Context, name string) {
+	slot := desktopShotSlotFrom(ctx)
+	if slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	for _, have := range slot.publishedFiles {
+		if have == name {
+			return
+		}
+	}
+	slot.publishedFiles = append(slot.publishedFiles, name)
+}
+
+// desktopDeliveryFingerprint identifies the bytes of a delivered file. The
+// base64 form is the identity the reply carries, so the delivery and the
+// published record hash the same string.
+func desktopDeliveryFingerprint(raw []byte) string {
+	return fileFingerprint(base64.StdEncoding.EncodeToString(raw))
+}
+
+// desktopDeliveryAlreadyPublishedText tells the model what to say when the
+// file is already with the person. It must not claim the file is on this
+// message: it is on an earlier one.
+func desktopDeliveryAlreadyPublishedText(name string) string {
+	return fmt.Sprintf("%s 已经随本轮前面的一条消息发出去了，不要再发一遍。请在回复里说明它已经发过了，并给出它的路径或内容要点。", name)
+}
+
+// noteDesktopDeliveryPublished records that this file reached the person in
+// this run, even when it went out as its own message instead of an
+// attachment on the reply. A turn continued after a restart must not send
+// the same file twice.
+func noteDesktopDeliveryPublished(scope agentruntime.Scope, raw []byte, name string) {
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryLedger)
+	if !ok || ledger == nil {
+		return
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return
+	}
+	if err := ledger.RecordDesktopDelivery(runID, desktopDeliveryFingerprint(raw), name); err != nil {
+		log.Printf("[desktop-delivery] run=%s record %s: %v", runID, name, err)
+	}
+}
+
+// noteDesktopPublishedDeliveries records the files this reply carried to the
+// person. The record is durable and run-scoped: a turn continued after a
+// restart must not send the same file twice, and a delivery whose reply was
+// never published leaves no record and is delivered again.
+func noteDesktopPublishedDeliveries(run *agentservice.Run, msg *agentservice.Message) {
+	if run == nil || msg == nil {
+		return
+	}
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryLedger)
+	if !ok || ledger == nil {
+		return
+	}
+	runID := strings.TrimSpace(run.ID)
+	if runID == "" {
+		return
+	}
+	for _, item := range msg.Attachments {
+		if item.Delivery != agent.AttachmentDeliveryFile || strings.TrimSpace(item.Data) == "" {
+			continue
+		}
+		if err := ledger.RecordDesktopDelivery(runID, fileFingerprint(item.Data), item.FileName); err != nil {
+			log.Printf("[desktop-delivery] run=%s record %s: %v", runID, item.FileName, err)
+		}
+	}
 }
 
 func noteDesktopFile(ctx context.Context, name, mime string, raw []byte) error {

@@ -120,6 +120,7 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -923,6 +924,8 @@ export function BubaoWorkbench({
         // 分道只管眼睛看到哪几条 —— 别的线上刚来的那一句，用户照样听得见。
         for (const bubble of chatMessages) {
             if (bubble.composing) continue;
+            // 等结果的那一条还没有话可说：念出来是空的，也不该占掉播报指针。
+            if (bubble.thinking) continue;
             if (bubble.fromArchive) continue;
             if (spokenIdsRef.current.has(bubble.id)) continue;
             spokenIdsRef.current.add(bubble.id);
@@ -1467,6 +1470,44 @@ export function BubaoWorkbench({
     }
 
     /**
+     * 「把项目的各个任务都…」：说的是家里**已经存在**的那几件，不是一件新活。
+     *
+     * 先读一次家里（任务清单 + 板面），认得出来的那几件就是这次的范围 —— 每件
+     * 各建一个任务，走拆解那道确认门（用户看得见认的是哪几件）。范围由宿主认：
+     * 行名与目录是事实，模型看不见家里有哪几件。
+     *
+     * 认不出来（话里没有范围，或家里没有对得上的）就照旧：还是一件新活。
+     */
+    async function scopePieces(plan: StewardPlan): Promise<{ assignment: string; pieces: StewardSubtask[] } | null> {
+        const goal = (plan.goal || '').trim();
+        // 不是「家里那几件」就别读家里 —— 读一次任务清单不便宜，每一轮建任务都
+        // 付这笔钱不值当。
+        if (!goal || !stewardScopeAsksEach(goal)) return null;
+        let rows: BubaoScopeRow[] = [];
+        try {
+            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            rows = records.map((record) => ({ name: record.name, projectPath: record.projectPath }));
+            // 板面自己交待出去的那几件也在家里：清单还没记上的那几件。
+            for (const row of getStewardTasks()) {
+                rows.push({ name: row.name || row.goal || '', projectPath: row.projectPath || '' });
+            }
+        } catch {
+            // 读不到家里就照旧：还是一件新活，不瞎猜一批。
+            return null;
+        }
+        const scope = bubaoScope(goal, rows);
+        if (!scope) return null;
+        logBubaoWorkbench('scope', { word: scope.word, rows: scope.rows.length });
+        return {
+            assignment: scope.phrase,
+            pieces: scope.rows.map((row) => ({
+                name: stewardScopePieceName(scope, row.name),
+                goal: stewardScopePieceGoal(scope, row.name),
+            })),
+        };
+    }
+
+    /**
      * 问后端：这件交待要拆成几件。拆不出来就是一件 —— 原样建一个任务，
      * 和以前一样。问句不拆，操作者说别拆也不拆（后端那两把关）。
      */
@@ -1958,6 +1999,9 @@ export function BubaoWorkbench({
      * 一句模板。查不到就留着宿主那句：没有事实就不装懂。 */
     async function refreshStatusReply(replyId: number, text: string) {
         let target: StewardStatusResolution | null = null;
+        // 视图读不出东西时，板面知道的答案：指代问到的那一行，板面说得出
+        // 「在不在」。没有它，这条气泡会空着 —— 用户问了，得有句话回。
+        let fallback = '';
         try {
             if (isStewardDeicticStatusAsk(text)) {
                 // 「这个事呢？」：上下文指代得到就查那件事，指代不到就追问
@@ -1965,22 +2009,23 @@ export function BubaoWorkbench({
                 const referent = resolveStewardContextTarget(bubaoRecentChatTexts());
                 if (!referent) {
                     logBubaoWorkbench("status-view", { tier: "deictic", clarified: true });
-                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false });
+                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false, thinking: false });
                     return;
                 }
                 target = referent.resolution;
+                fallback = stewardStatusSentence(referent.row, lang);
                 if (!target.projectPath) {
                     // 这一行还没有目录（还没建出来、排期的那种）：板面只说得出
                     // 「在不在」，就把板面知道的答了 —— 不能留一句「我看看它」
                     // 一直挂在屏幕上。
-                    updateBubaoChatMessage(replyId, stewardStatusSentence(referent.row, lang), { composing: false });
+                    updateBubaoChatMessage(replyId, fallback, { composing: false, thinking: false });
                     return;
                 }
             } else {
                 target = resolveStewardStatusTarget(text);
             }
             if (!target.projectPath) {
-                updateBubaoChatMessage(replyId, "", { composing: false });
+                updateBubaoChatMessage(replyId, "", { composing: false, thinking: false });
                 return;
             }
             const view = await BubaoTaskStatus(target.projectPath);
@@ -1999,12 +2044,12 @@ export function BubaoWorkbench({
                     applyStewardTaskStatus(row.id, boardStatus);
                 }
             }
-            updateBubaoChatMessage(replyId, reply || "", { composing: false });
+            updateBubaoChatMessage(replyId, reply || fallback, { composing: false, thinking: false });
         } catch {
             // target 声明在 try 外面：catch 里读它不会抛 ReferenceError
             // （那会把整段 async 变成一个 unhandled rejection）。
             logBubaoWorkbench("status-view", { tier: target?.tier ?? "", error: true }, "warn");
-            updateBubaoChatMessage(replyId, "", { composing: false });
+            updateBubaoChatMessage(replyId, fallback, { composing: false, thinking: false });
         }
     }
 
@@ -2065,10 +2110,10 @@ export function BubaoWorkbench({
                 running: census.running,
                 total: census.total,
             });
-            updateBubaoChatMessage(replyId, reply, { composing: false });
+            updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         } catch {
             logBubaoWorkbench("census", { asked: ask.question, topic: ask.topic, negated: ask.negated, error: true }, "warn");
-            updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardCensusUnavailableReply(lang), { composing: false, thinking: false });
         }
     }
 
@@ -2115,7 +2160,7 @@ export function BubaoWorkbench({
         if (stewardListAsk(text).pending) {
             const items = stewardPendingItems();
             logBubaoWorkbench("task-list", { pending: true, total: items.length });
-            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false, thinking: false });
             return;
         }
         const hostTopic = statusListTopic(text);
@@ -2143,10 +2188,10 @@ export function BubaoWorkbench({
                 total: records.length,
                 matched: matches.length,
             });
-            updateBubaoChatMessage(replyId, reply, { composing: false });
+            updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         } catch {
             logBubaoWorkbench("task-list", { topic: hostTopic, error: true }, "warn");
-            updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false });
+            updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false, thinking: false });
         }
     }
 
@@ -2348,7 +2393,15 @@ export function BubaoWorkbench({
         // 是答案。
         const listTurn = plan.kind === "status_list";
         const initialComposing = routeEligible || composableNow || statusTurn || censusTurn || listTurn;
-        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, { composing: initialComposing });
+        // 等结果的那几类回合：宿主手里没有话可说（plan.reply 是空的）—— 屏幕
+        // 上放一个「在工作中」的动态指示，不落一句套话（「我数一下板面上有
+        // 几件在跑」）。答案到了，那条气泡才变成答复。
+        const waitingTurn = statusTurn || censusTurn || listTurn;
+        const thinkingReply = waitingTurn && !plan.reply.trim();
+        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, {
+            composing: initialComposing,
+            thinking: thinkingReply,
+        });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
@@ -2407,7 +2460,13 @@ export function BubaoWorkbench({
                 pendingRouteRef.current = { plan: finalPlan, files: finalFiles };
                 return;
             }
-            const composable = stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
+            // 「把项目的各个任务都…」：范围由宿主先认（家里已经存在的那几件）。
+            // 认出来了，这一轮就是拆开做的 —— 确认门摆出来的那句才是给用户看的，
+            // 不必再让模型改写宿主那句（改写会被确认门顶掉，白等一次模型）。
+            const scoped = finalPlan.kind === "create_task" && !finalPlan.subtasks?.length
+                ? await scopePieces(finalPlan)
+                : null;
+            const composable = !scoped && stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
             if (!composable && !finalPlan.needsConfirm) {
                 logBubaoWorkbench("compose-skip", { kind: finalPlan.kind, has_facts: !!finalPlan.facts, routed: true });
             }
@@ -2415,7 +2474,7 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
                 armVoiceDeadline(replyId, finalPlan.reply);
                 void composeReply(replyId, finalPlan, text);
-            } else {
+            } else if (!scoped) {
                 // A confirmation keeps the host wording; speak that, not a
                 // stale target-less draft.
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
@@ -2433,9 +2492,11 @@ export function BubaoWorkbench({
             // 拆解：一句交待可能要拆成几件。拆法先摆给操作者看，认可了才
             // 逐件建任务 —— 拆解不是布宝自己说了算。
             if (finalPlan.kind === "create_task" && !finalPlan.subtasks?.length) {
-                const pieces = await breakdownPieces(finalPlan, finalFiles);
+                // 范围认出来了就是那几件；认不出来才问模型怎么拆 —— 模型只拆措辞，
+                // 不认范围（它看不见家里有哪几件）。
+                const pieces = scoped ? scoped.pieces : await breakdownPieces(finalPlan, finalFiles);
                 if (pieces.length >= 2) {
-                    const assignment = (finalPlan.name || finalPlan.goal || "").trim();
+                    const assignment = scoped ? scoped.assignment : (finalPlan.name || finalPlan.goal || "").trim();
                     const gatePlan: StewardPlan = {
                         ...finalPlan,
                         needsConfirm: true,
@@ -2919,19 +2980,37 @@ export function BubaoWorkbench({
                                     onOpenTask={openReportTask}
                                 />
                             ) : bubble.role === "assistant" ? (
-                                // 助手气泡走完整 Markdown 管线：布宝和汇报正文都是
-                                // 模型写的，加粗/列表/表格/代码该按结构显示，而不是
-                                // 把 ** 和 - 原样摊在屏幕上。
-                                <div
-                                    key={bubble.id}
-                                    className="bubao-bubble"
-                                    data-role="assistant"
-                                    data-markdown="true"
-                                    data-testid="bubao-reply"
-                                    data-host-authored="false"
-                                >
-                                    <MessageContentRenderer content={bubble.text} theme={theme} />
-                                </div>
+                                bubble.thinking ? (
+                                    // 等结果：屏幕上只有几个波动的小点 —— 不落套话
+                                    // （「我数一下板面上有几件在跑」），答案到了再把
+                                    // 这条气泡换成答复。
+                                    <div
+                                        key={bubble.id}
+                                        className="bubao-bubble bubao-bubble--working"
+                                        data-role="assistant"
+                                        data-testid="bubao-working"
+                                        role="status"
+                                        aria-label={localizeText(lang, "Working on it", "正在处理", "正在處理")}
+                                    >
+                                        <span className="bubao-bubble__dot" />
+                                        <span className="bubao-bubble__dot" />
+                                        <span className="bubao-bubble__dot" />
+                                    </div>
+                                ) : (bubble.text || '').trim() ? (
+                                    // 助手气泡走完整 Markdown 管线：布宝和汇报正文都是
+                                    // 模型写的，加粗/列表/表格/代码该按结构显示，而不是
+                                    // 把 ** 和 - 原样摊在屏幕上。
+                                    <div
+                                        key={bubble.id}
+                                        className="bubao-bubble"
+                                        data-role="assistant"
+                                        data-markdown="true"
+                                        data-testid="bubao-reply"
+                                        data-host-authored="false"
+                                    >
+                                        <MessageContentRenderer content={bubble.text} theme={theme} />
+                                    </div>
+                                ) : null
                             ) : (
                                 // 用户消息保持 pre-wrap 纯文本：人敲的话不该被当成 Markdown 解析。
                                 <p

@@ -18,7 +18,11 @@
 [CmdletBinding()]
 param(
     [string] $Port = "COM3",
-    [string] $Gui = (Join-Path $PSScriptRoot "..\..\build\bin\MaClaw-pet.exe")
+    [string] $Gui = (Join-Path $PSScriptRoot "..\..\build\bin\MaClaw-pet.exe"),
+    # Passed straight through to flash-when-free.ps1: which image, and which
+    # panel profile this board needs.
+    [string] $Firmware = "",
+    [string] $ExpectPanel = ""
 )
 
 $ErrorActionPreference = "Continue"
@@ -41,7 +45,7 @@ if ($stillRunning.Count -gt 0) {
 }
 
 Write-Host "[buddy] waiting for $Port and flashing"
-& (Join-Path $ScriptDir "flash-when-free.ps1") -Port $Port -TimeoutSec 90
+& (Join-Path $ScriptDir "flash-when-free.ps1") -Port $Port -TimeoutSec 90 -Firmware $Firmware -ExpectPanel $ExpectPanel
 if ($LASTEXITCODE -ne 0) { throw "flash failed" }
 
 if (Test-Path $Gui) {

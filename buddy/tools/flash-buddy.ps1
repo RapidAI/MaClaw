@@ -16,12 +16,23 @@
 
 .EXAMPLE
     .\flash-buddy.ps1 -Port COM3 -NoBackup -Firmware ..\firmware\build\buddy_firmware.bin
+
+.EXAMPLE
+    # 240 module: the profile guard refuses the round build instead of a black screen
+    .\flash-buddy.ps1 -Port COM5 -NoBackup -ExpectPanel nv3023-240 `
+        -Firmware ..\firmware\build-nv3023\buddy_firmware.bin
 #>
 [CmdletBinding()]
 param(
     [string] $Port = "COM3",
     [string] $Firmware = "",
     [string] $Esptool = "python",
+    # Panel profile the board is expected to run. Empty means "whatever the
+    # image says". A mismatch is refused, never written.
+    [string] $ExpectPanel = "",
+    # Validate the image (size + panel profile) and stop. Lets a caller reject a
+    # wrong build before it starts waiting for the serial port.
+    [switch] $CheckOnly,
     [switch] $NoBackup
 )
 
@@ -44,6 +55,29 @@ if (-not (Test-Path $Firmware)) {
 $firmwareItem = Get-Item $Firmware
 if ($firmwareItem.Length -ge $AppSizeBytes) {
     throw ("firmware {0} bytes does not fit the {1} byte app partition" -f $firmwareItem.Length, $AppSizeBytes)
+}
+
+# Which panel profile is this image built for? Both ids are string constants in
+# buddy_display_panel_id(), so the answer is in the image. Flashing the round
+# ST77916 profile to the 240 NV3023 module leaves the glass black: the round
+# profile drives backlight GPIO41, the module's backlight is GPIO13, so nothing
+# ever lights the panel while the protocol still answers. That mistake has been
+# made twice, so it is now a check instead of a note.
+$bytes = [System.IO.File]::ReadAllBytes($Firmware)
+$latin = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes)
+$has240 = $latin.Contains("nv3023-240")
+$has360 = $latin.Contains("st77916-360")
+if ($has240 -eq $has360) {
+    throw "cannot tell the panel profile of $Firmware (nv3023-240=$has240 st77916-360=$has360); refusing to flash an unidentified image"
+}
+$panel = if ($has240) { "nv3023-240" } else { "st77916-360" }
+if ($ExpectPanel -and $ExpectPanel -ne $panel) {
+    throw "firmware $Firmware is built for $panel but this board needs $ExpectPanel; build the matching profile (buddy\tools\build-profiles.ps1) instead of flashing a black screen"
+}
+Write-Host "[buddy] panel profile $panel"
+if ($CheckOnly) {
+    Write-Host "[buddy] image check passed; not flashing (-CheckOnly)"
+    exit 0
 }
 
 $device = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |

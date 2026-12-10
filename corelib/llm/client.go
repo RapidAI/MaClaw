@@ -225,10 +225,10 @@ func buildOpenAIChatRequestBody(
 	// Apply host-owned invocation controls only after compatibility pass-through
 	// maps. A map must not silently override the immutable callable surface that
 	// the request owner will later bind to its manifest and receipt.
-	if opts.ToolChoice != nil {
-		if toolChoice := sanitizeOpenAIToolChoiceForProvider(cfg, opts.ToolChoice); toolChoice != nil {
-			reqBody["tool_choice"] = toolChoice
-		}
+	// The tool_choice the request carries is decided by one helper, so the
+	// body and the tool-surface manifest can never disagree about it.
+	if toolChoice, ok := OpenAIChatToolChoiceOnWire(cfg, opts.ToolChoice); ok {
+		reqBody["tool_choice"] = toolChoice
 	}
 	if opts.ParallelToolCalls != nil {
 		reqBody["parallel_tool_calls"] = *opts.ParallelToolCalls
@@ -242,14 +242,15 @@ func buildOpenAIChatRequestBody(
 			corelib.SanitizeCodeGenOpenAICompatBodyPreservingSemanticContracts(reqBody)
 		} else {
 			corelib.SanitizeCodeGenOpenAICompatBody(reqBody)
-			if opts.ToolChoice != nil {
-				if toolChoice := sanitizeOpenAIToolChoiceForProvider(cfg, opts.ToolChoice); toolChoice != nil && isExplicitOpenAIToolChoice(toolChoice) {
-					reqBody["tool_choice"] = toolChoice
-				}
-			}
-			if opts.ParallelToolCalls != nil {
-				reqBody["parallel_tool_calls"] = *opts.ParallelToolCalls
-			}
+		}
+		// The conservative upstream rejects the tool_choice field, so only an
+		// explicit choice is written back. A dropped choice is the provider
+		// default, which is what the tool-surface manifest seals.
+		if toolChoice, ok := OpenAIChatToolChoiceOnWire(cfg, opts.ToolChoice); ok {
+			reqBody["tool_choice"] = toolChoice
+		}
+		if opts.ParallelToolCalls != nil {
+			reqBody["parallel_tool_calls"] = *opts.ParallelToolCalls
 		}
 	}
 	sanitizeOpenAIChatRequestBodyForSDKCompatibility(reqBody)
@@ -2378,10 +2379,8 @@ func sanitizeOpenAIToolChoiceMapForSDK(mm map[string]interface{}) interface{} {
 }
 
 // sanitizeOpenAIToolChoiceForProvider is the wire half of the DeepSeek Flash
-// tool_choice projection. agent.projectDeepSeekFlashInvocationPolicy must
-// apply the same required/named → auto rewrite before the tool-surface
-// manifest is sealed. If only this function changes, the receipt rejects the
-// desktop finish step as an invocation-policy mismatch.
+// tool_choice projection: Flash accepts none and auto and rejects required
+// plus a named function, so both are rewritten to auto.
 func sanitizeOpenAIToolChoiceForProvider(cfg corelib.MaclawLLMConfig, raw interface{}) interface{} {
 	toolChoice := sanitizeOpenAIToolChoiceForSDK(raw)
 	if toolChoice == nil {
@@ -2399,6 +2398,31 @@ func sanitizeOpenAIToolChoiceForProvider(cfg corelib.MaclawLLMConfig, raw interf
 		}
 	}
 	return "auto"
+}
+
+// OpenAIChatToolChoiceOnWire returns the tool_choice a chat request to this
+// provider actually carries, and whether the request carries one at all.
+//
+// It is the single source of truth for both halves of the tool-surface
+// contract: the request builder writes exactly this value, and
+// agent.projectWireInvocationPolicy seals the same value into the
+// tool-surface manifest. A conservative upstream (CodeGen and friends)
+// rejects the tool_choice field, so the builder drops a non-explicit choice
+// ("auto") and the provider observes its own default instead. A manifest that
+// sealed "auto" for such a request is rejected by the receipt with
+// "invocation policy differs from manifest" before any byte is sent.
+func OpenAIChatToolChoiceOnWire(cfg corelib.MaclawLLMConfig, hostChoice interface{}) (interface{}, bool) {
+	if hostChoice == nil {
+		return nil, false
+	}
+	toolChoice := sanitizeOpenAIToolChoiceForProvider(cfg, hostChoice)
+	if toolChoice == nil {
+		return nil, false
+	}
+	if cfg.NeedsConservativeOpenAICompatSanitization() && !isExplicitOpenAIToolChoice(toolChoice) {
+		return nil, false
+	}
+	return toolChoice, true
 }
 
 func SanitizeConservativeOpenAICompatMessages(messages []interface{}) []interface{} {

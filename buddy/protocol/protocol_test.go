@@ -20,6 +20,8 @@ func TestSpecMatchesConstants(t *testing.T) {
 		MaxLineBytes  int `json:"max_line_bytes"`
 		MaxCurrent    int `json:"max_current_tasks"`
 		MaxTitleBytes int `json:"max_title_bytes"`
+		MaxNoticeBody int `json:"max_notice_body_bytes"`
+		NoticeMaxTTL  int `json:"notice_max_ttl_s"`
 		HeartbeatMS   int `json:"heartbeat_ms"`
 		OfflineMS     int `json:"offline_ms"`
 		StaleMS       int `json:"stale_ms"`
@@ -47,6 +49,12 @@ func TestSpecMatchesConstants(t *testing.T) {
 	if spec.MaxTitleBytes != MaxTitleBytes {
 		t.Errorf("spec max_title_bytes=%d, MaxTitleBytes=%d", spec.MaxTitleBytes, MaxTitleBytes)
 	}
+	if spec.MaxNoticeBody != MaxNoticeBodyBytes {
+		t.Errorf("spec max_notice_body_bytes=%d, MaxNoticeBodyBytes=%d", spec.MaxNoticeBody, MaxNoticeBodyBytes)
+	}
+	if spec.NoticeMaxTTL != MaxNoticeTTL {
+		t.Errorf("spec notice_max_ttl_s=%d, MaxNoticeTTL=%d", spec.NoticeMaxTTL, MaxNoticeTTL)
+	}
 	if spec.HeartbeatMS != HeartbeatInterval*1000 {
 		t.Errorf("spec heartbeat_ms=%d, HeartbeatInterval=%ds", spec.HeartbeatMS, HeartbeatInterval)
 	}
@@ -62,6 +70,7 @@ func TestSpecMatchesConstants(t *testing.T) {
 	known := map[MessageType]bool{
 		TypeHello: true, TypeState: true, TypeAmbient: true, TypePet: true,
 		TypeHeartbeat: true, TypeAssetChunk: true, TypeClock: true, TypeCelebrate: true, TypeSound: true,
+		TypeNotice: true, TypeSilence: true,
 		TypeStateAck: true, TypeLog: true, TypeAssetAck: true, TypeInput: true,
 	}
 	listed := map[MessageType]bool{}
@@ -133,6 +142,33 @@ func TestSanitizeClampsAndCaps(t *testing.T) {
 	if len(m.Current[0].Phase) > MaxPhaseBytes || len(m.Current[0].Elapsed) > MaxElapsedBytes {
 		t.Fatalf("phase/elapsed not capped: %q %q", m.Current[0].Phase, m.Current[0].Elapsed)
 	}
+}
+
+// A notice must always expire and always fit one line of title plus two lines
+// of body, so Sanitize fills a missing TTL and clamps a hostile one instead of
+// letting a bad frame pin the glass forever.
+func TestNoticeSanitize(t *testing.T) {
+	n := &Notice{Kind: "urgent", Title: strings.Repeat("通", 40), Body: strings.Repeat("字", 60), TTLSec: 9999}
+	n.Sanitize()
+	if n.Kind != NoticeInfo {
+		t.Fatalf("kind=%q, want info", n.Kind)
+	}
+	if len(n.Title) > MaxTitleBytes {
+		t.Fatalf("title %d bytes", len(n.Title))
+	}
+	if len(n.Body) > MaxNoticeBodyBytes {
+		t.Fatalf("body %d bytes", len(n.Body))
+	}
+	if n.TTLSec != MaxNoticeTTL {
+		t.Fatalf("ttl=%d, want %d", n.TTLSec, MaxNoticeTTL)
+	}
+	empty := &Notice{Title: "x"}
+	empty.Sanitize()
+	if empty.TTLSec <= 0 {
+		t.Fatalf("ttl=%d, want a default", empty.TTLSec)
+	}
+	var nilNotice *Notice
+	nilNotice.Sanitize()
 }
 
 func TestEncodeDecodeRoundTrip(t *testing.T) {
@@ -261,6 +297,14 @@ func TestValidateByType(t *testing.T) {
 		{"attention sound ok", &Message{Type: TypeSound, Sound: &SoundConfig{Attention: &SoundEventConfig{Enabled: true, Effect: 1}}}, true},
 		{"attention sound bad effect", &Message{Type: TypeSound, Sound: &SoundConfig{Attention: &SoundEventConfig{Enabled: true, Effect: 9}}}, false},
 		{"input bad gesture", &Message{Type: TypeInput, Input: &Input{Gesture: "swipe"}}, false},
+		{"notice ok", &Message{Type: TypeNotice, Notice: &Notice{Kind: NoticeWarn, Title: "备份失败", TTLSec: 30}}, true},
+		{"notice no title", &Message{Type: TypeNotice, Notice: &Notice{Kind: NoticeInfo}}, false},
+		{"notice bad kind", &Message{Type: TypeNotice, Notice: &Notice{Kind: "urgent", Title: "x"}}, false},
+		{"notice body too long", &Message{Type: TypeNotice, Notice: &Notice{Title: "x", Body: strings.Repeat("字", 40)}}, false},
+		{"notice ttl too long", &Message{Type: TypeNotice, Notice: &Notice{Title: "x", TTLSec: MaxNoticeTTL + 1}}, false},
+		{"silence ok", &Message{Type: TypeSilence, Silence: &Silence{ForMS: 1, DimOnly: true}}, true},
+		{"silence no payload", &Message{Type: TypeSilence}, false},
+		{"silence negative duration", &Message{Type: TypeSilence, Silence: &Silence{ForMS: -1}}, false},
 	}
 	for _, tc := range cases {
 		err := tc.msg.Validate()

@@ -568,32 +568,38 @@ func toolSurfaceInvocationPolicyForRequest(cb LoopCallbacks, cfg corelib.MaclawL
 			policy.ParallelToolCalls = ToolSurfaceOptionalBool{Present: true, Value: false}
 		}
 	}
-	// DeepSeek Flash's chat builder rewrites required and named tool_choice to
-	// auto after this policy would otherwise be sealed. The receipt compares
-	// the sealed policy with that body and fails the desktop finish step with
-	// "invocation policy differs from manifest" before any byte is sent.
-	// Project the same rewrite here so the manifest records the choice the
-	// builder will actually emit. The finish-only tool list is unchanged.
-	return projectDeepSeekFlashInvocationPolicy(cfg, policy), nil
+	// The manifest must record the invocation controls the provider will
+	// actually observe. The chat builder owns that answer: a DeepSeek Flash
+	// checkpoint rewrites required and named choices to "auto", and a
+	// conservative upstream (CodeGen) drops a non-explicit choice entirely.
+	// Sealing anything else makes the receipt reject the request with
+	// "invocation policy differs from manifest" before a byte is sent, which
+	// is how a CodeGen + Flash desktop finish step used to retry forever.
+	// The finish-only tool list is unchanged.
+	return projectWireInvocationPolicy(cfg, policy), nil
 }
 
-// projectDeepSeekFlashInvocationPolicy keeps the sealed invocation policy
-// identical to sanitizeOpenAIToolChoiceForProvider. Flash accepts none and
-// auto, and rejects required plus a named function. Other envelopes keep the
-// host policy: their builders do not apply this rewrite.
-func projectDeepSeekFlashInvocationPolicy(cfg corelib.MaclawLLMConfig, policy ToolSurfaceInvocationPolicy) ToolSurfaceInvocationPolicy {
+// projectWireInvocationPolicy seals the invocation policy the provider will
+// observe, using the same helper that writes the request body. A choice the
+// builder drops is observed as the provider default, and that is what the
+// manifest has to record.
+func projectWireInvocationPolicy(cfg corelib.MaclawLLMConfig, policy ToolSurfaceInvocationPolicy) ToolSurfaceInvocationPolicy {
 	if cfg.IsResponsesAPI() || cfg.IsResponsesWebSocket() || strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {
 		return policy
 	}
 	if policy.Envelope != ToolSurfaceEnvelopeOpenAIChat && policy.Envelope != ToolSurfaceEnvelopeUnspecified {
 		return policy
 	}
-	if !corelib.IsDeepSeekFlashOpenAICompat(cfg) {
+	choice, _ := toolSurfacePolicyRequestOptions(policy)
+	wire, ok := llm.OpenAIChatToolChoiceOnWire(cfg, choice)
+	if !ok {
+		// The builder drops this choice, so the provider observes its own
+		// default. Sealing anything else would fail the receipt.
+		policy.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceProviderDefault}
 		return policy
 	}
-	switch policy.ToolChoice.Mode {
-	case ToolSurfaceToolChoiceRequired, ToolSurfaceToolChoiceSpecific:
-		policy.ToolChoice = ToolSurfaceToolChoice{Mode: ToolSurfaceToolChoiceAuto}
+	if text, isText := wire.(string); isText {
+		policy.ToolChoice = ToolSurfaceToolChoice{Mode: strings.TrimSpace(text)}
 	}
 	return policy
 }

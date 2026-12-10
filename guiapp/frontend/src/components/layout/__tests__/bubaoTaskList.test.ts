@@ -15,7 +15,6 @@ import {
     resetStewardForTests,
     statusListTopic,
     stewardListHit,
-    stewardListPendingReply,
     stewardReplyIsComposable,
     stewardTaskListReply,
 } from '../bubaoSteward';
@@ -88,9 +87,11 @@ describe('布宝的任务状态管理', () => {
         expect(stewardReplyIsComposable(planStewardTurn('龙芯开发相关的任务有哪些？'))).toBe(false);
     });
 
-    it('清单还没翻完时先落一句', () => {
+    it('清单还没翻完时不落套话：屏幕上只有工作指示', () => {
+        // 「我去翻一下任务清单」是套话 —— 用户问的是清单，不是过程。
+        // 等结果的时候，屏幕上放的是「在工作中」的动态指示。
         const plan = planStewardTurn('龙芯开发相关的任务有哪些？', [], [], 'zh');
-        expect(plan.reply).toBe(stewardListPendingReply('zh'));
+        expect(plan.reply).toBe('');
     });
 
     it('剥出清单问句的话题', () => {

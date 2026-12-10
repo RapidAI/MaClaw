@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/buddy/protocol"
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/eventbus"
@@ -95,7 +96,19 @@ func (a *App) initOpenHumanModules() {
 	a.ohModules.heartbeat = agent.NewHeartbeatEngine(5*time.Minute, func(alerts []agent.HeartbeatAlert) {
 		for _, alert := range alerts {
 			log.Printf("[heartbeat] %s: %s — %s", alert.Priority, alert.Title, alert.Body)
-			// TODO: emit to frontend via Wails event
+			a.emitEvent("heartbeat:alert", map[string]any{
+				"id":       alert.ID,
+				"priority": alert.Priority,
+				"title":    alert.Title,
+				"body":     alert.Body,
+				"source":   alert.Source,
+			})
+			// The buddy glass is the point of a proactive alert: it is the
+			// screen the person walks past without opening MaClaw. Priority
+			// picks the colour and the TTL — a high alert holds the page
+			// longer, a low one clears itself quickly.
+			kind, ttl := buddyNoticeForPriority(alert.Priority)
+			_ = a.BuddyPushNotice(alert.Title, alert.Body, kind, ttl)
 		}
 	})
 	// Heartbeat checks will be added by other modules (SSH, background tasks, etc.)
@@ -108,6 +121,20 @@ func (a *App) initOpenHumanModules() {
 
 	// C3: AutoFetch Engine (background goroutine, opt-in via config)
 	go a.startAutoFetchEngine()
+}
+
+// buddyNoticeForPriority maps a heartbeat priority onto the buddy notice kind
+// and TTL. A "high" alert is the one worth walking over to look at, so it stays
+// up longest; a "low" one is a nudge that should not linger.
+func buddyNoticeForPriority(priority string) (string, int) {
+	switch priority {
+	case "high":
+		return string(protocol.NoticeAction), 120
+	case "medium":
+		return string(protocol.NoticeWarn), 60
+	default:
+		return string(protocol.NoticeInfo), 30
+	}
 }
 
 // --- Model Router Integration ---

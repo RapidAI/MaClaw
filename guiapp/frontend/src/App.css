@@ -32366,6 +32366,45 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .bubao-bubble[data-role="assistant"][data-markdown="true"] {
     white-space: normal;
 }
+/* 布宝在等结果的时候：屏幕上只有几个波动的小点，不是一句套话
+   （「我数一下板面上有几件在跑」）。答案到了，那句话才换上来。 */
+.bubao-bubble--working {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 13px 14px;
+}
+.bubao-bubble--working .bubao-bubble__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--theme-text-muted, #5b6b80);
+    opacity: 0.3;
+    animation: bubao-working-pulse 1.2s ease-in-out infinite;
+}
+.bubao-bubble--working .bubao-bubble__dot:nth-child(2) {
+    animation-delay: 0.16s;
+}
+.bubao-bubble--working .bubao-bubble__dot:nth-child(3) {
+    animation-delay: 0.32s;
+}
+@keyframes bubao-working-pulse {
+    0%, 80%, 100% {
+        opacity: 0.3;
+        transform: translateY(0);
+    }
+    40% {
+        opacity: 1;
+        transform: translateY(-2px);
+    }
+}
+/* 少动的机器上不晃：点还在，只是安静地亮着。 */
+@media (prefers-reduced-motion: reduce) {
+    .bubao-bubble--working .bubao-bubble__dot {
+        animation: none;
+        opacity: 0.55;
+    }
+}
 /* 用户画像卡：程序刚打开时布宝摆的那张卡（画像 + 几件可做的事）。
    上面是布宝的观察（开场白、项目摘要、工作习惯、办事倾向），下面是从这
    份画像里挑出的几件事：每一条按建议类别带一个小图标（定时 / 接着做 /

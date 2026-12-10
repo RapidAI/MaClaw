@@ -23,6 +23,17 @@ type DesktopStepper interface {
 	FinishedDesktopStep(key string) (text string, done bool, err error)
 }
 
+// DesktopDeliveryLedger is the durable record of the files that actually
+// reached the person. A delivery is materialized on the reply that is
+// published, so the step journal alone cannot tell "the file is with the
+// person" from "the tool returned and that reply was never published". The
+// ledger is written when the reply is published and read before a delivery is
+// materialized again.
+type DesktopDeliveryLedger interface {
+	RecordDesktopDelivery(runID, fingerprint, name string) error
+	DesktopDeliveryPublished(runID, fingerprint string) (bool, error)
+}
+
 // DesktopStepper returns the sqlite step journal, or nil when this service
 // has no database. Resume does not send and does not persist from EndDesktopRound.
 func (s *Service) DesktopStepper() DesktopStepper {
@@ -112,6 +123,80 @@ func (s *SQLiteStore) guardDesktopStepsLocked() error {
 		return desktopbot.ErrJournalOnVM
 	}
 	return nil
+}
+
+// ensureDesktopDeliveryLedgerLocked creates the ledger of files that reached
+// the person. It is server state next to the step journal: a delivery that
+// is only remembered in the journal says the tool returned, not that the
+// person has the file.
+func (s *SQLiteStore) ensureDesktopDeliveryLedgerLocked() error {
+	if err := s.ensureOpenLocked(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS desktop_delivery_ledger (
+  run_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, fingerprint)
+)`)
+	return err
+}
+
+// RecordDesktopDelivery remembers that a reply carrying this file reached the
+// person. It is written when the reply is published, so a delivery whose
+// reply never went out leaves no record and may be delivered again.
+func (s *SQLiteStore) RecordDesktopDelivery(runID, fingerprint, name string) error {
+	if s == nil {
+		return ErrServiceClosed
+	}
+	runID = strings.TrimSpace(runID)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if runID == "" || fingerprint == "" {
+		return fmt.Errorf("a delivered file needs a run id and a fingerprint")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at) VALUES(?,?,?,?) ON CONFLICT(run_id,fingerprint) DO UPDATE SET name=excluded.name`,
+		runID, fingerprint, strings.TrimSpace(name), time.Now().UTC().Unix())
+	return err
+}
+
+// DesktopDeliveryPublished reports that this exact file already reached the
+// person in this run. A turn continued after a restart uses it to keep the
+// file from arriving twice.
+func (s *SQLiteStore) DesktopDeliveryPublished(runID, fingerprint string) (bool, error) {
+	if s == nil {
+		return false, ErrServiceClosed
+	}
+	runID = strings.TrimSpace(runID)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if runID == "" || fingerprint == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return false, err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return false, err
+	}
+	var name string
+	err := s.db.QueryRow(`SELECT name FROM desktop_delivery_ledger WHERE run_id=? AND fingerprint=?`, runID, fingerprint).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // FinishedDesktopStep returns the recorded result only when that key is done.
@@ -372,14 +457,35 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 	// later committed, this is a reconciliation fact rather than permission to
 	// dial again.
 	for _, candidate := range keys {
-		if states[candidate] == 0 || states[candidate] == 3 {
-			s.mu.Unlock()
-			return "", false, desktopbot.ErrStepOutcomeUnknown
+		if states[candidate] != 0 && states[candidate] != 3 {
+			continue
 		}
+		if step.Materialized {
+			// A materialized effect is not lost when its attempt died: the
+			// bytes only reach the person when the reply is published, and a
+			// dead attempt never published one. The file has to be
+			// materialized again on the reply that is published now. A row
+			// this process is still running stays refused.
+			if states[candidate] == 0 {
+				if _, live := s.liveSteps[candidate]; live {
+					s.mu.Unlock()
+					return "", false, desktopbot.ErrStepOutcomeUnknown
+				}
+			}
+			continue
+		}
+		s.mu.Unlock()
+		return "", false, desktopbot.ErrStepOutcomeUnknown
 	}
 	for _, candidate := range keys {
 		if states[candidate] != 1 {
 			continue
+		}
+		if step.Materialized {
+			// Committed, but the effect is on a reply that may never have
+			// been published. The body runs again and re-materializes the
+			// bytes on the reply this turn publishes.
+			break
 		}
 		// Committed: replay the recorded result, never re-dial. Compatibility
 		// rows are read here but not rewritten; new attempts use the primary key.
@@ -515,6 +621,12 @@ func (s *SQLiteStore) saveDesktopStepCheckpoint(ctx context.Context, runID strin
 		unknownEffects = []byte("[]")
 	}
 	externalRefs := map[string]string{"run_id": strings.TrimSpace(runID)}
+	if len(summary.DeliveredArtifacts) > 0 {
+		// The files a continuation may deliver again. They are named so the
+		// brief can tell the model what already exists instead of leaving it
+		// to rebuild the whole pipeline.
+		externalRefs["delivered_artifacts"] = strings.Join(summary.DeliveredArtifacts, "；")
+	}
 	for k, v := range sanitizedCheckpointFacts(ctx, s.checkpointFactProvider, runID) {
 		externalRefs[k] = v
 	}
@@ -557,6 +669,11 @@ type DesktopStepRecoverySummary struct {
 	CurrentStep       int      `json:"current_step"`
 	CompletedEffects  []string `json:"completed_effects"`
 	UnknownEffects    []string `json:"unknown_effects"`
+	// DeliveredArtifacts are the files a deliver step produced. A delivery
+	// is not a machine side effect: the bytes reach the person when the
+	// reply is published. The list names the files a continuation may
+	// deliver again, instead of telling it not to repeat them.
+	DeliveredArtifacts []string `json:"delivered_artifacts"`
 }
 
 func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecoverySummary, error) {
@@ -572,15 +689,15 @@ func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecov
 	if err := s.ensureDesktopStepTableLocked(); err != nil {
 		return out, err
 	}
-	rows, err := s.db.Query(`SELECT step_no,tool,idempotency_key,done FROM desktop_step_journal WHERE run_id=? ORDER BY step_no,idempotency_key`, strings.TrimSpace(runID))
+	rows, err := s.db.Query(`SELECT step_no,tool,idempotency_key,done,result FROM desktop_step_journal WHERE run_id=? ORDER BY step_no,idempotency_key`, strings.TrimSpace(runID))
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var stepNo, done int
-		var tool, key string
-		if err := rows.Scan(&stepNo, &tool, &key, &done); err != nil {
+		var tool, key, result string
+		if err := rows.Scan(&stepNo, &tool, &key, &done, &result); err != nil {
 			return out, err
 		}
 		if stepNo > out.CurrentStep {
@@ -590,11 +707,46 @@ func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecov
 			if stepNo > out.LastCompletedStep {
 				out.LastCompletedStep = stepNo
 			}
+			if desktopbot.MaterializedEffect(tool) {
+				// A delivery is not "never repeat": the person may never have
+				// received it, because the file only travels with a published
+				// reply. It is named as an artifact instead.
+				if name := desktopDeliveredArtifactName(result); name != "" {
+					out.DeliveredArtifacts = append(out.DeliveredArtifacts, name)
+				}
+				continue
+			}
 			out.CompletedEffects = append(out.CompletedEffects, strings.TrimSpace(tool+":"+key))
 		}
 		if done == 3 {
+			if desktopbot.MaterializedEffect(tool) {
+				// A delivery whose attempt died is not a side effect to
+				// reconcile with a person: the file is materialized again on
+				// the reply that is published now. Holding the whole resume
+				// for a file the person never received would be worse.
+				continue
+			}
 			out.UnknownEffects = append(out.UnknownEffects, strings.TrimSpace(tool+":"+key))
 		}
 	}
 	return out, rows.Err()
+}
+
+// desktopDeliveredArtifactName reads the file name out of a recorded
+// delivery result: "Delivered 北京今日天气报告.pdf (90072 bytes) on this chat
+// reply.". The name is what a continuation needs; the size is noise.
+func desktopDeliveredArtifactName(result string) string {
+	text := strings.TrimSpace(result)
+	if text == "" {
+		return ""
+	}
+	at := strings.Index(text, "Delivered ")
+	if at < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(text[at+len("Delivered "):])
+	if end := strings.Index(rest, " ("); end > 0 {
+		rest = rest[:end]
+	}
+	return strings.TrimSpace(rest)
 }
