@@ -495,3 +495,11 @@ build/linux_deploy/
 
 # MSVC 中间产物：Buddy 桌面布局预览在宿主侧编译产生的 .obj，不得入库
 *.obj
+
+# transient local build/test artifacts (kept off the remote)
+/build/MaClaw_amd64.new.exe
+/build/MaClaw_amd64.prev-*.exe
+/build/maclawsrv.scope
+/build/maclawsrv.scope[0-9]
+/guiapp/plugintest.exe
+/guiapp/frontend/plugintest.exe

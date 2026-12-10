@@ -774,4 +774,48 @@ describe("session process block", () => {
         const summary = screen.getByTestId("assistant-process-summary");
         expect(summary.textContent || "").toContain("思考 1 次");
     });
+
+    it("does not mark an earlier thought live when the last thought became the goal", () => {
+        const msg: ChatMessage = {
+            id: "session-goal-thought-live",
+            role: "assistant",
+            // Same turn shape as above, but the model is still thinking: the
+            // remote mirror reports that through the sixteenth argument.
+            content: marker("bash-1"),
+            reasoning: "让我先查实际状态。\n```bash\nnetns dns show encryption\n```\n\n再看解析代码。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            false,
+            true,
+        )}</div>);
+
+        // The last thought became the goal, so the only row left is an
+        // earlier, settled thought. It must not wear the live mark: the
+        // live thought grows on the goal line, and no row grows then.
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].getAttribute("data-live")).toBe("false");
+        expect(thoughts[0].textContent || "").not.toContain("正在");
+        expect(screen.queryByTestId("coding-agent-process-live-dot")).toBeNull();
+        // The turn still reads as running, on the closing line.
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("正在");
+        expect(summary.textContent || "").toContain("思考 1 次");
+    });
 });
