@@ -69,6 +69,15 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 	if desktopRepoTokenOf(bot, service) != "" && strings.TrimSpace(stringArg(args, "scopes")) == "" {
 		return desktopRepoConnectedText(bot, service), nil
 	}
+	// The owner already granted this service to the whole team. The bot
+	// reuses that login instead of asking the person to authorize again.
+	// The owner's login carries the scopes it was created with, so a scope
+	// request does not restart a login: it is already satisfied by that
+	// credential.
+	if _, team := desktopRepoServiceToken(scope, service); team {
+		desktopRepoTeamPick(bot, service)
+		return desktopRepoTeamGrantedText(service), nil
+	}
 	key := bot + "\x00" + service
 	if value, ok := repoAuthWaits.Load(key); ok {
 		wait := value.(*repoAuthWait)
@@ -115,6 +124,44 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 
 func desktopRepoConnectText(service, scopes, link string) string {
 	return "把这个链接发给这个人。他在页面上确认组织访问和这些权限：" + scopes + "\n" + link + "\n授权完成后让他回复一声。不要让他把 token 发到对话里，也不要自己打开这个网站。"
+}
+
+// desktopRepoTeamGrantedText tells the model that the whole team already
+// holds this login. The person must not be asked to authorize it again, and
+// the bot still picks its repositories the same way. The text does not claim
+// a scope set: the owner's login carries the scopes it was created with.
+func desktopRepoTeamGrantedText(service string) string {
+	return service + " 已经由这个人的登录授权给整个团队了，不用再走一次授权。可用权限就是这个登录自带的范围。调用 action=repos 把组织和仓库清单给这个人，他选定后用 action=grant。"
+}
+
+// desktopRepoHasChoice reports whether this bot already has a
+// repository choice for one service: every visible repository, or a named
+// list.
+func desktopRepoHasChoice(bot, service string) bool {
+	turn := desktopBotTurnOf(bot)
+	if turn == nil {
+		return false
+	}
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	return turn.repoAll[service] || len(turn.repoPaths[service]) > 0
+}
+
+// desktopRepoTeamPick records that this bot still has to choose the
+// repositories it may touch. The team grant replaces the login, not the
+// repository choice: the person still decides which repos this bot works on.
+func desktopRepoTeamPick(bot, service string) {
+	turn := desktopBotTurnOf(bot)
+	if turn == nil {
+		return
+	}
+	turn.mu.Lock()
+	already := turn.repoAll[service] || len(turn.repoPaths[service]) > 0
+	turn.mu.Unlock()
+	if already {
+		return
+	}
+	desktopMarkRepoPick(bot, service)
 }
 
 func desktopRepoConnectedText(bot, service string) string {
@@ -164,7 +211,7 @@ func repoAuthFailText(err error) string {
 func desktopRepoRepos(ctx context.Context, scope agentruntime.Scope, args map[string]interface{}) (string, error) {
 	service := repoService(stringArg(args, "host"))
 	bot := desktopRepoBot(scope)
-	token := desktopRepoTokenOf(bot, service)
+	token, _ := desktopRepoServiceToken(scope, service)
 	if token == "" {
 		if note := desktopRepoAuthNote(bot, service); note != "" {
 			return note, nil
@@ -186,7 +233,7 @@ func desktopRepoRepos(ctx context.Context, scope agentruntime.Scope, args map[st
 func desktopRepoGrant(scope agentruntime.Scope, args map[string]interface{}) (string, error) {
 	service := repoService(stringArg(args, "host"))
 	bot := desktopRepoBot(scope)
-	if desktopRepoTokenOf(bot, service) == "" {
+	if token, _ := desktopRepoServiceToken(scope, service); token == "" {
 		return "", desktopRepoMissingToken(service)
 	}
 	raw := strings.TrimSpace(stringArg(args, "repos"))
@@ -239,6 +286,12 @@ func desktopRepoAdmit(scope agentruntime.Scope, repo gitforge.Repo) error {
 	if turn == nil {
 		return nil
 	}
+	// A team-wide grant replaces the login, not the repository choice. When
+	// the credential comes from that grant, the person still picks the
+	// repositories this bot may touch, the same as after a device login.
+	if _, team := desktopRepoServiceToken(scope, repo.Service); team && !desktopRepoHasChoice(bot, repo.Service) {
+		return fmt.Errorf("授权还没有选定仓库。先把 action=repos 的清单给这个人，他选定后用 action=grant，repos 填 owner/name，多个用逗号，或 * 表示这次授权能看到的全部")
+	}
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
 	if !turn.repoPick[repo.Service] {
@@ -280,10 +333,18 @@ func desktopRepoAuthNote(bot, service string) string {
 }
 
 func desktopRepoClient(scope agentruntime.Scope, token, service string) *gitforge.Client {
+	bot := desktopRepoBot(scope)
+	bearer := service == gitforge.GitLab && desktopGitLabUsesBearer(bot)
+	if service == gitforge.GitLab && !bearer && desktopRepoTokenOf(bot, gitforge.GitLab) == "" {
+		// The owner's team-wide grant carries its own header style; a bot
+		// that never authorized GitLab on its own inherits it.
+		forgeTenant, forgeUser := desktopOwnerForgeAccount(scope)
+		bearer = desktopForgeGitLabBearer(forgeTenant, forgeUser)
+	}
 	return &gitforge.Client{
 		HTTP:   desktopRepoHTTP,
 		Token:  token,
-		Bearer: service == gitforge.GitLab && desktopGitLabUsesBearer(desktopRepoBot(scope)),
+		Bearer: bearer,
 	}
 }
 

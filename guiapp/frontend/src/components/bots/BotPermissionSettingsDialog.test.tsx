@@ -2,13 +2,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 
-const { getMode, setMode, getLimit, setLimit, listMailbox, setMailbox } = vi.hoisted(() => ({
+const { getMode, setMode, getLimit, setLimit, listMailbox, setMailbox, listForge, setForge } = vi.hoisted(() => ({
     getMode: vi.fn(),
     setMode: vi.fn(),
     getLimit: vi.fn(),
     setLimit: vi.fn(),
     listMailbox: vi.fn(),
     setMailbox: vi.fn(),
+    listForge: vi.fn(),
+    setForge: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -20,6 +22,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     // dialog cannot render it.
     BotMailboxPermissionList: () => listMailbox(),
     SetBotMailboxPermission: (id: string, granted: boolean) => setMailbox(id, granted),
+    // The code forge section reads its state through the Hub too.
+    BotForgePermissionList: () => listForge(),
+    SetBotForgePermission: (service: string, granted: boolean) => setForge(service, granted),
 }));
 
 beforeEach(() => {
@@ -29,12 +34,16 @@ beforeEach(() => {
     setLimit.mockReset();
     listMailbox.mockReset();
     setMailbox.mockReset();
+    listForge.mockReset();
+    setForge.mockReset();
     getMode.mockResolvedValue('ask');
     setMode.mockImplementation(async (mode: string) => mode);
     getLimit.mockResolvedValue(1024);
     setLimit.mockImplementation(async (mb: number) => mb);
     listMailbox.mockResolvedValue([]);
     setMailbox.mockResolvedValue(undefined);
+    listForge.mockResolvedValue([]);
+    setForge.mockResolvedValue([]);
 });
 
 describe('BotPermissionSettingsDialog', () => {
@@ -70,5 +79,51 @@ describe('BotPermissionSettingsDialog', () => {
         render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
         await screen.findByTestId('bot-upload-limit-input');
         expect(screen.queryByTestId('bot-im-settings')).toBeNull();
+    });
+
+    it('grants the connected GitHub account to the whole MBot team', async () => {
+        listForge.mockResolvedValue([
+            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: false },
+            { service: 'gitlab', name: 'GitLab', host: 'https://gitlab.com', login: '', connected: false, granted: false },
+        ]);
+        setForge.mockResolvedValue([
+            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true },
+            { service: 'gitlab', name: 'GitLab', host: 'https://gitlab.com', login: '', connected: false, granted: false },
+        ]);
+        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const toggle = await screen.findByTestId('bot-forge-grant-github') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        expect((screen.getByTestId('bot-forge-github') as HTMLElement).textContent).toContain('znsoftm');
+        fireEvent.click(toggle);
+        await waitFor(() => expect(setForge).toHaveBeenCalledWith('github', true));
+        await waitFor(() => expect((screen.getByTestId('bot-forge-notice') as HTMLElement).textContent).toContain('GitHub'));
+        await waitFor(() => expect((screen.getByTestId('bot-forge-grant-github') as HTMLInputElement).checked).toBe(true));
+    });
+
+    it('keeps a service that is not connected on this computer switched off', async () => {
+        listForge.mockResolvedValue([
+            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: false },
+            { service: 'gitlab', name: 'GitLab', host: 'https://gitlab.com', login: '', connected: false, granted: false },
+        ]);
+        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const gitlab = await screen.findByTestId('bot-forge-grant-gitlab') as HTMLInputElement;
+        expect(gitlab.disabled).toBe(true);
+        expect((screen.getByTestId('bot-forge-gitlab') as HTMLElement).textContent).toContain('本机还没有连接');
+    });
+
+    it('refreshes the switch when the hub stored the grant but the runtime did not take it', async () => {
+        listForge.mockResolvedValueOnce([
+            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: false },
+        ]);
+        listForge.mockResolvedValue([
+            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true },
+        ]);
+        setForge.mockRejectedValue(new Error('运行时尚未同步该凭据'));
+        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const toggle = await screen.findByTestId('bot-forge-grant-github') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        fireEvent.click(toggle);
+        await waitFor(() => expect((screen.getByTestId('bot-forge-notice') as HTMLElement).textContent).toContain('运行时尚未同步该凭据'));
+        await waitFor(() => expect((screen.getByTestId('bot-forge-grant-github') as HTMLInputElement).checked).toBe(true));
     });
 });

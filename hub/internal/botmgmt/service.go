@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/corelib/botforge"
 	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
@@ -249,6 +250,12 @@ type record struct {
 	// They are redacted metadata only. Passwords and OAuth tokens are relayed
 	// to MaClawSrv during a grant/repair call and are never stored here.
 	OwnerMailboxGrants map[string]map[string]botmailbox.Grant `json:"owner_mailbox_grants,omitempty"`
+	// OwnerForgeGrants are the team-wide code-forge accounts that owner
+	// explicitly allowed the MBot team to use, keyed by hub user id then
+	// service id (github or gitlab). They are redacted metadata only. The
+	// access token is relayed to MaClawSrv during a grant/repair call and
+	// is never stored here.
+	OwnerForgeGrants map[string]map[string]botforge.Grant `json:"owner_forge_grants,omitempty"`
 	// PrimaryBot maps a hub user id to that account's one primary bot id.
 	// Empty means the client-visible primary is the earliest CreatedAt.
 	PrimaryBot map[string]string `json:"primary_bot,omitempty"`
