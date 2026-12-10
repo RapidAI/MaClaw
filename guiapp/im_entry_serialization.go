@@ -72,16 +72,11 @@ func (h *IMMessageHandler) enterIMMessageSerializationBoundary(msg IMUserMessage
 	result.EntriesBeforeClear = h.memory.Load(msg.UserID)
 	result.UnfinishedSlot = h.memory.GetUnfinishedSlot(msg.UserID)
 
-	// In-flight marker recovery: now that state.mu is held, we are guaranteed
-	// that any previous loop's inFlightLifecycle.Cleanup() has completed (since
-	// Cleanup runs inside runAgentLoop which executes under state.mu). This
-	// eliminates the TOCTOU race where ConsumeInFlightTask reads a stale marker
-	// that the previous loop's Cleanup hasn't cleared yet.
-	if shouldRecoverInFlightMarker(msg, result.UnfinishedSlot, h.getSessionLoopCtx(msg.UserID)) {
-		if slot := h.recoverInterruptedTaskSlot(msg.UserID, result.EntriesBeforeClear); slot != nil {
-			result.UnfinishedSlot = slot
-		}
-	}
+	// In-flight marker recovery runs after the owner turn window is held, so
+	// the previous loop's cleanup has finished. A marker with no slot is a
+	// crash and becomes one slot. A slot for this same session hid that
+	// marker from promotion; the marker is then only the returned run's lock.
+	result.UnfinishedSlot = h.recoverAfterPreviousLoop(msg, result.UnfinishedSlot, result.EntriesBeforeClear, h.getSessionLoopCtx(msg.UserID))
 	result.UnfinishedSlot = h.releaseSettledMailboxReviewSlot(msg.UserID, result.UnfinishedSlot, result.EntriesBeforeClear)
 
 	result.Decision = resolveExplicitTaskSlotDecision(msg, result.UnfinishedSlot)

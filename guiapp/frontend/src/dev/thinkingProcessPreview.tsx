@@ -581,11 +581,13 @@ createRoot(rootEl).render(
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
                 </div>
-                {/* The goal row is prose, so a thought that carries code
-                    cannot be the goal (the block belongs on a thinking row)
-                    and a thought that reads as nothing but a marker stays a
-                    row as well. The goal comes from the thought that can
-                    carry it — no raw fence ever reaches the goal row. */}
+                {/* The goal row is prose: it takes the sentence in front of
+                    the first fence, so the block reads forward even when the
+                    first thought carries code (a fence that skipped the whole
+                    thought made the goal fall to a LATER one — the title then
+                    sat above older rows). No raw fence ever reaches the goal
+                    row; the fence stays on the thinking row, and a thought
+                    that reads as nothing but a marker stays a row as well. */}
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session-code-thought',

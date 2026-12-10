@@ -869,6 +869,10 @@ func (h *IMMessageHandler) executeSharedTurn(
 	// otherwise refuse the next message. Earlier turns' mailbox results do
 	// not settle this turn. im_message, send_to_im, and a send_file that did
 	// not attach to this chat stay on the review path.
+	// A required effect that stayed open is still the end of this run. The
+	// marker is that run's lock. It is cleared here, and the unfinished slot
+	// is what the next turn resumes. An unreviewed external send is the
+	// exception that stays.
 	// A model-stream failure the host already cleared, because this reply
 	// carries the file, is that same settlement. The marker is crash recovery
 	// for work that did not finish. It does not outlive a turn the host has
@@ -11474,7 +11478,9 @@ func shouldSaveSharedLoopTerminalHistory(loopResult agent.LoopResult, cb *shared
 // stopping, and the next message must not be offered as crash recovery.
 // A declared deliverable that stayed empty is the same kind of finish: the
 // turn ended incomplete on purpose. Ask-user and record-audio pauses are
-// still open. Any other error keeps the marker.
+// still open. required_effect_unsettled is not a finished plan. It is the
+// end of this run, and sharedLoopRequiredEffectRunEnded retires the marker
+// unless an external send is still unreviewed. Any other error keeps the marker.
 func sharedLoopCheckpointIsFinishedWork(result agent.LoopResult) bool {
 	if result.AskUser != nil || result.RecordAudio != nil {
 		return false
@@ -11482,20 +11488,55 @@ func sharedLoopCheckpointIsFinishedWork(result agent.LoopResult) bool {
 	return result.Error == "" || result.Error == agent.ErrNoProgress || result.Error == agent.ErrDeliverableUnassigned
 }
 
-// completeSharedInFlightIfSettled retires this turn's recovery marker after
-// the host has settled the work. Conversation memory is optional on a
-// handler; persistRecoveryCheckpoint treats a missing store as success, so
-// the committed bit must be ignored unless the store is actually there.
+// completeSharedInFlightIfSettled retires this turn's recovery marker when
+// the host has settled the work, or when the loop returned on an open
+// required effect and this run left no unreviewed external send. Conversation
+// memory is optional on a handler; persistRecoveryCheckpoint treats a missing
+// store as success, so the committed bit must be ignored unless the store is
+// actually there.
 func completeSharedInFlightIfSettled(h *IMMessageHandler, cb *sharedAgentLoopCallbacks, userID, runID string, loopResult agent.LoopResult, resp *IMAgentResponse, turnDelta, history []agent.ConversationEntry) {
 	if h == nil || h.memory == nil || cb == nil || !cb.checkpointCommitted {
 		return
 	}
-	if !(sharedLoopTurnSettled(loopResult, resp, cb) || sharedLoopMayCompleteMailboxMarker(loopResult, turnDelta, history) || sharedLoopHostSettledStaleModelError(loopResult, resp, cb, turnDelta)) {
+	settled := sharedLoopTurnSettled(loopResult, resp, cb) || sharedLoopMayCompleteMailboxMarker(loopResult, turnDelta, history) || sharedLoopHostSettledStaleModelError(loopResult, resp, cb, turnDelta)
+	// A required effect still open is the end of this run, not the end of the
+	// task. Release the lock only. Complete would also drop a same-run
+	// recovery slot, and that slot is what the next turn resumes.
+	if !settled && sharedLoopRequiredEffectRunEnded(loopResult, cb, turnDelta) {
+		if err := h.memory.ReleaseInFlightRunLock(userID, runID); err != nil {
+			log.Printf("[InFlightTask] shared required-effect lock release failed user=%q run=%q err=%v", userID, runID, err)
+		}
+		return
+	}
+	if !settled {
 		return
 	}
 	if err := h.memory.CompleteInFlightCheckpointForRun(userID, runID); err != nil {
 		log.Printf("[InFlightTask] shared normal cleanup flush failed user=%q run=%q err=%v", userID, runID, err)
 	}
+}
+
+// sharedLoopRequiredEffectRunEnded reports a loop that returned because a
+// required effect was still open. The plan is unfinished. The run is not.
+// The marker is cleared with the run. An ask-user pause, a batch that never
+// committed, and an unreviewed external send in this turn stay open. An
+// older mailbox row in the saved history does not keep this run's lock; the
+// marker latch still does. A turn with no mailbox tool is not a mailbox
+// settlement; that case is decided here.
+func sharedLoopRequiredEffectRunEnded(result agent.LoopResult, cb *sharedAgentLoopCallbacks, turnDelta []agent.ConversationEntry) bool {
+	if result.AskUser != nil || result.RecordAudio != nil || cb == nil {
+		return false
+	}
+	if result.Error != "required_effect_unsettled" {
+		return false
+	}
+	if cb.hasPendingToolBatch || cb.semanticDurabilityBlocked {
+		return false
+	}
+	if turnLeavesExternalSendUnreviewed(turnDelta) {
+		return false
+	}
+	return true
 }
 
 // sharedLoopTurnSettled decides whether this turn's durable recovery marker may

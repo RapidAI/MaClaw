@@ -20,9 +20,60 @@ func applyImplicitInFlightRecoveryDecision(msg IMUserMessage, trimmed string, sl
 	return decision
 }
 
+// previousLoopReturned reports that no live loop still owns the checkpoint.
+// Cancel only asks the loop to stop. The marker stays with that run until
+// it has exited. A nil context means nothing is published.
+func previousLoopReturned(msg IMUserMessage, currentLoopCtx *LoopContext) bool {
+	if msg.IsBackground {
+		return false
+	}
+	if currentLoopCtx == nil {
+		return true
+	}
+	return currentLoopCtx.IsDone()
+}
+
 func shouldRecoverInFlightMarker(msg IMUserMessage, unfinishedSlot *agent.UnfinishedTaskSlot, currentLoopCtx *LoopContext) bool {
-	return unfinishedSlot == nil && !msg.IsBackground &&
-		(currentLoopCtx == nil || currentLoopCtx.IsCancelled() || currentLoopCtx.IsDone())
+	return unfinishedSlot == nil && previousLoopReturned(msg, currentLoopCtx)
+}
+
+// recoverAfterPreviousLoop runs once the previous loop has returned.
+// No slot means the marker is a crash: consume it into one. A slot that
+// already exists is that interruption record when it belongs to this
+// session. The marker beside it is only the returned run's checkpoint lock,
+// and leaving it makes the next turn's first tool checkpoint fail before
+// any tool runs. A slot for another task does not hide this crash. An
+// unreviewed external send stays, so a different run still cannot replay it.
+func (h *IMMessageHandler) recoverAfterPreviousLoop(msg IMUserMessage, slot *agent.UnfinishedTaskSlot, entries []agent.ConversationEntry, loopCtx *LoopContext) *agent.UnfinishedTaskSlot {
+	if h == nil || !previousLoopReturned(msg, loopCtx) {
+		return slot
+	}
+	if slot == nil {
+		if recovered := h.recoverInterruptedTaskSlot(msg.UserID, entries); recovered != nil {
+			return recovered
+		}
+		return nil
+	}
+	// A slot for another task does not record this crash. Leave the marker so
+	// it can still be promoted once that slot is no longer the visible one.
+	if recoveredSlotMatchesSession(msg.UserID, slot, h.effectiveWorkingDirForUser(msg.UserID)) {
+		h.retireReturnedRunMarker(msg.UserID)
+	}
+	return slot
+}
+
+func (h *IMMessageHandler) retireReturnedRunMarker(userID string) {
+	if h == nil || h.memory == nil {
+		return
+	}
+	runID, err := h.memory.ReleaseHiddenNonSendLock(userID)
+	if err != nil {
+		log.Printf("[InFlightRecovery] retired returned run marker flush failed user=%s err=%v", userID, err)
+		return
+	}
+	if runID != "" {
+		log.Printf("[InFlightRecovery] retired returned run marker user=%s run=%s", userID, runID)
+	}
 }
 
 func isInFlightRecoverySlot(slot *agent.UnfinishedTaskSlot) bool {

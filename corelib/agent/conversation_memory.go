@@ -1862,11 +1862,13 @@ func (cm *ConversationMemory) ClearConversationAndDismissSlot(userID string) {
 // The in-flight task marker tracks an agent loop that has produced
 // recoverable intermediate state. It is set lazily after useful tool work is
 // committed to history, then cleared at the END (normal exit, cancel,
-// max-rounds, etc.). If the process is killed after that point (e.g., by an
-// updater), the marker remains on disk. On the next app startup, the marker's
-// presence tells the system that the previous task was interrupted
-// abnormally, and the conversation history should be treated as an incomplete
-// task regardless of what the user's next message says.
+// max-rounds, etc.). A loop that returns with a required effect still open
+// releases this run's lock and leaves the unfinished slot. An unreviewed
+// external send stays after the loop returns: the next message must not
+// replay it. If the process is killed, the marker remains on disk. On the
+// next app startup, that leftover marker means the previous task was
+// interrupted abnormally, and the conversation history should be treated as
+// an incomplete task regardless of what the user's next message says.
 
 // SetInFlightTask marks recoverable in-flight work for this user. The task
 // string is a brief description (e.g., the user's original request,
@@ -2155,6 +2157,80 @@ func (cm *ConversationMemory) CompleteInFlightCheckpointForRun(userID, runID str
 		return err
 	}
 	return nil
+}
+
+// ReleaseInFlightRunLock clears this run's checkpoint lock and flushes that
+// transition. The unfinished slot stays: a required effect can still be open,
+// and the slot is the record the next turn resumes. An unreviewed external
+// send and a dropped uncertain mailbox stay on the marker. A different run's
+// lock is left alone.
+func (cm *ConversationMemory) ReleaseInFlightRunLock(userID, runID string) error {
+	_, err := cm.releaseNonSendInFlightLock(userID, strings.TrimSpace(runID), true)
+	return err
+}
+
+// ReleaseHiddenNonSendLock clears a returned run's checkpoint lock when an
+// unfinished slot already records the interruption. The slot stays. An
+// unreviewed external send stays. The released run id is empty when nothing
+// was cleared.
+func (cm *ConversationMemory) ReleaseHiddenNonSendLock(userID string) (string, error) {
+	return cm.releaseNonSendInFlightLock(userID, "", false)
+}
+
+func (cm *ConversationMemory) releaseNonSendInFlightLock(userID, runID string, matchRun bool) (string, error) {
+	if cm == nil {
+		return "", nil
+	}
+	if matchRun && runID == "" {
+		return "", nil
+	}
+	cm.ensureLoaded()
+	cm.checkpointMu.Lock()
+	defer cm.checkpointMu.Unlock()
+	sh := cm.metadataShard(userID)
+	sh.mu.Lock()
+	s := sh.sessions[userID]
+	if s == nil || !inFlightMarkerLive(s) {
+		sh.mu.Unlock()
+		return "", nil
+	}
+	if matchRun && s.inFlightRunID != runID {
+		sh.mu.Unlock()
+		return "", nil
+	}
+	// A marker with no slot is the crash record. Only a slot that already
+	// records the interruption may hide it. Completion of that slot removes
+	// it; a completed row does not hide a newer crash.
+	if !matchRun && !slotHidesInFlightLock(s.unfinishedSlot) {
+		sh.mu.Unlock()
+		return "", nil
+	}
+	if s.inFlightMailboxUncertainDropped || ExternalSendCheckpointEvidence(s.inFlightLastTool, s.inFlightSideEffect) {
+		sh.mu.Unlock()
+		return "", nil
+	}
+	owner := s.inFlightRunID
+	before := cloneConversationSession(s)
+	clearInFlightFields(s)
+	s.lastAccess = time.Now()
+	candidate := cloneConversationSession(s)
+	sh.mu.Unlock()
+	if err := cm.FlushUser(userID); err != nil {
+		cm.restoreCheckpointMutation(userID, before, candidate, false)
+		return "", err
+	}
+	return owner, nil
+}
+
+func slotHidesInFlightLock(slot *UnfinishedTaskSlot) bool {
+	return slot != nil && slot.Status != UnfinishedTaskSlotStatusCompleted
+}
+
+func inFlightMarkerLive(s *conversationSession) bool {
+	if s == nil {
+		return false
+	}
+	return strings.TrimSpace(s.inFlightTask) != "" || strings.TrimSpace(s.inFlightProjectPath) != "" || !s.inFlightSetAt.IsZero() || strings.TrimSpace(s.inFlightRunID) != ""
 }
 
 func clearInFlightFields(s *conversationSession) {
@@ -3404,37 +3480,6 @@ func inFlightRunScopeKey(runID string) string {
 	return "in_flight_run:" + runID
 }
 
-// ReleaseFinishedRunMarker drops a checkpoint marker left by a run that has
-// already returned. The unfinished slot is the recovery record. Keeping the
-// marker owned by that run makes the next turn's first tool checkpoint fail
-// with ErrInFlightCheckpointRunConflict before any tool runs. An uncertain
-// external send stays: that evidence is what the next message must not replay.
-func (cm *ConversationMemory) ReleaseFinishedRunMarker(userID string) bool {
-	if cm == nil {
-		return false
-	}
-	released := false
-	cm.checkpointLockedMutation(func() {
-		sh := cm.metadataShard(userID)
-		sh.mu.Lock()
-		s := sh.sessions[userID]
-		if s == nil || strings.TrimSpace(s.inFlightTask) == "" {
-			sh.mu.Unlock()
-			return
-		}
-		if s.inFlightMailboxUncertainDropped || ExternalSendCheckpointEvidence(s.inFlightLastTool, s.inFlightSideEffect) {
-			sh.mu.Unlock()
-			return
-		}
-		clearInFlightFields(s)
-		s.lastAccess = time.Now()
-		sh.mu.Unlock()
-		cm.markSessionDirty(userID)
-		released = true
-	})
-	return released
-}
-
 // InFlightRecovery is the checkpoint evidence cleared together with the
 // in-flight marker. It carries no tool arguments or result payload.
 type InFlightRecovery struct {
@@ -3462,6 +3507,45 @@ func (cm *ConversationMemory) ConsumeInFlightTask(userID string) (string, string
 	return recovered.Task, recovered.ProjectPath
 }
 
+func inFlightRecoverySnapshot(s *conversationSession) InFlightRecovery {
+	if s == nil || strings.TrimSpace(s.inFlightTask) == "" {
+		return InFlightRecovery{}
+	}
+	recovered := InFlightRecovery{
+		Task:                     s.inFlightTask,
+		ProjectPath:              s.inFlightProjectPath,
+		RunID:                    s.inFlightRunID,
+		EvidenceScopeKey:         inFlightRunScopeKey(s.inFlightRunID),
+		LastToolName:             s.inFlightLastTool,
+		SideEffectState:          s.inFlightSideEffect,
+		MailboxResultBaseline:    s.inFlightMailboxResultBaseline,
+		MailboxResultBaselineSet: s.inFlightMailboxBaselineSet,
+		MailboxUncertainDropped:  s.inFlightMailboxUncertainDropped,
+		SetAt:                    s.inFlightSetAt,
+	}
+	if strings.TrimSpace(s.inFlightLastTool) != "" || strings.TrimSpace(s.inFlightSideEffect) != "" {
+		recovered.RecoveryMode = recoveryModeForSideEffect(s.inFlightSideEffect)
+	}
+	return recovered
+}
+
+// PeekInFlightRecovery reads the checkpoint marker without clearing it.
+// Callers use it to tell a returned run from an unreviewed external send
+// before deciding whether recovery may consume the marker.
+func (cm *ConversationMemory) PeekInFlightRecovery(userID string) InFlightRecovery {
+	var recovered InFlightRecovery
+	if cm == nil {
+		return recovered
+	}
+	cm.checkpointLockedMutation(func() {
+		sh := cm.metadataShard(userID)
+		sh.mu.Lock()
+		recovered = inFlightRecoverySnapshot(sh.sessions[userID])
+		sh.mu.Unlock()
+	})
+	return recovered
+}
+
 // ConsumeInFlightRecovery clears the in-flight marker and returns the
 // checkpoint evidence that restart promotion would have copied onto a slot.
 // A marker with no tool checkpoint leaves LastToolName, SideEffectState, and
@@ -3475,24 +3559,10 @@ func (cm *ConversationMemory) ConsumeInFlightRecovery(userID string) InFlightRec
 		sh := cm.metadataShard(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
-		if s == nil || strings.TrimSpace(s.inFlightTask) == "" {
+		recovered = inFlightRecoverySnapshot(s)
+		if strings.TrimSpace(recovered.Task) == "" {
 			sh.mu.Unlock()
 			return
-		}
-		recovered = InFlightRecovery{
-			Task:                     s.inFlightTask,
-			ProjectPath:              s.inFlightProjectPath,
-			RunID:                    s.inFlightRunID,
-			EvidenceScopeKey:         inFlightRunScopeKey(s.inFlightRunID),
-			LastToolName:             s.inFlightLastTool,
-			SideEffectState:          s.inFlightSideEffect,
-			MailboxResultBaseline:    s.inFlightMailboxResultBaseline,
-			MailboxResultBaselineSet: s.inFlightMailboxBaselineSet,
-			MailboxUncertainDropped:  s.inFlightMailboxUncertainDropped,
-			SetAt:                    s.inFlightSetAt,
-		}
-		if strings.TrimSpace(s.inFlightLastTool) != "" || strings.TrimSpace(s.inFlightSideEffect) != "" {
-			recovered.RecoveryMode = recoveryModeForSideEffect(s.inFlightSideEffect)
 		}
 		s.inFlightTask = ""
 		s.inFlightProjectPath = ""

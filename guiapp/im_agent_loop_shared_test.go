@@ -3203,6 +3203,100 @@ func TestInterruptedSharedLoopExitResponseDoesNotWritePartialHistory(t *testing.
 	}
 }
 
+func TestRequiredEffectReturnRetiresNonSendCheckpoint(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	const userID = "desktop-user:weather-pdf"
+	owner := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{
+		{Role: "user", Content: "上一轮失败了"},
+		{Role: "tool", ToolName: "tools_search", Content: "ok"},
+	}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", "", owner, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{memory: memory}
+	cb := &sharedAgentLoopCallbacks{checkpointCommitted: true}
+	result := agent.LoopResult{Error: "required_effect_unsettled", HardExit: true}
+	resp := &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true}
+	if sharedLoopTurnSettled(result, resp, cb) {
+		t.Fatal("a kept required effect is not a settled plan")
+	}
+	if !sharedLoopRequiredEffectRunEnded(result, cb, history) {
+		t.Fatal("a returned required-effect run must end its checkpoint lock")
+	}
+	cb.hasPendingToolBatch = true
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, history, history)
+	if ev := memory.PeekInFlightRecovery(userID); ev.RunID != owner {
+		t.Fatalf("an uncommitted batch cleared the marker: %#v", ev)
+	}
+	cb.hasPendingToolBatch = false
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, history, history)
+	if task, _ := memory.ConsumeInFlightTask(userID); task != "" {
+		t.Fatalf("returned run still owns the checkpoint: %q", task)
+	}
+	writer := "run-1796916985749881800-b9920293"
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", "", writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("next turn checkpoint: %v", err)
+	}
+}
+
+func TestRequiredEffectReturnKeepsSameRunRecoverySlot(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	const userID = "desktop-user:weather-pdf"
+	owner := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
+	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+		SlotID:           "interrupted-1796914424070",
+		UserID:           userID,
+		Status:           agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:           agent.UnfinishedTaskSlotSourceInFlightLeaseExpired,
+		EvidenceScopeKey: "in_flight_run:" + owner,
+		LastTask:         "上一轮失败了",
+	})
+	h := &IMMessageHandler{memory: memory}
+	cb := &sharedAgentLoopCallbacks{checkpointCommitted: true}
+	result := agent.LoopResult{Error: "required_effect_unsettled", HardExit: true}
+	resp := &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true}
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, history, history)
+	if slot := memory.GetUnfinishedSlot(userID); slot == nil || slot.SlotID != "interrupted-1796914424070" {
+		t.Fatalf("required-effect return dropped the recovery slot: %#v", slot)
+	}
+}
+
+func TestRequiredEffectReturnKeepsUnreviewedSend(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	const userID = "desktop-user:weather-pdf"
+	owner := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{{Role: "user", Content: "把报告发出去"}}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "把报告发出去", "", owner, agent.InFlightCheckpoint{
+		Sequence: 2, LastToolName: "mailbox_send", SideEffectState: "external_uncertain",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{memory: memory}
+	cb := &sharedAgentLoopCallbacks{checkpointCommitted: true}
+	result := agent.LoopResult{Error: "required_effect_unsettled", HardExit: true}
+	resp := &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true}
+	// History no longer shows the send. The marker still does.
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, history, history)
+	writer := "run-1796916985749881800-b9920293"
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", "", writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); err == nil {
+		t.Fatal("an unreviewed send was overwritten by the next run")
+	}
+	if task, _ := memory.ConsumeInFlightTask(userID); task != "把报告发出去" {
+		t.Fatalf("send marker = %q", task)
+	}
+}
+
 func TestSharedLoopCheckpointIsFinishedWork(t *testing.T) {
 	if !sharedLoopCheckpointIsFinishedWork(agent.LoopResult{}) {
 		t.Fatal("a normal finish must retire the in-flight marker")

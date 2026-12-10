@@ -505,12 +505,13 @@ describe("session process block", () => {
         expect(goal.textContent || "").toContain("先做一次连通性实测");
         expect(goal.textContent || "").not.toContain("再看一下解析代码");
         expect(body.textContent || "").toContain("再看一下解析代码");
-        // Goal → thinking → the call that runs now → the calls behind it →
-        // what the turn did.
+        // Goal → thinking → the calls that finished → the call that runs
+        // now (the newest, in time order above the closing line) → what
+        // the turn did.
         expect(goal.compareDocumentPosition(thought) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(thought.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(strip.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(row.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(thought.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(row.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(strip.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(summary.textContent || "").toContain("思考 1 次");
         expect(summary.textContent || "").toContain("查看 1 个文件");
         // The newest call owns the strip; the one before it is a row.
@@ -671,14 +672,18 @@ describe("session process block", () => {
         expect(written.rest).toContain("```bash");
         expect(written.rest).toContain("netns dns show encryption");
 
-        // A thought that carries code cannot be the goal: the block
-        // belongs on a thinking row. The thought after it carries the
-        // goal instead, and the code stays where it was.
+        // A thought that carries code gives the goal row the prose in
+        // front of its first fence — the same rule the words get. The
+        // fence with everything behind it stays on the thinking row, so
+        // no raw fence reaches the goal line and the block still reads
+        // forward: a goal that fell through to a LATER thought put the
+        // newest sentence above older rows (2026-12-11 review).
         const fenced = sessionProcessGoalParts("", "让我先查状态。\n```bash\nnslookup example.com\n```\n\n再看解析。");
-        expect(fenced.goal).toBe("再看解析。");
-        expect(fenced.goalThoughtIndex).toBe(1);
+        expect(fenced.goal).toBe("让我先查状态。");
+        expect(fenced.goal).not.toContain("```");
+        expect(fenced.goalThoughtIndex).toBe(-1);
         expect(fenced.thoughts).toEqual([
-            "让我先查状态。\n```bash\nnslookup example.com\n```",
+            "```bash\nnslookup example.com\n```",
             "再看解析。",
         ]);
 
@@ -760,19 +765,22 @@ describe("session process block", () => {
             true,
         )}</div>);
 
-        // The goal row is prose: the fence and the code stay out of it.
+        // The goal row is prose: it carries the sentence in front of the
+        // first fence, and the fence and the code stay out of it.
         const goal = screen.getByTestId("assistant-process-goal");
         expect(goal.textContent || "").toContain("目标");
-        expect(goal.textContent || "").toContain("再看解析代码");
+        expect(goal.textContent || "").toContain("让我先查实际状态");
         expect(goal.textContent || "").not.toContain("```");
         expect(goal.textContent || "").not.toContain("netns");
-        // The thought that carries the code stays a row, so nothing of
-        // the turn is lost and the count still names the rows above it.
+        // The fence with the code behind it stays a row, and the later
+        // thought follows it, so nothing of the turn is lost, the rows
+        // read forward, and the count still names the rows above it.
         const thoughts = screen.getAllByTestId("coding-agent-thought");
-        expect(thoughts).toHaveLength(1);
+        expect(thoughts).toHaveLength(2);
         expect(thoughts[0].textContent || "").toContain("netns dns show encryption");
+        expect(thoughts[1].textContent || "").toContain("再看解析代码");
         const summary = screen.getByTestId("assistant-process-summary");
-        expect(summary.textContent || "").toContain("思考 1 次");
+        expect(summary.textContent || "").toContain("思考 2 次");
     });
 
     it("does not mark an earlier thought live when the last thought became the goal", () => {
@@ -780,9 +788,11 @@ describe("session process block", () => {
             id: "session-goal-thought-live",
             role: "assistant",
             // Same turn shape as above, but the model is still thinking: the
-            // remote mirror reports that through the sixteenth argument.
+            // remote mirror reports that through the sixteenth argument. The
+            // first thought is nothing but code, so the last one carries the
+            // goal and the earlier row must not wear the live mark.
             content: marker("bash-1"),
-            reasoning: "让我先查实际状态。\n```bash\nnetns dns show encryption\n```\n\n再看解析代码。",
+            reasoning: "```bash\nnetns dns show encryption\n```\n\n再看解析代码。",
             toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
             timestamp: Date.now(),
         };

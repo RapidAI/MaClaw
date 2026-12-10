@@ -197,11 +197,6 @@ function sessionProcessProseAndCode(text: string): { prose: string; code: string
     return { prose: (text || "").trim(), code: "" };
 }
 
-/** A text that carries a code fence cannot carry the goal line. */
-function sessionProcessHasFence(text: string): boolean {
-    return sessionProcessProseAndCode(text).code !== "";
-}
-
 export function sessionProcessGoalParts(
     words: string,
     reasoning: string,
@@ -227,16 +222,26 @@ export function sessionProcessGoalParts(
     // body on their own.
     const rest = parts.goal.trim() ? words : parts.rest;
     // The model wrote nothing before it acted: its first thought is the
-    // goal. A thought that carries code cannot carry it — the block
-    // belongs on a thinking row, where it is painted as code — and a
-    // thought that leaves nothing to read is not a goal either: it stays
+    // goal. The goal takes the same piece a thought's own words would: the
+    // prose in front of the first fence — a fence that stayed on the goal
+    // row would show its raw characters, but skipping the whole thought
+    // made the goal fall through to a LATER thought, and the block then
+    // read newest-first (the title above older rows). So the prose is
+    // promoted and the fence with everything behind it stays on the row.
+    // A thought that leaves nothing to read is not a goal either: it stays
     // a row, because a goal line that says nothing and a missing row are
-    // the same loss. So the first thought that can carry the goal is it.
+    // the same loss. The first thought that can carry the goal is it.
     for (let index = 0; index < thoughts.length; index++) {
-        if (sessionProcessHasFence(thoughts[index])) continue;
-        const candidate = sessionProcessGoalText(thoughts[index]);
+        const split = sessionProcessProseAndCode(thoughts[index]);
+        const candidate = sessionProcessGoalText(split.prose);
         if (!candidate) continue;
-        return { goal: candidate, rest, thoughts, goalThoughtIndex: index };
+        if (!split.code) {
+            return { goal: candidate, rest, thoughts, goalThoughtIndex: index };
+        }
+        // The row keeps the remainder (the code and whatever follows it),
+        // so the promoted prose is not duplicated and no thought is lost.
+        const rows = thoughts.map((entry, at) => (at === index ? split.code : entry));
+        return { goal: candidate, rest, thoughts: rows, goalThoughtIndex: -1 };
     }
     return { goal: "", rest, thoughts, goalThoughtIndex: -1 };
 }

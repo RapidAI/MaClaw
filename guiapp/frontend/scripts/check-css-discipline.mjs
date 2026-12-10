@@ -46,12 +46,16 @@ function splitComments(css, name) {
         }
         active += css.slice(i, open)
         const close = css.indexOf(COMMENT_CLOSE, open + COMMENT_OPEN.length)
+        const line = css.slice(0, open).split('\n').length
         if (close === -1) {
-            issues.push(`${name}: CSS comment near line ${css.slice(0, open).split('\n').length} never closes — every rule after it is commented out`)
-            spans.push({text: css.slice(open + COMMENT_OPEN.length), line: css.slice(0, open).split('\n').length})
+            issues.push(`${name}: CSS comment near line ${line} never closes — every rule after it is commented out`)
+            // The unterminated span is reported once; its quoted rules are
+            // not scanned separately, or one stray open would flood the
+            // output with per-rule echoes of the same root cause.
+            spans.push({text: css.slice(open + COMMENT_OPEN.length), line, unterminated: true})
             break
         }
-        spans.push({text: css.slice(open + COMMENT_OPEN.length, close), line: css.slice(0, open).split('\n').length})
+        spans.push({text: css.slice(open + COMMENT_OPEN.length, close), line})
         i = close + COMMENT_CLOSE.length
     }
     return {active, spans, issues}
@@ -86,6 +90,7 @@ const RULE_IN_COMMENT = new RegExp('(?:^|[^\\w-])([.#][\\w][^{}]*?)\\{([^{}]*;[^
 function commentSwallowIssues(css, name) {
     const {active, spans, issues} = splitComments(css, name)
     for (const span of spans) {
+        if (span.unterminated) continue
         RULE_IN_COMMENT.lastIndex = 0
         let match
         while ((match = RULE_IN_COMMENT.exec(span.text)) !== null) {

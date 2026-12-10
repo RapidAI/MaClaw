@@ -245,12 +245,18 @@ export function SessionAgentProcessBlock({
                     liveObject={liveObject}
                 />
             ) : null}
-            {liveNode}
             {open && rows.length > 0 ? (
                 <div className="mc-session-process-calls" data-testid="assistant-process-calls">
                     {rows.map((row) => <SessionProcessCallRowView key={row.id} row={row} />)}
                 </div>
             ) : null}
+            {/* The call that runs now sits after the rows that finished: it
+                is the newest call of the turn, so between the completed
+                rows and the closing line is its place in time — a strip
+                above the rows read as newest-first (2026-12-11 review).
+                It stays visible while the reader folds the rows: the strip
+                is the "what is it doing right now" answer. */}
+            {liveNode}
             {summary ? (
                 <CodingAgentProcessRoundSummary
                     summary={summary}

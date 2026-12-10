@@ -141,11 +141,18 @@ func TestBindSemanticContinuationKeepsExpertTaskWhenDirDiffers(t *testing.T) {
 	}
 }
 
-func TestBindSemanticContinuationReleasesFinishedRunMarker(t *testing.T) {
+func TestRecoveryConsumesMarkerHiddenByExistingSlot(t *testing.T) {
 	memory := agent.NewConversationMemory()
 	t.Cleanup(memory.Stop)
 	project := t.TempDir()
 	userID := projectSessionOwnerID(project)
+	ownerRun := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", project, ownerRun, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
 		SlotID:      "interrupted-1796914424070",
 		UserID:      userID,
@@ -154,64 +161,106 @@ func TestBindSemanticContinuationReleasesFinishedRunMarker(t *testing.T) {
 		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
 		LastTask:    "上一轮失败了",
 	})
+	h := &IMMessageHandler{memory: memory}
+	live, done := make(chan struct{}), make(chan struct{})
+	if got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), history, &LoopContext{CancelC: live, DoneC: done}); got == nil || got.SlotID != "interrupted-1796914424070" {
+		t.Fatalf("live loop changed the slot: %#v", got)
+	}
+	if ev := memory.PeekInFlightRecovery(userID); ev.RunID != ownerRun {
+		t.Fatalf("a live loop's marker was consumed: %#v", ev)
+	}
+	if got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID, IsBackground: true}, memory.GetUnfinishedSlot(userID), history, nil); got == nil {
+		t.Fatal("background recovery dropped the slot")
+	}
+	if ev := memory.PeekInFlightRecovery(userID); ev.RunID != ownerRun {
+		t.Fatalf("a background turn consumed the marker: %#v", ev)
+	}
+	close(live)
+	if got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), history, &LoopContext{CancelC: live, DoneC: done}); got == nil {
+		t.Fatal("cancel dropped the slot")
+	}
+	if ev := memory.PeekInFlightRecovery(userID); ev.RunID != ownerRun {
+		t.Fatalf("a cancelled loop that has not exited lost its marker: %#v", ev)
+	}
+	close(done)
+	got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), history, &LoopContext{CancelC: live, DoneC: done})
+	if got == nil || got.SlotID != "interrupted-1796914424070" {
+		t.Fatalf("existing slot was replaced: %#v", got)
+	}
+	if ev := memory.PeekInFlightRecovery(userID); ev.Task != "" {
+		t.Fatalf("returned run still owns the checkpoint: %#v", ev)
+	}
+	current := memory.GetUnfinishedSlot(userID)
+	h.bindSemanticContinuationSlot(userID, &current)
+	writer := "run-1796916985749881800-b9920293"
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("continuation checkpoint: %v", err)
+	}
+}
+
+func TestRecoveryLeavesMarkerHiddenByAnotherTask(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	project := t.TempDir()
+	userID := projectSessionOwnerID(project)
 	ownerRun := "run-1796914426283807800-26b39864"
 	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
 	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", project, ownerRun, agent.InFlightCheckpoint{
 		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
 	}); err != nil {
-		t.Fatalf("seed marker: %v", err)
+		t.Fatal(err)
 	}
-	writer := "run-1796916985749881800-b9920293"
-	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, writer, agent.InFlightCheckpoint{
-		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
-	}); !errors.Is(err, agent.ErrInFlightCheckpointRunConflict) {
-		t.Fatalf("finished run did not still own the marker: %v", err)
-	}
-
+	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+		SlotID:      "interrupted-other",
+		UserID:      userID,
+		ProjectPath: filepath.Join(t.TempDir(), "other-task"),
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "另一件任务",
+	})
 	h := &IMMessageHandler{memory: memory}
-	current := memory.GetUnfinishedSlot(userID)
-	h.bindSemanticContinuationSlot(userID, &current)
-	if current != nil {
-		t.Fatalf("continuation was not bound: %#v", current)
+	got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), history, nil)
+	if got == nil || got.SlotID != "interrupted-other" {
+		t.Fatalf("slot = %#v", got)
 	}
-	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, writer, agent.InFlightCheckpoint{
-		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
-	}); err != nil {
-		t.Fatalf("continuation checkpoint after bind: %v", err)
+	if ev := memory.PeekInFlightRecovery(userID); ev.RunID != ownerRun {
+		t.Fatalf("another task's slot cleared this crash marker: %#v", ev)
 	}
 }
 
-func TestSettleResumedUnfinishedTurnReleasesFinishedRunMarker(t *testing.T) {
+func TestRecoveryKeepsSendMarkerBesideExistingSlot(t *testing.T) {
 	memory := agent.NewConversationMemory()
 	t.Cleanup(memory.Stop)
-	userID := "desktop-user:weather-pdf"
+	project := t.TempDir()
+	userID := projectSessionOwnerID(project)
+	history := []agent.ConversationEntry{{Role: "user", Content: "把报告发出去"}}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "把报告发出去", project, "run-1796914426283807800-26b39864", agent.InFlightCheckpoint{
+		Sequence: 2, LastToolName: "mailbox_send", SideEffectState: "external_uncertain",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
-		SlotID:   "interrupted-1796914424070",
-		UserID:   userID,
-		Status:   agent.UnfinishedTaskSlotStatusResumed,
-		BoundAt:  time.Now(),
-		LastTask: "上一轮失败了",
-		Source:   agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		SlotID:      "interrupted-1796914424070",
+		UserID:      userID,
+		ProjectPath: project,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "把报告发出去",
 	})
-	ownerRun := "run-1796914426283807800-26b39864"
-	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
-	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", "", ownerRun, agent.InFlightCheckpoint{
-		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
-	}); err != nil {
-		t.Fatalf("seed marker: %v", err)
-	}
-
 	h := &IMMessageHandler{memory: memory}
-	h.settleResumedUnfinishedSlot(userID, nil, &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true})
-	slot := memory.GetUnfinishedSlot(userID)
-	if slot == nil || slot.Status != agent.UnfinishedTaskSlotStatusInterrupted {
-		t.Fatalf("slot after unfinished turn: %#v", slot)
+	got := h.recoverAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), history, nil)
+	if got == nil || got.SlotID != "interrupted-1796914424070" {
+		t.Fatalf("slot = %#v", got)
 	}
-	writer := "run-1796916985749881800-b9920293"
-	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", "", writer, agent.InFlightCheckpoint{
+	if ev := memory.PeekInFlightRecovery(userID); ev.LastToolName != "mailbox_send" {
+		t.Fatalf("send marker = %#v", ev)
+	}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, "run-1796916985749881800-b9920293", agent.InFlightCheckpoint{
 		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
-	}); err != nil {
-		t.Fatalf("next turn checkpoint after the unfinished continuation: %v", err)
+	}); !errors.Is(err, agent.ErrInFlightCheckpointRunConflict) {
+		t.Fatalf("send marker was not kept: %v", err)
 	}
 }
 
@@ -1378,6 +1427,19 @@ func TestResolveIMEntryContextKeepsExplicitRecoveryActionAuthoritative(t *testin
 	}
 	if result.FreshTask {
 		t.Fatal("implicit recovery decision overrode explicit resume action")
+	}
+}
+
+func TestShouldRecoverInFlightMarkerWaitsUntilCancelledLoopExits(t *testing.T) {
+	msg := IMUserMessage{UserID: "desktop-user", Text: "new request"}
+	loop := NewLoopContext("chat", 3, nil)
+	loop.Cancel()
+	if shouldRecoverInFlightMarker(msg, nil, loop) {
+		t.Fatal("a cancelled loop still owns its checkpoint until it exits")
+	}
+	loop.Done()
+	if !shouldRecoverInFlightMarker(msg, nil, loop) {
+		t.Fatal("an exited loop must release its checkpoint")
 	}
 }
 

@@ -220,11 +220,5 @@ func (h *IMMessageHandler) bindSemanticContinuationSlot(userID string, unfinishe
 	if h.memory.BindUnfinishedSlot(userID, slotID) {
 		*unfinishedSlot = nil
 		log.Printf("[TaskContext] bound unfinished slot %s as semantic continuation for user %s", slotID, userID)
-		// Binding means this turn continues the work. A marker left by the
-		// run that already returned is not a live owner. A loop that is
-		// still running keeps its marker. An uncertain external send stays.
-		if !h.hasActiveLoopForUser(userID) && h.memory.ReleaseFinishedRunMarker(userID) {
-			log.Printf("[InFlightTask] released finished run marker for continuation user=%s slot=%s", userID, slotID)
-		}
 	}
 }

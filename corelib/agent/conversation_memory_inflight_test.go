@@ -2080,52 +2080,107 @@ func TestPersistInFlightCheckpointDoesNotOverwriteNewerRun(t *testing.T) {
 	}
 }
 
-func TestReleaseFinishedRunMarkerDropsNonSendCheckpoint(t *testing.T) {
+func TestReleaseInFlightRunLockLeavesTheSlotAndTheSend(t *testing.T) {
 	cm := NewConversationMemory()
 	defer cm.Stop()
 
 	owner := "run-1796914426283807800-26b39864"
-	writer := "run-1796916985749881800-b9920293"
+	history := []ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
+	if err := cm.PersistInFlightCheckpoint(
+		"user", history, "上一轮失败了", "/project", owner,
+		InFlightCheckpoint{Sequence: 4, LastToolName: "tools_search", SideEffectState: "none"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	cm.UpsertUnfinishedSlot("user", &UnfinishedTaskSlot{
+		SlotID:           "interrupted-1796914424070",
+		Status:           UnfinishedTaskSlotStatusInterrupted,
+		Source:           UnfinishedTaskSlotSourceInFlightLeaseExpired,
+		EvidenceScopeKey: inFlightRunScopeKey(owner),
+		LastTask:         "上一轮失败了",
+	})
+	if err := cm.ReleaseInFlightRunLock("user", "run-other"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cm.PeekInFlightRecovery("user"); got.RunID != owner {
+		t.Fatalf("another run cleared the lock: %#v", got)
+	}
+	if err := cm.ReleaseInFlightRunLock("user", owner); err != nil {
+		t.Fatal(err)
+	}
+	if got := cm.PeekInFlightRecovery("user"); got.Task != "" {
+		t.Fatalf("run lock stayed: %#v", got)
+	}
+	if slot := cm.GetUnfinishedSlot("user"); slot == nil || slot.SlotID != "interrupted-1796914424070" {
+		t.Fatalf("required-effect release dropped the slot: %#v", slot)
+	}
+
+	crash := NewConversationMemory()
+	defer crash.Stop()
+	if err := crash.PersistInFlightCheckpoint(
+		"user", history, "上一轮失败了", "/project", owner,
+		InFlightCheckpoint{Sequence: 4, LastToolName: "tools_search", SideEffectState: "none"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	released, err := crash.ReleaseHiddenNonSendLock("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released != "" {
+		t.Fatalf("a crash marker with no slot was cleared: %q", released)
+	}
+	crash.UpsertUnfinishedSlot("user", &UnfinishedTaskSlot{
+		SlotID: "completed-slot", Status: UnfinishedTaskSlotStatusCompleted, LastTask: "old",
+	})
+	if released, err = crash.ReleaseHiddenNonSendLock("user"); err != nil || released != "" {
+		t.Fatalf("completed slot hid a crash marker: released=%q err=%v", released, err)
+	}
+	if got := crash.PeekInFlightRecovery("user"); got.RunID != owner {
+		t.Fatalf("crash marker = %#v", got)
+	}
+
+	send := NewConversationMemory()
+	defer send.Stop()
+	if err := send.PersistInFlightCheckpoint(
+		"user", history, "把报告发出去", "/project", owner,
+		InFlightCheckpoint{Sequence: 2, LastToolName: "mailbox_send", SideEffectState: "external_uncertain"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	send.UpsertUnfinishedSlot("user", &UnfinishedTaskSlot{
+		SlotID: "interrupted-send", Status: UnfinishedTaskSlotStatusInterrupted, LastTask: "把报告发出去",
+	})
+	released, err = send.ReleaseHiddenNonSendLock("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released != "" {
+		t.Fatalf("hidden release cleared a send: %q", released)
+	}
+	if got := send.PeekInFlightRecovery("user"); got.LastToolName != "mailbox_send" {
+		t.Fatalf("send lock = %#v", got)
+	}
+}
+
+func TestPeekInFlightRecoveryLeavesTheMarker(t *testing.T) {
+	cm := NewConversationMemory()
+	defer cm.Stop()
+
 	if err := cm.PersistInFlightCheckpoint(
 		"user",
 		[]ConversationEntry{{Role: "user", Content: "上一轮失败了"}},
-		"上一轮失败了", "/project", owner,
+		"上一轮失败了", "/project", "run-1796914426283807800-26b39864",
 		InFlightCheckpoint{Sequence: 4, LastToolName: "tools_search", SideEffectState: "none"},
 	); err != nil {
 		t.Fatalf("seed marker: %v", err)
 	}
-	if !cm.ReleaseFinishedRunMarker("user") {
-		t.Fatal("a finished non-send checkpoint must be releasable")
+	got := cm.PeekInFlightRecovery("user")
+	if got.RunID != "run-1796914426283807800-26b39864" || got.LastToolName != "tools_search" {
+		t.Fatalf("peek = %#v", got)
 	}
-	if err := cm.PersistInFlightCheckpoint(
-		"user",
-		[]ConversationEntry{{Role: "user", Content: "继续把定时任务做完"}},
-		"继续把定时任务做完", "/project", writer,
-		InFlightCheckpoint{Sequence: 1, LastToolName: "tools_search", SideEffectState: "none"},
-	); err != nil {
-		t.Fatalf("later turn checkpoint after release: %v", err)
-	}
-}
-
-func TestReleaseFinishedRunMarkerKeepsUncertainSend(t *testing.T) {
-	cm := NewConversationMemory()
-	defer cm.Stop()
-
-	owner := "run-1796914426283807800-26b39864"
-	if err := cm.PersistInFlightCheckpoint(
-		"user",
-		[]ConversationEntry{{Role: "user", Content: "把报告发出去"}},
-		"把报告发出去", "/project", owner,
-		InFlightCheckpoint{Sequence: 2, LastToolName: "mailbox_send", SideEffectState: "external_uncertain"},
-	); err != nil {
-		t.Fatalf("seed marker: %v", err)
-	}
-	if cm.ReleaseFinishedRunMarker("user") {
-		t.Fatal("an uncertain send marker must stay")
-	}
-	task, _ := cm.ConsumeInFlightTask("user")
-	if task != "把报告发出去" {
-		t.Fatalf("send marker was dropped: %q", task)
+	if again := cm.PeekInFlightRecovery("user"); again.RunID != got.RunID {
+		t.Fatalf("peek cleared the marker: %#v", again)
 	}
 }
 

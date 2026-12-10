@@ -77,6 +77,45 @@ func TestMailboxRequiredSendResolvedLocally(t *testing.T) {
 	}
 }
 
+func TestRequiredEffectReturnIgnoresOlderUncertainMailbox(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	const userID = "desktop-user:weather-pdf"
+	owner := "run-1796914426283807800-26b39864"
+	older := agent.ConversationEntry{Role: "tool", ToolName: "mailbox_send", Content: "[system unknown] " + mailbox.MsgUncertain}
+	turn := []agent.ConversationEntry{{Role: "tool", ToolName: "tools_search", Content: "ok"}}
+	history := append([]agent.ConversationEntry{older}, turn...)
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", "", owner, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{memory: memory}
+	cb := &sharedAgentLoopCallbacks{checkpointCommitted: true}
+	result := agent.LoopResult{Error: "required_effect_unsettled", HardExit: true}
+	resp := &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true}
+	if !sharedLoopRequiredEffectRunEnded(result, cb, turn) {
+		t.Fatal("an older uncertain mailbox kept this run's lock")
+	}
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, turn, history)
+	if task, _ := memory.ConsumeInFlightTask(userID); task != "" {
+		t.Fatalf("older mailbox kept the lock: %q", task)
+	}
+
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", "", owner, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sharedLoopRequiredEffectRunEnded(result, cb, []agent.ConversationEntry{older}) {
+		t.Fatal("this turn's uncertain mailbox released the lock")
+	}
+	completeSharedInFlightIfSettled(h, cb, userID, owner, result, resp, []agent.ConversationEntry{older}, history)
+	if task, _ := memory.ConsumeInFlightTask(userID); task != "上一轮失败了" {
+		t.Fatalf("this turn's mailbox lock = %q", task)
+	}
+}
+
 func TestReleaseSettledMailboxReviewSlotKeepsHistory(t *testing.T) {
 	memory := agent.NewConversationMemory()
 	t.Cleanup(memory.Stop)
