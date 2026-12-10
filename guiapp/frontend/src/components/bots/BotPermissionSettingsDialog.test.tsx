@@ -24,7 +24,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SetBotMailboxPermission: (id: string, granted: boolean) => setMailbox(id, granted),
     // The code forge section reads its state through the Hub too.
     BotForgePermissionList: () => listForge(),
-    SetBotForgePermission: (service: string, granted: boolean, repos: string) => setForge(service, granted, repos),
+    SetBotForgePermission: (service: string, granted: boolean) => setForge(service, granted),
 }));
 
 beforeEach(() => {
@@ -95,7 +95,7 @@ describe('BotPermissionSettingsDialog', () => {
         expect(toggle.checked).toBe(false);
         expect((screen.getByTestId('bot-forge-github') as HTMLElement).textContent).toContain('znsoftm');
         fireEvent.click(toggle);
-        await waitFor(() => expect(setForge).toHaveBeenCalledWith('github', true, '*'));
+        await waitFor(() => expect(setForge).toHaveBeenCalledWith('github', true));
         await waitFor(() => expect((screen.getByTestId('bot-forge-notice') as HTMLElement).textContent).toContain('GitHub'));
         await waitFor(() => expect((screen.getByTestId('bot-forge-grant-github') as HTMLInputElement).checked).toBe(true));
     });
@@ -109,35 +109,6 @@ describe('BotPermissionSettingsDialog', () => {
         const gitlab = await screen.findByTestId('bot-forge-grant-gitlab') as HTMLInputElement;
         expect(gitlab.disabled).toBe(true);
         expect((screen.getByTestId('bot-forge-gitlab') as HTMLElement).textContent).toContain('本机还没有连接');
-    });
-
-
-    it('shows the approved repository scope and saves a narrower one', async () => {
-        listForge.mockResolvedValue([
-            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true, repos: 'RapidAI/MaClaw' },
-        ]);
-        setForge.mockResolvedValue([
-            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true, repos: 'RapidAI/MaClaw' },
-        ]);
-        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
-        const scope = await screen.findByTestId('bot-forge-scope-github') as HTMLInputElement;
-        expect(scope.value).toBe('RapidAI/MaClaw');
-        fireEvent.change(scope, { target: { value: 'RapidAI/MaClaw, RapidAI/RapidOCR' } });
-        fireEvent.click(screen.getByTestId('bot-forge-scope-save-github'));
-        await waitFor(() => expect(setForge).toHaveBeenCalledWith('github', true, 'RapidAI/MaClaw, RapidAI/RapidOCR'));
-        expect((await screen.findByTestId('bot-forge-notice')).textContent).toContain('GitHub');
-    });
-
-    it('grants the whole login when the scope says every repository', async () => {
-        listForge.mockResolvedValue([
-            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true, repos: '*' },
-        ]);
-        setForge.mockResolvedValue([
-            { service: 'github', name: 'GitHub', host: 'github.com', login: 'znsoftm', connected: true, granted: true, repos: '*' },
-        ]);
-        render(<BotPermissionSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
-        const scope = await screen.findByTestId('bot-forge-scope-github') as HTMLInputElement;
-        expect(scope.value).toBe('*');
     });
 
     it('refreshes the switch when the hub stored the grant but the runtime did not take it', async () => {

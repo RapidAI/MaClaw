@@ -150,7 +150,7 @@ func TestSetBotForgePermissionSendsSyncRequestToHub(t *testing.T) {
 		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoftm", Scopes: "read:user, repo",
 	})
 
-	rows, err := app.SetBotForgePermission(botforge.GitHub, true, "*")
+	rows, err := app.SetBotForgePermission(botforge.GitHub, true)
 	if err != nil {
 		t.Fatalf("grant failed: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestSetBotForgePermissionRevokesWithDelete(t *testing.T) {
 		return http.StatusNotFound, fmt.Errorf("unexpected request %s %s", method, path)
 	})
 
-	if _, err := app.SetBotForgePermission(botforge.GitLab, false, ""); err != nil {
+	if _, err := app.SetBotForgePermission(botforge.GitLab, false); err != nil {
 		t.Fatalf("revoke failed: %v", err)
 	}
 	if deleted != "/api/v1/forge-permissions/gitlab" {
@@ -220,7 +220,7 @@ func TestSetBotForgePermissionRefusesWithoutLocalCredential(t *testing.T) {
 		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoft2", BaseURL: oauth.GitLabDefaultOrigin,
 	})
 
-	_, err := app.SetBotForgePermission(botforge.GitHub, true, "*")
+	_, err := app.SetBotForgePermission(botforge.GitHub, true)
 	if err == nil {
 		t.Fatal("granting a service that is not connected must fail")
 	}
@@ -259,7 +259,7 @@ func TestSetBotForgePermissionKeepsTheGitLabOriginAndRefusesBearer(t *testing.T)
 		Type: "token", AccessToken: botForgeSecretToken, Login: "znsoft2", BaseURL: "https://gitlab.example.com",
 	})
 
-	if _, err := app.SetBotForgePermission(botforge.GitLab, true, "*"); err != nil {
+	if _, err := app.SetBotForgePermission(botforge.GitLab, true); err != nil {
 		t.Fatalf("grant failed: %v", err)
 	}
 	if putBody.Host != "https://gitlab.example.com" {
@@ -294,7 +294,7 @@ func TestSetBotForgePermissionMarksAnOAuthGitLabCredentialAsBearer(t *testing.T)
 		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoft2", BaseURL: "https://gitlab.example.com",
 	})
 
-	if _, err := app.SetBotForgePermission(botforge.GitLab, true, "*"); err != nil {
+	if _, err := app.SetBotForgePermission(botforge.GitLab, true); err != nil {
 		t.Fatalf("grant failed: %v", err)
 	}
 	if !putBody.GitLabBearer {
@@ -316,79 +316,12 @@ func TestSetBotForgePermissionSurfacesTheHubWarning(t *testing.T) {
 		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoftm",
 	})
 
-	_, err := app.SetBotForgePermission(botforge.GitHub, true, "*")
+	_, err := app.SetBotForgePermission(botforge.GitHub, true)
 	if err == nil {
 		t.Fatal("a Hub warning must fail the grant")
 	}
 	if err.Error() != "该凭据已被撤销" {
 		t.Fatalf("error = %q, want Hub's own warning", err.Error())
-	}
-}
-
-// The person approves the repository range the team may work in, so it
-// travels with the grant and comes back on the list.
-func TestSetBotForgePermissionSendsTheApprovedRepositoryScope(t *testing.T) {
-	var putBody botforge.SyncRequest
-	app := botForgeTestApp(t, func(method, _ string, body any, dest any) (int, error) {
-		switch {
-		case method == http.MethodPut:
-			sync, ok := body.(botforge.SyncRequest)
-			if !ok {
-				return http.StatusBadRequest, fmt.Errorf("PUT body is %T, want botforge.SyncRequest", body)
-			}
-			putBody = sync
-			botForgeAnswer(t, dest, botforge.View{Items: []botforge.Grant{{
-				Service: botforge.GitHub, Host: "https://github.com", Login: "znsoftm", Granted: true,
-				Repos: []string{"RapidAI/MaClaw"},
-			}}})
-			return http.StatusOK, nil
-		case method == http.MethodGet:
-			botForgeAnswer(t, dest, botforge.View{Items: []botforge.Grant{{
-				Service: botforge.GitHub, Host: "https://github.com", Login: "znsoftm", Granted: true,
-				Repos: []string{"RapidAI/MaClaw"},
-			}}})
-			return http.StatusOK, nil
-		}
-		return http.StatusNotFound, fmt.Errorf("unexpected request")
-	})
-	botForgeSeed(t, app, oauth.GitHubAccountProviderID, &oauth.StoredCredential{
-		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoftm",
-	})
-
-	rows, err := app.SetBotForgePermission(botforge.GitHub, true, "RapidAI/MaClaw, RapidAI/RapidOCR")
-	if err != nil {
-		t.Fatalf("grant failed: %v", err)
-	}
-	if len(putBody.Repos) != 2 || putBody.Repos[0] != "RapidAI/MaClaw" || putBody.Repos[1] != "RapidAI/RapidOCR" {
-		t.Fatalf("repos = %#v", putBody.Repos)
-	}
-	if rows[0]["repos"] != "RapidAI/MaClaw" {
-		t.Fatalf("repos = %v, want the stored scope", rows[0]["repos"])
-	}
-}
-
-// A grant without a named repository approves the whole login, and the
-// settings page says so.
-func TestBotForgePermissionListShowsTheWholeLoginForAnEmptyScope(t *testing.T) {
-	app := botForgeTestApp(t, func(method, _ string, _ any, dest any) (int, error) {
-		if method == http.MethodGet {
-			botForgeAnswer(t, dest, botforge.View{Items: []botforge.Grant{{
-				Service: botforge.GitHub, Host: "https://github.com", Login: "znsoftm", Granted: true,
-			}}})
-			return http.StatusOK, nil
-		}
-		return http.StatusNotFound, fmt.Errorf("unexpected request")
-	})
-	botForgeSeed(t, app, oauth.GitHubAccountProviderID, &oauth.StoredCredential{
-		Type: "oauth", AccessToken: botForgeSecretToken, Login: "znsoftm",
-	})
-
-	rows, err := app.BotForgePermissionList()
-	if err != nil {
-		t.Fatalf("list failed: %v", err)
-	}
-	if rows[0]["repos"] != botforge.RepoScopeAll {
-		t.Fatalf("repos = %v, want the every-repository marker", rows[0]["repos"])
 	}
 }
 
@@ -399,7 +332,7 @@ func TestSetBotForgePermissionRejectsAnUnknownService(t *testing.T) {
 		called = true
 		return http.StatusOK, nil
 	})
-	if _, err := app.SetBotForgePermission("bitbucket", true, "*"); err == nil {
+	if _, err := app.SetBotForgePermission("bitbucket", true); err == nil {
 		t.Fatal("an unknown service must be refused")
 	}
 	if called {

@@ -62,14 +62,6 @@ func (c *Client) WhoAmI(ctx context.Context, repo Repo) (string, error) {
 // Visible lists the organizations and repositories this token can see.
 // The caller uses it so a person can choose what the bot may touch.
 func (c *Client) Visible(ctx context.Context, repo Repo) (string, error) {
-	return c.VisibleFiltered(ctx, repo, nil)
-}
-
-// VisibleFiltered lists what the token can see, keeping only the
-// repositories allow accepts. A nil allow keeps every repository. The
-// caller uses the filter to offer the person only the repositories the
-// team is allowed to work in.
-func (c *Client) VisibleFiltered(ctx context.Context, repo Repo, allow func(string) bool) (string, error) {
 	login, err := c.WhoAmI(ctx, repo)
 	if err != nil {
 		return "", err
@@ -97,16 +89,6 @@ func (c *Client) VisibleFiltered(ctx context.Context, repo Repo, allow func(stri
 		fmt.Fprintf(&b, "organizations: %s\n", joinField(groups, groupKey))
 	}
 	names := splitField(repos, repoKey)
-	listed := len(names)
-	if allow != nil {
-		kept := make([]string, 0, len(names))
-		for _, name := range names {
-			if allow(name) {
-				kept = append(kept, name)
-			}
-		}
-		names = kept
-	}
 	if len(names) == 0 {
 		b.WriteString("repositories: none\n")
 	} else {
@@ -114,7 +96,7 @@ func (c *Client) VisibleFiltered(ctx context.Context, repo Repo, allow func(stri
 		for _, name := range names {
 			fmt.Fprintf(&b, "%s\n", name)
 		}
-		if listed >= 40 {
+		if len(names) >= 40 {
 			b.WriteString("list may be truncated\n")
 		}
 	}

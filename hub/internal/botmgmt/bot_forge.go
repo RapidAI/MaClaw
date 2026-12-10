@@ -55,16 +55,6 @@ func (s *Service) GrantOwnerForge(ctx context.Context, tenantID, ownerUserID str
 		return botforge.View{}, err
 	}
 	sync.Host = host
-	// The approved repository scope is checked before it is normalised: an
-	// empty entry would otherwise be dropped and the scope would quietly
-	// widen to the whole login.
-	if err := validateOwnerForgeRepos(sync.Repos); err != nil {
-		return botforge.View{}, err
-	}
-	// The scope is normalised once, before the row is stored and before the
-	// credential is relayed, so both copies hold the same list the runtime
-	// compares against.
-	sync.Repos = botforge.NormalizeRepos(sync.Repos)
 	view, err := s.grantOwnerForge(ctx, tenantID, ownerUserID, sync)
 	if err != nil {
 		return botforge.View{}, err
@@ -126,24 +116,6 @@ func validateOwnerForgeSync(sync botforge.SyncRequest) error {
 	}
 	if _, err := normalizeOwnerForgeHost(sync.Host); err != nil {
 		return err
-	}
-	if err := validateOwnerForgeRepos(sync.Repos); err != nil {
-		return err
-	}
-	return nil
-}
-
-// validateOwnerForgeRepos refuses an approved scope the runtime could not
-// compare against. A broken entry would silently widen or narrow the range
-// the team may work in, so the grant is refused instead.
-func validateOwnerForgeRepos(repos []string) error {
-	if len(repos) > botforge.MaxRepoScopeEntries {
-		return fmt.Errorf("%w: too many approved repositories", ErrInvalidInput)
-	}
-	for _, repo := range repos {
-		if !botforge.ValidRepoScope(repo) {
-			return fmt.Errorf("%w: invalid approved repository", ErrInvalidInput)
-		}
 	}
 	return nil
 }
