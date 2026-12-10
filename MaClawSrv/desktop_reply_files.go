@@ -30,7 +30,7 @@ func publishDesktopReplyIn(ctx context.Context, scope agentruntime.Scope, msg *a
 	if msg != nil {
 		msg.Content = correctDesktopPathClaim(msg.Content, desktopSavedPath(slot))
 		msg.Content = replaceLeakedMonologue(msg.Content)
-		msg.Content = correctDesktopAttachClaim(msg.Content, len(msg.Attachments))
+		msg.Content = correctDesktopAttachClaimWithSlot(msg.Content, len(msg.Attachments), slot)
 	}
 	return images, files
 }

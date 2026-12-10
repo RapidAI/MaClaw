@@ -3090,6 +3090,14 @@ func (c *coreAgentCallbacks) replayDoneDesktopStep(name, argsJSON, callID string
 			}
 		}
 	}
+	// A delivery is materialized on the reply that gets published, not on the
+	// machine. Replaying its committed result would hand the model the old
+	// "Delivered ..." text while the bytes never reach the person: a turn
+	// continued after a restart would claim a file it never attached (Bot 1,
+	// run_a8eac3bb, 2026-12-10).
+	if desktopbot.MaterializedEffect(tool) {
+		return "", false
+	}
 	// cap_mcp is journaled the same as a named side effect; replaying its
 	// committed result must also return without re-dialing the MCP tool.
 	if !desktopbot.SideEffect(tool, command) && tool != "cap_mcp" {

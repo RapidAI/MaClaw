@@ -5874,6 +5874,36 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   runId, so duplicate says written before v12809 also render once. The say
   `key` rides the existing `/api/v1/bots/said` payload (`BotSaidItem.Key`).
 
+## 交付是物化在回复上的：日志回放不能替代真正的交付 (v12882, 2026-12-10)
+
+- 事故（2026-12-10，内网 Bot 1 `run_a8eac3bb`）：PDF 其实做出来了（步骤 14 的
+  `deliver` 成功，90072 字节），但**人没收到**，而且人被告知「只完成了一部分」。
+  根因是**交付被当成可回放的机器副作用**：`desktopbot.SideEffect("deliver")=true`
+  → 步骤日志在工具返回时就提交（done=1）→ 重启续做时同一个 run（同 run id）用
+  同一语义键再调一次 `deliver`，命中已提交行 → **只回放旧文本、不执行工具体**
+  → 文件没进新回复的附件槽 → `correctDesktopAttachClaim` 把模型那句「PDF 已经
+  附在这条消息里」删掉 → 判定 `output contract incomplete` → partial。
+  交付的副作用在**回复真正发出**那一刻才成立，日志在工具返回时就提交，两者不是
+  同一件事 —— 这是机制缺陷，不是模型问题。
+- 规则：`desktopbot.MaterializedEffect("deliver")=true` 的步骤是**物化**步骤 ——
+  日志照记（恢复简报要能说出已产出哪些文件），但**已提交行不再抑制工具体**
+  （`desktopbot.Step.Materialized` → `RunDesktopStep` 不走回放分支；
+  `core_agent_executor.replayDoneDesktopStep` 直接放行）。机器副作用
+  （install/charge/email/bash push）仍旧回放；prepared/unknown 的死行也不再
+  挡住物化步骤 —— 死掉的尝试没有发出过任何回复，文件只能重新物化一次。
+- 「已送达」要有凭据：新增 `desktop_delivery_ledger`（run_id + 文件指纹），
+  **回执落库成功后**才记（`noteDesktopPublishedDeliveries`）。续做回合再交付
+  同一份文件时：台账里没有 → 真的再交一次（人第一次根本没收到）；台账里有 →
+  不重复发，工具明确告诉模型「已经随本轮前面的一条消息发出去了」，避免模型
+  再声称「附在这条消息里」。
+- 续做简报要带**已交付的文件名**（`DesktopStepRecoverySummary.DeliveredArtifacts`
+  → checkpoint `externalRefs.delivered_artifacts` → `commitmentRestartBrief`）：
+  交付**不进**「不得重复的副作用」清单（人可能压根没收到），简报改为「先看聊天
+  里有没有附件，没有就重新 deliver 同一个文件，不要从头重做整条管线」。
+- 测试：`corelib/agentservice/desktop_delivery_materialized_test.go`、
+  `MaClawSrv/desktop_delivery_materialized_test.go`、
+  `corelib/desktopbot/steps_materialized_test.go`。
+
 ## Task continuity across a service restart (2026-12-06)
 
 - The rule the person asked for: **a service restart must not stop a task.**

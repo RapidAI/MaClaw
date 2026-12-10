@@ -320,7 +320,7 @@ func (s *HTTPServer) handleSendMessage(w http.ResponseWriter, r *http.Request, p
 		imageCount = attachDesktopShot(msg, shot)
 		fileCount = attachDesktopFile(msg, shot)
 		if msg != nil {
-			msg.Content = correctDesktopAttachClaim(msg.Content, len(msg.Attachments))
+			msg.Content = correctDesktopAttachClaimWithSlot(msg.Content, len(msg.Attachments), shot)
 		}
 	} else if err == nil && msg != nil {
 		// PDF creation is independent of the desktop, but its file still
@@ -738,6 +738,11 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 			storeDesktopTurnFailure(run, perr)
 			return
 		}
+		// The receipt is stored, so the files on it reached the person. A
+		// delivery is materialized on the reply, and this is the only point
+		// where that is true: a run continued after a restart delivers the
+		// same file again unless the earlier reply really went out.
+		noteDesktopPublishedDeliveries(run, msg)
 		storeDesktopTurnResult(run, msg, handoff, attention)
 		runID := ""
 		runStatus := ""

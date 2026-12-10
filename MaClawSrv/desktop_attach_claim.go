@@ -21,6 +21,27 @@ func correctDesktopAttachClaim(text string, attached int) string {
 	return correctAttachClaim(text, attached, desktopAttachCorrection)
 }
 
+// desktopAlreadyPublishedCorrection is the claim fix for a file the person
+// already has: this turn did not attach it again, so the reply must not say
+// it did, but the file was not left on the computer either - it went out
+// with an earlier published message of the same run.
+const desktopAlreadyPublishedCorrection = "（更正：这条消息实际没有带附件；这个文件已经随前面一条消息发出去了。）"
+
+// correctDesktopAttachClaimWithSlot keeps the correction honest when this
+// turn's file was already published in an earlier message of the same run.
+func correctDesktopAttachClaimWithSlot(text string, attached int, slot *desktopShotSlot) string {
+	if attached > 0 || slot == nil {
+		return correctDesktopAttachClaim(text, attached)
+	}
+	slot.mu.Lock()
+	published := len(slot.publishedFiles) > 0
+	slot.mu.Unlock()
+	if !published {
+		return correctDesktopAttachClaim(text, attached)
+	}
+	return correctAttachClaim(text, attached, desktopAlreadyPublishedCorrection)
+}
+
 func correctNoDesktopAttachClaim(text string, attached int) string {
 	return correctAttachClaim(text, attached, noDesktopAttachCorrection)
 }
