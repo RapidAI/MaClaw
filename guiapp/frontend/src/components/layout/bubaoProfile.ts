@@ -41,6 +41,8 @@ export interface BubaoProfileSuggestion {
     project_name?: string;
     /** 任务的活儿类型。 */
     mode?: string;
+    /** 这一条属于哪一类（schedule / finish / closeout / visible-result / recent-visible）。 */
+    class?: string;
 }
 
 /** 用户画像。 */
@@ -59,6 +61,8 @@ export interface BubaoProfile {
     tendency?: string;
     /** 事实清单：建议从这里长出来。 */
     facts?: string[];
+    /** 窗口有没有被截断：page_full / capped / none。空着就是没截断。 */
+    truncation?: string;
 }
 
 /** 整张卡：画像 + 几件可做的事。 */
@@ -81,6 +85,12 @@ export interface BubaoProfileBriefing {
     suggestions: BubaoProfileSuggestion[];
     /** 用户接下了哪一条（标题）。 */
     picked?: string;
+    /** 今天已经接下的项目目录（小写路径；没有路径时是 name:名字）。 */
+    picked_paths?: string[];
+    /** 自己写的那一句已经用过一次。 */
+    free_text_used?: boolean;
+    /** 旧卡只有整卡「已接下」、没有目录名单：整张作废，含自写。 */
+    picked_legacy?: boolean;
     /** 用户跳过了这张卡。 */
     skipped?: boolean;
 }
@@ -177,6 +187,7 @@ function normalizeProfileSuggestions(raw: unknown): BubaoProfileSuggestion[] {
             project_path: wireString(source, "project_path", "ProjectPath") || undefined,
             project_name: wireString(source, "project_name", "ProjectName") || undefined,
             mode: wireString(source, "mode", "Mode") || undefined,
+            class: wireString(source, "class", "Class") || undefined,
         });
     }
     return out;
@@ -211,11 +222,157 @@ export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefin
             habits: wireList(profileSource, "habits", "Habits"),
             tendency: wireString(profileSource, "tendency", "Tendency") || undefined,
             facts: wireList(profileSource, "facts", "Facts"),
+            truncation: wireString(profileSource, "truncation", "Truncation") || undefined,
         },
         suggestions,
         picked: wireString(source, "picked", "Picked") || undefined,
+        picked_paths: wireList(source, "picked_paths", "PickedPaths"),
+        free_text_used: source.free_text_used === true || source.FreeTextUsed === true,
+        picked_legacy: source.picked_legacy === true || source.PickedLegacy === true,
         skipped: source.skipped === true || source.Skipped === true,
     };
+}
+
+/** 建议落在哪个目录上。与后端同一把钥匙：有路径就用小写路径，否则 name:名字。 */
+export function bubaoProfileProjectId(path?: string, name?: string): string {
+    const trimmed = (path || "").trim();
+    if (trimmed) return trimmed.toLowerCase();
+    return "name:" + (name || "");
+}
+
+function bubaoProfileActivityMillis(value?: string): number | null {
+    const text = (value || "").trim();
+    if (!text) return null;
+    const at = Date.parse(text);
+    return Number.isFinite(at) ? at : null;
+}
+
+/** 开场白说的那个「最近还在动」的项目。能解析的时间胜过不能解析的。 */
+export function bubaoProfileNewestProject(projects?: BubaoProfileProject[]): BubaoProfileProject | undefined {
+    let best: BubaoProfileProject | undefined;
+    for (const project of projects || []) {
+        if (!best) {
+            best = project;
+            continue;
+        }
+        const next = bubaoProfileActivityMillis(project.last_activity);
+        const current = bubaoProfileActivityMillis(best.last_activity);
+        if (next != null && current == null) {
+            best = project;
+            continue;
+        }
+        if (next != null && current != null && next > current) best = project;
+    }
+    return best;
+}
+
+/** 旧卡：只有整卡标题，没有目录名单，也不是自写那一次。整张作废。 */
+export function bubaoProfileLegacyPick(briefing?: BubaoProfileBriefing | null): boolean {
+    if (!briefing) return false;
+    if (briefing.picked_legacy) return true;
+    if ((briefing.picked_paths || []).length > 0) return false;
+    if (briefing.free_text_used) return false;
+    return !!(briefing.picked || "").trim();
+}
+
+/** 跳过，或旧的整卡已接下：编号和自写都不再可用。 */
+export function bubaoProfileCardRetired(briefing?: BubaoProfileBriefing | null): boolean {
+    return !!briefing?.skipped || bubaoProfileLegacyPick(briefing);
+}
+
+/** 这个目录今天是不是已经接下过。 */
+export function bubaoProfilePathTaken(briefing: BubaoProfileBriefing | null | undefined, projectId: string): boolean {
+    if (!briefing) return false;
+    if (bubaoProfileCardRetired(briefing)) return true;
+    const want = (projectId || "").trim().toLowerCase();
+    if (!want) return false;
+    return (briefing.picked_paths || []).some((item) => item.trim().toLowerCase() === want);
+}
+
+/** 自写那一次还在不在。整张作废时也不在。 */
+export function bubaoProfileFreeTextOpen(briefing?: BubaoProfileBriefing | null): boolean {
+    if (!briefing || bubaoProfileCardRetired(briefing)) return false;
+    return !briefing.free_text_used;
+}
+
+export interface BubaoProfileUseMark {
+    picked?: string;
+    skipped?: boolean;
+    picked_paths?: string[];
+    free_text_used?: boolean;
+}
+
+export interface BubaoProfileUseDecision {
+    /** 要不要真的把这句话发出去。跳过和拒绝都不发。 */
+    send: boolean;
+    prompt: string;
+    workingDir: string;
+    /** 这一轮真的开出去之后才该落上去的标记。拒绝时没有标记。 */
+    mark?: BubaoProfileUseMark;
+}
+
+/**
+ * 点编号、自写、跳过，各自怎么落。
+ *
+ * 拒绝发生在发送之前，这里不带标记：同目录的自写不消耗那一次，也不再标编号。
+ * 标记由调用方在这一轮真的开出去之后再写。
+ */
+export function bubaoProfileUseDecision(
+    briefing: BubaoProfileBriefing,
+    action:
+        | { kind: "skip" }
+        | { kind: "suggestion"; suggestion: BubaoProfileSuggestion }
+        | { kind: "free_text"; text: string },
+): BubaoProfileUseDecision {
+    if (action.kind === "skip") {
+        return { send: false, prompt: "", workingDir: "", mark: { skipped: true } };
+    }
+    if (bubaoProfileCardRetired(briefing)) {
+        return { send: false, prompt: "", workingDir: "" };
+    }
+    if (action.kind === "suggestion") {
+        const id = bubaoProfileProjectId(action.suggestion.project_path, action.suggestion.project_name);
+        if (bubaoProfilePathTaken(briefing, id)) {
+            return { send: false, prompt: "", workingDir: "" };
+        }
+        const prompt = (action.suggestion.prompt || "").trim();
+        if (!prompt) return { send: false, prompt: "", workingDir: "" };
+        return {
+            send: true,
+            prompt,
+            workingDir: action.suggestion.project_path || "",
+            mark: { picked: action.suggestion.title, picked_paths: id ? [id] : undefined },
+        };
+    }
+    const body = (action.text || "").trim();
+    if (!body || briefing.free_text_used) {
+        return { send: false, prompt: "", workingDir: "" };
+    }
+    const newest = bubaoProfileNewestProject(briefing.profile?.projects);
+    const id = bubaoProfileProjectId(newest?.path, newest?.name);
+    if (bubaoProfilePathTaken(briefing, id)) {
+        return { send: false, prompt: "", workingDir: "" };
+    }
+    return {
+        send: true,
+        prompt: body,
+        workingDir: newest?.path || "",
+        mark: { free_text_used: true, picked: body },
+    };
+}
+
+/** 两份目录名单取并集。比较时忽略大小写，留下先看到的写法。 */
+export function bubaoProfileUnionPaths(left?: string[], right?: string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of [...(left || []), ...(right || [])]) {
+        const trimmed = item.trim();
+        const key = trimmed.toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(trimmed);
+    }
+    return out;
 }
 
 /**
@@ -274,7 +431,12 @@ export function bubaoProfileProjectNames(briefing: BubaoProfileBriefing): string
     return projects.map((project) => project.name).filter((name) => name !== "");
 }
 
-/** 这张卡是不是已经用过了：接下了哪一条，或者跳过了。 */
+/**
+ * 这张卡是不是整张都不可用了。
+ *
+ * 跳过、以及旧的整卡「已接下」（只有标题、没有目录名单）才是整张。
+ * 只锁了一个目录时，别的编号和自写都还在。
+ */
 export function bubaoProfileBriefingIsSpent(briefing: BubaoProfileBriefing): boolean {
-    return !!briefing.picked || !!briefing.skipped;
+    return bubaoProfileCardRetired(briefing);
 }

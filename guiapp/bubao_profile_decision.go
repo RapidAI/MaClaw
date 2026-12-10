@@ -1,0 +1,606 @@
+package guiapp
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// 画像这一轮定下的那一类。倾向那句话和卡上那一条建议共用这一个决定，
+// 不再各写各的。空串是「这一类没有合格项目 / 没有项目」，卡上就不摆建议。
+const (
+	bubaoProfileClassSchedule      = "schedule"
+	bubaoProfileClassFinish        = "finish"
+	bubaoProfileClassCloseout      = "closeout"
+	bubaoProfileClassVisibleResult = "visible-result"
+	bubaoProfileClassRecentVisible = "recent-visible"
+)
+
+// 开场白怎么说项目数。空串与 none 同义：窗口没有被截断。
+const (
+	bubaoProfileTruncationNone     = "none"
+	bubaoProfileTruncationPageFull = "page_full"
+	bubaoProfileTruncationCapped   = "capped"
+)
+
+// bubaoProfileModelCallCap 是同一天、同一批项目、事实变了之后最多再问模型
+// 几次。用完就留着现有的卡，不改走规则。文案版本对不上的那一次重做不占
+// 这个名额。
+const bubaoProfileModelCallCap = 3
+
+// bubaoProfileMachineTotalPattern 认「这台机器上有 N 个」。
+// 「这台机器上只有」不是这句：单项目那句不该被截断守门误杀。
+var bubaoProfileMachineTotalPattern = regexp.MustCompile(`这台机器上有\s*\d+\s*个`)
+
+// bubaoProfileScheduleClockPattern 读前端每日汇总的默认钟点。
+var bubaoProfileScheduleClockPattern = regexp.MustCompile(`STEWARD_DIGEST_DEFAULT_(HOUR|MINUTE)\s*=\s*(\d+)`)
+
+// bubaoProfileSpent 是一张卡今天已经用过的部分。
+//
+// 目录名单是编号建议的身份（小写路径；没有路径时用名字退路）。自写另有
+// 一次。旧卡只有整卡标题、没有目录名单时，整张作废（含自写）。
+type bubaoProfileSpent struct {
+	Picked   string
+	Paths    map[string]bool
+	FreeText bool
+	Skipped  bool
+	Legacy   bool
+}
+
+// bubaoProfileWindowResult 是搜索窗口收成画像项目之后的结果。
+type bubaoProfileWindowResult struct {
+	Projects   []BubaoProfileProject
+	Truncation string
+}
+
+// bubaoProfileRefresh 说这一次要不要再问模型。
+type bubaoProfileRefresh struct {
+	// Reuse 是同一天、同一批项目、事实摘要和文案版本都没变：直接用现有的卡。
+	Reuse bool
+	// KeepExisting 是摘要变了，但这一天的模型次数已经用完：留着现有的卡。
+	KeepExisting bool
+	// Call 是要再做一张。
+	Call bool
+	// ChargeCall 为真时，模型真的答上来才把次数加一。版本对不上的那一次重做不加。
+	ChargeCall bool
+}
+
+// bubaoProfileActivityTime 解析项目的最近活动。解析失败或零时间都不算活动。
+func bubaoProfileActivityTime(value string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+	if err != nil || at.IsZero() {
+		return time.Time{}, false
+	}
+	return at, true
+}
+
+// bubaoProfileNewerThan 说 candidate 是不是比 current 更近。
+//
+// 能解析的时间胜过不能解析的；都有时间则更晚的赢；都不能解析就留着先看到
+// 的那一个（返回 false）。
+func bubaoProfileNewerThan(candidate, current BubaoProfileProject) bool {
+	candidateAt, candidateOK := bubaoProfileActivityTime(candidate.LastActivity)
+	currentAt, currentOK := bubaoProfileActivityTime(current.LastActivity)
+	if candidateOK != currentOK {
+		return candidateOK
+	}
+	if !candidateOK {
+		return false
+	}
+	return candidateAt.After(currentAt)
+}
+
+// bubaoProfileMostRecent 在 keep 留下的项目里取最近还在动的那一个。
+// keep 为空时每个项目都算。
+func bubaoProfileMostRecent(projects []BubaoProfileProject, keep func(BubaoProfileProject) bool) (BubaoProfileProject, bool) {
+	var best BubaoProfileProject
+	found := false
+	for _, project := range projects {
+		if keep != nil && !keep(project) {
+			continue
+		}
+		if !found || bubaoProfileNewerThan(project, best) {
+			best = project
+			found = true
+		}
+	}
+	return best, found
+}
+
+// bubaoProfileProjectKey 是建议落在哪个目录上。没有路径时用名字退路，
+// 和规则里认项目的那把钥匙是同一把。
+func bubaoProfileProjectKey(project BubaoProfileProject) string {
+	if path := strings.TrimSpace(project.Path); path != "" {
+		return strings.ToLower(path)
+	}
+	return "name:" + project.Name
+}
+
+// bubaoProfileClassOf 是这份画像赢的那一类。
+//
+// 顺序与倾向那句话是同一把开关：反复且至少两个项目 → 排期；开工多于收尾
+// → 收尾；有冷掉的 → 交接；只剩一个项目 → 做出能看的结果；还有项目 →
+// 最近这一个；没有项目 → 空。
+func bubaoProfileClassOf(profile BubaoUserProfile) string {
+	started, shipped := bubaoProfileShippedCounts(profile.Projects)
+	switch {
+	case len(profile.Threads) > 0 && len(profile.Projects) >= 2:
+		return bubaoProfileClassSchedule
+	case started > 0 && started > shipped:
+		return bubaoProfileClassFinish
+	case len(profile.Stalled) > 0:
+		return bubaoProfileClassCloseout
+	case len(profile.Projects) == 1:
+		return bubaoProfileClassVisibleResult
+	case len(profile.Projects) > 0:
+		return bubaoProfileClassRecentVisible
+	default:
+		return ""
+	}
+}
+
+// bubaoProfileProjectInClass 说这个项目能不能承接这一类。
+// 这一类没有合格项目时不要改落到别的类。
+func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserProfile, class string) bool {
+	switch class {
+	case bubaoProfileClassSchedule:
+		if len(profile.Threads) == 0 {
+			return false
+		}
+		return bubaoProfileProjectIsType(project, profile, profile.Threads[0])
+	case bubaoProfileClassFinish:
+		return !(project.HasOutput || len(project.Artifacts) > 0)
+	case bubaoProfileClassCloseout:
+		return project.Stale
+	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
+		return true
+	default:
+		return false
+	}
+}
+
+// bubaoProfileProjectForClass 取这一类里最近还在动的那个项目。
+func bubaoProfileProjectForClass(profile BubaoUserProfile, class string) (BubaoProfileProject, bool) {
+	switch class {
+	case bubaoProfileClassSchedule:
+		if len(profile.Threads) == 0 {
+			return BubaoProfileProject{}, false
+		}
+		thread := profile.Threads[0]
+		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
+			return bubaoProfileProjectIsType(project, profile, thread)
+		})
+	case bubaoProfileClassFinish:
+		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
+			return !(project.HasOutput || len(project.Artifacts) > 0)
+		})
+	case bubaoProfileClassCloseout:
+		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
+			return project.Stale
+		})
+	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
+		return bubaoProfileMostRecent(profile.Projects, nil)
+	default:
+		return BubaoProfileProject{}, false
+	}
+}
+
+// bubaoProfileProjectIsDocumentWork 说这个项目交出的文件是不是都是文档。
+// 没有扩展名的名字不算一份文档；混进一个非文档扩展名就不是。
+func bubaoProfileProjectIsDocumentWork(project BubaoProfileProject) bool {
+	saw := false
+	for _, artifact := range project.Artifacts {
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(artifact), "."))
+		if ext == "" {
+			continue
+		}
+		if !bubaoProfileDocumentExts[ext] {
+			return false
+		}
+		saw = true
+	}
+	return saw
+}
+
+// bubaoProfileHandVerb 是这一件交待怎么说。文档类产出用整理材料、补说明；
+// 其余仍是跑通一次。任务模式不跟着改。
+func bubaoProfileHandVerb(project BubaoProfileProject) string {
+	if bubaoProfileProjectIsDocumentWork(project) {
+		return "整理手头的材料，补上缺的说明"
+	}
+	return "跑通一次"
+}
+
+// bubaoProfileScheduleClock 读前端每日汇总的默认钟点。读不到就用 8 点 30 分，
+// 那是这份常量今天的值；句子本身仍以读到的数字为准。
+func bubaoProfileScheduleClock() (hour int, minute int) {
+	hour, minute = 8, 30
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return hour, minute
+	}
+	path := filepath.Join(filepath.Dir(file), "frontend", "src", "components", "layout", "bubaoSteward.ts")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return hour, minute
+	}
+	for _, match := range bubaoProfileScheduleClockPattern.FindAllStringSubmatch(string(raw), -1) {
+		value, err := strconv.Atoi(match[2])
+		if err != nil {
+			continue
+		}
+		switch match[1] {
+		case "HOUR":
+			hour = value
+		case "MINUTE":
+			minute = value
+		}
+	}
+	return hour, minute
+}
+
+// bubaoProfileScheduleSentence 是排期建议里那句钟点。时、分与前端那两个
+// 常量是同一对数字。
+func bubaoProfileScheduleSentence() string {
+	hour, minute := bubaoProfileScheduleClock()
+	return fmt.Sprintf("每天早上 %d:%02d，把我交待过的活汇总一次。", hour, minute)
+}
+
+// bubaoProfileMarkRelativeStale 按「相对最新的那条活动」标冷掉。
+//
+// 最新一条本身已经早于现在超过 7 天，就一个都不冷（人已经离开了）。否则
+// 比这条最新的早不少于 7 天的才冷。解析失败或空时间不冷。不要求已经有产出。
+// 调用方传入 now，测试才能钉住那一天。
+func bubaoProfileMarkRelativeStale(projects []BubaoProfileProject, now time.Time) {
+	var newest time.Time
+	haveNewest := false
+	for _, project := range projects {
+		at, ok := bubaoProfileActivityTime(project.LastActivity)
+		if !ok {
+			continue
+		}
+		if !haveNewest || at.After(newest) {
+			newest = at
+			haveNewest = true
+		}
+	}
+	quiet := haveNewest && now.Sub(newest) > time.Duration(bubaoProfileStaleDays)*24*time.Hour
+	for i := range projects {
+		projects[i].Stale = false
+		if !haveNewest || quiet {
+			continue
+		}
+		at, ok := bubaoProfileActivityTime(projects[i].LastActivity)
+		if !ok {
+			continue
+		}
+		if newest.Sub(at) >= time.Duration(bubaoProfileStaleDays)*24*time.Hour {
+			projects[i].Stale = true
+		}
+	}
+}
+
+// bubaoProfileProjectFromSearch 把搜索行收成画像认识的项目。归档的、
+// 名字和目录都空的，都不收。
+func bubaoProfileProjectFromSearch(row ProjectSearchResult) (BubaoProfileProject, bool) {
+	if row.Archived {
+		return BubaoProfileProject{}, false
+	}
+	path := strings.TrimSpace(row.ProjectPath)
+	name := strings.TrimSpace(row.Name)
+	if name == "" {
+		name = strings.TrimSpace(row.WorkingDir)
+	}
+	if name == "" && path == "" {
+		return BubaoProfileProject{}, false
+	}
+	return BubaoProfileProject{
+		Name:         name,
+		Path:         path,
+		Kind:         strings.TrimSpace(row.WorkflowType),
+		Tags:         bubaoProfileTags(row.Tags),
+		Artifacts:    bubaoProfileArtifacts(row.RecentArtifacts),
+		LastActivity: strings.TrimSpace(row.LastActivity),
+		EntryCount:   row.EntryCount,
+		HasOutput:    row.HasOutput,
+	}, true
+}
+
+// bubaoProfileWindow 把一页搜索收成画像窗口，并标上截断原因。
+//
+// 搜索满一页（哪怕滤完归档后不足 12 个）说「最近这些」。页没满、但非归档
+// 的项目超过窗口，说「最近看的 N 个」。两者都不是时不截断。冷掉在窗口
+// 收完之后、相对这一窗里最新的活动来标。
+func bubaoProfileWindow(rows []ProjectSearchResult, now time.Time) bubaoProfileWindowResult {
+	pageFull := len(rows) >= bubaoProfileMaxProjects*2
+	projects := make([]BubaoProfileProject, 0, bubaoProfileMaxProjects)
+	leftover := false
+	for _, row := range rows {
+		project, ok := bubaoProfileProjectFromSearch(row)
+		if !ok {
+			continue
+		}
+		if len(projects) >= bubaoProfileMaxProjects {
+			leftover = true
+			break
+		}
+		projects = append(projects, project)
+	}
+	truncation := bubaoProfileTruncationNone
+	if pageFull {
+		truncation = bubaoProfileTruncationPageFull
+	} else if leftover {
+		truncation = bubaoProfileTruncationCapped
+	}
+	bubaoProfileMarkRelativeStale(projects, now)
+	return bubaoProfileWindowResult{Projects: projects, Truncation: truncation}
+}
+
+// bubaoProfileNormalizeTruncation 把空串收成「没有截断」。
+func bubaoProfileNormalizeTruncation(truncation string) string {
+	if strings.TrimSpace(truncation) == "" {
+		return bubaoProfileTruncationNone
+	}
+	return truncation
+}
+
+// bubaoProfileDropMachineTotalHabit 拿掉「这台机器上只有这一个项目」。
+// 窗口被截断时这句话是假的：画像没看见整台机器。
+func bubaoProfileDropMachineTotalHabit(habits []string) []string {
+	if len(habits) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(habits))
+	for _, habit := range habits {
+		if strings.Contains(habit, "这台机器上只有") && strings.Contains(habit, "一个项目") {
+			continue
+		}
+		out = append(out, habit)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// bubaoProfileFinish 在建完画像之后补上截断原因。被截断时拿掉整机那句习惯，
+// 再重写事实表，模型才不会照着那句假总数说。
+func bubaoProfileFinish(projects []BubaoProfileProject, truncation string) BubaoUserProfile {
+	profile := bubaoProfileBuild(projects)
+	truncation = bubaoProfileNormalizeTruncation(truncation)
+	profile.Truncation = truncation
+	if truncation != bubaoProfileTruncationNone {
+		profile.Habits = bubaoProfileDropMachineTotalHabit(profile.Habits)
+		profile.Facts = bubaoProfileFactLines(profile)
+	}
+	return profile
+}
+
+// bubaoProfileFactDigest 是「这些事实变了没有」。
+//
+// 只收活动的日期（不是完整时刻）、有没有产出、标签和产出物。秒数变了不算
+// 变；工作流类型原文和冷掉与否都不进摘要 —— 它们不是「这天的事实换了」。
+func bubaoProfileFactDigest(projects []BubaoProfileProject) string {
+	hash := sha256.New()
+	for _, project := range projects {
+		date := ""
+		if at, ok := bubaoProfileActivityTime(project.LastActivity); ok {
+			date = at.UTC().Format("2006-01-02")
+		}
+		fmt.Fprintf(hash, "%s\t%s\t%t\t%s\t%s\t%s\n",
+			strings.ToLower(strings.TrimSpace(project.Path)),
+			project.Name,
+			project.HasOutput,
+			date,
+			strings.Join(project.Tags, ","),
+			strings.Join(project.Artifacts, ","),
+		)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// bubaoProfileDecideRefresh 决定这一次打开要不要再问模型。
+//
+// 文案版本对不上，先于次数上限：用完了也再重做一次，而且这一次不计次。
+// 日期、摘要、版本都相同且卡上还有建议，就复用。同一天摘要变了、次数已满、
+// 卡上还有建议，就留着现有的卡。换了项目（键变了）或第一张卡，问一次并计次。
+func bubaoProfileDecideRefresh(existing *bubaoProfileBriefingFile, key string, digest string) bubaoProfileRefresh {
+	if existing != nil && existing.Briefing.TextVersion != bubaoProfileTextVersion {
+		return bubaoProfileRefresh{Call: true, ChargeCall: false}
+	}
+	if existing != nil && existing.Key == key && existing.FactDigest == digest && len(existing.Briefing.Suggestions) > 0 {
+		return bubaoProfileRefresh{Reuse: true}
+	}
+	if existing != nil && existing.Key == key && existing.ModelCalls >= bubaoProfileModelCallCap && len(existing.Briefing.Suggestions) > 0 && existing.FactDigest != digest {
+		return bubaoProfileRefresh{KeepExisting: true}
+	}
+	return bubaoProfileRefresh{Call: true, ChargeCall: true}
+}
+
+// bubaoProfileNextModelCalls 只在「模型答上来了，并且这一次该计次」时加一。
+// 规则兜底、没有配置、版本对不上的那一次重做，都不占名额。
+func bubaoProfileNextModelCalls(previous int, source string, charge bool) int {
+	if source == "model" && charge {
+		return previous + 1
+	}
+	return previous
+}
+
+// bubaoProfileTagRecencyCmp 比较两个手写标签谁更近。
+// 正数是 left 更新，负数是 right 更新，0 是分不开（留给字典序）。
+func bubaoProfileTagRecencyCmp(left, right string, projects []BubaoProfileProject) int {
+	leftAt, leftOK := bubaoProfileTagRecency(left, projects)
+	rightAt, rightOK := bubaoProfileTagRecency(right, projects)
+	if leftOK != rightOK {
+		if leftOK {
+			return 1
+		}
+		return -1
+	}
+	if !leftOK {
+		return 0
+	}
+	if leftAt.After(rightAt) {
+		return 1
+	}
+	if rightAt.After(leftAt) {
+		return -1
+	}
+	return 0
+}
+
+// bubaoProfileTagRecency 是带这个手写标签的项目里，最近的那次活动。
+func bubaoProfileTagRecency(tag string, projects []BubaoProfileProject) (time.Time, bool) {
+	var best time.Time
+	found := false
+	for _, project := range projects {
+		if !bubaoProfileProjectHasUserTag(project, tag) {
+			continue
+		}
+		at, ok := bubaoProfileActivityTime(project.LastActivity)
+		if !ok {
+			continue
+		}
+		if !found || at.After(best) {
+			best = at
+			found = true
+		}
+	}
+	return best, found
+}
+
+// bubaoProfileProjectHasUserTag 说项目是不是带着这个手写标签。
+// 机器标记不算手写。
+func bubaoProfileProjectHasUserTag(project BubaoProfileProject, tag string) bool {
+	for _, item := range project.Tags {
+		if strings.TrimSpace(item) == tag && !bubaoProfileIsInternalTag(item) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileLabelMoments 是每一类活最近还在动的时刻。没有可解析活动的
+// 类不在表里。
+func bubaoProfileLabelMoments(projects []BubaoProfileProject, types []bubaoProfileWorkType) map[string]time.Time {
+	best := map[string]time.Time{}
+	for index, project := range projects {
+		if index >= len(types) || types[index].label == "" {
+			continue
+		}
+		at, ok := bubaoProfileActivityTime(project.LastActivity)
+		if !ok {
+			continue
+		}
+		label := types[index].label
+		if current, found := best[label]; !found || at.After(current) {
+			best[label] = at
+		}
+	}
+	return best
+}
+
+// bubaoProfileLabelBeats 说这个标签该不该取代当前的主线。
+// 次数多的赢；次数相同，最近还在动的赢；活动也分不开，才按字典序。
+func bubaoProfileLabelBeats(label string, count int, best string, bestCount int, moments map[string]time.Time) bool {
+	if best == "" || count > bestCount {
+		return count > 0 || best == ""
+	}
+	if count < bestCount {
+		return false
+	}
+	left, leftOK := moments[label]
+	right, rightOK := moments[best]
+	if leftOK != rightOK {
+		return leftOK
+	}
+	if leftOK && !left.Equal(right) {
+		return left.After(right)
+	}
+	return label < best
+}
+
+// bubaoProfileFilterSuggestions 只留赢的那一类的一条。
+//
+// 优先留在这一类里最近还在动的那个项目上；模型没写到那个项目，才留这一类
+// 里第一条合格的。写了别的类的丢掉。没写类的，只要项目属于这一类就留。
+// 这一类没有合格项目，整张建议为空，不改落到别的类。
+func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile) []BubaoProfileSuggestion {
+	class := bubaoProfileClassOf(profile)
+	if class == "" {
+		return nil
+	}
+	winner, ok := bubaoProfileProjectForClass(profile, class)
+	if !ok {
+		return nil
+	}
+	winnerKey := bubaoProfileProjectKey(winner)
+	var onWinner []BubaoProfileSuggestion
+	var rest []BubaoProfileSuggestion
+	for _, suggestion := range suggestions {
+		named := strings.TrimSpace(suggestion.Class)
+		if named != "" && named != class {
+			continue
+		}
+		project, found := bubaoProfileProjectFor(suggestion, profile)
+		if !found || !bubaoProfileProjectInClass(project, profile, class) {
+			continue
+		}
+		suggestion.Class = class
+		suggestion.ProjectPath = project.Path
+		suggestion.ProjectName = project.Name
+		if bubaoProfileProjectKey(project) == winnerKey {
+			onWinner = append(onWinner, suggestion)
+		} else {
+			rest = append(rest, suggestion)
+		}
+	}
+	if len(onWinner) > 0 {
+		return onWinner[:1]
+	}
+	if len(rest) > 0 {
+		return rest[:1]
+	}
+	return nil
+}
+
+// bubaoProfileRuleSuggestion 是这一类的那一条规则建议。
+func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile) BubaoProfileSuggestion {
+	verb := bubaoProfileHandVerb(project)
+	suggestion := BubaoProfileSuggestion{
+		ProjectPath: project.Path,
+		ProjectName: project.Name,
+		Mode:        "coding_dev",
+		Class:       class,
+	}
+	switch class {
+	case bubaoProfileClassSchedule:
+		thread := ""
+		if len(profile.Threads) > 0 {
+			thread = profile.Threads[0]
+		}
+		suggestion.Title = fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name)
+		suggestion.Why = fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", thread, project.Name)
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。%s", project.Name, verb, bubaoProfileScheduleSentence())
+	case bubaoProfileClassFinish:
+		suggestion.Title = fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name)
+		suggestion.Why = "这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间"
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。", project.Name, verb)
+	case bubaoProfileClassCloseout:
+		suggestion.Title = fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name)
+		suggestion.Why = fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name)
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s，并把现在的状态写成一份交接说明。", project.Name, verb)
+	default:
+		suggestion.Title = fmt.Sprintf("把「%s」做出一个能看的结果", project.Name)
+		suggestion.Why = fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name)
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。", project.Name, verb)
+	}
+	return suggestion
+}

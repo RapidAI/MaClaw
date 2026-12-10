@@ -104,4 +104,41 @@ describe("布宝的画像卡", () => {
         expect(options.every((item) => item.disabled)).toBe(true);
         cleanup();
     });
+
+    it("点一条只锁这个目录，另一条和自写都还在", () => {
+        render(
+            <BubaoProfileCard
+                briefing={briefing({
+                    picked: "把「天气看板」的部署说明补齐",
+                    picked_paths: ["d:/work/weather"],
+                })}
+                lang="zh"
+                onPick={vi.fn()}
+                onOther={vi.fn()}
+                onSkip={vi.fn()}
+            />,
+        );
+        const options = screen.getAllByTestId("bubao-profile-option") as HTMLButtonElement[];
+        expect(options[0].disabled).toBe(true);
+        expect(options[1].disabled).toBe(false);
+        expect((screen.getByTestId("bubao-profile-other") as HTMLInputElement).disabled).toBe(false);
+        expect((screen.getByTestId("bubao-profile-skip") as HTMLButtonElement).disabled).toBe(false);
+        cleanup();
+    });
+
+    it("截断的开场白不说整机总数", () => {
+        render(
+            <BubaoProfileCard
+                briefing={briefing({ greeting: "最近这些项目里，最近在动「天气看板」。我从里面挑了几件能接着做的事。" })}
+                lang="zh"
+                onPick={vi.fn()}
+                onOther={vi.fn()}
+                onSkip={vi.fn()}
+            />,
+        );
+        const greeting = screen.getByTestId("bubao-profile-greeting").textContent || "";
+        expect(greeting).toContain("最近这些");
+        expect(greeting).not.toContain("这台机器上有");
+        cleanup();
+    });
 });

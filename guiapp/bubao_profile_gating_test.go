@@ -1,0 +1,420 @@
+package guiapp
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 这些用例钉住开机画像这一轮的决定：一类一条、冷掉相对最新、截断开场白、
+// 手写标签先于簿记、事实摘要与模型次数、钟点跟前端常量。它们喂的是项目
+// 事实，走的是已经交付的函数。
+
+func TestBubaoProfileGatingOneSuggestionOfTheWinningClass(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
+		t.Fatalf("class = %q, want schedule", bubaoProfileClassOf(profile))
+	}
+	if !strings.Contains(profile.Tendency, "定时任务") {
+		t.Fatalf("tendency = %q, want the schedule sentence", profile.Tendency)
+	}
+	suggestions := bubaoProfileSuggestionsFromRules(profile)
+	if len(suggestions) != 1 {
+		t.Fatalf("suggestions = %d, want the one schedule row", len(suggestions))
+	}
+	if suggestions[0].Class != bubaoProfileClassSchedule {
+		t.Fatalf("class = %q, want schedule", suggestions[0].Class)
+	}
+	if suggestions[0].ProjectName != "天气看板" {
+		t.Fatalf("project = %q, want the most recent project of the winning thread", suggestions[0].ProjectName)
+	}
+	if suggestions[0].Mode != "coding_dev" {
+		t.Fatalf("mode = %q, want coding_dev", suggestions[0].Mode)
+	}
+}
+
+func TestBubaoProfileGatingOtherClassRowsDropAndEmptyFilterUsesRules(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	raw := `{
+		"greeting": "你手上有 3 个项目。",
+		"suggestions": [
+			{"title": "把「旧站点」交接掉", "why": "「旧站点」冷了很久", "prompt": "在「旧站点」里写一份交接。", "project_path": "D:/work/legacy", "class": "closeout"},
+			{"title": "把「报表工具」收尾", "why": "「报表工具」还没做出东西", "prompt": "在「报表工具」里收尾。", "project_path": "D:/work/report", "class": "finish"},
+			{"title": "把「天气看板」排成定时任务", "why": "go 这类活你反复在做", "prompt": "在「天气看板」里把重复的部分排成定时任务。", "project_path": "D:/work/weather", "class": "schedule"}
+		]
+	}`
+	_, suggestions := parseBubaoProfileAnswer(raw, profile)
+	if len(suggestions) != 1 || suggestions[0].ProjectPath != "D:/work/weather" {
+		t.Fatalf("kept %+v, want only the schedule row on 天气看板", suggestions)
+	}
+	otherOnly := `{
+		"greeting": "你手上有 3 个项目。",
+		"suggestions": [
+			{"title": "把「旧站点」交接掉", "why": "「旧站点」冷了很久", "prompt": "在「旧站点」里写一份交接。", "project_path": "D:/work/legacy", "class": "closeout"}
+		]
+	}`
+	_, filtered := parseBubaoProfileAnswer(otherOnly, profile)
+	if len(filtered) != 0 {
+		t.Fatalf("other-class rows stayed: %+v", filtered)
+	}
+	rules := bubaoProfileSuggestionsFromRules(profile)
+	if len(rules) != 1 || rules[0].Class != bubaoProfileClassSchedule {
+		t.Fatalf("empty filter must fall back to one schedule rule, got %+v", rules)
+	}
+}
+
+func TestBubaoProfileGatingEmptyClassLeavesNoCard(t *testing.T) {
+	if len(bubaoProfileSuggestionsFromRules(bubaoProfileBuild(nil))) != 0 {
+		t.Fatal("an empty profile must not produce a suggestion")
+	}
+	profile := bubaoProfileBuild([]BubaoProfileProject{{
+		Name: "甲", Path: "D:/a", HasOutput: true, Artifacts: []string{"a.pdf"},
+	}})
+	// 画像说有冷掉的项目，可项目自己并没有冷：这一类没有合格项目，不许改落到别的类。
+	profile.Stalled = []string{"甲"}
+	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
+		t.Fatalf("class = %q, want closeout", bubaoProfileClassOf(profile))
+	}
+	if len(bubaoProfileSuggestionsFromRules(profile)) != 0 {
+		t.Fatal("a class with no eligible project must not fall through to another class")
+	}
+}
+
+func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
+	profile := bubaoProfileBuild(testProfileProjects())
+	suggestions := bubaoProfileSuggestionsFromRules(profile)
+	if len(suggestions) != 1 {
+		t.Fatalf("suggestions = %+v, want one", suggestions)
+	}
+	if !strings.Contains(suggestions[0].Prompt, "整理手头的材料，补上缺的说明") {
+		t.Fatalf("prompt = %q, want the document verb", suggestions[0].Prompt)
+	}
+	if suggestions[0].Mode != "coding_dev" {
+		t.Fatalf("mode = %q, want coding_dev", suggestions[0].Mode)
+	}
+	code := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "甲", Path: "D:/a", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-09T00:00:00Z"},
+		{Name: "乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-08T00:00:00Z"},
+	})
+	codeSuggestions := bubaoProfileSuggestionsFromRules(code)
+	if len(codeSuggestions) != 1 || !strings.Contains(codeSuggestions[0].Prompt, "跑通一次") {
+		t.Fatalf("engineering prompt = %+v, want 跑通一次", codeSuggestions)
+	}
+	if strings.Contains(codeSuggestions[0].Prompt, "整理手头的材料") {
+		t.Fatalf("engineering prompt used the document verb: %s", codeSuggestions[0].Prompt)
+	}
+}
+
+func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate this test file")
+	}
+	path := filepath.Join(filepath.Dir(file), "frontend", "src", "components", "layout", "bubaoSteward.ts")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read steward clock: %v", err)
+	}
+	pattern := regexp.MustCompile(`STEWARD_DIGEST_DEFAULT_(HOUR|MINUTE)\s*=\s*(\d+)`)
+	hour, minute := -1, -1
+	for _, match := range pattern.FindAllStringSubmatch(string(raw), -1) {
+		value, err := strconv.Atoi(match[2])
+		if err != nil {
+			t.Fatalf("clock %s: %v", match[0], err)
+		}
+		switch match[1] {
+		case "HOUR":
+			hour = value
+		case "MINUTE":
+			minute = value
+		}
+	}
+	if hour < 0 || minute < 0 {
+		t.Fatalf("steward file did not name both clock constants:\n%s", raw[len(raw)-400:])
+	}
+	gotHour, gotMinute := bubaoProfileScheduleClock()
+	if gotHour != hour || gotMinute != minute {
+		t.Fatalf("schedule clock = %d:%02d, file says %d:%02d", gotHour, gotMinute, hour, minute)
+	}
+	sentence := bubaoProfileScheduleSentence()
+	want := fmt.Sprintf("每天早上 %d:%02d，把我交待过的活汇总一次。", hour, minute)
+	if sentence != want {
+		t.Fatalf("sentence = %q, want %q", sentence, want)
+	}
+	profile := bubaoProfileBuild(testProfileProjects())
+	suggestions := bubaoProfileSuggestionsFromRules(profile)
+	if len(suggestions) != 1 || !strings.Contains(suggestions[0].Prompt, sentence) {
+		t.Fatalf("the schedule prompt must carry the steward sentence: %+v", suggestions)
+	}
+}
+
+func TestBubaoProfileGatingFactSheetOmitsTheRawWorkflowType(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{{
+		Name: "天气看板", Path: "D:/work/weather", Kind: "coding_dev",
+	}})
+	facts := strings.Join(profile.Facts, "\n")
+	if strings.Contains(facts, "coding_dev") {
+		t.Fatalf("fact sheet still names the raw kind:\n%s", facts)
+	}
+	if !strings.Contains(facts, "写代码的活儿") {
+		t.Fatalf("fact sheet must keep the human label:\n%s", facts)
+	}
+}
+
+func TestBubaoProfileGatingRecencyBreaksALabelTie(t *testing.T) {
+	tied := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "旧", Path: "D:/old", Tags: []string{"alpha"}, LastActivity: "2026-12-01T00:00:00Z"},
+		{Name: "新", Path: "D:/new", Tags: []string{"beta"}, LastActivity: "2026-12-09T00:00:00Z"},
+	})
+	if tied.Focus != "beta" {
+		t.Fatalf("focus = %q, want the more recently active label beta", tied.Focus)
+	}
+	sameProject := bubaoProfileBuild([]BubaoProfileProject{{
+		Name: "一", Path: "D:/a", Tags: []string{"zeta", "alpha"}, LastActivity: "2026-12-09T00:00:00Z",
+	}})
+	if sameProject.Focus != "alpha" {
+		t.Fatalf("focus = %q, want lexicographic alpha when both labels live on the same activity", sameProject.Focus)
+	}
+}
+
+func TestBubaoProfileGatingRelativeStale(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	recent := []BubaoProfileProject{
+		{Name: "今天", LastActivity: now.Format(time.RFC3339)},
+		{Name: "八天前", LastActivity: now.Add(-8 * 24 * time.Hour).Format(time.RFC3339)},
+		{Name: "差一小时", LastActivity: now.Add(-(7*24*time.Hour - time.Hour)).Format(time.RFC3339)},
+		{Name: "没时间"},
+	}
+	bubaoProfileMarkRelativeStale(recent, now)
+	if recent[0].Stale || recent[2].Stale || recent[3].Stale || !recent[1].Stale {
+		t.Fatalf("stale flags = %v %v %v %v, want only the 8-day row", recent[0].Stale, recent[1].Stale, recent[2].Stale, recent[3].Stale)
+	}
+	left := []BubaoProfileProject{
+		{Name: "十天前", LastActivity: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339), HasOutput: true},
+		{Name: "更早", LastActivity: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339), HasOutput: true},
+	}
+	bubaoProfileMarkRelativeStale(left, now)
+	if left[0].Stale || left[1].Stale {
+		t.Fatal("a set whose newest activity is already 10 days ago has nothing stale")
+	}
+}
+
+func TestBubaoProfileGatingUnchangedDigestDoesNotCallTheModel(t *testing.T) {
+	projects := testProfileProjects()
+	key := bubaoProfileKey(projects)
+	digest := bubaoProfileFactDigest(projects)
+	later := append([]BubaoProfileProject(nil), projects...)
+	later[0].LastActivity = "2026-12-09T10:00:04Z"
+	if bubaoProfileFactDigest(later) != digest {
+		t.Fatal("seconds on the same day must not change the fact digest")
+	}
+	changed := append([]BubaoProfileProject(nil), projects...)
+	changed[0].HasOutput = false
+	if bubaoProfileFactDigest(changed) == digest {
+		t.Fatal("losing output must change the fact digest")
+	}
+	kindOnly := append([]BubaoProfileProject(nil), projects...)
+	kindOnly[0].Kind = "product_design"
+	kindOnly[0].Stale = true
+	if bubaoProfileFactDigest(kindOnly) != digest {
+		t.Fatal("the raw kind and the stale flag must stay out of the digest")
+	}
+	existing := &bubaoProfileBriefingFile{
+		Key:        key,
+		FactDigest: digest,
+		ModelCalls: 1,
+		Briefing: BubaoProfileBriefing{
+			Key:         key,
+			TextVersion: bubaoProfileTextVersion,
+			Suggestions: []BubaoProfileSuggestion{{Title: "已有"}},
+		},
+	}
+	decision := bubaoProfileDecideRefresh(existing, key, digest)
+	if decision.Call || !decision.Reuse {
+		t.Fatalf("unchanged digest = %+v, want reuse without a call", decision)
+	}
+}
+
+func TestBubaoProfileGatingFourthModelCallDoesNotHappen(t *testing.T) {
+	key := "profile-2026-12-10-abcdef"
+	existing := &bubaoProfileBriefingFile{
+		Key:        key,
+		FactDigest: "old",
+		ModelCalls: 3,
+		Briefing: BubaoProfileBriefing{
+			Key:         key,
+			TextVersion: bubaoProfileTextVersion,
+			Suggestions: []BubaoProfileSuggestion{{Title: "已有"}},
+		},
+	}
+	decision := bubaoProfileDecideRefresh(existing, key, "new")
+	if decision.Call || !decision.KeepExisting {
+		t.Fatalf("fourth call = %+v, want the existing card kept", decision)
+	}
+	if bubaoProfileNextModelCalls(3, "model", decision.ChargeCall) != 3 {
+		t.Fatal("keeping the card must not charge another model call")
+	}
+	fresh := bubaoProfileDecideRefresh(nil, key, "new")
+	if !fresh.Call || !fresh.ChargeCall {
+		t.Fatalf("first card = %+v, want a charged call", fresh)
+	}
+	moved := bubaoProfileDecideRefresh(existing, "profile-2026-12-10-other", "new")
+	if !moved.Call || !moved.ChargeCall || moved.KeepExisting {
+		t.Fatalf("a new project key = %+v, want a charged call", moved)
+	}
+}
+
+func TestBubaoProfileGatingVersionMismatchRebuildsOnceWithoutCharging(t *testing.T) {
+	key := "profile-2026-12-10-abcdef"
+	existing := &bubaoProfileBriefingFile{
+		Key:        key,
+		FactDigest: "old",
+		ModelCalls: bubaoProfileModelCallCap,
+		Briefing: BubaoProfileBriefing{
+			Key:         key,
+			TextVersion: "v4",
+			Suggestions: []BubaoProfileSuggestion{{Title: "旧文案"}},
+		},
+	}
+	decision := bubaoProfileDecideRefresh(existing, key, "new")
+	if !decision.Call || decision.ChargeCall || decision.KeepExisting {
+		t.Fatalf("version mismatch = %+v, want one uncharged rebuild", decision)
+	}
+	if bubaoProfileNextModelCalls(existing.ModelCalls, "model", decision.ChargeCall) != existing.ModelCalls {
+		t.Fatal("the wording rebuild must not increment the call counter")
+	}
+	if bubaoProfileNextModelCalls(existing.ModelCalls, "rules", false) != existing.ModelCalls {
+		t.Fatal("a rules fallback is not a model call")
+	}
+}
+
+func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	full := make([]ProjectSearchResult, bubaoProfileMaxProjects*2)
+	for i := range full {
+		full[i] = ProjectSearchResult{
+			Name:         fmt.Sprintf("项目%d", i),
+			ProjectPath:  fmt.Sprintf("D:/p/%d", i),
+			LastActivity: "2026-12-09T00:00:00Z",
+		}
+	}
+	full[0].Archived = true
+	fullWindow := bubaoProfileWindow(full, now)
+	if fullWindow.Truncation != bubaoProfileTruncationPageFull {
+		t.Fatalf("truncation = %q, want page_full", fullWindow.Truncation)
+	}
+	fullProfile := bubaoProfileFinish(fullWindow.Projects, fullWindow.Truncation)
+	fullGreeting := bubaoProfileGreeting(fullProfile)
+	if !strings.Contains(fullGreeting, "最近这些") || strings.Contains(fullGreeting, "这台机器上有") || strings.Contains(fullGreeting, "最近看的") {
+		t.Fatalf("page-full greeting = %q", fullGreeting)
+	}
+	if bubaoProfileGreetingCountMatches("这台机器上有 12 个项目", fullProfile) {
+		t.Fatal("a machine total must not pass a truncated greeting")
+	}
+	if !bubaoProfileGreetingCountMatches("最近这些项目我都看了。", fullProfile) {
+		t.Fatal("「最近这些」with no number must pass")
+	}
+
+	cappedRows := make([]ProjectSearchResult, bubaoProfileMaxProjects+1)
+	for i := range cappedRows {
+		cappedRows[i] = ProjectSearchResult{
+			Name:        fmt.Sprintf("活%d", i),
+			ProjectPath: fmt.Sprintf("D:/c/%d", i),
+		}
+	}
+	cappedWindow := bubaoProfileWindow(cappedRows, now)
+	if cappedWindow.Truncation != bubaoProfileTruncationCapped || len(cappedWindow.Projects) != bubaoProfileMaxProjects {
+		t.Fatalf("capped window = %q len %d", cappedWindow.Truncation, len(cappedWindow.Projects))
+	}
+	cappedProfile := bubaoProfileFinish(cappedWindow.Projects, cappedWindow.Truncation)
+	cappedGreeting := bubaoProfileGreeting(cappedProfile)
+	wantCount := fmt.Sprintf("最近看的 %d 个", bubaoProfileMaxProjects)
+	if !strings.Contains(cappedGreeting, wantCount) || strings.Contains(cappedGreeting, "这台机器上有") {
+		t.Fatalf("capped greeting = %q", cappedGreeting)
+	}
+	if bubaoProfileGreetingCountMatches(fmt.Sprintf("这台机器上有 %d 个项目", bubaoProfileMaxProjects+1), cappedProfile) {
+		t.Fatal("capped greeting must reject a machine total")
+	}
+	if !bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects), cappedProfile) {
+		t.Fatal("capped greeting must accept the window length")
+	}
+	if bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects-1), cappedProfile) {
+		t.Fatal("capped greeting must reject a different count")
+	}
+
+	openRows := []ProjectSearchResult{
+		{Name: "甲", ProjectPath: "D:/a", LastActivity: "2026-12-01T00:00:00Z"},
+		{Name: "乙", ProjectPath: "D:/b", LastActivity: "2026-12-09T00:00:00Z"},
+		{Name: "丙", ProjectPath: "D:/c"},
+	}
+	openWindow := bubaoProfileWindow(openRows, now)
+	if openWindow.Truncation != bubaoProfileTruncationNone {
+		t.Fatalf("truncation = %q, want none", openWindow.Truncation)
+	}
+	openProfile := bubaoProfileFinish(openWindow.Projects, openWindow.Truncation)
+	openGreeting := bubaoProfileGreeting(openProfile)
+	if !strings.Contains(openGreeting, "这台机器上有 3 个") || !strings.Contains(openGreeting, "乙") {
+		t.Fatalf("open greeting = %q, want the machine count and the newest project", openGreeting)
+	}
+	if !bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，外加 3 个项目的说明。", openProfile) {
+		t.Fatal("every project count must match when nothing was truncated")
+	}
+	if bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，其实是 4 个项目。", openProfile) {
+		t.Fatal("a mismatched count anywhere in the greeting must fail")
+	}
+	one := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationNone)
+	if !strings.Contains(bubaoProfileGreeting(one), "这台机器上只有") {
+		t.Fatalf("single greeting = %q", bubaoProfileGreeting(one))
+	}
+	oneCut := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationPageFull)
+	if strings.Contains(bubaoProfileGreeting(oneCut), "这台机器上只有") {
+		t.Fatalf("a truncated single project must not claim it is the only one: %q", bubaoProfileGreeting(oneCut))
+	}
+}
+
+func TestBubaoProfileGatingUserTagBeatsBookkeeping(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "甲", Path: "D:/a", Tags: []string{"周报", "manual_task"}},
+		{Name: "乙", Path: "D:/b", Tags: []string{"周报", "manual_task"}},
+	})
+	if profile.Focus != "周报" {
+		t.Fatalf("focus = %q, want the operator's own tag 周报", profile.Focus)
+	}
+	if len(profile.Threads) != 1 || profile.Threads[0] != "周报" {
+		t.Fatalf("threads = %v, want [周报]", profile.Threads)
+	}
+}
+
+func TestBubaoProfileGatingInternalUserTagFallsThroughToBookkeeping(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "甲", Path: "D:/a", Tags: []string{"coding_dev", "manual_task"}},
+		{Name: "乙", Path: "D:/b", Tags: []string{"coding_dev"}},
+	})
+	if profile.Focus != "写代码的活儿" {
+		t.Fatalf("focus = %q, want the bookkeeping phrase for coding_dev", profile.Focus)
+	}
+	if strings.Contains(profile.Focus, "coding_dev") {
+		t.Fatalf("focus leaked the internal marker: %q", profile.Focus)
+	}
+}
+
+func TestBubaoProfileGatingExtensionsDoNotEnterThreads(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "周报甲", Path: "D:/a", Tags: []string{"go"}, Artifacts: []string{"a.pdf"}},
+		{Name: "周报乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"b.pdf"}},
+	})
+	for _, thread := range profile.Threads {
+		if thread == "pdf" || thread == "周报" || strings.Contains(thread, "周报") {
+			t.Fatalf("threads = %v, shared names and extensions must stay out", profile.Threads)
+		}
+	}
+	if len(profile.Threads) != 1 || profile.Threads[0] != "go" {
+		t.Fatalf("threads = %v, want [go]", profile.Threads)
+	}
+}

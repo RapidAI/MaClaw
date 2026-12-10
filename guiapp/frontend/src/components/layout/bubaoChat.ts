@@ -23,8 +23,11 @@ import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
 import {
     bubaoProfileBriefingDay,
+    bubaoProfileLegacyPick,
     bubaoProfileTextVersionRank,
+    bubaoProfileUnionPaths,
     type BubaoProfileBriefing,
+    type BubaoProfileUseMark,
 } from "./bubaoProfile";
 
 /** 汇报气泡带着的那份报告。
@@ -502,8 +505,27 @@ function mergeBubaoBriefingSpent(
     const picked = (source.picked || "").trim();
     const nextPicked = picked && !target.picked ? source.picked : target.picked;
     const nextSkipped = source.skipped ? true : target.skipped;
-    if (nextPicked === target.picked && nextSkipped === target.skipped) return null;
-    return { ...target, picked: nextPicked, skipped: nextSkipped };
+    const nextFree = !!target.free_text_used || !!source.free_text_used;
+    const nextLegacy = bubaoProfileLegacyPick(target) || bubaoProfileLegacyPick(source);
+    const nextPaths = bubaoProfileUnionPaths(target.picked_paths, source.picked_paths);
+    const samePaths = bubaoProfileUnionPaths(target.picked_paths).join("\n") === nextPaths.join("\n");
+    if (
+        nextPicked === target.picked &&
+        nextSkipped === target.skipped &&
+        nextFree === !!target.free_text_used &&
+        nextLegacy === !!target.picked_legacy &&
+        samePaths
+    ) {
+        return null;
+    }
+    return {
+        ...target,
+        picked: nextPicked,
+        skipped: nextSkipped,
+        free_text_used: nextFree || undefined,
+        picked_legacy: nextLegacy || undefined,
+        picked_paths: nextPaths.length > 0 ? nextPaths : undefined,
+    };
 }
 
 /**
@@ -516,18 +538,30 @@ function bubaoBriefingWithSpent(
     base: BubaoProfileBriefing,
     ...spentFrom: (BubaoProfileBriefing | null | undefined)[]
 ): BubaoProfileBriefing {
-    let picked = "";
-    let skipped = false;
+    let picked = (base.picked || "").trim();
+    let skipped = !!base.skipped;
+    let free = !!base.free_text_used;
+    let legacy = bubaoProfileLegacyPick(base);
+    let paths = bubaoProfileUnionPaths(base.picked_paths);
     for (const other of spentFrom) {
         if (!other) continue;
         if (!picked) picked = (other.picked || "").trim();
         skipped = skipped || !!other.skipped;
+        free = free || !!other.free_text_used;
+        legacy = legacy || bubaoProfileLegacyPick(other);
+        paths = bubaoProfileUnionPaths(paths, other.picked_paths);
     }
     const next: BubaoProfileBriefing = { ...base };
     if (picked) next.picked = picked;
     else delete next.picked;
     if (skipped) next.skipped = true;
     else delete next.skipped;
+    if (free) next.free_text_used = true;
+    else delete next.free_text_used;
+    if (legacy) next.picked_legacy = true;
+    else delete next.picked_legacy;
+    if (paths.length > 0) next.picked_paths = paths;
+    else delete next.picked_paths;
     return next;
 }
 
@@ -806,15 +840,16 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
 
 /** 用户接下了卡上的一件事（或者跳过了）：就地改写这张卡，让它自己记着。
  * 改写落在存档里，重启之后这张卡还是「已经用过了」的样子。 */
-export function markBubaoBriefingUsed(
-    id: number,
-    patch: { picked?: string; skipped?: boolean },
-): boolean {
+export function markBubaoBriefingUsed(id: number, patch: BubaoProfileUseMark): boolean {
     const row = messages.find((item) => item.id === id) || archived.find((item) => item.id === id);
     if (!row?.briefing) return false;
     const briefing: BubaoProfileBriefing = { ...row.briefing };
     if (patch.picked !== undefined) briefing.picked = patch.picked;
     if (patch.skipped !== undefined) briefing.skipped = patch.skipped;
+    if (patch.free_text_used) briefing.free_text_used = true;
+    if (patch.picked_paths && patch.picked_paths.length > 0) {
+        briefing.picked_paths = bubaoProfileUnionPaths(briefing.picked_paths, patch.picked_paths);
+    }
     return updateBubaoChatMessage(id, "", { briefing });
 }
 

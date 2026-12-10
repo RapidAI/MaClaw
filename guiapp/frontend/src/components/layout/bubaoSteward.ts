@@ -4473,47 +4473,6 @@ export function bubaoConnectorMatches(text: string, connectors: readonly BubaoCo
 }
 
 /**
- * The line above the composer: what this machine can plug into.
- *
- * It stands there before the operator hands a job over, so "布宝能拿什么去
- * 接" is answered before the question. An empty list says so — silence would
- * read as "there is nothing here either way".
- */
-export function bubaoConnectorBarText(connectors: readonly BubaoConnector[], lang?: string): string {
-    // 同名的连接器只摆一次：端点型与本地型可能指的是同一个东西。
-    const names: string[] = [];
-    const seen = new Set<string>();
-    for (const connector of connectors || []) {
-        const name = String(connector?.name || "").trim();
-        if (!name) continue;
-        const key = name.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        names.push(name);
-    }
-    if (names.length === 0) {
-        return localizeText(
-            lang,
-            "No connector on this machine yet — Bubao does it with the general tools.",
-            "这台机器还没装连接器 —— 布宝只能用通用工具做。",
-            "這台機器還沒裝連接器 —— 布寶只能用通用工具做。",
-        );
-    }
-    const shown = names.slice(0, 3);
-    const more = names.length - shown.length;
-    const joined = shown.join(" · ");
-    const tail = more > 0
-        ? localizeText(lang, ` · +${more} more`, ` · 还有 ${more} 个`, ` · 還有 ${more} 個`)
-        : "";
-    return localizeText(
-        lang,
-        `Can plug in: ${joined}${tail}`,
-        `能接：${joined}${tail}`,
-        `能接：${joined}${tail}`,
-    );
-}
-
-/**
  * The sentence that names the connector for this job.
  *
  * It names the job too: 「I can use a connector」 is a template, 「京东价格这

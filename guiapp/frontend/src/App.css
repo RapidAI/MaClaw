@@ -32690,38 +32690,30 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 
 /* 这台机器能接什么：交待之前就摆在那儿的一行小字。
    空清单也要说一句 —— 沉默读起来像「有没有都一样」。 */
-.bubao-connectors {
-    display: block;
-    padding: 0 2px 4px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--theme-text-muted, #94a3b8);
-    font-size: 0.786em;
-    line-height: 1.4;
-}
-
-/* 这件活跑在哪个模型上：输入框上面的一行小条。没挑的时候写「跟随布宝设置」
-   —— 「拿不准就自动」是默认，不是每次都要人挑。 */
-.bubao-composer__model {
+/* 这件活跑在哪个模型上：底部动作条里的一粒小 chip（agent 输入区同位同形）。
+   没挑的时候写「跟随布宝设置」—— 「拿不准就自动」是默认，不是每次都要人挑。 */
+.bubao-model-anchor {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 2px 6px;
+    min-width: 0;
+    flex-shrink: 0;
 }
 .bubao-model-chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    max-width: 100%;
-    padding: 3px 8px;
+    gap: 5px;
+    height: 24px;
+    max-width: 200px;
+    padding: 2px 10px;
     border: 1px solid var(--theme-border-subtle, #e2e9f3);
     border-radius: 999px;
     background: var(--theme-surface, #fff);
     color: var(--theme-text-secondary, #5b6b80);
     font: inherit;
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -32733,11 +32725,14 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
-.bubao-model-chip svg { display: block; flex: 0 0 auto; }
-.bubao-model-chip__label {
+.bubao-model-chip svg {
+    display: block;
     flex: 0 0 auto;
-    color: var(--theme-text-muted, #94a3b8);
+    opacity: 0.75;
+    transition: transform 120ms ease;
 }
+/* 展开时箭头翻上来（agent chip 同款），状态由 aria-expanded 表达。 */
+.bubao-model-chip[aria-expanded='true'] svg { transform: rotate(180deg); }
 .bubao-model-chip__value {
     flex: 0 1 auto;
     min-width: 0;
@@ -32745,49 +32740,76 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-/* 挑开的面板：服务商 + 模型两个下拉。窄的时候自己换行。 */
+/* 挑开的弹层：portal 到 body 的 fixed 浮层（坐标由
+   computeProviderDropdownPos 内联给出、右缘对齐 chip），不吃输入卡片
+   overflow:hidden 的裁切。z-index 取 --z-surface-popover（与侧栏浮层
+   同一档）。内部是两列字段的表单：标签在上、选择器占满列宽 ——
+   横着塞四个控件会让「模型」标签孤悬右端、恢复默认吊在第二行。 */
 .bubao-model-pick {
+    z-index: var(--z-surface-popover, 1000);
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 8px;
-    padding: 6px 8px 8px;
-    margin-bottom: 2px;
+    flex-direction: column;
+    gap: 4px;
+    width: 320px;
+    max-width: min(420px, calc(100vw - 16px));
+    padding: 12px;
     border: 1px solid var(--theme-border-subtle, #e2e9f3);
-    border-radius: 10px;
-    background: var(--theme-surface-muted, #f4f7fb);
+    border-radius: 14px;
+    background: var(--theme-surface, #fff);
+    box-shadow: 0 12px 32px rgba(15, 35, 70, 0.18), 0 2px 6px rgba(15, 35, 70, 0.08);
+    overflow: auto;
+}
+.bubao-model-pick__fields {
+    display: flex;
+    gap: 10px;
+    min-width: 0;
+}
+.bubao-model-pick__field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1 1 0;
+    min-width: 0;
 }
 .bubao-model-pick__label {
-    flex: 0 0 auto;
+    padding-left: 2px;
     color: var(--theme-text-muted, #94a3b8);
-    font-size: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
 }
 .bubao-model-pick__select {
-    flex: 1 1 120px;
-    min-width: 0;
-    max-width: 100%;
-    padding: 3px 6px;
+    width: 100%;
+    height: 30px;
+    padding: 0 6px 0 9px;
     border: 1px solid var(--theme-border, #e6edf5);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--theme-surface, #fff);
     color: var(--theme-text-primary, #1a1a1a);
     font: inherit;
-    font-size: 12px;
+    font-size: 13px;
+    line-height: 1;
 }
-.bubao-model-pick__select:disabled { opacity: 0.5; }
+.bubao-model-pick__select:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-model-pick__select:disabled { opacity: 0.55; }
 .bubao-model-pick__reset {
-    margin-left: auto;
+    align-self: flex-end;
     border: 0;
     background: transparent;
-    color: var(--theme-primary, #2e75cb);
+    color: var(--theme-text-secondary, #5b6b80);
     font: inherit;
-    font-size: 12px;
+    font-size: 11px;
     cursor: pointer;
-    padding: 2px 6px;
-    border-radius: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    transition: background 120ms ease, color 120ms ease;
 }
 .bubao-model-pick__reset:hover {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent);
+    color: var(--theme-primary-strong, #1e6bc5);
 }
 
 .bubao-composer__actions {
@@ -32806,8 +32828,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     background: transparent;
 }
 /* 行宽放不下快捷键句子时（hintFits=false，JS 测量）：句子离场，右侧按钮簇
-   仍要贴边 —— 撑开任务交给橡皮擦的 auto 边距。 */
-.bubao-composer__actions--tight .bubao-composer__clear { margin-left: auto; }
+   仍要贴边 —— 撑开任务交给模型 chip 的 auto 边距，让它带着橡皮擦、发送
+   一起贴右（auto 给橡皮擦的话 chip 会被留在左边，跟语音按钮挤在一起）。 */
+.bubao-composer__actions--tight .bubao-model-anchor { margin-left: auto; }
+.bubao-composer__actions--tight .bubao-composer__clear { margin-left: 0; }
 .bubao-composer__tool,
 .bubao-composer__send {
     height: var(--mc-composer-control-height, 28px);
@@ -33139,11 +33163,28 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .bubao-board__section-title {
     margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     font-size: 0.786em;
     font-weight: 600;
     letter-spacing: 0.04em;
     line-height: 1.4;
     color: var(--theme-text-muted, #94a3b8);
+}
+/* The glyph in front of a section title: shape says what the section holds,
+   tint says how much attention it asks for (live blue / waiting amber /
+   everything else quiet slate). */
+.bubao-board__section-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-board__section-icon[data-section='running'] { color: var(--theme-primary, #2e75cb); }
+.bubao-board__section-icon[data-section='waiting'] { color: var(--theme-warning, #aa5d05); }
+.bubao-board__section-count {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.7;
 }
 /* A card: one task Bubao arranged, plus the rows recorded against it. */
 .bubao-card {
@@ -33160,8 +33201,12 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 0;
+    /* The hover wash breathes via padding and is mirrored by negative
+       margins, so the name keeps its alignment with the body below. */
+    padding: 4px 6px;
+    margin: -4px -6px;
     border: 0;
+    border-radius: var(--radius-md, 8px);
     background: transparent;
     color: inherit;
     /* Chromium UA styles <button> at 13.3333px; the em-sized children below
@@ -33169,11 +33214,24 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     font-size: inherit;
     text-align: left;
     cursor: pointer;
+    transition: background 120ms ease;
 }
+.bubao-card__head:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+/* The card's lead glyph: the section it sits in, restated at the card so a
+   folded card still announces its state. */
+.bubao-card__glyph {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-card__glyph[data-section='running'] { color: var(--theme-primary, #2e75cb); }
+.bubao-card__glyph[data-section='waiting'] { color: var(--theme-warning, #aa5d05); }
 .bubao-card__head:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 2px;
-    border-radius: var(--radius-sm, 6px);
 }
 .bubao-card__title {
     flex: 1 1 auto;
@@ -33399,17 +33457,21 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     .bubao-task__run { animation: none; }
     .bubao-card__dot { animation: none; }
 }
-/* The quiet dot in front of a row that is not running. */
-.bubao-task__dot {
+/* The lead glyph in front of a row that is not running: the tone tints a
+   status icon (amber alert / green check / red x / slate pause or clock),
+   so a settled record reads by shape before the right-edge pill. */
+.bubao-task__lead {
     flex: 0 0 auto;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--theme-text-muted, #94a3b8);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    color: var(--theme-text-muted, #94a3b8);
 }
-.bubao-task__dot[data-tone='attention'] { background: var(--theme-warning, #aa5d05); }
-.bubao-task__dot[data-tone='done'] { background: var(--theme-success, #11813a); }
-.bubao-task__dot[data-tone='cancelled'] { background: var(--theme-danger, #dc1f25); }
+.bubao-task__lead[data-tone='attention'] { color: var(--theme-warning, #aa5d05); }
+.bubao-task__lead[data-tone='done'] { color: var(--theme-success, #11813a); }
+.bubao-task__lead[data-tone='cancelled'] { color: var(--theme-danger, #dc1f25); }
 /* Board card rows carry the product and the model chip. A narrow card
    must not squeeze the name down to one glyph: the row wraps to a second
    line instead, and the relative time keeps its right edge. The record
@@ -33702,17 +33764,20 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     overflow-y: auto;
     overflow-x: hidden;
 }
-.bubao-board__section-count {
-    margin-left: 4px;
-    opacity: 0.7;
-}
 /* 任务记录行的三个动作：重命名、暂停、删除。它们是行的兄弟节点 —— 行本体
    是一个 button，里面不能再放 button —— 排在行右侧，图标按钮跟排期行
-   同一套。 */
+   同一套。平时收进行里（悬停/聚焦行时浮现）：三枚常驻图标把每行都变成
+   一排按钮，清单长的时候读不出任务名。 */
 .bubao-record__actions {
     flex: 0 0 auto;
     display: inline-flex;
     gap: 2px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.bubao-task-row:hover .bubao-record__actions,
+.bubao-task-row:focus-within .bubao-record__actions {
+    opacity: 1;
 }
 .bubao-record__btn {
     display: inline-flex;
@@ -33810,6 +33875,12 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex: 0 0 auto;
     display: inline-flex;
     gap: 2px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.bubao-sched:hover .bubao-sched__actions,
+.bubao-sched:focus-within .bubao-sched__actions {
+    opacity: 1;
 }
 .bubao-sched__btn {
     display: inline-flex;

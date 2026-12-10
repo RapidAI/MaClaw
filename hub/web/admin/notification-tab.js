@@ -43,8 +43,11 @@
       notifCreateTitle: 'Create Notification',
       notifSectionContent: 'Notification content',
       notifSectionLanguage: 'Language variants',
-      notifSectionDelivery: 'Delivery settings',
+      notifSectionAudience: 'Audience & category',
+      notifSectionDelivery: 'Delivery & schedule',
       notifSectionDisplay: 'Display & push',
+      notifFormDraftHint: 'Drafts are only saved, they are not pushed to users.',
+      notifPreviewEmpty: 'The rendered notification appears here as you type.',
       notifFormTitle: 'Title',
       notifFormTitlePlaceholder: 'Notification title (max 100 chars)',
       notifFormContent: 'Content (Markdown)',
@@ -194,6 +197,7 @@
       notifDetailTitle: 'Notification detail',
       notifDetailBack: 'Back to list',
       notifDetailContent: 'Content',
+      notifDetailSchedule: 'Schedule',
       notifDetailStats: 'Delivery statistics',
       notifStatTotal: 'Total pushed',
       notifStatRead: 'Read',
@@ -251,8 +255,11 @@
       notifCreateTitle: '\u521b\u5efa\u901a\u77e5',
       notifSectionContent: '\u901a\u77e5\u5185\u5bb9',
       notifSectionLanguage: '\u591a\u8bed\u8a00\u7248\u672c',
-      notifSectionDelivery: '\u6295\u653e\u8bbe\u7f6e',
+      notifSectionAudience: '\u53d7\u4f17\u4e0e\u5206\u7c7b',
+      notifSectionDelivery: '\u6295\u9001\u4e0e\u65f6\u95f4',
       notifSectionDisplay: '\u5c55\u793a\u4e0e\u63a8\u9001',
+      notifFormDraftHint: '\u8349\u7a3f\u53ea\u4fdd\u5b58\uff0c\u4e0d\u63a8\u9001\u7ed9\u7528\u6237\u3002',
+      notifPreviewEmpty: '\u8f93\u5165\u5185\u5bb9\u540e\uff0c\u8fd9\u91cc\u4f1a\u5b9e\u65f6\u9884\u89c8\u6700\u7ec8\u5c55\u793a\u6548\u679c\u3002',
       notifFormTitle: '\u6807\u9898',
       notifFormTitlePlaceholder: '\u901a\u77e5\u6807\u9898\uff08\u6700\u591a100\u5b57\u7b26\uff09',
       notifFormContent: '\u5185\u5bb9\uff08Markdown\uff09',
@@ -402,6 +409,7 @@
       notifDetailTitle: '\u901a\u77e5\u8be6\u60c5',
       notifDetailBack: '\u8fd4\u56de\u5217\u8868',
       notifDetailContent: '\u5185\u5bb9',
+      notifDetailSchedule: '\u53d1\u5e03\u5b89\u6392',
       notifDetailStats: '\u9001\u8fbe\u7edf\u8ba1',
       notifStatTotal: '\u603b\u63a8\u9001\u6570',
       notifStatRead: '\u5df2\u8bfb\u6570',
@@ -550,13 +558,14 @@
     notifState.paintLang = typeof currentLang === 'string' ? currentLang : 'en';
     notifState.detailEpoch += 1;
     notifState.createEpoch += 1;
-    const html = '<div class="notif-page-head"><div><h3>' + escapeHtml(tr('notifTabTitle')) + '</h3>'
-      + '<div class="desc">' + escapeHtml(tr('notifTabSubtitle')) + '</div></div></div>'
-      + '<div class="notif-toolbar">'
+    // The shell header (pageTitle/pageSubtitle) already names this tab; the
+    // panel starts straight at the toolbar so the title is never duplicated.
+    const html = '<div class="notif-toolbar">'
       + '<div class="notif-filters">' + buildStatusFilter() + buildCategoryFilter() + '</div>'
       + '<button class="btn-primary notif-create-button" type="button" onclick="notifShowCreate()">' + escapeHtml(tr('notifCreateNew')) + '</button></div>'
       + '<div id="notifList" class="notif-list" role="region" aria-live="polite" aria-atomic="false" aria-label="' + escapeHtml(tr('notifTabTitle')) + '">'
-      + '<div class="notif-empty">' + escapeHtml(tr('notifEmpty')) + '</div></div>';
+      + '<div class="notif-empty"><p>' + escapeHtml(tr('notifEmpty')) + '</p>'
+      + '<button class="notif-action primary" type="button" onclick="notifShowCreate()">' + escapeHtml(tr('notifCreateNew')) + '</button></div></div>';
     panel.innerHTML = html;
     loadNotifications();
   }
@@ -637,7 +646,8 @@
     const root = document.getElementById('notifList');
     if (!root) return;
     if (!notifState.items.length) {
-      root.innerHTML = '<div class="notif-empty">' + escapeHtml(tr('notifEmpty')) + '</div>';
+      root.innerHTML = '<div class="notif-empty"><p>' + escapeHtml(tr('notifEmpty')) + '</p>'
+        + '<button class="notif-action primary" type="button" onclick="notifShowCreate()">' + escapeHtml(tr('notifCreateNew')) + '</button></div>';
       notifRenderPager();
       return;
     }
@@ -1111,20 +1121,22 @@
     notifState.listEpoch += 1;
     notifState.detailEpoch += 1;
     const html = '<div class="notif-editor">'
-      + '<div class="notif-editor-header"><div><span class="notif-eyebrow">' + escapeHtml(tr('notifTabTitle')) + '</span>'
-      + '<h3>' + escapeHtml(tr('notifCreateTitle')) + '</h3></div>'
+      + '<div class="notif-editor-header"><div><h3>' + escapeHtml(tr('notifCreateTitle')) + '</h3></div>'
       + '<button class="notif-back-button" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
       + '<div class="notif-editor-layout">'
       + '<div class="notif-editor-primary">'
-      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">01</span><h4>' + escapeHtml(tr('notifSectionContent')) + '</h4></div>'
+      // Content: what the user reads.
+      + '<section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifSectionContent')) + '</h4></div>'
       + '<div class="notif-field"><label for="notifInputTitle">' + escapeHtml(tr('notifFormTitle')) + '</label>'
       + '<input id="notifInputTitle" maxlength="100" placeholder="' + escapeHtml(tr('notifFormTitlePlaceholder')) + '"></div>'
       + '<div class="notif-field"><label for="notifInputContent">' + escapeHtml(tr('notifFormContent')) + '</label>'
       + '<div class="notif-compose-grid"><div><textarea id="notifInputContent" class="notif-content-input" maxlength="2000" rows="8" aria-describedby="notifContentCharCount" placeholder="' + escapeHtml(tr('notifFormContentPlaceholder')) + '" oninput="notifUpdatePreview()"></textarea>'
       + '<div id="notifContentCharCount" class="notif-field-meta notif-char-count">' + tr('notifFormContentChars', { count: '0' }) + '</div></div>'
-      + '<div id="notifPreviewPane" class="notif-content-preview"><div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div></div></div></div>'
+      + '<div id="notifPreviewPane" class="notif-content-preview"><div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div>'
+      + '<div class="notif-preview-empty">' + escapeHtml(tr('notifPreviewEmpty')) + '</div></div></div></div>'
       + '</section>'
-      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">02</span><h4>' + escapeHtml(tr('notifSectionLanguage')) + '</h4></div>'
+      // Language: which translations to store alongside the original.
+      + '<section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifSectionLanguage')) + '</h4></div>'
       + '<div class="notif-localization-grid"><div class="notif-field"><label for="notifInputSourceLang">' + escapeHtml(tr('notifFormSourceLang')) + '</label>'
       + '<select id="notifInputSourceLang" onchange="notifSyncButtonPlaceholder()">' + notifSourceLangOptions() + '</select></div>'
       + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormTranslateTargets')) + '</span>'
@@ -1132,7 +1144,8 @@
       + '<div class="notif-field-meta">' + escapeHtml(tr('notifFormTranslateHint')) + '</div></section>'
       + '</div>'
       + '<aside class="notif-editor-secondary">'
-      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">03</span><h4>' + escapeHtml(tr('notifSectionDelivery')) + '</h4></div>'
+      // Audience & category: who receives it and how it is filed.
+      + '<section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifSectionAudience')) + '</h4></div>'
       + '<div class="notif-field-grid"><div class="notif-field"><label for="notifInputCategory">' + escapeHtml(tr('notifFormCategory')) + '</label>'
       + '<select id="notifInputCategory"><option value="system_announcement">' + escapeHtml(tr('notifCategorySystem')) + '</option>'
       + '<option value="feature_update">' + escapeHtml(tr('notifCategoryFeature')) + '</option><option value="security_alert">' + escapeHtml(tr('notifCategorySecurity')) + '</option>'
@@ -1143,27 +1156,31 @@
       + '<option value="user">' + escapeHtml(tr('notifAudienceUser')) + '</option></select></div></div>'
       + '<div id="notifAudienceIdsWrap" class="notif-field hidden"><label for="notifInputAudienceIds">' + escapeHtml(tr('notifFormAudienceIds')) + '</label>'
       + '<input id="notifInputAudienceIds" placeholder="id1, id2, ..." oninput="notifAudienceIdsChanged()"></div>'
+      + '</section>'
+      // Delivery & schedule: urgency and timing.
+      + '<section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifSectionDelivery')) + '</h4></div>'
       + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormPriority')) + '</span><div class="notif-segmented" role="group" aria-label="' + escapeHtml(tr('notifFormPriority')) + '">'
       + '<label><input type="radio" name="notifPriority" value="normal" checked><span>' + escapeHtml(tr('notifPriorityNormal')) + '</span></label>'
       + '<label><input type="radio" name="notifPriority" value="important"><span>' + escapeHtml(tr('notifPriorityImportant')) + '</span></label>'
       + '<label><input type="radio" name="notifPriority" value="urgent"><span>' + escapeHtml(tr('notifPriorityUrgent')) + '</span></label></div></div>'
-      + '<div id="notifImPushWrap" class="hidden"><label class="notif-switch-row"><input type="checkbox" id="notifInputImPush"><span>' + escapeHtml(tr('notifFormImPush')) + '</span></label></div>'
+      + '<div id="notifImPushWrap" class="notif-im-push hidden"><label class="notif-switch-row"><input type="checkbox" id="notifInputImPush"><span>' + escapeHtml(tr('notifFormImPush')) + '</span></label></div>'
       + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormPublishAt')) + '</span><div class="notif-segmented" role="group" aria-label="' + escapeHtml(tr('notifFormPublishAt')) + '">'
       + '<label><input type="radio" name="notifPublishMode" value="now" checked onchange="notifPublishModeChanged()"><span>' + escapeHtml(tr('notifFormPublishNow')) + '</span></label>'
       + '<label><input type="radio" name="notifPublishMode" value="scheduled" onchange="notifPublishModeChanged()"><span>' + escapeHtml(tr('notifFormPublishScheduled')) + '</span></label></div></div>'
       + '<div id="notifPublishAtWrap" class="notif-field hidden"><label for="notifInputPublishAt">' + escapeHtml(tr('notifFormPublishAt')) + '</label><input type="datetime-local" id="notifInputPublishAt"></div>'
       + '<div class="notif-field"><label for="notifInputExpireAt">' + escapeHtml(tr('notifFormExpireAt')) + '</label><input type="datetime-local" id="notifInputExpireAt"></div>'
       + '</section>'
-      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">04</span><h4>' + escapeHtml(tr('notifSectionDisplay')) + '</h4></div>'
+      // Display & push: the optional pinned banner.
+      + '<section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifSectionDisplay')) + '</h4></div>'
       + '<label class="notif-switch-row"><input type="checkbox" id="notifInputPinned" onchange="notifPinnedChanged()"><span>' + escapeHtml(tr('notifFormPinned')) + '</span></label>'
       + '<div id="notifPinnedExtras" class="notif-pinned-extras hidden">'
       + '<label class="notif-switch-row"><input type="checkbox" id="notifInputPinnedForever"><span>' + escapeHtml(tr('notifFormPinnedForever')) + '</span></label>'
       + notifScheduleFields('notifInputRepeat', 'notifInputCycle', 'notifInputLimit')
-      + '<div class="notif-field"><label for="notifInputGuiNav">' + escapeHtml(tr('notifFormGuiNav')) + '</label><div style="display:flex;gap:8px;align-items:center"><select id="notifInputGuiNav" style="flex:1;min-width:0" onchange="notifGuiNavChanged()">' + notifGuiNavOptions() + '</select><button type="button" id="notifTaskWizardEdit" style="display:none;white-space:nowrap" onclick="notifEditCreateTaskLink()">' + escapeHtml(tr('notifTaskWizardEdit')) + '</button></div></div>'
+      + '<div class="notif-field"><label for="notifInputGuiNav">' + escapeHtml(tr('notifFormGuiNav')) + '</label><div class="notif-nav-row"><select id="notifInputGuiNav" onchange="notifGuiNavChanged()">' + notifGuiNavOptions() + '</select><button type="button" id="notifTaskWizardEdit" class="notif-back-button" style="display:none;white-space:nowrap" onclick="notifEditCreateTaskLink()">' + escapeHtml(tr('notifTaskWizardEdit')) + '</button></div></div>'
       + '<div class="notif-field"><label for="notifInputLinkUrl">' + escapeHtml(tr('notifFormLink')) + '</label><input id="notifInputLinkUrl" maxlength="500" placeholder="' + escapeHtml(tr('notifFormLinkPlaceholder')) + '" oninput="notifGuiNavSyncFromLink()"></div>'
       + '<div class="notif-field"><label for="notifInputButtonText">' + escapeHtml(tr('notifFormButtonText')) + '</label><input id="notifInputButtonText" maxlength="20" placeholder="' + escapeHtml(notifDefaultButtonText(notifDefaultSourceLang())) + '"></div></div></section>'
       + '</aside></div>'
-      + '<div class="notif-form-actions"><span class="notif-form-note">' + escapeHtml(tr('notifTabSubtitle')) + '</span><div>'
+      + '<div class="notif-form-actions"><span class="notif-form-note">' + escapeHtml(tr('notifFormDraftHint')) + '</span><div>'
       + '<button id="notifSubmitDraft" class="notif-action" type="button" onclick="notifSubmitCreate(\'draft\')">' + escapeHtml(tr('notifFormSaveDraft')) + '</button>'
       + '<button id="notifSubmitPublish" class="notif-action primary" type="button" onclick="notifSubmitCreate(\'publish\')">' + escapeHtml(tr('notifFormPublish')) + '</button>'
       + '</div></div></div>';
@@ -1173,6 +1190,11 @@
       radio.addEventListener('change', global.notifPriorityChanged);
     });
     applyNotifCreateDraft(draft);
+    // A fresh form has no draft: applyNotifCreateDraft returns early, so the
+    // preview pane and the button-label placeholder would never get their
+    // first paint. Run both explicitly.
+    global.notifUpdatePreview();
+    global.notifSyncButtonPlaceholder();
     global.notifScheduleRepeatChanged();
     notifSetSubmitLocked(notifState.submitting);
   }
@@ -1196,8 +1218,7 @@
     const scheduleMeta = notifTimeMeta(data);
 
     const html = '<div class="notif-detail">'
-      + '<div class="notif-editor-header"><div><span class="notif-eyebrow">' + escapeHtml(tr('notifTabTitle')) + '</span>'
-      + '<h3>' + escapeHtml(tr('notifDetailTitle')) + '</h3></div>'
+      + '<div class="notif-editor-header"><div><h3>' + escapeHtml(tr('notifDetailTitle')) + '</h3></div>'
       + '<button class="notif-back-button" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
       + '<section class="notif-section notif-detail-summary"><div class="notif-row-badges">'
       + '<span class="badge ' + statusBadgeClass(data.status) + '">' + escapeHtml(statusLabel(data.status)) + '</span>'
@@ -1207,7 +1228,7 @@
       + (data.priority === 'important' ? '<span class="badge warn">' + escapeHtml(tr('notifBadgeImportant')) + '</span>' : '')
       + '</div><h2 class="notif-detail-title">' + escapeHtml(data.title || '') + '</h2>'
       + '<div class="notif-detail-meta"><span><b>' + escapeHtml(tr('notifCreatedAt')) + '</b>' + escapeHtml(formatTime(data.created_at)) + '</span>'
-      + (scheduleMeta ? '<span><b>' + escapeHtml(tr('notifFormPublishAt')) + '</b>' + escapeHtml(scheduleMeta) + '</span>' : '')
+      + (scheduleMeta ? '<span><b>' + escapeHtml(tr('notifDetailSchedule')) + '</b>' + escapeHtml(scheduleMeta) + '</span>' : '')
       + '</div></section>'
       + '<div class="notif-detail-layout"><section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifDetailContent')) + '</h4></div>'
       + '<div class="notif-detail-content">' + contentHtml + '</div>'
@@ -1388,7 +1409,10 @@
     if (!textarea) return;
     const content = textarea.value || '';
     if (preview) {
-      preview.innerHTML = '<div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div>' + simpleMarkdownRender(content);
+      preview.innerHTML = '<div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div>'
+        + (content
+          ? simpleMarkdownRender(content)
+          : '<div class="notif-preview-empty">' + escapeHtml(tr('notifPreviewEmpty')) + '</div>');
     }
     if (charCount) {
       charCount.textContent = tr('notifFormContentChars', { count: String(content.length) });

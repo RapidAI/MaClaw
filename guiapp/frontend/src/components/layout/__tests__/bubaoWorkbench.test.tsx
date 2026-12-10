@@ -82,6 +82,9 @@ const {
     listCloudAgentsMock,
     bubaoHideWindowMock,
     bubaoMaximizeToggleMock,
+    bubaoChatPersistEpoch,
+    loadBubaoChatStateMock,
+    saveBubaoChatStateMock,
 } = vi.hoisted(() => ({
     voiceHandlers: [] as Array<(text: string) => void>,
     voiceOptions: [] as unknown[],
@@ -129,6 +132,11 @@ const {
     listCloudAgentsMock: vi.fn(),
     bubaoHideWindowMock: vi.fn(),
     bubaoMaximizeToggleMock: vi.fn(),
+    // 存档水合是异步的。上一个用例还没落定的那次 Load 不能写进下一个用例：
+    // 代数对不上就永远不返回，hydrate 的 then 不会去改这一轮的消息。
+    bubaoChatPersistEpoch: { n: 0 },
+    loadBubaoChatStateMock: vi.fn(),
+    saveBubaoChatStateMock: vi.fn(),
     getMaclawLLMProvidersMock: vi.fn(),
     bubaoAnalyzeBoardIntentMock: vi.fn().mockResolvedValue({ used: false, facet: 'total', topic: '', negated: false }),
 }));
@@ -229,6 +237,16 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     FetchMaclawLLMProfileModels: vi.fn().mockResolvedValue([]),
     TestMaclawLLMProfile: vi.fn().mockResolvedValue(undefined),
     ListCloudAgents: (...args: unknown[]) => listCloudAgentsMock(...args),
+    // 水合要对着返回值调 .catch。vi.fn() 没装实现时返回 undefined，
+    // 宿主一挂载就崩。读不到存档按产品路径拒绝：hydrate 接住后内存照旧。
+    LoadBubaoChatState: () => {
+        const pending = loadBubaoChatStateMock();
+        if (pending != null && typeof (pending as { then?: unknown }).then === 'function') {
+            return pending;
+        }
+        return Promise.reject(new Error('no bubao chat archive'));
+    },
+    SaveBubaoChatState: (...args: unknown[]) => saveBubaoChatStateMock(...args),
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({
@@ -436,6 +454,21 @@ describe('布宝工作台', () => {
     beforeEach(() => {
         resetStewardForTests();
         // 聊天 store 是模块级状态（bubaoChat.ts），跨用例共享。
+        bubaoChatPersistEpoch.n += 1;
+        const chatEpoch = bubaoChatPersistEpoch.n;
+        loadBubaoChatStateMock.mockReset();
+        loadBubaoChatStateMock.mockImplementation(() => Promise.resolve({
+            messages: [],
+            archived: [],
+            spokenKeys: [],
+            cleared: false,
+            lastSeq: 0,
+        }).then((state) => {
+            if (chatEpoch !== bubaoChatPersistEpoch.n) return new Promise(() => {});
+            return state;
+        }));
+        saveBubaoChatStateMock.mockReset();
+        saveBubaoChatStateMock.mockResolvedValue(undefined);
         resetBubaoChatForTests();
         // 附件召回历史同样是模块级状态（bubaoInputHistory.ts）。
         resetBubaoInputHistoryForTests();
@@ -827,6 +860,29 @@ describe('布宝工作台', () => {
         const chip = await screen.findByTestId('bubao-task-model');
         expect(chip.textContent || '').toContain('deepseek-reasoner');
         expect(chip.getAttribute('data-fell-back')).toBeNull();
+    });
+
+    // 弹层的 Escape 归属：模型弹层开着时，Esc 只收弹层 —— 收盖监听让位，
+    // 不许一按 Esc 把整个工作台一起收掉。
+    it('Esc 只收模型弹层，不收盖子', async () => {
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-model-toggle'));
+        expect(screen.getByTestId('bubao-model-pick')).toBeTruthy();
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-model-pick')).toBeNull();
+        expect(screen.getByTestId('bubao-cover')).toBeTruthy();
+    });
+
+    it('点弹层外面收起模型弹层，面板自己不算外面', async () => {
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-model-toggle'));
+        expect(screen.getByTestId('bubao-model-pick')).toBeTruthy();
+        fireEvent.mouseDown(screen.getByTestId('bubao-model-provider'));
+        expect(screen.getByTestId('bubao-model-pick')).toBeTruthy();
+        fireEvent.mouseDown(screen.getByTestId('bubao-draft'));
+        expect(screen.queryByTestId('bubao-model-pick')).toBeNull();
     });
 
     it('挑的那个没赶上要说清楚', async () => {
@@ -3929,27 +3985,26 @@ describe('布宝工作台', () => {
     });
 
     describe('布宝能接什么', () => {
-        it('交待之前就摆出这台机器能接的连接器', async () => {
+        // 输入区保持干净：连接器清单不摆出来（装没装都不摆）——
+        // 连接器只在聊天里被点名时才提（下面两条钉住这个）。
+        it('输入区不摆连接器清单', async () => {
             bubaoConnectorsMock.mockResolvedValue([
                 { id: 'jd', name: '京东 MCP', source: 'market', health: 'healthy' },
                 { id: 'fs', name: '飞书连接器', source: 'local', health: 'healthy' },
             ]);
             renderDesk();
             await openWorkbench();
-            await waitFor(() => {
-                const bar = screen.getByTestId('bubao-connectors');
-                expect(bar.textContent).toContain('京东 MCP');
-                expect(bar.textContent).toContain('飞书连接器');
-            });
+            await waitFor(() => expect(bubaoConnectorsMock).toHaveBeenCalled());
+            expect(screen.queryByTestId('bubao-connectors')).toBeNull();
         });
 
-        it('一个都没装的时候直说没装', async () => {
+        it('一个都没装的时候输入区也不说这件事', async () => {
             bubaoConnectorsMock.mockResolvedValue([]);
             renderDesk();
             await openWorkbench();
-            await waitFor(() => {
-                expect(screen.getByTestId('bubao-connectors').textContent).toContain('还没装连接器');
-            });
+            await waitFor(() => expect(bubaoConnectorsMock).toHaveBeenCalled());
+            expect(screen.queryByTestId('bubao-connectors')).toBeNull();
+            expect(screen.queryByText('还没装连接器 —— 布宝只能用通用工具做。')).toBeNull();
         });
 
         it('用户点了名，布宝就把能接的那个点出来', async () => {
@@ -4033,6 +4088,12 @@ describe('布宝开机给的那张画像卡', () => {
         resetBubaoReturnTaskForTests();
         resetBubaoCoverForTests();
         resetBubaoMbotReportsForTests();
+        // 这组 describe 在「布宝工作台」外面，走不到那边给 Load 装的实现。
+        // 拒绝即「没有存档」：空对象落定会把测试刚写入的画像卡清掉。
+        loadBubaoChatStateMock.mockReset();
+        loadBubaoChatStateMock.mockRejectedValue(new Error('no bubao chat archive'));
+        saveBubaoChatStateMock.mockReset();
+        saveBubaoChatStateMock.mockResolvedValue(undefined);
         bubaoCreateTaskMock.mockReset();
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/weather', status: 'running', name: '画像建议' });
         bubaoComposeReplyMock.mockReset();
@@ -4112,6 +4173,43 @@ describe('布宝开机给的那张画像卡', () => {
             captured[EVENT_BUBAO_PROFILE_BRIEFING]?.({ ...profileBriefing() });
         });
         expect(getBubaoUnreadCount()).toBe(0);
+    });
+
+    it('自写落在最近活动的项目上，不是列表里的第一个', async () => {
+        renderDesk();
+        await openWorkbench();
+        const card = profileBriefing();
+        card.profile.projects = [
+            { name: '天气看板', path: 'D:/work/weather', last_activity: '2026-12-01T00:00:00Z' },
+            { name: '报表工具', path: 'D:/work/report', last_activity: '2026-12-09T00:00:00Z' },
+        ];
+        act(() => {
+            appendBubaoBriefingMessage(card);
+        });
+        const other = screen.getByTestId('bubao-profile-other');
+        fireEvent.change(other, { target: { value: '把说明补上' } });
+        fireEvent.keyDown(other, { key: 'Enter' });
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+        expect(bubaoCreateTaskMock.mock.calls[0][3]).toBe('D:/work/report');
+    });
+
+    it('自写目录今天已经接下过就拒绝，并且不消耗这一次', async () => {
+        renderDesk();
+        await openWorkbench();
+        const card = profileBriefing();
+        card.profile.projects = [
+            { name: '天气看板', path: 'D:/work/weather', last_activity: '2026-12-01T00:00:00Z' },
+            { name: '报表工具', path: 'D:/work/report', last_activity: '2026-12-09T00:00:00Z' },
+        ];
+        card.picked_paths = ['D:/work/report'];
+        act(() => {
+            appendBubaoBriefingMessage(card);
+        });
+        const other = screen.getByTestId('bubao-profile-other') as HTMLInputElement;
+        fireEvent.change(other, { target: { value: '再写一句' } });
+        fireEvent.keyDown(other, { key: 'Enter' });
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(other.disabled).toBe(false);
     });
 
     it('跳过的卡不再摆同样的选项', async () => {

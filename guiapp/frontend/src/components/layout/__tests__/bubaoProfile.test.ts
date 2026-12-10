@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
     bubaoProfileBriefingIsSpent,
+    bubaoProfileCardRetired,
+    bubaoProfileFreeTextOpen,
+    bubaoProfileNewestProject,
+    bubaoProfilePathTaken,
+    bubaoProfileProjectId,
     bubaoProfileProjectNames,
     bubaoProfileSummary,
+    bubaoProfileUnionPaths,
+    bubaoProfileUseDecision,
     normalizeBubaoProfileBriefing,
+    type BubaoProfileBriefing,
 } from "../bubaoProfile";
 
 // 布宝的用户画像卡（前端这一侧）。
@@ -82,5 +90,106 @@ describe("布宝的画像卡", () => {
     it("画像里的项目名字摆出来，供卡片说明依据", () => {
         const briefing = normalizeBubaoProfileBriefing(wire)!;
         expect(bubaoProfileProjectNames(briefing)).toEqual(["天气看板", "报表工具"]);
+    });
+
+    it("用过按目录记：点一条只锁这个目录，自写还在，同目录则拒绝", () => {
+        const briefing = normalizeBubaoProfileBriefing(wire)!;
+        briefing.profile.projects = [
+            { name: "天气看板", path: "D:/work/weather", last_activity: "2026-12-01T00:00:00Z" },
+            { name: "报表工具", path: "D:/work/report", last_activity: "2026-12-09T08:00:00Z" },
+        ];
+        briefing.suggestions = [
+            ...briefing.suggestions,
+            {
+                title: "给「报表工具」补一份 README",
+                why: "它还没写说明",
+                prompt: "在「报表工具」里整理一份 README。",
+                project_path: "D:/work/report",
+                project_name: "报表工具",
+            },
+        ];
+        const weather = briefing.suggestions[0];
+        const pick = bubaoProfileUseDecision(briefing, { kind: "suggestion", suggestion: weather });
+        expect(pick.send).toBe(true);
+        expect(pick.workingDir).toBe("D:/work/weather");
+        expect(pick.mark?.picked_paths).toEqual([bubaoProfileProjectId("D:/work/weather", "天气看板")]);
+        expect(pick.mark?.free_text_used).toBeUndefined();
+        const taken: BubaoProfileBriefing = {
+            ...briefing,
+            picked: pick.mark?.picked,
+            picked_paths: pick.mark?.picked_paths,
+        };
+        expect(bubaoProfileBriefingIsSpent(taken)).toBe(false);
+        expect(bubaoProfilePathTaken(taken, "d:/work/weather")).toBe(true);
+        expect(bubaoProfilePathTaken(taken, "D:/work/report")).toBe(false);
+        expect(bubaoProfileFreeTextOpen(taken)).toBe(true);
+        const again = bubaoProfileUseDecision(taken, { kind: "suggestion", suggestion: weather });
+        expect(again.send).toBe(false);
+        expect(again.mark).toBeUndefined();
+        const rewritten: BubaoProfileBriefing = {
+            ...taken,
+            suggestions: taken.suggestions.map((item) =>
+                item.project_path === "D:/work/weather" ? { ...item, title: "换成一句新标题" } : item,
+            ),
+        };
+        expect(bubaoProfilePathTaken(rewritten, "D:/work/weather")).toBe(true);
+        const newest = bubaoProfileNewestProject(briefing.profile.projects);
+        expect(newest?.path).toBe("D:/work/report");
+        const typed = bubaoProfileUseDecision(taken, { kind: "free_text", text: "把说明补上" });
+        expect(typed.send).toBe(true);
+        expect(typed.workingDir).toBe("D:/work/report");
+        expect(typed.mark?.free_text_used).toBe(true);
+        expect(typed.mark?.picked_paths).toBeUndefined();
+        const sameDir: BubaoProfileBriefing = {
+            ...briefing,
+            picked_paths: ["D:/work/report"],
+        };
+        const refused = bubaoProfileUseDecision(sameDir, { kind: "free_text", text: "再写一句" });
+        expect(refused.send).toBe(false);
+        expect(refused.mark).toBeUndefined();
+        expect(bubaoProfileFreeTextOpen(sameDir)).toBe(true);
+    });
+
+    it("跳过整张作废；旧的整卡已接下把编号和自写都锁上", () => {
+        const briefing = normalizeBubaoProfileBriefing(wire)!;
+        const skip = bubaoProfileUseDecision(briefing, { kind: "skip" });
+        expect(skip.send).toBe(false);
+        expect(skip.mark?.skipped).toBe(true);
+        const skipped = { ...briefing, skipped: true };
+        expect(bubaoProfileCardRetired(skipped)).toBe(true);
+        expect(bubaoProfileFreeTextOpen(skipped)).toBe(false);
+        expect(bubaoProfileUseDecision(skipped, { kind: "free_text", text: "还想写" }).send).toBe(false);
+        const legacy = { ...briefing, picked: "把「天气看板」的部署说明补齐" };
+        expect(bubaoProfileBriefingIsSpent(legacy)).toBe(true);
+        expect(bubaoProfilePathTaken(legacy, "D:/work/weather")).toBe(true);
+        expect(bubaoProfileFreeTextOpen(legacy)).toBe(false);
+    });
+
+    it("自写目录就是开场白那个最近活动的项目，空话不发也不标", () => {
+        const briefing = normalizeBubaoProfileBriefing({
+            ...wire,
+            greeting: "最近这些项目里，最近在动「报表工具」。",
+            profile: {
+                ...wire.profile,
+                truncation: "page_full",
+                projects: [
+                    { name: "天气看板", path: "D:/work/weather", last_activity: "2026-11-01T00:00:00Z" },
+                    { name: "报表工具", path: "D:/work/report", last_activity: "2026-12-09T00:00:00+08:00" },
+                ],
+            },
+        })!;
+        expect(briefing.greeting).toContain("最近这些");
+        expect(briefing.greeting).not.toContain("这台机器上有");
+        expect(briefing.profile.truncation).toBe("page_full");
+        const decision = bubaoProfileUseDecision(briefing, { kind: "free_text", text: "   " });
+        expect(decision.send).toBe(false);
+        expect(decision.mark).toBeUndefined();
+        const sent = bubaoProfileUseDecision(briefing, { kind: "free_text", text: "补一份说明" });
+        expect(sent.workingDir).toBe(bubaoProfileNewestProject(briefing.profile.projects)?.path);
+        expect(sent.workingDir).toBe("D:/work/report");
+    });
+
+    it("合并时目录名单取并集", () => {
+        expect(bubaoProfileUnionPaths(["D:/A"], ["d:/a", "D:/B"])).toEqual(["D:/A", "D:/B"]);
     });
 });

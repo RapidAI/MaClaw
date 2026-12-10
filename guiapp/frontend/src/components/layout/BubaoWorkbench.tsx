@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
 import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -35,7 +37,6 @@ import { BubaoTitlePet } from "./BubaoTitlePet";
 import {
     applyStewardRoute,
     applyStewardTaskStatus,
-    bubaoConnectorBarText,
     bubaoConnectorMatches,
     attachStewardMBotRun,
     attachStewardProjectPath,
@@ -137,7 +138,7 @@ import {
     markBubaoBriefingUsed,
 } from "./bubaoChat";
 import { BubaoProfileCard } from "./BubaoProfileCard";
-import type { BubaoProfileBriefing, BubaoProfileSuggestion } from "./bubaoProfile";
+import { bubaoProfileUseDecision, type BubaoProfileBriefing, type BubaoProfileSuggestion } from "./bubaoProfile";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
 import {
@@ -254,8 +255,8 @@ interface Props {
     /** The providers a task may run on. Empty = the picker offers nothing
      * and every task follows the assistant default. */
     taskProviders?: BubaoTaskModelOption[];
-    /** 这台机器能接的连接器。空 = 还没装 —— 工作台会直说，
-     * 不假装有，也不假装没有。 */
+    /** 这台机器能接的连接器：只喂聊天里的连接器提示（点名了才提）。
+     * 输入区不摆清单 —— 布宝的输入区要保持干净，配置不是它要说的事。 */
     connectors?: BubaoConnector[];
     /** 聊天字体设置：与 agent 轨迹同一份（12–24 的字号 + 会话字体）。
      * 整个工作台按字号缩放；聊天正文（气泡/历史/确认问句）再取会话字形。
@@ -341,6 +342,17 @@ export function BubaoWorkbench({
     const [modelPick, setModelPick] = useState<{ provider: string; model: string }>({ provider: "", model: "" });
     /** 模型选择器开没开。 */
     const [modelPickOpen, setModelPickOpen] = useState(false);
+    /** 弹层的 fixed 坐标（portal 到 body，锚在 chip 上）。 */
+    const [pickPos, setPickPos] = useState<ProviderDropdownPos | null>(null);
+    /** chip 外壳：点外面收起与 fixed 定位都靠它。 */
+    const modelAnchorRef = useRef<HTMLDivElement>(null);
+    /** portal 出去的面板：面板上的点击不算「点外面」。 */
+    const modelPanelRef = useRef<HTMLDivElement>(null);
+    /** 收盖 Esc 让位用的同步位（弹层开着 = Esc 先归弹层）。 */
+    const modelPickOpenRef = useRef(false);
+    useEffect(() => {
+        modelPickOpenRef.current = modelPickOpen;
+    }, [modelPickOpen]);
     /** The bubble that is waiting for its task key. */
     const lastUserBubbleRef = useRef(0);
     const draftRef = useRef<HTMLTextAreaElement>(null);
@@ -619,6 +631,90 @@ export function BubaoWorkbench({
         };
     }, [shortcutHint]);
 
+    // 弹层 portal 到 body：输入卡片 overflow:hidden，面板留在卡内会被上沿
+    // 裁掉 —— agent 与侧栏状态区的浮层都走 portal + fixed，这里同款。
+    // 坐标用侧栏那把尺子（computeProviderDropdownPos）：优先向上开、
+    // 贴边收拢、maxHeight 不许出视口；scroll/resize 时重算。
+    const pickRafRef = useRef<number | null>(null);
+    const updatePickPos = useCallback(() => {
+        const anchor = modelAnchorRef.current;
+        if (!anchor) return;
+        const measured = modelPanelRef.current?.offsetWidth;
+        const width = measured && measured > 0 ? measured : 320;
+        const rect = anchor.getBoundingClientRect();
+        const next = computeProviderDropdownPos(rect, {
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+            menuWidth: width,
+        });
+        // chip 在动作条的右端：右缘对齐读起来才是「从这个控件展开的」；
+        // 左对齐（通用下拉的规则）会让面板悬在半空、伸去压右侧的任务列。
+        next.left = clampDropdownLeft(rect.right - width, width, window.innerWidth);
+        setPickPos((prev) => (providerDropdownPosEqual(prev, next) ? prev : next));
+    }, []);
+    useLayoutEffect(() => {
+        if (!modelPickOpen) {
+            setPickPos(null);
+            return;
+        }
+        updatePickPos();
+        const raf = requestAnimationFrame(() => updatePickPos());
+        return () => cancelAnimationFrame(raf);
+        // 输入区的已知位移都会挪动 chip：打字（textarea 长高）、附件条、
+        // 快捷键句子进出场、补充条。开着的时候这些一变就重算，别让面板
+        // 钉在旧坐标上。
+    }, [modelPickOpen, updatePickPos, draft, attached.length, hintFits, supplementTarget]);
+    useEffect(() => {
+        if (!modelPickOpen) return;
+        const schedule = () => {
+            if (pickRafRef.current != null) return;
+            pickRafRef.current = requestAnimationFrame(() => {
+                pickRafRef.current = null;
+                updatePickPos();
+            });
+        };
+        window.addEventListener("resize", schedule);
+        window.addEventListener("scroll", schedule, true);
+        return () => {
+            window.removeEventListener("resize", schedule);
+            window.removeEventListener("scroll", schedule, true);
+            if (pickRafRef.current != null) {
+                cancelAnimationFrame(pickRafRef.current);
+                pickRafRef.current = null;
+            }
+        };
+    }, [modelPickOpen, updatePickPos]);
+    // 点外面收起（portal 面板自己不算外面）。Esc 的归属跟收盖监听同一张
+    // 让位表：确认框在顶上时 Esc 归确认框，历史召回让位给退出历史；
+    // modelPickOpenRef 压着收盖监听 —— 一按 Esc 只收弹层，不收盖子。
+    useEffect(() => {
+        if (!modelPickOpen) return;
+        const onPointerDown = (event: globalThis.MouseEvent) => {
+            const anchor = modelAnchorRef.current;
+            const panel = modelPanelRef.current;
+            if (!event.target || !(event.target instanceof Node)) return;
+            if (anchor?.contains(event.target) || panel?.contains(event.target)) return;
+            setModelPickOpen(false);
+        };
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            if (pendingRef.current || historyEscapeRef.current) return;
+            event.preventDefault();
+            setModelPickOpen(false);
+        };
+        document.addEventListener("mousedown", onPointerDown);
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("mousedown", onPointerDown);
+            document.removeEventListener("keydown", onKeyDown);
+        };
+    }, [modelPickOpen]);
+    // 确认卡一到（发送后宿主回了一张待确认的方案），浮着的弹层就是陈设
+    // —— 立刻收起，别让它悬在确认卡上面。
+    useEffect(() => {
+        if (pending) setModelPickOpen(false);
+    }, [pending]);
+
     // Agent composer growth (useResizableAssistantInput.resizeInput): the
     // field grows with its content — no manual resize handle. The CSS floor
     // (74px) and ceiling (220px) keep the box in the agent's proportions.
@@ -894,6 +990,9 @@ export function BubaoWorkbench({
                 return;
             }
             if (historyOpenRef.current) return;
+            // 模型弹层开着时让位：这一下 Esc 归弹层（它先注册先跑，收了
+            // 弹层；ref 要到下一帧才翻 false，正好压住这一次收盖）。
+            if (modelPickOpenRef.current) return;
             event.preventDefault();
             requestClose();
         };
@@ -1276,17 +1375,20 @@ export function BubaoWorkbench({
         briefing: BubaoProfileBriefing,
         suggestion: BubaoProfileSuggestion,
     ) {
-        const prompt = (suggestion.prompt || "").trim();
-        if (!prompt) return;
-        await sendText(prompt, false, {
+        const decision = bubaoProfileUseDecision(briefing, { kind: "suggestion", suggestion });
+        if (!decision.send) return;
+        await sendText(decision.prompt, false, {
             kind: "create_task",
-            workingDir: suggestion.project_path || "",
+            workingDir: decision.workingDir,
             local: true,
             // 卡片记「已经接下」的时刻 = 这一轮真的开出去了。sendText
             // 前面几道门（正忙着、上一句被问句吃掉、串空）都可能把这一轮
             // 退回来 —— 那时候卡片不能先记上「接下了」，否则活儿没开出来、
-            // 卡却灰了，用户再也点不动它。
-            onStart: () => { markBubaoBriefingUsed(briefingId, { picked: suggestion.title }); },
+            // 卡却灰了，用户再也点不动它。同目录拒绝发生在发送之前，这里
+            // 根本不会走到。
+            onStart: () => {
+                if (decision.mark) markBubaoBriefingUsed(briefingId, decision.mark);
+            },
         });
     }
 
@@ -1301,20 +1403,24 @@ export function BubaoWorkbench({
         briefing: BubaoProfileBriefing,
         text: string,
     ) {
-        const body = (text || "").trim();
-        if (!body) return;
-        const newest = (briefing.profile?.projects?.[0]?.path || "").trim();
-        await sendText(body, false, {
+        const decision = bubaoProfileUseDecision(briefing, { kind: "free_text", text });
+        // 自写目录已经是今天接下的目录：发出之前就拒绝。不消耗自写那一次，
+        // 也不再标一次编号。
+        if (!decision.send) return;
+        await sendText(decision.prompt, false, {
             kind: "create_task",
-            workingDir: newest,
+            workingDir: decision.workingDir,
             local: true,
-            onStart: () => { markBubaoBriefingUsed(briefingId, { picked: body }); },
+            onStart: () => {
+                if (decision.mark) markBubaoBriefingUsed(briefingId, decision.mark);
+            },
         });
     }
 
-    /** 用户跳过了这张卡：这张卡自己记着「已经用过」，不会再骗人。 */
-    function skipProfileBriefing(briefingId: number) {
-        markBubaoBriefingUsed(briefingId, { skipped: true });
+    /** 用户跳过了这张卡：整张作废，编号和自写都不再可用。 */
+    function skipProfileBriefing(briefingId: number, briefing: BubaoProfileBriefing) {
+        const decision = bubaoProfileUseDecision(briefing, { kind: "skip" });
+        if (decision.mark) markBubaoBriefingUsed(briefingId, decision.mark);
     }
 
     /**
@@ -2694,7 +2800,7 @@ export function BubaoWorkbench({
                                     lang={lang}
                                     onPick={(suggestion) => { void runProfileSuggestion(bubble.id, briefing, suggestion); }}
                                     onOther={(text) => { void runProfileOther(bubble.id, briefing, text); }}
-                                    onSkip={() => skipProfileBriefing(bubble.id)}
+                                    onSkip={() => skipProfileBriefing(bubble.id, briefing)}
                                 />
                             ) : bubble.report ? (
                                 <BubaoReportCard
@@ -2808,98 +2914,6 @@ export function BubaoWorkbench({
                                 </button>
                             </div>
                         )}
-                        {/* 这台机器能接什么：交待之前先摆在那儿，省得用户猜。 */}
-                        <div className="bubao-connectors" data-testid="bubao-connectors">
-                            {bubaoConnectorBarText(connectors, lang)}
-                        </div>
-                        {/* 这件活跑在哪个模型上：默认跟随布宝设置，也可以按这件活改。
-                            挑只对下一件活生效 —— 已经在跑的活不换模型。 */}
-                        <div className="bubao-composer__model">
-                            <button
-                                type="button"
-                                className="bubao-model-chip"
-                                data-testid="bubao-model-toggle"
-                                aria-expanded={modelPickOpen}
-                                aria-label={localizeText(
-                                    lang,
-                                    "Choose the model for the next task",
-                                    "给下一件活挑个模型",
-                                    "給下一件活挑個模型",
-                                )}
-                                title={localizeText(
-                                    lang,
-                                    modelPickLabel
-                                        ? `The next task runs on ${modelPickLabel}`
-                                        : "The next task follows the default model",
-                                    modelPickLabel
-                                        ? `下一件活跑在 ${modelPickLabel} 上`
-                                        : "下一件活跟随默认模型",
-                                    modelPickLabel
-                                        ? `下一件活跑在 ${modelPickLabel} 上`
-                                        : "下一件活跟隨預設模型",
-                                )}
-                                onClick={() => setModelPickOpen((open) => !open)}
-                            >
-                                <AssistantInputIcon name="brain" size={13} />
-                                <span className="bubao-model-chip__label">
-                                    {localizeText(lang, "Model", "模型", "模型")}
-                                </span>
-                                <span className="bubao-model-chip__value" data-testid="bubao-model-value">
-                                    {modelPickLabel || localizeText(
-                                        lang,
-                                        "Follow the default",
-                                        "跟随布宝设置",
-                                        "跟隨布寶設定",
-                                    )}
-                                </span>
-                            </button>
-                        </div>
-                        {modelPickOpen && (
-                            <div className="bubao-model-pick" data-testid="bubao-model-pick">
-                                <label className="bubao-model-pick__label" htmlFor="bubao-model-provider">
-                                    {localizeText(lang, "Provider", "服务商", "服務商")}
-                                </label>
-                                <select
-                                    id="bubao-model-provider"
-                                    className="bubao-model-pick__select"
-                                    data-testid="bubao-model-provider"
-                                    value={modelPick.provider}
-                                    onChange={(event) => pickModelProvider(event.target.value)}
-                                >
-                                    <option value="">
-                                        {localizeText(lang, "Follow the default", "跟随布宝设置", "跟隨布寶設定")}
-                                    </option>
-                                    {taskProviders.map((option) => (
-                                        <option key={option.name} value={option.name}>{option.name}</option>
-                                    ))}
-                                </select>
-                                <label className="bubao-model-pick__label" htmlFor="bubao-model-model">
-                                    {localizeText(lang, "Model", "模型", "模型")}
-                                </label>
-                                <select
-                                    id="bubao-model-model"
-                                    className="bubao-model-pick__select"
-                                    data-testid="bubao-model-model"
-                                    value={modelPick.model}
-                                    disabled={!modelPick.provider}
-                                    onChange={(event) => setModelPick((pick) => ({ ...pick, model: event.target.value }))}
-                                >
-                                    {modelPickModels.map((item) => (
-                                        <option key={item} value={item}>{item}</option>
-                                    ))}
-                                </select>
-                                {modelPick.provider && (
-                                    <button
-                                        type="button"
-                                        className="bubao-model-pick__reset"
-                                        data-testid="bubao-model-reset"
-                                        onClick={() => setModelPick({ provider: "", model: "" })}
-                                    >
-                                        {localizeText(lang, "Reset", "恢复默认", "恢復預設")}
-                                    </button>
-                                )}
-                            </div>
-                        )}
                         <textarea
                             ref={draftRef}
                             data-testid="bubao-draft"
@@ -2973,6 +2987,136 @@ export function BubaoWorkbench({
                             >
                                 <span data-bubao-hint-measure="true">{shortcutHint}</span>
                             </span>
+                            {/* 这件活跑在哪个模型上：底部动作条里的一粒小 chip，
+                                与 agent 输入区同位同形。没挑 = 跟随布宝设置；
+                                挑只对下一件活生效 —— 已经在跑的活不换模型。 */}
+                            <div className="bubao-model-anchor" ref={modelAnchorRef}>
+                                <button
+                                    type="button"
+                                    className="bubao-model-chip"
+                                    data-testid="bubao-model-toggle"
+                                    aria-expanded={modelPickOpen}
+                                    aria-haspopup="true"
+                                    aria-label={localizeText(
+                                        lang,
+                                        "Choose the model for the next task",
+                                        "给下一件活挑个模型",
+                                        "給下一件活挑個模型",
+                                    )}
+                                    title={localizeText(
+                                        lang,
+                                        modelPickLabel
+                                            ? `The next task runs on ${modelPickLabel}`
+                                            : "The next task follows the default model",
+                                        modelPickLabel
+                                            ? `下一件活跑在 ${modelPickLabel} 上`
+                                            : "下一件活跟随默认模型",
+                                        modelPickLabel
+                                            ? `下一件活跑在 ${modelPickLabel} 上`
+                                            : "下一件活跟隨預設模型",
+                                    )}
+                                    onClick={() => setModelPickOpen((open) => !open)}
+                                >
+                                    <span className="bubao-model-chip__value" data-testid="bubao-model-value">
+                                        {modelPickLabel || localizeText(
+                                            lang,
+                                            "Follow the default",
+                                            "跟随布宝设置",
+                                            "跟隨布寶設定",
+                                        )}
+                                    </span>
+                                    <svg
+                                        width="7"
+                                        height="7"
+                                        viewBox="0 0 8 8"
+                                        aria-hidden="true"
+                                        focusable="false"
+                                    >
+                                        <path d="M1 3l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                                    </svg>
+                                </button>
+                            </div>
+                            {modelPickOpen && createPortal(
+                                <div
+                                    ref={modelPanelRef}
+                                    className="bubao-model-pick"
+                                    data-testid="bubao-model-pick"
+                                    // 首帧布局还没量出坐标：先藏住，useLayoutEffect 会在
+                                    // 绘制前把 fixed 坐标钉上（侧栏状态区同款）。
+                                    style={pickPos ? {
+                                        position: "fixed",
+                                        left: pickPos.left,
+                                        top: pickPos.top == null ? "auto" : pickPos.top,
+                                        bottom: pickPos.bottom == null ? "auto" : pickPos.bottom,
+                                        maxHeight: pickPos.maxHeight,
+                                    } : {
+                                        position: "fixed",
+                                        left: 0,
+                                        top: 0,
+                                        visibility: "hidden",
+                                        pointerEvents: "none",
+                                    }}
+                                >
+                                    <div className="bubao-model-pick__fields">
+                                        <div className="bubao-model-pick__field">
+                                            <label className="bubao-model-pick__label" htmlFor="bubao-model-provider">
+                                                {localizeText(lang, "Provider", "服务商", "服務商")}
+                                            </label>
+                                            <select
+                                                id="bubao-model-provider"
+                                                className="bubao-model-pick__select"
+                                                data-testid="bubao-model-provider"
+                                                value={modelPick.provider}
+                                                onChange={(event) => pickModelProvider(event.target.value)}
+                                            >
+                                                <option value="">
+                                                    {localizeText(lang, "Follow the default", "跟随布宝设置", "跟隨布寶設定")}
+                                                </option>
+                                                {taskProviders.map((option) => (
+                                                    <option key={option.name} value={option.name}>{option.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div className="bubao-model-pick__field">
+                                            <label className="bubao-model-pick__label" htmlFor="bubao-model-model">
+                                                {localizeText(lang, "Model", "模型", "模型")}
+                                            </label>
+                                            <select
+                                                id="bubao-model-model"
+                                                className="bubao-model-pick__select"
+                                                data-testid="bubao-model-model"
+                                                value={modelPick.model}
+                                                disabled={!modelPick.provider}
+                                                onChange={(event) => setModelPick((pick) => ({ ...pick, model: event.target.value }))}
+                                            >
+                                                {/* 没挑服务商时给一句占位 —— 空白禁用框读起来像坏了。
+                                                    选了但那个服务商挂了模型列表是另一种话，别说反。 */}
+                                                {modelPickModels.length === 0 && (
+                                                    <option value="">
+                                                        {modelPick.provider
+                                                            ? localizeText(lang, "No models for this provider", "该服务商没有可用模型", "該服務商沒有可用模型")
+                                                            : localizeText(lang, "Pick a provider first", "先选服务商", "先選服務商")}
+                                                    </option>
+                                                )}
+                                                {modelPickModels.map((item) => (
+                                                    <option key={item} value={item}>{item}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    {modelPick.provider && (
+                                        <button
+                                            type="button"
+                                            className="bubao-model-pick__reset"
+                                            data-testid="bubao-model-reset"
+                                            onClick={() => setModelPick({ provider: "", model: "" })}
+                                        >
+                                            {localizeText(lang, "Reset to default", "恢复默认", "恢復預設")}
+                                        </button>
+                                    )}
+                                </div>,
+                                document.body,
+                            )}
                             <button
                                 type="button"
                                 className="bubao-composer__tool bubao-composer__tool--icon bubao-composer__clear"

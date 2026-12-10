@@ -134,8 +134,8 @@ describe('布宝工作台 board', () => {
         expect(cards[0].getAttribute('data-open')).toBe('true');
         const headings = Array.from(document.querySelectorAll('.bubao-board__section-title'))
             .map((node) => node.textContent || '');
-        // 板面自己的三段，加上完整的任务记录段。
-        expect(headings).toEqual(['进行中', '待处理', '任务记录 · 1']);
+        // 板面自己的三段（带张数），加上完整的任务记录段。
+        expect(headings).toEqual(['进行中 · 1', '待处理 · 1', '任务记录 · 1']);
         // 任务记录段列的是任务清单里的每一件事。
         const records = screen.getAllByTestId('bubao-record');
         expect(records.length).toBe(1);

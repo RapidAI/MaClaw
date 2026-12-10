@@ -226,6 +226,101 @@ const RunRing = () => (
     </svg>
 );
 
+/** Board glyphs sit on the same 24-grid / 2px-stroke vocabulary as
+ * AssistantInputIcon, so the panel reads as one icon family. */
+const boardGlyph = {
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+};
+
+type BoardGlyphProps = { size?: number; className?: string };
+
+const ActivityGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path {...boardGlyph} d="M22 12h-4l-3 9L9 3l-3 9H2" />
+    </svg>
+);
+const ClockGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle {...boardGlyph} cx="12" cy="12" r="9" />
+        <path {...boardGlyph} d="M12 7v5l3.5 2" />
+    </svg>
+);
+const CheckCircleGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle {...boardGlyph} cx="12" cy="12" r="9" />
+        <path {...boardGlyph} d="m8.4 12.2 2.4 2.4 4.8-4.8" />
+    </svg>
+);
+const XCircleGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle {...boardGlyph} cx="12" cy="12" r="9" />
+        <path {...boardGlyph} d="m9.6 9.6 4.8 4.8M14.4 9.6l-4.8 4.8" />
+    </svg>
+);
+const PauseCircleGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle {...boardGlyph} cx="12" cy="12" r="9" />
+        <path {...boardGlyph} d="M10.2 9.5v5M13.8 9.5v5" />
+    </svg>
+);
+const AlertTriangleGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path {...boardGlyph} d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+        <path {...boardGlyph} d="M12 9v4" />
+        <path {...boardGlyph} d="M12 17h.01" />
+    </svg>
+);
+const ListGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path {...boardGlyph} d="M9 6h12M9 12h12M9 18h12" />
+        <path {...boardGlyph} d="M4 6h.01M4 12h.01M4 18h.01" />
+    </svg>
+);
+const AlarmClockGlyph = ({ size = 13, className }: BoardGlyphProps) => (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle {...boardGlyph} cx="12" cy="13" r="7.5" />
+        <path {...boardGlyph} d="M12 9.5V13l2.5 1.5" />
+        <path {...boardGlyph} d="M5 3.5 3 5.5M19 3.5l2 2" />
+    </svg>
+);
+
+/** The lead glyph in front of a row: the status reads by shape as well as
+ * tone, before the pill at the row's right edge gets scanned. A running row
+ * keeps its spinning ring; every other tone gets a quiet status icon. */
+function StatusLead({ tone }: { tone: string }) {
+    if (tone === "running") return <RunRing />;
+    return (
+        <span className="bubao-task__lead" data-tone={tone} aria-hidden="true">
+            {tone === "attention" ? <AlertTriangleGlyph size={12} />
+                : tone === "cancelled" ? <XCircleGlyph size={12} />
+                : tone === "paused" ? <PauseCircleGlyph size={12} />
+                : tone === "done" || tone === "settle" ? <CheckCircleGlyph size={12} />
+                : <ClockGlyph size={12} />}
+        </span>
+    );
+}
+
+/** The section a card belongs to decides its head glyph, so a folded card
+ * still announces its state (live pulse / waiting clock / finished check). */
+function cardGlyph(section: BubaoBoardSection) {
+    if (section === "running") return <ActivityGlyph />;
+    if (section === "waiting") return <ClockGlyph />;
+    return <CheckCircleGlyph />;
+}
+
+/** 分区标题前的那枚小图标：形状先于文字说出这一段装的是什么。 */
+function sectionGlyph(key: BubaoBoardSection | "records" | "scheduled") {
+    if (key === "running") return <ActivityGlyph />;
+    if (key === "waiting") return <ClockGlyph />;
+    if (key === "settled") return <CheckCircleGlyph />;
+    if (key === "records") return <ListGlyph />;
+    return <AlarmClockGlyph />;
+}
+
 const NO_CATALOG: BubaoCatalogTask[] = [];
 
 /** 记录里的一件就是一个任务：点它就打开那个任务。
@@ -541,7 +636,7 @@ export function BubaoBoardPanel({
                         title={record.name}
                         onClick={() => onActivate(recordTask(record))}
                     >
-                        <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
+                        <StatusLead tone={tone} />
                         <span className="bubao-task__name">{record.name}</span>
                         <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
                         {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
@@ -625,9 +720,7 @@ export function BubaoBoardPanel({
                     data-minute={task.minute == null ? undefined : String(task.minute)}
                     onClick={() => onActivate(task)}
                 >
-                    {task.status === "进行中"
-                        ? <RunRing />
-                        : <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />}
+                    <StatusLead tone={tone} />
                     <span className="bubao-task__name">{task.name}</span>
                     {task.referenceFiles.length > 0 && (
                         <span
@@ -794,7 +887,7 @@ export function BubaoBoardPanel({
                 data-next={next || undefined}
                 data-busy={busy ? "true" : undefined}
             >
-                <span className="bubao-task__dot" data-tone={tone} aria-hidden="true" />
+                <StatusLead tone={tone} />
                 <span className="bubao-sched__name">{name}</span>
                 <span className="bubao-sched__when">{when}</span>
                 {next ? <span className="bubao-sched__next">{next}</span> : null}
@@ -829,6 +922,7 @@ export function BubaoBoardPanel({
 
     const renderCard = (card: BoardCard) => {
         const open = isOpen(card);
+        const section = cardSection(card);
         const timeLabel = stewardBoardTimeLabel(card.latestRecency, lang);
         const settled = card.children.filter((child) => stewardRowIsSettled(child.status));
         const active = card.children.filter((child) => !stewardRowIsSettled(child.status));
@@ -851,6 +945,7 @@ export function BubaoBoardPanel({
                 data-testid="bubao-card"
                 data-open={open ? "true" : "false"}
                 data-running={String(card.runningCount)}
+                data-section={section}
             >
                 <button
                     type="button"
@@ -863,6 +958,9 @@ export function BubaoBoardPanel({
                     ].filter(Boolean).join("\n")}
                     onClick={() => toggleCard(card)}
                 >
+                    <span className="bubao-card__glyph" data-section={section} aria-hidden="true">
+                        {cardGlyph(section)}
+                    </span>
                     <span className="bubao-card__title">
                         <span className="bubao-card__name">{card.title}</span>
                         <span className="bubao-card__count">· {card.children.length}</span>
@@ -953,7 +1051,13 @@ export function BubaoBoardPanel({
         if (list.length === 0) return null;
         return (
             <section className="bubao-board__section" data-section={key}>
-                <h3 className="bubao-board__section-title">{label}</h3>
+                <h3 className="bubao-board__section-title">
+                    <span className="bubao-board__section-icon" data-section={key} aria-hidden="true">
+                        {sectionGlyph(key)}
+                    </span>
+                    {label}
+                    <span className="bubao-board__section-count">{' · '}{list.length}</span>
+                </h3>
                 {list.map((card) => renderCard(card))}
             </section>
         );
@@ -1006,6 +1110,7 @@ export function BubaoBoardPanel({
                     data-testid="bubao-board-search-input"
                     aria-label={searchLabel}
                     placeholder={searchLabel}
+                    autoFocus
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                 />
@@ -1033,6 +1138,9 @@ export function BubaoBoardPanel({
             {visibleRecords.length > 0 && (
                 <section className="bubao-board__section" data-section="records" data-testid="bubao-records-section">
                     <h3 className="bubao-board__section-title">
+                        <span className="bubao-board__section-icon" data-section="records" aria-hidden="true">
+                            {sectionGlyph("records")}
+                        </span>
                         {recordTitle}
                         <span className="bubao-board__section-count">{' · '}{visibleRecords.length}</span>
                     </h3>
@@ -1043,7 +1151,13 @@ export function BubaoBoardPanel({
             )}
             {visibleSchedules.length > 0 && (
                 <section className="bubao-board__section" data-section="scheduled" data-testid="bubao-schedule-section">
-                    <h3 className="bubao-board__section-title">{scheduleTitle}</h3>
+                    <h3 className="bubao-board__section-title">
+                        <span className="bubao-board__section-icon" data-section="scheduled" aria-hidden="true">
+                            {sectionGlyph("scheduled")}
+                        </span>
+                        {scheduleTitle}
+                        <span className="bubao-board__section-count">{' · '}{visibleSchedules.length}</span>
+                    </h3>
                     <ul className="bubao-board__sched-list">
                         {visibleSchedules.map((row) => renderSchedule(row))}
                     </ul>

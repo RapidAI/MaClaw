@@ -285,28 +285,13 @@ function Preview() {
                     },
                     suggestions: [
                         {
-                            title: '把「报表工具」这类重复的活排成定时任务',
-                            why: '「go」在好几个项目里都出现过 —— 重复的那部分不用你天天做',
-                            prompt: '在「报表工具」这个项目里，把每次都要重做的那部分排成每天早上 8:30 自动做一次；做完把结果发给我。',
-                            project_path: 'D:/work/report',
-                            project_name: '报表工具',
-                            mode: 'coding_dev',
-                        },
-                        {
-                            title: '把「旧站点」交接掉：它冷了太久了',
-                            why: '「旧站点」很久没人动了，再不收就得从头看',
-                            prompt: '在「旧站点」这个项目里，把现在的状态跑通一次并写成一份交接说明：做到哪、还差什么、怎么接着做。',
-                            project_path: 'D:/work/legacy',
-                            project_name: '旧站点',
-                            mode: 'coding_dev',
-                        },
-                        {
-                            title: '给「天气看板」补一份说明，省下以后重读的时间',
-                            why: '「天气看板」已经做出东西了，但下一次接手还得从头翻',
-                            prompt: '在「天气看板」这个项目里，整理一份 README：这个项目是什么、怎么跑起来、目录怎么分、下一步做什么。',
+                            title: '把「天气看板」这类重复的活排成定时任务',
+                            why: '好几个项目里都在做go —— 「天气看板」就是其中一件，重复的那部分不用你天天做',
+                            prompt: '在「天气看板」这个项目里，整理手头的材料，补上缺的说明。每天早上 8:30，把我交待过的活汇总一次。',
                             project_path: 'D:/work/weather',
                             project_name: '天气看板',
                             mode: 'coding_dev',
+                            class: 'schedule',
                         },
                     ],
                 })

@@ -233,30 +233,32 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 // 内存（存档有热窗口与归档两段，每行还带着汇报 JSON）。按 key 精确找，
 // 也不受存档封顶的影响 —— 卡片被挤出归档，也不该忘记「已经接下」。
 //
-// 同一天的另一张卡也算数：项目变了 → 画面变了 → 重做了一张卡。今天已经
-// 接下过一件事，就别让用户再接第二件。
-func (a *App) loadBubaoChatBriefingSpentState(key string, day string) (picked string, skipped bool) {
+// 同一天的另一张卡也算数：项目变了 → 画面变了 → 重做了一张卡。带回的是
+// 目录名单；别的目录和还没写过的自写仍能接。没有目录名单、也没标过自写
+// 的旧整卡才整张作废。
+func (a *App) loadBubaoChatBriefingSpentState(key string, day string) bubaoProfileSpent {
 	key = strings.TrimSpace(key)
 	day = strings.TrimSpace(day)
+	spent := bubaoProfileSpent{Paths: map[string]bool{}}
 	if a == nil || key == "" {
-		return "", false
+		return spent
 	}
 	bubaoChatStateMu.Lock()
 	defer bubaoChatStateMu.Unlock()
 	db, err := a.bubaoChatStateDBLocked()
 	if err != nil {
-		return "", false
+		return spent
 	}
 	rows, err := db.Query(`SELECT briefing_json FROM bubao_chat_messages WHERE briefing_json IS NOT NULL AND briefing_json <> ''`)
 	if err != nil {
 		log.Printf("[bubao] chat state briefing lookup: %v", err)
-		return "", false
+		return spent
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
-			return picked, skipped
+			return spent
 		}
 		briefing := &BubaoProfileBriefing{}
 		if err := json.Unmarshal([]byte(raw), briefing); err != nil {
@@ -270,13 +272,31 @@ func (a *App) loadBubaoChatBriefingSpentState(key string, day string) (picked st
 			}
 		}
 		if trimmed := strings.TrimSpace(briefing.Picked); trimmed != "" {
-			picked = trimmed
+			spent.Picked = trimmed
+		}
+		// 旧卡只有整卡标题、没有目录名单：整张作废。自写那一次带
+		// free_text_used，不把还没点的编号一起锁上。
+		if trimmed := strings.TrimSpace(briefing.Picked); trimmed != "" && len(briefing.PickedPaths) == 0 && !briefing.FreeTextUsed {
+			spent.Legacy = true
+		}
+		if briefing.PickedLegacy {
+			spent.Legacy = true
+		}
+		for _, path := range briefing.PickedPaths {
+			path = strings.ToLower(strings.TrimSpace(path))
+			if path == "" {
+				continue
+			}
+			spent.Paths[path] = true
+		}
+		if briefing.FreeTextUsed {
+			spent.FreeText = true
 		}
 		if briefing.Skipped {
-			skipped = true
+			spent.Skipped = true
 		}
 	}
-	return picked, skipped
+	return spent
 }
 
 func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, error) {

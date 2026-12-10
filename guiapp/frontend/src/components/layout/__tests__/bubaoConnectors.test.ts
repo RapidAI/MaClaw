@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-    bubaoConnectorBarText,
     bubaoConnectorKeywords,
     bubaoConnectorMatches,
     normalizeBubaoConnectors,
@@ -8,7 +7,8 @@ import {
     type BubaoConnector,
 } from "../bubaoSteward";
 
-// 布宝能接什么：交待之前用户就该知道，装了什么、能不能用都要说清楚。
+// 布宝能接什么：连接器只在聊天里被点名时才提 —— 输入区不摆清单
+// （装没装都不摆，那是配置，不是布宝要说的事）。
 //
 // 这一层是纯函数：名字里点得出是哪个服务、用户的话命中了哪个、那一句
 // 怎么说 —— 都在这里说了算，不靠界面自己猜。
@@ -34,25 +34,6 @@ describe("布宝能接什么", () => {
         expect(bubaoConnectorMatches("写个飞书文档", [jd, feishu]).map((item) => item.name)).toEqual(["飞书连接器"]);
         expect(bubaoConnectorMatches("查一下天气", [jd, feishu])).toEqual([]);
         expect(bubaoConnectorMatches("查一下京东价格", [bare])).toEqual([]);
-    });
-
-    it("一个都没装的时候直说没装", () => {
-        expect(bubaoConnectorBarText([], "zh")).toContain("还没装连接器");
-    });
-
-    it("摆得下的那几个，后面还剩几个", () => {
-        const many: BubaoConnector[] = [
-            jd,
-            feishu,
-            bare,
-            { id: "4", name: "四号", source: "local", health: "healthy" },
-            { id: "5", name: "五号", source: "local", health: "healthy" },
-        ];
-        const text = bubaoConnectorBarText(many, "zh");
-        expect(text).toContain("能接：");
-        expect(text).toContain("京东 MCP");
-        expect(text).toContain("飞书连接器");
-        expect(text).toContain("还有 2 个");
     });
 
     it("那句话要点名那件事和那个连接器", () => {
