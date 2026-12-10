@@ -300,6 +300,11 @@ func runServer(ctx context.Context) error {
 	// so profile CRUD/rotation hot-refreshes cached per-user managers.
 	server.SetDatabaseProfileRuntime(executor, executor.DatabaseSecretResolver)
 	server.SetMailboxSecretDir(filepath.Join(dataRoot, "mailbox-secrets"), executor)
+	// The owner's team-wide mailbox grant is a snapshot of the person's
+	// login, so the runtime renews the stored login before its access
+	// token runs out. Without this the team's mail access stops after
+	// about an hour.
+	startMailboxSecretRefresh(ctx, filepath.Join(dataRoot, "mailbox-secrets"))
 	// The owner's team-wide forge grant lands here, so every bot of that
 	// owner can reuse the desktop's GitHub/GitLab login after a restart.
 	desktopForgeSecretDir = filepath.Join(dataRoot, "forge-secrets")

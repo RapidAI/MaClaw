@@ -79,6 +79,16 @@ function words(lang: string) {
             '{name} is no longer shared with the MBot team.',
             '已取消共享 {name}，MBot 团队不能再使用。',
             '已取消共享 {name}，MBot 團隊不能再使用。'),
+        forgeScopeLabel: L('Team repository scope', '团队可用仓库', '團隊可用倉庫'),
+        forgeScopeHint: L(
+            'Which repositories the whole team may work in. "*" allows every repository this login can see; name them as owner/name to allow only those. A bot can narrow inside this range, never widen it.',
+            '整个团队可以动哪些仓库。填 * 表示这个登录能看到的全部仓库；填 owner/name 表示只有这些仓库。Bot 只能在这个范围里收窄，不能自己放宽。',
+            '整個團隊可以動哪些倉庫。填 * 表示這個登入能看到的全部倉庫；填 owner/name 表示只有這些倉庫。Bot 只能在這個範圍裡收窄，不能自己放寬。'),
+        forgeScopeSave: L('Save scope', '保存范围', '儲存範圍'),
+        forgeScopeSaved: L(
+            '{name} scope saved.',
+            '{name} 的可用范围已保存。',
+            '{name} 的可用範圍已儲存。'),
         loading: L('Loading…', '加载中…', '載入中…'),
         close: L('Close', '关闭', '關閉'),
     };
@@ -105,6 +115,8 @@ type ForgePermissionRow = {
     login: string;
     connected: boolean;
     granted: boolean;
+    // repos is the repository range the person approved for the team.
+    repos?: string;
     updated_at?: string;
 };
 
@@ -154,6 +166,9 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     const [forgeNoticeTone, setForgeNoticeTone] = useState<'error' | 'ok'>('error');
     const [forgeBusyService, setForgeBusyService] = useState('');
     const forgeBusy = forgeBusyService !== '';
+    // The approved repository scope is typed per service and sent with the
+    // grant, so the person decides the range instead of the bot.
+    const [forgeScopes, setForgeScopes] = useState<Record<string, string>>({});
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy && !uploadBusy && !mailboxBusy && !forgeBusy });
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy && !uploadBusy && !mailboxBusy && !forgeBusy) onClose(); } });
 
@@ -198,7 +213,12 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     useEffect(() => {
         let live = true;
         BotForgePermissionList()
-            .then(rows => { if (live) setForgeRows((rows || []) as ForgePermissionRow[]); })
+            .then(rows => {
+                if (!live) return;
+                const list = (rows || []) as ForgePermissionRow[];
+                setForgeRows(list);
+                setForgeScopes(Object.fromEntries(list.map(row => [row.service, row.repos ?? '*'])));
+            })
             .catch((error: unknown) => {
                 if (live) setForgeNotice(error instanceof Error ? error.message : String(error));
             })
@@ -240,7 +260,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
         setForgeNoticeTone('error');
         setForgeBusyService(row.service);
         try {
-            const rows = await SetBotForgePermission(row.service, granted);
+            const rows = await SetBotForgePermission(row.service, granted, forgeScopes[row.service] ?? '*');
             setForgeRows((rows || []) as ForgePermissionRow[]);
             setForgeNoticeTone('ok');
             setForgeNotice((granted ? w.forgeGranted : w.forgeRevoked).replace('{name}', row.name));
@@ -251,8 +271,43 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
             // reached, so the switch has to show the state the hub really
             // has instead of the state from before the toggle.
             try {
-                const rows = await BotForgePermissionList();
-                setForgeRows((rows || []) as ForgePermissionRow[]);
+                const rows = (await BotForgePermissionList() || []) as ForgePermissionRow[];
+                setForgeRows(rows);
+                const saved = rows.find(item => item.service === row.service);
+                if (saved) {
+                    setForgeScopes(prev => ({ ...prev, [row.service]: saved.repos ?? '*' }));
+                }
+            } catch {
+                // The original failure is the one the person has to read.
+            }
+        } finally {
+            setForgeBusyService('');
+        }
+    };
+
+    const saveForgeScope = async (row: ForgePermissionRow) => {
+        setForgeNotice('');
+        setForgeNoticeTone('error');
+        setForgeBusyService(row.service);
+        try {
+            const rows = await SetBotForgePermission(row.service, true, forgeScopes[row.service] ?? '*');
+            setForgeRows((rows || []) as ForgePermissionRow[]);
+            setForgeNoticeTone('ok');
+            setForgeNotice(w.forgeScopeSaved.replace('{name}', row.name));
+        } catch (error) {
+            setForgeNoticeTone('error');
+            setForgeNotice(error instanceof Error ? error.message : String(error));
+            // The hub can have stored the scope before the runtime could be
+            // reached, so the page has to show the state the hub really has.
+            try {
+                const rows = (await BotForgePermissionList() || []) as ForgePermissionRow[];
+                setForgeRows(rows);
+                // The typed scope did not reach the hub, so the field goes
+                // back to what the hub really holds.
+                const saved = rows.find(item => item.service === row.service);
+                if (saved) {
+                    setForgeScopes(prev => ({ ...prev, [row.service]: saved.repos ?? '*' }));
+                }
             } catch {
                 // The original failure is the one the person has to read.
             }
@@ -382,28 +437,57 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                             {forgeRows.map(row => {
                                 const busyRow = forgeBusyService === row.service;
                                 const canGrant = row.connected;
+                                const scope = forgeScopes[row.service] ?? row.repos ?? '*';
                                 return (
-                                    <div className="bot-setting-row" key={row.service} data-testid={`bot-forge-${row.service}`}>
-                                        <div className="bot-setting-row__text">
-                                            <span className="bot-setting-row__title">{row.name}</span>
-                                            <p className="bot-setting-row__hint">
-                                                {row.connected
-                                                    ? `${row.login || row.name}${row.host ? ` · ${row.host}` : ''}`
-                                                    : `${w.forgeNotConnected} · ${w.forgeConnectHint}`}
-                                                {busyRow ? ` · ${w.loading}` : ''}
-                                            </p>
+                                    <div className="bot-forge-scope" key={row.service}>
+                                        <div className="bot-setting-row" data-testid={`bot-forge-${row.service}`}>
+                                            <div className="bot-setting-row__text">
+                                                <span className="bot-setting-row__title">{row.name}</span>
+                                                <p className="bot-setting-row__hint">
+                                                    {row.connected
+                                                        ? `${row.login || row.name}${row.host ? ` · ${row.host}` : ''}`
+                                                        : `${w.forgeNotConnected} · ${w.forgeConnectHint}`}
+                                                    {busyRow ? ` · ${w.loading}` : ''}
+                                                </p>
+                                            </div>
+                                            <label className="bot-switch">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={row.granted}
+                                                    disabled={forgeBusy || (!row.granted && !canGrant)}
+                                                    aria-label={`${w.forgeTitle}: ${row.name}`}
+                                                    data-testid={`bot-forge-grant-${row.service}`}
+                                                    onChange={e => { void flipForge(row, e.target.checked); }}
+                                                />
+                                                <span className="bot-switch__track" aria-hidden="true" />
+                                            </label>
                                         </div>
-                                        <label className="bot-switch">
-                                            <input
-                                                type="checkbox"
-                                                checked={row.granted}
-                                                disabled={forgeBusy || (!row.granted && !canGrant)}
-                                                aria-label={`${w.forgeTitle}: ${row.name}`}
-                                                data-testid={`bot-forge-grant-${row.service}`}
-                                                onChange={e => { void flipForge(row, e.target.checked); }}
-                                            />
-                                            <span className="bot-switch__track" aria-hidden="true" />
-                                        </label>
+                                        <div className="bot-setting-row bot-forge-scope__row">
+                                            <div className="bot-setting-row__text">
+                                                <span className="bot-setting-row__title">{w.forgeScopeLabel}</span>
+                                                <p className="bot-setting-row__hint">{w.forgeScopeHint}</p>
+                                            </div>
+                                            <div className="bot-forge-scope__control">
+                                                <input
+                                                    className="bot-forge-scope__input"
+                                                    type="text"
+                                                    value={scope}
+                                                    disabled={forgeBusy || !row.connected}
+                                                    aria-label={`${w.forgeScopeLabel}: ${row.name}`}
+                                                    data-testid={`bot-forge-scope-${row.service}`}
+                                                    onChange={e => { setForgeScopes(prev => ({ ...prev, [row.service]: e.target.value })); }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="btn-primary"
+                                                    data-testid={`bot-forge-scope-save-${row.service}`}
+                                                    disabled={forgeBusy || !row.connected || !row.granted}
+                                                    onClick={() => { void saveForgeScope(row); }}
+                                                >
+                                                    {w.forgeScopeSave}
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
                                 );
                             })}

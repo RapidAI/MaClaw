@@ -538,6 +538,29 @@ func OAuthSecretSuperseded(stored, rejected string) bool {
 	return okNext && okPrev && next != prev
 }
 
+// OAuthSecretExpiry reports when the access token inside a browser-login
+// secret runs out. ok is false when the secret is not a browser login, so a
+// caller can skip it without asking the provider anything.
+func OAuthSecretExpiry(secret string) (time.Time, bool) {
+	sec, ok := parseOAuthSecret(secret)
+	if !ok {
+		return time.Time{}, false
+	}
+	return sec.Expiry, true
+}
+
+// OAuthSecretExpired reports whether a browser login has to be renewed
+// before it is used again. A login without a deadline counts as expired:
+// it is renewed once and then carries a real one. A secret that is not a
+// browser login never expires here.
+func OAuthSecretExpired(secret string, now time.Time) bool {
+	sec, ok := parseOAuthSecret(secret)
+	if !ok {
+		return false
+	}
+	return oauthSecretExpired(sec, now)
+}
+
 // OAuthRefreshToken reports the long-lived token inside a browser-login secret.
 func OAuthRefreshToken(secret string) (string, bool) {
 	sec, ok := parseOAuthSecret(secret)
