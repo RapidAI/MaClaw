@@ -6403,6 +6403,28 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   `semantic_route_states.plan_json`（看这一轮到底授权了什么）+ `open_needs_json`
   （看意图分类判成了什么）；`[tool-call] fail name=…` 日志行给出被拒的工具名。
 
+## 平台运行时 SSE：一次回合一条流，写截止时间会杀掉它 (MaClawSrv)
+
+- **服务端的写截止时间是绝对的：120s，从读完请求头算起**（`main.go` 的
+  `WriteTimeout: 120 * time.Second`）。写活动帧**不会**重置它 —— Go 的
+  `WriteTimeout` 不是空闲超时。平台运行时整个回合就用一条 SSE 流回答
+  （`newPlatformSSEWriter`），所以回合干过 120s，下一帧写入就撞上已过期的
+  写截止时间：写失败 → Go 的 server 取消请求 context → 回合以 `cancelled`
+  收尾（`text_len=0`，一个字都没产出）→ 连接被关 → Hub 读到 `unexpected
+  EOF` → 前端显示"[系统提示] MaClawSrv 执行失败"。2026-12-10 现场：MaClaw
+  Help 那一轮跑了 2m0.03s 被掐断，Hub 侧记 `async runtime delivery failed ...
+  duration=2m0.33s: MaClawSrv runtime SSE read failed: unexpected EOF`；期间
+  30 个活动帧都正常到了前端，所以**不是**"流太安静被代理掐了"。
+- **长流必须自己改写写截止时间**：同步 `/messages` 早就有
+  `allowMessageResponseWrite`（`http.go`，预算 30 分钟），平台 SSE 这条路
+  漏了。现在 `newPlatformSSEWriter` 里也调它 —— **任何**跨代理、跨回合的
+  SSE 响应，都要在写第一帧之前改写写截止时间。
+- 回归测试：`MaClawSrv/platform_sse_write_deadline_test.go`
+  （`TestPlatformSSEWriterOutlivesServerWriteTimeout`：写超时 150ms 的服务
+  上睡 400ms 再写一帧，改写截止时间后这帧到得了；
+  `TestServerWriteTimeoutDropsTheLateFrameWithoutThePlatformWriter`：同样
+  的帧不经过平台 writer 就被截止时间砍掉，证明砍人的是截止时间本身）。
+
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
