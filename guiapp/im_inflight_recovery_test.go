@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -137,6 +138,80 @@ func TestBindSemanticContinuationKeepsExpertTaskWhenDirDiffers(t *testing.T) {
 		ProjectPath: corelib.EffectiveWorkspaceDir(),
 	}, filepath.Join(t.TempDir(), "homework")) {
 		t.Fatal("expert continuation dropped a checkpoint that still names the process default")
+	}
+}
+
+func TestBindSemanticContinuationReleasesFinishedRunMarker(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	project := t.TempDir()
+	userID := projectSessionOwnerID(project)
+	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+		SlotID:      "interrupted-1796914424070",
+		UserID:      userID,
+		ProjectPath: project,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "上一轮失败了",
+	})
+	ownerRun := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", project, ownerRun, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("seed marker: %v", err)
+	}
+	writer := "run-1796916985749881800-b9920293"
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); !errors.Is(err, agent.ErrInFlightCheckpointRunConflict) {
+		t.Fatalf("finished run did not still own the marker: %v", err)
+	}
+
+	h := &IMMessageHandler{memory: memory}
+	current := memory.GetUnfinishedSlot(userID)
+	h.bindSemanticContinuationSlot(userID, &current)
+	if current != nil {
+		t.Fatalf("continuation was not bound: %#v", current)
+	}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", project, writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("continuation checkpoint after bind: %v", err)
+	}
+}
+
+func TestSettleResumedUnfinishedTurnReleasesFinishedRunMarker(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	userID := "desktop-user:weather-pdf"
+	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+		SlotID:   "interrupted-1796914424070",
+		UserID:   userID,
+		Status:   agent.UnfinishedTaskSlotStatusResumed,
+		BoundAt:  time.Now(),
+		LastTask: "上一轮失败了",
+		Source:   agent.UnfinishedTaskSlotSourceInFlightRecovery,
+	})
+	ownerRun := "run-1796914426283807800-26b39864"
+	history := []agent.ConversationEntry{{Role: "user", Content: "上一轮失败了"}}
+	if err := memory.PersistInFlightCheckpoint(userID, history, "上一轮失败了", "", ownerRun, agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("seed marker: %v", err)
+	}
+
+	h := &IMMessageHandler{memory: memory}
+	h.settleResumedUnfinishedSlot(userID, nil, &IMAgentResponse{Error: "required_effect_unsettled", HardExit: true})
+	slot := memory.GetUnfinishedSlot(userID)
+	if slot == nil || slot.Status != agent.UnfinishedTaskSlotStatusInterrupted {
+		t.Fatalf("slot after unfinished turn: %#v", slot)
+	}
+	writer := "run-1796916985749881800-b9920293"
+	if err := memory.PersistInFlightCheckpoint(userID, history, "继续", "", writer, agent.InFlightCheckpoint{
+		Sequence: 1, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatalf("next turn checkpoint after the unfinished continuation: %v", err)
 	}
 }
 

@@ -2080,6 +2080,55 @@ func TestPersistInFlightCheckpointDoesNotOverwriteNewerRun(t *testing.T) {
 	}
 }
 
+func TestReleaseFinishedRunMarkerDropsNonSendCheckpoint(t *testing.T) {
+	cm := NewConversationMemory()
+	defer cm.Stop()
+
+	owner := "run-1796914426283807800-26b39864"
+	writer := "run-1796916985749881800-b9920293"
+	if err := cm.PersistInFlightCheckpoint(
+		"user",
+		[]ConversationEntry{{Role: "user", Content: "上一轮失败了"}},
+		"上一轮失败了", "/project", owner,
+		InFlightCheckpoint{Sequence: 4, LastToolName: "tools_search", SideEffectState: "none"},
+	); err != nil {
+		t.Fatalf("seed marker: %v", err)
+	}
+	if !cm.ReleaseFinishedRunMarker("user") {
+		t.Fatal("a finished non-send checkpoint must be releasable")
+	}
+	if err := cm.PersistInFlightCheckpoint(
+		"user",
+		[]ConversationEntry{{Role: "user", Content: "继续把定时任务做完"}},
+		"继续把定时任务做完", "/project", writer,
+		InFlightCheckpoint{Sequence: 1, LastToolName: "tools_search", SideEffectState: "none"},
+	); err != nil {
+		t.Fatalf("later turn checkpoint after release: %v", err)
+	}
+}
+
+func TestReleaseFinishedRunMarkerKeepsUncertainSend(t *testing.T) {
+	cm := NewConversationMemory()
+	defer cm.Stop()
+
+	owner := "run-1796914426283807800-26b39864"
+	if err := cm.PersistInFlightCheckpoint(
+		"user",
+		[]ConversationEntry{{Role: "user", Content: "把报告发出去"}},
+		"把报告发出去", "/project", owner,
+		InFlightCheckpoint{Sequence: 2, LastToolName: "mailbox_send", SideEffectState: "external_uncertain"},
+	); err != nil {
+		t.Fatalf("seed marker: %v", err)
+	}
+	if cm.ReleaseFinishedRunMarker("user") {
+		t.Fatal("an uncertain send marker must stay")
+	}
+	task, _ := cm.ConsumeInFlightTask("user")
+	if task != "把报告发出去" {
+		t.Fatalf("send marker was dropped: %q", task)
+	}
+}
+
 func TestPersistInFlightCheckpointRequiresRunID(t *testing.T) {
 	cm := NewConversationMemory()
 	defer cm.Stop()

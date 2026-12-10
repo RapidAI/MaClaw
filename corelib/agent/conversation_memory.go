@@ -3404,6 +3404,37 @@ func inFlightRunScopeKey(runID string) string {
 	return "in_flight_run:" + runID
 }
 
+// ReleaseFinishedRunMarker drops a checkpoint marker left by a run that has
+// already returned. The unfinished slot is the recovery record. Keeping the
+// marker owned by that run makes the next turn's first tool checkpoint fail
+// with ErrInFlightCheckpointRunConflict before any tool runs. An uncertain
+// external send stays: that evidence is what the next message must not replay.
+func (cm *ConversationMemory) ReleaseFinishedRunMarker(userID string) bool {
+	if cm == nil {
+		return false
+	}
+	released := false
+	cm.checkpointLockedMutation(func() {
+		sh := cm.metadataShard(userID)
+		sh.mu.Lock()
+		s := sh.sessions[userID]
+		if s == nil || strings.TrimSpace(s.inFlightTask) == "" {
+			sh.mu.Unlock()
+			return
+		}
+		if s.inFlightMailboxUncertainDropped || ExternalSendCheckpointEvidence(s.inFlightLastTool, s.inFlightSideEffect) {
+			sh.mu.Unlock()
+			return
+		}
+		clearInFlightFields(s)
+		s.lastAccess = time.Now()
+		sh.mu.Unlock()
+		cm.markSessionDirty(userID)
+		released = true
+	})
+	return released
+}
+
 // InFlightRecovery is the checkpoint evidence cleared together with the
 // in-flight marker. It carries no tool arguments or result payload.
 type InFlightRecovery struct {

@@ -255,6 +255,14 @@ func (h *IMMessageHandler) settleResumedUnfinishedSlot(userID string, loopCtx *L
 	slot.Status = agent.UnfinishedTaskSlotStatusInterrupted
 	h.memory.UpsertUnfinishedSlot(userID, slot)
 	h.memory.ClearActiveSlot(userID)
+	// The slot is the recovery record. The run that just returned must not
+	// keep owning the checkpoint: the next continuation binds this slot and
+	// then cannot write its first tool checkpoint (run conflict →
+	// recovery_checkpoint_failed). An uncertain external send stays on the
+	// marker so that send is not replayed.
+	if h.memory.ReleaseFinishedRunMarker(userID) {
+		log.Printf("[InFlightTask] released finished run marker after unfinished continuation user=%s slot=%s", userID, slot.SlotID)
+	}
 	log.Printf("[UnfinishedSlot] reopened resumed slot after unfinished turn user=%s slot=%s", userID, slot.SlotID)
 }
 
