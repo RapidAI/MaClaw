@@ -26,6 +26,11 @@ type forgeSecretFile struct {
 	// PRIVATE-TOKEN header instead, so the header style travels with the
 	// credential.
 	GitLabBearer bool `json:"gitlab_bearer,omitempty"`
+	// Repos is the repository scope the person approved for the whole
+	// team. It lives with the owner's credential, which no bot can write,
+	// so a bot cannot widen its own range. An empty list approves every
+	// repository this credential can see.
+	Repos []string `json:"repos,omitempty"`
 }
 
 // forgeSecretSegment reports whether value can be one path segment. The
@@ -86,6 +91,14 @@ func writeDesktopForgeSecret(tenant, user, service string, sync botforge.SyncReq
 	if !botforge.ValidService(service) || token == "" {
 		return os.ErrInvalid
 	}
+	// The runtime is where the scope is enforced, so it checks the scope
+	// itself: a list that drops every entry would otherwise be stored as
+	// "the whole login" and quietly widen the team.
+	for _, repo := range sync.Repos {
+		if !botforge.ValidRepoScope(repo) {
+			return os.ErrInvalid
+		}
+	}
 	path, err := desktopForgeSecretPath(tenant, user, service)
 	if err != nil {
 		return err
@@ -95,6 +108,7 @@ func writeDesktopForgeSecret(tenant, user, service string, sync botforge.SyncReq
 		Host:         strings.TrimSpace(sync.Host),
 		Token:        token,
 		GitLabBearer: sync.GitLabBearer,
+		Repos:        botforge.NormalizeRepos(sync.Repos),
 	})
 	if err != nil {
 		return err
@@ -135,6 +149,19 @@ func readDesktopForgeSecret(tenant, user, service string) (forgeSecretFile, bool
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
+		return forgeSecretFile{}, false
+	}
+	file, ok := parseForgeSecretFile(raw)
+	if !ok {
+		return forgeSecretFile{}, false
+	}
+	return file, true
+}
+
+// parseForgeSecretFile reads one stored credential. A file that cannot be
+// parsed is not a usable credential.
+func parseForgeSecretFile(raw []byte) (forgeSecretFile, bool) {
+	if len(raw) == 0 {
 		return forgeSecretFile{}, false
 	}
 	var file forgeSecretFile

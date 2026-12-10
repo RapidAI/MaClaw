@@ -2346,6 +2346,10 @@ export function GetPetPackStateFrameDataURL(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetPetPackStateFrameDataURL'](arg1, arg2, arg3);
 }
 
+export function GetPetPackPreviewReel(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetPetPackPreviewReel'](arg1, arg2, arg3);
+}
+
 export function GetPetCompanionTranscript() {
   return window['go']['main']['App']['GetPetCompanionTranscript']();
 }
@@ -5615,8 +5619,8 @@ export function BotForgePermissionList() {
   return window['go']['main']['App']['BotForgePermissionList']();
 }
 
-export function SetBotForgePermission(arg1, arg2) {
-  return window['go']['main']['App']['SetBotForgePermission'](arg1, arg2);
+export function SetBotForgePermission(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetBotForgePermission'](arg1, arg2, arg3);
 }
 
 export function SetBotControlMode(arg1) {

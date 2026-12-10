@@ -443,6 +443,111 @@ func mailboxFileResolver(dir, tenant, user string) mailbox.SecretResolver {
 // writeMailboxSecretFile is replaced in tests that fail one side of a pair.
 var writeMailboxSecretFile = os.WriteFile
 
+// mailboxRefreshSecret renews one browser login. Tests replace it so the
+// store walk can be checked without asking a provider for a token.
+var mailboxRefreshSecret = mailbox.MaterializeForAccess
+
+// RefreshExpiredMailboxSecrets renews every browser login in the mailbox
+// secret store whose access token has run out, and writes the replacement
+// back to both sides of the account. A team-wide mailbox grant is a
+// snapshot of the person's login, so without this the team's mail access
+// stops when the access token expires. It reports how many secrets were
+// renewed.
+func RefreshExpiredMailboxSecrets(ctx context.Context, dir string, now time.Time) (int, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return 0, nil
+	}
+	tenants, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	renewed := 0
+	// One login that cannot be renewed must not stop the others: a revoked
+	// account would otherwise keep every other mailbox from being renewed.
+	var failures []error
+	for _, tenant := range tenants {
+		if !tenant.IsDir() {
+			continue
+		}
+		users, err := os.ReadDir(filepath.Join(dir, tenant.Name()))
+		if err != nil {
+			continue
+		}
+		for _, user := range users {
+			if !user.IsDir() {
+				continue
+			}
+			accounts, err := os.ReadDir(filepath.Join(dir, tenant.Name(), user.Name()))
+			if err != nil {
+				continue
+			}
+			for _, account := range accounts {
+				if !account.IsDir() {
+					continue
+				}
+				for _, side := range []string{mailbox.SideInbound, mailbox.SideOutbound} {
+					ok, err := refreshMailboxSecretFile(ctx, dir, tenant.Name(), user.Name(), account.Name(), side, now)
+					if err != nil {
+						failures = append(failures, err)
+						continue
+					}
+					if ok {
+						renewed++
+					}
+				}
+			}
+		}
+	}
+	return renewed, errors.Join(failures...)
+}
+
+// refreshMailboxSecretFile renews one stored browser login and writes the
+// replacement back to both sides of the account. A login that is still
+// valid is left alone, and a password login is not a browser login at all.
+func refreshMailboxSecretFile(ctx context.Context, dir, tenant, user, id, side string, now time.Time) (bool, error) {
+	ref := mailbox.SecretRef(id, side)
+	path, err := mailboxSecretPath(dir, tenant, user, ref)
+	if err != nil {
+		return false, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	secret := string(raw)
+	if !mailbox.OAuthSecretExpired(secret, now) {
+		return false, nil
+	}
+	readLatest := func() (string, error) {
+		next, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return "", rerr
+		}
+		return string(next), nil
+	}
+	current, updated, err := mailboxRefreshSecret(ctx, secret, readLatest, now)
+	if err != nil {
+		return false, fmt.Errorf("mailbox %s/%s: %w", id, side, err)
+	}
+	// A login saved while this renewal was in flight keeps its own token:
+	// writing the older renewal over it would lock the account out.
+	current, updated = mailbox.ClaimOAuthUpdate(ctx, secret, current, updated, readLatest, now)
+	if strings.TrimSpace(updated) == "" {
+		return false, nil
+	}
+	if err := persistRenewedMailboxSide(dir, tenant, user, id, side, secret, updated); err != nil {
+		return false, fmt.Errorf("mailbox %s/%s: %w", id, side, err)
+	}
+	return true, nil
+}
+
 // persistRefreshedMailboxSecret writes the rotated token to both sides.
 // A Microsoft refresh token used twice invalidates the newer one, so a
 // failure restores every side already replaced.
@@ -464,6 +569,35 @@ func persistRefreshedMailboxSecret(dir, tenant, user, ref, updated string) error
 			}
 		}
 	}
+	return writeMailboxSecretFiles(paths, updated)
+}
+
+// persistRenewedMailboxSide writes a renewed login back to the side it was
+// read from. The other side is only updated when it holds the same login: a
+// receive-only account must not grow a second credential, and an account
+// whose other side holds a different secret must not lose it.
+func persistRenewedMailboxSide(dir, tenant, user, id, side, previous, updated string) error {
+	path, err := mailboxSecretPath(dir, tenant, user, mailbox.SecretRef(id, side))
+	if err != nil {
+		return err
+	}
+	paths := []string{path}
+	other := mailbox.SideOutbound
+	if side == mailbox.SideOutbound {
+		other = mailbox.SideInbound
+	}
+	if otherPath, oerr := mailboxSecretPath(dir, tenant, user, mailbox.SecretRef(id, other)); oerr == nil && otherPath != path {
+		raw, rerr := os.ReadFile(otherPath)
+		if rerr == nil && strings.TrimSpace(string(raw)) == strings.TrimSpace(previous) {
+			paths = append(paths, otherPath)
+		}
+	}
+	return writeMailboxSecretFiles(paths, updated)
+}
+
+// writeMailboxSecretFiles writes one secret to several files and restores
+// the ones already replaced when a write fails.
+func writeMailboxSecretFiles(paths []string, updated string) error {
 	type prior struct {
 		path    string
 		data    []byte
