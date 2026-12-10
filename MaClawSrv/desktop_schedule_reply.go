@@ -191,6 +191,25 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		desktopScheduleReplyLog(run, "no draft")
 		return
 	}
+	// A round that says the same thing as the previous round says nothing
+	// new. The host's own long-job watcher has this gate (NO_UPDATE), but
+	// a bot-registered timer had only the prompt, so a "still cannot
+	// confirm" round was broadcast every period (Bot 1, 2026-12-10: the
+	// same "还不能确认已经完成" paragraph arrived again and again).
+	//
+	// The comparison is against the sentence the person actually read
+	// last time, so the host's own status line does not make two
+	// different rounds look identical.
+	if previous := desktopScheduleLastRoundForRun(ctx, svc, scope, run); previous != "" {
+		if desktopScheduleSameVisibleRound(previous, draft) {
+			desktopScheduleReplyLog(run, "the same as the previous round")
+			msg.Content = ""
+			if msg.Metadata != nil {
+				msg.Metadata["send_to_user"] = ""
+			}
+			return
+		}
+	}
 	// The host's own completion word ("做成了。") is not part of what the
 	// person read: it is a receipt stamp in front of the model's sentence.
 	draft = desktopScheduleStripCompletionLead(draft)
@@ -265,6 +284,26 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		msg.Metadata["send_to_user_kind"] = "report"
 	}
 	desktopScheduleReplyLog(run, "rewritten")
+}
+
+// desktopScheduleSameVisibleRound reports whether this round says exactly
+// what the previous round said.
+//
+// Both sides are stripped of the host's own lines first: the status line
+// ("这件还不能确认已经完成") is the same in every round of an unfinished
+// task, so keeping it in the comparison would make two different rounds
+// look identical and silence the one that actually said something new.
+//
+// The comparison is on the person's words, not on the run: a round that
+// reports a different progress line is a new fact even when the sentence
+// around it is the same.
+func desktopScheduleSameVisibleRound(previous, current string) bool {
+	prev := desktopScheduleCleanPersonText(previous)
+	cur := desktopScheduleCleanPersonText(current)
+	if prev == "" || cur == "" {
+		return false
+	}
+	return prev == cur
 }
 
 // desktopScheduleReplyLog writes what happened to a timer's reply. The

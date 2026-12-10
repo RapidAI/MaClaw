@@ -321,7 +321,7 @@ func TestRepeatClassUnclassifiedSuccessStopsAtBound(t *testing.T) {
 	server, calls := repeatSSHMeasurementServer(20)
 	defer server.Close()
 	result := RunLoop(sshMeasurementCallbacks(server.URL, 12), "测一下这组参数", nil, nil)
-	const want = "相同参数已经执行成功，停止重复。要改结果，请换参数。"
+	const want = "相同参数之前执行过，结果没有变化，停止重复。要改结果，请换参数。"
 	if !result.HardExit || result.Error != want || result.Text != want {
 		t.Fatalf("result=%+v calls=%d, the sixth identical observation must still stop", result, *calls)
 	}
@@ -337,7 +337,7 @@ func TestRepeatClassClassifiedChangeStillStops(t *testing.T) {
 	base := sshMeasurementCallbacks(server.URL, 8)
 	cb := &classifiedSSHCallbacks{mockCallbacks: *base}
 	result := RunLoop(cb, "再执行一次删除", nil, nil)
-	const want = "相同参数已经执行成功，停止重复。要改结果，请换参数。"
+	const want = "相同参数之前执行过，结果没有变化，停止重复。要改结果，请换参数。"
 	if !result.HardExit || result.Error != want || result.Text != want {
 		t.Fatalf("result=%+v calls=%d, a classified change must still stop", result, *calls)
 	}

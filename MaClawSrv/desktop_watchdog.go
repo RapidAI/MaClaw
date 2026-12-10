@@ -900,6 +900,21 @@ func desktopFailureKeepText(partial string) string {
 			return ""
 		}
 	}
+	// The drift stop is the HOST's sentence, and the receipt above already
+	// says what it means in the person's words. The model repeats the raw
+	// sentence as its last words, so keeping it prints the same fact twice
+	// in one receipt ("同样的操作刚才已经成功过了…" followed by
+	// "相同参数已经执行成功，停止重复。…"). Bot 1, 2026-12-10.
+	for _, host := range []string{
+		"相同参数已经执行成功，停止重复",
+		"同一页结果已经返回，停止重复读取",
+		"相同参数之前已经执行过，这次没有再执行",
+		"相同参数之前执行过，结果没有变化",
+	} {
+		if strings.Contains(text, host) {
+			return ""
+		}
+	}
 	return text
 }
 

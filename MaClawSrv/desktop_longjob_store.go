@@ -155,6 +155,15 @@ func desktopLongJobSameOwner(j *desktopLongJob, scope agentruntime.Scope) bool {
 	if scope.InstanceID != "" && j.InstanceID == scope.InstanceID {
 		return true
 	}
+	// The tenant/user pair is the fallback for a scope that names no
+	// instance. Two EMPTY principals are not the same owner: a job that
+	// carries no tenant would otherwise match every scope that also
+	// carries none, so a caller asking about one instance could be
+	// handed another instance's job. An absent principal is not a
+	// wildcard.
+	if scope.TenantID == "" || scope.UserID == "" {
+		return false
+	}
 	return j.TenantID == scope.TenantID && j.UserID == scope.UserID
 }
 

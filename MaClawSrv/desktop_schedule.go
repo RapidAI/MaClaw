@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/scheduler"
@@ -508,6 +509,22 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 	if instruction == "" && !exists {
 		return "新建定时任务要给出 instruction，写以后每一轮要做的整件事"
 	}
+	// The host already watches a background job the bot started, and it
+	// reports that job's progress, end and failure by itself. A second
+	// timer over the same job repeats those reports every period (Bot 1,
+	// 2026-12-10: a 10-minute watchdog of its own, repeating
+	// "还不能确认已经完成" while the host was already watching).
+	//
+	// The check is on the JOB, not on the wording: any timer whose
+	// instruction is about the work the host is already watching is the
+	// second reporter, whatever the bot calls it.
+	if !exists {
+		if job := desktopLongJobLatestFor(agentruntime.Scope{InstanceID: instanceID}); job != nil && desktopLongJobIsWatched(job) {
+			if desktopScheduleWatchesJob(instruction, job) {
+				return desktopScheduleJobAlreadyWatchedText(job)
+			}
+		}
+	}
 	sched := &agentservice.BotIntakeSchedule{Name: name, Mode: "create"}
 	if intervalSet {
 		sched.IntervalMinutes = interval
@@ -659,6 +676,79 @@ func desktopBotWeekday(day int) string {
 	default:
 		return ""
 	}
+}
+
+// desktopLongJobIsWatched reports whether the host is already watching this
+// background job. A watched job reports its own progress, end and failure,
+// so a timer over it is a second reporter.
+func desktopLongJobIsWatched(job *desktopLongJob) bool {
+	if job == nil {
+		return false
+	}
+	switch job.Status {
+	case "running", "stalled":
+		return true
+	default:
+		return false
+	}
+}
+
+// desktopScheduleWatchesJob reports whether the instruction this timer
+// carries is about the work the host is already watching.
+//
+// The command is the identity of the job: a timer that names the same
+// command (or the same output file it produces) is watching that job. A
+// timer about something else is a different piece of work and is allowed.
+func desktopScheduleWatchesJob(instruction string, job *desktopLongJob) bool {
+	if job == nil {
+		return false
+	}
+	text := strings.TrimSpace(instruction)
+	if text == "" {
+		return false
+	}
+	cmd := strings.TrimSpace(job.Command)
+	if cmd == "" {
+		return false
+	}
+	// The full command is too strict (the bot rarely repeats it
+	// verbatim), so the comparison uses the command's significant words.
+	// A timer that shares the job's command words is watching that job.
+	sig := desktopScheduleCommandSignature(cmd)
+	if sig == "" {
+		return false
+	}
+	for _, word := range strings.Fields(sig) {
+		if len([]rune(word)) < 4 {
+			continue
+		}
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopScheduleCommandSignature reduces a command to the words that
+// identify it: the program and its arguments, without the shell plumbing.
+func desktopScheduleCommandSignature(cmd string) string {
+	cmd = desktopLongJobStripHeredocs(cmd)
+	if inner := desktopLongJobInnerCommands(cmd); len(inner) > 0 {
+		cmd = inner[len(inner)-1]
+	}
+	cmd = desktopLongJobSecretRe.ReplaceAllString(cmd, "$1***")
+	return strings.Join(strings.Fields(cmd), " ")
+}
+
+// desktopScheduleJobAlreadyWatchedText is what the model reads instead of
+// a second timer. It names the job the host is already watching, so the
+// bot stops building a watcher and waits for the host's report.
+func desktopScheduleJobAlreadyWatchedText(job *desktopLongJob) string {
+	label := desktopLongJobLabel(job.Command)
+	if label == "" {
+		label = "这个后台任务"
+	}
+	return "这个后台任务已经在被系统盯着（" + label + "）。系统会在它有进展、结束或失败时告诉你，不需要再登记一条定时任务去看它。"
 }
 
 func desktopBotHasTimer(mgr *scheduler.Manager, instanceID, botID, name string) bool {

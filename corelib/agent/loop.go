@@ -5243,7 +5243,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				!(ImmutableToolResultRead(name) && takeFreshReadContinuation(recentCalls, toolBatchSequence, notedCommits, readContinuations, spentReadContinuations)) {
 				log.Printf("[agent-loop] drift detected: commit %q repeated with the same arguments", name)
 				disposeSurface(ToolSurfaceToolBatchSettled)
-				text := "相同参数已经执行成功，停止重复。要改结果，请换参数。"
+				text := driftStopText(last.skipped)
 				if ImmutableToolResultRead(name) {
 					text = "同一页结果已经返回，停止重复读取。"
 				}
@@ -5658,6 +5658,15 @@ func answerHandsWorkBackToUser(content string) bool {
 	}
 	// These are handoffs ("send 继续", "I'll do it next turn"), not a finished
 	// report that happens to say the work can continue later.
+	//
+	// The "工具被限制" family belongs here for a measured reason: the
+	// tool list of a turn is a routing subset, not the system's
+	// capability list, so a tool that is not on it is not unavailable.
+	// The model still narrates it that way ("本机桌面工具本轮被限制，
+	// 无法再执行构建命令"), and without these phrases the loop treated
+	// that sentence as a finished answer: the turn ended, the claim
+	// became the person's conclusion, and the work that the tool could
+	// still have done was never done (Bot 1, 2026-12-10).
 	for _, phrase := range []string{
 		"请再发",
 		"再发一次",
@@ -5672,6 +5681,14 @@ func answerHandsWorkBackToUser(content string) bool {
 		"额度用完",
 		"请发一条消息",
 		"你回一句",
+		"被限制",
+		"受到限制",
+		"无法再执行",
+		"不能再执行",
+		"不能执行构建",
+		"工具不可用",
+		"工具用不了",
+		"用不了这个工具",
 	} {
 		if strings.Contains(text, phrase) {
 			return true
@@ -6324,6 +6341,27 @@ func mostRepeatedImmutableRead(calls []toolCallRecord, batch uint64) (id string,
 func commitIdentityName(id string) string {
 	name, _, _ := strings.Cut(id, "\n")
 	return name
+}
+
+// driftStopText is the sentence that ends a turn the drift guard stopped.
+//
+// It is what the person reads as the verdict of the whole turn, so it must
+// state only what is true.
+//
+// The old sentence said the repeated call "已经执行成功", which reads as
+// "the work succeeded". It did not: one call returning the same result says
+// only that repeating it will not change anything. The build Bot 1 was
+// doing never completed, yet the receipt told the person the same
+// operation had already succeeded (2026-12-10).
+//
+// A SKIPPED call is a different fact again: the payload had already landed,
+// so this call did not run. It says that, and it keeps the note that the
+// earlier result still stands.
+func driftStopText(skipped bool) string {
+	if skipped {
+		return "相同参数之前已经执行过，这次没有再执行，停止重复。结果仍然有效；要改结果，请换参数。"
+	}
+	return "相同参数之前执行过，结果没有变化，停止重复。要改结果，请换参数。"
 }
 
 // takeFreshReadContinuation reports that this batch read a spilled page a

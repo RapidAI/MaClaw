@@ -80,6 +80,21 @@ func FailReceiptWhy(errText string) string {
 		// which would happily echo the bare "LLM call failed:" prefix.
 		return llmFailReceiptWhy(t)
 	case strings.Contains(t, "相同参数"):
+		// The drift stop has two different causes, and the receipt must
+		// not tell the person the work succeeded when it did not (Bot 1,
+		// 2026-12-10: the build had never completed, yet the receipt
+		// said the same operation had already succeeded).
+		//
+		// "之前已经执行过，这次没有再执行" means the payload had already
+		// landed and this call was skipped. "之前执行过，结果没有变化"
+		// means the call ran and returned the same result. Neither means
+		// the TASK succeeded, so neither may be reported that way.
+		if strings.Contains(t, "之前已经执行过，这次没有再执行") {
+			return "同样的操作之前已经执行过，这次系统没有再执行；要改结果得换个说法"
+		}
+		if strings.Contains(t, "之前执行过，结果没有变化") {
+			return "同样的操作刚才执行过，结果没有变化，系统拦下了重复执行；要改结果得换个说法"
+		}
 		return "同样的操作刚才已经成功过了，系统拦下了重复执行；要改结果得换个说法"
 	case strings.Contains(t, "cancelled during LLM retry"),
 		strings.Contains(t, "context canceled"),
