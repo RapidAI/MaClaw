@@ -6398,7 +6398,9 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   只有无关能力时，5 个客服工具仍可执行、检索仍绑客服用户、`write_file` 仍被拒
   —— 画像那句由 `IsToolCallAllowed` 断言，不是语义面那句；
   `TestOnlineHelpGrantedToolStillRunsOnTheSemanticSurface`：**已授权**的客服工具
-  仍然走语义面，不被回落通道截胡）。
+  仍然走语义面，不被回落通道截胡；
+  `TestOnlineHelpToolBypassOnlyCoversTheHelpWhitelist`：回落只覆盖白名单里那 5 个
+  只读名，且只对客服员工生效 —— 白名单外的名字（write_file/bash/…）永远不回落。
   诊断入口：`data/semantic-routing/semantic-execution.db` 的
   `semantic_route_states.plan_json`（看这一轮到底授权了什么）+ `open_needs_json`
   （看意图分类判成了什么）；`[tool-call] fail name=…` 日志行给出被拒的工具名。
@@ -6416,14 +6418,26 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   duration=2m0.33s: MaClawSrv runtime SSE read failed: unexpected EOF`；期间
   30 个活动帧都正常到了前端，所以**不是**"流太安静被代理掐了"。
 - **长流必须自己改写写截止时间**：同步 `/messages` 早就有
-  `allowMessageResponseWrite`（`http.go`，预算 30 分钟），平台 SSE 这条路
-  漏了。现在 `newPlatformSSEWriter` 里也调它 —— **任何**跨代理、跨回合的
-  SSE 响应，都要在写第一帧之前改写写截止时间。
-- 回归测试：`MaClawSrv/platform_sse_write_deadline_test.go`
-  （`TestPlatformSSEWriterOutlivesServerWriteTimeout`：写超时 150ms 的服务
-  上睡 400ms 再写一帧，改写截止时间后这帧到得了；
-  `TestServerWriteTimeoutDropsTheLateFrameWithoutThePlatformWriter`：同样
-  的帧不经过平台 writer 就被截止时间砍掉，证明砍人的是截止时间本身）。
+  `allowMessageResponseWrite`（`http.go`，预算 30 分钟）。MaClawSrv 里现在有
+  **两条**长流，都在写第一帧之前改写写截止时间：
+  - 平台运行时 SSE（`newPlatformSSEWriter`）—— 一个回合一条流；
+  - 运行事件流（`handleStreamRunEvents`，
+    `GET /api/v1/instances/{instanceId}/runs/{runId}/events`）—— 每 300ms 轮询
+    事件箱、每秒一个快照，一直开到 run 离开 running 状态。
+
+  **任何**跨代理、跨回合、跨快照的 SSE 响应，都要在写第一帧之前改写写截止
+  时间；只改一条流，下一条同样的掐断还在。
+- 回归测试：
+  - `MaClawSrv/platform_sse_write_deadline_test.go`
+    （`TestPlatformSSEWriterOutlivesServerWriteTimeout`：写超时 250ms 的服务
+    上睡 800ms 再写一帧，改写截止时间后这帧到得了；
+    `TestServerWriteTimeoutDropsTheLateFrameWithoutThePlatformWriter`：对照组，
+    同样两帧但不经过平台 writer —— 早帧到得了、晚帧被截止时间砍掉，证明砍人
+    的是截止时间本身）；
+  - `MaClawSrv/run_events_write_deadline_test.go`
+    （`TestRunEventsStreamOutlivesServerWriteTimeout`：真 `http.Server` +
+    写超时 500ms + 阻塞执行器，回合在截止时间**之后**才完成，完成帧到得了；
+    `httptest.NewServer` 没有写超时，测不出这个坑）。
 
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
