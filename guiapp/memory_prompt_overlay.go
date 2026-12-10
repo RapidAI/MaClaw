@@ -22,11 +22,21 @@ func (h *IMMessageHandler) appendCurrentMemoryFacts(b *strings.Builder, userID s
 		StrictOwner: strictOwner,
 	})
 	b.WriteString(facts)
+	// 人层画像渲染进**这条已有的偏好通道**（§10.2），不另开通道：
+	// 通道的 600 字预算还在，画像占一部分，记忆偏好让出另一半。
+	human := h.profileHumanLayerFor(userID)
+	preferenceBudget := 600
+	if human != "" {
+		preferenceBudget = 400
+	}
 	preferences := h.currentMemoryStore().UserPreferenceSummaryForPrompt(memory.UserPreferenceSummaryPromptOptions{
 		Header:      "用户偏好与指令: ",
-		MaxRunes:    600,
+		MaxRunes:    preferenceBudget,
 		OwnerID:     userID,
 		StrictOwner: strictOwner,
 	})
+	if human != "" {
+		preferences = mergeProfileHumanLayer(preferences, human, 600)
+	}
 	b.WriteString(preferences)
 }

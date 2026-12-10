@@ -1,41 +1,67 @@
 package user
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 // Dimension represents a single profile dimension with confidence tracking.
+//
+// Value 是单值维度的结论（互斥取值，如「技术水平 = 资深」）。
+// Values 是多值维度的取值集合（可并存，如「Go」「Python」「vim」）——
+// 一个 string 装不下多值偏好，见 docs/user-profile-server-plan-zh.md §12.2。
 type Dimension struct {
 	Value         string     `json:"value"`
+	Values        []string   `json:"values,omitempty"`
 	Confidence    float64    `json:"confidence"` // [0, 1]
 	Evidence      []Evidence `json:"evidence"`
 	UserConfirmed bool       `json:"user_confirmed"`
+	// UpdatedAt 是这条结论最后一次变化的时刻。
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	// ExpiredAt 非空表示这条自动推断的结论已过期：置信度归零、值保留
+	// 但不进提示词。语义照记忆层的 entryExpiredAt（§15.3）。
+	ExpiredAt *time.Time `json:"expired_at,omitempty"`
 }
 
 // Evidence records an observation that informed a dimension.
 type Evidence struct {
 	Observation string    `json:"observation"`
 	Timestamp   time.Time `json:"timestamp"`
-	Source      string    `json:"source"` // "pattern", "llm", "user"
+	Source      string    `json:"source"` // "pattern", "llm", "user", "explicit"
 }
 
 // Profile is the complete user model.
+//
+// 维度按规范名取；旧名仍可读（CanonicalDimensionName 认别名）。
 type Profile struct {
-	CommunicationStyle Dimension `json:"communication_style"`
-	TechnicalLevel     Dimension `json:"technical_level"`
-	PreferredLanguages Dimension `json:"preferred_languages"`
-	DomainExpertise    Dimension `json:"domain_expertise"`
-	WorkPatterns       Dimension `json:"work_patterns"`
-	ToolPreferences    Dimension `json:"tool_preferences"`
+	CommunicationStyle  Dimension `json:"communication_style"`
+	WorkPatterns        Dimension `json:"work_patterns"`
+	DeliveryPreferences Dimension `json:"delivery_preferences,omitempty"`
+	DomainExpertise     Dimension `json:"domain_expertise"`
+	TechnicalLevel      Dimension `json:"technical_level"`
+	PreferredLanguages  Dimension `json:"preferred_languages"`
+	ToolPreferences     Dimension `json:"tool_preferences"`
+	// 新增的 4 个维度。
+	CurrentGoals        Dimension `json:"current_goals,omitempty"`
+	Taboos              Dimension `json:"taboos,omitempty"`
+	CollaborationRhythm Dimension `json:"collaboration_rhythm,omitempty"`
 }
 
 // Model manages the user profile lifecycle.
+//
+// 每个 owner 一份模型（隔离粒度见 §12.1）：同一台机器上跑着多个助手会话时，
+// A 的偏好不能进 B 的档案。桌面主助手用基座文件（老数据不丢），
+// 其余助手身份各用各的存储文件。
 type Model struct {
 	profile  Profile
 	filePath string
+	ownerID  string
 	store    *userModelStore
 	mu       sync.RWMutex
 }
@@ -44,7 +70,22 @@ type Model struct {
 // The legacy JSON file is imported once; a missing or corrupted file produces
 // an empty profile, matching the original file-backed behavior.
 func NewModel(filePath string) (*Model, error) {
-	store, err := openUserModelStore(filePath)
+	return NewModelForOwner(filePath, "")
+}
+
+// NewModelForOwner loads or initializes the profile of one owner.
+//
+// 桌面主助手（DesktopOwnerID）用基座文件 —— 老用户的画像不丢；
+// 其余助手身份各自一份存储文件，A 的证据不会进 B 的档案（§12.1）。
+func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	storePath := filePath
+	allowLegacyImport := true
+	if ownerID != "" && ownerID != DesktopOwnerID {
+		storePath = ownerModelPathForOwner(filePath, ownerID)
+		allowLegacyImport = false
+	}
+	store, err := openUserModelStore(storePath, allowLegacyImport)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +94,39 @@ func NewModel(filePath string) (*Model, error) {
 		_ = store.db.Close()
 		return nil, err
 	}
-	return &Model{profile: profile, filePath: filePath, store: store}, nil
+	model := &Model{profile: profile, filePath: storePath, ownerID: ownerID, store: store}
+	// 载入即结算过期：过期维度置信度归零、值保留但不再进提示词。
+	model.ExpireStale(time.Now())
+	return model, nil
+}
+
+// ownerModelPathForOwner derives the per-owner store path from the base path.
+// The owner id is hashed so a path-like owner id cannot escape the data dir.
+func ownerModelPathForOwner(filePath string, ownerID string) string {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return filePath
+	}
+	ext := filepath.Ext(filePath)
+	base := strings.TrimSuffix(filePath, ext)
+	sum := sha256.Sum256([]byte(ownerID))
+	return base + ".owner-" + hex.EncodeToString(sum[:8]) + ext
+}
+
+// OwnerID returns the owner this model belongs to.
+func (m *Model) OwnerID() string {
+	if m == nil {
+		return ""
+	}
+	return m.ownerID
+}
+
+// FilePath returns the store path this model is backed by.
+func (m *Model) FilePath() string {
+	if m == nil {
+		return ""
+	}
+	return m.filePath
 }
 
 // GetProfile returns a snapshot of the current profile.
@@ -61,16 +134,29 @@ func (m *Model) GetProfile() Profile {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	// Return a copy
 	p := m.profile
-	// Deep copy evidence slices to prevent mutation
-	p.CommunicationStyle.Evidence = copyEvidence(m.profile.CommunicationStyle.Evidence)
-	p.TechnicalLevel.Evidence = copyEvidence(m.profile.TechnicalLevel.Evidence)
-	p.PreferredLanguages.Evidence = copyEvidence(m.profile.PreferredLanguages.Evidence)
-	p.DomainExpertise.Evidence = copyEvidence(m.profile.DomainExpertise.Evidence)
-	p.WorkPatterns.Evidence = copyEvidence(m.profile.WorkPatterns.Evidence)
-	p.ToolPreferences.Evidence = copyEvidence(m.profile.ToolPreferences.Evidence)
+	for _, dim := range p.dimensions() {
+		dim.Evidence = copyEvidence(dim.Evidence)
+		dim.Values = copyStrings(dim.Values)
+		dim.ExpiredAt = copyTimePointer(dim.ExpiredAt)
+	}
 	return p
+}
+
+// dimensions returns pointers to every dimension field, for bulk operations.
+func (p *Profile) dimensions() []*Dimension {
+	return []*Dimension{
+		&p.CommunicationStyle,
+		&p.WorkPatterns,
+		&p.DeliveryPreferences,
+		&p.DomainExpertise,
+		&p.TechnicalLevel,
+		&p.PreferredLanguages,
+		&p.ToolPreferences,
+		&p.CurrentGoals,
+		&p.Taboos,
+		&p.CollaborationRhythm,
+	}
 }
 
 // maxEvidencePerDimension is the maximum number of evidence entries retained
@@ -85,35 +171,109 @@ func trimEvidence(ev []Evidence) []Evidence {
 	return ev[len(ev)-maxEvidencePerDimension:]
 }
 
+// copyStrings returns a copy of the slice.
+func copyStrings(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+// copyTimePointer returns a copy of the pointed-to time.
+func copyTimePointer(src *time.Time) *time.Time {
+	if src == nil {
+		return nil
+	}
+	value := *src
+	return &value
+}
+
+// copyEvidence returns a copy of the evidence slice.
+func copyEvidence(src []Evidence) []Evidence {
+	if src == nil {
+		return nil
+	}
+	dst := make([]Evidence, len(src))
+	copy(dst, src)
+	return dst
+}
+
 // UpdateDimension applies dialectic reconciliation when new evidence arrives.
-// If the new value contradicts the existing value, confidence is lowered.
-// If the new value matches, confidence is slightly increased.
+//
+// 互斥的取值冲突 → 降置信度并取新值；非互斥的补充 → 并入 Values 并升置信度。
+// 「先说 Go 后说 Python」是补充不是矛盾，画像不该反复横跳（§12.2）。
+//
+// 用户亲口确认过的维度（UserConfirmed）永不被自动推断覆盖 ——
+// 自动推断只补一条证据，不动结论（§2.4 第 2 条）。
 func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evidence) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	dim := m.getDimension(dimension)
+	name := CanonicalDimensionName(dimension)
+	dim := m.getDimension(name)
 	if dim == nil {
 		return fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	newValue = strings.TrimSpace(newValue)
+	if newValue == "" {
+		return fmt.Errorf("dimension %s: empty value", dimension)
+	}
+	meta, _ := DimensionMeta(name)
+
+	if dim.UserConfirmed {
+		// 用户说过的话压过模型推断：只补证据，不动结论。
+		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
+		return nil
+	}
+
+	if meta.Multi {
+		hadValues := len(dim.Values) > 0
+		if index, conflict := exclusiveConflict(dim.Values, newValue, meta.ExclusiveGroups); conflict {
+			// 互斥取值：换掉那一档，置信度下降。
+			dim.Values[index] = newValue
+			dim.Confidence = dim.Confidence * 0.5
+		} else {
+			// 补充：并入取值集合，证据变多，置信度往上走一点。
+			dim.Values = sortValues(mergeValues(dim.Values, newValue))
+			if !hadValues {
+				// 第一条取值：与单值维度同口径，从 0.5 起步。
+				dim.Confidence = 0.5
+			} else {
+				dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
+				if dim.Confidence > 1.0 {
+					dim.Confidence = 1.0
+				}
+			}
+		}
+		dim.Value = primaryValue(dim.Values)
+		dim.UpdatedAt = time.Now()
+		dim.ExpiredAt = nil
+		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
+		return nil
 	}
 
 	if dim.Value == "" {
 		// No existing value — set directly
 		dim.Value = newValue
 		dim.Confidence = 0.5
-		dim.Evidence = append(dim.Evidence, evidence)
-		dim.Evidence = trimEvidence(dim.Evidence)
+		dim.UpdatedAt = time.Now()
+		dim.ExpiredAt = nil
+		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 		return nil
 	}
 
-	if dim.Value == newValue {
-		// Reinforcement — increase confidence slightly
+	if dim.Value == newValue || sameExclusiveGroup(dim.Value, newValue, meta.ExclusiveGroups) {
+		// Reinforcement — same value or same tier ("senior" vs "expert")
+		dim.Value = newValue
 		dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
 		if dim.Confidence > 1.0 {
 			dim.Confidence = 1.0
 		}
-		dim.Evidence = append(dim.Evidence, evidence)
-		dim.Evidence = trimEvidence(dim.Evidence)
+		dim.UpdatedAt = time.Now()
+		dim.ExpiredAt = nil
+		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 		return nil
 	}
 
@@ -121,30 +281,48 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 	// Thesis (existing) + Antithesis (new) → Synthesis (updated with lower confidence)
 	dim.Value = newValue
 	dim.Confidence = dim.Confidence * 0.5
-	dim.Evidence = append(dim.Evidence, evidence)
-	dim.Evidence = trimEvidence(dim.Evidence)
+	dim.UpdatedAt = time.Now()
+	dim.ExpiredAt = nil
+	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 	return nil
 }
 
 // CorrectDimension sets a dimension to a user-confirmed value (confidence=1.0).
+//
+// 用户亲口说的：永不被自动推断覆盖，也不会过期。
+// 多值维度按用户给的这一条为结论（不再与旧值并集）—— 用户说「以后用 Python」
+// 就是「以后用 Python」，不是「Python 加上原来那些」。
 func (m *Model) CorrectDimension(dimension string, value string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	dim := m.getDimension(dimension)
+	name := CanonicalDimensionName(dimension)
+	dim := m.getDimension(name)
 	if dim == nil {
 		return fmt.Errorf("unknown dimension: %s", dimension)
 	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("dimension %s: empty value", dimension)
+	}
+	meta, _ := DimensionMeta(name)
 
-	dim.Value = value
+	if meta.Multi {
+		dim.Values = splitUserValues(value)
+		dim.Value = primaryValue(dim.Values)
+	} else {
+		dim.Value = value
+		dim.Values = nil
+	}
 	dim.Confidence = 1.0
 	dim.UserConfirmed = true
-	dim.Evidence = append(dim.Evidence, Evidence{
+	dim.UpdatedAt = time.Now()
+	dim.ExpiredAt = nil
+	dim.Evidence = trimEvidence(append(dim.Evidence, Evidence{
 		Observation: fmt.Sprintf("User explicitly set to: %s", value),
 		Timestamp:   time.Now(),
 		Source:      "user",
-	})
-	dim.Evidence = trimEvidence(dim.Evidence)
+	}))
 	return nil
 }
 
@@ -153,15 +331,19 @@ func (m *Model) ResetDimension(dimension string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	dim := m.getDimension(dimension)
+	name := CanonicalDimensionName(dimension)
+	dim := m.getDimension(name)
 	if dim == nil {
 		return fmt.Errorf("unknown dimension: %s", dimension)
 	}
 
 	dim.Value = ""
+	dim.Values = nil
 	dim.Confidence = 0
 	dim.Evidence = nil
 	dim.UserConfirmed = false
+	dim.UpdatedAt = time.Time{}
+	dim.ExpiredAt = nil
 	return nil
 }
 
@@ -188,7 +370,7 @@ func (m *Model) Close() error {
 }
 
 // FormatForPrompt returns the profile formatted for system prompt injection.
-// Only non-empty dimensions are included.
+// Only non-empty, non-expired dimensions are included.
 func (m *Model) FormatForPrompt() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -196,29 +378,28 @@ func (m *Model) FormatForPrompt() string {
 	var sb strings.Builder
 	sb.WriteString("## User Profile\n\n")
 
-	dimensions := []struct {
-		name string
-		dim  Dimension
-	}{
-		{"Communication Style", m.profile.CommunicationStyle},
-		{"Technical Level", m.profile.TechnicalLevel},
-		{"Preferred Languages", m.profile.PreferredLanguages},
-		{"Domain Expertise", m.profile.DomainExpertise},
-		{"Work Patterns", m.profile.WorkPatterns},
-		{"Tool Preferences", m.profile.ToolPreferences},
-	}
-
 	hasContent := false
-	for _, d := range dimensions {
-		if d.dim.Value == "" {
+	now := time.Now()
+	for _, name := range DimensionNames {
+		dim := m.getDimension(name)
+		if dim == nil {
+			continue
+		}
+		if dim.IsExpired(now, DimensionTTL(name)) {
+			// 过期：置信度归零、值保留，但不再进提示词。
+			continue
+		}
+		text := dim.DisplayValue()
+		if text == "" {
 			continue
 		}
 		hasContent = true
 		confirmed := ""
-		if d.dim.UserConfirmed {
+		if dim.UserConfirmed {
 			confirmed = " [confirmed]"
 		}
-		sb.WriteString(fmt.Sprintf("- **%s**: %s (confidence: %.2f)%s\n", d.name, d.dim.Value, d.dim.Confidence, confirmed))
+		label := dimensionMetas[name].Label
+		sb.WriteString(fmt.Sprintf("- **%s**: %s (confidence: %.2f)%s\n", label, text, dim.Confidence, confirmed))
 	}
 
 	if !hasContent {
@@ -228,33 +409,315 @@ func (m *Model) FormatForPrompt() string {
 	return sb.String()
 }
 
+// FormatHumanLayer renders the 8 human-layer dimensions as short Chinese clauses.
+//
+// 人层是「这个人怎么干活」，渲染成一句句人话（§10.2）：
+// 「沟通方式：说话简短，先给结论」。过期维度不进这一段。
+func (m *Model) FormatHumanLayer() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	now := time.Now()
+	parts := make([]string, 0, len(LayerDimensions))
+	for _, layer := range LayerDimensions {
+		values := make([]string, 0, len(layer.Members))
+		for _, member := range layer.Members {
+			dim := m.getDimension(member)
+			if dim == nil || dim.IsExpired(now, DimensionTTL(member)) {
+				continue
+			}
+			text := dim.DisplayValue()
+			if text == "" {
+				continue
+			}
+			values = append(values, text)
+		}
+		if len(values) == 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s：%s", layer.Label, strings.Join(values, "、")))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " | ")
+}
+
+// DisplayValue is what a dimension reads as: the multi-value set when it has
+// one, otherwise the single value.
+func (d *Dimension) DisplayValue() string {
+	if d == nil {
+		return ""
+	}
+	if len(d.Values) > 0 {
+		return strings.Join(d.Values, "、")
+	}
+	return strings.TrimSpace(d.Value)
+}
+
+// IsExpired says whether an automatically inferred dimension has gone stale.
+//
+// 用户确认过的永不过期（D18）。过期不等于删除：置信度归零、值保留（仍可查），
+// 只是不再进提示词。
+func (d *Dimension) IsExpired(now time.Time, ttl time.Duration) bool {
+	if d == nil || d.UserConfirmed {
+		return false
+	}
+	if d.ExpiredAt != nil {
+		return now.After(*d.ExpiredAt)
+	}
+	if ttl > 0 && !d.UpdatedAt.IsZero() {
+		return now.After(d.UpdatedAt.Add(ttl))
+	}
+	return false
+}
+
+// ExpireStale marks automatically inferred dimensions past their TTL.
+//
+// 过期不等于删除：置信度归零、值保留（仍可查），只是不再进提示词。
+// 用户确认过的维度不动（§15.3）。
+func (m *Model) ExpireStale(now time.Time) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	expired := 0
+	for _, name := range DimensionNames {
+		dim := m.getDimension(name)
+		if dim == nil || dim.UserConfirmed || dim.ExpiredAt != nil {
+			continue
+		}
+		ttl := DimensionTTL(name)
+		if ttl <= 0 || dim.UpdatedAt.IsZero() {
+			continue
+		}
+		if now.Sub(dim.UpdatedAt) > ttl {
+			deadline := dim.UpdatedAt.Add(ttl)
+			dim.ExpiredAt = &deadline
+			dim.Confidence = 0
+			expired++
+		}
+	}
+	return expired
+}
+
 // getDimension returns a pointer to the named dimension field on the Profile struct.
-// Returns nil if the dimension name is not recognized.
+// Returns nil if the dimension name is not recognized. Old names still work.
 func (m *Model) getDimension(name string) *Dimension {
-	switch name {
-	case "communication_style":
-		return &m.profile.CommunicationStyle
-	case "technical_level":
-		return &m.profile.TechnicalLevel
-	case "preferred_languages":
-		return &m.profile.PreferredLanguages
-	case "domain_expertise":
-		return &m.profile.DomainExpertise
-	case "work_patterns":
-		return &m.profile.WorkPatterns
-	case "tool_preferences":
-		return &m.profile.ToolPreferences
+	return profileDimensionByName(&m.profile, name)
+}
+
+// ProfileDimension returns one dimension of a profile snapshot by name.
+func ProfileDimension(profile Profile, name string) (Dimension, bool) {
+	target := profileDimensionByName(&profile, name)
+	if target == nil {
+		return Dimension{}, false
+	}
+	out := *target
+	out.Evidence = copyEvidence(target.Evidence)
+	out.Values = copyStrings(target.Values)
+	out.ExpiredAt = copyTimePointer(target.ExpiredAt)
+	return out, true
+}
+
+// profileDimensionByName returns the profile field backing one dimension name.
+func profileDimensionByName(profile *Profile, name string) *Dimension {
+	canonical := CanonicalDimensionName(name)
+	if canonical == "" || profile == nil {
+		return nil
+	}
+	switch canonical {
+	case DimensionCommunicationStyle:
+		return &profile.CommunicationStyle
+	case DimensionWorkPatterns:
+		return &profile.WorkPatterns
+	case DimensionDeliveryPreferences:
+		return &profile.DeliveryPreferences
+	case DimensionDomainExpertise:
+		return &profile.DomainExpertise
+	case DimensionTechnicalLevel:
+		return &profile.TechnicalLevel
+	case DimensionPreferredLanguages:
+		return &profile.PreferredLanguages
+	case DimensionToolPreferences:
+		return &profile.ToolPreferences
+	case DimensionCurrentGoals:
+		return &profile.CurrentGoals
+	case DimensionTaboos:
+		return &profile.Taboos
+	case DimensionCollaborationRhythm:
+		return &profile.CollaborationRhythm
 	default:
 		return nil
 	}
 }
 
-// copyEvidence creates a deep copy of an evidence slice.
-func copyEvidence(src []Evidence) []Evidence {
-	if src == nil {
+// SetDimension assigns a whole dimension value (used by sync and tests).
+func (m *Model) SetDimension(dimension string, dim Dimension) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	name := CanonicalDimensionName(dimension)
+	target := m.getDimension(name)
+	if target == nil {
+		return fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	*target = dim
+	return nil
+}
+
+// DimensionSnapshot returns one dimension by name.
+func (m *Model) DimensionSnapshot(dimension string) (Dimension, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	name := CanonicalDimensionName(dimension)
+	dim := m.getDimension(name)
+	if dim == nil {
+		return Dimension{}, false
+	}
+	out := *dim
+	out.Evidence = copyEvidence(dim.Evidence)
+	out.Values = copyStrings(dim.Values)
+	out.ExpiredAt = copyTimePointer(dim.ExpiredAt)
+	return out, true
+}
+
+// MergeDimension merges an incoming dimension into the stored one.
+//
+// 跨端合并按维度做，不整份覆盖（§4.5）：
+//   - user_confirmed 的一方胜出，永不被自动推断覆盖；
+//   - 多值维度取并集；
+//   - 互斥取值取新的并降置信度。
+func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	name := CanonicalDimensionName(dimension)
+	dim := m.getDimension(name)
+	if dim == nil {
+		return fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	meta, _ := DimensionMeta(name)
+
+	if incoming.UserConfirmed && !dim.UserConfirmed {
+		// 用户亲口说的压过一切。
+		merged := incoming
+		merged.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		merged.Values = sortValues(mergeValueSets(dim.Values, incoming.Values))
+		merged.Value = primaryValue(merged.Values)
+		*dim = merged
 		return nil
 	}
-	dst := make([]Evidence, len(src))
-	copy(dst, src)
-	return dst
+	if dim.UserConfirmed && !incoming.UserConfirmed {
+		// 本地是用户确认的，保留，只补证据。
+		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		return nil
+	}
+	if dim.UserConfirmed && incoming.UserConfirmed {
+		// 两边都是用户确认的：值不一样时取更新的一条，证据都留着。
+		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		if incoming.UpdatedAt.After(dim.UpdatedAt) {
+			dim.Value = incoming.Value
+			dim.Values = copyStrings(incoming.Values)
+			dim.UpdatedAt = incoming.UpdatedAt
+		}
+		return nil
+	}
+
+	if meta.Multi {
+		values := copyStrings(dim.Values)
+		for _, value := range incoming.Values {
+			if index, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
+				values[index] = value
+				continue
+			}
+			values = mergeValues(values, value)
+		}
+		dim.Values = sortValues(values)
+		dim.Value = primaryValue(dim.Values)
+		if incoming.Confidence > dim.Confidence {
+			dim.Confidence = incoming.Confidence
+		}
+		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		if incoming.UpdatedAt.After(dim.UpdatedAt) {
+			dim.UpdatedAt = incoming.UpdatedAt
+		}
+		return nil
+	}
+
+	if dim.Value == "" {
+		*dim = incoming
+		dim.Evidence = trimEvidence(copyEvidence(incoming.Evidence))
+		return nil
+	}
+	if incoming.Value == "" {
+		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		return nil
+	}
+	if dim.Value == incoming.Value {
+		if incoming.Confidence > dim.Confidence {
+			dim.Confidence = incoming.Confidence
+		}
+		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		if incoming.UpdatedAt.After(dim.UpdatedAt) {
+			dim.UpdatedAt = incoming.UpdatedAt
+		}
+		return nil
+	}
+	// 互斥取值冲突：取新的，降置信度。
+	dim.Value = incoming.Value
+	dim.Confidence = dim.Confidence * 0.5
+	dim.UpdatedAt = incoming.UpdatedAt
+	dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+	return nil
+}
+
+// mergeEvidence merges two evidence lists, keeping the newest maxEvidencePerDimension.
+func mergeEvidence(left []Evidence, right []Evidence) []Evidence {
+	seen := map[string]bool{}
+	out := make([]Evidence, 0, len(left)+len(right))
+	for _, ev := range append(append([]Evidence(nil), left...), right...) {
+		key := ev.Observation + "|" + ev.Source
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ev)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Timestamp.Before(out[j].Timestamp) })
+	return out
+}
+
+// primaryValue returns the single value a multi-value dimension reads as.
+func primaryValue(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+// splitUserValues splits an explicit user value into a multi-value set.
+//
+// 只按明确的分隔符切（「、」「，」「,」「;」「；」「/」），不按「和」切 ——
+// 「Go 和 Rust 团队」切错了比不切更糟。
+func splitUserValues(value string) []string {
+	parts := strings.FieldsFunc(value, func(r rune) bool {
+		switch r {
+		case '、', '，', ',', ';', '；', '/', '\n':
+			return true
+		}
+		return false
+	})
+	values := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		values = mergeValues(values, part)
+	}
+	if len(values) == 0 {
+		return []string{strings.TrimSpace(value)}
+	}
+	return sortValues(values)
 }

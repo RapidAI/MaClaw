@@ -116,6 +116,38 @@ func TestRequiredEffectReturnIgnoresOlderUncertainMailbox(t *testing.T) {
 	}
 }
 
+func TestSettledMailboxSlotDoesNotDropTheCrashMarker(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	project := t.TempDir()
+	userID := projectSessionOwnerID(project)
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "上一轮失败了"},
+		{Role: "tool", Content: "[system rejected] " + mailbox.MsgNotConfigured, ToolName: "mailbox_send"},
+	}
+	if err := memory.PersistInFlightCheckpoint(userID, entries, "上一轮失败了", project, "run-1796914426283807800-26b39864", agent.InFlightCheckpoint{
+		Sequence: 4, LastToolName: "tools_search", SideEffectState: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+		SlotID:          "mail-review",
+		UserID:          userID,
+		ProjectPath:     project,
+		Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:        "发邮件",
+		LastToolName:    "mailbox_send",
+		SideEffectState: "external_uncertain",
+		RecoveryMode:    "requires_review",
+	})
+	h := &IMMessageHandler{memory: memory}
+	got := h.recoverInFlightAfterPreviousLoop(IMUserMessage{UserID: userID}, memory.GetUnfinishedSlot(userID), memory.Load(userID), nil)
+	if got == nil || got.LastToolName != "tools_search" {
+		t.Fatalf("crash marker was dropped with the settled mailbox slot: %#v", got)
+	}
+}
+
 func TestReleaseSettledMailboxReviewSlotKeepsHistory(t *testing.T) {
 	memory := agent.NewConversationMemory()
 	t.Cleanup(memory.Stop)

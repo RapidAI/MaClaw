@@ -1,0 +1,492 @@
+package httpapi
+
+// Profile sync: the human-layer user profile lives on the Hub so it survives a
+// device change. One document per account and per assistant scope (§12.1):
+// the desktop main assistant is the primary profile, every other assistant
+// identity keeps its own copy.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+)
+
+const (
+	// profileSyncMaxBytes caps one profile document.
+	profileSyncMaxBytes int64 = 256 << 10 // 256 KiB
+	// profileModelCallDailyLimit mirrors the client-side daily model call budget
+	// (D17). The counter lives here so two machines share one allowance.
+	profileModelCallDailyLimit = 9
+	// profileDefaultScope is the desktop main assistant — the primary profile.
+	profileDefaultScope = "desktop-user"
+)
+
+// ProfileSyncView is returned by status / upload endpoints.
+type ProfileSyncView struct {
+	OwnerUserID     string `json:"owner_user_id,omitempty"`
+	OwnerUserEmail  string `json:"owner_user_email,omitempty"`
+	TenantID        string `json:"tenant_id,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	HasDocument     bool   `json:"has_document"`
+	Revision        string `json:"revision,omitempty"`
+	StoredSizeBytes int64  `json:"stored_size_bytes,omitempty"`
+	DimensionCount  int    `json:"dimension_count,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+	LimitBytes      int64  `json:"limit_bytes"`
+	ModelCallsToday int    `json:"model_calls_today"`
+	ModelCallLimit  int    `json:"model_call_limit"`
+	Message         string `json:"message,omitempty"`
+}
+
+type profileSyncMeta struct {
+	OwnerUserID     string `json:"owner_user_id"`
+	OwnerUserEmail  string `json:"owner_user_email,omitempty"`
+	TenantID        string `json:"tenant_id"`
+	Scope           string `json:"scope"`
+	Revision        string `json:"revision"`
+	StoredSizeBytes int64  `json:"stored_size_bytes"`
+	DimensionCount  int    `json:"dimension_count"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+type profileSyncUploadRequest struct {
+	// Payload is the full profile document (JSON object).
+	Payload json.RawMessage `json:"payload"`
+	// PayloadJSON accepts a pre-stringified document (fallback).
+	PayloadJSON string `json:"payload_json,omitempty"`
+	// IfMatchRevision enables optimistic concurrency: 409 when the server moved on.
+	IfMatchRevision string `json:"if_match_revision,omitempty"`
+	// ClientUpdatedAt is recorded for diagnostics only.
+	ClientUpdatedAt string `json:"client_updated_at,omitempty"`
+}
+
+// ProfileBudgetRequest asks for N model calls from the shared daily budget.
+type ProfileBudgetRequest struct {
+	Calls int `json:"calls"`
+}
+
+// ProfileBudgetView reports the shared daily model call budget.
+type ProfileBudgetView struct {
+	Day       string `json:"day"`
+	Used      int    `json:"used"`
+	Limit     int    `json:"limit"`
+	Granted   int    `json:"granted"`
+	Remaining int    `json:"remaining"`
+}
+
+// ProfileStatusHandler returns whether the signed-in user has a profile document.
+func ProfileStatusHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		if !ok {
+			return
+		}
+		scope := profileScopeFromRequest(r)
+		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
+		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, path != "", principal, scope, baseDir))
+	}
+}
+
+// UploadProfileHandler stores (or overwrites) the profile document for one scope.
+func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		if !ok {
+			return
+		}
+		scope := profileScopeFromRequest(r)
+		var req profileSyncUploadRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, profileSyncMaxBytes*2)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+			return
+		}
+		raw, err := normalizeProfileSyncPayload(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_PAYLOAD", err.Error())
+			return
+		}
+		if int64(len(raw)) > profileSyncMaxBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "PROFILE_TOO_LARGE",
+				fmt.Sprintf("profile document exceeds %d bytes", profileSyncMaxBytes))
+			return
+		}
+		if err := validateProfileSyncPayload(raw); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_PAYLOAD", err.Error())
+			return
+		}
+
+		existing, existingPath := loadProfileSyncMeta(baseDir, principal, scope)
+		ifMatch := strings.TrimSpace(req.IfMatchRevision)
+		if ifMatch != "" && existing != nil && existingPath != "" && strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
+			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+				"cloud profile was updated on another device",
+				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
+			return
+		}
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		meta := &profileSyncMeta{
+			OwnerUserID:     principal.UserID,
+			OwnerUserEmail:  principal.Email,
+			TenantID:        principal.TenantID,
+			Scope:           scope,
+			Revision:        profileSyncRevision(raw),
+			StoredSizeBytes: int64(len(raw)),
+			DimensionCount:  profileSyncDimensionCount(raw),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if existing != nil && existingPath != "" && strings.TrimSpace(existing.CreatedAt) != "" {
+			meta.CreatedAt = existing.CreatedAt
+		}
+		if err := saveProfileSyncDocument(baseDir, principal, scope, raw, meta); err != nil {
+			writeError(w, http.StatusInternalServerError, "PROFILE_SAVE_FAILED", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, true, principal, scope, baseDir))
+	}
+}
+
+// DownloadProfileHandler returns the stored profile document for one scope.
+func DownloadProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		if !ok {
+			return
+		}
+		scope := profileScopeFromRequest(r)
+		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
+		if meta == nil || path == "" {
+			writeError(w, http.StatusNotFound, "PROFILE_NOT_FOUND", "no cloud profile document")
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "PROFILE_READ_FAILED", err.Error())
+			return
+		}
+		if int64(len(data)) > profileSyncMaxBytes*2 {
+			writeError(w, http.StatusInternalServerError, "PROFILE_CORRUPT", "stored document exceeds safe size")
+			return
+		}
+		revision := strings.TrimSpace(meta.Revision)
+		if revision == "" {
+			revision = profileSyncRevision(data)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Profile-Revision", revision)
+		w.Header().Set("X-Profile-Updated-At", meta.UpdatedAt)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}
+}
+
+// DeleteProfileHandler removes the cloud profile document for one scope.
+func DeleteProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		if !ok {
+			return
+		}
+		scope := profileScopeFromRequest(r)
+		if err := deleteProfileSyncDocument(baseDir, principal, scope); err != nil {
+			writeError(w, http.StatusInternalServerError, "PROFILE_DELETE_FAILED", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "deleted", "scope": scope})
+	}
+}
+
+// ClaimProfileModelCallHandler takes N calls from the shared daily model call
+// budget (D17). The counter lives on the Hub so two machines share one
+// allowance; over budget the caller falls back instead of hard-stopping.
+func ClaimProfileModelCallHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		if !ok {
+			return
+		}
+		calls := 1
+		var req ProfileBudgetRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err == nil && req.Calls > 0 {
+			calls = req.Calls
+		}
+		if calls > profileModelCallDailyLimit {
+			calls = profileModelCallDailyLimit
+		}
+		view, err := claimProfileModelCalls(baseDir, principal, calls)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "PROFILE_BUDGET_FAILED", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	}
+}
+
+func normalizeProfileSyncPayload(req profileSyncUploadRequest) ([]byte, error) {
+	if len(req.Payload) > 0 {
+		var probe any
+		if err := json.Unmarshal(req.Payload, &probe); err != nil {
+			return nil, fmt.Errorf("payload is not valid JSON")
+		}
+		return json.Marshal(probe)
+	}
+	text := strings.TrimSpace(req.PayloadJSON)
+	if text == "" {
+		return nil, fmt.Errorf("payload or payload_json is required")
+	}
+	var probe any
+	if err := json.Unmarshal([]byte(text), &probe); err != nil {
+		return nil, fmt.Errorf("payload_json is not valid JSON")
+	}
+	return json.Marshal(probe)
+}
+
+func validateProfileSyncPayload(raw []byte) error {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return fmt.Errorf("payload is not a JSON object")
+	}
+	if _, ok := obj["dimensions"]; !ok {
+		return fmt.Errorf("payload must include dimensions")
+	}
+	return nil
+}
+
+func profileSyncDimensionCount(raw []byte) int {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return 0
+	}
+	dimensions, ok := obj["dimensions"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	count := 0
+	for _, value := range dimensions {
+		if value == nil {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+func profileSyncRevision(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string) ProfileSyncView {
+	view := ProfileSyncView{
+		Scope:          scope,
+		LimitBytes:     profileSyncMaxBytes,
+		ModelCallLimit: profileModelCallDailyLimit,
+		Message:        "用户画像云同步：按账号 + 助手身份各存一份。换机继续用；删号即清。",
+	}
+	if principal != nil {
+		view.OwnerUserID = principal.UserID
+		view.OwnerUserEmail = principal.Email
+		view.TenantID = principal.TenantID
+	}
+	view.ModelCallsToday = profileModelCallsUsed(baseDir, principal)
+	if meta == nil || !hasDocument {
+		return view
+	}
+	view.HasDocument = true
+	view.Revision = meta.Revision
+	view.StoredSizeBytes = meta.StoredSizeBytes
+	view.DimensionCount = meta.DimensionCount
+	view.CreatedAt = meta.CreatedAt
+	view.UpdatedAt = meta.UpdatedAt
+	return view
+}
+
+// profileScopeFromRequest reads the assistant scope from the query string.
+func profileScopeFromRequest(r *http.Request) string {
+	if r == nil {
+		return profileDefaultScope
+	}
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	if scope == "" {
+		return profileDefaultScope
+	}
+	return scope
+}
+
+func profileUserDir(baseDir string, principal *auth.ViewerPrincipal) string {
+	if principal == nil {
+		return ""
+	}
+	user := sanitizeKnowledgeSyncPathPart(knowledgeSyncUserStorageKey(principal))
+	return filepath.Join(baseDir, "_email", user)
+}
+
+func profileScopeDir(baseDir string, principal *auth.ViewerPrincipal, scope string) string {
+	userDir := profileUserDir(baseDir, principal)
+	if userDir == "" {
+		return ""
+	}
+	return filepath.Join(userDir, profileScopeKey(scope))
+}
+
+// profileScopeKey turns an assistant scope into a safe, collision-free directory name.
+func profileScopeKey(scope string) string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = profileDefaultScope
+	}
+	safe := sanitizeKnowledgeSyncPathPart(scope)
+	if safe == "" {
+		safe = "scope"
+	}
+	if len(safe) > 48 {
+		safe = safe[:48]
+	}
+	sum := sha256.Sum256([]byte(scope))
+	return safe + "-" + hex.EncodeToString(sum[:6])
+}
+
+func loadProfileSyncMeta(baseDir string, principal *auth.ViewerPrincipal, scope string) (*profileSyncMeta, string) {
+	dir := profileScopeDir(baseDir, principal, scope)
+	if dir == "" {
+		return nil, ""
+	}
+	metaPath := filepath.Join(dir, "meta.json")
+	data, err := os.ReadFile(metaPath)
+	if err != nil {
+		return nil, ""
+	}
+	var meta profileSyncMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, ""
+	}
+	docPath := filepath.Join(dir, "document.json")
+	if _, err := os.Stat(docPath); err != nil {
+		return &meta, ""
+	}
+	return &meta, docPath
+}
+
+func saveProfileSyncDocument(baseDir string, principal *auth.ViewerPrincipal, scope string, raw []byte, meta *profileSyncMeta) error {
+	dir := profileScopeDir(baseDir, principal, scope)
+	if dir == "" {
+		return fmt.Errorf("profile scope directory is unavailable")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := writeWelcomeSyncFileAtomic(filepath.Join(dir, "document.json"), raw); err != nil {
+		return err
+	}
+	metaBytes, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeWelcomeSyncFileAtomic(filepath.Join(dir, "meta.json"), metaBytes)
+}
+
+func deleteProfileSyncDocument(baseDir string, principal *auth.ViewerPrincipal, scope string) error {
+	dir := profileScopeDir(baseDir, principal, scope)
+	if dir == "" {
+		return nil
+	}
+	return os.RemoveAll(dir)
+}
+
+// profileBudgetFile is the shared daily model call counter.
+type profileBudgetFile struct {
+	Day   string `json:"day"`
+	Calls int    `json:"calls"`
+}
+
+func profileBudgetPath(baseDir string, principal *auth.ViewerPrincipal) string {
+	userDir := profileUserDir(baseDir, principal)
+	if userDir == "" {
+		return ""
+	}
+	return filepath.Join(userDir, "budget.json")
+}
+
+func loadProfileBudget(baseDir string, principal *auth.ViewerPrincipal) profileBudgetFile {
+	path := profileBudgetPath(baseDir, principal)
+	if path == "" {
+		return profileBudgetFile{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return profileBudgetFile{}
+	}
+	var budget profileBudgetFile
+	if err := json.Unmarshal(data, &budget); err != nil {
+		return profileBudgetFile{}
+	}
+	if budget.Day != profileBudgetDay() {
+		return profileBudgetFile{Day: profileBudgetDay()}
+	}
+	return budget
+}
+
+func profileBudgetDay() string {
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+// profileModelCallsUsed returns how many model calls the account used today.
+func profileModelCallsUsed(baseDir string, principal *auth.ViewerPrincipal) int {
+	return loadProfileBudget(baseDir, principal).Calls
+}
+
+// claimProfileModelCalls takes N calls from the shared daily budget.
+func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, calls int) (ProfileBudgetView, error) {
+	path := profileBudgetPath(baseDir, principal)
+	if path == "" {
+		return ProfileBudgetView{}, fmt.Errorf("profile budget path is unavailable")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return ProfileBudgetView{}, err
+	}
+	budget := loadProfileBudget(baseDir, principal)
+	if budget.Day == "" {
+		budget.Day = profileBudgetDay()
+	}
+	granted := 0
+	if budget.Calls < profileModelCallDailyLimit {
+		remaining := profileModelCallDailyLimit - budget.Calls
+		if calls > remaining {
+			calls = remaining
+		}
+		if calls > 0 {
+			budget.Calls += calls
+			granted = calls
+		}
+	}
+	data, err := json.MarshalIndent(budget, "", "  ")
+	if err != nil {
+		return ProfileBudgetView{}, err
+	}
+	if err := writeWelcomeSyncFileAtomic(path, data); err != nil {
+		return ProfileBudgetView{}, err
+	}
+	remaining := profileModelCallDailyLimit - budget.Calls
+	if remaining < 0 {
+		remaining = 0
+	}
+	return ProfileBudgetView{
+		Day:       budget.Day,
+		Used:      budget.Calls,
+		Limit:     profileModelCallDailyLimit,
+		Granted:   granted,
+		Remaining: remaining,
+	}, nil
+}

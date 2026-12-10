@@ -1888,13 +1888,37 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `off` 画像完全不参与；`shadow` 照常采集存储但**不注入**，并把「本该注入什么」
   记进 shadow 日志（`corelib/user/mode.go`）；`on` 全量生效。**上线按文档
   §17.1 的四批次切，每批在 shadow 下观察够时间再切 on。**
-- **模型调用总闸**：每账号每日 ≤ 9 次（D17）。阶段一是本机计数
-  （`corelib/user/budget.go`），阶段二把计数搬到 Hub 跨端共享。额度用尽只降级
-  质量、不降级可用性：抽不到就不抽，画像停更但不清空。
+- **模型调用总闸**：每账号每日 ≤ 9 次（D17）。计数**存 Hub**（跨端共享：
+  `POST /api/profile/budget` 领额度），Hub 不通时退回本机计数
+  （`corelib/user/budget.go`）。额度用尽只降级质量、不降级可用性：抽不到就不抽，
+  画像停更但不清空。
+- **存上 Hub**：按账号 + 助手身份两级目录 `_email/<key>/<profile-scope>/`
+  （`hub/internal/httpapi/profile_handler.go`）。`GET/PUT/DELETE /api/profile`
+  + `GET /api/profile/status`；`PUT` 带 `if_match_revision` 做乐观并发，冲突
+  回 409（另一台设备改过）→ **软失败**：先拉回来合并，再推。
+- **客户端同步**：推去抖（2 分钟）、拉节流（30 分钟），**全程软失败** —— Hub
+  不通、断网、401 都不挡对话，画像只停更不清空（`guiapp/app_profile_sync.go`）。
+  合并**按维度**做，不整份覆盖（`user.Model.MergeDimension`）。
+- **删号即清**：画像是私有用户数据，账号删除时连同 `profile-sync` 目录一起清
+  （`hub/internal/httpapi/user_purger.go` 的 `ProfileSyncDir`）。
+- **接进两个已有的偏好通道**（§10.2）：人层渲染成一句句人话、用 ` | ` 连接，进
+  布宝的「用户偏好与指令」块（600 字预算，`guiapp/memory_prompt_overlay.go`）与
+  MBot 的 `user preferences:` 段（300 字预算，`guiapp/desktop_bot_understand.go`）
+  —— **不另开通道**。两处读同一份画像，布宝与 MBot 对用户的理解才一致。
+- **回流只写证据，不写结论**（§10.4 / D14 / D15）：五类信号（接受建议 / 跳过建议 /
+  改正产出 / 直接纠正 / 完成方式）落到**既有维度**，不新增维度。一条跳过只是
+  「置信度 +0.1」，**不定雷区**；用户直接纠正的写成 `user_confirmed`。入口是
+  `App.RecordProfileFeedback`（`guiapp/app_profile_feedback.go`、
+  `corelib/user/feedback.go`）。
+- **诊断项**：`corelib/doctor/profile.go` 的 `user.profile` —— 模式、画像是否存在、
+  维度数与过期数、上次同步时间、Hub 通不通、今天用了几次模型调用、最近错误
+  （运行时状态在 `corelib/user/syncstate.go`）。
 - 测试：`corelib/user/profile_stage1_test.go`（owner 隔离、主档案留老数据、
   过期维度隐藏但保留、用户确认不过期、总开关三态、中文证据、一次性吐槽不算
   雷区、合并保 user_confirmed / 多值取并集、每日总闸）、
-  `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）。
+  `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）、
+  `hub/internal/httpapi/profile_handler_test.go`（scope 键稳定且互不串、两级
+  目录、文档存读删、每日总闸按账号共享）。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

@@ -3,11 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
 import { setBotIMQRWatchCeilingForTest } from './BotIMSettingsSection';
 
-const { getIM, setIM, startWeixinQR, pollWeixinQR } = vi.hoisted(() => ({
+const { getIM, setIM, startWeixinQR, pollWeixinQR, startSlack, loadConfig, disconnectSlack } = vi.hoisted(() => ({
     getIM: vi.fn(),
     setIM: vi.fn(),
     startWeixinQR: vi.fn(),
     pollWeixinQR: vi.fn(),
+    startSlack: vi.fn(),
+    loadConfig: vi.fn(),
+    disconnectSlack: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -17,6 +20,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     PollBotIMWeixinQRLogin: (token: string) => pollWeixinQR(token),
     StartBotIMQQBotQRLogin: vi.fn(async () => ({})),
     PollBotIMQQBotQRLogin: vi.fn(async () => ({})),
+    StartSlackLogin: () => startSlack(),
+    LoadConfig: () => loadConfig(),
+    DisconnectSlack: () => disconnectSlack(),
 }));
 
 beforeEach(() => {
@@ -24,10 +30,16 @@ beforeEach(() => {
     setIM.mockReset();
     startWeixinQR.mockReset();
     pollWeixinQR.mockReset();
+    startSlack.mockReset();
+    loadConfig.mockReset();
+    disconnectSlack.mockReset();
     getIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
     setIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
     startWeixinQR.mockResolvedValue({});
     pollWeixinQR.mockResolvedValue({});
+    startSlack.mockResolvedValue('已连接');
+    loadConfig.mockResolvedValue({});
+    disconnectSlack.mockResolvedValue(undefined);
     setBotIMQRWatchCeilingForTest(10 * 60 * 1000);
 });
 
@@ -36,12 +48,12 @@ function renderDialog() {
 }
 
 describe('BotIMSettingsDialog', () => {
-    it('offers the four cloud IM channels and saves the Telegram binding', async () => {
+    it('offers the cloud IM channels and saves the Telegram binding', async () => {
         getIM.mockResolvedValue({ config: {}, configured: {}, status: {} });
         renderDialog();
         const strip = await screen.findByTestId('bot-im-settings');
         expect(strip).toBeTruthy();
-        for (const name of ['Telegram', 'QQ Bot', 'Lansenger', '微信']) {
+        for (const name of ['Telegram', 'QQ Bot', 'Lansenger', '微信', 'Slack']) {
             expect(screen.getByRole('tab', { name })).toBeTruthy();
         }
         fireEvent.change(screen.getByLabelText('Bot Token'), { target: { value: '123456:newtok' } });
@@ -73,6 +85,88 @@ describe('BotIMSettingsDialog', () => {
             telegram_owner_chat_id: null,
         }));
         expect((await screen.findByTestId('bot-im-notice')).textContent).toContain('已解绑');
+    });
+
+    it('signs Slack in on this computer, saves the workspace on the cloud account, then disconnects here', async () => {
+        startSlack.mockResolvedValue('已连接 Slack 工作区 Acme');
+        loadConfig.mockResolvedValue({
+            slack_bot_token: 'xoxb-1',
+            slack_team_id: 'T1',
+            slack_team_name: 'Acme',
+            slack_bot_user_id: 'U1',
+        });
+        setIM.mockResolvedValue({
+            config: { slack_enabled: true, slack_team_id: 'T1', slack_team_name: 'Acme', slack_bot_user_id: 'U1' },
+            configured: { slack: true },
+            status: { slack: { status: 'connected' } },
+        });
+        renderDialog();
+        await screen.findByTestId('bot-im-settings');
+        fireEvent.click(screen.getByRole('tab', { name: 'Slack' }));
+        fireEvent.click(screen.getByTestId('bot-im-slack-login'));
+        await waitFor(() => expect(setIM).toHaveBeenCalledWith({
+            slack_enabled: true,
+            slack_bot_token: 'xoxb-1',
+            slack_team_id: 'T1',
+            slack_team_name: 'Acme',
+            slack_bot_user_id: 'U1',
+        }));
+        await waitFor(() => expect(disconnectSlack).toHaveBeenCalledTimes(1));
+        const order = [
+            startSlack.mock.invocationCallOrder[0],
+            loadConfig.mock.invocationCallOrder[0],
+            setIM.mock.invocationCallOrder[0],
+            disconnectSlack.mock.invocationCallOrder[0],
+        ];
+        expect(order[0]).toBeLessThan(order[1]);
+        expect(order[1]).toBeLessThan(order[2]);
+        expect(order[2]).toBeLessThan(order[3]);
+        expect((await screen.findByTestId('bot-im-slack-workspace')).textContent).toContain('Acme');
+        expect((await screen.findByTestId('bot-im-notice')).textContent).toContain('已绑定');
+    });
+
+    it('leaves the cloud account alone when Slack sign-in fails', async () => {
+        startSlack.mockRejectedValue(new Error('login failed'));
+        renderDialog();
+        await screen.findByTestId('bot-im-settings');
+        fireEvent.click(screen.getByRole('tab', { name: 'Slack' }));
+        fireEvent.click(screen.getByTestId('bot-im-slack-login'));
+        expect((await screen.findByTestId('bot-im-notice')).textContent).toContain('login failed');
+        expect(setIM).not.toHaveBeenCalled();
+        expect(loadConfig).not.toHaveBeenCalled();
+        expect(disconnectSlack).not.toHaveBeenCalled();
+    });
+
+    it('keeps this computer connected when the cloud Slack save fails', async () => {
+        loadConfig.mockResolvedValue({ slack_bot_token: 'xoxb-1', slack_team_name: 'Acme' });
+        setIM.mockRejectedValue(new Error('hub down'));
+        renderDialog();
+        await screen.findByTestId('bot-im-settings');
+        fireEvent.click(screen.getByRole('tab', { name: 'Slack' }));
+        fireEvent.click(screen.getByTestId('bot-im-slack-login'));
+        expect((await screen.findByTestId('bot-im-notice')).textContent).toContain('hub down');
+        await waitFor(() => expect(setIM).toHaveBeenCalled());
+        expect(disconnectSlack).not.toHaveBeenCalled();
+    });
+
+    it('unbinds Slack by clearing the token and the workspace', async () => {
+        getIM.mockResolvedValue({
+            config: { slack_enabled: true, slack_team_name: 'Acme', slack_team_id: 'T1', slack_bot_user_id: 'U1' },
+            configured: { slack: true },
+            status: { slack: { status: 'connected' } },
+        });
+        renderDialog();
+        await screen.findByTestId('bot-im-settings');
+        fireEvent.click(screen.getByRole('tab', { name: /^Slack/ }));
+        fireEvent.click(await screen.findByTestId('bot-im-unbind'));
+        fireEvent.click(screen.getByTestId('bot-im-unbind-confirm'));
+        await waitFor(() => expect(setIM).toHaveBeenCalledWith({
+            slack_enabled: false,
+            slack_bot_token: null,
+            slack_team_id: null,
+            slack_team_name: null,
+            slack_bot_user_id: null,
+        }));
     });
 
     it('moves between channels with the arrow keys like the other tab strips', async () => {

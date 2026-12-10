@@ -62,6 +62,18 @@ func (h *IMMessageHandler) recoverAfterPreviousLoop(msg IMUserMessage, slot *age
 	return slot
 }
 
+// recoverInFlightAfterPreviousLoop settles a mailbox review whose result is
+// already known before it touches the checkpoint lock. The review slot is
+// not this crash. Clearing the lock first, then dropping the slot, leaves
+// neither record.
+func (h *IMMessageHandler) recoverInFlightAfterPreviousLoop(msg IMUserMessage, slot *agent.UnfinishedTaskSlot, entries []agent.ConversationEntry, loopCtx *LoopContext) *agent.UnfinishedTaskSlot {
+	if h == nil {
+		return slot
+	}
+	slot = h.releaseSettledMailboxReviewSlot(msg.UserID, slot, entries)
+	return h.recoverAfterPreviousLoop(msg, slot, entries, loopCtx)
+}
+
 func (h *IMMessageHandler) retireReturnedRunMarker(userID string) {
 	if h == nil || h.memory == nil {
 		return

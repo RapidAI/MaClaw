@@ -7,9 +7,13 @@ package guiapp
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -17,34 +21,32 @@ import (
 // Keyed by userID, value is *atomic.Int64.
 var evidenceTurnCounters sync.Map
 
-// getEvidenceCollector lazily creates a user.Collector bound to the user model.
+// profileEvidenceTimeout bounds one batch extraction call.
+const profileEvidenceTimeout = 20 * time.Second
+
+// profileExtractionSystemPrompt asks the model for one dimension:value per line.
+const profileExtractionSystemPrompt = `你从用户的话里抽取「这个人怎么干活」的偏好。
+只输出有依据的行，每行一条：维度名: 值
+维度只能从下面这份表里选（中文名或英文名都行）：
+- 沟通方式 (communication_style)：回答要多细、先结论还是先过程、什么语言
+- 办事偏好 (work_patterns)：干活顺序、要不要先问、是否爱自己动手
+- 交付偏好 (delivery_preferences)：产物形态、格式、命名
+- 领域与专长 (domain_expertise)：懂什么
+- 技术水平 (technical_level)：入门/中级/资深
+- 偏好语言 (preferred_languages)：Go、Python 那一组
+- 工具偏好 (tool_preferences)：编辑器、包管理器、终端
+- 当前主线与目标 (current_goals)：这阵子在忙什么、想要什么结果
+- 雷区与禁忌 (taboos)：明确说过「不要再」的事
+- 协作节奏 (collaboration_rhythm)：作息、活跃时段、响应期待
+没有依据就一行都不输出。值要短，一句话以内。不要输出解释。`
+
+// getEvidenceCollector returns the evidence collector of one owner.
 // Returns nil if the user model is not available.
-func (h *IMMessageHandler) getEvidenceCollector() *user.Collector {
+func (h *IMMessageHandler) getEvidenceCollector(ownerID string) *user.Collector {
 	if h.app == nil {
 		return nil
 	}
-
-	// Ensure the user model is initialized first.
-	h.app.userModelMu.Do(func() {
-		modelPath := h.app.userModelPath()
-		model, err := user.NewModel(modelPath)
-		if err != nil {
-			fmt.Printf("[evidence_hook] failed to load user model: %v\n", err)
-			return
-		}
-		h.app.userModel = model
-	})
-
-	if h.app.userModel == nil {
-		return nil
-	}
-
-	// Lazily create the evidence collector (stored on App).
-	h.app.evidenceCollectorMu.Do(func() {
-		h.app.evidenceCollector = user.NewCollector(h.app.userModel)
-	})
-
-	return h.app.evidenceCollector
+	return h.app.evidenceCollectorForOwner(ownerID)
 }
 
 // runEvidenceCollection launches an async goroutine to analyze the user message
@@ -54,8 +56,12 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 	if userMessage == "" {
 		return
 	}
+	// off：画像完全不参与 —— 不采集、不注入、不推荐（§18.6）。
+	if !user.ProfileModeCollects() {
+		return
+	}
 
-	collector := h.getEvidenceCollector()
+	collector := h.getEvidenceCollector(userID)
 	if collector == nil {
 		return
 	}
@@ -73,6 +79,10 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 			}
 		}()
 		collector.Analyze(userMessage)
+		// 画像变了就推一份到 Hub（去抖、软失败，不挡对话）。
+		if h.app != nil {
+			h.app.ScheduleProfileSync(userID)
+		}
 	}()
 
 	// Flush batch every 10 turns.
@@ -83,12 +93,7 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 					fmt.Printf("[evidence_hook] panic in FlushBatch: %v\n", r)
 				}
 			}()
-			// Use a no-op summarize function for now — batch LLM analysis
-			// requires an LLM callback that will be wired in a future task.
-			_ = collector.FlushBatch(func(text string) (string, error) {
-				// TODO: wire to actual LLM summarization callback
-				return "", nil
-			})
+			_ = collector.FlushBatch(h.profileEvidenceSummarizer(userID))
 		}()
 	}
 }
@@ -97,7 +102,7 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 // session state. Called on /new, /reset, /exit commands. Runs in a goroutine
 // to avoid blocking the command response.
 func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
-	collector := h.getEvidenceCollector()
+	collector := h.getEvidenceCollector(userID)
 	if collector == nil {
 		return
 	}
@@ -111,10 +116,55 @@ func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
 				fmt.Printf("[evidence_hook] panic in session-end flush: %v\n", r)
 			}
 		}()
-		_ = collector.FlushBatch(func(text string) (string, error) {
-			// TODO: wire to actual LLM summarization callback
-			return "", nil
-		})
+		_ = collector.FlushBatch(h.profileEvidenceSummarizer(userID))
 		collector.ResetSession()
 	}()
+}
+
+// profileModelCallAllowed asks for one call from the shared daily budget.
+func (h *IMMessageHandler) profileModelCallAllowed(ownerID string) bool {
+	if h != nil && h.app != nil {
+		if granted, reachedHub := h.app.ClaimProfileModelCall(ownerID); reachedHub {
+			return granted
+		}
+	}
+	return user.DefaultModelCallBudget.Allow(ownerID, time.Now())
+}
+
+// profileEvidenceSummarizer wires the real LLM extraction callback.
+//
+// 采集端的主力是模型（§2.5）：批量喂近 N 轮对话，抽出 dimension:value 逐行。
+// 没配模型、模型调用失败、额度用尽，都只是「这一轮没抽到」—— 不阻塞对话，
+// 画像停更但不清空（§18.3：预算只降级质量，不降级可用性）。
+func (h *IMMessageHandler) profileEvidenceSummarizer(ownerID string) func(string) (string, error) {
+	return func(text string) (string, error) {
+		if strings.TrimSpace(text) == "" {
+			return "", nil
+		}
+		cfg := h.getMaclawLLMConfig()
+		if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+			return "", fmt.Errorf("LLM not configured")
+		}
+		// 每日总闸（D17）：额度用尽就本轮不抽，下轮再抽。
+		// 计数优先问 Hub（两台机器共享一份），Hub 不通时退回本机计数。
+		if !h.profileModelCallAllowed(ownerID) {
+			return "", fmt.Errorf("profile model call budget exhausted for %q", ownerID)
+		}
+		client := h.client
+		if client == nil {
+			client = http.DefaultClient
+		}
+		messages := []interface{}{
+			map[string]string{"role": "system", "content": profileExtractionSystemPrompt},
+			map[string]string{"role": "user", "content": text},
+		}
+		resp, err := agent.DoSimpleLLMRequest(cfg, messages, client, profileEvidenceTimeout)
+		if err != nil {
+			return "", err
+		}
+		if resp == nil {
+			return "", nil
+		}
+		return resp.Content, nil
+	}
 }

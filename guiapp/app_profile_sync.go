@@ -1,0 +1,459 @@
+package guiapp
+
+// User profile sync: the human-layer profile lives on the Hub so it survives a
+// device change. Push is debounced, pull merges by dimension (§4.5), and every
+// failure is soft — the profile sync must never block a conversation.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/user"
+)
+
+const (
+	// profileSyncDebounce is the minimum gap between two automatic pushes.
+	profileSyncDebounce = 2 * time.Minute
+	// profileSyncPullInterval is the minimum gap between two automatic pulls.
+	profileSyncPullInterval = 30 * time.Minute
+	// profileSyncTimeout bounds one Hub round trip.
+	profileSyncTimeout = 20 * time.Second
+)
+
+// ProfileSyncRequest carries optional Hub overrides (defaults to current login).
+type ProfileSyncRequest struct {
+	HubURL   string `json:"hub_url,omitempty"`
+	HubToken string `json:"hub_token,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
+	Email    string `json:"email,omitempty"`
+	// Scope is the assistant identity whose profile is synced.
+	Scope string `json:"scope,omitempty"`
+}
+
+// ProfileSyncStatus mirrors Hub ProfileSyncView.
+type ProfileSyncStatus struct {
+	OwnerUserID     string `json:"owner_user_id,omitempty"`
+	OwnerUserEmail  string `json:"owner_user_email,omitempty"`
+	TenantID        string `json:"tenant_id,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	HasDocument     bool   `json:"has_document"`
+	Revision        string `json:"revision,omitempty"`
+	StoredSizeBytes int64  `json:"stored_size_bytes,omitempty"`
+	DimensionCount  int    `json:"dimension_count,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+	LimitBytes      int64  `json:"limit_bytes"`
+	ModelCallsToday int    `json:"model_calls_today"`
+	ModelCallLimit  int    `json:"model_call_limit"`
+	Message         string `json:"message,omitempty"`
+	// Local helper fields (not from Hub)
+	LoggedIn bool   `json:"logged_in"`
+	HubURL   string `json:"hub_url,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// profileSyncOwnerState tracks the debounce window of one owner.
+type profileSyncOwnerState struct {
+	dirty    bool
+	pending  bool
+	lastPush time.Time
+	lastPull time.Time
+	// revision is the cloud revision of the last successful push.
+	revision string
+}
+
+// profileSyncScope resolves the assistant scope for an owner.
+func profileSyncScope(ownerID string) string {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return user.DesktopOwnerID
+	}
+	return ownerID
+}
+
+// profileSyncStateFor returns the debounce state of one owner.
+func (a *App) profileSyncStateFor(ownerID string) *profileSyncOwnerState {
+	if a == nil {
+		return nil
+	}
+	a.profileSyncMu.Lock()
+	defer a.profileSyncMu.Unlock()
+	if a.profileSyncOwners == nil {
+		a.profileSyncOwners = map[string]*profileSyncOwnerState{}
+	}
+	state, ok := a.profileSyncOwners[ownerID]
+	if !ok || state == nil {
+		state = &profileSyncOwnerState{}
+		a.profileSyncOwners[ownerID] = state
+	}
+	return state
+}
+
+// ScheduleProfileSync marks the profile of one owner dirty and pushes it
+// in the background once the debounce window opens. Never blocks the caller.
+func (a *App) ScheduleProfileSync(ownerID string) {
+	if a == nil || !user.ProfileModeCollects() {
+		return
+	}
+	if testing.Testing() {
+		// 测试里不自动连 Hub：后台拉取会读配置、写数据目录，撞 TempDir 清理。
+		// 同步本身仍可用 ProfileSyncPush / ProfileSyncPull 直接测。
+		return
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	state.dirty = true
+	pending := state.pending
+	if !pending && time.Since(state.lastPush) >= profileSyncDebounce {
+		state.pending = true
+		pending = true
+	}
+	a.profileSyncMu.Unlock()
+	if !pending {
+		return
+	}
+	go func() {
+		defer func() {
+			a.profileSyncMu.Lock()
+			if current := a.profileSyncOwners[ownerID]; current != nil {
+				current.pending = false
+			}
+			a.profileSyncMu.Unlock()
+		}()
+		status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
+		a.recordProfileSyncResult("push", status, err)
+	}()
+}
+
+// PullProfileInBackground pulls the cloud profile for one owner once per
+// pull interval. Failures are soft: the local profile stays authoritative.
+func (a *App) PullProfileInBackground(ownerID string) {
+	if a == nil || !user.ProfileModeCollects() {
+		return
+	}
+	if testing.Testing() {
+		// 测试里不自动连 Hub（同上）。
+		return
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	if time.Since(state.lastPull) < profileSyncPullInterval {
+		a.profileSyncMu.Unlock()
+		return
+	}
+	state.lastPull = time.Now()
+	a.profileSyncMu.Unlock()
+	go func() {
+		status, err := a.ProfileSyncPull(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
+		a.recordProfileSyncResult("pull", status, err)
+	}()
+}
+
+// recordProfileSyncResult keeps the runtime sync state for the doctor (§18.2).
+func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus, err error) {
+	if a == nil {
+		return
+	}
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.HubReachable = err == nil && status.LoggedIn
+		if err != nil {
+			state.LastError = err.Error()
+		} else if status.Error != "" {
+			state.LastError = status.Error
+		} else {
+			state.LastError = ""
+		}
+		if status.Revision != "" {
+			state.LastRevision = status.Revision
+		}
+		if status.ModelCallsToday > 0 {
+			state.ModelCallsToday = status.ModelCallsToday
+		}
+		if direction == "push" {
+			state.LastPushAt = time.Now()
+		} else {
+			state.LastPullAt = time.Now()
+		}
+		state.LastSyncAt = time.Now()
+	})
+}
+
+// ProfileSyncStatusOf queries the Hub for the profile status of one scope.
+func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	req = a.fillProfileSyncIdentity(req)
+	hubURL, token, err := a.resolveProfileSyncHub(req)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
+	}
+	path := "/api/profile/status?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: strings.TrimSpace(string(body))}, nil
+	}
+	if statusCode == http.StatusNotFound {
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "hub does not support profile sync (upgrade hub)"}, nil
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		return ProfileSyncStatus{}, fmt.Errorf("hub returned %d: %s", statusCode, strings.TrimSpace(string(body)))
+	}
+	var status ProfileSyncStatus
+	if err := json.Unmarshal(body, &status); err != nil {
+		return ProfileSyncStatus{}, fmt.Errorf("decode profile sync status: %w", err)
+	}
+	status.LoggedIn = true
+	status.HubURL = hubURL
+	return status, nil
+}
+
+// ProfileSyncPush uploads the local profile of one owner to the Hub.
+func (a *App) ProfileSyncPush(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	req = a.fillProfileSyncIdentity(req)
+	hubURL, token, err := a.resolveProfileSyncHub(req)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
+	}
+	ownerID := strings.TrimSpace(req.Scope)
+	model := a.userModelForOwner(ownerID)
+	if model == nil {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: "profile model unavailable"}, nil
+	}
+	document, err := profileSyncDocument(model, profileSyncScope(req.Scope))
+	if err != nil {
+		return ProfileSyncStatus{}, err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"payload":           json.RawMessage(document),
+		"if_match_revision": a.profileSyncRevisionFor(ownerID),
+	})
+	if err != nil {
+		return ProfileSyncStatus{}, err
+	}
+	path := "/api/profile?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPut, path, payload)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: strings.TrimSpace(string(body))}, nil
+	}
+	if statusCode == http.StatusNotFound {
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "hub does not support profile sync (upgrade hub)"}, nil
+	}
+	if statusCode == http.StatusConflict {
+		// 另一台设备改过同一份画像：软失败 —— 先拉回来合并，再推。
+		a.PullProfileInBackground(ownerID)
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "cloud profile changed on another device"}, nil
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		return ProfileSyncStatus{}, fmt.Errorf("hub returned %d: %s", statusCode, strings.TrimSpace(string(body)))
+	}
+	var status ProfileSyncStatus
+	if err := json.Unmarshal(body, &status); err != nil {
+		return ProfileSyncStatus{}, fmt.Errorf("decode profile sync status: %w", err)
+	}
+	status.LoggedIn = true
+	status.HubURL = hubURL
+	a.profileSyncMu.Lock()
+	if state := a.profileSyncOwners[ownerID]; state != nil {
+		state.lastPush = time.Now()
+		state.dirty = false
+		state.revision = status.Revision
+	}
+	a.profileSyncMu.Unlock()
+	return status, nil
+}
+
+// ProfileSyncPull downloads the cloud profile of one scope and merges it
+// into the local model by dimension (§4.5).
+func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	req = a.fillProfileSyncIdentity(req)
+	hubURL, token, err := a.resolveProfileSyncHub(req)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
+	}
+	ownerID := strings.TrimSpace(req.Scope)
+	path := "/api/profile?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
+	if err != nil {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: strings.TrimSpace(string(body))}, nil
+	}
+	if statusCode == http.StatusNotFound {
+		// No cloud document yet — nothing to merge.
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL}, nil
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		return ProfileSyncStatus{}, fmt.Errorf("hub returned %d: %s", statusCode, strings.TrimSpace(string(body)))
+	}
+	model := a.userModelForOwner(ownerID)
+	if model == nil {
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "profile model unavailable"}, nil
+	}
+	if err := applyProfileDocument(model, body); err != nil {
+		return ProfileSyncStatus{}, fmt.Errorf("merge cloud profile: %w", err)
+	}
+	status := ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, HasDocument: true}
+	a.profileSyncMu.Lock()
+	if state := a.profileSyncOwners[ownerID]; state != nil {
+		state.lastPull = time.Now()
+	}
+	a.profileSyncMu.Unlock()
+	return status, nil
+}
+
+// ClaimProfileModelCall takes one call from the shared daily model call
+// budget (D17). The Hub holds the counter so two machines share one
+// allowance; when the Hub is unreachable the local counter takes over.
+func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bool) {
+	if a == nil {
+		return false, false
+	}
+	req := a.fillProfileSyncIdentity(ProfileSyncRequest{})
+	hubURL, token, err := a.resolveProfileSyncHub(req)
+	if err != nil {
+		return false, false
+	}
+	payload, _ := json.Marshal(map[string]any{"calls": 1})
+	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPost, "/api/profile/budget", payload)
+	if err != nil || statusCode < 200 || statusCode >= 300 {
+		return false, false
+	}
+	var budget struct {
+		Used      int `json:"used"`
+		Limit     int `json:"limit"`
+		Granted   int `json:"granted"`
+		Remaining int `json:"remaining"`
+	}
+	if err := json.Unmarshal(body, &budget); err != nil {
+		return false, false
+	}
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.HubReachable = true
+		state.ModelCallsToday = budget.Used
+	})
+	return budget.Granted > 0, true
+}
+
+// profileSyncDocument builds the cloud document for one owner.
+func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
+	profile := model.GetProfile()
+	dimensions := map[string]user.Dimension{}
+	for _, name := range user.DimensionNames {
+		dim, ok := user.ProfileDimension(profile, name)
+		if !ok {
+			continue
+		}
+		if dim.DisplayValue() == "" && len(dim.Evidence) == 0 {
+			continue
+		}
+		dimensions[name] = dim
+	}
+	doc := map[string]any{
+		"owner_id":   model.OwnerID(),
+		"scope":      scope,
+		"dimensions": dimensions,
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+		"source":     "maclaw-desktop",
+	}
+	return json.Marshal(doc)
+}
+
+// applyProfileDocument merges a cloud document into the local model.
+//
+// 按维度合并，不整份覆盖（§4.5）：user_confirmed 的一方胜出，多值取并集，
+// 互斥取值取新的并降置信度。
+func applyProfileDocument(model *user.Model, raw []byte) error {
+	var doc struct {
+		Dimensions map[string]user.Dimension `json:"dimensions"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	for name, incoming := range doc.Dimensions {
+		canonical := user.CanonicalDimensionName(name)
+		if canonical == "" {
+			continue
+		}
+		if err := model.MergeDimension(canonical, incoming); err != nil {
+			continue
+		}
+	}
+	return model.Save()
+}
+
+// profileSyncRevisionFor returns the revision of the last pushed document.
+func (a *App) profileSyncRevisionFor(ownerID string) string {
+	if a == nil {
+		return ""
+	}
+	a.profileSyncMu.Lock()
+	defer a.profileSyncMu.Unlock()
+	state := a.profileSyncOwners[ownerID]
+	if state == nil {
+		return ""
+	}
+	return state.revision
+}
+
+func (a *App) fillProfileSyncIdentity(req ProfileSyncRequest) ProfileSyncRequest {
+	welcome := a.fillWelcomeSyncIdentity(WelcomeSyncRequest{
+		HubURL:   req.HubURL,
+		HubToken: req.HubToken,
+		TenantID: req.TenantID,
+		Email:    req.Email,
+	})
+	req.HubURL = welcome.HubURL
+	req.HubToken = welcome.HubToken
+	req.TenantID = welcome.TenantID
+	req.Email = welcome.Email
+	return req
+}
+
+func (a *App) resolveProfileSyncHub(req ProfileSyncRequest) (string, string, error) {
+	return a.resolveWelcomeSyncHub(WelcomeSyncRequest{
+		HubURL:   req.HubURL,
+		HubToken: req.HubToken,
+		TenantID: req.TenantID,
+		Email:    req.Email,
+	})
+}
+
+func (a *App) doProfileSyncRequest(
+	req ProfileSyncRequest,
+	hubURL, token, method, path string,
+	body []byte,
+) (int, []byte, error) {
+	return a.doWelcomeSyncRequest(WelcomeSyncRequest{
+		HubURL:   req.HubURL,
+		HubToken: req.HubToken,
+		TenantID: req.TenantID,
+		Email:    req.Email,
+	}, hubURL, token, method, path, body, profileSyncTimeout)
+}
+
+// profileSyncContext bounds the Hub round trip with the app lifetime.
+func (a *App) profileSyncContext() context.Context {
+	if a != nil {
+		return a.knowledgeContext()
+	}
+	return context.Background()
+}

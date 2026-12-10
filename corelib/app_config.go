@@ -372,8 +372,10 @@ type AppConfig struct {
 	// push (盯人 / scheduled self). Stored as decimal string for JS-safe JSON.
 	// When set, no prior bot message is required.
 	TelegramBotOwnerChatID DecimalInt64String `json:"telegram_owner_chat_id,omitempty"`
-	// Slack is a desktop IM channel. Login stores the workspace bot token
-	// locally; the model still sends through im_message with channel=slack.
+	// Slack is an IM channel. Browser login stores the workspace bot token on
+	// this computer. MBot IM settings copy that token into the cloud account
+	// and then disconnect here, so one bot token keeps a single socket.
+	// The model still sends through im_message with channel=slack.
 	SlackEnabled      bool   `json:"slack_enabled,omitempty"`
 	SlackClientID     string `json:"slack_client_id,omitempty"`
 	SlackClientSecret string `json:"slack_client_secret,omitempty"`

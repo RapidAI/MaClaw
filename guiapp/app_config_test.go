@@ -3733,8 +3733,8 @@ func TestSetDataDirResetsPathBoundState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewModel() error = %v", err)
 	}
-	app.userModel = model
-	app.evidenceCollector = user.NewCollector(model)
+	app.setUserModel("", model)
+	app.setEvidenceCollector("", user.NewCollector(model))
 
 	dataDir := filepath.Join(tmpHome, "custom-data")
 	if msg := app.SetDataDir(dataDir); msg != "" {
@@ -3742,7 +3742,7 @@ func TestSetDataDirResetsPathBoundState(t *testing.T) {
 	}
 
 	if app.aiConversationMemory != nil || app.aiConfirmationStore != nil || app.templateManager != nil || app.projectTabSessionPersist != nil ||
-		app.userModel != nil || app.evidenceCollector != nil {
+		app.userModelCount() != 0 || app.evidenceCollectorCount() != 0 {
 		t.Fatalf("path-bound state was not reset after data dir change")
 	}
 	if want := filepath.Join(dataDir, "data"); app.GetDataDir() != want {
@@ -5338,14 +5338,14 @@ func TestSaveAndCloseUserModelPersistsPendingUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.userModel = model
+	app.setUserModel("", model)
 	if err := model.UpdateDimension("preferred_languages", "Go", user.Evidence{
 		Observation: "uses Go", Timestamp: time.Now(), Source: "pattern",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	app.saveAndCloseUserModel("test")
-	if app.userModel != nil {
+	if app.userModelCount() != 0 {
 		t.Fatal("user model was not released")
 	}
 	reloaded, err := user.NewModel(app.userModelPath())

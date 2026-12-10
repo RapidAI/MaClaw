@@ -254,6 +254,8 @@ func Run(in Input) Report {
 	// --- adaptive system prompt hit rate / est. token savings ---
 	add(AdaptivePromptCheck())
 	add(WorkingStateCheck())
+	// --- user profile: mode / dimensions / sync / budget ---
+	add(ProfileCheck())
 	// --- cost-route tier stats + fleet daily $ ---
 	add(CostRouteCheck())
 	add(MoACheck(cfg))

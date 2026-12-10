@@ -21,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/audioconv"
 	"github.com/RapidAI/CodeClaw/corelib/lansenger"
 	"github.com/RapidAI/CodeClaw/corelib/qqbot"
+	"github.com/RapidAI/CodeClaw/corelib/slack"
 	"github.com/RapidAI/CodeClaw/corelib/telegram"
 	"github.com/RapidAI/CodeClaw/corelib/textutil"
 )
@@ -84,12 +85,14 @@ type srvIMIncomingMessage struct {
 type srvTelegramGateway struct{ *telegram.Gateway }
 type srvQQBotGateway struct{ *qqbot.Gateway }
 type srvLansengerGateway struct{ *lansenger.Gateway }
+type srvSlackGateway struct{ *slack.Gateway }
 
 func (g srvTelegramGateway) SetStatusCallback(cb func(string)) { g.Gateway.SetStatusCallback(cb) }
 func (g srvQQBotGateway) SetStatusCallback(cb func(string))    { g.Gateway.SetStatusCallback(cb) }
 func (g srvLansengerGateway) SetStatusCallback(cb func(string)) {
 	g.Gateway.SetStatusCallback(cb)
 }
+func (g srvSlackGateway) SetStatusCallback(cb func(string)) { g.Gateway.SetStatusCallback(cb) }
 
 func newSrvIMGatewayManager(svc *agentservice.Service, aiModels ...*srvAIModelManager) *srvIMGatewayManager {
 	var mgr *srvAIModelManager
@@ -101,6 +104,7 @@ func newSrvIMGatewayManager(svc *agentservice.Service, aiModels ...*srvAIModelMa
 		"telegram":  {ConfigKey: srvTelegramRuntimeConfigKey, New: newSrvTelegramRuntimeGateway},
 		"qq":        {ConfigKey: srvQQRuntimeConfigKey, New: newSrvQQRuntimeGateway},
 		"lansenger": {ConfigKey: srvLansengerRuntimeConfigKey, New: newSrvLansengerRuntimeGateway},
+		"slack":     {ConfigKey: srvSlackRuntimeConfigKey, New: newSrvSlackRuntimeGateway},
 	}
 	return m
 }
@@ -146,6 +150,49 @@ func newSrvTelegramRuntimeGateway(cfg corelib.AppConfig, handler func(srvIMIncom
 		})
 	})
 	return srvTelegramGateway{gw}
+}
+
+func srvSlackRuntimeConfigKey(cfg corelib.AppConfig) (string, bool) {
+	token := strings.TrimSpace(cfg.SlackBotToken)
+	if !cfg.SlackEnabled || token == "" {
+		return "", false
+	}
+	// The bot user id is filled by auth.test when empty. A later id still
+	// has to rebuild the gateway, or replies keep the id from the first start.
+	return token + "\x00" + strings.TrimSpace(cfg.SlackBotUserID), true
+}
+
+func srvSlackIncoming(msg slack.IncomingMessage, send func(context.Context, string, string, string) error) srvIMIncomingMessage {
+	channelID := strings.TrimSpace(msg.ChannelID)
+	threadTS := strings.TrimSpace(msg.ThreadTS)
+	return srvIMIncomingMessage{
+		Platform:      "slack",
+		ContactID:     channelID,
+		Title:         "Slack " + channelID,
+		Text:          msg.Text,
+		ClientEventID: srvIMMessageID("slack", channelID, time.Time{}, msg.Text, "", "", 0),
+		Extra: map[string]string{
+			"user_id":   strings.TrimSpace(msg.UserID),
+			"thread_ts": threadTS,
+		},
+		Reply: func(ctx context.Context, text string) error {
+			if send == nil {
+				return fmt.Errorf("slack gateway unavailable")
+			}
+			return send(ctx, channelID, threadTS, text)
+		},
+	}
+}
+
+func newSrvSlackRuntimeGateway(cfg corelib.AppConfig, handler func(srvIMIncomingMessage)) srvIMGateway {
+	token := strings.TrimSpace(cfg.SlackBotToken)
+	var gw *slack.Gateway
+	gw = slack.NewGateway(token, strings.TrimSpace(cfg.SlackBotUserID), func(msg slack.IncomingMessage) {
+		handler(srvSlackIncoming(msg, func(ctx context.Context, channelID, threadTS, text string) error {
+			return gw.SendThreadText(ctx, channelID, threadTS, text)
+		}))
+	})
+	return srvSlackGateway{gw}
 }
 
 func srvQQRuntimeConfigKey(cfg corelib.AppConfig) (string, bool) {

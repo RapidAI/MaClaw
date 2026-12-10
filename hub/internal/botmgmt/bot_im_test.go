@@ -245,6 +245,74 @@ func TestUpdateOwnerIMSettingsNullClearsSecret(t *testing.T) {
 	}
 }
 
+func TestUpdateOwnerIMSettingsStoresSlackWithoutEchoingTheToken(t *testing.T) {
+	svc, recorder := newBotIMFixture(t)
+	if _, err := svc.UpdateOwnerIMSettings(context.Background(), "tenant-a", "alice", map[string]any{"slack_client_secret": "no"}); err == nil || !strings.Contains(err.Error(), "unsupported IM setting") {
+		t.Fatalf("product client secret must stay off the allowlist: %v", err)
+	}
+	view, err := svc.UpdateOwnerIMSettings(context.Background(), "tenant-a", "alice", map[string]any{
+		"slack_enabled":     true,
+		"slack_bot_token":   "xoxb-secret",
+		"slack_team_id":     "T1",
+		"slack_team_name":   "Acme",
+		"slack_bot_user_id": "U1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.Configured["slack"] {
+		t.Fatalf("configured = %#v", view.Configured)
+	}
+	if _, ok := view.Config["slack_bot_token"]; ok {
+		t.Fatalf("slack token leaked: %#v", view.Config)
+	}
+	if view.Config["slack_team_name"] != "Acme" || view.Config["slack_team_id"] != "T1" || view.Config["slack_bot_user_id"] != "U1" {
+		t.Fatalf("workspace identity missing: %#v", view.Config)
+	}
+	recorder.mu.Lock()
+	if len(recorder.writes) != 1 || recorder.writes[0]["slack_bot_token"] != "xoxb-secret" {
+		recorder.mu.Unlock()
+		t.Fatalf("writes = %#v", recorder.writes)
+	}
+	recorder.mu.Unlock()
+
+	if _, err := svc.UpdateOwnerIMSettings(context.Background(), "tenant-a", "alice", map[string]any{
+		"slack_bot_token": "",
+		"slack_team_name": "Acme Two",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recorder.mu.Lock()
+	if recorder.writes[1]["slack_bot_token"] != "xoxb-secret" || recorder.writes[1]["slack_team_name"] != "Acme Two" {
+		recorder.mu.Unlock()
+		t.Fatalf("blank token must keep the saved secret: %#v", recorder.writes[1])
+	}
+	recorder.mu.Unlock()
+
+	cleared, err := svc.UpdateOwnerIMSettings(context.Background(), "tenant-a", "alice", map[string]any{
+		"slack_enabled":     false,
+		"slack_bot_token":   nil,
+		"slack_team_id":     nil,
+		"slack_team_name":   nil,
+		"slack_bot_user_id": nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Configured["slack"] {
+		t.Fatalf("cleared configured = %#v", cleared.Configured)
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	written := recorder.writes[2]
+	if written["slack_bot_token"] != "" || written["slack_team_name"] != "" || written["slack_team_id"] != "" || written["slack_bot_user_id"] != "" {
+		t.Fatalf("null patch must clear the slack binding: %#v", written)
+	}
+	if written["language"] != "zh" || written["telegram_bot_token"] != "******" {
+		t.Fatalf("unrelated config dropped: %#v", written)
+	}
+}
+
 func TestOwnerIMQQBotQRProxy(t *testing.T) {
 	svc, recorder := newBotIMFixture(t)
 	start, err := svc.OwnerIMQQBotQRStart(context.Background(), "tenant-a", "alice")

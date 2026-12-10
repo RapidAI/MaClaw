@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { localizeText } from '../../i18n';
-import { BotIMSettings, PollBotIMQQBotQRLogin, PollBotIMWeixinQRLogin, SetBotIMSettings, StartBotIMQQBotQRLogin, StartBotIMWeixinQRLogin } from '../../../wailsjs/go/main/App';
+import { BotIMSettings, DisconnectSlack, LoadConfig, PollBotIMQQBotQRLogin, PollBotIMWeixinQRLogin, SetBotIMSettings, StartBotIMQQBotQRLogin, StartBotIMWeixinQRLogin, StartSlackLogin } from '../../../wailsjs/go/main/App';
 
 type View = {
     config?: Record<string, any>;
@@ -10,15 +10,16 @@ type View = {
     warning?: string;
 };
 
-type Platform = 'telegram' | 'qq' | 'lansenger' | 'weixin';
+type Platform = 'telegram' | 'qq' | 'lansenger' | 'weixin' | 'slack';
 
-const platformOrder: Platform[] = ['telegram', 'qq', 'lansenger', 'weixin'];
+const platformOrder: Platform[] = ['telegram', 'qq', 'lansenger', 'weixin', 'slack'];
 
 const platformKeys: Record<Platform, string[]> = {
     telegram: ['telegram_bot_enabled', 'telegram_bot_token', 'telegram_owner_chat_id'],
     qq: ['qqbot_enabled', 'qqbot_app_id', 'qqbot_app_secret', 'qqbot_owner_openid'],
     lansenger: ['lansenger_enabled', 'lansenger_app_id', 'lansenger_app_secret', 'lansenger_gateway_url', 'lansenger_wss_url'],
     weixin: ['weixin_enabled', 'weixin_token', 'weixin_account_id', 'weixin_base_url', 'weixin_cdn_url'],
+    slack: ['slack_enabled', 'slack_bot_token', 'slack_team_id', 'slack_team_name', 'slack_bot_user_id'],
 };
 
 const platformClearKeys: Record<Platform, string[]> = {
@@ -26,6 +27,15 @@ const platformClearKeys: Record<Platform, string[]> = {
     qq: ['qqbot_app_id', 'qqbot_app_secret', 'qqbot_owner_openid'],
     lansenger: ['lansenger_app_id', 'lansenger_app_secret'],
     weixin: ['weixin_token', 'weixin_account_id'],
+    slack: ['slack_bot_token', 'slack_team_id', 'slack_team_name', 'slack_bot_user_id'],
+};
+
+const platformEnabledKey: Record<Platform, string> = {
+    telegram: 'telegram_bot_enabled',
+    qq: 'qqbot_enabled',
+    lansenger: 'lansenger_enabled',
+    weixin: 'weixin_enabled',
+    slack: 'slack_enabled',
 };
 
 function text(lang: string, en: string, zh: string, hant?: string) {
@@ -115,6 +125,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         cfg.qqbot_app_secret = '';
         cfg.lansenger_app_secret = '';
         cfg.weixin_token = '';
+        cfg.slack_bot_token = '';
         setDraft(cfg);
     };
 
@@ -234,6 +245,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         qq: 'QQ Bot',
         lansenger: 'Lansenger',
         weixin: L('WeChat', '微信', '微信'),
+        slack: 'Slack',
     };
 
     // Switching platform disarms a pending unbind — the confirm row belongs to
@@ -275,7 +287,11 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
         try {
             const patch: Record<string, any> = {};
             for (const key of platformKeys[platform]) {
-                if (key === 'weixin_token') continue; // written only by the QR flow
+                // WeChat token is written only by the QR flow. The Slack bot
+                // token is written only by the browser login below: the draft
+                // always blanks it, and a blank secret would keep the old one
+                // without being the place a new token is introduced.
+                if (key === 'weixin_token' || key === 'slack_bot_token') continue;
                 patch[key] = draft[key];
             }
             const next = await SetBotIMSettings(patch) as View;
@@ -306,6 +322,59 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
             setNotice(errorText(error));
         } finally {
             setUnbindArmed(false);
+            setSaving(false);
+        }
+    };
+
+    // Browser login runs on this computer. The cloud account cannot receive
+    // the loopback OAuth callback, so the panel copies the session after
+    // login and then drops the local gateway. Two sockets on one bot token
+    // fight. A failed login writes nothing to the cloud. A failed cloud save
+    // leaves this computer connected so the person can try again.
+    const connectSlack = async () => {
+        setSaving(true);
+        setNotice('');
+        setUnbindArmed(false);
+        try {
+            await StartSlackLogin();
+            const local = await LoadConfig() as Record<string, any>;
+            const token = String(local?.slack_bot_token || '').trim();
+            if (!token) {
+                throw new Error(L(
+                    'Slack finished signing in, and this computer did not keep a bot token, so the cloud account was left unchanged.',
+                    'Slack 登录完成，但这台电脑没有记下机器人令牌，云端账号没有写入。',
+                    'Slack 登入完成，但這台電腦沒有記下機器人權杖，雲端帳號沒有寫入。',
+                ));
+            }
+            const next = await SetBotIMSettings({
+                slack_enabled: true,
+                slack_bot_token: token,
+                slack_team_id: String(local?.slack_team_id || ''),
+                slack_team_name: String(local?.slack_team_name || ''),
+                slack_bot_user_id: String(local?.slack_bot_user_id || ''),
+            }) as View;
+            applyView(next);
+            try {
+                await DisconnectSlack();
+            } catch (error) {
+                setNoticeTone('error');
+                setNotice(L(
+                    'Slack is saved on the cloud MBot account. This computer is still connected to the same token; disconnect it in the local IM settings.',
+                    'Slack 已写入云端 MBot 账号。本机还连着同一个令牌，请在本机 IM 设置里断开。',
+                    'Slack 已寫入雲端 MBot 帳號。本機還連著同一個權杖，請在本機 IM 設定裡中斷。',
+                ) + ' ' + errorText(error));
+                return;
+            }
+            setNoticeTone('ok');
+            setNotice(L(
+                'Slack workspace bound to the cloud MBot account.',
+                'Slack 工作区已绑定到云端 MBot 账号。',
+                'Slack 工作區已綁定到雲端 MBot 帳號。',
+            ));
+        } catch (error) {
+            setNoticeTone('error');
+            setNotice(errorText(error));
+        } finally {
             setSaving(false);
         }
     };
@@ -376,7 +445,7 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
     const secretPlaceholder = configured[platform]
         ? L('Saved in the cloud; leave blank to keep it', '云端已保存；留空则保持不变', '雲端已儲存；留空則保持不變')
         : undefined;
-    const enabledKey = platform === 'telegram' ? 'telegram_bot_enabled' : platform === 'qq' ? 'qqbot_enabled' : platform === 'lansenger' ? 'lansenger_enabled' : 'weixin_enabled';
+    const enabledKey = platformEnabledKey[platform];
     const normalizedStatus = rawStatus.toLowerCase();
     const connected = normalizedStatus === 'connected' || normalizedStatus === 'running' || normalizedStatus === 'online';
     const statusNode = useMemo(() => (
@@ -409,7 +478,9 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                             <p className="bot-setting-row__hint">
                                 {platform === 'weixin'
                                     ? L('Scan the QR code to bind the cloud bot’s WeChat channel.', '扫码绑定云端 Bot 的微信通道。', '掃碼綁定雲端 Bot 的微信通道。')
-                                    : L('These credentials are saved in the cloud MBot account, separate from this computer’s local IM settings.', '这些凭据保存在云端 MBot 账号中，和本机 IM 设置相互独立。', '這些憑據儲存在雲端 MBot 帳號中，和本機 IM 設定相互獨立。')}
+                                    : platform === 'slack'
+                                        ? L('Sign in with Slack in the browser. The workspace is stored on the cloud MBot account, and this computer disconnects afterwards so the cloud bot answers with that token.', '在浏览器里登录 Slack。工作区记在云端 MBot 账号上，登录完成后本机会断开，云端 Bot 用这个令牌回话。', '在瀏覽器裡登入 Slack。工作區記在雲端 MBot 帳號上，登入完成後本機會中斷，雲端 Bot 用這個權杖回話。')
+                                        : L('These credentials are saved in the cloud MBot account, separate from this computer’s local IM settings.', '这些凭据保存在云端 MBot 账号中，和本机 IM 设置相互独立。', '這些憑據儲存在雲端 MBot 帳號中，和本機 IM 設定相互獨立。')}
                             </p>
                             {statusDetail ? <p className="bot-llm-dialog__subhint" data-testid="bot-im-status-detail">{statusDetail}</p> : null}
                         </div>
@@ -479,6 +550,23 @@ export function BotIMSettingsSection({ lang, active }: { lang: string; active: b
                                 {qrPlatform === 'weixin' && qrValue ? <div className="bot-im-qr" data-testid="bot-im-weixin-qr"><QRCodeSVG value={qrValue} size={168} includeMargin /></div> : null}
                                 {qrPlatform !== 'qq' && qrMessage ? <p className="bot-llm-dialog__subhint">{qrMessage}</p> : null}
                                 {qrPlatform !== 'qq' && qrDetail ? <p className="bot-llm-dialog__subhint" data-testid="bot-im-weixin-qr-detail">{qrDetail}</p> : null}
+                            </>
+                        ) : null}
+
+                        {platform === 'slack' ? (
+                            <>
+                                <div className="bot-im-weixin-actions">
+                                    <button type="button" className="btn-secondary" disabled={saving || loading} data-testid="bot-im-slack-login" onClick={() => { void connectSlack(); }}>
+                                        {saving ? L('Waiting for Slack…', '正在等待 Slack…', '正在等待 Slack…') : L('Sign in and connect', '登录并连接', '登入並連線')}
+                                    </button>
+                                </div>
+                                {String(field('slack_team_name') || '') ? (
+                                    <p className="bot-llm-dialog__subhint" data-testid="bot-im-slack-workspace">
+                                        {L('Workspace', '工作区', '工作區')}: {String(field('slack_team_name'))}
+                                    </p>
+                                ) : configured.slack ? (
+                                    <span className="bot-llm-dialog__subhint">{L('Slack credential saved in the cloud.', '云端已保存 Slack 凭据。', '雲端已儲存 Slack 憑據。')}</span>
+                                ) : null}
                             </>
                         ) : null}
                         {qrPlatform === 'qq' && qrMessage ? <p className="bot-llm-dialog__subhint bot-im-qr-message">{qrMessage}</p> : null}

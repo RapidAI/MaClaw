@@ -27,7 +27,11 @@ func userModelDBPath(jsonPath string) string {
 	return jsonPath + ".db"
 }
 
-func openUserModelStore(jsonPath string) (*userModelStore, error) {
+// openUserModelStore opens (or creates) the SQLite store behind jsonPath.
+//
+// allowLegacyImport 控制要不要把旧 JSON 档案导进来：只有基座文件（桌面主档案）
+// 才导 —— 各助手身份的文件绝不能继承别人的老画像（§12.1）。
+func openUserModelStore(jsonPath string, allowLegacyImport bool) (*userModelStore, error) {
 	dbPath := userModelDBPath(jsonPath)
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create user model directory: %w", err)
@@ -46,8 +50,11 @@ func openUserModelStore(jsonPath string) (*userModelStore, error) {
 CREATE TABLE IF NOT EXISTS user_profile_dimensions (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT '',
+    value_set TEXT NOT NULL DEFAULT '',
     confidence REAL NOT NULL DEFAULT 0,
-    user_confirmed INTEGER NOT NULL DEFAULT 0
+    user_confirmed INTEGER NOT NULL DEFAULT 0,
+    updated_at_unix_nano INTEGER NOT NULL DEFAULT 0,
+    expired_at_unix_nano INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS user_profile_evidence (
     dimension_name TEXT NOT NULL,
@@ -66,12 +73,64 @@ CREATE TABLE IF NOT EXISTS user_profile_meta (
 		_ = db.Close()
 		return nil, fmt.Errorf("create user model schema: %w", err)
 	}
-	store := &userModelStore{db: db, path: dbPath}
-	if err := importLegacyUserProfile(db, jsonPath); err != nil {
+	if err := ensureUserProfileColumns(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	store := &userModelStore{db: db, path: dbPath}
+	if allowLegacyImport {
+		if err := importLegacyUserProfile(db, jsonPath); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
 	return store, nil
+}
+
+// ensureUserProfileColumns adds the columns newer builds need to older stores.
+//
+// 老库只有 value / confidence / user_confirmed；多值、更新时间、过期时刻都是后加的。
+func ensureUserProfileColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(user_profile_dimensions)`)
+	if err != nil {
+		return fmt.Errorf("read user model columns: %w", err)
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull int
+		var defaultValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan user model columns: %w", err)
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read user model columns: %w", err)
+	}
+	_ = rows.Close()
+
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"value_set", "TEXT NOT NULL DEFAULT ''"},
+		{"updated_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
+		{"expired_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, addition := range additions {
+		if existing[addition.name] {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE user_profile_dimensions ADD COLUMN %s %s", addition.name, addition.ddl)); err != nil {
+			return fmt.Errorf("add user model column %s: %w", addition.name, err)
+		}
+	}
+	return nil
 }
 
 func importLegacyUserProfile(db *sql.DB, jsonPath string) error {
@@ -109,7 +168,8 @@ func importLegacyUserProfile(db *sql.DB, jsonPath string) error {
 
 func loadUserProfile(db *sql.DB) (Profile, error) {
 	profile := Profile{}
-	rows, err := db.Query(`SELECT name, value, confidence, user_confirmed FROM user_profile_dimensions`)
+	rows, err := db.Query(`SELECT name, value, value_set, confidence, user_confirmed,
+		updated_at_unix_nano, expired_at_unix_nano FROM user_profile_dimensions`)
 	if err != nil {
 		return profile, fmt.Errorf("load user dimensions: %w", err)
 	}
@@ -117,11 +177,22 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		var name string
 		var dimension Dimension
 		var confirmed int
-		if err := rows.Scan(&name, &dimension.Value, &dimension.Confidence, &confirmed); err != nil {
+		var valueSet string
+		var updatedAt int64
+		var expiredAt int64
+		if err := rows.Scan(&name, &dimension.Value, &valueSet, &dimension.Confidence, &confirmed, &updatedAt, &expiredAt); err != nil {
 			_ = rows.Close()
 			return profile, fmt.Errorf("scan user dimension: %w", err)
 		}
 		dimension.UserConfirmed = confirmed != 0
+		dimension.Values = decodeDimensionValues(valueSet)
+		if updatedAt != 0 {
+			dimension.UpdatedAt = time.Unix(0, updatedAt)
+		}
+		if expiredAt != 0 {
+			deadline := time.Unix(0, expiredAt)
+			dimension.ExpiredAt = &deadline
+		}
 		if target := profileDimension(&profile, name); target != nil {
 			*target = dimension
 		}
@@ -168,7 +239,7 @@ func saveUserProfile(db *sql.DB, profile Profile) error {
 		return fmt.Errorf("write user model: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit user model: %w", err)
+		return fmt.Errorf("commit user model save: %w", err)
 	}
 	return nil
 }
@@ -177,16 +248,28 @@ func writeUserProfile(tx *sql.Tx, profile Profile) error {
 	if _, err := tx.Exec(`DELETE FROM user_profile_evidence`); err != nil {
 		return err
 	}
-	for _, name := range []string{"communication_style", "technical_level", "preferred_languages", "domain_expertise", "work_patterns", "tool_preferences"} {
+	for _, name := range DimensionNames {
 		dimension := profileDimension(&profile, name)
+		if dimension == nil {
+			continue
+		}
 		confirmed := 0
 		if dimension.UserConfirmed {
 			confirmed = 1
 		}
-		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, confidence, user_confirmed)
-			VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
-			confidence=excluded.confidence, user_confirmed=excluded.user_confirmed`,
-			name, dimension.Value, dimension.Confidence, confirmed); err != nil {
+		var updatedAt int64
+		if !dimension.UpdatedAt.IsZero() {
+			updatedAt = dimension.UpdatedAt.UnixNano()
+		}
+		var expiredAt int64
+		if dimension.ExpiredAt != nil {
+			expiredAt = dimension.ExpiredAt.UnixNano()
+		}
+		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, value_set, confidence, user_confirmed, updated_at_unix_nano, expired_at_unix_nano)
+			VALUES(?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
+			value_set=excluded.value_set, confidence=excluded.confidence, user_confirmed=excluded.user_confirmed,
+			updated_at_unix_nano=excluded.updated_at_unix_nano, expired_at_unix_nano=excluded.expired_at_unix_nano`,
+			name, dimension.Value, encodeDimensionValues(dimension.Values), dimension.Confidence, confirmed, updatedAt, expiredAt); err != nil {
 			return err
 		}
 		for position, evidence := range dimension.Evidence {
@@ -204,24 +287,58 @@ func writeUserProfile(tx *sql.Tx, profile Profile) error {
 	return nil
 }
 
+// profileDimension returns the profile field backing one storage dimension.
 func profileDimension(profile *Profile, name string) *Dimension {
 	if profile == nil {
 		return nil
 	}
-	switch name {
-	case "communication_style":
+	switch CanonicalDimensionName(name) {
+	case DimensionCommunicationStyle:
 		return &profile.CommunicationStyle
-	case "technical_level":
-		return &profile.TechnicalLevel
-	case "preferred_languages":
-		return &profile.PreferredLanguages
-	case "domain_expertise":
-		return &profile.DomainExpertise
-	case "work_patterns":
+	case DimensionWorkPatterns:
 		return &profile.WorkPatterns
-	case "tool_preferences":
+	case DimensionDeliveryPreferences:
+		return &profile.DeliveryPreferences
+	case DimensionDomainExpertise:
+		return &profile.DomainExpertise
+	case DimensionTechnicalLevel:
+		return &profile.TechnicalLevel
+	case DimensionPreferredLanguages:
+		return &profile.PreferredLanguages
+	case DimensionToolPreferences:
 		return &profile.ToolPreferences
+	case DimensionCurrentGoals:
+		return &profile.CurrentGoals
+	case DimensionTaboos:
+		return &profile.Taboos
+	case DimensionCollaborationRhythm:
+		return &profile.CollaborationRhythm
 	default:
 		return nil
 	}
+}
+
+// encodeDimensionValues serializes the multi-value set for storage.
+func encodeDimensionValues(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+// decodeDimensionValues reads the multi-value set back.
+func decodeDimensionValues(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil
+	}
+	return values
 }

@@ -264,7 +264,7 @@ describe('OnboardingWizard registration', () => {
 
         expect(await screen.findByPlaceholderText(/Email or phone|邮箱或手机号/)).toBeTruthy();
         expect(screen.queryByRole('button', { name: /Enterprise SSO Login/ })).toBeNull();
-        expect(screen.getByText('1 / 2')).toBeTruthy();
+        expect(screen.getByText('1 / 1')).toBeTruthy();
         expect(screen.queryByText(/Pick a provider/)).toBeNull();
         await waitFor(() => {
             expect(GetHubLLMServiceStatusMock).toHaveBeenCalled();
@@ -301,8 +301,6 @@ describe('OnboardingWizard registration', () => {
         clickRegister();
         await confirmEmailRegistration();
         await waitFor(() => expect(baseProps.onRegistered).toHaveBeenCalled());
-        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Skip' }));
 
         await waitFor(() => {
             const completionWrites = saveCompletion.mock.calls.filter(([patch]) => patch?.onboarding_done === true);
@@ -1221,7 +1219,7 @@ describe('OnboardingWizard registration', () => {
     it('skips LLM step after successful redeem even when skip_llm_config is false', async () => {
         // Backend may return skip_llm_config: false due to provider registry
         // filtering, but the LLM provider is already configured in config.json
-        // by applyHubLLMServiceStatusToConfig. Step 3 should still be skipped.
+        // by applyHubLLMServiceStatusToConfig. The LLM step should still be skipped.
         ActivateRemoteMock.mockResolvedValue({ vip_flag: true });
         RedeemHubLLMServiceMock.mockResolvedValue({ active: true, skip_llm_config: false });
 
@@ -1238,13 +1236,12 @@ describe('OnboardingWizard registration', () => {
         // onLLMConfigured should be called even when skip_llm_config is false
         expect(baseProps.onLLMConfigured).toHaveBeenCalledTimes(1);
 
-        // Navigate to step 2 (UI Mode)
-        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-        // Step 2 auto-completes, click Next again; should skip step 3 and go to step 4.
-        // Should be on step 4 (WeChat), not step 3 (LLM)
-        await waitFor(() => {
-            expect(screen.getByText(/Scan to bind WeChat/)).toBeTruthy();
-        });
+        // The free-trial flow has no LLM step left: the single registration
+        // step is also the last step.
+        expect(screen.queryByText(/Pick a provider/)).toBeNull();
+        expect(screen.queryByText(/Scan to bind WeChat/)).toBeNull();
+        expect(await screen.findByRole('button', { name: 'Finish' })).toBeTruthy();
+        expect(screen.getByText('1 / 1')).toBeTruthy();
     });
 
     it('does not skip LLM step when redeemed official service is queued', async () => {
@@ -1406,11 +1403,12 @@ describe('OnboardingWizard registration', () => {
             expect(baseProps.onLLMConfigured).toHaveBeenCalledTimes(1);
         });
 
-        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-
-        await waitFor(() => {
-            expect(screen.getByText(/Scan to bind WeChat/)).toBeTruthy();
-        });
+        // Registration is the only step; there is no WeChat binding step and
+        // no separate LLM step to advance to.
+        expect(screen.getByText('1 / 1')).toBeTruthy();
+        expect(screen.queryByText(/Scan to bind WeChat/)).toBeNull();
+        expect(screen.queryByText(/Pick a provider/)).toBeNull();
+        expect(screen.getByRole('button', { name: 'Finish' })).toBeTruthy();
     });
 
     it('shows the LLM configuration step when free trial is unchecked', async () => {
@@ -1452,7 +1450,7 @@ describe('OnboardingWizard registration', () => {
         expect(await screen.findByRole('dialog', { name: /Offline Mode Notice/i })).toBeTruthy();
         expect(await screen.findByText(/classified or restricted networks/i)).toBeTruthy();
         expect(screen.getByText(/web search will be limited/i)).toBeTruthy();
-        expect(screen.getByText(/Skip Hub registration and WeChat binding/i)).toBeTruthy();
+        expect(screen.getByText(/Skip Hub registration\. Onboarding finishes after LLM setup/i)).toBeTruthy();
         fireEvent.keyDown(window, { key: 'Escape' });
         await waitFor(() => {
             expect(screen.queryByRole('dialog', { name: /Offline Mode Notice/i })).toBeNull();
@@ -1694,7 +1692,8 @@ describe('OnboardingWizard registration', () => {
         });
 
         expect(baseProps.onLLMConfigured).toHaveBeenCalledTimes(1);
-        expect(screen.getByText(/Scan to bind WeChat/)).toBeTruthy();
+        expect(screen.getByText('2 / 2')).toBeTruthy();
+        expect(screen.queryByText(/Scan to bind WeChat/)).toBeNull();
     });
 
     it('uses the dedicated xAI OAuth flow during onboarding', async () => {

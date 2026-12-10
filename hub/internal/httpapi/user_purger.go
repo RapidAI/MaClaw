@@ -50,6 +50,7 @@ type UserDataPurger struct {
 	KnowledgeSharePackageDir string
 	KnowledgeSyncDir         string
 	WelcomeSyncDir           string
+	ProfileSyncDir           string
 	VirtualRepositorySyncDir string
 	UserDataMigrationDir     string
 	ChatFileDir              string
@@ -677,6 +678,10 @@ func (p *UserDataPurger) deleteUserFiles(tenantID, userID string, emails []strin
 		}
 		if p.WelcomeSyncDir != "" {
 			logErr("welcome_sync_files", os.RemoveAll(welcomeSyncUserDir(p.WelcomeSyncDir, principal)))
+		}
+		if p.ProfileSyncDir != "" {
+			// 删号即清：画像是私有用户数据（§4.5 / D7）。
+			logErr("profile_sync_files", os.RemoveAll(profileUserDir(p.ProfileSyncDir, principal)))
 		}
 	}
 	if p.VirtualRepositorySyncDir != "" && userID != "" {

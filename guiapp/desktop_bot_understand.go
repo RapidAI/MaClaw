@@ -17,6 +17,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // DesktopBotUnderstanding is the foreground agent's reading of one message.
@@ -370,6 +371,11 @@ func (a *App) understandDesktopBotTask(content, phase, lang string, earlier []st
 	a.memoryStoreMu.Unlock()
 	if ms != nil {
 		userPref = ms.UserPreferenceSummaryForPrompt(memory.UserPreferenceSummaryPromptOptions{MaxRunes: 300})
+	}
+	// 人层画像渲染进 MBot 的 `user preferences:` 段（§10.2 / D31）：
+	// 同一份画像，布宝与 MBot 对用户的理解才一致。
+	if human := a.profileHumanLayerFor(user.DesktopOwnerID); human != "" {
+		userPref = mergeProfileHumanLayer(userPref, human, 300)
 	}
 	roster := parseDesktopBotRoster(catalog)
 	userPrompt := desktopBotUnderstandUser(text, phase, lang, earlier, persona, userPref)

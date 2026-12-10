@@ -76,8 +76,7 @@ func (h *IMMessageHandler) enterIMMessageSerializationBoundary(msg IMUserMessage
 	// the previous loop's cleanup has finished. A marker with no slot is a
 	// crash and becomes one slot. A slot for this same session hid that
 	// marker from promotion; the marker is then only the returned run's lock.
-	result.UnfinishedSlot = h.recoverAfterPreviousLoop(msg, result.UnfinishedSlot, result.EntriesBeforeClear, h.getSessionLoopCtx(msg.UserID))
-	result.UnfinishedSlot = h.releaseSettledMailboxReviewSlot(msg.UserID, result.UnfinishedSlot, result.EntriesBeforeClear)
+	result.UnfinishedSlot = h.recoverInFlightAfterPreviousLoop(msg, result.UnfinishedSlot, result.EntriesBeforeClear, h.getSessionLoopCtx(msg.UserID))
 
 	result.Decision = resolveExplicitTaskSlotDecision(msg, result.UnfinishedSlot)
 	return result

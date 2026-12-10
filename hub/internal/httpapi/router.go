@@ -177,6 +177,7 @@ func NewRouter(
 	knowledgeSharePackageDir := filepath.Join(runtimeDataDir, "knowledge-packages")
 	knowledgeSyncPackageDir := filepath.Join(runtimeDataDir, "knowledge-sync")
 	welcomeSyncPackageDir := filepath.Join(runtimeDataDir, "welcome-sync")
+	profileSyncPackageDir := filepath.Join(runtimeDataDir, "profile-sync")
 	virtualRepositorySyncDir := filepath.Join(runtimeDataDir, "virtual-repository-sync")
 	StartKnowledgeSyncCleanup(knowledgeSyncPackageDir)
 
@@ -852,6 +853,12 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/welcome/sync", UploadWelcomeSyncHandler(identity, welcomeSyncPackageDir))
 	mux.HandleFunc("GET /api/welcome/sync", DownloadWelcomeSyncHandler(identity, welcomeSyncPackageDir))
 	mux.HandleFunc("DELETE /api/welcome/sync", DeleteWelcomeSyncHandler(identity, welcomeSyncPackageDir))
+	// User profile (human layer) — one document per account and per assistant scope.
+	mux.HandleFunc("GET /api/profile/status", ProfileStatusHandler(identity, profileSyncPackageDir))
+	mux.HandleFunc("PUT /api/profile", UploadProfileHandler(identity, profileSyncPackageDir))
+	mux.HandleFunc("GET /api/profile", DownloadProfileHandler(identity, profileSyncPackageDir))
+	mux.HandleFunc("DELETE /api/profile", DeleteProfileHandler(identity, profileSyncPackageDir))
+	mux.HandleFunc("POST /api/profile/budget", ClaimProfileModelCallHandler(identity, profileSyncPackageDir))
 	// Per-user encrypted virtual repository definitions and credentials.
 	mux.HandleFunc("GET /api/virtual-repositories/sync", VirtualRepositorySyncHandler(identity, virtualRepositorySyncDir))
 	mux.HandleFunc("PUT /api/virtual-repositories/sync", VirtualRepositorySyncHandler(identity, virtualRepositorySyncDir))
@@ -874,6 +881,7 @@ func NewRouter(
 		KnowledgeSharePackageDir: knowledgeSharePackageDir,
 		KnowledgeSyncDir:         knowledgeSyncPackageDir,
 		WelcomeSyncDir:           welcomeSyncPackageDir,
+		ProfileSyncDir:           profileSyncPackageDir,
 		VirtualRepositorySyncDir: virtualRepositorySyncDir,
 		UserDataMigrationDir:     filepath.Join(runtimeDataDir, "user-data-migrations"),
 	}

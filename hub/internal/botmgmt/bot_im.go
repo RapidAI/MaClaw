@@ -50,6 +50,12 @@ var ownerIMSettingKeys = map[string]bool{
 	"weixin_base_url":   true,
 	"weixin_cdn_url":    true,
 	"weixin_account_id": true,
+
+	"slack_enabled":     true,
+	"slack_bot_token":   true,
+	"slack_team_id":     true,
+	"slack_team_name":   true,
+	"slack_bot_user_id": true,
 }
 
 var ownerIMSecretKeys = map[string]string{
@@ -57,6 +63,7 @@ var ownerIMSecretKeys = map[string]string{
 	"qqbot_app_secret":     "qq",
 	"lansenger_app_secret": "lansenger",
 	"weixin_token":         "weixin",
+	"slack_bot_token":      "slack",
 }
 
 func (s *Service) ownerUserJSON(ctx context.Context, tenantID, ownerUserID, method, path string, body any, dest any) error {

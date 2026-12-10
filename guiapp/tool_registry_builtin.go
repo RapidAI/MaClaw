@@ -806,7 +806,7 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 		ToolCategoryBuiltin, []string{"user", "profile", "preference", "model"},
 		map[string]interface{}{
 			"action":    map[string]string{"type": "string", "description": "操作类型: view（查看画像）、correct（修正维度）、reset（重置维度）"},
-			"dimension": map[string]string{"type": "string", "description": "维度名称（correct/reset 时必填）: communication_style, technical_level, preferred_languages, domain_expertise, work_patterns, tool_preferences"},
+			"dimension": map[string]string{"type": "string", "description": "维度名称（correct/reset 时必填）: communication_style, work_patterns, delivery_preferences, domain_expertise, technical_level, preferred_languages, tool_preferences, current_goals, taboos, collaboration_rhythm"},
 			"value":     map[string]string{"type": "string", "description": "新值（correct 时必填）"},
 		}, []string{"action"},
 		func(args map[string]interface{}) string { return h.toolManageUserModel(args) })

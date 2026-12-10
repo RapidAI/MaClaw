@@ -60,7 +60,7 @@ func (s *HTTPServer) handleGetIMRuntimeStatuses(w http.ResponseWriter, r *http.R
 	if s.imRuntime != nil {
 		items = s.imRuntime.Statuses(p)
 	}
-	for _, platform := range []string{"qq", "telegram", "lansenger"} {
+	for _, platform := range []string{"qq", "telegram", "lansenger", "slack"} {
 		if _, ok := items[platform]; !ok {
 			items[platform] = srvIMRuntimeStatus{Status: srvWeixinStatusDisabled}
 		}

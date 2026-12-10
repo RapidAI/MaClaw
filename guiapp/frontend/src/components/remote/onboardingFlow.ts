@@ -1,19 +1,17 @@
 export type OnboardingLang = 'en' | 'zh-Hans' | 'zh-Hant' | string | undefined;
 
-export type OnboardingStepId = 'mode' | 'register' | 'sso' | 'llm' | 'wechat';
+export type OnboardingStepId = 'mode' | 'register' | 'sso' | 'llm';
 
 export interface OnboardingFlow {
     readonly isTigerclaw: boolean;
     readonly steps: readonly OnboardingStepId[];
     readonly totalSteps: number;
-    readonly wxStep: number;
     readonly llmStep: number | null;
 }
 
 export interface OnboardingStepDoneState {
     readonly regDone: boolean;
     readonly llmDone: boolean;
-    readonly wxCompleted: boolean;
 }
 
 export const TIGERCLAW_BRAND_ID = 'qianxin';
@@ -39,11 +37,6 @@ const STEP_LABELS: Record<OnboardingStepId, { en: string; zhHans: string; zhHant
         zhHans: '\u914d\u7f6e LLM',
         zhHant: '\u914d\u7f6e LLM',
     },
-    wechat: {
-        en: 'WeChat',
-        zhHans: '\u7ed1\u5b9a\u5fae\u4fe1',
-        zhHant: '\u7d81\u5b9a\u5fae\u4fe1',
-    },
 };
 
 const STEP_MN: Record<OnboardingStepId, string> = {
@@ -51,7 +44,6 @@ const STEP_MN: Record<OnboardingStepId, string> = {
     register: 'Бүртгэл',
     sso: 'SSO баталгаажуулалт',
     llm: 'LLM',
-    wechat: 'WeChat',
 };
 
 const localizeLabel = (lang: OnboardingLang, step: OnboardingStepId): string => {
@@ -83,14 +75,13 @@ export const getOnboardingFlow = ({
     const steps: readonly OnboardingStepId[] = offlineMode
         ? ['mode', 'llm']
         : freeTrial
-            ? ['register', 'wechat']
-            : ['register', 'llm', 'wechat'];
+            ? ['register']
+            : ['register', 'llm'];
 
     return {
         isTigerclaw,
         steps,
         totalSteps: steps.length,
-        wxStep: steps.indexOf('wechat') + 1,
         llmStep: steps.includes('llm') ? steps.indexOf('llm') + 1 : null,
     };
 };
@@ -101,14 +92,13 @@ export const getOnboardingStepLabels = (flow: OnboardingFlow, lang: OnboardingLa
 
 export const getOnboardingStepDone = (
     flow: OnboardingFlow,
-    { regDone, llmDone, wxCompleted }: OnboardingStepDoneState,
+    { regDone, llmDone }: OnboardingStepDoneState,
 ): boolean[] => {
     const doneByStep: Record<OnboardingStepId, boolean> = {
         mode: regDone,
         register: regDone,
         sso: regDone && llmDone,
         llm: llmDone,
-        wechat: wxCompleted,
     };
     return [false, ...flow.steps.map((step) => doneByStep[step])];
 };
@@ -156,7 +146,6 @@ export const isOnboardingComplete = (flow: OnboardingFlow, state: OnboardingStep
         if (step === 'register') return state.regDone;
         if (step === 'mode') return state.regDone;
         if (step === 'sso') return state.regDone && state.llmDone;
-        if (step === 'llm') return state.llmDone;
-        return state.wxCompleted;
+        return state.llmDone;
     })
 );

@@ -15,6 +15,9 @@ type pendingObservation struct {
 }
 
 // Collector analyzes user messages for profile signals.
+//
+// 一个 owner 一个 collector（§12.1）：updateCounts 与批量队列都按 owner 分开，
+// A 的证据不会进 B 的档案。
 type Collector struct {
 	model        *Model
 	batchQueue   []pendingObservation
@@ -47,6 +50,217 @@ var (
 	}
 )
 
+// keywordRule is one Chinese keyword that points at one dimension.
+//
+// 关键词表是「快速信号」，主力仍然是 LLM 抽取（§2.5）。
+// 命中就写一条证据，值取命中的关键词本身。
+type keywordRule struct {
+	dimension string
+	keywords  []string
+}
+
+// chineseSignalRules 是中文关键词表。
+//
+// 雷区那一组只收「明确说过不要再」的强信号（别再 / 不要再 / 以后别 / 禁止）——
+// 「这次别用 PDF」是一次性吐槽，不能当雷区（§17.1 的上线判据）。
+var chineseSignalRules = []keywordRule{
+	{
+		dimension: DimensionCommunicationStyle,
+		keywords:  []string{"简短", "简洁", "先给结论", "结论先行", "详细一点", "展开讲", "少说点", "别啰嗦", "中文回我", "英文回我", "先确认再动手"},
+	},
+	{
+		dimension: DimensionWorkPatterns,
+		keywords:  []string{"先跑通", "先跑起来", "先写文档", "先给计划", "别问我", "自己动手", "一步步来", "直接做", "先跑再补文档"},
+	},
+	{
+		dimension: DimensionDeliveryPreferences,
+		keywords:  []string{"PDF", "Excel", "Word", "PPT", "幻灯片", "Markdown", "放到桌面", "给我文件", "要源码"},
+	},
+	{
+		dimension: DimensionDomainExpertise,
+		keywords:  []string{"后端", "前端", "移动端", "嵌入式", "机器学习", "深度学习", "数据库", "运维", "测试", "架构", "算法", "数据分析"},
+	},
+	{
+		dimension: DimensionTechnicalLevel,
+		keywords:  []string{"资深", "资深工程师", "高级工程师", "专家", "中级", "初级", "入门", "新手", "小白", "大牛"},
+	},
+	{
+		dimension: DimensionPreferredLanguages,
+		keywords:  []string{"Go", "Golang", "Python", "Java", "Rust", "C++", "TypeScript", "JavaScript", "PHP", "Ruby", "Swift", "Kotlin", "Scala", "Shell", "Bash", "SQL", "Dart", "Zig", "Lua", "Elixir", "Haskell"},
+	},
+	{
+		dimension: DimensionToolPreferences,
+		keywords:  []string{"VS Code", "vscode", "Visual Studio Code", "IntelliJ", "IDEA", "GoLand", "PyCharm", "WebStorm", "Vim", "Neovim", "Emacs", "Sublime", "Docker", "Kubernetes", "Terraform", "Ansible", "Git", "GitHub", "npm", "pnpm", "yarn", "uv", "pip", "Poetry", "Gradle", "Maven", "tmux", "zsh", "fish", "PowerShell", "Copilot"},
+	},
+	{
+		dimension: DimensionCurrentGoals,
+		keywords:  []string{"这阵子", "最近在忙", "最近在", "目标是", "想把", "要把", "在推进", "主线上", "这阶段"},
+	},
+	{
+		dimension: DimensionTaboos,
+		keywords:  []string{"别再", "不要再", "以后别", "以后不要", "永远不要", "禁止", "别再问", "别再改", "别碰", "不许"},
+	},
+	{
+		dimension: DimensionCollaborationRhythm,
+		keywords:  []string{"上午", "早上", "下午", "晚上", "周末", "工作日", "下班后", "回慢点", "不着急", "尽快", "马上回"},
+	},
+}
+
+// softSignalDimensions are the dimensions whose keywords alone justify asking
+// the LLM for a second opinion: they are the ones where a keyword hit is a
+// weak signal, not a conclusion.
+var softSignalDimensions = map[string]bool{
+	DimensionCommunicationStyle:  true,
+	DimensionWorkPatterns:        true,
+	DimensionDeliveryPreferences: true,
+	DimensionCurrentGoals:        true,
+	DimensionTaboos:              true,
+	DimensionCollaborationRhythm: true,
+}
+
+// maxValuesPerSession is how many distinct values one multi-value dimension
+// may take in a single session.
+const maxValuesPerSession = 5
+
+// extractSignalObject pulls the object out of a signal phrase.
+//
+// 「以后别再生成 PDF 了」→「生成 PDF」；「目标是把登录做完」→「把登录做完」。
+func extractSignalObject(msg string, keyword string) string {
+	idx := strings.Index(msg, keyword)
+	if idx < 0 {
+		return keyword
+	}
+	rest := msg[idx+len(keyword):]
+	if cut := strings.IndexAny(rest, "，。；;！!？?\n\t"); cut >= 0 {
+		rest = rest[:cut]
+	}
+	rest = strings.TrimSpace(rest)
+	for _, suffix := range []string{"了", "吧", "哦", "啊"} {
+		rest = strings.TrimSuffix(rest, suffix)
+	}
+	if rest == "" {
+		return keyword
+	}
+	runes := []rune(rest)
+	if len(runes) > 24 {
+		rest = string(runes[:24])
+	}
+	return rest
+}
+
+// canonicalToolNames maps a tool mention to one canonical spelling.
+//
+// 中文关键词表与英文正则给出的写法不一样（"Vim" vs "vim"），画像里存成同一个值
+// 才不会出现「同一个人两个编辑器」这种鬼故事。
+var canonicalToolNames = map[string]string{
+	"vim":                "Vim",
+	"nvim":               "Neovim",
+	"neovim":             "Neovim",
+	"emacs":              "Emacs",
+	"sublime":            "Sublime",
+	"atom":               "Atom",
+	"vscode":             "VS Code",
+	"vs code":            "VS Code",
+	"visual studio code": "VS Code",
+	"intellij":           "IntelliJ",
+	"idea":               "IntelliJ",
+	"goland":             "GoLand",
+	"pycharm":            "PyCharm",
+	"webstorm":           "WebStorm",
+	"docker":             "Docker",
+	"kubernetes":         "Kubernetes",
+	"k8s":                "Kubernetes",
+	"terraform":          "Terraform",
+	"ansible":            "Ansible",
+	"jenkins":            "Jenkins",
+	"circleci":           "CircleCI",
+	"git":                "Git",
+	"github":             "GitHub",
+	"gitlab":             "GitLab",
+	"gradle":             "Gradle",
+	"maven":              "Maven",
+	"poetry":             "Poetry",
+	"npm":                "npm",
+	"pnpm":               "pnpm",
+	"yarn":               "yarn",
+	"uv":                 "uv",
+	"pip":                "pip",
+	"tmux":               "tmux",
+	"zsh":                "zsh",
+	"fish":               "fish",
+	"powershell":         "PowerShell",
+	"copilot":            "Copilot",
+	"webpack":            "webpack",
+	"vite":               "Vite",
+	"iterm":              "iTerm",
+	"warp":               "Warp",
+}
+
+// normalizeToolName maps a tool mention to its canonical spelling.
+func normalizeToolName(match string) string {
+	trimmed := strings.TrimSpace(match)
+	if canonical, ok := canonicalToolNames[strings.ToLower(trimmed)]; ok {
+		return canonical
+	}
+	return trimmed
+}
+
+// keywordMatches says a message contains the keyword.
+//
+// 中文关键词按子串匹配；带拉丁字母的关键词按词边界匹配 —— 否则 "Java" 会
+// 命中 "JavaScript"，画像里就会凭空多出一条 "Java"。
+func keywordMatches(msg string, keyword string) bool {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return false
+	}
+	if hasASCIILetter(keyword) {
+		return containsWord(msg, keyword)
+	}
+	return strings.Contains(msg, keyword)
+}
+
+// hasASCIILetter says the keyword contains a latin letter.
+func hasASCIILetter(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+// isWordBoundaryChar says a byte ends a latin word.
+func isWordBoundaryChar(b byte) bool {
+	return !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') && !(b >= '0' && b <= '9') && b != '_'
+}
+
+// containsWord says the message contains the word on word boundaries.
+func containsWord(msg string, word string) bool {
+	lowerMsg := strings.ToLower(msg)
+	lowerWord := strings.ToLower(word)
+	if lowerWord == "" {
+		return false
+	}
+	offset := 0
+	for offset <= len(lowerMsg)-len(lowerWord) {
+		idx := strings.Index(lowerMsg[offset:], lowerWord)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(lowerWord)
+		leftOK := start == 0 || isWordBoundaryChar(lowerMsg[start-1])
+		rightOK := end == len(lowerMsg) || isWordBoundaryChar(lowerMsg[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
 // Analyze processes a user message for profile signals.
 // For clear signals, it updates the model directly (respecting rate limits).
 // For ambiguous signals, it queues them for batch LLM analysis.
@@ -59,10 +273,50 @@ func (c *Collector) Analyze(userMessage string) {
 		return
 	}
 
+	// Chinese keywords first — 中文用户说的偏好，英文正则一个都认不出来。
+	hitSoft := false
+	// hitDimensions 记这一条消息已经命中过的维度：同一条消息里同一个信号
+	// 只算一次，别让中文表和英文正则各记一遍。
+	hitDimensions := map[string]bool{}
+	for _, rule := range chineseSignalRules {
+		for _, keyword := range rule.keywords {
+			if !keywordMatches(msg, keyword) {
+				continue
+			}
+			hitDimensions[rule.dimension] = true
+			if softSignalDimensions[rule.dimension] {
+				hitSoft = true
+			}
+			value := keyword
+			if rule.dimension == DimensionPreferredLanguages {
+				value = normalizeLangName(keyword)
+			}
+			if rule.dimension == DimensionToolPreferences {
+				value = normalizeToolName(keyword)
+			}
+			if rule.dimension == DimensionTaboos || rule.dimension == DimensionCurrentGoals {
+				// 雷区与主线要的是「对象」不是「触发词」：
+				// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
+				value = extractSignalObject(msg, keyword)
+			}
+			if rule.dimension == DimensionTechnicalLevel {
+				if level := classifyChineseExpertiseLevel(keyword); level != "" {
+					value = level
+				}
+			}
+			c.tryUpdate(rule.dimension, value, Evidence{
+				Observation: fmt.Sprintf("中文关键词命中: %s", keyword),
+				Timestamp:   time.Now(),
+				Source:      "pattern",
+			})
+			break
+		}
+	}
+
 	// Check for programming language mentions
-	if matches := languagePatterns.FindAllString(msg, -1); len(matches) > 0 {
+	if matches := languagePatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionPreferredLanguages] {
 		lang := normalizeLangName(matches[0])
-		c.tryUpdate("preferred_languages", lang, Evidence{
+		c.tryUpdate(DimensionPreferredLanguages, lang, Evidence{
 			Observation: fmt.Sprintf("Mentioned programming language: %s", lang),
 			Timestamp:   time.Now(),
 			Source:      "pattern",
@@ -70,9 +324,9 @@ func (c *Collector) Analyze(userMessage string) {
 	}
 
 	// Check for tool preferences
-	if matches := toolPatterns.FindAllString(msg, -1); len(matches) > 0 {
-		tool := strings.TrimSpace(matches[0])
-		c.tryUpdate("tool_preferences", tool, Evidence{
+	if matches := toolPatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionToolPreferences] {
+		tool := normalizeToolName(matches[0])
+		c.tryUpdate(DimensionToolPreferences, tool, Evidence{
 			Observation: fmt.Sprintf("Mentioned tool preference: %s", tool),
 			Timestamp:   time.Now(),
 			Source:      "pattern",
@@ -81,10 +335,13 @@ func (c *Collector) Analyze(userMessage string) {
 
 	// Check for expertise indicators
 	for _, pat := range expertisePatterns {
+		if hitDimensions[DimensionTechnicalLevel] {
+			break
+		}
 		if match := pat.FindString(msg); match != "" {
 			level := classifyExpertiseLevel(match)
 			if level != "" {
-				c.tryUpdate("technical_level", level, Evidence{
+				c.tryUpdate(DimensionTechnicalLevel, level, Evidence{
 					Observation: fmt.Sprintf("Expertise indicator: %s", match),
 					Timestamp:   time.Now(),
 					Source:      "pattern",
@@ -97,7 +354,7 @@ func (c *Collector) Analyze(userMessage string) {
 	// Queue ambiguous observations for batch LLM analysis.
 	// Messages that contain potential signals but don't match clear patterns
 	// are queued for later batch processing.
-	if hasAmbiguousSignals(msg) {
+	if hitSoft || hasAmbiguousSignals(msg) {
 		c.batchQueue = append(c.batchQueue, pendingObservation{
 			Message:   msg,
 			Timestamp: time.Now(),
@@ -127,6 +384,10 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) error {
 	c.batchQueue = nil
 	c.mu.Unlock()
 
+	if summarize == nil {
+		return nil
+	}
+
 	// Call the summarize callback outside the lock
 	result, err := summarize(queued)
 	if err != nil {
@@ -147,18 +408,78 @@ func (c *Collector) ResetSession() {
 	c.batchQueue = nil
 }
 
-// tryUpdate attempts to update a dimension, respecting the rate limit
-// of at most one update per dimension per session.
+// tryUpdate attempts to update a dimension, respecting the session limit and
+// the cooldown for stable dimensions.
 func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) {
-	if c.updateCounts[dimension] > 0 {
+	canonical := CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return
+	}
+	if c.updateCounts[canonical] >= c.sessionLimit(canonical) {
 		// Rate limited: already updated this dimension this session
 		return
 	}
-
-	err := c.model.UpdateDimension(dimension, value, evidence)
-	if err == nil {
-		c.updateCounts[dimension]++
+	if c.cooldownBlocks(canonical, value) {
+		return
 	}
+
+	err := c.model.UpdateDimension(canonical, value, evidence)
+	if err == nil {
+		c.updateCounts[canonical]++
+	}
+}
+
+// sessionLimit is how many updates one dimension may take per session.
+func (c *Collector) sessionLimit(dimension string) int {
+	if IsMultiDimension(dimension) {
+		return maxValuesPerSession
+	}
+	return 1
+}
+
+// cooldownBlocks says the stable-dimension cooldown blocks this update.
+//
+// 稳定维度一天内不换结论（D12），但「同值加强」与「补充新取值」照常 ——
+// 冷却挡的是横跳，不是挡积累。易变维度（当前主线、协作节奏）不走冷却。
+func (c *Collector) cooldownBlocks(dimension string, value string) bool {
+	if IsVolatileDimension(dimension) {
+		return false
+	}
+	dim, ok := c.model.DimensionSnapshot(dimension)
+	if !ok || dim.UserConfirmed || dim.UpdatedAt.IsZero() {
+		return false
+	}
+	if time.Since(dim.UpdatedAt) >= StableDimensionCooldown {
+		return false
+	}
+	if dimensionContainsValue(dim, value) {
+		return false
+	}
+	meta, _ := DimensionMeta(dimension)
+	if meta.Multi {
+		if _, conflict := exclusiveConflict(dim.Values, value, meta.ExclusiveGroups); conflict {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+// dimensionContainsValue says a dimension already carries this value.
+func dimensionContainsValue(dim Dimension, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(dim.Value), value) {
+		return true
+	}
+	for _, item := range dim.Values {
+		if strings.EqualFold(strings.TrimSpace(item), value) {
+			return true
+		}
+	}
+	return false
 }
 
 // applyBatchResults parses the LLM summarization result and applies updates.
@@ -167,28 +488,38 @@ func (c *Collector) applyBatchResults(result string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	lines := strings.Split(result, "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for _, line := range strings.Split(result, "\n") {
+		dimension, value, ok := parseBatchUpdate(line)
+		if !ok {
 			continue
 		}
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		dimension := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-		if dimension == "" || value == "" {
-			continue
-		}
-
 		c.tryUpdate(dimension, value, Evidence{
 			Observation: fmt.Sprintf("Batch LLM analysis: %s", value),
 			Timestamp:   time.Now(),
 			Source:      "llm",
 		})
 	}
+}
+
+// parseBatchUpdate parses one "dimension: value" line from the LLM output.
+//
+// 模型回的多半是中文标签（「沟通方式: 简短」）—— CanonicalDimensionName 认中文，
+// 认不出来的整条丢掉，不猜。
+func parseBatchUpdate(line string) (string, string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", "", false
+	}
+	separator := strings.IndexAny(line, ":：=")
+	if separator <= 0 {
+		return "", "", false
+	}
+	dimension := CanonicalDimensionName(line[:separator])
+	value := strings.TrimSpace(line[separator+1:])
+	if dimension == "" || value == "" {
+		return "", "", false
+	}
+	return dimension, value, true
 }
 
 // normalizeLangName normalizes a language name match to a canonical form.
@@ -267,6 +598,20 @@ func classifyExpertiseLevel(match string) string {
 	}
 }
 
+// classifyChineseExpertiseLevel maps a Chinese expertise keyword to a tier.
+func classifyChineseExpertiseLevel(keyword string) string {
+	switch keyword {
+	case "资深", "资深工程师", "高级工程师", "专家", "大牛":
+		return "senior"
+	case "中级":
+		return "intermediate"
+	case "初级", "入门", "新手", "小白":
+		return "beginner"
+	default:
+		return ""
+	}
+}
+
 // hasAmbiguousSignals checks if a message contains potential profile signals
 // that don't match the clear patterns but might be useful for batch LLM analysis.
 func hasAmbiguousSignals(msg string) bool {
@@ -288,6 +633,23 @@ func hasAmbiguousSignals(msg string) bool {
 		"our codebase",
 		"in my experience",
 		"i've been working",
+		// 中文：这些句子多半带着偏好，但关键词表认不准，交给 LLM。
+		"我喜欢",
+		"我偏好",
+		"我一般",
+		"我通常",
+		"我习惯",
+		"我平时",
+		"我的工作流",
+		"我的习惯",
+		"以后都",
+		"以后我",
+		"每次都",
+		"我不喜欢",
+		"我不太喜欢",
+		"我希望",
+		"我的项目",
+		"我们团队",
 	}
 
 	for _, indicator := range ambiguousIndicators {

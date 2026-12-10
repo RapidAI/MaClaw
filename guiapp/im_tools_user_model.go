@@ -10,22 +10,29 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
-// getUserModel returns the user model, lazily initializing it if not already
-// created. Returns nil if initialization fails.
-func (h *IMMessageHandler) getUserModel() *user.Model {
+// getUserModel returns the profile model of one owner, lazily loading it.
+// Returns nil if initialization fails.
+//
+// 每个 owner 一份（§12.1）：A 助手与 B 助手读到的是各自的画像。
+func (h *IMMessageHandler) getUserModel(ownerID string) *user.Model {
 	if h.app == nil {
 		return nil
 	}
-	h.app.userModelMu.Do(func() {
-		modelPath := h.app.userModelPath()
-		model, err := user.NewModel(modelPath)
-		if err != nil {
-			fmt.Printf("[manage_user_model] failed to load user model: %v\n", err)
-			return
-		}
-		h.app.userModel = model
-	})
-	return h.app.userModel
+	return h.app.userModelForOwner(ownerID)
+}
+
+// profileOwnerID resolves whose profile the current turn is about.
+func (h *IMMessageHandler) profileOwnerID() string {
+	if h == nil {
+		return ""
+	}
+	if ownerID := h.currentRuntimeOrLegacyPolicyOwnerID(); ownerID != "" {
+		return ownerID
+	}
+	if ownerID := h.legacyLastUserID(); ownerID != "" {
+		return ownerID
+	}
+	return desktopUserID
 }
 
 // toolManageUserModel handles the manage_user_model tool call.
@@ -40,7 +47,7 @@ func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) stri
 		return "缺少 action 参数（可选值: view, correct, reset）"
 	}
 
-	model := h.getUserModel()
+	model := h.getUserModel(h.profileOwnerID())
 	if model == nil {
 		return "用户画像模块未初始化"
 	}
@@ -61,42 +68,37 @@ func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) stri
 func (h *IMMessageHandler) userModelView(model *user.Model) string {
 	profile := model.GetProfile()
 
-	dimensions := []struct {
-		name string
-		dim  user.Dimension
-	}{
-		{"communication_style", profile.CommunicationStyle},
-		{"technical_level", profile.TechnicalLevel},
-		{"preferred_languages", profile.PreferredLanguages},
-		{"domain_expertise", profile.DomainExpertise},
-		{"work_patterns", profile.WorkPatterns},
-		{"tool_preferences", profile.ToolPreferences},
-	}
-
 	var b strings.Builder
 	b.WriteString("用户画像:\n\n")
 
 	hasContent := false
-	for _, d := range dimensions {
-		if d.dim.Value == "" {
-			b.WriteString(fmt.Sprintf("- %s: (未设置)\n", d.name))
+	for _, name := range user.DimensionNames {
+		dim, ok := user.ProfileDimension(profile, name)
+		if !ok {
+			continue
+		}
+		label := user.DimensionLabel(name)
+		if label == "" {
+			label = name
+		}
+		value := dim.DisplayValue()
+		if value == "" {
+			b.WriteString(fmt.Sprintf("- %s: (未设置)\n", label))
 			continue
 		}
 		hasContent = true
 		confirmed := ""
-		if d.dim.UserConfirmed {
+		if dim.UserConfirmed {
 			confirmed = " [用户确认]"
 		}
-		b.WriteString(fmt.Sprintf("- %s: %s (置信度: %.2f)%s\n", d.name, d.dim.Value, d.dim.Confidence, confirmed))
-		if len(d.dim.Evidence) > 0 {
-			// Show last 3 evidence entries
-			start := 0
-			if len(d.dim.Evidence) > 3 {
-				start = len(d.dim.Evidence) - 3
-			}
-			for _, ev := range d.dim.Evidence[start:] {
-				b.WriteString(fmt.Sprintf("    证据: %s (%s, %s)\n", ev.Observation, ev.Source, ev.Timestamp.Format("2006-01-02")))
-			}
+		b.WriteString(fmt.Sprintf("- %s: %s (置信度: %.2f)%s\n", label, value, dim.Confidence, confirmed))
+		// Show last 3 evidence entries
+		start := 0
+		if len(dim.Evidence) > 3 {
+			start = len(dim.Evidence) - 3
+		}
+		for _, ev := range dim.Evidence[start:] {
+			b.WriteString(fmt.Sprintf("    证据: %s (%s, %s)\n", ev.Observation, ev.Source, ev.Timestamp.Format("2006-01-02")))
 		}
 	}
 
@@ -111,7 +113,7 @@ func (h *IMMessageHandler) userModelView(model *user.Model) string {
 func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]interface{}) string {
 	dimension := stringVal(args, "dimension")
 	if dimension == "" {
-		return "缺少 dimension 参数（可选值: communication_style, technical_level, preferred_languages, domain_expertise, work_patterns, tool_preferences）"
+		return fmt.Sprintf("缺少 dimension 参数（可选值: %s）", strings.Join(user.DimensionNames, ", "))
 	}
 
 	value := stringVal(args, "value")
@@ -134,7 +136,7 @@ func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]i
 func (h *IMMessageHandler) userModelReset(model *user.Model, args map[string]interface{}) string {
 	dimension := stringVal(args, "dimension")
 	if dimension == "" {
-		return "缺少 dimension 参数（可选值: communication_style, technical_level, preferred_languages, domain_expertise, work_patterns, tool_preferences）"
+		return fmt.Sprintf("缺少 dimension 参数（可选值: %s）", strings.Join(user.DimensionNames, ", "))
 	}
 
 	if err := model.ResetDimension(dimension); err != nil {

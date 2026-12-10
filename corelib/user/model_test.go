@@ -109,25 +109,47 @@ func TestUpdateDimension_Reinforcement(t *testing.T) {
 	}
 }
 
-func TestUpdateDimension_Contradiction(t *testing.T) {
+func TestUpdateDimension_MultiValueIsSupplementNotContradiction(t *testing.T) {
 	m, _ := NewModel("/tmp/nonexistent.json")
 	ev1 := Evidence{Observation: "uses Go", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("preferred_languages", "Go", ev1)
 
 	initialConf := m.GetProfile().PreferredLanguages.Confidence
 
-	ev2 := Evidence{Observation: "uses Python", Timestamp: time.Now(), Source: "pattern"}
+	ev2 := Evidence{Observation: "also uses Python", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("preferred_languages", "Python", ev2)
 
 	p := m.GetProfile()
-	if p.PreferredLanguages.Value != "Python" {
-		t.Errorf("expected 'Python', got %q", p.PreferredLanguages.Value)
+	if !dimensionContainsValue(p.PreferredLanguages, "Go") || !dimensionContainsValue(p.PreferredLanguages, "Python") {
+		t.Errorf("expected both Go and Python, got %#v", p.PreferredLanguages.Values)
 	}
-	if p.PreferredLanguages.Confidence >= initialConf {
-		t.Errorf("expected confidence < %f after contradiction, got %f", initialConf, p.PreferredLanguages.Confidence)
+	if p.PreferredLanguages.Confidence <= initialConf {
+		t.Errorf("expected confidence > %f after supplement, got %f", initialConf, p.PreferredLanguages.Confidence)
 	}
 	if len(p.PreferredLanguages.Evidence) != 2 {
 		t.Errorf("expected 2 evidences, got %d", len(p.PreferredLanguages.Evidence))
+	}
+}
+
+func TestUpdateDimension_Contradiction(t *testing.T) {
+	m, _ := NewModel("/tmp/nonexistent.json")
+	ev1 := Evidence{Observation: "just starting", Timestamp: time.Now(), Source: "pattern"}
+	m.UpdateDimension("technical_level", "beginner", ev1)
+
+	initialConf := m.GetProfile().TechnicalLevel.Confidence
+
+	ev2 := Evidence{Observation: "actually senior", Timestamp: time.Now(), Source: "pattern"}
+	m.UpdateDimension("technical_level", "senior", ev2)
+
+	p := m.GetProfile()
+	if p.TechnicalLevel.Value != "senior" {
+		t.Errorf("expected 'senior', got %q", p.TechnicalLevel.Value)
+	}
+	if p.TechnicalLevel.Confidence >= initialConf {
+		t.Errorf("expected confidence < %f after contradiction, got %f", initialConf, p.TechnicalLevel.Confidence)
+	}
+	if len(p.TechnicalLevel.Evidence) != 2 {
+		t.Errorf("expected 2 evidences, got %d", len(p.TechnicalLevel.Evidence))
 	}
 }
 

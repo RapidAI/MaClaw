@@ -3,8 +3,7 @@ import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
 import { colors } from './styles';
 import "./OnboardingWizard.css";
-import { QRCodeSVG } from 'qrcode.react';
-import { ActivateReferralRemoteEmail, ActivateReferralRemotePhone, ActivateRemote, ActivateRemoteEmail, ActivateRemoteSMS, CancelCodeGenSSOPolling, CancelKimiCodeOAuth, CancelMiniMaxCodeOAuth, CancelOpenAIOAuth, CancelXAIOAuth, ClaimReferralHandoff, FetchCodeGenModels, GetHubLLMServiceStatus, GetMaclawLLMProviders, GetReferralRegistrationStatus, GetRemoteConnectionStatus, GetRemoteRegistrationAuth, GetUserDataMigrationJob, GetWeixinStatus, PollWeixinQRStatus, ProbeRemoteHub, RedeemHubLLMService, RegisterReferralEmail, RegisterReferralPhone, ResolveRemoteRegistrationTarget, ResolveRemoteRegistrationTargetWithInvitation, SaveCodeGenModelChoice, SaveMaclawLLMProviders, SendReferralRegistrationEmail, SendReferralRegistrationSMS, SendRemoteRegistrationEmail, SendRemoteRegistrationSMS, StartCodeGenSSO, StartCodeGenSSOEmbedded, StartUserDataMigrationImport, StartWeixinQRLogin, TestAndSaveMaclawLLMProviders, UserDataMigrationInstances, UserDataMigrationStatus, WaitCodeGenSSOResult } from '../../../wailsjs/go/main/App';
+import { ActivateReferralRemoteEmail, ActivateReferralRemotePhone, ActivateRemote, ActivateRemoteEmail, ActivateRemoteSMS, CancelCodeGenSSOPolling, CancelKimiCodeOAuth, CancelMiniMaxCodeOAuth, CancelOpenAIOAuth, CancelXAIOAuth, ClaimReferralHandoff, FetchCodeGenModels, GetHubLLMServiceStatus, GetMaclawLLMProviders, GetReferralRegistrationStatus, GetRemoteConnectionStatus, GetRemoteRegistrationAuth, GetUserDataMigrationJob, ProbeRemoteHub, RedeemHubLLMService, RegisterReferralEmail, RegisterReferralPhone, ResolveRemoteRegistrationTarget, ResolveRemoteRegistrationTargetWithInvitation, SaveCodeGenModelChoice, SaveMaclawLLMProviders, SendReferralRegistrationEmail, SendReferralRegistrationSMS, SendRemoteRegistrationEmail, SendRemoteRegistrationSMS, StartCodeGenSSO, StartCodeGenSSOEmbedded, StartUserDataMigrationImport, TestAndSaveMaclawLLMProviders, UserDataMigrationInstances, UserDataMigrationStatus, WaitCodeGenSSOResult } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
 import { cancelAllNativeOAuth, cancelNamedProviderOAuth, completeDevinPastedToken, oauthBrowserHelp, oauthSignInLabel, promptKimiCodeDeviceLogin, runProviderOAuthLogin } from "./providerOAuth";
 import { PROVIDER_LOGOS } from "./providerLogos";
@@ -246,7 +245,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const [showOfflineModeNotice, setShowOfflineModeNotice] = useState(false);
     const onboardingFlow = useMemo(() => getOnboardingFlow({ brandId, freeTrial, offlineMode }), [brandId, freeTrial, offlineMode]);
     const totalSteps = onboardingFlow.totalSteps;
-    const wxStep = onboardingFlow.wxStep;
     const [freeTrialVerified, setFreeTrialVerified] = useState(false);
     const [regResult, setRegResult] = useState<{ ok: boolean; msg: string; tone?: "warning" } | null>(null);
 
@@ -361,21 +359,11 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const [claudeCodeModel, setClaudeCodeModel] = useState(""); // QAgent Code 使用的模型
     const [modelSaving, setModelSaving] = useState(false);
     const [modelSaved, setModelSaved] = useState(false);
-    const [wxDone, setWxDone] = useState(false);
-    const [wxSkipped, setWxSkipped] = useState(false);
-    const [wxQrUrl, setWxQrUrl] = useState("");
-    const [wxStatus, setWxStatus] = useState("");
-    const [wxMsg, setWxMsg] = useState("");
-    const [wxLoading, setWxLoading] = useState(false);
-    const wxPollingRef = useRef(false);
 
-    const wxCompleted = wxDone || wxSkipped;
-    const effectiveRegDone = offlineMode || regDone;
-    const stepDone = useMemo(() => getOnboardingStepDone(onboardingFlow, {
+    const effectiveRegDone = offlineMode || regDone;    const stepDone = useMemo(() => getOnboardingStepDone(onboardingFlow, {
         regDone: effectiveRegDone,
         llmDone,
-        wxCompleted,
-    }), [onboardingFlow, effectiveRegDone, llmDone, wxCompleted]);
+    }), [onboardingFlow, effectiveRegDone, llmDone]);
 
     const getPrevStep = useCallback((currentStep: number) => {
         return Math.max(1, currentStep - 1);
@@ -546,13 +534,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
 
     useEffect(() => () => { migrationPollRef.current += 1; }, []);
 
-    // Check WeChat status on mount — only treat explicit "connected"/"confirmed" as bound
-    useEffect(() => {
-        GetWeixinStatus().then(s => {
-            if (s === "connected" || s === "confirmed") setWxDone(true);
-        }).catch(() => {});
-    }, []);
-
     useEffect(() => {
         if (offlineMode) return;
         let cancelled = false;
@@ -570,12 +551,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             onLLMConfigured();
         }
     }, [offlineMode, freeTrial, freeTrialVerified, llmDone, onLLMConfigured]);
-
-    useEffect(() => {
-        if (!offlineMode && !freeTrial && llmDone && step === 2) {
-            setStep(3);
-        }
-    }, [offlineMode, freeTrial, llmDone, step]);
 
     useEffect(() => {
         if (!regDone || !hubConnecting || offlineMode) return;
@@ -613,11 +588,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             clearInterval(id);
         };
     }, [regDone, hubConnecting, offlineMode, t, applyHubServiceStatus]);
-
-    useEffect(() => {
-        if (step !== wxStep) wxPollingRef.current = false;
-        return () => { wxPollingRef.current = false; };
-    }, [step, wxStep]);
 
     useEffect(() => {
         return () => { CancelCodeGenSSOPolling().catch(() => {}); };
@@ -690,7 +660,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     }, [cancelActiveOAuth, migrationPackage, migrationPromptDismissed, onClose, regBusy, selectedProvider?.name, showConfirm, showOfflineModeNotice, inviteCodePrompt]);
 
     useEffect(() => {
-        const allDone = isOnboardingComplete(onboardingFlow, { regDone: effectiveRegDone, llmDone, wxCompleted });
+        const allDone = isOnboardingComplete(onboardingFlow, { regDone: effectiveRegDone, llmDone });
         if (!allDone || migrationPackage || migrationDecisionPending) return;
         let active = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -704,7 +674,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             active = false;
             if (timer) clearTimeout(timer);
         };
-    }, [onboardingFlow, effectiveRegDone, llmDone, wxCompleted, migrationDecisionPending, migrationPackage, persistOnboardingCompletion]);
+    }, [onboardingFlow, effectiveRegDone, llmDone, migrationDecisionPending, migrationPackage, persistOnboardingCompletion]);
 
     const migrationStatus = migrationJobStatus(migrationJob);
     const migrationImportSucceeded = migrationStatus === "succeeded";
@@ -1774,104 +1744,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         }
     };
 
-    // ── WeChat QR Login ──
-    const startWxQR = async () => {
-        wxPollingRef.current = false;
-        setWxLoading(true);
-        setWxQrUrl("");
-        setWxStatus("");
-        setWxMsg(t("正在获取二维码...", "Fetching QR code..."));
-        try {
-            const res = await StartWeixinQRLogin();
-            if (res.error) {
-                setWxMsg(res.error);
-                setWxStatus("error");
-                setWxLoading(false);
-                return;
-            }
-            const qrUrl = res.qrcode_url || "";
-            const token = res.qrcode_token || "";
-            if (!qrUrl || !token) {
-                setWxMsg(t("获取二维码失败，请重试", "Failed to get QR code, please retry"));
-                setWxStatus("error");
-                setWxLoading(false);
-                return;
-            }
-            setWxQrUrl(qrUrl);
-            setWxStatus("wait");
-            setWxMsg(t("请用微信扫描二维码", "Scan with WeChat"));
-            setWxLoading(false);
-
-            // Frontend-driven short polling (every 2s) instead of blocking call
-            wxPollingRef.current = true;
-            const pollStart = Date.now();
-            const maxPollMs = 8 * 60 * 1000; // 8 min timeout
-
-            const doPoll = async () => {
-                if (!wxPollingRef.current) return;
-                if (Date.now() - pollStart > maxPollMs) {
-                    setWxStatus("expired");
-                    setWxMsg(t("二维码已过期，请刷新", "QR expired, please refresh"));
-                    wxPollingRef.current = false;
-                    return;
-                }
-                try {
-                    const poll = await PollWeixinQRStatus(token);
-                    if (!wxPollingRef.current) return;
-                    const st = poll.status || "";
-                    if (st === "confirmed") {
-                        if (!wxPollingRef.current) return;
-                        if (poll.error) {
-                            setWxStatus("error");
-                            setWxMsg(poll.error);
-                        } else {
-                            setWxStatus("confirmed");
-                            setWxMsg(poll.message || t("微信绑定成功", "WeChat connected"));
-                            setWxDone(true);
-                        }
-                        wxPollingRef.current = false;
-                        return;
-                    } else if (st === "scaned") {
-                        setWxMsg(t("已扫码，请在微信确认...", "Scanned, please confirm in WeChat..."));
-                    } else if (st === "wait" || !st) {
-                        setWxStatus("wait");
-                        setWxMsg(t("请用微信扫描二维码", "Scan with WeChat"));
-                    } else if (st === "expired") {
-                        setWxStatus("expired");
-                        setWxMsg(poll.message || t("二维码已过期，请刷新", "QR expired, please refresh"));
-                        wxPollingRef.current = false;
-                        return;
-                    } else if (poll.error) {
-                        if (poll.retryable === "true") {
-                            setWxStatus("wait");
-                            setWxMsg(poll.error);
-                            setTimeout(doPoll, 2000);
-                            return;
-                        }
-                        setWxStatus("error");
-                        setWxMsg(poll.error);
-                        wxPollingRef.current = false;
-                        return;
-                    }
-                    // "wait" — schedule next poll
-                    if (wxPollingRef.current) {
-                        setTimeout(doPoll, 2000);
-                    }
-                } catch {
-                    if (!wxPollingRef.current) return;
-                    setWxStatus("error");
-                    setWxMsg(t("连接失败，请重试", "Connection failed, please retry"));
-                    wxPollingRef.current = false;
-                }
-            };
-            doPoll();
-        } catch (e) {
-            setWxMsg(onboardingErrorText(e));
-            setWxStatus("error");
-            setWxLoading(false);
-        }
-    };
-
     // ── Step labels (memoized) ──
     const labels = useMemo(() => getOnboardingStepLabels(onboardingFlow, lang), [onboardingFlow, lang]);
     const showRegistrationToast = !!regResult && !showConfirm && !showOfflineModeNotice && (isCurrentOnboardingStep(onboardingFlow, step, 'register') || isCurrentOnboardingStep(onboardingFlow, step, 'mode'));
@@ -1949,14 +1821,12 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                         const s = i + 1;
                         const done = stepDone[s];
                         const active = s === step;
-                        // Last step (WeChat) skipped: show grey instead of green
-                        const skippedStep = s === totalSteps && wxSkipped && !wxDone;
-                        const state = skippedStep ? "skipped" : done ? "done" : active ? "active" : "todo";
+                        const state = done ? "done" : active ? "active" : "todo";
                         return (
                             <Fragment key={s}>
                                 <div className="onb-step" data-state={state} aria-current={active ? "step" : undefined}>
                                     <div className="onb-step-dot">
-                                        {skippedStep ? "—" : done ? <OnbCheckGlyph /> : s}
+                                        {done ? <OnbCheckGlyph /> : s}
                                     </div>
                                     <span className="onb-step-label">
                                         {labels[i]}
@@ -2440,87 +2310,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                             )}
                         </div>
                     )}
-
-                    {/* ═══ 微信绑定 ═══
-                        TigerClaw: step === 2
-                        普通品牌: step === 3
-                    */}
-                    {isCurrentOnboardingStep(onboardingFlow, step, 'wechat') && (
-                        <div>
-                            <p style={{ margin: "0 0 10px 0", fontSize: "0.76rem", color: colors.textSecondary, lineHeight: 1.4 }}>
-                                {t(`扫码绑定微信，即可通过微信与 ${displayName} 交互。`,
-                                    `Scan to bind WeChat for messaging with ${displayName}.`)}
-                            </p>
-                            {wxDone ? (
-                                <div style={{
-                                    padding: "16px", textAlign: "center", borderRadius: 8,
-                                    background: colors.successBg, border: `1px solid color-mix(in srgb, ${colors.success} 30%, transparent)`,
-                                }}>
-                                    <div style={{ fontSize: "0.72rem", marginBottom: 4, fontWeight: 700 }}>OK</div>
-                                    <div style={{ fontSize: "0.82rem", color: colors.success, fontWeight: 600 }}>
-                                        {t("微信已绑定", "WeChat connected")}
-                                    </div>
-                                </div>
-                            ) : wxSkipped ? (
-                                <div style={{
-                                    padding: "16px", textAlign: "center", borderRadius: 8,
-                                    background: "rgba(148,163,184,0.08)", border: "1px solid rgba(148,163,184,0.2)",
-                                }}>
-                                    <div style={{ fontSize: "0.82rem", color: colors.textMuted, fontWeight: 600 }}>
-                                        {t("已跳过，可稍后在设置中绑定", "Skipped — you can bind later in settings")}
-                                    </div>
-                                </div>
-                            ) : (
-                                <div>
-                                    {!wxQrUrl && wxStatus !== "error" && (
-                                        <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("primary")} style={{
-                                            ...wizardPrimaryButtonStyle, cursor: wxLoading ? "default" : "pointer",
-                                        }}>
-                                            {wxLoading ? t("获取中...", "Loading...") : t("显示二维码", "Show QR Code")}
-                                        </button>
-                                    )}
-                                    {wxQrUrl && wxStatus !== "expired" && wxStatus !== "error" && (
-                                        <div style={{ textAlign: "center" }}>
-                                            <QRCodeSVG value={wxQrUrl} size={200}
-                                                bgColor="#ffffff"
-                                                fgColor="#000000"
-                                                style={{
-                                                borderRadius: 8, border: `1px solid ${colors.border}`,
-                                                padding: 8, background: "#ffffff",
-                                            }} />
-                                            <div style={{ marginTop: 10 }}>
-                                                <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("ghost")} style={{
-                                                    ...wizardGhostButtonStyle,
-                                                    fontSize: "0.72rem", padding: "5px 14px",
-                                                    color: colors.primaryDark,
-                                                    cursor: wxLoading ? "default" : "pointer",
-                                                    opacity: wxLoading ? 0.5 : 1,
-                                                }}>
-                                                    {t("刷新二维码", "Refresh QR Code")}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
-                                    {(wxStatus === "expired" || wxStatus === "error") && (
-                                        <button onClick={startWxQR} disabled={wxLoading} className={wizardButtonClass("primary")} style={{
-                                            ...wizardPrimaryButtonStyle, cursor: wxLoading ? "default" : "pointer",
-                                        }}>
-                                            {t("刷新二维码", "Refresh QR Code")}
-                                        </button>
-                                    )}
-                                    {wxMsg && (
-                                        <div style={{
-                                            marginTop: 8, padding: "6px 10px", borderRadius: 4, fontSize: "0.74rem",
-                                            textAlign: "center",
-                                            color: wxStatus === "error" || wxStatus === "expired" ? colors.danger : wxStatus === "scaned" ? colors.primaryDark : colors.textMuted,
-                                        }}>
-                                            {wxMsg}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    )}
                     </div>
                 </div>
 
@@ -2549,20 +2338,6 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
 
                     {isLastStep ? (
                         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                            {isCurrentOnboardingStep(onboardingFlow, step, 'wechat') && !wxDone && !wxSkipped && (
-                                <button
-                                    onClick={() => {
-                                        setWxSkipped(true);
-                                    }}
-                                    className={wizardButtonClass("ghost")}
-                                    style={{
-                                        ...wizardGhostButtonStyle, padding: "8px 14px",
-                                        fontSize: "0.75rem", color: colors.textMuted,
-                                    }}
-                                >
-                                    {t("跳过", "Skip")}
-                                </button>
-                            )}
                             <button
                                 onClick={() => {
                                     void persistOnboardingCompletion().then(() => {

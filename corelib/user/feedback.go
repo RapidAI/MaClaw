@@ -1,0 +1,106 @@
+package user
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// FeedbackSignal is one kind of usage feedback (five kinds, §10.4 / D14).
+type FeedbackSignal string
+
+const (
+	// FeedbackSuggestionAccepted — the user took one kind of suggestion.
+	FeedbackSuggestionAccepted FeedbackSignal = "suggestion_accepted"
+	// FeedbackSuggestionSkipped — the user skipped one kind of suggestion.
+	FeedbackSuggestionSkipped FeedbackSignal = "suggestion_skipped"
+	// FeedbackDeliverableRewritten — the user reworked a produced artifact.
+	FeedbackDeliverableRewritten FeedbackSignal = "deliverable_rewritten"
+	// FeedbackDirectCorrection — the user corrected the assistant outright.
+	FeedbackDirectCorrection FeedbackSignal = "direct_correction"
+	// FeedbackCompletionPattern — one kind of work kept finishing the same way.
+	FeedbackCompletionPattern FeedbackSignal = "completion_pattern"
+)
+
+// FeedbackConfidenceGain is how much one feedback entry moves the confidence.
+//
+// 一条跳过只是 +0.1（D15）：回流是**证据**，不是结论 —— 连续多次同一方向
+// 才会升成结论。
+const FeedbackConfidenceGain = 0.1
+
+// FeedbackDimension maps a feedback signal to the dimension it feeds.
+// The empty string means the caller has to name the dimension.
+func FeedbackDimension(signal FeedbackSignal) string {
+	switch signal {
+	case FeedbackSuggestionAccepted, FeedbackSuggestionSkipped, FeedbackCompletionPattern:
+		return DimensionWorkPatterns
+	case FeedbackDeliverableRewritten:
+		return DimensionDeliveryPreferences
+	case FeedbackDirectCorrection:
+		return ""
+	default:
+		return ""
+	}
+}
+
+// FeedbackAppliesValue says whether this signal may change the dimension value.
+//
+// 跳过**不改值**（D15）：一条跳过不是雷区，也不是结论。
+func FeedbackAppliesValue(signal FeedbackSignal) bool {
+	return signal != FeedbackSuggestionSkipped
+}
+
+// RecordFeedback writes one feedback signal into the profile.
+//
+// 回流只写证据不写结论（§10.4）：置信度 +0.1，不改已有结论；
+// 用户显式纠正的永远是 user_confirmed（§2.4）。
+func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value string) error {
+	canonical := CanonicalDimensionName(dimension)
+	if canonical == "" {
+		canonical = FeedbackDimension(signal)
+	}
+	if canonical == "" {
+		return fmt.Errorf("feedback signal %s needs an explicit dimension", signal)
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("feedback signal %s needs a value", signal)
+	}
+	if signal == FeedbackDirectCorrection {
+		// 用户直接纠正 —— user_confirmed，永不被自动推断覆盖。
+		return m.CorrectDimension(canonical, value)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	dim := m.getDimension(canonical)
+	if dim == nil {
+		return fmt.Errorf("unknown dimension: %s", canonical)
+	}
+	evidence := Evidence{
+		Observation: fmt.Sprintf("feedback %s: %s", signal, value),
+		Timestamp:   time.Now(),
+		Source:      "feedback",
+	}
+	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
+	if dim.UserConfirmed {
+		// 用户确认过的维度只补证据，不动结论。
+		return nil
+	}
+	if FeedbackAppliesValue(signal) {
+		meta, _ := DimensionMeta(canonical)
+		if meta.Multi {
+			dim.Values = sortValues(mergeValues(dim.Values, value))
+			dim.Value = primaryValue(dim.Values)
+		} else if dim.Value == "" {
+			dim.Value = value
+		}
+	}
+	dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+	if dim.Confidence > 1 {
+		dim.Confidence = 1
+	}
+	dim.UpdatedAt = time.Now()
+	return nil
+}

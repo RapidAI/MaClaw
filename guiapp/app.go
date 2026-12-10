@@ -716,12 +716,18 @@ type App struct {
 	sessionSearchStoreMu sync.RWMutex
 
 	// User model (dialectic user modeling with confidence-scored dimensions).
-	userModel   *user.Model
-	userModelMu sync.Once
+	// 按 owner 隔离（§12.1）：同一台机器上跑着多个助手会话时，
+	// A 的偏好不能进 B 的档案 —— 这里一个 owner 一份模型。
+	userModels   map[string]*user.Model
+	userModelsMu sync.Mutex
 
-	// Evidence collector for user modeling (lazily initialized).
-	evidenceCollector   *user.Collector
-	evidenceCollectorMu sync.Once
+	// Evidence collector for user modeling (lazily initialized, per owner).
+	evidenceCollectors   map[string]*user.Collector
+	evidenceCollectorsMu sync.Mutex
+
+	// Cross-device profile sync state per owner (debounce + last revision).
+	profileSyncMu     sync.Mutex
+	profileSyncOwners map[string]*profileSyncOwnerState
 
 	// TTS manager (lazy-loaded, auto-unloading).
 	ttsManager   *tts.Manager
@@ -5085,16 +5091,129 @@ func (a *App) userModelPath() string {
 }
 
 func (a *App) saveAndCloseUserModel(stage string) {
-	if a == nil || a.userModel == nil {
+	if a == nil {
 		return
 	}
-	if err := a.userModel.Save(); err != nil {
-		log.Printf("[lifecycle] stage=%s user model save failed: %v", stage, err)
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	for ownerID, model := range a.userModels {
+		if model == nil {
+			continue
+		}
+		if err := model.Save(); err != nil {
+			log.Printf("[lifecycle] stage=%s user model save failed owner=%q: %v", stage, ownerID, err)
+		}
+		if err := model.Close(); err != nil {
+			log.Printf("[lifecycle] stage=%s user model close failed owner=%q: %v", stage, ownerID, err)
+		}
 	}
-	if err := a.userModel.Close(); err != nil {
-		log.Printf("[lifecycle] stage=%s user model close failed: %v", stage, err)
+	a.userModels = nil
+}
+
+// userModelForOwner returns the profile model of one owner, loading it on
+// first use. The desktop main profile keeps the base store (legacy data),
+// every other assistant identity gets its own file — see §12.1.
+func (a *App) userModelForOwner(ownerID string) *user.Model {
+	if a == nil {
+		return nil
 	}
-	a.userModel = nil
+	ownerID = strings.TrimSpace(ownerID)
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	if a.userModels == nil {
+		a.userModels = map[string]*user.Model{}
+	}
+	if model, ok := a.userModels[ownerID]; ok && model != nil {
+		return model
+	}
+	model, err := user.NewModelForOwner(a.userModelPath(), ownerID)
+	if err != nil {
+		log.Printf("[user-model] load failed owner=%q: %v", ownerID, err)
+		return nil
+	}
+	a.userModels[ownerID] = model
+	// 跨端画像：后台拉一次（不阻塞调用方）。
+	go a.PullProfileInBackground(ownerID)
+	return model
+}
+
+// setUserModel stores an already-built model for one owner.
+func (a *App) setUserModel(ownerID string, model *user.Model) {
+	if a == nil {
+		return
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	if a.userModels == nil {
+		a.userModels = map[string]*user.Model{}
+	}
+	if model == nil {
+		delete(a.userModels, ownerID)
+		return
+	}
+	a.userModels[ownerID] = model
+}
+
+// setEvidenceCollector stores an already-built collector for one owner.
+func (a *App) setEvidenceCollector(ownerID string, collector *user.Collector) {
+	if a == nil {
+		return
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	a.evidenceCollectorsMu.Lock()
+	defer a.evidenceCollectorsMu.Unlock()
+	if a.evidenceCollectors == nil {
+		a.evidenceCollectors = map[string]*user.Collector{}
+	}
+	if collector == nil {
+		delete(a.evidenceCollectors, ownerID)
+		return
+	}
+	a.evidenceCollectors[ownerID] = collector
+}
+
+// userModelCount returns how many owner profiles are currently loaded.
+func (a *App) userModelCount() int {
+	if a == nil {
+		return 0
+	}
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	return len(a.userModels)
+}
+
+// evidenceCollectorCount returns how many owner collectors are currently loaded.
+func (a *App) evidenceCollectorCount() int {
+	if a == nil {
+		return 0
+	}
+	a.evidenceCollectorsMu.Lock()
+	defer a.evidenceCollectorsMu.Unlock()
+	return len(a.evidenceCollectors)
+}
+
+// evidenceCollectorForOwner returns the evidence collector of one owner.
+func (a *App) evidenceCollectorForOwner(ownerID string) *user.Collector {
+	if a == nil {
+		return nil
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	a.evidenceCollectorsMu.Lock()
+	defer a.evidenceCollectorsMu.Unlock()
+	if a.evidenceCollectors == nil {
+		a.evidenceCollectors = map[string]*user.Collector{}
+	}
+	if collector, ok := a.evidenceCollectors[ownerID]; ok && collector != nil {
+		return collector
+	}
+	model := a.userModelForOwner(ownerID)
+	if model == nil {
+		return nil
+	}
+	collector := user.NewCollector(model)
+	a.evidenceCollectors[ownerID] = collector
+	return collector
 }
 
 // GetTempDir returns the temporary directory for maclaw.
@@ -7250,9 +7369,9 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 		codingKnowledgeStoreMu.Unlock()
 	}
 	a.saveAndCloseUserModel("data_dir_change")
-	a.userModelMu = sync.Once{}
-	a.evidenceCollector = nil
-	a.evidenceCollectorMu = sync.Once{}
+	a.evidenceCollectorsMu.Lock()
+	a.evidenceCollectors = nil
+	a.evidenceCollectorsMu.Unlock()
 	a.templateManager = nil
 	if a.projectTabSessionPersist != nil {
 		_ = a.projectTabSessionPersist.Close()

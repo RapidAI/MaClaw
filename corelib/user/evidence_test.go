@@ -57,8 +57,8 @@ func TestAnalyze_ToolPreference(t *testing.T) {
 	c.Analyze("I use vim for all my editing")
 
 	p := m.GetProfile()
-	if p.ToolPreferences.Value != "vim" {
-		t.Errorf("expected 'vim', got %q", p.ToolPreferences.Value)
+	if p.ToolPreferences.Value != "Vim" {
+		t.Errorf("expected 'Vim', got %q", p.ToolPreferences.Value)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestAnalyze_EmptyMessage(t *testing.T) {
 	}
 }
 
-func TestAnalyze_RateLimiting(t *testing.T) {
+func TestAnalyze_MultiValueDimensionAccumulates(t *testing.T) {
 	m, _ := NewModel("/tmp/nonexistent.json")
 	c := NewCollector(m)
 
@@ -110,11 +110,11 @@ func TestAnalyze_RateLimiting(t *testing.T) {
 		t.Fatalf("expected 'Python', got %q", p.PreferredLanguages.Value)
 	}
 
-	// Second update to same dimension should be rate-limited
+	// 多值维度：第二个取值是补充不是矛盾 —— 两个都在（§12.2）
 	c.Analyze("Actually I prefer JavaScript")
 	p = m.GetProfile()
-	if p.PreferredLanguages.Value != "Python" {
-		t.Errorf("expected 'Python' (rate limited), got %q", p.PreferredLanguages.Value)
+	if !dimensionContainsValue(p.PreferredLanguages, "Python") || !dimensionContainsValue(p.PreferredLanguages, "JavaScript") {
+		t.Errorf("expected both Python and JavaScript, got %#v", p.PreferredLanguages.Values)
 	}
 }
 
@@ -128,8 +128,8 @@ func TestAnalyze_DifferentDimensionsNotRateLimited(t *testing.T) {
 	if p.PreferredLanguages.Value != "Python" {
 		t.Errorf("expected 'Python', got %q", p.PreferredLanguages.Value)
 	}
-	if p.ToolPreferences.Value != "vim" {
-		t.Errorf("expected 'vim', got %q", p.ToolPreferences.Value)
+	if p.ToolPreferences.Value != "Vim" {
+		t.Errorf("expected 'Vim', got %q", p.ToolPreferences.Value)
 	}
 }
 
@@ -234,14 +234,14 @@ func TestFlushBatch_SummarizeError(t *testing.T) {
 	c.mu.Unlock()
 }
 
-func TestFlushBatch_RespectsRateLimit(t *testing.T) {
+func TestFlushBatch_MultiValueDimensionAccumulates(t *testing.T) {
 	m, _ := NewModel("/tmp/nonexistent.json")
 	c := NewCollector(m)
 
 	// First, do a direct update to preferred_languages
 	c.Analyze("I use Python")
 
-	// Now queue an observation and flush with a result that tries to update the same dimension
+	// Now queue an observation and flush with a result that adds another value
 	c.mu.Lock()
 	c.batchQueue = append(c.batchQueue, pendingObservation{
 		Message:   "some observation",
@@ -253,10 +253,10 @@ func TestFlushBatch_RespectsRateLimit(t *testing.T) {
 		return "preferred_languages:JavaScript", nil
 	})
 
-	// Should still be Python due to rate limiting
+	// 多值维度：LLM 补的取值与已有取值并存（§12.2）
 	p := m.GetProfile()
-	if p.PreferredLanguages.Value != "Python" {
-		t.Errorf("expected 'Python' (rate limited), got %q", p.PreferredLanguages.Value)
+	if !dimensionContainsValue(p.PreferredLanguages, "Python") || !dimensionContainsValue(p.PreferredLanguages, "JavaScript") {
+		t.Errorf("expected both Python and JavaScript, got %#v", p.PreferredLanguages.Values)
 	}
 }
 
@@ -292,8 +292,8 @@ func TestResetSession(t *testing.T) {
 	// Now we should be able to update the same dimension again
 	c.Analyze("Actually I prefer JavaScript")
 	p = m.GetProfile()
-	if p.PreferredLanguages.Value != "JavaScript" {
-		t.Errorf("expected 'JavaScript' after session reset, got %q", p.PreferredLanguages.Value)
+	if !dimensionContainsValue(p.PreferredLanguages, "JavaScript") {
+		t.Errorf("expected 'JavaScript' after session reset, got %#v", p.PreferredLanguages.Values)
 	}
 }
 
@@ -322,8 +322,8 @@ func TestAnalyze_Docker(t *testing.T) {
 	c.Analyze("I deploy everything with docker and kubernetes")
 
 	p := m.GetProfile()
-	if p.ToolPreferences.Value != "docker" {
-		t.Errorf("expected 'docker', got %q", p.ToolPreferences.Value)
+	if p.ToolPreferences.Value != "Docker" {
+		t.Errorf("expected 'Docker', got %q", p.ToolPreferences.Value)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestAnalyze_VSCode(t *testing.T) {
 	c.Analyze("I use vscode as my primary editor")
 
 	p := m.GetProfile()
-	if p.ToolPreferences.Value != "vscode" {
-		t.Errorf("expected 'vscode', got %q", p.ToolPreferences.Value)
+	if p.ToolPreferences.Value != "VS Code" {
+		t.Errorf("expected 'VS Code', got %q", p.ToolPreferences.Value)
 	}
 }

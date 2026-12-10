@@ -18,47 +18,45 @@ describe('onboardingFlow', () => {
 
         expect(isTigerClawBrand('qianxin')).toBe(true);
         expect(flow.isTigerclaw).toBe(true);
-        expect(flow.steps).toEqual(['register', 'wechat']);
-        expect(flow.totalSteps).toBe(2);
-        expect(flow.wxStep).toBe(2);
+        expect(flow.steps).toEqual(['register']);
+        expect(flow.totalSteps).toBe(1);
         expect(flow.llmStep).toBeNull();
-        expect(getOnboardingStepLabels(flow, 'en')).toEqual(['Account', 'WeChat']);
-        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false, wxCompleted: false })).toEqual([false, true, false]);
-        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false, wxCompleted: true })).toBe(true);
+        expect(getOnboardingStepLabels(flow, 'en')).toEqual(['Account']);
+        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true]);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(true);
     });
 
     it('keeps a manual LLM step for TigerClaw only when free trial is off', () => {
         const flow = getOnboardingFlow({ brandId: 'qianxin', freeTrial: false });
 
-        expect(flow.steps).toEqual(['register', 'llm', 'wechat']);
+        expect(flow.steps).toEqual(['register', 'llm']);
         expect(flow.llmStep).toBe(2);
-        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false, wxCompleted: true })).toBe(false);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(false);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: true })).toBe(true);
     });
 
-    it('keeps standard free trial to register plus WeChat', () => {
+    it('keeps standard free trial to registration only', () => {
         const flow = getOnboardingFlow({ brandId: undefined, freeTrial: true });
 
         expect(flow.isTigerclaw).toBe(false);
-        expect(flow.steps).toEqual(['register', 'wechat']);
-        expect(flow.totalSteps).toBe(2);
-        expect(flow.wxStep).toBe(2);
+        expect(flow.steps).toEqual(['register']);
+        expect(flow.totalSteps).toBe(1);
         expect(flow.llmStep).toBeNull();
-        expect(getOnboardingStepLabels(flow, 'zh-Hans')).toEqual(['\u8d26\u53f7\u6ce8\u518c', '\u7ed1\u5b9a\u5fae\u4fe1']);
-        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false, wxCompleted: true })).toEqual([false, true, true]);
-        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false, wxCompleted: true })).toBe(true);
+        expect(getOnboardingStepLabels(flow, 'zh-Hans')).toEqual(['\u8d26\u53f7\u6ce8\u518c']);
+        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true]);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(true);
     });
 
     it('adds LLM only when standard free trial is disabled', () => {
         const flow = getOnboardingFlow({ brandId: 'maclaw', freeTrial: false });
 
-        expect(flow.steps).toEqual(['register', 'llm', 'wechat']);
-        expect(flow.totalSteps).toBe(3);
-        expect(flow.wxStep).toBe(3);
+        expect(flow.steps).toEqual(['register', 'llm']);
+        expect(flow.totalSteps).toBe(2);
         expect(flow.llmStep).toBe(2);
-        expect(getOnboardingStepLabels(flow, 'zh-Hant')).toEqual(['\u5e33\u865f\u8a3b\u518a', '\u914d\u7f6e LLM', '\u7d81\u5b9a\u5fae\u4fe1']);
+        expect(getOnboardingStepLabels(flow, 'zh-Hant')).toEqual(['\u5e33\u865f\u8a3b\u518a', '\u914d\u7f6e LLM']);
         expect(isCurrentOnboardingStep(flow, 2, 'llm')).toBe(true);
-        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false, wxCompleted: true })).toEqual([false, true, false, true]);
-        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false, wxCompleted: true })).toBe(false);
+        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true, false]);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(false);
     });
 
     it('uses mode plus LLM only in offline mode', () => {
@@ -66,11 +64,10 @@ describe('onboardingFlow', () => {
 
         expect(flow.steps).toEqual(['mode', 'llm']);
         expect(flow.totalSteps).toBe(2);
-        expect(flow.wxStep).toBe(0);
         expect(flow.llmStep).toBe(2);
         expect(getOnboardingStepLabels(flow, 'en')).toEqual(['Mode', 'LLM']);
-        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false, wxCompleted: false })).toEqual([false, true, false]);
-        expect(isOnboardingComplete(flow, { regDone: true, llmDone: true, wxCompleted: false })).toBe(true);
+        expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true, false]);
+        expect(isOnboardingComplete(flow, { regDone: true, llmDone: true })).toBe(true);
     });
 
     it('does not reopen onboarding after it has been completed', () => {
