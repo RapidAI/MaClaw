@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -520,7 +521,7 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 	// second reporter, whatever the bot calls it.
 	if !exists {
 		if job := desktopLongJobLatestFor(agentruntime.Scope{InstanceID: instanceID}); job != nil && desktopLongJobIsWatched(job) {
-			if desktopScheduleWatchesJob(instruction, job) {
+			if desktopScheduleWatchesJob(instruction, job, desktopScheduleBotWords(job)) {
 				return desktopScheduleJobAlreadyWatchedText(job)
 			}
 		}
@@ -696,48 +697,182 @@ func desktopLongJobIsWatched(job *desktopLongJob) bool {
 // desktopScheduleWatchesJob reports whether the instruction this timer
 // carries is about the work the host is already watching.
 //
-// The command is the identity of the job: a timer that names the same
-// command (or the same output file it produces) is watching that job. A
-// timer about something else is a different piece of work and is allowed.
-func desktopScheduleWatchesJob(instruction string, job *desktopLongJob) bool {
+// The SUBJECT of the instruction decides it, not the wording. The bot
+// writes the instruction in the language of the conversation ("每 10 分钟
+// 检查一下编译是否完成") and the job's command is a shell line ("cd … &&
+// go build ./…"), so matching the instruction against the command missed
+// the real case (Bot 1, 2026-12-10: a 10-minute watchdog of a background
+// build, whose command shares no word with the instruction).
+//
+// The subject is compared with everything the host knows about that work:
+// the command, the label, the progress the job reported, and what the bot
+// itself said about it in the session the job ran in. The bot's own words
+// are written in the same language as the instruction, so they can be
+// compared; the command cannot.
+func desktopScheduleWatchesJob(instruction string, job *desktopLongJob, botWords string) bool {
 	if job == nil {
 		return false
 	}
-	text := strings.TrimSpace(instruction)
-	if text == "" {
+	tokens := desktopScheduleSubjectTokens(instruction)
+	if len(tokens) == 0 {
 		return false
 	}
-	cmd := strings.TrimSpace(job.Command)
-	if cmd == "" {
+	reference := strings.ToLower(desktopScheduleJobWords(job) + " " + botWords)
+	if strings.TrimSpace(reference) == "" {
 		return false
 	}
-	// The full command is too strict (the bot rarely repeats it
-	// verbatim), so the comparison uses the command's significant words.
-	// A timer that shares the job's command words is watching that job.
-	sig := desktopScheduleCommandSignature(cmd)
-	if sig == "" {
-		return false
-	}
-	for _, word := range strings.Fields(sig) {
-		if len([]rune(word)) < 4 {
-			continue
-		}
-		if strings.Contains(text, word) {
+	for _, token := range tokens {
+		if strings.Contains(reference, token) {
 			return true
 		}
 	}
 	return false
 }
 
-// desktopScheduleCommandSignature reduces a command to the words that
-// identify it: the program and its arguments, without the shell plumbing.
-func desktopScheduleCommandSignature(cmd string) string {
-	cmd = desktopLongJobStripHeredocs(cmd)
-	if inner := desktopLongJobInnerCommands(cmd); len(inner) > 0 {
-		cmd = inner[len(inner)-1]
+// desktopScheduleJobWords is everything the host knows about the job: the
+// command it runs, where it runs, the label it shows the person and the
+// progress it reported.
+func desktopScheduleJobWords(job *desktopLongJob) string {
+	if job == nil {
+		return ""
 	}
-	cmd = desktopLongJobSecretRe.ReplaceAllString(cmd, "$1***")
-	return strings.Join(strings.Fields(cmd), " ")
+	parts := []string{
+		desktopLongJobSecretRe.ReplaceAllString(job.Command, "$1***"),
+		job.Dir,
+		job.Progress,
+		job.LastTail,
+	}
+	if label := desktopLongJobLabel(job.Command); label != "" {
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, " ")
+}
+
+// desktopScheduleBotWords is what the bot itself said about the job.
+//
+// The instruction and the bot's own words are written in the same
+// language, so they can be compared with each other. The command cannot:
+// it is a shell line in another language than the conversation.
+func desktopScheduleBotWords(job *desktopLongJob) string {
+	if job == nil {
+		return ""
+	}
+	svc := desktopScheduleService
+	if svc == nil || strings.TrimSpace(job.SessionID) == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	principals := []agentservice.Principal{{
+		TenantID: strings.TrimSpace(job.PrincipalTenant),
+		UserID:   strings.TrimSpace(job.PrincipalUser),
+	}}
+	if job.TenantID != job.PrincipalTenant || job.UserID != job.PrincipalUser {
+		principals = append(principals, agentservice.Principal{
+			TenantID: strings.TrimSpace(job.TenantID),
+			UserID:   strings.TrimSpace(job.UserID),
+		})
+	}
+	for _, principal := range principals {
+		if principal.TenantID == "" || principal.UserID == "" {
+			continue
+		}
+		msgs, err := svc.ListMessages(ctx, principal, job.InstanceID, job.SessionID, agentservice.ListMessagesInput{Role: agentservice.MessageRoleAssistant})
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		parts := make([]string, 0, len(msgs))
+		for i := len(msgs) - 1; i >= 0 && len(parts) < 12; i-- {
+			text := ""
+			if msgs[i].Metadata != nil {
+				text = strings.TrimSpace(msgs[i].Metadata["send_to_user"])
+			}
+			if text == "" {
+				text = strings.TrimSpace(msgs[i].Content)
+			}
+			if text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	return ""
+}
+
+// desktopScheduleWatchVocabulary is what a timer DOES, not what it watches.
+// These words are removed from an instruction before its subject is read:
+// "检查" and "进度" say "check the progress", not "the progress of the
+// build".
+var desktopScheduleWatchVocabulary = []string{
+	"是否完成", "有没有结束", "还在跑", "还在执行",
+	"检查一下", "检查", "查看", "确认一下", "确认", "盯着", "盯",
+	"看一下", "看看", "看",
+	"轮询", "监控", "跟踪", "跟进",
+	"进度", "状态", "结果", "完成", "结束", "运行", "成功", "失败",
+	"有没有", "是不是", "还在", "就要", "还没有",
+	"汇报", "报告", "报一次", "通知", "告诉", "提醒",
+	"每隔", "定期", "定时", "分钟", "小时", "每天", "一次", "一下",
+	"如果", "就", "帮我", "给我", "并且", "然后", "以及", "或者", "还有",
+}
+
+// desktopScheduleGenericTokens are words that carry no subject of their own.
+var desktopScheduleGenericTokens = map[string]struct{}{
+	"一下": {}, "一次": {}, "一个": {}, "一些": {}, "这个": {}, "那个": {},
+	"这些": {}, "那些": {}, "现在": {}, "还是": {}, "已经": {}, "什么": {},
+	"怎么": {}, "可以": {}, "需要": {}, "进行": {}, "时候": {}, "之后": {},
+	"之前": {}, "我的": {}, "你的": {}, "它的": {}, "他们": {}, "是否": {},
+	"有没有": {}, "是否完成": {}, "了吗": {}, "没有": {},
+	"check": {}, "status": {}, "progress": {}, "result": {}, "results": {},
+	"report": {}, "whether": {}, "still": {}, "running": {}, "complete": {},
+	"completed": {}, "finished": {}, "once": {}, "every": {}, "minutes": {},
+	"minute": {}, "hour": {}, "hours": {}, "daily": {}, "please": {},
+	"update": {}, "watch": {}, "monitor": {}, "notify": {}, "tell": {},
+}
+
+// desktopScheduleSubjectTokens reads the subject of an instruction: the
+// words it is about.
+//
+// Chinese has no spaces, so a Han run is read as overlapping two-character
+// words ("编译" out of "检查编译是否完成"). An ASCII word of four letters or
+// more is read as it is ("purego", "build").
+func desktopScheduleSubjectTokens(text string) []string {
+	lowered := strings.ToLower(strings.TrimSpace(text))
+	for _, noise := range desktopScheduleWatchVocabulary {
+		lowered = strings.ReplaceAll(lowered, noise, " ")
+	}
+	tokens := make([]string, 0, 8)
+	seen := map[string]struct{}{}
+	add := func(token string) {
+		if token == "" {
+			return
+		}
+		if _, ok := desktopScheduleGenericTokens[token]; ok {
+			return
+		}
+		if _, ok := seen[token]; ok {
+			return
+		}
+		seen[token] = struct{}{}
+		tokens = append(tokens, token)
+	}
+	for _, word := range strings.FieldsFunc(lowered, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' || r == '/' || r == '+')
+	}) {
+		if len([]rune(word)) >= 4 {
+			add(word)
+		}
+	}
+	for _, run := range strings.FieldsFunc(lowered, func(r rune) bool {
+		return !unicode.Is(unicode.Han, r)
+	}) {
+		runes := []rune(run)
+		for i := 0; i+1 < len(runes); i++ {
+			add(string(runes[i : i+2]))
+		}
+	}
+	return tokens
 }
 
 // desktopScheduleJobAlreadyWatchedText is what the model reads instead of

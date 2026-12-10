@@ -5658,15 +5658,6 @@ func answerHandsWorkBackToUser(content string) bool {
 	}
 	// These are handoffs ("send 继续", "I'll do it next turn"), not a finished
 	// report that happens to say the work can continue later.
-	//
-	// The "工具被限制" family belongs here for a measured reason: the
-	// tool list of a turn is a routing subset, not the system's
-	// capability list, so a tool that is not on it is not unavailable.
-	// The model still narrates it that way ("本机桌面工具本轮被限制，
-	// 无法再执行构建命令"), and without these phrases the loop treated
-	// that sentence as a finished answer: the turn ended, the claim
-	// became the person's conclusion, and the work that the tool could
-	// still have done was never done (Bot 1, 2026-12-10).
 	for _, phrase := range []string{
 		"请再发",
 		"再发一次",
@@ -5681,6 +5672,38 @@ func answerHandsWorkBackToUser(content string) bool {
 		"额度用完",
 		"请发一条消息",
 		"你回一句",
+	} {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return answerReportsToolRestriction(text)
+}
+
+// answerReportsToolRestriction reports a closing reply that blames a
+// capability restriction for stopping the turn.
+//
+// The "工具被限制" family belongs here for a measured reason: the tool
+// list of a turn is a routing subset, not the system's capability list,
+// so a tool that is not on it is not unavailable. The model still
+// narrates it that way ("本机桌面工具本轮被限制，无法再执行构建命令"),
+// and without this the loop treated that sentence as a finished answer:
+// the turn ended, the claim became the person's conclusion, and the work
+// that the tool could still have done was never done (Bot 1, 2026-12-10).
+//
+// The REASON has to be visible, and it has to name a tool. A refusal
+// without a subject is not evidence of a restriction: "额度已耗尽，我
+// 无法再执行 bash" is a spent budget, not a missing capability, and
+// treating it as a handoff spent one more turn against the same exhausted
+// budget. The guiapp ceiling path owns that sentence.
+func answerReportsToolRestriction(text string) bool {
+	if answerReportsSpentBudget(text) {
+		return false
+	}
+	if !answerNamesATool(text) {
+		return false
+	}
+	for _, phrase := range []string{
 		"被限制",
 		"受到限制",
 		"无法再执行",
@@ -5691,6 +5714,41 @@ func answerHandsWorkBackToUser(content string) bool {
 		"用不了这个工具",
 	} {
 		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// answerReportsSpentBudget reports that the closing sentence blames an
+// exhausted budget (credits, quota, money, room) instead of a missing
+// capability. Nothing inside this turn can change that, so the sentence is
+// a final answer and not a handoff.
+func answerReportsSpentBudget(text string) bool {
+	lowered := strings.ToLower(text)
+	for _, budget := range []string{"额度", "配额", "余额", "限额", "预算"} {
+		if !strings.Contains(lowered, budget) {
+			continue
+		}
+		for _, spent := range []string{"耗尽", "用尽", "用完", "用光", "超限", "上限", "不足", "不够", "已满"} {
+			if strings.Contains(lowered, spent) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// answerNamesATool reports that the sentence is about a tool, a command or
+// the work they do. A limit on something else (a reply length, a model
+// family, an access right) is not this turn's tool list.
+func answerNamesATool(text string) bool {
+	lowered := strings.ToLower(text)
+	for _, cue := range []string{
+		"工具", "构建", "编译", "命令", "脚本", "打包",
+		"shell", "bash", "curl", "ssh", "scp", "python", "npm", "make",
+	} {
+		if strings.Contains(lowered, cue) {
 			return true
 		}
 	}

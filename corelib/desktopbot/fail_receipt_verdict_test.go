@@ -29,10 +29,27 @@ func TestFailReceiptWhyNamesASkippedRepeat(t *testing.T) {
 	}
 }
 
-// A repeat that really did succeed keeps its old receipt.
-func TestFailReceiptWhyKeepsTheSucceededRepeatWording(t *testing.T) {
+// The old stop sentence ("相同参数已经执行成功") only says the CALL ran
+// again. It never said the task succeeded, so a receipt that repeats it
+// must not turn one call into a verdict on the whole turn either.
+func TestFailReceiptWhyNeverClaimsTheTaskSucceeded(t *testing.T) {
 	got := FailReceiptWhy("相同参数已经执行成功，停止重复。要改结果，请换参数。")
-	if !strings.Contains(got, "已经成功过了") {
-		t.Fatalf("a real success lost its wording: %q", got)
+	if strings.Contains(got, "已经成功过了") {
+		t.Fatalf("the receipt claimed a success that never happened: %q", got)
+	}
+	if !strings.Contains(got, "重复") {
+		t.Fatalf("the repeat is not named: %q", got)
+	}
+}
+
+// The host's own "do not call it again with the same arguments" is not a
+// success either: it is a refusal.
+func TestFailReceiptWhyNamesAForbiddenRepeat(t *testing.T) {
+	got := FailReceiptWhy("[系统] 禁止再次使用相同参数调用 bash。请换路或询问用户。")
+	if strings.Contains(got, "已经成功过了") {
+		t.Fatalf("a forbidden repeat was reported as a success: %q", got)
+	}
+	if !strings.Contains(got, "重复") {
+		t.Fatalf("the repeat is not named: %q", got)
 	}
 }

@@ -138,6 +138,11 @@ func desktopTurnSettleFinish(ctx context.Context, svc *agentservice.Service, sco
 	if receipt != nil {
 		desktopScheduleReplyRewrite(ctx, svc, scope, run, receipt)
 	}
+	// A reply that repeats, word for word, the message the person read just
+	// before says nothing new the second time.
+	if receipt != nil {
+		desktopTurnSettleSilenceRepeat(ctx, svc, scope, run, receipt)
+	}
 	// The receipt composition can raise a person-blocker takeover, and that
 	// happens after the drain above. Take the flags this run raised now, so
 	// they do not stay behind for the next run, and put the wall's picture

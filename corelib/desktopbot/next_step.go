@@ -95,7 +95,7 @@ func FailReceiptWhy(errText string) string {
 		if strings.Contains(t, "之前执行过，结果没有变化") {
 			return "同样的操作刚才执行过，结果没有变化，系统拦下了重复执行；要改结果得换个说法"
 		}
-		return "同样的操作刚才已经成功过了，系统拦下了重复执行；要改结果得换个说法"
+		return "同样的操作之前执行过，系统拦下了重复执行；要改结果得换个说法"
 	case strings.Contains(t, "cancelled during LLM retry"),
 		strings.Contains(t, "context canceled"),
 		strings.Contains(t, "interrupted"),

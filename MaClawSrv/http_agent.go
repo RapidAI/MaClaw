@@ -733,6 +733,11 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 				desktopAttachHandoffShot(msg, run.ID)
 			}
 		}
+		// A reply that repeats, word for word, the message the person read
+		// just before says nothing new the second time.
+		if msg != nil && run != nil {
+			desktopTurnSettleSilenceRepeat(context.Background(), svc, agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID}, run, msg)
+		}
 		if perr := persistDesktopReceipt(svc, run, msg); perr != nil {
 			log.Printf("[desktop-receipt] run persist failed: %v", perr)
 			storeDesktopTurnFailure(run, perr)

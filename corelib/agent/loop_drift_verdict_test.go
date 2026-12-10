@@ -55,3 +55,20 @@ func TestRestrictedToolSelfReportIsAHandoff(t *testing.T) {
 		}
 	}
 }
+
+// A spent budget is a real dead end, not a restriction to work around.
+// The sentence looks like a tool refusal ("我无法再执行 bash"), but
+// continuing would only spend one more turn against the same exhausted
+// budget, so it must stay a final answer (2026-12-10 review of the
+// phrase list).
+func TestSpentBudgetIsNotAHandoff(t *testing.T) {
+	for _, said := range []string{
+		"当前对话的工具调用额度已耗尽，我无法再执行 bash/curl。请输入 /new 开启新对话。",
+		"当前工具调用配额已用完，无法再请求视频接口。",
+		"本轮的构建预算不足，我不能再执行这条命令了。",
+	} {
+		if answerHandsWorkBackToUser(said) {
+			t.Fatalf("a spent budget was treated as a handoff: %q", said)
+		}
+	}
+}
