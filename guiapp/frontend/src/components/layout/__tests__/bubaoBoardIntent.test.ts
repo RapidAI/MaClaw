@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { stewardCensusAsk, stewardCensusAskWithIntent, stewardTopicIsFragment } from '../bubaoSteward';
-import { bubaoCensusTopic, bubaoListTopic, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, type CensusEntry, type BubaoTaskRecord } from '../bubaoTaskCensus';
 
 const rows: CensusEntry[] = [
     { bucket: 'running', title: '写周报' },
@@ -131,5 +131,137 @@ describe('板面问句的模型判读', () => {
         expect(bubaoListTopic(records, '天气', '天气方面')).toBe('天气');
         expect(bubaoListTopic(records, '龙芯', '写周报')).toBe('写周报');
         expect(bubaoListTopic(records, '', '写周报')).toBe('写周报');
+    });
+
+    it('模型看着板面挑出来的那几件：认得出词认不出的那一类', () => {
+        // 「有几个编程任务?」：板面上是「开发一个贪吃蛇游戏，c++」—— 名字里
+        // 没有「编程」，按字面认一件都认不出。模型看着清单挑出来的那几件
+        // 才是答案 —— 数字仍然是本机数出来的。
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), [], ['开发一个贪吃蛇游戏，c++'], true);
+        const census = bubaoCensusCount(snake, '编程', rows);
+        expect(census.total).toBe(1);
+        expect(census.titles).toEqual(['开发一个贪吃蛇游戏，c++']);
+    });
+
+    it('模型认不出字面命中、但它看着板面挑出了活：以模型为准', () => {
+        // 宿主剥出来的是「开发」，模型读的是「编程」。「编程」按字面一件都
+        // 对不上（名字里没有这两个字），但模型确实从板面上挑出了那几件 ——
+        // 那就以模型为准，否则用户问的那一类永远认不出来。
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '开发', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        const rows = bubaoPickRows(
+            bubaoCensusMatches(snake, '编程'),
+            bubaoCensusMatches(snake, '开发'),
+            ['开发一个贪吃蛇游戏，c++'],
+            true,
+        );
+        expect(bubaoCensusCount(snake, '编程', rows).total).toBe(1);
+    });
+
+    it('模型读成了另一件事（跟宿主那一类没有交集）：留宿主那一类', () => {
+        // 用户问的是「写周报」，模型却读成了「编程」：两类不是一回事，
+        // 留用户自己那句话里的那一类。
+        expect(bubaoCensusTopic(rows, '编程', '写周报', ['北京天气'])).toBe('写周报');
+    });
+
+    it('模型只许加不许减：它漏看的那几件照旧算数', () => {
+        // 模型少挑了两件 —— 板上明摆着的活不能因为模型漏看就少报。
+        const many: CensusEntry[] = [
+            { bucket: 'done', title: '编程一' },
+            { bucket: 'done', title: '编程二' },
+            { bucket: 'done', title: '写周报' },
+        ];
+        const rows = bubaoPickRows(bubaoCensusMatches(many, '编程'), bubaoCensusMatches(many, '编程'), ['编程一'], true);
+        expect(rows).toEqual(['编程一', '编程二']);
+        expect(bubaoCensusCount(many, '编程', rows).total).toBe(2);
+    });
+
+    it('模型排除的那几件，宿主按字面认到的照旧算数', () => {
+        // 「北京天气」按字面认的是头一个两字组（「北京」）——「北京地铁」也
+        // 算那一类。模型把它排除了，字面认到的那几件照旧算数（模型只许加、
+        // 不许减）：数字不许比模型不参与时更小，答复里还会点名，用户看得见。
+        const wide: CensusEntry[] = [
+            { bucket: 'done', title: '北京天气' },
+            { bucket: 'done', title: '北京地铁' },
+        ];
+        const literal = bubaoCensusMatches(wide, '北京天气');
+        expect(literal).toEqual(['北京天气', '北京地铁']);
+        const picked = bubaoPickRows(literal, literal, ['北京天气'], true);
+        expect(picked).toEqual(['北京天气', '北京地铁']);
+        expect(bubaoCensusCount(wide, '北京天气', picked).total).toBe(2);
+    });
+
+    it('模型读成另一类、且收窄了同一类：宿主认出的那几件照旧算数', () => {
+        // 用户问「开发任务」，模型读成「编程」并只挑了其中两件 —— 它挑的那
+        // 两件在宿主按字面认出的那几件里：两类讲的是同一件事，宿主认出的
+        // 那几件也属于这一类。同一类里，数字不许比模型不参与时更小。
+        const dev: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏' },
+            { bucket: 'done', title: '开发一个俄罗斯方块' },
+            { bucket: 'done', title: '开发文档整理' },
+        ];
+        const hostLiteral = bubaoCensusMatches(dev, '开发');
+        expect(hostLiteral).toHaveLength(3);
+        expect(bubaoCensusTopic(dev, '编程', '开发', ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'])).toBe('编程');
+        const rows = bubaoPickRows(
+            bubaoCensusMatches(dev, '编程'),
+            hostLiteral,
+            ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'],
+            true,
+        );
+        expect(bubaoCensusCount(dev, '编程', rows).total).toBe(3);
+    });
+
+    it('行名带空格也不漏算', () => {
+        const padded: CensusEntry[] = [{ bucket: 'done', title: ' 写周报 ' }];
+        const rows = bubaoPickRows(bubaoCensusMatches(padded, '写周报'), [], [], true);
+        expect(bubaoCensusCount(padded, '写周报', rows).total).toBe(1);
+    });
+
+    it('模型把范围放宽的时候，它挑的那几件不算数', () => {
+        expect(bubaoPickRows(['北京天气'], [], ['成都天气', '北京天气'], false)).toEqual(['北京天气']);
+    });
+
+    it('模型没挑出几件：还是按话题的字面认', () => {
+        expect(bubaoPickRows(bubaoCensusMatches(weatherRows, '天气'), [], [], true)).toEqual(['成都天气', '北京天气']);
+    });
+
+    it('模型没读出话题时，它挑的那几件不算数', () => {
+        // 模型没读出话题 = 那一类没赢：它挑的行不进答案（空话题不赢）。
+        expect(bubaoPickRows(['写周报'], [], ['北京天气'], false)).toEqual(['写周报']);
+    });
+
+    it('模型读的话题跟宿主的不一样，但认到的是同一类：还是模型的判读作数', () => {
+        const snake: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏，c++' },
+            { bucket: 'done', title: '北京天气' },
+        ];
+        expect(bubaoCensusTopic(snake, '编程', '编程类任务', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+    });
+
+    it('模型挑的那几件比宿主那一类宽：留宿主的（不许放宽）', () => {
+        // 宿主问「北京天气」，模型看着清单挑了所有天气活 —— 那就宽了。
+        expect(bubaoCensusTopic(weatherRows, '天气', '北京天气', ['成都天气', '北京天气'])).toBe('北京天气');
+    });
+
+    it('模型没挑出几件：还是按话题的字面认', () => {
+        expect(bubaoCensusCount(weatherRows, '天气').total).toBe(2);
+        expect(bubaoListMatches(records, '天气').length).toBe(1);
+    });
+
+    it('清单问句也按模型挑的那几件念', () => {
+        const snake: BubaoTaskRecord[] = [
+            { name: '开发一个贪吃蛇游戏，c++', status: '已完成', projectPath: 'D:/t/9', recency: 3, tags: [] },
+        ];
+        expect(bubaoListTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
+        expect(bubaoListMatches(snake, '编程', ['开发一个贪吃蛇游戏，c++']).length).toBe(1);
     });
 });

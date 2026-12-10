@@ -5,10 +5,13 @@ import {
     attachStewardProjectPath,
     commitStewardPlan,
     getStewardTasks,
+    isStewardDeicticStatusAsk,
     noteResumedTasks,
     noteStewardCatalog,
     planStewardTurn,
     resetStewardForTests,
+    resolveStewardContextTarget,
+    stewardClarifyTargetReply,
     stewardReplyIsComposable,
     stewardStatusReplyFromView,
 } from '../bubaoSteward';
@@ -33,6 +36,45 @@ describe('布宝的状态问句', () => {
         expect(planStewardTurn('任务进展如何').kind).toBe('status_query');
         expect(planStewardTurn('北京天气任务做完了吗').kind).toBe('status_query');
         expect(planStewardTurn('how is the weather task going').kind).toBe('status_query');
+    });
+
+    it('「这个事呢？」是指代问句，不是新活', () => {
+        expect(isStewardDeicticStatusAsk('这个事呢？')).toBe(true);
+        expect(isStewardDeicticStatusAsk('那个呢？')).toBe(true);
+        expect(isStewardDeicticStatusAsk('它呢？')).toBe(true);
+        expect(isStewardDeicticStatusAsk('这件事怎么样了？')).toBe(true);
+        expect(isStewardDeicticStatusAsk('那个任务做完了吗？')).toBe(true);
+        // 指代后面还说了别的：那是别的意图。
+        expect(isStewardDeicticStatusAsk('这个事顺手删掉')).toBe(false);
+        expect(isStewardDeicticStatusAsk('帮我写个周报')).toBe(false);
+        // 光秃秃一个指代不是问句。
+        expect(isStewardDeicticStatusAsk('这个事')).toBe(false);
+        // 它是状态问句：板上不建同名新行。
+        expect(planStewardTurn('这个事呢？').kind).toBe('status_query');
+    });
+
+    it('「这个事呢？」按上下文指代到那件事', () => {
+        const created = commitStewardPlan(planStewardTurn('查北京天气'), { confirmed: false });
+        expect(created.task).toBeTruthy();
+        // 任务建出来才有目录：目录是查真实状态要用的。
+        attachStewardProjectPath(created.task!.id, 'D:/tasks/weather');
+        const target = resolveStewardContextTarget(['「查北京天气」交给任务去做了。']);
+        expect(target?.resolution.name).toContain('北京天气');
+        expect(target?.resolution.projectPath).toBe('D:/tasks/weather');
+    });
+
+    it('板上只有一件事时，「这个事呢？」就是它', () => {
+        commitStewardPlan(planStewardTurn('查北京天气'), { confirmed: false });
+        const target = resolveStewardContextTarget([]);
+        expect(target?.resolution.name).toContain('北京天气');
+    });
+
+    it('上下文指代不到就追问，不自己猜一件', () => {
+        commitStewardPlan(planStewardTurn('查北京天气'), { confirmed: false });
+        commitStewardPlan(planStewardTurn('写周报'), { confirmed: false });
+        // 两件事、上下文又没点到哪一件：说不准。
+        expect(resolveStewardContextTarget([])).toBeNull();
+        expect(stewardClarifyTargetReply('zh-Hans')).toContain('哪一件');
     });
 
     it('真正的新活不被状态词吃掉', () => {

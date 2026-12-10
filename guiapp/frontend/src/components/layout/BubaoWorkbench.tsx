@@ -29,7 +29,7 @@ import { useAssistantTheme } from "../ai/useAssistantTheme";
 import { BubaoFileIcon } from "./bubaoFileIcon";
 import { noteBubaoReturnCloudTask, noteBubaoReturnTask } from "./bubaoReturn";
 import { bindBubaoCoverDismiss } from "./bubaoCover";
-import { refreshBubaoSchedules } from "./bubaoSchedules";
+import { bubaoScheduleWhen, getBubaoSchedules, refreshBubaoSchedules } from "./bubaoSchedules";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from "../../constants/events";
 import { localizeText } from "../../i18n";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
@@ -56,6 +56,8 @@ import {
     latestStewardTaskWithPath,
     noteResumedTasks,
     noteStewardCatalog,
+    isStewardDeicticStatusAsk,
+    resolveStewardContextTarget,
     resolveStewardStatus,
     resolveStewardStatusTarget,
     planStewardTurn,
@@ -78,6 +80,8 @@ import {
     stewardReplyIsComposable,
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
+    stewardStatusSentence,
+    stewardClarifyTargetReply,
     stewardCensusAsk,
     stewardCensusAskWithIntent,
     stewardCensusReply,
@@ -88,7 +92,9 @@ import {
     stewardBreakdownStartedReply,
     stewardPiecePrompt,
     statusListTopic,
+    stewardListAsk,
     stewardTaskListReply,
+    stewardPendingListReply,
     stewardListUnavailableReply,
     type StewardBoardIntent,
     type StewardStatusResolution,
@@ -108,11 +114,12 @@ import {
     type BubaoTaskModelOption,
     type StewardFile,
     type StewardKind,
+    type StewardPendingItem,
     type StewardPlan,
     type StewardRoute,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -186,6 +193,9 @@ function joinSpokenDraft(prev: string, spoken: string): string {
 const LIVE_PATHS_EMPTY: readonly string[] = [];
 /** 语音等模型回话的时限：超时先说宿主那句，嘴不能一直闲着。 */
 const BUBBAO_VOICE_DEADLINE_MS = 2000;
+
+/** 指代问句翻多少条聊天去找「刚才那件事」。够覆盖一来一回的对话就行。 */
+const BUBBAO_CONTEXT_TEXTS = 20;
 
 /** 聊天列与任务栏之间那条竖线的可调宽度（拖过才写存档；没拖过时由
  *  CSS 断点的 --bubao-board-width 决定）。上下限保护两侧：任务栏太窄放
@@ -1692,7 +1702,9 @@ export function BubaoWorkbench({
             return;
         }
         if (result.effects.includes("delete")) {
-            const victim = latestStewardTaskWithPath(result.task?.id);
+            // 删除目标在计划里就定好了：答复、确认框和真删的是同一件 ——
+            // 不在这里「找最新的一件」（那会删掉另一件）。
+            const victim = result.task;
             if (victim?.projectPath) {
                 try {
                     await BubaoStopTask(victim.projectPath);
@@ -1932,6 +1944,14 @@ export function BubaoWorkbench({
         removeStewardTask(task.id);
     }
 
+    /** 最近的聊天文本（从新到旧）：指代问句靠它找「刚才那件事」。 */
+    function bubaoRecentChatTexts(): string[] {
+        return getBubaoChatMessages()
+            .slice(-BUBBAO_CONTEXT_TEXTS)
+            .reverse()
+            .map((message) => message.text || '');
+    }
+
     /** 状态问句：去查一次任务的真实状态，按查回来的结果回答。
      *
      * 板面只说得出「在不在」，视图才说得出「做到哪一步了」。回答里带的是
@@ -1940,7 +1960,26 @@ export function BubaoWorkbench({
     async function refreshStatusReply(replyId: number, text: string) {
         let target: StewardStatusResolution | null = null;
         try {
-            target = resolveStewardStatusTarget(text);
+            if (isStewardDeicticStatusAsk(text)) {
+                // 「这个事呢？」：上下文指代得到就查那件事，指代不到就追问
+                // 用户 —— 自己猜一件就是把用户的问题答歪了。
+                const referent = resolveStewardContextTarget(bubaoRecentChatTexts());
+                if (!referent) {
+                    logBubaoWorkbench("status-view", { tier: "deictic", clarified: true });
+                    updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false });
+                    return;
+                }
+                target = referent.resolution;
+                if (!target.projectPath) {
+                    // 这一行还没有目录（还没建出来、排期的那种）：板面只说得出
+                    // 「在不在」，就把板面知道的答了 —— 不能留一句「我看看它」
+                    // 一直挂在屏幕上。
+                    updateBubaoChatMessage(replyId, stewardStatusSentence(referent.row, lang), { composing: false });
+                    return;
+                }
+            } else {
+                target = resolveStewardStatusTarget(text);
+            }
             if (!target.projectPath) {
                 updateBubaoChatMessage(replyId, "", { composing: false });
                 return;
@@ -1974,11 +2013,11 @@ export function BubaoWorkbench({
      *
      * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。模型没回、
      * 回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远答得出来。 */
-    async function readBoardIntent(text: string): Promise<StewardBoardIntent | null> {
+    async function readBoardIntent(text: string, rows: readonly string[] = []): Promise<StewardBoardIntent | null> {
         const analyze = BubaoAnalyzeBoardIntent as unknown as ((req: unknown) => Promise<StewardBoardIntent | null | undefined>) | undefined;
         if (typeof analyze !== "function") return null;
         try {
-            const intent = await analyze({ text, lang: lang || "" });
+            const intent = await analyze({ text, lang: lang || "", rows: [...rows] });
             if (!intent || !intent.used) return null;
             return intent;
         } catch {
@@ -1998,14 +2037,26 @@ export function BubaoWorkbench({
         // 件数问句带话题：「有几个开发任务？」问的是开发那一类，不是板面整体。
         const ask = stewardCensusAsk(text);
         try {
-            const [intent, entries] = await Promise.all([
-                readBoardIntent(text),
-                bubaoTaskEntriesFromBackend(livePaths, catalog),
-            ]);
+            // 清单先读：模型要**看着清单**挑出哪几件属于用户问的那一类 ——
+            // 只把问题给模型，它只能回一个词（「编程」），而词认不出
+            // 「开发一个贪吃蛇游戏，c++」。读清单是本机的活，不等模型。
+            const entries = await bubaoTaskEntriesFromBackend(livePaths, catalog);
+            const intent = await readBoardIntent(text, entries.map((entry) => entry.title));
             const merged = stewardCensusAskWithIntent(ask, intent);
+            const modelTopic = (intent && intent.topic) || '';
+            // 模型挑的那几件（板上真的有的行）。
+            const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出活（bubaoCensusTopic）。
-            const topic = bubaoCensusTopic(entries, (intent && intent.topic) || '', ask.topic);
-            const census = bubaoCensusCount(entries, topic);
+            const topic = bubaoCensusTopic(entries, modelTopic, ask.topic, modelRows);
+            // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
+            // 模型只许加，不许减（它漏看的那几件不能因此少算）。
+            const literal = bubaoCensusMatches(entries, topic);
+            // 宿主自己那一类（用户自己那句话里的词）：模型读出的那一类跟它
+            // 是同一类时，它认出的那几件也照旧算数（模型不能把同一类的事说
+            // 少了）。空话题没有「那一类」—— 空话题在计数那边认领得到全部行。
+            const hostLiteral = ask.topic ? bubaoCensusMatches(entries, ask.topic) : [];
+            const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
+            const census = bubaoCensusCount(entries, topic, rows);
             const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
             logBubaoWorkbench("census", {
                 asked: merged.question,
@@ -2028,17 +2079,64 @@ export function BubaoWorkbench({
      * 记录是现读的 —— 布宝刚派出去的那一件已经在清单里了。清单是事实，
      * 不进改写模型：模型只会把这些名字说丢。读不到就说实话，不编一份
      * 假清单出来。 */
+    /** 板面上还没了结的那几件：待办（待处理/需要处理）+ 排期。
+     *
+     * 口径就是用户挑的那一条：念板面上已有的待办/排期那几件。 */
+    function stewardPendingItems(): StewardPendingItem[] {
+        const schedules = getBubaoSchedules();
+        const scheduleNames = new Set(
+            schedules.map((row) => (row.name || '').trim().toLowerCase()).filter((name) => !!name),
+        );
+        const items: StewardPendingItem[] = [];
+        const seen = new Set<string>();
+        for (const row of getStewardTasks()) {
+            const status = (row.status || '').trim();
+            if (status !== '待处理' && status !== '需要处理') continue;
+            const name = (row.name || row.goal || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            // 排期那几件由排期清单说 —— 同一件事不说两遍。
+            if (seen.has(key) || scheduleNames.has(key)) continue;
+            seen.add(key);
+            items.push({ name, status });
+        }
+        for (const row of schedules) {
+            const name = (row.name || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push({ name, status: '排期', when: bubaoScheduleWhen(row, lang) });
+        }
+        return items;
+    }
     async function refreshListReply(replyId: number, text: string) {
+        // 「跟我说要安排的事」：板面上已有的待办/排期那几件。这一族不问模型
+        // —— 模型只判意图（「要安排的事」是问板面），判不出板面上有哪几件。
+        if (stewardListAsk(text).pending) {
+            const items = stewardPendingItems();
+            logBubaoWorkbench("task-list", { pending: true, total: items.length });
+            updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false });
+            return;
+        }
         const hostTopic = statusListTopic(text);
         try {
-            // 模型先判一次意图，任务清单同时读：两个都不慢，等完就有答案。
-            const [intent, records] = await Promise.all([
-                readBoardIntent(text),
-                bubaoTaskRecordsFromBackend(livePaths, catalog),
-            ]);
+            // 清单先读：模型要看着清单挑出哪几件属于用户问的那一类（跟件数
+            // 问句同一套口径）。读清单是本机的活，不等模型。
+            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            const intent = await readBoardIntent(text, records.map((record) => record.name));
+            const modelTopic = (intent && intent.topic) || '';
+            const modelRows = intent && intent.used ? (intent.matched || []) : [];
             // 话题取模型的还是宿主的：看它认不认得出清单里的哪几行。
-            const topic = bubaoListTopic(records, (intent && intent.topic) || '', hostTopic);
-            const matches = bubaoListMatches(records, topic);
+            const topic = bubaoListTopic(records, modelTopic, hostTopic, modelRows);
+            // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
+            // 模型只许加，不许减（它漏看的那几件不能因此少算）。
+            const literal = bubaoListMatches(records, topic).map((record) => record.name);
+            // 宿主自己那一类：模型读出的那一类跟它是同一类时，它认出的那几件
+            // 也照旧算数（空话题没有「那一类」）。
+            const hostLiteral = hostTopic ? bubaoListMatches(records, hostTopic).map((record) => record.name) : [];
+            const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
+            const matches = bubaoListMatches(records, topic, rows);
             const reply = stewardTaskListReply(matches, topic, lang);
             logBubaoWorkbench("task-list", {
                 topic,

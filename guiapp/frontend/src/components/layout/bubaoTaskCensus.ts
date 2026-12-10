@@ -150,11 +150,21 @@ function censusEntries(
  *
  * 模型读的是整句话，它读出的那一类更准。但模型也会读错：它读出的那一
  * 类认不出一件活，而宿主剥出来的那一类认得出 —— 那多半是模型读错了这
- * 一类，退回宿主的那一类（宿主那一份是用户自己那句话里的词）。
+ * 一类，退回宿主那一类（宿主那一份是用户自己那句话里的词）。
  *
  * 两边都认不出一件活：留模型的（那是用户自己说的那一类），说「一件都
  * 没有对得上的」是实话。模型没读出话题时，留宿主的话题 —— 话题是收窄的
  * 方向，丢了就退回板面总数。
+ *
+ * 两边用同一把尺子比：**按字面**各认各的（认领口径跟计数同一套）。拿
+ * 模型挑的那几件去比是不成的 —— 两边认的不是同一类，比出来的「宽了」
+ * 是假象：模型多认出两件活被当成放宽，那两件就被扔了。
+ *
+ * 模型看得见板面，它挑出来的那几件是**证据**：它读出的那一类按字面一
+ * 件都对不上（名字里没有「编程」的「开发一个贪吃蛇游戏」），但它确实
+ * 从板面上挑出了活 —— 以模型为准。前提是它挑的那几件跟宿主按字面认
+ * 到的那几件有交集：两类是同一类，模型说了算；没有交集就是模型读成了
+ * 另一件事，留宿主那一类（用户自己那句话里的词更实在）。
  *
  * count 认领一遍这一类有几件（件数问句数板面，清单问句数清单）。
  */
@@ -163,6 +173,11 @@ export function bubaoPickTopic(
     hostTopic: string,
     /** 这一类认领到哪几件（认领口径跟计数同一套）。 */
     matched: (topic: string) => readonly string[],
+    /** 模型看着板面挑出来的那几件。模型挑的是「这一类有哪些活」，
+     * 比按字面认领准 ——「编程」认「开发一个贪吃蛇游戏，c++」。
+     *
+     * 给了就说明模型这一类有证据：它认不出的字面命中也算数。 */
+    modelRows?: readonly string[],
 ): string {
     const model = (modelTopic || '').trim();
     const host = (hostTopic || '').trim();
@@ -181,8 +196,70 @@ export function bubaoPickTopic(
         && [...hostHits].every((hit) => modelHits.has(hit));
     if (widened && !stewardTopicIsFragment(host)) return host;
     if (modelHits.size > 0) return model;
+    // 模型看着板面挑出了活：哪怕这一类按字面一件都对不上，它也有证据。
+    const picked = (modelRows || [])
+        .map((name) => (name || '').trim())
+        .filter((name) => !!name);
+    if (picked.length > 0) {
+        // 宿主那一类一件都认不出：模型说了算。
+        if (hostHits.size === 0) return model;
+        // 两类不是一回事（模型读成了另一件事）：留用户自己说的那一类。
+        if (!picked.some((name) => hostHits.has(name))) return host;
+        return model;
+    }
     if (hostHits.size > 0) return host;
     return model;
+}
+
+/**
+ * 数哪几件：模型挑的那几件，还是宿主按字面认到的那几件？
+ *
+ * 模型只许**加**，不许减：它挑出来的那几件补进来，宿主按字面认到的那
+ * 几件照旧算数 —— **同一类里，数字不许比模型不参与时更小**（模型漏看一
+ * 件，板上明摆着的一件就不该少报；用户宁可多看一件自己认得的活，也不要
+ * 布宝少报一件）。
+ *
+ * 「同一类」是这么认的：模型挑的那几件跟宿主按字面认到的那几件有交集 ——
+ * 两类讲的是同一件事，宿主认出的那几件也属于这一类，模型不能把同一类的事
+ * 说少了。没有交集就是模型读成了另一件事（那时候话题取舍已经留了宿主那一
+ * 类，模型挑的不算数）。
+ *
+ * 模型把范围放宽的时候（话题取舍里留了宿主那一类），它挑的那几件不算
+ * 数 —— 那几件不属于用户问的那一类。
+ *
+ * 模型挑的那几件排在前面：答复点名时先念模型认出来的那些。
+ */
+export function bubaoPickRows(
+    /** 按字面认到的那几件（获胜话题的那一类）。 */
+    literal: readonly string[],
+    /** 宿主自己那一类按字面认到的那几件（用户自己那句话里的词）。 */
+    hostLiteral: readonly string[],
+    /** 模型看着板面挑出来的那几件。 */
+    modelRows: readonly string[],
+    /** 模型读出的那一类赢了话题取舍。 */
+    modelWon: boolean,
+): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (name: string) => {
+        const trimmed = (name || '').trim();
+        if (!trimmed || seen.has(trimmed)) return;
+        seen.add(trimmed);
+        out.push(trimmed);
+    };
+    if (modelWon) {
+        for (const name of modelRows || []) push(name);
+        // 两类是同一类：宿主按字面认到的那几件也属于这一类，照旧算数。
+        const host = new Set(
+            (hostLiteral || []).map((name) => (name || '').trim()).filter((name) => !!name),
+        );
+        const sameClass = (modelRows || []).some((name) => host.has((name || '').trim()));
+        if (sameClass) {
+            for (const name of hostLiteral || []) push(name);
+        }
+    }
+    for (const name of literal || []) push(name);
+    return out;
 }
 
 /**
@@ -200,8 +277,15 @@ export function bubaoCensusTopic(
     entries: readonly CensusEntry[],
     modelTopic: string,
     hostTopic: string,
+    /** 模型看着板面挑出来的那几件（它有证据的那一批）。 */
+    modelRows?: readonly string[],
 ): string {
-    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoCensusMatches(entries, topic));
+    return bubaoPickTopic(
+        modelTopic,
+        hostTopic,
+        (topic) => bubaoCensusMatches(entries, topic),
+        modelRows,
+    );
 }
 
 /** 这一类认领到哪几件（认领口径跟计数同一套）。 */
@@ -218,8 +302,15 @@ export function bubaoListTopic(
     records: readonly BubaoTaskRecord[],
     modelTopic: string,
     hostTopic: string,
+    /** 模型看着板面挑出来的那几件（它有证据的那一批）。 */
+    modelRows?: readonly string[],
 ): string {
-    return bubaoPickTopic(modelTopic, hostTopic, (topic) => bubaoListMatches(records, topic).map((record) => record.name));
+    return bubaoPickTopic(
+        modelTopic,
+        hostTopic,
+        (topic) => bubaoListMatches(records, topic).map((record) => record.name),
+        modelRows,
+    );
 }
 
 /**
@@ -229,10 +320,23 @@ export function bubaoListTopic(
  * 类，不是板面整体）。认领的口径跟清单问句同一套（stewardListHit：话题的
  * 头一个两字组）。
  */
-export function bubaoCensusCount(entries: readonly CensusEntry[], topic?: string): StewardTaskCensus {
-    const scoped = topic
-        ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
-        : entries;
+export function bubaoCensusCount(
+    entries: readonly CensusEntry[],
+    topic?: string,
+    /** 认领到的那几件（模型看着板面挑的）。给了就按它数，不再按话题的字面认。 */
+    picked?: readonly string[],
+): StewardTaskCensus {
+    // 行集里的名字按去空白的写法比：模型回抄的名字、宿主认出的名字都走
+    // 这一把尺子，行名逐字对得上（行名在源头已经收口过，这里再收一次是
+    // 为了不让一个空格把一行悄悄漏掉）。
+    const wantedRows = new Set(
+        (picked || []).map((name) => (name || '').trim()).filter((name) => !!name),
+    );
+    const scoped = picked && picked.length
+        ? entries.filter((entry) => wantedRows.has(entry.title.trim()))
+        : topic
+            ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
+            : entries;
     const names = emptyNames();
     // 这一类的事的名字：答复里要点名（「有几个天气相关的任务」答的是哪几件）。
     const titles: string[] = [];
@@ -451,7 +555,13 @@ export async function bubaoTaskRecordsFromBackend(
 export function bubaoListMatches(
     records: readonly BubaoTaskRecord[],
     topic: string,
+    /** 认领到的那几件（模型看着板面挑的）。给了就按它数，不再按话题的字面认。 */
+    names?: readonly string[],
 ): BubaoTaskRecord[] {
+    if (names && names.length) {
+        const wanted = new Set(names.map((name) => (name || '').trim()).filter((name) => !!name));
+        return records.filter((record) => wanted.has((record.name || '').trim()));
+    }
     const trimmed = (topic || '').trim();
     if (!trimmed) return [...records];
     return records.filter((record) => stewardListHit(trimmed, record.name));

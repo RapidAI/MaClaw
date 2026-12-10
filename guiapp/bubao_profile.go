@@ -117,9 +117,6 @@ type BubaoUserProfile struct {
 	// Facts are the lines the suggestion model gets to look at. Every
 	// suggestion has to grow out of one of them.
 	Facts []string `json:"facts,omitempty"`
-	// Truncation says whether the project window was cut short.
-	// Empty means the window is the whole recent page (none).
-	Truncation string `json:"truncation,omitempty"`
 }
 
 // BubaoProfileSuggestion is one thing 布宝 proposes, and why.
@@ -137,9 +134,6 @@ type BubaoProfileSuggestion struct {
 	ProjectName string `json:"project_name,omitempty"`
 	// Mode is the task mode (coding_dev | chat).
 	Mode string `json:"mode,omitempty"`
-	// Class is the one kind of suggestion this card is allowed to carry
-	// (schedule, finish, closeout, visible-result, recent-visible).
-	Class string `json:"class,omitempty"`
 }
 
 // BubaoProfileBriefing is the whole card: the profile and the things 布宝
@@ -171,14 +165,6 @@ type BubaoProfileBriefing struct {
 	// the field has to survive a restart — without it the same suggestion
 	// can be picked twice (two tasks off one card).
 	Picked string `json:"picked,omitempty"`
-	// PickedPaths are the project directories already taken today. A numbered
-	// pick locks that directory, not the whole card.
-	PickedPaths []string `json:"picked_paths,omitempty"`
-	// FreeTextUsed says the operator already wrote their own line once.
-	FreeTextUsed bool `json:"free_text_used,omitempty"`
-	// PickedLegacy says an older card recorded a whole-card pick and no
-	// directory list. That card stays wholly spent, including free text.
-	PickedLegacy bool `json:"picked_legacy,omitempty"`
 	// Skipped says the operator dismissed this card.
 	Skipped bool `json:"skipped,omitempty"`
 }
@@ -200,13 +186,7 @@ var bubaoProfileBriefingOnce sync.Once
 type bubaoProfileBriefingFile struct {
 	Key         string               `json:"key"`
 	GeneratedAt string               `json:"generated_at"`
-	// FactDigest is the facts this card was built from. The same day reuses
-	// the card while this digest still matches.
-	FactDigest string `json:"fact_digest,omitempty"`
-	// ModelCalls is how many model calls this day already spent on a changed
-	// digest. A wording rebuild does not add to it.
-	ModelCalls int                  `json:"model_calls,omitempty"`
-	Briefing   BubaoProfileBriefing `json:"briefing"`
+	Briefing    BubaoProfileBriefing `json:"briefing"`
 }
 
 // bubaoProfileStockPhrases are the sentences a card may not contain. They
@@ -249,16 +229,43 @@ var bubaoProfileStockPhrases = []string{
 // Only what the profile needs: name, directory, kind, tags, artifacts and
 // when it was last touched. Archived projects are skipped — a project the
 // operator filed away is not a live interest.
-func bubaoProfileProjects(a *App) (projects []BubaoProfileProject, truncation string) {
+func bubaoProfileProjects(a *App) []BubaoProfileProject {
 	if a == nil {
-		return nil, bubaoProfileTruncationNone
+		return nil
 	}
 	// 多读一倍再筛：归档的项目也占着搜索窗口。先滤掉再算数，好项目才
-	// 不会被归档的那一堆挤出去。满不满一页、有没有被 12 截断，由窗口
-	// 自己说 —— 开场白按这个说法，不报整机总数。
+	// 不会被归档的那一堆挤出去。
 	rows := a.SearchProjects("", bubaoProfileMaxProjects*2)
-	window := bubaoProfileWindow(rows, time.Now())
-	return window.Projects, window.Truncation
+	out := make([]BubaoProfileProject, 0, len(rows))
+	for _, row := range rows {
+		if row.Archived {
+			continue
+		}
+		path := strings.TrimSpace(row.ProjectPath)
+		name := strings.TrimSpace(row.Name)
+		if name == "" {
+			name = strings.TrimSpace(row.WorkingDir)
+		}
+		if name == "" && path == "" {
+			continue
+		}
+		project := BubaoProfileProject{
+			Name:         name,
+			Path:         path,
+			Kind:         strings.TrimSpace(row.WorkflowType),
+			Tags:         bubaoProfileTags(row.Tags),
+			Artifacts:    bubaoProfileArtifacts(row.RecentArtifacts),
+			LastActivity: strings.TrimSpace(row.LastActivity),
+			EntryCount:   row.EntryCount,
+			HasOutput:    row.HasOutput,
+		}
+		project.Stale = bubaoProfileIsStale(project.LastActivity)
+		out = append(out, project)
+		if len(out) >= bubaoProfileMaxProjects {
+			break
+		}
+	}
+	return out
 }
 
 // bubaoProfileTags drops the internal tags. A tag the operator never wrote
@@ -303,6 +310,15 @@ func bubaoProfileArtifacts(items []ProjectSearchArtifact) []string {
 	return out
 }
 
+// bubaoProfileIsStale says whether a project went quiet.
+func bubaoProfileIsStale(lastActivity string) bool {
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(lastActivity))
+	if err != nil || at.IsZero() {
+		return false
+	}
+	return time.Since(at) > bubaoProfileStaleDays*24*time.Hour
+}
+
 // bubaoProfileBuild turns the projects into the profile: the main line, the
 // subjects that keep coming back, the projects that went quiet, and the
 // fact lines the suggestion model gets to look at.
@@ -334,19 +350,17 @@ func bubaoProfileBuild(projects []BubaoProfileProject) BubaoUserProfile {
 // projects share. It names the shape of the work, not the machine's
 // bookkeeping.
 func bubaoProfileFocus(projects []BubaoProfileProject) string {
-	types := bubaoProfileWorkTypes(projects)
 	counts := map[string]int{}
-	for _, workType := range types {
+	for _, workType := range bubaoProfileWorkTypes(projects) {
 		if workType.label == "" {
 			continue
 		}
 		counts[workType.label]++
 	}
-	moments := bubaoProfileLabelMoments(projects, types)
 	best := ""
 	bestCount := 0
 	for label, count := range counts {
-		if bubaoProfileLabelBeats(label, count, best, bestCount, moments) {
+		if count > bestCount || (count == bestCount && label < best) {
 			best = label
 			bestCount = count
 		}
@@ -450,23 +464,36 @@ func bubaoProfileKindWorkType(project BubaoProfileProject) (bubaoProfileWorkType
 // task_management）说的是同一件事 —— 归成三条，用户读到的就是同一句话
 // 说三遍。
 //
-// 归类的顺序：先用用户自己写的、又不是机器标记的标签；没有才把簿记标签
-// 翻成人话；再没有才看活儿类型，最后才是工作流名。一个项目只归一类。
+// 归类的顺序：机器的簿记标签先翻成人话；没有的话用用户自己写的标签（那是
+// 用户自己的词）；再没有就看活儿类型。
 func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkType {
+	// 用户自己写的标签先数一遍：反复出现的那个才是真正在反复做的活。
+	userTagCounts := map[string]int{}
+	for _, project := range projects {
+		seen := map[string]bool{}
+		for _, tag := range project.Tags {
+			trimmed := strings.TrimSpace(tag)
+			if trimmed == "" || bubaoProfileIsInternalTag(trimmed) || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			userTagCounts[trimmed]++
+		}
+	}
 	out := make([]bubaoProfileWorkType, len(projects))
 	for i, project := range projects {
-		// 1. 用户自己写的标签。机器标记即使写在标签位上也不当展示词，
-		//    落到下面的簿记人话。
-		if best, ok := bubaoProfileUserTag(project, projects); ok {
-			out[i] = bubaoProfileWorkType{key: best, label: best}
-			continue
-		}
-		// 2. 簿记标签翻成人话。表内先命中先算：写代码仍先于手动发起。
+		// 1. 机器的簿记标签先翻成人话（这类活是什么形状）。
 		if workType, ok := bubaoProfileInternalWorkTypeOf(project); ok {
 			out[i] = workType
 			continue
 		}
-		// 3. 活儿类型（任务模式）走同一张表。
+		// 2. 用户自己写的标签 —— 那是用户自己的词，比机器的任务模式更该
+		//    摆给用户看。
+		if best, ok := bubaoProfileUserTag(project, userTagCounts); ok {
+			out[i] = bubaoProfileWorkType{key: best, label: best}
+			continue
+		}
+		// 3. 活儿类型（任务模式）。
 		if workType, ok := bubaoProfileKindWorkType(project); ok {
 			out[i] = workType
 			continue
@@ -479,39 +506,20 @@ func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkTyp
 	return out
 }
 
-// bubaoProfileUserTag picks the tag the operator wrote themselves.
+// bubaoProfileUserTag picks the tag the operator wrote themselves that
+// shows up most often across the projects.
 //
-// 次数多的赢。次数相同，最近还在动的那个项目所带的标签赢。两个标签只活在
-// 同一批活动上、分不出先后时，仍按字典序。机器标记不当手写标签。
-func bubaoProfileUserTag(project BubaoProfileProject, projects []BubaoProfileProject) (string, bool) {
-	counts := map[string]int{}
-	for _, item := range projects {
-		seen := map[string]bool{}
-		for _, tag := range item.Tags {
-			trimmed := strings.TrimSpace(tag)
-			if trimmed == "" || bubaoProfileIsInternalTag(trimmed) || seen[trimmed] {
-				continue
-			}
-			seen[trimmed] = true
-			counts[trimmed]++
-		}
-	}
+// 用户自己写的标签是用户自己的词（go、报表），比机器的任务模式更该摆给
+// 用户看 —— 所以它排在簿记标签之后、活儿类型之前。
+func bubaoProfileUserTag(project BubaoProfileProject, userTagCounts map[string]int) (string, bool) {
 	best, bestCount := "", 0
 	for _, tag := range project.Tags {
 		trimmed := strings.TrimSpace(tag)
 		if trimmed == "" || bubaoProfileIsInternalTag(trimmed) {
 			continue
 		}
-		count := counts[trimmed]
-		if best == "" || count > bestCount {
-			best, bestCount = trimmed, count
-			continue
-		}
-		if count < bestCount {
-			continue
-		}
-		cmp := bubaoProfileTagRecencyCmp(trimmed, best, projects)
-		if cmp > 0 || (cmp == 0 && trimmed < best) {
+		count := userTagCounts[trimmed]
+		if count > bestCount || (count == bestCount && trimmed < best) {
 			best, bestCount = trimmed, count
 		}
 	}
@@ -551,15 +559,13 @@ type bubaoProfileThread struct {
 // recent_task、task_management）说的是同一件事 —— 数成三条，用户读到的
 // 就是同一句话说三遍。
 func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int) []bubaoProfileThread {
-	types := bubaoProfileWorkTypes(projects)
 	counts := map[string]int{}
-	for _, item := range types {
+	for _, item := range bubaoProfileWorkTypes(projects) {
 		if item.label == "" {
 			continue
 		}
 		counts[item.label]++
 	}
-	moments := bubaoProfileLabelMoments(projects, types)
 	items := make([]bubaoProfileThread, 0, len(counts))
 	for label, count := range counts {
 		items = append(items, bubaoProfileThread{label: label, count: count})
@@ -567,14 +573,6 @@ func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int) []bub
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].count != items[j].count {
 			return items[i].count > items[j].count
-		}
-		left, leftOK := moments[items[i].label]
-		right, rightOK := moments[items[j].label]
-		if leftOK != rightOK {
-			return leftOK
-		}
-		if leftOK && !left.Equal(right) {
-			return left.After(right)
 		}
 		return items[i].label < items[j].label
 	})
@@ -712,22 +710,21 @@ func bubaoProfileHabits(projects []BubaoProfileProject) []string {
 // 这是**推断**：所以它只说倾向，不下结论，也不点名项目。真正的落点留给
 // 建议 —— 每一条建议都要落在画像里的某个项目上。
 func bubaoProfileTendency(profile BubaoUserProfile) string {
-	switch bubaoProfileClassOf(profile) {
-	case bubaoProfileClassSchedule:
+	started, shipped := bubaoProfileShippedCounts(profile.Projects)
+	switch {
+	case len(profile.Threads) > 0 && len(profile.Projects) >= 2:
 		return fmt.Sprintf(
 			"你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。",
 			strings.Join(bubaoProfileTopThreads(profile.Threads, 2), "、"),
 		)
-	case bubaoProfileClassFinish:
+	case started > 0 && started > shipped:
 		return "你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。"
-	case bubaoProfileClassCloseout:
+	case len(profile.Stalled) > 0:
 		return "你的活儿会做完但会搁置 —— 眼下适合定一条收尾的排期，别让它继续冷下去。"
-	case bubaoProfileClassVisibleResult:
+	case len(profile.Projects) == 1:
 		return "你的活儿集中在一个项目上 —— 眼下适合把它做出一个能看的结果。"
-	case bubaoProfileClassRecentVisible:
-		return "你的项目分散、没有明显重复 —— 眼下适合先把最近这一个做出能看的结果。"
 	default:
-		return ""
+		return "你的项目分散、没有明显重复 —— 眼下适合先把最近这一个做出能看的结果。"
 	}
 }
 
@@ -785,36 +782,14 @@ var bubaoProfileProjectCountPattern = regexp.MustCompile(`(\d+)\s*个项目`)
 // 开场白里写错项目数，用户一眼就看见卡上自相矛盾（开场白说 11 个，紧挨着
 // 的摘要说 12 个）。数不对就用宿主那句 —— 它数得准。
 func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile) bool {
-	truncation := bubaoProfileNormalizeTruncation(profile.Truncation)
-	matches := bubaoProfileProjectCountPattern.FindAllStringSubmatch(greeting, -1)
-	machine := bubaoProfileMachineTotalPattern.MatchString(greeting)
-	switch truncation {
-	case bubaoProfileTruncationPageFull:
-		// 「最近这些」不带数字才过。整机总数、以及任何「N 个项目」，都不过。
-		return !machine && len(matches) == 0
-	case bubaoProfileTruncationCapped:
-		// 每一个数都得是窗口长度。没写数、或写成整机总数，都不过。
-		if machine || len(matches) == 0 {
-			return false
-		}
-		want := strconv.Itoa(len(profile.Projects))
-		for _, match := range matches {
-			if match[1] != want {
-				return false
-			}
-		}
-		return true
-	default:
-		if profile.ProjectCount <= 0 {
-			return true
-		}
-		for _, match := range matches {
-			if match[1] != strconv.Itoa(profile.ProjectCount) {
-				return false
-			}
-		}
+	if profile.ProjectCount <= 0 {
 		return true
 	}
+	for _, match := range bubaoProfileProjectCountPattern.FindAllStringSubmatch(greeting, -1) {
+		// 写了数就得数对；没提数就随它去。
+		return match[1] == strconv.Itoa(profile.ProjectCount)
+	}
+	return true
 }
 
 // bubaoProfileGreeting is 布宝's own line for the card. It names the
@@ -824,37 +799,23 @@ func bubaoProfileGreeting(profile BubaoUserProfile) string {
 	if len(profile.Projects) == 0 {
 		return ""
 	}
-	// 最近动过的那个按时间比，不按字符串：带时区偏移的时刻，字典序会说反。
-	newest, ok := bubaoProfileMostRecent(profile.Projects, nil)
-	if !ok {
-		return ""
-	}
-	recency := ""
-	if strings.TrimSpace(newest.LastActivity) != "" {
-		recency = fmt.Sprintf("，最近在动「%s」", newest.Name)
-	}
-	switch bubaoProfileNormalizeTruncation(profile.Truncation) {
-	case bubaoProfileTruncationPageFull:
-		// 搜索满了一页：不说整机总数，也不说「最近看的 12 个」。
-		if recency == "" {
-			return "最近这些项目里，我挑了几件能接着做的事。"
+	// 最近动过的那个：项目列表不是按最近活动排的，取第一个就可能说出
+	// 「最近在动」+「冷了很久」这种自相矛盾的话。
+	newest := profile.Projects[0]
+	for _, project := range profile.Projects[1:] {
+		if project.LastActivity > newest.LastActivity {
+			newest = project
 		}
-		return fmt.Sprintf("最近这些项目里%s。我从里面挑了几件能接着做的事。", recency)
-	case bubaoProfileTruncationCapped:
-		count := len(profile.Projects)
-		if recency == "" {
-			return fmt.Sprintf("最近看的 %d 个项目。我从里面挑了几件能接着做的事。", count)
-		}
-		return fmt.Sprintf("最近看的 %d 个项目%s。我从里面挑了几件能接着做的事。", count, recency)
+	}
+	switch len(profile.Projects) {
+	case 1:
+		return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
 	default:
-		// 只有窗口没被截断、而且真的只有一个项目时，才说「这台机器上只有」。
-		if len(profile.Projects) == 1 {
-			return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
-		}
-		if recency == "" {
+		// 没有活动数据就不声称「最近在动」：那句话是画像说的，得有依据。
+		if newest.LastActivity == "" {
 			return fmt.Sprintf("这台机器上有 %d 个项目。我从里面挑了几件能接着做的事。", len(profile.Projects))
 		}
-		return fmt.Sprintf("这台机器上有 %d 个项目%s。我从里面挑了几件能接着做的事。", len(profile.Projects), recency)
+		return fmt.Sprintf("这台机器上有 %d 个项目，最近在动「%s」。我从里面挑了几件能接着做的事。", len(profile.Projects), newest.Name)
 	}
 }
 
@@ -1018,16 +979,98 @@ func bubaoProfileSuggestionIsQuestion(prompt string) bool {
 // 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
 // 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
 func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
-	class := bubaoProfileClassOf(profile)
-	if class == "" {
-		return nil
+	out := make([]BubaoProfileSuggestion, 0, 3)
+	used := map[string]bool{}
+	// 一个项目一条建议，按目录认人：两个同名的项目不是同一件活。
+	projectKey := func(project BubaoProfileProject) string {
+		if path := strings.TrimSpace(project.Path); path != "" {
+			return strings.ToLower(path)
+		}
+		return "name:" + project.Name
 	}
-	// 只出赢的那一类的一条。这一类没有合格项目就不出，不改落到别的类。
-	project, ok := bubaoProfileProjectForClass(profile, class)
-	if !ok {
-		return nil
+	// 1. 反复做的那类活：排成定时任务，从此不用人天天做。
+	if len(profile.Threads) > 0 {
+		thread := profile.Threads[0]
+		for _, project := range profile.Projects {
+			if used[projectKey(project)] || !bubaoProfileProjectIsType(project, profile, thread) {
+				continue
+			}
+			used[projectKey(project)] = true
+			out = append(out, BubaoProfileSuggestion{
+				Title: fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name),
+				Why:   fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", thread, project.Name),
+				Prompt: fmt.Sprintf(
+					"在「%s」这个项目里，把每次都要重做的那部分排成每天早上 8:30 自动做一次；做完把结果发给我。",
+					project.Name,
+				),
+				ProjectPath: project.Path,
+				ProjectName: project.Name,
+				Mode:        "coding_dev",
+			})
+			break
+		}
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile)}
+	// 2. 冷掉的：交接掉，别让它继续冷下去。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] || !project.Stale {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name),
+			Why:   fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name),
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，把现在的状态跑通一次并写成一份交接说明：做到哪、还差什么、怎么接着做。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	// 3. 开了没收尾的：先做完一件，别再开新的。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] || project.HasOutput || len(project.Artifacts) > 0 {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name),
+			Why:   "这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间",
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，把现在的状态跑通一次，跑出来的结果和跑法都交给我。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	// 4. 有产出、但下一次接手还得从头翻的：补一份说明。
+	for _, project := range profile.Projects {
+		if used[projectKey(project)] {
+			continue
+		}
+		if !project.HasOutput && len(project.Artifacts) == 0 {
+			continue
+		}
+		used[projectKey(project)] = true
+		out = append(out, BubaoProfileSuggestion{
+			Title: fmt.Sprintf("给「%s」补一份说明，省下以后重读的时间", project.Name),
+			Why:   fmt.Sprintf("「%s」已经做出东西了，但下一次接手还得从头翻", project.Name),
+			Prompt: fmt.Sprintf(
+				"在「%s」这个项目里，整理一份 README：这个项目是什么、怎么跑起来、目录怎么分、下一步做什么。",
+				project.Name,
+			),
+			ProjectPath: project.Path,
+			ProjectName: project.Name,
+			Mode:        "coding_dev",
+		})
+		break
+	}
+	return out
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1090,29 +1133,12 @@ func bubaoProfileLeaksInternals(text string) bool {
 // like, but it never writes a sample suggestion: a model handed a sample
 // copies the sample (the same reason the reply prompt carries no template
 // sentences).
-func bubaoProfileGreetingGuide(profile BubaoUserProfile) string {
-	switch bubaoProfileNormalizeTruncation(profile.Truncation) {
-	case bubaoProfileTruncationPageFull:
-		return "说最近这些项目，不要说这台机器上一共有几个，也不要写「最近看的 N 个」。"
-	case bubaoProfileTruncationCapped:
-		return fmt.Sprintf("说最近看的 %d 个项目，不要说这台机器上一共有几个。", len(profile.Projects))
-	default:
-		if profile.ProjectCount <= 1 {
-			return "说这台机器上只有这一个项目。"
-		}
-		return fmt.Sprintf("说他手上有 %d 个项目。", profile.ProjectCount)
-	}
-}
-
-func bubaoProfileSystemPrompt(profile BubaoUserProfile) string {
-	class := bubaoProfileClassOf(profile)
+func bubaoProfileSystemPrompt() string {
 	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
 		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
 		"规则如下：\n" +
 		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
 		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
-		"- 只写一件建议，而且只能是已经定下的那一类（class 字段写下面给出的那个词）。\n" +
-		"  别的类不要写。这一类没有合格项目时，suggestions 给空数组。\n" +
 		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
 		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
 		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
@@ -1124,13 +1150,12 @@ func bubaoProfileSystemPrompt(profile BubaoUserProfile) string {
 		"- title 一句话说清要做什么；why 一句话说清为什么是现在（依据哪条习惯或\n" +
 		"  事实）；prompt 是用户点下之后你会发给任务的那句原话，必须自带项目名，\n" +
 		"  能直接执行。\n" +
-		"- greeting 一句话，像管家跟用户打招呼：" + bubaoProfileGreetingGuide(profile) +
-		" 再说他的活儿眼下是什么倾向。不要客套。\n" +
+		"- greeting 一句话，像管家跟用户打招呼：说他手上有几个项目、他的活儿眼下\n" +
+		"  是什么倾向。不要客套。\n" +
 		"- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n" +
 		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
-		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
-		"- suggestions 最多 1 条。\n" +
-		"- class 必须是「" + class + "」。\n" +
+		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\"}]}\n" +
+		"- suggestions 最多 4 条，最少 1 条。\n" +
 		"- project_path 必须是事实里出现过的那个项目目录，原样照抄。\n" +
 		"- 真的想不出值得做的事时，suggestions 给空数组，不要编。"
 }
@@ -1179,7 +1204,6 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 			ProjectPath: strings.TrimSpace(raw.ProjectPath),
 			ProjectName: strings.TrimSpace(raw.ProjectName),
 			Mode:        strings.TrimSpace(raw.Mode),
-			Class:       strings.TrimSpace(raw.Class),
 		}
 		if suggestion.Title == "" || suggestion.Prompt == "" {
 			continue
@@ -1215,8 +1239,7 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 			break
 		}
 	}
-	// 宿主只留赢的那一类的一条。滤空时调用方退回同一类的规则建议。
-	return greeting, bubaoProfileFilterSuggestions(out, profile)
+	return greeting, out
 }
 
 // bubaoProfileProjectFor finds the project a suggestion belongs to.
@@ -1298,7 +1321,7 @@ func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 		return "", nil, errors.New("bubao profile: 没有可读的项目事实")
 	}
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": bubaoProfileSystemPrompt(profile)},
+		map[string]string{"role": "system", "content": bubaoProfileSystemPrompt()},
 		map[string]string{"role": "user", "content": facts},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-profile"})
@@ -1451,30 +1474,18 @@ func (a *App) startBubaoProfileBriefing() {
 // cost three model calls and does not change the advice under the operator's
 // feet.
 func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
-	projects, truncation := bubaoProfileProjects(a)
+	projects := bubaoProfileProjects(a)
 	if len(projects) == 0 {
 		return nil, nil
 	}
 	key := bubaoProfileKey(projects)
-	digest := bubaoProfileFactDigest(projects)
-	var existing *bubaoProfileBriefingFile
-	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
-		existing = file
-	}
-	decision := bubaoProfileDecideRefresh(existing, key, digest)
-	if decision.Reuse || decision.KeepExisting {
-		if existing == nil {
-			return nil, nil
-		}
-		briefing := existing.Briefing
-		// 这张卡用过没有？用过就照旧记着。重写时把摘要和次数一起抄回去，
-		// 否则下一次打开会以为事实变了。
+	if file, err := a.loadBubaoProfileBriefingFile(); err == nil && bubaoProfileBriefingReusable(file, key) {
+		briefing := file.Briefing
+		// 这张卡昨天用过没有？用过就照旧记着，别再摆一遍让人点第二次。
 		if a.bubaoProfileApplySpentState(&briefing) {
 			if err := a.saveBubaoProfileBriefingFile(&bubaoProfileBriefingFile{
-				Key:         existing.Key,
+				Key:         key,
 				GeneratedAt: briefing.GeneratedAt,
-				FactDigest:  existing.FactDigest,
-				ModelCalls:  existing.ModelCalls,
 				Briefing:    briefing,
 			}); err != nil {
 				log.Printf("[bubao] profile briefing save: %v", err)
@@ -1485,17 +1496,12 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		bubaoProfileState.Unlock()
 		return &briefing, nil
 	}
-	profile := bubaoProfileFinish(projects, truncation)
+	profile := bubaoProfileBuild(projects)
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
 	defer cancel()
 	greeting, suggestions, source := a.bubaoProfileSuggest(ctx, profile)
 	if len(suggestions) == 0 {
-		// 没有建议就不盖掉上一张卡。
 		return nil, nil
-	}
-	previousCalls := 0
-	if existing != nil {
-		previousCalls = existing.ModelCalls
 	}
 	briefing := BubaoProfileBriefing{
 		Key:         key,
@@ -1515,8 +1521,6 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	if err := a.saveBubaoProfileBriefingFile(&bubaoProfileBriefingFile{
 		Key:         key,
 		GeneratedAt: briefing.GeneratedAt,
-		FactDigest:  digest,
-		ModelCalls:  bubaoProfileNextModelCalls(previousCalls, source, decision.ChargeCall),
 		Briefing:    briefing,
 	}); err != nil {
 		log.Printf("[bubao] profile briefing save: %v", err)
@@ -1528,12 +1532,10 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 // already did with this card.
 //
 // 「已经接下」是用户做过的决定，存档是这件事的记录。卡自己也得知道 ——
-// 否则重启之后同一张卡又摆出来，同一个目录上的编号任务能被再开一次。
-// 锁的是目录：别的目录和还没写过的自写仍能接。没有目录名单、也没标过
-// 自写的旧整卡才整张作废。
-func (a *App) bubaoProfileSpentState(key string, day string) bubaoProfileSpent {
+// 否则重启之后同一张卡又摆出来，同一条建议能被点两次，一张卡开出两件活。
+func (a *App) bubaoProfileSpentState(key string, day string) (picked string, skipped bool) {
 	if a == nil || strings.TrimSpace(key) == "" {
-		return bubaoProfileSpent{}
+		return "", false
 	}
 	// 存档读不出来不是错：这张卡就当还没用过。
 	return a.loadBubaoChatBriefingSpentState(key, day)
@@ -1546,38 +1548,15 @@ func (a *App) bubaoProfileApplySpentState(briefing *BubaoProfileBriefing) bool {
 	if a == nil || briefing == nil {
 		return false
 	}
-	spent := a.bubaoProfileSpentState(briefing.Key, bubaoProfileBriefingDay(*briefing))
+	picked, skipped := a.bubaoProfileSpentState(briefing.Key, bubaoProfileBriefingDay(*briefing))
 	changed := false
-	if spent.Picked != "" && briefing.Picked != spent.Picked {
-		briefing.Picked = spent.Picked
+	if picked != "" && briefing.Picked != picked {
+		briefing.Picked = picked
 		changed = true
 	}
-	if spent.Skipped && !briefing.Skipped {
+	if skipped && !briefing.Skipped {
 		briefing.Skipped = true
 		changed = true
-	}
-	if spent.FreeText && !briefing.FreeTextUsed {
-		briefing.FreeTextUsed = true
-		changed = true
-	}
-	if spent.Legacy && !briefing.PickedLegacy {
-		briefing.PickedLegacy = true
-		changed = true
-	}
-	have := map[string]bool{}
-	for _, path := range briefing.PickedPaths {
-		have[strings.ToLower(strings.TrimSpace(path))] = true
-	}
-	for path := range spent.Paths {
-		if path == "" || have[path] {
-			continue
-		}
-		briefing.PickedPaths = append(briefing.PickedPaths, path)
-		have[path] = true
-		changed = true
-	}
-	if changed {
-		sort.Strings(briefing.PickedPaths)
 	}
 	return changed
 }

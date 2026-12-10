@@ -73,33 +73,18 @@ func TestBubaoProfileTagsDropInternalMarkers(t *testing.T) {
 	}
 }
 
-// 冷掉相对最新的那条活动，不要求已经有产出。
+// 没有产出、最近又没动过的项目不算「冷」：冷是相对时间说的。
 func TestBubaoProfileStaleNeedsBothOutputAndTime(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	projects := []BubaoProfileProject{
-		{Name: "昨天", LastActivity: now.Add(-24 * time.Hour).Format(time.RFC3339)},
-		{Name: "差一小时满七天", LastActivity: now.Add(-(7*24*time.Hour - time.Hour)).Format(time.RFC3339)},
-		{Name: "八天前", LastActivity: now.Add(-8 * 24 * time.Hour).Format(time.RFC3339)},
-		{Name: "没有时间"},
+	if bubaoProfileIsStale("") {
+		t.Fatal("a project without a timestamp is not stale")
 	}
-	bubaoProfileMarkRelativeStale(projects, now)
-	if projects[0].Stale || projects[1].Stale {
-		t.Fatalf("yesterday and six days 23 hours are not stale: %+v", projects[:2])
+	recent := time.Now().Add(-24 * time.Hour).Format(time.RFC3339)
+	if bubaoProfileIsStale(recent) {
+		t.Fatal("a project touched yesterday is not stale")
 	}
-	if !projects[2].Stale {
-		t.Fatal("eight days behind the newest activity is stale even without output")
-	}
-	if projects[3].Stale {
-		t.Fatal("a project with no timestamp is not stale")
-	}
-	left := []BubaoProfileProject{{
-		Name:         "人都走了",
-		LastActivity: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
-		HasOutput:    true,
-	}}
-	bubaoProfileMarkRelativeStale(left, now)
-	if left[0].Stale {
-		t.Fatal("when the newest activity is already older than 7 days, nothing is stale")
+	old := time.Now().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	if !bubaoProfileIsStale(old) {
+		t.Fatal("a project untouched for a month is stale")
 	}
 }
 
@@ -583,12 +568,9 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	if err := app.SaveBubaoChatState(state); err != nil {
 		t.Fatalf("save chat state: %v", err)
 	}
-	spent := app.bubaoProfileSpentState(key, "")
-	if spent.Picked != "把「天气看板」跑通" || spent.Skipped {
-		t.Fatalf("spent state = (%q, %v), want the picked title", spent.Picked, spent.Skipped)
-	}
-	if !spent.Legacy {
-		t.Fatal("a picked title with no directory list is a whole-card pick")
+	picked, skipped := app.bubaoProfileSpentState(key, "")
+	if picked != "把「天气看板」跑通" || skipped {
+		t.Fatalf("spent state = (%q, %v), want the picked title", picked, skipped)
 	}
 	briefing := &BubaoProfileBriefing{Key: key}
 	if !app.bubaoProfileApplySpentState(briefing) {
@@ -602,7 +584,7 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	if app.bubaoProfileApplySpentState(otherDay) {
 		t.Fatal("another day's card must not inherit this one's state")
 	}
-	// 同一天的另一张卡要继承这份旧整卡：没有目录名单，整张作废，不是按目录锁。
+	// 同一天的另一张卡要继承：今天已经接下过一件事，就别再让用户接第二件。
 	sameDay := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
 	if !app.bubaoProfileApplySpentState(sameDay) {
 		t.Fatal("another card of the same day must inherit today's decision")

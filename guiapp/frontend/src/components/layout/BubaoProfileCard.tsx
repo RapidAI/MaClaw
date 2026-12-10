@@ -1,11 +1,7 @@
 import { useState } from "react";
 import { localizeText } from "../../i18n";
 import {
-    bubaoProfileCardRetired,
-    bubaoProfileFreeTextOpen,
     bubaoProfileHabits,
-    bubaoProfilePathTaken,
-    bubaoProfileProjectId,
     bubaoProfileSummary,
     type BubaoProfileBriefing,
     type BubaoProfileSuggestion,
@@ -36,8 +32,7 @@ export function BubaoProfileCard({
     const habits = bubaoProfileHabits(briefing);
     const tendency = (briefing.profile?.tendency || "").trim();
     const picked = (briefing.picked || "").trim();
-    const retired = bubaoProfileCardRetired(briefing);
-    const freeOpen = bubaoProfileFreeTextOpen(briefing);
+    const spent = picked !== "" || !!briefing.skipped;
     // 今天接下的那件事，标题还是这张卡上的吗？画面变了（项目变了 → 重做
     // 了一张卡）就未必是 —— 指着一张卡上没有的标题说「已经接下」，用户会
     // 以为看错了。这种时候只说「今天已经接下过一件事」。
@@ -46,7 +41,7 @@ export function BubaoProfileCard({
 
     const submitOther = () => {
         const text = typed.trim();
-        if (!text || !freeOpen) return;
+        if (!text || spent) return;
         onOther(text);
         setTyped("");
     };
@@ -95,10 +90,7 @@ export function BubaoProfileCard({
                         key={`${index}:${suggestion.title}`}
                         className="bubao-profile-card__item"
                         data-testid="bubao-profile-option"
-                        disabled={bubaoProfilePathTaken(
-                            briefing,
-                            bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
-                        )}
+                        disabled={spent}
                         onClick={() => onPick(suggestion)}
                     >
                         <span className="bubao-profile-card__num" aria-hidden="true">{index + 1}</span>
@@ -148,7 +140,7 @@ export function BubaoProfileCard({
                     value={typed}
                     placeholder={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
                     aria-label={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
-                    disabled={!freeOpen}
+                    disabled={spent}
                     onChange={event => setTyped(event.target.value)}
                     onKeyDown={event => {
                         if (event.key === "Enter") {
@@ -161,7 +153,7 @@ export function BubaoProfileCard({
                     type="button"
                     className="bubao-profile-card__skip"
                     data-testid="bubao-profile-skip"
-                    disabled={retired}
+                    disabled={spent}
                     onClick={onSkip}
                 >
                     {localizeText(lang, "Skip", "跳过", "跳過")}

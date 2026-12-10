@@ -1470,6 +1470,51 @@ describe('布宝工作台', () => {
         await waitFor(() => expect(replyText()).toContain('还在做'));
     });
 
+    it('「这个事呢？」：上下文指代得到就查那件事', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        bubaoTaskStatusMock.mockResolvedValue({ status: 'running', text: '正在改编译错误', round: 2 });
+        // 指代问句：指的是刚交待出去的那件事。
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
+        // 不另开一个任务。
+        expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('指代到的那一行没有目录：答板面知道的，不留一句「我看看它」', async () => {
+        const { showCatalog } = renderDesk();
+        await openWorkbench();
+        await act(async () => {
+            // 这一行还没建出来：没有目录，查不了真实状态。
+            showCatalog([{ name: '安排周报', project_path: '' }]);
+        });
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(replyText()).toContain('安排周报'));
+        // 板面只说得出「在不在」：就把知道的答了，别留一句「我看看它」挂着。
+        expect(replyText()).not.toContain('我看看它到哪一步了');
+        expect(bubaoTaskStatusMock).not.toHaveBeenCalled();
+    });
+
+    it('指代不到时追问用户，不自己猜一件', async () => {
+        const { showCatalog } = renderDesk();
+        await openWorkbench();
+        // 板面上两件事，上下文又没点到哪一件 —— 说不准是哪一件。
+        await act(async () => {
+            showCatalog([
+                { name: '安排周报', project_path: 'D:/work/tasks/made' },
+                { name: '查北京天气', project_path: 'D:/work/tasks/weather' },
+            ]);
+        });
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(replyText()).toContain('哪一件'));
+        // 没有指代就不去查任何一件：猜一件就是把用户的问题答歪。
+        expect(bubaoTaskStatusMock).not.toHaveBeenCalled();
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+    });
+
     it('shows 已完成 when the catalog task finishes', async () => {
         const { showCatalog } = renderDesk();
         await openWorkbench();
@@ -3392,6 +3437,76 @@ describe('布宝工作台', () => {
         expect(bubaoAnalyzeBoardIntentMock).toHaveBeenCalled();
         const asked = bubaoAnalyzeBoardIntentMock.mock.calls[0][0] as { text?: string };
         expect(asked.text).toContain('现在有几个任务');
+    });
+    it('模型看着板面挑出哪几件属于那一类：名字里没有那个词的活也算', async () => {
+        // 「有几个编程任务?」：板面上是「开发一个贪吃蛇游戏，c++」—— 名字里
+        // 没有「编程」，按字面认一件都认不出。模型看着清单挑出来的那几件
+        // 才是答案（件数仍然是本机数出来的）。
+        listTasksMock.mockResolvedValue([
+            { id: 's1', name: '开发一个贪吃蛇游戏，c++', project_path: 'D:/tasks/s1', active_workflow: { status: 'completed' } },
+            { id: 'w1', name: '北京天气', project_path: 'D:/tasks/w1', active_workflow: { status: 'pending_review' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'total',
+            topic: '编程',
+            negated: false,
+            matched: ['开发一个贪吃蛇游戏，c++'],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有几个编程任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发一个贪吃蛇游戏'));
+        expect(screen.getByTestId('bubao-reply').textContent).toContain('跟「编程」对得上的任务');
+        // 模型是**看着板面**问的：板面的行名都发过去了。
+        const asked = bubaoAnalyzeBoardIntentMock.mock.calls[0][0] as { rows?: string[] };
+        expect(asked.rows).toContain('开发一个贪吃蛇游戏，c++');
+    });
+    it('模型漏看的那几件照旧算数：数字不许比模型不参与时更小', async () => {
+        // 模型只挑了贪吃蛇那一件 ——「编程规范检查」按字面就属于「编程」，
+        // 它漏看了不能因此少报（板上明摆着的活）。
+        listTasksMock.mockResolvedValue([
+            { id: 's1', name: '开发一个贪吃蛇游戏，c++', project_path: 'D:/tasks/s1', active_workflow: { status: 'completed' } },
+            { id: 's2', name: '编程规范检查', project_path: 'D:/tasks/s2', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'total',
+            topic: '编程',
+            negated: false,
+            matched: ['开发一个贪吃蛇游戏，c++'],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有几个编程任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发一个贪吃蛇游戏'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        // 两件都在：模型挑的那一件 + 宿主按字面认到的那一件。
+        expect(reply).toContain('编程规范检查');
+        expect(reply).toContain('跟「编程」对得上的任务现在一共有 2 个');
+    });
+    it('模型读成另一类、收窄了同一类：宿主认出的那几件照旧算数', async () => {
+        // 用户问「开发任务」，模型读成「编程」并只挑了两件 —— 它挑的那两件
+        // 在宿主按字面认出的那几件里：两类讲的是同一件事。宿主认出的那几件
+        // 照旧算数，同一类里数字不许比模型不参与时更小。
+        listTasksMock.mockResolvedValue([
+            { id: 'd1', name: '开发一个贪吃蛇游戏', project_path: 'D:/tasks/d1', active_workflow: { status: 'completed' } },
+            { id: 'd2', name: '开发一个俄罗斯方块', project_path: 'D:/tasks/d2', active_workflow: { status: 'completed' } },
+            { id: 'd3', name: '开发文档整理', project_path: 'D:/tasks/d3', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'total',
+            topic: '编程',
+            negated: false,
+            matched: ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有几个开发任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发文档整理'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        expect(reply).toContain('跟「编程」对得上的任务现在一共有 3 个');
     });
     it('任务清单读不到时说实话，不报一个假数', async () => {
         listTasksMock.mockRejectedValue(new Error('store not ready'));

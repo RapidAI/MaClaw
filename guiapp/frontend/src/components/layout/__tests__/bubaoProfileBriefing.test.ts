@@ -105,44 +105,6 @@ describe('布宝的画像卡在聊天里', () => {
         expect(getBubaoChatMessages()[0].briefing?.picked).toBe('把「天气看板」跑通');
     });
 
-    it('换文案不把已经接下的目录放回来', () => {
-        const id = appendBubaoBriefingMessage(briefing());
-        markBubaoBriefingUsed(id, {
-            picked: '把「天气看板」跑通',
-            picked_paths: ['D:/work/weather'],
-        });
-        appendBubaoBriefingMessage(briefing({
-            text_version: 'v5',
-            greeting: '最近这些项目里，最近在动「天气看板」。',
-            suggestions: [
-                {
-                    title: '换成一句新标题',
-                    why: '「天气看板」最近在动',
-                    prompt: '在「天气看板」里跑通一次。',
-                    project_path: 'D:/work/weather',
-                    project_name: '天气看板',
-                },
-            ],
-        }));
-        const card = getBubaoChatMessages()[0].briefing;
-        expect(card?.picked_paths).toEqual(['D:/work/weather']);
-        expect(card?.suggestions[0].title).toBe('换成一句新标题');
-        expect(card?.free_text_used).toBeFalsy();
-    });
-
-    it('同一天的两张卡把目录名单并到一起', () => {
-        const id = appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
-        markBubaoBriefingUsed(id, { picked_paths: ['D:/work/weather'] });
-        appendBubaoBriefingMessage(briefing({
-            key: 'profile-2026-12-10-bbbbbb',
-            picked_paths: ['D:/work/report'],
-            free_text_used: true,
-        }));
-        const card = getBubaoChatMessages()[0].briefing;
-        expect(card?.picked_paths).toEqual(['D:/work/report', 'D:/work/weather']);
-        expect(card?.free_text_used).toBe(true);
-    });
-
     it('别的日子那张卡是另一张卡：各摆各的', () => {
         appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
         appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-11-bbbbbb' }));

@@ -303,8 +303,10 @@ describe('布宝工作台 board', () => {
             <BubaoBoardPanel
                 lang="zh"
                 rows={[
-                    row({ id: 'a', name: '云上整理', place: 'cloud' }),
-                    row({ id: 'b', name: '远端巡检', place: 'remote' }),
+                    // 板按 recency 倒序排卡：固定住，别让 Date.now() 的毫秒
+                    // 翻转决定 tasks[0] 是哪一行（机器一忙就翻，全量跑里挂）。
+                    row({ id: 'a', name: '云上整理', place: 'cloud', recency: 2_000 }),
+                    row({ id: 'b', name: '远端巡检', place: 'remote', recency: 1_000 }),
                 ]}
                 onActivate={() => {}}
                 onRemove={() => {}}
