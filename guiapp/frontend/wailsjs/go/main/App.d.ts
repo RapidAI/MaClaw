@@ -1186,7 +1186,6 @@ export function GetPetPackRuntimeInfo():Promise<main.PetPackRuntimeInfo>;
 
 export function GetPetPackStateFrameDataURL(arg1:string,arg2:string,arg3:string):Promise<string>;
 
-export function GetPetPackPreviewReel(arg1:string,arg2:string,arg3:string):Promise<{frame_ms:number, frames:string[] | null}>;
 
 export function GetPetCompanionTranscript():Promise<string>;
 

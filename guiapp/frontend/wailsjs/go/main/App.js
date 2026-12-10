@@ -2346,9 +2346,6 @@ export function GetPetPackStateFrameDataURL(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetPetPackStateFrameDataURL'](arg1, arg2, arg3);
 }
 
-export function GetPetPackPreviewReel(arg1, arg2, arg3) {
-  return window['go']['main']['App']['GetPetPackPreviewReel'](arg1, arg2, arg3);
-}
 
 export function GetPetCompanionTranscript() {
   return window['go']['main']['App']['GetPetCompanionTranscript']();
