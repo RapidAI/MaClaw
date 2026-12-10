@@ -6452,6 +6452,19 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   这样旧 build 写坏的镜像会被自愈。注意：`git config --unset` 删不存在的键会
   退出码 5，得当成功处理。
 
+- **Hub 侧的投递超时必须和服务端的写预算对齐**：客服回合是长流，maclawsrv 把平台
+  SSE 的写截止时间放宽到 30 分钟（`messageResponseWriteBudget`），但 Hub 读这条流的
+  客户端默认 10 分钟就超时（`hub/internal/httpapi/platform_handlers.go` 的
+  `platformA2ADeliveryTimeout` ← 环境变量 `HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS`，
+  缺省 `corelib.DefaultAgentTimeoutSec` = 600）。10 分钟处客户端主动断开 → 请求 ctx 被
+  取消 → 这一轮以 `cancelled during LLM retry` 收场，答案一个字都没落库（Hub 日志：
+  `MaClawSrv runtime SSE read failed: context deadline exceeded (Client.Timeout or
+  context cancellation while reading body)`；服务端日志：`runtime event sink: context
+  canceled`）。线上用 systemd drop-in
+  `/etc/systemd/system/maclaw-hub.service.d/override.conf` 把
+  `HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS` 设成 1800 与之对齐（drop-in 不会被二进制
+  部署覆盖）。**以后动 maclawsrv 的写预算，要同步改这个值**，否则换个方向再被砍一次。
+
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
   runtime 目录下、workspace 之外：`help-source/`（产品源码，默认
   `https://github.com/RapidAI/MaClaw.git`，同步时排除 `build/`）和
