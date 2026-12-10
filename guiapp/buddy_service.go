@@ -537,6 +537,84 @@ func (a *App) BuddyPushPet(state string) error {
 	return nil
 }
 
+// BuddyPushNotice puts one proactive message on the glass: a heartbeat alert, a
+// finished background job, a reminder. An empty title clears the page. This is
+// the host-side entry the Wails frontend and the heartbeat callback both use,
+// so the wire format never has to be rebuilt at each call site.
+func (a *App) BuddyPushNotice(title, body, kind string, ttlSeconds int) error {
+	a.buddyMu.Lock()
+	runner := a.buddyRunner
+	a.buddyMu.Unlock()
+	if runner == nil {
+		return nil
+	}
+	if strings.TrimSpace(title) == "" {
+		runner.ClearNotice()
+		return nil
+	}
+	runner.SetNotice(protocol.Notice{
+		ID:     fmt.Sprintf("notice-%d", time.Now().UnixNano()),
+		Kind:   protocol.NoticeKind(kind),
+		Title:  title,
+		Body:   body,
+		TTLSec: ttlSeconds,
+	})
+	return nil
+}
+
+// BuddyClearNotice takes the notice page down before its TTL expires.
+func (a *App) BuddyClearNotice() error {
+	a.buddyMu.Lock()
+	runner := a.buddyRunner
+	a.buddyMu.Unlock()
+	if runner != nil {
+		runner.ClearNotice()
+	}
+	return nil
+}
+
+// BuddySetSilence mutes the device for the next `minutes`, or lifts the mute
+// when minutes <= 0. DimOnly keeps the glass readable while the speaker stays
+// quiet, which is what a focus session wants. A duration travels on the wire
+// rather than a deadline: the device has no RTC and counts it down itself.
+//
+// This is deliberately session state, not persisted config: a do-not-disturb
+// window that survived a restart would mute a device nobody remembers muting.
+// Without a live link there is nothing to mute, and saying so is better than
+// letting the panel show a switch that did nothing.
+func (a *App) BuddySetSilence(minutes int, dimOnly bool) error {
+	a.buddyMu.Lock()
+	runner := a.buddyRunner
+	a.buddyMu.Unlock()
+	if runner == nil {
+		return fmt.Errorf("buddy link is not connected")
+	}
+	if minutes <= 0 {
+		runner.SetSilence(0, false)
+		return nil
+	}
+	runner.SetSilence(time.Duration(minutes)*time.Minute, dimOnly)
+	return nil
+}
+
+// BuddyGetSilenceMinutes returns how many minutes of do-not-disturb remain, so
+// the settings panel can render the real state instead of the last value it
+// sent. Zero means the device is not muted.
+func (a *App) BuddyGetSilenceMinutes() int {
+	a.buddyMu.Lock()
+	runner := a.buddyRunner
+	a.buddyMu.Unlock()
+	if runner == nil {
+		return 0
+	}
+	remaining := runner.SilenceRemaining()
+	if remaining <= 0 {
+		return 0
+	}
+	// Round up: "1 minute left" must not display as 0 and look unmuted.
+	return int((remaining + time.Minute - 1) / time.Minute)
+}
+
 func (a *App) BuddyPushSnapshot(payload string) error {
 	var snap protocol.Snapshot
 	if err := json.Unmarshal([]byte(payload), &snap); err != nil {

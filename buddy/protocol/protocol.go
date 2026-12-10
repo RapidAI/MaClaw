@@ -29,6 +29,13 @@ const (
 	MaxPhaseBytes = 48
 	// MaxElapsedBytes is the maximum UTF-8 byte length of an age label.
 	MaxElapsedBytes = 16
+	// MaxNoticeBodyBytes is the maximum UTF-8 byte length of a notice body.
+	// The notice page draws it as at most two 24px lines.
+	MaxNoticeBodyBytes = 96
+	// MaxNoticeTTL is the longest a notice may stay on the glass, in seconds.
+	// A notice is an interruption, not a page: it must expire on its own even
+	// if the host that sent it never comes back.
+	MaxNoticeTTL = 600
 
 	// HeartbeatInterval is how often the host sends heartbeat frames.
 	HeartbeatInterval = 3
@@ -53,6 +60,8 @@ const (
 	TypeClock      MessageType = "clock"
 	TypeCelebrate  MessageType = "celebrate"
 	TypeSound      MessageType = "sound"
+	TypeNotice     MessageType = "notice"
+	TypeSilence    MessageType = "silence"
 	TypeStateAck   MessageType = "state_ack"
 	TypeLog        MessageType = "log"
 	TypeAssetAck   MessageType = "asset_ack"
@@ -210,6 +219,8 @@ type Message struct {
 	Clock     *Clock       `json:"clock,omitempty"`
 	Celebrate *Celebrate   `json:"celebrate,omitempty"`
 	Sound     *SoundConfig `json:"sound,omitempty"`
+	Notice    *Notice      `json:"notice,omitempty"`
+	Silence   *Silence     `json:"silence,omitempty"`
 	Input     *Input       `json:"input,omitempty"`
 	Asset     *AssetChunk  `json:"asset,omitempty"`
 	AssetAck  *AssetAck    `json:"asset_ack,omitempty"`
@@ -256,6 +267,64 @@ type Clock struct {
 type Celebrate struct {
 	Title   string `json:"title"`
 	Seconds int    `json:"seconds,omitempty"`
+}
+
+// NoticeKind classifies a proactive notice. The device colours the label by
+// kind and nothing else depends on it.
+type NoticeKind string
+
+const (
+	NoticeInfo   NoticeKind = "info"
+	NoticeWarn   NoticeKind = "warn"
+	NoticeAction NoticeKind = "action"
+)
+
+// Notice is a proactive message the host pushes onto the glass: the heartbeat
+// engine's alerts, a finished background job, a reminder. It is deliberately
+// not part of Snapshot — a notice must survive a state frame, and it expires on
+// its own after TTL instead of waiting for a clear.
+//
+// The chime is deduped on title+body, exactly like the attention row: a host
+// retry of the same alert must not ring twice. ID is informational and the
+// device ignores it. TTL is clamped to MaxNoticeTTL.
+type Notice struct {
+	ID     string     `json:"id,omitempty"`
+	Kind   NoticeKind `json:"kind,omitempty"`
+	Title  string     `json:"title"`
+	Body   string     `json:"body,omitempty"`
+	TTLSec int        `json:"ttl_s,omitempty"`
+}
+
+// Silence is do-not-disturb. ForMS is how long the silence still has to run,
+// not an absolute deadline: the device has no RTC, so the host converts its own
+// deadline into a remaining duration and the glass counts down locally. A
+// disconnect therefore ends the silence naturally. DimOnly keeps the glass
+// readable while every sound stays muted.
+type Silence struct {
+	ForMS   int64 `json:"for_ms,omitempty"`
+	DimOnly bool  `json:"dim_only,omitempty"`
+}
+
+// Sanitize applies the notice wire limits in place: an unknown kind becomes
+// info, both strings are truncated on rune boundaries, and the TTL is clamped
+// into 1..MaxNoticeTTL so a notice always expires.
+func (n *Notice) Sanitize() {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case NoticeInfo, NoticeWarn, NoticeAction:
+	default:
+		n.Kind = NoticeInfo
+	}
+	n.Title = TruncateTitle(n.Title, MaxTitleBytes)
+	n.Body = TruncateTitle(n.Body, MaxNoticeBodyBytes)
+	if n.TTLSec <= 0 {
+		n.TTLSec = 30
+	}
+	if n.TTLSec > MaxNoticeTTL {
+		n.TTLSec = MaxNoticeTTL
+	}
 }
 
 // SoundEventConfig is one event's switch and clip choice.
@@ -371,6 +440,9 @@ func (m *Message) Sanitize() {
 	}
 	if m.Sound != nil {
 		m.Sound.Sanitize()
+	}
+	if m.Notice != nil {
+		m.Notice.Sanitize()
 	}
 }
 
@@ -599,6 +671,34 @@ func (m *Message) Validate() error {
 		}
 		if err := m.Sound.Validate(); err != nil {
 			return err
+		}
+	case TypeNotice:
+		if m.Notice == nil {
+			return errors.New("buddy: notice requires payload")
+		}
+		switch m.Notice.Kind {
+		case "", NoticeInfo, NoticeWarn, NoticeAction:
+		default:
+			return fmt.Errorf("buddy: notice kind %q", m.Notice.Kind)
+		}
+		if strings.TrimSpace(m.Notice.Title) == "" {
+			return errors.New("buddy: notice requires title")
+		}
+		if len(m.Notice.Title) > MaxTitleBytes {
+			return fmt.Errorf("buddy: notice title %d bytes exceeds %d", len(m.Notice.Title), MaxTitleBytes)
+		}
+		if len(m.Notice.Body) > MaxNoticeBodyBytes {
+			return fmt.Errorf("buddy: notice body %d bytes exceeds %d", len(m.Notice.Body), MaxNoticeBodyBytes)
+		}
+		if m.Notice.TTLSec < 0 || m.Notice.TTLSec > MaxNoticeTTL {
+			return fmt.Errorf("buddy: notice ttl_s %d outside 0..%d", m.Notice.TTLSec, MaxNoticeTTL)
+		}
+	case TypeSilence:
+		if m.Silence == nil {
+			return errors.New("buddy: silence requires payload")
+		}
+		if m.Silence.ForMS < 0 {
+			return fmt.Errorf("buddy: silence for_ms %d", m.Silence.ForMS)
 		}
 	case TypeInput:
 		if m.Input == nil {

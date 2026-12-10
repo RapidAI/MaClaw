@@ -149,13 +149,28 @@ type Runner struct {
 	weatherAt  time.Time
 	sound      protocol.SoundConfig
 	hasSound   bool
-	petFrames  [][]byte
-	petFrameMS int
-	hasPet     bool
-	petGen     uint64
-	assetBin   bool
-	status     Status
-	seq        uint64
+	// notice is the proactive message currently on the glass, with its own
+	// deadline: the host re-sends it on reconnect only while it is still
+	// within TTL, so a stale alert cannot reappear after a reboot.
+	notice        protocol.Notice
+	hasNotice     bool
+	noticeExpires time.Time
+	// noticeClear records a ClearNotice that the device has not been told
+	// about yet, so an explicit take-down is not lost to a race with the TTL.
+	noticeClear bool
+	// silenceUntil is the host-side deadline. The wire carries a remaining
+	// duration, so a reconnect mid-window must recompute it instead of
+	// restarting the full window the caller originally asked for.
+	silenceUntil   time.Time
+	silenceDimOnly bool
+	hasSilence     bool
+	petFrames      [][]byte
+	petFrameMS     int
+	hasPet         bool
+	petGen         uint64
+	assetBin       bool
+	status         Status
+	seq            uint64
 
 	dirty        chan struct{}
 	stateDirty   bool
@@ -169,6 +184,7 @@ type Runner struct {
 	lastAmbientStale bool
 	soundWake        chan struct{}
 	petWake          chan struct{}
+	noticeWake       chan struct{}
 	ready            chan struct{}
 	assetAcks        chan protocol.AssetAck
 	// live is the port the session is using. closing is set when the context
@@ -180,13 +196,14 @@ type Runner struct {
 // NewRunner builds a runner; call Run to start it.
 func NewRunner(dial Dialer, opts Options) *Runner {
 	return &Runner{
-		dial:      dial,
-		opts:      opts.normalize(),
-		dirty:     make(chan struct{}, 1),
-		soundWake: make(chan struct{}, 1),
-		petWake:   make(chan struct{}, 1),
-		ready:     make(chan struct{}, 1),
-		assetAcks: make(chan protocol.AssetAck, 8),
+		dial:       dial,
+		opts:       opts.normalize(),
+		dirty:      make(chan struct{}, 1),
+		soundWake:  make(chan struct{}, 1),
+		petWake:    make(chan struct{}, 1),
+		noticeWake: make(chan struct{}, 1),
+		ready:      make(chan struct{}, 1),
+		assetAcks:  make(chan protocol.AssetAck, 8),
 	}
 }
 
@@ -322,6 +339,196 @@ func (r *Runner) SetSoundConfig(cfg protocol.SoundConfig) {
 	case r.soundWake <- struct{}{}:
 	default:
 	}
+}
+
+// SetNotice puts one proactive message on the glass. The same ID replaces the
+// previous notice in place, so a repeated heartbeat alert does not re-chime.
+// An empty title clears the page. TTL is measured on the host clock so a
+// notice cannot outlive its deadline across a reconnect.
+func (r *Runner) SetNotice(n protocol.Notice) {
+	n.Sanitize()
+	if strings.TrimSpace(n.Title) == "" {
+		r.ClearNotice()
+		return
+	}
+	r.mu.Lock()
+	r.notice = n
+	r.hasNotice = true
+	r.noticeExpires = time.Now().Add(time.Duration(n.TTLSec) * time.Second)
+	// A new notice supersedes any take-down that has not gone out yet.
+	r.noticeClear = false
+	r.mu.Unlock()
+	select {
+	case r.noticeWake <- struct{}{}:
+	default:
+	}
+}
+
+// ClearNotice takes the notice page down. The device falls back to whatever
+// page its own state implies.
+func (r *Runner) ClearNotice() {
+	r.mu.Lock()
+	had := r.hasNotice
+	r.hasNotice = false
+	r.notice = protocol.Notice{}
+	r.noticeExpires = time.Time{}
+	r.noticeClear = had
+	r.mu.Unlock()
+	if !had {
+		return
+	}
+	select {
+	case r.noticeWake <- struct{}{}:
+	default:
+	}
+}
+
+// SetSilence mutes the device for the next d. d <= 0 lifts the silence.
+// DimOnly keeps the glass readable while every sound stays muted, which is
+// what a focus session wants. The duration is what travels on the wire: the
+// device has no RTC, so it counts the window down itself.
+func (r *Runner) SetSilence(d time.Duration, dimOnly bool) {
+	r.mu.Lock()
+	r.silenceDimOnly = d > 0 && dimOnly
+	r.hasSilence = true
+	if d > 0 {
+		r.silenceUntil = time.Now().Add(d)
+	} else {
+		r.silenceUntil = time.Time{}
+	}
+	r.mu.Unlock()
+	select {
+	case r.noticeWake <- struct{}{}:
+	default:
+	}
+}
+
+// Notice returns the notice the runner would send right now, if any.
+func (r *Runner) Notice() (protocol.Notice, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.hasNotice || r.noticeExpiredLocked() {
+		return protocol.Notice{}, false
+	}
+	return r.notice, true
+}
+
+// SilenceRemaining reports how much of the do-not-disturb window is left, so
+// the settings panel can show the real state instead of the value it just sent.
+// Zero means "not muted".
+func (r *Runner) SilenceRemaining() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.hasSilence || r.silenceUntil.IsZero() {
+		return 0
+	}
+	if remaining := time.Until(r.silenceUntil); remaining > 0 {
+		return remaining
+	}
+	return 0
+}
+
+// noticeExpiredLocked reports whether the stored notice has outlived its TTL.
+// The caller holds r.mu.
+func (r *Runner) noticeExpiredLocked() bool {
+	return !r.noticeExpires.IsZero() && !time.Now().Before(r.noticeExpires)
+}
+
+// sendNotice pushes the notice page (or its cancellation) and, when a silence
+// window is in force, the silence frame too. Both are cheap and idempotent, so
+// they ride the same wake channel.
+func (r *Runner) sendNotice(conn io.ReadWriteCloser) error {
+	r.mu.Lock()
+	expired := r.hasNotice && r.noticeExpiredLocked()
+	if expired {
+		// Expiry is a host-side deadline; clearing here keeps the glass from
+		// holding a stale alert if the device missed the TTL itself.
+		r.hasNotice = false
+		r.notice = protocol.Notice{}
+	}
+	// A take-down owed to the device outranks a fresh notice: the page is one
+	// slot, so a clear that is still queued would otherwise be swallowed.
+	clear := r.noticeClear
+	r.noticeClear = false
+	notice := r.notice
+	hasNotice := r.hasNotice
+	if hasNotice && !r.noticeExpires.IsZero() {
+		// The device clamps TTL and counts it from its own receipt, so the
+		// frame must carry what is left, not the TTL the caller originally
+		// asked for. Otherwise a reconnect at second 25 of 30 would give the
+		// glass another full 30 seconds of a notice the host is about to drop.
+		left := int((time.Until(r.noticeExpires) + time.Second - 1) / time.Second)
+		if left < 1 {
+			left = 1
+		}
+		notice.TTLSec = left
+	}
+	// Recompute the remaining window on every send. A stored duration would
+	// restart the whole window on a reconnect: ask for 90 minutes, unplug at
+	// minute 10, and the device would mute for another 90.
+	silence, sendSilence := r.silenceFrameLocked()
+	r.mu.Unlock()
+
+	if sendSilence {
+		if err := r.write(conn, &protocol.Message{
+			Type:    protocol.TypeSilence,
+			Proto:   protocol.Version,
+			Ts:      time.Now().Unix(),
+			Silence: &silence,
+		}); err != nil {
+			return err
+		}
+	}
+	if hasNotice {
+		if err := r.write(conn, &protocol.Message{
+			Type:   protocol.TypeNotice,
+			Proto:  protocol.Version,
+			Ts:     time.Now().Unix(),
+			Notice: &notice,
+		}); err != nil {
+			return err
+		}
+		r.opts.Logf("[buddy] notice %q ttl=%ds", notice.Title, notice.TTLSec)
+		return nil
+	}
+	if clear || expired {
+		// An empty notice frame is the documented "take it down" signal.
+		return r.write(conn, &protocol.Message{
+			Type:   protocol.TypeNotice,
+			Proto:  protocol.Version,
+			Ts:     time.Now().Unix(),
+			Notice: &protocol.Notice{},
+		})
+	}
+	return nil
+}
+
+// silenceFrameLocked returns the silence frame to send and whether the device
+// is owed one. The caller holds r.mu.
+//
+// A window that ran out while the host was away still gets a frame: the
+// device has to hear that the countdown is over, or it keeps muting itself
+// for a window nobody asked for.
+func (r *Runner) silenceFrameLocked() (protocol.Silence, bool) {
+	if !r.hasSilence {
+		return protocol.Silence{}, false
+	}
+	if r.silenceUntil.IsZero() {
+		// The window was lifted. A zero-length frame is the documented
+		// "stop counting" signal.
+		return protocol.Silence{}, true
+	}
+	remaining := time.Until(r.silenceUntil)
+	if remaining <= 0 {
+		// The window ran out while the host was away. Tell the device to stop
+		// counting rather than sending a zero-length window it would have to
+		// interpret.
+		r.hasSilence = false
+		r.silenceUntil = time.Time{}
+		r.silenceDimOnly = false
+		return protocol.Silence{}, true
+	}
+	return protocol.Silence{ForMS: remaining.Milliseconds(), DimOnly: r.silenceDimOnly}, true
 }
 
 // SoundConfig returns the config the runner will send, including a mute
@@ -561,10 +768,16 @@ func (r *Runner) session(ctx context.Context, conn io.ReadWriteCloser) error {
 	// raced with the connect is included in the sends below.
 	r.drainDirty()
 	r.drainSoundWake()
+	r.drainNoticeWake()
 	if r.hasSoundConfig() {
 		if err := r.sendSound(conn); err != nil {
 			return err
 		}
+	}
+	// The notice page is the most perishable thing the host owns: re-arm it
+	// before the pet transfer, which can take a couple of seconds.
+	if err := r.sendNotice(conn); err != nil {
+		return err
 	}
 
 	// Put the task screen on the device first: the pet transfer is paced on
@@ -629,6 +842,10 @@ func (r *Runner) session(ctx context.Context, conn io.ReadWriteCloser) error {
 			}
 		case <-r.soundWake:
 			if err := r.sendSound(conn); err != nil {
+				return err
+			}
+		case <-r.noticeWake:
+			if err := r.sendNotice(conn); err != nil {
 				return err
 			}
 		case <-r.petWake:
@@ -975,6 +1192,18 @@ func (r *Runner) drainSoundWake() {
 	for {
 		select {
 		case <-r.soundWake:
+		default:
+			return
+		}
+	}
+}
+
+// drainNoticeWake drops a wake that arrived while the session was still
+// connecting: the connect path already re-sends the notice itself.
+func (r *Runner) drainNoticeWake() {
+	for {
+		select {
+		case <-r.noticeWake:
 		default:
 			return
 		}

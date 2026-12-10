@@ -15,7 +15,7 @@ MaClaw GUI (guiapp)                buddy service（进程内）           ESP32-
 | 部分 | 位置 | 状态 |
 | --- | --- | --- |
 | 协议（Go + spec 单一来源） | `protocol/` | ✅ 测试覆盖（帧解析、不变式、seq、UTF-8 截断） |
-| 固件（ESP-IDF 6.0.2） | `firmware/` | ✅ 编译通过，**1.87 MB**（app 分区 3.625 MB 的 49%） |
+| 固件（ESP-IDF 6.0.2） | `firmware/` | ✅ 编译通过，**2.69 MB**（2,821,888 B，app 分区 3.625 MB 的 74%） |
 | 串口服务（Go） | `service/`、`serialport/` | ✅ 单元测试（伪串口） |
 | GUI 集成 | `guiapp/buddy_service.go` | ✅ 自动连接 + Wails 设置接口 |
 | 前端快照推送 | `guiapp/frontend/src/components/layout/buddySnapshot.ts` | ✅ 与侧栏同口径 + 单测 |
@@ -31,6 +31,7 @@ MaClaw GUI (guiapp)                buddy service（进程内）           ESP32-
 | [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md) | 开发计划 v2（里程碑、风险、验收） |
 | [`docs/DESIGN_REVIEW.md`](docs/DESIGN_REVIEW.md) | v1 设计评审：5 处 P0、9 处 P1 与证据 |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | 串口协议 v2（消息、口径、容错、威胁模型） |
+| [`docs/MUSE_GAP_ANALYSIS.md`](docs/MUSE_GAP_ANALYSIS.md) | 与 Meta Muse 的能力对比、差距矩阵与候选功能（notice / caption / 批准闭环 / 扫码入口 / 夜间静默） |
 
 ## 固件验证（2026-10-27，真机）
 
@@ -89,6 +90,17 @@ cd buddy\tools
 - 完整刷写（`erase_flash`/写 bootloader/分区表）才会清数据；buddy 复用
   `iot-agentos/partitions.csv`，布局不变。
 - `flash-buddy.ps1` 校验 VID/PID、固件体积（< `0x3a0000`）与备份大小。
+- **面板 profile 必须对上**：`flash-buddy.ps1` 现在从镜像里读出 `nv3023-240` /
+  `st77916-360` 并和 `-ExpectPanel` 比对，不一致直接拒绝，不会写进去。
+  240 单键模块（COM5，MAC `98:a3:16:d1:61:bc`）要用 240 镜像：
+
+  ```powershell
+  .\flash-buddy.ps1 -Port COM5 -NoBackup -ExpectPanel nv3023-240 `
+      -Firmware ..\firmware\build-nv3023\buddy_firmware.bin
+  ```
+
+  把圆屏 profile 刷到这块屏上不会报错、协议也照常应答（`heartbeat` 一直在），
+  只是玻璃永远不亮：圆屏背光在 GPIO41，这块屏在 GPIO13。黑屏就是这个原因。
 
 ## 联调（无 GUI）
 

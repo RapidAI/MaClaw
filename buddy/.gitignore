@@ -13,3 +13,8 @@ tools/backup/
 
 # IDF component manager lock produced from the vendored component manifests.
 firmware/dependencies.lock
+
+# 宿主侧桌面布局预览的产物与 MSVC 对象文件，不得入库
+firmware/build-debug/
+firmware/tools/host_preview/build/
+firmware/*.obj

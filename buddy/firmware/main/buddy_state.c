@@ -131,6 +131,50 @@ void buddy_state_apply_celebrate(const char *title, int seconds) {
     buddy_state_unlock();
 }
 
+// apply_notice stores a notice frame. An empty title is the take-down signal
+// the host sends from ClearNotice, so it clears the page instead of arming it.
+void buddy_state_apply_notice(const char *id, const char *kind, const char *title, const char *body,
+                              int ttl_s) {
+    (void)id;  // the chime dedup lives in main.c, keyed on title+body
+    buddy_state_lock();
+    if (!title || title[0] == '\0') {
+        s_view.notice_active = false;
+        s_view.notice_title[0] = '\0';
+        s_view.notice_body[0] = '\0';
+        s_view.notice_kind[0] = '\0';
+        s_view.notice_ttl_s = 0;
+        buddy_state_unlock();
+        return;
+    }
+    strlcpy(s_view.notice_title, title, sizeof(s_view.notice_title));
+    strlcpy(s_view.notice_body, body ? body : "", sizeof(s_view.notice_body));
+    strlcpy(s_view.notice_kind, kind && kind[0] ? kind : "info", sizeof(s_view.notice_kind));
+    if (ttl_s <= 0) ttl_s = 30;
+    if (ttl_s > BUDDY_NOTICE_TTL_MAX_S) ttl_s = BUDDY_NOTICE_TTL_MAX_S;
+    s_view.notice_ttl_s = ttl_s;
+    // The deadline restarts on every frame. The host sends the TTL that is
+    // left, not the TTL it originally asked for, so a repeat (a reconnect
+    // re-send, for instance) has to land on now + remaining. The chime is
+    // deduped in main.c, so a repeat still reads as one interruption.
+    s_view.notice_start_ms = now_ms();
+    s_view.notice_active = true;
+    s_view.last_host_ms = now_ms();
+    s_view.online = true;
+    buddy_state_unlock();
+}
+
+// apply_silence stores a do-not-disturb window of `for_ms` from now. The host
+// sends a remaining duration because the device has no RTC; 0 lifts it.
+void buddy_state_apply_silence(int64_t for_ms, bool dim_only) {
+    buddy_state_lock();
+    s_view.silence_until_ms = for_ms > 0 ? now_ms() + for_ms : 0;
+    s_view.silence_dim_only = for_ms > 0 && dim_only;
+    s_view.silence_set_ms = now_ms();
+    s_view.last_host_ms = now_ms();
+    s_view.online = true;
+    buddy_state_unlock();
+}
+
 void buddy_state_set_prompt(const char *text) {
     buddy_state_lock();
     strlcpy(s_view.prompt, text ? text : "", sizeof(s_view.prompt));
@@ -173,7 +217,31 @@ void buddy_state_tick(void) {
         (now - s_view.celebrate_start_ms) >= (int64_t)s_view.celebrate_seconds * 1000) {
         s_view.celebrate_active = false;
     }
+    // A notice always expires: the host normally clears it first, but a lost
+    // frame or a host that went away must not leave an alert pinned on glass.
+    if (s_view.notice_active && (now - s_view.notice_start_ms) >= (int64_t)s_view.notice_ttl_s * 1000) {
+        s_view.notice_active = false;
+    }
+    if (s_view.silence_until_ms && now >= s_view.silence_until_ms) {
+        s_view.silence_until_ms = 0;
+        s_view.silence_dim_only = false;
+    }
     buddy_state_unlock();
+}
+
+bool buddy_state_silenced(void) {
+    buddy_state_lock();
+    const bool on = s_view.silence_until_ms != 0 && now_ms() < s_view.silence_until_ms;
+    buddy_state_unlock();
+    return on;
+}
+
+bool buddy_state_silenced_dim_only(void) {
+    buddy_state_lock();
+    const bool on = s_view.silence_until_ms != 0 && now_ms() < s_view.silence_until_ms &&
+                    s_view.silence_dim_only;
+    buddy_state_unlock();
+    return on;
 }
 
 typedef struct {

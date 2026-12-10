@@ -14,6 +14,8 @@ type spec struct {
 	MaxLineBytes     int `json:"max_line_bytes"`
 	MaxCurrent       int `json:"max_current_tasks"`
 	MaxTitleBytes    int `json:"max_title_bytes"`
+	MaxNoticeBody    int `json:"max_notice_body_bytes"`
+	NoticeMaxTTLSec  int `json:"notice_max_ttl_s"`
 	HeartbeatMS      int `json:"heartbeat_ms"`
 	OfflineMS        int `json:"offline_ms"`
 	StaleMS          int `json:"stale_ms"`
@@ -62,6 +64,8 @@ func main() {
 	out += fmt.Sprintf("#define BUDDY_MAX_LINE_BYTES %d\n", s.MaxLineBytes)
 	out += fmt.Sprintf("#define BUDDY_MAX_CURRENT_TASKS %d\n", s.MaxCurrent)
 	out += fmt.Sprintf("#define BUDDY_MAX_TITLE_BYTES %d\n", s.MaxTitleBytes)
+	out += fmt.Sprintf("#define BUDDY_MAX_NOTICE_BODY_BYTES %d\n", s.MaxNoticeBody)
+	out += fmt.Sprintf("#define BUDDY_NOTICE_MAX_TTL_S %d\n", s.NoticeMaxTTLSec)
 	out += fmt.Sprintf("#define BUDDY_HEARTBEAT_MS %d\n", s.HeartbeatMS)
 	out += fmt.Sprintf("#define BUDDY_OFFLINE_MS %d\n", s.OfflineMS)
 	out += fmt.Sprintf("#define BUDDY_STALE_MS %d\n", s.StaleMS)

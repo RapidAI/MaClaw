@@ -318,7 +318,7 @@ CONFIG_ESP_CONSOLE_NONE=y                 # USB 口只走协议
 | 里程碑 | 状态 | 证据 |
 | --- | --- | --- |
 | M0 硬件/链路 | 完成 | COM3 实测 ESP32-S3/16MB/360×360；USB 链路在真机联调中验证 |
-| M1 固件 | 完成 | `firmware/build/buddy_firmware.bin` **1.87 MB**；控制台已关闭；字库扩展 321 字 |
+| M1 固件 | 完成 | `firmware/build/buddy_firmware.bin` **2,821,888 B = app 分区 74.2%**（2026-11-04 实测，含 16px 字库与宠物/音效资产）；控制台已关闭；字库扩展 321 字 |
 | M2 GUI 集成 | 完成 | `guiapp/buddy_service.go`、串口自动识别、心跳/重连、设置面板 |
 | M3 联调 | 完成 | 真机烧录后 `hello`/`state_ack`/页面切换均正常（见 §9.3） |
 

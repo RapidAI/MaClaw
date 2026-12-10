@@ -110,6 +110,9 @@ static bool s_last_muted;
 static bool s_last_pinned;
 static char s_last_attention_kind[12];
 static char s_last_attention_title[BUDDY_TITLE_BYTES + 1];
+static char s_last_notice_title[BUDDY_TITLE_BYTES + 1];
+static char s_last_notice_body[BUDDY_NOTICE_BODY_BYTES + 1];
+static char s_last_notice_kind[12];
 static bool s_asleep;
 static buddy_task_cursor_t s_cursor;
 
@@ -458,6 +461,10 @@ static void draw_value_right(uint16_t *fb, int right_x, int y, int value, uint16
 
 static int page_of(const buddy_view_t *v) {
     if (v->prompt_active) return BUDDY_PAGE_PROMPT;
+    // A notice outranks the task page on purpose: an alert that only shows up
+    // when nothing is running is not an alert. It also outranks the
+    // celebration, because the celebration is decoration and the notice is not.
+    if (v->notice_active && v->notice_title[0]) return BUDDY_PAGE_NOTICE;
     if (v->celebrate_active) return BUDDY_PAGE_CELEBRATE;
     if (v->online && v->counts.in_progress > 0) return BUDDY_PAGE_TASKS;
     if (v->online && v->attention.title[0]) return BUDDY_PAGE_ATTENTION;
@@ -479,6 +486,8 @@ const char *buddy_ui_page_name(int page) {
             return "celebrate";
         case BUDDY_PAGE_ATTENTION:
             return "attention";
+        case BUDDY_PAGE_NOTICE:
+            return "notice";
         default:
             return "standby";
     }
@@ -734,6 +743,53 @@ static void draw_attention_page(uint16_t *fb, const buddy_view_t *v, int mood) {
     draw_centered_body(fb, 132, line1, COL_TEXT, COL_BG, layout->title_w, 1);
     if (line2[0]) draw_centered_body(fb, 160, line2, COL_TEXT, COL_BG, layout->title_w, 1);
     draw_pet_chip(fb, W / 2, 250, mood);
+}
+
+/** Notice label text and colour for the header line. */
+static const char *notice_label(const buddy_view_t *v, uint16_t *color) {
+    if (strcmp(v->notice_kind, "warn") == 0) {
+        *color = COL_WARN;
+        return "提醒";
+    }
+    if (strcmp(v->notice_kind, "action") == 0) {
+        *color = COL_ACCENT;
+        return "待处理";
+    }
+    *color = COL_ACCENT;
+    return "通知";
+}
+
+/** Proactive notice page: a kind label, the title on one line, and the body
+ * wrapped onto at most two lines. Laid out like the attention page so the two
+ * interruption pages read the same way, but with no pet chip: a notice is
+ * information, not a mood. */
+static void draw_notice_page(uint16_t *fb, const buddy_view_t *v) {
+    fill_rect(fb, 0, 0, W, H, COL_BG);
+    draw_attention_date(fb, v);
+    const buddy_layout_t *layout = ui_layout();
+    const int text_w = layout->title_w;
+
+    uint16_t label_color = COL_ACCENT;
+    const char *label = notice_label(v, &label_color);
+    draw_centered_body(fb, 76, label, label_color, COL_BG, text_w, 1);
+
+    char line[BUDDY_TITLE_BYTES + 8];
+    size_t used = fit_text_body(line, sizeof(line), v->notice_title, text_w, 1, true);
+    (void)used;
+    draw_centered_body(fb, 120, line, COL_TEXT, COL_BG, text_w, 1);
+
+    if (v->notice_body[0]) {
+        char body1[BUDDY_NOTICE_BODY_BYTES + 8];
+        char body2[BUDDY_NOTICE_BODY_BYTES + 8];
+        body2[0] = '\0';
+        const size_t body_used =
+            fit_text_body(body1, sizeof(body1), v->notice_body, text_w, 1, false);
+        if (v->notice_body[body_used]) {
+            fit_text_body(body2, sizeof(body2), v->notice_body + body_used, text_w, 1, true);
+        }
+        draw_centered_body(fb, 168, body1, COL_MUTED, COL_BG, text_w, 1);
+        if (body2[0]) draw_centered_body(fb, 196, body2, COL_MUTED, COL_BG, text_w, 1);
+    }
 }
 
 static void draw_pet(uint16_t *fb, int cx, int cy, int64_t now_ms, int mood) {
@@ -1432,6 +1488,9 @@ void buddy_ui_render(const buddy_view_t *v, int64_t now_ms) {
     const bool prompt_changed = strcmp(s_last_prompt, v->prompt) != 0;
     const bool attention_changed = strcmp(s_last_attention_kind, v->attention.kind) != 0 ||
                                    strcmp(s_last_attention_title, v->attention.title) != 0;
+    const bool notice_changed = strcmp(s_last_notice_kind, v->notice_kind) != 0 ||
+                                strcmp(s_last_notice_title, v->notice_title) != 0 ||
+                                strcmp(s_last_notice_body, v->notice_body) != 0;
 
     // Standby animates the pet at ~8 fps; the task page repaints only when a
     // visible value changed or the three-second rotation advances.
@@ -1447,8 +1506,9 @@ void buddy_ui_render(const buddy_view_t *v, int64_t now_ms) {
     // hitches. The attention page does redraw: its date lives on that frame.
     const bool content_changed = counts_changed || title_changed || detail_changed || status_changed ||
                                  fill_changed || rotation_changed || pin_changed || mood_changed ||
-                                 mute_changed || prompt_changed || attention_changed ||
-                                 (page == BUDDY_PAGE_ATTENTION && clock_changed);
+                                 mute_changed || prompt_changed || attention_changed || notice_changed ||
+                                 ((page == BUDDY_PAGE_ATTENTION || page == BUDDY_PAGE_NOTICE) &&
+                                  clock_changed);
     // Unknown progress stays an indeterminate block. A known ratio is a still
     // fill, so it does not take this path. Repaint just the track; a full
     // 360x360 frame here would keep the panel bus busy the whole time.
@@ -1477,6 +1537,9 @@ void buddy_ui_render(const buddy_view_t *v, int64_t now_ms) {
         case BUDDY_PAGE_ATTENTION:
             draw_attention_page(fb, v, mood);
             break;
+        case BUDDY_PAGE_NOTICE:
+            draw_notice_page(fb, v);
+            break;
         case BUDDY_PAGE_PROMPT:
             draw_prompt_page(fb, v);
             break;
@@ -1501,10 +1564,13 @@ void buddy_ui_render(const buddy_view_t *v, int64_t now_ms) {
         s_last_weather_stale = v->weather_stale;
         s_last_has_weather = v->has_weather;
     }
-    if (page == BUDDY_PAGE_STANDBY || page == BUDDY_PAGE_ATTENTION) {
+    if (page == BUDDY_PAGE_STANDBY || page == BUDDY_PAGE_ATTENTION || page == BUDDY_PAGE_NOTICE) {
         strlcpy(s_last_date, v->date, sizeof(s_last_date));
         strlcpy(s_last_weekday, v->weekday, sizeof(s_last_weekday));
     }
+    strlcpy(s_last_notice_kind, v->notice_kind, sizeof(s_last_notice_kind));
+    strlcpy(s_last_notice_title, v->notice_title, sizeof(s_last_notice_title));
+    strlcpy(s_last_notice_body, v->notice_body, sizeof(s_last_notice_body));
     s_last_page = page;
     strlcpy(s_last_prompt, v->prompt, sizeof(s_last_prompt));
     s_last_active = active;
