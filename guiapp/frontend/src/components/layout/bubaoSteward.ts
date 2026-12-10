@@ -1850,7 +1850,7 @@ function stewardOutcomeLine(report: StewardReport | null, lang?: string): string
  * rewording can drop the status. What the task actually produced rides
  * along: the user asked for the state of the work, not for the word
  * 「进行中」. */
-function stewardStatusSentence(row: StewardTask, lang?: string): string {
+export function stewardStatusSentence(row: StewardTask, lang?: string): string {
     const label = stewardTaskLabel(row)
         || localizeText(lang, 'the task', '这个任务', '這個任務');
     const where = stewardPlaceSuffix(row.place, lang);
@@ -2920,16 +2920,25 @@ function stewardStatusResolutionFor(target: StewardTask): StewardStatusResolutio
     };
 }
 
+/** 一行可能被点到的那几个写法：行名、目标、短名。算一次，够扫所有消息。 */
+interface StewardContextCandidate {
+    row: StewardTask;
+    keys: string[];
+}
+
 /** 板面和任务列表里可能指代的事：板面行 + 任务清单行（同一个目录只留一行
  * —— 板面知道得更准）。 */
-function stewardContextCandidates(): StewardTask[] {
-    const out: StewardTask[] = [];
+function stewardContextCandidates(): StewardContextCandidate[] {
+    const out: StewardContextCandidate[] = [];
     const seen = new Set<string>();
     const add = (row: StewardTask) => {
         const key = (row.projectPath || row.name || '').trim().toLowerCase();
         if (!key || seen.has(key)) return;
         seen.add(key);
-        out.push(row);
+        const keys = [row.name, row.goal, stewardTaskLabel(row)]
+            .map((value) => (value || '').trim().toLowerCase())
+            .filter((value) => Array.from(value).length >= 2);
+        out.push({ row, keys });
     };
     for (const row of tasks) add(row);
     for (const row of catalogRows) add(catalogRowTask(row, catalogLivePaths));
@@ -2949,24 +2958,36 @@ function stewardQuotedNames(text: string): string[] {
     return out;
 }
 
-/** 这段话点到这一行了吗：行名、目标或引号里引用的名字对得上就算。 */
-function stewardRowMentioned(text: string, row: StewardTask): boolean {
+/** 这段话点到这一行了吗：行名、目标或引号里引用的名字对得上就算。
+ *
+ * quoted 是这段话里引号引出来的名字 —— 一段话只解一次（引号正则跑一遍就够，
+ * 板面几百行时不该每行再跑一遍）。 */
+function stewardRowMentioned(
+    text: string,
+    candidate: StewardContextCandidate,
+    quoted: readonly string[],
+): boolean {
     const haystack = (text || '').toLowerCase();
     if (!haystack.trim()) return false;
-    const keys = [row.name, row.goal, stewardTaskLabel(row)]
-        .map((value) => (value || '').trim().toLowerCase())
-        .filter((value) => Array.from(value).length >= 2);
-    for (const key of keys) {
+    for (const key of candidate.keys) {
         if (haystack.includes(key)) return true;
         // 答复里引用的名字可能被截短（20 字 + 省略号）：前半截对得上也算。
         const runes = Array.from(key);
         if (runes.length > 20 && haystack.includes(runes.slice(0, 20).join(''))) return true;
     }
-    for (const quoted of stewardQuotedNames(text)) {
-        const lower = quoted.toLowerCase();
-        if (keys.some((key) => key.includes(lower) || lower.includes(key))) return true;
+    for (const name of quoted) {
+        const lower = name.toLowerCase();
+        if (candidate.keys.some((key) => key.includes(lower) || lower.includes(key))) return true;
     }
     return false;
+}
+
+/** 指代问到的那件事：板面那一行 + 它的一切。 */
+export interface StewardContextTarget {
+    /** 板面（任务列表）那一行。 */
+    row: StewardTask;
+    /** 它的一切：名字、状态、目录、跑在哪儿。 */
+    resolution: StewardStatusResolution;
 }
 
 /**
@@ -2974,24 +2995,31 @@ function stewardRowMentioned(text: string, row: StewardTask): boolean {
  *
  * 找法：最近的消息里点到的那一行（助手答复里引用的名字、用户自己说的事名
  * 都算）。一条消息点到多件 —— 指代不清；整段上下文都没点到、板面上却只有
- * 一件事 —— 那就是它； otherwise 追问用户（`stewardClarifyTargetReply`）。
+ * 一件事 —— 那就是它；否则追问用户（`stewardClarifyTargetReply`）。
  *
  * texts 是从新到旧的消息。
  */
-export function resolveStewardContextTarget(recentTexts: readonly string[]): StewardStatusResolution | null {
+export function resolveStewardContextTarget(recentTexts: readonly string[]): StewardContextTarget | null {
     const rows = stewardContextCandidates();
     if (rows.length === 0) return null;
     const texts = (recentTexts || [])
         .map((text) => String(text || ''))
         .filter((text) => !!text.trim());
     for (const text of texts) {
-        const hits = rows.filter((row) => stewardRowMentioned(text, row));
-        if (hits.length === 1) return stewardStatusResolutionFor(hits[0]);
+        // 引号里的名字一段话只解一次：板面几百行时不该每行再跑一遍正则。
+        const quoted = stewardQuotedNames(text);
+        const hits = rows.filter((candidate) => stewardRowMentioned(text, candidate, quoted));
+        if (hits.length === 1) return stewardContextTarget(hits[0].row);
         // 指代不清：别自己猜一件。
         if (hits.length > 1) return null;
     }
-    if (rows.length === 1) return stewardStatusResolutionFor(rows[0]);
+    if (rows.length === 1) return stewardContextTarget(rows[0].row);
     return null;
+}
+
+/** 指代问到的那件事，它的一切。 */
+function stewardContextTarget(row: StewardTask): StewardContextTarget {
+    return { row, resolution: stewardStatusResolutionFor(row) };
 }
 
 /** 指代不到时追问用户：问清是哪一件，别自己猜一件。 */

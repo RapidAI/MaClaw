@@ -1428,6 +1428,20 @@ describe('布宝工作台', () => {
         expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
     });
 
+    it('指代到的那一行没有目录：答板面知道的，不留一句「我看看它」', async () => {
+        const { showCatalog } = renderDesk();
+        await openWorkbench();
+        await act(async () => {
+            // 这一行还没建出来：没有目录，查不了真实状态。
+            showCatalog([{ name: '安排周报', project_path: '' }]);
+        });
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(replyText()).toContain('安排周报'));
+        // 板面只说得出「在不在」：就把知道的答了，别留一句「我看看它」挂着。
+        expect(replyText()).not.toContain('我看看它到哪一步了');
+        expect(bubaoTaskStatusMock).not.toHaveBeenCalled();
+    });
+
     it('指代不到时追问用户，不自己猜一件', async () => {
         const { showCatalog } = renderDesk();
         await openWorkbench();

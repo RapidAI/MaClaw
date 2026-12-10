@@ -79,6 +79,7 @@ import {
     stewardReplyIsComposable,
     stewardBoardStatusForState,
     stewardStatusReplyFromView,
+    stewardStatusSentence,
     stewardClarifyTargetReply,
     stewardCensusAsk,
     stewardCensusAskWithIntent,
@@ -1858,11 +1859,18 @@ export function BubaoWorkbench({
                 // 用户 —— 自己猜一件就是把用户的问题答歪了。
                 const referent = resolveStewardContextTarget(bubaoRecentChatTexts());
                 if (!referent) {
-                    logBubaoWorkbench("status-view", { tier: "deictic", clarified: true }, "warn");
+                    logBubaoWorkbench("status-view", { tier: "deictic", clarified: true });
                     updateBubaoChatMessage(replyId, stewardClarifyTargetReply(lang), { composing: false });
                     return;
                 }
-                target = referent;
+                target = referent.resolution;
+                if (!target.projectPath) {
+                    // 这一行还没有目录（还没建出来、排期的那种）：板面只说得出
+                    // 「在不在」，就把板面知道的答了 —— 不能留一句「我看看它」
+                    // 一直挂在屏幕上。
+                    updateBubaoChatMessage(replyId, stewardStatusSentence(referent.row, lang), { composing: false });
+                    return;
+                }
             } else {
                 target = resolveStewardStatusTarget(text);
             }

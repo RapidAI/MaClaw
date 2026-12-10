@@ -59,14 +59,14 @@ describe('布宝的状态问句', () => {
         // 任务建出来才有目录：目录是查真实状态要用的。
         attachStewardProjectPath(created.task!.id, 'D:/tasks/weather');
         const target = resolveStewardContextTarget(['「查北京天气」交给任务去做了。']);
-        expect(target?.name).toContain('北京天气');
-        expect(target?.projectPath).toBe('D:/tasks/weather');
+        expect(target?.resolution.name).toContain('北京天气');
+        expect(target?.resolution.projectPath).toBe('D:/tasks/weather');
     });
 
     it('板上只有一件事时，「这个事呢？」就是它', () => {
         commitStewardPlan(planStewardTurn('查北京天气'), { confirmed: false });
         const target = resolveStewardContextTarget([]);
-        expect(target?.name).toContain('北京天气');
+        expect(target?.resolution.name).toContain('北京天气');
     });
 
     it('上下文指代不到就追问，不自己猜一件', () => {
