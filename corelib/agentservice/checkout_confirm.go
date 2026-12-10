@@ -11,13 +11,7 @@ import (
 // the model writes, unlock one order-submit or payment click. The browser
 // guard binds it to the amount visible on the page.
 func recordUserCheckoutConfirmation(req ExecuteRequest) {
-	text := strings.TrimSpace(req.ResolvedUserContent)
-	if text == "" {
-		text = strings.TrimSpace(req.RawUserContent)
-	}
-	if text == "" {
-		text = strings.TrimSpace(req.Message.Content)
-	}
+	text := userAnswerText(req)
 	if text == "" {
 		return
 	}

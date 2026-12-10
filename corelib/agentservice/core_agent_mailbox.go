@@ -203,7 +203,9 @@ func (e *CoreAgentExecutor) consumeMailboxConfirmation(ctx context.Context, req 
 	if e == nil {
 		return "", false
 	}
-	text := strings.TrimSpace(req.Message.Content)
+	// The turn text may be a composed prompt (a pending ask_user hint, a
+	// durable commitment spec), so the rail reads the person's own words.
+	text := userAnswerText(req)
 	principal := memoryOwnerIDForPrincipal(req.Principal)
 	session := strings.TrimSpace(req.Session.ID)
 	if rev, latched := e.mailboxReview(principal, session); latched {
